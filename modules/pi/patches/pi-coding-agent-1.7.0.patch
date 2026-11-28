@@ -1,4 +1,4 @@
-diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
+diff --git new/dist/core/agent-session.js work/dist/core/agent-session.js
 index fc41fb4..0b57dd2 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
@@ -21,7 +21,7 @@ index fc41fb4..0b57dd2 100644
      }
      /**
       * Whether the tool may be active, which declares it to the model. MCP tools the allowlist keeps
-diff --git a/dist/core/export-html/index.js b/dist/core/export-html/index.js
+diff --git new/dist/core/export-html/index.js work/dist/core/export-html/index.js
 index 39214dc..d4ed199 100644
 --- a/dist/core/export-html/index.js
 +++ b/dist/core/export-html/index.js
@@ -61,7 +61,7 @@ index 39214dc..d4ed199 100644
                          resultHtmlCollapsed: rendered.collapsed,
                          resultHtmlExpanded: rendered.expanded,
                      };
-diff --git a/dist/core/export-html/template.js b/dist/core/export-html/template.js
+diff --git new/dist/core/export-html/template.js work/dist/core/export-html/template.js
 index f7961ff..2309759 100644
 --- a/dist/core/export-html/template.js
 +++ b/dist/core/export-html/template.js
@@ -91,7 +91,7 @@ index f7961ff..2309759 100644
              } else {
                // Fallback to JSON display (existing behavior)
                html += `<div class="tool-header"><span class="tool-name">${escapeHtml(name)}</span></div>`;
-diff --git a/dist/core/export-html/tool-renderer.d.ts b/dist/core/export-html/tool-renderer.d.ts
+diff --git new/dist/core/export-html/tool-renderer.d.ts work/dist/core/export-html/tool-renderer.d.ts
 index 8da1d1e..58fc531 100644
 --- a/dist/core/export-html/tool-renderer.d.ts
 +++ b/dist/core/export-html/tool-renderer.d.ts
@@ -115,7 +115,7 @@ index 8da1d1e..58fc531 100644
          collapsed?: string;
          expanded?: string;
      } | undefined;
-diff --git a/dist/core/export-html/tool-renderer.js b/dist/core/export-html/tool-renderer.js
+diff --git new/dist/core/export-html/tool-renderer.js work/dist/core/export-html/tool-renderer.js
 index 819bc9d..b1cd94c 100644
 --- a/dist/core/export-html/tool-renderer.js
 +++ b/dist/core/export-html/tool-renderer.js
@@ -262,7 +262,7 @@ index 819bc9d..b1cd94c 100644
 -//# sourceMappingURL=tool-renderer.js.map
 \ No newline at end of file
 +//# sourceMappingURL=tool-renderer.js.map
-diff --git a/dist/core/tools/edit.js b/dist/core/tools/edit.js
+diff --git new/dist/core/tools/edit.js work/dist/core/tools/edit.js
 index 45337c1..00cd713 100644
 --- a/dist/core/tools/edit.js
 +++ b/dist/core/tools/edit.js
@@ -274,7 +274,7 @@ index 45337c1..00cd713 100644
          prepareArguments: prepareEditArguments,
          async execute(_toolCallId, input, signal, _onUpdate, ctx) {
              const { path, edits } = validateEditInput(input);
-diff --git a/dist/core/tools/renderers/bash.js b/dist/core/tools/renderers/bash.js
+diff --git new/dist/core/tools/renderers/bash.js work/dist/core/tools/renderers/bash.js
 index 541dd5c..15c4eae 100644
 --- a/dist/core/tools/renderers/bash.js
 +++ b/dist/core/tools/renderers/bash.js
@@ -288,7 +288,7 @@ index 541dd5c..15c4eae 100644
                      ` ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
              }));
          }
-diff --git a/dist/core/tools/renderers/edit.js b/dist/core/tools/renderers/edit.js
+diff --git new/dist/core/tools/renderers/edit.js work/dist/core/tools/renderers/edit.js
 index a64a3d1..fd7fe9d 100644
 --- a/dist/core/tools/renderers/edit.js
 +++ b/dist/core/tools/renderers/edit.js
@@ -329,7 +329,7 @@ index a64a3d1..fd7fe9d 100644
          return component;
      },
  };
-diff --git a/dist/core/tools/renderers/read.js b/dist/core/tools/renderers/read.js
+diff --git new/dist/core/tools/renderers/read.js work/dist/core/tools/renderers/read.js
 index 1aaa89c..1ae7ae3 100644
 --- a/dist/core/tools/renderers/read.js
 +++ b/dist/core/tools/renderers/read.js
@@ -378,7 +378,7 @@ index 1aaa89c..1ae7ae3 100644
  };
  //# sourceMappingURL=read.js.map
 \ No newline at end of file
-diff --git a/dist/core/tools/renderers/write.js b/dist/core/tools/renderers/write.js
+diff --git new/dist/core/tools/renderers/write.js work/dist/core/tools/renderers/write.js
 index 58828fe..5e28d90 100644
 --- a/dist/core/tools/renderers/write.js
 +++ b/dist/core/tools/renderers/write.js
@@ -452,11 +452,11 @@ index 58828fe..5e28d90 100644
          return component;
      },
      renderResult(result, _options, theme, context) {
-diff --git a/dist/extensions/codemode/execute.js b/dist/extensions/codemode/execute.js
-index 6f1f86f..3e6254f 100644
+diff --git new/dist/extensions/codemode/execute.js work/dist/extensions/codemode/execute.js
+index f8df8bd..9f43e90 100644
 --- a/dist/extensions/codemode/execute.js
 +++ b/dist/extensions/codemode/execute.js
-@@ -254,6 +254,66 @@ function valueText(value) {
+@@ -282,6 +282,66 @@ function valueText(value) {
          return value;
      return JSON.stringify(value) ?? String(value);
  }
@@ -523,7 +523,7 @@ index 6f1f86f..3e6254f 100644
  /**
   * Lay out the script's output so the model can tell items apart: providers join adjacent text
   * blocks with a newline or with nothing. With more than one text item (`text()` or the returned
-@@ -331,12 +391,14 @@ function formatError(result, calls) {
+@@ -359,12 +419,14 @@ function formatError(result, calls) {
      return `${head}\n\n${formatCallSummary(calls)}`;
  }
  /** Write the full text output to a temp file, like bash does for truncated output. */
@@ -540,7 +540,7 @@ index 6f1f86f..3e6254f 100644
      }
  }
  /** File extensions of the image types `image()` accepts. Must list every type the sandbox's `image()` detects. */
-@@ -351,8 +413,18 @@ const IMAGE_EXTENSIONS = {
+@@ -379,8 +441,18 @@ const IMAGE_EXTENSIONS = {
   * image but has no other way to reach its bytes: scripts cannot write files, and `write` only takes
   * text. Images shown more than once are saved once.
   */
@@ -560,7 +560,7 @@ index 6f1f86f..3e6254f 100644
      const label = async ({ data, mimeType }) => {
          const bytes = Buffer.from(data, "base64");
          const kind = `${mimeType}, ${formatSize(bytes.length)}`;
-@@ -363,10 +435,14 @@ async function saveImages(items) {
+@@ -391,10 +463,14 @@ async function saveImages(items) {
          // tool calls already ran, so it becomes part of the label.
          try {
              const path = await writeOutputFile("pi-codemode", extension, bytes);
@@ -576,7 +576,7 @@ index 6f1f86f..3e6254f 100644
          }
      };
      const result = await Promise.all(items.map(async (item) => {
-@@ -386,7 +462,7 @@ async function saveImages(items) {
+@@ -414,7 +490,7 @@ async function saveImages(items) {
   * item that keeps the start and end of the text, and images follow it. The full text is written to
   * a temp file.
   */
@@ -585,7 +585,7 @@ index 6f1f86f..3e6254f 100644
      const texts = items.filter((item) => item.type === "text").map((item) => item.text);
      const combined = texts.join("\n");
      const budget = maxTokens * CHARS_PER_TOKEN;
-@@ -398,7 +474,7 @@ async function truncateOutput(items, maxTokens) {
+@@ -426,7 +502,7 @@ async function truncateOutput(items, maxTokens) {
      const head = sliceHead(combined, headChars);
      const tail = sliceTail(combined, tailChars);
      let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${combined.split("\n").length}\n\n${head}…${Math.ceil(removed / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
@@ -594,7 +594,7 @@ index 6f1f86f..3e6254f 100644
      text +=
          "path" in spilled
              ? `\n\n[Full output: ${spilled.path} (read with offset/limit)]`
-@@ -543,14 +619,18 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
+@@ -571,14 +647,18 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
              call.status = "cancelled";
      }
      const scriptOutput = [...result.output];
@@ -615,7 +615,7 @@ index 6f1f86f..3e6254f 100644
      }
      const items = formatOutput(scriptOutput);
      if (!result.ok)
-@@ -561,13 +641,13 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
+@@ -589,13 +669,13 @@ export async function executeCodemode(toolCallId, input, signal, onUpdate, ctx,
              text: `Note: models.generateImages() returned ${generatedImages} image${generatedImages === 1 ? "" : "s"} that the script did not show. Show each image block of result.output with image(block).`,
          });
      }
@@ -632,7 +632,7 @@ index 6f1f86f..3e6254f 100644
      if (truncated.fullOutputPath)
          details.fullOutputPath = truncated.fullOutputPath;
      return {
-diff --git a/dist/extensions/codemode/renderer.js b/dist/extensions/codemode/renderer.js
+diff --git new/dist/extensions/codemode/renderer.js work/dist/extensions/codemode/renderer.js
 index 262d73f..418fa26 100644
 --- a/dist/extensions/codemode/renderer.js
 +++ b/dist/extensions/codemode/renderer.js
@@ -970,7 +970,7 @@ index 262d73f..418fa26 100644
 -//# sourceMappingURL=renderer.js.map
 \ No newline at end of file
 +//# sourceMappingURL=renderer.js.map
-diff --git a/dist/extensions/codemode/tool.d.ts b/dist/extensions/codemode/tool.d.ts
+diff --git new/dist/extensions/codemode/tool.d.ts work/dist/extensions/codemode/tool.d.ts
 index 961a48e..4ac2f37 100644
 --- a/dist/extensions/codemode/tool.d.ts
 +++ b/dist/extensions/codemode/tool.d.ts
@@ -1006,7 +1006,7 @@ index 961a48e..4ac2f37 100644
      calls: CodemodeNestedCall[];
      /** Temp file with the full text output, when the output was truncated. */
      fullOutputPath?: string;
-diff --git a/dist/extensions/mcp/tools.js b/dist/extensions/mcp/tools.js
+diff --git new/dist/extensions/mcp/tools.js work/dist/extensions/mcp/tools.js
 index f506a04..637f33b 100644
 --- a/dist/extensions/mcp/tools.js
 +++ b/dist/extensions/mcp/tools.js
@@ -1018,7 +1018,7 @@ index f506a04..637f33b 100644
                      formatHint: (hidden) => `${theme.fg("muted", `... (${hidden} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
                  }));
                  const fullOutputPath = result.details?.fullOutputPath;
-diff --git a/dist/modes/interactive/components/assistant-message.d.ts b/dist/modes/interactive/components/assistant-message.d.ts
+diff --git new/dist/modes/interactive/components/assistant-message.d.ts work/dist/modes/interactive/components/assistant-message.d.ts
 index a5211b8..c41b67b 100644
 --- a/dist/modes/interactive/components/assistant-message.d.ts
 +++ b/dist/modes/interactive/components/assistant-message.d.ts
@@ -1043,7 +1043,7 @@ index a5211b8..c41b67b 100644
      invalidate(): void;
      setHideThinkingBlock(hide: boolean): void;
      setHiddenThinkingLabel(label: string): void;
-diff --git a/dist/modes/interactive/components/assistant-message.js b/dist/modes/interactive/components/assistant-message.js
+diff --git new/dist/modes/interactive/components/assistant-message.js work/dist/modes/interactive/components/assistant-message.js
 index 4789d61..178ccd2 100644
 --- a/dist/modes/interactive/components/assistant-message.js
 +++ b/dist/modes/interactive/components/assistant-message.js
@@ -1216,8 +1216,8 @@ index 4789d61..178ccd2 100644
  }
  //# sourceMappingURL=assistant-message.js.map
 \ No newline at end of file
-diff --git a/dist/modes/interactive/components/bash-execution.js b/dist/modes/interactive/components/bash-execution.js
-index e83c4a6..6005039 100644
+diff --git new/dist/modes/interactive/components/bash-execution.js work/dist/modes/interactive/components/bash-execution.js
+index d9168f3..7890b59 100644
 --- a/dist/modes/interactive/components/bash-execution.js
 +++ b/dist/modes/interactive/components/bash-execution.js
 @@ -1,14 +1,14 @@
@@ -1298,7 +1298,7 @@ index e83c4a6..6005039 100644
              }
              if (this.status === "cancelled") {
                  statusParts.push(theme.fg("warning", "(cancelled)"));
-diff --git a/dist/modes/interactive/components/branch-summary-message.d.ts b/dist/modes/interactive/components/branch-summary-message.d.ts
+diff --git new/dist/modes/interactive/components/branch-summary-message.d.ts work/dist/modes/interactive/components/branch-summary-message.d.ts
 index 5c4b54e..344002a 100644
 --- a/dist/modes/interactive/components/branch-summary-message.d.ts
 +++ b/dist/modes/interactive/components/branch-summary-message.d.ts
@@ -1329,7 +1329,7 @@ index 5c4b54e..344002a 100644
 -//# sourceMappingURL=branch-summary-message.d.ts.map
 \ No newline at end of file
 +//# sourceMappingURL=branch-summary-message.d.ts.map
-diff --git a/dist/modes/interactive/components/branch-summary-message.js b/dist/modes/interactive/components/branch-summary-message.js
+diff --git new/dist/modes/interactive/components/branch-summary-message.js work/dist/modes/interactive/components/branch-summary-message.js
 index 0cbe081..8b305fe 100644
 --- a/dist/modes/interactive/components/branch-summary-message.js
 +++ b/dist/modes/interactive/components/branch-summary-message.js
@@ -1416,7 +1416,7 @@ index 0cbe081..8b305fe 100644
 -//# sourceMappingURL=branch-summary-message.js.map
 \ No newline at end of file
 +//# sourceMappingURL=branch-summary-message.js.map
-diff --git a/dist/modes/interactive/components/compaction-summary-message.d.ts b/dist/modes/interactive/components/compaction-summary-message.d.ts
+diff --git new/dist/modes/interactive/components/compaction-summary-message.d.ts work/dist/modes/interactive/components/compaction-summary-message.d.ts
 index 6befa12..4d1311f 100644
 --- a/dist/modes/interactive/components/compaction-summary-message.d.ts
 +++ b/dist/modes/interactive/components/compaction-summary-message.d.ts
@@ -1447,7 +1447,7 @@ index 6befa12..4d1311f 100644
 -//# sourceMappingURL=compaction-summary-message.d.ts.map
 \ No newline at end of file
 +//# sourceMappingURL=compaction-summary-message.d.ts.map
-diff --git a/dist/modes/interactive/components/compaction-summary-message.js b/dist/modes/interactive/components/compaction-summary-message.js
+diff --git new/dist/modes/interactive/components/compaction-summary-message.js work/dist/modes/interactive/components/compaction-summary-message.js
 index 3902658..a7e40bb 100644
 --- a/dist/modes/interactive/components/compaction-summary-message.js
 +++ b/dist/modes/interactive/components/compaction-summary-message.js
@@ -1534,7 +1534,7 @@ index 3902658..a7e40bb 100644
 -//# sourceMappingURL=compaction-summary-message.js.map
 \ No newline at end of file
 +//# sourceMappingURL=compaction-summary-message.js.map
-diff --git a/dist/modes/interactive/components/custom-message.d.ts b/dist/modes/interactive/components/custom-message.d.ts
+diff --git new/dist/modes/interactive/components/custom-message.d.ts work/dist/modes/interactive/components/custom-message.d.ts
 index 4e933d2..6bdec71 100644
 --- a/dist/modes/interactive/components/custom-message.d.ts
 +++ b/dist/modes/interactive/components/custom-message.d.ts
@@ -1546,7 +1546,7 @@ index 4e933d2..6bdec71 100644
  }
  //# sourceMappingURL=custom-message.d.ts.map
 \ No newline at end of file
-diff --git a/dist/modes/interactive/components/custom-message.js b/dist/modes/interactive/components/custom-message.js
+diff --git new/dist/modes/interactive/components/custom-message.js work/dist/modes/interactive/components/custom-message.js
 index 1c120bd..f5772a5 100644
 --- a/dist/modes/interactive/components/custom-message.js
 +++ b/dist/modes/interactive/components/custom-message.js
@@ -1618,7 +1618,7 @@ index 1c120bd..f5772a5 100644
 -//# sourceMappingURL=custom-message.js.map
 \ No newline at end of file
 +//# sourceMappingURL=custom-message.js.map
-diff --git a/dist/modes/interactive/components/tool-execution.d.ts b/dist/modes/interactive/components/tool-execution.d.ts
+diff --git new/dist/modes/interactive/components/tool-execution.d.ts work/dist/modes/interactive/components/tool-execution.d.ts
 index 0c69a2e..3f8ad51 100644
 --- a/dist/modes/interactive/components/tool-execution.d.ts
 +++ b/dist/modes/interactive/components/tool-execution.d.ts
@@ -1661,7 +1661,7 @@ index 0c69a2e..3f8ad51 100644
  }
  //# sourceMappingURL=tool-execution.d.ts.map
 \ No newline at end of file
-diff --git a/dist/modes/interactive/components/tool-execution.js b/dist/modes/interactive/components/tool-execution.js
+diff --git new/dist/modes/interactive/components/tool-execution.js work/dist/modes/interactive/components/tool-execution.js
 index ec6a2f6..19ff269 100644
 --- a/dist/modes/interactive/components/tool-execution.js
 +++ b/dist/modes/interactive/components/tool-execution.js
@@ -1901,7 +1901,7 @@ index ec6a2f6..19ff269 100644
  }
  //# sourceMappingURL=tool-execution.js.map
 \ No newline at end of file
-diff --git a/dist/modes/interactive/components/user-message.d.ts b/dist/modes/interactive/components/user-message.d.ts
+diff --git new/dist/modes/interactive/components/user-message.d.ts work/dist/modes/interactive/components/user-message.d.ts
 index b91386c..a5c4bf7 100644
 --- a/dist/modes/interactive/components/user-message.d.ts
 +++ b/dist/modes/interactive/components/user-message.d.ts
@@ -1916,7 +1916,7 @@ index b91386c..a5c4bf7 100644
      private rebuild;
      render(width: number): readonly string[];
  }
-diff --git a/dist/modes/interactive/components/user-message.js b/dist/modes/interactive/components/user-message.js
+diff --git new/dist/modes/interactive/components/user-message.js work/dist/modes/interactive/components/user-message.js
 index 0831174..ee9cca2 100644
 --- a/dist/modes/interactive/components/user-message.js
 +++ b/dist/modes/interactive/components/user-message.js
@@ -1984,7 +1984,7 @@ index 0831174..ee9cca2 100644
 -//# sourceMappingURL=user-message.js.map
 \ No newline at end of file
 +//# sourceMappingURL=user-message.js.map
-diff --git a/dist/modes/interactive/components/visual-truncate.d.ts b/dist/modes/interactive/components/visual-truncate.d.ts
+diff --git new/dist/modes/interactive/components/visual-truncate.d.ts work/dist/modes/interactive/components/visual-truncate.d.ts
 index 21137d3..b1bfc83 100644
 --- a/dist/modes/interactive/components/visual-truncate.d.ts
 +++ b/dist/modes/interactive/components/visual-truncate.d.ts
@@ -2009,7 +2009,7 @@ index 21137d3..b1bfc83 100644
      /** Styled hint line for the given number of hidden visual lines. */
      formatHint: (hidden: number) => string;
  }
-diff --git a/dist/modes/interactive/components/visual-truncate.js b/dist/modes/interactive/components/visual-truncate.js
+diff --git new/dist/modes/interactive/components/visual-truncate.js work/dist/modes/interactive/components/visual-truncate.js
 index c5212e7..7324270 100644
 --- a/dist/modes/interactive/components/visual-truncate.js
 +++ b/dist/modes/interactive/components/visual-truncate.js
@@ -2063,11 +2063,11 @@ index c5212e7..7324270 100644
              }
              else {
                  this.cachedLines = lines;
-diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index 03e89af..b82fc35 100644
+diff --git new/dist/modes/interactive/interactive-mode.js work/dist/modes/interactive/interactive-mode.js
+index 6d5d2e0..f46c9f6 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
-@@ -3685,8 +3685,16 @@ export class InteractiveMode {
+@@ -3699,8 +3699,16 @@ export class InteractiveMode {
          await this.runtimeHost.dispose();
          const resumeCommand = formatResumeCommand(this.sessionManager);
          if (resumeCommand) {
@@ -2086,8 +2086,8 @@ index 03e89af..b82fc35 100644
          }
          await flushStdout();
          // dispose() only starts killing a running `!` command, which on Windows loses the race with
-diff --git a/package.json b/package.json
-index add559e..bf79349 100644
+diff --git new/package.json work/package.json
+index 3af8e3b..aba2de9 100644
 --- a/package.json
 +++ b/package.json
 @@ -7,7 +7,7 @@
