@@ -106,6 +106,13 @@ in
   # other hosts keep the pi extension's decrypt-on-demand fallback.
   my.mymind.credential.required = true;
   my.annasArchive.enable = true;
+  # the wrapper pins account and client, so plain `gog ...` works without flags.
+  # secrets.yaml is encrypted to the key mbp-m2 shares with the user.
+  my.gog = {
+    enable = true;
+    account = "igorbedesqui@gmail.com";
+    client = "amp-gcloud-cli";
+  };
   my.depot = {
     organizationId = "jh98292fq5";
     credential.required = true;
