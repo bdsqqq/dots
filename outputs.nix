@@ -2,13 +2,8 @@ inputs@{ self, flake-parts, stylix, ... }:
     let
       # a feature declares the inputs it needs in modules/<feature>/flake-file.nix;
       # found by name, so a new one needs no wiring. flake.nix is generated from them.
-      featureFlakeFiles =
-        let
-          dir = ./modules;
-          has = n: builtins.pathExists (dir + "/${n}/flake-file.nix");
-          features = builtins.attrNames (inputs.nixpkgs.lib.filterAttrs (_: t: t == "directory") (builtins.readDir dir));
-        in
-        map (n: dir + "/${n}/flake-file.nix") (builtins.filter has features);
+      featureFlakeFiles = builtins.filter builtins.pathExists
+        (map (n: ./modules + "/${n}/flake-file.nix") (builtins.attrNames (builtins.readDir ./modules)));
       # get git revision for configuration tracking
       flakeRevision = self.rev or self.dirtyRev or "unknown";
       tailnetApps = import ./modules/tailnet/catalog.nix {
