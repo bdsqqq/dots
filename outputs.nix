@@ -227,6 +227,7 @@ inputs@{ self, flake-parts, stylix, ... }:
                 "cookies"
                 "depot_org_token"
                 "gh_token"
+                "gog_oauth_client"
                 "hf_token"
                 "mymind_keyid"
                 "mymind_privatekey"
