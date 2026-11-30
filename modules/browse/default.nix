@@ -3,7 +3,8 @@
 # binary self-updates from the stable channel, so nix only seeds it when absent
 # and never pins or overwrites it. MCP wiring lives in modules/pi/mcp.json.
 # Only graphical hosts carry it: the browser it drives must be one the user can
-# see. Cross-host reach is enforced by the tailnet policy, not by this module.
+# see. No cross-host access is configured: the relay stays on loopback. See
+# README.md before changing that.
 # Pairing the extension in Helium is manual: run `browse install` once.
 lib.optionalAttrs (headMode == "graphical") {
   home-manager.users.bdsqqq = { pkgs, lib, ... }: {
