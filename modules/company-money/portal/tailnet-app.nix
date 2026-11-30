@@ -14,6 +14,7 @@
   };
 
   cloudflare = {
+    closed = true;
     hostname = "money.igorbedesqui.com";
     audience = "owner";
     connectorTrust = "shared";
