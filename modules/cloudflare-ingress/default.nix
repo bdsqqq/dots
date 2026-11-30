@@ -31,6 +31,7 @@ let
   readyApps = lib.filterAttrs
     (name: app:
       app.cloudflare != null
+      && !app.cloudflare.closed
       && builtins.hasAttr name runtimeBindings
       && builtins.pathExists (credentialPath name))
     tailnetApps.catalog;

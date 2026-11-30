@@ -65,7 +65,8 @@ def validate_policy(root: Path, services: dict, capabilities: dict) -> None:
     }
     require_grant(policy, "autogroup:member", family_services)
 
-    by_trust: dict[str, set[str]] = {}
+    # every connector tag is checked, so a closed app's connector holds no grant.
+    by_trust: dict[str, set[str]] = {trust: set() for trust in capabilities["connectorTags"]}
     for app in apps.values():
         if app["connectorTrust"] is not None:
             by_trust.setdefault(app["connectorTrust"], set()).add(
