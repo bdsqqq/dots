@@ -1,7 +1,9 @@
 # browse
 
 [browse](https://opencode.ai/browse) lets agents drive the user's own Helium
-through an extension. imported explicitly by the three Mac hosts; darwin only.
+through an extension. imported explicitly by the three Mac hosts and gated on
+`headMode == "graphical"`, so headless hosts never get it. importing it on a
+Linux GUI host seeds the same installer; the extension there is unverified.
 
 ## wiring
 
@@ -33,7 +35,13 @@ nothing here is pairing or browser state; these stay with the user:
   `~/.local/share/browse/browsers.json` only mirrors it and is overwritten.
 - behavior settings (window, grouping, idleMinutes, humanInput,
   handoffNotifications) live in the extension; `browse settings` reads them.
-- remote agents (`browse set hostname 0.0.0.0`) are not configured here.
+- remote agents (`browse set hostname 0.0.0.0`) are not configured here. when
+  used, cross-host reach is enforced by the tailnet policy
+  (`tailscale/policy.hujson`), not by a host firewall: owner devices reach each
+  other, members reach only their own devices, and headless `tag:service-host`
+  machines may reach owner devices only on 5252 and 22000. `0.0.0.0` also binds
+  the LAN, which the policy does not cover; keep the relay on loopback unless a
+  remote agent needs it.
 
 ## verify
 
