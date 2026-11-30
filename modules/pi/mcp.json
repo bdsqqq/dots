@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "browse": {
-      "command": "/Users/bdsqqq/.local/bin/browse",
+      "command": "~/.local/bin/browse",
       "args": ["mcp"]
     }
   }
