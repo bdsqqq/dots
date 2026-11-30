@@ -53,6 +53,11 @@ assert linux.services.tailscale.extraSetFlags == [ "--ssh=false" ];
 assert lib.sort builtins.lessThan operator.services.tailscale.extraSetFlags == [ "--operator=bdsqqq" "--ssh=false" ];
 assert builtins.all vpnOnly [ linux operator relay lab ];
 assert builtins.elem "--operator=bdsqqq" relay.services.tailscale.extraSetFlags;
+# Tagged hosts take their tag from the per-machine bootstrap key. Tags in up
+# flags apply only at first enrollment and silently drift on enrolled nodes.
+assert builtins.all
+  (config: !(builtins.any (lib.hasPrefix "--advertise-tags") config.services.tailscale.extraUpFlags))
+  [ relay lab ];
 assert darwin.services.tailscale == { enable = false; extraUpFlags = [ ]; extraSetFlags = [ ]; };
 assert darwin.services.openssh == {
   enable = true;
