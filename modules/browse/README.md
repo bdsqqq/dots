@@ -35,15 +35,36 @@ nothing here is pairing or browser state; these stay with the user:
   `~/.local/share/browse/browsers.json` only mirrors it and is overwritten.
 - behavior settings (window, grouping, idleMinutes, humanInput,
   handoffNotifications) live in the extension; `browse settings` reads them.
-- remote agents (`browse set hostname 0.0.0.0`) are not configured here. when
-  used, cross-host reach is enforced by the tailnet policy
-  (`tailscale/policy.hujson`), not by a host firewall. probed from
-  `mbp-m2`'s relay port (19988): tagged `tag:service-host` machines
-  (`htz-lab`, `htz-xfs-lab`) are dropped, while `htz-relay` is owned by the
-  user rather than tagged, so the owner grant reaches it (refused only because
-  the relay listens on loopback). an allowed host reaching a relay bound to the
-  tailnet was not tested. `0.0.0.0` also binds the LAN, which the policy does
-  not cover; keep the relay on loopback unless a remote agent needs it.
+- remote agents are not configured: the relay listens on `127.0.0.1:19988`, so
+  no other machine can reach it. see below before changing that.
+
+## cross-host access (not enabled)
+
+the relay runs where the agent runs; the browser's extension dials it. browse
+accepts only two bind settings, `127.0.0.1` and `0.0.0.0`
+(`browse set hostname`); it cannot bind the tailnet address alone.
+
+measured with a throwaway relay on `mbp-m2` bound to `0.0.0.0` (a separate
+port and HOME; the real relay was not touched):
+
+| from | result | why |
+|---|---|---|
+| `mbp-m5`, `lgo-z2e` | reached | owner devices; the policy's owner grant covers every port |
+| `htz-relay` | reached | headless, but enrolled as an owner device, not tagged |
+| `mmn-m4` | dropped | a GUI Mac, but tagged `tag:service-host` |
+| `htz-lab`, `htz-xfs-lab` | dropped | tagged `tag:service-host` |
+| `mbp-m2`'s own LAN address | reached | `0.0.0.0` includes the LAN interface |
+
+so today's tailnet policy (`tailscale/policy.hujson`) does not draw the line at
+"machines i own and can see": it admits a cloud host and excludes a Mac mini.
+it also cannot cover the LAN, where the macOS application firewall permits
+incoming connections to `browse` and only browse's pairing code and token
+remain; browse itself warns that the connection is not encrypted. reachability
+from a second LAN device was not tested.
+
+before enabling this, decide how to keep it tailnet-only (a pf rule like
+`modules/tailscale`'s SSH anchor, or publishing the loopback port through
+Tailscale) and which hosts the policy should admit. neither is done here.
 
 ## verify
 
