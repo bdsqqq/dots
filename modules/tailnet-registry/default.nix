@@ -179,7 +179,9 @@ let
           ;
         access = {
           tailnet = app.tailnet.audience;
-          cloudflare = if app.cloudflare == null then "disabled" else app.cloudflare.audience;
+          cloudflare =
+            if app.cloudflare == null || app.cloudflare.closed then "disabled"
+            else app.cloudflare.audience;
         };
         audience = null;
         tailscaleService = {

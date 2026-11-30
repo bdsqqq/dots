@@ -21,6 +21,7 @@ in
     ../../modules/nix
     ../../modules/lnr
     ../../modules/nix/nix-ld.nix
+    ../../modules/ssh/host-keys.nix
     ../../modules/tailscale
     ../../modules/tailscale/private-ingress.nix
     ../../modules/rex

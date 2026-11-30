@@ -28,6 +28,7 @@ in
     ../../modules/shell
     ../../modules/ssh/client.nix
     ../../modules/ssh/authorized-keys.nix
+    ../../modules/ssh/host-keys.nix
     ../../modules/btop
     ../../modules/homebrew/environment.nix
     ../../modules/depot
