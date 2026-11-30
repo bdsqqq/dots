@@ -417,7 +417,7 @@ jobs:
             if ! git diff --quiet "${GITHUB_SHA}" FETCH_HEAD -- \
               tailscale/machines.json tailscale/policy.hujson tailscale/retag.ts
             then
-              echo "::warning title=tailscale retag::main changed the tag declarations since ${GITHUB_SHA}; staying in dry-run. the newer run will apply."
+              echo "::warning title=tailscale retag::main changed the tag declarations since ${GITHUB_SHA}; staying in dry-run. re-run this workflow if the newer commit's run does not apply." >&2
             else
               mode=(--apply)
             fi

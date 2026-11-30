@@ -72,7 +72,15 @@ tests: `node --experimental-strip-types --test tailscale/retag.test.ts`.
 
 even with `TS_RETAG_APPLY=true`, a run stays in dry-run when `main` has since
 changed `machines.json`, `policy.hujson` or `retag.ts`: the policy it applied
-is no longer the newest, and the newer run will converge instead.
+is no longer the newest. the newer commit's run normally converges instead, but
+the workflow's early stale-revision guard rejects a run whenever `main` has
+moved at all, and an unrelated commit queues no replacement. if no later run
+applied, start one with `workflow_dispatch`.
+
+the check is not atomic. it runs just before the step lists devices, so a push
+that changes the declarations in the moment between the check and a write is
+still applied from the older revision. the next run converges it, except for a
+machine or `nodeId` that push removed, which keeps the tags it was given.
 
 ### enabling apply
 
