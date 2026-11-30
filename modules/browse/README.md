@@ -37,11 +37,13 @@ nothing here is pairing or browser state; these stay with the user:
   handoffNotifications) live in the extension; `browse settings` reads them.
 - remote agents (`browse set hostname 0.0.0.0`) are not configured here. when
   used, cross-host reach is enforced by the tailnet policy
-  (`tailscale/policy.hujson`), not by a host firewall: owner devices reach each
-  other, members reach only their own devices, and headless `tag:service-host`
-  machines may reach owner devices only on 5252 and 22000. `0.0.0.0` also binds
-  the LAN, which the policy does not cover; keep the relay on loopback unless a
-  remote agent needs it.
+  (`tailscale/policy.hujson`), not by a host firewall. probed from
+  `mbp-m2`'s relay port (19988): tagged `tag:service-host` machines
+  (`htz-lab`, `htz-xfs-lab`) are dropped, while `htz-relay` is owned by the
+  user rather than tagged, so the owner grant reaches it (refused only because
+  the relay listens on loopback). an allowed host reaching a relay bound to the
+  tailnet was not tested. `0.0.0.0` also binds the LAN, which the policy does
+  not cover; keep the relay on loopback unless a remote agent needs it.
 
 ## verify
 
