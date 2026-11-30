@@ -216,12 +216,14 @@ in
     enable = true;
     useRoutingFeatures = "client";
     extraSetFlags = [ "--operator=bdsqqq" ];
+    # Up flags apply only at first enrollment, so a tag advertised here never
+    # reached the already-enrolled node. tag:service-host comes from the
+    # per-machine bootstrap key declared in tailscale/machines.json instead.
     extraUpFlags = [
       "--operator=bdsqqq"
       "--ssh=false"
       "--accept-dns=false"
       "--shields-up=false"
-      "--advertise-tags=tag:ssh-accept"
     ];
     authKeyFile = lib.mkIf (
       config.sops.secrets ? tailscale_auth_key
