@@ -10,7 +10,7 @@ lib.optionalAttrs (headMode == "graphical") {
   home-manager.users.bdsqqq = { pkgs, lib, ... }: {
     home.activation.seedBrowse = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
       if [ ! -x "$HOME/.local/bin/browse" ]; then
-        export PATH="${lib.makeBinPath [ pkgs.curl pkgs.coreutils pkgs.gnutar pkgs.gzip ]}:/usr/bin:/bin"
+        export PATH="${lib.makeBinPath [ pkgs.curl pkgs.coreutils pkgs.gnutar pkgs.gzip pkgs.gnused pkgs.gnugrep pkgs.gawk ]}:/usr/bin:/bin"
         # network failure must not break activation; rerun by hand to catch up.
         ${pkgs.curl}/bin/curl -fsSL https://opencode.ai/browse/install \
           | ${pkgs.bash}/bin/bash -s -- --no-setup \
