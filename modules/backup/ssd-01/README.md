@@ -22,12 +22,16 @@ runs, rather than a second decryption/upload implementation.
 no coordinator, extra timer, or shared state
 database is introduced.
 
+## sources
+
+the plan backs up `/Volumes/ssd-01/00_inbox` and `/Volumes/ssd-01/01_files`. `02_temp` (scratch, staging, the osxphotos export db) is not a source, so it is excluded by omission. the restore canary lives at `01_files/.backup-restore-canary`, inside a backed-up tree. the export db is no longer validated: it is not backed up and not what the backup protects.
+
 ## hooks and safety
 
 1. `presence` cancels with exit 75 if `/Volumes/ssd-01` is absent. Backrest still
    records a cancelled operation and hook logs; quiet means no user notification.
 2. `prepare` checks diskutil's mounted state, mount point, and UUID, both real
-   source directories, and the photo export database. wrong or incomplete mounts
+   source directories (`00_inbox`, `01_files`), and the canary path. wrong or incomplete mounts
    fail fatally. only after validation does it install/update the restore canary.
 3. `verify` restores that canary from the actual new snapshot into a temporary
    directory, checks the contents, cleans up, and notifies success. restore errors
