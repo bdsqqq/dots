@@ -64,6 +64,7 @@ in
     ../../modules/weather
     ../../modules/remindctl
     ../../modules/agent-desktop
+    ../../modules/browse
     ../../modules/company-money
     ../../modules/node-pnpm
     ../../modules/mise
