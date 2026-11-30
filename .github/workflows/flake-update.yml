@@ -15,7 +15,8 @@ jobs:
 
       - run: nix flake update
 
-      # flake.nix is generated from flake-file.nix and modules/*/flake-file.nix.
+      # flake.nix is generated from flake-file.nix, modules/*/flake-file.nix and
+      # hosts/*/flake-file.nix.
       # a flake-file or formatter bump can change its bytes, so regenerate it
       # in the same PR instead of leaving check-flake-file red.
       - run: nix run .#write-flake
