@@ -1,0 +1,23 @@
+{
+  "status": "authored fixtures; model selection and browser behavior not executed",
+  "cases": [
+    {
+      "kind": "positive",
+      "prompt": "open my signed-in dashboard in helium and tell me what the billing page says",
+      "expectedSkill": "browse",
+      "acceptance": "check browse status; navigate and snapshot; hand off for any sign-in"
+    },
+    {
+      "kind": "negative",
+      "prompt": "edit this nix file to add a package",
+      "expectedSkill": null,
+      "acceptance": "filesystem tools; no browser use"
+    },
+    {
+      "kind": "overlap",
+      "prompt": "use the claude desktop built-in browser pane to preview localhost",
+      "expectedSkill": "built-in-browser",
+      "acceptance": "use the built-in browser workflow, not browse"
+    }
+  ]
+}
