@@ -3,6 +3,7 @@
     "cloudflare": {
       "accessName": "owner tailnet services",
       "audience": "owner",
+      "closed": true,
       "connectorTrust": "shared",
       "hostname": "dash.igorbedesqui.com",
       "tunnelName": "dash"
@@ -25,6 +26,7 @@
     "cloudflare": {
       "accessName": "owner files",
       "audience": "owner",
+      "closed": true,
       "connectorTrust": "files",
       "hostname": "files.igorbedesqui.com",
       "tunnelName": "files"
@@ -47,6 +49,7 @@
     "cloudflare": {
       "accessName": "family html stuff",
       "audience": "family",
+      "closed": false,
       "connectorTrust": "shared",
       "hostname": "stuff.igorbedesqui.com",
       "tunnelName": "html-stuff"
@@ -85,6 +88,7 @@
     "cloudflare": {
       "accessName": "owner company money",
       "audience": "owner",
+      "closed": true,
       "connectorTrust": "shared",
       "hostname": "money.igorbedesqui.com",
       "tunnelName": "money"
@@ -107,6 +111,7 @@
     "cloudflare": {
       "accessName": "family photos",
       "audience": "family",
+      "closed": false,
       "connectorTrust": "shared",
       "hostname": "fotos.igorbedesqui.com",
       "tunnelName": "photos"
@@ -129,6 +134,7 @@
     "cloudflare": {
       "accessName": "owner t3 code",
       "audience": "owner",
+      "closed": true,
       "connectorTrust": "t3",
       "hostname": "t3.igorbedesqui.com",
       "origin": {
