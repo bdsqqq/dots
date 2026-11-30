@@ -1,0 +1,9 @@
+{
+  "bundle": "/Applications/OBS.app",
+  "bundleId": "com.obsproject.obs-studio",
+  "compare": "build",
+  "feed": {
+    "kind": "sparkle",
+    "url": "https://obsproject.com/osx_update/updates_arm64_v2.xml"
+  }
+}
