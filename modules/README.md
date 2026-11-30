@@ -38,11 +38,12 @@ new declaration), run `nix run .#write-flake` from the repo root, then
 `nix flake lock` if you added an input, and commit `flake.nix` and `flake.lock`
 together. the `check-flake-file` check fails CI if `flake.nix` is stale. there is still one
 `flake.lock`, so every host gets the same revision, and `nix flake update` and
-the weekly update workflow work as before. an input only one host uses is
-declared in `hosts/<host>/flake-file.nix`. `flake-file.nix` at the root holds
-only the platform inputs several hosts or the flake wiring need (nixpkgs,
-nix-darwin, home-manager, sops-nix, flake-parts, stylix, disko); don't add a
-feature's inputs there. modules still read their input through `inputs` for
+the weekly update workflow work as before. an input that belongs to one host
+rather than a reusable feature is declared in `hosts/<host>/flake-file.nix`; a
+feature that happens to run on one host today still owns its input. `flake-file.nix`
+at the root holds only the platform inputs several hosts or the flake wiring need
+(flake-file, nixpkgs, nix-darwin, home-manager, sops-nix, flake-parts, stylix,
+disko); don't add a feature's inputs there. modules still read their input through `inputs` for
 now; replacing that with a closure that captures it is separate work.
 
 ## one settings file, not two
