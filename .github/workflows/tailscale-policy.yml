@@ -46,7 +46,9 @@ jobs:
               (.value.tag | test("^tag:[a-z0-9-]+$")) and
               ((.value | has("extraTags") | not) or
                 (.value.extraTags | type == "array" and
-                  all(.[]; type == "string" and test("^tag:[a-z0-9-]+$"))))
+                  all(.[]; type == "string" and test("^tag:[a-z0-9-]+$")))) and
+              ((.value | has("nodeId") | not) or
+                (.value.nodeId | type == "string" and length > 0))
             )
           ' tailscale/machines.json >/dev/null
 
@@ -407,9 +409,22 @@ jobs:
           set -euo pipefail
           mode=()
           if [[ "${TS_RETAG_APPLY}" == "true" ]]; then
-            mode=(--apply)
+            # the stale-revision check ran before the policy apply. a newer
+            # push since then may have changed or removed a machine, so only
+            # write when main still declares exactly what this job checked out.
+            # the job's own key-provisioning commits touch only secrets.
+            git fetch --quiet origin main
+            if ! git diff --quiet "${GITHUB_SHA}" FETCH_HEAD -- \
+              tailscale/machines.json tailscale/policy.hujson tailscale/retag.ts
+            then
+              echo "::warning title=tailscale retag::main changed the tag declarations since ${GITHUB_SHA}; staying in dry-run. the newer run will apply."
+            else
+              mode=(--apply)
+            fi
           fi
-          node --experimental-strip-types tailscale/retag.ts \
-            --machines tailscale/machines.json \
+          git show "${GITHUB_SHA}:tailscale/machines.json" > "${RUNNER_TEMP}/machines.json"
+          git show "${GITHUB_SHA}:tailscale/retag.ts" > "${RUNNER_TEMP}/retag.ts"
+          node --experimental-strip-types "${RUNNER_TEMP}/retag.ts" \
+            --machines "${RUNNER_TEMP}/machines.json" \
             --tailnet "${TS_TAILNET}" \
             "${mode[@]}"

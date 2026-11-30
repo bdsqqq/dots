@@ -11,6 +11,7 @@ import {
   parseMachines,
   plan,
   run,
+  warning,
 } from "./retag.ts";
 
 const relay: Device = {
@@ -39,11 +40,27 @@ const stranger: Device = {
   name: "laptop.example.ts.net",
   hostname: "laptop",
 };
+/** the documented shape of a replaced machine: the old node keeps the name. */
+const staleRelay: Device = { ...relay };
+const newRelay: Device = {
+  id: "201",
+  nodeId: "nRelayNew",
+  name: "htz-relay-1.example.ts.net",
+  hostname: "htz-relay-1",
+};
 
+const pins: Record<string, string> = {
+  "htz-relay": "nRelay",
+  "htz-lab": "nLab",
+  "htz-xfs-lab": "nXfs",
+};
+/** a machine pinned to its fixture's node ID. */
 const machine = (name: string, ...tags: string[]): Machine => ({
   name,
   tags: (tags.length ? tags : ["tag:service-host"]).sort(),
+  ...(pins[name] && { nodeId: pins[name] }),
 });
+const unpinned = (name: string): Machine => ({ name, tags: ["tag:service-host"] });
 
 const machineEvents = (events: Array<MachineEvent | RunEvent>) =>
   events.filter((e): e is MachineEvent => e.event === "tailscale.retag.machine");
@@ -61,7 +78,7 @@ function fakeApi(devices: Device[]) {
     },
     async setTags(id, tags) {
       writes.push({ id, tags });
-      const device = devices.find((d) => d.nodeId === id || d.id === id);
+      const device = devices.find((d) => d.nodeId === id);
       assert.ok(device, `write to unknown device ${id}`);
       device.tags = tags;
     },
@@ -69,17 +86,17 @@ function fakeApi(devices: Device[]) {
   return { api, writes };
 }
 
-test("parseMachines reads tag and extraTags into one sorted, unique set", () => {
+test("parseMachines reads tag, extraTags and nodeId", () => {
   assert.deepEqual(
     parseMachines({
       machines: {
         a: { tag: "tag:service-host" },
-        b: { tag: "tag:service-host", extraTags: ["tag:exit-client", "tag:service-host"] },
+        b: { tag: "tag:service-host", extraTags: ["tag:exit-client", "tag:service-host"], nodeId: "nB" },
       },
     }),
     [
       { name: "a", tags: ["tag:service-host"] },
-      { name: "b", tags: ["tag:exit-client", "tag:service-host"] },
+      { name: "b", tags: ["tag:exit-client", "tag:service-host"], nodeId: "nB" },
     ],
   );
 });
@@ -91,7 +108,7 @@ test("parseMachines accepts the current machines.json", () => {
   for (const { tags } of parsed) assert.ok(tags.length > 0);
 });
 
-test("parseMachines rejects malformed tags", () => {
+test("parseMachines rejects malformed tags and node IDs", () => {
   assert.throws(() => parseMachines({ machines: { a: { tag: "service-host" } } }), /tag/);
   assert.throws(
     () => parseMachines({ machines: { a: { tag: "tag:x", extraTags: "tag:y" } } }),
@@ -101,9 +118,11 @@ test("parseMachines rejects malformed tags", () => {
     () => parseMachines({ machines: { a: { tag: "tag:x", extraTags: ["nope"] } } }),
     /extraTags/,
   );
+  assert.throws(() => parseMachines({ machines: { a: { tag: "tag:x", nodeId: "" } } }), /nodeId/);
+  assert.throws(() => parseMachines({ machines: { a: { tag: "tag:x", nodeId: 7 } } }), /nodeId/);
 });
 
-test("an untagged device drifts and a matching one is in sync", () => {
+test("an untagged pinned device drifts and a matching one is in sync", () => {
   const steps = plan([machine("htz-relay"), machine("htz-lab")], [relay, lab]);
   assert.deepEqual(steps.map((s) => s.kind), ["drift", "in-sync"]);
 });
@@ -119,19 +138,20 @@ test("tag order never matters", () => {
   assert.equal(plan([machine("htz-xfs-lab", "tag:exit-client", "tag:service-host")], [shuffled])[0].kind, "in-sync");
 });
 
-test("matches on MagicDNS short name when the OS hostname differs", () => {
-  const renamed = { ...relay, hostname: "ubuntu" };
-  assert.equal(plan([machine("htz-relay")], [renamed])[0].kind, "drift");
+test("a machine without a nodeId is unpinned and lists candidates", () => {
+  const [step] = plan([unpinned("htz-relay")], [relay, lab]);
+  assert.ok(step.kind === "unpinned");
+  assert.deepEqual(step.candidates.map((d) => d.nodeId), ["nRelay"]);
 });
 
-test("two devices for one name is ambiguous", () => {
-  const stale = { ...relay, id: "99", nodeId: "nStale", name: "htz-relay-1.example.ts.net", hostname: "htz-relay" };
-  const [step] = plan([machine("htz-relay")], [relay, stale]);
-  assert.equal(step.kind, "ambiguous");
-});
-
-test("a missing device is reported as missing", () => {
+test("a pinned node ID that is gone, or an unpinned name nobody has, is missing", () => {
   assert.equal(plan([machine("htz-relay")], [lab, stranger])[0].kind, "missing");
+  assert.equal(plan([unpinned("htz-relay")], [lab, stranger])[0].kind, "missing");
+});
+
+test("a pin pointing at a device with another name is a mismatch", () => {
+  const wrong: Machine = { name: "htz-relay", tags: ["tag:service-host"], nodeId: "nStranger" };
+  assert.equal(plan([wrong], [relay, stranger])[0].kind, "mismatch");
 });
 
 test("dry-run reports drift per machine and never writes", async () => {
@@ -143,9 +163,9 @@ test("dry-run reports drift per machine and never writes", async () => {
   assert.equal(relayEvent.outcome, "drift");
   assert.equal(relayEvent.mode, "dry-run");
   assert.equal(relayEvent.deviceId, "nRelay");
+  assert.equal(relayEvent.pinnedNodeId, "nRelay");
   assert.deepEqual(relayEvent.currentTags, []);
   assert.deepEqual(relayEvent.desiredTags, ["tag:service-host"]);
-  assert.equal(relayEvent.matched, 1);
 });
 
 test("apply replaces tags, then a second run writes nothing", async () => {
@@ -165,6 +185,28 @@ test("apply replaces tags, then a second run writes nothing", async () => {
   assert.deepEqual(outcomes(second.events), { "htz-relay": "in-sync", "htz-lab": "in-sync" });
 });
 
+test("an unpinned machine is never written, even in apply mode", async () => {
+  const { api, writes } = fakeApi([{ ...relay }, { ...lab, tags: undefined }]);
+  const { ok, events } = await run([unpinned("htz-relay"), machine("htz-lab")], api, true);
+  assert.equal(ok, true);
+  assert.deepEqual(writes.map((w) => w.id), ["nLab"]);
+  assert.deepEqual(outcomes(events), { "htz-relay": "unpinned", "htz-lab": "applied" });
+  assert.deepEqual(machineEvents(events)[0].candidateNodeIds, ["nRelay"]);
+});
+
+test("a replaced machine: the stale node keeping the name is not written by name", async () => {
+  const { api, writes } = fakeApi([{ ...staleRelay }, { ...newRelay }]);
+  const byName = await run([unpinned("htz-relay")], api, true);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(outcomes(byName.events), { "htz-relay": "unpinned" });
+  // pinning the replacement while it is still called htz-relay-1 fails closed.
+  const pinned: Machine = { name: "htz-relay", tags: ["tag:service-host"], nodeId: "nRelayNew" };
+  const result = await run([pinned], api, true);
+  assert.equal(result.ok, false);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(outcomes(result.events), { "htz-relay": "mismatch" });
+});
+
 test("devices not in machines.json are never written", async () => {
   const { api, writes } = fakeApi([{ ...relay }, { ...stranger }]);
   await run([machine("htz-relay")], api, true);
@@ -173,23 +215,19 @@ test("devices not in machines.json are never written", async () => {
 
 test("a missing device warns but does not fail or block other machines", async () => {
   const { api, writes } = fakeApi([{ ...relay }]);
-  const { ok, events } = await run([machine("htz-relay"), machine("decommissioned")], api, true);
+  const { ok, events } = await run([machine("htz-relay"), unpinned("decommissioned")], api, true);
   assert.equal(ok, true);
   assert.deepEqual(writes.map((w) => w.id), ["nRelay"]);
   assert.deepEqual(outcomes(events), { "htz-relay": "applied", decommissioned: "missing" });
-  const missing = machineEvents(events).find((e) => e.machine === "decommissioned")!;
-  assert.equal(missing.matched, 0);
 });
 
-test("apply writes nothing when any machine is ambiguous", async () => {
-  const stale = { ...relay, id: "99", nodeId: "nStale", name: "htz-relay-1.example.ts.net" };
-  const untaggedLab = { ...lab, tags: undefined };
-  const { api, writes } = fakeApi([relay, stale, untaggedLab]);
-  const { ok, events } = await run([machine("htz-lab"), machine("htz-relay")], api, true);
+test("apply writes nothing when any pin mismatches", async () => {
+  const wrong: Machine = { name: "htz-relay", tags: ["tag:service-host"], nodeId: "nStranger" };
+  const { api, writes } = fakeApi([{ ...relay }, { ...stranger }, { ...lab, tags: undefined }]);
+  const { ok, events } = await run([machine("htz-lab"), wrong], api, true);
   assert.equal(ok, false);
   assert.deepEqual(writes, [], "the valid htz-lab retag is held back too");
-  assert.deepEqual(outcomes(events), { "htz-lab": "drift", "htz-relay": "ambiguous" });
-  assert.equal(machineEvents(events).find((e) => e.machine === "htz-relay")!.matched, 2);
+  assert.deepEqual(outcomes(events), { "htz-lab": "drift", "htz-relay": "mismatch" });
 });
 
 test("a rejected write is reported with the error and fails the run", async () => {
@@ -215,10 +253,43 @@ test("apply fails when a write does not stick", async () => {
   assert.deepEqual(outcomes(events), { "htz-relay": "verify-failed" });
 });
 
+test("verification checks the written node ID, not another device with the name", async () => {
+  // the write is dropped, and a different node shows up with the name and tags.
+  const twin: Device = { ...relay, id: "301", nodeId: "nTwin", tags: ["tag:service-host"] };
+  let reads = 0;
+  const api: TailscaleApi = {
+    async listDevices() {
+      return reads++ === 0 ? [{ ...relay }] : [{ ...relay }, twin];
+    },
+    async setTags() {},
+  };
+  const { ok, events } = await run([machine("htz-relay")], api, true);
+  assert.equal(ok, false);
+  assert.deepEqual(outcomes(events), { "htz-relay": "verify-failed" });
+});
+
+test("a failed verification read still reports every write and fails", async () => {
+  const { api, writes } = fakeApi([{ ...relay }]);
+  let reads = 0;
+  const flaky: TailscaleApi = {
+    ...api,
+    async listDevices() {
+      if (reads++ > 0) throw new Error("HTTP 500: try again");
+      return api.listDevices();
+    },
+  };
+  const { ok, events } = await run([machine("htz-relay")], flaky, true);
+  assert.equal(writes.length, 1);
+  assert.equal(ok, false);
+  assert.deepEqual(outcomes(events), { "htz-relay": "verify-failed" });
+  assert.match(machineEvents(events)[0].error!, /500/);
+  assert.equal(runEvent(events).ok, false);
+});
+
 test("the run event summarises outcomes and duration", async () => {
   const { api } = fakeApi([{ ...relay }, { ...lab }]);
   let t = 1000;
-  const { events } = await run([machine("htz-relay"), machine("htz-lab"), machine("gone")], api, false, () => (t += 5));
+  const { events } = await run([machine("htz-relay"), machine("htz-lab"), unpinned("gone")], api, false, () => (t += 5));
   const summary = runEvent(events);
   assert.equal(summary.mode, "dry-run");
   assert.equal(summary.machines, 3);
@@ -228,9 +299,18 @@ test("the run event summarises outcomes and duration", async () => {
   assert.equal(summary.durationMs, 5);
 });
 
+test("warnings cover missing and unpinned machines only", async () => {
+  const { api } = fakeApi([{ ...relay }, { ...lab }]);
+  const { events } = await run([unpinned("htz-relay"), machine("htz-lab"), unpinned("gone")], api, false);
+  const texts = machineEvents(events).map(warning);
+  assert.match(texts[0]!, /no nodeId.*nRelay/);
+  assert.equal(texts[1], undefined);
+  assert.match(texts[2]!, /not enrolled yet/);
+});
+
 test("every event is JSON-serialisable and self-contained", async () => {
   const { api } = fakeApi([{ ...relay }]);
-  const { events } = await run([machine("htz-relay")], api, false);
+  const { events } = await run([machine("htz-relay"), unpinned("htz-relay")], api, false);
   for (const e of events) assert.deepEqual(JSON.parse(JSON.stringify(e)), e);
 });
 

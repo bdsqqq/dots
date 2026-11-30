@@ -15,44 +15,52 @@ applies them on every push to `main` that touches this directory.
 an auth key tags a node only when it first joins. a node enrolled some other
 way, such as a user login, keeps that user as its owner and never gets the
 `tag` from `machines.json`. the workflow's last step closes that gap for every
-machine in the file. there is no per-machine switch: `machines.json` is the
-source of truth, so a listed machine converges and an unlisted one is untouched.
+machine in the file. there is no on/off switch per machine: `machines.json` is
+the source of truth.
 
 ```json
 "htz-xfs-lab": {
   "tag": "tag:service-host",
   "extraTags": ["tag:exit-client"],
+  "nodeId": "nF9BAFyYSh11CNTRL",
   ...
 }
 ```
 
-`tag` is the machine's tag; `extraTags` (optional) lists any others it should
-carry. the device's tag set is made exactly equal to `tag` plus `extraTags`, so
-a tag a device has but the file doesn't list is removed. declare a tag here
-before relying on a device to keep it. for each machine, the step lists the
-tailnet's devices and looks for one whose hostname or MagicDNS short name equals
-the machine's key:
+- `tag` is the machine's tag; `extraTags` (optional) lists any others it should
+  carry. the device's tag set is made exactly equal to `tag` plus `extraTags`,
+  so a tag a device has but the file doesn't list is removed.
+- `nodeId` names the device. a machine is only ever written through its
+  `nodeId`. the API's `hostname` and MagicDNS name both follow the admin-console
+  machine name, so after a re-enroll the name can still sit on the stale node
+  while the new one is called `<name>-1`; a name cannot safely pick a device.
+  get the ID from `tailscale status --json` (`.Peer[].ID`), or from the
+  `candidateNodeIds` of the machine's `unpinned` event.
 
-- exactly one match with the declared tags: in sync, nothing happens.
-- exactly one match with different tags: drift; the tags are replaced.
-- no match: a warning, not a failure. the machine may not have joined yet, or
-  may be decommissioned; the other machines still converge.
-- several matches (e.g. a stale `htz-relay` next to `htz-relay-1`): the run
-  fails and writes nothing, for any machine, since the right device is unknown.
+per machine, the step reports one outcome:
+
+- `in-sync`: the pinned device has the declared tags. nothing happens.
+- `drift`: it has other tags. apply mode replaces them (`applied`).
+- `unpinned`: no `nodeId` declared. a warning; the machine is never written.
+- `missing`: no device has the pinned ID (or, unpinned, the name). a warning;
+  the other machines still converge. after a re-enroll, update `nodeId`.
+- `mismatch`: the pinned device is not named after the machine. the run fails
+  and writes nothing for any machine.
+- `write-failed`, `verify-failed`: a write was rejected, or the written node
+  did not show its declared tags afterwards (including when that read failed).
+  the run fails; other machines' writes may already have happened.
 
 devices that aren't in `machines.json` are never touched.
 
-the step prints one JSON event per machine (`tailscale.retag.machine`:
-`machine`, `outcome`, `matched`, `deviceName`, `deviceId`, `currentTags`,
-`desiredTags`, `mode`, and `error` when a write failed) and one per run
-(`tailscale.retag.run`: `ok`, `counts` by outcome, `durationMs`). outcomes are
-`in-sync`, `drift` (dry-run), `applied`, `write-failed`, `verify-failed`,
-`missing` and `ambiguous`. filter the workflow log by `outcome` instead of
-reading it.
+the step prints one JSON event per machine on stdout (`tailscale.retag.machine`:
+`machine`, `outcome`, `pinnedNodeId`, `deviceName`, `deviceId`, `currentTags`,
+`desiredTags`, `candidateNodeIds`, `mode`, `error`) and one per run
+(`tailscale.retag.run`: `ok`, `counts` by outcome, `durationMs`). warnings go to
+stderr. filter the log by `outcome` instead of reading it.
 
 ### dry-run by default
 
-the step only emits `drift` events (with `currentTags` and `desiredTags`) unless the repository variable `TS_RETAG_APPLY` is
+the step only reports `drift` unless the repository variable `TS_RETAG_APPLY` is
 `true`. to preview locally with a read-only token:
 
 ```bash
@@ -62,38 +70,39 @@ TS_API_TOKEN=... node --experimental-strip-types tailscale/retag.ts \
 
 tests: `node --experimental-strip-types --test tailscale/retag.test.ts`.
 
+even with `TS_RETAG_APPLY=true`, a run stays in dry-run when `main` has since
+changed `machines.json`, `policy.hujson` or `retag.ts`: the policy it applied
+is no longer the newest, and the newer run will converge instead.
+
 ### enabling apply
 
-apply mode needs two things the repo can't set for itself:
+apply mode needs things the repo can't set for itself. do them in this order:
 
-1. **the `devices:core` write scope.** the workflow's federated identity
+1. **merge with `TS_RETAG_APPLY` unset** and read the events in the workflow
+   run. add a `nodeId` for each `unpinned` machine you want converged.
+2. **tag ownership for every declared tag.** per the
+   [tags docs](https://tailscale.com/kb/1068/tags), a tag requested by an
+   OAuth client must either be exactly the client's own tag set or be owned
+   by one of its tags in `tagOwners`. a retag sends the device's full new tag
+   list, so every tag in `tag` and `extraTags` must be ownable. the identity
+   carries `tag:cf-files-ingress tag:service-host`, and `policy.hujson` lets
+   `tag:service-host` own itself, so that tag can be applied. `tag:exit-client`
+   is owned only by `autogroup:owner`: while `htz-xfs-lab` is in sync it is
+   left alone, but if it ever rejoins from its bootstrap key (which carries
+   only `tag`, never `extraTags`) the run cannot restore `tag:exit-client`
+   and fails with `write-failed`, after other machines were already written.
+   add a `tagOwners` entry letting `tag:service-host` own `tag:exit-client`
+   first, or drop the tag from `extraTags`.
+3. **the `devices:core` write scope.** the workflow's federated identity
    currently has `devices:core:read`, which can list devices but not set tags
    (`POST /api/v2/device/{deviceId}/tags` requires `devices:core`, per the
    [API reference](https://tailscale.com/api)). scopes belong to the
    federated identity that `vars.TS_OAUTH_ID` names and are edited on it in
    the admin console; the token-exchange step logs the scopes a run got.
-2. **tag ownership.** per the
-   [tags docs](https://tailscale.com/kb/1068/tags), a tag requested by an
-   OAuth client must either be exactly the client's own tag set or be owned
-   by one of its tags in `tagOwners`. the identity currently carries
-   `tag:cf-files-ingress tag:service-host`, and `policy.hujson` lets
-   `tag:service-host` own itself, so `tag:service-host` can be applied. any
-   other target tag needs a `tagOwners` entry naming one of the identity's
-   tags. a retag sends the device's full new tag list, so every tag in it must be
-   ownable, and a tag being removed needs no ownership but one being kept does.
-   declare such tags in `extraTags`, and give the identity ownership of them
-   (`tag:exit-client` is owned only by `autogroup:owner` today, so it needs a
-   `tagOwners` entry before `htz-xfs-lab` can keep it).
-
-then, in order:
-
-1. merge with `TS_RETAG_APPLY` unset and read the `drift` events in the
-   workflow run.
-2. add the scope, set `TS_RETAG_APPLY=true`, and re-run the workflow
-   (`workflow_dispatch`). the step re-lists devices afterwards and fails if
-   any applied device is not at its declared tags.
-3. unset `TS_RETAG_APPLY` or drop the scope if you don't want later runs to
-   write.
+4. **set `TS_RETAG_APPLY=true`** and re-run the workflow (`workflow_dispatch`).
+5. unset `TS_RETAG_APPLY` or drop the scope if you don't want later runs to
+   write. keep it unset while retagging or rolling back a machine by hand, or
+   a run can redo or undo a step under you.
 
 ### what a retag changes, and rollback
 
@@ -106,5 +115,5 @@ there is no API or admin-console undo: a tagged device must keep at least one
 tag. to return a device to user ownership, re-authenticate it on the device
 as a user; per the tags docs, authenticating with a user account removes all
 tags, and the docs give `sudo tailscale login --advertise-tags=` as the
-command that clears them. remove the machine from `machines.json` first, or the
-next apply run will tag it again.
+command that clears them. remove the machine's `nodeId` from `machines.json`
+first, or the next apply run will tag it again.
