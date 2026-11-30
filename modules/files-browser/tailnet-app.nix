@@ -14,6 +14,7 @@
   };
 
   cloudflare = {
+    closed = true;
     hostname = "files.igorbedesqui.com";
     audience = "owner";
     connectorTrust = "files";
