@@ -63,6 +63,7 @@ in
     ../../modules/primary-user.nix
     ../../modules/agent-decoy
     ../../modules/nix
+    ../../modules/lnr
     ../../modules/nix/nix-ld.nix
     ../../modules/tailscale
     ../../modules/tailscale/private-ingress.nix
@@ -122,7 +123,6 @@ in
         packages = with pkgs; [
           age
           hcloud
-          inputs.lnr.packages.x86_64-linux.default
           lua-language-server
           nil
           nixfmt

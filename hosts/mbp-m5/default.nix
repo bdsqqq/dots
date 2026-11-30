@@ -15,6 +15,7 @@ in
     ../../modules/primary-user.nix
     ../../modules/agent-decoy
     ../../modules/nix
+    ../../modules/lnr
     ../../modules/nix/nix-ld.nix
     ../../modules/ssh
     ../../modules/ssh/authorized-keys.nix
@@ -175,7 +176,6 @@ in
           ifuse
           rclone
           qpdf
-          inputs.lnr.packages.aarch64-darwin.default
           axiom-cli
           ollama
           lua-language-server
