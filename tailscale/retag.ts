@@ -161,7 +161,8 @@ function event(
       currentTags: [...(device.tags ?? [])].sort(),
     }),
     ...(step.kind === "unpinned" && {
-      candidateNodeIds: step.candidates.map((candidate) => candidate.nodeId ?? candidate.id),
+      // only real node IDs: a legacy `id` copied into machines.json never matches.
+      candidateNodeIds: step.candidates.flatMap((candidate) => candidate.nodeId ?? []),
     }),
     desiredTags: step.machine.tags,
     ...extra,
@@ -258,7 +259,7 @@ export function warning(e: MachineEvent): string | undefined {
       : `${e.machine}: no device has this name; not enrolled yet?`;
   if (e.outcome === "unpinned")
     return `${e.machine}: no nodeId in machines.json, so it is never retagged; ` +
-      `devices with this name: ${e.candidateNodeIds?.join(", ")}`;
+      `node IDs of devices with this name: ${e.candidateNodeIds?.join(", ") || "none reported"}`;
   return undefined;
 }
 

@@ -308,6 +308,16 @@ test("warnings cover missing and unpinned machines only", async () => {
   assert.match(texts[2]!, /not enrolled yet/);
 });
 
+test("candidates list only real node IDs, never the legacy id", async () => {
+  const legacy: Device = { id: "555", name: "htz-relay.example.ts.net", hostname: "htz-relay" };
+  const { api } = fakeApi([legacy]);
+  const { events } = await run([unpinned("htz-relay")], api, false);
+  const [e] = machineEvents(events);
+  assert.equal(e.outcome, "unpinned");
+  assert.deepEqual(e.candidateNodeIds, []);
+  assert.match(warning(e)!, /none reported/);
+});
+
 test("every event is JSON-serialisable and self-contained", async () => {
   const { api } = fakeApi([{ ...relay }]);
   const { events } = await run([machine("htz-relay"), unpinned("htz-relay")], api, false);
