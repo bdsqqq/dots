@@ -12,6 +12,9 @@
         "age17jh6jw9nq0fk9ytkm0jntrsma7wnp4mw0nlze8ftz6rawtkhhscq5pkwd0"
       ],
       "bootstrapGeneration": 1,
+      "extraTags": [
+        "tag:exit-client"
+      ],
       "tag": "tag:service-host"
     }
   },
