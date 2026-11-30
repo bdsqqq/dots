@@ -44,7 +44,9 @@ jobs:
               (.value.bootstrapGeneration |
                 type == "number" and . > 0 and floor == .) and
               (.value.tag | test("^tag:[a-z0-9-]+$")) and
-              ((.value | has("retag") | not) or (.value.retag | type == "boolean"))
+              ((.value | has("extraTags") | not) or
+                (.value.extraTags | type == "array" and
+                  all(.[]; type == "string" and test("^tag:[a-z0-9-]+$"))))
             )
           ' tailscale/machines.json >/dev/null
 
@@ -394,9 +396,10 @@ jobs:
 
       # auth keys tag a node only when it joins, so a node enrolled another way
       # keeps its old owner. this runs after the policy apply so the declared
-      # tags exist. dry-run unless the TS_RETAG_APPLY variable is "true"; see
-      # tailscale/README.md for the scope it needs.
-      - name: Retag opted-in existing devices
+      # tags exist, and converges every machine in machines.json. dry-run unless
+      # the TS_RETAG_APPLY variable is "true"; see tailscale/README.md for the
+      # scope it needs.
+      - name: Converge existing device tags
         env:
           TS_TAILNET: ${{ vars.TS_TAILNET }}
           TS_RETAG_APPLY: ${{ vars.TS_RETAG_APPLY }}
