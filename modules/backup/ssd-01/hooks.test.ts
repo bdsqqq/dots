@@ -51,7 +51,6 @@ test("real local repository admits the runtime password file and rejects wrong p
 function fixture() {
   const kinds = new Map<string, ReturnType<Adapters["kind"]>>([
     [drive.volumeRoot, "directory"], ...drive.paths.map(path => [path, "directory"] as const),
-    [join(drive.volumeRoot, "igor/photos-library-2"), "directory"], [drive.photoExportDb, "file"],
   ]);
   const contents = new Map<string, string>();
   const notifications: string[] = [];
@@ -138,13 +137,13 @@ test("wrong UUID, unmounted path, and mount point mismatch fail before writes or
   }
 });
 
-test("missing sources/export database, unsafe symlinks, and diskutil errors fail loudly", () => {
-  for (const path of [...drive.paths, drive.photoExportDb, drive.volumeRoot]) {
+test("missing sources, unsafe symlinks, and diskutil errors fail loudly", () => {
+  for (const path of [...drive.paths, drive.volumeRoot]) {
     const f = fixture(); f.kinds.delete(path);
     assert.equal(f.run("prepare"), 1); assert.deepEqual(f.writes, []);
     assert.ok(f.calls.every(call => call.executable !== runtime.restic));
   }
-  for (const path of [drive.volumeRoot, ...drive.paths, drive.photoExportDb, drive.canaryPath]) {
+  for (const path of [drive.volumeRoot, ...drive.paths, drive.canaryPath]) {
     const f = fixture(); f.kinds.set(path, "symlink");
     assert.equal(f.run("prepare"), 1); assert.deepEqual(f.writes, []);
   }
@@ -189,6 +188,7 @@ test("unchanged/dry-run success does nothing; invalid snapshot fails without res
 test("native JSON parser rejects known bad identity/path fixtures", () => {
   for (const value of [null, {}, { ...drive, volumeUuid: "bad" }, { ...drive, volumeRoot: "/" },
     { ...drive, canaryPath: "/Volumes/ssd-01/../outside" }, { ...drive, canaryPath: "/Volumes/ssd-01/excluded/canary" },
+    { ...drive, canaryPath: "/Volumes/ssd-01/02_temp/.backup-restore-canary" },
     { ...drive, repository: { ...drive.repository, guid: "bad" } }]) {
     assert.throws(() => parseDrive(value));
   }
