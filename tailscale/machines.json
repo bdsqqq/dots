@@ -7,6 +7,13 @@
       "bootstrapGeneration": 1,
       "tag": "tag:service-host"
     },
+    "htz-relay": {
+      "ageRecipients": [
+        "age14vhzajp8xemrjzqh9gzf6rpy0sckf3sa4vfdf5u60xgrktnfxc0sx85uj6"
+      ],
+      "bootstrapGeneration": 1,
+      "tag": "tag:service-host"
+    },
     "htz-xfs-lab": {
       "ageRecipients": [
         "age17jh6jw9nq0fk9ytkm0jntrsma7wnp4mw0nlze8ftz6rawtkhhscq5pkwd0"
