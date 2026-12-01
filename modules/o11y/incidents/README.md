@@ -4,9 +4,9 @@ axiom's grouped threshold monitors resolve disappearing series. `notifyEveryRun 
 false` does not prevent that resolution/reopening cycle; `alertOnNoData` adds
 availability notifications rather than retaining the previous incident.
 
-this evaluator owns the missing state, not host maintenance. it only queries
-axiom, writes its sqlite ledger, and emits notification events. no ssh, cleanup,
-activation, or restart commands exist in the evaluator.
+this evaluator owns the missing state. it queries axiom and reads readiness
+manifests, writes its sqlite ledger, and emits notification events. no ssh,
+cleanup, activation, or restart commands exist in the evaluator.
 
 ## notification contract
 
@@ -29,6 +29,35 @@ consumes these transition events, not raw metrics. a recovery event carries
 record's action, ids, and timestamp. hosted email remains axiom's existing
 notifier; its match-notification subject can still say “triggered,” while the
 record identifies recovery.
+
+## pause one host for maintenance
+
+on the relay, set `services.axiom-incidents.maintenance`:
+
+```nix
+services.axiom-incidents.maintenance = [{
+  host = "mmn-m4";
+  metricsHost = "mmn-m4.local";
+  reason = "mini offline by operator request";
+}];
+```
+
+names match exactly; set `metricsHost` if metrics and service observations use
+different names. omit `until` for an indefinite pause, or set it to a UTC ISO
+timestamp such as `2026-12-01T18:00:00Z`. the timer checks it at the start of each
+poll. to resume alerting after an indefinite pause, remove the entry and let the
+relay pick up the new configuration. neither step changes axiom monitor or
+notifier routing.
+
+measurement and recovery continue, but no new incident opens and no lifecycle
+notification is sent for the paused host. a pause doesn't close existing
+incidents; missing or stale data still can't qualify as recovery. measured
+closes and queued events stay in sqlite with their original ids and times.
+they wait for delivery until the pause ends, without counting as watchdog
+backlog. already-attempted events are still reconciled by read-only queries;
+an in-flight or already-ingested event cannot be recalled. after the pause,
+conditions that are still bad start their normal opening qualification again;
+incidents that stayed open keep their ids.
 
 ## disk alerts are declared by each host
 
@@ -149,8 +178,8 @@ boundaries, and a live readiness failure has not been proven by offline replays.
 an ingestion timeout can mean “accepted, response lost.” retrying would duplicate
 email. attempts are persisted before submission, then reconciled by event id;
 ambiguous attempts are **not automatically resent**. their incident's recovery
-waits, but other incidents can proceed. unresolved delivery or backlog older than
-fifteen minutes stops healthy heartbeats and trips the independent watchdog.
+waits, but other incidents can proceed. unresolved delivery or backlog for unpaused hosts older than fifteen minutes
+stops healthy heartbeats and trips the independent watchdog.
 operator recovery must choose between assuming delivery and explicitly resending
 with possible duplication. neither choice happens automatically.
 
