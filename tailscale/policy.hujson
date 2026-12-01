@@ -81,7 +81,7 @@
 		{
 			"src": ["mbp-m2", "mbp-m5", "mmn-m4", "lgo-z2e"],
 			"dst": ["mbp-m2", "mbp-m5", "mmn-m4", "lgo-z2e"],
-			"ip":  ["19988"],
+			"ip":  ["tcp:19988"],
 		},
 		// Exit-node use is opt-in without granting personal-device access.
 		{
@@ -125,8 +125,14 @@
 		},
 		{
 			"src": "100.99.140.27",
-			"accept": ["mbp-m2:18817", "mbp-m2:19988", "mbp-m5:19988", "lgo-z2e:19988"],
-			"deny": ["htz-lab:18923", "htz-lab:22", "htz-lab:9000", "mbp-m2:8317", "mbp-m2:22", "mbp-m5:22"],
+			"accept": ["mbp-m2:18817"],
+			"deny": ["htz-lab:18923", "htz-lab:22", "htz-lab:9000", "mbp-m2:8317"],
+		},
+		{
+			"src":    "100.99.140.27",
+			"proto":  "tcp",
+			"accept": ["mbp-m2:19988", "mbp-m5:19988", "lgo-z2e:19988"],
+			"deny":   ["mbp-m2:22", "mbp-m5:22"],
 		},
 		{
 			"src": "tag:cf-ingress",
