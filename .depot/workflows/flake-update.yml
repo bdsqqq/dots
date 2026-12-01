@@ -1,3 +1,6 @@
+# Depot CI Migration
+# Source: .github/workflows/flake-update.yml
+
 name: update flake inputs
 
 on:
@@ -5,9 +8,13 @@ on:
     - cron: '0 9 * * 1'  # mondays 9am UTC
   workflow_dispatch:
 
+permissions:
+  contents: write
+  pull-requests: write
+
 jobs:
   update:
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
