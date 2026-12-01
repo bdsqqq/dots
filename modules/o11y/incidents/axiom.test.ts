@@ -196,6 +196,22 @@ test("accepted-but-response-lost is reconciled after restart without retransmiss
   } finally { store.close(); rmSync(directory, { recursive: true }); }
 });
 
+test("reconciling a late attempt scans from the send time, not the event's original observation", async () => {
+  const store = new IncidentStore(":memory:");
+  try {
+    const open = opening(store, "late", now - 30 * 86_400_000);
+    store.noteAttempt(open.eventId, now - 10_000);
+    const starts: string[] = [];
+    const client = new Axiom({ query: "q", ingest: "i", org: "o" }, async (_url, init) => {
+      starts.push(JSON.parse(init!.body as string).startTime);
+      return Response.json({ status: { isPartial: false }, matches: [{ data: { accepted: 1 } }] });
+    });
+    await deliver(store, client, now);
+    assert.deepEqual(starts, [new Date(now - 10_000 - 60_000).toISOString()]);
+    assert.deepEqual(store.uncertain(), []);
+  } finally { store.close(); }
+});
+
 test("crash-before-send stays uncertain, exposes an overdue queue, and does not block another incident", async () => {
   const store = new IncidentStore(":memory:");
   try {
