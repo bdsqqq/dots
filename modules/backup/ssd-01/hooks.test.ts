@@ -60,7 +60,8 @@ function fixture() {
   const credentialChecks: string[] = [];
   const writes: string[] = [];
   const removals: string[] = [];
-  let diskInfo: unknown = { VolumeUUID: drive.volumeUuid, MountPoint: drive.volumeRoot, Mounted: true };
+  let diskInfo: unknown = { VolumeUUID: drive.volumeUuid, MountPoint: drive.volumeRoot };
+  let plist: string | undefined;
   let restore = "valid";
   let failCommand = "";
   let repo: unknown = { id: drive.repository.guid };
@@ -76,8 +77,12 @@ function fixture() {
     command(executable, args, input, options) {
       calls.push({ executable, args, input, options });
       if (executable === failCommand) throw new Error("mock command failure");
-      if (executable === "/usr/sbin/diskutil") return "mock-plist";
-      if (executable === "/usr/bin/plutil") { assert.equal(input, "mock-plist"); return JSON.stringify(diskInfo); }
+      if (executable === "/usr/sbin/diskutil") return plist ?? "mock-plist";
+      if (executable === "/usr/bin/plutil") {
+        // A captured plist goes through the real converter, as it does in the hook.
+        if (plist !== undefined) return nativeCommand(executable, args, input);
+        assert.equal(input, "mock-plist"); return JSON.stringify(diskInfo);
+      }
       if (executable === runtime.timeout) {
         if (authFailure) throw new Error(authFailure);
         return repoOutput ?? JSON.stringify(repo);
@@ -100,7 +105,8 @@ function fixture() {
   return { kinds, contents, notifications, diagnostics, calls, writes, removals, run, readable, credentialChecks,
     repository(value: unknown) { repo = value; }, authFailure(message: string) { authFailure = message; },
     repositoryOutput(value: string) { repoOutput = value; },
-    disk(info: unknown) { diskInfo = info; }, restore(mode: string) { restore = mode; },
+    disk(info: unknown) { diskInfo = info; }, plist(contents: string) { plist = contents; },
+    restore(mode: string) { restore = mode; },
     fail(executable: string) { failCommand = executable; } };
 }
 
@@ -124,9 +130,9 @@ test("absence filter rejects known negative error fixtures", () => {
 
 test("wrong UUID, unmounted path, and mount point mismatch fail before writes or remote access", () => {
   for (const info of [
-    { VolumeUUID: "WRONG", MountPoint: drive.volumeRoot, Mounted: true },
-    { VolumeUUID: drive.volumeUuid, MountPoint: "/", Mounted: true },
-    { VolumeUUID: drive.volumeUuid, MountPoint: drive.volumeRoot, Mounted: false },
+    { VolumeUUID: "WRONG", MountPoint: drive.volumeRoot },
+    { VolumeUUID: drive.volumeUuid, MountPoint: "/" },
+    { VolumeUUID: drive.volumeUuid, MountPoint: "" },
     {}, null,
   ]) {
     const f = fixture(); f.disk(info);
@@ -134,6 +140,34 @@ test("wrong UUID, unmounted path, and mount point mismatch fail before writes or
     assert.equal(f.run("error", "snapshot start hook: fatal mount identity failure"), 0);
     assert.deepEqual(f.notifications, ["error"]); assert.deepEqual(f.writes, []);
     assert.ok(f.calls.every(call => call.executable !== runtime.restic));
+  }
+});
+
+// fixtures/*.plist are unedited `diskutil info -plist` output from macOS 27.3:
+// "mounted" is ssd-01 itself, "unmounted" is the unmounted EFI partition of the same disk.
+test("captured diskutil output: the mounted drive is admitted, unmounted and foreign volumes are not", {
+  skip: process.platform !== "darwin" && "plutil is macOS-only",
+}, () => {
+  const capture = (name: string) => readFileSync(new URL(`./fixtures/diskutil-info-${name}.plist`, import.meta.url), "utf8");
+  const mounted = capture("mounted"), unmounted = capture("unmounted");
+  const admitted = fixture(); admitted.plist(mounted);
+  assert.equal(admitted.run("prepare"), 0, admitted.diagnostics.join("\n"));
+  assert.deepEqual(admitted.writes, [drive.canaryPath]);
+
+  const json = JSON.parse(nativeCommand("/usr/bin/plutil", ["-convert", "json", "-o", "-", "-"], unmounted));
+  assert.equal(json.MountPoint, "", "an unmounted volume reports an empty mount point, not a Mounted flag");
+  for (const rejected of [
+    unmounted,
+    // The drive's own UUID in that unmounted shape, then a foreign volume on its mount point.
+    mounted.replace(`<string>${drive.volumeRoot}</string>`, "<string></string>"),
+    mounted.replace(drive.volumeUuid, json.VolumeUUID),
+  ]) {
+    assert.notEqual(rejected, mounted);
+    const f = fixture(); f.plist(rejected);
+    assert.equal(f.run("prepare"), 1);
+    assert.match(f.diagnostics.join(""), /mount identity does not match/);
+    assert.deepEqual(f.writes, []);
+    assert.ok(f.calls.every(call => call.executable !== runtime.timeout));
   }
 });
 
