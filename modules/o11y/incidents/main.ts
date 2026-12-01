@@ -6,7 +6,37 @@ import { deliver } from "./delivery.ts";
 import { IncidentStore } from "./state.ts";
 import { createEventLogger, safeErrorCode, type EventContext } from "../../service-events/events.ts";
 
-type RuntimeConfiguration = Configuration & { database: string };
+type MaintenanceEntry = { host: string; metricsHost?: string; reason: string; until?: string };
+type RuntimeConfiguration = Configuration & { database: string; maintenance?: MaintenanceEntry[] };
+const hostname = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function maintenanceHosts(entries: unknown, now: number): ReadonlySet<string> {
+  const active = new Set<string>();
+  if (entries === undefined) return active; // older installed wrappers omit the field
+  if (!Array.isArray(entries)) throw new Error("invalid maintenance: expected an array");
+  const configured = new Set<string>();
+  for (const [index, entry] of entries.entries()) {
+    const invalid = new Error(`invalid maintenance entry ${index + 1}`);
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)
+      || Object.keys(entry).some(key => !["host", "metricsHost", "reason", "until"].includes(key))
+      || typeof entry.reason !== "string" || !entry.reason.trim()) throw invalid;
+    const names = entry.metricsHost === undefined ? [entry.host] : [entry.host, entry.metricsHost];
+    let end = Infinity;
+    if (entry.until !== undefined) {
+      if (typeof entry.until !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(entry.until)) throw invalid;
+      end = Date.parse(entry.until);
+      const canonical = entry.until.length === 20 ? `${entry.until.slice(0, -1)}.000Z` : entry.until;
+      if (!Number.isFinite(end) || new Date(end).toISOString() !== canonical) throw invalid;
+    }
+    for (const name of new Set(names)) {
+      if (typeof name !== "string" || name.length > 253 || name !== name.trim() || !hostname.test(name) || configured.has(name)) throw invalid;
+      configured.add(name);
+      if (now < end) active.add(name);
+    }
+  }
+  return active;
+}
+
 const defaultEvents = createEventLogger("host-incidents");
 
 export async function main(
@@ -21,8 +51,9 @@ export async function main(
   const context: EventContext = {};
   try {
     if (!["probe", "init", "poll"].includes(command)) throw new Error("expected probe, init, or poll");
-    const transport = client ?? new Axiom(credentials());
     const now = Date.now();
+    const pausedHosts = maintenanceHosts(config.maintenance, now);
+    const transport = client ?? new Axiom(credentials());
     const snapshot = await observations(transport, config, now);
     context.observationCount = snapshot.observations.length;
     context.queryErrorCount = snapshot.errors.length;
@@ -42,14 +73,15 @@ export async function main(
         // Preserve the operator's explicit handoff report, not just a count in the log.
         // duration-qualified levels (most disk levels) must earn their open by
         // polling; adopting them now would skip the Open page entirely.
-        const adopted = snapshot.observations.filter(observation => observation.status === "bad" && observation.qualifyAfterMs === undefined);
+        const adopted = snapshot.observations.filter(observation => !pausedHosts.has(observation.host)
+          && observation.status === "bad" && observation.qualifyAfterMs === undefined);
         for (const observation of adopted) store.seedOpen(observation);
         console.log(JSON.stringify({ operation: "host-incidents.initialize", observedAt: new Date(now).toISOString(), adopted }));
         operation.finish("succeeded", { ...context, changedCount: adopted.length });
         return;
       }
       const transitions = snapshot.observations.flatMap(observation => {
-        const event = store.observe(observation);
+        const event = store.observe(observation, { suppressOpen: pausedHosts.has(observation.host) });
         return event ? [event] : [];
       });
       // disk conditions come from host declarations; one no host declares any
@@ -61,8 +93,8 @@ export async function main(
         if (event) transitions.push(event);
       }
       // Delivery timestamps must reflect submission time, not the start of potentially slow queries.
-      const delivery = await deliver(store, transport, Date.now(), Date.now);
-      const healthy = snapshot.errors.length === 0 && delivery.errors === 0 && !store.overdue(Date.now());
+      const delivery = await deliver(store, transport, Date.now(), Date.now, pausedHosts);
+      const healthy = snapshot.errors.length === 0 && delivery.errors === 0 && !store.overdue(Date.now(), pausedHosts);
       Object.assign(context, {
         transitionCount: transitions.length, deliveryErrorCount: delivery.errors,
         uncertainCount: delivery.uncertain, changedCount: delivery.sent,

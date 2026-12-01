@@ -128,7 +128,7 @@ export class IncidentStore {
     );
   }
 
-  observe(observation: Observation): Transition | null {
+  observe(observation: Observation, { suppressOpen = false } = {}): Transition | null {
     return this.transaction(() => {
       if (observation.qualifyAfterMs !== undefined && (!Number.isSafeInteger(observation.qualifyAfterMs) || observation.qualifyAfterMs < 0)) throw new Error("invalid observation qualification");
       const openAfterMs = Math.max(this.options.openAfterMs, observation.qualifyAfterMs ?? 0);
@@ -152,7 +152,10 @@ export class IncidentStore {
         state.openAt = state.openSampleAt = state.recoverAt = state.recoverSampleAt = null;
       } else if (status === "bad") {
         state.recoverAt = state.recoverSampleAt = null;
-        if (state.incidentId === null) {
+        if (suppressOpen) {
+          // Time in maintenance must not qualify an Open after the pause ends.
+          state.openAt = state.openSampleAt = null;
+        } else if (state.incidentId === null) {
           if (previous && observedAt - previous.lastObservedAt > this.options.maxHealthyGapMs) {
             state.openAt = state.openSampleAt = null;
           }
@@ -273,8 +276,11 @@ export class IncidentStore {
     return Math.max(0, Math.min(3 - count(now - 60_000), 200 - count(now - 86_400_000)));
   }
 
-  overdue(now: number): boolean {
-    return !!this.db.prepare("SELECT 1 FROM outbox WHERE delivery != 'sent' AND coalesce(attemptedAt, json_extract(payload, '$.observedAt')) < ? LIMIT 1").get(now - 900_000);
+  overdue(now: number, pausedHosts: ReadonlySet<string> = new Set()): boolean {
+    const overdue = this.db.prepare(`SELECT json_extract(payload, '$.host') AS host FROM outbox
+      WHERE delivery != 'sent' AND coalesce(attemptedAt, json_extract(payload, '$.observedAt')) < ?`);
+    for (const { host } of overdue.iterate(now - 900_000)) if (!pausedHosts.has(host as string)) return true;
+    return false;
   }
 
   close(): void { this.db.close(); }
