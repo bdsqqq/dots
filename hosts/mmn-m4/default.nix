@@ -28,6 +28,7 @@ in
     ../../modules/shell
     ../../modules/ssh/client.nix
     ../../modules/ssh/authorized-keys.nix
+    ../../modules/ssh/host-keys.nix
     ../../modules/btop
     ../../modules/homebrew/environment.nix
     ../../modules/depot
@@ -51,6 +52,7 @@ in
     ../../modules/weather
     ../../modules/remindctl
     ../../modules/agent-desktop
+    ../../modules/browse
     ../../modules/node-pnpm
     ../../modules/pi
     ../../modules/app-pins

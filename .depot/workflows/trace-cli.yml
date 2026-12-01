@@ -4,7 +4,7 @@ on:
 
 jobs:
   trace-cli:
-    runs-on: depot-ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:

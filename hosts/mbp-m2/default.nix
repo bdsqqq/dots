@@ -17,6 +17,7 @@ in
     ../../modules/primary-user.nix
     ../../modules/agent-decoy
     ../../modules/nix
+    ../../modules/lnr
     ../../modules/nix/nix-ld.nix
     ../../modules/ssh
     ../../modules/ssh/authorized-keys.nix
@@ -63,6 +64,7 @@ in
     ../../modules/weather
     ../../modules/remindctl
     ../../modules/agent-desktop
+    ../../modules/browse
     ../../modules/company-money
     ../../modules/node-pnpm
     ../../modules/mise
@@ -106,6 +108,13 @@ in
   # other hosts keep the pi extension's decrypt-on-demand fallback.
   my.mymind.credential.required = true;
   my.annasArchive.enable = true;
+  # the wrapper pins account and client, so plain `gog ...` works without flags.
+  # secrets.yaml is encrypted to the key mbp-m2 shares with the user.
+  my.gog = {
+    enable = true;
+    account = "igorbedesqui@gmail.com";
+    client = "amp-gcloud-cli";
+  };
   my.depot = {
     organizationId = "jh98292fq5";
     credential.required = true;
@@ -193,7 +202,6 @@ in
           ifuse
           rclone
           qpdf
-          inputs.lnr.packages.aarch64-darwin.default
           axiom-cli
           hcloud
           opentofu
@@ -317,7 +325,7 @@ in
     access.tailnet = "owner";
   };
   # self-updating apps record their own updates into tracked pins.
-  my.appPins.apps = [ "rex" "helium" "t3-code" "tailscale" "claude" "codex" ];
+  my.appPins.apps = [ "rex" "helium" "obs" "t3-code" "tailscale" "claude" "codex" ];
   # Helium ships with Sparkle checks off; update it like the other pinned apps.
   system.defaults.CustomUserPreferences."net.imput.helium" = {
     SUEnableAutomaticChecks = true;
