@@ -11,6 +11,7 @@ let
     # older evaluator only reads `mounts`. newer ones prefer `disks`.
     mounts = lib.mapAttrs (_: host: builtins.attrNames host.mounts) disks;
     inherit (cfg) externalExpectations;
+    maintenance = map (lib.filterAttrs (_: value: value != null)) cfg.maintenance;
     rulesPath = "${source}/../monitors.json";
     database = "/var/lib/axiom-incidents/incidents.sqlite";
   });
@@ -26,6 +27,22 @@ in
 {
   options.services.axiom-incidents = {
     enable = lib.mkEnableOption "persistent, measured-recovery host incident notifications";
+    maintenance = lib.mkOption {
+      default = [ ];
+      description = "Pause incident opens and notification delivery for the named hosts without stopping measurement.";
+      type = lib.types.listOf (lib.types.submodule {
+        options = {
+          host = lib.mkOption { type = lib.types.str; };
+          metricsHost = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
+          reason = lib.mkOption { type = lib.types.str; };
+          until = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "Optional UTC ISO timestamp. Null keeps maintenance active until the entry is removed.";
+          };
+        };
+      });
+    };
     externalExpectations = lib.mkOption {
       default = [ ];
       description = "Opt-in readiness and upgrade expectations for explicitly monitored always-on hosts.";
