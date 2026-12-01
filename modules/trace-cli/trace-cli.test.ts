@@ -72,7 +72,7 @@ test("failed relay degrades but keeps the local spans", async () => {
 
 test("pull maps rows into the same store, and failure is a resolved failure", () => {
   const h = harness();
-  const rows: AxiomRow[] = [{ trace_id: "t9", span_id: "s1", name: "db", _time: "2026-11-26T00:00:00Z", duration: 5e6, "status.code": "ERROR" }];
+  const rows: AxiomRow[] = [{ trace_id: "t9", span_id: "s1", name: "db", _time: "2026-11-26T00:00:00Z", duration_ns: 5e6, "status.code": "ERROR" }];
   assert.deepEqual(pull({ ...h, query: () => rows }, "traces", "1h"), { status: "pulled", spanCount: 1 });
   assert.equal(load(h.store)[0]!.status, "error");
   const bad = pull({ ...h, query: () => { throw new Error("PRIVATE_CANARY"); } }, "traces", "1h");
@@ -239,4 +239,30 @@ test("run does not block: two commands overlap", async () => {
   await Promise.all([run(deps, "a", ["x"], {}), run(deps, "b", ["x"], {})]);
   assert.ok(Date.now() - t0 < 550, "ran serially"); // serial would take >= 600ms
   assert.equal(load(h.store).length, 2);
+});
+
+// captured from a live Axiom OTel traces dataset (axiom query --format json) on 2026-12-01:
+// NDJSON, duration_ns derived with tolong(duration), missing parent is null.
+const realAxiom = [
+  '{"_time":"2026-12-01T21:54:39.697927936Z","attributes.custom":{"seq":7},"duration_ns":120000000,"name":"e2e.root","parent_span_id":null,"service.name":"trace-cli-e2e","span_id":"a1a1a1a1a1a1a1a1","status.code":"OK","trace_id":"a21d000189078476296ef99135aa93d6"}',
+  '{"_time":"2026-12-01T21:54:39.707927936Z","attributes.custom":{"cache.hit":true,"label":"ok"},"duration_ns":50000000,"name":"e2e.child","parent_span_id":"a1a1a1a1a1a1a1a1","service.name":"trace-cli-e2e","span_id":"b2b2b2b2b2b2b2b2","status.code":"ERROR","trace_id":"a21d000189078476296ef99135aa93d6"}',
+].join("\n") + "\n";
+
+test("pull imports real Axiom rows into a renderable trace", () => {
+  const h = harness();
+  const r = pull({ ...h, query: () => parseAxiomRows(realAxiom) }, "t", "1h");
+  assert.deepEqual(r, { status: "pulled", spanCount: 2 });
+  const out = tree(load(h.store), "a21d0001");
+  assert.match(out, /^e2e\.root 120\.00ms \[trace-cli-e2e\] seq=7\n {2}e2e\.child 50\.00ms ERROR/);
+});
+
+test("pull fails instead of silently dropping rows it cannot read", () => {
+  const h = harness();
+  // Axiom's raw `duration` is a string like "120ms", which is what pull used to assume was a number
+  const stringDuration = parseAxiomRows(realAxiom.replaceAll("duration_ns\":120000000", "duration\":\"120ms\""));
+  const r = pull({ ...h, query: () => stringDuration }, "t", "1h");
+  assert.deepEqual(r, { status: "failed", reasonCode: "ROWS_REJECTED" });
+  assert.equal(load(h.store).length, 0, "nothing stored from a partial import");
+  assert.equal(h.emitted.at(-1)!.outcome, "failed");
+  assert.equal(h.emitted.at(-1)!.context.missingCount, 1);
 });

@@ -71,7 +71,8 @@ export interface AxiomRow {
   name: string;
   "service.name"?: string;
   _time: string;
-  duration?: number | string;
+  /** nanoseconds: `pull` derives it with tolong(duration), because Axiom's own `duration` is a string like "120ms". */
+  duration_ns?: number | string;
   "status.code"?: string;
   "attributes.custom"?: Span["attributes"];
 }
@@ -117,7 +118,7 @@ export function rowsToSpans(rows: AxiomRow[]): Span[] {
       name: x.name,
       service: x["service.name"],
       startNs,
-      endNs: startNs + Number(x.duration ?? 0),
+      endNs: startNs + Number(x.duration_ns ?? NaN),
       status: x["status.code"] === "ERROR" ? "error" : "unset",
       attributes: x["attributes.custom"] ?? {},
     };
@@ -131,14 +132,23 @@ export interface PullDeps {
   query: (apl: string) => AxiomRow[];
 }
 
-export type PullResult = { status: "pulled"; spanCount: number } | { status: "failed"; reasonCode: "QUERY_FAILED" };
+export type PullResult =
+  | { status: "pulled"; spanCount: number }
+  | { status: "failed"; reasonCode: "QUERY_FAILED" | "ROWS_REJECTED" };
 
 export function pull(deps: PullDeps, dataset: string, since: string): PullResult {
   const op = deps.events.begin("pull.axiom", "background");
-  // field names follow axiom's otel trace schema; unverified against a live dataset.
-  const apl = `['${dataset}'] | where _time > ago(${since}) | project trace_id, span_id, parent_span_id, name, ['service.name'], _time, duration, ['status.code'], ['attributes.custom']`;
+  // field names verified against a live OTel traces dataset (2026-12-01): `duration` is a
+  // string such as "120ms", so nanoseconds come from tolong(duration).
+  const apl = `['${dataset}'] | where _time > ago(${since}) | extend duration_ns = tolong(duration) | project trace_id, span_id, parent_span_id, name, ['service.name'], _time, duration_ns, ['status.code'], ['attributes.custom']`;
   try {
-    const spans = rowsToSpans(deps.query(apl));
+    const rows = deps.query(apl);
+    const spans = rowsToSpans(rows);
+    if (spans.length !== rows.length) {
+      // dropping rows silently would report a smaller trace as a complete import.
+      op.finish("failed", { reasonCode: "ROWS_REJECTED", itemCount: spans.length, missingCount: rows.length - spans.length });
+      return { status: "failed", reasonCode: "ROWS_REJECTED" };
+    }
     append(deps.store, spans);
     op.finish("succeeded", { itemCount: spans.length });
     return { status: "pulled", spanCount: spans.length };
