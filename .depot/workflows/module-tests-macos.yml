@@ -1,8 +1,14 @@
+# Depot CI Migration
+# Source: .github/workflows/module-tests.yml
+#
+# macOS leg of module tests plus every aarch64-darwin flake check. depot-macos-* labels
+# are undocumented; the stock `macos-latest` label silently runs on LINUX under Depot, so
+# never use it here. the first step asserts the sandbox is really darwin/arm64.
+
 name: module tests (macOS)
 
-# the linux leg runs on Depot CI (.depot/workflows/module-tests.yml); Depot CI has no
-# macOS sandboxes, so the macOS leg stays here. .github/module-tests picks up new
-# test files by default.
+# the linux leg is module-tests.yml. .github/module-tests picks up new test files by
+# default.
 on:
   pull_request:
   push:
@@ -18,8 +24,13 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-latest
+    runs-on: depot-macos-latest
     steps:
+      - name: assert macOS arm64 sandbox
+        run: |
+          uname -srm && sw_vers
+          [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -43,7 +54,7 @@ jobs:
 
       - run: node --experimental-strip-types .github/module-tests/module-tests.ts
 
-      # repo-checks (Depot CI) builds the linux flake checks; every darwin check builds
+      # repo-checks builds the linux flake checks; every darwin check builds
       # here, since several modules (html-stuff, backups) run on macs too.
       - name: build darwin flake checks
         run: |
