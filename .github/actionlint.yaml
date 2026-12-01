@@ -4,3 +4,4 @@ self-hosted-runner:
   labels:
     - depot-ubuntu-24.04
     - depot-ubuntu-24.04-arm
+    - depot-macos-latest
