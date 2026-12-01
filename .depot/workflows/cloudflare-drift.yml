@@ -1,0 +1,97 @@
+# Depot CI Migration
+# Source: .github/workflows/cloudflare.yml (schedule leg)
+#
+# daily plan-only drift check; never applies. the apply workflow is cloudflare.yml.
+
+name: detect Cloudflare drift
+
+on:
+  schedule:
+    - cron: "23 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-control-plane
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    runs-on: depot-ubuntu-24.04
+    defaults:
+      run:
+        working-directory: cloudflare
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: 7c1219e69201df160c85fc5e030efe36
+      CLOUDFLARE_ZONE_ID: f6f9ce4af454779e269f70c8e1e8d158
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_owner_email: ${{ secrets.CLOUDFLARE_OWNER_EMAIL }}
+      TF_VAR_state_passphrase: ${{ secrets.TOFU_STATE_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.12.3
+          tofu_wrapper: false
+
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Install secret tooling
+        run: nix profile install nixpkgs#sops nixpkgs#jq
+
+      - name: Initialize OpenTofu
+        run: ./tofu-with-secrets init
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Require committed encrypted state
+        run: |
+          test -s terraform.tfstate
+
+      - name: Plan
+        id: plan
+        run: |
+          set +e
+          ./tofu-with-secrets plan -detailed-exitcode -out=cloudflare.tfplan
+          status=$?
+          set -e
+
+          case "${status}" in
+            0) echo "changes=false" >> "${GITHUB_OUTPUT}" ;;
+            2) echo "changes=true" >> "${GITHUB_OUTPUT}" ;;
+            *) exit "${status}" ;;
+          esac
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Reject destructive plans
+        run: |
+          set -euo pipefail
+          destructive="$(
+            ./tofu-with-secrets show -json cloudflare.tfplan |
+              jq -ce '[
+                .resource_changes[]? |
+                select(.change.actions | index("delete")) |
+                .address
+              ]'
+          )"
+          if [[ "${destructive}" != "[]" ]]; then
+            echo "Refusing a plan that deletes or replaces Cloudflare resources:" >&2
+            jq -r '.[]' <<< "${destructive}" >&2
+            exit 1
+          fi
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Report drift
+        if: steps.plan.outputs.changes == 'true'
+        run: |
+          echo "Cloudflare differs from the committed declaration." >&2
+          exit 1
