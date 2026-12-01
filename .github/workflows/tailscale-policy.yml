@@ -8,6 +8,7 @@ on:
       - tailscale/capabilities.json
       - tailscale/machines.json
       - tailscale/policy.hujson
+      - tailscale/retag.ts
       - tailscale/services.json
       - tailscale/secrets/connectors/*.yaml
       - tailscale/secrets/machines/*.yaml
@@ -42,7 +43,12 @@ jobs:
                 all(.[]; test("^age1[0-9a-z]+$"))) and
               (.value.bootstrapGeneration |
                 type == "number" and . > 0 and floor == .) and
-              (.value.tag | test("^tag:[a-z0-9-]+$"))
+              (.value.tag | test("^tag:[a-z0-9-]+$")) and
+              ((.value | has("extraTags") | not) or
+                (.value.extraTags | type == "array" and
+                  all(.[]; type == "string" and test("^tag:[a-z0-9-]+$")))) and
+              ((.value | has("nodeId") | not) or
+                (.value.nodeId | type == "string" and length > 0))
             )
           ' tailscale/machines.json >/dev/null
 
@@ -385,3 +391,40 @@ jobs:
           git commit -m "chore(tailscale): provision machine bootstrap keys [skip ci]"
           git pull --rebase origin main
           git push origin HEAD:main
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      # auth keys tag a node only when it joins, so a node enrolled another way
+      # keeps its old owner. this runs after the policy apply so the declared
+      # tags exist, and converges every machine in machines.json. dry-run unless
+      # the TS_RETAG_APPLY variable is "true"; see tailscale/README.md for the
+      # scope it needs.
+      - name: Converge existing device tags
+        env:
+          TS_TAILNET: ${{ vars.TS_TAILNET }}
+          TS_RETAG_APPLY: ${{ vars.TS_RETAG_APPLY }}
+        run: |
+          set -euo pipefail
+          mode=()
+          if [[ "${TS_RETAG_APPLY}" == "true" ]]; then
+            # the stale-revision check ran before the policy apply. a newer
+            # push since then may have changed or removed a machine, so only
+            # write when main still declares exactly what this job checked out.
+            # the job's own key-provisioning commits touch only secrets.
+            git fetch --quiet origin main
+            if ! git diff --quiet "${GITHUB_SHA}" FETCH_HEAD -- \
+              tailscale/machines.json tailscale/policy.hujson tailscale/retag.ts
+            then
+              echo "::warning title=tailscale retag::main changed the tag declarations since ${GITHUB_SHA}; staying in dry-run. re-run this workflow if the newer commit's run does not apply." >&2
+            else
+              mode=(--apply)
+            fi
+          fi
+          git show "${GITHUB_SHA}:tailscale/machines.json" > "${RUNNER_TEMP}/machines.json"
+          git show "${GITHUB_SHA}:tailscale/retag.ts" > "${RUNNER_TEMP}/retag.ts"
+          node --experimental-strip-types "${RUNNER_TEMP}/retag.ts" \
+            --machines "${RUNNER_TEMP}/machines.json" \
+            --tailnet "${TS_TAILNET}" \
+            "${mode[@]}"
