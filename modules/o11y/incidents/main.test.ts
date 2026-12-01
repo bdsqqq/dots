@@ -236,6 +236,22 @@ test("invalid maintenance fails before measuring or initializing", async () => {
   }
 });
 
+test("maintenance accepts fractional-second UTC expiries and rejects calendar-invalid ones", async () => {
+  const client = new Axiom({ query: "q", ingest: "i", org: "o" }, async url =>
+    Response.json(String(url).includes("/ingest") ? { ingested: 1, failed: 0 } : { series: [] }));
+  const directory = await mkdtemp(join(tmpdir(), "incident-until-"));
+  try {
+    const rulesPath = join(directory, "rules.json");
+    await writeFile(rulesPath, "[]");
+    for (const until of ["2099-12-01T18:00:00.1Z", "2099-12-01T18:00:00Z", "2099-12-01T18:00:00.123Z"]) {
+      const database = join(directory, `${until.length}-${Math.random()}.sqlite`);
+      new IncidentStore(database).close();
+      await main("poll", { disks: {}, rulesPath, database, maintenance: [{ ...miniMaintenance[0], until }] }, client, silent);
+    }
+    await assert.rejects(main("poll", { disks: {}, rulesPath, database: join(directory, "x.sqlite"), maintenance: [{ ...miniMaintenance[0], until: "2099-02-30T12:00:00.1Z" }] }, client, silent), /invalid maintenance/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test("a mounts-only config never retires a disk incident, since it can't express every declared level", async () => {
   const directory = await mkdtemp(join(tmpdir(), "incident-no-retire-"));
   try {

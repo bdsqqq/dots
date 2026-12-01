@@ -259,6 +259,11 @@ export class IncidentStore {
     if (result.changes !== 1) throw new Error("event is missing or already attempted");
   }
 
+  attemptedAt(eventId: string): number | undefined {
+    const row = this.db.prepare("SELECT attemptedAt FROM outbox WHERE eventId = ?").get(eventId);
+    return typeof row?.attemptedAt === "number" ? row.attemptedAt : undefined;
+  }
+
   acknowledge(eventId: string): void {
     this.db.prepare("UPDATE outbox SET delivery = 'sent' WHERE eventId = ? AND delivery = 'uncertain'").run(eventId);
   }

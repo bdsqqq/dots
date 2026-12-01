@@ -24,7 +24,7 @@ type Row = Record<string, unknown>;
 type RecordValue = Record<string, unknown>;
 const symbol = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const record = (value: unknown): RecordValue | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : undefined;
-function timestamp(value: unknown): number {
+export function timestamp(value: unknown): number {
   // Deliberately reject JS's lenient date forms and numeric-string coercion.
   if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value)) return NaN;
   const at = Date.parse(value);

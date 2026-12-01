@@ -2,7 +2,7 @@ import type { IncidentStore, Transition } from "./state.ts";
 import { notification } from "./axiom.ts";
 
 type Transport = {
-  accepted(event: Transition, now: number): Promise<boolean>;
+  accepted(event: Transition, now: number, since?: number): Promise<boolean>;
   ingest(event: Record<string, unknown>): Promise<void>;
 };
 
@@ -21,7 +21,8 @@ export async function deliver(
   for (const event of store.uncertain().slice(0, 3)) {
     store.noteReconcile(event.eventId, clock());
     try {
-      if (await transport.accepted(event, clock())) store.acknowledge(event.eventId);
+      // the transport record is stamped at send time, not at observation time.
+      if (await transport.accepted(event, clock(), store.attemptedAt(event.eventId))) store.acknowledge(event.eventId);
     } catch { if (!pausedHosts.has(event.host)) errors++; }
   }
   const blocked = new Set(store.uncertain().map(event => event.incidentId));
