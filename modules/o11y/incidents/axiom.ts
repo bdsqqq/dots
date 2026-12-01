@@ -110,10 +110,10 @@ export class Axiom {
     const result = await this.post(`${API}/datasets/papertrail/ingest`, [event], true);
     if (result.ingested !== 1 || result.failed !== 0) throw new Error("event ingest was not fully accepted");
   }
-  async accepted(event: Transition, now: number): Promise<boolean> {
+  async accepted(event: Transition, now: number, since = event.observedAt): Promise<boolean> {
     const id = event.eventId;
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("invalid event identifier");
-    const rows = await this.rows(`| where source == 'host-incidents' and eventId == '${id}' | summarize accepted = count() | project accepted`, event.observedAt - MINUTE, now);
+    const rows = await this.rows(`| where source == 'host-incidents' and eventId == '${id}' | summarize accepted = count() | project accepted`, since - MINUTE, now);
     if (rows.length !== 1 || typeof rows[0].accepted !== "number") throw new Error("invalid reconciliation result");
     return rows[0].accepted > 0;
   }
