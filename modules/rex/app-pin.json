@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "app": "rex",
   "version": "0.1.0",
-  "build": "2231",
+  "build": "2233",
   "darwin": {
     "arm64": {
-      "url": "https://blob.superlogical.com/public/rex-app/snapshot-arm64/Rex-0.1.0-2231.dmg",
-      "sha256": "d907ca98ff3229517b6c7c8670e8b3812948c3833edc9c81d240a69029d9f392",
+      "url": "https://blob.superlogical.com/public/rex-app/snapshot-arm64/Rex-0.1.0-2233.dmg",
+      "sha256": "ae091b26a595959f1b8f77b40318e70ec39504c84b045fa1920dcdd6fdbe2fa4",
       "format": "dmg"
     }
   },
