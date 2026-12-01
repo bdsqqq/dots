@@ -1,0 +1,264 @@
+# Depot CI Migration
+# Source: .github/workflows/cloudflare.yml
+#
+# runs on push to main, daily, and manual dispatch. everything except the daily schedule
+# applies, so never leave this enabled in two CI systems at once.
+
+name: sync Cloudflare control plane
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cloudflare/**.tf"
+      - "cloudflare/apps.auto.tfvars.json"
+      - "cloudflare/.terraform.lock.hcl"
+      - "cloudflare/secrets.yaml"
+      - "cloudflare/tofu-with-secrets"
+      - ".sops.yaml"
+      - ".depot/workflows/cloudflare.yml"
+  schedule:
+    - cron: "23 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cloudflare-control-plane
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    runs-on: depot-ubuntu-24.04
+    defaults:
+      run:
+        working-directory: cloudflare
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: 7c1219e69201df160c85fc5e030efe36
+      CLOUDFLARE_ZONE_ID: f6f9ce4af454779e269f70c8e1e8d158
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      TF_VAR_owner_email: ${{ secrets.CLOUDFLARE_OWNER_EMAIL }}
+      TF_VAR_state_passphrase: ${{ secrets.TOFU_STATE_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.12.3
+          tofu_wrapper: false
+
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Install secret tooling
+        run: nix profile install nixpkgs#sops nixpkgs#jq
+
+      - name: Create ephemeral tunnel bootstrap secrets
+        if: github.event_name != 'schedule'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          tunnel_secrets='{}'
+          while read -r app; do
+            if [[ -s "cloudflare/secrets/${app}.yaml" ]]; then
+              continue
+            fi
+
+            secret="$(openssl rand -base64 32)"
+            echo "::add-mask::${secret}"
+            tunnel_secrets="$(
+              jq -c \
+                --arg app "${app}" \
+                --arg secret "${secret}" \
+                '. + {($app): $secret}' \
+                <<< "${tunnel_secrets}"
+            )"
+          done < <(jq -r '.apps | keys[]' cloudflare/apps.auto.tfvars.json)
+          echo "TF_VAR_tunnel_secrets=${tunnel_secrets}" >> "${GITHUB_ENV}"
+
+      - name: Reject stale revisions
+        if: github.event_name != 'schedule'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          current="$(
+            git ls-remote https://github.com/bdsqqq/dots.git refs/heads/main |
+              cut -f1
+          )"
+          if [[ "${GITHUB_SHA}" != "${current}" ]]; then
+            echo "Refusing to apply stale Cloudflare config ${GITHUB_SHA}; main is ${current}."
+            exit 1
+          fi
+
+      - name: Initialize OpenTofu
+        run: ./tofu-with-secrets init
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Require committed encrypted state
+        run: |
+          test -s terraform.tfstate
+
+      - name: Adopt existing DNS records
+        if: github.event_name != 'schedule'
+        run: |
+          set -euo pipefail
+          while IFS=$'\t' read -r app hostname; do
+            address="cloudflare_dns_record.app[\"${app}\"]"
+            if ./tofu-with-secrets state show "${address}" >/dev/null 2>&1; then
+              continue
+            fi
+
+            records="$(
+              curl --fail-with-body --silent --show-error --get \
+                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+                --data-urlencode "name=${hostname}" \
+                "https://api.cloudflare.com/client/v4/zones/${CLOUDFLARE_ZONE_ID}/dns_records"
+            )"
+            count="$(jq -er '.result | length' <<< "${records}")"
+            if [[ "${count}" == 0 ]]; then
+              continue
+            fi
+            if [[ "${count}" != 1 ]]; then
+              echo "Refusing to adopt ${count} DNS records for ${hostname}." >&2
+              exit 1
+            fi
+
+            record_id="$(jq -er '.result[0].id' <<< "${records}")"
+            ./tofu-with-secrets import "${address}" "${CLOUDFLARE_ZONE_ID}/${record_id}"
+          done < <(jq -r '.apps | to_entries[] | [.key, .value.cloudflare.hostname] | @tsv' apps.auto.tfvars.json)
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Plan
+        id: plan
+        run: |
+          set +e
+          ./tofu-with-secrets plan -detailed-exitcode -out=cloudflare.tfplan
+          status=$?
+          set -e
+
+          case "${status}" in
+            0) echo "changes=false" >> "${GITHUB_OUTPUT}" ;;
+            2) echo "changes=true" >> "${GITHUB_OUTPUT}" ;;
+            *) exit "${status}" ;;
+          esac
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Reject destructive plans
+        run: |
+          set -euo pipefail
+          destructive="$(
+            ./tofu-with-secrets show -json cloudflare.tfplan |
+              jq -ce '[
+                .resource_changes[]? |
+                select(.change.actions | index("delete")) |
+                .address
+              ]'
+          )"
+          if [[ "${destructive}" != "[]" ]]; then
+            echo "Refusing a plan that deletes or replaces Cloudflare resources:" >&2
+            jq -r '.[]' <<< "${destructive}" >&2
+            exit 1
+          fi
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Report drift
+        if: github.event_name == 'schedule' && steps.plan.outputs.changes == 'true'
+        run: |
+          echo "Cloudflare differs from the committed declaration." >&2
+          exit 1
+
+      - name: Apply
+        if: github.event_name != 'schedule' && steps.plan.outputs.changes == 'true'
+        run: ./tofu-with-secrets apply cloudflare.tfplan
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Require convergence
+        if: github.event_name != 'schedule'
+        run: ./tofu-with-secrets plan -detailed-exitcode
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Report connector identifiers
+        if: github.event_name != 'schedule'
+        run: ./tofu-with-secrets output
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Write applied runtime bindings
+        if: github.event_name != 'schedule'
+        run: ./tofu-with-secrets output -json runtime_bindings > runtime-bindings.json
+        env:
+          SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
+
+      - name: Remove transient plans
+        if: always()
+        run: rm -f -- cloudflare.tfplan cloudflare.tfplan.json
+
+      - name: Encrypt new tunnel credentials
+        if: github.event_name != 'schedule'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          encrypt_credential() {
+            local app="$1"
+            local tunnel_secret="$2"
+            local secret="cloudflare/secrets/${app}.yaml"
+            if [[ -s "${secret}" || -z "${tunnel_secret}" ]]; then
+              return
+            fi
+
+            local tunnel_id credential encrypted
+            tunnel_id="$(jq -er --arg app "${app}" '.[$app].tunnelId' cloudflare/runtime-bindings.json)"
+            credential="$(
+              jq -cn \
+                --arg account "${CLOUDFLARE_ACCOUNT_ID}" \
+                --arg id "${tunnel_id}" \
+                --arg tunnel_secret "${tunnel_secret}" \
+                '{
+                  AccountTag: $account,
+                  TunnelID: $id,
+                  TunnelSecret: $tunnel_secret,
+                  Endpoint: ""
+                }'
+            )"
+            encrypted="$(mktemp)"
+            jq -n --arg credential "${credential}" '{credential: $credential}' |
+              nix shell nixpkgs#sops --command sops encrypt \
+                --filename-override "${secret}" \
+                --input-type json \
+                --output-type yaml \
+                /dev/stdin \
+                > "${encrypted}"
+            install -m 0600 "${encrypted}" "${secret}"
+            rm "${encrypted}"
+          }
+
+          while IFS=$'\t' read -r app tunnel_secret; do
+            encrypt_credential "${app}" "${tunnel_secret}"
+          done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<< "${TF_VAR_tunnel_secrets:-{}}")
+
+      - name: Commit encrypted state and applied bindings
+        if: github.event_name != 'schedule'
+        working-directory: .
+        run: |
+          set -euo pipefail
+          git add \
+            cloudflare/runtime-bindings.json \
+            cloudflare/terraform.tfstate
+          git add cloudflare/secrets/*.yaml
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git commit -m "chore(cloudflare): update encrypted state [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main
