@@ -1,8 +1,9 @@
 # Depot CI Migration
 # Source: .github/workflows/cloudflare.yml
 #
-# runs on push to main, daily, and manual dispatch. everything except the daily schedule
-# applies, so never leave this enabled in two CI systems at once.
+# push to main and manual dispatch apply. the daily drift check is cloudflare-drift.yml; the
+# two are separate files so no step depends on how Depot spells github.event_name for cron
+# runs. never leave this enabled in two CI systems at once.
 
 name: sync Cloudflare control plane
 
@@ -17,8 +18,6 @@ on:
       - "cloudflare/tofu-with-secrets"
       - ".sops.yaml"
       - ".depot/workflows/cloudflare.yml"
-  schedule:
-    - cron: "23 10 * * *"
   workflow_dispatch:
 
 permissions:
@@ -56,7 +55,6 @@ jobs:
         run: nix profile install nixpkgs#sops nixpkgs#jq
 
       - name: Create ephemeral tunnel bootstrap secrets
-        if: github.event_name != 'schedule'
         working-directory: .
         run: |
           set -euo pipefail
@@ -79,7 +77,6 @@ jobs:
           echo "TF_VAR_tunnel_secrets=${tunnel_secrets}" >> "${GITHUB_ENV}"
 
       - name: Reject stale revisions
-        if: github.event_name != 'schedule'
         working-directory: .
         run: |
           set -euo pipefail
@@ -102,7 +99,6 @@ jobs:
           test -s terraform.tfstate
 
       - name: Adopt existing DNS records
-        if: github.event_name != 'schedule'
         run: |
           set -euo pipefail
           while IFS=$'\t' read -r app hostname; do
@@ -167,32 +163,23 @@ jobs:
         env:
           SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
 
-      - name: Report drift
-        if: github.event_name == 'schedule' && steps.plan.outputs.changes == 'true'
-        run: |
-          echo "Cloudflare differs from the committed declaration." >&2
-          exit 1
-
       - name: Apply
-        if: github.event_name != 'schedule' && steps.plan.outputs.changes == 'true'
+        if: steps.plan.outputs.changes == 'true'
         run: ./tofu-with-secrets apply cloudflare.tfplan
         env:
           SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
 
       - name: Require convergence
-        if: github.event_name != 'schedule'
         run: ./tofu-with-secrets plan -detailed-exitcode
         env:
           SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
 
       - name: Report connector identifiers
-        if: github.event_name != 'schedule'
         run: ./tofu-with-secrets output
         env:
           SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
 
       - name: Write applied runtime bindings
-        if: github.event_name != 'schedule'
         run: ./tofu-with-secrets output -json runtime_bindings > runtime-bindings.json
         env:
           SOPS_AGE_KEY: ${{ secrets.CLOUDFLARE_SOPS_AGE_KEY }}
@@ -202,7 +189,6 @@ jobs:
         run: rm -f -- cloudflare.tfplan cloudflare.tfplan.json
 
       - name: Encrypt new tunnel credentials
-        if: github.event_name != 'schedule'
         working-directory: .
         run: |
           set -euo pipefail
@@ -245,7 +231,6 @@ jobs:
           done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<< "${TF_VAR_tunnel_secrets:-{}}")
 
       - name: Commit encrypted state and applied bindings
-        if: github.event_name != 'schedule'
         working-directory: .
         run: |
           set -euo pipefail
