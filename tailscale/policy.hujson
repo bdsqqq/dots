@@ -143,9 +143,15 @@
 			"accept": ["1.1.1.1:443", "[2606:4700:4700::1111]:443"],
 			"deny":   ["mbp-m2:22", "svc:files:443"],
 		},
+		// Service hosts reach owner devices only for manifests and sync.
 		{
-			"src":  "tag:service-host",
-			"deny": ["1.1.1.1:443", "[2606:4700:4700::1111]:443"],
+			"src":    "tag:service-host",
+			"accept": ["mbp-m2:5252", "mbp-m2:22000"],
+			"deny":   ["1.1.1.1:443", "[2606:4700:4700::1111]:443", "mbp-m2:22"],
+		},
+		{
+			"src":    "htz-relay",
+			"accept": ["mmn-m4:8317"],
 		},
 		{
 			"src":    "tag:cf-ingress",
