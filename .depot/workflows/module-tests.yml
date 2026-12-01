@@ -1,9 +1,7 @@
 # Depot CI Migration
 # Source: .github/workflows/module-tests.yml
 #
-# Linux leg only: Depot CI has no macOS sandboxes, so the macOS leg and the darwin flake
-# checks stay in .github/workflows/module-tests.yml. Do not add a macOS label here; it
-# would silently run on Linux.
+# Linux leg only: the macOS leg and the darwin flake checks are module-tests-macos.yml.
 
 name: module tests (linux)
 
