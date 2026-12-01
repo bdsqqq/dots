@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Axiom, credentials, isDiskKind, observations, type Configuration } from "./axiom.ts";
 import { deliver } from "./delivery.ts";
+import { timestamp } from "./external.ts";
 import { IncidentStore } from "./state.ts";
 import { createEventLogger, safeErrorCode, type EventContext } from "../../service-events/events.ts";
 
@@ -23,10 +24,8 @@ function maintenanceHosts(entries: unknown, now: number): ReadonlySet<string> {
     const names = entry.metricsHost === undefined ? [entry.host] : [entry.host, entry.metricsHost];
     let end = Infinity;
     if (entry.until !== undefined) {
-      if (typeof entry.until !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(entry.until)) throw invalid;
-      end = Date.parse(entry.until);
-      const canonical = entry.until.length === 20 ? `${entry.until.slice(0, -1)}.000Z` : entry.until;
-      if (!Number.isFinite(end) || new Date(end).toISOString() !== canonical) throw invalid;
+      end = timestamp(entry.until);
+      if (!Number.isFinite(end)) throw invalid;
     }
     for (const name of new Set(names)) {
       if (typeof name !== "string" || name.length > 253 || name !== name.trim() || !hostname.test(name) || configured.has(name)) throw invalid;
