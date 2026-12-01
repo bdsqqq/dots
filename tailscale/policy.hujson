@@ -13,7 +13,9 @@
 	},
 	"hosts": {
 		"mbp-m2": "100.87.59.1",
+		"mbp-m5": "100.92.11.81",
 		"mmn-m4": "100.99.140.27",
+		"lgo-z2e": "100.104.236.95",
 		"htz-lab": "100.98.252.85",
 		"htz-xfs-lab": "100.124.47.127",
 		"htz-relay": "100.67.59.10",
@@ -74,6 +76,13 @@
 			"dst": ["mbp-m2", "mmn-m4"],
 			"ip":  ["18817"],
 		},
+		// Graphical hosts i own can reach each other's browse relay. owner devices
+		// already can; this names the set so the tagged mini is included.
+		{
+			"src": ["mbp-m2", "mbp-m5", "mmn-m4", "lgo-z2e"],
+			"dst": ["mbp-m2", "mbp-m5", "mmn-m4", "lgo-z2e"],
+			"ip":  ["tcp:19988"],
+		},
 		// Exit-node use is opt-in without granting personal-device access.
 		{
 			"src": ["tag:exit-client"],
@@ -112,12 +121,18 @@
 		{
 			"src": "100.98.252.85",
 			"accept": ["mmn-m4:8317"],
-			"deny": ["mmn-m4:22", "mmn-m4:18318"],
+			"deny": ["mmn-m4:22", "mmn-m4:18318", "mbp-m2:19988", "mmn-m4:19988"],
 		},
 		{
 			"src": "100.99.140.27",
 			"accept": ["mbp-m2:18817"],
 			"deny": ["htz-lab:18923", "htz-lab:22", "htz-lab:9000", "mbp-m2:8317"],
+		},
+		{
+			"src":    "100.99.140.27",
+			"proto":  "tcp",
+			"accept": ["mbp-m2:19988", "mbp-m5:19988", "lgo-z2e:19988"],
+			"deny":   ["mbp-m2:22", "mbp-m5:22"],
 		},
 		{
 			"src": "tag:cf-ingress",
