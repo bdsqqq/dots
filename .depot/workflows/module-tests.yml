@@ -23,6 +23,11 @@ permissions:
 jobs:
   test:
     runs-on: depot-ubuntu-24.04
+    env:
+      TRACE_CLI_STORE: /tmp/trace-cli-spans.jsonl
+      TRACE_CLI_RUNNER: depot-linux
+    outputs:
+      spans: ${{ steps.spans.outputs.spans }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,19 +45,40 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       # agents, gog and cli-proxy-api tests load the pi SDK from modules/pi.
-      # spans for the slow steps go to the Axiom build-traces dataset (modules/trace-cli). The token is
-      # ingest-only and is stripped from the timed command's environment; a run without the secret
-      # (a fork, a missing secret) just doesn't export.
       - run: node --experimental-strip-types modules/trace-cli/trace-cli.ts run pnpm-install -- pnpm --dir modules/pi install --frozen-lockfile --ignore-scripts
-        env:
-          AXIOM_TRACES_TOKEN: ${{ secrets.AXIOM_BUILD_TRACES_TOKEN }}
-          AXIOM_TRACES_DATASET: build-traces
-          TRACE_CLI_RUNNER: depot-linux
 
       - run: node --experimental-strip-types --test .github/module-tests/module-tests.test.ts
 
       - run: node --experimental-strip-types modules/trace-cli/trace-cli.ts run module-tests -- node --experimental-strip-types .github/module-tests/module-tests.ts
+
+      # the recorded spans leave this job as plain data; the export job validates them before anything is sent.
+      - name: publish recorded spans
+        id: spans
+        if: ${{ always() }}
+        run: |
+          if [ -f "$TRACE_CLI_STORE" ]; then printf 'spans=%s\n' "$(base64 < "$TRACE_CLI_STORE" | tr -d '\n')" >> "$GITHUB_OUTPUT"; else echo 'spans=' >> "$GITHUB_OUTPUT"; fi
+
+  # The only job that holds the Axiom ingest token. The steps above run repo and PR code with no credentials: they
+  # record spans locally and publish them as the `spans` output, which is untrusted input here (trace-cli
+  # export-spans validates and caps it). It runs on main only (the Depot secret is scoped to main as well), and
+  # nothing in it executes anything but trace-cli from the checked-out main commit. Export is best-effort.
+  export-spans:
+    needs: test
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: depot-ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: export spans to build-traces
+        continue-on-error: true
+        run: printf '%s' "$SPANS" | node --experimental-strip-types modules/trace-cli/trace-cli.ts export-spans
         env:
+          SPANS: ${{ needs.test.outputs.spans }}
           AXIOM_TRACES_TOKEN: ${{ secrets.AXIOM_BUILD_TRACES_TOKEN }}
           AXIOM_TRACES_DATASET: build-traces
-          TRACE_CLI_RUNNER: depot-linux
