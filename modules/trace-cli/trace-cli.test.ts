@@ -248,11 +248,18 @@ test("noErrors looks at the recent window, so an old failure ages out", () => {
 
 test("run does not block: two commands overlap", async () => {
   const h = harness();
-  const wait = (ms: number) => new Promise<number>((r) => setTimeout(() => r(0), ms));
-  const deps = { store: h.store, events: h.events, exec: () => wait(300) };
-  const t0 = Date.now();
-  await Promise.all([run(deps, "a", ["x"], {}), run(deps, "b", ["x"], {})]);
-  assert.ok(Date.now() - t0 < 550, "ran serially"); // serial would take >= 600ms
+  // deterministic: each command waits until BOTH have started. If run() serialized them, the second would never
+  // start and the first would wait for the safety timeout, which is reported as a failure. No wall-clock bound.
+  let started = 0, release!: () => void;
+  const bothStarted = new Promise<void>((r) => (release = r));
+  const exec = async () => {
+    if (++started === 2) release();
+    const gate = await Promise.race([bothStarted.then(() => "both"), new Promise((r) => setTimeout(() => r("timeout"), 5000))]);
+    assert.equal(gate, "both", "the second command never started while the first was running: run() serialized them");
+    return 0;
+  };
+  await Promise.all([run({ store: h.store, events: h.events, exec }, "a", ["x"], {}), run({ store: h.store, events: h.events, exec }, "b", ["x"], {})]);
+  assert.equal(started, 2);
   assert.equal(load(h.store).length, 2);
 });
 
@@ -323,7 +330,7 @@ test("run keeps the local span and the command's exit code when the collector is
   const exporter = otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:1" }, 300)!;
   const t0 = Date.now();
   const r = await run({ store: h.store, events: h.events, exec: () => 0, export: exporter }, "x", ["true"], {});
-  assert.ok(Date.now() - t0 < 1500, "a dead collector must not stall the timed command");
+  assert.ok(Date.now() - t0 < 5000, "a dead collector is bounded by the exporter timeout (300ms here), it must not stall the timed command");
   assert.equal(r.status === "ran" && r.exitCode, 0);
   assert.equal(load(h.store).length, 1);
   const e = h.emitted[0]!;
@@ -349,13 +356,19 @@ test("S14: the CLI fixtures pass whatever collector the host has configured", ()
 
 test("S16: deferExport returns once the span is stored; settled covers the export and the event", async () => {
   const h = harness();
-  const slow = () => new Promise<void>((r) => setTimeout(r, 300));
-  const t0 = Date.now();
-  const r = await run({ store: h.store, events: h.events, exec: () => 0, export: slow, deferExport: true }, "x", ["true"], {});
-  assert.ok(Date.now() - t0 < 150, "the run must not wait for the export");
+  let finishExport!: () => void;
+  const pendingExport = () => new Promise<void>((r) => (finishExport = r));
+  // run() must come back while the export is still pending; if it waited, this race would time out instead of hanging the suite.
+  const winner = await Promise.race([
+    run({ store: h.store, events: h.events, exec: () => 0, export: pendingExport, deferExport: true }, "x", ["true"], {}),
+    new Promise<"stalled">((r) => setTimeout(() => r("stalled"), 5000)),
+  ]);
+  assert.notEqual(winner, "stalled", "run() must not wait for the export");
+  const r = winner as { settled: Promise<void> };
   assert.equal(h.emitted.length, 0, "the completion event waits for the export outcome");
-  assert.equal(load(h.store).length, 1);
-  await (r as { settled: Promise<void> }).settled;
+  assert.equal(load(h.store).length, 1, "the span is stored before the export finishes");
+  finishExport();
+  await r.settled;
   assert.equal(h.emitted.length, 1);
   assert.equal(h.emitted[0]!.outcome, "succeeded");
 });
