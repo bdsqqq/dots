@@ -159,7 +159,10 @@ function prepare(drive: Drive, canary: string, runtime: Runtime, adapters: Adapt
   if (adapters.kind(drive.volumeRoot) !== "directory") throw new Error("SSD mount path is not a directory");
   const plist = adapters.command("/usr/sbin/diskutil", ["info", "-plist", drive.volumeRoot]);
   const info: unknown = JSON.parse(adapters.command("/usr/bin/plutil", ["-convert", "json", "-o", "-", "-"], plist));
-  if (!object(info) || info.VolumeUUID !== drive.volumeUuid || info.MountPoint !== drive.volumeRoot || info.Mounted !== true) {
+  // The plist has no `Mounted` key (that is only a line of the text output).
+  // MountPoint proves the mount: an unmounted volume reports "", and diskutil
+  // fails outright for a path that is not a mount point.
+  if (!object(info) || info.VolumeUUID !== drive.volumeUuid || info.MountPoint !== drive.volumeRoot) {
     throw new Error("SSD mount identity does not match the expected UUID and mount point");
   }
   for (const path of drive.paths) {
