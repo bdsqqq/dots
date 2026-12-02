@@ -6,7 +6,7 @@
  * argv, events, notifications or exit codes.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 /** menu item title -> key string, e.g. { "Go to Folder…": "@o" } (@ ⌘, $ ⇧, ~ ⌥, ^ ⌃). */
@@ -17,14 +17,16 @@ export interface Deps {
   readLive(domain: string): Shortcuts;
   /** replace only NSUserKeyEquivalents in the domain; an empty map removes the key. */
   writeLive(domain: string, value: Shortcuts): void;
-  /** null when the file does not exist; throws on unreadable json. */
+  /** null only when the file does not exist; throws `invalid-file` on anything that is not json. */
   readFile(path: string): Shortcuts | null;
   writeFile(path: string, value: Shortcuts): void;
+  /** run `fn` while holding an exclusive lock named by `path`; throws `busy` if it cannot be taken. */
+  lock<T>(path: string, fn: () => T): T;
 }
 
 export type Input = {
   domain: string;
-  /** the tracked, hand-editable file. */
+  /** the tracked, hand-editable file. it must exist: `{}` clears every shortcut, absence is an error. */
   file: string;
   /** last state both sides agreed on. local to one machine, never tracked. */
   baseline: string;
@@ -41,43 +43,55 @@ export type Plan = {
   conflicts: string[];
   itemCount: number;
   next: { live: Shortcuts; file: Shortcuts; baseline: Shortcuts };
+  /** what was read, so a writer can tell whether either side moved before it wrote. */
+  seen: { live: Shortcuts; file: Shortcuts };
 };
-export type SyncResult = Omit<Plan, "next"> & { status: "unchanged" | "synced" | "conflict-resolved" };
+export type SyncResult = Omit<Plan, "next" | "seen"> & { status: "unchanged" | "synced" | "conflict-resolved" };
 
 export class ShortcutError extends Error {
-  code: "invalid-file" | "invalid-live" | "write-failed";
+  code: "invalid-file" | "invalid-live" | "write-failed" | "busy";
   constructor(code: ShortcutError["code"], message: string) { super(message); this.code = code; }
 }
+
+// a lone surrogate, which argv and xml would silently turn into U+FFFD (String.isWellFormed needs a newer tsconfig lib).
+const wellFormed = (t: string) => !/\p{Surrogate}/u.test(t);
+
+/** titles like `__proto__` and `constructor` are ordinary data here, so every map has no prototype. */
+const dict = (src: Shortcuts = {}): Shortcuts => Object.assign(Object.create(null), src);
 
 function validate(value: unknown, code: ShortcutError["code"]): Shortcuts {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new ShortcutError(code, "not an object");
   for (const [title, keys] of Object.entries(value)) {
     if (!title || typeof keys !== "string" || !keys) throw new ShortcutError(code, `bad entry for "${title}"`);
+    // a lone surrogate cannot survive argv or xml, so it would silently become another title.
+    if (!wellFormed(title) || !wellFormed(keys)) throw new ShortcutError(code, "ill-formed unicode");
   }
-  return value as Shortcuts;
+  return dict(value as Shortcuts);
 }
-const sorted = (s: Shortcuts): Shortcuts => Object.fromEntries(Object.entries(s).sort(([a], [b]) => a.localeCompare(b)));
+const sorted = (s: Shortcuts): Shortcuts => Object.assign(Object.create(null), Object.fromEntries(Object.entries(s).sort(([a], [b]) => a.localeCompare(b))));
 const same = (a: Shortcuts, b: Shortcuts) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+const has = (s: Shortcuts, t: string) => Object.hasOwn(s, t);
 
 /** read both sides and decide, per key, who changed it. writes nothing. */
 export function plan(deps: Deps, input: Input): Plan {
   const live = validate(deps.readLive(input.domain), "invalid-live");
-  // an invalid file fails here, before anything is written to either side.
-  const file = validate(deps.readFile(input.file) ?? {}, "invalid-file");
-  let baseline: Shortcuts = {}, baselineState: Plan["baseline"] = "missing";
+  // an invalid or missing file fails here, before anything is written to either side.
+  const read = deps.readFile(input.file);
+  if (read === null) throw new ShortcutError("invalid-file", "the shortcuts file does not exist");
+  const file = validate(read, "invalid-file");
+  let baseline = dict(), baselineState: Plan["baseline"] = "missing";
   try {
-    const read = deps.readFile(input.baseline);
-    if (read) { baseline = validate(read, "invalid-file"); baselineState = "present"; }
+    const b = deps.readFile(input.baseline);
+    if (b) { baseline = validate(b, "invalid-file"); baselineState = "present"; }
   } catch { baselineState = "unreadable"; }
 
   const out: Plan = { baseline: baselineState, toLive: [], toFile: [], conflicts: [], itemCount: 0,
-    next: { live: { ...live }, file: { ...file }, baseline: {} } };
-
+    next: { live: dict(live), file: dict(file), baseline: dict() }, seen: { live: dict(live), file: dict(file) } };
   const set = (side: Shortcuts, title: string, value: string | undefined) => {
     if (value === undefined) delete side[title]; else side[title] = value;
   };
   for (const title of new Set([...Object.keys(live), ...Object.keys(file), ...Object.keys(baseline)])) {
-    const [l, f, b] = [live[title], file[title], baseline[title]];
+    const [l, f, b] = [live, file, baseline].map(s => (has(s, title) ? s[title] : undefined));
     if (l !== f) {
       if (l === b) { out.toLive.push(title); set(out.next.live, title, f); }
       else if (f === b) { out.toFile.push(title); set(out.next.file, title, l); }
@@ -91,13 +105,26 @@ export function plan(deps: Deps, input: Input): Plan {
 }
 
 /**
- * bring both sides and the baseline to the same state. live is written first: if that fails,
- * nothing else changed and the next run re-plans from the same inputs. running it again after a
- * partial failure is safe because each step converges on the same agreed state.
+ * bring both sides and the baseline to the same state. one run at a time per baseline: a second
+ * caller waits, so it can never write a plan made from a state the first has already replaced.
+ * live is written first: if that fails nothing else changed. if either side moved between the
+ * read and the write (an edit in System Settings, or in an editor), the plan is made again.
  */
 export function sync(deps: Deps, input: Input): SyncResult {
-  const p = plan(deps, input);
-  const { next, ...summary } = p;
+  return deps.lock(`${input.baseline}.lock`, () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const p = plan(deps, input);
+      const moved = !same(p.seen.live, validate(deps.readLive(input.domain), "invalid-live"))
+        || !same(p.seen.file, validate(deps.readFile(input.file) ?? {}, "invalid-file"));
+      if (moved) continue;
+      return commit(deps, input, p);
+    }
+    throw new ShortcutError("busy", "shortcuts kept changing while syncing");
+  });
+}
+
+function commit(deps: Deps, input: Input, p: Plan): SyncResult {
+  const { next, seen: _seen, ...summary } = p;
   if (p.toLive.length) {
     try { deps.writeLive(input.domain, sorted(next.live)); } catch { throw new ShortcutError("write-failed", "could not write the live shortcuts"); }
   }
@@ -113,6 +140,9 @@ export function sync(deps: Deps, input: Input): SyncResult {
   return { ...summary, status };
 }
 
+const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
+
 export const nativeDeps: Deps = {
   readLive(domain) {
     const xml = execFileSync("defaults", ["export", domain, "-"], { encoding: "utf8" });
@@ -125,7 +155,9 @@ export const nativeDeps: Deps = {
   writeLive(domain, value) {
     const entries = Object.entries(value);
     if (!entries.length) {
-      spawnSync("defaults", ["delete", domain, "NSUserKeyEquivalents"]); // absent already is fine
+      const r = spawnSync("defaults", ["delete", domain, "NSUserKeyEquivalents"]);
+      // a failed delete is fine only if the key really is gone; never report a clear that did not happen.
+      if (r.status !== 0 && Object.keys(this.readLive(domain)).length) throw new Error("defaults delete failed");
       return;
     }
     // an xml plist, not `-dict k v`: defaults parses values like "@[" or "@{" as old-style plist syntax and rejects them.
@@ -137,7 +169,11 @@ export const nativeDeps: Deps = {
     let text: string;
     try { text = readFileSync(path, "utf8"); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return null; throw e; }
-    try { return JSON.parse(text); } catch { throw new ShortcutError("invalid-file", "unreadable json"); }
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { throw new ShortcutError("invalid-file", "unreadable json"); }
+    // JSON `null` is not "no file": returning it would read as absence and clear everything.
+    if (parsed === null) throw new ShortcutError("invalid-file", "json null");
+    return parsed as Shortcuts;
   },
   writeFile(path, value) {
     // temp + rename: a reader never sees a half-written file.
@@ -145,5 +181,23 @@ export const nativeDeps: Deps = {
     const tmp = `${path}.tmp`;
     writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
     renameSync(tmp, path);
+  },
+  lock(path, fn) {
+    mkdirSync(dirname(path), { recursive: true });
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      try { mkdirSync(path); writeFileSync(`${path}/pid`, String(process.pid)); break; }
+      catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        // a holder that died (or never wrote its pid and is long gone) must not block forever.
+        let stale = false;
+        try { stale = !alive(Number(readFileSync(`${path}/pid`, "utf8"))); }
+        catch { stale = Date.now() - statSync(path).mtimeMs > 5_000 && !readdirSync(path).includes("pid"); }
+        if (stale) { rmSync(path, { recursive: true, force: true }); continue; }
+        if (Date.now() > deadline) throw new ShortcutError("busy", "another sync is running");
+        sleep(100);
+      }
+    }
+    try { return fn(); } finally { rmSync(path, { recursive: true, force: true }); }
   },
 };

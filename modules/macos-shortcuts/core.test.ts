@@ -167,15 +167,16 @@ test("a failed live write leaves the file, the baseline and the next run intact"
     readLive: () => live,
     writeLive: (_d, v) => { if (failWrites) throw new Error("boom"); live = v; },
     readFile: p => files.get(p) ?? null,
+    lock: (_p, fn) => fn(),
     writeFile: (p, v) => void files.set(p, v),
   };
   const input = { domain: "d", file: "f", baseline: "b" };
   assert.throws(() => sync(deps, input), (e: unknown) => e instanceof ShortcutError && e.code === "write-failed");
-  assert.deepEqual(files.get("f"), { A: "@a", B: "@b" });
-  assert.deepEqual(files.get("b"), { A: "@a" });
+  assert.deepEqual({ ...files.get("f") }, { A: "@a", B: "@b" });
+  assert.deepEqual({ ...files.get("b") }, { A: "@a" });
   failWrites = false;
   assert.equal(sync(deps, input).status, "synced");
-  assert.deepEqual([live, files.get("b")], [{ A: "@a", B: "@b" }, { A: "@a", B: "@b" }]);
+  assert.deepEqual([{ ...live }, { ...files.get("b") }], [{ A: "@a", B: "@b" }, { A: "@a", B: "@b" }]);
 });
 
 test("running sync twice is a no-op the second time, whatever the first did", onMac, () => {
@@ -261,7 +262,7 @@ test("cli parsing: baseline defaults outside the repo; bad flags are usage error
   for (const bad of [[], ["capture", "--file", "x"], ["sync"], ["sync", "--file"], ["sync", "--file", "x", "--nope", "1"]]) {
     assert.throws(() => parse(bad), /usage|needs/, bad.join(" "));
   }
-  assert.equal(message({ toFile: [], toLive: [], conflicts: [] }), undefined);
+  assert.equal(message({ toFile: [], toLive: [], conflicts: [], baseline: "present" }), undefined);
 });
 
 test("awkward titles and keys survive a round trip through real defaults", onMac, () => {
@@ -277,4 +278,116 @@ test("awkward titles and keys survive a round trip through real defaults", onMac
     assert.deepEqual(f.live(), { ...awkward, Extra: "@~e" });
     assert.equal(sync(nativeDeps, f.input).status, "unchanged");
   } finally { f.done(); }
+});
+
+test("S1: a missing or null tracked file is an error that changes nothing; {} is the way to clear", onMac, () => {
+  const f = fixture();
+  try {
+    f.setFile(keys); sync(nativeDeps, f.input);
+    for (const bad of ["null", "false", "0", '"x"']) {
+      f.setFile(bad);
+      assert.throws(() => sync(nativeDeps, f.input), (e: unknown) => e instanceof ShortcutError && e.code === "invalid-file", bad);
+      assert.deepEqual(f.live(), keys);
+    }
+    execFileSync("rm", ["-f", f.input.file]);
+    assert.throws(() => sync(nativeDeps, f.input), (e: unknown) => e instanceof ShortcutError && e.code === "invalid-file");
+    assert.deepEqual([f.live(), f.base()], [keys, keys]);
+    f.setFile({});
+    assert.equal(sync(nativeDeps, f.input).status, "synced");
+    assert.deepEqual(f.live(), {});
+  } finally { f.done(); }
+});
+
+test("S2: overlapping syncs cannot erase an edit another run saved", onMac, () => {
+  const f = fixture();
+  try {
+    f.setFile(keys); sync(nativeDeps, f.input);
+    // a second caller arrives while the first holds the lock and is about to write.
+    let nested: unknown;
+    const racing: Deps = { ...nativeDeps, writeLive: (d, v) => {
+      try { sync({ ...nativeDeps, lock: (_p, fn) => fn() }, f.input); } catch (e) { nested = e; }
+      nativeDeps.writeLive(d, v);
+    } };
+    f.setFile({ ...keys, Mine: "@~m" });
+    sync(racing, f.input);
+    assert.equal(nested, undefined);
+    assert.deepEqual([f.live(), f.file(), f.base()].map(s => s.Mine), ["@~m", "@~m", "@~m"]);
+    // and the real lock really excludes a second holder
+    const dir = join(mkdtempSync(join(tmpdir(), "lock-")), "x.lock");
+    nativeDeps.lock(dir, () => assert.throws(() => execFileSync(process.execPath, ["--experimental-strip-types", "-e",
+      `import("${new URL("./core.ts", import.meta.url).href}").then(m => m.nativeDeps.lock(${JSON.stringify(dir)}, () => {}))`],
+      { timeout: 1500, stdio: "pipe" })));
+  } finally { f.done(); }
+});
+
+test("S2: a side that moves between the read and the write is re-planned, not overwritten", () => {
+  const files = new Map<string, Shortcuts>([["f", { A: "@a" }], ["b", { A: "@a" }]]);
+  let live: Shortcuts = { A: "@a" }, reads = 0;
+  const deps: Deps = {
+    // the UI edits live right after the first snapshot
+    readLive: () => { if (++reads === 2) live = { A: "@a", Late: "@~l" }; return { ...live }; },
+    writeLive: (_d, v) => { live = v; },
+    readFile: p => files.get(p) ?? null, writeFile: (p, v) => void files.set(p, v), lock: (_p, fn) => fn(),
+  };
+  files.set("f", { A: "@a", B: "@b" });
+  sync(deps, { domain: "d", file: "f", baseline: "b" });
+  assert.deepEqual({ ...live }, { A: "@a", B: "@b", Late: "@~l" });
+  assert.deepEqual({ ...files.get("f") }, { ...live });
+});
+
+test("S4: a failed defaults delete is an error unless the key is really gone", onMac, () => {
+  const f = fixture();
+  try {
+    f.setLive(keys);
+    const shim = join(mkdtempSync(join(tmpdir(), "shim-")), "defaults");
+    writeFileSync(shim, '#!/bin/sh\n[ "$1" = delete ] && exit 1\nexec /usr/bin/defaults "$@"\n', { mode: 0o755 });
+    const old = process.env.PATH; process.env.PATH = `${join(shim, "..")}:${old}`;
+    try { assert.throws(() => nativeDeps.writeLive(f.domain, {}), /delete failed/); } finally { process.env.PATH = old; }
+    assert.deepEqual(f.live(), keys);
+    f.setLive({});   // key really absent: a failing delete of nothing is fine
+    nativeDeps.writeLive(f.domain, {});
+  } finally { f.done(); }
+});
+
+test("S5/S7: __proto__, constructor and ill-formed unicode are data or a clear error, never silently wrong", onMac, () => {
+  const f = fixture();
+  try {
+    const odd = JSON.parse('{"__proto__":"@p","constructor":"@c","toString":"@t","Open":"@o"}') as Shortcuts;
+    f.setFile(JSON.stringify(odd)); 
+    const r = sync(nativeDeps, f.input);
+    assert.equal(r.toLive.length, 4);
+    assert.deepEqual(Object.entries(f.live()).sort(), Object.entries(odd).sort());
+    assert.equal(sync(nativeDeps, f.input).status, "unchanged");
+    f.setFile(JSON.stringify({ ...odd, constructor: undefined }));   // delete one
+    assert.equal(sync(nativeDeps, f.input).status, "synced");
+    assert.equal(Object.hasOwn(f.live(), "constructor"), false);
+    f.setFile('{"bad\\ud800":"@x"}');
+    assert.throws(() => sync(nativeDeps, f.input), (e: unknown) => e instanceof ShortcutError && e.code === "invalid-file");
+  } finally { f.done(); }
+});
+
+test("S8: with no baseline the notification says the sides differed, not that both were edited", () => {
+  const base = { toFile: ["a"], toLive: [], conflicts: ["a"] };
+  assert.match(message({ ...base, baseline: "present" })!, /edited in both places/);
+  assert.match(message({ ...base, baseline: "missing" })!, /1 differed/);
+});
+
+test("S2: sync holds the baseline's lock from the first read to the baseline write, and releases it on failure", () => {
+  const trace: string[] = [];
+  const files = new Map<string, Shortcuts>([["f", { A: "@a", B: "@b" }], ["b", { A: "@a" }]]);
+  let live: Shortcuts = { A: "@a" }, fail = false;
+  const deps: Deps = {
+    readLive: () => { trace.push("readLive"); return { ...live }; },
+    writeLive: (_d, v) => { trace.push("writeLive"); if (fail) throw new Error("boom"); live = v; },
+    readFile: p => files.get(p) ?? null,
+    writeFile: (p, v) => { trace.push(`write:${p}`); files.set(p, v); },
+    lock: (p, fn) => { trace.push(`lock:${p}`); try { return fn(); } finally { trace.push("unlock"); } },
+  };
+  sync(deps, { domain: "d", file: "f", baseline: "b" });
+  assert.equal(trace[0], "lock:b.lock");
+  assert.equal(trace.at(-1), "unlock");
+  assert.ok(trace.indexOf("readLive") > 0 && trace.indexOf("write:b") < trace.lastIndexOf("unlock"));
+  trace.length = 0; fail = true; files.set("f", { A: "@a", B: "@b", C: "@c" });
+  assert.throws(() => sync(deps, { domain: "d", file: "f", baseline: "b" }));
+  assert.equal(trace.at(-1), "unlock");
 });
