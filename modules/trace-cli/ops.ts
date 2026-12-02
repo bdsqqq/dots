@@ -456,7 +456,7 @@ function otlpSafe(s: Span): boolean {
   if (!/^[0-9a-f]{32}$/.test(s.traceId) || zeros(s.traceId)) return false;
   if (!/^[0-9a-f]{16}$/.test(s.spanId) || zeros(s.spanId)) return false;
   if (s.parentSpanId !== undefined && (typeof s.parentSpanId !== "string" || !/^[0-9a-f]{16}$/.test(s.parentSpanId) || zeros(s.parentSpanId))) return false;
-  if (typeof s.name !== "string" || s.name.length === 0 || s.name.length > 256 ) return false;
+  if (typeof s.name !== "string" || s.name.length === 0 || s.name.length > 256 || !wellFormed(s.name)) return false;
   if (s.service !== undefined && (typeof s.service !== "string" || s.service.length > 128 || !wellFormed(s.service))) return false;
   // checked on the value toOtlp will actually send (BigInt(Math.round(n))): 0.25 sends "0", and 2**64 sends a value that does not fit.
   for (const n of [s.startNs, s.endNs]) {
