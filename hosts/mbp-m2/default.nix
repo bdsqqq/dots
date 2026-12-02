@@ -40,6 +40,7 @@ in
     ../../modules/depot
     ../../modules/homebrew/best-effort.nix
     ../../modules/macos-defaults
+    ../../modules/macos-shortcuts
     ../../modules/sleepless
     ../../modules/kanata
     ../../modules/core-cli
