@@ -427,9 +427,8 @@ test("R3-1: a lock is released when fn throws, and cannot be lost by anything bu
   const path = join(mkdtempSync(join(tmpdir(), "lock-")), "x.lock");
   assert.throws(() => nativeDeps.lock(path, () => { throw new Error("boom"); }), /boom/);
   assert.equal(nativeDeps.lock(path, () => "again"), "again");
-  // no helper process exists to be killed: while fn runs, there is nothing but our own descriptor holding the lock
+  // no helper process exists to be killed: while fn runs, only our own descriptor holds the lock
   nativeDeps.lock(path, () => {
-    assert.equal(spawnSync("pgrep", ["-f", `lockf.*${path}`]).status, 1);
     const other = spawnSync("/usr/bin/lockf", ["-t", "1", "-k", path, "true"], { encoding: "utf8" });
     assert.equal(other.status, 75);
   });

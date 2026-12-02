@@ -49,7 +49,7 @@ export type Plan = {
 export type SyncResult = Omit<Plan, "next" | "seen"> & { status: "unchanged" | "synced" | "conflict-resolved" };
 
 export class ShortcutError extends Error {
-  code: "invalid-file" | "invalid-live" | "write-failed" | "busy";
+  code: "invalid-file" | "invalid-live" | "write-failed" | "busy" | "lock-failed";
   constructor(code: ShortcutError["code"], message: string) { super(message); this.code = code; }
 }
 
@@ -213,9 +213,9 @@ export const nativeDeps: Deps = {
     const fd = openSync(path, "a", 0o600);
     try {
       const r = spawnSync("/usr/bin/lockf", ["-t", "10", "3"], { stdio: ["ignore", "ignore", "pipe", fd], encoding: "utf8" });
-      // 75 is lockf's "still locked after the timeout"; anything else non-zero is a broken lockf, which is not "busy".
+      // 75 is lockf's "still locked after the timeout" (contention). anything else is a broken lockf, which must not read as contention.
       if (r.status === 75) throw new ShortcutError("busy", "another sync is running");
-      if (r.status !== 0) throw new ShortcutError("busy", "could not take the sync lock");
+      if (r.status !== 0) throw new ShortcutError("lock-failed", "could not take the sync lock");
       return fn();
     } finally { closeSync(fd); }
   },
