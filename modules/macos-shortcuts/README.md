@@ -47,6 +47,16 @@ safety rules, each covered by a test:
   it is written as an xml plist, because `defaults write -dict` rejects values such as `@[`.
 - live is written first, then the file, then the baseline. a failure part-way leaves a state the next
   run re-plans from and converges.
+- the **tracked file must exist**. a missing file, `null`, or anything that is not a map of strings is an
+  error that changes nothing; `{}` is how you clear every shortcut on purpose. every read of it, including the
+  recheck before a write, goes through the same rule.
+- **one sync at a time**: a kernel lock (`lockf` taking an flock on a descriptor `cli.ts` holds open) covers the
+  read, the write and the baseline. there is no helper process, pid file or stale-lock cleanup: the kernel
+  drops the lock when the descriptor closes or the process dies, even by `kill -9`. a second run waits up to
+  10 seconds, then reports `busy`. if either side changes between the read and the write (a UI edit, an editor
+  save), the plan is made again instead of overwritten.
+- titles such as `__proto__` and `constructor` are ordinary data, and lone surrogates are rejected, because argv
+  and xml would silently turn them into a different title.
 - `sync` writes nothing when nothing changed, so its own write retriggers the watcher once and that
   run is a no-op.
 
@@ -70,5 +80,7 @@ the log is `~/Library/Logs/macos-shortcuts.log`.
 
 - `com.apple.symbolichotkeys` (Spotlight, Mission Control and the like) has numeric ids and another
   shape; it needs its own pass.
+- a crash between the live write and the baseline write can lose a UI edit made inside that gap, if a second
+  failure follows. a journal would close it; the cost was judged larger than the risk.
 - per-app shortcuts (`com.apple.Safari` and so on) use the same key in another domain. `--domain`
   and `--baseline` already take it; no agent watches it yet.
