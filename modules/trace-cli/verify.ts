@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Runs this repo's local verification steps as one trace, so timings and failures accumulate
 // in the default store. `trace-cli stats|assert baseline.json` read the history.
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createEventLogger } from "../service-events/events.ts";
-import { otlpExporter, run } from "./ops.ts";
+import { buildAttributes, exporterFromEnv, run, withoutTraceCredentials } from "./ops.ts";
 import { defaultStorePath } from "./store.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -26,17 +26,16 @@ const selected = only.length ? only : Object.keys(steps).filter((n) => n !== "ni
 
 const events = createEventLogger("trace-cli", { sink: (e) => { process.stderr.write(`${JSON.stringify(e)}\n`); } });
 const store = defaultStorePath();
-const exporter = otlpExporter(process.env);
-const sha = (spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout ?? "").trim(); // optional: no git, no git.sha
+const exporter = exporterFromEnv(process.env);
 // what the span was measured on, so a query can split by mode, machine kind and commit.
 const pending: Promise<void>[] = [];
-const common = { mode: serial ? "serial" : "parallel", runner: process.env.TRACE_CLI_RUNNER ?? "local", ...(/^[0-9a-f]{40}$/.test(sha) ? { "git.sha": sha } : {}) };
+const common = { mode: serial ? "serial" : "parallel", ...buildAttributes(process.env, root) };
 
 async function runStep(name: string): Promise<number> {
   const step = steps[name]!;
   // output is buffered per step and replayed only on failure, so parallel steps don't interleave.
   const exec = (argv: string[], env: Record<string, string | undefined>) => new Promise<number | null>((resolve) => {
-    const child = spawn(argv[0]!, argv.slice(1), { cwd: join(root, step.cwd), env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(argv[0]!, argv.slice(1), { cwd: join(root, step.cwd), env: withoutTraceCredentials(env), stdio: ["ignore", "pipe", "pipe"] });
     const out: Buffer[] = [];
     child.stdout.on("data", (c) => out.push(c));
     child.stderr.on("data", (c) => out.push(c));

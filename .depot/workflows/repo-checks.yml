@@ -46,4 +46,8 @@ jobs:
           [ -n "$names" ] || { echo 'no flake checks found' >&2; exit 1; }
           mapfile -t checks <<<"$names"
           echo "checks: ${checks[*]}"
-          nix build --no-link --keep-going "${checks[@]/#/.#checks.x86_64-linux.}"
+          node --experimental-strip-types modules/trace-cli/trace-cli.ts run nix-build-linux-checks -- nix build --no-link --keep-going "${checks[@]/#/.#checks.x86_64-linux.}"
+        env:
+          AXIOM_TRACES_TOKEN: ${{ secrets.AXIOM_BUILD_TRACES_TOKEN }}
+          AXIOM_TRACES_DATASET: build-traces
+          TRACE_CLI_RUNNER: depot-linux
