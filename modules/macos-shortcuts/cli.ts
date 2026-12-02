@@ -58,7 +58,7 @@ export function main(argv: string[], deps: Deps = nativeDeps, log = createEventL
   const event = log.begin(`shortcuts.${cmd.op}`, "background", { trigger: process.env.MACOS_SHORTCUTS_TRIGGER ?? "manual" });
   try {
     if (cmd.op === "status") {
-      const { next, ...r } = plan(deps, cmd);
+      const { next: _next, seen: _seen, ...r } = plan(deps, cmd);
       event.finish("skipped", { reasonCode: "status", readiness: r.baseline, itemCount: r.itemCount,
         toFileCount: r.toFile.length, toLiveCount: r.toLive.length, conflictCount: r.conflicts.length, changed: false });
       console.log(JSON.stringify(r, null, 2));

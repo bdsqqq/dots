@@ -5,8 +5,9 @@
  * deletions work in both directions. operations take explicit deps and know nothing about
  * argv, events, notifications or exit codes.
  */
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 
 /** menu item title -> key string, e.g. { "Go to Folder…": "@o" } (@ ⌘, $ ⇧, ~ ⌥, ^ ⌃). */
@@ -68,17 +69,26 @@ function validate(value: unknown, code: ShortcutError["code"]): Shortcuts {
   }
   return dict(value as Shortcuts);
 }
-const sorted = (s: Shortcuts): Shortcuts => Object.assign(Object.create(null), Object.fromEntries(Object.entries(s).sort(([a], [b]) => a.localeCompare(b))));
-const same = (a: Shortcuts, b: Shortcuts) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
+// plain code-unit order, not localeCompare: it ties canonically-equivalent titles such as "é" and "e\u0301".
+const sorted = (s: Shortcuts): Shortcuts => Object.assign(Object.create(null), Object.fromEntries(Object.entries(s).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
+const same = (a: Shortcuts, b: Shortcuts) => {
+  const [x, y] = [Object.keys(a), Object.keys(b)];
+  return x.length === y.length && x.every(t => has(b, t) && a[t] === b[t]);
+};
 const has = (s: Shortcuts, t: string) => Object.hasOwn(s, t);
+
+/** the tracked file, which must exist: absence is an error, `{}` is the way to clear. used by every read of it. */
+function readTracked(deps: Deps, path: string): Shortcuts {
+  const read = deps.readFile(path);
+  if (read === null) throw new ShortcutError("invalid-file", "the shortcuts file does not exist");
+  return validate(read, "invalid-file");
+}
 
 /** read both sides and decide, per key, who changed it. writes nothing. */
 export function plan(deps: Deps, input: Input): Plan {
   const live = validate(deps.readLive(input.domain), "invalid-live");
   // an invalid or missing file fails here, before anything is written to either side.
-  const read = deps.readFile(input.file);
-  if (read === null) throw new ShortcutError("invalid-file", "the shortcuts file does not exist");
-  const file = validate(read, "invalid-file");
+  const file = readTracked(deps, input.file);
   let baseline = dict(), baselineState: Plan["baseline"] = "missing";
   try {
     const b = deps.readFile(input.baseline);
@@ -115,7 +125,7 @@ export function sync(deps: Deps, input: Input): SyncResult {
     for (let attempt = 0; attempt < 3; attempt++) {
       const p = plan(deps, input);
       const moved = !same(p.seen.live, validate(deps.readLive(input.domain), "invalid-live"))
-        || !same(p.seen.file, validate(deps.readFile(input.file) ?? {}, "invalid-file"));
+        || !same(p.seen.file, readTracked(deps, input.file));
       if (moved) continue;
       return commit(deps, input, p);
     }
@@ -140,8 +150,13 @@ function commit(deps: Deps, input: Input, p: Plan): SyncResult {
   return { ...summary, status };
 }
 
+/** whether the key exists at all, even as an empty dict (readLive cannot tell those apart from absent). */
+const hasKey = (domain: string) => {
+  const xml = execFileSync("defaults", ["export", domain, "-"], { encoding: "utf8" });
+  return spawnSync("plutil", ["-extract", "NSUserKeyEquivalents", "raw", "-o", "-", "-"], { input: xml }).status === 0;
+};
+
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
 
 export const nativeDeps: Deps = {
   readLive(domain) {
@@ -157,7 +172,7 @@ export const nativeDeps: Deps = {
     if (!entries.length) {
       const r = spawnSync("defaults", ["delete", domain, "NSUserKeyEquivalents"]);
       // a failed delete is fine only if the key really is gone; never report a clear that did not happen.
-      if (r.status !== 0 && Object.keys(this.readLive(domain)).length) throw new Error("defaults delete failed");
+      if (r.status !== 0 && hasKey(domain)) throw new Error("defaults delete failed");
       return;
     }
     // an xml plist, not `-dict k v`: defaults parses values like "@[" or "@{" as old-style plist syntax and rejects them.
@@ -182,22 +197,32 @@ export const nativeDeps: Deps = {
     writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
     renameSync(tmp, path);
   },
+  /**
+   * a kernel lock, so nothing can be left stale: `lockf` holds an flock on `path` in a small holder
+   * that exits as soon as this process releases it or dies (even by SIGKILL), and the kernel drops
+   * the lock with it. there is no pid file or takeover to race.
+   */
   lock(path, fn) {
     mkdirSync(dirname(path), { recursive: true });
-    const deadline = Date.now() + 10_000;
-    for (;;) {
-      try { mkdirSync(path); writeFileSync(`${path}/pid`, String(process.pid)); break; }
-      catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        // a holder that died (or never wrote its pid and is long gone) must not block forever.
-        let stale = false;
-        try { stale = !alive(Number(readFileSync(`${path}/pid`, "utf8"))); }
-        catch { stale = Date.now() - statSync(path).mtimeMs > 5_000 && !readdirSync(path).includes("pid"); }
-        if (stale) { rmSync(path, { recursive: true, force: true }); continue; }
-        if (Date.now() > deadline) throw new ShortcutError("busy", "another sync is running");
-        sleep(100);
+    const dir = mkdtempSync(`${tmpdir()}/macos-shortcuts-lock-`);
+    const holder = spawn("/bin/sh", ["-c", [
+      `/usr/bin/lockf -k -t 10 "$LOCK" /bin/sh -c 'echo > "$DIR/ready"; while kill -0 "$PARENT" 2>/dev/null && [ ! -e "$DIR/release" ]; do sleep 0.05; done'`,
+      `echo $? > "$DIR/done"`,
+      // the parent normally removes the dir; if it was killed it never will, so the holder does.
+      `kill -0 "$PARENT" 2>/dev/null || rm -rf "$DIR"`,
+    ].join("; ")], { env: { PATH: "/usr/bin:/bin", LOCK: path, DIR: dir, PARENT: String(process.pid) }, stdio: "ignore", detached: true });
+    holder.unref();
+    try {
+      while (!existsSync(`${dir}/ready`)) {
+        if (existsSync(`${dir}/done`)) throw new ShortcutError("busy", "another sync is running");
+        sleep(20);
       }
+      return fn();
+    } finally {
+      writeFileSync(`${dir}/release`, "");
+      // the lock is gone once the holder has exited; wait for that so the next run can take it at once.
+      for (let i = 0; i < 100 && !existsSync(`${dir}/done`); i++) sleep(20);
+      rmSync(dir, { recursive: true, force: true });
     }
-    try { return fn(); } finally { rmSync(path, { recursive: true, force: true }); }
   },
 };
