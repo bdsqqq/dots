@@ -31,12 +31,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
-import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { after } from "node:test";
 import { writeFileSync } from "node:fs";
 import { createEventLogger, type ServiceEvent } from "../service-events/events.ts";
 import { ingest, pull, type AxiomRow } from "./ops.ts";
 import { load } from "./store.ts";
+
+// child CLIs must not inherit the host's collector or trace context: a developer machine with a
+// collector (or a dead one) would otherwise change what these fixtures observe.
+const cleanEnv = (extra: Record<string, string> = {}) => {
+  const env: Record<string, string | undefined> = { ...process.env, ...extra };
+  for (const k of ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "TRACEPARENT", "AXIOM_TOKEN"]) delete env[k];
+  return env as NodeJS.ProcessEnv;
+};
 
 const servers: Server[] = [];
 after(() => { for (const s of servers) s.close(); });
@@ -87,7 +95,7 @@ test("pull maps rows into the same store, and failure is a resolved failure", ()
 
 test("http adapter and cli ingest reach the same operation", async () => {
   const store = join(mkdtempSync(join(tmpdir(), "trace-cli-")), "spans.jsonl");
-  const env = { ...process.env, TRACE_CLI_STORE: store };
+  const env = cleanEnv({ TRACE_CLI_STORE: store });
   const port = await new Promise<number>((ok) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const p = (s.address() as AddressInfo).port; s.close(() => ok(p)); }); });
   const child = spawn("node", [new URL("./trace-cli.ts", import.meta.url).pathname, "serve", "--port", String(port)], { env, stdio: ["ignore", "pipe", "pipe"] });
   try {
@@ -165,7 +173,7 @@ test("baseline fails on an empty store", () => {
 test("cli: run emits its event on stderr, serve refuses forwarding without a token, receiver survives a bad store", async () => {
   const store = join(mkdtempSync(join(tmpdir(), "trace-cli-")), "spans.jsonl");
   const bin = new URL("./trace-cli.ts", import.meta.url).pathname;
-  const env = { ...process.env, TRACE_CLI_STORE: store, AXIOM_TOKEN: "" };
+  const env = cleanEnv({ TRACE_CLI_STORE: store, AXIOM_TOKEN: "" });
   const ran = spawnSync("node", [bin, "run", "echoer", "--", "echo", "hello"], { env, encoding: "utf8" });
   assert.equal(ran.stdout, "hello\n");
   assert.match(ran.stderr, /"operation":"run.command".*"outcome":"succeeded"/);
@@ -212,7 +220,7 @@ test("run reports a store write failure with the command's exit code and an even
   assert.equal(h.emitted[0]!.outcome, "failed");
   assert.equal(h.emitted[0]!.context.reasonCode, "STORE_WRITE_FAILED");
   const bin = new URL("./trace-cli.ts", import.meta.url).pathname;
-  const cli = spawnSync("node", [bin, "run", "x", "--", "true"], { env: { ...process.env, TRACE_CLI_STORE: dirStore }, encoding: "utf8" });
+  const cli = spawnSync("node", [bin, "run", "x", "--", "true"], { env: cleanEnv({ TRACE_CLI_STORE: dirStore }), encoding: "utf8" });
   assert.equal(cli.status, 1);
   assert.match(cli.stderr, /"reasonCode":"STORE_WRITE_FAILED"/);
 });
@@ -328,4 +336,87 @@ test("run's event carries the span's traceId, so event and span join", async () 
   const r = await run({ store: h.store, events: h.events, exec: () => 3 }, "x", ["false"], {});
   assert.equal(h.emitted[0]!.context.traceId, (r as { traceId: string }).traceId);
   assert.equal(h.emitted[0]!.outcome, "failed");
+});
+
+test("S14: the CLI fixtures pass whatever collector the host has configured", () => {
+  const store = join(mkdtempSync(join(tmpdir(), "trace-cli-")), "spans.jsonl");
+  const r = spawnSync("node", [new URL("./trace-cli.ts", import.meta.url).pathname, "run", "x", "--", "true"], { env: cleanEnv({ TRACE_CLI_STORE: store }), encoding: "utf8" });
+  assert.equal(r.status, 0);
+  assert.match(r.stderr, /"outcome":"succeeded"/, "a dead host collector must not turn this into degraded");
+});
+
+test("S16: deferExport returns once the span is stored; settled covers the export and the event", async () => {
+  const h = harness();
+  const slow = () => new Promise<void>((r) => setTimeout(r, 300));
+  const t0 = Date.now();
+  const r = await run({ store: h.store, events: h.events, exec: () => 0, export: slow, deferExport: true }, "x", ["true"], {});
+  assert.ok(Date.now() - t0 < 150, "the run must not wait for the export");
+  assert.equal(h.emitted.length, 0, "the completion event waits for the export outcome");
+  assert.equal(load(h.store).length, 1);
+  await (r as { settled: Promise<void> }).settled;
+  assert.equal(h.emitted.length, 1);
+  assert.equal(h.emitted[0]!.outcome, "succeeded");
+});
+
+const listen = (handler: (req: IncomingMessage, res: ServerResponse) => void) => new Promise<number>((ok) => {
+  const s = createHttpServer(handler);
+  s.listen(0, "127.0.0.1", () => { servers.push(s); ok((s.address() as AddressInfo).port); });
+});
+const probeSpan = { traceId: "a".repeat(32), spanId: "b".repeat(16), name: "x", startNs: 1e18, endNs: 1e18 + 1, status: "ok" as const, attributes: {} };
+
+test("S17: HTTP 200 with partialSuccess.rejectedSpans is an export failure", async () => {
+  const port = await listen((req, res) => { req.resume(); req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ partialSuccess: { rejectedSpans: "1", errorMessage: "PRIVATE_CANARY" } }))); });
+  const h = harness();
+  const exporter = otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}` })!;
+  await assert.rejects(exporter(probeSpan), /rejected spans/);
+  await run({ store: h.store, events: h.events, exec: () => 0, export: exporter }, "x", ["true"], {});
+  assert.equal(h.emitted[0]!.outcome, "degraded");
+  assert.equal(h.emitted[0]!.context.reasonCode, "EXPORT_PARTIAL");
+  assert.doesNotMatch(JSON.stringify(h.emitted), /PRIVATE_CANARY/);
+});
+
+test("S17: an empty 200 body and rejectedSpans 0 are success", async () => {
+  for (const body of ["", "{}", '{"partialSuccess":{}}', '{"partialSuccess":{"rejectedSpans":"0"}}']) {
+    const port = await listen((req, res) => { req.resume(); req.on("end", () => res.writeHead(200).end(body)); });
+    await otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}` })!(probeSpan);
+  }
+});
+
+test("S18: a failing command still reports that its export failed", async () => {
+  const h = harness();
+  const exporter = otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:1" }, 300)!;
+  const r = await run({ store: h.store, events: h.events, exec: () => 7, export: exporter }, "x", ["false"], {});
+  assert.equal(r.status === "ran" && r.exitCode, 7);
+  assert.equal(load(h.store).length, 1);
+  assert.equal(h.emitted[0]!.outcome, "failed");
+  assert.equal(h.emitted[0]!.context.reasonCode, "EXPORT_FAILED");
+  assert.equal(h.emitted[0]!.context.statusCode, 7);
+});
+
+test("S19: the event names its own span, so parallel steps in one trace stay distinguishable", async () => {
+  const h = harness();
+  const [a, b] = await Promise.all([
+    run({ store: h.store, events: h.events, exec: () => 0 }, "a", ["x"], {}),
+    run({ store: h.store, events: h.events, exec: () => 0 }, "b", ["x"], {}),
+  ]);
+  const ids = h.emitted.map((e) => e.context.spanId).sort();
+  assert.deepEqual(ids, [(a as { spanId: string }).spanId, (b as { spanId: string }).spanId].sort());
+  assert.ok(h.emitted.every((e) => /^[0-9a-f]{16}$/.test(String(e.context.spanId))));
+});
+
+test("S20: on a startNs tie the span stored later wins the window", () => {
+  const a = { ...span(1, 10, "ok"), startNs: 5e12, spanId: "old" };
+  const b = { ...span(2, 10, "error"), startNs: 5e12, spanId: "new" };
+  assert.equal(assertSpans([a, b], [{ name: "step", noErrors: true, window: 1 }]).failures.length, 1, "the later error is the one inside the window");
+  assert.equal(assertSpans([b, a], [{ name: "step", noErrors: true, window: 1 }]).failures.length, 0, "and the later ok replaces it");
+});
+
+test("S21: a window or minSamples that would silently disable a gate is a failure", () => {
+  const spans = [span(1, 10), span(2, 10)];
+  for (const bad of [{ window: 0 }, { window: 1.5 }, { window: -1 }, { window: 3, minSamples: 4 }, { window: 3, minSamples: 0 }]) {
+    const r = assertSpans(spans, [{ name: "step", noErrors: true, maxMedianMs: 1, ...bad }]);
+    assert.equal(r.failures.length, 1, JSON.stringify(bad));
+    assert.match(r.failures[0]!, /invalid window/);
+  }
+  assert.deepEqual(assertSpans(spans, [{ name: "step", maxMedianMs: 1000, window: 3, minSamples: 2 }]), { failures: [], skipped: [] });
 });

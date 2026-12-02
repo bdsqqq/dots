@@ -199,6 +199,10 @@ export function otlpExporter(env: Record<string, string | undefined>, timeoutMs 
   return async (span) => {
     const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(toOtlp(span)), signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw Object.assign(new Error("collector rejected the batch"), { code: "EXPORT_REJECTED" });
+    // OTLP lets a collector answer 200 and still reject spans: partialSuccess.rejectedSpans (int64, so a string).
+    // The body read shares the request's deadline. An empty or non-JSON body means nothing was rejected.
+    const body = await res.json().catch(() => undefined) as { partialSuccess?: { rejectedSpans?: string | number } } | undefined;
+    if (Number(body?.partialSuccess?.rejectedSpans ?? 0) > 0) throw Object.assign(new Error("collector rejected spans"), { code: "EXPORT_PARTIAL" });
   };
 }
 
@@ -207,6 +211,11 @@ export interface RunDeps {
   events: Events;
   /** best-effort: the local store stays the source of truth if the collector is down. */
   export?: SpanExporter;
+  /**
+   * Return as soon as the span is stored and let the caller await `settled`. A parent that times child
+   * runs sets this so its own span does not include its children's export waits.
+   */
+  deferExport?: boolean;
   now?: () => number;
   id?: (bytes: number) => string;
   /** runs argv with env; resolves to the exit code (null when killed by a signal). */
@@ -214,7 +223,8 @@ export interface RunDeps {
 }
 
 export type RunResult =
-  | { status: "ran"; exitCode: number; traceId: string; spanId: string }
+  /** `settled` resolves once the span is exported (or the export failed) and the completion event is emitted. */
+  | { status: "ran"; exitCode: number; traceId: string; spanId: string; settled: Promise<void> }
   | { status: "failed"; reasonCode: "EMPTY_COMMAND" }
   /** the command ran but its span could not be stored; exitCode is the command's. */
   | { status: "failed"; reasonCode: "STORE_WRITE_FAILED"; exitCode: number };
@@ -241,15 +251,22 @@ export async function run(deps: RunDeps, name: string, argv: string[], env: Reco
   try {
     append(deps.store, [span]);
   } catch (error) {
-    op.finish("failed", { statusCode: exitCode, errorCode: safeErrorCode(error), reasonCode: "STORE_WRITE_FAILED", traceId });
+    op.finish("failed", { statusCode: exitCode, errorCode: safeErrorCode(error), reasonCode: "STORE_WRITE_FAILED", traceId, spanId });
     return { status: "failed", reasonCode: "STORE_WRITE_FAILED", exitCode };
   }
-  let exportError: unknown;
-  if (deps.export) {
-    try { await deps.export(span); } catch (error) { exportError = error; }
-  }
-  if (exitCode !== 0) op.finish("failed", { statusCode: exitCode, traceId });
-  else if (exportError) op.finish("degraded", { statusCode: exitCode, traceId, reasonCode: "EXPORT_FAILED", errorCode: safeErrorCode((exportError as { cause?: unknown }).cause ?? exportError) });
-  else op.finish("succeeded", { statusCode: exitCode, traceId });
-  return { status: "ran", exitCode, traceId, spanId };
+  const settle = async () => {
+    let exportError: unknown;
+    if (deps.export) {
+      try { await deps.export(span); } catch (error) { exportError = error; }
+    }
+    // the export failure is reported whatever the command's own outcome was.
+    const exportContext = exportError === undefined ? {} : {
+      reasonCode: ["EXPORT_REJECTED", "EXPORT_PARTIAL"].includes((exportError as { code?: string }).code ?? "") ? (exportError as { code: string }).code : "EXPORT_FAILED",
+      errorCode: safeErrorCode((exportError as { cause?: unknown }).cause ?? exportError),
+    };
+    op.finish(exitCode !== 0 ? "failed" : exportError !== undefined ? "degraded" : "succeeded", { statusCode: exitCode, traceId, spanId, ...exportContext });
+  };
+  if (deps.deferExport) return { status: "ran", exitCode, traceId, spanId, settled: settle() };
+  await settle();
+  return { status: "ran", exitCode, traceId, spanId, settled: Promise.resolve() };
 }

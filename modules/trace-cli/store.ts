@@ -144,13 +144,19 @@ export function assertSpans(spans: Span[], checks: Assertion[]): AssertResult {
   for (const c of checks) {
     const all = spans.filter((s) => s.name === c.name);
     const window = c.window ?? 5;
-    const recent = all.toSorted((a, b) => b.startNs - a.startNs).slice(0, window);
+    const minSamples = c.minSamples ?? window;
+    // a window of 0, a fraction, or minSamples above the window would silently disable a gate.
+    if (!Number.isInteger(window) || window < 1 || !Number.isInteger(minSamples) || minSamples < 1 || minSamples > window) {
+      failures.push(`${c.name}: invalid window (${window}) / minSamples (${minSamples}): want positive integers with minSamples <= window`);
+      continue;
+    }
+    // newest first; on a startNs tie the span stored later wins.
+    const recent = all.map((s, i) => ({ s, i })).sort((a, b) => b.s.startNs - a.s.startNs || b.i - a.i).slice(0, window).map((x) => x.s);
     if (c.minCount !== undefined && all.length < c.minCount) failures.push(`${c.name}: ${all.length} spans, want >= ${c.minCount}`);
     if (c.maxCount !== undefined && all.length > c.maxCount) failures.push(`${c.name}: ${all.length} spans, want <= ${c.maxCount}`);
     if (c.noErrors && recent.some((s) => s.status === "error")) failures.push(`${c.name}: error span in the last ${recent.length} runs`);
     if (c.maxMedianMs !== undefined) {
-      const need = c.minSamples ?? window;
-      if (recent.length < need) skipped.push(`${c.name}: latency gate needs ${need} runs, have ${recent.length}`);
+      if (recent.length < minSamples) skipped.push(`${c.name}: latency gate needs ${minSamples} runs, have ${recent.length}`);
       else {
         const m = median(recent.map(durationMs));
         if (m > c.maxMedianMs) failures.push(`${c.name}: median ${m.toFixed(0)}ms over the last ${recent.length} runs > ${c.maxMedianMs}ms`);

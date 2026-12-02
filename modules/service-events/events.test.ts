@@ -85,3 +85,12 @@ test("traceId joins an event to its span, and only 32 lowercase hex characters p
     assert.deepEqual(event.context, {}, `traceId ${JSON.stringify(bad)} must be dropped`);
   }
 });
+
+test("spanId names the span an event describes, and only 16 lowercase hex characters pass", () => {
+  const logger = createEventLogger("fixture", { sink: () => {} });
+  const ok = "4abb8e4ca865aa7a";
+  assert.equal(logger.begin("run.command").finish("succeeded", { spanId: ok }).context.spanId, ok);
+  for (const bad of ["", "4ABB8E4CA865AA7A", ok.slice(1), `${ok}0`, "/private/path", "PRIVATE_CANARY"]) {
+    assert.deepEqual(logger.begin("run.command").finish("succeeded", { spanId: bad }).context, {}, `spanId ${JSON.stringify(bad)} must be dropped`);
+  }
+});

@@ -27,8 +27,9 @@ const selected = only.length ? only : Object.keys(steps).filter((n) => n !== "ni
 const events = createEventLogger("trace-cli", { sink: (e) => { process.stderr.write(`${JSON.stringify(e)}\n`); } });
 const store = defaultStorePath();
 const exporter = otlpExporter(process.env);
-const sha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+const sha = (spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout ?? "").trim(); // optional: no git, no git.sha
 // what the span was measured on, so a query can split by mode, machine kind and commit.
+const pending: Promise<void>[] = [];
 const common = { mode: serial ? "serial" : "parallel", runner: process.env.TRACE_CLI_RUNNER ?? "local", ...(/^[0-9a-f]{40}$/.test(sha) ? { "git.sha": sha } : {}) };
 
 async function runStep(name: string): Promise<number> {
@@ -39,10 +40,21 @@ async function runStep(name: string): Promise<number> {
     const out: Buffer[] = [];
     child.stdout.on("data", (c) => out.push(c));
     child.stderr.on("data", (c) => out.push(c));
-    child.on("error", () => resolve(127));
-    child.on("close", (code) => { if (code !== 0) process.stderr.write(Buffer.concat(out)); resolve(code); });
+    let done = false;
+    const finish = (code: number | null) => {
+      if (done) return;
+      done = true;
+      if (code !== 0) process.stderr.write(Buffer.concat(out));
+      resolve(code);
+    };
+    child.on("error", () => finish(127));
+    // 'close' waits for every holder of the pipes, so a background descendant could stall verification
+    // long after the step itself ended: give the output a short grace period after 'exit', then move on.
+    child.on("exit", (code) => { setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); finish(code); }, 250).unref(); });
+    child.on("close", (code) => finish(code));
   });
-  const r = await run({ store, events, exec, export: exporter }, name, step.argv, process.env, common);
+  const r = await run({ store, events, exec, export: exporter, deferExport: true }, name, step.argv, process.env, common);
+  if (r.status === "ran") pending.push(r.settled);
   const code = r.status === "ran" ? r.exitCode : 2;
   console.error(`${code === 0 ? "ok  " : "FAIL"} ${name}`);
   return code;
@@ -57,5 +69,9 @@ const rootExec = async (_argv: string[], env: Record<string, string | undefined>
   return codes.some((c) => c !== 0) ? 1 : 0;
 };
 
-const result = await run({ store, events, exec: rootExec, export: exporter }, "verify", ["verify"], process.env, common);
-process.exit(result.status === "ran" ? result.exitCode : 2);
+const result = await run({ store, events, exec: rootExec, export: exporter, deferExport: true }, "verify", ["verify"], process.env, common);
+if (result.status === "ran") pending.push(result.settled);
+// exports and completion events finish after every span's timing is fixed; exitCode (not process.exit)
+// lets a piped stderr drain, so a large failing step's output is not cut off.
+await Promise.all(pending);
+process.exitCode = result.status === "ran" ? result.exitCode : 2;

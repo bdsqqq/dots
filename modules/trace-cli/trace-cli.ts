@@ -96,10 +96,11 @@ async function runCmd() {
   const exec = (argv: string[], env: Record<string, string | undefined>) =>
     spawnSync(argv[0]!, argv.slice(1), { stdio: "inherit", env }).status;
   const result = await run({ store, events: stderrEvents, exec, export: otlpExporter(process.env) }, name, sep < 0 ? [] : args.slice(sep + 1), process.env);
-  if (result.status === "failed" && result.reasonCode === "EMPTY_COMMAND") { console.error(`run needs: <name> -- <cmd...>`); process.exit(2); }
-  if (result.status === "failed") { console.error("could not record span (store write failed)"); process.exit(result.exitCode || 1); }
+  // exitCode, not process.exit(): a piped stderr must drain before the process ends.
+  if (result.status === "failed" && result.reasonCode === "EMPTY_COMMAND") { console.error(`run needs: <name> -- <cmd...>`); process.exitCode = 2; return; }
+  if (result.status === "failed") { console.error("could not record span (store write failed)"); process.exitCode = result.exitCode || 1; return; }
   console.error(`trace ${result.traceId} span ${result.spanId} exit ${result.exitCode}`);
-  process.exit(result.exitCode);
+  process.exitCode = result.exitCode;
 }
 
 switch (cmd) {
