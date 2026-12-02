@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -397,22 +397,42 @@ const coreUrl = new URL("./core.ts", import.meta.url).href;
 const child = (code: string, timeout = 8000) => execFileSync(process.execPath, ["--experimental-strip-types", "-e",
   `import("${coreUrl}").then(async m => { ${code} })`], { timeout, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
-test("R2-1: the lock excludes a second process, and a SIGKILLed holder never blocks anyone", onMac, async () => {
+test("R2-1/R3-1: the lock excludes a second process for the whole of fn, and a SIGKILLed holder never blocks anyone", onMac, async () => {
   const path = join(mkdtempSync(join(tmpdir(), "lock-")), "x.lock");
-  // a holder that takes the lock and then dies hard, without running any cleanup
   const { spawn } = await import("node:child_process");
   const holder = spawn(process.execPath, ["--experimental-strip-types", "-e",
     `import("${coreUrl}").then(m => m.nativeDeps.lock(${JSON.stringify(path)}, () => { console.log("held"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); }))`],
-    { stdio: ["ignore", "pipe", "ignore"] });
-  await new Promise<void>(res => holder.stdout.once("data", () => res()));
-  // while it is held, a second process cannot enter
-  assert.throws(() => child(`m.nativeDeps.lock(${JSON.stringify(path)}, () => {})`, 20000), /busy|another sync|timed out|ETIMEDOUT/);
-  holder.kill("SIGKILL");
+    { stdio: ["ignore", "pipe", "pipe"] });
+  try {
+    // bounded: a holder that fails to start must fail the test, not hang it.
+    await new Promise<void>((res, rej) => {
+      const t = setTimeout(() => rej(new Error("holder never took the lock")), 15000);
+      holder.stdout.once("data", () => { clearTimeout(t); res(); });
+      holder.once("exit", code => { clearTimeout(t); rej(new Error(`holder exited early (${code})`)); });
+    });
+    // while it is held, a second process is refused as busy, not as a timeout of the test harness
+    const contender = spawnSync(process.execPath, ["--experimental-strip-types", "-e",
+      `import("${coreUrl}").then(m => { try { m.nativeDeps.lock(${JSON.stringify(path)}, () => console.log("ENTERED")); } catch (e) { console.log(e.code); } })`],
+      { timeout: 25000, encoding: "utf8" });
+    assert.equal(contender.stdout.trim(), "busy");
+  } finally { holder.kill("SIGKILL"); }
   await new Promise(res => holder.once("exit", res));
   // the kernel dropped the lock with the process: the next run takes it at once, no stale file to reclaim
   const started = Date.now();
   assert.equal(child(`console.log(m.nativeDeps.lock(${JSON.stringify(path)}, () => "entered"))`).trim(), "entered");
   assert.ok(Date.now() - started < 5000);
+});
+
+test("R3-1: a lock is released when fn throws, and cannot be lost by anything but this process closing it", onMac, () => {
+  const path = join(mkdtempSync(join(tmpdir(), "lock-")), "x.lock");
+  assert.throws(() => nativeDeps.lock(path, () => { throw new Error("boom"); }), /boom/);
+  assert.equal(nativeDeps.lock(path, () => "again"), "again");
+  // no helper process exists to be killed: while fn runs, there is nothing but our own descriptor holding the lock
+  nativeDeps.lock(path, () => {
+    assert.equal(spawnSync("pgrep", ["-f", `lockf.*${path}`]).status, 1);
+    const other = spawnSync("/usr/bin/lockf", ["-t", "1", "-k", path, "true"], { encoding: "utf8" });
+    assert.equal(other.status, 75);
+  });
 });
 
 test("R2-1: two processes syncing at once both complete and agree", onMac, async () => {
@@ -479,4 +499,19 @@ test("R2-5: status prints the summary, not the shortcut maps", onMac, () => {
     main(["status", "--file", f.input.file, "--domain", f.domain, "--baseline", f.input.baseline], nativeDeps, createEventLogger("macos-shortcuts", { sink: () => {} }));
   } finally { console.log = real; f.done(); }
   assert.deepEqual(Object.keys(JSON.parse(out[0])).sort(), ["baseline", "conflicts", "itemCount", "toFile", "toLive"]);
+});
+
+test("R3-3: a broken presence probe is an error, never a clear that did not happen", onMac, () => {
+  const f = fixture();
+  try {
+    f.setLive(keys);
+    const dir = mkdtempSync(join(tmpdir(), "shim-"));
+    writeFileSync(join(dir, "defaults"), '#!/bin/sh\n[ "$1" = delete ] && exit 1\nexec /usr/bin/defaults "$@"\n', { mode: 0o755 });
+    // plutil -extract ... raw fails for a reason that is not "no value at that key path"
+    writeFileSync(join(dir, "plutil"), '#!/bin/sh\ncase "$*" in *raw*) echo "plutil: boom" >&2; exit 1;; esac\nexec /usr/bin/plutil "$@"\n', { mode: 0o755 });
+    const old = process.env.PATH; process.env.PATH = `${dir}:${old}`;
+    try { assert.throws(() => nativeDeps.writeLive(f.domain, {}), (e: unknown) => e instanceof ShortcutError && e.code === "invalid-live"); }
+    finally { process.env.PATH = old; }
+    assert.deepEqual(f.live(), keys);
+  } finally { f.done(); }
 });

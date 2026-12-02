@@ -5,9 +5,8 @@
  * deletions work in both directions. operations take explicit deps and know nothing about
  * argv, events, notifications or exit codes.
  */
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync, spawnSync } from "node:child_process";
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 /** menu item title -> key string, e.g. { "Go to Folder…": "@o" } (@ ⌘, $ ⇧, ~ ⌥, ^ ⌃). */
@@ -150,13 +149,19 @@ function commit(deps: Deps, input: Input, p: Plan): SyncResult {
   return { ...summary, status };
 }
 
-/** whether the key exists at all, even as an empty dict (readLive cannot tell those apart from absent). */
+/**
+ * whether the key exists at all, even as an empty dict (readLive cannot tell that from absent).
+ * only plutil's explicit "no value at that key path" counts as absent; any other failure throws,
+ * so a broken probe can never be read as "the clear worked".
+ */
 const hasKey = (domain: string) => {
   const xml = execFileSync("defaults", ["export", domain, "-"], { encoding: "utf8" });
-  return spawnSync("plutil", ["-extract", "NSUserKeyEquivalents", "raw", "-o", "-", "-"], { input: xml }).status === 0;
+  const r = spawnSync("plutil", ["-extract", "NSUserKeyEquivalents", "raw", "-o", "-", "-"], { encoding: "utf8", input: xml });
+  if (r.status === 0) return true;
+  if (/No value at that key path/.test(r.stderr)) return false;
+  throw new ShortcutError("invalid-live", "could not tell whether the shortcuts key exists");
 };
 
-const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 export const nativeDeps: Deps = {
   readLive(domain) {
@@ -198,31 +203,20 @@ export const nativeDeps: Deps = {
     renameSync(tmp, path);
   },
   /**
-   * a kernel lock, so nothing can be left stale: `lockf` holds an flock on `path` in a small holder
-   * that exits as soon as this process releases it or dies (even by SIGKILL), and the kernel drops
-   * the lock with it. there is no pid file or takeover to race.
+   * a kernel lock on a descriptor this process owns. `lockf` only takes the flock on the inherited
+   * descriptor and exits; the lock belongs to the open file, so it lasts exactly as long as the
+   * descriptor stays open here, and the kernel drops it when this process closes it or dies (even by
+   * SIGKILL). there is no helper process, pid file, or takeover that could fail separately from us.
    */
   lock(path, fn) {
     mkdirSync(dirname(path), { recursive: true });
-    const dir = mkdtempSync(`${tmpdir()}/macos-shortcuts-lock-`);
-    const holder = spawn("/bin/sh", ["-c", [
-      `/usr/bin/lockf -k -t 10 "$LOCK" /bin/sh -c 'echo > "$DIR/ready"; while kill -0 "$PARENT" 2>/dev/null && [ ! -e "$DIR/release" ]; do sleep 0.05; done'`,
-      `echo $? > "$DIR/done"`,
-      // the parent normally removes the dir; if it was killed it never will, so the holder does.
-      `kill -0 "$PARENT" 2>/dev/null || rm -rf "$DIR"`,
-    ].join("; ")], { env: { PATH: "/usr/bin:/bin", LOCK: path, DIR: dir, PARENT: String(process.pid) }, stdio: "ignore", detached: true });
-    holder.unref();
+    const fd = openSync(path, "a", 0o600);
     try {
-      while (!existsSync(`${dir}/ready`)) {
-        if (existsSync(`${dir}/done`)) throw new ShortcutError("busy", "another sync is running");
-        sleep(20);
-      }
+      const r = spawnSync("/usr/bin/lockf", ["-t", "10", "3"], { stdio: ["ignore", "ignore", "pipe", fd], encoding: "utf8" });
+      // 75 is lockf's "still locked after the timeout"; anything else non-zero is a broken lockf, which is not "busy".
+      if (r.status === 75) throw new ShortcutError("busy", "another sync is running");
+      if (r.status !== 0) throw new ShortcutError("busy", "could not take the sync lock");
       return fn();
-    } finally {
-      writeFileSync(`${dir}/release`, "");
-      // the lock is gone once the holder has exited; wait for that so the next run can take it at once.
-      for (let i = 0; i < 100 && !existsSync(`${dir}/done`); i++) sleep(20);
-      rmSync(dir, { recursive: true, force: true });
-    }
+    } finally { closeSync(fd); }
   },
 };
