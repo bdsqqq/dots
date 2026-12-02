@@ -20,7 +20,7 @@ in
     in {
       # a failure must not block activation.
       home.activation.syncAppShortcuts = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        if [ -f ${lib.escapeShellArg cli} ]; then
+        if [ -z "''${DRY_RUN:-}" ] && [ -f ${lib.escapeShellArg cli} ]; then
           PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" MACOS_SHORTCUTS_TRIGGER=activation \
             ${node} ${lib.escapeShellArg cli} sync --file ${lib.escapeShellArg file} >>${lib.escapeShellArg log} 2>&1 \
             || echo >&2 "warning: macos-shortcuts sync failed; see ${log}"

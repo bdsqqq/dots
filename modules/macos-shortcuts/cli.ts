@@ -36,13 +36,15 @@ export const osascriptNotify = (message: string) => {
   try { execFileSync("osascript", ["-e", `display notification "${message}" with title "macos-shortcuts"`]); } catch { /* cosmetic */ }
 };
 const plural = (n: number) => `${n} shortcut change${n === 1 ? "" : "s"}`;
-export function message(r: { toFile: string[]; toLive: string[]; conflicts: string[] }): string | undefined {
+export function message(r: { toFile: string[]; toLive: string[]; conflicts: string[]; baseline: string }): string | undefined {
   const parts = [
     r.toFile.length && `saved ${plural(r.toFile.length)} to app-shortcuts.json`,
     r.toLive.length && `applied ${plural(r.toLive.length)} from app-shortcuts.json`,
   ].filter(Boolean);
   if (!parts.length) return undefined;
-  return parts.join(", ") + (r.conflicts.length ? ` (${r.conflicts.length} edited in both places: the system won)` : "");
+  // with no baseline there is no edit history, so say only what is known: the two sides disagreed.
+  const why = r.baseline === "present" ? "edited in both places" : "differed";
+  return parts.join(", ") + (r.conflicts.length ? ` (${r.conflicts.length} ${why}: the system won)` : "");
 }
 
 export function main(argv: string[], deps: Deps = nativeDeps, log = createEventLogger("macos-shortcuts"),
