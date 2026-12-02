@@ -430,6 +430,30 @@ export type ExportSpansResult =
 
 const MAX_EXPORT_SPANS = 200;
 const MAX_EXPORT_LINE_BYTES = 16 * 1024;
+/**
+ * Cap on the base64 text handed to `export-spans`. It must stay below Linux's per-string limit for one environment
+ * variable (128 KiB including `SPANS=` and the terminator), because the CI export job receives the spans that way.
+ */
+export const MAX_EXPORT_INPUT_BYTES = 96 * 1024;
+const UINT64_MAX = 18446744073709551615;
+const zeros = (s: string) => /^0+$/.test(s);
+
+/** Everything toOtlp will put on the wire, checked up front so a bad span rejects the batch before anything is sent. */
+function otlpSafe(s: Span): boolean {
+  if (!/^[0-9a-f]{32}$/.test(s.traceId) || zeros(s.traceId)) return false;
+  if (!/^[0-9a-f]{16}$/.test(s.spanId) || zeros(s.spanId)) return false;
+  if (s.parentSpanId !== undefined && (typeof s.parentSpanId !== "string" || !/^[0-9a-f]{16}$/.test(s.parentSpanId) || zeros(s.parentSpanId))) return false;
+  if (typeof s.name !== "string" || s.name.length === 0 || s.name.length > 256) return false;
+  if (s.service !== undefined && (typeof s.service !== "string" || s.service.length > 128)) return false;
+  for (const n of [s.startNs, s.endNs]) if (!Number.isFinite(n) || n <= 0 || n > UINT64_MAX) return false;
+  if (s.endNs < s.startNs) return false;
+  if (s.status !== undefined && s.status !== "ok" && s.status !== "error" && s.status !== "unset") return false;
+  // attributes must be a plain object: `null` or an array would pass a `?? {}` and then throw inside toOtlp, mid-batch.
+  if (!s.attributes || typeof s.attributes !== "object" || Array.isArray(s.attributes)) return false;
+  const entries = Object.entries(s.attributes);
+  if (entries.length > 32) return false;
+  return entries.every(([k, v]) => k.length > 0 && k.length <= 128 && (typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && v.length <= 1024)));
+}
 
 /**
  * Exports spans another job recorded. Input is base64 of the local JSONL store: spans move between CI jobs as a
@@ -443,15 +467,18 @@ export async function exportSpans(deps: ExportSpansDeps, base64Jsonl: string): P
   const reject = (): ExportSpansResult => { op.finish("failed", { reasonCode: "INVALID_INPUT" }); return { status: "rejected", reasonCode: "INVALID_INPUT" }; };
   const trimmed = base64Jsonl.replace(/\s+/g, "");
   if (trimmed === "") { op.finish("skipped", { reasonCode: "NO_SPANS", itemCount: 0 }); return { status: "skipped", reasonCode: "NO_SPANS", spanCount: 0 }; }
-  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(trimmed) || trimmed.length > 4 * MAX_EXPORT_LINE_BYTES * 8) return reject();
+  if (trimmed.length > MAX_EXPORT_INPUT_BYTES || !/^[A-Za-z0-9+/]*={0,2}$/.test(trimmed)) return reject();
+  const decoded = Buffer.from(trimmed, "base64");
+  // canonical only: Buffer.from silently drops a dangling character or padding mistakes, which would hide truncation.
+  if (decoded.toString("base64") !== trimmed) return reject();
   const spans: Span[] = [];
   const seen = new Set<string>();
-  for (const line of Buffer.from(trimmed, "base64").toString("utf8").split("\n")) {
+  for (const line of decoded.toString("utf8").split("\n")) {
     if (!line) continue;
-    if (line.length > MAX_EXPORT_LINE_BYTES || spans.length >= MAX_EXPORT_SPANS) return reject();
+    if (Buffer.byteLength(line) > MAX_EXPORT_LINE_BYTES || spans.length >= MAX_EXPORT_SPANS) return reject();
     let s: Span;
     try { s = JSON.parse(line) as Span; } catch { return reject(); }
-    if (!s || typeof s !== "object" || !validSpan(s) || typeof s.attributes !== "object" || s.attributes === null || !/^[0-9a-f]{32}$/.test(s.traceId) || !/^[0-9a-f]{16}$/.test(s.spanId)) return reject();
+    if (!s || typeof s !== "object" || Array.isArray(s) || !validSpan(s) || !otlpSafe(s)) return reject();
     const key = `${s.traceId}/${s.spanId}`;
     if (seen.has(key)) continue;
     seen.add(key);

@@ -6,6 +6,10 @@ let
     fileset = pkgs.lib.fileset.unions [
       ../service-events/events.ts
       ./baseline.json
+      # the workflow contract test reads these (the export job must be the only place the token is mapped).
+      ../../.depot/workflows/module-tests.yml
+      ../../.depot/workflows/module-tests-macos.yml
+      ../../.depot/workflows/repo-checks.yml
       (pkgs.lib.fileset.fileFilter (file: pkgs.lib.hasSuffix ".ts" file.name) ./.)
     ];
   };

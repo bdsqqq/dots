@@ -282,7 +282,7 @@ test("pull fails instead of silently dropping rows it cannot read", () => {
   assert.equal(h.emitted.at(-1)!.context.missingCount, 1);
 });
 
-import { axiomOrigin, buildAttributes, exportSpans, exporterFromEnv, otlpExporter, toOtlp, tokenFilePath, withoutTraceCredentials, BUILD_TRACES_DATASET } from "./ops.ts";
+import { MAX_EXPORT_INPUT_BYTES, axiomOrigin, buildAttributes, exportSpans, exporterFromEnv, otlpExporter, toOtlp, tokenFilePath, withoutTraceCredentials, BUILD_TRACES_DATASET } from "./ops.ts";
 
 test("toOtlp is the inverse of parseOtlp, including 19-digit nanosecond timestamps", () => {
   const span = { traceId: "a".repeat(32), spanId: "b".repeat(16), parentSpanId: "c".repeat(16), name: "step", service: "trace-cli", startNs: 1796162079697927936, endNs: 1796162079817927936, status: "error" as const, attributes: { exitCode: 1, mode: "parallel", "cache.hit": true, ratio: 0.5 } };
@@ -699,4 +699,51 @@ test("S39: export-spans skips empty input, and reports a failing export as degra
   assert.deepEqual(r, { status: "degraded", reasonCode: "EXPORT_FAILED", spanCount: 2, failedCount: 2 });
   assert.equal(h.emitted.at(-1)!.outcome, "degraded");
   assert.doesNotMatch(JSON.stringify(h.emitted), /PRIVATE_CANARY/);
+});
+
+test("S43: export-spans rejects the whole batch before sending anything when a later span would break OTLP", async () => {
+  const h = harness();
+  const { got, impl } = fakeFetch();
+  const exporter = otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces" }, 1500, impl);
+  const bad: Record<string, unknown>[] = [
+    { traceId: "0".repeat(32) }, { spanId: "0".repeat(16) }, { parentSpanId: "nothex!!nothex!!" }, { parentSpanId: "0".repeat(16) },
+    { startNs: 1.9e19, endNs: 2e19 }, { startNs: -1 }, { startNs: 5e18, endNs: 1e18 }, { name: "" }, { name: "x".repeat(300) },
+    { status: "weird" }, { service: 5 }, { attributes: { k: { nested: 1 } } }, { attributes: null }, { attributes: [1, 2] }, { attributes: { k: "v".repeat(2000) } },
+    { attributes: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, i])) },
+  ];
+  for (const over of bad) {
+    const r = await exportSpans({ events: h.events, export: exporter }, b64([sampleSpan(1), sampleSpan(2, over)]));
+    assert.deepEqual(r, { status: "rejected", reasonCode: "INVALID_INPUT" }, JSON.stringify(over));
+  }
+  assert.equal(got.length, 0, "no valid prefix may be exported from a rejected batch");
+  // the line cap is bytes, not UTF-16 units: 6 attributes of 1000 euro signs are 6000 UTF-16 units but 18000 bytes.
+  const euro = "\u20ac".repeat(1000);
+  const wide = await exportSpans({ events: h.events, export: exporter }, b64([sampleSpan(1, { attributes: { a: euro, b: euro, c: euro, d: euro, e: euro, f: euro } })]));
+  assert.equal(wide.status, "rejected");
+});
+
+test("S44: export-spans accepts only canonical base64 within the byte cap, and the CLI refuses oversized stdin without buffering it", async () => {
+  const h = harness();
+  const good = b64([sampleSpan(1)]);
+  assert.equal((await exportSpans({ events: h.events }, good)).status, "skipped", "control: valid input parses (no exporter configured)");
+  for (const bad of [good.slice(0, -1), good.slice(0, -2), good + "A", "QUJDQ", good.replace(/=+$/, "") + "=="]) {
+    assert.equal((await exportSpans({ events: h.events }, bad)).status, "rejected", bad.slice(-8));
+  }
+  assert.equal((await exportSpans({ events: h.events }, "A".repeat(MAX_EXPORT_INPUT_BYTES + 4))).status, "rejected");
+  const cli = spawnSync("node", [new URL("./trace-cli.ts", import.meta.url).pathname, "export-spans"], { env: cleanEnv(), input: "A".repeat(MAX_EXPORT_INPUT_BYTES * 4), encoding: "utf8" });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /rejected \(INVALID_INPUT\)/);
+});
+
+test("S42: the cap fits inside one Linux environment variable, and the publish step enforces it", () => {
+  assert.ok(MAX_EXPORT_INPUT_BYTES + "SPANS=".length + 1 <= 128 * 1024, "MAX_ARG_STRLEN is 131072 bytes");
+  for (const f of ["module-tests", "module-tests-macos", "repo-checks"]) {
+    const yml = readFileSync(new URL(`../../.depot/workflows/${f}.yml`, import.meta.url), "utf8");
+    assert.match(yml, /\$\{#spans\}" -gt 98304/, `${f}: publish step enforces the same 96 KiB cap`);
+    assert.match(yml, /environment: build-traces-export/, `${f}: the export job runs in the secret's environment`);
+    assert.equal((yml.match(/AXIOM_TRACES_TOKEN/g) ?? []).length, 1, `${f}: the token is mapped in exactly one place`);
+    const exportJob = yml.slice(yml.indexOf("  export-spans:"));
+    assert.match(exportJob, /AXIOM_TRACES_TOKEN: \$\{\{ secrets\.AXIOM_BUILD_TRACES_TOKEN \}\}/, `${f}: and that place is the export job`);
+    assert.doesNotMatch(yml.slice(0, yml.indexOf("  export-spans:")), /AXIOM_|secrets\./, `${f}: nothing before the export job mentions secrets`);
+  }
 });

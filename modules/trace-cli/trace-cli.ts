@@ -3,7 +3,7 @@ import { readFileSync, watchFile } from "node:fs";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { createEventLogger } from "../service-events/events.ts";
-import { buildAttributes, exportSpans, exporterFromEnv, ingest, parseAxiomRows, pull, run, withoutTraceCredentials } from "./ops.ts";
+import { MAX_EXPORT_INPUT_BYTES, buildAttributes, exportSpans, exporterFromEnv, ingest, parseAxiomRows, pull, run, withoutTraceCredentials } from "./ops.ts";
 import { assertSpans, defaultStorePath, durationMs, load, percentiles, summarize, tree, type Span } from "./store.ts";
 
 const usage = `trace-cli <command>
@@ -64,9 +64,16 @@ function serve() {
 }
 
 async function exportSpansCmd() {
+  // read at most the cap plus one byte, so an oversized input is rejected without buffering it all.
   const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  const result = await exportSpans({ events: stderrEvents, export: exporterFromEnv(process.env) }, Buffer.concat(chunks).toString("utf8"));
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_EXPORT_INPUT_BYTES + 1024) break;
+    chunks.push(chunk as Buffer);
+  }
+  const input = size > MAX_EXPORT_INPUT_BYTES + 1024 ? "!" : Buffer.concat(chunks).toString("utf8"); // "!" is not base64: rejected
+  const result = await exportSpans({ events: stderrEvents, export: exporterFromEnv(process.env) }, input);
   console.error(result.status === "rejected" ? `export-spans: rejected (${result.reasonCode})` : `export-spans: ${result.status} (${result.spanCount} spans)`);
   process.exitCode = result.status === "rejected" ? 1 : 0;
 }
