@@ -53,8 +53,10 @@ safety rules, each covered by a test:
 - **one sync at a time**: a kernel lock (`lockf` taking an flock on a descriptor `cli.ts` holds open) covers the
   read, the write and the baseline. there is no helper process, pid file or stale-lock cleanup: the kernel
   drops the lock when the descriptor closes or the process dies, even by `kill -9`. a second run waits up to
-  10 seconds, then reports `busy`. if either side changes between the read and the write (a UI edit, an editor
-  save), the plan is made again instead of overwritten.
+  10 seconds, then reports `busy` (a lock that cannot be taken at all is `lock_failed`). if either side changes
+  between the read and the recheck just before the write (a UI edit, an editor save), the plan is made again
+  instead of overwritten. a change landing after that recheck, during the write itself, is not caught: the
+  window is milliseconds, and the next run sees the difference.
 - titles such as `__proto__` and `constructor` are ordinary data, and lone surrogates are rejected, because argv
   and xml would silently turn them into a different title.
 - `sync` writes nothing when nothing changed, so its own write retriggers the watcher once and that
