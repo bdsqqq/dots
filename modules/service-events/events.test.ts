@@ -94,3 +94,13 @@ test("spanId names the span an event describes, and only 16 lowercase hex charac
     assert.deepEqual(logger.begin("run.command").finish("succeeded", { spanId: bad }).context, {}, `spanId ${JSON.stringify(bad)} must be dropped`);
   }
 });
+
+test("sync counts are numbers; negative or text values are dropped", () => {
+  const logger = createEventLogger("fixture", { sink: () => {} });
+  const event = logger.begin("shortcuts.sync").finish("degraded", {
+    toFileCount: 2, toLiveCount: 0, conflictCount: 1, ...{ toFileCount2: 1 },
+  });
+  assert.deepEqual(event.context, { toFileCount: 2, toLiveCount: 0, conflictCount: 1 });
+  const rejected = logger.begin("shortcuts.sync").finish("failed", { toFileCount: -1, conflictCount: "1" as unknown as number });
+  assert.deepEqual(rejected.context, {});
+});

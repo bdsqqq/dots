@@ -43,6 +43,10 @@ export interface EventContext {
   queryErrorCount?: number;
   transitionCount?: number;
   deliveryErrorCount?: number;
+  /** a sync wrote this many keys to its tracked file / to the live system, and how many both sides changed. */
+  toFileCount?: number;
+  toLiveCount?: number;
+  conflictCount?: number;
   pendingCount?: number;
   uncertainCount?: number;
   /** app/package versions, e.g. "0.1.0" or "0.1.11-nightly.20261118.4877"; never paths. */
@@ -78,7 +82,7 @@ const numberKeys = new Set([
   "statusCode", "attempt", "retryInMs", "itemCount", "changedCount", "missingCount", "candidateCount",
   "providerCount", "healthyProviderCount", "unhealthyProviderCount", "requestBytes", "responseBytes",
   "generation", "observationCount", "queryErrorCount", "transitionCount", "deliveryErrorCount",
-  "pendingCount", "uncertainCount", "fetchMs", "feedMs", "pushMs",
+  "toFileCount", "toLiveCount", "conflictCount", "pendingCount", "uncertainCount", "fetchMs", "feedMs", "pushMs",
 ]);
 const versionKeys = new Set(["fromVersion", "toVersion"]);
 const versionText = /^[0-9][0-9A-Za-z.+_ ()-]{0,63}$/;
