@@ -26,15 +26,14 @@ test("stats and assertions", () => {
   assert.equal(assertSpans(spans, [{ name: "child", noErrors: true }, { name: "nope", minCount: 1 }]).failures.length, 2);
 });
 
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
 import { gzipSync } from "node:zlib";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { after } from "node:test";
-import { writeFileSync } from "node:fs";
 import { createEventLogger, type ServiceEvent } from "../service-events/events.ts";
 import { ingest, pull, type AxiomRow } from "./ops.ts";
 import { append, load } from "./store.ts";
@@ -43,7 +42,9 @@ import { append, load } from "./store.ts";
 // collector (or a dead one) would otherwise change what these fixtures observe.
 const cleanEnv = (extra: Record<string, string> = {}) => {
   const env: Record<string, string | undefined> = { ...process.env, ...extra };
-  for (const k of ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "TRACEPARENT", "AXIOM_TOKEN"]) delete env[k];
+  for (const k of ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "TRACEPARENT", "AXIOM_TOKEN", "AXIOM_TRACES_TOKEN", "AXIOM_TRACES_DATASET", "AXIOM_URL", "TRACE_CLI_RUNNER", "GITHUB_SHA"]) delete env[k];
+  // an empty config home: a developer's real ~/.config/trace-cli token file must not make a test export to Axiom.
+  env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "trace-cli-xdg-"));
   return env as NodeJS.ProcessEnv;
 };
 
@@ -281,7 +282,7 @@ test("pull fails instead of silently dropping rows it cannot read", () => {
   assert.equal(h.emitted.at(-1)!.context.missingCount, 1);
 });
 
-import { otlpExporter, toOtlp } from "./ops.ts";
+import { buildAttributes, exporterFromEnv, otlpExporter, toOtlp, tokenFilePath, withoutTraceCredentials, BUILD_TRACES_DATASET } from "./ops.ts";
 
 test("toOtlp is the inverse of parseOtlp, including 19-digit nanosecond timestamps", () => {
   const span = { traceId: "a".repeat(32), spanId: "b".repeat(16), parentSpanId: "c".repeat(16), name: "step", service: "trace-cli", startNs: 1796162079697927936, endNs: 1796162079817927936, status: "error" as const, attributes: { exitCode: 1, mode: "parallel", "cache.hit": true, ratio: 0.5 } };
@@ -516,4 +517,69 @@ test("S30: the exporter asks for an uncompressed response", async () => {
   const port = await listen((req, res) => { seen = req.headers["accept-encoding"]; req.resume(); req.on("end", () => res.writeHead(200).end("{}")); });
   await otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}` })!(probeSpan);
   assert.equal(seen, "identity");
+});
+
+const TOKEN = "xaat-00000000-0000-0000-0000-000000000000";
+
+async function capture() {
+  const got: { url?: string; headers: Record<string, string | string[] | undefined> }[] = [];
+  const port = await listen((req, res) => { req.resume(); req.on("end", () => { got.push({ url: req.url, headers: req.headers }); res.writeHead(200).end("{}"); }); });
+  return { got, port };
+}
+
+test("build-traces: AXIOM_TRACES_TOKEN + dataset send to Axiom's traces endpoint with the dataset header", async () => {
+  const { got, port } = await capture();
+  const send = otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: `http://127.0.0.1:${port}` })!;
+  await send(probeSpan);
+  assert.equal(got[0]!.url, "/v1/traces");
+  assert.equal(got[0]!.headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(got[0]!.headers["x-axiom-dataset"], "build-traces");
+});
+
+test("build-traces: Axiom credentials win over a generic collector, so build spans never land in the host dataset", async () => {
+  const axiom = await capture();
+  const collector = await capture();
+  const send = otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: `http://127.0.0.1:${axiom.port}`, OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collector.port}` })!;
+  await send(probeSpan);
+  assert.equal(axiom.got.length, 1);
+  assert.equal(collector.got.length, 0);
+});
+
+test("build-traces: an explicit OTEL traces endpoint still wins, and a malformed token or dataset disables export instead of building a header", () => {
+  assert.equal(typeof otlpExporter({ OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://x/v1/traces", AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "d" }), "function");
+  for (const bad of [{ AXIOM_TRACES_TOKEN: "tok en", AXIOM_TRACES_DATASET: "d" }, { AXIOM_TRACES_TOKEN: "a\nb", AXIOM_TRACES_DATASET: "d" }, { AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "../x" }, { AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "a b" }]) {
+    assert.equal(otlpExporter(bad), undefined, JSON.stringify(bad));
+  }
+});
+
+test("build-traces: a user-written token file selects the build-traces dataset; an explicit env token or no file does not", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "trace-cli-xdg-"));
+  assert.equal(exporterFromEnv({ XDG_CONFIG_HOME: dir }), undefined, "no file, no export");
+  const file = tokenFilePath({ XDG_CONFIG_HOME: dir });
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${TOKEN}\n`);
+  const { got, port } = await capture();
+  const send = exporterFromEnv({ XDG_CONFIG_HOME: dir, AXIOM_URL: `http://127.0.0.1:${port}` })!;
+  await send(probeSpan);
+  assert.equal(got[0]!.headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(got[0]!.headers["x-axiom-dataset"], BUILD_TRACES_DATASET);
+  writeFileSync(file, "\n");
+  assert.equal(exporterFromEnv({ XDG_CONFIG_HOME: dir }), undefined, "an empty file is not a token");
+});
+
+test("build-traces: the timed command never inherits the export credentials", () => {
+  const env = withoutTraceCredentials({ PATH: "/bin", AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", KEEP: "1" });
+  assert.deepEqual(env, { PATH: "/bin", KEEP: "1" });
+  const store = join(mkdtempSync(join(tmpdir(), "trace-cli-")), "spans.jsonl");
+  const bin = new URL("./trace-cli.ts", import.meta.url).pathname;
+  const r = spawnSync("node", [bin, "run", "x", "--", "bash", "-c", 'printf "%s|%s" "${AXIOM_TRACES_TOKEN-unset}" "${AXIOM_TRACES_DATASET-unset}"'], { env: cleanEnv({ TRACE_CLI_STORE: store, AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: "http://127.0.0.1:1" }), encoding: "utf8" });
+  assert.equal(r.stdout, "unset|unset");
+  assert.doesNotMatch(r.stderr, new RegExp(TOKEN), "the token must not reach the event stream either");
+});
+
+test("build attributes: runner defaults to local, TRACE_CLI_RUNNER and GITHUB_SHA are honored, a bad sha is dropped", () => {
+  const sha = "a".repeat(40);
+  assert.deepEqual(buildAttributes({ TRACE_CLI_RUNNER: "depot-macos", GITHUB_SHA: sha }, "/nonexistent"), { runner: "depot-macos", "git.sha": sha });
+  assert.equal(buildAttributes({}, "/nonexistent").runner, "local");
+  assert.equal("git.sha" in buildAttributes({ GITHUB_SHA: "not-a-sha" }, "/nonexistent"), false);
 });

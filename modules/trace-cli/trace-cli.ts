@@ -3,7 +3,7 @@ import { readFileSync, watchFile } from "node:fs";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { createEventLogger } from "../service-events/events.ts";
-import { ingest, otlpExporter, parseAxiomRows, pull, run } from "./ops.ts";
+import { buildAttributes, exporterFromEnv, ingest, parseAxiomRows, pull, run, withoutTraceCredentials } from "./ops.ts";
 import { assertSpans, defaultStorePath, durationMs, load, percentiles, summarize, tree, type Span } from "./store.ts";
 
 const usage = `trace-cli <command>
@@ -96,9 +96,10 @@ async function ingestCmd() {
 async function runCmd() {
   const sep = args.indexOf("--");
   const name = args[0] ?? "";
+  // the ingest token is for this process only: the timed command (which may run repo or PR code) must not inherit it.
   const exec = (argv: string[], env: Record<string, string | undefined>) =>
-    spawnSync(argv[0]!, argv.slice(1), { stdio: "inherit", env }).status;
-  const result = await run({ store, events: stderrEvents, exec, export: otlpExporter(process.env) }, name, sep < 0 ? [] : args.slice(sep + 1), process.env);
+    spawnSync(argv[0]!, argv.slice(1), { stdio: "inherit", env: withoutTraceCredentials(env) }).status;
+  const result = await run({ store, events: stderrEvents, exec, export: exporterFromEnv(process.env) }, name, sep < 0 ? [] : args.slice(sep + 1), process.env, buildAttributes(process.env, process.cwd()));
   // exitCode, not process.exit(): a piped stderr must drain before the process ends.
   if (result.status === "failed" && result.reasonCode === "EMPTY_COMMAND") { console.error(`run needs: <name> -- <cmd...>`); process.exitCode = 2; return; }
   if (result.status === "failed") { console.error("could not record span (store write failed)"); process.exitCode = result.exitCode || 1; return; }

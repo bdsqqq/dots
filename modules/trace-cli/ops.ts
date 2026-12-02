@@ -1,4 +1,8 @@
 import { safeErrorCode, type createEventLogger } from "../service-events/events.ts";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { append, parseOtlp, type Span } from "./store.ts";
 
 export type Events = ReturnType<typeof createEventLogger>;
@@ -208,17 +212,40 @@ async function readCapped(res: Response): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** Where build spans go by default. Separate from the host/service traces the collector ships. */
+export const BUILD_TRACES_DATASET = "build-traces";
+const AXIOM_API = "https://api.axiom.co";
+
+const headerSafe = /^[\x21-\x7e]+$/; // printable, no whitespace or newlines: nothing that can split a header
+const datasetName = /^[A-Za-z0-9_-]{1,128}$/;
+
 /**
- * Sends finished spans to an OTLP/HTTP collector, configured with the standard
- * OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT. Undefined when neither is set.
- * The timeout is short on purpose: a missing collector must not slow the command being timed.
+ * Sends finished spans over OTLP/HTTP JSON. The destination, first match wins:
+ *   1. OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: an explicit URL, the standard variable.
+ *   2. AXIOM_TRACES_TOKEN + AXIOM_TRACES_DATASET: straight to Axiom (AXIOM_URL overrides the API host).
+ *      This wins over a generic collector on purpose: the host collector routes every trace into the
+ *      host-traces dataset, and build spans belong in their own.
+ *   3. OTEL_EXPORTER_OTLP_ENDPOINT + /v1/traces: a collector.
+ * Undefined when none is set. The timeout is short on purpose: a missing collector must not slow the
+ * command being timed. The token only ever goes into a request header, never into an event or an error.
  */
 export function otlpExporter(env: Record<string, string | undefined>, timeoutMs = 1500): SpanExporter | undefined {
-  const base = env.OTEL_EXPORTER_OTLP_ENDPOINT?.replace(/\/+$/, "");
-  const url = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || (base ? `${base}/v1/traces` : undefined);
+  const headers: Record<string, string> = { "content-type": "application/json", "accept-encoding": "identity" };
+  let url = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || undefined;
+  if (!url && env.AXIOM_TRACES_TOKEN && env.AXIOM_TRACES_DATASET) {
+    if (!headerSafe.test(env.AXIOM_TRACES_TOKEN) || !datasetName.test(env.AXIOM_TRACES_DATASET)) return undefined;
+    url = `${(env.AXIOM_URL || AXIOM_API).replace(/\/+$/, "")}/v1/traces`;
+    headers.authorization = `Bearer ${env.AXIOM_TRACES_TOKEN}`;
+    headers["x-axiom-dataset"] = env.AXIOM_TRACES_DATASET;
+  }
+  if (!url) {
+    const base = env.OTEL_EXPORTER_OTLP_ENDPOINT?.replace(/\/+$/, "");
+    url = base ? `${base}/v1/traces` : undefined;
+  }
   if (!url) return undefined;
+  const target = url;
   return async (span) => {
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "accept-encoding": "identity" }, body: JSON.stringify(toOtlp(span)), signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(target, { method: "POST", headers, body: JSON.stringify(toOtlp(span)), signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw Object.assign(new Error("collector rejected the batch"), { code: "EXPORT_REJECTED" });
     // OTLP lets a collector answer 200 and still reject spans: partialSuccess.rejectedSpans (int64, so a string).
     // The body is read under the request's deadline and a size cap. A read that fails or stalls is an export
@@ -232,6 +259,42 @@ export function otlpExporter(env: Record<string, string | undefined>, timeoutMs 
     try { body = text.trim() ? JSON.parse(text) : undefined; } catch { body = undefined; }
     if (Number(body?.partialSuccess?.rejectedSpans ?? 0) > 0) throw Object.assign(new Error("collector rejected spans"), { code: "EXPORT_PARTIAL" });
   };
+}
+
+/** The environment for a timed command: everything except the credentials used to export its span. */
+export function withoutTraceCredentials(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const { AXIOM_TRACES_TOKEN: _token, AXIOM_TRACES_DATASET: _dataset, ...rest } = env;
+  return rest;
+}
+
+/** Where `~/.config/trace-cli/axiom-build-ingest.token` lives, honoring XDG_CONFIG_HOME. */
+export const tokenFilePath = (env: Record<string, string | undefined>) =>
+  join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "trace-cli", "axiom-build-ingest.token");
+
+/**
+ * The exporter the CLIs use: `otlpExporter(env)`, plus a local convenience. With no Axiom token in the
+ * environment, an ingest-only token file written once by the user is read, and spans go to the
+ * build-traces dataset. CI sets AXIOM_TRACES_TOKEN from a secret instead and never reads a file.
+ */
+export function exporterFromEnv(env: Record<string, string | undefined> = process.env): SpanExporter | undefined {
+  if (env.AXIOM_TRACES_TOKEN || env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) return otlpExporter(env);
+  const file = tokenFilePath(env);
+  if (existsSync(file)) {
+    const token = readFileSync(file, "utf8").trim();
+    if (token) return otlpExporter({ ...env, AXIOM_TRACES_TOKEN: token, AXIOM_TRACES_DATASET: env.AXIOM_TRACES_DATASET || BUILD_TRACES_DATASET });
+  }
+  return otlpExporter(env);
+}
+
+/**
+ * What a build span was measured on, so a query can split by machine kind and commit:
+ * `runner` (TRACE_CLI_RUNNER, default "local") and `git.sha` (GITHUB_SHA in CI, else `git rev-parse`).
+ * Both are optional, and a missing git binary is not an error.
+ */
+export function buildAttributes(env: Record<string, string | undefined>, cwd: string): Span["attributes"] {
+  const fromCi = env.GITHUB_SHA && /^[0-9a-f]{40}$/.test(env.GITHUB_SHA) ? env.GITHUB_SHA : "";
+  const sha = fromCi || (spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).stdout ?? "").trim();
+  return { runner: env.TRACE_CLI_RUNNER || "local", ...(/^[0-9a-f]{40}$/.test(sha) ? { "git.sha": sha } : {}) };
 }
 
 export interface RunDeps {

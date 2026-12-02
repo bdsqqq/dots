@@ -40,9 +40,19 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       # agents, gog and cli-proxy-api tests load the pi SDK from modules/pi.
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-        working-directory: modules/pi
+      # spans for the slow steps go to the Axiom build-traces dataset (modules/trace-cli). The token is
+      # ingest-only and is stripped from the timed command's environment; a run without the secret
+      # (a fork, a missing secret) just doesn't export.
+      - run: node --experimental-strip-types modules/trace-cli/trace-cli.ts run pnpm-install -- pnpm --dir modules/pi install --frozen-lockfile --ignore-scripts
+        env:
+          AXIOM_TRACES_TOKEN: ${{ secrets.AXIOM_BUILD_TRACES_TOKEN }}
+          AXIOM_TRACES_DATASET: build-traces
+          TRACE_CLI_RUNNER: depot-linux
 
       - run: node --experimental-strip-types --test .github/module-tests/module-tests.test.ts
 
-      - run: node --experimental-strip-types .github/module-tests/module-tests.ts
+      - run: node --experimental-strip-types modules/trace-cli/trace-cli.ts run module-tests -- node --experimental-strip-types .github/module-tests/module-tests.ts
+        env:
+          AXIOM_TRACES_TOKEN: ${{ secrets.AXIOM_BUILD_TRACES_TOKEN }}
+          AXIOM_TRACES_DATASET: build-traces
+          TRACE_CLI_RUNNER: depot-linux
