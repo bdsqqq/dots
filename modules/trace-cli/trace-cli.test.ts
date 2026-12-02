@@ -524,9 +524,9 @@ const TOKEN = "xaat-00000000-0000-0000-0000-000000000000";
 
 /** An injected transport: Axiom is never reached, and the bearer can never go to a real listener. */
 function fakeFetch() {
-  const got: { url: string; headers: Record<string, string> }[] = [];
+  const got: { url: string; body: string; headers: Record<string, string> }[] = [];
   const impl = (async (url: string | URL | Request, init?: RequestInit) => {
-    got.push({ url: String(url), headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])) });
+    got.push({ url: String(url), body: String(init?.body ?? ""), headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])) });
     return new Response("{}", { status: 200 });
   }) as typeof fetch;
   return { got, impl };
@@ -746,4 +746,55 @@ test("S42: the cap fits inside one Linux environment variable, and the publish s
     assert.match(exportJob, /AXIOM_TRACES_TOKEN: \$\{\{ secrets\.AXIOM_BUILD_TRACES_TOKEN \}\}/, `${f}: and that place is the export job`);
     assert.doesNotMatch(yml.slice(0, yml.indexOf("  export-spans:")), /AXIOM_|secrets\./, `${f}: nothing before the export job mentions secrets`);
   }
+});
+
+test("S45: timestamps are checked on the rounded value, in range for uint64, before anything is sent", async () => {
+  const h = harness();
+  const { got, impl } = fakeFetch();
+  const exporter = otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces" }, 1500, impl);
+  // 2 ** 64 is the first value that does NOT fit; the literal 18446744073709551615 rounds up to it, so `n > literal` accepted it.
+  for (const over of [{ startNs: 1e18, endNs: 2 ** 64 }, { startNs: 0.25, endNs: 1 }, { startNs: 0.4, endNs: 0.45 }, { startNs: 2 ** 64, endNs: 2 ** 64 }]) {
+    const r = await exportSpans({ events: h.events, export: exporter }, b64([sampleSpan(1), sampleSpan(2, over)]));
+    assert.deepEqual(r, { status: "rejected", reasonCode: "INVALID_INPUT" }, JSON.stringify(over));
+  }
+  assert.equal(got.length, 0, "no valid prefix was sent");
+  // and the largest value that does fit is accepted and serialized exactly
+  const r = await exportSpans({ events: h.events, export: exporter }, b64([sampleSpan(1, { startNs: 1e18, endNs: 2 ** 64 - 2048 })]));
+  assert.equal(r.status, "exported");
+  assert.match(got[0]!.body, /"endTimeUnixNano":"18446744073709549568"/);
+});
+
+test("S46: integer attributes serialize exactly as int64 strings, and out-of-range integers become doubles instead of wrong integers", async () => {
+  const attr = (v: number) => (toOtlp({ ...sampleSpan(1), attributes: { n: v } } as never).resourceSpans[0]!.scopeSpans[0]!.spans[0]!.attributes[0]!.value) as Record<string, unknown>;
+  assert.deepEqual(attr(2 ** 62), { intValue: "4611686018427387904" }, "String(2**62) is 4611686018427388000, which is not the number");
+  assert.deepEqual(attr(-(2 ** 63)), { intValue: "-9223372036854775808" });
+  assert.deepEqual(attr(7), { intValue: "7" });
+  assert.deepEqual(attr(0.5), { doubleValue: 0.5 });
+  assert.deepEqual(attr(2 ** 63), { doubleValue: 2 ** 63 }, "does not fit int64: sent as a double, never as a rounded integer");
+  assert.deepEqual(attr(1e300), { doubleValue: 1e300 });
+  const h = harness();
+  const { got, impl } = fakeFetch();
+  const r = await exportSpans({ events: h.events, export: otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces" }, 1500, impl) }, b64([sampleSpan(1, { attributes: { a: 2 ** 63, b: 2 ** 62 } })]));
+  assert.equal(r.status, "exported");
+  assert.doesNotMatch(got[0]!.body, /"intValue":"9223372036854776000"/, "never as a rounded integer string");
+  assert.match(got[0]!.body, /"doubleValue":9223372036854776000/, "as a double");
+  assert.match(got[0]!.body, /"intValue":"4611686018427387904"/);
+});
+
+test("S47: malformed UTF-8 and lone surrogates reject the whole batch before anything is sent", async () => {
+  const h = harness();
+  const { got, impl } = fakeFetch();
+  const exporter = otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces" }, 1500, impl);
+  const good = JSON.stringify(sampleSpan(1));
+  const invalidUtf8 = Buffer.concat([Buffer.from(`${good}\n{"traceId":"`), Buffer.from([0xff, 0xfe]), Buffer.from('"}\n')]).toString("base64");
+  const surrogate = (field: string) => {
+    const s = JSON.stringify(sampleSpan(2)).replace(field === "name" ? '"name":"step"' : '"runner"', field === "name" ? '"name":"\\ud800"' : '"run\\udc00ner"');
+    return Buffer.from(`${good}\n${s}\n`).toString("base64");
+  };
+  const inputs = [invalidUtf8, surrogate("name"), surrogate("key"), Buffer.from(`${good}\n${JSON.stringify(sampleSpan(2, { attributes: { k: "ok" } })).replace('"ok"', '"x\\ud83dy"')}\n`).toString("base64")];
+  for (const input of inputs) assert.deepEqual(await exportSpans({ events: h.events, export: exporter }, input), { status: "rejected", reasonCode: "INVALID_INPUT" });
+  assert.equal(got.length, 0);
+  // a valid surrogate PAIR (an emoji) is fine
+  const r = await exportSpans({ events: h.events, export: exporter }, b64([sampleSpan(1, { name: "build \u{1F680}" })]));
+  assert.equal(r.status, "exported");
 });

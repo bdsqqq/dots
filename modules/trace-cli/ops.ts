@@ -164,8 +164,19 @@ export function pull(deps: PullDeps, dataset: string, since: string): PullResult
 
 export type SpanExporter = (span: Span) => Promise<void>;
 
+const INT64_MIN = -(2 ** 63);
+const INT64_END = 2 ** 63; // first value that does NOT fit in a signed 64-bit integer
+
+/**
+ * OTLP JSON carries int64 as a decimal string. `String(n)` is wrong for large doubles (String(2 ** 62) is
+ * "4611686018427388000"), so integers go through BigInt, which is exact. An integer that does not fit int64 is
+ * sent as a double instead of as a rounded, wrong integer.
+ */
 const otlpValue = (v: string | number | boolean) =>
-  typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { boolValue: v } : Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v };
+  typeof v === "string" ? { stringValue: v }
+    : typeof v === "boolean" ? { boolValue: v }
+    : Number.isInteger(v) && v >= INT64_MIN && v < INT64_END ? { intValue: BigInt(v).toString() }
+    : { doubleValue: v };
 
 /** One span as an OTLP/HTTP JSON export; the inverse of parseOtlp. */
 export function toOtlp(s: Span) {
@@ -435,24 +446,31 @@ const MAX_EXPORT_LINE_BYTES = 16 * 1024;
  * variable (128 KiB including `SPANS=` and the terminator), because the CI export job receives the spans that way.
  */
 export const MAX_EXPORT_INPUT_BYTES = 96 * 1024;
-const UINT64_MAX = 18446744073709551615;
+const UINT64_END = 2 ** 64; // first value that does NOT fit in an unsigned 64-bit integer; the literal 2**64-1 rounds up to it
 const zeros = (s: string) => /^0+$/.test(s);
+/** A lone surrogate is valid in a JS string and in JSON escapes, but not in the protobuf strings OTLP carries. */
+const wellFormed = (s: string) => !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s);
 
 /** Everything toOtlp will put on the wire, checked up front so a bad span rejects the batch before anything is sent. */
 function otlpSafe(s: Span): boolean {
   if (!/^[0-9a-f]{32}$/.test(s.traceId) || zeros(s.traceId)) return false;
   if (!/^[0-9a-f]{16}$/.test(s.spanId) || zeros(s.spanId)) return false;
   if (s.parentSpanId !== undefined && (typeof s.parentSpanId !== "string" || !/^[0-9a-f]{16}$/.test(s.parentSpanId) || zeros(s.parentSpanId))) return false;
-  if (typeof s.name !== "string" || s.name.length === 0 || s.name.length > 256) return false;
-  if (s.service !== undefined && (typeof s.service !== "string" || s.service.length > 128)) return false;
-  for (const n of [s.startNs, s.endNs]) if (!Number.isFinite(n) || n <= 0 || n > UINT64_MAX) return false;
-  if (s.endNs < s.startNs) return false;
+  if (typeof s.name !== "string" || s.name.length === 0 || s.name.length > 256 ) return false;
+  if (s.service !== undefined && (typeof s.service !== "string" || s.service.length > 128 || !wellFormed(s.service))) return false;
+  // checked on the value toOtlp will actually send (BigInt(Math.round(n))): 0.25 sends "0", and 2**64 sends a value that does not fit.
+  for (const n of [s.startNs, s.endNs]) {
+    if (typeof n !== "number" || !Number.isFinite(n)) return false;
+    const r = Math.round(n);
+    if (r < 1 || r >= UINT64_END) return false;
+  }
+  if (Math.round(s.endNs) < Math.round(s.startNs)) return false;
   if (s.status !== undefined && s.status !== "ok" && s.status !== "error" && s.status !== "unset") return false;
   // attributes must be a plain object: `null` or an array would pass a `?? {}` and then throw inside toOtlp, mid-batch.
   if (!s.attributes || typeof s.attributes !== "object" || Array.isArray(s.attributes)) return false;
   const entries = Object.entries(s.attributes);
   if (entries.length > 32) return false;
-  return entries.every(([k, v]) => k.length > 0 && k.length <= 128 && (typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && v.length <= 1024)));
+  return entries.every(([k, v]) => k.length > 0 && k.length <= 128 && wellFormed(k) && (typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && v.length <= 1024 && wellFormed(v))));
 }
 
 /**
@@ -471,9 +489,12 @@ export async function exportSpans(deps: ExportSpansDeps, base64Jsonl: string): P
   const decoded = Buffer.from(trimmed, "base64");
   // canonical only: Buffer.from silently drops a dangling character or padding mistakes, which would hide truncation.
   if (decoded.toString("base64") !== trimmed) return reject();
+  // strict UTF-8: a plain toString() replaces malformed bytes with U+FFFD and would export altered text.
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(decoded); } catch { return reject(); }
   const spans: Span[] = [];
   const seen = new Set<string>();
-  for (const line of decoded.toString("utf8").split("\n")) {
+  for (const line of text.split("\n")) {
     if (!line) continue;
     if (Buffer.byteLength(line) > MAX_EXPORT_LINE_BYTES || spans.length >= MAX_EXPORT_SPANS) return reject();
     let s: Span;
