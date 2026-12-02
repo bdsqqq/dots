@@ -66,15 +66,20 @@ jobs:
 
       # repo-checks builds the linux flake checks; every darwin check builds
       # here, since several modules (html-stuff, backups) run on macs too.
-      - name: build darwin flake checks
+      - name: list darwin flake checks
         run: |
           set -euo pipefail
           names=$(nix eval --json .#checks.aarch64-darwin --apply builtins.attrNames | jq -r '.[]')
           [ -n "$names" ] || { echo 'no darwin flake checks found' >&2; exit 1; }
-          echo "checks: $names"
+          echo "checks:"; echo "$names"
+          printf '%s\n' "${names}" > "$RUNNER_TEMP/darwin-checks"
+
+      - name: build darwin flake checks
+        run: |
+          set -euo pipefail
           # macOS's bash 3.2 has no mapfile.
           checks=()
-          while IFS= read -r name; do checks+=(".#checks.aarch64-darwin.$name"); done <<<"$names"
+          while IFS= read -r name; do checks+=(".#checks.aarch64-darwin.$name"); done < "$RUNNER_TEMP/darwin-checks"
           node --experimental-strip-types modules/trace-cli/trace-cli.ts run nix-build-darwin-checks -- nix build --no-link --keep-going "${checks[@]}"
         env:
           AXIOM_TRACES_TOKEN: ${{ secrets.AXIOM_BUILD_TRACES_TOKEN }}

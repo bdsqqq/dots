@@ -26,7 +26,7 @@ test("stats and assertions", () => {
   assert.equal(assertSpans(spans, [{ name: "child", noErrors: true }, { name: "nope", minCount: 1 }]).failures.length, 2);
 });
 
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -282,7 +282,7 @@ test("pull fails instead of silently dropping rows it cannot read", () => {
   assert.equal(h.emitted.at(-1)!.context.missingCount, 1);
 });
 
-import { buildAttributes, exporterFromEnv, otlpExporter, toOtlp, tokenFilePath, withoutTraceCredentials, BUILD_TRACES_DATASET } from "./ops.ts";
+import { axiomOrigin, buildAttributes, exporterFromEnv, otlpExporter, toOtlp, tokenFilePath, withoutTraceCredentials, BUILD_TRACES_DATASET } from "./ops.ts";
 
 test("toOtlp is the inverse of parseOtlp, including 19-digit nanosecond timestamps", () => {
   const span = { traceId: "a".repeat(32), spanId: "b".repeat(16), parentSpanId: "c".repeat(16), name: "step", service: "trace-cli", startNs: 1796162079697927936, endNs: 1796162079817927936, status: "error" as const, attributes: { exitCode: 1, mode: "parallel", "cache.hit": true, ratio: 0.5 } };
@@ -557,7 +557,8 @@ test("build-traces: a user-written token file selects the build-traces dataset; 
   assert.equal(exporterFromEnv({ XDG_CONFIG_HOME: dir }), undefined, "no file, no export");
   const file = tokenFilePath({ XDG_CONFIG_HOME: dir });
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${TOKEN}\n`);
+  writeFileSync(file, `${TOKEN}\n`, { mode: 0o600 });
+  chmodSync(file, 0o600);
   const { got, port } = await capture();
   const send = exporterFromEnv({ XDG_CONFIG_HOME: dir, AXIOM_URL: `http://127.0.0.1:${port}` })!;
   await send(probeSpan);
@@ -567,14 +568,74 @@ test("build-traces: a user-written token file selects the build-traces dataset; 
   assert.equal(exporterFromEnv({ XDG_CONFIG_HOME: dir }), undefined, "an empty file is not a token");
 });
 
-test("build-traces: the timed command never inherits the export credentials", () => {
+test("build-traces: the timed command never inherits the export credentials, though the exporter itself uses them", async () => {
   const env = withoutTraceCredentials({ PATH: "/bin", AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", KEEP: "1" });
   assert.deepEqual(env, { PATH: "/bin", KEEP: "1" });
+  const { got, port } = await capture();
   const store = join(mkdtempSync(join(tmpdir(), "trace-cli-")), "spans.jsonl");
   const bin = new URL("./trace-cli.ts", import.meta.url).pathname;
-  const r = spawnSync("node", [bin, "run", "x", "--", "bash", "-c", 'printf "%s|%s" "${AXIOM_TRACES_TOKEN-unset}" "${AXIOM_TRACES_DATASET-unset}"'], { env: cleanEnv({ TRACE_CLI_STORE: store, AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: "http://127.0.0.1:1" }), encoding: "utf8" });
-  assert.equal(r.stdout, "unset|unset");
-  assert.doesNotMatch(r.stderr, new RegExp(TOKEN), "the token must not reach the event stream either");
+  // the credentials are added AFTER cleanEnv, which strips them: this is the environment the CLI really gets.
+  const childEnv = { ...cleanEnv({ TRACE_CLI_STORE: store }), AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: `http://127.0.0.1:${port}` };
+  const r = await new Promise<{ stdout: string; stderr: string }>((ok) => {
+    const c = spawn("node", [bin, "run", "x", "--", "bash", "-c", 'printf "%s|%s" "${AXIOM_TRACES_TOKEN-unset}" "${AXIOM_TRACES_DATASET-unset}"'], { env: childEnv });
+    let stdout = "", stderr = "";
+    c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stderr += d));
+    c.on("close", () => ok({ stdout, stderr }));
+  });
+  assert.equal(r.stdout, "unset|unset", "the timed command must not see the credentials");
+  assert.equal(got.length, 1, "but the exporter used them");
+  assert.equal(got[0]!.headers.authorization, `Bearer ${TOKEN}`);
+  assert.doesNotMatch(r.stderr, new RegExp(TOKEN), "and the token must not reach the event stream");
+});
+
+test("S32: the git lookup for git.sha does not inherit the token", () => {
+  const dir = mkdtempSync(join(tmpdir(), "trace-cli-git-"));
+  const bin = join(dir, "bin"); mkdirSync(bin);
+  const probe = join(dir, "seen");
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s' "\${AXIOM_TRACES_TOKEN-unset}" > ${probe}\nexit 1\n`, { mode: 0o755 });
+  buildAttributes({ PATH: `${bin}:${process.env.PATH}`, AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces" }, dir);
+  assert.equal(readFileSync(probe, "utf8"), "unset");
+});
+
+test("S33: the token is only ever sent to https on an axiom.co host, or to loopback", () => {
+  const ok = [undefined, "https://api.axiom.co", "https://eu-central-1.aws.edge.axiom.co", "https://AXIOM.co/", "http://127.0.0.1:4318", "http://localhost:9", "http://[::1]:1"];
+  for (const u of ok) assert.ok(axiomOrigin(u), String(u));
+  const bad = ["https://evil.example", "http://api.axiom.co", "https://api.axiom.co.evil.com", "https://evilaxiom.co", "https://user:pw@api.axiom.co", "https://api.axiom.co:8443", "https://api.axiom.co/some/path", "https://api.axiom.co/?x=1", "ftp://api.axiom.co", "not a url", "https://127.0.0.1.evil.com"];
+  for (const u of bad) assert.equal(axiomOrigin(u), undefined, u);
+  assert.equal(otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: "https://evil.example" }), undefined, "a hostile AXIOM_URL disables export, it does not fall back to sending the token there");
+});
+
+test("S34: in CI an empty secret never falls through to a token file, and a file is read outside CI", () => {
+  const dir = mkdtempSync(join(tmpdir(), "trace-cli-xdg-"));
+  const file = tokenFilePath({ XDG_CONFIG_HOME: dir });
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, TOKEN, { mode: 0o600 }); chmodSync(file, 0o600);
+  assert.equal(typeof exporterFromEnv({ XDG_CONFIG_HOME: dir }), "function", "control: the file works locally");
+  for (const ci of [{ CI: "true" }, { GITHUB_ACTIONS: "true" }]) {
+    assert.equal(exporterFromEnv({ XDG_CONFIG_HOME: dir, AXIOM_TRACES_TOKEN: "", AXIOM_TRACES_DATASET: "build-traces", ...ci }), undefined, JSON.stringify(ci));
+  }
+});
+
+test("S35: a file-backed token always targets build-traces, whatever AXIOM_TRACES_DATASET says", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "trace-cli-xdg-"));
+  const file = tokenFilePath({ XDG_CONFIG_HOME: dir });
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, TOKEN, { mode: 0o600 }); chmodSync(file, 0o600);
+  const { got, port } = await capture();
+  await exporterFromEnv({ XDG_CONFIG_HOME: dir, AXIOM_TRACES_DATASET: "papertrail-traces", AXIOM_URL: `http://127.0.0.1:${port}` })!(probeSpan);
+  assert.equal(got[0]!.headers["x-axiom-dataset"], BUILD_TRACES_DATASET);
+});
+
+test("S36: a token file that is a symlink, too open, a directory, a FIFO, oversized, or garbled is ignored and never throws", () => {
+  const mk = () => { const d = mkdtempSync(join(tmpdir(), "trace-cli-xdg-")); const f = tokenFilePath({ XDG_CONFIG_HOME: d }); mkdirSync(dirname(f), { recursive: true }); return { d, f }; };
+  const env = (d: string) => ({ XDG_CONFIG_HOME: d });
+  { const { d, f } = mk(); writeFileSync(f, TOKEN, { mode: 0o644 }); chmodSync(f, 0o644); assert.equal(exporterFromEnv(env(d)), undefined, "group/world readable"); }
+  { const { d, f } = mk(); const real = join(d, "real"); writeFileSync(real, TOKEN, { mode: 0o600 }); chmodSync(real, 0o600); symlinkSync(real, f); assert.equal(exporterFromEnv(env(d)), undefined, "symlink"); }
+  { const { d, f } = mk(); mkdirSync(f); assert.equal(exporterFromEnv(env(d)), undefined, "directory"); }
+  { const { d, f } = mk(); assert.equal(spawnSync("mkfifo", [f]).status, 0); assert.equal(exporterFromEnv(env(d)), undefined, "fifo must not block"); }
+  { const { d, f } = mk(); writeFileSync(f, "x".repeat(5000), { mode: 0o600 }); chmodSync(f, 0o600); assert.equal(exporterFromEnv(env(d)), undefined, "oversized"); }
+  { const { d, f } = mk(); writeFileSync(f, "tok\nen: x", { mode: 0o600 }); chmodSync(f, 0o600); assert.equal(exporterFromEnv(env(d)), undefined, "newline in the middle of a token"); }
+  { const { d, f } = mk(); writeFileSync(f, TOKEN, { mode: 0o600 }); chmodSync(f, 0o600); assert.equal(typeof exporterFromEnv(env(d)), "function", "control: a private regular file works"); }
 });
 
 test("build attributes: runner defaults to local, TRACE_CLI_RUNNER and GITHUB_SHA are honored, a bad sha is dropped", () => {
