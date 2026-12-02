@@ -63,11 +63,14 @@ function serve() {
 }
 
 function tail() {
-  let seen = load(store).length;
+  const key = (s: Span) => `${s.traceId}/${s.spanId}`;
+  const seen = new Set(load(store).map(key));
   watchFile(store, { interval: 300 }, () => {
-    const all = load(store);
-    for (const s of all.slice(seen)) console.log(fmt(s));
-    seen = all.length;
+    for (const s of load(store)) {
+      if (seen.has(key(s))) continue;
+      seen.add(key(s));
+      console.log(fmt(s));
+    }
   });
 }
 

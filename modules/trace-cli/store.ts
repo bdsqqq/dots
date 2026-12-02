@@ -65,7 +65,9 @@ export function load(path: string): Span[] {
   for (const line of readFileSync(path, "utf8").split("\n")) {
     if (!line) continue;
     const s = JSON.parse(line) as Span;
-    seen.set(`${s.traceId}/${s.spanId}`, s); // dedupe: pull + live tail can overlap
+    const key = `${s.traceId}/${s.spanId}`;
+    seen.delete(key); // dedupe: pull + live tail can overlap; a repeat counts at its latest position
+    seen.set(key, s);
   }
   return [...seen.values()];
 }
@@ -143,8 +145,9 @@ export function assertSpans(spans: Span[], checks: Assertion[]): AssertResult {
   const skipped: string[] = [];
   for (const c of checks) {
     const all = spans.filter((s) => s.name === c.name);
-    const window = c.window ?? 5;
-    const minSamples = c.minSamples ?? window;
+    // defaults apply to omitted fields only: an explicit null is a mistake, not "use the default".
+    const window = c.window === undefined ? 5 : c.window;
+    const minSamples = c.minSamples === undefined ? window : c.minSamples;
     // a window of 0, a fraction, or minSamples above the window would silently disable a gate.
     if (!Number.isInteger(window) || window < 1 || !Number.isInteger(minSamples) || minSamples < 1 || minSamples > window) {
       failures.push(`${c.name}: invalid window (${window}) / minSamples (${minSamples}): want positive integers with minSamples <= window`);

@@ -36,7 +36,7 @@ import { after } from "node:test";
 import { writeFileSync } from "node:fs";
 import { createEventLogger, type ServiceEvent } from "../service-events/events.ts";
 import { ingest, pull, type AxiomRow } from "./ops.ts";
-import { load } from "./store.ts";
+import { append, load } from "./store.ts";
 
 // child CLIs must not inherit the host's collector or trace context: a developer machine with a
 // collector (or a dead one) would otherwise change what these fixtures observe.
@@ -47,7 +47,7 @@ const cleanEnv = (extra: Record<string, string> = {}) => {
 };
 
 const servers: Server[] = [];
-after(() => { for (const s of servers) s.close(); });
+after(() => { for (const s of servers) { s.close(); s.closeAllConnections?.(); } });
 
 const harness = () => {
   const emitted: ServiceEvent[] = [];
@@ -419,4 +419,63 @@ test("S21: a window or minSamples that would silently disable a gate is a failur
     assert.match(r.failures[0]!, /invalid window/);
   }
   assert.deepEqual(assertSpans(spans, [{ name: "step", maxMedianMs: 1000, window: 3, minSamples: 2 }]), { failures: [], skipped: [] });
+});
+
+test("S24: a collector that sends 200 and stalls mid-body is an export failure, not success", async () => {
+  const port = await listen((req, res) => { req.resume(); req.on("end", () => { res.writeHead(200, { "content-length": "100" }); res.write('{"par'); /* never ends */ }); });
+  const h = harness();
+  const exporter = otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}` }, 300)!;
+  await assert.rejects(exporter(probeSpan));
+  await run({ store: h.store, events: h.events, exec: () => 0, export: exporter }, "x", ["true"], {});
+  assert.equal(h.emitted[0]!.outcome, "degraded");
+  assert.equal(h.emitted[0]!.context.reasonCode, "EXPORT_FAILED");
+});
+
+test("S26: a collector response is read with a cap, and the stream is cancelled past it", async () => {
+  const total = 64 * 1024 * 1024;
+  let sent = 0;
+  const port = await listen((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      const chunk = Buffer.alloc(64 * 1024, 32);
+      const pump = () => { while (sent < total) { sent += chunk.length; if (!res.write(chunk)) return void res.once("drain", pump); } res.end(); };
+      res.on("close", () => { sent = total; }); // client went away: stop
+      pump();
+    });
+  });
+  const exporter = otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}` }, 1500)!;
+  await assert.rejects(exporter(probeSpan), /too large/);
+  assert.ok(sent < total, "the exporter must stop reading instead of buffering the whole body");
+});
+
+test("S25: an exporter that rejects with null or undefined still yields a completion event, in both modes", async () => {
+  for (const reason of [null, undefined, 0, "", "boom", { code: 7 }]) {
+    for (const deferExport of [false, true]) {
+      const h = harness();
+      const r = await run({ store: h.store, events: h.events, exec: () => 0, export: () => Promise.reject(reason), deferExport }, "x", ["true"], {});
+      await (r as { settled: Promise<void> }).settled; // must resolve, never reject
+      assert.equal(h.emitted.length, 1, `reason ${JSON.stringify(reason)} deferExport=${deferExport}`);
+      assert.equal(h.emitted[0]!.outcome, "degraded", `reason ${JSON.stringify(reason)} is a failure even when falsy`);
+      assert.equal(h.emitted[0]!.context.reasonCode, "EXPORT_FAILED");
+    }
+  }
+});
+
+test("S27: a duplicated span counts at its latest stored position for the tie-break", () => {
+  const store = join(mkdtempSync(join(tmpdir(), "trace-cli-")), "spans.jsonl");
+  const A = { ...span(1, 10, "error"), startNs: 5e12, traceId: "tA", spanId: "sA" };
+  const B = { ...span(2, 10, "ok"), startNs: 5e12, traceId: "tB", spanId: "sB" };
+  append(store, [A]); append(store, [B]); append(store, [A]);
+  const r = assertSpans(load(store), [{ name: "step", noErrors: true, window: 1 }]);
+  assert.equal(r.failures.length, 1, "A was stored last, so the one-span window is A (error)");
+});
+
+test("S28: an explicit null window or minSamples fails validation instead of taking the default", () => {
+  const spans = [span(1, 10), span(2, 10)];
+  for (const bad of [{ window: null }, { minSamples: null }]) {
+    const r = assertSpans(spans, [{ name: "step", noErrors: true, ...(bad as object) } as never]);
+    assert.equal(r.failures.length, 1, JSON.stringify(bad));
+    assert.match(r.failures[0]!, /invalid window/);
+  }
 });

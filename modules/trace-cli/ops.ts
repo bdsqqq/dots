@@ -187,6 +187,27 @@ export function toOtlp(s: Span) {
   };
 }
 
+const MAX_RESPONSE_BYTES = 64 * 1024;
+
+/** Reads a response body without buffering more than the cap: an OTLP response is a few bytes. */
+async function readCapped(res: Response): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new Error("collector response too large");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 /**
  * Sends finished spans to an OTLP/HTTP collector, configured with the standard
  * OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT. Undefined when neither is set.
@@ -200,8 +221,11 @@ export function otlpExporter(env: Record<string, string | undefined>, timeoutMs 
     const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(toOtlp(span)), signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw Object.assign(new Error("collector rejected the batch"), { code: "EXPORT_REJECTED" });
     // OTLP lets a collector answer 200 and still reject spans: partialSuccess.rejectedSpans (int64, so a string).
-    // The body read shares the request's deadline. An empty or non-JSON body means nothing was rejected.
-    const body = await res.json().catch(() => undefined) as { partialSuccess?: { rejectedSpans?: string | number } } | undefined;
+    // The body is read under the request's deadline and a size cap. A read that fails or stalls is an export
+    // failure; an empty or non-JSON body is tolerated only once it has been read to the end.
+    const text = await readCapped(res);
+    let body: { partialSuccess?: { rejectedSpans?: string | number } } | undefined;
+    try { body = text.trim() ? JSON.parse(text) : undefined; } catch { body = undefined; }
     if (Number(body?.partialSuccess?.rejectedSpans ?? 0) > 0) throw Object.assign(new Error("collector rejected spans"), { code: "EXPORT_PARTIAL" });
   };
 }
@@ -255,16 +279,20 @@ export async function run(deps: RunDeps, name: string, argv: string[], env: Reco
     return { status: "failed", reasonCode: "STORE_WRITE_FAILED", exitCode };
   }
   const settle = async () => {
-    let exportError: unknown;
+    // a rejection is tracked apart from its value: `null`, `undefined` and `0` are still failures.
+    let exportFailed = false;
+    let exportReason: unknown;
     if (deps.export) {
-      try { await deps.export(span); } catch (error) { exportError = error; }
+      try { await deps.export(span); } catch (error) { exportFailed = true; exportReason = error; }
     }
+    const code = exportReason && typeof exportReason === "object" ? (exportReason as { code?: unknown }).code : undefined;
+    const cause = exportReason && typeof exportReason === "object" ? (exportReason as { cause?: unknown }).cause : undefined;
     // the export failure is reported whatever the command's own outcome was.
-    const exportContext = exportError === undefined ? {} : {
-      reasonCode: ["EXPORT_REJECTED", "EXPORT_PARTIAL"].includes((exportError as { code?: string }).code ?? "") ? (exportError as { code: string }).code : "EXPORT_FAILED",
-      errorCode: safeErrorCode((exportError as { cause?: unknown }).cause ?? exportError),
+    const exportContext = !exportFailed ? {} : {
+      reasonCode: code === "EXPORT_REJECTED" || code === "EXPORT_PARTIAL" ? code : "EXPORT_FAILED",
+      errorCode: safeErrorCode(cause ?? exportReason),
     };
-    op.finish(exitCode !== 0 ? "failed" : exportError !== undefined ? "degraded" : "succeeded", { statusCode: exitCode, traceId, spanId, ...exportContext });
+    op.finish(exitCode !== 0 ? "failed" : exportFailed ? "degraded" : "succeeded", { statusCode: exitCode, traceId, spanId, ...exportContext });
   };
   if (deps.deferExport) return { status: "ran", exitCode, traceId, spanId, settled: settle() };
   await settle();
