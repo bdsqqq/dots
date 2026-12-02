@@ -1,6 +1,6 @@
 import { safeErrorCode, type createEventLogger } from "../service-events/events.ts";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { append, parseOtlp, type Span } from "./store.ts";
@@ -216,6 +216,22 @@ async function readCapped(res: Response): Promise<string> {
 export const BUILD_TRACES_DATASET = "build-traces";
 const AXIOM_API = "https://api.axiom.co";
 
+const AXIOM_HOST = /^(?:[a-z0-9-]+\.)*axiom\.co$/;
+
+/**
+ * The only places an Axiom bearer token may be sent: https on an axiom.co host (the API and its regional
+ * edges), or a loopback address, which never leaves this machine (tests and local mocks). Anything else,
+ * credentials in the URL, a path, or a non-default port on a real host: no export, never a guess.
+ */
+export function axiomOrigin(raw: string | undefined): string | undefined {
+  let u: URL;
+  try { u = new URL(raw || AXIOM_API); } catch { return undefined; }
+  if (u.username || u.password || u.search || u.hash || (u.pathname !== "/" && u.pathname !== "")) return undefined;
+  const host = u.hostname.toLowerCase();
+  if (host === "127.0.0.1" || host === "localhost" || host === "[::1]") return u.protocol === "http:" || u.protocol === "https:" ? u.origin : undefined;
+  return u.protocol === "https:" && u.port === "" && AXIOM_HOST.test(host) ? u.origin : undefined;
+}
+
 const headerSafe = /^[\x21-\x7e]+$/; // printable, no whitespace or newlines: nothing that can split a header
 const datasetName = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -234,7 +250,9 @@ export function otlpExporter(env: Record<string, string | undefined>, timeoutMs 
   let url = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || undefined;
   if (!url && env.AXIOM_TRACES_TOKEN && env.AXIOM_TRACES_DATASET) {
     if (!headerSafe.test(env.AXIOM_TRACES_TOKEN) || !datasetName.test(env.AXIOM_TRACES_DATASET)) return undefined;
-    url = `${(env.AXIOM_URL || AXIOM_API).replace(/\/+$/, "")}/v1/traces`;
+    const origin = axiomOrigin(env.AXIOM_URL);
+    if (!origin) return undefined;
+    url = `${origin}/v1/traces`;
     headers.authorization = `Bearer ${env.AXIOM_TRACES_TOKEN}`;
     headers["x-axiom-dataset"] = env.AXIOM_TRACES_DATASET;
   }
@@ -272,16 +290,41 @@ export const tokenFilePath = (env: Record<string, string | undefined>) =>
   join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "trace-cli", "axiom-build-ingest.token");
 
 /**
+ * Reads the user-written ingest token without trusting the path: no symlinks, a regular file owned by this
+ * user and not readable by group or others, small, and header-safe. Any failure is "no token", never a throw,
+ * so a bad file cannot stop the command being timed.
+ */
+function readTokenFile(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    // O_NONBLOCK so a FIFO cannot block the open; fstat on the opened descriptor, so nothing is swapped in between.
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size === 0 || st.size > 4096 || (st.mode & 0o077) !== 0) return undefined;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return undefined;
+    const buf = Buffer.alloc(st.size);
+    readSync(fd, buf, 0, st.size, 0);
+    const token = buf.toString("utf8").trim();
+    return headerSafe.test(token) ? token : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* nothing to do */ } }
+  }
+}
+
+/**
  * The exporter the CLIs use: `otlpExporter(env)`, plus a local convenience. With no Axiom token in the
- * environment, an ingest-only token file written once by the user is read, and spans go to the
- * build-traces dataset. CI sets AXIOM_TRACES_TOKEN from a secret instead and never reads a file.
+ * environment, an ingest-only token file written once by the user is read, and spans always go to the
+ * build-traces dataset (an ambient AXIOM_TRACES_DATASET cannot redirect a token that is only valid there).
+ * CI gets its credential from a secret only: an empty secret (a fork, a ref the secret is not scoped to)
+ * must not fall through to a file, so nothing is read when CI is set.
  */
 export function exporterFromEnv(env: Record<string, string | undefined> = process.env): SpanExporter | undefined {
   if (env.AXIOM_TRACES_TOKEN || env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) return otlpExporter(env);
-  const file = tokenFilePath(env);
-  if (existsSync(file)) {
-    const token = readFileSync(file, "utf8").trim();
-    if (token) return otlpExporter({ ...env, AXIOM_TRACES_TOKEN: token, AXIOM_TRACES_DATASET: env.AXIOM_TRACES_DATASET || BUILD_TRACES_DATASET });
+  if (!env.CI && !env.GITHUB_ACTIONS) {
+    const token = readTokenFile(tokenFilePath(env));
+    if (token) return otlpExporter({ ...env, AXIOM_TRACES_TOKEN: token, AXIOM_TRACES_DATASET: BUILD_TRACES_DATASET });
   }
   return otlpExporter(env);
 }
@@ -293,7 +336,7 @@ export function exporterFromEnv(env: Record<string, string | undefined> = proces
  */
 export function buildAttributes(env: Record<string, string | undefined>, cwd: string): Span["attributes"] {
   const fromCi = env.GITHUB_SHA && /^[0-9a-f]{40}$/.test(env.GITHUB_SHA) ? env.GITHUB_SHA : "";
-  const sha = fromCi || (spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).stdout ?? "").trim();
+  const sha = fromCi || (spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8", env: withoutTraceCredentials(env) }).stdout ?? "").trim();
   return { runner: env.TRACE_CLI_RUNNER || "local", ...(/^[0-9a-f]{40}$/.test(sha) ? { "git.sha": sha } : {}) };
 }
 
