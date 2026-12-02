@@ -1,4 +1,8 @@
 import { safeErrorCode, type createEventLogger } from "../service-events/events.ts";
+import { spawnSync } from "node:child_process";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { append, parseOtlp, type Span } from "./store.ts";
 
 export type Events = ReturnType<typeof createEventLogger>;
@@ -160,8 +164,19 @@ export function pull(deps: PullDeps, dataset: string, since: string): PullResult
 
 export type SpanExporter = (span: Span) => Promise<void>;
 
+const INT64_MIN = -(2 ** 63);
+const INT64_END = 2 ** 63; // first value that does NOT fit in a signed 64-bit integer
+
+/**
+ * OTLP JSON carries int64 as a decimal string. `String(n)` is wrong for large doubles (String(2 ** 62) is
+ * "4611686018427388000"), so integers go through BigInt, which is exact. An integer that does not fit int64 is
+ * sent as a double instead of as a rounded, wrong integer.
+ */
 const otlpValue = (v: string | number | boolean) =>
-  typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { boolValue: v } : Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v };
+  typeof v === "string" ? { stringValue: v }
+    : typeof v === "boolean" ? { boolValue: v }
+    : Number.isInteger(v) && v >= INT64_MIN && v < INT64_END ? { intValue: BigInt(v).toString() }
+    : { doubleValue: v };
 
 /** One span as an OTLP/HTTP JSON export; the inverse of parseOtlp. */
 export function toOtlp(s: Span) {
@@ -208,17 +223,57 @@ async function readCapped(res: Response): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** Where build spans go by default. Separate from the host/service traces the collector ships. */
+export const BUILD_TRACES_DATASET = "build-traces";
+const AXIOM_API = "https://api.axiom.co";
+
+const AXIOM_HOST = /^(?:[a-z0-9-]+\.)*axiom\.co$/;
+
 /**
- * Sends finished spans to an OTLP/HTTP collector, configured with the standard
- * OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT. Undefined when neither is set.
- * The timeout is short on purpose: a missing collector must not slow the command being timed.
+ * The only place an Axiom bearer token may be sent: https on an axiom.co host (the API and its regional
+ * edges). Loopback is NOT allowed here: a stale AXIOM_URL left over from a mock run would hand the real token
+ * to whatever listens on that port. Tests inject a transport instead (see `fetchImpl`). Credentials in the URL,
+ * a path or query, a port, or any other host: no export, never a guess.
  */
-export function otlpExporter(env: Record<string, string | undefined>, timeoutMs = 1500): SpanExporter | undefined {
-  const base = env.OTEL_EXPORTER_OTLP_ENDPOINT?.replace(/\/+$/, "");
-  const url = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || (base ? `${base}/v1/traces` : undefined);
+export function axiomOrigin(raw: string | undefined): string | undefined {
+  let u: URL;
+  try { u = new URL(raw || AXIOM_API); } catch { return undefined; }
+  if (u.username || u.password || u.search || u.hash || (u.pathname !== "/" && u.pathname !== "")) return undefined;
+  return u.protocol === "https:" && u.port === "" && AXIOM_HOST.test(u.hostname.toLowerCase()) ? u.origin : undefined;
+}
+
+const headerSafe = /^[\x21-\x7e]+$/; // printable, no whitespace or newlines: nothing that can split a header
+const datasetName = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Sends finished spans over OTLP/HTTP JSON. The destination, first match wins:
+ *   1. OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: an explicit URL, the standard variable.
+ *   2. AXIOM_TRACES_TOKEN + AXIOM_TRACES_DATASET: straight to Axiom (AXIOM_URL overrides the API host).
+ *      This wins over a generic collector on purpose: the host collector routes every trace into the
+ *      host-traces dataset, and build spans belong in their own.
+ *   3. OTEL_EXPORTER_OTLP_ENDPOINT + /v1/traces: a collector.
+ * Undefined when none is set. The timeout is short on purpose: a missing collector must not slow the
+ * command being timed. The token only ever goes into a request header, never into an event or an error.
+ */
+export function otlpExporter(env: Record<string, string | undefined>, timeoutMs = 1500, fetchImpl: typeof fetch = fetch): SpanExporter | undefined {
+  const headers: Record<string, string> = { "content-type": "application/json", "accept-encoding": "identity" };
+  let url = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || undefined;
+  if (!url && env.AXIOM_TRACES_TOKEN && env.AXIOM_TRACES_DATASET) {
+    if (!headerSafe.test(env.AXIOM_TRACES_TOKEN) || !datasetName.test(env.AXIOM_TRACES_DATASET)) return undefined;
+    const origin = axiomOrigin(env.AXIOM_URL);
+    if (!origin) return undefined;
+    url = `${origin}/v1/traces`;
+    headers.authorization = `Bearer ${env.AXIOM_TRACES_TOKEN}`;
+    headers["x-axiom-dataset"] = env.AXIOM_TRACES_DATASET;
+  }
+  if (!url) {
+    const base = env.OTEL_EXPORTER_OTLP_ENDPOINT?.replace(/\/+$/, "");
+    url = base ? `${base}/v1/traces` : undefined;
+  }
   if (!url) return undefined;
+  const target = url;
   return async (span) => {
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "accept-encoding": "identity" }, body: JSON.stringify(toOtlp(span)), signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetchImpl(target, { method: "POST", headers, body: JSON.stringify(toOtlp(span)), signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw Object.assign(new Error("collector rejected the batch"), { code: "EXPORT_REJECTED" });
     // OTLP lets a collector answer 200 and still reject spans: partialSuccess.rejectedSpans (int64, so a string).
     // The body is read under the request's deadline and a size cap. A read that fails or stalls is an export
@@ -232,6 +287,69 @@ export function otlpExporter(env: Record<string, string | undefined>, timeoutMs 
     try { body = text.trim() ? JSON.parse(text) : undefined; } catch { body = undefined; }
     if (Number(body?.partialSuccess?.rejectedSpans ?? 0) > 0) throw Object.assign(new Error("collector rejected spans"), { code: "EXPORT_PARTIAL" });
   };
+}
+
+/** The environment for a timed command: everything except the credentials used to export its span. */
+export function withoutTraceCredentials(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const { AXIOM_TRACES_TOKEN: _token, AXIOM_TRACES_DATASET: _dataset, ...rest } = env;
+  return rest;
+}
+
+/** Where `~/.config/trace-cli/axiom-build-ingest.token` lives, honoring XDG_CONFIG_HOME. */
+export const tokenFilePath = (env: Record<string, string | undefined>) =>
+  join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "trace-cli", "axiom-build-ingest.token");
+
+/**
+ * Reads the user-written ingest token without trusting the path (this checks Unix mode bits and ownership only:
+ * on macOS an inherited ACL can still grant another user read access, so the file and its directory need private
+ * ACLs, and a process running as you can always read it, so it is not a boundary against code you run): no symlinks, a regular file owned by this
+ * user and not readable by group or others, small, and header-safe. Any failure is "no token", never a throw,
+ * so a bad file cannot stop the command being timed.
+ */
+function readTokenFile(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    // O_NONBLOCK so a FIFO cannot block the open; fstat on the opened descriptor, so nothing is swapped in between.
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size === 0 || st.size > 4096 || (st.mode & 0o077) !== 0) return undefined;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return undefined;
+    const buf = Buffer.alloc(st.size);
+    readSync(fd, buf, 0, st.size, 0);
+    const token = buf.toString("utf8").trim();
+    return headerSafe.test(token) ? token : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* nothing to do */ } }
+  }
+}
+
+/**
+ * The exporter the CLIs use: `otlpExporter(env)`, plus a local convenience. With no Axiom token in the
+ * environment, an ingest-only token file written once by the user is read, and spans always go to the
+ * build-traces dataset (an ambient AXIOM_TRACES_DATASET cannot redirect a token that is only valid there).
+ * CI gets its credential from a secret only: an empty secret (a fork, a ref the secret is not scoped to)
+ * must not fall through to a file, so nothing is read when CI is set.
+ */
+export function exporterFromEnv(env: Record<string, string | undefined> = process.env, fetchImpl: typeof fetch = fetch): SpanExporter | undefined {
+  if (env.AXIOM_TRACES_TOKEN || env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) return otlpExporter(env, 1500, fetchImpl);
+  if (!env.CI && !env.GITHUB_ACTIONS) {
+    const token = readTokenFile(tokenFilePath(env));
+    if (token) return otlpExporter({ ...env, AXIOM_TRACES_TOKEN: token, AXIOM_TRACES_DATASET: BUILD_TRACES_DATASET }, 1500, fetchImpl);
+  }
+  return otlpExporter(env, 1500, fetchImpl);
+}
+
+/**
+ * What a build span was measured on, so a query can split by machine kind and commit:
+ * `runner` (TRACE_CLI_RUNNER, default "local") and `git.sha` (GITHUB_SHA in CI, else `git rev-parse`).
+ * Both are optional, and a missing git binary is not an error.
+ */
+export function buildAttributes(env: Record<string, string | undefined>, cwd: string): Span["attributes"] {
+  const fromCi = env.GITHUB_SHA && /^[0-9a-f]{40}$/.test(env.GITHUB_SHA) ? env.GITHUB_SHA : "";
+  const sha = fromCi || (spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8", env: withoutTraceCredentials(env) }).stdout ?? "").trim();
+  return { runner: env.TRACE_CLI_RUNNER || "local", ...(/^[0-9a-f]{40}$/.test(sha) ? { "git.sha": sha } : {}) };
 }
 
 export interface RunDeps {
@@ -308,4 +426,92 @@ export async function run(deps: RunDeps, name: string, argv: string[], env: Reco
   if (deps.deferExport) return { status: "ran", exitCode, traceId, spanId, settled: settle() };
   await settle();
   return { status: "ran", exitCode, traceId, spanId, settled: Promise.resolve() };
+}
+
+export interface ExportSpansDeps {
+  events: Events;
+  export?: SpanExporter;
+}
+
+export type ExportSpansResult =
+  | { status: "exported"; spanCount: number }
+  | { status: "skipped"; reasonCode: "NO_EXPORTER" | "NO_SPANS"; spanCount: number }
+  | { status: "degraded"; reasonCode: "EXPORT_FAILED"; spanCount: number; failedCount: number }
+  | { status: "rejected"; reasonCode: "INVALID_INPUT" };
+
+const MAX_EXPORT_SPANS = 200;
+const MAX_EXPORT_LINE_BYTES = 16 * 1024;
+/**
+ * Cap on the base64 text handed to `export-spans`. It must stay below Linux's per-string limit for one environment
+ * variable (128 KiB including `SPANS=` and the terminator), because the CI export job receives the spans that way.
+ */
+export const MAX_EXPORT_INPUT_BYTES = 96 * 1024;
+const UINT64_END = 2 ** 64; // first value that does NOT fit in an unsigned 64-bit integer; the literal 2**64-1 rounds up to it
+const zeros = (s: string) => /^0+$/.test(s);
+/** A lone surrogate is valid in a JS string and in JSON escapes, but not in the protobuf strings OTLP carries. */
+const wellFormed = (s: string) => !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s);
+
+/** Everything toOtlp will put on the wire, checked up front so a bad span rejects the batch before anything is sent. */
+function otlpSafe(s: Span): boolean {
+  if (!/^[0-9a-f]{32}$/.test(s.traceId) || zeros(s.traceId)) return false;
+  if (!/^[0-9a-f]{16}$/.test(s.spanId) || zeros(s.spanId)) return false;
+  if (s.parentSpanId !== undefined && (typeof s.parentSpanId !== "string" || !/^[0-9a-f]{16}$/.test(s.parentSpanId) || zeros(s.parentSpanId))) return false;
+  if (typeof s.name !== "string" || s.name.length === 0 || s.name.length > 256 || !wellFormed(s.name)) return false;
+  if (s.service !== undefined && (typeof s.service !== "string" || s.service.length > 128 || !wellFormed(s.service))) return false;
+  // checked on the value toOtlp will actually send (BigInt(Math.round(n))): 0.25 sends "0", and 2**64 sends a value that does not fit.
+  for (const n of [s.startNs, s.endNs]) {
+    if (typeof n !== "number" || !Number.isFinite(n)) return false;
+    const r = Math.round(n);
+    if (r < 1 || r >= UINT64_END) return false;
+  }
+  if (Math.round(s.endNs) < Math.round(s.startNs)) return false;
+  if (s.status !== undefined && s.status !== "ok" && s.status !== "error" && s.status !== "unset") return false;
+  // attributes must be a plain object: `null` or an array would pass a `?? {}` and then throw inside toOtlp, mid-batch.
+  if (!s.attributes || typeof s.attributes !== "object" || Array.isArray(s.attributes)) return false;
+  const entries = Object.entries(s.attributes);
+  if (entries.length > 32) return false;
+  return entries.every(([k, v]) => k.length > 0 && k.length <= 128 && wellFormed(k) && (typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && v.length <= 1024 && wellFormed(v))));
+}
+
+/**
+ * Exports spans another job recorded. Input is base64 of the local JSONL store: spans move between CI jobs as a
+ * job output, so the job that runs repo code never holds the ingest token and this one never runs repo code.
+ * The input is untrusted (a PR could shape it), so it is capped, each line is validated like an ingested span,
+ * and a bad line rejects the whole batch instead of exporting a partial, misleading trace. Failures to export
+ * are `degraded`, not fatal: build timing is best-effort and must not turn CI red.
+ */
+export async function exportSpans(deps: ExportSpansDeps, base64Jsonl: string): Promise<ExportSpansResult> {
+  const op = deps.events.begin("export.spans", "background", { requestBytes: base64Jsonl.length });
+  const reject = (): ExportSpansResult => { op.finish("failed", { reasonCode: "INVALID_INPUT" }); return { status: "rejected", reasonCode: "INVALID_INPUT" }; };
+  const trimmed = base64Jsonl.replace(/\s+/g, "");
+  if (trimmed === "") { op.finish("skipped", { reasonCode: "NO_SPANS", itemCount: 0 }); return { status: "skipped", reasonCode: "NO_SPANS", spanCount: 0 }; }
+  if (trimmed.length > MAX_EXPORT_INPUT_BYTES || !/^[A-Za-z0-9+/]*={0,2}$/.test(trimmed)) return reject();
+  const decoded = Buffer.from(trimmed, "base64");
+  // canonical only: Buffer.from silently drops a dangling character or padding mistakes, which would hide truncation.
+  if (decoded.toString("base64") !== trimmed) return reject();
+  // strict UTF-8: a plain toString() replaces malformed bytes with U+FFFD and would export altered text.
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(decoded); } catch { return reject(); }
+  const spans: Span[] = [];
+  const seen = new Set<string>();
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    if (Buffer.byteLength(line) > MAX_EXPORT_LINE_BYTES || spans.length >= MAX_EXPORT_SPANS) return reject();
+    let s: Span;
+    try { s = JSON.parse(line) as Span; } catch { return reject(); }
+    if (!s || typeof s !== "object" || Array.isArray(s) || !validSpan(s) || !otlpSafe(s)) return reject();
+    const key = `${s.traceId}/${s.spanId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    spans.push(s);
+  }
+  if (!spans.length) { op.finish("skipped", { reasonCode: "NO_SPANS", itemCount: 0 }); return { status: "skipped", reasonCode: "NO_SPANS", spanCount: 0 }; }
+  if (!deps.export) { op.finish("skipped", { reasonCode: "NO_EXPORTER", itemCount: spans.length }); return { status: "skipped", reasonCode: "NO_EXPORTER", spanCount: spans.length }; }
+  let failed = 0;
+  for (const s of spans) {
+    try { await deps.export(s); } catch { failed++; }
+  }
+  if (failed) { op.finish("degraded", { reasonCode: "EXPORT_FAILED", itemCount: spans.length, missingCount: failed }); return { status: "degraded", reasonCode: "EXPORT_FAILED", spanCount: spans.length, failedCount: failed }; }
+  op.finish("succeeded", { itemCount: spans.length });
+  return { status: "exported", spanCount: spans.length };
 }

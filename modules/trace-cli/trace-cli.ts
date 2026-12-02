@@ -3,7 +3,7 @@ import { readFileSync, watchFile } from "node:fs";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { createEventLogger } from "../service-events/events.ts";
-import { ingest, otlpExporter, parseAxiomRows, pull, run } from "./ops.ts";
+import { MAX_EXPORT_INPUT_BYTES, buildAttributes, exportSpans, exporterFromEnv, ingest, parseAxiomRows, pull, run, withoutTraceCredentials } from "./ops.ts";
 import { assertSpans, defaultStorePath, durationMs, load, percentiles, summarize, tree, type Span } from "./store.ts";
 
 const usage = `trace-cli <command>
@@ -17,6 +17,7 @@ const usage = `trace-cli <command>
   assert <file.json>                                declarative checks: [{name, minCount, noErrors, maxMedianMs, window, minSamples}]
   ingest <file.json>                                import a saved OTLP JSON export
   run <name> -- <cmd...>                            time a command as a span; nested runs form a tree (TRACEPARENT)
+  export-spans                                      read base64 JSONL spans on stdin and export them (the CI export job)
   pull --axiom <dataset> [--since 1h]               import spans from an Axiom traces dataset
 env: TRACE_CLI_STORE (default ~/.local/state/trace-cli/spans.jsonl), AXIOM_TOKEN for forwarding`;
 
@@ -62,6 +63,21 @@ function serve() {
   server.listen(port, "127.0.0.1", () => console.error(`otlp/http receiver on 127.0.0.1:${port}, store ${store}`));
 }
 
+async function exportSpansCmd() {
+  // read at most the cap plus one byte, so an oversized input is rejected without buffering it all.
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_EXPORT_INPUT_BYTES + 1024) break;
+    chunks.push(chunk as Buffer);
+  }
+  const input = size > MAX_EXPORT_INPUT_BYTES + 1024 ? "!" : Buffer.concat(chunks).toString("utf8"); // "!" is not base64: rejected
+  const result = await exportSpans({ events: stderrEvents, export: exporterFromEnv(process.env) }, input);
+  console.error(result.status === "rejected" ? `export-spans: rejected (${result.reasonCode})` : `export-spans: ${result.status} (${result.spanCount} spans)`);
+  process.exitCode = result.status === "rejected" ? 1 : 0;
+}
+
 function tail() {
   const key = (s: Span) => `${s.traceId}/${s.spanId}`;
   const seen = new Set(load(store).map(key));
@@ -96,9 +112,10 @@ async function ingestCmd() {
 async function runCmd() {
   const sep = args.indexOf("--");
   const name = args[0] ?? "";
+  // the ingest token is for this process only: the timed command (which may run repo or PR code) must not inherit it.
   const exec = (argv: string[], env: Record<string, string | undefined>) =>
-    spawnSync(argv[0]!, argv.slice(1), { stdio: "inherit", env }).status;
-  const result = await run({ store, events: stderrEvents, exec, export: otlpExporter(process.env) }, name, sep < 0 ? [] : args.slice(sep + 1), process.env);
+    spawnSync(argv[0]!, argv.slice(1), { stdio: "inherit", env: withoutTraceCredentials(env) }).status;
+  const result = await run({ store, events: stderrEvents, exec, export: exporterFromEnv(process.env) }, name, sep < 0 ? [] : args.slice(sep + 1), process.env, buildAttributes(process.env, process.cwd()));
   // exitCode, not process.exit(): a piped stderr must drain before the process ends.
   if (result.status === "failed" && result.reasonCode === "EMPTY_COMMAND") { console.error(`run needs: <name> -- <cmd...>`); process.exitCode = 2; return; }
   if (result.status === "failed") { console.error("could not record span (store write failed)"); process.exitCode = result.exitCode || 1; return; }
@@ -137,6 +154,7 @@ switch (cmd) {
     break;
   }
   case "run": await runCmd(); break;
+  case "export-spans": await exportSpansCmd(); break;
   case "pull": pullCmd(); break;
   case "ingest": await ingestCmd(); break;
   default: console.log(usage); process.exit(cmd ? 1 : 0);

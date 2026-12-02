@@ -25,6 +25,11 @@ permissions:
 jobs:
   test:
     runs-on: depot-macos-latest
+    env:
+      TRACE_CLI_STORE: /tmp/trace-cli-spans.jsonl
+      TRACE_CLI_RUNNER: depot-macos
+    outputs:
+      spans: ${{ steps.spans.outputs.spans }}
     steps:
       - name: assert macOS arm64 sandbox
         run: |
@@ -47,22 +52,64 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       # agents, gog and cli-proxy-api tests load the pi SDK from modules/pi.
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-        working-directory: modules/pi
+      - run: node --experimental-strip-types modules/trace-cli/trace-cli.ts run pnpm-install -- pnpm --dir modules/pi install --frozen-lockfile --ignore-scripts
 
       - run: node --experimental-strip-types --test .github/module-tests/module-tests.test.ts
 
-      - run: node --experimental-strip-types .github/module-tests/module-tests.ts
+      - run: node --experimental-strip-types modules/trace-cli/trace-cli.ts run module-tests -- node --experimental-strip-types .github/module-tests/module-tests.ts
 
       # repo-checks builds the linux flake checks; every darwin check builds
       # here, since several modules (html-stuff, backups) run on macs too.
-      - name: build darwin flake checks
+      - name: list darwin flake checks
         run: |
           set -euo pipefail
           names=$(nix eval --json .#checks.aarch64-darwin --apply builtins.attrNames | jq -r '.[]')
           [ -n "$names" ] || { echo 'no darwin flake checks found' >&2; exit 1; }
-          echo "checks: $names"
+          echo "checks:"; echo "$names"
+          printf '%s\n' "${names}" > "$RUNNER_TEMP/darwin-checks"
+
+      - name: build darwin flake checks
+        run: |
+          set -euo pipefail
           # macOS's bash 3.2 has no mapfile.
           checks=()
-          while IFS= read -r name; do checks+=(".#checks.aarch64-darwin.$name"); done <<<"$names"
-          nix build --no-link --keep-going "${checks[@]}"
+          while IFS= read -r name; do checks+=(".#checks.aarch64-darwin.$name"); done < "$RUNNER_TEMP/darwin-checks"
+          node --experimental-strip-types modules/trace-cli/trace-cli.ts run nix-build-darwin-checks -- nix build --no-link --keep-going "${checks[@]}"
+
+      # the recorded spans leave this job as plain data; the export job validates them before anything is sent.
+      - name: publish recorded spans
+        id: spans
+        if: ${{ always() }}
+        run: |
+          # job outputs travel through one environment variable in the export job: stay far below the 128 KiB limit.
+          spans=""
+          if [ -f "$TRACE_CLI_STORE" ]; then spans="$(base64 < "$TRACE_CLI_STORE" | tr -d '\n')"; fi
+          if [ "${#spans}" -gt 98304 ]; then echo "recorded spans exceed 96 KiB of base64; not publishing them" >&2; spans=""; fi
+          printf 'spans=%s\n' "$spans" >> "$GITHUB_OUTPUT"
+
+  # The only job that holds the Axiom ingest token. The steps above run repo and PR code with no credentials: they
+  # record spans locally and publish them as the `spans` output, which is untrusted input here (trace-cli
+  # export-spans validates and caps it). It runs on main only (the Depot secret is scoped to main as well), and
+  # nothing in it executes anything but trace-cli from the checked-out main commit. Export is best-effort.
+  export-spans:
+    needs: test
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: depot-ubuntu-24.04
+    # the Depot secret is scoped to this environment as well as to main, so no other job can resolve it.
+    environment: build-traces-export
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: export spans to build-traces
+        continue-on-error: true
+        run: printf '%s' "$SPANS" | node --experimental-strip-types modules/trace-cli/trace-cli.ts export-spans
+        env:
+          SPANS: ${{ needs.test.outputs.spans }}
+          AXIOM_TRACES_TOKEN: ${{ secrets.AXIOM_BUILD_TRACES_TOKEN }}
+          AXIOM_TRACES_DATASET: build-traces
