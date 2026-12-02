@@ -218,11 +218,15 @@ export function otlpExporter(env: Record<string, string | undefined>, timeoutMs 
   const url = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || (base ? `${base}/v1/traces` : undefined);
   if (!url) return undefined;
   return async (span) => {
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(toOtlp(span)), signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "accept-encoding": "identity" }, body: JSON.stringify(toOtlp(span)), signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw Object.assign(new Error("collector rejected the batch"), { code: "EXPORT_REJECTED" });
     // OTLP lets a collector answer 200 and still reject spans: partialSuccess.rejectedSpans (int64, so a string).
     // The body is read under the request's deadline and a size cap. A read that fails or stalls is an export
     // failure; an empty or non-JSON body is tolerated only once it has been read to the end.
+    // fetch decodes gzip itself and can finish a truncated stream without an error, which would read as an
+    // empty body and so as success. An OTLP response is a few bytes: ask for identity, and fail on anything else.
+    const encoding = res.headers.get("content-encoding");
+    if (encoding && encoding.toLowerCase() !== "identity") throw Object.assign(new Error("collector sent a compressed response"), { code: "EXPORT_REJECTED" });
     const text = await readCapped(res);
     let body: { partialSuccess?: { rejectedSpans?: string | number } } | undefined;
     try { body = text.trim() ? JSON.parse(text) : undefined; } catch { body = undefined; }
@@ -285,13 +289,20 @@ export async function run(deps: RunDeps, name: string, argv: string[], env: Reco
     if (deps.export) {
       try { await deps.export(span); } catch (error) { exportFailed = true; exportReason = error; }
     }
-    const code = exportReason && typeof exportReason === "object" ? (exportReason as { code?: unknown }).code : undefined;
-    const cause = exportReason && typeof exportReason === "object" ? (exportReason as { cause?: unknown }).cause : undefined;
-    // the export failure is reported whatever the command's own outcome was.
-    const exportContext = !exportFailed ? {} : {
-      reasonCode: code === "EXPORT_REJECTED" || code === "EXPORT_PARTIAL" ? code : "EXPORT_FAILED",
-      errorCode: safeErrorCode(cause ?? exportReason),
-    };
+    // classifying an arbitrary rejection value can itself throw (hostile getters, proxies): fall back to
+    // fixed codes so the completion event is always emitted.
+    let exportContext: { reasonCode?: string; errorCode?: string } = {};
+    if (exportFailed) {
+      exportContext = { reasonCode: "EXPORT_FAILED", errorCode: "UNEXPECTED_ERROR" };
+      try {
+        const code = exportReason && typeof exportReason === "object" ? (exportReason as { code?: unknown }).code : undefined;
+        const cause = exportReason && typeof exportReason === "object" ? (exportReason as { cause?: unknown }).cause : undefined;
+        exportContext = {
+          reasonCode: code === "EXPORT_REJECTED" || code === "EXPORT_PARTIAL" ? code : "EXPORT_FAILED",
+          errorCode: safeErrorCode(cause ?? exportReason),
+        };
+      } catch { /* keep the fixed fallback */ }
+    }
     op.finish(exitCode !== 0 ? "failed" : exportFailed ? "degraded" : "succeeded", { statusCode: exitCode, traceId, spanId, ...exportContext });
   };
   if (deps.deferExport) return { status: "ran", exitCode, traceId, spanId, settled: settle() };

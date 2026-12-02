@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
+import { gzipSync } from "node:zlib";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { after } from "node:test";
 import { writeFileSync } from "node:fs";
@@ -478,4 +479,41 @@ test("S28: an explicit null window or minSamples fails validation instead of tak
     assert.equal(r.failures.length, 1, JSON.stringify(bad));
     assert.match(r.failures[0]!, /invalid window/);
   }
+});
+
+test("S29: an exporter that rejects with hostile getters still yields exactly one completion event", async () => {
+  const hostile = [
+    Object.defineProperty({}, "code", { get() { throw new Error("PRIVATE_CANARY code getter"); } }),
+    { code: "X", get cause() { return Object.defineProperty({}, "code", { get() { throw new Error("PRIVATE_CANARY cause getter"); } }); } },
+    new Proxy({}, { get() { throw new Error("PRIVATE_CANARY proxy"); } }),
+  ];
+  for (const reason of hostile) {
+    for (const deferExport of [false, true]) {
+      const h = harness();
+      const r = await run({ store: h.store, events: h.events, exec: () => 0, export: () => Promise.reject(reason), deferExport }, "x", ["true"], {});
+      await (r as { settled: Promise<void> }).settled;
+      assert.equal(h.emitted.length, 1, `deferExport=${deferExport}`);
+      assert.equal(h.emitted[0]!.outcome, "degraded");
+      assert.equal(h.emitted[0]!.context.reasonCode, "EXPORT_FAILED");
+      assert.doesNotMatch(JSON.stringify(h.emitted), /PRIVATE_CANARY/);
+    }
+  }
+});
+
+test("S30: a truncated gzip response is an export failure, not success", async () => {
+  const full = gzipSync(JSON.stringify({ partialSuccess: { rejectedSpans: "1" } }));
+  const truncated = full.subarray(0, Math.floor(full.length / 2));
+  const port = await listen((req, res) => { req.resume(); req.on("end", () => res.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip", "content-length": String(truncated.length) }).end(truncated)); });
+  const h = harness();
+  const exporter = otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}` }, 500)!;
+  await assert.rejects(exporter(probeSpan));
+  await run({ store: h.store, events: h.events, exec: () => 0, export: exporter }, "x", ["true"], {});
+  assert.equal(h.emitted[0]!.outcome, "degraded");
+});
+
+test("S30: the exporter asks for an uncompressed response", async () => {
+  let seen: string | string[] | undefined;
+  const port = await listen((req, res) => { seen = req.headers["accept-encoding"]; req.resume(); req.on("end", () => res.writeHead(200).end("{}")); });
+  await otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}` })!(probeSpan);
+  assert.equal(seen, "identity");
 });
