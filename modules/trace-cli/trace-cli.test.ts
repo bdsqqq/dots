@@ -282,7 +282,7 @@ test("pull fails instead of silently dropping rows it cannot read", () => {
   assert.equal(h.emitted.at(-1)!.context.missingCount, 1);
 });
 
-import { axiomOrigin, buildAttributes, exporterFromEnv, otlpExporter, toOtlp, tokenFilePath, withoutTraceCredentials, BUILD_TRACES_DATASET } from "./ops.ts";
+import { axiomOrigin, buildAttributes, exportSpans, exporterFromEnv, otlpExporter, toOtlp, tokenFilePath, withoutTraceCredentials, BUILD_TRACES_DATASET } from "./ops.ts";
 
 test("toOtlp is the inverse of parseOtlp, including 19-digit nanosecond timestamps", () => {
   const span = { traceId: "a".repeat(32), spanId: "b".repeat(16), parentSpanId: "c".repeat(16), name: "step", service: "trace-cli", startNs: 1796162079697927936, endNs: 1796162079817927936, status: "error" as const, attributes: { exitCode: 1, mode: "parallel", "cache.hit": true, ratio: 0.5 } };
@@ -521,6 +521,17 @@ test("S30: the exporter asks for an uncompressed response", async () => {
 
 const TOKEN = "xaat-00000000-0000-0000-0000-000000000000";
 
+
+/** An injected transport: Axiom is never reached, and the bearer can never go to a real listener. */
+function fakeFetch() {
+  const got: { url: string; headers: Record<string, string> }[] = [];
+  const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+    got.push({ url: String(url), headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v])) });
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  return { got, impl };
+}
+
 async function capture() {
   const got: { url?: string; headers: Record<string, string | string[] | undefined> }[] = [];
   const port = await listen((req, res) => { req.resume(); req.on("end", () => { got.push({ url: req.url, headers: req.headers }); res.writeHead(200).end("{}"); }); });
@@ -528,21 +539,18 @@ async function capture() {
 }
 
 test("build-traces: AXIOM_TRACES_TOKEN + dataset send to Axiom's traces endpoint with the dataset header", async () => {
-  const { got, port } = await capture();
-  const send = otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: `http://127.0.0.1:${port}` })!;
-  await send(probeSpan);
-  assert.equal(got[0]!.url, "/v1/traces");
+  const { got, impl } = fakeFetch();
+  await otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces" }, 1500, impl)!(probeSpan);
+  assert.equal(got[0]!.url, "https://api.axiom.co/v1/traces");
   assert.equal(got[0]!.headers.authorization, `Bearer ${TOKEN}`);
   assert.equal(got[0]!.headers["x-axiom-dataset"], "build-traces");
 });
 
 test("build-traces: Axiom credentials win over a generic collector, so build spans never land in the host dataset", async () => {
-  const axiom = await capture();
-  const collector = await capture();
-  const send = otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: `http://127.0.0.1:${axiom.port}`, OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collector.port}` })!;
-  await send(probeSpan);
-  assert.equal(axiom.got.length, 1);
-  assert.equal(collector.got.length, 0);
+  const { got, impl } = fakeFetch();
+  await otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318" }, 1500, impl)!(probeSpan);
+  assert.equal(got.length, 1);
+  assert.equal(got[0]!.url, "https://api.axiom.co/v1/traces", "went to Axiom, not the collector");
 });
 
 test("build-traces: an explicit OTEL traces endpoint still wins, and a malformed token or dataset disables export instead of building a header", () => {
@@ -552,16 +560,15 @@ test("build-traces: an explicit OTEL traces endpoint still wins, and a malformed
   }
 });
 
-test("build-traces: a user-written token file selects the build-traces dataset; an explicit env token or no file does not", async () => {
+test("build-traces: a user-written token file selects the build-traces dataset; no file, no export", async () => {
   const dir = mkdtempSync(join(tmpdir(), "trace-cli-xdg-"));
   assert.equal(exporterFromEnv({ XDG_CONFIG_HOME: dir }), undefined, "no file, no export");
   const file = tokenFilePath({ XDG_CONFIG_HOME: dir });
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, `${TOKEN}\n`, { mode: 0o600 });
   chmodSync(file, 0o600);
-  const { got, port } = await capture();
-  const send = exporterFromEnv({ XDG_CONFIG_HOME: dir, AXIOM_URL: `http://127.0.0.1:${port}` })!;
-  await send(probeSpan);
+  const { got, impl } = fakeFetch();
+  await exporterFromEnv({ XDG_CONFIG_HOME: dir }, impl)!(probeSpan);
   assert.equal(got[0]!.headers.authorization, `Bearer ${TOKEN}`);
   assert.equal(got[0]!.headers["x-axiom-dataset"], BUILD_TRACES_DATASET);
   writeFileSync(file, "\n");
@@ -569,23 +576,19 @@ test("build-traces: a user-written token file selects the build-traces dataset; 
 });
 
 test("build-traces: the timed command never inherits the export credentials, though the exporter itself uses them", async () => {
-  const env = withoutTraceCredentials({ PATH: "/bin", AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", KEEP: "1" });
-  assert.deepEqual(env, { PATH: "/bin", KEEP: "1" });
-  const { got, port } = await capture();
+  assert.deepEqual(withoutTraceCredentials({ PATH: "/bin", AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", KEEP: "1" }), { PATH: "/bin", KEEP: "1" });
+  // 1. the real CLI: the credentials are added AFTER cleanEnv, which strips them. AXIOM_URL points at loopback, which the exporter
+  //    refuses, so nothing is sent anywhere; the timed child must still see neither variable.
   const store = join(mkdtempSync(join(tmpdir(), "trace-cli-")), "spans.jsonl");
   const bin = new URL("./trace-cli.ts", import.meta.url).pathname;
-  // the credentials are added AFTER cleanEnv, which strips them: this is the environment the CLI really gets.
-  const childEnv = { ...cleanEnv({ TRACE_CLI_STORE: store }), AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: `http://127.0.0.1:${port}` };
-  const r = await new Promise<{ stdout: string; stderr: string }>((ok) => {
-    const c = spawn("node", [bin, "run", "x", "--", "bash", "-c", 'printf "%s|%s" "${AXIOM_TRACES_TOKEN-unset}" "${AXIOM_TRACES_DATASET-unset}"'], { env: childEnv });
-    let stdout = "", stderr = "";
-    c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stderr += d));
-    c.on("close", () => ok({ stdout, stderr }));
-  });
+  const childEnv = { ...cleanEnv({ TRACE_CLI_STORE: store }), AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: "http://127.0.0.1:9" };
+  const r = spawnSync("node", [bin, "run", "x", "--", "bash", "-c", 'printf "%s|%s" "${AXIOM_TRACES_TOKEN-unset}" "${AXIOM_TRACES_DATASET-unset}"'], { env: childEnv, encoding: "utf8" });
   assert.equal(r.stdout, "unset|unset", "the timed command must not see the credentials");
-  assert.equal(got.length, 1, "but the exporter used them");
-  assert.equal(got[0]!.headers.authorization, `Bearer ${TOKEN}`);
   assert.doesNotMatch(r.stderr, new RegExp(TOKEN), "and the token must not reach the event stream");
+  // 2. the exporter itself does get them (injected transport).
+  const { got, impl } = fakeFetch();
+  await otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces" }, 1500, impl)!(probeSpan);
+  assert.equal(got[0]!.headers.authorization, `Bearer ${TOKEN}`);
 });
 
 test("S32: the git lookup for git.sha does not inherit the token", () => {
@@ -597,12 +600,14 @@ test("S32: the git lookup for git.sha does not inherit the token", () => {
   assert.equal(readFileSync(probe, "utf8"), "unset");
 });
 
-test("S33: the token is only ever sent to https on an axiom.co host, or to loopback", () => {
-  const ok = [undefined, "https://api.axiom.co", "https://eu-central-1.aws.edge.axiom.co", "https://AXIOM.co/", "http://127.0.0.1:4318", "http://localhost:9", "http://[::1]:1"];
+test("S33/S38: the token is only ever sent to https on an axiom.co host, never to loopback or anything else", () => {
+  const ok = [undefined, "https://api.axiom.co", "https://eu-central-1.aws.edge.axiom.co", "https://AXIOM.co/"];
   for (const u of ok) assert.ok(axiomOrigin(u), String(u));
-  const bad = ["https://evil.example", "http://api.axiom.co", "https://api.axiom.co.evil.com", "https://evilaxiom.co", "https://user:pw@api.axiom.co", "https://api.axiom.co:8443", "https://api.axiom.co/some/path", "https://api.axiom.co/?x=1", "ftp://api.axiom.co", "not a url", "https://127.0.0.1.evil.com"];
+  const bad = ["http://127.0.0.1:4318", "http://localhost:9", "http://[::1]:1", "https://127.0.0.1", "https://evil.example", "http://api.axiom.co", "https://api.axiom.co.evil.com", "https://evilaxiom.co", "https://user:pw@api.axiom.co", "https://api.axiom.co:8443", "https://api.axiom.co/some/path", "https://api.axiom.co/?x=1", "ftp://api.axiom.co", "not a url", "https://127.0.0.1.evil.com", "https://api.axiom.co."];
   for (const u of bad) assert.equal(axiomOrigin(u), undefined, u);
-  assert.equal(otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: "https://evil.example" }), undefined, "a hostile AXIOM_URL disables export, it does not fall back to sending the token there");
+  for (const u of ["https://evil.example", "http://127.0.0.1:4318"]) {
+    assert.equal(otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces", AXIOM_URL: u }), undefined, `${u}: a hostile or stale AXIOM_URL disables export, it never receives the token`);
+  }
 });
 
 test("S34: in CI an empty secret never falls through to a token file, and a file is read outside CI", () => {
@@ -621,8 +626,8 @@ test("S35: a file-backed token always targets build-traces, whatever AXIOM_TRACE
   const file = tokenFilePath({ XDG_CONFIG_HOME: dir });
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, TOKEN, { mode: 0o600 }); chmodSync(file, 0o600);
-  const { got, port } = await capture();
-  await exporterFromEnv({ XDG_CONFIG_HOME: dir, AXIOM_TRACES_DATASET: "papertrail-traces", AXIOM_URL: `http://127.0.0.1:${port}` })!(probeSpan);
+  const { got, impl } = fakeFetch();
+  await exporterFromEnv({ XDG_CONFIG_HOME: dir, AXIOM_TRACES_DATASET: "papertrail-traces" }, impl)!(probeSpan);
   assert.equal(got[0]!.headers["x-axiom-dataset"], BUILD_TRACES_DATASET);
 });
 
@@ -643,4 +648,55 @@ test("build attributes: runner defaults to local, TRACE_CLI_RUNNER and GITHUB_SH
   assert.deepEqual(buildAttributes({ TRACE_CLI_RUNNER: "depot-macos", GITHUB_SHA: sha }, "/nonexistent"), { runner: "depot-macos", "git.sha": sha });
   assert.equal(buildAttributes({}, "/nonexistent").runner, "local");
   assert.equal("git.sha" in buildAttributes({ GITHUB_SHA: "not-a-sha" }, "/nonexistent"), false);
+});
+
+const sampleSpan = (i: number, over: Record<string, unknown> = {}) => ({ traceId: "a".repeat(32), spanId: i.toString(16).padStart(16, "0"), name: "step", service: "trace-cli", startNs: 1e18, endNs: 1e18 + 5e6, status: "ok", attributes: { runner: "depot-linux" }, ...over });
+const b64 = (spans: unknown[]) => Buffer.from(spans.map((s) => JSON.stringify(s)).join("\n") + "\n").toString("base64");
+
+test("S39: export-spans exports recorded spans with the token, and the CLI path reads them from stdin", async () => {
+  const h = harness();
+  const { got, impl } = fakeFetch();
+  const exporter = otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces" }, 1500, impl);
+  const r = await exportSpans({ events: h.events, export: exporter }, b64([sampleSpan(1), sampleSpan(2), sampleSpan(1)]));
+  assert.deepEqual(r, { status: "exported", spanCount: 2 }, "a repeated span id is exported once");
+  assert.equal(got.length, 2);
+  assert.equal(h.emitted[0]!.operation, "export.spans");
+  assert.equal(h.emitted[0]!.outcome, "succeeded");
+  assert.doesNotMatch(JSON.stringify(h.emitted), /depot-linux|step|xaat-/, "no span content or token in the event");
+  // the real CLI, reading stdin, with no usable exporter: nothing is sent, and the step does not fail
+  const cli = spawnSync("node", [new URL("./trace-cli.ts", import.meta.url).pathname, "export-spans"], { env: cleanEnv(), input: b64([sampleSpan(1)]), encoding: "utf8" });
+  assert.equal(cli.status, 0);
+  assert.match(cli.stderr, /"reasonCode":"NO_EXPORTER"/);
+});
+
+test("S39: export-spans treats its input as untrusted: bad base64, bad JSON, a bad span, too many spans, oversized lines all reject the whole batch", async () => {
+  const h = harness();
+  const { got, impl } = fakeFetch();
+  const exporter = otlpExporter({ AXIOM_TRACES_TOKEN: TOKEN, AXIOM_TRACES_DATASET: "build-traces" }, 1500, impl);
+  const bad = [
+    "not base64!!",
+    Buffer.from("{nope\n").toString("base64"),
+    b64([sampleSpan(1), { ...sampleSpan(2), traceId: "short" }]),
+    b64([sampleSpan(1), { ...sampleSpan(2), spanId: "ZZZZZZZZZZZZZZZZ" }]),
+    b64([sampleSpan(1), { ...sampleSpan(2), startNs: null }]),
+    b64([sampleSpan(1), { ...sampleSpan(2), attributes: null }]),
+    b64(Array.from({ length: 201 }, (_, i) => sampleSpan(i + 1))),
+    b64([sampleSpan(1, { name: "x".repeat(20_000) })]),
+  ];
+  for (const input of bad) {
+    const r = await exportSpans({ events: h.events, export: exporter }, input);
+    assert.deepEqual(r, { status: "rejected", reasonCode: "INVALID_INPUT" });
+  }
+  assert.equal(got.length, 0, "a rejected batch exports nothing, not even its valid prefix");
+  assert.ok(h.emitted.every((e) => e.outcome === "failed"));
+});
+
+test("S39: export-spans skips empty input, and reports a failing export as degraded, never as a thrown error", async () => {
+  const h = harness();
+  assert.deepEqual(await exportSpans({ events: h.events, export: () => Promise.resolve() }, ""), { status: "skipped", reasonCode: "NO_SPANS", spanCount: 0 });
+  assert.deepEqual(await exportSpans({ events: h.events, export: () => Promise.resolve() }, b64([])), { status: "skipped", reasonCode: "NO_SPANS", spanCount: 0 });
+  const r = await exportSpans({ events: h.events, export: () => Promise.reject(new Error("PRIVATE_CANARY")) }, b64([sampleSpan(1), sampleSpan(2)]));
+  assert.deepEqual(r, { status: "degraded", reasonCode: "EXPORT_FAILED", spanCount: 2, failedCount: 2 });
+  assert.equal(h.emitted.at(-1)!.outcome, "degraded");
+  assert.doesNotMatch(JSON.stringify(h.emitted), /PRIVATE_CANARY/);
 });

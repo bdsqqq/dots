@@ -20,6 +20,11 @@ permissions:
 jobs:
   credential-checks:
     runs-on: depot-ubuntu-24.04
+    env:
+      TRACE_CLI_STORE: /tmp/trace-cli-spans.jsonl
+      TRACE_CLI_RUNNER: depot-linux
+    outputs:
+      spans: ${{ steps.spans.outputs.spans }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,17 +50,43 @@ jobs:
           names=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]')
           [ -n "$names" ] || { echo 'no flake checks found' >&2; exit 1; }
           echo "checks:"; echo "$names"
-          # one attribute per line: the next step builds them and is the only one given the export credentials.
+          # one attribute per line, for the next step to build.
           printf '%s\n' "${names}" > "$RUNNER_TEMP/linux-checks"
 
-      # the export token is scoped to main in Depot, and only this step sees it: no PR code runs before it
-      # except the workflow's own checkout, and the nix eval above runs without it.
       - name: build every x86_64-linux flake check
         run: |
           set -euo pipefail
           mapfile -t checks < "$RUNNER_TEMP/linux-checks"
           node --experimental-strip-types modules/trace-cli/trace-cli.ts run nix-build-linux-checks -- nix build --no-link --keep-going "${checks[@]/#/.#checks.x86_64-linux.}"
+
+      # the recorded spans leave this job as plain data; the export job validates them before anything is sent.
+      - name: publish recorded spans
+        id: spans
+        if: ${{ always() }}
+        run: |
+          if [ -f "$TRACE_CLI_STORE" ]; then printf 'spans=%s\n' "$(base64 < "$TRACE_CLI_STORE" | tr -d '\n')" >> "$GITHUB_OUTPUT"; else echo 'spans=' >> "$GITHUB_OUTPUT"; fi
+
+  # The only job that holds the Axiom ingest token. The steps above run repo and PR code with no credentials: they
+  # record spans locally and publish them as the `spans` output, which is untrusted input here (trace-cli
+  # export-spans validates and caps it). It runs on main only (the Depot secret is scoped to main as well), and
+  # nothing in it executes anything but trace-cli from the checked-out main commit. Export is best-effort.
+  export-spans:
+    needs: credential-checks
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: depot-ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: export spans to build-traces
+        continue-on-error: true
+        run: printf '%s' "$SPANS" | node --experimental-strip-types modules/trace-cli/trace-cli.ts export-spans
         env:
+          SPANS: ${{ needs.credential-checks.outputs.spans }}
           AXIOM_TRACES_TOKEN: ${{ secrets.AXIOM_BUILD_TRACES_TOKEN }}
           AXIOM_TRACES_DATASET: build-traces
-          TRACE_CLI_RUNNER: depot-linux

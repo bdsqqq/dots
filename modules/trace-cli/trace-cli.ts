@@ -3,7 +3,7 @@ import { readFileSync, watchFile } from "node:fs";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { createEventLogger } from "../service-events/events.ts";
-import { buildAttributes, exporterFromEnv, ingest, parseAxiomRows, pull, run, withoutTraceCredentials } from "./ops.ts";
+import { buildAttributes, exportSpans, exporterFromEnv, ingest, parseAxiomRows, pull, run, withoutTraceCredentials } from "./ops.ts";
 import { assertSpans, defaultStorePath, durationMs, load, percentiles, summarize, tree, type Span } from "./store.ts";
 
 const usage = `trace-cli <command>
@@ -17,6 +17,7 @@ const usage = `trace-cli <command>
   assert <file.json>                                declarative checks: [{name, minCount, noErrors, maxMedianMs, window, minSamples}]
   ingest <file.json>                                import a saved OTLP JSON export
   run <name> -- <cmd...>                            time a command as a span; nested runs form a tree (TRACEPARENT)
+  export-spans                                      read base64 JSONL spans on stdin and export them (the CI export job)
   pull --axiom <dataset> [--since 1h]               import spans from an Axiom traces dataset
 env: TRACE_CLI_STORE (default ~/.local/state/trace-cli/spans.jsonl), AXIOM_TOKEN for forwarding`;
 
@@ -60,6 +61,14 @@ function serve() {
     });
   });
   server.listen(port, "127.0.0.1", () => console.error(`otlp/http receiver on 127.0.0.1:${port}, store ${store}`));
+}
+
+async function exportSpansCmd() {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  const result = await exportSpans({ events: stderrEvents, export: exporterFromEnv(process.env) }, Buffer.concat(chunks).toString("utf8"));
+  console.error(result.status === "rejected" ? `export-spans: rejected (${result.reasonCode})` : `export-spans: ${result.status} (${result.spanCount} spans)`);
+  process.exitCode = result.status === "rejected" ? 1 : 0;
 }
 
 function tail() {
@@ -138,6 +147,7 @@ switch (cmd) {
     break;
   }
   case "run": await runCmd(); break;
+  case "export-spans": await exportSpansCmd(); break;
   case "pull": pullCmd(); break;
   case "ingest": await ingestCmd(); break;
   default: console.log(usage); process.exit(cmd ? 1 : 0);
