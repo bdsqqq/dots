@@ -35,6 +35,8 @@ export interface EventContext {
   generation?: number;
   revision?: string;
   appliedRevision?: string;
+  /** 32 lowercase hex chars: joins this event to its span in the traces dataset. */
+  traceId?: string;
   observationCount?: number;
   queryErrorCount?: number;
   transitionCount?: number;
@@ -84,6 +86,7 @@ function context(values: EventContext): EventContext {
   const result: Record<string, string | boolean | number> = {};
   for (const [key, value] of Object.entries(values)) {
     if ((key === "revision" || key === "appliedRevision") && typeof value === "string" && /^[a-f0-9]{40}$/.test(value)) result[key] = value;
+    if (key === "traceId" && typeof value === "string" && /^[0-9a-f]{32}$/.test(value)) result[key] = value;
     if (stringKeys.has(key) && typeof value === "string" && symbol.test(value)) result[key] = value;
     if (versionKeys.has(key) && typeof value === "string" && versionText.test(value) && !value.includes("/")) result[key] = value;
     if (booleanKeys.has(key) && typeof value === "boolean") result[key] = value;

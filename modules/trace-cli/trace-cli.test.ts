@@ -31,10 +31,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
+import { createServer as createHttpServer, type Server } from "node:http";
+import { after } from "node:test";
 import { writeFileSync } from "node:fs";
 import { createEventLogger, type ServiceEvent } from "../service-events/events.ts";
 import { ingest, pull, type AxiomRow } from "./ops.ts";
 import { load } from "./store.ts";
+
+const servers: Server[] = [];
+after(() => { for (const s of servers) s.close(); });
 
 const harness = () => {
   const emitted: ServiceEvent[] = [];
@@ -265,4 +270,62 @@ test("pull fails instead of silently dropping rows it cannot read", () => {
   assert.equal(load(h.store).length, 0, "nothing stored from a partial import");
   assert.equal(h.emitted.at(-1)!.outcome, "failed");
   assert.equal(h.emitted.at(-1)!.context.missingCount, 1);
+});
+
+import { otlpExporter, toOtlp } from "./ops.ts";
+
+test("toOtlp is the inverse of parseOtlp, including 19-digit nanosecond timestamps", () => {
+  const span = { traceId: "a".repeat(32), spanId: "b".repeat(16), parentSpanId: "c".repeat(16), name: "step", service: "trace-cli", startNs: 1796162079697927936, endNs: 1796162079817927936, status: "error" as const, attributes: { exitCode: 1, mode: "parallel", "cache.hit": true, ratio: 0.5 } };
+  const [back] = parseOtlp(toOtlp(span));
+  assert.equal(back!.traceId, span.traceId);
+  assert.equal(back!.parentSpanId, span.parentSpanId);
+  assert.equal(back!.status, "error");
+  assert.equal(back!.service, "trace-cli");
+  assert.deepEqual(back!.attributes, span.attributes);
+  assert.ok(Math.abs(back!.endNs - back!.startNs - 120e6) < 1e4);
+  assert.equal(typeof toOtlp(span).resourceSpans[0]!.scopeSpans[0]!.spans[0]!.startTimeUnixNano, "string");
+  assert.equal(parseOtlp(toOtlp({ ...span, parentSpanId: undefined }))[0]!.parentSpanId, undefined);
+});
+
+test("otlpExporter reads the standard env vars and is absent without them", () => {
+  assert.equal(otlpExporter({}), undefined);
+  assert.equal(typeof otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318/" }), "function");
+  assert.equal(typeof otlpExporter({ OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://x/v1/traces" }), "function");
+});
+
+test("otlpExporter posts the span to <endpoint>/v1/traces and surfaces a rejection", async () => {
+  const got: { url?: string; type?: string; body?: string }[] = [];
+  const port = await new Promise<number>((ok) => {
+    const s = createHttpServer((req, res) => { let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => { got.push({ url: req.url, type: req.headers["content-type"], body: b }); res.writeHead(got.length === 1 ? 200 : 503).end("{}"); }); });
+    s.listen(0, "127.0.0.1", () => { servers.push(s); ok((s.address() as AddressInfo).port); });
+  });
+  const span = { traceId: "d".repeat(32), spanId: "e".repeat(16), name: "x", startNs: 1e18, endNs: 1e18 + 5e6, status: "ok" as const, attributes: {} };
+  const send = otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}` })!;
+  await send(span);
+  assert.equal(got[0]!.url, "/v1/traces");
+  assert.equal(got[0]!.type, "application/json");
+  assert.equal(parseOtlp(JSON.parse(got[0]!.body!))[0]!.traceId, span.traceId);
+  await assert.rejects(send(span), /collector rejected/);
+});
+
+test("run keeps the local span and the command's exit code when the collector is down, and says so", async () => {
+  const h = harness();
+  const exporter = otlpExporter({ OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:1" }, 300)!;
+  const t0 = Date.now();
+  const r = await run({ store: h.store, events: h.events, exec: () => 0, export: exporter }, "x", ["true"], {});
+  assert.ok(Date.now() - t0 < 1500, "a dead collector must not stall the timed command");
+  assert.equal(r.status === "ran" && r.exitCode, 0);
+  assert.equal(load(h.store).length, 1);
+  const e = h.emitted[0]!;
+  assert.equal(e.outcome, "degraded");
+  assert.equal(e.context.reasonCode, "EXPORT_FAILED");
+  assert.equal(e.context.traceId, (r as { traceId: string }).traceId);
+  assert.doesNotMatch(JSON.stringify(e), /127\.0\.0\.1/);
+});
+
+test("run's event carries the span's traceId, so event and span join", async () => {
+  const h = harness();
+  const r = await run({ store: h.store, events: h.events, exec: () => 3 }, "x", ["false"], {});
+  assert.equal(h.emitted[0]!.context.traceId, (r as { traceId: string }).traceId);
+  assert.equal(h.emitted[0]!.outcome, "failed");
 });

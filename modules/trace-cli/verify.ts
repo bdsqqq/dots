@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Runs this repo's local verification steps as one trace, so timings and failures accumulate
 // in the default store. `trace-cli stats|assert baseline.json` read the history.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createEventLogger } from "../service-events/events.ts";
-import { run } from "./ops.ts";
+import { otlpExporter, run } from "./ops.ts";
 import { defaultStorePath } from "./store.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -26,6 +26,10 @@ const selected = only.length ? only : Object.keys(steps).filter((n) => n !== "ni
 
 const events = createEventLogger("trace-cli", { sink: (e) => { process.stderr.write(`${JSON.stringify(e)}\n`); } });
 const store = defaultStorePath();
+const exporter = otlpExporter(process.env);
+const sha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+// what the span was measured on, so a query can split by mode, machine kind and commit.
+const common = { mode: serial ? "serial" : "parallel", runner: process.env.TRACE_CLI_RUNNER ?? "local", ...(/^[0-9a-f]{40}$/.test(sha) ? { "git.sha": sha } : {}) };
 
 async function runStep(name: string): Promise<number> {
   const step = steps[name]!;
@@ -38,7 +42,7 @@ async function runStep(name: string): Promise<number> {
     child.on("error", () => resolve(127));
     child.on("close", (code) => { if (code !== 0) process.stderr.write(Buffer.concat(out)); resolve(code); });
   });
-  const r = await run({ store, events, exec }, name, step.argv, process.env, { mode: serial ? "serial" : "parallel" });
+  const r = await run({ store, events, exec, export: exporter }, name, step.argv, process.env, common);
   const code = r.status === "ran" ? r.exitCode : 2;
   console.error(`${code === 0 ? "ok  " : "FAIL"} ${name}`);
   return code;
@@ -53,5 +57,5 @@ const rootExec = async (_argv: string[], env: Record<string, string | undefined>
   return codes.some((c) => c !== 0) ? 1 : 0;
 };
 
-const result = await run({ store, events, exec: rootExec }, "verify", ["verify"], process.env, { mode: serial ? "serial" : "parallel" });
+const result = await run({ store, events, exec: rootExec, export: exporter }, "verify", ["verify"], process.env, common);
 process.exit(result.status === "ran" ? result.exitCode : 2);

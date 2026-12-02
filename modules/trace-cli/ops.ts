@@ -158,9 +158,55 @@ export function pull(deps: PullDeps, dataset: string, since: string): PullResult
   }
 }
 
+export type SpanExporter = (span: Span) => Promise<void>;
+
+const otlpValue = (v: string | number | boolean) =>
+  typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { boolValue: v } : Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v };
+
+/** One span as an OTLP/HTTP JSON export; the inverse of parseOtlp. */
+export function toOtlp(s: Span) {
+  const nanos = (n: number) => BigInt(Math.round(n)).toString();
+  return {
+    resourceSpans: [{
+      resource: { attributes: [{ key: "service.name", value: { stringValue: s.service ?? "trace-cli" } }] },
+      scopeSpans: [{
+        scope: { name: "trace-cli" },
+        spans: [{
+          traceId: s.traceId,
+          spanId: s.spanId,
+          ...(s.parentSpanId ? { parentSpanId: s.parentSpanId } : {}),
+          name: s.name,
+          kind: 1,
+          startTimeUnixNano: nanos(s.startNs),
+          endTimeUnixNano: nanos(s.endNs),
+          status: { code: s.status === "error" ? 2 : s.status === "ok" ? 1 : 0 },
+          attributes: Object.entries(s.attributes).map(([key, value]) => ({ key, value: otlpValue(value) })),
+        }],
+      }],
+    }],
+  };
+}
+
+/**
+ * Sends finished spans to an OTLP/HTTP collector, configured with the standard
+ * OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT. Undefined when neither is set.
+ * The timeout is short on purpose: a missing collector must not slow the command being timed.
+ */
+export function otlpExporter(env: Record<string, string | undefined>, timeoutMs = 1500): SpanExporter | undefined {
+  const base = env.OTEL_EXPORTER_OTLP_ENDPOINT?.replace(/\/+$/, "");
+  const url = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || (base ? `${base}/v1/traces` : undefined);
+  if (!url) return undefined;
+  return async (span) => {
+    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(toOtlp(span)), signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw Object.assign(new Error("collector rejected the batch"), { code: "EXPORT_REJECTED" });
+  };
+}
+
 export interface RunDeps {
   store: string;
   events: Events;
+  /** best-effort: the local store stays the source of truth if the collector is down. */
+  export?: SpanExporter;
   now?: () => number;
   id?: (bytes: number) => string;
   /** runs argv with env; resolves to the exit code (null when killed by a signal). */
@@ -191,12 +237,19 @@ export async function run(deps: RunDeps, name: string, argv: string[], env: Reco
   const startNs = now();
   const code = await deps.exec(argv, { ...env, TRACEPARENT: `00-${traceId}-${spanId}-01` });
   const exitCode = code ?? 128;
+  const span: Span = { traceId, spanId, parentSpanId: parent?.[2], name, service: "trace-cli", startNs, endNs: now(), status: exitCode === 0 ? "ok" : "error", attributes: { ...attributes, exitCode } };
   try {
-    append(deps.store, [{ traceId, spanId, parentSpanId: parent?.[2], name, service: "trace-cli", startNs, endNs: now(), status: exitCode === 0 ? "ok" : "error", attributes: { ...attributes, exitCode } }]);
+    append(deps.store, [span]);
   } catch (error) {
-    op.finish("failed", { statusCode: exitCode, errorCode: safeErrorCode(error), reasonCode: "STORE_WRITE_FAILED" });
+    op.finish("failed", { statusCode: exitCode, errorCode: safeErrorCode(error), reasonCode: "STORE_WRITE_FAILED", traceId });
     return { status: "failed", reasonCode: "STORE_WRITE_FAILED", exitCode };
   }
-  op.finish(exitCode === 0 ? "succeeded" : "failed", { statusCode: exitCode });
+  let exportError: unknown;
+  if (deps.export) {
+    try { await deps.export(span); } catch (error) { exportError = error; }
+  }
+  if (exitCode !== 0) op.finish("failed", { statusCode: exitCode, traceId });
+  else if (exportError) op.finish("degraded", { statusCode: exitCode, traceId, reasonCode: "EXPORT_FAILED", errorCode: safeErrorCode((exportError as { cause?: unknown }).cause ?? exportError) });
+  else op.finish("succeeded", { statusCode: exitCode, traceId });
   return { status: "ran", exitCode, traceId, spanId };
 }
