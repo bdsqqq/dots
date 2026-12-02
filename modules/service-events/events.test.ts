@@ -75,3 +75,22 @@ test("logging sink failure cannot change application behavior", () => {
   const logger = createEventLogger("fixture", { sink: () => { throw new Error("offline sink"); } });
   assert.equal(logger.begin("request.complete").finish("succeeded").outcome, "succeeded");
 });
+
+test("traceId joins an event to its span, and only 32 lowercase hex characters pass", () => {
+  const logger = createEventLogger("fixture", { sink: () => {} });
+  const ok = "a21d000189078476296ef99135aa93d6";
+  assert.equal(logger.begin("run.command").finish("succeeded", { traceId: ok }).context.traceId, ok);
+  for (const bad of ["", "A21D000189078476296EF99135AA93D6", ok.slice(1), `${ok}0`, "/private/path/xxxxxxxxxxxxxxxxxxxxxx", "PRIVATE_CANARY"]) {
+    const event = logger.begin("run.command").finish("succeeded", { traceId: bad });
+    assert.deepEqual(event.context, {}, `traceId ${JSON.stringify(bad)} must be dropped`);
+  }
+});
+
+test("spanId names the span an event describes, and only 16 lowercase hex characters pass", () => {
+  const logger = createEventLogger("fixture", { sink: () => {} });
+  const ok = "4abb8e4ca865aa7a";
+  assert.equal(logger.begin("run.command").finish("succeeded", { spanId: ok }).context.spanId, ok);
+  for (const bad of ["", "4ABB8E4CA865AA7A", ok.slice(1), `${ok}0`, "/private/path", "PRIVATE_CANARY"]) {
+    assert.deepEqual(logger.begin("run.command").finish("succeeded", { spanId: bad }).context, {}, `spanId ${JSON.stringify(bad)} must be dropped`);
+  }
+});
