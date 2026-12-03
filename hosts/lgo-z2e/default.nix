@@ -146,6 +146,8 @@ in
   ];
 
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: it holds the owner's ssh key.
+  my.secrets.recipient = "user_bdsqqq";
   my.login.greeter = "quickshell";
   my.tailnetRegistry.hostChecks.syncthing = {
     enable = true;
@@ -302,7 +304,6 @@ in
         exiftool
         sops
         age
-        ssh-to-age
         pscale
         ripgrep
         ast-grep
