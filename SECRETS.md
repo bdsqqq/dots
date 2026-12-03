@@ -11,6 +11,16 @@ encrypted secrets that live safely in git. private keys stay local, encrypted fi
 - **consumers** import the owner and set its `credential.required` option
 - **runtime** decryption via your local key
 
+## post-quantum recipients
+
+the recipients in `.sops.yaml` are classical: someone who records this public
+repo can decrypt it once a large quantum computer exists. each machine can
+also derive a post-quantum identity from its ssh key, and sops is wired to use
+it, but no real file depends on it yet.
+[modules/secrets/README.md](modules/secrets/README.md) has the design, the
+threat model and the cutover steps. `ssh-to-age-pq status` shows where each
+file stands.
+
 ## setup (once per machine)
 
 ### generate age key

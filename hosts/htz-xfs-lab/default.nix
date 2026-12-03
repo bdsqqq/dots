@@ -69,6 +69,7 @@ in
     ../../modules/tailscale
     ../../modules/tailscale/private-ingress.nix
     ../../modules/rex
+    ../../modules/secrets
     ../../modules/tailnet-registry
     ../../modules/core-cli
     ../../modules/shell
