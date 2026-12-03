@@ -109,6 +109,18 @@ export async function loadCredentials(): Promise<Credentials> {
   } catch {
     /* age key file may suffice */
   }
+  try {
+    // the same key's post-quantum identity (modules/secrets/README.md), for
+    // when the credential file no longer has a classical recipient.
+    age +=
+      "\n" +
+      (await command("ssh-to-age-pq", [
+        "identity",
+        join(homedir(), ".ssh/id_ed25519"),
+      ]));
+  } catch {
+    /* the classical identities may suffice */
+  }
   if (!age.trim())
     throw new Error(
       "mymind: no readable configured native age identity; ask the owner to restore access",
