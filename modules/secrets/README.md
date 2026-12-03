@@ -241,10 +241,13 @@ cannot decrypt keeps the secrets of its previous activation until reboot, and
 the previous generation still boots.
 
 **adding a machine later**: generate its recipient with `nix run` as shown
-above, add `_pq` (and, for files that are still `classical` or `mixed`, the
-`ssh-to-age` recipient) to `.sops.yaml`, run `sops updatekeys` from a machine
-that can already decrypt (reading its diff, as in step 2), then `check` on
-the new one. a reinstalled machine
+above and add it under `keys:` as `_pq` (plus its `ssh-to-age` recipient while
+any file it needs is still `classical` or `mixed`). then, for each file the
+machine needs, follow step 2: an exact-path rule seeded from the file's
+current recipients, the new anchors added to it, and `sops updatekeys` with
+its diff read, from a machine that can already decrypt. adding the machine to
+a shared rule instead changes what `updatekeys` does to every other file that
+rule matches. finish with `check` on the new machine. a reinstalled machine
 has a new ssh key and therefore new recipients, as today.
 
 ## other consumers of age identities
