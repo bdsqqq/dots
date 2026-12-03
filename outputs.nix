@@ -171,6 +171,24 @@ inputs@{ self, flake-parts, stylix, ... }:
         packages.kindle-tailscale-autostart =
           import ./modules/kindle-tailscale-autostart { inherit pkgs; };
 
+        packages.ssh-to-age-pq = import ./modules/secrets/ssh-to-age-pq.nix { inherit pkgs; };
+
+        # runs the tool's tests against the packaged command and against the
+        # sops-install-secrets that hosts activate with, so a sops-nix or
+        # nixpkgs bump that breaks post-quantum decryption fails here first.
+        checks.ssh-to-age-pq =
+          pkgs.runCommand "ssh-to-age-pq"
+            {
+              # getconf: sops-install-secrets asks it for its runtime directory on darwin.
+              nativeBuildInputs = [ pkgs.nodejs_24 pkgs.age pkgs.sops pkgs.ssh-to-age pkgs.openssh pkgs.getconf ];
+              SSH_TO_AGE_PQ = "${config.packages.ssh-to-age-pq}/bin/ssh-to-age-pq";
+              SOPS_INSTALL_SECRETS = "${(pkgs.callPackage inputs.sops-nix { }).sops-install-secrets}/bin/sops-install-secrets";
+            } ''
+            export HOME="$TMPDIR"
+            node --test ${./modules/secrets}/ssh-to-age-pq.test.ts
+            touch "$out"
+          '';
+
 
         checks.credential-ownership =
           pkgs.runCommand "credential-ownership"
