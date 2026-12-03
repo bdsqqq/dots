@@ -180,12 +180,41 @@ inputs@{ self, flake-parts, stylix, ... }:
           pkgs.runCommand "ssh-to-age-pq"
             {
               # getconf: sops-install-secrets asks it for its runtime directory on darwin.
-              nativeBuildInputs = [ pkgs.nodejs_24 pkgs.age pkgs.sops pkgs.ssh-to-age pkgs.openssh pkgs.getconf ];
+              nativeBuildInputs = [ pkgs.nodejs_24 pkgs.age pkgs.sops pkgs.openssh pkgs.getconf ];
               SSH_TO_AGE_PQ = "${config.packages.ssh-to-age-pq}/bin/ssh-to-age-pq";
               SOPS_INSTALL_SECRETS = "${(pkgs.callPackage inputs.sops-nix { }).sops-install-secrets}/bin/sops-install-secrets";
             } ''
             export HOME="$TMPDIR"
             node --test ${./modules/secrets}/ssh-to-age-pq.test.ts
+            touch "$out"
+          '';
+
+        # the lockout guard: every sops file has post-quantum recipients only
+        # and matches its .sops.yaml rule, and every host is a recipient of
+        # each file its own configuration installs, as are CI and the owner's
+        # wrappers for the files they read. a host builds one flake revision,
+        # so what passes here is what that host activates.
+        checks.sops-recipients =
+          let
+            relative = file: builtins.unsafeDiscardStringContext (pkgs.lib.removePrefix "${self}/" (toString file));
+            host = system: {
+              inherit (system.config.my.secrets) recipient;
+              files = pkgs.lib.unique (map (secret: relative secret.sopsFile) (builtins.attrValues system.config.sops.secrets));
+            };
+          in
+          pkgs.runCommand "sops-recipients"
+            {
+              nativeBuildInputs = [ pkgs.nodejs_24 pkgs.yq-go ];
+              hosts = builtins.toJSON (builtins.mapAttrs (_: host) (self.darwinConfigurations // self.nixosConfigurations) // {
+                # readers that are not host activations.
+                "the Cloudflare workflows" = { recipient = "ci_cloudflare"; files = [ "cloudflare/secrets.yaml" ]; };
+                "the owner's tofu wrappers" = { recipient = "user_bdsqqq"; files = [ "cloudflare/secrets.yaml" "hosts/hetzner-secrets.yaml" ]; };
+              });
+              passAsFile = [ "hosts" ];
+            } ''
+            yq --output-format=json 'explode(.)' ${self}/.sops.yaml > sops-config.json
+            node ${./modules/secrets}/check-recipients.ts --root ${self} --sops-config-json sops-config.json --hosts "$hostsPath"
+            node --test ${./modules/secrets}/check-recipients.test.ts
             touch "$out"
           '';
 
