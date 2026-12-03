@@ -126,9 +126,9 @@ export function sopsConfigKeys(yaml: string): Map<string, string> {
   return keys;
 }
 
-/** age recipients a sops file is encrypted to, read from its metadata (yaml or json). */
+/** age recipients a sops file is encrypted to, read from its metadata (yaml or json). pgp and kms keys are not read. */
 export function fileRecipients(text: string): string[] {
-  return [...text.matchAll(/["']?recipient["']?\s*:\s*["']?(age1[0-9a-z]+)/g)].map((m) => m[1]!);
+  return [...text.matchAll(/["']?recipient["']?\s*:\s*["']?(age1[0-9a-z]+|ssh-[a-z0-9-]+)/g)].map((m) => m[1]!);
 }
 
 export type Protection = "pq" | "mixed" | "classical";
@@ -182,7 +182,7 @@ function check(keyfiles: string[], sopsConfig: string, canary: string, log: (lin
 }
 
 function status(log: (line: string) => void): void {
-  const grep = spawnSync("git", ["grep", "-lzIE", "recipient[\"']?: *[\"']?age1"], { encoding: "utf8" });
+  const grep = spawnSync("git", ["grep", "-lzIE", "recipient[\"']?: *[\"']?(age1|ssh-)"], { encoding: "utf8" });
   if (grep.error || grep.status! > 1) throw new Error(`git grep failed: ${grep.error?.message ?? grep.stderr.trim()}`);
   const count: Record<Protection, number> = { pq: 0, mixed: 0, classical: 0 };
   for (const file of grep.stdout.split("\0").filter(Boolean).sort()) {

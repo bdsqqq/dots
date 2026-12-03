@@ -107,7 +107,7 @@ nix run github:bdsqqq/dots#ssh-to-age-pq -- recipient /etc/ssh/ssh_host_ed25519_
 | `identity [--optional] [keyfile…]` | print the identity. this is the `SOPS_AGE_KEY_CMD`. |
 | `recipient [keyfile…]` | print the `age1pq1…` recipient to put in `.sops.yaml`. |
 | `check [keyfile…]` | from the repo root: is this key's recipient in `.sops.yaml`, and does the derived identity, with no other identity available, decrypt the canary? exits non-zero and prints the line to add otherwise. |
-| `status` | list every tracked sops file as `pq`, `mixed` or `classical`. |
+| `status` | list every tracked sops file as `pq`, `mixed` or `classical`, from its age recipients. it does not read pgp or kms keys; this repo has none. |
 
 `keyfile` defaults to `~/.ssh/id_ed25519`. use the path in that host's
 `sops.age.sshKeyPaths`; host keys need `sudo`.
@@ -183,12 +183,24 @@ then, for the sops-nix proof, enable the [canary](#the-canary) on that host
 and confirm `/run/secrets/pq_canary` exists after activation.
 
 **2. add post-quantum recipients to a file** (dual recipients, no security
-gain yet, nothing can break)
+gain yet)
 
-only once every machine in the file's rule has passed step 1: add each
-machine's `_pq` anchor next to its classical one in the rule, run
-`sops updatekeys <file>`, commit, and let hosts converge. `status` now says
-`mixed`. confirm the post-quantum path alone works for your own key:
+`sops updatekeys` makes a file's recipients equal to its rule, and some files
+have drifted from theirs: `modules/backup/ssd-01/secrets.yaml` and
+`modules/fleet-mesh/secrets.yaml` lack a host that their shared rule lists, so
+a plain `updatekeys` would hand that host their contents. so, per file:
+
+1. give the file its own exact-path rule above the shared ones, listing the
+   recipients the file has now (`grep recipient <file>`), not the shared
+   rule's list. this also keeps later steps from changing other files.
+2. only once every machine in that list has passed step 1, add each one's
+   `_pq` anchor next to its classical one.
+3. run `sops updatekeys <file>` without `-y` and read the diff it prints
+   before confirming: it must add the intended post-quantum recipients and
+   nothing else.
+
+commit, and let hosts converge. `status` now says `mixed`. confirm the
+post-quantum path alone works for your own key:
 
 ```bash
 env -i PATH="$PATH" HOME="$(mktemp -d)" SOPS_AGE_KEY_CMD="ssh-to-age-pq identity $HOME/.ssh/id_ed25519" \
@@ -201,8 +213,8 @@ start with files no host activation needs, then one single-host file, then
 shared ones.
 
 ```bash
-# remove the classical anchors from the file's rule in .sops.yaml, then
-sops updatekeys <file>
+# remove the classical anchors from the file's own rule in .sops.yaml, then
+sops updatekeys <file>     # read the diff: it must only remove them
 sops rotate -i <file>      # new data key. updatekeys alone keeps the old one.
 ```
 
@@ -212,6 +224,17 @@ commit, let the hosts converge, and check each consumer still gets its secret
 **4. rotate the credential** at its provider and store the new value with
 `sops <file>`. only this value is protected. revoke the old one.
 
+**files these steps do not cover**
+
+- `tailscale/secrets/machines/*.yaml` have no rule in `.sops.yaml`. the
+  tailscale workflow regenerates them from the recipients in
+  `tailscale/machines.json`, so a manual rewrap is undone at the next
+  bootstrap generation. that generator's recipient lists have to move first.
+- `cloudflare/secrets.yaml` keeps `&ci_cloudflare` until CI has a
+  post-quantum key of its own.
+- any file whose recipients include a key that is not derived from an ssh key
+  on a machine that runs this tool.
+
 **rollback**: until step 4, `git revert` of the step's commit restores a
 ciphertext with the classical recipients and the same values. a host that
 cannot decrypt keeps the secrets of its previous activation until reboot, and
@@ -220,7 +243,8 @@ the previous generation still boots.
 **adding a machine later**: generate its recipient with `nix run` as shown
 above, add `_pq` (and, for files that are still `classical` or `mixed`, the
 `ssh-to-age` recipient) to `.sops.yaml`, run `sops updatekeys` from a machine
-that can already decrypt, then `check` on the new one. a reinstalled machine
+that can already decrypt (reading its diff, as in step 2), then `check` on
+the new one. a reinstalled machine
 has a new ssh key and therefore new recipients, as today.
 
 ## other consumers of age identities

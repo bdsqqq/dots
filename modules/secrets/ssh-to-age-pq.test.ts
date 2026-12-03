@@ -171,6 +171,9 @@ test("sops gains the derived identity from SOPS_AGE_KEY_CMD without losing its o
   assert.equal(sops(dir, ["decrypt", mixed], { SOPS_AGE_KEY_CMD: `${command} '${a.key}'` }).status, 0);
 
   assert.deepEqual([classical, mixed, pq].map((f) => classify(fileRecipients(readFileSync(f, "utf8")))), ["classical", "mixed", "pq"]);
+  // an age recipient given as an ssh public key is classical too.
+  const stanza = (recipient: string) => ["- recipient", `${recipient}\n`].join(": "); // not a literal `status` would list
+  assert.equal(classify(fileRecipients(stanza(a.recipient) + stanza("ssh-ed25519 AAAA"))), "mixed");
 });
 
 test("check passes only when the key is listed in .sops.yaml and opens a pq-only canary by itself", (t) => {
