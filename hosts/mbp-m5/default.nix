@@ -90,6 +90,8 @@ in
   users.users.bdsqqq.home = "/Users/bdsqqq";
   system.primaryUser = "bdsqqq";
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: it holds the owner's ssh key.
+  my.secrets.recipient = "user_bdsqqq";
   my.cliProxyApi = {
     hub = {
       enable = true;
@@ -151,7 +153,6 @@ in
           exiftool
           sops
           age
-          ssh-to-age
           pscale
           ripgrep
           ast-grep

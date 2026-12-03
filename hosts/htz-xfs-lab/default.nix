@@ -69,6 +69,7 @@ in
     ../../modules/tailscale
     ../../modules/tailscale/private-ingress.nix
     ../../modules/rex
+    ../../modules/secrets
     ../../modules/tailnet-registry
     ../../modules/core-cli
     ../../modules/shell
@@ -103,6 +104,8 @@ in
   nixpkgs.hostPlatform = "x86_64-linux";
 
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: one of its own.
+  my.secrets.recipient = "host_htz_xfs_lab";
   my.paths.commonplace = "/home/bdsqqq/commonplace";
   my.t3Code.nativeService.enable = true;
 
@@ -130,7 +133,6 @@ in
           opentofu
           pscale
           sops
-          ssh-to-age
           statix
           stylua
           typescript

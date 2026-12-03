@@ -93,6 +93,8 @@ in
     stateFile = "${config.system.autoUpgrade.supervision.stateDir}/status.json";
   };
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: it holds the owner's ssh key.
+  my.secrets.recipient = "user_bdsqqq";
   my.cliProxyApi.hub.enable = true;
   my.cliProxyApi.peering.enable = true;
   my.cliProxyApi.baseUrl = "https://mmn-m4.tail1543a7.ts.net:8317";

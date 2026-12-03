@@ -19,13 +19,12 @@ every personal device on every port. tagged service hosts get only 5252 and
 
 ## what the repo declares
 
-- `tailscale/machines.json` lists htz-relay with `tag:service-host`. its age
-  recipient is derived from `/home/bdsqqq/.ssh/id_ed25519.pub`, the key sops
-  reads on this host. it matches `host_htz_relay` in `.sops.yaml`.
+- `tailscale/machines.json` lists htz-relay with `tag:service-host`.
 - on push to main, the `sync Tailscale policy` workflow mints a single-use,
-  preauthorized, 7-day `tag:service-host` key. it encrypts the key to the
-  recovery and relay recipients and commits
-  `tailscale/secrets/machines/htz-relay.yaml`.
+  preauthorized, 7-day `tag:service-host` key. it encrypts the key by the
+  file's rule in `.sops.yaml`, to the owner and to `host_htz_relay`, the
+  recipient derived from `/home/bdsqqq/.ssh/id_ed25519`, the key sops reads on
+  this host. it commits `tailscale/secrets/machines/htz-relay.yaml`.
 - the stale `--advertise-tags=tag:ssh-accept` up flag is gone. a tag-scoped
   key rejects or conflicts with a different advertised tag.
   `modules/tailscale/default.test.nix` rejects advertised tags in up flags.

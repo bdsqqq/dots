@@ -8,8 +8,7 @@ enrollment, builds, or uploads run during activation.
 ## fill the credential
 
 ```bash
-SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt" \
-  sops modules/depot/secrets.yaml
+sops modules/depot/secrets.yaml
 ```
 
 replace the empty `depot_org_token` value with an organization token from your
@@ -18,7 +17,7 @@ empty draft value, not a working credential. sops encrypts the value when saved;
 `depot-org` rejects an empty/malformed runtime credential before invoking Depot.
 never paste the token into chat, a command argument, or native `depot.yaml`.
 
-`.sops.yaml` grants only the personal age recipient access to this owner file.
+`.sops.yaml` grants only the owner's recipient access to this owner file.
 only `mbp-m2` currently requires the credential, decrypted as
 `/run/secrets/depot_org_token`, owned by `bdsqqq`, mode `0400`. other macs still
 install the native CLI but do not declare this secret or install `depot-org`.
