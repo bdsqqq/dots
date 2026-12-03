@@ -15,6 +15,10 @@ apply | destroy)
   ;;
 esac
 
+# a shell that predates the host's SOPS_AGE_KEY_CMD has no way to find the
+# owner's identity: sops derives it from ~/.ssh/id_ed25519 with this command.
+export SOPS_AGE_KEY_CMD="${SOPS_AGE_KEY_CMD:-ssh-to-age-pq identity}"
+
 export HCLOUD_TOKEN
 HCLOUD_TOKEN="$(sops --decrypt --extract "[\"$token_key\"]" "$secret_file")"
 

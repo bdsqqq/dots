@@ -1,64 +1,38 @@
+# every machine decrypts sops files with a post-quantum age identity derived
+# from the ssh key it already has. ./README.md has the scheme.
 { config, lib, pkgs, hostSystem ? null, ... }:
 let
-  isDarwin = lib.hasInfix "darwin" hostSystem;
-
-  sshKeyPath =
-    if isDarwin then
-      "/Users/bdsqqq/.ssh/id_ed25519"
-    else
-      "/home/bdsqqq/.ssh/id_ed25519";
-
-  homeDir = if isDarwin then "/Users/bdsqqq" else "/home/bdsqqq";
-
-  cfg = config.my.secrets.postQuantum;
+  home = if lib.hasInfix "darwin" hostSystem then "/Users/bdsqqq" else "/home/bdsqqq";
   sshToAgePq = import ./ssh-to-age-pq.nix { inherit pkgs; };
-  identityCommand = "${sshToAgePq}/bin/ssh-to-age-pq identity --optional";
 in
 {
-  options.my.secrets.postQuantum = {
-    enable = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = ''
-        Give sops a post-quantum age identity derived from each ssh key in
-        `sops.age.sshKeyPaths`, next to the classical identity sops-nix derives
-        from the same keys. It only adds an identity: files without
-        post-quantum recipients decrypt as before. See ./README.md.
-      '';
-    };
-
-    canary = lib.mkOption {
-      type = lib.types.bool;
-      default = false;
-      description = ''
-        Install the non-secret, post-quantum-only canary as a sops secret, so an
-        activation proves that sops-nix on this host decrypts with the derived
-        identity. Enable it only after `ssh-to-age-pq check` passes on the host:
-        if the canary cannot be decrypted, the activation installs no secrets.
-      '';
-    };
+  options.my.secrets.recipient = lib.mkOption {
+    type = lib.types.str;
+    example = "host_htz_lab";
+    description = ''
+      The name under `keys:` in .sops.yaml of the recipient derived from this
+      machine's `sops.age.sshKeyPaths`. It has no default: every machine has to
+      say which key it is, so that `checks.sops-recipients` can require each
+      file the machine installs to be encrypted to it.
+    '';
   };
 
-  config = lib.mkMerge [
-    {
-      sops.age = {
-        sshKeyPaths = lib.mkDefault [ sshKeyPath ];
-        keyFile = if isDarwin then lib.mkDefault "${homeDir}/.config/sops/age/keys.txt" else null;
-      };
-    }
-    (lib.mkIf cfg.enable {
-      environment.systemPackages = [ sshToAgePq ];
+  config = {
+    # the ssh key the identity is derived from. sops-nix also converts it to a
+    # classical age identity; no file in this repo is encrypted to that one.
+    sops.age.sshKeyPaths = lib.mkDefault [ "${home}/.ssh/id_ed25519" ];
 
-      # sops-nix has no option for a derived identity, but sops itself runs
-      # this command and adds its output to the identities it already has.
-      # nothing is written to disk, and a command that fails or prints nothing
-      # leaves the other identities usable.
-      sops.environment.SOPS_AGE_KEY_CMD = "${identityCommand} ${lib.concatStringsSep " " (lib.unique config.sops.age.sshKeyPaths)}";
+    # sops-nix has no option for a derived identity, but sops itself runs this
+    # command whenever it decrypts. nothing is written to disk. if a key
+    # cannot be read the command fails, and the activation's secret
+    # installation fails with that reason instead of a missing-identity error.
+    sops.environment.SOPS_AGE_KEY_CMD =
+      "${sshToAgePq}/bin/ssh-to-age-pq identity ${lib.concatStringsSep " " (lib.unique config.sops.age.sshKeyPaths)}";
 
-      # for `sops` in a shell: the user's own ~/.ssh/id_ed25519.
-      environment.variables.SOPS_AGE_KEY_CMD = identityCommand;
+    environment.systemPackages = [ sshToAgePq ];
 
-      sops.secrets.pq_canary = lib.mkIf cfg.canary { sopsFile = ./pq-canary.sops.yaml; };
-    })
-  ];
+    # `sops` in a shell uses the user's own ~/.ssh/id_ed25519. the profile
+    # path stays valid in a shell that outlives the store path it started with.
+    environment.variables.SOPS_AGE_KEY_CMD = "/run/current-system/sw/bin/ssh-to-age-pq identity";
+  };
 }

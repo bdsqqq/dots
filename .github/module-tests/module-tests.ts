@@ -32,7 +32,7 @@ export const EXCLUDED: Record<string, string> = {
   "modules/secrets/check-ownership.test.ts":
     "built by checks.credential-ownership, which provides python",
   "modules/secrets/ssh-to-age-pq.test.ts":
-    "built by checks.ssh-to-age-pq, which provides age, sops and ssh-to-age",
+    "built by checks.ssh-to-age-pq, which provides age and sops",
 };
 
 

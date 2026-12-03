@@ -1,4 +1,4 @@
-// needs age >= 1.3, sops >= 3.12, ssh-to-age and ssh-keygen on PATH.
+// needs age >= 1.3, sops >= 3.12 and ssh-keygen on PATH.
 // checks.ssh-to-age-pq provides them, plus the two binaries named by
 // SSH_TO_AGE_PQ and SOPS_INSTALL_SECRETS for the tests that skip without them.
 import assert from "node:assert/strict";
@@ -12,17 +12,16 @@ import { fileURLToPath } from "node:url";
 import {
   LABEL,
   bech32Encode,
-  classify,
   deriveIdentity,
-  fileRecipients,
   identityFromSeed,
+  readSopsFile,
   readEd25519Seed,
   recipientOf,
   sopsConfigKeys,
+  sopsFiles,
 } from "./ssh-to-age-pq.ts";
 
 const script = fileURLToPath(new URL("./ssh-to-age-pq.ts", import.meta.url));
-const canary = fileURLToPath(new URL("./pq-canary.sops.yaml", import.meta.url));
 
 type Options = Partial<SpawnSyncOptionsWithStringEncoding>;
 const run = (cmd: string, args: string[], options: Options = {}) =>
@@ -59,21 +58,21 @@ function opensshKey(seed: Uint8Array): string {
   return `-----BEGIN OPENSSH PRIVATE KEY-----\n${raw.toString("base64").match(/.{1,70}/g)!.join("\n")}\n-----END OPENSSH PRIVATE KEY-----\n`;
 }
 
-/** a key file for a random seed, with its pq identity and both recipients. */
+/** a key file for a random seed, with its identity and recipient. */
 function host(dir: string, name: string) {
   const key = join(dir, name);
   writeFileSync(key, opensshKey(randomBytes(32)), { mode: 0o600 });
   const identity = deriveIdentity(readFileSync(key, "utf8"));
-  // the classical recipient sops-nix derives from the same key today.
-  const classical = ok("age-keygen", ["-y"], { input: ok("ssh-to-age", ["-private-key", "-i", key]) }).trim();
-  return { key, identity, recipient: recipientOf(identity), classical };
+  return { key, identity, recipient: recipientOf(identity) };
 }
 
 function encrypt(dir: string, name: string, recipients: string[], body = `${name}: plaintext-${name}\n`): string {
   const plain = join(dir, `${name}.plain.yaml`);
   writeFileSync(plain, body);
   const file = join(dir, `${name}.yaml`);
-  writeFileSync(file, ok("sops", ["encrypt", "--age", recipients.join(","), plain], { cwd: dir }));
+  // --config /dev/null: a test that writes its own .sops.yaml still chooses the recipients here.
+  writeFileSync(file, ok("sops", ["--config", "/dev/null", "encrypt", "--age", recipients.join(","), plain], { cwd: dir }));
+  rmSync(plain);
   return file;
 }
 
@@ -124,115 +123,130 @@ test("reads the seed of a real ssh-keygen key and refuses keys without one", (t)
   assert.throws(() => deriveIdentity("not a key"), /not an openssh-key-v1 file/);
 });
 
-test("identity fails on an unusable key unless --optional, which skips it", (t) => {
+test("identity and recipient print one line per key, or nothing when any key is unusable", (t) => {
   const dir = scratch(t);
-  const { key, identity } = host(dir, "id");
-  const missing = join(dir, "missing");
+  const a = host(dir, "a");
+  const b = host(dir, "b");
+  assert.equal(cli(["identity", a.key, b.key]).stdout, `${a.identity}\n${b.identity}\n`);
+  assert.equal(cli(["recipient", a.key]).stdout, `${a.recipient}\n`);
 
-  const strict = cli(["identity", missing, key]);
-  assert.equal(strict.status, 1);
-  assert.equal(strict.stdout, "");
-  assert.match(strict.stderr, /missing: ENOENT/);
+  // sops adds whatever the command prints to its identities, so a failure must not print a partial list.
+  const missing = cli(["identity", a.key, join(dir, "missing")]);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stdout, "");
+  assert.match(missing.stderr, /missing: ENOENT/);
 
-  const optional = cli(["identity", "--optional", missing, key]);
-  assert.equal(optional.status, 0, optional.stderr);
-  assert.equal(optional.stdout, `${identity}\n`);
-  assert.match(optional.stderr, /skipping .*missing/);
-
-  assert.equal(cli(["recipient", key]).stdout.trim(), recipientOf(identity));
+  assert.equal(cli(["identity", "--optional", a.key]).status, 1);
   assert.equal(cli(["frobnicate"]).status, 2);
 });
 
-test("sops gains the derived identity from SOPS_AGE_KEY_CMD without losing its other identities", (t) => {
+test("sops decrypts a post-quantum-only file through SOPS_AGE_KEY_CMD, and not without it", (t) => {
   const dir = scratch(t);
   const a = host(dir, "a");
-  const keys = join(dir, "keys.txt");
-  writeFileSync(keys, ok("ssh-to-age", ["-private-key", "-i", a.key]));
-  const classical = encrypt(dir, "classical", [a.classical]);
-  const mixed = encrypt(dir, "mixed", [a.classical, a.recipient]);
-  const pq = encrypt(dir, "pq", [a.recipient]);
-  const command = `'${process.execPath}' '${script}' identity --optional`;
+  const b = host(dir, "b");
+  const file = encrypt(dir, "pq", [a.recipient]);
+  const command = (key: string) => `'${process.execPath}' '${script}' identity '${key}'`;
 
-  // today's state plus the new wiring: classical files decrypt whatever the key command does.
-  for (const keyCommand of [`${command} '${a.key}'`, `${command} '${join(dir, "missing")}'`, "/nonexistent/ssh-to-age-pq"]) {
-    const out = sops(dir, ["decrypt", classical], { SOPS_AGE_KEY_FILE: keys, SOPS_AGE_KEY_CMD: keyCommand });
-    assert.equal(out.status, 0, `${keyCommand}: ${out.stderr}`);
-    assert.match(out.stdout, /plaintext-classical/);
-  }
-
-  // a pq-only file needs the derived identity; the classical one alone cannot open it.
-  assert.notEqual(sops(dir, ["decrypt", pq], { SOPS_AGE_KEY_FILE: keys }).status, 0);
-  const derived = sops(dir, ["decrypt", pq], { SOPS_AGE_KEY_FILE: keys, SOPS_AGE_KEY_CMD: `${command} '${a.key}'` });
+  const derived = sops(dir, ["decrypt", file], { SOPS_AGE_KEY_CMD: command(a.key) });
   assert.equal(derived.status, 0, derived.stderr);
   assert.match(derived.stdout, /plaintext-pq/);
 
-  // dual-recipient transition: either identity alone opens a mixed file.
-  assert.equal(sops(dir, ["decrypt", mixed], { SOPS_AGE_KEY_FILE: keys }).status, 0);
-  assert.equal(sops(dir, ["decrypt", mixed], { SOPS_AGE_KEY_CMD: `${command} '${a.key}'` }).status, 0);
-
-  assert.deepEqual([classical, mixed, pq].map((f) => classify(fileRecipients(readFileSync(f, "utf8")))), ["classical", "mixed", "pq"]);
-  // an age recipient given as an ssh public key is classical too.
-  const stanza = (recipient: string) => ["- recipient", `${recipient}\n`].join(": "); // not a literal `status` would list
-  assert.equal(classify(fileRecipients(stanza(a.recipient) + stanza("ssh-ed25519 AAAA"))), "mixed");
+  assert.notEqual(sops(dir, ["decrypt", file], {}).status, 0);
+  assert.notEqual(sops(dir, ["decrypt", file], { SOPS_AGE_KEY_CMD: command(b.key) }).status, 0);
+  // an unreadable key is reported as the reason, not as a generic missing identity.
+  const unreadable = sops(dir, ["decrypt", file], { SOPS_AGE_KEY_CMD: command(join(dir, "missing")) });
+  assert.notEqual(unreadable.status, 0);
+  assert.match(unreadable.stderr, /failed to execute command|exit status 1/);
 });
 
-test("check passes only when the key is listed in .sops.yaml and opens a pq-only canary by itself", (t) => {
+test("real sops output is read by its metadata, and other files are not sops files", (t) => {
+  const dir = scratch(t);
+  const a = host(dir, "a");
+  const b = host(dir, "b");
+  const yaml = readFileSync(encrypt(dir, "secret", [a.recipient, b.recipient]), "utf8");
+  assert.deepEqual(readSopsFile("secret.yaml", yaml), { metadata: ["age", "lastmodified", "mac", "unencrypted_suffix", "version"], recipients: [a.recipient, b.recipient] });
+  // the json sops writes for formats it does not parse, such as a cookie jar.
+  writeFileSync(join(dir, "jar.txt"), "cookie\n");
+  const binary = ok("sops", ["--config", "/dev/null", "encrypt", "--age", a.recipient, join(dir, "jar.txt")], { cwd: dir });
+  const jar = readSopsFile("jar.txt", binary);
+  assert.ok(jar && typeof jar !== "string");
+  assert.deepEqual(jar.recipients, [a.recipient]);
+  assert.deepEqual([...jar.metadata].sort(), ["age", "lastmodified", "mac", "version"]);
+
+  assert.equal(readSopsFile("plain.yaml", "token: plaintext\n"), null);
+  assert.equal(readSopsFile("workflow.yaml", "run: sops encrypt --age x\n"), null);
+  assert.equal(readSopsFile("package.json", JSON.stringify({ name: "sops" })), null);
+  assert.equal(readSopsFile("tool.ts", readFileSync(script, "utf8")), null);
+  assert.equal(readSopsFile("test.ts", readFileSync(fileURLToPath(import.meta.url), "utf8")), null);
+  // real ciphertext under a name or layout sops would not read back is refused, never skipped.
+  const refused = /not laid out the way sops writes it/;
+  assert.match(String(readSopsFile("secret.yaml", yaml.replaceAll("\n", "\r\n"))), refused);
+  assert.match(String(readSopsFile("secret.yaml.bak", yaml)), refused);
+  assert.match(String(readSopsFile("jar.txt", binary.slice(0, -3))), refused);
+  // cut off before the mac, and with one line of a wrapped key missing.
+  assert.match(String(readSopsFile("secret.yaml", yaml.split("    mac:")[0]!)), refused);
+  assert.match(String(readSopsFile("secret.yaml", yaml.replace(/\n +-----END AGE ENCRYPTED FILE-----/, ""))), refused);
+
+  mkdirSync(join(dir, "node_modules/pkg"), { recursive: true });
+  writeFileSync(join(dir, "node_modules/pkg/secret.yaml"), yaml);
+  assert.deepEqual([...sopsFiles(dir).files.keys()], ["secret.yaml"]);
+});
+
+test("check passes only when the key is in .sops.yaml and opens every file encrypted to it", (t) => {
   const dir = scratch(t);
   const a = host(dir, "a");
   const b = host(dir, "b");
   const config = join(dir, ".sops.yaml");
-  const check = (...keys: string[]) => cli(["check", "--sops-config", config, "--canary", join(dir, "canary.yaml"), ...keys], { cwd: dir });
-  const listed = `keys:\n  - &host_a ${a.classical}\n  - &host_a_pq ${a.recipient} # derived\n`;
+  const check = (...keys: string[]) => cli(["check", ...keys], { cwd: dir });
+  const listed = `keys:\n  - &host_a ${a.recipient} # derived\n`;
   writeFileSync(config, listed);
-  assert.deepEqual([...sopsConfigKeys(listed).keys()], ["host_a", "host_a_pq"]);
+  assert.deepEqual([...sopsConfigKeys(listed)], [["host_a", a.recipient]]);
 
-  encrypt(dir, "canary", [a.recipient]);
+  encrypt(dir, "one", [a.recipient]);
+  encrypt(dir, "two", [a.recipient, b.recipient]);
   const pass = check(a.key);
   assert.equal(pass.status, 0, pass.stdout + pass.stderr);
-  assert.match(pass.stdout, /listed in .* as &host_a_pq/);
-  assert.match(pass.stdout, /decrypts .* with the derived identity alone/);
+  assert.match(pass.stdout, /listed in \.sops\.yaml as &host_a/);
+  assert.match(pass.stdout, /decrypts all 2 files encrypted to &host_a with the derived identity alone/);
+  assert.doesNotMatch(pass.stdout + pass.stderr, /plaintext-|AGE-SECRET-KEY/);
 
   const unlisted = check(a.key, b.key);
   assert.equal(unlisted.status, 1);
-  assert.match(unlisted.stdout, new RegExp(`FAIL .*b: recipient is not in .*\\n  - &<name>_pq ${b.recipient}`));
+  assert.match(unlisted.stdout, new RegExp(`FAIL .*b: its recipient is not in \\.sops\\.yaml.*\\n  - &<name> ${b.recipient}`));
 
-  writeFileSync(config, `${listed}  - &host_b_pq ${b.recipient}\n`);
-  const notYetEncrypted = check(b.key);
-  assert.equal(notYetEncrypted.status, 1);
-  assert.match(notYetEncrypted.stdout, /not encrypted to &host_b_pq yet.*sops updatekeys/);
+  const c = host(dir, "c");
+  writeFileSync(config, `${listed}  - &host_c ${c.recipient}\n`);
+  const noFile = check(c.key);
+  assert.equal(noFile.status, 1);
+  assert.match(noFile.stdout, /no file is encrypted to &host_c.*sops updatekeys/);
 
-  encrypt(dir, "canary", [a.recipient, a.classical]);
-  const weakened = check(a.key);
-  assert.equal(weakened.status, 1);
-  assert.match(weakened.stdout, /has a classical recipient/);
+  // a file that names the recipient but cannot be opened, as after a damaged rewrap.
+  const two = join(dir, "two.yaml");
+  writeFileSync(two, readFileSync(two, "utf8").replace(/(mac: ENC\[AES256_GCM,data:)../, "$1AA"));
+  const damaged = check(a.key);
+  assert.equal(damaged.status, 1);
+  assert.match(damaged.stdout, /FAIL .*a: cannot decrypt two\.yaml/);
 });
 
-test("the committed canary has no classical recipient", () => {
-  const recipients = fileRecipients(readFileSync(canary, "utf8"));
-  assert.ok(recipients.length > 0);
-  assert.equal(classify(recipients), "pq");
-});
-
-test("the packaged command only starts node for stanzas a pq identity can open", { skip: !process.env.SSH_TO_AGE_PQ }, (t) => {
+test("the packaged command works with an empty environment, as in activation", { skip: !process.env.SSH_TO_AGE_PQ }, (t) => {
   const dir = scratch(t);
   const { key, identity } = host(dir, "id");
-  const packaged = (recipient?: string) =>
-    run(process.env.SSH_TO_AGE_PQ!, ["identity", "--optional", key], { env: recipient ? { SOPS_AGE_RECIPIENT: recipient } : {} });
-  // sops names the recipient of the stanza it is trying; the environment is otherwise empty, as in activation.
-  assert.deepEqual([packaged("age1qepnuljq").status, packaged("age1qepnuljq").stdout], [0, ""]);
-  assert.equal(packaged("age1pq1yw5gpkmp").stdout, `${identity}\n`);
-  assert.equal(packaged().stdout, `${identity}\n`);
-  assert.equal(run(process.env.SSH_TO_AGE_PQ!, ["recipient", key], { env: {} }).stdout.trim(), recipientOf(identity));
+  const packaged = (...args: string[]) => run(process.env.SSH_TO_AGE_PQ!, args, { env: {} });
+  assert.equal(packaged("identity", key).stdout, `${identity}\n`);
+  assert.equal(packaged("recipient", key).stdout.trim(), recipientOf(identity));
+  const missing = packaged("identity", join(dir, "missing"));
+  assert.deepEqual([missing.status, missing.stdout], [1, ""]);
 });
 
-test("sops-nix's installer decrypts classical, mixed and pq-only files from one ssh key", { skip: !process.env.SOPS_INSTALL_SECRETS }, (t) => {
+test("sops-nix's installer decrypts post-quantum-only files from the machine's ssh key", { skip: !process.env.SOPS_INSTALL_SECRETS }, (t) => {
   const dir = scratch(t);
   const a = host(dir, "ssh_host_ed25519_key");
+  const other = host(dir, "other");
   const mount = join(dir, "secrets.d");
   mkdirSync(mount);
   // darwin's installer skips creating a ram disk when the secret fs is marked as mounted.
   writeFileSync(join(mount, "sops-nix-secretfs"), "");
-  const files = { classical: [a.classical], mixed: [a.classical, a.recipient], pq: [a.recipient] };
+  const files = { own: [a.recipient], shared: [other.recipient, a.recipient] };
   const manifest = (names: string[]) => {
     const path = join(dir, "manifest.json");
     writeFileSync(path, JSON.stringify({
@@ -247,20 +261,23 @@ test("sops-nix's installer decrypts classical, mixed and pq-only files from one 
     return path;
   };
   for (const [name, recipients] of Object.entries(files)) encrypt(dir, name, recipients);
-  // the environment modules/secrets/default.nix gives the installer, as sops-nix exports it on linux.
+  encrypt(dir, "foreign", [other.recipient]);
+  // the environment modules/secrets/default.nix gives the installer, as sops-nix exports it.
   const install = (names: string[], keyCommand?: string) =>
     run(process.env.SOPS_INSTALL_SECRETS!, ["-ignore-passwd", manifest(names)], {
       env: { HOME: "/var/empty", PATH: process.env.PATH!, XDG_RUNTIME_DIR: dir, ...(keyCommand ? { SOPS_AGE_KEY_CMD: keyCommand } : {}) },
     });
-  const wired = `${process.env.SSH_TO_AGE_PQ ?? `'${process.execPath}' '${script}'`} identity --optional ${a.key}`;
+  const tool = process.env.SSH_TO_AGE_PQ ?? `'${process.execPath}' '${script}'`;
+  const wired = `${tool} identity ${a.key}`;
 
   const all = install(Object.keys(files), wired);
   assert.equal(all.status, 0, all.stderr);
   for (const name of Object.keys(files)) assert.equal(readFileSync(join(dir, "secrets", name), "utf8"), `plaintext-${name}`);
 
-  // without the wiring the installer still handles everything a host decrypts today, and only that.
-  assert.equal(install(["classical", "mixed"]).status, 0);
-  assert.notEqual(install(["pq"]).status, 0);
-  // a key command that cannot run leaves classical decryption alone.
-  assert.equal(install(["classical", "mixed"], "/nonexistent/ssh-to-age-pq identity").status, 0);
+  // the classical identity the installer itself converts from the same key opens nothing.
+  assert.notEqual(install(["own"]).status, 0);
+  // the lockout the guard exists to prevent: a file the machine is not a recipient of fails the whole installation.
+  assert.notEqual(install(["own", "foreign"], wired).status, 0);
+  // a machine that cannot read its key fails too, rather than installing a subset.
+  assert.notEqual(install(["own"], `${tool} identity ${join(dir, "missing")}`).status, 0);
 });

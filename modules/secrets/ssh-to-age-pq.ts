@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // derive a post-quantum age identity (AGE-SECRET-KEY-PQ-1...) from an
-// unencrypted OpenSSH ed25519 private key file, and manage the recipients
-// that follow from it. design, threat model and migration: ./README.md.
+// unencrypted OpenSSH ed25519 private key file. every sops recipient in this
+// repo is such an identity's public half. design and threat model: ./README.md.
 //
 // why the seed and not the public key: ssh-to-age builds an X25519 key from
 // the ed25519 *scalar*, which a quantum attacker recovers from the public key.
@@ -9,31 +9,28 @@
 // invert, so a KDF over the seed stays secret as long as the key file does.
 // this is reasoning, not a standardized construction.
 //
-// FROZEN: LABEL and the KDF must never change, or every secret encrypted to a
-// derived recipient becomes undecryptable. ssh-to-age-pq.test.ts pins both
-// with a known-answer vector.
+// FROZEN: LABEL and the KDF must never change, or every secret in the repo
+// becomes undecryptable. ssh-to-age-pq.test.ts pins both with a known-answer
+// vector.
 import { spawnSync } from "node:child_process";
 import { hkdfSync } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const LABEL = "ssh-to-age-pq v1: ed25519 seed -> age mlkem768x25519";
-export const CANARY = "modules/secrets/pq-canary.sops.yaml";
 
-const USAGE = `usage: ssh-to-age-pq <command> [options] [keyfile...]
+const USAGE = `usage: ssh-to-age-pq <command> [keyfile...]
 
-  identity [--optional]   print the AGE-SECRET-KEY-PQ-1 identity of each key file.
-                          --optional: warn and skip a key that cannot be used
-                          instead of failing (for SOPS_AGE_KEY_CMD).
-  recipient               print the age1pq1 recipient of each key file.
-  check [--sops-config FILE] [--canary FILE]
-                          verify each key file's recipient is listed in
-                          .sops.yaml and can decrypt the canary by itself.
-  status                  classify every tracked sops file by its recipients.
+  identity    print the AGE-SECRET-KEY-PQ-1 identity of each key file.
+              this is what SOPS_AGE_KEY_CMD runs.
+  recipient   print the age1pq1 recipient of each key file, for .sops.yaml.
+  check       from the repo root: verify each key file's recipient is listed
+              in .sops.yaml and that its identity, with no other, decrypts
+              every file encrypted to it. prints no secret.
 
-keyfile defaults to ~/.ssh/id_ed25519. check and status run from the repo root.
+keyfile defaults to ~/.ssh/id_ed25519.
 `;
 
 const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
@@ -126,26 +123,125 @@ export function sopsConfigKeys(yaml: string): Map<string, string> {
   return keys;
 }
 
-/** age recipients a sops file is encrypted to, read from its metadata (yaml or json). pgp and kms keys are not read. */
-export function fileRecipients(text: string): string[] {
-  return [...text.matchAll(/["']?recipient["']?\s*:\s*["']?(age1[0-9a-z]+|ssh-[a-z0-9-]+)/g)].map((m) => m[1]!);
+/** what a sops file's metadata says: the names directly under its `sops` key, and its age recipients. */
+export type SopsFile = { metadata: string[]; recipients: string[] };
+
+const NOT_AS_WRITTEN = "holds sops ciphertext but is not laid out the way sops writes it, so its recipients cannot be read";
+// how sops spells every value it encrypts, and its mac. assembled so that this file does not hold the marker itself.
+const CIPHERTEXT = ["ENC[", "AES256_GCM,"].join("");
+// a wrapped data key: age's armor around at least one line of base64.
+const ENVELOPE = /^-----BEGIN AGE ENCRYPTED FILE-----\n(?:[A-Za-z0-9+/]+={0,2}\n)+-----END AGE ENCRYPTED FILE-----\n?$/;
+
+/** yaml exactly as sops writes it: lf line ends and one block-style `sops:` mapping, last in the file. */
+function readSopsYaml(text: string): SopsFile | string {
+  const parts = text.split(/^sops:[ \t]*\n/m);
+  if (text.includes("\r") || parts.length !== 2) return NOT_AS_WRITTEN;
+  const lines = parts[1]!.replace(/\n+$/, "").split("\n");
+  const indent = /^ +/.exec(lines[0]!)?.[0];
+  if (!indent) return NOT_AS_WRITTEN;
+  const metadata: string[] = [];
+  // one per `-` entry under `age`: who it is for, and the lines of its wrapped key.
+  const entries: { indent: number; recipient?: string; enc: string[] }[] = [];
+  for (const line of lines) {
+    // anything at a shallower indent would be data after the block, or a second document.
+    if (!line.startsWith(indent)) return NOT_AS_WRITTEN;
+    const rest = line.slice(indent.length);
+    if (!rest.startsWith(" ")) {
+      const key = /^([A-Za-z_]+):/.exec(rest)?.[1];
+      if (!key) return NOT_AS_WRITTEN;
+      metadata.push(key);
+    } else if (metadata.at(-1) === "age") {
+      // an entry is `- key: value` with its second key aligned under the first. anything deeper is the
+      // `enc` block's text, even when it reads like a key, so it can only fail the envelope test below.
+      const dash = /^( +)- /.exec(rest)?.[1];
+      if (dash !== undefined) entries.push({ indent: dash.length + 2, enc: [] });
+      const entry = entries.at(-1);
+      if (!entry) return NOT_AS_WRITTEN;
+      const field = dash !== undefined ? rest.slice(entry.indent) : rest.startsWith(" ".repeat(entry.indent)) && rest[entry.indent] !== " " ? rest.slice(entry.indent) : null;
+      const recipient = field === null ? undefined : /^recipient: (.+)$/.exec(field)?.[1];
+      if (recipient) entry.recipient = recipient;
+      else if (field !== "enc: |") entry.enc.push(rest.trim());
+    }
+  }
+  // a file cut off before its mac, or a recipient that is named but has no whole wrapped key, cannot be decrypted.
+  if (!metadata.includes("mac") || entries.some((entry) => !entry.recipient || !ENVELOPE.test(`${entry.enc.join("\n")}\n`))) return NOT_AS_WRITTEN;
+  return { metadata, recipients: entries.map((entry) => entry.recipient!) };
 }
 
-export type Protection = "pq" | "mixed" | "classical";
-
-/** a file is as weak as its weakest recipient: one classical recipient exposes the data key. */
-export function classify(recipients: string[]): Protection {
-  const pq = recipients.filter((r) => r.startsWith("age1pq1")).length;
-  return pq === 0 ? "classical" : pq === recipients.length ? "pq" : "mixed";
+function readSopsJson(text: string): SopsFile | string {
+  try {
+    const sops = JSON.parse(text).sops;
+    const age: { recipient?: unknown; enc?: unknown }[] = Array.isArray(sops.age) ? sops.age : [];
+    if (typeof sops.mac !== "string" || age.some((entry) => typeof entry?.recipient !== "string" || typeof entry.enc !== "string" || !ENVELOPE.test(entry.enc))) return NOT_AS_WRITTEN;
+    return { metadata: Object.keys(sops), recipients: age.map((entry) => entry.recipient as string) };
+  } catch {
+    return NOT_AS_WRITTEN;
+  }
 }
 
-/** decrypt `file` with `identity` as the only identity sops can find. */
+/**
+ * read `text` as sops would, choosing the format by the file name: yaml for
+ * .yaml and .yml, json for everything else. null when the file holds no sops
+ * ciphertext. a string names the problem when it does but this reader cannot
+ * vouch for its metadata: recipients must come from the metadata alone, never
+ * from a pattern that could also match the file's data, and a file is never
+ * skipped because its name or layout is unusual or because it is incomplete.
+ *
+ * this reads structure. it cannot tell whether a wrapped key or a value is
+ * intact: only decrypting with the key does (`ssh-to-age-pq check`).
+ */
+export function readSopsFile(path: string, text: string): SopsFile | string | null {
+  const yaml = /\.ya?ml$/.test(path);
+  // what parses as sops metadata is a sops file whatever its values look like. the marker also catches
+  // what no longer parses, such as a truncated copy.
+  let metadata = yaml && /^sops:[ \t]*$/m.test(text) && /^ +(age|mac):/m.test(text);
+  if (!yaml && /^\s*\{/.test(text)) {
+    try {
+      const sops = JSON.parse(text)?.sops;
+      metadata = typeof sops === "object" && sops !== null && ("age" in sops || "mac" in sops);
+    } catch {
+      // not json: the marker decides.
+    }
+  }
+  if (!metadata && !text.includes(CIPHERTEXT)) return null;
+  if (yaml) return readSopsYaml(text);
+  if (/\.(env|ini)$/.test(path)) return "is a sops dotenv or ini file. only yaml and json are supported here";
+  return readSopsJson(text);
+}
+
+const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".direnv"]);
+
+/** every regular file under `root`, as a path relative to it. */
+export function treeFiles(root: string, dir = ""): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+    const path = dir ? `${dir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (!SKIPPED_DIRECTORIES.has(entry.name)) files.push(...treeFiles(root, path));
+    } else if (entry.isFile()) files.push(path);
+  }
+  return files.sort();
+}
+
+/** the sops files under `root`, and the files that hold sops ciphertext this reader refuses, with the reason. */
+export function sopsFiles(root: string): { files: Map<string, SopsFile>; refused: Map<string, string> } {
+  const files = new Map<string, SopsFile>();
+  const refused = new Map<string, string>();
+  for (const path of treeFiles(root)) {
+    const file = readSopsFile(path, readFileSync(join(root, path), "latin1"));
+    if (typeof file === "string") refused.set(path, file);
+    else if (file) files.set(path, file);
+  }
+  return { files, refused };
+}
+
+/** decrypt `file` with `identity` as the only identity sops can find. the plaintext is discarded. */
 function decryptsAlone(file: string, identity: string): string | null {
   const home = mkdtempSync(join(tmpdir(), "ssh-to-age-pq-"));
   try {
     const out = spawnSync("sops", ["decrypt", file], {
       encoding: "utf8",
-      // an empty home hides keys.txt and ~/.ssh from sops; nothing else is inherited.
+      // an empty home hides any other key from sops; nothing else is inherited.
       env: { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, SOPS_AGE_KEY: identity },
     });
     if (out.error) return out.error.message;
@@ -155,81 +251,53 @@ function decryptsAlone(file: string, identity: string): string | null {
   }
 }
 
-function check(keyfiles: string[], sopsConfig: string, canary: string, log: (line: string) => void): boolean {
-  const keys = sopsConfigKeys(readFileSync(sopsConfig, "utf8"));
-  const canaryRecipients = existsSync(canary) ? fileRecipients(readFileSync(canary, "utf8")) : null;
+function check(keyfiles: string[], log: (line: string) => void): boolean {
+  const keys = sopsConfigKeys(readFileSync(".sops.yaml", "utf8"));
+  const { files, refused } = sopsFiles(".");
   let ok = true;
   const fail = (line: string) => { ok = false; log(`FAIL ${line}`); };
-  if (canaryRecipients && classify(canaryRecipients) !== "pq") fail(`${canary} has a classical recipient, so decrypting it proves nothing`);
+  for (const [path, reason] of refused) fail(`${path} ${reason}`);
   for (const keyfile of keyfiles) {
     const identity = deriveIdentity(readFileSync(keyfile, "utf8"));
     const recipient = recipientOf(identity);
-    const anchors = [...keys].filter(([, r]) => r === recipient).map(([name]) => name);
+    const anchors = [...keys].filter(([, r]) => r === recipient).map(([name]) => `&${name}`);
     if (anchors.length === 0) {
-      fail(`${keyfile}: recipient is not in ${sopsConfig}. add under keys:\n  - &<name>_pq ${recipient}`);
+      fail(`${keyfile}: its recipient is not in .sops.yaml. add under keys:\n  - &<name> ${recipient}`);
       continue;
     }
-    log(`ok   ${keyfile}: listed in ${sopsConfig} as ${anchors.map((a) => `&${a}`).join(", ")}`);
-    if (!canaryRecipients) fail(`${canary} not found; run from the repo root`);
-    else if (!canaryRecipients.includes(recipient)) fail(`${keyfile}: ${canary} is not encrypted to &${anchors[0]} yet. add it to the canary rule, then: sops updatekeys ${canary}`);
-    else {
-      const error = decryptsAlone(canary, identity);
-      if (error) fail(`${keyfile}: could not decrypt ${canary}: ${error}`);
-      else log(`ok   ${keyfile}: decrypts ${canary} with the derived identity alone`);
+    log(`ok   ${keyfile}: listed in .sops.yaml as ${anchors.join(", ")}`);
+    const mine = [...files].filter(([, file]) => file.recipients.includes(recipient)).map(([path]) => path);
+    if (mine.length === 0) {
+      fail(`${keyfile}: no file is encrypted to ${anchors[0]}. add it to a rule in .sops.yaml, then: sops updatekeys <file>`);
+      continue;
     }
+    const errors = mine.map((path) => [path, decryptsAlone(path, identity)] as const).filter(([, error]) => error);
+    for (const [path, error] of errors) fail(`${keyfile}: cannot decrypt ${path}: ${error}`);
+    if (errors.length === 0) log(`ok   ${keyfile}: decrypts all ${mine.length} files encrypted to ${anchors[0]} with the derived identity alone`);
   }
   return ok;
 }
 
-function status(log: (line: string) => void): void {
-  const grep = spawnSync("git", ["grep", "-lzIE", "recipient[\"']?: *[\"']?(age1|ssh-)"], { encoding: "utf8" });
-  if (grep.error || grep.status! > 1) throw new Error(`git grep failed: ${grep.error?.message ?? grep.stderr.trim()}`);
-  const count: Record<Protection, number> = { pq: 0, mixed: 0, classical: 0 };
-  for (const file of grep.stdout.split("\0").filter(Boolean).sort()) {
-    const recipients = fileRecipients(readFileSync(file, "utf8"));
-    if (recipients.length === 0) continue;
-    const kind = classify(recipients);
-    count[kind]++;
-    const pq = recipients.filter((r) => r.startsWith("age1pq1")).length;
-    log(`${kind.padEnd(9)} ${file} (${pq} pq, ${recipients.length - pq} classical)`);
-  }
-  log(`\n${count.pq} pq, ${count.mixed} mixed, ${count.classical} classical. "mixed" is as exposed as "classical".`);
-  log(`"pq" only describes recipients: the file also needs \`sops rotate\` and a rotated credential (modules/secrets/README.md).`);
-}
-
 function main(argv: string[]): number {
-  const [command, ...rest] = argv;
-  const flags = new Map<string, string | true>();
-  const keyfiles: string[] = [];
-  for (let i = 0; i < rest.length; i++) {
-    const arg = rest[i]!;
-    if (arg === "--optional") flags.set(arg, true);
-    else if (arg === "--sops-config" || arg === "--canary") flags.set(arg, rest[++i] ?? "");
-    else if (arg.startsWith("-")) throw new Error(`unknown option ${arg}\n${USAGE}`);
-    else keyfiles.push(arg);
-  }
+  const [command, ...keyfiles] = argv;
+  const option = keyfiles.find((arg) => arg.startsWith("-"));
+  if (option) throw new Error(`unknown option ${option}\n${USAGE}`);
   if (keyfiles.length === 0) keyfiles.push(join(homedir(), ".ssh", "id_ed25519"));
   const out = (line: string) => void process.stdout.write(`${line}\n`);
 
   if (command === "identity" || command === "recipient") {
-    for (const keyfile of keyfiles) {
+    // all or nothing: a key that cannot be used fails the command, and with it the decryption that asked.
+    const identities = keyfiles.map((keyfile) => {
       try {
-        const identity = deriveIdentity(readFileSync(keyfile, "utf8"));
-        out(command === "identity" ? identity : recipientOf(identity));
+        return deriveIdentity(readFileSync(keyfile, "utf8"));
       } catch (e) {
-        if (!flags.has("--optional")) throw new Error(`${keyfile}: ${(e as Error).message}`);
-        process.stderr.write(`ssh-to-age-pq: skipping ${keyfile}: ${(e as Error).message}\n`);
+        throw new Error(`${keyfile}: ${(e as Error).message}`);
       }
-    }
+    });
+    for (const identity of identities) out(command === "identity" ? identity : recipientOf(identity));
     return 0;
   }
-  if (command === "check") {
-    return check(keyfiles, (flags.get("--sops-config") as string) ?? ".sops.yaml", (flags.get("--canary") as string) ?? CANARY, out) ? 0 : 1;
-  }
-  if (command === "status") {
-    status(out);
-    return 0;
-  }
+  if (command === "check") return check(keyfiles, out) ? 0 : 1;
   process.stderr.write(USAGE);
   return command === "--help" || command === "help" ? 0 : 2;
 }
