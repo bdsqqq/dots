@@ -240,15 +240,16 @@ ciphertext with the classical recipients and the same values. a host that
 cannot decrypt keeps the secrets of its previous activation until reboot, and
 the previous generation still boots.
 
-**adding a machine later**: generate its recipient with `nix run` as shown
-above and add it under `keys:` as `_pq` (plus its `ssh-to-age` recipient while
-any file it needs is still `classical` or `mixed`). then, for each file the
-machine needs, follow step 2: an exact-path rule seeded from the file's
-current recipients, the new anchors added to it, and `sops updatekeys` with
-its diff read, from a machine that can already decrypt. adding the machine to
-a shared rule instead changes what `updatekeys` does to every other file that
-rule matches. finish with `check` on the new machine. a reinstalled machine
-has a new ssh key and therefore new recipients, as today.
+**adding a machine later**: do step 1 for it first, with `nix run` as shown
+above if it has no configuration yet: its recipient under `keys:` and in the
+canary rule, the canary rewrapped, and `check` passing on the machine. also
+add its `ssh-to-age` recipient under `keys:` while any file it needs is still
+`classical` or `mixed`. only then, for each file the machine needs, follow
+step 2: an exact-path rule seeded from the file's current recipients, the new
+anchors added to it, and `sops updatekeys` with its diff read, from a machine
+that can already decrypt. adding the machine to a shared rule instead changes
+what `updatekeys` does to every other file that rule matches. a reinstalled
+machine has a new ssh key and therefore new recipients, as today.
 
 ## other consumers of age identities
 
