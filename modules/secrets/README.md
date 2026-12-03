@@ -1,28 +1,27 @@
 # post-quantum sops recipients from the ssh key a machine already has
 
-**status: the tooling and host wiring exist; no real secret is protected yet.**
-every machine can derive a post-quantum age identity from the ssh key sops-nix
-already uses, and sops is told how to get it. one non-secret canary file is
-encrypted to post-quantum recipients only. every real secrets file still has
-classical recipients, and stays exposed to "harvest now, decrypt later" until
-the [cutover](#cutover) is done for it, including rotating the credential.
+every sops file in this repo is encrypted only to post-quantum age recipients
+(`age1pq1…`). a machine's recipient is derived from the one ssh key it already
+uses, so there is still one key per machine and nothing new to store.
+`checks.sops-recipients` fails CI if a classical recipient comes back or if a
+host could not decrypt a file it installs.
 
-`ssh-to-age-pq status` prints the current state of every file.
+this protects what is committed from now on. it does not protect anything
+committed before: see [what this does not protect](#what-this-does-not-protect).
 
 ## why
 
-sops-nix turns each machine's ed25519 ssh key into an age identity with the
-`ssh-to-age` conversion. that identity is an X25519 key built from the
-ed25519 *scalar*. the scalar can be computed from the public key by a large
-quantum computer, and the public keys are in `.sops.yaml` in a public repo.
-so everything committed here can be recorded today and decrypted once such a
-machine exists.
+sops-nix normally turns a machine's ed25519 ssh key into an age identity with
+the `ssh-to-age` conversion. that identity is an X25519 key built from the
+ed25519 *scalar*. a large quantum computer can compute the scalar from the
+public key, and the public keys sit in `.sops.yaml` in a public repo. so
+everything encrypted that way can be recorded today and decrypted once such a
+machine exists ("harvest now, decrypt later").
 
 the ssh key file also holds the 32-byte *seed* the scalar is made from
 (`scalar = clamp(SHA-512(seed)[0..32])`). the seed cannot be computed from the
 public key without inverting SHA-512, which no known quantum algorithm does.
-so a key derived from the seed is as secret as the key file, and one ssh key
-per machine can keep decrypting everything.
+so a key derived from the seed is as secret as the key file.
 
 ## the derivation
 
@@ -39,7 +38,7 @@ age 1.3 or newer). age computes the matching `age1pq1…` recipient.
   HKDF-SHA256 with a distinct label gives output unrelated to ed25519's own use
   of the seed, and age's hybrid ML-KEM-768 + X25519 holds.
 - **`LABEL` and the KDF are frozen.** changing either gives every key a
-  different identity and orphans every file encrypted to a derived recipient.
+  different identity, and then no machine can decrypt anything in this repo.
   `ssh-to-age-pq.test.ts` pins both with a known-answer vector that was
   computed outside the tool (python's `hmac`/`hashlib` and the BIP-173
   reference bech32). if that test fails, revert the change. never update the
@@ -48,55 +47,69 @@ age 1.3 or newer). age computes the matching `age1pq1…` recipient.
   agent-held keys and hardware (`-sk`) keys never expose a seed, and the tool
   refuses them.
 
-## where the identity lives at runtime
+## the keys
 
-nowhere on disk. `modules/secrets/default.nix` sets
+`.sops.yaml` lists five recipients and nothing else:
+
+| name | derived from | who holds it |
+| --- | --- | --- |
+| `user_bdsqqq` | `~/.ssh/id_ed25519` of bdsqqq | the owner. mbp-m2, mbp-m5, mmn-m4 and lgo-z2e hold the same key file and decrypt as the owner. |
+| `host_htz_relay` | `/home/bdsqqq/.ssh/id_ed25519` on htz-relay | htz-relay |
+| `host_htz_lab` | `/etc/ssh/ssh_host_ed25519_key` on htz-lab | htz-lab (root only) |
+| `host_htz_xfs_lab` | `/etc/ssh/ssh_host_ed25519_key` on htz-xfs-lab | htz-xfs-lab (root only) |
+| `ci_cloudflare` | nothing: `age-keygen -pq` | the `CLOUDFLARE_SOPS_AGE_KEY` Depot CI secret. it opens `cloudflare/secrets.yaml` only. |
+
+each host names its key with `my.secrets.recipient` in its `hosts/<name>/default.nix`.
+the option has no default, so a host cannot be built without saying which key
+it is.
+
+every creation rule names exact files and lists the owner plus the machines
+that read them. a `secrets.yaml` with no rule of its own falls to the last
+rule and is encrypted to the owner alone.
+
+because four machines share the owner's key, per-file scoping only limits the
+three Hetzner hosts and CI. that is how the fleet was already set up, not
+something this scheme adds.
+
+## how a machine decrypts
+
+`modules/secrets/default.nix` sets, on every host,
 
 ```
-SOPS_AGE_KEY_CMD = <store path>/bin/ssh-to-age-pq identity --optional <each path in sops.age.sshKeyPaths>
+SOPS_AGE_KEY_CMD = <store path>/bin/ssh-to-age-pq identity <each path in sops.age.sshKeyPaths>
 ```
 
-through `sops.environment`. sops itself runs that command while decrypting and
-adds what it prints to the identities it already has (the classical identity
-sops-nix converts from the same ssh key, and `keys.txt` on darwin).
+through `sops.environment`. sops runs that command while decrypting and uses
+what it prints as its identity. the identity is never written to disk.
 
 - **linux**: sops-nix exports it in the `setupSecrets` activation script, in
   front of `sops-install-secrets`. it runs as root at boot and on every switch.
-  the same export reaches `setupSecretsForUsers` and the systemd unit if those
-  are ever used.
-- **darwin**: the same export sits in the `postActivation` script and in the
+- **darwin**: the same export is in the `postActivation` script and in the
   `sops-install-secrets` launchd daemon that runs at boot.
-- **ordering**: none needed. the key file is read at the moment of decryption,
-  which is when sops-nix already reads the same file for its classical import.
-- **permissions**: only the key file's own (`0600`, root for host keys).
-  nothing new needs protecting.
-- **failure**: a command that fails or prints nothing does not stop sops from
-  using its other identities (sops collects the error and reports it only if
-  decryption fails). `--optional` makes an unreadable key a warning, as
-  sops-nix does for its own ssh import. so this wiring cannot break a file
-  that still has a classical recipient.
-- **shells**: `environment.variables` sets the same command with no path, so
-  `sops` in a terminal also tries the user's `~/.ssh/id_ed25519`.
+- **ordering**: none needed. the key file is read at the moment of decryption.
+- **failure**: if the key file cannot be read, the command fails and so does
+  the secret installation, with that reason in its output. nothing falls back
+  to another identity, because no other identity can open these files.
+- sops-nix still converts the same ssh key to a classical age identity,
+  because `sops.age.sshKeyPaths` is where it learns which key to use. no file
+  is encrypted to that identity. `~/.config/sops/age/keys.txt` is no longer
+  read by any host.
 
-alternatives considered: a root oneshot writing the identity to a tmpfs file
-for `sops.age.keyFile` needs ordering before two activation steps, a second
-mechanism on darwin (no tmpfs, and `keyFile` is already `keys.txt` there), and
-leaves a plaintext identity readable for the machine's whole uptime. appending
-to `keys.txt` puts it on disk for good.
+in a shell, hosts set `SOPS_AGE_KEY_CMD=/run/current-system/sw/bin/ssh-to-age-pq identity`,
+which derives from the user's own `~/.ssh/id_ed25519`. so `sops edit`, the
+`tofu` wrappers and anything else that calls `sops` work for the owner with no
+exports. a shell started before the host activated this needs to be reopened;
+the `tofu` wrappers and the mymind extension fall back to the same command
+when the variable is missing.
 
-cost: sops runs the command once for every post-quantum stanza it tries, and
-node takes about 100 ms to start. the packaged command answers classical
-stanzas from bash without starting node, so today's files pay nothing.
-
-`my.secrets.postQuantum.enable = false` on a host removes all of this. only
-do that while every file the host needs still has its classical recipient.
+CI holds its own identity in `CLOUDFLARE_SOPS_AGE_KEY` and passes it to sops
+as `SOPS_AGE_KEY`.
 
 ## the tool
 
 `ssh-to-age-pq` is one dependency-free typescript file run by node, packaged
-by `ssh-to-age-pq.nix` with store paths for node, age and sops. hosts get it
-in `environment.systemPackages`. anywhere else, including a machine that has
-no configuration yet:
+by `ssh-to-age-pq.nix` with store paths for node, age and sops. hosts have it
+on `PATH`. anywhere else, including a machine with no configuration yet:
 
 ```bash
 nix run github:bdsqqq/dots#ssh-to-age-pq -- recipient /etc/ssh/ssh_host_ed25519_key
@@ -104,171 +117,183 @@ nix run github:bdsqqq/dots#ssh-to-age-pq -- recipient /etc/ssh/ssh_host_ed25519_
 
 | command | what it does |
 | --- | --- |
-| `identity [--optional] [keyfile…]` | print the identity. this is the `SOPS_AGE_KEY_CMD`. |
+| `identity [keyfile…]` | print the identity. this is the `SOPS_AGE_KEY_CMD`. it prints nothing if any key is unusable. |
 | `recipient [keyfile…]` | print the `age1pq1…` recipient to put in `.sops.yaml`. |
-| `check [keyfile…]` | from the repo root: is this key's recipient in `.sops.yaml`, and does the derived identity, with no other identity available, decrypt the canary? exits non-zero and prints the line to add otherwise. |
-| `status` | list every tracked sops file as `pq`, `mixed` or `classical`, from its age recipients. it does not read pgp or kms keys; this repo has none. |
+| `check [keyfile…]` | from the repo root: is this key's recipient in `.sops.yaml`, and does its identity, with no other, decrypt every file encrypted to it? prints file names and no secret. |
 
 `keyfile` defaults to `~/.ssh/id_ed25519`. use the path in that host's
 `sops.age.sshKeyPaths`; host keys need `sudo`.
 
-## the canary
+## the guard
 
-`pq-canary.sops.yaml` is not a secret. it is encrypted to post-quantum
-recipients only, so decrypting it proves a machine's derived identity works
-before any real file depends on it. a test fails if it ever gains a classical
-recipient.
+`checks.sops-recipients` (`check-recipients.ts`) evaluates every host
+configuration and reads every sops file in the tree. it fails when:
 
-`my.secrets.postQuantum.canary = true` installs it as `/run/secrets/pq_canary`.
-that is the proof that sops-nix itself, as root, with the real key, decrypts a
-post-quantum-only file on that host. enable it only after `check` passes: if
-the canary cannot be decrypted, that activation installs no secrets at all
-(the ones from the previous activation stay until reboot). the host's list in
-`checks.credential-host-closures` (`outputs.nix`) needs `pq_canary` added too.
+- a key in `.sops.yaml`, or a recipient of any file, is not `age1pq1…`;
+- a file's recipients differ from its creation rule, in either direction, or
+  no rule matches it;
+- a file carries sops metadata other than one group of age recipients (a kms
+  or pgp key, a second key group);
+- a file holds sops ciphertext in a form the guard does not read: dotenv, ini,
+  or yaml that is not laid out the way sops writes it. recipients are taken
+  from the metadata only, so anything unusual is refused, not guessed at;
+- a file that a rule covers is committed unencrypted;
+- a host installs a file (`sops.secrets.*.sopsFile`) that is not encrypted to
+  that host's `my.secrets.recipient`;
+- the Cloudflare workflows or the owner's `tofu` wrappers could not decrypt
+  the files they read. those two readers are listed by hand in `outputs.nix`.
 
-## what this protects, and what it does not
+it is the thing that keeps a change from locking a host out. `repo checks`
+builds it on every pull request and on every push to `main`.
 
-it protects the contents of a file against someone who records this public
-repo now and gets a large quantum computer later, when **all** of these hold:
+what it cannot see:
 
-1. every recipient of the file is post-quantum (`status` says `pq`). one
-   classical recipient exposes the data key, so `mixed` is as exposed as
-   `classical`.
-2. the file's data key was replaced with `sops rotate` after the last
-   classical recipient was removed. `sops updatekeys` keeps the data key
-   (verified: the value ciphertext is byte-identical afterwards), and old
-   commits wrap that same key classically. `status` cannot see this.
-3. the credential itself was rotated afterwards. the old value is in git
-   history under classical recipients.
+- **whether a recipient really is the machine's key.** it compares public
+  strings. a host that changes `sops.age.sshKeyPaths` and keeps its
+  `my.secrets.recipient` still passes. `ssh-to-age-pq check` on the machine
+  proves the pairing.
+- **a push straight to `main`.** hosts upgrade from `main` hourly whether or
+  not its checks passed, and `main` has no required checks. a direct push that
+  breaks this shows up as a failed check after the fact.
+- **whether a file still decrypts.** it checks that each recipient has a
+  well-formed wrapped key and that the file has its mac. it cannot tell a
+  damaged key or value from a good one, or whether a file holds the content
+  its consumer expects. `ssh-to-age-pq check` decrypts, and so does the
+  activation.
+- **whether a data key was rotated**, or whether a credential was.
+
+## working with secrets
+
+**edit**: `sops modules/<feature>/secrets.yaml`, on a machine that holds the
+owner's key.
+
+**add a file**: create it with `sops <path>`. a `secrets.yaml` starts
+encrypted to the owner alone. if a machine with its own key has to read it,
+give the file a rule above the last one in `.sops.yaml`, or add it to the rule
+that already lists the right machines, then run `sops updatekeys <path>`. the
+guard tells you when a host installs a file it cannot decrypt.
+
+**give a machine access to an existing file**: add its name to that file's
+rule, then `sops updatekeys <file>` for each file the rule matches. read the
+diff sops prints before confirming.
+
+**take access away**: remove the name from the rule, `sops updatekeys <file>`,
+then `sops rotate -i <file>`. `updatekeys` alone keeps the data key the
+removed machine could already unwrap. then rotate the credential: the machine
+has had the value.
+
+**add a machine with its own key**:
+
+```bash
+# on the machine. prints a public value.
+sudo nix run github:bdsqqq/dots#ssh-to-age-pq -- recipient /etc/ssh/ssh_host_ed25519_key
+```
+
+1. add `- &host_<name> <recipient>` under `keys:` in `.sops.yaml`.
+2. add `*host_<name>` to the rule of each file the machine installs, and run
+   `sops updatekeys` on those files.
+3. set `sops.age.sshKeyPaths` and `my.secrets.recipient = "host_<name>"` in
+   its host configuration.
+4. if it bootstraps from `tailscale/machines.json`, give
+   `tailscale/secrets/machines/<name>.yaml` a rule of its own. the Tailscale
+   workflow refuses to mint a key for a machine without one.
+5. once the machine has the commit, run
+   `sudo ssh-to-age-pq check /etc/ssh/ssh_host_ed25519_key` in a checkout
+   there, with the path from step 3. it decrypts every file encrypted to that
+   key and reports which ones fail. it also prints the name the key is listed
+   under: that has to be the host's `my.secrets.recipient`. the command passes
+   for any key that is in `.sops.yaml`, so a different name there means the
+   host is declared as a key it does not hold.
+
+a machine that holds the owner's key needs only step 3, with
+`my.secrets.recipient = "user_bdsqqq"`.
+
+**a machine's ssh key was replaced** (reinstall, or the key leaked): it has a
+new recipient. replace the value under its name in `.sops.yaml`, run
+`sops updatekeys` and then `sops rotate -i` on every file its rules match, and
+rotate the credentials in those files if the old key leaked.
+
+**replace the CI key**: `age-keygen -pq`, put the public key under
+`&ci_cloudflare`, `sops updatekeys cloudflare/secrets.yaml`,
+`sops rotate -i cloudflare/secrets.yaml`, and store the identity as the
+`CLOUDFLARE_SOPS_AGE_KEY` Depot CI secret.
+
+## what a deploy does, and how it fails
+
+a host builds one revision of `github:bdsqqq/dots`. the key command, the
+`sops-install-secrets` binary and every secrets file it reads come from that
+one revision, so a host never runs new wiring against old files or the
+reverse. the activation that installs the new files is the first thing to use
+them.
+
+- **the key file is missing or unreadable at activation**: `sops-install-secrets`
+  fails and installs nothing new. secrets from the previous activation stay in
+  `/run/secrets` until reboot. after a reboot they are gone until it is fixed.
+- **a file is not encrypted to the host**: the same failure, for every secret
+  of that activation and not only that file. the guard exists to catch this
+  before it merges.
+- **ssh access does not depend on any of this**, so a host in either state can
+  still be reached and repaired.
+- **rolling back**: reverting a commit restores the ciphertexts it changed,
+  and hosts move to the reverted revision on their next upgrade. a revert
+  cannot undo a credential rotated at its provider.
+
+the first two were read from sops-nix's source and exercised with its real
+installer in user mode (`checks.ssh-to-age-pq`). they were not exercised as
+root on a host.
+
+## what this protects
+
+the contents of a file, against someone who records this public repo now and
+gets a large quantum computer later, when all of these hold:
+
+1. every recipient of the file is post-quantum. the guard enforces it.
+2. the file's data key was created after its last classical recipient was
+   removed. the files were rotated with `sops rotate` when the classical
+   recipients were dropped.
+3. the value was first committed after that point. a value that was ever
+   committed under a classical recipient is covered by the next section.
 4. the ssh key file stays secret.
 
-it does not protect:
+## what this does not protect
 
-- **anything already committed.** every past ciphertext in this repo, its
-  forks and its clones is wrapped to classical recipients and stays
-  harvestable forever. only revoking the credential at its provider helps.
-- **against a stolen key file.** one file unlocks both the classical and the
-  post-quantum identity of that machine.
+- **anything committed before the switch.** every earlier ciphertext in this
+  repo, its forks and its clones is wrapped to classical recipients, and
+  rewriting history would not recall the copies. a credential whose value was
+  in one of those commits is exposed to harvest-now-decrypt-later until it is
+  rotated at its provider. re-encrypting a file does not rotate the credential
+  inside it.
+- **against a stolen key file.** it yields the machine's identity.
 - **ssh authentication and host verification.** ed25519 signatures stay
   classical. an attacker with a quantum computer can forge them, log in
   wherever a key is authorized, and read whatever that login can read,
-  including a key file. against such an *active* attacker this scheme only
-  holds until ssh authentication moves too.
+  including a key file. against such an *active* attacker this scheme holds
+  only until ssh authentication moves too.
 - **Tailscale/WireGuard.** their key exchange is classical, so secrets that
   crossed those tunnels can be recorded and decrypted later regardless.
-- **recipients that are not derived from an ssh key.** `&ci_cloudflare` is a
-  standalone CI key. it would need its own `age-keygen -pq` key, stored as the
-  CI secret. any file that keeps such a classical recipient stays `mixed`.
+- **OpenTofu state.** `cloudflare/terraform.tfstate` is encrypted by OpenTofu
+  with a passphrase, not by sops.
 
-## cutover
+## recovery
 
-nothing below is done yet except step 1 for `&user_bdsqqq_pq`. rotating
-credentials is the owner's call. each step is safe to stop after.
-
-**1. register each machine** (no effect on real secrets)
-
-```bash
-# on the machine
-sudo ssh-to-age-pq recipient /etc/ssh/ssh_host_ed25519_key   # or: ssh-to-age-pq recipient
-
-# where the repo can be edited: add `- &host_<name>_pq <recipient>` under
-# keys: in .sops.yaml and to the canary rule, then
-sops updatekeys modules/secrets/pq-canary.sops.yaml
-
-# back on the machine, after it has the commit, from the repo root
-sudo ssh-to-age-pq check /etc/ssh/ssh_host_ed25519_key
-```
-
-then, for the sops-nix proof, enable the [canary](#the-canary) on that host
-and confirm `/run/secrets/pq_canary` exists after activation.
-
-**2. add post-quantum recipients to a file** (dual recipients, no security
-gain yet)
-
-`sops updatekeys` makes a file's recipients equal to its rule, and some files
-have drifted from theirs: `modules/backup/ssd-01/secrets.yaml` and
-`modules/fleet-mesh/secrets.yaml` lack a host that their shared rule lists, so
-a plain `updatekeys` would hand that host their contents. so, per file:
-
-1. give the file its own exact-path rule above the shared ones, listing the
-   recipients the file has now (`grep recipient <file>`), not the shared
-   rule's list. this also keeps later steps from changing other files.
-2. only once every machine in that list has passed step 1, add each one's
-   `_pq` anchor next to its classical one.
-3. run `sops updatekeys <file>` without `-y` and read the diff it prints
-   before confirming: it must add the intended post-quantum recipients and
-   nothing else.
-
-commit, and let hosts converge. `status` now says `mixed`. confirm the
-post-quantum path alone works for your own key:
-
-```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" SOPS_AGE_KEY_CMD="ssh-to-age-pq identity $HOME/.ssh/id_ed25519" \
-  sops decrypt <file> > /dev/null && echo ok
-```
-
-**3. drop the classical recipients from that file**
-
-start with files no host activation needs, then one single-host file, then
-shared ones.
-
-```bash
-# remove the classical anchors from the file's own rule in .sops.yaml, then
-sops updatekeys <file>     # read the diff: it must only remove them
-sops rotate -i <file>      # new data key. updatekeys alone keeps the old one.
-```
-
-commit, let the hosts converge, and check each consumer still gets its secret
-(`/run/secrets/<name>` after activation). `status` now says `pq`.
-
-**4. rotate the credential** at its provider and store the new value with
-`sops <file>`. only this value is protected. revoke the old one.
-
-**files these steps do not cover**
-
-- `tailscale/secrets/machines/*.yaml` have no rule in `.sops.yaml`. the
-  tailscale workflow regenerates them from the recipients in
-  `tailscale/machines.json`, so a manual rewrap is undone at the next
-  bootstrap generation. that generator's recipient lists have to move first.
-- `cloudflare/secrets.yaml` keeps `&ci_cloudflare` until CI has a
-  post-quantum key of its own.
-- any file whose recipients include a key that is not derived from an ssh key
-  on a machine that runs this tool.
-
-**rollback**: until step 4, `git revert` of the step's commit restores a
-ciphertext with the classical recipients and the same values. a host that
-cannot decrypt keeps the secrets of its previous activation until reboot, and
-the previous generation still boots.
-
-**adding a machine later**: do step 1 for it first, with `nix run` as shown
-above if it has no configuration yet: its recipient under `keys:` and in the
-canary rule, the canary rewrapped, and `check` passing on the machine. also
-add its `ssh-to-age` recipient under `keys:` while any file it needs is still
-`classical` or `mixed`. only then, for each file the machine needs, follow
-step 2: an exact-path rule seeded from the file's current recipients, the new
-anchors added to it, and `sops updatekeys` with its diff read, from a machine
-that can already decrypt. adding the machine to a shared rule instead changes
-what `updatekeys` does to every other file that rule matches. a reinstalled
-machine has a new ssh key and therefore new recipients, as today.
-
-## other consumers of age identities
-
-- `modules/pi/packages/extensions/mymind/client.ts` builds its own identity
-  list for a `sops` fallback. it now also asks `ssh-to-age-pq`.
-- docs that pass `SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.txt` to `sops`
-  keep working: sops adds the command's identity to the file's.
-- `keys.txt` is not written to. `ssh-to-age` stays installed: every file
-  still needs the classical identity.
+- **the owner's ssh key is lost**: the Hetzner hosts can still decrypt the
+  files they are recipients of; the rest is gone. keep a copy of
+  `~/.ssh/id_ed25519` somewhere safe. it is the only backup that matters: the
+  identity is derived from it and stored nowhere.
+- **a host's key is lost**: it is a reinstall. follow "a machine's ssh key was
+  replaced".
+- **the CI key is lost**: follow "replace the CI key". nothing else depends on
+  it.
 
 ## verifying a change here
 
 ```bash
-node --test modules/secrets/ssh-to-age-pq.test.ts          # needs age, sops, ssh-to-age
-nix build --no-link .#checks.aarch64-darwin.ssh-to-age-pq  # same tests, plus the packaged
-                                                           # command and sops-install-secrets
+node --test modules/secrets/ssh-to-age-pq.test.ts modules/secrets/check-recipients.test.ts
+nix build --no-link .#checks.aarch64-darwin.ssh-to-age-pq    # the tool, the packaged command and
+                                                             # sops-nix's installer, with throwaway keys
+nix build --no-link .#checks.aarch64-darwin.sops-recipients  # the guard, against every host
 ```
 
-the check runs the `sops-install-secrets` that hosts activate with, in user
-mode, against classical, mixed and post-quantum-only files from one ssh key.
-it does not run as root, mount the secrets filesystem, or read a real host
-key. the canary covers those on a real host.
+`checks.ssh-to-age-pq` runs the `sops-install-secrets` that hosts activate
+with, in user mode. it does not run as root, mount the secrets filesystem, or
+read a real host key.

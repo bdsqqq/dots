@@ -1,83 +1,44 @@
 # secrets management with sops-nix
 
-encrypted secrets that live safely in git. private keys stay local, encrypted files get committed.
+encrypted secrets that live in git. private keys stay on their machines;
+encrypted files get committed.
 
 ## how it works
 
-- **private keys** never enter the repository; automation gets a scoped key
-- **public keys** in `.sops.yaml` (committed)
+- **every recipient is post-quantum** (`age1pq1…`). a machine's recipient is
+  derived from the ssh key it already has; nothing else is stored.
+  [modules/secrets/README.md](modules/secrets/README.md) has the scheme, the
+  threat model, and what it does not protect.
+- **public keys** are in `.sops.yaml`, with one rule per set of files
 - **encrypted secrets** have one stable domain owner
 - **owner files** are adjacent `credential.nix` and `secrets.yaml` files
 - **consumers** import the owner and set its `credential.required` option
-- **runtime** decryption via your local key
-
-## post-quantum recipients
-
-the recipients in `.sops.yaml` are classical: someone who records this public
-repo can decrypt it once a large quantum computer exists. each machine can
-also derive a post-quantum identity from its ssh key, and sops is wired to use
-it, but no real file depends on it yet.
-[modules/secrets/README.md](modules/secrets/README.md) has the design, the
-threat model and the cutover steps. `ssh-to-age-pq status` shows where each
-file stands.
-
-## setup (once per machine)
-
-### generate age key
-
-```bash
-mkdir -p ~/.config/sops/age
-age-keygen -o ~/.config/sops/age/keys.txt
-```
-
-**never commit this file.**
-
-### get public key
-
-```bash
-age-keygen -y ~/.config/sops/age/keys.txt
-```
-
-copy the `age1...` output.
-
-### update .sops.yaml
-
-```yaml
-keys:
-  - &user_bdsqqq age1wzdqusx4v0wpn7lgda4x4tw3qkd4jlcyy89pxrh4g679m0ajadtsh49e6t
-creation_rules:
-  - path_regex: (^|/)secrets\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-```
-
-### create secrets
-
-```bash
-sops modules/<feature>/secrets.yaml
-```
-
-add your actual keys:
-
-```yaml
-anthropic_api_key: "your-key-here"
-copilot_token: "your-token"
-```
-
-save/exit → auto-encrypted.
-
-### rebuild
-
-```bash
-sudo darwin-rebuild switch --flake .
-```
+- **runtime** decryption happens in each host's activation, with the identity
+  derived from that host's ssh key
+- **`checks.sops-recipients`** fails CI when a file has a classical recipient,
+  differs from its rule, or is installed by a host that cannot decrypt it
 
 ## daily usage
 
 **edit secrets**: `sops modules/<feature>/secrets.yaml`
 
-**view encrypted**: `cat modules/<feature>/secrets.yaml` (gibberish - safe for git)
+this works in any shell on a machine that holds the owner's `~/.ssh/id_ed25519`:
+hosts set `SOPS_AGE_KEY_CMD`, and sops derives the identity from that key each
+time. there is no age key file to create, back up or export.
+
+**view encrypted**: `cat modules/<feature>/secrets.yaml` (ciphertext)
+
+**check a machine**: `ssh-to-age-pq check` from the repo root says whether the
+machine's key is in `.sops.yaml` and decrypts every file encrypted to it.
+
+## new machines, lost keys
+
+a machine that holds the owner's ssh key needs no change to `.sops.yaml`. a
+machine with its own key, a replaced key and a lost key are covered in
+[modules/secrets/README.md](modules/secrets/README.md#working-with-secrets).
+
+back up `~/.ssh/id_ed25519`. the age identity is derived from it and exists
+nowhere else.
 
 ## fallback behavior
 
@@ -93,30 +54,6 @@ export PARALLEL_API_KEY="temp-key"
 
 this bypasses declarative secret management for the current process only.
 
-## backup/recovery
-
-### backup your key
-
-**critical**: store in password manager:
-
-```bash
-cat ~/.config/sops/age/keys.txt
-```
-
-### lost key recovery
-
-1. `age-keygen -o ~/.config/sops/age/keys.txt`
-2. `age-keygen -y ~/.config/sops/age/keys.txt`
-3. update `.sops.yaml` with new public key
-4. run `sops updatekeys <file>` for every encrypted file the key must decrypt
-
-### new machines
-
-1. generate age key on new machine
-2. add public key to `.sops.yaml`
-3. run `sops updatekeys <file>` for every encrypted file the machine consumes
-4. commit updated secrets
-
 ## what gets committed
 
 ```
@@ -124,25 +61,26 @@ cat ~/.config/sops/age/keys.txt
 modules/<feature>/secrets.yaml   ✓ (encrypted)
 modules/<feature>/credential.nix ✓ (stable owner and declaration)
 modules/<consumer>/*.nix         ✓ (owner import and requirement)
-~/.config/sops/age/keys.txt      ✗ (NEVER)
+~/.ssh/id_ed25519                ✗ (NEVER)
 ```
 
 ## security notes
 
-- encrypted files safe for public repos
+- a file's contents are protected from the commit that made it post-quantum
+  onward. values committed earlier under classical recipients stay exposed in
+  git history until the credential is rotated at its provider
 - secrets become individual files in `/run/secrets/`
-- only your user can read them
+- each is readable only by the owner its declaration names
 
 ## troubleshooting
 
-**"command not found: age-keygen"**  
-rebuild first: `sudo darwin-rebuild switch --flake .`
+**"failed to decrypt" / "no identity matched"**
 
-**"failed to decrypt"**
-
-- check key exists: `ls ~/.config/sops/age/keys.txt`
-- verify public key matches in `.sops.yaml`
-- re-encrypt: `sops updatekeys modules/<feature>/secrets.yaml`
+- `echo "$SOPS_AGE_KEY_CMD"` should print a `ssh-to-age-pq identity` command.
+  if it is empty, open a new shell: the host sets it at login
+- `ssh-to-age-pq check` says whether this machine's key is a recipient
+- a file that is not encrypted to this machine has to be re-encrypted from one
+  that can read it: `sops updatekeys modules/<feature>/secrets.yaml`
 
 **"no such file: secrets.yaml"**
 
@@ -173,15 +111,18 @@ file exists.
 5. avoid copying plaintext into Nix options or the store. pass the runtime file
    directly where possible; use process-local environment adaptation only when
    the consumer API requires a value.
-6. run the ownership and host-closure checks before rebuilding:
+6. if a machine with its own key installs the secret, add that machine to
+   the file's rule in `.sops.yaml` and run `sops updatekeys <file>`.
+7. run the ownership, host-closure and recipient checks before rebuilding:
    ```bash
    nix build .#checks.aarch64-darwin.credential-ownership
    nix build .#checks.aarch64-darwin.credential-host-closures
+   nix build .#checks.aarch64-darwin.sops-recipients
    ```
 
 retained future credentials may remain encrypted beside their owner while their
 requirement stays false. `modules/secrets/default.nix` is infrastructure only;
-it configures age key lookup and does not own credentials.
+it tells sops how to derive each machine's identity and does not own credentials.
 
 new integration owners may default to an adjacent encrypted file only when it
 exists; absent credentials are not replaced with fake encrypted placeholders.
@@ -192,9 +133,10 @@ stay native-owned; activation must not restore an older copy over them.
 
 ## automation credentials
 
-automation age keys must be path-scoped in `.sops.yaml`. Cloudflare Actions
-receives `CLOUDFLARE_SOPS_AGE_KEY`, whose recipient can decrypt only
-`cloudflare/secrets.yaml`; host and personal credential files exclude it.
+automation age keys must be path-scoped in `.sops.yaml` and post-quantum
+(`age-keygen -pq`). the Cloudflare workflows receive `CLOUDFLARE_SOPS_AGE_KEY`
+from Depot CI secrets; its recipient can decrypt only `cloudflare/secrets.yaml`,
+and host and personal credential files exclude it.
 
 ## refs
 
