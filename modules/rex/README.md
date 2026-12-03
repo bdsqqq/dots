@@ -88,8 +88,7 @@ this builds only, not activates):
   umask 077
   netrc=$(mktemp)
   trap 'rm -f "$netrc"' EXIT
-  SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt" \
-    sops --decrypt --extract '["rex_netrc"]' modules/rex/secrets.yaml > "$netrc"
+  sops --decrypt --extract '["rex_netrc"]' modules/rex/secrets.yaml > "$netrc"
   nix --option netrc-file "$netrc" build --no-link --no-write-lock-file \
     .#nixosConfigurations.htz-xfs-lab.config.system.build.toplevel
 )

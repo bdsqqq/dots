@@ -61,6 +61,8 @@ in
   networking.networkmanager.enable = false;
 
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: one of its own.
+  my.secrets.recipient = "host_htz_relay";
   my.paths.commonplace = "/mnt/storage-01/commonplace";
   # the volume holds what's offloaded from other hosts and grows on purpose:
   # the useful page is "time to grow the volume", well before it's tight.

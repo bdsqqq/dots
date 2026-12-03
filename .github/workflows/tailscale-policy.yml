@@ -33,14 +33,11 @@ jobs:
 
       - name: Validate machine bootstrap declarations
         run: |
+          set -euo pipefail
           jq -e '
-            (.recoveryRecipients | type == "array" and length > 0 and
-              all(.[]; test("^age1[0-9a-z]+$"))) and
             (.machines | type == "object" and length > 0) and
             all(.machines | to_entries[];
               (.key | test("^[a-z0-9][a-z0-9-]*$")) and
-              (.value.ageRecipients | type == "array" and length > 0 and
-                all(.[]; test("^age1[0-9a-z]+$"))) and
               (.value.bootstrapGeneration |
                 type == "number" and . > 0 and floor == .) and
               (.value.tag | test("^tag:[a-z0-9-]+$")) and
@@ -51,6 +48,36 @@ jobs:
                 (.value.nodeId | type == "string" and length > 0))
             )
           ' tailscale/machines.json >/dev/null
+
+          # a bootstrap key is encrypted by its machine's own rule in .sops.yaml.
+          # before any key is minted, require that rule and that sops really
+          # picks it: an earlier, broader rule would encrypt the key to the
+          # wrong machines.
+          while read -r machine; do
+            secret="tailscale/secrets/machines/${machine}.yaml"
+            own="$(
+              nix shell nixpkgs#yq-go --command yq --output-format=json --indent=0 \
+                "explode(.) | [.creation_rules[] | select(.path_regex == \"^tailscale/secrets/machines/${machine}\\\\.yaml\$\")][0].key_groups[0].age // [] | sort" \
+                .sops.yaml
+            )"
+            if [[ "${own}" == "[]" ]]; then
+              echo "${machine} has no rule of its own in .sops.yaml for ${secret}." >&2
+              exit 1
+            fi
+            effective="$(
+              jq -n '{}' |
+                nix shell nixpkgs#sops --command sops encrypt \
+                  --filename-override "${secret}" \
+                  --input-type json \
+                  --output-type json \
+                  /dev/stdin |
+                jq -c '[.sops.age[].recipient] | sort'
+            )"
+            if [[ "${own}" != "${effective}" ]]; then
+              echo "another rule in .sops.yaml matches ${secret} before ${machine}'s own." >&2
+              exit 1
+            fi
+          done < <(jq -r '.machines | keys[]' tailscale/machines.json)
 
       - name: Reject stale revisions
         run: |
@@ -273,7 +300,7 @@ jobs:
           keys_url="https://api.tailscale.com/api/v2/tailnet/${tailnet}/keys"
           created=()
 
-          while IFS=$'\t' read -r machine generation tag recipients; do
+          while IFS=$'\t' read -r machine generation tag; do
             secret="tailscale/secrets/machines/${machine}.yaml"
             current_generation="$(
               sed -n 's/^bootstrapGeneration_unencrypted: //p' "${secret}" 2>/dev/null || true
@@ -356,8 +383,7 @@ jobs:
                 authKey: env.AUTH_KEY,
                 bootstrapGeneration_unencrypted: $generation
               }' |
-              nix shell nixpkgs#sops --command sops --config /dev/null encrypt \
-                --age "${recipients}" \
+              nix shell nixpkgs#sops --command sops encrypt \
                 --unencrypted-suffix _unencrypted \
                 --filename-override "${secret}" \
                 --input-type json \
@@ -370,13 +396,11 @@ jobs:
             created+=("${secret}")
           done < <(
             jq -r '
-              .recoveryRecipients as $recovery |
               .machines | to_entries[] |
               [
                 .key,
                 (.value.bootstrapGeneration | tostring),
-                .value.tag,
-                (($recovery + .value.ageRecipients) | join(","))
+                .value.tag
               ] | @tsv
             ' tailscale/machines.json
           )

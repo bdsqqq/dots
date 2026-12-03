@@ -1,12 +1,23 @@
+# every recipient is a post-quantum age key (age1pq1...). a machine's key is
+# derived from the ssh key it already has, by `ssh-to-age-pq recipient`.
+# checks.sops-recipients fails on a classical key, on a file whose recipients
+# differ from its rule, and on a host that cannot decrypt a file it installs.
+# modules/secrets/README.md explains the scheme.
 keys:
-  - &user_bdsqqq age1j2lyxxhxj0g2fw05h8c856fjxy2f0salxlk78pwglpv2nxjm3ptsgxcce4
-  - &host_mbp_m2 age1j2lyxxhxj0g2fw05h8c856fjxy2f0salxlk78pwglpv2nxjm3ptsgxcce4
-  - &host_htz_relay age14vhzajp8xemrjzqh9gzf6rpy0sckf3sa4vfdf5u60xgrktnfxc0sx85uj6
-  - &host_r56 age1wzdqusx4v0wpn7lgda4x4tw3qkd4jlcyy89pxrh4g679m0ajadtsh49e6t
-  - &host_lgo_z2e age1qepnuljqzftv5sg72nj4wt0njcnezvnlhsq0dg8zqls5e2twzuwsyxklww
-  - &host_htz_xfs_lab age17jh6jw9nq0fk9ytkm0jntrsma7wnp4mw0nlze8ftz6rawtkhhscq5pkwd0
-  - &host_htz_lab age18hhyzgsu3jjc4zk0ufxs25s58gw6tw0sx5kvmlykfvlvlxzk3v9qwu6qy5
-  - &ci_cloudflare age1fu7gc5eh56a5yl4wyk2l6ycc3valq8rzyypn3wjgzmt5x5l8j9mqdty6j0
+  # ~/.ssh/id_ed25519 of bdsqqq: the owner, and the identity of mbp-m2,
+  # mbp-m5, mmn-m4 and lgo-z2e, which all hold that key.
+  - &user_bdsqqq age1pq1g8s3kaq8pvcatqd2vxt689agtqvehtyuw3vccj0excpmnrqd533zsa73fgrufspu8zklyyjmk4qvyr6kw5hq3p09v5sn36gtjly6pylpsuk8w66tunz4sk3ye445ye4x9sjn2sczcfgq2fdja0uyhgs904mp8qpct2aqpf4cv433a0q3jeku020xx7wgw7rs49n3yjt2z5kw8pc5vxtsr9z3qpmyjq2un72jhyz56c82ss2husw9rzqrdtymz346ayksxhzajkfmf39yrjwxexwnevd8lks4a6neszxzhtrrqm5vryfaqqnqgea4ad4ksmfp03zew7jv77qfccpc8ajp9wkzcxg7kd22u26efny4vc3cndxt5y3m3xrsgl9ctkd2ul7mtqgrd8qgp9k3x7ypgmkxkfpygawkyaaw7cxu8hqyh7yxn6kvp03pes0t5y59l6f0ykvq2djngcf8zatqlqvyrfehcvrqxqarr8ctt3a4y7d8g2p57kmx589u95kwkjhkjwa7qaadz3u6wdty2dm5jf8azzvfzx9ltcg3hr6m5t5hws79c7s2z3gyvm5sg6je44lheftlkrp7nsnywh222j0gwed9xsh5z8rlzfpeuh23ga7zd0dnxpxxj9jqe4nzya3ngmxmfaycvcnm5k4lh9p22ntvstncgk5vwj90sdztuuev74vxkaqs9zgusjufnzqf7xjrufan6uyq4czdfw9p5dfy2dqyj9xfxa36z3re382gc94yydud82pvnyc5xlezkws6hsl9a49ywhr9a54r5anxxrjksc80jlp4x233942u9ca5krkjx7zsa9j8nq994aet4ww2wpmhxelwq692tuct4gvkrsz70r6c27txl4exzgyg47uu8vr4jakkvyxvg5ky5unfx84g0a6rtgzt26fkmvd9gw6smwj8s42zgsw04zrplcgrkn3gt5a5n54eys8djxey3svgmwxghmt3r9ggc033xdsrlzfg2766hr2cray3c9qj3p6zkjvxyua998xr02j4nqy4ffw982detqmfgn5y5xh2q0730224h3d9dt6p8xwt2hqrntyd2d8d03nyg75vgaaef860snjhm98mzr9tnnymfxsjz4fngafzh97gefuedrc4dkshj5fhxpmgsvq6qgp78rrs062g3ghhwfn0vjj573qtxhsgr00v8mdn535aqptwg6qmnegs4zh2xkqw3wdnlskz7es2gmsncrckheh8fjlyu3zc8lq0rfd8hx0fcrj52j5kx79uayzyndr50w8uv40t43t47ewjq9678yw82vuje5qxtxxzxj7u8gmmltjngkanwpc8y706vcf33wjjpmcfj7p9pkyjz0595e66swvk9dj9y8e9su4zeg84wxl6r6ew04avy4c2j90fj0eyrty4yau36x5gcghmtvpngeqys6sucux09t7pyv240q0n556d7j92gd58vhfhfp7mskde9p0ykfey77y52gu2nsstf5lgggdz7ehvf5asc4snsjztg4rgxud7spm2wuqegjc3l6p5wstdrj5vngp3fyvuevvz2qkr2kv0vrkaadezjpjwmdecnhweyq54yvf24v8rtjtrvkav4p8xxg72xcfay8q0yft2v9955rfqzj0z5lj426nrqy4vcvjzvd6kzydhyxssvlprmdr7lu4zh34rnge456z52jxxgqcfx5uv6emf8uke4sk2rzs3hs4axs3ray8k59rl4wwjmq8vg24zuwg2kpp5plqqsgax0n8enu3kv8dz63k9pdm05uyc4qydjjpku85hp24uf59xpd7j03reswvfsmcpxa9ecqr8pxuc74fz30hh5l59fez2ha8f92s6rstzcg5x9nqu5dp8kg444dxwhmkqlq5aak3vtga3mxp0esru9vznd9hspqcfzp23
+  # /home/bdsqqq/.ssh/id_ed25519 on htz-relay
+  - &host_htz_relay age1pq1nfqzex5tek2xyacuc72uv7adk46r7xnhdxnt4289ly5zg3e38z6pzucfcezk2se4792cz73wx4ev5t3px460x63e29zg6xak39jreajgjqj8egw98vpchxqmrha2llp2efw95jz52an00prv06fsruqy948yswnflfxysp6u50qnvqdec9hlf3ey8387pcvqe2wqsxpcgcj690l4y3sqxw38d0g9t3yt4w2wgchvqd9s45anfv5yrjvp8y9gwq3wtghgww48f4vcdlyn9xlmka7h9j2js4sphkvnkjgkg0xdjpl06qwk3psucr35duzn578gwqttrdu02se8gqc2x0mpxhdctfxkksk0kcgn7u9rz69fe2cp4t4pxfcsnjey3emyaargxlx28zk3asdtsgrm03smqdret0mcwzcnz33fqcz49wyjk5v65safeg03zu07hjxxzc22f7npywqypn05mj8yvepwn2j943gsrh5vygcxspmsq2x806p6xua5xtpmsc7d8scguatu5ttxmcy6d84882vm5z6ghdm5ak6h2dkfrr0myutwrstt06ew24u4633g9nm9wrpd2fzytdy3py4cw2qg5tk6cralnwzfj2tyjxvf78lmtmcjw0au5cxlnjjghygydee8rpgxxayq69059zqlpd9c3x95pqrze3gvtvd8syyf4t68jewvplsuytncuucnqtpw7rytuym9fjr3cp9jyx5lhcr7k779x8nnym73h3vktplqnxdlg5umrxds5unfxl5erw68xykpcj69zm69hmahfv69ey4x55q2taxg7qpcz8z5yg73ezpga66s5yuf9dkyp2zetnvjvjndtx9e6nnvtzjk07c8kawml9fhqa9e3se903egq6h4st4js3l39z38fknjayfhj83ss74es7p4c5r50jxznl059uh00dntxgndqfg7nxa9nnk2zrhsyg9254qtec5r4dn9y5g3ehjm9d2gsq66cp282f93ujncdgz7v6gdgp4k6fd895s64528ejmc32l9dxhe2qvrlms85xpn02uu3svmqgcfgxq0kgjgunfkq596y49xtw0gucr34764h05uxdxut8h8gadfd26hx9tjxl4u8ymxc72qw4eup3sv75nmeqme3vens3ca0tzd07vctvrma2cu5ach0dkp7xzlkces2l6k7cdp470js7cu4gx06y95h2pu46yytarekf2z3pslcv7pmcqv9g360cmny4v4w7lr3k9uaej6np5s45gmsm0m50z2w3aceqc4sp4uz77ktjm22f6ht0q92emeg42petqdwxue99r3ndvnh8cc02ypzgt3p39caj2kqkq5za5pj49skwfhw9fel9w7yaf66hpmfq7hhdcxxsrkestm73wwey29h3mct40gxvkptzd3h35uetv8fs03gd6nqn8vufw83yw9z3u84eghf25q5tuue2w6q3g8frv9gkzzyjajscj7zgf3kw5kr93ek4hn0xscrpzwp2cwr0yv6k5cvrw5k4x7zxd84qgcz4ndgk35alfhhw9658r82vnyhya5h04hwq2tqqaq4sk8vhxjrkezvp3fw0sqfxcjxdsnpfqca5k0qrt97p6j02fry9xgwj959ksm8fpjrk0pp2scknz46yf0hvk87ctmz5a4wt8pkhxwcgeknaz2cusk56re95a2hqq85ur38098faj4h432jn54hwp73y8m0d5esjm4eqfypj2sf0fh0z3x8pu0eyszhk6qqm4es86p0qm6amrjxcd57mv35ddjw4lmya40wxmfr0n25g5jn45m40madse6sqyn9lnrg392kqe0t9m3pxlqrzyepwzffrsxk8n49qm0a6wm6q3m597xwv3ctjp43upk0u26pql7lkzfvvgcy4j0s7usn4kyspuhzcagsmpj
+  # /etc/ssh/ssh_host_ed25519_key on htz-lab
+  - &host_htz_lab age1pq1q6vr96u9ntxrz74067gumwta28c8q0y4wqtjk975wrq837ax4ark66785s87kk06fd0kmw9sf7eq0em9qxvrxtk9uedgx4yghrjtzdwqyl83yzgdqk775erf02f2h2y20erahpzd23t7z7s7kcdfynf8hall2zn4kxnlc62dw0fnm724zzr3cjgrv7e5c5m5xz7gkq8dywrgw22nrq94eeza86cvzgwksq9uvkfavcnw4q5xf3nukp4xprsmgyehck2q8c9naaffg4xffqqy4ftm3qfj9tpnaaau3e23pygfz4ehu3n4fdxrkrff98f33xyup2qezp0z6asutapy04rfkgk3gemajw0wk459z6fydsg4n8c6t85sd2wg5gvrg49j53xphg4xhyrakdwqvwgr4ychm2n498hmwhztj7zgq7626dr287vvkyjkk67an20y30ptanz8ekrc389q5wlzwgqnaa286wq6mmnxgueke83jskjqyfttt7ctel6sjwup9feyvf544y9wcxfe9f3sd9s42mq9d3uwnqrtx7zh6ss52lkjvpt8xatnf9tahepmhlmkhkn72z887gvvya2amx4s4ttucfxhcxm88np0ag2grkmjnkh4h3yys0y0zfm457uvu23zgqjhkcy6g3fnadtv4c3qpprnrrs4xen0ck8r5y2ww0ysr6a5en7geghdj3nk89udsjm7lfr85d92evdx8xxnaq6ku9jwegjgu4lr93gnr8zw33gw0qu9a0nvdyu6w7x43pkxq5tnfhyszpqnwtkcvgs3s7y7v653eknhpdrs5qctfl24e06luxnd4zrfzrshvs7spnqzejendfxf9q560tu5kn8yj9tkf2dsmqyuqzqff2pyc3xqtnnwp3vydgqzgggdqcjmqzv5ptpffykht9wjnemz9er8njqrxamrwa3nrnr4dgqslmezjujj3d73jek8cpykt3pe7jp4eqa3rzskvezrqyqr0emc7dd676w2kgp8smzhhw64uv9d05ysc0wjh5pcrv0w3zrjvay8le3s6zz20lcyy38wvjgdq2y9ayqmnnvu8uvg2xrugz02gq9a2kcrx5lnxx7kjuaawuy97sxdrjjkaj7hqf62yg52n9gtuewww9rtvhk9pq8v25hr9g5h9dmhmdp98m7h4n54xccc2ftrudeg6gajtj6pw9wvqeyruv9ql4mrjjx8lptek5wr4wupk2e456ue2wsstc6kqlcsgf5h4jr2zvnarddj4ncmqxtawk63wwjwcpm3fru8ymvejflp80rvsefnpp4pcl9hx5u5eut529738j78qszeq9yqmtktp3t7evmfqflzvpsy96ejeh7p8pa59ztn69cydwktdl3can32nf72g2pey205kz3fr5vtuwu8252vdsx6g5q3hudc2w9svndmyrq4rwed3x3q8vp2e5es2mfx9trlq67dq66kmlz333mztfstskhg4yse6cnkk2kvjve4w37htvuu5qqpsqwc5ypg3u9madfrxzzhquvdv77kcgw2w2fkyx9mkft3kz3l6u3346yyahgq8l5mnt82sr04xune7jrps6zspgyxcztuctn5wjec5aax4yjyhmj6cc2ac4t3l9fluk5rtmy4ndeccuz7j6mxg7jds36t9me3j7tc8e0vcsul6ej0rjygrhp8t6apj6xsn9mv53lswjrq4pfcw7xc3ga9dd7gaztk8u3m8auv2qsvjlc9k6vw89ts03a0e0r3p983fah7ge3m65chjhrdjtg3pymcvjc05eu8s7g0cwzdkupfgqy2g684xwcmc2prz7u85sywxsc4xy8uwsytlt9g9ckmlappl4345cgpgtw9rqzlaefdk0a264l45g4yld0e28u95m6hrmparcd0qgkkpztrmj6pglm3dvhe80u6
+  # /etc/ssh/ssh_host_ed25519_key on htz-xfs-lab
+  - &host_htz_xfs_lab age1pq1ecjhw8mhsgxjw8fj9p3mucm0rek8666vfwhkcrw2xqxnpdekhn6fm4wmfhk8ksjkjfpg945rzt4yw6qvf2k45gq3xxdvnup9p4sudhkhpnucxmk2x95xv4wvltkr3xuhcn32czz8s6leg9s9j5ftk7jrfzq8j4r6rx3varr8lagm4qsy87kugkupyq80lqz78ndj2s94wzsfsuq8cl8lad4x3gnkmgwst88v0t29xzlrksp9q4jk54whnec988vluggyskng2dz8zxkfkrafgs7ugqeafem3qfmtsuf8wad3nqx2gseywcykw0epdt82y03jkquz2gy7n9fffeyc8jrhrzze54s809md8f58mqxz7yt5vzvckvhw6yq333qnarxql9kcnw9z2uy0gqay5puyznn8lf0k0flk24c96pr3anruey5pp7qy5687j2nlxssr7tpv0crgq4ygq39tfvwyx259w8zgmfpgvl9rntjuzhapz4dpm99mcsr4gs9yzfkv0xywrsuzxz9z9qq5psdeyqwxrz6gcww2tzyu80amv7ef22z2gj5pkgcurk3vj7yn689fnwnsqharzfdtfqzy3ndqs8dfyvgnetu8gkrwmycx5zfzdf0mh5zjxwpyuaekq5e3l7y5t8ynpd0akj7ckx9ck234fg4scc6qvwedn9xluah5e94h6wmn437pne83nqmcv48sqy2u423hacuf0c2mxzemt9qqspaprjd6esg2f7pv9jl33rqwxe62h6txmrvv9qty9n0r3ftkwkwf5q7rtmax9je5d2v7fs2pd93cv7j4tg3t320ey8arw8xddamgzkv9hglefcysgn5qwamrgasl4n56t2c52mm5jeyn5ajpt6g6t02k70dgwx6p56r0ps7lhp62lz5j7ee4qt7xxlut9shccxf22qf6dkj49hv9z8rqq4vcfastfsm88m6x3q76vdw97nyj0zsjmdv4ysqxg03r4v34xa6f24c3kfaesg8vxpt5cpyc6pzrsy39l6sc4sdc0a6g2uwlygjw5428mc7p08jxcs40hz0rgyq2rxxdqlt5q2l32utc2fltcksjlv4humufaz824ur5dzr2urzmy3vd45apkju4nuafwlps3gt0azt724fyfjh5v6ydjrkj64jcaz9u8vmmrf5q4pyt9d2nggvnxje39tmegug9vy0lc7pjlgmpwecf2tf26g3uz0jktwtw269vd5vxgj78k73egd0whzdxr9fzvfd5cw4tvhfu90yajmyckfqq8g7wq4ajcsaj268pdt06xqcdfq604ekgdrpmp88ts5r7ck3g2c9eayazcfzyr75kc92x5vfmxveyn5cx2jdkesenpne8ghzd0f6ak3q3utx3rtu2qnurjty4j35u0q5xn8v48acfexe3pszttfspx8v9m5395hkfnpehy9j7l9te2q78uqqxz5ehg3mq8jp2pg4mel5ncxsjk78vn3s4rxmy9w69wfqzq69r5mdrvyk4wmppagu2g4yhgzpfrhw2s8ud28ylrz2r3hfxhpy2t5ftqupxwf27clyvp84v86h9ee6rw0g5u34lhumntxah7h9jxjq5w6fjz4a2y2vehutc3gt5tsvpkjj90dxsguraxsfgu4ysjz8jjdylf3glsuqdkcptxnk6p0xm4v2zy2nrcgxxkqsrzx0cd7ku50p5eyxesvdsvmq5krj94cgswrt3zrxnhkyr7sn625y6c232fz0g4jtsa96qu6z5vw794tmu26ehvdtd8etvkldcz875dzmnskvax36guvswt895vlweqnzvj6luwpxpcdj6kh64380gu3delzwwdr325czuzxlh88au6ka4tztgzku2f9xtzmv883mxgrauyhsuhm9vf7lz05h9804fg7sr9mn0gec96dxsyujr43u6
+  # not derived from an ssh key: `age-keygen -pq`, held only by the
+  # CLOUDFLARE_SOPS_AGE_KEY CI secret.
+  - &ci_cloudflare age1pq1d86f6hrttc4t5gdkh8rfyfypthv8w46vjlvwpywgtwfscnq9e7drt9axzyumsgz7cd2hwj2ypyaq83g6ncqk520k59vtmppyvqfmhd02922u4jxqn2fzz4rke5fu20grzfjjdgwe2a8dnsz95czy27gf8h508dt9y388r4uy83ez99jk5qel56ksd9jnwx6tl2egg8uf032mszkwwfxhn9sjllvxc6tvc57awf2w32rxrcu2qyvxpwg8s3enypjmygk6tf3334kq4psycg9tqgjzdg4tz7pd7udrrwq6wejkz478ay6a3tq9tuqs34gyqy6pftz0hj5z9af9rvjxqrhttyevn80je2qytyghcvcm6394j89yseqcd9a3hjyg9g9kfufjtagsf0p4ggen789fcyt45kexh69zqku72rynxajyw26fdjsy96n7549pcyssnym9dwghdqgryj8exer37dww02taaj9pjg2qslwgx9kk8pfq52v0u7989fauyjc7gj9u82wfpjzjxe6phfgxcelg9wrhyql2vuj80fwzaggy6r5dwqe90jj6rc3pl0g885y33h3k9j3mc68mcc2avf6gh78mwegwwueztxet6s92hevfrx73gfgx3s8tfyz8r9t48r2jts2pp25thn48xw7jndurfhfkkt5yk58th00a6pppxxc5h9yknpljgdcept7v2wq4gagyy3d2ncyssuvz5l73sf0l4qsf86jy3t5nxcgcj227vjvs9a3pyducyqm4dxe7wkz9xvkv9sm73jazxxfv8uwu5n3flfh3n8qqsychf74krhdsyu8p9p5h3up7pqvj6msy4tq9gc740phdrcealka4t8f425p9z2ywdq55facq2hng2a6vqjs0hr463vtw87gwm363gt3fq8dzcclsuk0gq5cv8tmjp5vx8svpxgr20fec95a65kekntk5rsktgzs9nfepup4gag34qdqxvpd62e29j3rgsaz4wxqpr8thyls8rs2yy2gz9xsxhkmcuml6yxy6yl07sa5adg20se4u80uktvmwgnxke9r7y5a5tz2yt225tdy3wddspwwf0dynlk42lwdhjve383gz5dx663e6pun6sl53g9fjyc80cjnts9mvrpnjldd6qcs4wrltjgmaxj9y7uvv9f4rxpsan2qqqsunje9rrxp3gvards6w53k602pgzf6s4usct8wxdvudyqayltrhmh9h34jm27ppcre0gx3nryjsggukgu2jy4lf92qahxw582j5wferewd4y8yfegyq8jwa4wxd7vehe048m03g3aykchsyl29n8dvwd4uc8yfgq3cwnwnpywmmyst6agmt3rnxv5nl5ekhg5kwpu6l92mhlxp45wvx9p5vynqthcd288wfk958jc6h9d0kt2wqkujxhwd5zkj2zlg32frsedyrhd96wtn2f49ng5m9g2cgsuh76y2eddqz47yppl765kzmcaletm98ve5rftark7fjxg3z6gke0dswzurryqgtpvsk9xdyzuk25wfj7gejup9nj092eghn6k9ckxtfwdcn8g6y0hauqd7fge0qql90kmfun57hklra0pqapxltsfn848nxhq6pymaswf3g02swlxuwhy65228mtm3sgw79rzdna3j077jfrlvc3a323fue8zmmq3g5cmxftugcnlnc2t8tw3wxhz3wrkg5p7wmdmvxw30wavrv0wmf845mu0uhjctggt3lw2pv93rpfpqkwk3rxavktnvqcwpvqaef3y7g052kw8gyqu4kc0ya6yefr4wqzx5yhf0avsm92zn72ywfgsxpa8rkptjfnqjcll3dctc67ykt4ezhfud4cgw40n7twecvls7sp72ncp5r6wcuv0mqv3ghn532jlftp6gka4k9mzhvgayy0shynnaq
+# the first matching rule wins. a rule names exact files, so changing it cannot
+# hand another file to a new machine.
 creation_rules:
   - path_regex: ^hosts/hetzner-secrets\.yaml$
     key_groups:
@@ -17,108 +28,81 @@ creation_rules:
       - age:
           - *user_bdsqqq
           - *ci_cloudflare
-  - path_regex: ^modules/depot/secrets\.yaml$
+  # written by the Cloudflare and Tailscale workflows for each new app or connector.
+  - path_regex: ^(cloudflare/secrets|tailscale/secrets/connectors)/[^/]+\.yaml$
     key_groups:
       - age:
           - *user_bdsqqq
+          - *host_htz_relay
+  # one bootstrap key per machine in tailscale/machines.json, written by the
+  # Tailscale workflow. each machine reads only its own.
+  - path_regex: ^tailscale/secrets/machines/htz-relay\.yaml$
+    key_groups:
+      - age:
+          - *user_bdsqqq
+          - *host_htz_relay
+  - path_regex: ^tailscale/secrets/machines/htz-lab\.yaml$
+    key_groups:
+      - age:
+          - *user_bdsqqq
+          - *host_htz_lab
+  - path_regex: ^tailscale/secrets/machines/htz-xfs-lab\.yaml$
+    key_groups:
+      - age:
+          - *user_bdsqqq
+          - *host_htz_xfs_lab
   - path_regex: ^modules/(github|huggingface|artificial-analysis|rex)/secrets\.yaml$
     key_groups:
       - age:
           - *user_bdsqqq
           - *host_htz_relay
-          - *host_lgo_z2e
-          - *host_htz_xfs_lab
           - *host_htz_lab
-  - path_regex: ^modules/jev/secrets\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_lgo_z2e
           - *host_htz_xfs_lab
-          - *host_htz_lab
-  - path_regex: ^modules/tailscale/secrets\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_htz_relay
-          - *host_lgo_z2e
-  - path_regex: ^modules/syncthing/secrets\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_htz_relay
-          - *host_lgo_z2e
-  - path_regex: ^modules/samba/secrets\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_htz_relay
-  - path_regex: ^modules/amp/secrets\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_htz_xfs_lab
-  # Only the personal owner and the selected Google runner can decrypt this.
-  - path_regex: ^modules/gog/secrets\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_htz_xfs_lab
-  - path_regex: ^modules/(motion-plus|mymind|cloudflare)/secrets\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-  - path_regex: ^modules/claude-code/secrets\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_lgo_z2e
-          - *host_htz_xfs_lab
-          - *host_htz_lab
   - path_regex: ^modules/(o11y|pi/packages/extensions/web-search)/secrets\.yaml$
     key_groups:
       - age:
           - *user_bdsqqq
-          - *host_mbp_m2
           - *host_htz_relay
-          - *host_r56
-          - *host_lgo_z2e
-          - *host_htz_xfs_lab
           - *host_htz_lab
+          - *host_htz_xfs_lab
+  - path_regex: ^modules/o11y/\.axiom\.toml$
+    key_groups:
+      - age:
+          - *user_bdsqqq
+          - *host_htz_relay
+          - *host_htz_lab
+          - *host_htz_xfs_lab
+  - path_regex: ^modules/(jev|claude-code)/secrets\.yaml$
+    key_groups:
+      - age:
+          - *user_bdsqqq
+          - *host_htz_lab
+          - *host_htz_xfs_lab
+  - path_regex: ^modules/annas-archive/secrets\.yaml$
+    key_groups:
+      - age:
+          - *user_bdsqqq
+          - *host_htz_relay
+          - *host_htz_xfs_lab
+  - path_regex: ^modules/(tailscale|syncthing|samba)/secrets\.yaml$
+    key_groups:
+      - age:
+          - *user_bdsqqq
+          - *host_htz_relay
+  - path_regex: ^modules/media-cookies/cookies\.txt$
+    key_groups:
+      - age:
+          - *user_bdsqqq
+          - *host_htz_relay
+  # only the owner and the selected runner can decrypt these.
+  - path_regex: ^modules/(amp|gog)/secrets\.yaml$
+    key_groups:
+      - age:
+          - *user_bdsqqq
+          - *host_htz_xfs_lab
+  # any other secrets.yaml starts with the owner alone. give a file its own
+  # rule above when a machine with its own key has to read it.
   - path_regex: (^|/)secrets\.yaml$
     key_groups:
       - age:
           - *user_bdsqqq
-          - *host_mbp_m2
-          - *host_htz_relay
-          - *host_r56
-          - *host_lgo_z2e
-          - *host_htz_xfs_lab
-  - path_regex: ^cloudflare/secrets/[^/]+\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_htz_relay
-  - path_regex: ^tailscale/secrets/connectors/[^/]+\.yaml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_htz_relay
-  - path_regex: cookies\.txt$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_mbp_m2
-          - *host_htz_relay
-          - *host_r56
-          - *host_lgo_z2e
-  - path_regex: \.axiom\.toml$
-    key_groups:
-      - age:
-          - *user_bdsqqq
-          - *host_mbp_m2
-          - *host_htz_relay
-          - *host_r56
-          - *host_lgo_z2e
-          - *host_htz_xfs_lab
-          - *host_htz_lab
