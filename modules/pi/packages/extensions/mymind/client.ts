@@ -109,18 +109,6 @@ export async function loadCredentials(): Promise<Credentials> {
   } catch {
     /* age key file may suffice */
   }
-  try {
-    // the same key's post-quantum identity (modules/secrets/README.md), for
-    // when the credential file no longer has a classical recipient.
-    age +=
-      "\n" +
-      (await command("ssh-to-age-pq", [
-        "identity",
-        join(homedir(), ".ssh/id_ed25519"),
-      ]));
-  } catch {
-    /* the classical identities may suffice */
-  }
   if (!age.trim())
     throw new Error(
       "mymind: no readable configured native age identity; ask the owner to restore access",
@@ -128,7 +116,14 @@ export async function loadCredentials(): Promise<Credentials> {
   const plain = await command(
     "sops",
     ["--decrypt", "--output-type", "json", file],
-    { ...process.env, SOPS_AGE_KEY: age },
+    {
+      // sops adds the same key's post-quantum identity itself
+      // (modules/secrets/README.md). it is kept out of SOPS_AGE_KEY so that a
+      // missing command cannot cost the classical identities above.
+      SOPS_AGE_KEY_CMD: `ssh-to-age-pq identity --optional '${join(homedir(), ".ssh/id_ed25519")}'`,
+      ...process.env,
+      SOPS_AGE_KEY: age,
+    },
   );
   try {
     const data = JSON.parse(plain);
