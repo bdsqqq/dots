@@ -643,10 +643,12 @@ export async function piSpawn(config: PiSpawnConfig): Promise<PiSpawnResult> {
   if (sessionRouting.unsupported) return result;
 
   // Never accidentally forward this process's bootstrap to an unrelated child.
-  spawnEnv[SPAWN_TRACE_ENV] = spawnTraceBootstrap(
+  const traceBootstrap = spawnTraceBootstrap(
     inferredOwner,
     result.session?.sessionId,
   );
+  if (traceBootstrap) spawnEnv[SPAWN_TRACE_ENV] = traceBootstrap;
+  else delete spawnEnv[SPAWN_TRACE_ENV];
 
   try {
     if (config.systemPromptBody?.trim()) {
