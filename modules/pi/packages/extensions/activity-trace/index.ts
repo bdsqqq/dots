@@ -174,7 +174,9 @@ const ACTIVITY_SCHEMA = defineTelemetrySchema({
           description:
             "Agent signal was aborted when the tool ended; not proof that the tool stopped early",
         },
-        spansDropped: count("Admission losses for this activity"),
+        spansDropped: count(
+          "Operations of this activity not recorded: admission losses and work under them",
+        ),
         sinkFailures: count(
           "Failed native appends in this activity before root completion",
         ),
@@ -398,6 +400,16 @@ export default function activityTrace(pi: ExtensionAPI): void {
     active.add(item);
     return item;
   }
+  /** Work under an unrecorded owner is lost with it, never attached to another ancestor. */
+  function under(
+    operation: Operation,
+    parent: OpenOperation | undefined,
+    step: string,
+  ): OpenOperation | undefined {
+    if (parent) return open(operation, parent, step);
+    if (root) recorder.dropped++;
+    return;
+  }
   function end(span: OpenOperation | undefined, result: Outcome) {
     if (!span || span.ended) return;
     span.ended = true;
@@ -518,23 +530,20 @@ export default function activityTrace(pi: ExtensionAPI): void {
   pi.on("agent_start", (_event, ctx) => {
     activity(ctx);
     runId = randomUUID();
-    run = open("run", root, "run agent loop");
+    run = under("run", root, "run agent loop");
   });
   pi.on("turn_start", (event, ctx) => {
     activity(ctx);
     observed = {};
     turnIndex = number(event.turnIndex);
     turnId = randomUUID();
-    if (!run) return;
-    turn = open("turn", run, "generate response and execute tools");
-    if (turn) {
-      generation = open("generation", turn, "generate assistant response");
-      if (generation)
-        Object.assign(generation.attributes, {
-          scope: "turn_start_to_assistant_end",
-          activeTools: number(pi.getActiveTools().length),
-        });
-    }
+    turn = under("turn", run, "generate response and execute tools");
+    generation = under("generation", turn, "generate assistant response");
+    if (generation)
+      Object.assign(generation.attributes, {
+        scope: "turn_start_to_assistant_end",
+        activeTools: number(pi.getActiveTools().length),
+      });
   });
   pi.on("context", (event) => {
     if (generation)
@@ -582,9 +591,12 @@ export default function activityTrace(pi: ExtensionAPI): void {
       ? tools.get(event.parentToolCallId)
       : turn;
     // One native identity owns one span; a repeated ID is a loss, not a replacement.
-    if (!call || !parent || tools.has(call)) return;
+    if (!call || tools.has(call)) {
+      if (root) recorder.dropped++;
+      return;
+    }
     const name = toolIdentifier(event.toolName);
-    const span = open("tool", parent, `execute tool ${name}`);
+    const span = under("tool", parent, `execute tool ${name}`);
     if (!span) return;
     Object.assign(span.attributes, {
       toolCallId: call,
@@ -2146,18 +2158,25 @@ session.dispose();
     expect(f.session.getLastAssistantText()).toBe("done");
   });
 
-  it("bounds nested-call aggregation and never emits per-token entries", async () => {
+  it("bounds nested-call aggregation, loses work under dropped owners and never emits per-token entries", async () => {
+    let executed = 0;
     const f = await fixture({
       extra: (pi) => {
-        tool(pi, "inner", async () => ok());
+        tool(pi, "leaf", async () => ok());
+        tool(pi, "inner", async (_id, _args, _signal, _update, ctx) => {
+          executed++;
+          await ctx.executeTool("leaf", {});
+          executed++;
+          return ok();
+        });
         tool(pi, "many", async (_id, _args, _signal, _update, ctx) => {
-          for (let n = 0; n < MAX_SPANS + 10; n++)
+          for (let n = 0; n < MAX_SPANS / 2 + 10; n++)
             await ctx.executeTool("inner", {});
           return ok();
         });
       },
     });
-    f.session.setActiveToolsByName(["many", "inner"]);
+    f.session.setActiveToolsByName(["many", "inner", "leaf"]);
     f.faux.setResponses([
       fauxAssistantMessage(fauxToolCall("many", {}), { stopReason: "toolUse" }),
       fauxAssistantMessage("x".repeat(5000)),
@@ -2166,8 +2185,23 @@ session.dispose();
     const { spans } = await f.journal();
     expect(spans.length).toBeLessThanOrEqual(MAX_SPANS);
     const activity = spans.find((span) => span.operation === "activity")!;
-    expect(activity.attributes.spansDropped).toBeGreaterThan(0);
+    // activity, run, two turns with generations, the owner tool, then every nested call.
+    expect(activity.attributes.spansDropped).toBe(7 + executed - spans.length);
     expect(activity.attributes.sinkFailures).toBe(0);
+    const byId = new Map(spans.map((span) => [span.spanId, span]));
+    for (const span of spans) {
+      const parent = span.parentSpanId && byId.get(span.parentSpanId);
+      if (span.parentSpanId) expect(parent).toBeDefined();
+      // A leaf is recorded under its own owner or not at all.
+      if (parent && span.attributes.toolName === "leaf")
+        expect(parent.attributes.toolName).toBe("inner");
+    }
+    // The dropped last owner took its leaf with it.
+    expect(
+      spans.filter((span) => span.attributes.toolName === "inner").length,
+    ).toBeGreaterThanOrEqual(
+      spans.filter((span) => span.attributes.toolName === "leaf").length,
+    );
     expect(
       spans.filter((span) => span.operation === "generation").length,
     ).toBeLessThanOrEqual(2);
