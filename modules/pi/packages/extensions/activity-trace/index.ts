@@ -282,8 +282,9 @@ export default function activityTrace(pi: ExtensionAPI): void {
     run: OpenOperation | undefined,
     turn: OpenOperation | undefined;
   let generation: OpenOperation | undefined,
-    compaction: OpenOperation | undefined,
-    wait: OpenOperation | undefined;
+    compaction: OpenOperation | undefined;
+  // The SDK does not await UI events, so a second start can arrive before the first end.
+  const waits: OpenOperation[] = [];
   let outcome: Outcome = "ok";
   let activityId = "unavailable",
     runId = "unavailable",
@@ -325,7 +326,8 @@ export default function activityTrace(pi: ExtensionAPI): void {
   function reset() {
     active.clear();
     tools.clear();
-    root = run = turn = generation = compaction = wait = undefined;
+    root = run = turn = generation = compaction = undefined;
+    waits.length = 0;
     recorder = newRecorder();
     activityId = runId = turnId = "unavailable";
     turnIndex = -1;
@@ -579,7 +581,8 @@ export default function activityTrace(pi: ExtensionAPI): void {
     const parent = event.parentToolCallId
       ? tools.get(event.parentToolCallId)
       : turn;
-    if (!call || !parent) return;
+    // One native identity owns one span; a repeated ID is a loss, not a replacement.
+    if (!call || !parent || tools.has(call)) return;
     const name = toolIdentifier(event.toolName);
     const span = open("tool", parent, `execute tool ${name}`);
     if (!span) return;
@@ -691,13 +694,13 @@ export default function activityTrace(pi: ExtensionAPI): void {
   });
   pi.on("ui_prompt_start", (event, ctx) => {
     bind(ctx);
-    wait = open("ui_wait", root, "wait for extension UI");
-    if (wait) wait.attributes.kind = event.kind;
+    const wait = open("ui_wait", root, "wait for extension UI");
+    if (!wait) return;
+    wait.attributes.kind = event.kind;
+    waits.push(wait);
   });
   pi.on("ui_prompt_end", async () => {
-    const completed = wait;
-    wait = undefined;
-    await persist(completed);
+    await persist(waits.shift());
     if (!root && active.size === 0) reset();
   });
 }
@@ -734,6 +737,7 @@ if (import.meta.vitest) {
     manager?: ReturnType<typeof sdk.SessionManager.create>;
     retry?: boolean;
     codemode?: boolean;
+    first?: (pi: ExtensionAPI) => void;
     mcp?: boolean;
     extra?: (pi: ExtensionAPI) => void;
   };
@@ -790,6 +794,7 @@ if (import.meta.vitest) {
       noContextFiles: true,
       additionalExtensionPaths: options.variant ? [extensionPath] : [],
       extensionFactories: [
+        ...(options.first ? [options.first] : []),
         ...(options.variant ? [] : [activityTrace]),
         ...(options.extra ? [options.extra] : []),
         ...(options.codemode ? [sdk.createCodemodeExtension()] : []),
@@ -2271,6 +2276,144 @@ session.dispose();
     expect(toolIdentifier("")).toBe("unavailable");
     expect(toolIdentifier({ name: odd })).toBe("unavailable");
     expect(JSON.stringify(spans)).not.toMatch(/PRIVATE|✓|xxxx/);
+    expect(f.errors).toEqual([]);
+  });
+  it("keeps overlapping tools, repeated call IDs and UI prompts from replacing open spans", async () => {
+    const f = await fixture({
+      // A slow sibling handler delivers the second start before the first end.
+      first: (pi) => {
+        pi.on("ui_prompt_end", async () => {
+          await pause(40);
+        });
+      },
+      extra: (pi) => {
+        tool(pi, "asks", async (_id, _args, _signal, _update, ctx) => {
+          await ctx.ui.confirm("PRIVATE_FIRST", "PRIVATE_BODY");
+          await pause();
+          await ctx.ui.select("PRIVATE_SECOND", ["PRIVATE_OPTION"]);
+          await pause(60);
+          return ok();
+        });
+        tool(pi, "repeats", async () => {
+          await pause();
+          return ok();
+        });
+      },
+    });
+    await f.session.bindExtensions({
+      mode: "rpc",
+      onError: (error) => f.errors.push(error),
+      uiContext: {
+        ...f.session.extensionRunner.getUIContext(),
+        confirm: async () => true,
+        select: async () => "PRIVATE_OPTION",
+      },
+    });
+    f.session.setActiveToolsByName(["asks", "repeats"]);
+    f.faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("asks", {}, { id: "asks" }),
+          fauxToolCall("repeats", {}, { id: "same" }),
+          fauxToolCall("repeats", {}, { id: "same" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("done"),
+    ]);
+    await f.session.prompt("overlap fixture");
+    const { spans } = await f.journal();
+    expect(
+      spans
+        .filter((span) => /tool|ui_wait/.test(String(span.operation)))
+        .map((span) =>
+          [
+            span.operation,
+            span.attributes.toolCallId ?? span.attributes.kind,
+            span.outcome,
+          ].join(":"),
+        )
+        .sort(byText),
+    ).toEqual(
+      [
+        "tool:asks:ok",
+        "tool:same:ok",
+        "ui_wait:confirm:ok",
+        "ui_wait:select:ok",
+      ].sort(byText),
+    );
+    expect(spans.filter((span) => span.operation === "turn")).toHaveLength(2);
+    expect(JSON.stringify(spans)).not.toContain("PRIVATE_");
+    expect(f.errors).toEqual([]);
+  });
+
+  it("closes the interrupted activity before a compaction requested during tools", async () => {
+    const f = await fixture({
+      extra: (pi) => {
+        tool(pi, "slow", async () => {
+          await pause(30);
+          return ok();
+        });
+        tool(pi, "compacts", async (_id, _args, signal, _update, ctx) => {
+          await new Promise<void>((resolve) => {
+            signal?.addEventListener("abort", () => resolve(), { once: true });
+            ctx.compact();
+          });
+          return ok();
+        });
+      },
+    });
+    f.session.setActiveToolsByName(["slow", "compacts"]);
+    f.faux.setResponses([
+      fauxAssistantMessage("one"),
+      fauxAssistantMessage("two"),
+    ]);
+    await f.session.prompt("first");
+    await f.session.prompt("second");
+    const before = (await f.journal()).spans.length;
+    const compacted = new Promise<void>((resolve) => {
+      f.session.subscribe((event) => {
+        if (event.type === "compaction_end") resolve();
+      });
+    });
+    f.faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("compacts", {}, { id: "compacts" }),
+          fauxToolCall("slow", {}, { id: "slow" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("summary"),
+      fauxAssistantMessage("prefix summary"),
+    ]);
+    await f.session.prompt("third");
+    await compacted;
+    await f.session.agent.waitForIdle();
+    const spans = (await f.journal()).spans.slice(before);
+    const compact = spans.find((span) => span.operation === "compaction")!;
+    const activity = spans.find((span) => span.operation === "activity")!;
+    // The SDK aborts the run first, so the slot never holds two owners.
+    expect(compact.outcome).toBe("ok");
+    expect(compact.parentSpanId).toBeUndefined();
+    expect(compact.traceId).not.toBe(activity.traceId);
+    expect(activity.outcome).toBe("cancelled");
+    expect(compact.startedMs).toBeGreaterThanOrEqual(activity.endedMs);
+    expect(
+      spans
+        .filter((span) => span.operation === "tool")
+        .map((span) => [span.attributes.toolCallId, span.outcome])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    ).toEqual([
+      ["compacts", "ok"],
+      // Never started: the abort landed before its turn in the batch.
+      ["slow", "cancelled"],
+    ]);
+    for (const span of spans)
+      if (span.parentSpanId)
+        expect(
+          spans.some((parent) => parent.spanId === span.parentSpanId),
+        ).toBe(true);
     expect(f.errors).toEqual([]);
   });
 }
