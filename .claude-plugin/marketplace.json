@@ -1,0 +1,16 @@
+{
+  "name": "bdsqqq",
+  "owner": { "name": "bdsqqq" },
+  "plugins": [
+    {
+      "name": "agents",
+      "description": "Igor's agent skills from modules/agents",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/bdsqqq/dots.git",
+        "path": "modules/agents",
+        "ref": "main"
+      }
+    }
+  ]
+}
