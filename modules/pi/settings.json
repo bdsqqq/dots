@@ -1,5 +1,5 @@
 {
-  "defaultProvider": "openai-codex",
+  "defaultProvider": "claude-code",
   "extensions": [
     "!**/agent-memory/**"
   ],
@@ -7,8 +7,7 @@
     "+codemode"
   ],
   "skills": [
-    "~/.config/agents/skills",
-    "~/commonplace/01_files/nix/modules/node-pnpm/node_modules/rea-agents/skills"
+    "~/.config/agents/skills"
   ],
   "themes": [
     "~/.pi/agent/extensions/editor/themes"
@@ -16,8 +15,8 @@
   "compaction": {
     "enabled": true
   },
-  "lastChangelogVersion": "1.4.0",
-  "defaultModel": "gpt-6.1-sol",
+  "lastChangelogVersion": "1.7.0",
+  "defaultModel": "default",
   "defaultThinkingLevel": "medium",
   "hideThinkingBlock": true,
   "steeringMode": "all",
@@ -34,10 +33,18 @@
   "treeFilterMode": "no-tools",
   "theme": "unboxed-dark",
   "outputPad": 0,
-  "showCacheMissNotices": true,
-  "tuiMode": "fullscreen",
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
+  },
+  "tuiMode": "regular",
   "fullscreenExitOutput": "resume-hint",
   "packages": [
-    "https://github.com/earendil-works/pi-claude-code"
-  ]
+    "git:github.com/bdsqqq/pi-claude-code@5e92d901eb866c4a4cd6bc074eecbf1244e27637"
+  ],
+  "@bds_pi/session-recap": {
+    "enabled": false
+  }
 }

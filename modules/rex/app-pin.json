@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "app": "rex",
+  "version": "1.0.1",
+  "build": "2287",
+  "darwin": {
+    "arm64": {
+      "url": "https://blob.superlogical.com/public/rex-app/snapshot-arm64/Rex-1.0.1-2287.dmg",
+      "sha256": "718f9bd0834d416892dcb75c60d784ebb157d45dc99fd36ef53236d57f41f764",
+      "format": "dmg"
+    }
+  },
+  "rexCommit": "fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0"
+}

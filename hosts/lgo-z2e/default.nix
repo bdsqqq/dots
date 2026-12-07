@@ -40,7 +40,7 @@ in
 {
   stylix = {
     enable = true;
-    image = ../../assets/wallhaven-o5kpmm_3840x2400.png;
+    image = ./wallpaper.png;
     base16Scheme = ../../modules/e-ink-glass/e-ink-scheme.yaml;
     polarity = "dark";
 
@@ -82,6 +82,7 @@ in
     ../../modules/primary-user.nix
     ../../modules/agent-decoy
     ../../modules/nix
+    ../../modules/lnr
     ../../modules/nix/nix-ld.nix
     ../../modules/ssh
     ../../modules/ssh/authorized-keys.nix
@@ -89,6 +90,7 @@ in
     ../../modules/tailscale/private-ingress.nix
     ../../modules/rex
     ../../modules/tailnet-registry
+    ../../modules/t3-code
     ../../modules/secrets
     ../../modules/fonts
     ../../modules/nix/auto-upgrade.nix
@@ -122,6 +124,7 @@ in
     ../../modules/weather
     ../../modules/remindctl
     ../../modules/node-pnpm
+    ../../modules/app-pins
     ../../modules/mise
     ../../modules/syncthing/automerge
     ../../modules/wikiman
@@ -143,6 +146,8 @@ in
   ];
 
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: it holds the owner's ssh key.
+  my.secrets.recipient = "user_bdsqqq";
   my.login.greeter = "quickshell";
   my.tailnetRegistry.hostChecks.syncthing = {
     enable = true;
@@ -299,7 +304,6 @@ in
         exiftool
         sops
         age
-        ssh-to-age
         pscale
         ripgrep
         ast-grep
@@ -327,7 +331,6 @@ in
         radeontop
         rclone
         qpdf
-        inputs.lnr.packages.x86_64-linux.default
         transmission_4
         dbeaver-bin
         vlc
@@ -499,9 +502,12 @@ in
   nix.gc = {
     automatic = true;
     dates = "weekly";
-    options = "--delete-older-than 30d";
+    options = "--delete-older-than 3d";
   };
 
   system.stateVersion = "25.05";
 
+  my.appPins.apps = [ "claude" "codex" ];
+  # a personal machine (games, builds) that also sleeps: workstation timing.
+  my.diskAlerts.profile = "workstation";
 }

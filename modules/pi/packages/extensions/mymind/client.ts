@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { execFile } from "node:child_process";
 import { readFile, mkdtemp, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -71,8 +71,8 @@ function credentials(kid: string, encoded: string): Credentials {
   return { kid, secret };
 }
 
-/** plain sops does not import the SSH identity used by sops-nix.
- * mirror modules/secrets/default.nix without persisting converted keys.
+/** outside a host activation, decrypt the committed file with the identity
+ * sops-nix uses: the one derived from ~/.ssh/id_ed25519 (modules/secrets/README.md).
  */
 export async function loadCredentials(): Promise<Credentials> {
   try {
@@ -92,31 +92,11 @@ export async function loadCredentials(): Promise<Credentials> {
       throw error;
   }
   const file = await credentialFile();
-  let age = "";
-  try {
-    age = await readFile(join(homedir(), ".config/sops/age/keys.txt"), "utf8");
-  } catch {
-    /* SSH may be the configured matching identity */
-  }
-  try {
-    age +=
-      "\n" +
-      (await command("ssh-to-age", [
-        "-private-key",
-        "-i",
-        join(homedir(), ".ssh/id_ed25519"),
-      ]));
-  } catch {
-    /* age key file may suffice */
-  }
-  if (!age.trim())
-    throw new Error(
-      "mymind: no readable configured native age identity; ask the owner to restore access",
-    );
   const plain = await command(
     "sops",
     ["--decrypt", "--output-type", "json", file],
-    { ...process.env, SOPS_AGE_KEY: age },
+    // a process that did not start from a login shell lacks the host's setting.
+    { SOPS_AGE_KEY_CMD: "ssh-to-age-pq identity", ...process.env },
   );
   try {
     const data = JSON.parse(plain);

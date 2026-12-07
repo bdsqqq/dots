@@ -1,10 +1,8 @@
 {
   "mcpServers": {
-    "rea": {
-      "type": "stdio",
-      "command": "rea",
-      "args": ["mcp"],
-      "exposure": "codemode"
+    "browse": {
+      "command": "browse",
+      "args": ["mcp"]
     }
   }
 }

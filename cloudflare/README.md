@@ -15,8 +15,16 @@ plaintext does not enter arguments, plan JSON, or repository files.
 pushes that change the declaration reconcile cloudflare and commit the encrypted
 state. a daily plan reports dashboard drift without applying it. the api token
 is CI-only and scoped to access applications, tunnels, and this zone's dns.
-CI decrypts only this file with `CLOUDFLARE_SOPS_AGE_KEY`, whose public
-recipient is restricted to the Cloudflare path in `.sops.yaml`.
+CI decrypts only this file with `CLOUDFLARE_SOPS_AGE_KEY`, a post-quantum age
+identity of its own whose recipient is restricted to the Cloudflare path in
+`.sops.yaml`.
+
+an app declared with `cloudflare.closed = true` keeps its tunnel, dns record,
+and access application here, because this workflow refuses deletions. nothing
+serves it: the relay runs no connector for it and the tailnet policy grants its
+connector tag nothing, so the hostname answers with a Cloudflare tunnel error
+and the app is reachable from the tailnet only. owner-only apps are closed
+because Access signs its session tokens with 2048-bit RSA.
 
 do not use terraform against this state. its encryption metadata is
 opentofu-specific, and alternating state writers defeats the serialization

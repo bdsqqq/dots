@@ -190,30 +190,30 @@ settings:
 catalogs:
   default:
     '@earendil-works/pi-ai':
-      specifier: 1.5.2
-      version: 1.5.2
+      specifier: 1.7.0
+      version: 1.7.0
     '@earendil-works/pi-coding-agent':
-      specifier: 1.5.2
-      version: 1.5.2
+      specifier: 1.7.0
+      version: 1.7.0
     '@earendil-works/pi-tui':
-      specifier: 1.5.2
-      version: 1.5.2
+      specifier: 1.7.0
+      version: 1.7.0
     typebox:
       specifier: ^1.4.7
       version: 1.4.7
 
 patchedDependencies:
-  '@earendil-works/pi-ai@1.5.2': b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f
-  '@earendil-works/pi-coding-agent@1.5.2': 57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3
-  '@earendil-works/pi-tui@1.5.2': 45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176
+  '@earendil-works/pi-ai@1.7.0': 0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59
+  '@earendil-works/pi-coding-agent@1.7.0': c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c
+  '@earendil-works/pi-tui@1.7.0': a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee
 
 importers:
 
   .:
     dependencies:
       '@earendil-works/pi-telemetry':
-        specifier: 1.5.2
-        version: 1.5.2
+        specifier: 1.7.0
+        version: 1.7.0
       defuddle:
         specifier: ^0.19.6
         version: 0.19.6
@@ -232,16 +232,19 @@ importers:
     devDependencies:
       '@earendil-works/pi-ai':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
+        version: 1.7.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
       oxfmt:
         specifier: ^0.79.0
         version: 0.79.0
@@ -268,11 +271,11 @@ importers:
     dependencies:
       '@earendil-works/pi-ai':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
+        version: 1.7.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
 
   packages/core/box-chrome:
     devDependencies:
@@ -290,11 +293,11 @@ importers:
         version: link:../show
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -379,11 +382,11 @@ importers:
         version: link:../interpolate
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
     devDependencies:
       '@earendil-works/pi-ai':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
+        version: 1.7.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -396,7 +399,7 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
 
   packages/core/sessions: {}
 
@@ -404,7 +407,7 @@ importers:
     dependencies:
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
     devDependencies:
       vitest:
         specifier: ^5.1.0
@@ -427,7 +430,7 @@ importers:
     devDependencies:
       '@earendil-works/pi-ai':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
+        version: 1.7.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -458,7 +461,7 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -495,7 +498,7 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -520,10 +523,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -551,10 +554,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -563,13 +566,13 @@ importers:
     devDependencies:
       '@earendil-works/pi-ai':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
+        version: 1.7.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
 
   packages/extensions/finder:
     dependencies:
@@ -591,10 +594,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -607,7 +610,7 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
 
   packages/extensions/github:
     dependencies:
@@ -626,10 +629,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
 
   packages/extensions/librarian:
     dependencies:
@@ -651,10 +654,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -679,10 +682,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -707,10 +710,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -738,10 +741,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -769,10 +772,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -802,11 +805,11 @@ importers:
         version: link:../../core/mentions
       '@earendil-works/pi-ai':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
+        version: 1.7.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
 
   packages/extensions/session-recap:
     dependencies:
@@ -818,20 +821,20 @@ importers:
         version: link:../../core/config
       '@earendil-works/pi-ai':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
+        version: 1.7.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
 
   packages/extensions/session-settlement:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
 
   packages/extensions/skill:
     dependencies:
@@ -847,10 +850,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -869,7 +872,7 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
 
   packages/extensions/web-search:
     dependencies:
@@ -891,10 +894,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
@@ -903,10 +906,10 @@ importers:
     devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)
+        version: 1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
-        version: 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+        version: 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
 
 packages:
 
@@ -943,8 +946,8 @@ packages:
     resolution: {integrity: sha512-96bcp9Pe/Xd60OEwncZ+kAQTQSu+fJnpUGz1qE6ghF5jnETmrk8XMU86mIP3lolvnCgR61XbZ+Ht6hdBjiQOmQ==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/credential-provider-node@3.972.97':
-    resolution: {integrity: sha512-E4a0IXXJVsIdo/K9roX4JAEfI0JJr7KTPymkbKgETRDqEcLygE4ZlLTe24+7Qkh8Dl5YpnPd+Tt0DOPJDFXIwA==}
+  '@aws-sdk/credential-provider-node@3.972.82':
+    resolution: {integrity: sha512-znDkEOGXB8W3kG1LJUKP3foBZY/9qLM0eil/DxWXSp37XsdsRLQHE/d/OaCGGVgKpA6znR38h/+INk8do1FjiA==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/credential-provider-process@3.972.84':
@@ -1003,38 +1006,38 @@ packages:
     resolution: {integrity: sha512-Y5tqevQaUAZhhj82BpYMNC1ssvLQTVAfwKdm8iy8qwmhvC2/CpcAu8OC+QEtjM7pMk7knx83u1Qj8gzkicyelw==}
     engines: {node: '>=6.9.0'}
 
-  '@earendil-works/pi-agent-core@1.5.2':
-    resolution: {integrity: sha512-ie5mejS7mGfXt//9As7i3LfxVXdktZvF1JP4EQsUXTp4mU437h23MNGx7wXZ5VYs3YiG/Qnj3e7OZ2HC069OMw==}
+  '@earendil-works/pi-agent-core@1.7.0':
+    resolution: {integrity: sha512-pLs/wTAcrUnKDILPHjnd7RiDZSotAhJ965LwVc8x37TeWF+k+vKPMmAW6Z1T8XMQuICbIYusjkT7K0lmjgQwrg==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-ai@1.5.2':
-    resolution: {integrity: sha512-2tWPSnV3qzfiDIY3aWluBag3vC++Vs+VsXt/UquSU5onPMohPih72FUhIhaqmDdMYubOgB3Byl9uF4Vk40JLvQ==}
-    engines: {node: '>=22.19.0'}
-    hasBin: true
-
-  '@earendil-works/pi-codemode@1.5.2':
-    resolution: {integrity: sha512-HoZQ40a9RgdZ1VgmrX6x8887cNXedaRJT1l+Ie5YRIMK4gY7v0EpsiNqf6dmixrKylZlTgUSyR+vE8xhjfkr+w==}
-    engines: {node: '>=22.19.0'}
-
-  '@earendil-works/pi-coding-agent@1.5.2':
-    resolution: {integrity: sha512-mUWI04rqF1Vd/m1q+Ps1XeWsTXEVvRUnsmRa83I3Dzua0Tx5bYS93imeqtIfrXf7PkkaR6ERz+AuQhIJlom5yA==}
+  '@earendil-works/pi-ai@1.7.0':
+    resolution: {integrity: sha512-iKryMlUYniwWbU7YU0uS7W0+cGd9c6oJ6PzRLOn8j4+1njG4c+BQq1cNawctx/npDqGeOx8ME7Gkgl6K6arPuw==}
     engines: {node: '>=22.19.0'}
     hasBin: true
 
-  '@earendil-works/pi-mcp@1.5.2':
-    resolution: {integrity: sha512-zU1UgeXDlbixPqGEWD7Ql0brEMIpYr7aEWjoEE5h5enJbM/kQ2jIr7lN8JoR80oUnq1fJSU7SC8kLx2Fx/IZYg==}
+  '@earendil-works/pi-codemode@1.7.0':
+    resolution: {integrity: sha512-fhCoh8TLxhdRTOWSEplwp39Uv+JTsu9pCqtgu9gorO8zcaw92vsbVI/G89yFs92csTo2+yB7EsJq/+725Vj+eA==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-schema@1.5.2':
-    resolution: {integrity: sha512-hJoyCXWUhsSrXY5wJo2Q4kHXUsR51pNhkJHAMkWRwVMLDRtMDPkKNaa+JlVRVqTw1hjdSxcVVaFLSDbKlaTXEQ==}
+  '@earendil-works/pi-coding-agent@1.7.0':
+    resolution: {integrity: sha512-opRelA1oqV/o+cByICMYU87oiHuICeCkghHMqsZsDwDz9F6qo8HFhoH4J/wZkr6tBeFor7ryOSwEmpZsusYrbA==}
+    engines: {node: '>=22.19.0'}
+    hasBin: true
+
+  '@earendil-works/pi-mcp@1.7.0':
+    resolution: {integrity: sha512-ScsDjuFXjT9eKioD5oyZqofDXtaWCMhCBa+1aDSh7WmRACLsohfGQJtAX1rv5OmEbaerrRPgyD5jgwJFBjTFNw==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-telemetry@1.5.2':
-    resolution: {integrity: sha512-m+cumjIqNh1aMISi/9ttcG3ZOwIdriPbz/eMyWmRMJCGa/WcgY1RX4lrb7HvsHhSfI/JUeBESA4nOCr8C3y5ow==}
+  '@earendil-works/pi-schema@1.7.0':
+    resolution: {integrity: sha512-skji4McLg9jum3NFWzFa/4QRGEZhMGnSi3QL8b9VljJkc/QopH2/BFuGKI+VcEwYzKGwsd0I8RzvXGnZGfGltQ==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-tui@1.5.2':
-    resolution: {integrity: sha512-WK8ih+c88GWizaB79y7Pq3PV7ySf5VI1pZ1i/6aBBjDOAiG2EE3ojKjl+pxQqLfyQGnzHYu4VfakOBJgumuoyw==}
+  '@earendil-works/pi-telemetry@1.7.0':
+    resolution: {integrity: sha512-QZkngqktohuFZ2TZuJSXDuUntld4sCMW1tkUPaD4moMEX/z1lwcjycXnd9ChO9HNxm/Jfo+UTiC+N2hkAF9b0w==}
+    engines: {node: '>=22.19.0'}
+
+  '@earendil-works/pi-tui@1.7.0':
+    resolution: {integrity: sha512-C6vkUYGTeDdl/cMIbFOabSEPMRy9HuaUV76PS2BhvSmWifO5y8Rz8/LgFWqGIIFS7RMqu0gdeEpdXfH8jIp05g==}
     engines: {node: '>=22.19.0'}
 
   '@emnapi/core@2.0.0-beta.2':
@@ -1046,9 +1049,9 @@ packages:
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
 
-  '@google/genai@2.21.0':
-    resolution: {integrity: sha512-+PDtco2/Z0ONdzCGekCoCT+O1VJS9xJQNN4XzQpXG/t3El/SWWMkCWlFRO1KmivOHPa4Q0VjUYu1HBKCZ/v33Q==}
-    engines: {node: '>=20.0.0'}
+  '@google/genai@3.6.1':
+    resolution: {integrity: sha512-DQIkZkl+VoZc+RUSaJ41vRuywjQDpP0t/oUf5/ddQhNW6JsPjVULW2EgHmuJ1mrr6ACtrmUdPlqtNXF1yfKySg==}
+    engines: {node: '>=22.0.0'}
     peerDependencies:
       '@modelcontextprotocol/sdk': ^1.25.2
     peerDependenciesMeta:
@@ -1821,6 +1824,9 @@ packages:
     resolution: {integrity: sha512-TQf59BsZnytt8GdJKLPfUZ54g/iaUL2OWDSFCCvMOhsHduDQxO8xC4PNeyIkVcA5KwL2phPSv0douC0fgWzmnA==}
     engines: {node: '>= 20'}
 
+  ajv@8.20.0:
+    resolution: {integrity: sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA==}
+
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
     engines: {node: '>=12'}
@@ -2050,8 +2056,14 @@ packages:
   extend@3.0.2:
     resolution: {integrity: sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==}
 
+  fast-deep-equal@3.1.3:
+    resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
+
   fast-sha256@1.3.0:
     resolution: {integrity: sha512-n11RGP/lrWEFI/bWdygLxhI+pVeo1ZYIVwvvPkW7azl/rOy+F3HYRZ2K5zeE9mmkhQppyv9sQFx0JM9UabnpPQ==}
+
+  fast-uri@3.1.9:
+    resolution: {integrity: sha512-hS/0Wt3Ya043oKXs0sIxrMpKQITXhMLIrVAKKXi4gozGC9v7YRWVnXIZzjNPTO02M9BdxLCWqK1yRXgNziVyJQ==}
 
   fdir@6.5.0:
     resolution: {integrity: sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==}
@@ -2151,6 +2163,9 @@ packages:
   json-schema-to-ts@3.1.1:
     resolution: {integrity: sha512-+DWg8jCJG2TEnpy7kOm/7/AxaYoaRbjVB4LFZLySZlWn8exGs3A4OLJR966cVvU26N7X9TWxl+Jsw7dzAqKT6g==}
     engines: {node: '>=16'}
+
+  json-schema-traverse@1.0.0:
+    resolution: {integrity: sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==}
 
   jwa@2.0.1:
     resolution: {integrity: sha512-hRF04fqJIP8Abbkq5NKGN0Bbr3JxlQ+qhZufXVr0DvujKy93ZCbXZMHDL4EOtodSbCWxOqR8MS1tXA5hwqCXDg==}
@@ -2298,13 +2313,14 @@ packages:
     resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
     engines: {node: '>=12.20.0'}
 
-  openai@7.19.0:
-    resolution: {integrity: sha512-MX2s3u2L5racTO0CC/SWpCOasJQBCJrqLKXK+l82cAhdeF8mPMBEe/gxMm0ZFa2xpKpOFLRjxv5afYEZbBXmbQ==}
+  openai@7.59.0:
+    resolution: {integrity: sha512-wPYKJkLPFEdNJ2tThSg4jE1Ptsv4X3u8g8LIvu0Qz/UIhsKeCzl73rl48PtQsDVrJL/ku0liXOsbyd2TsRsPJw==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
+      google-auth-library: '>=9.15.1 <12'
       undici: '>=5 <9'
       ws: ^8.21.0
       zod: ^3.25 || ^4.0
@@ -2314,6 +2330,8 @@ packages:
       '@smithy/hash-node':
         optional: true
       '@smithy/signature-v4':
+        optional: true
+      google-auth-library:
         optional: true
       undici:
         optional: true
@@ -2398,6 +2416,10 @@ packages:
 
   quickjs-wasi@3.6.2:
     resolution: {integrity: sha512-FCqGtGOrMgzUiIrMNMA2YnsOxCNwo31dzqXvclXUC6xeT35NJLKXQJsvbeCTjvoFAwZgEAPg8U6+KAPDGXn8Mg==}
+
+  require-from-string@2.0.2:
+    resolution: {integrity: sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw==}
+    engines: {node: '>=0.10.0'}
 
   resolve-pkg-maps@1.0.0:
     resolution: {integrity: sha512-seS2Tj26TBVOC2NIc2rOe2y2ZO7efxITtLZcGSOnHHNOQ7CkiUBfw0Iw2ck6xkIhPwLhKNLS8BO+hEpngQlqzw==}
@@ -2558,8 +2580,8 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@8.12.3:
-    resolution: {integrity: sha512-+fdndUTwBP86cVjihTp21hZHo7d6oj1c/47XPA3lL8mM0XHs+C4EkcjmgRsFnFk2f/UONGDy9ItBItmXsLOQHw==}
+  undici@8.12.4:
+    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
     engines: {node: '>=22.19.0'}
 
   verkit@0.5.0:
@@ -2700,7 +2722,7 @@ snapshots:
   '@aws-sdk/client-bedrock-runtime@3.1127.0':
     dependencies:
       '@aws-sdk/core': 3.981.0
-      '@aws-sdk/credential-provider-node': 3.972.97
+      '@aws-sdk/credential-provider-node': 3.972.82
       '@aws-sdk/eventstream-handler-node': 3.972.42
       '@aws-sdk/middleware-eventstream': 3.972.38
       '@aws-sdk/middleware-websocket': 3.972.66
@@ -2766,7 +2788,7 @@ snapshots:
       '@smithy/types': 4.20.0
       tslib: 2.9.1
 
-  '@aws-sdk/credential-provider-node@3.972.97':
+  '@aws-sdk/credential-provider-node@3.972.82':
     dependencies:
       '@aws-sdk/credential-provider-env': 3.972.84
       '@aws-sdk/credential-provider-http': 3.972.86
@@ -2881,16 +2903,16 @@ snapshots:
 
   '@babel/runtime@7.29.14': {}
 
-  '@earendil-works/pi-agent-core@1.5.2(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)':
+  '@earendil-works/pi-agent-core@1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)':
     dependencies:
-      '@earendil-works/pi-ai': 1.5.2(patch_hash=b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
-      '@earendil-works/pi-schema': 1.5.2
+      '@earendil-works/pi-ai': 1.7.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
+      '@earendil-works/pi-schema': 1.7.0
     transitivePeerDependencies:
-      - '@aws-sdk/credential-provider-node'
       - '@modelcontextprotocol/sdk'
       - '@smithy/hash-node'
       - '@smithy/signature-v4'
       - bufferutil
+      - google-auth-library
       - kerberos
       - supports-color
       - undici
@@ -2898,24 +2920,25 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-ai@1.5.2(patch_hash=b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)':
+  '@earendil-works/pi-ai@1.7.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)':
     dependencies:
       '@anthropic-ai/sdk': 0.129.0
       '@aws-sdk/client-bedrock-runtime': 3.1127.0
-      '@earendil-works/pi-schema': 1.5.2
-      '@earendil-works/pi-telemetry': 1.5.2
-      '@google/genai': 2.21.0
+      '@aws-sdk/credential-provider-node': 3.972.82
+      '@earendil-works/pi-schema': 1.7.0
+      '@earendil-works/pi-telemetry': 1.7.0
+      '@google/genai': 3.6.1
       '@smithy/node-http-handler': 4.12.1
       http-proxy-agent: 9.1.0
       https-proxy-agent: 9.1.0
-      openai: 7.19.0(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
+      openai: 7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
       partial-json: 0.1.7
     transitivePeerDependencies:
-      - '@aws-sdk/credential-provider-node'
       - '@modelcontextprotocol/sdk'
       - '@smithy/hash-node'
       - '@smithy/signature-v4'
       - bufferutil
+      - google-auth-library
       - kerberos
       - supports-color
       - undici
@@ -2923,17 +2946,17 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-codemode@1.5.2':
+  '@earendil-works/pi-codemode@1.7.0':
     dependencies:
       quickjs-wasi: 3.6.2
 
-  '@earendil-works/pi-coding-agent@1.5.2(patch_hash=57cc165168c0338f72e303fc433f0f9a715fc7ebbe1a7126acfb868172bd1ad3)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(ws@8.23.0)':
+  '@earendil-works/pi-coding-agent@1.7.0(patch_hash=c2489959909b7496d807c71d162410490c8877a0964839e34eef74b64c65f48c)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)':
     dependencies:
-      '@earendil-works/pi-agent-core': 1.5.2(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
-      '@earendil-works/pi-ai': 1.5.2(patch_hash=b27ad553592a0f7add904d61dbcaf90188d6f15f0870b1416acb9e1fe7961c8f)(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0)
-      '@earendil-works/pi-codemode': 1.5.2
-      '@earendil-works/pi-mcp': 1.5.2
-      '@earendil-works/pi-tui': 1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)
+      '@earendil-works/pi-agent-core': 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
+      '@earendil-works/pi-ai': 1.7.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
+      '@earendil-works/pi-codemode': 1.7.0
+      '@earendil-works/pi-mcp': 1.7.0
+      '@earendil-works/pi-tui': 1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)
       '@silvia-odwyer/photon-node': 0.3.4
       brace-expansion: 5.0.12
       chalk: 6.0.0
@@ -2949,29 +2972,29 @@ snapshots:
       quickjs-wasi: 3.6.2
       semver: 7.8.5
       typebox: 1.3.27
-      undici: 8.12.3
+      undici: 8.12.4
       yaml: 2.9.0
     transitivePeerDependencies:
-      - '@aws-sdk/credential-provider-node'
       - '@modelcontextprotocol/sdk'
       - '@smithy/hash-node'
       - '@smithy/signature-v4'
       - bufferutil
+      - google-auth-library
       - kerberos
       - supports-color
       - utf-8-validate
       - ws
       - zod
 
-  '@earendil-works/pi-mcp@1.5.2':
+  '@earendil-works/pi-mcp@1.7.0':
     dependencies:
       cross-spawn: 7.0.6
 
-  '@earendil-works/pi-schema@1.5.2': {}
+  '@earendil-works/pi-schema@1.7.0': {}
 
-  '@earendil-works/pi-telemetry@1.5.2': {}
+  '@earendil-works/pi-telemetry@1.7.0': {}
 
-  '@earendil-works/pi-tui@1.5.2(patch_hash=45d9c6143cc4066c4ea3873a23c42421dc55fabc735124b51f7bd827c6d1d176)':
+  '@earendil-works/pi-tui@1.7.0(patch_hash=a3457bade0b53c7673a58b5cb177a04fad37042897550a5a1f237e8e9b76b7ee)':
     dependencies:
       get-east-asian-width: 1.6.0
       marked: 18.0.11
@@ -2993,7 +3016,7 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@google/genai@2.21.0':
+  '@google/genai@3.6.1':
     dependencies:
       google-auth-library: 10.9.1
       p-retry: 4.6.2
@@ -3449,6 +3472,13 @@ snapshots:
 
   agent-base@9.0.0: {}
 
+  ajv@8.20.0:
+    dependencies:
+      fast-deep-equal: 3.1.3
+      fast-uri: 3.1.9
+      json-schema-traverse: 1.0.0
+      require-from-string: 2.0.2
+
   assertion-error@2.0.1: {}
 
   balanced-match@4.0.4: {}
@@ -3582,7 +3612,11 @@ snapshots:
 
   extend@3.0.2: {}
 
+  fast-deep-equal@3.1.3: {}
+
   fast-sha256@1.3.0: {}
+
+  fast-uri@3.1.9: {}
 
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
@@ -3696,6 +3730,8 @@ snapshots:
       '@babel/runtime': 7.29.14
       ts-algebra: 2.0.0
 
+  json-schema-traverse@1.0.0: {}
+
   jwa@2.0.1:
     dependencies:
       buffer-equal-constant-time: 1.0.1
@@ -3807,11 +3843,12 @@ snapshots:
 
   obug@3.0.0: {}
 
-  openai@7.19.0(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(undici@8.12.3)(ws@8.23.0):
+  openai@7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0):
     optionalDependencies:
-      '@aws-sdk/credential-provider-node': 3.972.97
+      '@aws-sdk/credential-provider-node': 3.972.82
       '@smithy/signature-v4': 5.7.5
-      undici: 8.12.3
+      google-auth-library: 10.9.1
+      undici: 8.12.4
       ws: 8.23.0
 
   oxfmt@0.79.0:
@@ -3914,6 +3951,8 @@ snapshots:
   quansync@1.0.0: {}
 
   quickjs-wasi@3.6.2: {}
+
+  require-from-string@2.0.2: {}
 
   resolve-pkg-maps@1.0.0: {}
 
@@ -4086,7 +4125,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@8.12.3: {}
+  undici@8.12.4: {}
 
   verkit@0.5.0: {}
 

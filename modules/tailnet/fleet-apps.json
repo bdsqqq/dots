@@ -1,0 +1,162 @@
+{
+  "dash": {
+    "cloudflare": {
+      "accessName": "owner tailnet services",
+      "audience": "owner",
+      "closed": true,
+      "connectorTrust": "shared",
+      "hostname": "dash.igorbedesqui.com",
+      "tunnelName": "dash"
+    },
+    "description": "fleet-wide machine and service inventory",
+    "id": "dash",
+    "path": "/",
+    "schemaVersion": 1,
+    "source": "modules/tailnet-registry/tailnet-app.nix",
+    "tailnet": {
+      "audience": "owner",
+      "service": {
+        "name": "apps",
+        "port": 443
+      }
+    },
+    "title": "tailnet services"
+  },
+  "files": {
+    "cloudflare": {
+      "accessName": "owner files",
+      "audience": "owner",
+      "closed": true,
+      "connectorTrust": "files",
+      "hostname": "files.igorbedesqui.com",
+      "tunnelName": "files"
+    },
+    "description": "read-only commonplace file browser",
+    "id": "files",
+    "path": "/",
+    "schemaVersion": 1,
+    "source": "modules/files-browser/tailnet-app.nix",
+    "tailnet": {
+      "audience": "owner",
+      "service": {
+        "name": "files",
+        "port": 443
+      }
+    },
+    "title": "files"
+  },
+  "html-stuff": {
+    "cloudflare": {
+      "accessName": "family html stuff",
+      "audience": "family",
+      "closed": false,
+      "connectorTrust": "shared",
+      "hostname": "stuff.igorbedesqui.com",
+      "tunnelName": "html-stuff"
+    },
+    "description": "generated documents and visual artifacts",
+    "id": "html-stuff",
+    "path": "/",
+    "schemaVersion": 1,
+    "source": "modules/html-stuff/tailnet-app.nix",
+    "tailnet": {
+      "audience": "owner",
+      "service": {
+        "name": "html-stuff",
+        "port": 443
+      }
+    },
+    "title": "html stuff"
+  },
+  "hue": {
+    "cloudflare": null,
+    "description": "nearby Hue bulb control",
+    "id": "hue",
+    "path": "/",
+    "schemaVersion": 1,
+    "source": "modules/hue-control/tailnet-app.nix",
+    "tailnet": {
+      "audience": "owner",
+      "service": {
+        "name": "hue",
+        "port": 443
+      }
+    },
+    "title": "hue"
+  },
+  "money": {
+    "cloudflare": {
+      "accessName": "owner company money",
+      "audience": "owner",
+      "closed": true,
+      "connectorTrust": "shared",
+      "hostname": "money.igorbedesqui.com",
+      "tunnelName": "money"
+    },
+    "description": "read-only company Nubank tally",
+    "id": "money",
+    "path": "/",
+    "schemaVersion": 1,
+    "source": "modules/company-money/portal/tailnet-app.nix",
+    "tailnet": {
+      "audience": "owner",
+      "service": {
+        "name": "money",
+        "port": 443
+      }
+    },
+    "title": "company money"
+  },
+  "photos": {
+    "cloudflare": {
+      "accessName": "family photos",
+      "audience": "family",
+      "closed": false,
+      "connectorTrust": "shared",
+      "hostname": "fotos.igorbedesqui.com",
+      "tunnelName": "photos"
+    },
+    "description": "read-only household photo gallery",
+    "id": "photos",
+    "path": "/gallery/",
+    "schemaVersion": 1,
+    "source": "modules/photo-gallery/tailnet-app.nix",
+    "tailnet": {
+      "audience": "family",
+      "service": {
+        "name": "photos",
+        "port": 443
+      }
+    },
+    "title": "family photos"
+  },
+  "t3": {
+    "cloudflare": {
+      "accessName": "owner t3 code",
+      "audience": "owner",
+      "closed": true,
+      "connectorTrust": "t3",
+      "hostname": "t3.igorbedesqui.com",
+      "origin": {
+        "policyDestination": "mbp-m2",
+        "port": 8443,
+        "serverName": "mbp-m2.tail1543a7.ts.net",
+        "service": "https://mbp-m2.tail1543a7.ts.net:8443"
+      },
+      "tunnelName": "t3"
+    },
+    "description": "remote coding workspace",
+    "id": "t3",
+    "path": "/",
+    "schemaVersion": 1,
+    "source": "modules/t3-code/tailnet-app.nix",
+    "tailnet": {
+      "audience": "owner",
+      "service": {
+        "name": "t3",
+        "port": 443
+      }
+    },
+    "title": "t3 code"
+  }
+}

@@ -9,7 +9,7 @@ easier to verify.
 
 | source | purpose |
 |---|---|
-| [`config/global-agents.md`](../../config/global-agents.md) | voice, permissions, completion, delegation, evidence, project knowledge |
+| [`global-agents.md`](global-agents.md) | voice, permissions, completion, delegation, evidence, project knowledge |
 | [`skills/write/SKILL.md`](skills/write/SKILL.md) | substantial prose composition/editing, not every response |
 | [`skills/review/SKILL.md`](skills/review/SKILL.md) | read-only implementation review |
 | [`skills/dig/SKILL.md`](skills/dig/SKILL.md) | uncertain multi-step investigation, direct-first and optionally delegated |
@@ -45,8 +45,6 @@ external skills are vendored, not fetched: `linear` from `bdsqqq/lnr`, and
 `vercel-labs/agent-skills`. update them by copying upstream. skills that other
 programs install into an agent's skills directory land in this checkout as
 untracked files; commit or discard them.
-`reverse-engineer-anything` stays with its installed REA release through
-[`../pi/settings.json`](../pi/settings.json), not this collection.
 
 the [pi skill executor](../pi/packages/extensions/skill/index.ts) keeps caller
 arguments after the instruction block as a lossless JSON string. absence/blank

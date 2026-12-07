@@ -42,7 +42,7 @@
     "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck:checks && pnpm run test"
   },
   "dependencies": {
-    "@earendil-works/pi-telemetry": "1.5.2",
+    "@earendil-works/pi-telemetry": "1.7.0",
     "defuddle": "^0.19.6",
     "diff": "^9.0.0",
     "evlog": "^2.35.1",
@@ -54,6 +54,7 @@
     "@earendil-works/pi-coding-agent": "catalog:",
     "@earendil-works/pi-tui": "catalog:",
     "@types/node": "^26.6.6",
+    "ajv": "^8.20.0",
     "oxfmt": "^0.79.0",
     "oxlint": "^1.94.0",
     "oxlint-tsgolint": "^7.0.2007",

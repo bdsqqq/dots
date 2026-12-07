@@ -22,12 +22,17 @@ runs, rather than a second decryption/upload implementation.
 no coordinator, extra timer, or shared state
 database is introduced.
 
+## sources
+
+the plan backs up `/Volumes/ssd-01/00_inbox` and `/Volumes/ssd-01/01_files`. `02_temp` (scratch, staging, the osxphotos export db) is not a source, so it is excluded by omission. the restore canary lives at `01_files/.backup-restore-canary`, inside a backed-up tree. the export db is no longer validated: it is not backed up and not what the backup protects.
+
 ## hooks and safety
 
 1. `presence` cancels with exit 75 if `/Volumes/ssd-01` is absent. Backrest still
    records a cancelled operation and hook logs; quiet means no user notification.
-2. `prepare` checks diskutil's mounted state, mount point, and UUID, both real
-   source directories, and the photo export database. wrong or incomplete mounts
+2. `prepare` checks diskutil's mount point and UUID, both real
+   source directories (`00_inbox`, `01_files`), and the canary path. `diskutil info -plist`
+   has no `Mounted` key: an unmounted volume reports an empty mount point. wrong or incomplete mounts
    fail fatally. only after validation does it install/update the restore canary.
 3. `verify` restores that canary from the actual new snapshot into a temporary
    directory, checks the contents, cleans up, and notifies success. restore errors
@@ -93,7 +98,9 @@ node modules/backup/ssd-01/hooks.ts --help
 
 set `BACKREST_SOURCE` to the pinned Backrest 1.13.0 source directory to include
 the source-contract test; otherwise that check is explicitly skipped. adapters
-mock diskutil, restic, notifications, and all drive/restore writes. help and the
+mock diskutil, restic, notifications, and all drive/restore writes. on macOS, one
+identity test feeds the `diskutil info -plist` captures in `fixtures/` through the
+real `plutil`. help and the
 tests' policy-bound empty-snapshot probes do not touch a drive, decrypt secrets,
 or contact a repository. stale-policy fixtures reject changed live sources before
 native drive commands run.

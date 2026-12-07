@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "app": "obs",
+  "version": "33.0.3",
+  "build": "44970766363",
+  "darwin": {
+    "arm64": {
+      "url": "https://cdn-fastly.obsproject.com/downloads/obs-studio-33.0.3-macos-apple.dmg",
+      "sha256": "92212873b6f84c54285203cac3f846590ac00dfad76b312cf266100ff5edf0c8",
+      "format": "dmg"
+    }
+  }
+}

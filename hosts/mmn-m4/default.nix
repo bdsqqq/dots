@@ -19,6 +19,7 @@ in
     ../../modules/homebrew/best-effort.nix
     ../../modules/tailscale
     ../../modules/tailnet-registry
+    ../../modules/t3-code
     ../../modules/syncthing
     ../../modules/terraria-sync
     ../../modules/sleepless
@@ -27,6 +28,7 @@ in
     ../../modules/shell
     ../../modules/ssh/client.nix
     ../../modules/ssh/authorized-keys.nix
+    ../../modules/ssh/host-keys.nix
     ../../modules/btop
     ../../modules/homebrew/environment.nix
     ../../modules/depot
@@ -50,7 +52,10 @@ in
     ../../modules/weather
     ../../modules/remindctl
     ../../modules/agent-desktop
+    ../../modules/browse
     ../../modules/node-pnpm
+    ../../modules/pi
+    ../../modules/app-pins
     ../../modules/1password
     ../../modules/orbstack
     ../../modules/ghostty
@@ -88,6 +93,8 @@ in
     stateFile = "${config.system.autoUpgrade.supervision.stateDir}/status.json";
   };
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: it holds the owner's ssh key.
+  my.secrets.recipient = "user_bdsqqq";
   my.cliProxyApi.hub.enable = true;
   my.cliProxyApi.peering.enable = true;
   my.cliProxyApi.baseUrl = "https://mmn-m4.tail1543a7.ts.net:8317";
@@ -187,6 +194,7 @@ in
               "mbp-m2"
               "mbp-m5"
               "htz-relay"
+              "lgo-z2e"
             ])
             // {
               mbp-m2 = syncthing.devices.mbp-m2 // {
@@ -198,6 +206,7 @@ in
               "mbp-m2"
               "mbp-m5"
               "htz-relay"
+              "lgo-z2e"
             ]
               { label = "commonplace"; };
             kindle = syncthing.folderFor "kindle" "/Users/bdsqqq" true [ "mbp-m2" ] { };
@@ -257,4 +266,6 @@ in
     hostPlatform = "aarch64-darwin";
     config.allowUnfree = true;
   };
+
+  my.appPins.apps = [ "tailscale" "claude" "codex" ];
 }

@@ -337,6 +337,14 @@ if (import.meta.vitest) {
             .render(80)
             .map((line: string) => stripTerminalSequences(line));
         expect(rows().some((line: string) => line.startsWith(" ●"))).toBe(true);
+        if (name === "user" || name === "assistant") {
+          // Cached frames must keep the OSC 133 prompt zones that fullscreen navigation uses.
+          for (let frame = 0; frame < 2; frame++) {
+            const lines = component.render(80);
+            expect(lines[0]).toContain("\x1b]133;A\x07");
+            expect(lines.at(-1)).toContain("\x1b]133;C\x07");
+          }
+        }
         expect(rows().some((line: string) => line.includes("╰────"))).toBe(
           name !== "user",
         );
@@ -862,7 +870,7 @@ if (import.meta.vitest) {
           cwd: temporary,
           input: await readFile(
             new URL(
-              "../../../patches/pi-coding-agent-1.5.2.patch",
+              "../../../patches/pi-coding-agent-1.7.0.patch",
               import.meta.url,
             ),
             "utf8",
@@ -1166,7 +1174,7 @@ if (import.meta.vitest) {
         );
         const currentPatch = await readFile(
           new URL(
-            "../../../patches/pi-coding-agent-1.5.2.patch",
+            "../../../patches/pi-coding-agent-1.7.0.patch",
             import.meta.url,
           ),
           "utf8",
@@ -1190,7 +1198,8 @@ if (import.meta.vitest) {
         );
         const shippedPatch = spawnSync(
           "git",
-          ["show", "d92475f6:modules/pi/patches/pi-coding-agent-1.3.0.patch"],
+          // blob ids are content-addressed, so they survive history rewrites.
+          ["cat-file", "blob", "903eb0355670c75a10a32983bf798670d468e8af"],
           { encoding: "utf8" },
         );
         expect(shippedPatch.status).toBe(0);
@@ -1249,7 +1258,7 @@ if (import.meta.vitest) {
         ).toBe(0);
         const shipped = spawnSync(
           "git",
-          ["show", "58c8fd1a:modules/pi/patches/pi-coding-agent-1.3.0.patch"],
+          ["cat-file", "blob", "015332598d8d5555baf20a4df214d5f6e1a9ebc9"],
           { encoding: "utf8" },
         );
         expect(shipped.status).toBe(0);

@@ -17,6 +17,7 @@ in
     ../../modules/primary-user.nix
     ../../modules/agent-decoy
     ../../modules/nix
+    ../../modules/lnr
     ../../modules/nix/nix-ld.nix
     ../../modules/ssh
     ../../modules/ssh/authorized-keys.nix
@@ -24,6 +25,7 @@ in
     ../../modules/tailnet-registry
     ../../modules/hue-control
     ../../modules/cloudflare/credential.nix
+    ../../modules/mymind/credential.nix
     ../../modules/secrets
     ../../modules/fonts
     ../../modules/nix/auto-upgrade.nix
@@ -38,6 +40,7 @@ in
     ../../modules/depot
     ../../modules/homebrew/best-effort.nix
     ../../modules/macos-defaults
+    ../../modules/macos-shortcuts
     ../../modules/sleepless
     ../../modules/kanata
     ../../modules/core-cli
@@ -62,6 +65,7 @@ in
     ../../modules/weather
     ../../modules/remindctl
     ../../modules/agent-desktop
+    ../../modules/browse
     ../../modules/company-money
     ../../modules/node-pnpm
     ../../modules/mise
@@ -74,6 +78,8 @@ in
     ../../modules/fairy-name
     ../../modules/pi
     ../../modules/t3-code/native-credentials.nix
+    ../../modules/t3-code
+    ../../modules/app-pins
     ../../modules/e-ink-glass
     ../../modules/ghostty
     ../../modules/rex
@@ -99,7 +105,17 @@ in
   };
   my.t3Code.credentialSync.enable = true;
   my.cloudflare.credential.required = true;
+  # its secrets file is encrypted only to the key mbp-m2 shares with the user;
+  # other hosts keep the pi extension's decrypt-on-demand fallback.
+  my.mymind.credential.required = true;
   my.annasArchive.enable = true;
+  # the wrapper pins account and client, so plain `gog ...` works without flags.
+  # secrets.yaml is encrypted to the key mbp-m2 shares with the user.
+  my.gog = {
+    enable = true;
+    account = "igorbedesqui@gmail.com";
+    client = "amp-gcloud-cli";
+  };
   my.depot = {
     organizationId = "jh98292fq5";
     credential.required = true;
@@ -160,7 +176,6 @@ in
           exiftool
           sops
           age
-          ssh-to-age
           pscale
           ripgrep
           ast-grep
@@ -187,7 +202,6 @@ in
           ifuse
           rclone
           qpdf
-          inputs.lnr.packages.aarch64-darwin.default
           axiom-cli
           hcloud
           opentofu
@@ -281,6 +295,8 @@ in
   users.users.bdsqqq.home = "/Users/bdsqqq";
   system.primaryUser = "bdsqqq";
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: it holds the owner's ssh key.
+  my.secrets.recipient = "user_bdsqqq";
   my.hueControl = {
     enable = true;
     runDaemon = false;
@@ -310,6 +326,14 @@ in
     healthPath = "/";
     access.tailnet = "owner";
   };
+  # self-updating apps record their own updates into tracked pins.
+  my.appPins.apps = [ "rex" "helium" "obs" "t3-code" "tailscale" "claude" "codex" ];
+  # Helium ships with Sparkle checks off; update it like the other pinned apps.
+  system.defaults.CustomUserPreferences."net.imput.helium" = {
+    SUEnableAutomaticChecks = true;
+    SUAutomaticallyUpdate = true;
+  };
+
   my.heliumRemotes = {
     enable = true;
     tabsExtension.enable = true;

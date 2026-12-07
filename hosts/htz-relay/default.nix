@@ -61,7 +61,15 @@ in
   networking.networkmanager.enable = false;
 
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: one of its own.
+  my.secrets.recipient = "host_htz_relay";
   my.paths.commonplace = "/mnt/storage-01/commonplace";
+  # the volume holds what's offloaded from other hosts and grows on purpose:
+  # the useful page is "time to grow the volume", well before it's tight.
+  my.diskAlerts.mounts."/mnt/storage-01" = {
+    low = null;
+    capacity = { };
+  };
   my.cloudflareIngress = {
     enable = true;
     externalInterface = "enp1s0";
@@ -110,6 +118,11 @@ in
   services.hwmon-metrics.enable = true;
   services.axiom-incidents = {
     enable = true;
+    maintenance = [{
+      host = "mmn-m4";
+      metricsHost = "mmn-m4.local";
+      reason = "mini offline by operator request";
+    }];
     externalExpectations = [{
       host = "mmn-m4";
       metricsHost = "mmn-m4.local";
@@ -133,6 +146,17 @@ in
     options = "--delete-old";
   };
   system.autoUpgrade.runGarbageCollection = true;
+
+  services.journald.settings.Journal.SystemMaxUse = "512M";
+  # each container keeps its own journal on the boot disk, outside the host's cap.
+  containers = lib.genAttrs [
+    "apps"
+    "cloudflare-ingress"
+    "cloudflare-ingress-files"
+    "cloudflare-ingress-t3"
+  ] (_: {
+    config.services.journald.settings.Journal.SystemMaxUse = "256M";
+  });
 
   systemd.services.home-manager-bdsqqq = {
     requires = [ "mnt-storage\\x2d01.mount" ];
@@ -199,12 +223,14 @@ in
     enable = true;
     useRoutingFeatures = "client";
     extraSetFlags = [ "--operator=bdsqqq" ];
+    # Up flags apply only at first enrollment, so a tag advertised here never
+    # reached the already-enrolled node. tag:service-host comes from the
+    # per-machine bootstrap key declared in tailscale/machines.json instead.
     extraUpFlags = [
       "--operator=bdsqqq"
       "--ssh=false"
       "--accept-dns=false"
       "--shields-up=false"
-      "--advertise-tags=tag:ssh-accept"
     ];
     authKeyFile = lib.mkIf (
       config.sops.secrets ? tailscale_auth_key
