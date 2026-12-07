@@ -181,6 +181,7 @@ const ACTIVITY_SCHEMA = defineTelemetrySchema({
   },
 } as const);
 
+const byText = (a: string, b: string) => a.localeCompare(b);
 export const TRACE_ENTRY = "pi.activity-span.v2";
 type EndAttributes = TelemetrySchemaSpanEndAttributes<
   typeof ACTIVITY_SCHEMA,
@@ -890,7 +891,12 @@ if (import.meta.vitest) {
       if (process.env.PI_TRACE_FIXTURE_EXAMPLE === "1")
         console.info(JSON.stringify(spans));
       expect(f.errors).toEqual([]);
-      expect(spans.map((span) => span.operation).sort()).toEqual(
+      expect(
+        spans
+          .map((span) => span.operation)
+          .map(String)
+          .sort(byText),
+      ).toEqual(
         [
           "activity",
           "run",
@@ -1970,8 +1976,12 @@ session.dispose();
     const interrupted = after.spans.filter(
       (span) => span.traceId === after.spans.at(-1)!.traceId,
     );
-    expect(interrupted.map((span) => span.operation).sort()).toEqual(
-      ["activity", "run", "turn", "generation"].sort(),
+    expect(
+      interrupted.map((span) => String(span.operation)).sort(byText),
+    ).toEqual(
+      ["activity", "run", "turn", "generation"].sort((a, b) =>
+        a.localeCompare(b),
+      ),
     );
     expect(interrupted.every((span) => span.outcome === "interrupted")).toBe(
       true,
