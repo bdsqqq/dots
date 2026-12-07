@@ -294,6 +294,8 @@ export default function activityTrace(pi: ExtensionAPI): void {
     });
   }
   function bind(ctx: ExtensionContext) {
+    // A run that outlives session_shutdown must not reopen the closed owner.
+    if (!subscribed) return;
     const next = diagnosticId(ctx.sessionManager.getSessionId());
     if (next !== sessionId) {
       reset();
@@ -469,6 +471,10 @@ export default function activityTrace(pi: ExtensionAPI): void {
     });
   };
   pi.on("session_start", (event, ctx) => {
+    if (!subscribed) {
+      spawnChannel.subscribe(onSpawn);
+      subscribed = true;
+    }
     bind(ctx);
     const bootstrap = parseSpawnTrace(process.env[SPAWN_TRACE_ENV]);
     if (
@@ -479,10 +485,6 @@ export default function activityTrace(pi: ExtensionAPI): void {
       inherited = bootstrap.inherited;
       remote = bootstrap.carrier;
       firstChildActivity = event.reason === "startup";
-    }
-    if (!subscribed) {
-      spawnChannel.subscribe(onSpawn);
-      subscribed = true;
     }
   });
   pi.on("session_shutdown", async () => {
@@ -2126,6 +2128,67 @@ session.dispose();
       true,
     );
     expect(f.session.getLastAssistantText()).toBe("x".repeat(5000));
+    expect(f.errors).toEqual([]);
+  });
+
+  it("shuts down past a tool that never settles and records nothing afterwards", async () => {
+    let started!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let release!: () => void;
+    const hung = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const f = await fixture({
+      extra: (pi) => {
+        tool(pi, "hangs", async () => {
+          started();
+          await hung;
+          return ok();
+        });
+      },
+    });
+    f.session.setActiveToolsByName(["hangs"]);
+    f.faux.setResponses([fauxAssistantMessage("initial")]);
+    await f.session.prompt("initial fixture");
+    f.faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("hangs", {}, { id: "hung" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("done"),
+    ]);
+    const prompt = f.session.prompt("hung fixture");
+    await ready;
+    // The tool ignores every signal: only the observer's own bookkeeping may bound this.
+    const shutdown = f.session.extensionRunner.emit({
+      type: "session_shutdown",
+      reason: "quit",
+    });
+    expect(
+      await Promise.race([
+        shutdown.then(() => "settled"),
+        pause(1000).then(() => "stalled"),
+      ]),
+    ).toBe("settled");
+    const before = await f.journal();
+    expect(
+      before.spans
+        .filter((span) => span.traceId === before.spans.at(-1)!.traceId)
+        .map((span) => `${String(span.operation)}:${String(span.outcome)}`)
+        .sort(byText),
+    ).toEqual(
+      [
+        "activity:interrupted",
+        "generation:ok",
+        "run:interrupted",
+        "tool:interrupted",
+        "turn:interrupted",
+      ].sort(byText),
+    );
+    release();
+    await prompt;
+    expect((await f.journal()).spans).toEqual(before.spans);
     expect(f.errors).toEqual([]);
   });
 }
