@@ -116,7 +116,9 @@ const ACTIVITY_SCHEMA = defineTelemetrySchema({
             "interrupted",
           ],
         },
-        toolName: text("Bounded tool identifier"),
+        toolName: text(
+          "Tool name, or sha256:<16 hex> of a name outside the diagnostic alphabet",
+        ),
         toolCallId: text("Native tool invocation identity"),
         parentToolCallId: text("Native nested invocation owner"),
         childSessionId: text(
@@ -217,6 +219,12 @@ const number = (value: number) =>
     ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, value))
     : 0;
 const identifier = (value: unknown) => diagnosticId(value) ?? "unavailable";
+/** A name outside the diagnostic alphabet keeps a stable identity without copying its text. */
+export const toolIdentifier = (value: unknown): string =>
+  diagnosticId(value) ??
+  (typeof value === "string" && value.length > 0 && value.length <= 1024
+    ? `sha256:${createHash("sha256").update(value).digest("hex").slice(0, 16)}`
+    : "unavailable");
 const nodeId = createHash("sha256")
   .update(hostname())
   .digest("hex")
@@ -572,7 +580,7 @@ export default function activityTrace(pi: ExtensionAPI): void {
       ? tools.get(event.parentToolCallId)
       : turn;
     if (!call || !parent) return;
-    const name = identifier(event.toolName);
+    const name = toolIdentifier(event.toolName);
     const span = open("tool", parent, `execute tool ${name}`);
     if (!span) return;
     Object.assign(span.attributes, {
@@ -2223,6 +2231,46 @@ session.dispose();
     release();
     await prompt;
     expect((await f.journal()).spans).toEqual(before.spans);
+    expect(f.errors).toEqual([]);
+  });
+  it("keeps a bounded identity for tool names outside the diagnostic alphabet", async () => {
+    const odd = "PRIVATE name ✓";
+    const f = await fixture({
+      extra: (pi) => {
+        tool(pi, odd, async () => ok());
+      },
+    });
+    f.session.setActiveToolsByName([odd]);
+    f.faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall(odd, {}, { id: "odd" }),
+          fauxToolCall("x".repeat(200), {}, { id: "long" }),
+          fauxToolCall("y".repeat(2000), {}, { id: "huge" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("done"),
+    ]);
+    await f.session.prompt("odd names fixture");
+    const { spans } = await f.journal();
+    const names = Object.fromEntries(
+      spans
+        .filter((span) => span.operation === "tool")
+        .map((span) => [span.attributes.toolCallId, span.attributes]),
+    );
+    expect(names.odd.toolName).toBe(toolIdentifier(odd));
+    expect(names.odd.toolName).toMatch(/^sha256:[a-f0-9]{16}$/);
+    expect(names.odd.step).toBe(`execute tool ${toolIdentifier(odd)}`);
+    expect(names.odd.outcome).toBe("ok");
+    expect(names.long.toolName).toMatch(/^sha256:[a-f0-9]{16}$/);
+    expect(names.long.toolName).not.toBe(names.odd.toolName);
+    expect(names.huge.toolName).toBe("unavailable");
+    // The fallback stays inside the spawn carrier's alphabet.
+    expect(diagnosticId(names.odd.toolName)).toBe(names.odd.toolName);
+    expect(toolIdentifier("")).toBe("unavailable");
+    expect(toolIdentifier({ name: odd })).toBe("unavailable");
+    expect(JSON.stringify(spans)).not.toMatch(/PRIVATE|✓|xxxx/);
     expect(f.errors).toEqual([]);
   });
 }
