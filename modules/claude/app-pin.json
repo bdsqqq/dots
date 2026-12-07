@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
   "app": "claude",
-  "version": "2.1.336",
+  "version": "2.1.337",
   "builds": {
     "darwin-arm64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.336/darwin-arm64/claude",
-      "sha256": "5ff7d132ea6b4c7bed79e6d51d617585a7e3dd24b69bec55904fbed685e47772"
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/darwin-arm64/claude",
+      "sha256": "75b51a9f6ec341865954479a8ea2096e4831222816712b51bb32ace1ee45657f"
     },
     "linux-x64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.336/linux-x64/claude",
-      "sha256": "5d3404165dbce2799e52375361a3704151c927cdb1c7d2b42ec7847aa21f26da"
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/linux-x64/claude",
+      "sha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282"
     },
     "linux-arm64": {
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.336/linux-arm64/claude",
-      "sha256": "5b207a0c4799f8bc968e43015ea783449df6467bd5b4e44b565d199afaad1267"
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.337/linux-arm64/claude",
+      "sha256": "1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca"
     }
   }
 }
