@@ -167,6 +167,11 @@ const ACTIVITY_SCHEMA = defineTelemetrySchema({
         },
         tokensBefore: count("SDK pre-compaction token estimate"),
         kind: text("SDK combined UI wait kind"),
+        agentAborted: {
+          type: "boolean",
+          description:
+            "Agent signal was aborted when the tool ended; not proof that the tool stopped early",
+        },
         spansDropped: count("Admission losses for this activity"),
         sinkFailures: count(
           "Failed native appends in this activity before root completion",
@@ -590,11 +595,10 @@ export default function activityTrace(pi: ExtensionAPI): void {
     Object.assign(span.attributes, outputShape(event.result));
     if (event.durationMs !== undefined)
       span.attributes.executeDurationMs = number(event.durationMs);
-    const result = ctx.signal?.aborted
-      ? "cancelled"
-      : event.isError
-        ? "error"
-        : "ok";
+    // The SDK's finalized result decides success; an abort only explains a failure.
+    const aborted = ctx.signal?.aborted === true;
+    if (aborted) span.attributes.agentAborted = true;
+    const result = !event.isError ? "ok" : aborted ? "cancelled" : "error";
     span.attributes.failureCategory =
       result === "cancelled"
         ? "cancelled"
@@ -1291,6 +1295,17 @@ for await (const line of lines) {
       extra: (pi) => {
         tool(pi, "waits", async (_id, _args, signal) => {
           started();
+          await new Promise<void>((_resolve, reject) =>
+            signal?.addEventListener(
+              "abort",
+              () => reject(new Error("PRIVATE_ABORT")),
+              { once: true },
+            ),
+          );
+          return ok();
+        });
+        // Finishes its work despite the abort: the SDK persists a successful result.
+        tool(pi, "finishes", async (_id, _args, signal) => {
           await new Promise<void>((resolve) =>
             signal?.addEventListener("abort", () => resolve(), { once: true }),
           );
@@ -1298,7 +1313,7 @@ for await (const line of lines) {
         });
       },
     });
-    f.session.setActiveToolsByName(["waits"]);
+    f.session.setActiveToolsByName(["waits", "finishes"]);
     f.faux.setResponses([
       fauxAssistantMessage([
         { type: "thinking", thinking: "PRIVATE_THINKING" },
@@ -1307,23 +1322,42 @@ for await (const line of lines) {
     ]);
     await f.session.prompt("thinking fixture");
     f.faux.setResponses([
-      fauxAssistantMessage(fauxToolCall("waits", {}), {
-        stopReason: "toolUse",
-      }),
+      fauxAssistantMessage(
+        [
+          fauxToolCall("waits", {}, { id: "waits" }),
+          fauxToolCall("finishes", {}, { id: "finishes" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
     ]);
     const prompt = f.session.prompt("cancel tool fixture");
     await ready;
     await f.session.abort();
     await prompt;
-    const { spans } = await f.journal();
+    const { spans, entries } = await f.journal();
     const generation = spans.find((span) => span.operation === "generation")!;
     expect(generation.attributes.firstOutputKind).toBe("thinking");
     expect(generation.attributes.firstOutputMs).toBeLessThanOrEqual(
       generation.durationMs,
     );
-    expect(spans.find((span) => span.operation === "tool")?.outcome).toBe(
-      "cancelled",
-    );
+    expect(
+      spans
+        .filter((span) => span.operation === "tool")
+        .map((span) => [
+          span.attributes.toolCallId,
+          span.outcome,
+          span.attributes.failureCategory,
+          span.attributes.agentAborted,
+          // The span must agree with the tool result the SDK persisted.
+          entries.find(
+            (entry) => entry.message?.toolCallId === span.attributes.toolCallId,
+          )?.message.isError,
+        ])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    ).toEqual([
+      ["finishes", "ok", "none", true, false],
+      ["waits", "cancelled", "cancelled", true, true],
+    ]);
     expect(JSON.stringify(spans)).not.toContain("PRIVATE_");
     expect(f.errors).toEqual([]);
   });
