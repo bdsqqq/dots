@@ -1679,6 +1679,59 @@ if (import.meta.vitest) {
       });
     });
 
+    it("never forwards a stale trace bootstrap to a child", async () => {
+      const cwd = makeTmpDir();
+      const seen = path.join(cwd, "seen-bootstrap");
+      // The child reports exactly what reached its environment.
+      process.env.PI_BIN = makeFakePi(
+        `printf '%s' "\${${SPAWN_TRACE_ENV}-unset}" > ${JSON.stringify(seen)}`,
+      );
+      const stale = JSON.stringify({
+        version: 1,
+        targetSessionId: "someone-else",
+        carrier: { opaque: "stale" },
+        inherited: {},
+      });
+      const original = process.env[SPAWN_TRACE_ENV];
+      process.env[SPAWN_TRACE_ENV] = stale;
+      const owner = { sessionId: "parent-session", toolCallId: "call-1" };
+      const { channel } = await import("node:diagnostics_channel");
+      const { parseSpawnTrace, SPAWN_TRACE_CHANNEL } = await import("./trace");
+      const answer = (raw: unknown) => {
+        const request = raw as { childSessionId: string; bootstrap?: string };
+        request.bootstrap = JSON.stringify({
+          version: 1,
+          targetSessionId: request.childSessionId,
+          carrier: { opaque: "fresh" },
+          inherited: {},
+        });
+      };
+      try {
+        const spawned = async (config: Partial<PiSpawnConfig>) => {
+          const result = await piSpawn({ cwd, task: "test", ...config });
+          expect(result.exitCode).toBe(0);
+          return fs.readFileSync(seen, "utf8");
+        };
+        // Inherited from this process, with and without an unobserved owner.
+        expect(await spawned({})).toBe("unset");
+        expect(await spawned({ owner })).toBe("unset");
+        expect(await spawned({ session: { persist: false } })).toBe("unset");
+        // Supplied by a caller that copied its own environment.
+        expect(
+          await spawned({ owner, env: { [SPAWN_TRACE_ENV]: stale } }),
+        ).toBe("unset");
+        // An observed owner replaces it; nothing of the stale value survives.
+        channel(SPAWN_TRACE_CHANNEL).subscribe(answer);
+        const fresh = parseSpawnTrace(await spawned({ owner }));
+        expect(fresh?.carrier).toEqual({ opaque: "fresh" });
+        expect(fresh?.targetSessionId).not.toBe("someone-else");
+      } finally {
+        channel(SPAWN_TRACE_CHANNEL).unsubscribe(answer);
+        if (original === undefined) delete process.env[SPAWN_TRACE_ENV];
+        else process.env[SPAWN_TRACE_ENV] = original;
+      }
+    });
+
     it("records successful process lifecycle and inferred ownership", async () => {
       const cwd = makeTmpDir();
       const parentSession = path.join(cwd, "parent.jsonl");
