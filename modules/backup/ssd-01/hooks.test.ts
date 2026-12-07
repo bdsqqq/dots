@@ -51,7 +51,6 @@ test("real local repository admits the runtime password file and rejects wrong p
 function fixture() {
   const kinds = new Map<string, ReturnType<Adapters["kind"]>>([
     [drive.volumeRoot, "directory"], ...drive.paths.map(path => [path, "directory"] as const),
-    [join(drive.volumeRoot, "igor/photos-library-2"), "directory"], [drive.photoExportDb, "file"],
   ]);
   const contents = new Map<string, string>();
   const notifications: string[] = [];
@@ -61,7 +60,8 @@ function fixture() {
   const credentialChecks: string[] = [];
   const writes: string[] = [];
   const removals: string[] = [];
-  let diskInfo: unknown = { VolumeUUID: drive.volumeUuid, MountPoint: drive.volumeRoot, Mounted: true };
+  let diskInfo: unknown = { VolumeUUID: drive.volumeUuid, MountPoint: drive.volumeRoot };
+  let plist: string | undefined;
   let restore = "valid";
   let failCommand = "";
   let repo: unknown = { id: drive.repository.guid };
@@ -77,8 +77,12 @@ function fixture() {
     command(executable, args, input, options) {
       calls.push({ executable, args, input, options });
       if (executable === failCommand) throw new Error("mock command failure");
-      if (executable === "/usr/sbin/diskutil") return "mock-plist";
-      if (executable === "/usr/bin/plutil") { assert.equal(input, "mock-plist"); return JSON.stringify(diskInfo); }
+      if (executable === "/usr/sbin/diskutil") return plist ?? "mock-plist";
+      if (executable === "/usr/bin/plutil") {
+        // A captured plist goes through the real converter, as it does in the hook.
+        if (plist !== undefined) return nativeCommand(executable, args, input);
+        assert.equal(input, "mock-plist"); return JSON.stringify(diskInfo);
+      }
       if (executable === runtime.timeout) {
         if (authFailure) throw new Error(authFailure);
         return repoOutput ?? JSON.stringify(repo);
@@ -101,7 +105,8 @@ function fixture() {
   return { kinds, contents, notifications, diagnostics, calls, writes, removals, run, readable, credentialChecks,
     repository(value: unknown) { repo = value; }, authFailure(message: string) { authFailure = message; },
     repositoryOutput(value: string) { repoOutput = value; },
-    disk(info: unknown) { diskInfo = info; }, restore(mode: string) { restore = mode; },
+    disk(info: unknown) { diskInfo = info; }, plist(contents: string) { plist = contents; },
+    restore(mode: string) { restore = mode; },
     fail(executable: string) { failCommand = executable; } };
 }
 
@@ -125,9 +130,9 @@ test("absence filter rejects known negative error fixtures", () => {
 
 test("wrong UUID, unmounted path, and mount point mismatch fail before writes or remote access", () => {
   for (const info of [
-    { VolumeUUID: "WRONG", MountPoint: drive.volumeRoot, Mounted: true },
-    { VolumeUUID: drive.volumeUuid, MountPoint: "/", Mounted: true },
-    { VolumeUUID: drive.volumeUuid, MountPoint: drive.volumeRoot, Mounted: false },
+    { VolumeUUID: "WRONG", MountPoint: drive.volumeRoot },
+    { VolumeUUID: drive.volumeUuid, MountPoint: "/" },
+    { VolumeUUID: drive.volumeUuid, MountPoint: "" },
     {}, null,
   ]) {
     const f = fixture(); f.disk(info);
@@ -138,13 +143,41 @@ test("wrong UUID, unmounted path, and mount point mismatch fail before writes or
   }
 });
 
-test("missing sources/export database, unsafe symlinks, and diskutil errors fail loudly", () => {
-  for (const path of [...drive.paths, drive.photoExportDb, drive.volumeRoot]) {
+// fixtures/*.plist are unedited `diskutil info -plist` output from macOS 27.3:
+// "mounted" is ssd-01 itself, "unmounted" is the unmounted EFI partition of the same disk.
+test("captured diskutil output: the mounted drive is admitted, unmounted and foreign volumes are not", {
+  skip: process.platform !== "darwin" && "plutil is macOS-only",
+}, () => {
+  const capture = (name: string) => readFileSync(new URL(`./fixtures/diskutil-info-${name}.plist`, import.meta.url), "utf8");
+  const mounted = capture("mounted"), unmounted = capture("unmounted");
+  const admitted = fixture(); admitted.plist(mounted);
+  assert.equal(admitted.run("prepare"), 0, admitted.diagnostics.join("\n"));
+  assert.deepEqual(admitted.writes, [drive.canaryPath]);
+
+  const json = JSON.parse(nativeCommand("/usr/bin/plutil", ["-convert", "json", "-o", "-", "-"], unmounted));
+  assert.equal(json.MountPoint, "", "an unmounted volume reports an empty mount point, not a Mounted flag");
+  for (const rejected of [
+    unmounted,
+    // The drive's own UUID in that unmounted shape, then a foreign volume on its mount point.
+    mounted.replace(`<string>${drive.volumeRoot}</string>`, "<string></string>"),
+    mounted.replace(drive.volumeUuid, json.VolumeUUID),
+  ]) {
+    assert.notEqual(rejected, mounted);
+    const f = fixture(); f.plist(rejected);
+    assert.equal(f.run("prepare"), 1);
+    assert.match(f.diagnostics.join(""), /mount identity does not match/);
+    assert.deepEqual(f.writes, []);
+    assert.ok(f.calls.every(call => call.executable !== runtime.timeout));
+  }
+});
+
+test("missing sources, unsafe symlinks, and diskutil errors fail loudly", () => {
+  for (const path of [...drive.paths, drive.volumeRoot]) {
     const f = fixture(); f.kinds.delete(path);
     assert.equal(f.run("prepare"), 1); assert.deepEqual(f.writes, []);
     assert.ok(f.calls.every(call => call.executable !== runtime.restic));
   }
-  for (const path of [drive.volumeRoot, ...drive.paths, drive.photoExportDb, drive.canaryPath]) {
+  for (const path of [drive.volumeRoot, ...drive.paths, drive.canaryPath]) {
     const f = fixture(); f.kinds.set(path, "symlink");
     assert.equal(f.run("prepare"), 1); assert.deepEqual(f.writes, []);
   }
@@ -189,6 +222,7 @@ test("unchanged/dry-run success does nothing; invalid snapshot fails without res
 test("native JSON parser rejects known bad identity/path fixtures", () => {
   for (const value of [null, {}, { ...drive, volumeUuid: "bad" }, { ...drive, volumeRoot: "/" },
     { ...drive, canaryPath: "/Volumes/ssd-01/../outside" }, { ...drive, canaryPath: "/Volumes/ssd-01/excluded/canary" },
+    { ...drive, canaryPath: "/Volumes/ssd-01/02_temp/.backup-restore-canary" },
     { ...drive, repository: { ...drive.repository, guid: "bad" } }]) {
     assert.throws(() => parseDrive(value));
   }

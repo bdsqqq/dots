@@ -1,14 +1,14 @@
 {
   "apps": {
     "dash": {
-      "connectorDestination": "svc:apps:443",
-      "connectorTrust": "shared",
+      "connectorDestination": null,
+      "connectorTrust": null,
       "service": "svc:apps:443",
       "tailnetAudience": "owner"
     },
     "files": {
-      "connectorDestination": "svc:files:443",
-      "connectorTrust": "files",
+      "connectorDestination": null,
+      "connectorTrust": null,
       "service": "svc:files:443",
       "tailnetAudience": "owner"
     },
@@ -25,8 +25,8 @@
       "tailnetAudience": "owner"
     },
     "money": {
-      "connectorDestination": "svc:money:443",
-      "connectorTrust": "shared",
+      "connectorDestination": null,
+      "connectorTrust": null,
       "service": "svc:money:443",
       "tailnetAudience": "owner"
     },
@@ -37,8 +37,8 @@
       "tailnetAudience": "family"
     },
     "t3": {
-      "connectorDestination": "mbp-m2:8443",
-      "connectorTrust": "t3",
+      "connectorDestination": null,
+      "connectorTrust": null,
       "service": "svc:t3:443",
       "tailnetAudience": "owner"
     }

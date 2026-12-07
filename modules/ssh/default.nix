@@ -1,7 +1,7 @@
 { lib, hostSystem ? null, ... }:
 
 {
-  imports = [ ./client.nix ];
+  imports = [ ./client.nix ./host-keys.nix ];
 }
 // lib.optionalAttrs (lib.hasInfix "linux" hostSystem) {
   services.openssh = {

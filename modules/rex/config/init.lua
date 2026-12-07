@@ -10,3 +10,11 @@ rex.bind("alt+cmd+left", "pane.focus.left")
 rex.bind("alt+cmd+down", "pane.focus.down")
 rex.bind("alt+cmd+up", "pane.focus.up")
 rex.bind("alt+cmd+right", "pane.focus.right")
+
+-- pi reports `pi --session <id>` over OSC 7577 (pi >= 1.7). rex only runs a
+-- reported command a rule trusts; add one rule per flag combination used.
+local function trust_pi(name, ...)
+	rex.set("resume.trust.pi_" .. name, { command = { "pi", ... } })
+end
+
+trust_pi("plain", "--session", rex.match.uuid)

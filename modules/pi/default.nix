@@ -15,6 +15,7 @@ in
   imports = [
     ./packages/extensions/web-search/credential.nix
     ../jev/credential.nix
+    ../claude-code
   ];
   my.parallelWebSearch.credential.required = true;
   my.jev.credential.required = true;
@@ -62,7 +63,7 @@ in
                 pkgs.nodejs_latest
                 pnpm
               ]
-              ++ lib.optionals pkgs.stdenv.isLinux [
+              ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                 pkgs.gcc
                 pkgs.gnumake
               ]

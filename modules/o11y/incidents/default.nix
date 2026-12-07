@@ -2,14 +2,16 @@
 let
   cfg = config.services.axiom-incidents;
   source = "${config.my.paths.commonplace}/01_files/nix/modules/o11y/incidents";
-  allowedMounts = [ "/" "/mnt/storage-01" "/mnt/xfs-vdo" ];
-  mounts = lib.mapAttrs
-    (_: host: builtins.filter (mount: builtins.elem mount allowedMounts) (builtins.attrNames host.config.fileSystems))
-    inputs.self.nixosConfigurations
-    // lib.mapAttrs' (name: _: lib.nameValuePair "${name}.local" [ "/System/Volumes/Data" ]) inputs.self.darwinConfigurations;
+  # darwin hosts report metrics as "<name>.local".
+  disks = lib.mapAttrs (_: host: host.config.my.diskAlerts.resolved) inputs.self.nixosConfigurations
+    // lib.mapAttrs' (name: host: lib.nameValuePair "${name}.local" host.config.my.diskAlerts.resolved) inputs.self.darwinConfigurations;
   runtimeConfig = pkgs.writeText "axiom-incidents.json" (builtins.toJSON {
-    inherit mounts;
+    inherit disks;
+    # the evaluator runs from the live checkout, which can lag this wrapper; an
+    # older evaluator only reads `mounts`. newer ones prefer `disks`.
+    mounts = lib.mapAttrs (_: host: builtins.attrNames host.mounts) disks;
     inherit (cfg) externalExpectations;
+    maintenance = map (lib.filterAttrs (_: value: value != null)) cfg.maintenance;
     rulesPath = "${source}/../monitors.json";
     database = "/var/lib/axiom-incidents/incidents.sqlite";
   });
@@ -25,6 +27,22 @@ in
 {
   options.services.axiom-incidents = {
     enable = lib.mkEnableOption "persistent, measured-recovery host incident notifications";
+    maintenance = lib.mkOption {
+      default = [ ];
+      description = "Pause incident opens and notification delivery for the named hosts without stopping measurement.";
+      type = lib.types.listOf (lib.types.submodule {
+        options = {
+          host = lib.mkOption { type = lib.types.str; };
+          metricsHost = lib.mkOption { type = lib.types.nullOr lib.types.str; default = null; };
+          reason = lib.mkOption { type = lib.types.str; };
+          until = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "Optional UTC ISO timestamp. Null keeps maintenance active until the entry is removed.";
+          };
+        };
+      });
+    };
     externalExpectations = lib.mkOption {
       default = [ ];
       description = "Opt-in readiness and upgrade expectations for explicitly monitored always-on hosts.";

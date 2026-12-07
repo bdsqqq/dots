@@ -9,7 +9,6 @@ export interface Drive {
   volumeRoot: string;
   volumeUuid: string;
   paths: string[];
-  photoExportDb: string;
   canaryPath: string;
   repository: { id: string; uri: string; guid: string; sshTarget: string; sshPort: number };
 }
@@ -36,10 +35,9 @@ export function parseDrive(value: unknown): Drive {
   };
   if (!Array.isArray(value.paths) || value.paths.length !== 2) throw new Error("expected two source paths");
   const paths = value.paths.map((path: unknown) => child(path, "source path"));
-  const photoExportDb = child(value.photoExportDb, "photoExportDb");
   const canaryPath = child(value.canaryPath, "canaryPath");
-  if (![photoExportDb, canaryPath].every(path => paths.some(source => path.startsWith(`${source}/`)))) {
-    throw new Error("database and canary must be included in backup sources");
+  if (!paths.some(source => canaryPath.startsWith(`${source}/`))) {
+    throw new Error("canary must be included in backup sources");
   }
   const volumeUuid = string(value.volumeUuid, "volumeUuid");
   if (!/^[\dA-F]{8}-(?:[\dA-F]{4}-){3}[\dA-F]{12}$/i.test(volumeUuid)) throw new Error("invalid volume UUID");
@@ -50,7 +48,7 @@ export function parseDrive(value: unknown): Drive {
     throw new Error("invalid SSH port");
   }
   return {
-    volumeRoot, volumeUuid, paths, photoExportDb, canaryPath,
+    volumeRoot, volumeUuid, paths, canaryPath,
     repository: {
       id: string(repo.id, "repository id"), uri: string(repo.uri, "repository uri"), guid,
       sshTarget: string(repo.sshTarget, "SSH target"), sshPort: repo.sshPort,
@@ -161,14 +159,14 @@ function prepare(drive: Drive, canary: string, runtime: Runtime, adapters: Adapt
   if (adapters.kind(drive.volumeRoot) !== "directory") throw new Error("SSD mount path is not a directory");
   const plist = adapters.command("/usr/sbin/diskutil", ["info", "-plist", drive.volumeRoot]);
   const info: unknown = JSON.parse(adapters.command("/usr/bin/plutil", ["-convert", "json", "-o", "-", "-"], plist));
-  if (!object(info) || info.VolumeUUID !== drive.volumeUuid || info.MountPoint !== drive.volumeRoot || info.Mounted !== true) {
+  // The plist has no `Mounted` key (that is only a line of the text output).
+  // MountPoint proves the mount: an unmounted volume reports "", and diskutil
+  // fails outright for a path that is not a mount point.
+  if (!object(info) || info.VolumeUUID !== drive.volumeUuid || info.MountPoint !== drive.volumeRoot) {
     throw new Error("SSD mount identity does not match the expected UUID and mount point");
   }
   for (const path of drive.paths) {
     if (adapters.kind(path) !== "directory") throw new Error(`backup source missing or unsafe: ${path}`);
-  }
-  if (adapters.kind(dirname(drive.photoExportDb)) !== "directory" || adapters.kind(drive.photoExportDb) !== "file") {
-    throw new Error(`photo export database missing or unsafe: ${drive.photoExportDb}`);
   }
   const kind = adapters.kind(drive.canaryPath);
   if (kind !== null && kind !== "file") throw new Error("restore canary is not a regular file");

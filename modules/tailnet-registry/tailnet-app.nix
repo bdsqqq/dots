@@ -14,6 +14,7 @@
   };
 
   cloudflare = {
+    closed = true;
     hostname = "dash.igorbedesqui.com";
     audience = "owner";
     connectorTrust = "shared";

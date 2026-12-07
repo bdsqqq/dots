@@ -19,10 +19,13 @@ in
     ../../modules/primary-user.nix
     ../../modules/agent-decoy
     ../../modules/nix
+    ../../modules/lnr
     ../../modules/nix/nix-ld.nix
+    ../../modules/ssh/host-keys.nix
     ../../modules/tailscale
     ../../modules/tailscale/private-ingress.nix
     ../../modules/rex
+    ../../modules/secrets
     ../../modules/tailnet-registry
     ../../modules/core-cli
     ../../modules/shell
@@ -45,16 +48,20 @@ in
     ../../modules/weather
     ../../modules/remindctl
     ../../modules/node-pnpm
+    ../../modules/app-pins
     ../../modules/mise
     ../../modules/rust
     ../../modules/go
     ../../modules/fairy-name
     ../../modules/pi
+    ../../modules/t3-code
     ../../modules/t3-code/server.nix
   ];
 
   nixpkgs.hostPlatform = "x86_64-linux";
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: one of its own.
+  my.secrets.recipient = "host_htz_lab";
   my.paths.commonplace = "/home/bdsqqq/commonplace";
   my.t3Code.nativeService.enable = true;
 
@@ -113,14 +120,12 @@ in
         packages = with pkgs; [
           age
           hcloud
-          inputs.lnr.packages.x86_64-linux.default
           lua-language-server
           nil
           nixfmt
           opentofu
           pscale
           sops
-          ssh-to-age
           statix
           stylua
           typescript
@@ -195,4 +200,6 @@ in
     ExecStartPost = [ "${pkgs.systemd}/bin/systemctl restart home-manager-bdsqqq.service" ];
   };
   system.stateVersion = "26.11";
+
+  my.appPins.apps = [ "claude" "codex" ];
 }

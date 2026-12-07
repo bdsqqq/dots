@@ -15,10 +15,14 @@ in
     ../../modules/primary-user.nix
     ../../modules/agent-decoy
     ../../modules/nix
+    ../../modules/lnr
     ../../modules/nix/nix-ld.nix
     ../../modules/ssh
     ../../modules/ssh/authorized-keys.nix
     ../../modules/tailscale
+    ../../modules/tailnet-registry
+    ../../modules/t3-code
+    ../../modules/app-pins
     ../../modules/secrets
     ../../modules/fonts
     ../../modules/homebrew
@@ -26,6 +30,7 @@ in
     ../../modules/depot
     ../../modules/homebrew/best-effort.nix
     ../../modules/macos-defaults
+    ../../modules/macos-shortcuts
     ../../modules/sleepless
     ../../modules/kanata
     ../../modules/dji-mic
@@ -51,6 +56,7 @@ in
     ../../modules/weather
     ../../modules/remindctl
     ../../modules/agent-desktop
+    ../../modules/browse
     ../../modules/node-pnpm
     ../../modules/mise
     ../../modules/syncthing
@@ -84,6 +90,8 @@ in
   users.users.bdsqqq.home = "/Users/bdsqqq";
   system.primaryUser = "bdsqqq";
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: it holds the owner's ssh key.
+  my.secrets.recipient = "user_bdsqqq";
   my.cliProxyApi = {
     hub = {
       enable = true;
@@ -97,6 +105,14 @@ in
     wifiServiceName = "iPad";
   };
   my.kanata.tcpPort = 5829;
+  # self-updating apps record their own updates into tracked pins.
+  my.appPins.apps = [ "rex" "helium" "obs" "t3-code" "tailscale" "claude" "codex" ];
+  # Helium ships with Sparkle checks off; update it like the other pinned apps.
+  system.defaults.CustomUserPreferences."net.imput.helium" = {
+    SUEnableAutomaticChecks = true;
+    SUAutomaticallyUpdate = true;
+  };
+
   my.heliumRemotes = {
     enable = true;
     tabsExtension.enable = true;
@@ -137,7 +153,6 @@ in
           exiftool
           sops
           age
-          ssh-to-age
           pscale
           ripgrep
           ast-grep
@@ -164,7 +179,6 @@ in
           ifuse
           rclone
           qpdf
-          inputs.lnr.packages.aarch64-darwin.default
           axiom-cli
           ollama
           lua-language-server

@@ -2,16 +2,16 @@
   "schemaVersion": 1,
   "product": "rex",
   "channel": "snapshot",
-  "version": "0.0.1795019727-gde27ab",
-  "commit": "de27ab5d318089d0e7fff41ae256969c6db16dbd",
+  "version": "1.0.1-snapshot.2935",
+  "commit": "fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0",
   "artifacts": {
     "x64": {
-      "url": "https://blob.superlogical.com/download/rex/snapshot/de27ab5d318089d0e7fff41ae256969c6db16dbd/rex-linux-amd64.tar.gz",
-      "sha256": "c7e522317657b60230782c6f411f4b05724fb36b1e54c4ed0be441658bb741f7"
+      "url": "https://blob.superlogical.com/download/rex/snapshot/fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0/rex-linux-amd64.tar.gz",
+      "sha256": "a9d9cf56721767c0d2d707fc4fb6feb3758cd9eb0b9381411bd4a0e77d844fc0"
     },
     "arm64": {
-      "url": "https://blob.superlogical.com/download/rex/snapshot/de27ab5d318089d0e7fff41ae256969c6db16dbd/rex-linux-arm64.tar.gz",
-      "sha256": "807b8b133ddb7327b467c562b37f8f4c451756bb0f9ede2bd28ef9ba6f11e06b"
+      "url": "https://blob.superlogical.com/download/rex/snapshot/fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0/rex-linux-arm64.tar.gz",
+      "sha256": "0b36e8369a26c1559fff9e4074964d4dd4ed2759c35f27ff85cfc183bad6b651"
     }
   }
 }

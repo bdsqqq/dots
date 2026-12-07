@@ -9,6 +9,8 @@
 
 let
   operatorKey = lib.removeSuffix "\n" (builtins.readFile ../../modules/ssh/keys/mbp-m2.pub);
+  checkout = "${config.my.paths.commonplace}/01_files/nix";
+  gitAsUser = "${pkgs.util-linux}/bin/runuser -u bdsqqq -- ${pkgs.git}/bin/git -C ${checkout}";
   initializeVdo = pkgs.writeShellApplication {
     name = "initialize-xfs-vdo";
     runtimeInputs = [
@@ -61,10 +63,13 @@ in
     ../../modules/primary-user.nix
     ../../modules/agent-decoy
     ../../modules/nix
+    ../../modules/lnr
     ../../modules/nix/nix-ld.nix
+    ../../modules/ssh/host-keys.nix
     ../../modules/tailscale
     ../../modules/tailscale/private-ingress.nix
     ../../modules/rex
+    ../../modules/secrets
     ../../modules/tailnet-registry
     ../../modules/core-cli
     ../../modules/shell
@@ -79,36 +84,30 @@ in
     ../../modules/direnv
     ../../modules/tmux
     ../../modules/agents
-    ../../modules/gog
     ../../modules/wacli
     ../../modules/goplaces
-    ../../modules/annas-archive
     ../../modules/openhue
     ../../modules/xurl
     ../../modules/weather
     ../../modules/remindctl
     ../../modules/node-pnpm
+    ../../modules/app-pins
     ../../modules/mise
     ../../modules/rust
     ../../modules/go
     ../../modules/fairy-name
     ../../modules/pi
+    ../../modules/t3-code
     ../../modules/t3-code/server.nix
   ];
 
   nixpkgs.hostPlatform = "x86_64-linux";
 
   my.primaryUser = "bdsqqq";
+  # the name in .sops.yaml of the key this machine decrypts with: one of its own.
+  my.secrets.recipient = "host_htz_xfs_lab";
   my.paths.commonplace = "/home/bdsqqq/commonplace";
   my.t3Code.nativeService.enable = true;
-
-  my.gog = {
-    enable = true;
-    account = "igorbedesqui@gmail.com";
-    client = "amp-gcloud-cli";
-    services = [ "gmail" "calendar" ];
-    keyringBackend = "file";
-  };
 
   sops = {
     age.sshKeyPaths = [ "/etc/ssh/ssh_host_ed25519_key" ];
@@ -128,14 +127,12 @@ in
         packages = with pkgs; [
           age
           hcloud
-          inputs.lnr.packages.x86_64-linux.default
           lua-language-server
           nil
           nixfmt
           opentofu
           pscale
           sops
-          ssh-to-age
           statix
           stylua
           typescript
@@ -235,5 +232,18 @@ in
     initializeVdo
   ];
 
+  # 3.7 GiB and 2 cores: two parallel source builds (otelcol-contrib, wacli) ran
+  # the hourly upgrade out of memory, killing it and t3code with it. one build at
+  # a time is slow but finishes.
+  nix.settings = { max-jobs = 1; cores = 1; };
+
+  # like htz-lab: no syncthing here, so the upgrade moves the checkout that the
+  # live-source modules (app-pins, node-pnpm) read. --ff-only keeps local commits.
+  systemd.services.nixos-upgrade.serviceConfig.ExecStartPre = [
+    "${gitAsUser} fetch origin main"
+    "${gitAsUser} -c merge.autoStash=false merge --ff-only origin/main"
+  ];
   system.stateVersion = "26.11";
+
+  my.appPins.apps = [ "claude" "codex" ];
 }

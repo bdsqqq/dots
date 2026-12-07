@@ -63,13 +63,20 @@ test("role verifier rejects inherited storage and enrollment", () => {
   ]) assert.throws(() => assertIndependent({ ...fixture, ...change }));
 });
 
-test("machine bootstrap has a separate recipient, not a new name for the old identity", () => {
+test("machine bootstrap is encrypted to its own machine, not to the old runner", () => {
   const { machines } = JSON.parse(readFileSync(`${root}/tailscale/machines.json`, "utf8"));
   const fresh = machines["htz-lab"];
   assert.equal(fresh.bootstrapGeneration, 1);
   assert.equal(fresh.tag, "tag:service-host");
-  assert.equal(fresh.ageRecipients.length, 1);
-  assert.ok(!machines["htz-xfs-lab"].ageRecipients.includes(fresh.ageRecipients[0]));
+  // the workflow encrypts each bootstrap key by its file's rule in .sops.yaml.
+  const config = readFileSync(`${root}/.sops.yaml`, "utf8");
+  const rule = (machine: string) => {
+    const at = config.indexOf(`  - path_regex: ^tailscale/secrets/machines/${machine}\\.yaml$\n`);
+    assert.notEqual(at, -1, `${machine} has no rule of its own`);
+    return [...config.slice(at).split("\n  - path_regex:")[0]!.matchAll(/- \*(\w+)/g)].map((m) => m[1]);
+  };
+  assert.deepEqual(rule("htz-lab"), ["user_bdsqqq", "host_htz_lab"]);
+  assert.deepEqual(rule("htz-xfs-lab"), ["user_bdsqqq", "host_htz_xfs_lab"]);
 });
 
 test("native source catch-up fast-forwards but preserves dirty and divergent work", () => {

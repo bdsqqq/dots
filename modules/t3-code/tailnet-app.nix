@@ -14,6 +14,7 @@
   };
 
   cloudflare = {
+    closed = true;
     hostname = "t3.igorbedesqui.com";
     audience = "owner";
     connectorTrust = "t3";

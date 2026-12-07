@@ -27,6 +27,10 @@ let
       app = declaration.value;
       cloudflare = app.cloudflare or null;
       cloudflareOrigin = if cloudflare == null then null else cloudflare.origin or null;
+      # closed: the Cloudflare resources stay declared (the control plane refuses
+      # deletions), but no connector serves the hostname and the tailnet policy
+      # grants it nothing. the app is reachable from the tailnet only.
+      closed = cloudflare != null && (cloudflare.closed or false);
       valid =
         app.schemaVersion == 1
         && builtins.match "[a-z0-9][a-z0-9-]{0,63}" app.id != null
@@ -61,7 +65,9 @@ let
         title
         ;
       inherit (app) tailnet;
-      inherit cloudflare;
+      cloudflare =
+        if cloudflare == null then null
+        else removeAttrs cloudflare [ "closed" ] // { inherit closed; };
       source = declaration.source;
     };
   catalog = lib.foldl'
@@ -86,7 +92,11 @@ in
 {
   inherit catalog connectorTags;
 
-  cloudflareApps = lib.filterAttrs (_: app: app.cloudflare != null) catalog;
+  # the control plane's input keeps closed apps and never sees the flag, so
+  # closing an app plans no Cloudflare change.
+  cloudflareApps = lib.mapAttrs
+    (_: app: app // { cloudflare = removeAttrs app.cloudflare [ "closed" ]; })
+    (lib.filterAttrs (_: app: app.cloudflare != null) catalog);
 
   tailscaleServices = {
     "svc:apps" = {
@@ -103,15 +113,16 @@ in
   capabilities = lib.mapAttrs
     (_: app:
       let
+        connected = app.cloudflare != null && !app.cloudflare.closed;
         cloudflareOrigin =
           if app.cloudflare == null then null else app.cloudflare.origin or null;
       in
       {
         service = "svc:${app.tailnet.service.name}:${toString app.tailnet.service.port}";
         tailnetAudience = app.tailnet.audience;
-        connectorTrust = if app.cloudflare == null then null else app.cloudflare.connectorTrust;
+        connectorTrust = if connected then app.cloudflare.connectorTrust else null;
         connectorDestination =
-          if app.cloudflare == null then null
+          if !connected then null
           else if cloudflareOrigin == null then
             "svc:${app.tailnet.service.name}:${toString app.tailnet.service.port}"
           else
