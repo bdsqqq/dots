@@ -520,9 +520,9 @@ export default function activityTrace(pi: ExtensionAPI): void {
     spawnChannel.unsubscribe(onSpawn);
     subscribed = false;
   });
+  // Navigation alone records nothing, so it does not use up the first child activity.
   pi.on("session_tree", () => {
     reset();
-    firstChildActivity = false;
   });
   pi.on("before_agent_start", (_event, ctx) => {
     activity(ctx);
@@ -2448,6 +2448,72 @@ session.dispose();
         expect(
           spans.some((parent) => parent.spanId === span.parentSpanId),
         ).toBe(true);
+    expect(f.errors).toEqual([]);
+  });
+  it("parents only the first child activity on the caller and links later ones across navigation", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-trace-inherit-"));
+    cleanup.push(() => rm(dir, { recursive: true, force: true }));
+    const manager = sdk.SessionManager.create(dir, dir);
+    vi.stubEnv(
+      SPAWN_TRACE_ENV,
+      JSON.stringify({
+        version: 1,
+        targetSessionId: manager.getSessionId(),
+        carrier: {
+          "pi-memory-scope": "caller-scope",
+          "pi-memory-span": "7",
+          "pi-memory-trace": "caller-scope:1",
+        },
+        inherited: { workflowId: "caller-workflow", parentToolName: "child" },
+      }),
+    );
+    const f = await fixture({ manager });
+    // Navigation before any activity must not spend the execution parent.
+    await f.session.extensionRunner.emit({
+      type: "session_tree",
+      newLeafId: null,
+      oldLeafId: null,
+    });
+    f.faux.setResponses([fauxAssistantMessage("one")]);
+    await f.session.prompt("first");
+    const user = (await f.journal()).entries.find(
+      (entry) => entry.type === "message" && entry.message.role === "user",
+    );
+    await f.session.navigateTree(user.id, { summarize: false });
+    f.faux.setResponses([
+      fauxAssistantMessage("two"),
+      fauxAssistantMessage("three"),
+    ]);
+    await f.session.prompt("second");
+    await f.session.prompt("third");
+    const { spans } = await f.journal();
+    expect(
+      spans
+        .filter((span) => span.operation === "activity")
+        .map((span) => ({
+          parent: span.parentSpanId,
+          inTrace: span.traceId === "caller-scope:1",
+          links: span.links,
+        })),
+    ).toEqual([
+      { parent: "caller-scope:7", inTrace: true, links: [] },
+      ...[2, 3].map(() => ({
+        parent: undefined,
+        inTrace: false,
+        links: [
+          {
+            traceId: "caller-scope:1",
+            spanId: "caller-scope:7",
+            attributes: {},
+          },
+        ],
+      })),
+    ]);
+    for (const span of spans)
+      expect(span.attributes).toMatchObject({
+        workflowId: "caller-workflow",
+        parentToolName: "child",
+      });
     expect(f.errors).toEqual([]);
   });
 }
