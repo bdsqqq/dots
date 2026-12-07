@@ -2516,4 +2516,134 @@ session.dispose();
       });
     expect(f.errors).toEqual([]);
   });
+  it("links and renders a real pi CLI child under the tool that spawned it", async () => {
+    const { piSpawn } = await import("../../core/pi-spawn/index");
+    let childFile = "";
+    const f = await fixture({
+      extra: (pi) => {
+        tool(pi, "child", async (toolCallId, _args, signal, _update, ctx) => {
+          const result = await piSpawn({
+            cwd: ctx.cwd,
+            task: "PRIVATE_CHILD_PROMPT",
+            signal,
+            owner: {
+              sessionId: ctx.sessionManager.getSessionId(),
+              toolCallId,
+            },
+            session: { parentSession: ctx.sessionManager.getSessionFile() },
+            env: {
+              // No account, config or network state may reach the real CLI.
+              ...Object.fromEntries(
+                Object.keys(process.env).map((key) => [key, undefined]),
+              ),
+              PATH: process.env.PATH,
+              HOME: ctx.cwd,
+              XDG_CONFIG_HOME: ctx.cwd,
+              XDG_DATA_HOME: ctx.cwd,
+              PI_CODING_AGENT_DIR: ctx.cwd,
+              PI_CODING_AGENT_SESSION_DIR: join(ctx.cwd, "children"),
+              PI_OFFLINE: "1",
+            },
+            timeoutMs: 12000,
+          });
+          childFile = result.session?.sessionFile ?? "";
+          if (result.exitCode !== 0) throw new Error(result.stderr);
+          return ok();
+        });
+      },
+    });
+    const aiUrl = new URL(
+      "../../../node_modules/@earendil-works/pi-ai/dist/index.js",
+      import.meta.url,
+    ).href;
+    const provider = join(f.root, "faux-provider.ts");
+    await writeFile(
+      provider,
+      `import { fauxProvider, fauxAssistantMessage, fauxToolCall } from ${JSON.stringify(aiUrl)};
+export default function (pi: any) {
+  const faux = fauxProvider({ provider: "fixture", models: [{ id: "model" }] });
+  faux.setResponses([fauxAssistantMessage(fauxToolCall("leaf", {}, { id: "leaf-call" }), { stopReason: "toolUse" }), fauxAssistantMessage("PRIVATE_CHILD_RESPONSE")]);
+  pi.registerProvider(faux.provider);
+  pi.registerTool({ name: "leaf", label: "leaf", description: "fixture", parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [{ type: "text", text: "PRIVATE_CHILD_RESULT" }], details: undefined }) });
+}
+`,
+    );
+    const executable = join(f.root, "pi");
+    await writeFile(
+      executable,
+      `#!/bin/sh
+exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(sdk.getPackageDir(), "dist/cli.js"))} --offline --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --no-context-files -e ${JSON.stringify(provider)} -e ${JSON.stringify(fileURLToPath(import.meta.url))} --model fixture/model "$@"
+`,
+    );
+    await chmod(executable, 0o700);
+    vi.stubEnv("PI_BIN", executable);
+    f.session.setActiveToolsByName(["child"]);
+    f.faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("child", {}, { id: "cli-owner" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("done"),
+    ]);
+    await f.session.prompt("cli child fixture");
+    const stored = (file: string) =>
+      readFile(file, "utf8").then((text) =>
+        text
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+          .filter((entry) => entry.customType === TRACE_ENTRY)
+          .map((entry) => entry.data as StoredSpan),
+      );
+    const parents = await stored(f.manager.getSessionFile()!);
+    const owner = parents.find(
+      (span) => span.attributes.toolCallId === "cli-owner",
+    )!;
+    expect(
+      owner.attributes.outcome,
+      JSON.stringify(
+        f.session.messages.filter((message) => message.role === "toolResult"),
+      ),
+    ).toBe("ok");
+    const children = await stored(childFile);
+    expect(
+      children.map((span) => String(span.attributes.operation)).sort(byText),
+    ).toEqual(
+      [
+        "activity",
+        "generation",
+        "generation",
+        "run",
+        "tool",
+        "turn",
+        "turn",
+      ].sort(byText),
+    );
+    const childRoot = children.find(
+      (span) => span.attributes.operation === "activity",
+    )!;
+    expect(childRoot.parentId).toBe(owner.id);
+    expect(owner.attributes.childSessionId).toBe(
+      childRoot.attributes.sessionId,
+    );
+    for (const span of children) {
+      expect(span.traceId).toBe(owner.traceId);
+      expect(span.attributes.outcome).toBe("ok");
+      expect(span.attributes.parentToolName).toBe("child");
+      expect(span.attributes.processId).not.toBe(process.pid);
+    }
+    const { renderTrace } = await import("@earendil-works/pi-telemetry/render");
+    const lines = renderTrace([...parents, ...children]).split("\n");
+    const depth = (step: string) =>
+      lines.find((line) => line.includes(`step="${step}"`))!.search(/\S/);
+    // One tree: the child's work renders beneath the parent's tool, not as a second root.
+    expect(lines.filter((line) => !line.startsWith(" "))).toHaveLength(1);
+    expect(depth("execute tool leaf")).toBeGreaterThan(
+      depth("execute tool child"),
+    );
+    expect(JSON.stringify(children)).not.toMatch(
+      /PRIVATE_|sessionFile|\/Users\/|\/private\//,
+    );
+    expect(f.errors).toEqual([]);
+  });
 }
