@@ -2815,7 +2815,7 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(sdk.getPackageDir
   it.each(variants)(
     "keeps %s threshold compaction inside the running activity while a nested tool is in flight",
     async (variant) => {
-      const { f, call, settled } = await compacting(variant, 600);
+      const { f, call, settled } = await compacting(variant, 1000);
       f.faux.setResponses([
         call,
         fauxAssistantMessage("summary"),
@@ -2886,7 +2886,7 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(sdk.getPackageDir
   it.each(variants)(
     "closes a cancelled %s automatic compaction with its activity",
     async (variant) => {
-      const { f, call, settled } = await compacting(variant, 600);
+      const { f, call, settled } = await compacting(variant, 1000);
       let started!: () => void;
       const ready = new Promise<void>((resolve) => {
         started = resolve;
@@ -2922,14 +2922,38 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(sdk.getPackageDir
       expect(lingering).toHaveLength(1);
     },
   );
-  it.each(variants)(
-    "records %s compaction before a run as its own root after the interrupted tool",
-    async (variant) => {
-      const { f, call, settled } = await compacting(variant, 600);
+  // The SDK names a pre-run compaction by the last response's own prompt usage: "overflow"
+  // when that alone exceeds the window, "threshold" when only the grown context does. The
+  // faux provider derives usage from the prompt text, system prompt included, so each
+  // window sits far from both sizes instead of between them.
+  it.each(
+    variants.flatMap((variant) => [
+      { variant, window: 300, reason: "overflow" },
+      { variant, window: 1200, reason: "threshold" },
+    ]),
+  )(
+    "records $variant $reason compaction before a run as its own root after the interrupted tool",
+    async ({ variant, window, reason }) => {
+      const { f, call, settled } = await compacting(variant, window);
       // Off for the first run, so the oversized context is only noticed by the next prompt.
       f.session.setAutoCompactionEnabled(false);
       f.faux.setResponses([call, fauxAssistantMessage("one")]);
       await f.session.prompt("first");
+      const last = [...f.session.messages]
+        .reverse()
+        .find((message) => message.role === "assistant");
+      const prompted =
+        last?.role === "assistant"
+          ? last.usage.input + last.usage.cacheRead
+          : Number.NaN;
+      // At least a factor of 1.5 from the boundary either way.
+      if (reason === "overflow") expect(prompted).toBeGreaterThan(window * 1.5);
+      else {
+        expect(prompted * 1.5).toBeLessThan(window);
+        expect(
+          last?.role === "assistant" ? last.usage.totalTokens : 0,
+        ).toBeGreaterThan(window * 1.5);
+      }
       f.session.setAutoCompactionEnabled(true);
       f.faux.setResponses([
         fauxAssistantMessage("summary"),
@@ -2941,9 +2965,8 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(sdk.getPackageDir
       const [compact] = only("compaction");
       expect(only("activity")).toHaveLength(2);
       expect(only("compaction")).toHaveLength(1);
-      // A completed response larger than the window is the SDK's silent overflow: no retry.
       expect(compact!.attributes).toMatchObject({
-        reason: "overflow",
+        reason,
         willRetry: false,
         outcome: "ok",
       });
