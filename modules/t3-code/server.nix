@@ -79,6 +79,15 @@ in
                 ]}"
                 EnvironmentFile=${config.sops.templates.t3-code-environment.path}
               '';
+              # Own drop-in: nix.conf must stay free of Exec* lines (native-service-check).
+              # Adds the pi provider only when absent, before T3 starts. "-" keeps a
+              # seed failure from blocking T3. Named to sort after storage.conf so
+              # the storage check runs first. Runs from the live checkout. Applies at
+              # the next unit start; the T3 updater's in-place restart skips it.
+              ".config/systemd/user/t3code.service.d/zz-seed-pi-provider.conf".text = ''
+                [Service]
+                ExecStartPre=-${pkgs.nodejs_latest}/bin/node ${config.my.paths.commonplace}/01_files/nix/modules/t3-code/seed-pi-provider.ts
+              '';
             };
 
           systemd.services.t3-code = lib.mkIf (!nativeService) {
