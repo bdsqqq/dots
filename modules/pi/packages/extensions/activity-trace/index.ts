@@ -756,6 +756,8 @@ if (import.meta.vitest) {
     codemode?: boolean;
     first?: (pi: ExtensionAPI) => void;
     mcp?: boolean;
+    /** Enables automatic compaction against a context window of this many tokens. */
+    window?: number;
     extra?: (pi: ExtensionAPI) => void;
   };
   function project(span: StoredSpan) {
@@ -776,7 +778,12 @@ if (import.meta.vitest) {
     const root = await mkdtemp(join(tmpdir(), "pi-trace-"));
     cleanup.push(() => rm(root, { recursive: true, force: true }));
     const manager = options.manager ?? sdk.SessionManager.create(root, root);
-    const faux = fauxProvider({ tokenSize: { min: 1, max: 1 } });
+    const faux = fauxProvider({
+      tokenSize: { min: 1, max: 1 },
+      ...(options.window
+        ? { models: [{ id: "small", contextWindow: options.window }] }
+        : {}),
+    });
     const runtime = await sdk.ModelRuntime.create({
       credentials: new InMemoryCredentialStore(),
       modelsPath: null,
@@ -784,7 +791,11 @@ if (import.meta.vitest) {
     });
     runtime.registerNativeProvider(faux.provider);
     const settingsManager = sdk.SettingsManager.inMemory({
-      compaction: { enabled: false, reserveTokens: 0, keepRecentTokens: 0 },
+      compaction: {
+        enabled: options.window !== undefined,
+        reserveTokens: 0,
+        keepRecentTokens: 0,
+      },
       retry: {
         enabled: options.retry ?? false,
         maxRetries: 1,
@@ -2715,6 +2726,222 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(sdk.getPackageDir
       expect(new Set(tools.map((span) => span.spanId)).size).toBe(3);
       expect(JSON.stringify(spans)).not.toMatch(/PRIVATE|✓|zzzz|wwww/);
       expect(f.errors).toEqual([]);
+    },
+  );
+  /** Automatic compaction runs between turns, so only a detached nested call can still be in flight. */
+  async function compacting(variant: string, window: number) {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const f = await fixture({
+      variant,
+      window,
+      extra: (pi) => {
+        pi.on("session_compact", () => release());
+        pi.on("session_compact_failed", () => release());
+        tool(pi, "lingers", async () => {
+          await held;
+          return ok();
+        });
+        tool(pi, "big", async (_id, _args, _signal, _update, ctx) => {
+          void ctx.executeTool("lingers", {}).catch(() => {});
+          await pause();
+          return {
+            content: [
+              { type: "text" as const, text: "PRIVATE_RESULT ".repeat(400) },
+            ],
+            details: undefined,
+          };
+        });
+      },
+    });
+    f.session.setActiveToolsByName(["big", "lingers"]);
+    const call = fauxAssistantMessage(fauxToolCall("big", {}, { id: "big" }), {
+      stopReason: "toolUse",
+    });
+    async function settled() {
+      await f.session.agent.waitForIdle();
+      release();
+      await pause(30);
+      const { spans } = await f.journal();
+      // Nothing leaks, closes twice or loses its owner.
+      expect(new Set(spans.map((span) => span.spanId)).size).toBe(spans.length);
+      for (const span of spans)
+        if (span.parentSpanId)
+          expect(
+            spans.some((parent) => parent.spanId === span.parentSpanId),
+          ).toBe(true);
+      for (const activity of spans.filter(
+        (span) => span.operation === "activity",
+      ))
+        expect(activity.attributes.spansDropped).toBe(0);
+      expect(JSON.stringify(spans)).not.toContain("PRIVATE_");
+      expect(f.errors).toEqual([]);
+      const only = (operation: string) =>
+        spans.filter((span) => span.operation === operation);
+      return {
+        spans,
+        only,
+        lingering: spans.filter(
+          (span) => span.attributes.toolCallId === "big/1",
+        ),
+        owner: spans.find((span) => span.attributes.toolCallId === "big")!,
+      };
+    }
+    return { f, call, settled };
+  }
+  it.each(variants)(
+    "keeps %s threshold compaction inside the running activity while a nested tool is in flight",
+    async (variant) => {
+      const { f, call, settled } = await compacting(variant, 600);
+      f.faux.setResponses([
+        call,
+        fauxAssistantMessage("summary"),
+        fauxAssistantMessage("done"),
+      ]);
+      await f.session.prompt("threshold fixture");
+      const { spans, only, lingering, owner } = await settled();
+      const [activity] = only("activity");
+      const [compact] = only("compaction");
+      expect(only("activity")).toHaveLength(1);
+      expect(only("compaction")).toHaveLength(1);
+      expect(new Set(spans.map((span) => span.traceId)).size).toBe(1);
+      expect(compact!.attributes).toMatchObject({
+        reason: "threshold",
+        willRetry: false,
+        outcome: "ok",
+      });
+      expect(compact!.parentSpanId).toBe(activity!.spanId);
+      // The run it interrupted between turns carries on as one run.
+      expect(only("run").map((span) => span.outcome)).toEqual(["ok"]);
+      expect(only("turn").map((span) => span.outcome)).toEqual(["ok", "ok"]);
+      expect(lingering).toHaveLength(1);
+      expect(lingering[0]!.outcome).toBe("ok");
+      expect(lingering[0]!.parentSpanId).toBe(owner.spanId);
+      expect(lingering[0]!.startedMs).toBeLessThan(compact!.startedMs);
+      expect(lingering[0]!.endedMs).toBeGreaterThanOrEqual(compact!.endedMs);
+      expect(activity!.outcome).toBe("ok");
+      expect(f.session.getLastAssistantText()).toBe("done");
+    },
+  );
+  it.each(variants)(
+    "keeps %s overflow recovery and its retried run in one activity",
+    async (variant) => {
+      const { f, call, settled } = await compacting(variant, 100_000);
+      f.faux.setResponses([
+        call,
+        fauxAssistantMessage("", {
+          stopReason: "error",
+          errorMessage: "prompt is too long PRIVATE_ERROR",
+        }),
+        fauxAssistantMessage("summary"),
+        fauxAssistantMessage("done"),
+      ]);
+      await f.session.prompt("overflow fixture");
+      const { spans, only, lingering, owner } = await settled();
+      const [activity] = only("activity");
+      const [compact] = only("compaction");
+      expect(only("activity")).toHaveLength(1);
+      expect(new Set(spans.map((span) => span.traceId)).size).toBe(1);
+      expect(compact!.attributes).toMatchObject({
+        reason: "overflow",
+        willRetry: true,
+        outcome: "ok",
+      });
+      expect(compact!.parentSpanId).toBe(activity!.spanId);
+      const runs = only("run");
+      expect(runs.map((span) => span.outcome)).toEqual(["error", "ok"]);
+      // Recovery sits between the failed run and its retry, under neither.
+      expect(compact!.startedMs).toBeGreaterThanOrEqual(runs[0]!.endedMs);
+      expect(runs[1]!.startedMs).toBeGreaterThanOrEqual(compact!.endedMs);
+      expect(lingering).toHaveLength(1);
+      expect(lingering[0]!.outcome).toBe("ok");
+      expect(lingering[0]!.parentSpanId).toBe(owner.spanId);
+      expect(activity!.outcome).toBe("ok");
+      expect(f.session.getLastAssistantText()).toBe("done");
+    },
+  );
+  it.each(variants)(
+    "closes a cancelled %s automatic compaction with its activity",
+    async (variant) => {
+      const { f, call, settled } = await compacting(variant, 600);
+      let started!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      f.faux.setResponses([
+        call,
+        async (_context, options) => {
+          started();
+          await new Promise<void>((resolve) =>
+            options?.signal?.addEventListener("abort", () => resolve(), {
+              once: true,
+            }),
+          );
+          return fauxAssistantMessage("", { stopReason: "aborted" });
+        },
+      ]);
+      const prompt = f.session.prompt("cancelled compaction fixture");
+      await ready;
+      await f.session.abort();
+      await prompt;
+      const { only, lingering } = await settled();
+      const [activity] = only("activity");
+      const [compact] = only("compaction");
+      expect(only("activity")).toHaveLength(1);
+      expect(only("compaction")).toHaveLength(1);
+      expect(compact!.attributes).toMatchObject({
+        reason: "threshold",
+        outcome: "cancelled",
+        failureCategory: "cancelled",
+      });
+      expect(compact!.parentSpanId).toBe(activity!.spanId);
+      expect(activity!.outcome).toBe("cancelled");
+      expect(lingering).toHaveLength(1);
+    },
+  );
+  it.each(variants)(
+    "records %s compaction before a run as its own root after the interrupted tool",
+    async (variant) => {
+      const { f, call, settled } = await compacting(variant, 600);
+      // Off for the first run, so the oversized context is only noticed by the next prompt.
+      f.session.setAutoCompactionEnabled(false);
+      f.faux.setResponses([call, fauxAssistantMessage("one")]);
+      await f.session.prompt("first");
+      f.session.setAutoCompactionEnabled(true);
+      f.faux.setResponses([
+        fauxAssistantMessage("summary"),
+        fauxAssistantMessage("done"),
+      ]);
+      await f.session.prompt("second");
+      const { spans, only, lingering } = await settled();
+      const [first, second] = only("activity");
+      const [compact] = only("compaction");
+      expect(only("activity")).toHaveLength(2);
+      expect(only("compaction")).toHaveLength(1);
+      // A completed response larger than the window is the SDK's silent overflow: no retry.
+      expect(compact!.attributes).toMatchObject({
+        reason: "overflow",
+        willRetry: false,
+        outcome: "ok",
+      });
+      expect(compact!.parentSpanId).toBeUndefined();
+      expect(new Set(spans.map((span) => span.traceId)).size).toBe(3);
+      expect(compact!.startedMs).toBeGreaterThanOrEqual(first!.endedMs);
+      expect(second!.startedMs).toBeGreaterThanOrEqual(compact!.endedMs);
+      // Still running when its activity settled; its late end records nothing further.
+      expect(lingering).toHaveLength(1);
+      expect(lingering[0]!.outcome).toBe("interrupted");
+      expect(lingering[0]!.traceId).toBe(first!.traceId);
+      expect(
+        spans.filter(
+          (span) =>
+            span.traceId === second!.traceId && span.operation === "tool",
+        ),
+      ).toEqual([]);
+      expect(second!.outcome).toBe("ok");
+      expect(f.session.getLastAssistantText()).toBe("done");
     },
   );
 }
