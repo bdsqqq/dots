@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "app": "tailscale",
-  "version": "1.104.7",
-  "build": "101.104.7",
+  "version": "1.106.4",
+  "build": "101.106.4",
   "darwin": {
     "arm64": {
-      "url": "https://pkgs.tailscale.com/stable/Tailscale-1.104.7-macos.zip",
-      "sha256": "9cd2c2345d3035fd8303ba9b9f5318a14800a850f426718e53f070d031419ec7",
+      "url": "https://pkgs.tailscale.com/stable/Tailscale-1.106.4-macos.zip",
+      "sha256": "e6f0e0e1a51732bbc9ecacb37633eb7bf14cf2f5ee3478da5b7a69f1360716a5",
       "format": "zip"
     }
   }
