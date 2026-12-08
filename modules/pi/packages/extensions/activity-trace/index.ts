@@ -18,6 +18,7 @@ import {
   parseSpawnTrace,
   SPAWN_TRACE_ENV,
   SPAWN_TRACE_CHANNEL,
+  spawnTraceBootstrap,
   type SpawnTraceRequest,
   type InheritedActivity,
 } from "../../core/pi-spawn/trace";
@@ -119,8 +120,12 @@ const ACTIVITY_SCHEMA = defineTelemetrySchema({
         toolName: text(
           "Tool name, or sha256:<16 hex> of a name outside the diagnostic alphabet",
         ),
-        toolCallId: text("Native tool invocation identity"),
-        parentToolCallId: text("Native nested invocation owner"),
+        toolCallId: text(
+          "Native tool invocation identity, or sha256:<16 hex> of one outside the diagnostic alphabet",
+        ),
+        parentToolCallId: text(
+          "Native nested invocation owner, in the same form as its toolCallId",
+        ),
         childSessionId: text(
           "Native child session targeted by this observed piSpawn owner",
         ),
@@ -221,7 +226,7 @@ const number = (value: number) =>
     ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, value))
     : 0;
 const identifier = (value: unknown) => diagnosticId(value) ?? "unavailable";
-/** A name outside the diagnostic alphabet keeps a stable identity without copying its text. */
+/** A tool name or call ID outside the diagnostic alphabet keeps a stable identity without copying its text. */
 export const toolIdentifier = (value: unknown): string =>
   diagnosticId(value) ??
   (typeof value === "string" && value.length > 0 && value.length <= 1024
@@ -586,12 +591,12 @@ export default function activityTrace(pi: ExtensionAPI): void {
   });
   pi.on("tool_execution_start", (event, ctx) => {
     bind(ctx);
-    const call = diagnosticId(event.toolCallId);
+    const call = toolIdentifier(event.toolCallId);
     const parent = event.parentToolCallId
       ? tools.get(event.parentToolCallId)
       : turn;
     // One native identity owns one span; a repeated ID is a loss, not a replacement.
-    if (!call || tools.has(call)) {
+    if (call === "unavailable" || tools.has(event.toolCallId)) {
       if (root) recorder.dropped++;
       return;
     }
@@ -603,7 +608,7 @@ export default function activityTrace(pi: ExtensionAPI): void {
       toolName: name,
       invocationKind: event.parentToolCallId ? "nested_tool" : "assistant",
       ...(event.parentToolCallId
-        ? { parentToolCallId: identifier(event.parentToolCallId) }
+        ? { parentToolCallId: toolIdentifier(event.parentToolCallId) }
         : {}),
       ...inputShape(event.args),
     });
@@ -2646,4 +2651,70 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(sdk.getPackageDir
     );
     expect(f.errors).toEqual([]);
   });
+  it.each(variants)(
+    "observes tools whose call IDs are outside the diagnostic alphabet (%s)",
+    async (variant) => {
+      const odd = "PRIVATE id ✓";
+      let carrier: string | undefined;
+      const f = await fixture({
+        variant,
+        extra: (pi) => {
+          tool(pi, "inner", async () => ok());
+          tool(pi, "outer", async (id, _args, _signal, _update, ctx) => {
+            // piSpawn's rendezvous addresses the owner by its native ID.
+            carrier = spawnTraceBootstrap(
+              { sessionId: ctx.sessionManager.getSessionId(), toolCallId: id },
+              "child-session",
+            );
+            return (await ctx.executeTool("inner", {})).result;
+          });
+        },
+      });
+      f.session.setActiveToolsByName(["outer", "inner"]);
+      f.faux.setResponses([
+        fauxAssistantMessage(
+          [
+            fauxToolCall("outer", {}, { id: odd }),
+            fauxToolCall("inner", {}, { id: "z".repeat(200) }),
+            fauxToolCall("inner", {}, { id: "w".repeat(2000) }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("done"),
+      ]);
+      await f.session.prompt("odd call IDs fixture");
+      const { spans } = await f.journal();
+      const tools = spans.filter((span) => span.operation === "tool");
+      const owner = tools.find(
+        (span) => span.attributes.toolCallId === toolIdentifier(odd),
+      )!;
+      const nested = tools.find(
+        (span) => span.attributes.invocationKind === "nested_tool",
+      )!;
+      expect(owner.attributes.toolCallId).toMatch(/^sha256:[a-f0-9]{16}$/);
+      expect(owner.outcome).toBe("ok");
+      expect(owner.attributes.childSessionId).toBe("child-session");
+      expect(parseSpawnTrace(carrier)?.inherited.parentToolName).toBe("outer");
+      expect(nested.parentSpanId).toBe(owner.spanId);
+      expect(nested.attributes.parentToolCallId).toBe(
+        owner.attributes.toolCallId,
+      );
+      expect(nested.attributes.toolCallId).toMatch(/^sha256:[a-f0-9]{16}$/);
+      expect(nested.attributes.toolCallId).not.toBe(
+        owner.attributes.toolCallId,
+      );
+      expect(tools.map((span) => span.attributes.toolCallId)).toContain(
+        toolIdentifier("z".repeat(200)),
+      );
+      // An ID too long to hash cheaply is the only one left unobserved, and it is counted.
+      expect(tools).toHaveLength(3);
+      expect(
+        spans.find((span) => span.operation === "activity")?.attributes
+          .spansDropped,
+      ).toBe(1);
+      expect(new Set(tools.map((span) => span.spanId)).size).toBe(3);
+      expect(JSON.stringify(spans)).not.toMatch(/PRIVATE|✓|zzzz|wwww/);
+      expect(f.errors).toEqual([]);
+    },
+  );
 }
