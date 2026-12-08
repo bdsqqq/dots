@@ -118,11 +118,6 @@ in
   services.hwmon-metrics.enable = true;
   services.axiom-incidents = {
     enable = true;
-    maintenance = [{
-      host = "mmn-m4";
-      metricsHost = "mmn-m4.local";
-      reason = "mini offline by operator request";
-    }];
     externalExpectations = [{
       host = "mmn-m4";
       metricsHost = "mmn-m4.local";
