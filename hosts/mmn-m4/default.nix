@@ -195,6 +195,7 @@ in
               "mbp-m5"
               "htz-relay"
               "lgo-z2e"
+              "kindle"
             ])
             // {
               mbp-m2 = syncthing.devices.mbp-m2 // {
@@ -209,7 +210,7 @@ in
               "lgo-z2e"
             ]
               { label = "commonplace"; };
-            kindle = syncthing.folderFor "kindle" "/Users/bdsqqq" true [ "mbp-m2" ] { };
+            kindle = syncthing.folderFor "kindle" "/Users/bdsqqq" true [ "mbp-m2" "kindle" ] { };
           };
         };
       };
