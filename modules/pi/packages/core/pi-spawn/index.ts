@@ -26,6 +26,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { interpolatePromptVars } from "@bds_pi/interpolate";
+import { SPAWN_TRACE_ENV, spawnTraceBootstrap } from "./trace";
 
 // --- types ---
 
@@ -640,6 +641,14 @@ export async function piSpawn(config: PiSpawnConfig): Promise<PiSpawnResult> {
   };
 
   if (sessionRouting.unsupported) return result;
+
+  // Never accidentally forward this process's bootstrap to an unrelated child.
+  const traceBootstrap = spawnTraceBootstrap(
+    inferredOwner,
+    result.session?.sessionId,
+  );
+  if (traceBootstrap) spawnEnv[SPAWN_TRACE_ENV] = traceBootstrap;
+  else delete spawnEnv[SPAWN_TRACE_ENV];
 
   try {
     if (config.systemPromptBody?.trim()) {
@@ -1668,6 +1677,59 @@ if (import.meta.vitest) {
         exitCode: 23,
         signal: null,
       });
+    });
+
+    it("never forwards a stale trace bootstrap to a child", async () => {
+      const cwd = makeTmpDir();
+      const seen = path.join(cwd, "seen-bootstrap");
+      // The child reports exactly what reached its environment.
+      process.env.PI_BIN = makeFakePi(
+        `printf '%s' "\${${SPAWN_TRACE_ENV}-unset}" > ${JSON.stringify(seen)}`,
+      );
+      const stale = JSON.stringify({
+        version: 1,
+        targetSessionId: "someone-else",
+        carrier: { opaque: "stale" },
+        inherited: {},
+      });
+      const original = process.env[SPAWN_TRACE_ENV];
+      process.env[SPAWN_TRACE_ENV] = stale;
+      const owner = { sessionId: "parent-session", toolCallId: "call-1" };
+      const { channel } = await import("node:diagnostics_channel");
+      const { parseSpawnTrace, SPAWN_TRACE_CHANNEL } = await import("./trace");
+      const answer = (raw: unknown) => {
+        const request = raw as { childSessionId: string; bootstrap?: string };
+        request.bootstrap = JSON.stringify({
+          version: 1,
+          targetSessionId: request.childSessionId,
+          carrier: { opaque: "fresh" },
+          inherited: {},
+        });
+      };
+      try {
+        const spawned = async (config: Partial<PiSpawnConfig>) => {
+          const result = await piSpawn({ cwd, task: "test", ...config });
+          expect(result.exitCode).toBe(0);
+          return fs.readFileSync(seen, "utf8");
+        };
+        // Inherited from this process, with and without an unobserved owner.
+        expect(await spawned({})).toBe("unset");
+        expect(await spawned({ owner })).toBe("unset");
+        expect(await spawned({ session: { persist: false } })).toBe("unset");
+        // Supplied by a caller that copied its own environment.
+        expect(
+          await spawned({ owner, env: { [SPAWN_TRACE_ENV]: stale } }),
+        ).toBe("unset");
+        // An observed owner replaces it; nothing of the stale value survives.
+        channel(SPAWN_TRACE_CHANNEL).subscribe(answer);
+        const fresh = parseSpawnTrace(await spawned({ owner }));
+        expect(fresh?.carrier).toEqual({ opaque: "fresh" });
+        expect(fresh?.targetSessionId).not.toBe("someone-else");
+      } finally {
+        channel(SPAWN_TRACE_CHANNEL).unsubscribe(answer);
+        if (original === undefined) delete process.env[SPAWN_TRACE_ENV];
+        else process.env[SPAWN_TRACE_ENV] = original;
+      }
     });
 
     it("records successful process lifecycle and inferred ownership", async () => {

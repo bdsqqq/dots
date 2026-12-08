@@ -262,6 +262,40 @@ index 819bc9d..b1cd94c 100644
 -//# sourceMappingURL=tool-renderer.js.map
 \ No newline at end of file
 +//# sourceMappingURL=tool-renderer.js.map
+diff --git new/dist/core/session-manager.js work/dist/core/session-manager.js
+--- a/dist/core/session-manager.js
++++ b/dist/core/session-manager.js
+@@ -1,6 +1,6 @@
+ import { getCurrentSystemMessage, uuidv7, } from "@earendil-works/pi-ai";
+ import { randomUUID } from "crypto";
+-import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
++import { appendFileSync, closeSync, createReadStream, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
+ import { readdir, stat } from "fs/promises";
+ import { basename, join, resolve } from "path";
+ import { createInterface } from "readline";
+@@ -810,7 +810,21 @@ export class SessionManager {
+             this.flushed = true;
+         }
+         else {
+-            appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`);
++            const fd = openSync(this.sessionFile, "a");
++            try {
++                const size = fstatSync(fd).size;
++                try {
++                    appendFileSync(fd, `${JSON.stringify(entry)}\n`);
++                }
++                catch (error) {
++                    // A failed write may have appended an incomplete JSONL record.
++                    ftruncateSync(fd, size);
++                    throw error;
++                }
++            }
++            finally {
++                closeSync(fd);
++            }
+         }
+     }
+     _appendEntry(entry) {
 diff --git new/dist/core/tools/edit.js work/dist/core/tools/edit.js
 index 45337c1..00cd713 100644
 --- a/dist/core/tools/edit.js
