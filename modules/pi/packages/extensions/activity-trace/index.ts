@@ -71,7 +71,7 @@ const common = {
   parentObservedModel: text("Caller completed assistant model"),
 };
 const ACTIVITY_SCHEMA = defineTelemetrySchema({
-  version: 2,
+  version: 3,
   spans: {
     "pi.activity.operation": {
       description:
@@ -191,7 +191,7 @@ const ACTIVITY_SCHEMA = defineTelemetrySchema({
 } as const);
 
 const byText = (a: string, b: string) => a.localeCompare(b);
-export const TRACE_ENTRY = "pi.activity-span.v2";
+export const TRACE_ENTRY = "pi.activity-span.v3";
 type EndAttributes = TelemetrySchemaSpanEndAttributes<
   typeof ACTIVITY_SCHEMA,
   "pi.activity.operation"
