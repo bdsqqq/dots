@@ -17,6 +17,13 @@
   },
   "lastChangelogVersion": "1.7.0",
   "defaultModel": "default",
+  "enabledModels": [
+    "claude-code/default",
+    "claude-code/claude-opus-5-5",
+    "claude-code/claude-fable-5-2",
+    "openai-codex/gpt-6.2-sol",
+    "openai-codex/gpt-6.2-astra"
+  ],
   "defaultThinkingLevel": "medium",
   "hideThinkingBlock": true,
   "steeringMode": "all",
