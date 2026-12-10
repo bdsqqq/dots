@@ -2120,6 +2120,27 @@ index 6d5d2e0..f46c9f6 100644
          }
          await flushStdout();
          // dispose() only starts killing a running `!` command, which on Windows loses the race with
+diff --git new/dist/modes/rpc/rpc-mode.js work/dist/modes/rpc/rpc-mode.js
+index 81f9059..fcf28ba 100644
+--- a/dist/modes/rpc/rpc-mode.js
++++ b/dist/modes/rpc/rpc-mode.js
+@@ -399,7 +399,15 @@ export async function runRpcMode(runtimeHost) {
+                 return success(id, "cycle_model", result);
+             }
+             case "get_available_models": {
+-                const models = session.modelRuntime.getAvailableSnapshot();
++                // patch: report only the enabledModels/--models scope when one is configured,
++                // so RPC hosts (t3 code) list the whitelist instead of every authenticated model.
++                const available = session.modelRuntime.getAvailableSnapshot();
++                const scoped = session.scopedModels;
++                // a configured whitelist that matches nothing reports nothing, not the full catalog.
++                const configured = scoped.length > 0 || (session.settingsManager.getEnabledModels()?.length ?? 0) > 0;
++                const models = configured
++                    ? scoped.flatMap((entry) => available.filter((m) => m.provider === entry.model.provider && m.id === entry.model.id))
++                    : available;
+                 return success(id, "get_available_models", { models });
+             }
+             // =================================================================
 diff --git new/package.json work/package.json
 index 3af8e3b..aba2de9 100644
 --- a/package.json
