@@ -78,6 +78,7 @@ in
     ../../modules/go
     ../../modules/fairy-name
     ../../modules/pi
+    ../../modules/rea
     ../../modules/t3-code/native-credentials.nix
     ../../modules/t3-code
     ../../modules/app-pins
