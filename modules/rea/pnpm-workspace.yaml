@@ -2,3 +2,8 @@ allowBuilds:
   # native bindings for instrument-with-frida and friends; the install script
   # fetches a prebuilt binary.
   frida: true
+
+# TEMPORARY: rea-agents@7.1.0 was published 2026-12-09T23:33Z and is younger
+# than the global 48h minimumReleaseAge. drop this after 2026-12-11T23:33Z.
+minimumReleaseAgeExclude:
+  - rea-agents

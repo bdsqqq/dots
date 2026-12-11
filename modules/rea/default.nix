@@ -86,15 +86,19 @@ in
         pkgs.android-tools
       ];
 
+      # a failed install (registry down, release-age policy) must not abort the
+      # rest of home-manager activation; rerun by hand to catch up.
       home.activation.installRea = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-        set -euo pipefail
-        export CI=true
-        export NODE_NO_WARNINGS=1
-        export PATH="${lib.makeBinPath [ nodejs pnpm pkgs.gnumake pkgs.python3 ]}:$PATH"
-        "${pnpm}/bin/pnpm" install \
-          --dir "${reaDir}" \
-          --frozen-lockfile \
-          --reporter=append-only
+        (
+          set -euo pipefail
+          export CI=true
+          export NODE_NO_WARNINGS=1
+          export PATH="${lib.makeBinPath [ nodejs pnpm pkgs.gnumake pkgs.python3 ]}:$PATH"
+          "${pnpm}/bin/pnpm" install \
+            --dir "${reaDir}" \
+            --frozen-lockfile \
+            --reporter=append-only
+        ) || echo "rea: pnpm install failed; run 'pnpm install --dir ${reaDir} --frozen-lockfile' manually" >&2
       '';
     };
 }

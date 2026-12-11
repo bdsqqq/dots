@@ -10,7 +10,7 @@ packet captures and more. This module owns everything REA needs on mbp-m2.
 | file | role |
 |---|---|
 | `package.json` | pins `rea-agents`; also a pi package manifest (extension + skill) |
-| `pnpm-workspace.yaml` | allows frida's install script (prebuilt native binding) |
+| `pnpm-workspace.yaml` | allows frida's install script (prebuilt native binding); temporary release-age exception, see below |
 | `pi.ts` | registers the `rea` MCP server in pi (`rea mcp`) |
 | `default.nix` | `rea` launcher, analysis engines, Hopper cask, `pnpm install` on activation |
 
@@ -51,3 +51,10 @@ rea doctor --provider ghidra --provider jadx --provider kuna
 
 then restart pi. if doctor complains about an engine version, adjust
 `default.nix`.
+
+the global pnpm config refuses releases younger than 48h, and activation
+enforces it. a fresh bump either waits or adds a temporary
+`minimumReleaseAgeExclude` entry in `pnpm-workspace.yaml`; drop it once the
+release is old enough. a failed install only warns, so it never blocks the
+rest of activation. when testing by hand, set `XDG_CONFIG_HOME=~/.config` so
+pnpm reads the same policy activation does.
