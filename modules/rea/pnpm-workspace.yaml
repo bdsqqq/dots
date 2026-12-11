@@ -1,0 +1,4 @@
+allowBuilds:
+  # native bindings for instrument-with-frida and friends; the install script
+  # fetches a prebuilt binary.
+  frida: true
