@@ -7,6 +7,7 @@
 #include <spawn.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -20,10 +21,11 @@ static dispatch_queue_t dictation_queue;
 static dispatch_source_t kanata_drain_timer;
 static int kanata_socket = -1;
 static bool release_pending = true;
-static const char press_message[] =
-    "{\"ActOnFakeKey\":{\"name\":\"dji-dictation\",\"action\":\"Press\"}}";
-static const char release_message[] =
-    "{\"ActOnFakeKey\":{\"name\":\"dji-dictation\",\"action\":\"Release\"}}";
+static const char *hidutil_matching;
+static const char *hidutil_mapping;
+static in_port_t kanata_port;
+static char press_message[256];
+static char release_message[256];
 
 static bool is_f18(CGEventType type, CGEventRef event) {
   if (type != kCGEventKeyDown && type != kCGEventKeyUp)
@@ -59,7 +61,7 @@ static bool connect_kanata(void) {
 
   struct sockaddr_in address = {
       .sin_family = AF_INET,
-      .sin_port = htons(5829),
+      .sin_port = htons(kanata_port),
       .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
   };
   if (connect(kanata_socket, (struct sockaddr *)&address, sizeof(address)) ==
@@ -184,10 +186,9 @@ static void apply_mapping(void) {
       "/usr/bin/hidutil",
       "property",
       "--matching",
-      "{\"VendorID\":11427,\"ProductID\":16401}",
+      (char *)hidutil_matching,
       "--set",
-      "{\"UserKeyMapping\":[{\"HIDKeyboardModifierMappingSrc\":51539607785,"
-      "\"HIDKeyboardModifierMappingDst\":30064771181}]}",
+      (char *)hidutil_mapping,
       NULL,
   };
 
@@ -226,6 +227,34 @@ int main(int argc, char **argv) {
   if (argc == 2 && strcmp(argv[1], "--self-test") == 0)
     return run_self_test();
 
+  /* Nix owns the device match, mapping, and kanata contract. */
+  if (argc != 5) {
+    fprintf(stderr, "usage: %s HIDUTIL_MATCHING HIDUTIL_MAPPING KANATA_PORT "
+                    "VIRTUAL_KEY\n",
+            argv[0]);
+    return 64;
+  }
+  hidutil_matching = argv[1];
+  hidutil_mapping = argv[2];
+  char *port_end;
+  long port = strtol(argv[3], &port_end, 10);
+  if (*port_end != '\0' || port < 1 || port > 65535) {
+    fprintf(stderr, "invalid kanata port: %s\n", argv[3]);
+    return 64;
+  }
+  kanata_port = (in_port_t)port;
+  int press_length = snprintf(
+      press_message, sizeof(press_message),
+      "{\"ActOnFakeKey\":{\"name\":\"%s\",\"action\":\"Press\"}}", argv[4]);
+  int release_length = snprintf(
+      release_message, sizeof(release_message),
+      "{\"ActOnFakeKey\":{\"name\":\"%s\",\"action\":\"Release\"}}", argv[4]);
+  if (press_length < 0 || (size_t)press_length >= sizeof(press_message) ||
+      release_length < 0 || (size_t)release_length >= sizeof(release_message)) {
+    fprintf(stderr, "virtual key name too long\n");
+    return 64;
+  }
+
   /*
    * launchd may drop streamed events if their consumer exits. Keep this
    * process alive so reconnects reapply hidutil's per-device mapping.
@@ -242,7 +271,7 @@ int main(int argc, char **argv) {
   apply_mapping();
 
   dictation_queue =
-      dispatch_queue_create("com.bdsqqq.dji-mic-hid-remap.dictation", NULL);
+      dispatch_queue_create("com.bdsqqq.dji-receiver-dictation", NULL);
   kanata_drain_timer =
       dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dictation_queue);
   dispatch_source_set_timer(
