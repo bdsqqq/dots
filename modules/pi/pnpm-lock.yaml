@@ -780,6 +780,12 @@ importers:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(jiti@2.7.0)(yaml@2.9.0))
 
+  packages/extensions/runtime-reload:
+    devDependencies:
+      '@earendil-works/pi-coding-agent':
+        specifier: 'catalog:'
+        version: 1.7.0(patch_hash=78f0d248681075a1c46fd732d91d80d6122cfb7e65671d1708e53bc70eeac098)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
+
   packages/extensions/session-history:
     dependencies:
       '@bds_pi/mentions':
