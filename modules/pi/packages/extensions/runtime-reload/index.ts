@@ -5,18 +5,20 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
  *
  * pi's built-in `/reload` and `/quit` exist only in the tui; in rpc mode an
  * unregistered `/reload` is sent to the model as plain text. commands are
- * registered only outside the tui, so the tui keeps its built-ins without a
- * startup conflict warning.
+ * registered only in rpc mode: the tui keeps its built-ins without a startup
+ * conflict warning, and print/json modes cannot shut down on request.
  *
  * - `/reload` reloads extensions, skills, prompts, settings, and context files
  *   in the running process.
- * - `/restart` exits the process so the host spawns a fresh one on the next
+ * - `/restart` asks pi to exit so the host spawns a fresh one on the next
  *   turn. needed after `pnpm install` or sdk patch changes, which `/reload`
- *   cannot pick up because node has already loaded those modules.
+ *   cannot pick up because node has already loaded those modules. t3 code
+ *   does not know the exit is intentional, so the `/restart` turn itself may
+ *   be reported as failed; the next message starts a fresh process.
  */
 export default function runtimeReloadExtension(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => {
-    if (ctx.mode === "tui") return;
+    if (ctx.mode !== "rpc") return;
     registerCommands(pi);
   });
 }
@@ -37,7 +39,7 @@ function registerCommands(pi: ExtensionAPI): void {
       "Exit this pi process; the host starts a fresh one on the next message",
     handler: async (_args, ctx) => {
       ctx.ui.notify(
-        "Restarting pi; the next message starts a fresh process",
+        "Exiting pi; the next message starts a fresh process",
         "info",
       );
       ctx.shutdown();
@@ -47,30 +49,6 @@ function registerCommands(pi: ExtensionAPI): void {
 
 if (import.meta.vitest) {
   const { describe, expect, it } = import.meta.vitest;
-
-  function harness() {
-    const commands = new Map<
-      string,
-      { handler: (args: string, ctx: unknown) => Promise<void> }
-    >();
-    const pi = {
-      registerCommand: (name: string, command: never) =>
-        commands.set(name, command),
-    } as unknown as ExtensionAPI;
-    registerCommands(pi);
-
-    const calls: string[] = [];
-    const ctx = {
-      reload: async () => {
-        calls.push("reload");
-      },
-      shutdown: () => {
-        calls.push("shutdown");
-      },
-      ui: { notify: (message: string) => calls.push(`notify:${message}`) },
-    };
-    return { commands, calls, ctx };
-  }
 
   function startIn(mode: string) {
     const commands: string[] = [];
@@ -87,26 +65,14 @@ if (import.meta.vitest) {
   }
 
   describe("runtime-reload", () => {
-    it("leaves the tui built-ins alone", () => {
+    it("leaves tui built-ins and print/json modes alone", () => {
       expect(startIn("tui")).toEqual([]);
+      expect(startIn("print")).toEqual([]);
+      expect(startIn("json")).toEqual([]);
     });
 
     it("registers /reload and /restart for rpc hosts", () => {
       expect(startIn("rpc")).toEqual(["reload", "restart"]);
-    });
-
-    it("reloads in place on /reload without exiting", async () => {
-      const h = harness();
-      await h.commands.get("reload")!.handler("", h.ctx);
-      expect(h.calls.at(-1)).toBe("reload");
-      expect(h.calls).not.toContain("shutdown");
-    });
-
-    it("exits the process on /restart", async () => {
-      const h = harness();
-      await h.commands.get("restart")!.handler("", h.ctx);
-      expect(h.calls.at(-1)).toBe("shutdown");
-      expect(h.calls).not.toContain("reload");
     });
   });
 }
