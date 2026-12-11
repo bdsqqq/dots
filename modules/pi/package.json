@@ -94,6 +94,7 @@
       "./dist/extensions/oracle.js",
       "./dist/extensions/read.js",
       "./dist/extensions/read-web-page.js",
+      "./dist/extensions/runtime-reload.js",
       "./dist/extensions/session-history.js",
       "./dist/extensions/session-name.js",
       "./dist/extensions/session-recap.js",
