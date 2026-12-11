@@ -16,6 +16,7 @@ export { default as nestedAgents } from "../packages/extensions/nested-agents/in
 export { default as oracle } from "../packages/extensions/oracle/index";
 export { default as read } from "../packages/extensions/read/index";
 export { default as readWebPage } from "../packages/extensions/read-web-page/index";
+export { default as runtimeReload } from "../packages/extensions/runtime-reload/index";
 export { default as sessionHistory } from "../packages/extensions/session-history/index";
 export { default as sessionName } from "../packages/extensions/session-name/index";
 export { default as sessionRecap } from "../packages/extensions/session-recap/index";
