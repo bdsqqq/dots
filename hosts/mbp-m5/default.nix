@@ -104,7 +104,6 @@ in
     mode = "mirror";
     wifiServiceName = "iPad";
   };
-  my.djiReceiverDictation.enable = true;
   # self-updating apps record their own updates into tracked pins.
   my.appPins.apps = [ "rex" "helium" "obs" "t3-code" "tailscale" "claude" "codex" ];
   # Helium ships with Sparkle checks off; update it like the other pinned apps.

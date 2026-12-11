@@ -1,10 +1,9 @@
-{
-  config,
-  options,
-  lib,
-  pkgs,
-  hostSystem ? null,
-  ...
+{ config
+, options
+, lib
+, pkgs
+, hostSystem ? null
+, ...
 }:
 
 let
@@ -73,8 +72,6 @@ let
 in
 {
   options.my.djiReceiverDictation = {
-    enable = lib.mkEnableOption "dictation trigger on the DJI Mic receiver's link button";
-
     command = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -86,141 +83,140 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable (
-    lib.mkMerge [
-      {
-        assertions = [
-          {
-            assertion = isDarwin || isLinux;
-            message = "my.djiReceiverDictation supports only macOS and Linux";
-          }
-        ];
-      }
+  # Importing the module is the opt-in.
+  config = lib.mkMerge [
+    {
+      assertions = [
+        {
+          assertion = isDarwin || isLinux;
+          message = "my.djiReceiverDictation supports only macOS and Linux";
+        }
+      ];
+    }
 
-      (lib.optionalAttrs isDarwin {
-        # The agent drives kanata's virtual key over its loopback control port.
-        # Request it here; a host can still choose a different port.
-        my = lib.optionalAttrs hasKanata { kanata.tcpPort = lib.mkDefault 5829; };
+    (lib.optionalAttrs isDarwin {
+      # The agent drives kanata's virtual key over its loopback control port.
+      # Request it here; a host can still choose a different port.
+      my = lib.optionalAttrs hasKanata { kanata.tcpPort = lib.mkDefault 5829; };
 
-        assertions = [
-          {
-            assertion = hasKanata;
-            message = "my.djiReceiverDictation on macOS needs modules/kanata imported";
-          }
-          {
-            assertion = kanataPort != null;
-            message = "my.djiReceiverDictation on macOS needs kanata's control port; my.kanata.tcpPort is null";
-          }
-          {
-            assertion = lib.hasInfix "${kanataVirtualKey} " (builtins.readFile kanataConfig);
-            message = "my.djiReceiverDictation needs the `${kanataVirtualKey}` virtual key in modules/kanata/kanata.kbd";
-          }
-        ];
+      assertions = [
+        {
+          assertion = hasKanata;
+          message = "my.djiReceiverDictation on macOS needs modules/kanata imported";
+        }
+        {
+          assertion = kanataPort != null;
+          message = "my.djiReceiverDictation on macOS needs kanata's control port; my.kanata.tcpPort is null";
+        }
+        {
+          assertion = lib.hasInfix "${kanataVirtualKey} " (builtins.readFile kanataConfig);
+          message = "my.djiReceiverDictation needs the `${kanataVirtualKey}` virtual key in modules/kanata/kanata.kbd";
+        }
+      ];
 
-        home-manager.users.${user} =
-          { config, lib, ... }:
-          let
-            # TCC approves a path plus signature, so the agent is signed outside
-            # the Nix store at a path that survives rebuilds.
-            stablePath = "${config.home.homeDirectory}/.local/libexec/dji-receiver-dictation";
-            logDir = "${config.home.homeDirectory}/.local/state/log/dji-receiver-dictation";
-          in
-          {
-            home.file.".local/state/log/dji-receiver-dictation/.keep".text = "";
+      home-manager.users.${user} =
+        { config, lib, ... }:
+        let
+          # TCC approves a path plus signature, so the agent is signed outside
+          # the Nix store at a path that survives rebuilds.
+          stablePath = "${config.home.homeDirectory}/.local/libexec/dji-receiver-dictation";
+          logDir = "${config.home.homeDirectory}/.local/state/log/dji-receiver-dictation";
+        in
+        {
+          home.file.".local/state/log/dji-receiver-dictation/.keep".text = "";
 
-            home.activation.installDjiReceiverDictation =
-              lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ]
-                ''
-                  if [[ -v DRY_RUN ]]; then
-                    echo "would install and sign ${stablePath}"
-                  else
-                    (
-                      # A certificate keeps Accessibility approval across rebuilds;
-                      # without one, sign ad hoc and re-approve after changes.
-                      identity="$(/usr/bin/security find-identity -v -p codesigning 2>/dev/null \
-                        | /usr/bin/awk -F'"' '/Apple Development/ { print $2; exit }')"
-                      identity="''${identity:--}"
-                      stamp=${lib.escapeShellArg "${darwinAgent}"}" $identity"
+          home.activation.installDjiReceiverDictation =
+            lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ]
+              ''
+                if [[ -v DRY_RUN ]]; then
+                  echo "would install and sign ${stablePath}"
+                else
+                  (
+                    # A certificate keeps Accessibility approval across rebuilds;
+                    # without one, sign ad hoc and re-approve after changes.
+                    identity="$(/usr/bin/security find-identity -v -p codesigning 2>/dev/null \
+                      | /usr/bin/awk -F'"' '/Apple Development/ { print $2; exit }')"
+                    identity="''${identity:--}"
+                    stamp=${lib.escapeShellArg "${darwinAgent}"}" $identity"
 
-                      generation=${lib.escapeShellArg "${stablePath}.generation"}
-                      if [[ -x ${lib.escapeShellArg stablePath} ]] \
-                        && [[ "$(/bin/cat "$generation" 2>/dev/null || true)" == "$stamp" ]] \
-                        && /usr/bin/codesign --verify --strict ${lib.escapeShellArg stablePath} 2>/dev/null; then
-                        exit 0
-                      fi
+                    generation=${lib.escapeShellArg "${stablePath}.generation"}
+                    if [[ -x ${lib.escapeShellArg stablePath} ]] \
+                      && [[ "$(/bin/cat "$generation" 2>/dev/null || true)" == "$stamp" ]] \
+                      && /usr/bin/codesign --verify --strict ${lib.escapeShellArg stablePath} 2>/dev/null; then
+                      exit 0
+                    fi
 
-                      mkdir -p ${lib.escapeShellArg (builtins.dirOf stablePath)}
-                      stage="$(mktemp ${lib.escapeShellArg "${builtins.dirOf stablePath}/.dji-receiver-dictation.XXXXXX"})"
-                      cleanup_dji_receiver_dictation() { rm -f "$stage"; }
-                      trap cleanup_dji_receiver_dictation EXIT
+                    mkdir -p ${lib.escapeShellArg (builtins.dirOf stablePath)}
+                    stage="$(mktemp ${lib.escapeShellArg "${builtins.dirOf stablePath}/.dji-receiver-dictation.XXXXXX"})"
+                    cleanup_dji_receiver_dictation() { rm -f "$stage"; }
+                    trap cleanup_dji_receiver_dictation EXIT
 
-                      install -m 0755 ${darwinAgent}/bin/dji-receiver-dictation "$stage"
-                      /usr/bin/codesign --force --timestamp=none \
-                        --sign "$identity" \
-                        --identifier com.bdsqqq.dji-receiver-dictation "$stage"
-                      /usr/bin/codesign --verify --strict "$stage"
-                      mv -f "$stage" ${lib.escapeShellArg stablePath}
-                      printf '%s\n' "$stamp" >"$generation"
-                    )
-                  fi
-                '';
+                    install -m 0755 ${darwinAgent}/bin/dji-receiver-dictation "$stage"
+                    /usr/bin/codesign --force --timestamp=none \
+                      --sign "$identity" \
+                      --identifier com.bdsqqq.dji-receiver-dictation "$stage"
+                    /usr/bin/codesign --verify --strict "$stage"
+                    mv -f "$stage" ${lib.escapeShellArg stablePath}
+                    printf '%s\n' "$stamp" >"$generation"
+                  )
+                fi
+              '';
 
-            launchd.agents.dji-receiver-dictation = {
-              enable = true;
-              config = {
-                ProgramArguments = [
-                  stablePath
-                  hidutilMatching
-                  hidutilMapping
-                  (toString kanataPort)
-                  kanataVirtualKey
-                ];
-                EnvironmentVariables.DJI_RECEIVER_DICTATION_GENERATION = "${darwinAgent}";
-                RunAtLoad = true;
-                KeepAlive.SuccessfulExit = false;
-                ProcessType = "Background";
-                ThrottleInterval = 10;
+          launchd.agents.dji-receiver-dictation = {
+            enable = true;
+            config = {
+              ProgramArguments = [
+                stablePath
+                hidutilMatching
+                hidutilMapping
+                (toString kanataPort)
+                kanataVirtualKey
+              ];
+              EnvironmentVariables.DJI_RECEIVER_DICTATION_GENERATION = "${darwinAgent}";
+              RunAtLoad = true;
+              KeepAlive.SuccessfulExit = false;
+              ProcessType = "Background";
+              ThrottleInterval = 10;
 
-                # Relaunch when the receiver is plugged in so the per-device
-                # hidutil mapping is reapplied.
-                LaunchEvents."com.apple.iokit.matching" = {
-                  "com.bdsqqq.dji-receiver-dictation.connected" = {
-                    IOMatchLaunchStream = true;
-                    IONotificationType = "IOServicePublish";
-                    IOProviderClass = "IOHIDEventService";
-                    VendorID = receiver.vendorId;
-                    ProductID = receiver.productId;
-                  };
+              # Relaunch when the receiver is plugged in so the per-device
+              # hidutil mapping is reapplied.
+              LaunchEvents."com.apple.iokit.matching" = {
+                "com.bdsqqq.dji-receiver-dictation.connected" = {
+                  IOMatchLaunchStream = true;
+                  IONotificationType = "IOServicePublish";
+                  IOProviderClass = "IOHIDEventService";
+                  VendorID = receiver.vendorId;
+                  ProductID = receiver.productId;
                 };
-
-                StandardOutPath = "${logDir}/agent.log";
-                StandardErrorPath = "${logDir}/agent.log";
               };
+
+              StandardOutPath = "${logDir}/agent.log";
+              StandardErrorPath = "${logDir}/agent.log";
             };
           };
-      })
+        };
+    })
 
-      (lib.optionalAttrs isLinux {
-        assertions = [
-          {
-            assertion = cfg.command != [ ];
-            message = "my.djiReceiverDictation on Linux needs my.djiReceiverDictation.command";
-          }
-          {
-            assertion = config.programs.niri.enable or false;
-            message = "my.djiReceiverDictation on Linux binds the trigger in niri; enable programs.niri";
-          }
-        ];
+    (lib.optionalAttrs isLinux {
+      assertions = [
+        {
+          assertion = cfg.command != [ ];
+          message = "my.djiReceiverDictation on Linux needs my.djiReceiverDictation.command";
+        }
+        {
+          assertion = config.programs.niri.enable or false;
+          message = "my.djiReceiverDictation on Linux binds the trigger in niri; enable programs.niri";
+        }
+      ];
 
-        # hwdb scancodes for consumer usages are page<<16 | usage.
-        services.udev.extraHwdb = ''
-          evdev:input:b0003v${lib.toHexString receiver.vendorId}p${lib.toHexString receiver.productId}*
-           KEYBOARD_KEY_c00e9=f18
-        '';
+      # hwdb scancodes for consumer usages are page<<16 | usage.
+      services.udev.extraHwdb = ''
+        evdev:input:b0003v${lib.toHexString receiver.vendorId}p${lib.toHexString receiver.productId}*
+         KEYBOARD_KEY_c00e9=f18
+      '';
 
-        # xkeyboard-config maps evdev KEY_F18 to XF86Launch9.
-        home-manager.users.${user}.programs.niri.settings.binds."XF86Launch9".action.spawn = cfg.command;
-      })
-    ]
-  );
+      # xkeyboard-config maps evdev KEY_F18 to XF86Launch9.
+      home-manager.users.${user}.programs.niri.settings.binds."XF86Launch9".action.spawn = cfg.command;
+    })
+  ];
 }
