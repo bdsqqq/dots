@@ -33,7 +33,7 @@ in
     ../../modules/macos-shortcuts
     ../../modules/sleepless
     ../../modules/kanata
-    ../../modules/dji-mic
+    ../../modules/dji-receiver-dictation
     ../../modules/core-cli
     ../../modules/shell
     ../../modules/btop
@@ -104,7 +104,7 @@ in
     mode = "mirror";
     wifiServiceName = "iPad";
   };
-  my.kanata.tcpPort = 5829;
+  my.djiReceiverDictation.enable = true;
   # self-updating apps record their own updates into tracked pins.
   my.appPins.apps = [ "rex" "helium" "obs" "t3-code" "tailscale" "claude" "codex" ];
   # Helium ships with Sparkle checks off; update it like the other pinned apps.
