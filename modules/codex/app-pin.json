@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
   "app": "codex",
-  "version": "0.176.0",
+  "version": "0.177.3",
   "builds": {
     "darwin-arm64": {
-      "url": "https://releases.openai.com/codex/releases/0.176.0/codex-package-aarch64-apple-darwin.tar.gz",
-      "sha256": "2118ebda64edd3b57c28e49c8179bebce62706f79881dd66cfd83fc5b2455655"
+      "url": "https://releases.openai.com/codex/releases/0.177.3/codex-package-aarch64-apple-darwin.tar.gz",
+      "sha256": "5cd7fc4752b7f9043fcbbf006ebe3bc733c7171ee5cdbf116fd43df1949b9736"
     },
     "linux-x64": {
-      "url": "https://releases.openai.com/codex/releases/0.176.0/codex-package-x86_64-unknown-linux-musl.tar.gz",
-      "sha256": "e8f305734e438d802d01acf23e05583025c0469b83816fb7012a26fb2bf83c1e"
+      "url": "https://releases.openai.com/codex/releases/0.177.3/codex-package-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "385ad23ba6e5c83fecd3dba8e01f03b1aa3f86d183e0828a0e7af8699f0db850"
     },
     "linux-arm64": {
-      "url": "https://releases.openai.com/codex/releases/0.176.0/codex-package-aarch64-unknown-linux-musl.tar.gz",
-      "sha256": "82936ea0fba969859d5e8f44573317f893891aa11d6ee7334116400d4f9b3807"
+      "url": "https://releases.openai.com/codex/releases/0.177.3/codex-package-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "a2cc80cb84f729216d0c52304acb358cde6f0899b15306bbc81e995ecee55002"
     }
   }
 }
