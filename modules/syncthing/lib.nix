@@ -92,6 +92,30 @@ rec {
     );
 
   /*
+    pi's global settings. `sessionDir` there decides where pi (and SDK callers
+    patched to honor it) store sessions, so the synced folder must follow it
+    instead of repeating the path.
+  */
+  piSettings = builtins.fromJSON (builtins.readFile ../pi/settings.json);
+
+  /*
+    `piSessionsPath :: AttrSet -> String -> String`
+    Resolves the session store for a home directory from pi settings. `~/` means
+    `${home}/`; other values are used as written.
+  */
+  piSessionsPath =
+    settings: home:
+    let
+      configured = settings.sessionDir or "~/.pi/agent/sessions";
+    in
+    if configured == "~" then
+      home
+    else if lib.hasPrefix "~/" configured then
+      "${home}/${lib.removePrefix "~/" configured}"
+    else
+      configured;
+
+  /*
     `folderPaths :: String -> String -> Bool -> String`
     Returns the correct path for a folder given a host's home directory and
     whether the host is darwin.
@@ -104,7 +128,8 @@ rec {
     - commonplace: `${home}/commonplace`
     - prism-instances: darwin: `${home}/Library/Application Support/PrismLauncher/instances`
                         linux: `${home}/.local/share/PrismLauncher/instances`
-      - pi-sessions: `${home}/.pi/agent/sessions`
+      - pi-sessions: pi's `sessionDir` setting (modules/pi/settings.json), with
+                     `~/` taken as `${home}/`; `${home}/.pi/agent/sessions` when unset
       - helium-remotes: `${home}/.local/share/helium-remotes`
       - kindle: `${home}/kindle`
   */
@@ -118,7 +143,7 @@ rec {
             "${home}/Library/Application Support/PrismLauncher/instances"
           else
             "${home}/.local/share/PrismLauncher/instances";
-        pi-sessions = "${home}/.pi/agent/sessions";
+        pi-sessions = piSessionsPath piSettings home;
         helium-remotes = "${home}/.local/share/helium-remotes";
         kindle = "${home}/kindle";
       };
