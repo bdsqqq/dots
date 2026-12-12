@@ -42,10 +42,10 @@
     "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck:checks && pnpm run test"
   },
   "dependencies": {
-    "@earendil-works/pi-telemetry": "1.7.0",
-    "defuddle": "^0.19.6",
+    "@earendil-works/pi-telemetry": "1.10.0",
+    "defuddle": "^0.19.13",
     "diff": "^9.0.0",
-    "evlog": "^2.35.1",
+    "evlog": "^2.39.0",
     "jiti": "^2.7.0",
     "linkedom": "^0.18.15"
   },
@@ -53,15 +53,15 @@
     "@earendil-works/pi-ai": "catalog:",
     "@earendil-works/pi-coding-agent": "catalog:",
     "@earendil-works/pi-tui": "catalog:",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "ajv": "^8.20.0",
-    "oxfmt": "^0.79.0",
-    "oxlint": "^1.94.0",
-    "oxlint-tsgolint": "^7.0.2007",
-    "tsdown": "^0.23.7",
+    "oxfmt": "^0.82.0",
+    "oxlint": "^1.97.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "tsdown": "^0.23.9",
     "typebox": "catalog:",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "catalog:",
