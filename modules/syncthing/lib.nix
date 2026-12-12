@@ -132,8 +132,9 @@ rec {
           throw "pi sessionDir must be absolute or start with ~/ to name a synced folder, got: ${configured}";
       resolved = normalize expanded;
     in
-    # the store must sit below home: home itself, its ancestors and root would share far more than transcripts
-    if resolved == "/" || lib.hasPrefix (resolved + "/") (normalize home + "/") then
+    # the store must sit below home: home itself, its ancestors and root would share far more than transcripts.
+    # compared case-folded because macOS filesystems are usually case-insensitive; the original case is returned.
+    if resolved == "/" || lib.hasPrefix (lib.toLower resolved + "/") (lib.toLower (normalize home) + "/") then
       throw "pi sessionDir must be a dedicated directory below home: syncing ${resolved} would share home or root"
     else
       resolved;
