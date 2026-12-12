@@ -92,6 +92,54 @@ rec {
     );
 
   /*
+    pi's global settings. `sessionDir` there decides where pi (and SDK callers
+    patched to honor it) store sessions, so the synced folder must follow it
+    instead of repeating the path.
+  */
+  piSettings = builtins.fromJSON (builtins.readFile ../pi/settings.json);
+
+  /*
+    `piSessionsPath :: AttrSet -> String -> String`
+    Resolves the session store for a home directory from pi settings. `~/` means
+    `${home}/`. Unset or empty means pi's default. Relative values depend on the
+    process cwd, and home or root would share far more than transcripts, so
+    both fail evaluation.
+  */
+  piSessionsPath =
+    settings: home:
+    let
+      configured = settings.sessionDir or "";
+      # drop empty and `.` segments so `~/.` and `/.` cannot spell home or root
+      normalize =
+        path:
+        let
+          segments = lib.filter (s: s != "" && s != ".") (lib.splitString "/" path);
+        in
+        if lib.elem ".." segments then
+          throw "pi sessionDir must not contain `..`, got: ${path}"
+        else
+          "/" + lib.concatStringsSep "/" segments;
+      expanded =
+        if configured == "" then
+          "${home}/.pi/agent/sessions"
+        else if configured == "~" then
+          home
+        else if lib.hasPrefix "~/" configured then
+          "${home}/${lib.removePrefix "~/" configured}"
+        else if lib.hasPrefix "/" configured then
+          configured
+        else
+          throw "pi sessionDir must be absolute or start with ~/ to name a synced folder, got: ${configured}";
+      resolved = normalize expanded;
+    in
+    # the store must sit below home: home itself, its ancestors and root would share far more than transcripts.
+    # compared case-folded because macOS filesystems are usually case-insensitive; the original case is returned.
+    if resolved == "/" || lib.hasPrefix (lib.toLower resolved + "/") (lib.toLower (normalize home) + "/") then
+      throw "pi sessionDir must be a dedicated directory below home: syncing ${resolved} would share home or root"
+    else
+      resolved;
+
+  /*
     `folderPaths :: String -> String -> Bool -> String`
     Returns the correct path for a folder given a host's home directory and
     whether the host is darwin.
@@ -104,7 +152,8 @@ rec {
     - commonplace: `${home}/commonplace`
     - prism-instances: darwin: `${home}/Library/Application Support/PrismLauncher/instances`
                         linux: `${home}/.local/share/PrismLauncher/instances`
-      - pi-sessions: `${home}/.pi/agent/sessions`
+      - pi-sessions: pi's `sessionDir` setting (modules/pi/settings.json), with
+                     `~/` taken as `${home}/`; `${home}/.pi/agent/sessions` when unset
       - helium-remotes: `${home}/.local/share/helium-remotes`
       - kindle: `${home}/kindle`
   */
@@ -118,7 +167,7 @@ rec {
             "${home}/Library/Application Support/PrismLauncher/instances"
           else
             "${home}/.local/share/PrismLauncher/instances";
-        pi-sessions = "${home}/.pi/agent/sessions";
+        pi-sessions = piSessionsPath piSettings home;
         helium-remotes = "${home}/.local/share/helium-remotes";
         kindle = "${home}/kindle";
       };
