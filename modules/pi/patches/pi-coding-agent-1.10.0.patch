@@ -263,10 +263,10 @@ index 819bc9d..b1cd94c 100644
 \ No newline at end of file
 +//# sourceMappingURL=tool-renderer.js.map
 diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
-index af9485d..21afaf9 100644
+index af9485d5f5c231c3e685695e58bfbef852b8bb66..2bfc7bcf96ce77efcc755034d6cf414838f0e688 100644
 --- a/dist/core/session-manager.js
 +++ b/dist/core/session-manager.js
-@@ -1,6 +1,6 @@
+@@ -1,12 +1,13 @@
  import { getCurrentSystemMessage, uuidv7, } from "@earendil-works/pi-ai";
  import { randomUUID } from "crypto";
 -import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
@@ -274,7 +274,110 @@ index af9485d..21afaf9 100644
  import { readdir, stat } from "fs/promises";
  import { basename, dirname, join } from "path";
  import { createInterface } from "readline";
-@@ -839,7 +839,21 @@ export class SessionManager {
+ import { StringDecoder } from "string_decoder";
+-import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.js";
++import { APP_NAME, ENV_SESSION_DIR, expandTildePath, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.js";
+ import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.js";
++import { SettingsManager } from "./settings-manager.js";
+ import { createBranchSummaryMessage, createCompactionSummaryMessage, createCustomMessage, } from "./messages.js";
+ export const CURRENT_SESSION_VERSION = 3;
+ function createSessionId() {
+@@ -290,12 +291,37 @@ export function buildSessionContext(entries, leafId, byId) {
+  * Compute the default session directory for a cwd.
+  * Encodes cwd into a safe directory name under ~/.pi/agent/sessions/.
+  */
+-function getDefaultSessionDirPath(cwd, agentDir = getDefaultAgentDir()) {
++function getGroupedSessionDirPath(cwd, agentDir = getDefaultAgentDir()) {
+     const resolvedCwd = resolvePath(cwd);
+     const resolvedAgentDir = resolvePath(agentDir);
+     const safePath = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+     return join(resolvedAgentDir, "sessions", safePath);
+ }
++/**
++ * The configured flat session directory: PI_CODING_AGENT_SESSION_DIR, then the
++ * global `sessionDir` setting. The CLI resolves these itself, but SDK callers
++ * that omit a session manager reach the default below, so it must honor them too.
++ * A grouped `--<cwd>--` name starts with `-`, which most CLIs parse as an option.
++ * Settings are read through SettingsManager so the read takes pi's settings lock.
++ * Relative values resolve from the process cwd, like the CLI.
++ */
++export function getConfiguredSessionDir(agentDir = getDefaultAgentDir()) {
++    const fromEnv = process.env[ENV_SESSION_DIR];
++    if (fromEnv)
++        return resolvePath(expandTildePath(fromEnv));
++    try {
++        const fromSettings = SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false }).getSessionDir();
++        if (fromSettings)
++            return resolvePath(fromSettings);
++    }
++    catch {
++        // unreadable settings: use the grouped default
++    }
++    return undefined;
++}
++function getDefaultSessionDirPath(cwd, agentDir = getDefaultAgentDir()) {
++    return getConfiguredSessionDir(agentDir) ?? getGroupedSessionDirPath(cwd, agentDir);
++}
+ export function getDefaultSessionDir(cwd, agentDir = getDefaultAgentDir()) {
+     const sessionDir = getDefaultSessionDirPath(cwd, agentDir);
+     if (!existsSync(sessionDir)) {
+@@ -662,13 +688,9 @@ export class SessionManager {
+      */
+     constructor(cwd, customSessionDir, sessionFile, persist, newSessionOptions, preloadedFileEntries) {
+         this.cwd = resolvePath(cwd);
+-        const defaultSessionDir = getDefaultSessionDirPath(this.cwd);
+-        // The cwd's own default directory counts as default storage, as in list() and continueRecent().
+-        this.customSessionDir =
+-            customSessionDir && !pathsEqual(customSessionDir, defaultSessionDir)
+-                ? normalizePath(customSessionDir)
+-                : undefined;
+-        this.sessionDir = persist ? (this.customSessionDir ?? defaultSessionDir) : "";
++        // Resolved lazily (see resolveSessionDirs): reading the configured dir takes pi's settings lock,
++        // which opening an existing session file for reading or export has no need for.
++        this.explicitSessionDir = customSessionDir ? normalizePath(customSessionDir) : undefined;
+         this.persist = persist;
+         if (sessionFile) {
+             this._setSessionFile(sessionFile, preloadedFileEntries);
+@@ -794,16 +816,35 @@ export class SessionManager {
+         return this.cwd;
+     }
+     /** Directory where /new, /fork and /clone create session files: the custom directory or the cwd's default. */
++    /**
++     * The requested directory is the explicit one, else the configured one. The grouped directory only
++     * counts as default storage when nothing is configured; otherwise an explicit grouped path is custom.
++     */
++    resolveSessionDirs() {
++        if (this.resolvedSessionDirs)
++            return this.resolvedSessionDirs;
++        const groupedSessionDir = getGroupedSessionDirPath(this.cwd);
++        const configuredSessionDir = this.persist ? getConfiguredSessionDir() : undefined;
++        const requestedSessionDir = this.explicitSessionDir ?? configuredSessionDir;
++        const custom = requestedSessionDir && !(configuredSessionDir === undefined && pathsEqual(requestedSessionDir, groupedSessionDir))
++            ? requestedSessionDir
++            : undefined;
++        this.resolvedSessionDirs = {
++            custom,
++            dir: this.persist ? (requestedSessionDir ?? groupedSessionDir) : "",
++        };
++        return this.resolvedSessionDirs;
++    }
+     getSessionDir() {
+-        return this.sessionDir;
++        return this.resolveSessionDirs().dir;
+     }
+     /** The custom session directory (--session-dir, env or setting), or undefined when using the cwd's default. */
+     getCustomSessionDir() {
+-        return this.customSessionDir;
++        return this.resolveSessionDirs().custom;
+     }
+     /** True when sessions use the cwd's default directory rather than a custom session directory. */
+     usesDefaultSessionDir() {
+-        return this.customSessionDir === undefined;
++        return this.getCustomSessionDir() === undefined;
+     }
+     getSessionId() {
+         return this.sessionId;
+@@ -839,7 +880,21 @@ export class SessionManager {
              this.flushed = true;
          }
          else {
@@ -297,6 +400,49 @@ index af9485d..21afaf9 100644
          }
      }
      _appendEntry(entry) {
+@@ -1392,7 +1447,7 @@ export class SessionManager {
+      */
+     static continueRecent(cwd, sessionDir) {
+         const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+-        const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
++        const filterCwd = !pathsEqual(dir, getGroupedSessionDirPath(cwd));
+         const mostRecent = findMostRecentSession(dir, filterCwd ? cwd : undefined);
+         if (mostRecent) {
+             return new SessionManager(cwd, sessionDir, mostRecent, true);
+@@ -1465,8 +1520,8 @@ export class SessionManager {
+      * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
+      */
+     static findById(cwd, id, sessionDir) {
+-        const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+-        const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
++        const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
++        const filterCwd = !pathsEqual(dir, getGroupedSessionDirPath(cwd));
+         const resolvedCwd = resolvePath(cwd);
+         try {
+             for (const file of readdirSync(dir)) {
+@@ -1493,8 +1548,8 @@ export class SessionManager {
+      * @param onProgress Optional callback for progress updates (loaded, total)
+      */
+     static async list(cwd, sessionDir, onProgress, signal) {
+-        const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+-        const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
++        const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
++        const filterCwd = !pathsEqual(dir, getGroupedSessionDirPath(cwd));
+         const resolvedCwd = resolvePath(cwd);
+         const includeSession = (session) => !filterCwd || sessionCwdMatches(session.cwd, resolvedCwd);
+         const progress = onProgress
+@@ -1514,8 +1569,9 @@ export class SessionManager {
+             ? signal
+             : (onProgressOrSignal ?? signal);
+         abortSignal?.throwIfAborted();
+-        if (customSessionDir) {
+-            return sortSessionInfos(await listSessionsFromDir(customSessionDir, progress, abortSignal));
++        const flatSessionDir = customSessionDir ?? getConfiguredSessionDir();
++        if (flatSessionDir) {
++            return sortSessionInfos(await listSessionsFromDir(flatSessionDir, progress, abortSignal));
+         }
+         const sessionsDir = getSessionsDir();
+         try {
 diff --git a/dist/core/tools/edit.js b/dist/core/tools/edit.js
 index 45337c1..00cd713 100644
 --- a/dist/core/tools/edit.js

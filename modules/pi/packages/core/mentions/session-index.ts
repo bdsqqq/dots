@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { walkDirSync } from "@bds_pi/fs";
+import { resolveNativeSessionSelection } from "@bds_pi/sessions";
 import { createCache, getOrSet } from "./cache";
 
 /**
@@ -90,12 +90,21 @@ export interface MentionableSessionQuery {
   limit?: number;
 }
 
-export const DEFAULT_MENTION_SESSIONS_DIR: string = path.join(
-  os.homedir(),
-  ".pi",
-  "agent",
-  "sessions",
-);
+/**
+ * where pi stores sessions: PI_CODING_AGENT_SESSION_DIR, then the `sessionDir`
+ * setting, then the grouped default. resolved per call so a setting change is
+ * seen without a stale module-level constant. a flat store holds session files
+ * directly; the grouped default nests them one folder per workspace.
+ */
+function defaultMentionSessions(): { dir: string; flat: boolean } | null {
+  try {
+    const selection = resolveNativeSessionSelection();
+    return { dir: selection.root, flat: selection.kind === "flat" };
+  } catch {
+    // unreadable or malformed settings: autocomplete degrades to no results
+    return null;
+  }
+}
 
 const sessionMentionCache = createCache<string, MentionableSession[]>();
 
@@ -137,7 +146,12 @@ export function extractFilePathsFromText(text: string): string[] {
   return paths;
 }
 
-export function listSessionFiles(sessionsDir: string): string[] {
+export function listSessionFiles(sessionsDir: string, flat = false): string[] {
+  if (flat)
+    return fs
+      .readdirSync(sessionsDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
+      .map((entry) => path.join(sessionsDir, entry.name));
   return walkDirSync(sessionsDir, {
     filter: (entry) => entry.isFile() && entry.name.endsWith(".jsonl"),
   });
@@ -381,19 +395,24 @@ export function clearSessionMentionCache(): void {
 }
 
 export function getSessionMentionsIndex(
-  sessionsDir: string = DEFAULT_MENTION_SESSIONS_DIR,
+  sessionsDir?: string,
 ): MentionableSession[] {
-  if (!fs.existsSync(sessionsDir)) return [];
-  return getOrSet(sessionMentionCache, sessionsDir, () =>
-    listMentionableSessions(sessionsDir),
+  const selected = sessionsDir
+    ? { dir: sessionsDir, flat: false }
+    : defaultMentionSessions();
+  if (!selected || !fs.existsSync(selected.dir)) return [];
+  const { dir, flat } = selected;
+  return getOrSet(sessionMentionCache, `${flat ? "flat" : "tree"}:${dir}`, () =>
+    listMentionableSessions(dir, {}, flat),
   );
 }
 
 export function listMentionableSessions(
   sessionsDir: string,
   query: MentionableSessionQuery = {},
+  flat = false,
 ): MentionableSession[] {
-  const sessions = listSessionFiles(sessionsDir)
+  const sessions = listSessionFiles(sessionsDir, flat)
     .map((filePath) => summarizeMentionableSession(parseSessionFile(filePath)))
     .filter((session): session is MentionableSession => session !== null);
 
@@ -487,6 +506,109 @@ if (import.meta.vitest) {
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe("getSessionMentionsIndex", () => {
+    it("finds sessions in the configured session dir without an explicit path", () => {
+      const dir = createSessionsDir();
+      writeSessionFile(dir, "2026-03-06T17-30-00-000Z_cfg12345.jsonl", [
+        {
+          type: "session",
+          id: "cfg12345",
+          timestamp: "2026-03-06T17:30:00.000Z",
+          cwd: "/tmp/cfg",
+        },
+        {
+          type: "message",
+          id: "m1",
+          parentId: null,
+          timestamp: "2026-03-06T17:30:02.000Z",
+          message: { role: "user", content: [{ type: "text", text: "cfg" }] },
+        },
+      ]);
+      const previous = process.env.PI_CODING_AGENT_SESSION_DIR;
+      process.env.PI_CODING_AGENT_SESSION_DIR = dir;
+      try {
+        expect(getSessionMentionsIndex().map((s) => s.sessionId)).toEqual([
+          "cfg12345",
+        ]);
+      } finally {
+        if (previous === undefined)
+          delete process.env.PI_CODING_AGENT_SESSION_DIR;
+        else process.env.PI_CODING_AGENT_SESSION_DIR = previous;
+      }
+    });
+  });
+
+  describe("unreadable settings", () => {
+    it("returns no sessions instead of throwing", () => {
+      const agentDir = createSessionsDir();
+      writeFileSync(join(agentDir, "settings.json"), "{ not json");
+      const prevDir = process.env.PI_CODING_AGENT_DIR;
+      const prevSessions = process.env.PI_CODING_AGENT_SESSION_DIR;
+      process.env.PI_CODING_AGENT_DIR = agentDir;
+      delete process.env.PI_CODING_AGENT_SESSION_DIR;
+      try {
+        expect(getSessionMentionsIndex()).toEqual([]);
+      } finally {
+        if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = prevDir;
+        if (prevSessions !== undefined)
+          process.env.PI_CODING_AGENT_SESSION_DIR = prevSessions;
+      }
+    });
+  });
+
+  describe("session index cache", () => {
+    it("does not reuse a recursive scan for a flat lookup of the same path", () => {
+      const dir = createSessionsDir();
+      const nested = join(dir, "nested");
+      require("node:fs").mkdirSync(nested);
+      writeSessionFile(nested, "2026-03-06T17-30-00-000Z_deep1234.jsonl", [
+        { type: "session", id: "deep1234", timestamp: "2026-03-06T17:30:00.000Z", cwd: "/x" },
+        {
+          type: "message",
+          id: "m1",
+          parentId: null,
+          timestamp: "2026-03-06T17:30:02.000Z",
+          message: { role: "user", content: [{ type: "text", text: "deep" }] },
+        },
+      ]);
+      const previous = process.env.PI_CODING_AGENT_SESSION_DIR;
+      process.env.PI_CODING_AGENT_SESSION_DIR = dir;
+      try {
+        expect(getSessionMentionsIndex(dir).length).toBe(1);
+        expect(getSessionMentionsIndex().length).toBe(0);
+      } finally {
+        if (previous === undefined)
+          delete process.env.PI_CODING_AGENT_SESSION_DIR;
+        else process.env.PI_CODING_AGENT_SESSION_DIR = previous;
+      }
+    });
+  });
+
+  describe("flat session store", () => {
+    it("does not descend into subdirectories of a flat root", () => {
+      const dir = createSessionsDir();
+      const nested = join(dir, "nested");
+      require("node:fs").mkdirSync(nested);
+      const session = (id: string) => [
+        { type: "session", id, timestamp: "2026-03-06T17:30:00.000Z", cwd: "/x" },
+        {
+          type: "message",
+          id: `m-${id}`,
+          parentId: null,
+          timestamp: "2026-03-06T17:30:02.000Z",
+          message: { role: "user", content: [{ type: "text", text: id }] },
+        },
+      ];
+      writeSessionFile(dir, "2026-03-06T17-30-00-000Z_top12345.jsonl", session("top12345"));
+      writeSessionFile(nested, "2026-03-06T17-30-00-000Z_deep1234.jsonl", session("deep1234"));
+      expect(listSessionFiles(dir, true).map((f) => f.split("/").pop())).toEqual([
+        "2026-03-06T17-30-00-000Z_top12345.jsonl",
+      ]);
+      expect(listSessionFiles(dir).length).toBe(2);
+    });
   });
 
   describe("enumerateBranches", () => {
