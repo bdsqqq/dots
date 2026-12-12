@@ -105,6 +105,9 @@ in
     (lib.optionalAttrs (headMode == "graphical" && isDarwin) {
       home-manager.users.bdsqqq = { config, ... }: {
         xdg.configFile."rex".source = config.lib.file.mkOutOfStoreSymlink repoConfig;
+        # the app bundles the cli but never puts it on PATH; it looks for ~/.local/bin/rex.
+        home.file.".local/bin/rex".source = config.lib.file.mkOutOfStoreSymlink
+          "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
       };
     })
   ];
