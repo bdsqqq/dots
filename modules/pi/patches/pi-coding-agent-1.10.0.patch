@@ -263,7 +263,7 @@ index 819bc9d..b1cd94c 100644
 \ No newline at end of file
 +//# sourceMappingURL=tool-renderer.js.map
 diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
-index af9485d5f5c231c3e685695e58bfbef852b8bb66..dfea4db17bab0e495dac45c48e03373ba7b32551 100644
+index af9485d5f5c231c3e685695e58bfbef852b8bb66..2bfc7bcf96ce77efcc755034d6cf414838f0e688 100644
 --- a/dist/core/session-manager.js
 +++ b/dist/core/session-manager.js
 @@ -1,12 +1,13 @@
@@ -409,20 +409,24 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..dfea4db17bab0e495dac45c48e03373b
          const mostRecent = findMostRecentSession(dir, filterCwd ? cwd : undefined);
          if (mostRecent) {
              return new SessionManager(cwd, sessionDir, mostRecent, true);
-@@ -1466,7 +1521,7 @@ export class SessionManager {
+@@ -1465,8 +1520,8 @@ export class SessionManager {
+      * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
       */
      static findById(cwd, id, sessionDir) {
-         const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+-        const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
 -        const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
++        const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
 +        const filterCwd = !pathsEqual(dir, getGroupedSessionDirPath(cwd));
          const resolvedCwd = resolvePath(cwd);
          try {
              for (const file of readdirSync(dir)) {
-@@ -1494,7 +1549,7 @@ export class SessionManager {
+@@ -1493,8 +1548,8 @@ export class SessionManager {
+      * @param onProgress Optional callback for progress updates (loaded, total)
       */
      static async list(cwd, sessionDir, onProgress, signal) {
-         const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+-        const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
 -        const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
++        const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDirPath(cwd);
 +        const filterCwd = !pathsEqual(dir, getGroupedSessionDirPath(cwd));
          const resolvedCwd = resolvePath(cwd);
          const includeSession = (session) => !filterCwd || sessionCwdMatches(session.cwd, resolvedCwd);

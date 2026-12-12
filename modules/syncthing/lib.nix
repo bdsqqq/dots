@@ -109,7 +109,17 @@ rec {
     settings: home:
     let
       configured = settings.sessionDir or "";
-      resolved =
+      # drop empty and `.` segments so `~/.` and `/.` cannot spell home or root
+      normalize =
+        path:
+        let
+          segments = lib.filter (s: s != "" && s != ".") (lib.splitString "/" path);
+        in
+        if lib.elem ".." segments then
+          throw "pi sessionDir must not contain `..`, got: ${path}"
+        else
+          "/" + lib.concatStringsSep "/" segments;
+      expanded =
         if configured == "" then
           "${home}/.pi/agent/sessions"
         else if configured == "~" then
@@ -120,10 +130,11 @@ rec {
           configured
         else
           throw "pi sessionDir must be absolute or start with ~/ to name a synced folder, got: ${configured}";
-      normalized = lib.removeSuffix "/" resolved;
+      resolved = normalize expanded;
     in
-    if normalized == "" || normalized == lib.removeSuffix "/" home then
-      throw "pi sessionDir must be a dedicated directory: syncing ${resolved} would share the whole home or root"
+    # the store must sit below home: home itself, its ancestors and root would share far more than transcripts
+    if resolved == "/" || lib.hasPrefix (resolved + "/") (normalize home + "/") then
+      throw "pi sessionDir must be a dedicated directory below home: syncing ${resolved} would share home or root"
     else
       resolved;
 
