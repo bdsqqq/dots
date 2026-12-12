@@ -96,9 +96,14 @@ export interface MentionableSessionQuery {
  * seen without a stale module-level constant. a flat store holds session files
  * directly; the grouped default nests them one folder per workspace.
  */
-function defaultMentionSessions(): { dir: string; flat: boolean } {
-  const selection = resolveNativeSessionSelection();
-  return { dir: selection.root, flat: selection.kind === "flat" };
+function defaultMentionSessions(): { dir: string; flat: boolean } | null {
+  try {
+    const selection = resolveNativeSessionSelection();
+    return { dir: selection.root, flat: selection.kind === "flat" };
+  } catch {
+    // unreadable or malformed settings: autocomplete degrades to no results
+    return null;
+  }
 }
 
 const sessionMentionCache = createCache<string, MentionableSession[]>();
@@ -392,11 +397,12 @@ export function clearSessionMentionCache(): void {
 export function getSessionMentionsIndex(
   sessionsDir?: string,
 ): MentionableSession[] {
-  const { dir, flat } = sessionsDir
+  const selected = sessionsDir
     ? { dir: sessionsDir, flat: false }
     : defaultMentionSessions();
-  if (!fs.existsSync(dir)) return [];
-  return getOrSet(sessionMentionCache, dir, () =>
+  if (!selected || !fs.existsSync(selected.dir)) return [];
+  const { dir, flat } = selected;
+  return getOrSet(sessionMentionCache, `${flat ? "flat" : "tree"}:${dir}`, () =>
     listMentionableSessions(dir, {}, flat),
   );
 }
@@ -526,6 +532,53 @@ if (import.meta.vitest) {
         expect(getSessionMentionsIndex().map((s) => s.sessionId)).toEqual([
           "cfg12345",
         ]);
+      } finally {
+        if (previous === undefined)
+          delete process.env.PI_CODING_AGENT_SESSION_DIR;
+        else process.env.PI_CODING_AGENT_SESSION_DIR = previous;
+      }
+    });
+  });
+
+  describe("unreadable settings", () => {
+    it("returns no sessions instead of throwing", () => {
+      const agentDir = createSessionsDir();
+      writeFileSync(join(agentDir, "settings.json"), "{ not json");
+      const prevDir = process.env.PI_CODING_AGENT_DIR;
+      const prevSessions = process.env.PI_CODING_AGENT_SESSION_DIR;
+      process.env.PI_CODING_AGENT_DIR = agentDir;
+      delete process.env.PI_CODING_AGENT_SESSION_DIR;
+      try {
+        expect(getSessionMentionsIndex()).toEqual([]);
+      } finally {
+        if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = prevDir;
+        if (prevSessions !== undefined)
+          process.env.PI_CODING_AGENT_SESSION_DIR = prevSessions;
+      }
+    });
+  });
+
+  describe("session index cache", () => {
+    it("does not reuse a recursive scan for a flat lookup of the same path", () => {
+      const dir = createSessionsDir();
+      const nested = join(dir, "nested");
+      require("node:fs").mkdirSync(nested);
+      writeSessionFile(nested, "2026-03-06T17-30-00-000Z_deep1234.jsonl", [
+        { type: "session", id: "deep1234", timestamp: "2026-03-06T17:30:00.000Z", cwd: "/x" },
+        {
+          type: "message",
+          id: "m1",
+          parentId: null,
+          timestamp: "2026-03-06T17:30:02.000Z",
+          message: { role: "user", content: [{ type: "text", text: "deep" }] },
+        },
+      ]);
+      const previous = process.env.PI_CODING_AGENT_SESSION_DIR;
+      process.env.PI_CODING_AGENT_SESSION_DIR = dir;
+      try {
+        expect(getSessionMentionsIndex(dir).length).toBe(1);
+        expect(getSessionMentionsIndex().length).toBe(0);
       } finally {
         if (previous === undefined)
           delete process.env.PI_CODING_AGENT_SESSION_DIR;
