@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { walkDirSync } from "@bds_pi/fs";
+import { resolveNativeSessionRoot } from "@bds_pi/sessions";
 import { createCache, getOrSet } from "./cache";
 
 /**
@@ -90,12 +90,14 @@ export interface MentionableSessionQuery {
   limit?: number;
 }
 
-export const DEFAULT_MENTION_SESSIONS_DIR: string = path.join(
-  os.homedir(),
-  ".pi",
-  "agent",
-  "sessions",
-);
+/**
+ * where pi stores sessions: PI_CODING_AGENT_SESSION_DIR, then the `sessionDir`
+ * setting, then the grouped default. resolved per call so a setting change is
+ * seen without a stale module-level constant.
+ */
+export function defaultMentionSessionsDir(): string {
+  return resolveNativeSessionRoot();
+}
 
 const sessionMentionCache = createCache<string, MentionableSession[]>();
 
@@ -381,7 +383,7 @@ export function clearSessionMentionCache(): void {
 }
 
 export function getSessionMentionsIndex(
-  sessionsDir: string = DEFAULT_MENTION_SESSIONS_DIR,
+  sessionsDir: string = defaultMentionSessionsDir(),
 ): MentionableSession[] {
   if (!fs.existsSync(sessionsDir)) return [];
   return getOrSet(sessionMentionCache, sessionsDir, () =>
@@ -487,6 +489,21 @@ if (import.meta.vitest) {
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe("defaultMentionSessionsDir", () => {
+    it("follows PI_CODING_AGENT_SESSION_DIR instead of the grouped default", () => {
+      const dir = createSessionsDir();
+      const previous = process.env.PI_CODING_AGENT_SESSION_DIR;
+      process.env.PI_CODING_AGENT_SESSION_DIR = dir;
+      try {
+        expect(defaultMentionSessionsDir()).toBe(dir);
+      } finally {
+        if (previous === undefined)
+          delete process.env.PI_CODING_AGENT_SESSION_DIR;
+        else process.env.PI_CODING_AGENT_SESSION_DIR = previous;
+      }
+    });
   });
 
   describe("enumerateBranches", () => {
