@@ -123,7 +123,7 @@ if (import.meta.vitest) {
   it.each(process.env.PI_TEST_BUILT_TOOLS === "1" ? [false, true] : [false])(
     "keeps the codemode read range declaration a tuple (built: %s)",
     async (built) => {
-      const { createCodemodeDescription } = await import(
+      const { createCodemodeSection } = await import(
         pathToFileURL(
           resolve(getPackageDir(), "dist/extensions/codemode/tool.js"),
         ).href
@@ -132,16 +132,14 @@ if (import.meta.vitest) {
         (tool) => tool.name === "read",
       );
       if (!read) throw new Error("read tool missing");
-      const description = createCodemodeDescription([
-        {
-          ...read,
-          label: "read",
-          async execute() {
-            throw new Error("tool execution forbidden");
-          },
-        },
-      ]);
-      expect(description).toContain("read_range?: [number, number]");
+      const description = createCodemodeSection(
+        [{ ...read, exposure: "codemode" }],
+        [],
+        new Set(),
+        "on",
+        100_000,
+      );
+      expect(description ?? "").toContain("read_range?: [number, number]");
     },
   );
 

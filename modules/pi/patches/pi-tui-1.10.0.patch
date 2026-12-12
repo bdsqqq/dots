@@ -165,7 +165,7 @@ index 0000000..47ed612
 +}
 +//# sourceMappingURL=marker-column.js.map
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index b7a963c..0a872ec 100644
+index 176cb12..ab49f46 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -8,6 +8,7 @@ export { HStack } from "./components/h-stack.ts";
@@ -177,7 +177,7 @@ index b7a963c..0a872ec 100644
  export { MouseRegion, type MouseRegionHandler } from "./components/mouse-region.ts";
  export { ScrollView, type ScrollViewOptions, type ScrollViewScrollbar, type ScrollViewScrollToOptions, } from "./components/scroll-view.ts";
 diff --git a/dist/index.js b/dist/index.js
-index 59f005c..c568d08 100644
+index c609ecf..12081ae 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -12,6 +12,7 @@ export { HStack } from "./components/h-stack.js";
@@ -220,19 +220,19 @@ index 8b8ffcf..2d294cd 100644
                  const cropped = cropKittyImageLine(imageLine, hiddenRows, visibleRows);
                  if (box.rect.x === 0 && box.rect.width >= totalWidth)
 diff --git a/dist/tui-main-screen.js b/dist/tui-main-screen.js
-index cf401dd..5d8b70c 100644
+index 83b480a..d3cea9a 100644
 --- a/dist/tui-main-screen.js
 +++ b/dist/tui-main-screen.js
 @@ -3,7 +3,7 @@ import * as os from "node:os";
  import * as path from "node:path";
- import { deleteKittyImage, isImageLine } from "./terminal-image.js";
- import { TuiBase } from "./tui.js";
+ import { deleteKittyImage, getMaxKittyImageRows, isImageLine } from "./terminal-image.js";
+ import { SEGMENT_RESET, TuiBase } from "./tui.js";
 -import { visibleWidth } from "./utils.js";
 +import { stripTerminalSequences, visibleWidth } from "./utils.js";
  /** OSC 133 prompt markers at the start of a rendered line. Fullscreen uses them for prompt navigation. */
  const OSC133_ZONE_PREFIX = /^(?:\x1b\]133;[ABC](?:\x07|\x1b\\))+/;
  const KITTY_SEQUENCE_PREFIX = "\x1b_G";
-@@ -172,10 +172,13 @@ export class TuiMainScreen extends TuiBase {
+@@ -258,10 +258,13 @@ export class TuiMainScreen extends TuiBase {
          if (rows <= 1)
              return 1;
          const maxRows = Math.min(rows, maxIndex - index + 1, lines.length - index);
@@ -247,7 +247,7 @@ index cf401dd..5d8b70c 100644
                  break;
              reservedRows++;
          }
-@@ -255,9 +258,9 @@ export class TuiMainScreen extends TuiBase {
+@@ -332,9 +335,9 @@ export class TuiMainScreen extends TuiBase {
                  const imageReservedRows = isImage ? this.getKittyImageReservedRows(newLines, i) : 1;
                  if (imageReservedRows > 1 && imageReservedRows <= height) {
                      for (let row = 1; row < imageReservedRows; row++) {
@@ -259,7 +259,7 @@ index cf401dd..5d8b70c 100644
                      output.append(line);
                      output.append(`\x1b[${imageReservedRows - 1}B`);
                      i += imageReservedRows - 1;
-@@ -460,9 +463,9 @@ export class TuiMainScreen extends TuiBase {
+@@ -535,9 +538,9 @@ export class TuiMainScreen extends TuiBase {
                  }
                  output.append("\x1b[2K");
                  for (let row = 1; row < imageReservedRows; row++) {
@@ -272,10 +272,10 @@ index cf401dd..5d8b70c 100644
                  output.append(`\x1b[${imageReservedRows - 1}B`);
                  i += imageReservedRows - 1;
 diff --git a/dist/utils.js b/dist/utils.js
-index 20a0ec9..eb3d12c 100644
+index 8462b7d..66dbcdd 100644
 --- a/dist/utils.js
 +++ b/dist/utils.js
-@@ -537,12 +537,11 @@ function ansiCodeLength(str, pos) {
+@@ -541,12 +541,11 @@ function ansiCodeLength(str, pos) {
      if (pos >= str.length || str.charCodeAt(pos) !== 0x1b)
          return 0;
      const next = str[pos + 1];
