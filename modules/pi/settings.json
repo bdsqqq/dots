@@ -1,4 +1,5 @@
 {
+  "sessionDir": "~/.pi/agent/sessions",
   "defaultProvider": "claude-code",
   "extensions": [
     "!**/agent-memory/**"
