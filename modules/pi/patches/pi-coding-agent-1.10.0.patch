@@ -1,5 +1,5 @@
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index 38d0081..2264ee8 100644
+index 38d008107175bdd3b508b9972bd4117fc0434f2d..2264ee82d600756188fb1fd9722c0bc235226d81 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
 @@ -1229,15 +1229,15 @@ export class AgentSession {
@@ -22,7 +22,7 @@ index 38d0081..2264ee8 100644
      /**
       * Whether the tool may be active, which declares it to the model. MCP tools the allowlist keeps
 diff --git a/dist/core/export-html/index.js b/dist/core/export-html/index.js
-index 540af4b..9e083c5 100644
+index 540af4bd2a6ac3726ff5077db7b844d7528d5a32..9e083c5470f70f89c0c9fbb150773a8073c7c854 100644
 --- a/dist/core/export-html/index.js
 +++ b/dist/core/export-html/index.js
 @@ -119,8 +119,6 @@ function generateHtml(sessionData, themeName) {
@@ -62,7 +62,7 @@ index 540af4b..9e083c5 100644
                          resultHtmlExpanded: rendered.expanded,
                      };
 diff --git a/dist/core/export-html/template.js b/dist/core/export-html/template.js
-index 8659258..d046000 100644
+index 8659258d852a85753743031ccf4dd697aa25087f..d046000e9a437745d844c582cee6510cf19fc65e 100644
 --- a/dist/core/export-html/template.js
 +++ b/dist/core/export-html/template.js
 @@ -1049,7 +1049,7 @@
@@ -92,7 +92,7 @@ index 8659258..d046000 100644
                // Fallback to JSON display (existing behavior)
                html += `<div class="tool-header"><span class="tool-name">${escapeHtml(name)}</span></div>`;
 diff --git a/dist/core/export-html/tool-renderer.d.ts b/dist/core/export-html/tool-renderer.d.ts
-index 8da1d1e..58fc531 100644
+index 8da1d1e0f241f290c0ab821c1cacc7b32206397f..58fc531e447413ad7449abbcf46f40aa9a7f9ce9 100644
 --- a/dist/core/export-html/tool-renderer.d.ts
 +++ b/dist/core/export-html/tool-renderer.d.ts
 @@ -17,15 +17,16 @@ export interface ToolHtmlRendererDeps {
@@ -116,10 +116,10 @@ index 8da1d1e..58fc531 100644
          expanded?: string;
      } | undefined;
 diff --git a/dist/core/export-html/tool-renderer.js b/dist/core/export-html/tool-renderer.js
-index 819bc9d..b1cd94c 100644
+index 819bc9d1cb98b7cd84941b0182c502e0a5f723e3..b1cd94cf326e44d624882e306eef07dbd05c52c6 100644
 --- a/dist/core/export-html/tool-renderer.js
 +++ b/dist/core/export-html/tool-renderer.js
-@@ -1,112 +1,52 @@
+@@ -1,109 +1,49 @@
 -/**
 - * Tool HTML renderer for custom tools in HTML export.
 - *
@@ -257,24 +257,62 @@ index 819bc9d..b1cd94c 100644
                  return undefined;
              }
          },
-     };
- }
--//# sourceMappingURL=tool-renderer.js.map
-\ No newline at end of file
-+//# sourceMappingURL=tool-renderer.js.map
 diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
-index af9485d..21afaf9 100644
+index af9485d5f5c231c3e685695e58bfbef852b8bb66..ef356cdd7e08fd4cbc69d00f4fb1b41dff516102 100644
 --- a/dist/core/session-manager.js
 +++ b/dist/core/session-manager.js
-@@ -1,6 +1,6 @@
+@@ -1,11 +1,11 @@
  import { getCurrentSystemMessage, uuidv7, } from "@earendil-works/pi-ai";
  import { randomUUID } from "crypto";
 -import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
-+import { appendFileSync, closeSync, createReadStream, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readSync, statSync, writeFileSync, } from "fs";
++import { appendFileSync, closeSync, createReadStream, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync, } from "fs";
  import { readdir, stat } from "fs/promises";
  import { basename, dirname, join } from "path";
  import { createInterface } from "readline";
-@@ -839,7 +839,21 @@ export class SessionManager {
+ import { StringDecoder } from "string_decoder";
+-import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.js";
++import { APP_NAME, ENV_SESSION_DIR, expandTildePath, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.js";
+ import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.js";
+ import { createBranchSummaryMessage, createCompactionSummaryMessage, createCustomMessage, } from "./messages.js";
+ export const CURRENT_SESSION_VERSION = 3;
+@@ -290,12 +290,35 @@ export function buildSessionContext(entries, leafId, byId) {
+  * Compute the default session directory for a cwd.
+  * Encodes cwd into a safe directory name under ~/.pi/agent/sessions/.
+  */
+-function getDefaultSessionDirPath(cwd, agentDir = getDefaultAgentDir()) {
++function getGroupedSessionDirPath(cwd, agentDir = getDefaultAgentDir()) {
+     const resolvedCwd = resolvePath(cwd);
+     const resolvedAgentDir = resolvePath(agentDir);
+     const safePath = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+     return join(resolvedAgentDir, "sessions", safePath);
+ }
++/**
++ * The configured flat session directory: PI_CODING_AGENT_SESSION_DIR, then the
++ * global `sessionDir` setting. The CLI resolves these itself, but SDK callers
++ * that omit a session manager reach the default below, so it must honor them too.
++ * A grouped `--<cwd>--` name starts with `-`, which most CLIs parse as an option.
++ */
++export function getConfiguredSessionDir(agentDir = getDefaultAgentDir(), cwd = process.cwd()) {
++    const fromEnv = process.env[ENV_SESSION_DIR];
++    if (fromEnv)
++        return resolvePath(expandTildePath(fromEnv), cwd);
++    try {
++        const settings = JSON.parse(readFileSync(join(resolvePath(agentDir), "settings.json"), "utf-8"));
++        if (typeof settings.sessionDir === "string" && settings.sessionDir)
++            return resolvePath(expandTildePath(settings.sessionDir), cwd);
++    }
++    catch {
++        // no readable settings: use the grouped default
++    }
++    return undefined;
++}
++function getDefaultSessionDirPath(cwd, agentDir = getDefaultAgentDir()) {
++    return getConfiguredSessionDir(agentDir, cwd) ?? getGroupedSessionDirPath(cwd, agentDir);
++}
+ export function getDefaultSessionDir(cwd, agentDir = getDefaultAgentDir()) {
+     const sessionDir = getDefaultSessionDirPath(cwd, agentDir);
+     if (!existsSync(sessionDir)) {
+@@ -839,7 +862,21 @@ export class SessionManager {
              this.flushed = true;
          }
          else {
@@ -297,8 +335,47 @@ index af9485d..21afaf9 100644
          }
      }
      _appendEntry(entry) {
+@@ -1392,7 +1429,7 @@ export class SessionManager {
+      */
+     static continueRecent(cwd, sessionDir) {
+         const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+-        const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
++        const filterCwd = !pathsEqual(dir, getGroupedSessionDirPath(cwd));
+         const mostRecent = findMostRecentSession(dir, filterCwd ? cwd : undefined);
+         if (mostRecent) {
+             return new SessionManager(cwd, sessionDir, mostRecent, true);
+@@ -1466,7 +1503,7 @@ export class SessionManager {
+      */
+     static findById(cwd, id, sessionDir) {
+         const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+-        const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
++        const filterCwd = !pathsEqual(dir, getGroupedSessionDirPath(cwd));
+         const resolvedCwd = resolvePath(cwd);
+         try {
+             for (const file of readdirSync(dir)) {
+@@ -1494,7 +1531,7 @@ export class SessionManager {
+      */
+     static async list(cwd, sessionDir, onProgress, signal) {
+         const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
+-        const filterCwd = sessionDir !== undefined && !pathsEqual(dir, getDefaultSessionDirPath(cwd));
++        const filterCwd = !pathsEqual(dir, getGroupedSessionDirPath(cwd));
+         const resolvedCwd = resolvePath(cwd);
+         const includeSession = (session) => !filterCwd || sessionCwdMatches(session.cwd, resolvedCwd);
+         const progress = onProgress
+@@ -1514,8 +1551,9 @@ export class SessionManager {
+             ? signal
+             : (onProgressOrSignal ?? signal);
+         abortSignal?.throwIfAborted();
+-        if (customSessionDir) {
+-            return sortSessionInfos(await listSessionsFromDir(customSessionDir, progress, abortSignal));
++        const flatSessionDir = customSessionDir ?? getConfiguredSessionDir();
++        if (flatSessionDir) {
++            return sortSessionInfos(await listSessionsFromDir(flatSessionDir, progress, abortSignal));
+         }
+         const sessionsDir = getSessionsDir();
+         try {
 diff --git a/dist/core/tools/edit.js b/dist/core/tools/edit.js
-index 45337c1..00cd713 100644
+index 45337c159cd7503e60065eb994ed4098f5e8faa9..00cd71327735fa90fd37f74bc841b20d399845bb 100644
 --- a/dist/core/tools/edit.js
 +++ b/dist/core/tools/edit.js
 @@ -85,7 +85,6 @@ export function createEditToolDefinition(cwd, options) {
@@ -310,7 +387,7 @@ index 45337c1..00cd713 100644
          async execute(_toolCallId, input, signal, _onUpdate, ctx) {
              const { path, edits } = validateEditInput(input);
 diff --git a/dist/core/tools/renderers/bash.js b/dist/core/tools/renderers/bash.js
-index 541dd5c..15c4eae 100644
+index 541dd5c68e447f9dd758d7d003764eb8b5c9ff4b..15c4eae1f65762510a5dea9a92d2f869c612d592 100644
 --- a/dist/core/tools/renderers/bash.js
 +++ b/dist/core/tools/renderers/bash.js
 @@ -47,8 +47,7 @@ function rebuildBashResultRenderComponent(component, result, options, showImages
@@ -324,7 +401,7 @@ index 541dd5c..15c4eae 100644
              }));
          }
 diff --git a/dist/core/tools/renderers/edit.js b/dist/core/tools/renderers/edit.js
-index a64a3d1..fd7fe9d 100644
+index a64a3d1da0d346cf6df32489c5f1346ad1e173b9..fd7fe9dc5266bdb43b48746fdabcd3c39612133b 100644
 --- a/dist/core/tools/renderers/edit.js
 +++ b/dist/core/tools/renderers/edit.js
 @@ -10,7 +10,7 @@ import { renderDiff } from "../../../modes/interactive/components/diff.js";
@@ -365,7 +442,7 @@ index a64a3d1..fd7fe9d 100644
      },
  };
 diff --git a/dist/core/tools/renderers/read.js b/dist/core/tools/renderers/read.js
-index 1aaa89c..1ae7ae3 100644
+index 1aaa89c22d5354bec15340c54011f15899c52e01..1ae7ae3a09848fa5003437c1160c125e3db0241b 100644
 --- a/dist/core/tools/renderers/read.js
 +++ b/dist/core/tools/renderers/read.js
 @@ -9,6 +9,7 @@ import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep }
@@ -414,7 +491,7 @@ index 1aaa89c..1ae7ae3 100644
  //# sourceMappingURL=read.js.map
 \ No newline at end of file
 diff --git a/dist/core/tools/renderers/write.js b/dist/core/tools/renderers/write.js
-index 58828fe..5e28d90 100644
+index 58828fe68da77a2aaf324e3fbfff74071e5d9ee2..5e28d900fde78276eefe6329c1358b6e3de8081a 100644
 --- a/dist/core/tools/renderers/write.js
 +++ b/dist/core/tools/renderers/write.js
 @@ -7,17 +7,17 @@
@@ -488,7 +565,7 @@ index 58828fe..5e28d90 100644
      },
      renderResult(result, _options, theme, context) {
 diff --git a/dist/extensions/codemode/execute.js b/dist/extensions/codemode/execute.js
-index 35dea87..f222c66 100644
+index 35dea8787070f2f5970da3a6c102a4718ba02861..f222c662f1eca7a51e9e3c735c66c62c072dcc08 100644
 --- a/dist/extensions/codemode/execute.js
 +++ b/dist/extensions/codemode/execute.js
 @@ -283,6 +283,66 @@ function valueText(value) {
@@ -668,7 +745,7 @@ index 35dea87..f222c66 100644
          details.fullOutputPath = truncated.fullOutputPath;
      return {
 diff --git a/dist/extensions/codemode/renderer.js b/dist/extensions/codemode/renderer.js
-index 262d73f..418fa26 100644
+index 262d73feac05ade0fa7ce85de3662de826373794..418fa2689edb043a6f6fac8e2e306c5b90e2e0e7 100644
 --- a/dist/extensions/codemode/renderer.js
 +++ b/dist/extensions/codemode/renderer.js
 @@ -1,65 +1,138 @@
@@ -859,7 +936,7 @@ index 262d73f..418fa26 100644
          const code = str(args?.code);
          const title = theme.fg("toolTitle", theme.bold("codemode"));
          const component = context.lastComponent ?? new Container();
-@@ -69,79 +142,85 @@ export const codemodeRenderers = {
+@@ -69,78 +142,84 @@ export const codemodeRenderers = {
              return component;
          }
          component.addChild(new Text(title, 0, 0));
@@ -1002,11 +1079,8 @@ index 262d73f..418fa26 100644
          return component;
      },
  };
--//# sourceMappingURL=renderer.js.map
-\ No newline at end of file
-+//# sourceMappingURL=renderer.js.map
 diff --git a/dist/extensions/codemode/tool.d.ts b/dist/extensions/codemode/tool.d.ts
-index 212e920..e55a4a5 100644
+index 212e92006ef12b662779bde8c59a57d224c4040a..e55a4a5603b4b00121514f068b108d7ec235f6b9 100644
 --- a/dist/extensions/codemode/tool.d.ts
 +++ b/dist/extensions/codemode/tool.d.ts
 @@ -84,7 +84,31 @@ export interface CodemodeNestedCall {
@@ -1042,7 +1116,7 @@ index 212e920..e55a4a5 100644
      /** Temp file with the full text output, when the output was truncated. */
      fullOutputPath?: string;
 diff --git a/dist/extensions/mcp/tools.js b/dist/extensions/mcp/tools.js
-index c2f5a85..de86a29 100644
+index c2f5a85885774cb2aee8262029819fc4a1e01820..de86a29f7963df471c7dd09a78753c98e928781d 100644
 --- a/dist/extensions/mcp/tools.js
 +++ b/dist/extensions/mcp/tools.js
 @@ -128,7 +128,6 @@ export function createMcpToolRenderers(label) {
@@ -1054,7 +1128,7 @@ index c2f5a85..de86a29 100644
                  }));
                  const fullOutputPath = result.details?.fullOutputPath;
 diff --git a/dist/modes/interactive/components/assistant-message.d.ts b/dist/modes/interactive/components/assistant-message.d.ts
-index a5211b8..c41b67b 100644
+index a5211b8bb590a88e03ece604b072ab0a1e0598ad..c41b67b94843d5a4f9bdcfdd43ec178294b10953 100644
 --- a/dist/modes/interactive/components/assistant-message.d.ts
 +++ b/dist/modes/interactive/components/assistant-message.d.ts
 @@ -6,6 +6,7 @@ import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
@@ -1079,7 +1153,7 @@ index a5211b8..c41b67b 100644
      setHideThinkingBlock(hide: boolean): void;
      setHiddenThinkingLabel(label: string): void;
 diff --git a/dist/modes/interactive/components/assistant-message.js b/dist/modes/interactive/components/assistant-message.js
-index 4789d61..178ccd2 100644
+index 4789d613cd1fe3cd60e21f40b78a88075f673b1b..178ccd24d50532b7900a339195a96b2861316f51 100644
 --- a/dist/modes/interactive/components/assistant-message.js
 +++ b/dist/modes/interactive/components/assistant-message.js
 @@ -1,4 +1,4 @@
@@ -1252,7 +1326,7 @@ index 4789d61..178ccd2 100644
  //# sourceMappingURL=assistant-message.js.map
 \ No newline at end of file
 diff --git a/dist/modes/interactive/components/bash-execution.js b/dist/modes/interactive/components/bash-execution.js
-index d9168f3..7890b59 100644
+index d9168f3ce067874bcde6743e91fbb2fa2fe9a557..7890b595802fe6003b27618d0838cecefee1fca3 100644
 --- a/dist/modes/interactive/components/bash-execution.js
 +++ b/dist/modes/interactive/components/bash-execution.js
 @@ -1,14 +1,14 @@
@@ -1334,7 +1408,7 @@ index d9168f3..7890b59 100644
              if (this.status === "cancelled") {
                  statusParts.push(theme.fg("warning", "(cancelled)"));
 diff --git a/dist/modes/interactive/components/branch-summary-message.d.ts b/dist/modes/interactive/components/branch-summary-message.d.ts
-index 5c4b54e..344002a 100644
+index 5c4b54e9a88ca2ddd92da0533b0cee0d866f5dee..344002a25c4f2674ad80301b6b4d3c7c84e8b2c4 100644
 --- a/dist/modes/interactive/components/branch-summary-message.d.ts
 +++ b/dist/modes/interactive/components/branch-summary-message.d.ts
 @@ -1,14 +1,15 @@
@@ -1361,11 +1435,9 @@ index 5c4b54e..344002a 100644
      private updateDisplay;
 +    render(width: number): string[];
  }
--//# sourceMappingURL=branch-summary-message.d.ts.map
-\ No newline at end of file
-+//# sourceMappingURL=branch-summary-message.d.ts.map
+ //# sourceMappingURL=branch-summary-message.d.ts.map
 diff --git a/dist/modes/interactive/components/branch-summary-message.js b/dist/modes/interactive/components/branch-summary-message.js
-index 0cbe081..8b305fe 100644
+index 0cbe08181cd66ac3aaba82fd319e2262f603a324..8b305fea3eaac89011d17f09402b4f5005f0abb9 100644
 --- a/dist/modes/interactive/components/branch-summary-message.js
 +++ b/dist/modes/interactive/components/branch-summary-message.js
 @@ -1,4 +1,4 @@
@@ -1448,11 +1520,9 @@ index 0cbe081..8b305fe 100644
 +        return super.render(safeWidth).map((line) => truncateToWidth(line, safeWidth, ""));
      }
  }
--//# sourceMappingURL=branch-summary-message.js.map
-\ No newline at end of file
-+//# sourceMappingURL=branch-summary-message.js.map
+ //# sourceMappingURL=branch-summary-message.js.map
 diff --git a/dist/modes/interactive/components/compaction-summary-message.d.ts b/dist/modes/interactive/components/compaction-summary-message.d.ts
-index 6befa12..4d1311f 100644
+index 6befa12a48256c46cdd9f5ec334f5be73a231ff6..4d1311f0a7776663fee74a832e8190d53afbcb20 100644
 --- a/dist/modes/interactive/components/compaction-summary-message.d.ts
 +++ b/dist/modes/interactive/components/compaction-summary-message.d.ts
 @@ -1,14 +1,15 @@
@@ -1479,11 +1549,9 @@ index 6befa12..4d1311f 100644
      private updateDisplay;
 +    render(width: number): string[];
  }
--//# sourceMappingURL=compaction-summary-message.d.ts.map
-\ No newline at end of file
-+//# sourceMappingURL=compaction-summary-message.d.ts.map
+ //# sourceMappingURL=compaction-summary-message.d.ts.map
 diff --git a/dist/modes/interactive/components/compaction-summary-message.js b/dist/modes/interactive/components/compaction-summary-message.js
-index 3902658..a7e40bb 100644
+index 3902658984eca3d76a8e7d8d345b21ff12f13b11..a7e40bb3672e6603477b62feffc0ed612bd431b9 100644
 --- a/dist/modes/interactive/components/compaction-summary-message.js
 +++ b/dist/modes/interactive/components/compaction-summary-message.js
 @@ -1,4 +1,4 @@
@@ -1566,11 +1634,9 @@ index 3902658..a7e40bb 100644
 +        return super.render(safeWidth).map((line) => truncateToWidth(line, safeWidth, ""));
      }
  }
--//# sourceMappingURL=compaction-summary-message.js.map
-\ No newline at end of file
-+//# sourceMappingURL=compaction-summary-message.js.map
+ //# sourceMappingURL=compaction-summary-message.js.map
 diff --git a/dist/modes/interactive/components/custom-message.d.ts b/dist/modes/interactive/components/custom-message.d.ts
-index 4e933d2..6bdec71 100644
+index 4e933d260efb5b900e6bcfa4000874944f1b8a7a..6bdec712af2874febca5207ac4e4b35f7b55dffe 100644
 --- a/dist/modes/interactive/components/custom-message.d.ts
 +++ b/dist/modes/interactive/components/custom-message.d.ts
 @@ -21,5 +21,6 @@ export declare class CustomMessageComponent extends Container {
@@ -1582,7 +1648,7 @@ index 4e933d2..6bdec71 100644
  //# sourceMappingURL=custom-message.d.ts.map
 \ No newline at end of file
 diff --git a/dist/modes/interactive/components/custom-message.js b/dist/modes/interactive/components/custom-message.js
-index 1c120bd..f5772a5 100644
+index 1c120bdc65cde4edaf547fc8c9f11c1dcaec647b..f5772a565da9773fe8b1f10081bb535eef7d3fda 100644
 --- a/dist/modes/interactive/components/custom-message.js
 +++ b/dist/modes/interactive/components/custom-message.js
 @@ -1,4 +1,4 @@
@@ -1650,11 +1716,9 @@ index 1c120bd..f5772a5 100644
 +        return super.render(safeWidth).map((line) => truncateToWidth(line, safeWidth, ""));
      }
  }
--//# sourceMappingURL=custom-message.js.map
-\ No newline at end of file
-+//# sourceMappingURL=custom-message.js.map
+ //# sourceMappingURL=custom-message.js.map
 diff --git a/dist/modes/interactive/components/tool-execution.d.ts b/dist/modes/interactive/components/tool-execution.d.ts
-index 0c69a2e..3f8ad51 100644
+index 0c69a2e1287a5a795199b66690f412d2082f9ee4..3f8ad515aeaf897275a76cf621bbb252c976c24e 100644
 --- a/dist/modes/interactive/components/tool-execution.d.ts
 +++ b/dist/modes/interactive/components/tool-execution.d.ts
 @@ -1,16 +1,22 @@
@@ -1697,7 +1761,7 @@ index 0c69a2e..3f8ad51 100644
  //# sourceMappingURL=tool-execution.d.ts.map
 \ No newline at end of file
 diff --git a/dist/modes/interactive/components/tool-execution.js b/dist/modes/interactive/components/tool-execution.js
-index ec6a2f6..19ff269 100644
+index ec6a2f63b7478eb3025314fed81f22d7afee2250..19ff269c4dbd893af15bc21a67908032a1d4d137 100644
 --- a/dist/modes/interactive/components/tool-execution.js
 +++ b/dist/modes/interactive/components/tool-execution.js
 @@ -1,13 +1,17 @@
@@ -1937,7 +2001,7 @@ index ec6a2f6..19ff269 100644
  //# sourceMappingURL=tool-execution.js.map
 \ No newline at end of file
 diff --git a/dist/modes/interactive/components/user-message.d.ts b/dist/modes/interactive/components/user-message.d.ts
-index b91386c..a5c4bf7 100644
+index b91386c04dac9862bacebc695d0d6a2f6c1df206..a5c4bf7943bbb540a88239ab30083fe285ccbf4c 100644
 --- a/dist/modes/interactive/components/user-message.d.ts
 +++ b/dist/modes/interactive/components/user-message.d.ts
 @@ -10,9 +10,9 @@ export declare class UserMessageComponent extends Container {
@@ -1952,7 +2016,7 @@ index b91386c..a5c4bf7 100644
      render(width: number): readonly string[];
  }
 diff --git a/dist/modes/interactive/components/user-message.js b/dist/modes/interactive/components/user-message.js
-index 0831174..ee9cca2 100644
+index 0831174766f22410f526bcc0a570829f94752809..ee9cca20cf37cc4113e46e8d8a6e268ec625d0ff 100644
 --- a/dist/modes/interactive/components/user-message.js
 +++ b/dist/modes/interactive/components/user-message.js
 @@ -1,4 +1,4 @@
@@ -2016,11 +2080,9 @@ index 0831174..ee9cca2 100644
 +        return lines;
      }
  }
--//# sourceMappingURL=user-message.js.map
-\ No newline at end of file
-+//# sourceMappingURL=user-message.js.map
+ //# sourceMappingURL=user-message.js.map
 diff --git a/dist/modes/interactive/components/visual-truncate.d.ts b/dist/modes/interactive/components/visual-truncate.d.ts
-index 21137d3..b1bfc83 100644
+index 21137d3122a19b28257aa64a2f93b9936e3a1c74..b1bfc83fb2c14bf8ddc0457f8801ce0e03e529bd 100644
 --- a/dist/modes/interactive/components/visual-truncate.d.ts
 +++ b/dist/modes/interactive/components/visual-truncate.d.ts
 @@ -19,16 +19,16 @@ export interface VisualTruncateResult {
@@ -2045,7 +2107,7 @@ index 21137d3..b1bfc83 100644
      formatHint: (hidden: number) => string;
  }
 diff --git a/dist/modes/interactive/components/visual-truncate.js b/dist/modes/interactive/components/visual-truncate.js
-index c5212e7..7324270 100644
+index c5212e7f073d96dd64716f91fd4893e269aa9757..732427084cedac8e59e7bacd207c150d9b429846 100644
 --- a/dist/modes/interactive/components/visual-truncate.js
 +++ b/dist/modes/interactive/components/visual-truncate.js
 @@ -13,21 +13,27 @@ import { Text, truncateToWidth } from "@earendil-works/pi-tui";
@@ -2099,7 +2161,7 @@ index c5212e7..7324270 100644
              else {
                  this.cachedLines = lines;
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index 8136a0d..bc109e8 100644
+index 8136a0de92de36075b8f0c2839a35aad9d65bbda..bc109e84f7e4b57a325bf79891c7b5de97b7b670 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
 @@ -3723,8 +3723,16 @@ export class InteractiveMode {
@@ -2122,7 +2184,7 @@ index 8136a0d..bc109e8 100644
          await flushStdout();
          // dispose() only starts killing a running `!` command, which on Windows loses the race with
 diff --git a/dist/modes/rpc/rpc-mode.js b/dist/modes/rpc/rpc-mode.js
-index 81f9059..56d09a7 100644
+index 81f90590ab007eadc5d65ea9d166f321cfd2a648..56d09a7ca67b6175e70b72843928153150be5193 100644
 --- a/dist/modes/rpc/rpc-mode.js
 +++ b/dist/modes/rpc/rpc-mode.js
 @@ -399,7 +399,15 @@ export async function runRpcMode(runtimeHost) {
@@ -2142,8 +2204,17 @@ index 81f9059..56d09a7 100644
                  return success(id, "get_available_models", { models });
              }
              // =================================================================
+diff --git a/examples/extensions/custom-provider-anthropic/package-lock.json b/examples/extensions/custom-provider-anthropic/package-lock.json
+deleted file mode 100644
+index 5546fd2f2b682858931503b065db44293f6ae97e..0000000000000000000000000000000000000000
+diff --git a/examples/extensions/gondolin/package-lock.json b/examples/extensions/gondolin/package-lock.json
+deleted file mode 100644
+index 77f48bd1a82ad5b3108f6fcbe18367af0e9d34bd..0000000000000000000000000000000000000000
+diff --git a/examples/extensions/with-deps/package-lock.json b/examples/extensions/with-deps/package-lock.json
+deleted file mode 100644
+index 5efeb4e916389bd788141fbb8165ab10f71e11d0..0000000000000000000000000000000000000000
 diff --git a/package.json b/package.json
-index cf95437..c0ca5f7 100644
+index cf954377b23e55ea6c0084832814ab6b4a48555e..c0ca5f7d5296950d688a3a3b5e3710e05a8a86fb 100644
 --- a/package.json
 +++ b/package.json
 @@ -7,7 +7,7 @@

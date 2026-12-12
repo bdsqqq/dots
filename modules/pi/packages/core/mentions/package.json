@@ -8,7 +8,8 @@
     ".": "./index.ts"
   },
   "dependencies": {
-    "@bds_pi/fs": "workspace:*"
+    "@bds_pi/fs": "workspace:*",
+    "@bds_pi/sessions": "workspace:*"
   },
   "devDependencies": {
     "vitest": "^5.1.0"
