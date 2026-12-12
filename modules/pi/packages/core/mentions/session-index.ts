@@ -491,13 +491,30 @@ if (import.meta.vitest) {
     }
   });
 
-  describe("defaultMentionSessionsDir", () => {
-    it("follows PI_CODING_AGENT_SESSION_DIR instead of the grouped default", () => {
+  describe("getSessionMentionsIndex", () => {
+    it("finds sessions in the configured session dir without an explicit path", () => {
       const dir = createSessionsDir();
+      writeSessionFile(dir, "2026-03-06T17-30-00-000Z_cfg12345.jsonl", [
+        {
+          type: "session",
+          id: "cfg12345",
+          timestamp: "2026-03-06T17:30:00.000Z",
+          cwd: "/tmp/cfg",
+        },
+        {
+          type: "message",
+          id: "m1",
+          parentId: null,
+          timestamp: "2026-03-06T17:30:02.000Z",
+          message: { role: "user", content: [{ type: "text", text: "cfg" }] },
+        },
+      ]);
       const previous = process.env.PI_CODING_AGENT_SESSION_DIR;
       process.env.PI_CODING_AGENT_SESSION_DIR = dir;
       try {
-        expect(defaultMentionSessionsDir()).toBe(dir);
+        expect(getSessionMentionsIndex().map((s) => s.sessionId)).toEqual([
+          "cfg12345",
+        ]);
       } finally {
         if (previous === undefined)
           delete process.env.PI_CODING_AGENT_SESSION_DIR;
