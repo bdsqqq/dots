@@ -102,23 +102,30 @@ rec {
     `piSessionsPath :: AttrSet -> String -> String`
     Resolves the session store for a home directory from pi settings. `~/` means
     `${home}/`. Unset or empty means pi's default. Relative values depend on the
-    process cwd, so they cannot name a synced folder and fail evaluation.
+    process cwd, and home or root would share far more than transcripts, so
+    both fail evaluation.
   */
   piSessionsPath =
     settings: home:
     let
       configured = settings.sessionDir or "";
+      resolved =
+        if configured == "" then
+          "${home}/.pi/agent/sessions"
+        else if configured == "~" then
+          home
+        else if lib.hasPrefix "~/" configured then
+          "${home}/${lib.removePrefix "~/" configured}"
+        else if lib.hasPrefix "/" configured then
+          configured
+        else
+          throw "pi sessionDir must be absolute or start with ~/ to name a synced folder, got: ${configured}";
+      normalized = lib.removeSuffix "/" resolved;
     in
-    if configured == "" then
-      "${home}/.pi/agent/sessions"
-    else if configured == "~" then
-      home
-    else if lib.hasPrefix "~/" configured then
-      "${home}/${lib.removePrefix "~/" configured}"
-    else if lib.hasPrefix "/" configured then
-      configured
+    if normalized == "" || normalized == lib.removeSuffix "/" home then
+      throw "pi sessionDir must be a dedicated directory: syncing ${resolved} would share the whole home or root"
     else
-      throw "pi sessionDir must be absolute or start with ~/ to name a synced folder, got: ${configured}";
+      resolved;
 
   /*
     `folderPaths :: String -> String -> Bool -> String`
