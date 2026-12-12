@@ -18,3 +18,16 @@ local function trust_pi(name, ...)
 end
 
 trust_pi("plain", "--session", rex.match.uuid)
+
+-- linux fleet. declared here so every mac that links this file sees them;
+-- `rex hosts add` entries are per-home and were never tracked.
+local function linux_host(label)
+	rex.host({
+		label = label,
+		endpoints = { "https://bdsqqq@" .. label .. ".tail1543a7.ts.net:7297" },
+	})
+end
+
+for _, label in ipairs({ "htz-lab", "htz-relay", "htz-xfs-lab", "lgo-z2e" }) do
+	linux_host(label)
+end
