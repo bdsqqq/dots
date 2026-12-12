@@ -424,6 +424,7 @@ function materializeSessionFile(sessionManager: SessionManager): void {
   }
 
   try {
+    fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
     const fd = fs.openSync(sessionFile, "wx", 0o600);
     try {
       fs.writeFileSync(fd, `${JSON.stringify(header)}\n`);

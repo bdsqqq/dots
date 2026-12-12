@@ -605,10 +605,7 @@ if (import.meta.vitest) {
         "modes/interactive/components/visual-truncate.js",
       );
       const before = await import(
-        new URL(
-          "./rendering-preview-before.ts",
-          import.meta.url,
-        ).href
+        new URL("./rendering-preview-before.ts", import.meta.url).href
       );
       const text = Array.from({ length: 30 }, (_, n) => `ROW_${n}`).join("\n");
       const accepts = (implementation: any) => {
@@ -870,7 +867,7 @@ if (import.meta.vitest) {
           cwd: temporary,
           input: await readFile(
             new URL(
-              "../../../patches/pi-coding-agent-1.7.0.patch",
+              "../../../patches/pi-coding-agent-1.10.0.patch",
               import.meta.url,
             ),
             "utf8",
@@ -895,7 +892,7 @@ if (import.meta.vitest) {
         .replace(
           /from "([^"]+)"/g,
           (_match: string, spec: string) =>
-            `from ${JSON.stringify(pathToFileURL(spec === "@earendil-works/pi-codemode" ? `${getPackageDir()}/../pi-codemode/${codemodePackage.exports["."].import}` : require.resolve(spec)).href)}`,
+            `from ${JSON.stringify(pathToFileURL(spec.startsWith("@earendil-works/pi-codemode") ? `${getPackageDir()}/../pi-codemode/${codemodePackage.exports[`.${spec.slice("@earendil-works/pi-codemode".length)}`].import}` : require.resolve(spec)).href)}`,
         );
       await writeFile(`${temporary}/baseline.ts`, baseline);
       const old = await import(pathToFileURL(`${temporary}/baseline.ts`).href);
@@ -1033,7 +1030,7 @@ if (import.meta.vitest) {
           .replace(
             /from "([^"]+)"/g,
             (_match: string, spec: string) =>
-              `from ${JSON.stringify(spec === "../../utils/output-files.js" ? boundaryUrl : pathToFileURL(spec === "@earendil-works/pi-codemode" ? `${getPackageDir()}/../pi-codemode/${codemodePackage.exports["."].import}` : require.resolve(spec)).href)}`,
+              `from ${JSON.stringify(spec === "../../utils/output-files.js" ? boundaryUrl : pathToFileURL(spec.startsWith("@earendil-works/pi-codemode") ? `${getPackageDir()}/../pi-codemode/${codemodePackage.exports[`.${spec.slice("@earendil-works/pi-codemode".length)}`].import}` : require.resolve(spec)).href)}`,
           );
         await writeFile(`${temporary}/failing.ts`, failingSource);
         await writeFile(
@@ -1174,7 +1171,7 @@ if (import.meta.vitest) {
         );
         const currentPatch = await readFile(
           new URL(
-            "../../../patches/pi-coding-agent-1.7.0.patch",
+            "../../../patches/pi-coding-agent-1.10.0.patch",
             import.meta.url,
           ),
           "utf8",
@@ -1190,7 +1187,7 @@ if (import.meta.vitest) {
         await writeFile(
           baselinePath,
           (await readFile(baselinePath, "utf8"))
-            .replace('import { CodeHighlighter }', 'import { highlightCode }')
+            .replace("import { CodeHighlighter }", "import { highlightCode }")
             .replace(
               /            const state = context.state;\n            state.scriptHighlighter \?\?= new CodeHighlighter\(\);\n            const highlighted = state.scriptHighlighter\n                \.highlight\((.*?)\)\n                \.join\("\\n"\);/,
               '            const highlighted = highlightCode($1).join("\\n");',
@@ -2149,11 +2146,7 @@ if (import.meta.vitest) {
           ).toBe(true);
         }
         component.updateResult(result(""));
-        expect(
-          rows(component)
-            .join("\n")
-            .match(/╰────/g),
-        ).toHaveLength(1);
+        expect(rows(component).join("\n").match(/╰────/g)).toHaveLength(1);
       }
     });
 
