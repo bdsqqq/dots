@@ -189,13 +189,6 @@ in
     hardware.has.amd.gpu = true;
   };
 
-  # handheld daemon for controller and gyro management
-  services.handheld-daemon = {
-    enable = true;
-    user = "bdsqqq";
-    ui.enable = true;
-  };
-
   # tailscale auth
   services.tailscale = {
     authKeyFile = lib.mkIf (config.sops.secrets ? tailscale_auth_key)
