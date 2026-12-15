@@ -191,6 +191,22 @@ in
       };
       programs.home-manager.enable = true;
 
+      # depot enforces SAML SSO; only its repos use this host-local, SSO-authorized key.
+      # the private half stays on mbp-m5; other github.com remotes keep default routing.
+      # https depot remotes are rewritten too so git never needs a token for them;
+      # gh and browser auth are separate and unaffected.
+      programs.ssh.settings.github-depot = {
+        HostName = "github.com";
+        User = "git";
+        IdentityFile = "~/.ssh/id_ed25519_github_mbp_m5";
+        IdentitiesOnly = true;
+      };
+      programs.git.settings.url."git@github-depot:depot/".insteadOf = [
+        "git@github.com:depot/"
+        "ssh://git@github.com/depot/"
+        "https://github.com/depot/"
+      ];
+
       services.syncthing = {
         enable = true;
         overrideFolders = true;
