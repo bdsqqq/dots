@@ -754,10 +754,15 @@ if (import.meta.vitest) {
   it("refuses a missing grouped path instead of starting an empty session there", async () => {
     const f = await movedSessionFixture();
     try {
-      const stale = join(
-        f.grouped,
-        "2026-01-01T00-00-00-000Z_01a00000-0000-7000-8000-000000000001.jsonl",
+      const name =
+        "2026-01-01T00-00-00-000Z_01a00000-0000-7000-8000-000000000001.jsonl";
+      // same name, different session: a recreated file must not be mistaken for the moved one.
+      await fs.mkdir(f.flat, { recursive: true });
+      await fs.writeFile(
+        join(f.flat, name),
+        `${JSON.stringify({ type: "session", version: 3, id: "other", timestamp: "", cwd: f.workspace })}\n`,
       );
+      const stale = join(f.grouped, name);
       expect(() => SessionManager.open(stale)).toThrow(/is missing/);
       await expect(fs.stat(f.grouped)).rejects.toThrow();
     } finally {
