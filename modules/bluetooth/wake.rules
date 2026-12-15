@@ -1,0 +1,5 @@
+# let usb bluetooth adapters wake the system from suspend. linux leaves their
+# power/wakeup disabled; which paired devices may wake it is bluez's per-device
+# WakeAllowed (on by default for input devices: gamepads, mice, keyboards).
+# matches by driver, not chip, so it works on any host with a btusb adapter.
+ACTION=="bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", DRIVER=="btusb", ATTR{bInterfaceNumber}=="00", RUN+="/bin/sh -c 'echo enabled > /sys$env{DEVPATH}/../power/wakeup'"
