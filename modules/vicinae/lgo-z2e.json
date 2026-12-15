@@ -1,0 +1,16 @@
+{
+  "theme": {
+    "name": "vicinae-dark"
+  },
+  "window": {
+    "csd": true,
+    "opacity": 0.95,
+    "rounding": 0
+  },
+  "launcher_window": {
+    "layer_shell": {
+      "keyboard_interactivity": "on_demand",
+      "layer": "overlay"
+    }
+  }
+}

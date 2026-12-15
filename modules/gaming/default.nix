@@ -15,27 +15,13 @@ let
     else
       "${prismHome}/.local/share/PrismLauncher";
 
-  # run steam big picture nested in gamescope: niri sees one window, and gamescope
-  # stacks steam's overlay above the game, which niri cannot do for x11 clients.
-  # --steam enables that integration. no -steamos3: it makes steam act as the
-  # system perf manager (governor, tdp, profiles), which the legion services own.
-  # gamescope defaults to a 1280x720 surface, so size it to the panel's native
-  # mode; refresh is left to niri's current mode.
-  steam-gamescope = pkgs.writeShellScriptBin "steam-gamescope" ''
-    size=()
-    if mode="$(${pkgs.niri}/bin/niri msg --json focused-output 2>/dev/null \
-      | ${pkgs.jq}/bin/jq -er '.modes[.current_mode] | "\(.width) \(.height)"')"; then
-      read -r width height <<< "$mode"
-      size=(-W "$width" -H "$height" -w "$width" -h "$height")
-    fi
-    exec ${pkgs.gamescope}/bin/gamescope \
-      "''${size[@]}" \
-      --steam \
-      -f \
-      --adaptive-sync \
-      --expose-wayland \
-      -- steam -gamepadui "$@"
-  '';
+  # the script body lives in steam-gamescope.sh; steam comes from the system
+  # (jovian's wrapper), the rest is pinned here.
+  steam-gamescope = pkgs.writeShellApplication {
+    name = "steam-gamescope";
+    runtimeInputs = [ pkgs.niri pkgs.jq pkgs.gamescope ];
+    text = builtins.readFile ./steam-gamescope.sh;
+  };
 in
 lib.mkMerge [
   (lib.optionalAttrs isDarwin {
