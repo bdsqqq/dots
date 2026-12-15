@@ -1,0 +1,19 @@
+# jovian's legion-go-series.toml without [performance_profile] and [tdp_limit]:
+# steam must not own the platform profile or tdp, the legion-power-profile@
+# services do. identity, gpu and inputplumber support stay.
+
+[[device]]
+dmi.sys_vendor = "LENOVO"
+dmi.product_name = "83N0"
+device = "legion_go_2"
+variant = "83N0"
+friendly_name = "Legion Go 2"
+
+[gpu_performance]
+driver = "amdgpu"
+
+[gpu_power_profile]
+driver = "amdgpu"
+
+[inputplumber]
+target_devices = ["deck-uhid", "keyboard", "mouse"]

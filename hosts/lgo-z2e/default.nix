@@ -446,24 +446,15 @@ in
         };
       };
 
-      services.vicinae = {
+      programs.vicinae = {
         enable = true;
         systemd.enable = true;
         systemd.autoStart = true;
-        settings = {
-          theme.name = lib.mkForce "vicinae-dark";
-          window = {
-            csd = true;
-            opacity = lib.mkForce 0.95;
-            rounding = 0;
-          };
-          # on_demand allows compositor to route clicks outside vicinae,
-          # enabling focus-loss detection for click-outside-to-close
-          launcher_window.layer_shell.keyboard_interactivity = "on_demand";
-          # niri covers the top layer with fullscreen windows (games); overlay
-          # keeps the launcher above them.
-          launcher_window.layer_shell.layer = "overlay";
-        };
+        # native settings file, edited live: vicinae watches override files and
+        # applies them above its own program-written settings.json.
+        settingOverrides = [
+          "${config.my.paths.commonplace}/01_files/nix/modules/vicinae/lgo-z2e.json"
+        ];
       };
     };
   };
