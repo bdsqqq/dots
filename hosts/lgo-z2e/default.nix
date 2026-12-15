@@ -460,6 +460,9 @@ in
           # on_demand allows compositor to route clicks outside vicinae,
           # enabling focus-loss detection for click-outside-to-close
           launcher_window.layer_shell.keyboard_interactivity = "on_demand";
+          # niri covers the top layer with fullscreen windows (games); overlay
+          # keeps the launcher above them.
+          launcher_window.layer_shell.layer = "overlay";
         };
       };
     };
