@@ -22,11 +22,14 @@ PanelWindow {
         right: true
     }
 
-    implicitHeight: barVisible && !isFullscreen ? barHeight : 0
-    visible: barVisible && !isFullscreen
+    implicitHeight: barVisible ? barHeight : 0
+    visible: barVisible
     color: "#000000"
 
-    WlrLayershell.layer: WlrLayer.Top
+    // niri covers the top layer with focused fullscreen windows, so the bar
+    // lives on overlay to stay reachable over games. over fullscreen it floats
+    // instead of reserving space, so the game is not resized.
+    WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-bar"
 
     exclusiveZone: barVisible && !isFullscreen ? barHeight : 0
