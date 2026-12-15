@@ -263,7 +263,7 @@ index 819bc9d..b1cd94c 100644
 \ No newline at end of file
 +//# sourceMappingURL=tool-renderer.js.map
 diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
-index af9485d5f5c231c3e685695e58bfbef852b8bb66..2bfc7bcf96ce77efcc755034d6cf414838f0e688 100644
+index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d559669a2f 100644
 --- a/dist/core/session-manager.js
 +++ b/dist/core/session-manager.js
 @@ -1,12 +1,13 @@
@@ -321,7 +321,42 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..2bfc7bcf96ce77efcc755034d6cf4148
  export function getDefaultSessionDir(cwd, agentDir = getDefaultAgentDir()) {
      const sessionDir = getDefaultSessionDirPath(cwd, agentDir);
      if (!existsSync(sessionDir)) {
-@@ -662,13 +688,9 @@ export class SessionManager {
+@@ -429,6 +455,34 @@ function readSessionHeader(filePath) {
+         closeSync(fd);
+     }
+ }
++/**
++ * Clients such as T3 Code store a session's absolute path and pass it back to resume it. After
++ * a session moves into the flat directory (sessionDir, or PI_CODING_AGENT_SESSION_DIR), the old
++ * grouped `--<cwd>--` path is missing. Opening a missing path normally starts an empty session
++ * with a new id there and re-creates the folder, so the client keeps running without its history.
++ * Moves keep the `<timestamp>_<id>.jsonl` name, so look it up in the flat directory and check that
++ * the header matches the id. A missing grouped path with no flat match throws rather than silently
++ * dropping the history. Paths outside the grouped store keep the create-on-open behavior that
++ * `--session <new path>` relies on.
++ */
++function relocateMovedSessionFile(resolvedPath) {
++    if (existsSync(resolvedPath))
++        return resolvedPath;
++    const flatDir = getConfiguredSessionDir();
++    const groupedDir = dirname(resolvedPath);
++    if (!flatDir ||
++        pathsEqual(groupedDir, flatDir) ||
++        !pathsEqual(dirname(groupedDir), getSessionsDir()) ||
++        !/^--.*--$/.test(basename(groupedDir))) {
++        return resolvedPath;
++    }
++    const name = basename(resolvedPath);
++    const id = /^[^_]+_(.+)\.jsonl$/.exec(name)?.[1];
++    const candidate = join(flatDir, name);
++    if (id !== undefined && existsSync(candidate) && readSessionHeaderForDiscovery(candidate)?.id === id)
++        return candidate;
++    throw new Error(`Session file ${resolvedPath} is missing and ${flatDir} has no session ${id ?? name}`);
++}
+ function readSessionHeaderForDiscovery(filePath) {
+     try {
+         return readSessionHeader(filePath);
+@@ -662,13 +716,9 @@ export class SessionManager {
       */
      constructor(cwd, customSessionDir, sessionFile, persist, newSessionOptions, preloadedFileEntries) {
          this.cwd = resolvePath(cwd);
@@ -338,7 +373,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..2bfc7bcf96ce77efcc755034d6cf4148
          this.persist = persist;
          if (sessionFile) {
              this._setSessionFile(sessionFile, preloadedFileEntries);
-@@ -794,16 +816,35 @@ export class SessionManager {
+@@ -794,16 +844,35 @@ export class SessionManager {
          return this.cwd;
      }
      /** Directory where /new, /fork and /clone create session files: the custom directory or the cwd's default. */
@@ -377,7 +412,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..2bfc7bcf96ce77efcc755034d6cf4148
      }
      getSessionId() {
          return this.sessionId;
-@@ -839,7 +880,21 @@ export class SessionManager {
+@@ -839,7 +908,21 @@ export class SessionManager {
              this.flushed = true;
          }
          else {
@@ -400,7 +435,16 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..2bfc7bcf96ce77efcc755034d6cf4148
          }
      }
      _appendEntry(entry) {
-@@ -1392,7 +1447,7 @@ export class SessionManager {
+@@ -1365,7 +1448,7 @@ export class SessionManager {
+      * @param cwdOverride Optional cwd override instead of the session header cwd.
+      */
+     static open(path, sessionDir, cwdOverride) {
+-        const resolvedPath = resolvePath(path);
++        const resolvedPath = relocateMovedSessionFile(resolvePath(path));
+         let header = null;
+         let preloadedFileEntries;
+         if (cwdOverride === undefined && existsSync(resolvedPath)) {
+@@ -1392,7 +1475,7 @@ export class SessionManager {
       */
      static continueRecent(cwd, sessionDir) {
          const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
@@ -409,7 +453,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..2bfc7bcf96ce77efcc755034d6cf4148
          const mostRecent = findMostRecentSession(dir, filterCwd ? cwd : undefined);
          if (mostRecent) {
              return new SessionManager(cwd, sessionDir, mostRecent, true);
-@@ -1465,8 +1520,8 @@ export class SessionManager {
+@@ -1465,8 +1548,8 @@ export class SessionManager {
       * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
       */
      static findById(cwd, id, sessionDir) {
@@ -420,7 +464,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..2bfc7bcf96ce77efcc755034d6cf4148
          const resolvedCwd = resolvePath(cwd);
          try {
              for (const file of readdirSync(dir)) {
-@@ -1493,8 +1548,8 @@ export class SessionManager {
+@@ -1493,8 +1576,8 @@ export class SessionManager {
       * @param onProgress Optional callback for progress updates (loaded, total)
       */
      static async list(cwd, sessionDir, onProgress, signal) {
@@ -431,7 +475,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..2bfc7bcf96ce77efcc755034d6cf4148
          const resolvedCwd = resolvePath(cwd);
          const includeSession = (session) => !filterCwd || sessionCwdMatches(session.cwd, resolvedCwd);
          const progress = onProgress
-@@ -1514,8 +1569,9 @@ export class SessionManager {
+@@ -1514,8 +1597,9 @@ export class SessionManager {
              ? signal
              : (onProgressOrSignal ?? signal);
          abortSignal?.throwIfAborted();
