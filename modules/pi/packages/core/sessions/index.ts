@@ -713,4 +713,65 @@ if (import.meta.vitest) {
       else process.env.PI_CODING_AGENT_DIR = original;
     }
   });
+  // covers the pi-coding-agent patch: clients like T3 Code resume by a stored grouped path.
+  async function movedSessionFixture() {
+    const f = await fixture();
+    const agentDir = join(f.root, "agent");
+    const flat = join(agentDir, "sessions");
+    const grouped = join(flat, "--workspace--");
+    const env = {
+      PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+      PI_CODING_AGENT_SESSION_DIR: process.env.PI_CODING_AGENT_SESSION_DIR,
+    };
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env.PI_CODING_AGENT_SESSION_DIR = flat;
+    const restore = () => {
+      for (const [key, value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    };
+    return { ...f, flat, grouped, restore };
+  }
+  it("resumes a session moved from a grouped folder into the flat dir", async () => {
+    const f = await movedSessionFixture();
+    try {
+      const original = SessionManager.create(f.workspace, f.grouped);
+      original.appendMessage({ role: "user", content: "before", timestamp: 1 });
+      const stale = original.getSessionFile()!;
+      const name = stale.split("/").pop()!;
+      await fs.rename(stale, join(f.flat, name));
+
+      const resumed = SessionManager.open(stale);
+      expect(resumed.getSessionFile()).toBe(join(f.flat, name));
+      expect(resumed.getSessionId()).toBe(original.getSessionId());
+      resumed.appendMessage({ role: "user", content: "after", timestamp: 2 });
+      expect(await fs.readdir(f.grouped)).toEqual([]);
+    } finally {
+      f.restore();
+    }
+  });
+  it("refuses a missing grouped path instead of starting an empty session there", async () => {
+    const f = await movedSessionFixture();
+    try {
+      const stale = join(
+        f.grouped,
+        "2026-01-01T00-00-00-000Z_01a00000-0000-7000-8000-000000000001.jsonl",
+      );
+      expect(() => SessionManager.open(stale)).toThrow(/is missing/);
+      await expect(fs.stat(f.grouped)).rejects.toThrow();
+    } finally {
+      f.restore();
+    }
+  });
+  it("still creates a session at a new path outside the grouped store", async () => {
+    const f = await movedSessionFixture();
+    try {
+      const fresh = join(f.root, "elsewhere", "new.jsonl");
+      const manager = SessionManager.open(fresh);
+      expect(manager.getSessionFile()).toBe(fresh);
+    } finally {
+      f.restore();
+    }
+  });
 }
