@@ -76,6 +76,7 @@ in
   imports = [
     ./hardware.nix
     ./acpi.nix
+    ./steamos-manager.nix
     ./legion-wmi-fan.nix
     ./legion-metrics.nix
 

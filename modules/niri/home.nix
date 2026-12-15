@@ -41,6 +41,16 @@ let
         }
     }
 
+    // games nested in gamescope: no blur behind an opaque fullscreen surface.
+    window-rule {
+        match app-id="^gamescope$"
+
+        background-effect {
+            blur false
+            xray false
+        }
+    }
+
     layer-rule {
         match namespace="quickshell-notifications"
         opacity 0.95
@@ -354,6 +364,19 @@ else {
           # Keep mpv's keyed alpha exact rather than compositing it twice.
           matches = [ { app-id = "^mpv-transparent$"; } ];
           open-floating = true;
+          opacity = 1.0;
+          geometry-corner-radius = {
+            top-left = 0.0;
+            top-right = 0.0;
+            bottom-right = 0.0;
+            bottom-left = 0.0;
+          };
+          clip-to-geometry = false;
+        }
+        {
+          # games through gamescope stay opaque and square so niri can scan the
+          # surface out directly (vrr, no compositing cost).
+          matches = [ { app-id = "^gamescope$"; } ];
           opacity = 1.0;
           geometry-corner-radius = {
             top-left = 0.0;
