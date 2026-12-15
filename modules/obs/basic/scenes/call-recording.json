@@ -1,7 +1,7 @@
 {
     "name": "call-recording",
     "AuxAudioDevice1": {
-        "prev_ver": 536936449,
+        "prev_ver": 553648131,
         "name": "mic - default",
         "uuid": "a18d72b4-7ace-4f7a-aff0-b7e87315db2a",
         "id": "coreaudio_input_capture",
@@ -13,7 +13,7 @@
         "mixers": 3,
         "sync": 0,
         "flags": 0,
-        "volume": 1.0,
+        "volume": 0.3606351613998413,
         "balance": 0.5,
         "enabled": true,
         "muted": false,
@@ -24,16 +24,19 @@
         "hotkeys": {
             "libobs.mute": [],
             "libobs.unmute": [],
+            "libobs.monitor-on": [],
+            "libobs.monitor-off": [],
             "libobs.push-to-mute": [],
             "libobs.push-to-talk": []
         },
         "deinterlace_mode": 0,
         "deinterlace_field_order": 0,
         "monitoring_type": 0,
+        "monitoring_enabled": false,
         "private_settings": {},
         "filters": [
             {
-                "prev_ver": 536936449,
+                "prev_ver": 553648131,
                 "name": "Noise Suppression (low quality)",
                 "uuid": "33c48e7e-00e5-4ea6-ba61-02d4382af313",
                 "id": "noise_suppress_filter",
@@ -56,10 +59,11 @@
                 "deinterlace_mode": 0,
                 "deinterlace_field_order": 0,
                 "monitoring_type": 0,
+                "monitoring_enabled": false,
                 "private_settings": {}
             },
             {
-                "prev_ver": 536936449,
+                "prev_ver": 553648131,
                 "name": "Noise Suppression (high quality)",
                 "uuid": "330429cf-b920-48c4-8f3b-0161b7f7faad",
                 "id": "noise_suppress_filter",
@@ -80,10 +84,11 @@
                 "deinterlace_mode": 0,
                 "deinterlace_field_order": 0,
                 "monitoring_type": 0,
+                "monitoring_enabled": false,
                 "private_settings": {}
             },
             {
-                "prev_ver": 536936449,
+                "prev_ver": 553648131,
                 "name": "Noise Gate",
                 "uuid": "c1bc766b-d7b7-4929-b1a2-ed120636ee29",
                 "id": "noise_gate_filter",
@@ -107,10 +112,11 @@
                 "deinterlace_mode": 0,
                 "deinterlace_field_order": 0,
                 "monitoring_type": 0,
+                "monitoring_enabled": false,
                 "private_settings": {}
             },
             {
-                "prev_ver": 536936449,
+                "prev_ver": 553648131,
                 "name": "EQ",
                 "uuid": "8c73eaff-2a5e-469a-b819-928066d78a2e",
                 "id": "vst_filter",
@@ -135,10 +141,11 @@
                 "deinterlace_mode": 0,
                 "deinterlace_field_order": 0,
                 "monitoring_type": 0,
+                "monitoring_enabled": false,
                 "private_settings": {}
             },
             {
-                "prev_ver": 536936449,
+                "prev_ver": 553648131,
                 "name": "Compressor",
                 "uuid": "0b3d48e2-ee72-4a34-9543-2725fd5eef04",
                 "id": "compressor_filter",
@@ -163,10 +170,11 @@
                 "deinterlace_mode": 0,
                 "deinterlace_field_order": 0,
                 "monitoring_type": 0,
+                "monitoring_enabled": false,
                 "private_settings": {}
             },
             {
-                "prev_ver": 536936449,
+                "prev_ver": 553648131,
                 "name": "Limiter",
                 "uuid": "60d70fdf-2710-4b18-bb15-14852d4c56fe",
                 "id": "limiter_filter",
@@ -189,13 +197,14 @@
                 "deinterlace_mode": 0,
                 "deinterlace_field_order": 0,
                 "monitoring_type": 0,
+                "monitoring_enabled": false,
                 "private_settings": {}
             }
         ]
     },
     "sources": [
         {
-            "prev_ver": 536936449,
+            "prev_ver": 553648131,
             "name": "desktop/call audio",
             "uuid": "c4e6901e-f0c1-4d87-a5af-893a7e9d369b",
             "id": "sck_audio_capture",
@@ -204,7 +213,7 @@
             "mixers": 5,
             "sync": 0,
             "flags": 0,
-            "volume": 1.0,
+            "volume": 0.37830451130867004,
             "balance": 0.5,
             "enabled": true,
             "muted": false,
@@ -215,53 +224,19 @@
             "hotkeys": {
                 "libobs.mute": [],
                 "libobs.unmute": [],
+                "libobs.monitor-on": [],
+                "libobs.monitor-off": [],
                 "libobs.push-to-mute": [],
                 "libobs.push-to-talk": []
             },
             "deinterlace_mode": 0,
             "deinterlace_field_order": 0,
             "monitoring_type": 0,
+            "monitoring_enabled": false,
             "private_settings": {}
         },
         {
-            "prev_ver": 536936449,
-            "name": "macOS Screen Capture",
-            "uuid": "26caa97a-d311-474b-9a1b-7453526f260f",
-            "id": "screen_capture",
-            "versioned_id": "screen_capture",
-            "settings": {
-                "application": "net.imput.helium",
-                "display_uuid": "F52C49CD-C25B-48C6-9B07-BC83BECF35CF",
-                "type": 1,
-                "window": 5573,
-                "hide_obs": true,
-                "show_empty_names": false,
-                "show_hidden_windows": false
-            },
-            "mixers": 255,
-            "sync": 0,
-            "flags": 0,
-            "volume": 1.0,
-            "balance": 0.5,
-            "enabled": false,
-            "muted": false,
-            "push-to-mute": false,
-            "push-to-mute-delay": 0,
-            "push-to-talk": false,
-            "push-to-talk-delay": 0,
-            "hotkeys": {
-                "libobs.mute": [],
-                "libobs.unmute": [],
-                "libobs.push-to-mute": [],
-                "libobs.push-to-talk": []
-            },
-            "deinterlace_mode": 0,
-            "deinterlace_field_order": 0,
-            "monitoring_type": 0,
-            "private_settings": {}
-        },
-        {
-            "prev_ver": 536936449,
+            "prev_ver": 553648131,
             "name": "call-recording",
             "uuid": "a3cc5c54-0441-408c-afcb-19c637b5e0cb",
             "id": "scene",
@@ -299,8 +274,8 @@
                             "y": -1.0
                         },
                         "scale": {
-                            "x": 1.0,
-                            "y": 1.0
+                            "x": 0.1666666716337204,
+                            "y": 0.1666666716337204
                         },
                         "scale_rel": {
                             "x": 1.0,
@@ -346,6 +321,7 @@
             "deinterlace_mode": 0,
             "deinterlace_field_order": 0,
             "monitoring_type": 0,
+            "monitoring_enabled": false,
             "canvas_uuid": "6c69626f-6273-4c00-9d88-c5136d61696e",
             "private_settings": {}
         }
@@ -388,7 +364,7 @@
     "saved_projectors": [],
     "preview_locked": false,
     "scaling_enabled": false,
-    "scaling_level": -12,
+    "scaling_level": -5,
     "scaling_off_x": 0.0,
     "scaling_off_y": 0.0,
     "virtual-camera": {
@@ -416,8 +392,8 @@
         }
     },
     "resolution": {
-        "x": 1920,
-        "y": 1080
+        "x": 320,
+        "y": 180
     },
     "migration_resolution": {
         "x": 3600,
