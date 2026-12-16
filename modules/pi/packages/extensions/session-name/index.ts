@@ -26,7 +26,7 @@ type SessionNameExtConfig = {
 };
 
 const CONFIG_DEFAULTS: SessionNameExtConfig = {
-  model: { provider: "claude-code", id: "claude-haiku-5-5" },
+  model: { provider: "claude-code", id: "claude-sonnet-5-5" },
   renameInterval: 10,
 };
 
