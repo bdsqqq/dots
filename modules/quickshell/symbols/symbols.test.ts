@@ -159,4 +159,8 @@ test("every extracted symbol parses", { skip: !existsSync(extracted) && `no symb
   const wave = parseSymbol(readFileSync(join(extracted, "speaker.wave.3.fill.svg"), "utf8"));
   const slash = parseSymbol(readFileSync(join(extracted, "speaker.slash.fill.svg"), "utf8"));
   assert.ok(partners(wave, slash).some((index) => index >= 0), "the speaker slides into the mute symbol");
+  // facing symbols also ship a mirrored right-to-left copy; extracting that
+  // one flipped the muted speaker. the same speaker must be the same outline.
+  const body = wave.layers.find((layer) => layer.level === 0);
+  assert.ok(slash.layers.some((layer) => layer.d === body?.d), "speaker.slash.fill is the left-to-right copy");
 });
