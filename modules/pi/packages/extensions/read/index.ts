@@ -5,6 +5,8 @@ import {
   createReadToolDefinition,
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_LINES,
+  detectSupportedImageMimeTypeFromFile,
+  formatSize,
   type ExtensionAPI,
   type ReadToolDetails,
   type ReadToolInput,
@@ -73,7 +75,7 @@ const CONFIG_DEFAULTS: ReadConfig = {
 
 const nativeRead = createReadToolDefinition(process.cwd());
 const readDescription =
-  `Read text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. ` +
+  `Read text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. Other binary files return a note instead of bytes. ` +
   `Text is returned without line numbers, bounded to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). ` +
   "Use read_range [start, end] for a 1-indexed inclusive line range. Continue with later ranges to read further.";
 // isolated declarations need a portable type rather than the SDK's nested typebox path.
@@ -106,6 +108,58 @@ function toNativeReadArgs(args: Partial<ReadParams>): ReadToolInput {
       ? {}
       : { limit: end - offset + 1 }),
   };
+}
+
+const BINARY_SNIFF_BYTES = 8000;
+
+/** Signatures for naming a binary file; detection itself does not depend on this list. */
+const BINARY_KINDS: Array<[kind: string, test: (bytes: Buffer) => boolean]> = [
+  ["pdf", (b) => b.subarray(0, 5).toString("latin1") === "%PDF-"],
+  ["mp4/mov/heic", (b) => b.subarray(4, 8).toString("latin1") === "ftyp"],
+  ["mp3", (b) => b.subarray(0, 3).toString("latin1") === "ID3"],
+  ["ogg", (b) => b.subarray(0, 4).toString("latin1") === "OggS"],
+  ["flac", (b) => b.subarray(0, 4).toString("latin1") === "fLaC"],
+  ["wav/avi", (b) => b.subarray(0, 4).toString("latin1") === "RIFF"],
+  [
+    "mkv/webm",
+    (b) => b.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])),
+  ],
+  ["zip", (b) => b.subarray(0, 4).toString("latin1") === "PK\x03\x04"],
+  ["gzip", (b) => b[0] === 0x1f && b[1] === 0x8b],
+  ["sqlite", (b) => b.subarray(0, 15).toString("latin1") === "SQLite format 3"],
+  ["elf", (b) => b.subarray(0, 4).toString("latin1") === "\x7fELF"],
+];
+
+/**
+ * Name a file the SDK would decode as text but that is binary: a known
+ * signature, or a NUL byte in the first 8000 bytes (git's heuristic). UTF-16
+ * text has NULs too, so a UTF-16 byte order mark keeps the native read.
+ */
+export function sniffBinary(bytes: Buffer): string | undefined {
+  const kind = BINARY_KINDS.find(([, test]) => test(bytes))?.[0];
+  if (kind) return kind;
+  const bom = bytes.subarray(0, 2);
+  if (
+    bom.equals(Buffer.from([0xff, 0xfe])) ||
+    bom.equals(Buffer.from([0xfe, 0xff]))
+  )
+    return undefined;
+  return bytes.includes(0) ? "binary" : undefined;
+}
+
+async function binaryNote(file: string): Promise<string | undefined> {
+  if (await detectSupportedImageMimeTypeFromFile(file)) return undefined;
+  const handle = await fs.promises.open(file, "r");
+  try {
+    const buffer = Buffer.alloc(BINARY_SNIFF_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, BINARY_SNIFF_BYTES, 0);
+    const kind = sniffBinary(buffer.subarray(0, bytesRead));
+    if (!kind) return undefined;
+    const size = formatSize((await handle.stat()).size);
+    return `${path.basename(file)} is a ${kind} file (${size}); read shows only text and images. convert it with bash into text or images you can read.`;
+  } finally {
+    await handle.close();
+  }
 }
 
 function errorResult(message: string) {
@@ -189,6 +243,14 @@ export function createReadTool(
         }
         // Missing and unreadable paths are reported by the native read operation.
       }
+
+      let note: string | undefined;
+      try {
+        note = await binaryNote(target);
+      } catch {
+        // Missing and unreadable paths are reported by the native read operation.
+      }
+      if (note) return errorResult(note);
 
       const nativeParams = toNativeReadArgs({ ...params, path: target });
       return nativeRead.execute(
@@ -442,6 +504,50 @@ if (import.meta.vitest) {
       ).toBe(true);
       expect(result.details).toBeUndefined();
       fs.unlinkSync(image);
+    });
+
+    it("refuses binary files with a conversion note and keeps text that only looks odd", async () => {
+      const cwd = makeDirectory();
+      const write = (name: string, bytes: Buffer | string) => {
+        const file = path.join(cwd, name);
+        fs.writeFileSync(file, bytes);
+        return file;
+      };
+      const read = (file: string) =>
+        createReadTool().execute(
+          "binary",
+          { path: file },
+          undefined,
+          undefined,
+          callContext(cwd),
+        );
+      const mp4 = Buffer.concat([
+        Buffer.from([0, 0, 0, 0x20]),
+        Buffer.from("ftypisom\0\0\x02\0mdat", "latin1"),
+      ]);
+
+      for (const [file, kind] of [
+        [write("doc.pdf", "%PDF-1.3\n%\xc4\xe5 stream"), "pdf"],
+        [write("clip.mp4", mp4), "mp4/mov/heic"],
+        [write("song.mp3", Buffer.from("ID3\x04\0\0\0\0", "latin1")), "mp3"],
+        [write("blob.bin", Buffer.from([1, 2, 0, 3])), "binary"],
+      ] as const) {
+        const result = await read(file);
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toContain(`is a ${kind} file`);
+        expect(result.structuredContent).toContain("convert it with bash");
+      }
+
+      const utf16 = write(
+        "utf16.txt",
+        Buffer.concat([
+          Buffer.from([0xff, 0xfe]),
+          Buffer.from("hi", "utf16le"),
+        ]),
+      );
+      expect((await read(utf16)).isError).toBeUndefined();
+      const latin = write("latin.txt", Buffer.from("caf\xe9\n", "latin1"));
+      expect((await read(latin)).isError).toBeUndefined();
     });
 
     it("checks policy and secret refusal against resolved targets", async () => {
