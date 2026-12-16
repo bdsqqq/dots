@@ -1,0 +1,6 @@
+build/
+node_modules/
+web/dist/
+web/dist-test/
+web/tests/.run/
+web/test-results/
