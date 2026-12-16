@@ -66,51 +66,51 @@ def configured_path(environment_name: str, fallback: str) -> Path:
 
 def model_directory() -> Path:
     return configured_path(
-        "DARWIN_TRANSCRIPTION_MODEL_DIR",
-        "~/Library/Caches/darwin-transcription/models",
+        "TRANSCRIBER_ARCHIVE_MODEL_DIR",
+        "~/.cache/whisper.cpp",
     )
 
 
 def profile_directory() -> Path:
     return configured_path(
-        "DARWIN_TRANSCRIPTION_PROFILE_DIR",
+        "TRANSCRIBER_ARCHIVE_PROFILE_DIR",
         "~/commonplace/01_files/_utilities/speaker-profiles",
     )
 
 
 def default_profile_specs() -> list[str]:
-    raw = os.environ.get("DARWIN_TRANSCRIPTION_DEFAULT_PROFILES_JSON", "[]")
+    raw = os.environ.get("TRANSCRIBER_ARCHIVE_DEFAULT_PROFILES_JSON", "[]")
     try:
         values = json.loads(raw)
     except json.JSONDecodeError as error:
         raise RuntimeError(
-            "DARWIN_TRANSCRIPTION_DEFAULT_PROFILES_JSON is invalid"
+            "TRANSCRIBER_ARCHIVE_DEFAULT_PROFILES_JSON is invalid"
         ) from error
     if not isinstance(values, list) or not all(
         isinstance(value, str) for value in values
     ):
         raise RuntimeError(
-            "DARWIN_TRANSCRIPTION_DEFAULT_PROFILES_JSON must be a string array"
+            "TRANSCRIBER_ARCHIVE_DEFAULT_PROFILES_JSON must be a string array"
         )
     return values
 
 
 def output_directory() -> Path:
     return configured_path(
-        "DARWIN_TRANSCRIPTION_OUTPUT_DIR",
-        "~/commonplace/02_temp/darwin-transcription",
+        "TRANSCRIBER_ARCHIVE_OUTPUT_DIR",
+        "~/commonplace/02_temp/transcriber-archive",
     )
 
 
 def state_directory() -> Path:
     return configured_path(
-        "DARWIN_TRANSCRIPTION_STATE_DIR",
-        "~/Library/Application Support/darwin-transcription",
+        "TRANSCRIBER_ARCHIVE_STATE_DIR",
+        "~/.local/state/transcriber-archive",
     )
 
 
 def whisper_binary() -> str:
-    return os.environ.get("DARWIN_TRANSCRIPTION_WHISPER_CLI", "whisper-cli")
+    return os.environ.get("TRANSCRIBER_ARCHIVE_WHISPER_CLI", "whisper-cli")
 
 
 def run(
@@ -256,7 +256,7 @@ def ecapa_path() -> Path:
 
 
 def ecapa_marker_path() -> Path:
-    return ecapa_path() / ".darwin-transcription-revision"
+    return ecapa_path() / ".transcriber-archive-revision"
 
 
 def verify_models(*, raise_on_error: bool = True) -> dict[str, Any]:
@@ -1269,7 +1269,7 @@ def enroll_profile(args: argparse.Namespace) -> Path:
     embedding_weights = []
     sources = []
     with tempfile.TemporaryDirectory(
-        prefix="darwin-transcription-enroll-",
+        prefix="transcriber-archive-enroll-",
         dir=state_directory(),
     ) as temporary:
         temporary_root = Path(temporary)
@@ -1323,7 +1323,7 @@ def enroll_profile(args: argparse.Namespace) -> Path:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="darwin-transcription")
+    parser = argparse.ArgumentParser(prog="transcriber archive")
     commands = parser.add_subparsers(dest="command", required=True)
 
     commands.add_parser("doctor")

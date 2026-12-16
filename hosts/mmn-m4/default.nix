@@ -41,7 +41,6 @@ in
     (import ../../modules/zmx).module
     ../../modules/direnv
     ../../modules/tmux
-    ../../modules/darwin-transcription
     ../../modules/agents
     ../../modules/gog
     ../../modules/transcription
@@ -124,7 +123,6 @@ in
     source = "/Volumes/ssd-01/igor/photos-library-2";
     state = "/Users/bdsqqq/Library/Application Support/photo-intelligence";
   };
-  my.darwinTranscription.enable = true;
   my.transcription.enable = true;
   my.hueControl = {
     enable = true;

@@ -21,7 +21,21 @@ let
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
   cli = "${directory}/desktop/core/cli.ts";
 
+  archive = import ./archive.nix {
+    inherit pkgs lib;
+    sourceDirectory = directory;
+    inherit (cfg.archive) defaultProfiles;
+  };
+
+  # `transcriber archive …` goes to the Python pipeline where a host has it;
+  # everything else is the node engine.
   transcriber = pkgs.writeShellScriptBin "transcriber" ''
+    if [ "''${1:-}" = archive ]; then
+      shift
+      ${if cfg.archive.enable
+        then ''exec ${archive}/bin/transcriber-archive "$@"''
+        else ''echo "transcriber archive: not enabled on this host (my.transcription.archive.enable)" >&2; exit 1''}
+    fi
     export PATH=${lib.escapeShellArg (lib.makeBinPath tools)}:"$PATH"
     exec ${nodejs}/bin/node ${lib.escapeShellArg cli} "$@"
   '';
@@ -59,6 +73,15 @@ in
       type = lib.types.str;
       default = "${config.my.paths.commonplace}/01_files/nix/packages/transcriber";
       description = "Editable package source that both installation and runtime use.";
+    };
+    archive = {
+      enable = lib.mkEnableOption "`transcriber archive`: ECAPA speaker identification for mono recordings (pulls in torch)";
+      defaultProfiles = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "name=/path/to/speaker-profiles/name.ecapa.json" ];
+        description = "alias=profile.json entries included in every mono archive run.";
+      };
     };
     app = lib.mkOption {
       type = lib.types.package;

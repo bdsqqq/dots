@@ -28,6 +28,19 @@ the macOS 26 SDK, no Xcode, ad-hoc `rcodesign`). its engine is this host's
 CI builds `checks.aarch64-darwin.transcriber` (the vitest suite) and
 `checks.aarch64-darwin.transcriber-app` on every push.
 
+## archive mode
+
+`transcriber archive …` runs the Python ECAPA pipeline for mono recordings
+(see [`packages/transcriber/archive`](../../packages/transcriber/archive/README.md)).
+it pulls in torch, so it is opt-in per host:
+
+```nix
+my.transcription.archive.enable = true;
+my.transcription.archive.defaultProfiles = [ "name=/path/to/name.ecapa.json" ];
+```
+
+no host enables it yet. CI runs its unit tests as `checks.<system>.transcriber-archive`.
+
 ## what nix does not do
 
 - models are never downloaded during activation. run
