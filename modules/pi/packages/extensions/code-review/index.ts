@@ -1,7 +1,12 @@
 /**
- * code_review tool — structured diff review via gpt-6.2-sol high sub-agent.
+ * code_review tool — structured diff review via a cross-lab sub-agent.
  *
- * spawns a gpt-6.2-sol high sub-agent that:
+ * by default the reviewer comes from the other lab than the calling model
+ * (claude caller → gpt reviewer, gpt caller → claude reviewer), so review
+ * does not share the author's blind spots. an explicit `model` in config
+ * overrides this.
+ *
+ * spawns the reviewer sub-agent that:
  * 1. runs git diff (or other bash command) based on diff_description
  * 2. reads changed files for context
  * 3. produces a Markdown report with per-comment severity/type
@@ -45,7 +50,34 @@ import {
   subAgentResult,
   type SingleResult,
 } from "@bds_pi/sub-agent-render";
-const CODE_REVIEW_DEFAULT_MODEL = "openai-codex/gpt-6.2-sol:high";
+/** config sentinel: pick the reviewer from the other lab than the caller. */
+const CROSS_LAB = "cross-lab";
+const CODE_REVIEW_DEFAULT_MODEL = CROSS_LAB;
+const GPT_REVIEWER = "openai-codex/gpt-6.3-astra:high";
+const CLAUDE_REVIEWER = "claude-code/claude-opus-5-5:high";
+
+type CallerModel = { provider?: string; id?: string } | undefined;
+
+function labOf(model: CallerModel): "anthropic" | "openai" | undefined {
+  const provider = model?.provider?.toLowerCase() ?? "";
+  const id = model?.id?.toLowerCase() ?? "";
+  if (/^claude/.test(id) || /anthropic|claude/.test(provider))
+    return "anthropic";
+  if (/^(gpt|o\d)/.test(id) || /openai|codex/.test(provider)) return "openai";
+  return undefined;
+}
+
+/**
+ * resolves the reviewer model. unknown callers get the claude reviewer;
+ * the choice is arbitrary, both labs run on flat-rate subscriptions.
+ */
+function resolveReviewerModel(
+  configured: PiSpawnModel | undefined,
+  caller: CallerModel,
+): PiSpawnModel {
+  if (configured !== undefined && configured !== CROSS_LAB) return configured;
+  return labOf(caller) === "anthropic" ? GPT_REVIEWER : CLAUDE_REVIEWER;
+}
 
 type CodeReviewExtConfig = {
   model: PiSpawnModel;
@@ -81,6 +113,8 @@ After reading the diff, do the following:
 1. Generate a high-level summary of the changes in the diff.
 2. Go file-by-file and review each changed hunk.
 3. Comment on what changed in that hunk (including the line range) and how it relates to other changed hunks and code, reading any other relevant files. Also call out bugs, hackiness, unnecessary code, or too much shared mutable state.
+
+Vet every finding before reporting it: confirm it against the code, and state how much it matters. Severity must reflect real impact on the intended behavior; rare paths, small perf costs, and style are low. Do not pad the review. Another agent may implement every finding you report, so a low-value suggestion costs real scope creep.
 
 Today's date: {date}
 Current working directory (cwd): {cwd}
@@ -291,6 +325,7 @@ export function createCodeReviewTool(
       }
 
       const fullTask = parts.join("\n");
+      const reviewerModel = resolveReviewerModel(config.model, ctx.model);
 
       const singleResult: SingleResult = {
         agent: "code_review",
@@ -298,7 +333,7 @@ export function createCodeReviewTool(
         exitCode: -1,
         messages: [],
         usage: zeroUsage(),
-        model: config.model ?? CONFIG_DEFAULTS.model,
+        model: reviewerModel,
       };
 
       const systemPrompt = config.systemPrompt || DEFAULT_SYSTEM_PROMPT;
@@ -307,7 +342,7 @@ export function createCodeReviewTool(
       const result = await piSpawn({
         cwd: ctx.cwd,
         task: fullTask,
-        model: config.model ?? CONFIG_DEFAULTS.model,
+        model: reviewerModel,
         tools: config.tools ?? CONFIG_DEFAULTS.tools,
         excludeTools: config.excludeTools ?? CONFIG_DEFAULTS.excludeTools,
         systemPromptBody: systemPrompt,
@@ -441,6 +476,7 @@ export {
   isCodeReviewConfig,
   isNonEmptyString,
   isStringArray,
+  resolveReviewerModel,
   createCodeReviewExtension,
   DEFAULT_DEPS,
   CONFIG_DEFAULTS,
@@ -665,6 +701,45 @@ if (import.meta.vitest) {
       expect(formatReviewSummary(comments)).toBe(
         "3 comments: 1 critical, 1 medium, 1 low",
       );
+    });
+  });
+
+  describe("resolveReviewerModel", () => {
+    it("reviews claude work with gpt and gpt work with claude", () => {
+      expect(
+        resolveReviewerModel(CROSS_LAB, {
+          provider: "claude-code",
+          id: "claude-opus-5-5",
+        }),
+      ).toBe(GPT_REVIEWER);
+      expect(
+        resolveReviewerModel(undefined, {
+          provider: "anthropic",
+          id: "claude-fable-5-2",
+        }),
+      ).toBe(GPT_REVIEWER);
+      expect(
+        resolveReviewerModel(CROSS_LAB, {
+          provider: "openai-codex",
+          id: "gpt-6.3-astra",
+        }),
+      ).toBe(CLAUDE_REVIEWER);
+    });
+
+    it("falls back to the claude reviewer for unknown callers", () => {
+      expect(resolveReviewerModel(CROSS_LAB, undefined)).toBe(CLAUDE_REVIEWER);
+      expect(
+        resolveReviewerModel(CROSS_LAB, { provider: "local", id: "qwen" }),
+      ).toBe(CLAUDE_REVIEWER);
+    });
+
+    it("respects an explicitly configured model", () => {
+      expect(
+        resolveReviewerModel("provider/model:high", {
+          provider: "claude-code",
+          id: "claude-opus-5-5",
+        }),
+      ).toBe("provider/model:high");
     });
   });
 
