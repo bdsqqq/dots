@@ -131,7 +131,8 @@ export function createOracleTool(
       "- Finding difficult bugs across many files\n" +
       "- Planning complex implementations or refactors\n" +
       "- Answering complex technical questions requiring deep reasoning\n" +
-      "- Providing an alternative point of view\n\n" +
+      "- Providing an alternative point of view\n" +
+      "- Getting unstuck when work keeps running in circles\n\n" +
       "You should NOT consult the oracle for:\n" +
       "- File reads or simple keyword searches (use read or bash directly)\n" +
       "- Codebase searches (use finder)\n" +
