@@ -9,8 +9,15 @@
     "erasableSyntaxOnly": true,
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "types": ["node"],
-    "typeRoots": ["../../pi/node_modules/@types"]
+    "types": [
+      "node"
+    ],
+    "typeRoots": [
+      "../../pi/node_modules/@types"
+    ]
   },
-  "include": ["*.ts"]
+  "include": [
+    "*.ts",
+    "sf-symbols/*.ts"
+  ]
 }

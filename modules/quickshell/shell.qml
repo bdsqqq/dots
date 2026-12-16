@@ -14,6 +14,7 @@ ShellRoot {
     property bool controlCenterOpen: false
     property bool barVisible: false
     property bool launcherOpen: false
+    property string launcherQuery: ""
 
     function showVolumeOsd(): void {
         if (controlCenterOpen) {
@@ -171,6 +172,13 @@ ShellRoot {
         function close(): void {
             root.launcherOpen = false
         }
+
+        // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.
+        // why: lets keybinds and scripts jump straight to a result.
+        function search(query: string): void {
+            root.launcherOpen = true
+            root.launcherQuery = query
+        }
     }
 
     // keep ipc for explicit callers, but source osd from pipewire changes too.
@@ -215,7 +223,11 @@ ShellRoot {
             required property var modelData
             screen: modelData
             isOpen: root.launcherOpen
-            onCloseRequested: root.launcherOpen = false
+            requestedQuery: root.launcherQuery
+            onCloseRequested: {
+                root.launcherOpen = false
+                root.launcherQuery = ""
+            }
         }
     }
 

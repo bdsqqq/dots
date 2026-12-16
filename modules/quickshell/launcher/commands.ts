@@ -1,0 +1,152 @@
+/**
+ * the system actions the launcher knows. one entry can sit under several tags
+ * so it's findable from whichever word comes to mind ("output device" lives
+ * under sound, system and bluetooth). keywords match like the title but rank
+ * below it; tags rank below keywords.
+ *
+ * add an action here, not in qml. every binary used must be on quickshell's
+ * PATH (see ../package.nix).
+ */
+import type { Command } from "./results.ts";
+
+const defaultSink = "@DEFAULT_AUDIO_SINK@";
+const onOff = [
+  { id: "on", title: "on" },
+  { id: "off", title: "off" },
+] as const;
+const levels = [10, 25, 50, 75, 100] as const;
+
+export const commands: readonly Command[] = [
+  {
+    id: "volume",
+    kind: "percent",
+    title: "volume",
+    icon: "speaker.wave.3",
+    tags: ["sound", "system"],
+    keywords: ["audio", "loudness"],
+    min: 0,
+    max: 100,
+    presets: levels,
+    // setting a volume means wanting to hear it, so unmute first.
+    steps: [
+      ["wpctl", "set-mute", defaultSink, "0"],
+      ["wpctl", "set-volume", defaultSink, "{fraction}"],
+    ],
+  },
+  {
+    id: "mute",
+    kind: "run",
+    title: "mute or unmute",
+    icon: "speaker.slash",
+    tags: ["sound"],
+    keywords: ["audio", "silence"],
+    steps: [["wpctl", "set-mute", defaultSink, "toggle"]],
+  },
+  {
+    id: "output-device",
+    kind: "choose",
+    title: "output device",
+    icon: "hifispeaker",
+    tags: ["sound", "system", "bluetooth"],
+    keywords: ["audio output", "speakers", "headphones"],
+    source: { provider: "audio-sinks" },
+    steps: [["wpctl", "set-default", "{id}"]],
+  },
+  {
+    id: "brightness",
+    kind: "percent",
+    title: "brightness",
+    icon: "sun.max",
+    tags: ["display", "system"],
+    keywords: ["screen", "backlight"],
+    // matches BrightnessModule: below 3% the oled panel reads as off.
+    min: 3,
+    max: 100,
+    presets: levels,
+    steps: [["brightnessctl", "set", "{percent}%"]],
+  },
+  {
+    id: "power-profile",
+    kind: "choose",
+    title: "power profile",
+    icon: "battery.100",
+    tags: ["power", "system"],
+    keywords: ["performance", "battery saver"],
+    source: {
+      options: [
+        { id: "power-saver", title: "power saver" },
+        { id: "balanced", title: "balanced" },
+        { id: "performance", title: "performance" },
+      ],
+    },
+    // same unit the control center's battery module starts (polkit allows it).
+    steps: [["systemctl", "start", "legion-power-profile@{id}.service"]],
+  },
+  {
+    id: "wifi",
+    kind: "choose",
+    title: "wi-fi",
+    icon: "wifi",
+    tags: ["network", "system"],
+    keywords: ["wifi", "wireless", "internet"],
+    source: { options: onOff },
+    steps: [["nmcli", "radio", "wifi", "{id}"]],
+  },
+  {
+    id: "bluetooth-power",
+    kind: "choose",
+    title: "bluetooth",
+    icon: "dot.radiowaves.left.and.right",
+    tags: ["bluetooth", "system"],
+    keywords: ["bt"],
+    source: { options: onOff },
+    steps: [["bluetoothctl", "power", "{id}"]],
+  },
+  {
+    id: "theme",
+    kind: "run",
+    title: "toggle light/dark theme",
+    icon: "paintpalette",
+    tags: ["display", "shell"],
+    keywords: ["dark mode", "light mode", "appearance"],
+    steps: [["toggle-theme"]],
+  },
+  {
+    id: "bar",
+    kind: "run",
+    title: "show or hide bar",
+    icon: "menubar.dock.rectangle",
+    tags: ["shell"],
+    keywords: ["panel", "status bar"],
+    steps: [["qs", "ipc", "call", "bar", "toggle"]],
+  },
+  {
+    id: "suspend",
+    kind: "run",
+    title: "sleep",
+    icon: "moon",
+    tags: ["power"],
+    keywords: ["suspend"],
+    steps: [["systemctl", "suspend"]],
+  },
+  {
+    id: "reboot",
+    kind: "confirm",
+    title: "restart",
+    icon: "arrow.triangle.2.circlepath",
+    tags: ["power"],
+    keywords: ["reboot"],
+    confirm: "restart now",
+    steps: [["systemctl", "reboot"]],
+  },
+  {
+    id: "poweroff",
+    kind: "confirm",
+    title: "shut down",
+    icon: "power",
+    tags: ["power"],
+    keywords: ["power off", "turn off"],
+    confirm: "shut down now",
+    steps: [["systemctl", "poweroff"]],
+  },
+];
