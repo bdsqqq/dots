@@ -52,7 +52,7 @@ type RecapEntryData = {
 const CONFIG_DEFAULTS: SessionRecapConfig = {
   idleMs: 120_000,
   maxWords: 55,
-  model: { provider: "claude-code", id: "claude-haiku-5-5" },
+  model: { provider: "claude-code", id: "claude-sonnet-5-5" },
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
