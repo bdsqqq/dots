@@ -104,10 +104,10 @@ Item {
         layer.effect: MultiEffect {
             maskEnabled: true
             maskInverted: true
+            // MultiEffect's default thresholds (0..1, no spread) give a clean cut that
+            // matches AppKit. raising maskThresholdMax/spread let the slash's gap
+            // fill back in, leaving only a faint outline.
             maskSource: erasers
-            // keep pixels where the eraser mask is (nearly) empty, softly at its antialiased edge.
-            maskThresholdMax: 0.5
-            maskSpreadAtMax: 1
         }
 
         Repeater {
