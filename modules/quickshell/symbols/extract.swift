@@ -70,6 +70,9 @@ let catalogs: [AnyObject] = [
 if catalogs.isEmpty { fail("no symbol catalogs found") }
 
 let regularWeight = 4
+/// CoreUI's right-to-left direction. symbols that face a way (speaker.slash.fill)
+/// also ship a mirrored copy for RTL languages; only 5 (LTR) or 0 (any) are wanted.
+let rightToLeft = 4
 
 /// the regular-weight rendition of `name` as SVG text, from the first catalog that has it.
 func regularSVG(_ name: String) -> Data? {
@@ -88,6 +91,7 @@ func regularSVG(_ name: String) -> Data? {
         let visit: @convention(block) (AnyObject) -> Void = { lookup in
             guard found == nil, let key = call(lookup, "renditionKey"),
                   callInt(key, "themeGlyphWeight") == regularWeight,
+                  callInt(key, "themeDirection") != rightToLeft,
                   let rendition = call(lookup, "_rendition"),
                   let document = call(rendition, "svgDocument") else { return }
             let xml = NSMutableData()
