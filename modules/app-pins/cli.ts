@@ -3,25 +3,27 @@ import { homedir } from "node:os";
 import { isAbsolute, join, normalize } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createEventLogger, safeErrorCode, type EventContext } from "../service-events/events.ts";
-import { AppPinError, install, loadApps, nativeDeps, record, worktree, type App, type Deps } from "./pins.ts";
+import { AppPinError, install, loadApps, nativeDeps, record, worktree, type App, type BundleApp, type Deps } from "./pins.ts";
 import { publish, publishFile } from "./publish.ts";
 
 export type Command =
   | { op: "record"; repo: string; apps: App[] }
   | { op: "install"; repo: string; apps: App[] }
   | { op: "publish"; remote: string; host: string; cacheDir: string; notify: boolean; apps: App[] }
-  | { op: "publish-file"; repo: string; remote: string; host: string; cacheDir: string; notify: boolean; name: string; path: string };
+  | { op: "publish-file"; repo: string; remote: string; host: string; cacheDir: string; notify: boolean; name: string; path: string;
+      /** the pinned app that writes the file; its writes publish only at or above its pin. */
+      app?: BundleApp };
 
 type AppCommand = Exclude<Command, { op: "publish-file" }>;
 
 export class UsageError extends Error {}
 const usage = "usage: cli.ts record|install --repo DIR [APP...] | publish --remote URL --host NAME [--cache-dir DIR] [--notify] [APP...]"
-  + " | publish-file --repo DIR --remote URL --host NAME [--cache-dir DIR] [--notify] NAME PATH";
+  + " | publish-file --repo DIR --remote URL --host NAME [--cache-dir DIR] [--notify] [--app APP] NAME PATH";
 
 export function parse(argv: string[], catalog = loadApps()): Command {
   const [op, ...rest] = argv;
   const flags = new Map<string, string | true>(), names: string[] = [];
-  const valued = new Set(["--repo", "--remote", "--host", "--cache-dir"]), switches = new Set(["--notify"]);
+  const valued = new Set(["--repo", "--remote", "--host", "--cache-dir", "--app"]), switches = new Set(["--notify"]);
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (valued.has(arg)) {
@@ -39,8 +41,15 @@ export function parse(argv: string[], catalog = loadApps()): Command {
     if (!name || !path || extra.length) throw new UsageError(`publish-file takes NAME PATH\n${usage}`);
     if (isAbsolute(path) || normalize(path).startsWith("..")) throw new UsageError(`publish-file PATH must be inside the repo: ${path}`);
     const v = (flag: string) => { const x = flags.get(flag); if (typeof x !== "string") throw new UsageError(`${op} needs ${flag}\n${usage}`); return x; };
+    const appName = flags.get("--app");
+    let app: BundleApp | undefined;
+    if (typeof appName === "string") {
+      const found = catalog[appName];
+      if (!found || found.kind === "vendor") throw new UsageError(`--app must name a pinned app bundle: ${appName}`);
+      app = found;
+    }
     return { op, repo: v("--repo"), remote: v("--remote"), host: v("--host"), cacheDir: cache,
-      notify: flags.get("--notify") === true, name, path: normalize(path) };
+      notify: flags.get("--notify") === true, name, path: normalize(path), ...(app ? { app } : {}) };
   }
   const unknown = names.filter(n => !catalog[n]);
   if (unknown.length) throw new UsageError(`unknown app ${unknown.join(", ")}; known: ${Object.keys(catalog).join(", ")}`);
@@ -92,8 +101,10 @@ async function publishFileCommand(command: Extract<Command, { op: "publish-file"
     log: ReturnType<typeof createEventLogger>): Promise<number> {
   const event = log.begin("file.publish", "background", { action: command.name });
   try {
-    const r = await publishFile({ name: command.name, path: command.path }, command);
-    event.finish("succeeded", { action: command.name, reasonCode: r.status, changed: r.status === "published",
+    const r = await publishFile({ name: command.name, path: command.path, app: command.app }, command, deps);
+    // a gated skip names the installed build against the pin that held it back.
+    const versions = "pinned" in r ? { fromVersion: r.installed, toVersion: r.pinned } : {};
+    event.finish("succeeded", { action: command.name, reasonCode: r.status, changed: r.status === "published", ...versions,
       networkSkipped: r.networkSkipped, attempt: r.attempts, ...r.timings, ...(r.status === "published" ? { revision: r.commit } : {}) });
     if (r.status === "published" && command.notify) {
       try { deps.run("osascript", ["-e", `display notification "pushed ${command.name} to main" with title "app-pins"`]); } catch { /* cosmetic */ }

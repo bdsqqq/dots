@@ -108,6 +108,19 @@ export function parsePin(value: unknown, app: string): Pin {
   }
   return p;
 }
+/**
+ * whether this host's app has reached the pin on `store`, by the pin's own comparison.
+ * "unpinned" means there is no floor to hold the app to.
+ */
+export function floor(app: BundleApp, store: Store, deps: Deps):
+    { status: "absent" | "below" | "at_or_above" | "unpinned"; installed?: string; pinned?: string } {
+  const installed = installedBundle(app, deps), pin = readPin(app, store);
+  const versions = { installed: installed ? label(app, installed) : undefined, pinned: pin ? label(app, pin) : undefined };
+  if (!installed) return { status: "absent", ...versions };
+  if (!pin) return { status: "unpinned", ...versions };
+  return { status: compare(key(app, installed), key(app, pin)) < 0 ? "below" : "at_or_above", ...versions };
+}
+
 function readPin(app: BundleApp, store: Store): Pin | null {
   const text = store.read(app.pin);
   return text === null ? null : parsePin(JSON.parse(text), app.name);

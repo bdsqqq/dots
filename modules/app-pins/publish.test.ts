@@ -280,3 +280,50 @@ test("a missing file is absent, not a deletion", async t => {
   assert.equal(r.status, "absent");
   assert.equal(git(f.remote, "show", `main:${skill}`), "v1");
 });
+
+// the demo app owns the file and is pinned at 1.2.0 on main; the local install varies.
+function gatedFixture(t: { after: (f: () => void) => void }, installed: string | null) {
+  const f = fileFixture(t);
+  mkdirSync(join(f.user, "modules/demo"), { recursive: true });
+  writeFileSync(join(f.user, "modules/demo/app-pin.json"), pin("1.2.0"));
+  git(f.user, "add", "."); git(f.user, "commit", "-m", "pin demo"); git(f.user, "push", "origin", "main");
+  const app: App = { name: "demo", bundle: join(f.root, "apps/Demo.app"), bundleId: "dev.demo", pin: "modules/demo/app-pin.json",
+    compare: "short", feed: { kind: "github", repo: "o/demo", tag: "v{version}", asset: "Demo-{version}.zip" } };
+  if (installed) plist(app.bundle, installed);
+  writeFileSync(join(f.user, skill), "v2\n");
+  const deps: Deps = { run: (command, args) => execFileSync(command, args, { encoding: "utf8" }),
+    text: async () => { throw new Error("no feed"); }, download: async () => { throw new Error("no download"); } };
+  return { ...f, file: { ...f.file, app }, deps };
+}
+
+test("a write from an app older than its pin on main is not published", onMac, async t => {
+  const f = gatedFixture(t, "1.0.0");
+  const r = await publishFile(f.file, f.options(), f.deps);
+  assert.ok(r.status === "app_below_pin");
+  assert.deepEqual([r.installed, r.pinned], ["1.0.0", "1.2.0"]);
+  assert.equal(git(f.remote, "show", `main:${skill}`), "v1");
+});
+
+test("a write from an app at or above its pin is published", onMac, async t => {
+  for (const installed of ["1.2.0", "1.3.0"]) {
+    const f = gatedFixture(t, installed);
+    assert.equal((await publishFile(f.file, f.options(), f.deps)).status, "published", installed);
+    assert.equal(git(f.remote, "show", `main:${skill}`), "v2");
+  }
+});
+
+test("a write with the owning app missing is not published", onMac, async t => {
+  const f = gatedFixture(t, null);
+  assert.equal((await publishFile(f.file, f.options(), f.deps)).status, "app_absent");
+  assert.equal(git(f.remote, "show", `main:${skill}`), "v1");
+});
+
+test("the gate reads the pin on fetched main, not the checkout", onMac, async t => {
+  // the checkout still pins 1.2.0, but another mac raised main's pin to 1.3.0.
+  const f = gatedFixture(t, "1.2.0");
+  const other = join(f.root, "other");
+  git(f.root, "clone", f.remote, other);
+  writeFileSync(join(other, "modules/demo/app-pin.json"), pin("1.3.0"));
+  git(other, "commit", "-am", "bump demo"); git(other, "push", "origin", "main");
+  assert.equal((await publishFile(f.file, f.options(), f.deps)).status, "app_below_pin");
+});

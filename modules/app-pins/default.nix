@@ -25,7 +25,8 @@ let
   remote = if isDarwin then "git@github.com:bdsqqq/dots.git" else "https://github.com/bdsqqq/dots.git";
   publish = name: [ node cli "publish" "--remote" remote "--host" host ]
     ++ lib.optional isDarwin "--notify" ++ [ name ];
-  publishFile = file: [ node cli "publish-file" "--repo" repo "--remote" remote "--host" host "--notify" file.name file.path ];
+  publishFile = file: [ node cli "publish-file" "--repo" repo "--remote" remote "--host" host "--notify" ]
+    ++ lib.optionals (file.app != null) [ "--app" file.app ] ++ [ file.name file.path ];
 
   # T3 updates both CLIs on request (`claude update`, `codex update`), which the
   # agents record. these turn off the CLIs' own update checks, so no host moves
@@ -45,6 +46,11 @@ in
       options = {
         name = lib.mkOption { type = lib.types.strMatching "[a-z0-9-]+"; description = "commit subject and agent label."; };
         path = lib.mkOption { type = lib.types.str; description = "repo-relative path a program rewrites in place."; };
+        app = lib.mkOption {
+          type = lib.types.nullOr (lib.types.enum (builtins.attrNames (lib.filterAttrs (n: _: !isVendor n) apps)));
+          default = null;
+          description = "pinned app bundle that writes the file; its writes publish only while it is at or above its pin.";
+        };
       };
     });
     default = [ ];
