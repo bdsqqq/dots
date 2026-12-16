@@ -99,6 +99,24 @@ an app that patches files in place, or whose vendor deletes old builds,
 doesn't fit. a CLI fits if its vendor publishes per-version builds with
 hashes for every pinned platform, and selects the running build with a link.
 
+## repo files (last writer wins)
+
+`my.appPins.files` publishes tracked files that a program rewrites in place,
+like the tldraw skill tldraw office writes through the live skills link. a
+launchd agent watches the file and commits it from the same private clone,
+as `bump <name> (auto-committed from <host>)`. there is no floor here: any
+local write replaces main. two guards keep that safe:
+
+- a file equal to the checkout's `HEAD` is never pushed, so a checkout that
+  merely lags main can't revert it. only an actual local edit publishes.
+- a file equal to main is skipped, so two macs that both see one write
+  through syncthing make one commit, not two.
+
+an older app rewriting its file is a write, and wins. keep one version of
+the writer installed across macs. if a pull lands while syncthing still
+carries an older edit, that edit can win too; uncommitted hand edits to the
+file publish the same way.
+
 ## limits
 
 - rex's linux pin depends on its appcast notes naming the bundled CLI commit.

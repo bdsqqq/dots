@@ -25,6 +25,7 @@ let
   remote = if isDarwin then "git@github.com:bdsqqq/dots.git" else "https://github.com/bdsqqq/dots.git";
   publish = name: [ node cli "publish" "--remote" remote "--host" host ]
     ++ lib.optional isDarwin "--notify" ++ [ name ];
+  publishFile = file: [ node cli "publish-file" "--repo" repo "--remote" remote "--host" host "--notify" file.name file.path ];
 
   # T3 updates both CLIs on request (`claude update`, `codex update`), which the
   # agents record. these turn off the CLIs' own update checks, so no host moves
@@ -39,7 +40,45 @@ in
     description = "self-updating apps and vendor CLIs whose updates are recorded into tracked pins.";
   };
 
-  config = lib.mkIf (cfg.apps != [ ]) (lib.mkMerge [
+  options.my.appPins.files = lib.mkOption {
+    type = lib.types.listOf (lib.types.submodule {
+      options = {
+        name = lib.mkOption { type = lib.types.strMatching "[a-z0-9-]+"; description = "commit subject and agent label."; };
+        path = lib.mkOption { type = lib.types.str; description = "repo-relative path a program rewrites in place."; };
+      };
+    });
+    default = [ ];
+    description = "tracked files that programs rewrite; each local write is committed to main, last writer wins.";
+  };
+
+  config = lib.mkMerge [
+  (lib.mkIf (cfg.files != [ ]) {
+    assertions = [{
+      assertion = isDarwin;
+      message = "app-pins: my.appPins.files is mac-only for now";
+    }];
+  })
+  (lib.mkIf (cfg.files != [ ] && isDarwin) {
+    home-manager.users.${user} = { config, ... }:
+    let log = "${config.home.homeDirectory}/Library/Logs/app-pins.log"; in {
+      launchd.agents = lib.listToAttrs (map (file: lib.nameValuePair "repo-file-${file.name}" {
+        enable = true;
+        config = {
+          ProgramArguments = publishFile file;
+          # the directory too: an atomic rename replaces the file's vnode.
+          WatchPaths = [ "${repo}/${file.path}" "${repo}/${builtins.dirOf file.path}" ];
+          RunAtLoad = true;
+          # writers (and syncthing) may write in several steps; let them settle.
+          ThrottleInterval = 30;
+          ProcessType = "Background";
+          EnvironmentVariables.PATH = "/etc/profiles/per-user/${config.home.username}/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+          StandardOutPath = log;
+          StandardErrorPath = log;
+        };
+      }) cfg.files);
+    };
+  })
+  (lib.mkIf (cfg.apps != [ ]) (lib.mkMerge [
     {
       assertions = [{
         assertion = isDarwin || vendors == cfg.apps;
@@ -152,5 +191,6 @@ in
           // lib.genAttrs' vendors (name: lib.nameValuePair "app-pin-${name}" timer);
       };
     })
-  ]);
+  ]))
+  ];
 }
