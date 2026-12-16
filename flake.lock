@@ -88,18 +88,6 @@
         "type": "github"
       }
     },
-    "berkeley-mono": {
-      "flake": false,
-      "locked": {
-        "path": "./modules/fonts/berkeley-mono",
-        "type": "path"
-      },
-      "original": {
-        "path": "./modules/fonts/berkeley-mono",
-        "type": "path"
-      },
-      "parent": []
-    },
     "bun2nix": {
       "inputs": {
         "flake-parts": "flake-parts_2",
@@ -713,6 +701,22 @@
         "type": "github"
       }
     },
+    "private-assets": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797446327,
+        "narHash": "sha256-dYARennslfQtBMLy+tU+XWoFocov1zXOMVOhMTGYgsw=",
+        "owner": "bdsqqq",
+        "repo": "private-assets",
+        "rev": "88f9ccc14d92666ce365938bed286148c0d56fcb",
+        "type": "github"
+      },
+      "original": {
+        "owner": "bdsqqq",
+        "repo": "private-assets",
+        "type": "github"
+      }
+    },
     "quickshell": {
       "inputs": {
         "nixpkgs": [
@@ -753,7 +757,6 @@
     "root": {
       "inputs": {
         "axiom-deploy-annotation": "axiom-deploy-annotation",
-        "berkeley-mono": "berkeley-mono",
         "copyparty": "copyparty",
         "disko": "disko",
         "flake-file": "flake-file",
@@ -768,6 +771,7 @@
         "nix-flatpak": "nix-flatpak",
         "nixpkgs": "nixpkgs_2",
         "nixpkgs-unstable": "nixpkgs-unstable",
+        "private-assets": "private-assets",
         "quickshell": "quickshell",
         "rex": "rex",
         "sops-nix": "sops-nix",

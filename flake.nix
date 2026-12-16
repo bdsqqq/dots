@@ -10,10 +10,6 @@
       url = "github:bdsqqq/axiom-deploy-annotation";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    berkeley-mono = {
-      url = "path:./modules/fonts/berkeley-mono";
-      flake = false;
-    };
     copyparty = {
       url = "github:9001/copyparty";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -55,6 +51,10 @@
     nix-flatpak.url = "github:gmodena/nix-flatpak";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
+    private-assets = {
+      url = "github:bdsqqq/private-assets";
+      flake = false;
+    };
     quickshell = {
       url = "git+https://git.outfoxxed.me/outfoxxed/quickshell";
       inputs.nixpkgs.follows = "nixpkgs";

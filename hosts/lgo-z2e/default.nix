@@ -21,21 +21,6 @@ let
 
     ${pkgs.coreutils}/bin/mv "$target" "$candidate"
   '';
-  berkeleyMono = pkgs.stdenv.mkDerivation {
-    pname = "berkeley-mono";
-    version = "1.0.0";
-    src = inputs.berkeley-mono;
-    dontConfigure = true;
-    dontBuild = true;
-    installPhase = ''
-      runHook preInstall
-      mkdir -p $out/share/fonts/opentype/berkeley-mono
-      for file in "$src"/*.otf; do
-        install -m644 "$file" $out/share/fonts/opentype/berkeley-mono/
-      done
-      runHook postInstall
-    '';
-  };
 in
 {
   stylix = {
@@ -46,12 +31,12 @@ in
 
     fonts = {
       monospace = {
-        package = berkeleyMono;
+        package = config.my.fonts.berkeleyMono;
         name = "Berkeley Mono";
       };
       sansSerif = {
-        package = pkgs.inter;
-        name = "Inter";
+        package = config.my.fonts.sfPro;
+        name = "SF Pro";
       };
       serif = {
         package = pkgs.dejavu_fonts;
@@ -388,7 +373,7 @@ in
         enable = true;
         defaultFonts = {
           monospace = [ "Berkeley Mono" ];
-          sansSerif = [ "Inter" ];
+          sansSerif = [ "SF Pro" ];
           serif = [ "DejaVu Serif" ];
         };
       };
@@ -404,7 +389,7 @@ in
           package = lib.mkForce pkgs.papirus-icon-theme;
         };
         font = {
-          name = lib.mkForce "Inter";
+          name = lib.mkForce "SF Pro";
           size = lib.mkForce 12;
         };
         gtk3.extraConfig = {
@@ -432,7 +417,7 @@ in
           };
           Fonts = {
             fixed = lib.mkForce ''"Berkeley Mono,12,-1,5,50,0,0,0,0,0"'';
-            general = lib.mkForce ''"Inter,12,-1,5,50,0,0,0,0,0"'';
+            general = lib.mkForce ''"SF Pro,12,-1,5,50,0,0,0,0,0"'';
           };
         };
         qt6ctSettings = {
@@ -443,7 +428,7 @@ in
           };
           Fonts = {
             fixed = lib.mkForce ''"Berkeley Mono,12,-1,5,50,0,0,0,0,0"'';
-            general = lib.mkForce ''"Inter,12,-1,5,50,0,0,0,0,0"'';
+            general = lib.mkForce ''"SF Pro,12,-1,5,50,0,0,0,0,0"'';
           };
         };
       };
