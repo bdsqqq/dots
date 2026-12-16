@@ -106,6 +106,8 @@ in
   };
   # self-updating apps record their own updates into tracked pins.
   my.appPins.apps = [ "rex" "helium" "obs" "t3-code" "tailscale" "claude" "codex" ];
+  # tldraw office rewrites its bundled skill through the live skills link; publish it.
+  my.appPins.files = [{ name = "tldraw-skill"; path = "modules/agents/skills/tldraw-offline/SKILL.md"; }];
   # Helium ships with Sparkle checks off; update it like the other pinned apps.
   system.defaults.CustomUserPreferences."net.imput.helium" = {
     SUEnableAutomaticChecks = true;
