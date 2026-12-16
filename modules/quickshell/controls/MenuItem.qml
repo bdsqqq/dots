@@ -43,7 +43,8 @@ Item {
         Text {
             text: root.label
             color: root.checked || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: "Berkeley Mono"
+            font.family: Design.Theme.t.fontSans
+            renderType: Text.NativeRendering
             font.pixelSize: 13
             font.weight: root.checked ? Font.DemiBold : Font.Normal
             elide: Text.ElideRight
@@ -59,7 +60,8 @@ Item {
             text: root.detail
             visible: root.detail.length > 0
             color: root.checked ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: "Berkeley Mono"
+            font.family: Design.Theme.t.fontSans
+            renderType: Text.NativeRendering
             font.pixelSize: 13
             font.weight: root.checked ? Font.DemiBold : Font.Normal
             elide: Text.ElideRight

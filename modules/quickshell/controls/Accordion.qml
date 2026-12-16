@@ -71,7 +71,8 @@ Item {
             id: label
             text: root.title
             color: root.expanded || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: "Berkeley Mono"
+            font.family: Design.Theme.t.fontSans
+            renderType: Text.NativeRendering
             font.pixelSize: 13
             font.weight: root.expanded ? Font.DemiBold : Font.Normal
             elide: Text.ElideRight
@@ -87,7 +88,8 @@ Item {
             text: root.detail
             visible: root.detail.length > 0
             color: root.expanded || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: "Berkeley Mono"
+            font.family: Design.Theme.t.fontSans
+            renderType: Text.NativeRendering
             font.pixelSize: 13
             font.weight: root.expanded ? Font.DemiBold : Font.Normal
             elide: Text.ElideRight
@@ -104,7 +106,8 @@ Item {
             id: chevron
             text: "›"
             color: root.expanded || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: "Berkeley Mono"
+            font.family: Design.Theme.t.fontSans
+            renderType: Text.NativeRendering
             font.pixelSize: 18
             font.weight: root.expanded || root.hovered ? Font.DemiBold : Font.Normal
             rotation: root.expanded ? 90 : 0

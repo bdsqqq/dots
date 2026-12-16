@@ -1,0 +1,155 @@
+// Symbol.qml
+// an SF Symbol drawn from Apple's own vector layers: hierarchical opacity,
+// variable value (volume bars), slash cutouts, and SF Symbols-style replace
+// when `name` changes (shared shapes slide, the rest shrink and fade, slashes
+// draw on). see SymbolLogic.js (parse.ts) for the data and timing.
+//
+// the SVGs come from the private private-assets repo (extract.swift, nix
+// links them to $XDG_DATA_HOME/sf-symbols). a missing one draws nothing and
+// warns once.
+//
+// @prop name - SF Symbol name, one of names.ts
+// @prop pointSize - like a font's: 13 draws the template's own size
+// @prop symbolScale - "small" | "medium" | "large", apple's optical scales
+// @prop value - 0..1 lights variable layers up to it; -1 shows no value
+
+import QtQuick
+import QtQuick.Effects
+import Quickshell
+import Quickshell.Io
+import "SymbolLogic.js" as Logic
+
+Item {
+    id: root
+
+    property string name: ""
+    property real pointSize: 15
+    property string symbolScale: "medium"
+    property color color: "white"
+    property real value: -1
+
+    readonly property real unit: pointSize / Logic.templatePointSize * Logic.scaleFactor(symbolScale)
+    readonly property string directory: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/sf-symbols"
+
+    property var current: null
+    property var previous: null
+    // seconds into a replace; resting at the end means nothing is changing.
+    property real elapsed: Logic.replaceSeconds
+
+    readonly property var layout: Logic.plan(current, previous, unit, width, height)
+    readonly property var outgoingLayers: layout.outgoing.filter(placed => !placed.layer.eraser)
+    readonly property var maskedLayers: layout.incoming.filter(placed => placed.masked)
+    readonly property var plainLayers: layout.incoming.filter(placed => !placed.masked && !placed.layer.eraser)
+    readonly property var eraserLayers: layout.incoming.filter(placed => placed.layer.eraser)
+
+    implicitWidth: current ? current.width * unit : 0
+    implicitHeight: current ? current.height * unit : 0
+
+    // async: right after a path change, text() can still hold the previous
+    // file, so the symbol is applied once the new one has loaded.
+    FileView {
+        id: file
+        path: root.name.length > 0 ? root.directory + "/" + root.name + ".svg" : ""
+        printErrors: false
+        onLoaded: {
+            try {
+                root.show(Logic.loadSymbol(root.name, () => file.text()));
+            } catch (error) {
+                console.warn("Symbol:", root.name, error.message);
+            }
+        }
+        onLoadFailed: console.warn("Symbol: no", root.name, "in", root.directory)
+    }
+
+    function show(next) {
+        if (next === root.current) return;
+        if (root.current && next) {
+            root.previous = root.current;
+            replace.restart();
+        }
+        root.current = next;
+    }
+
+    NumberAnimation {
+        id: replace
+        target: root
+        property: "elapsed"
+        from: 0
+        to: Logic.replaceSeconds
+        duration: Logic.replaceSeconds * 1000
+        onFinished: root.previous = null
+    }
+
+    component Layer: SymbolLayer {
+        width: root.width
+        height: root.height
+        color: root.color
+    }
+
+    Repeater {
+        model: root.outgoingLayers
+
+        Layer {
+            required property var modelData
+            placed: modelData
+            strength: Logic.layerOpacity(modelData.layer, root.value)
+            presence: Logic.outgoing(root.elapsed)
+        }
+    }
+
+    // layers under a slash, cut by the slash's eraser (its "clear behind" gap).
+    Item {
+        anchors.fill: parent
+        layer.enabled: root.eraserLayers.length > 0
+        layer.effect: MultiEffect {
+            maskEnabled: true
+            maskInverted: true
+            maskSource: erasers
+            // keep pixels where the eraser mask is (nearly) empty, softly at its antialiased edge.
+            maskThresholdMax: 0.5
+            maskSpreadAtMax: 1
+        }
+
+        Repeater {
+            model: root.maskedLayers
+
+            Layer {
+                required property var modelData
+                placed: modelData
+                strength: Logic.placedOpacity(modelData, root.value, slide)
+                presence: modelData.from ? 1 : Logic.incoming(root.elapsed)
+                slide: Logic.sliding(root.elapsed)
+            }
+        }
+    }
+
+    Repeater {
+        model: root.plainLayers
+
+        Layer {
+            required property var modelData
+            placed: modelData
+            strength: Logic.placedOpacity(modelData, root.value, slide)
+            presence: modelData.from ? 1 : Logic.incoming(root.elapsed)
+            slide: Logic.sliding(root.elapsed)
+        }
+    }
+
+    Item {
+        id: erasers
+        anchors.fill: parent
+        visible: false
+        layer.enabled: true
+
+        Repeater {
+            model: root.eraserLayers
+
+            Layer {
+                required property var modelData
+                placed: modelData
+                color: "black"
+                presence: Logic.incoming(root.elapsed)
+            }
+        }
+    }
+}

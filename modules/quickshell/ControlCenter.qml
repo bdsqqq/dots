@@ -188,6 +188,7 @@ PanelWindow {
 
                                 Primitives.T {
                                     text: Math.round(Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0)) * 100) + "%"
+                                    numeric: true
                                     tone: Pipewire.defaultAudioSink?.audio.muted ? "subtle" : "fg"
                                     size: "bodySm"
                                     horizontalAlignment: Text.AlignRight

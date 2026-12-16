@@ -135,7 +135,8 @@ ShellRoot {
                     width: 120
                     height: 18
                     color: Design.Theme.t.white
-                    font.family: "Inter"
+                    font.family: Design.Theme.t.fontSans
+                    renderType: TextInput.NativeRendering
                     font.pixelSize: 14
                     font.weight: Font.Medium
                     selectionColor: "#66ffffff"
@@ -160,7 +161,8 @@ ShellRoot {
                         anchors.centerIn: parent
                         text: controller.busy ? "…" : "→"
                         color: "#f2ffffff"
-                        font.family: "Inter"
+                        font.family: Design.Theme.t.fontSans
+                        renderType: Text.NativeRendering
                         font.pixelSize: 14
                         font.weight: Font.Medium
                     }

@@ -1,4 +1,5 @@
 import QtQuick
+import "design" as Design
 import Quickshell
 import Quickshell.Io
 
@@ -88,7 +89,8 @@ Item {
 
                 text: "[" + (ws ? ws.idx : "") + "]"
                 color: ws && ws.isFocused ? "#d1d5db" : "#6b7280"
-                font.family: "Berkeley Mono"
+                font.family: Design.Theme.t.fontNumeric
+                renderType: Text.NativeRendering
                 font.pixelSize: 24
                 font.bold: ws ? ws.isFocused : false
 

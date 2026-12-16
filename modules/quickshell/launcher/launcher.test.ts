@@ -6,9 +6,8 @@ import { rankItem, rankString, rankings, type MatchKey } from "./match.ts";
 import { results, splitPercent, type App, type Command, type Input, type Result, type Scope } from "./results.ts";
 import { commands } from "./commands.ts";
 import { render } from "./build.ts";
-import { glyph, symbols, type SymbolName } from "./symbols.ts";
 import { tagSymbols } from "./results.ts";
-import { renderSymbols } from "./sf-symbols/update.ts";
+import { symbolNames, type SymbolName } from "../symbols/names.ts";
 
 const apps: App[] = [
   { id: "steam.desktop", name: "Steam", genericName: "Game Launcher" },
@@ -193,26 +192,34 @@ test("the qml library, run the way qml runs it, gives the same results", () => {
 
 test("commands and groups draw SF Symbols; apps keep their own icon", () => {
   const [volume] = run("volume");
-  assert.deepEqual(volume?.icon, { kind: "symbol", glyph: String.fromCodePoint(0x1002a8) });
+  assert.deepEqual(volume?.icon, { kind: "symbol", name: "speaker.wave.3.fill" });
   for (const row of run("")) {
     if (row.key.startsWith("app:")) assert.equal(row.icon.kind, "app", row.key);
     else assert.equal(row.icon.kind, "symbol", row.key);
   }
 });
 
-test("every symbol the launcher names resolves to one SF Pro private-use character", () => {
-  const used = new Set<SymbolName>([...commands.map((command) => command.icon), ...Object.values(tagSymbols)]);
-  for (const name of used) {
-    const char = glyph(name);
-    const cp = char.codePointAt(0) ?? 0;
-    assert.ok(cp >= 0x100000 && cp <= 0x10fffd, `${name}: U+${cp.toString(16)}`);
-    assert.equal([...char].length, 1, name);
+test("every symbol the launcher draws is one names.ts extracts", () => {
+  const optionIcons = commands.flatMap((command) =>
+    command.kind === "choose" && "options" in command.source
+      ? command.source.options.flatMap((option) => (option.icon ? [option.icon] : []))
+      : [],
+  );
+  const known = new Set<SymbolName>(symbolNames);
+  for (const name of [...commands.map((command) => command.icon), ...Object.values(tagSymbols), ...optionIcons]) {
+    assert.ok(known.has(name), name);
   }
-  // no two names share a glyph: a shape-matching mixup would show up as a duplicate.
-  const codes = Object.values(symbols);
-  assert.equal(new Set(codes).size, codes.length);
 });
 
-test("symbols.ts is exactly what the update script would write for its own data", () => {
-  assert.equal(read("symbols.ts"), renderSymbols(symbols));
+test("switch options never look alike: off is the slashed symbol", () => {
+  for (const [id, on, off] of [
+    ["wifi", "wifi", "wifi.slash"],
+    ["bluetooth-power", "bluetooth", "bluetooth.slash"],
+  ] as const) {
+    const [a, b] = run("", { kind: "command", commandId: id });
+    assert.deepEqual(a?.icon, { kind: "symbol", name: on }, id);
+    assert.deepEqual(b?.icon, { kind: "symbol", name: off }, id);
+  }
+  const profiles = run("", { kind: "command", commandId: "power-profile" }).map((row) => row.icon);
+  assert.equal(new Set(profiles.map((icon) => JSON.stringify(icon))).size, 3);
 });

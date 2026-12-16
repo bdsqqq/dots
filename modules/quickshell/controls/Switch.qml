@@ -104,7 +104,8 @@ Item {
             text: root.label
             visible: root.label.length > 0
             color: root.checked ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: "Berkeley Mono"
+            font.family: Design.Theme.t.fontSans
+            renderType: Text.NativeRendering
             font.pixelSize: 13
             Layout.alignment: Qt.AlignVCenter
 

@@ -7,13 +7,17 @@
  * add an action here, not in qml. every binary used must be on quickshell's
  * PATH (see ../package.nix).
  */
-import type { Command } from "./results.ts";
+import type { Choice, Command } from "./results.ts";
+import type { SymbolName } from "../symbols/names.ts";
 
 const defaultSink = "@DEFAULT_AUDIO_SINK@";
-const onOff = [
-  { id: "on", title: "on" },
-  { id: "off", title: "off" },
-] as const;
+/** an on/off switch; "off" gets the slashed symbol, so the two never look alike. */
+function onOff(on: SymbolName, off: SymbolName): readonly Choice[] {
+  return [
+    { id: "on", title: "on", icon: on },
+    { id: "off", title: "off", icon: off },
+  ];
+}
 const levels = [10, 25, 50, 75, 100] as const;
 
 export const commands: readonly Command[] = [
@@ -21,7 +25,7 @@ export const commands: readonly Command[] = [
     id: "volume",
     kind: "percent",
     title: "volume",
-    icon: "speaker.wave.3",
+    icon: "speaker.wave.3.fill",
     tags: ["sound", "system"],
     keywords: ["audio", "loudness"],
     min: 0,
@@ -37,7 +41,7 @@ export const commands: readonly Command[] = [
     id: "mute",
     kind: "run",
     title: "mute or unmute",
-    icon: "speaker.slash",
+    icon: "speaker.slash.fill",
     tags: ["sound"],
     keywords: ["audio", "silence"],
     steps: [["wpctl", "set-mute", defaultSink, "toggle"]],
@@ -46,7 +50,7 @@ export const commands: readonly Command[] = [
     id: "output-device",
     kind: "choose",
     title: "output device",
-    icon: "hifispeaker",
+    icon: "airplay.audio",
     tags: ["sound", "system", "bluetooth"],
     keywords: ["audio output", "speakers", "headphones"],
     source: { provider: "audio-sinks" },
@@ -56,7 +60,7 @@ export const commands: readonly Command[] = [
     id: "brightness",
     kind: "percent",
     title: "brightness",
-    icon: "sun.max",
+    icon: "sun.max.fill",
     tags: ["display", "system"],
     keywords: ["screen", "backlight"],
     // matches BrightnessModule: below 3% the oled panel reads as off.
@@ -69,14 +73,14 @@ export const commands: readonly Command[] = [
     id: "power-profile",
     kind: "choose",
     title: "power profile",
-    icon: "battery.100",
+    icon: "battery.100percent",
     tags: ["power", "system"],
     keywords: ["performance", "battery saver"],
     source: {
       options: [
-        { id: "power-saver", title: "power saver" },
-        { id: "balanced", title: "balanced" },
-        { id: "performance", title: "performance" },
+        { id: "power-saver", title: "power saver", icon: "leaf.fill" },
+        { id: "balanced", title: "balanced", icon: "gauge.with.dots.needle.50percent" },
+        { id: "performance", title: "performance", icon: "bolt.fill" },
       ],
     },
     // same unit the control center's battery module starts (polkit allows it).
@@ -89,24 +93,24 @@ export const commands: readonly Command[] = [
     icon: "wifi",
     tags: ["network", "system"],
     keywords: ["wifi", "wireless", "internet"],
-    source: { options: onOff },
+    source: { options: onOff("wifi", "wifi.slash") },
     steps: [["nmcli", "radio", "wifi", "{id}"]],
   },
   {
     id: "bluetooth-power",
     kind: "choose",
     title: "bluetooth",
-    icon: "dot.radiowaves.left.and.right",
+    icon: "bluetooth",
     tags: ["bluetooth", "system"],
     keywords: ["bt"],
-    source: { options: onOff },
+    source: { options: onOff("bluetooth", "bluetooth.slash") },
     steps: [["bluetoothctl", "power", "{id}"]],
   },
   {
     id: "theme",
     kind: "run",
     title: "toggle light/dark theme",
-    icon: "paintpalette",
+    icon: "paintpalette.fill",
     tags: ["display", "shell"],
     keywords: ["dark mode", "light mode", "appearance"],
     steps: [["toggle-theme"]],
@@ -115,7 +119,7 @@ export const commands: readonly Command[] = [
     id: "bar",
     kind: "run",
     title: "show or hide bar",
-    icon: "menubar.dock.rectangle",
+    icon: "inset.filled.topthird.rectangle",
     tags: ["shell"],
     keywords: ["panel", "status bar"],
     steps: [["qs", "ipc", "call", "bar", "toggle"]],
@@ -124,7 +128,7 @@ export const commands: readonly Command[] = [
     id: "suspend",
     kind: "run",
     title: "sleep",
-    icon: "moon",
+    icon: "moon.fill",
     tags: ["power"],
     keywords: ["suspend"],
     steps: [["systemctl", "suspend"]],
@@ -133,7 +137,7 @@ export const commands: readonly Command[] = [
     id: "reboot",
     kind: "confirm",
     title: "restart",
-    icon: "arrow.triangle.2.circlepath",
+    icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
     tags: ["power"],
     keywords: ["reboot"],
     confirm: "restart now",
@@ -143,7 +147,7 @@ export const commands: readonly Command[] = [
     id: "poweroff",
     kind: "confirm",
     title: "shut down",
-    icon: "power",
+    icon: "power.circle.fill",
     tags: ["power"],
     keywords: ["power off", "turn off"],
     confirm: "shut down now",

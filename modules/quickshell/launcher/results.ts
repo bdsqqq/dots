@@ -9,7 +9,7 @@
  * without the extra step.
  */
 import { rankItem, rankings, type MatchKey } from "./match.ts";
-import { glyph, type SymbolName } from "./symbols.ts";
+import type { SymbolName } from "../symbols/names.ts";
 
 export type Argv = readonly string[];
 
@@ -26,11 +26,9 @@ export type Action =
 
 /**
  * apps keep their own (themed) icon; everything the shell owns draws an
- * SF Symbol, as one character of SF Pro, in the text colour.
+ * SF Symbol from Apple's layers (../symbols/Symbol.qml).
  */
-export type Icon =
-  | { readonly kind: "app"; readonly name: string }
-  | { readonly kind: "symbol"; readonly glyph: string };
+export type Icon = { readonly kind: "app"; readonly name: string } | { readonly kind: "symbol"; readonly name: SymbolName };
 
 export type Result = {
   readonly key: string;
@@ -48,7 +46,13 @@ export type App = {
   readonly icon?: string | null | undefined;
 };
 
-export type Choice = { readonly id: string; readonly title: string; readonly current?: boolean | undefined };
+export type Choice = {
+  readonly id: string;
+  readonly title: string;
+  readonly current?: boolean | undefined;
+  /** overrides the command's symbol for this option, e.g. wifi.slash for "off". */
+  readonly icon?: SymbolName | undefined;
+};
 
 /**
  * steps are argv templates: `{percent}` (0-100), `{fraction}` (0.00-1.00) and
@@ -71,15 +75,18 @@ export type Command = {
     }
 );
 
-/** the symbol for each tag group; unknown tags borrow their first command's. */
+/**
+ * the symbol for each tag group; unknown tags borrow their first command's.
+ * filled variants where SF Symbols has one: they read better at small sizes.
+ */
 export const tagSymbols: Readonly<Record<string, SymbolName>> = {
-  sound: "speaker.wave.3",
-  system: "gearshape",
-  bluetooth: "dot.radiowaves.left.and.right",
-  display: "sun.max",
-  power: "power",
-  network: "network",
-  shell: "menubar.dock.rectangle",
+  sound: "speaker.wave.3.fill",
+  system: "gearshape.fill",
+  bluetooth: "bluetooth",
+  display: "sun.max.fill",
+  power: "power.circle.fill",
+  network: "globe.americas.fill",
+  shell: "inset.filled.topthird.rectangle",
 };
 
 export type Input = {
@@ -110,7 +117,7 @@ export function splitPercent(query: string): { readonly rest: string; readonly v
 }
 
 function symbolIcon(name: SymbolName): Icon {
-  return { kind: "symbol", glyph: glyph(name) };
+  return { kind: "symbol", name };
 }
 
 function fillSteps(steps: readonly Argv[], values: Readonly<Record<string, string>>): Argv[] {
@@ -158,7 +165,7 @@ function tagResult(tag: string, commands: readonly Command[]): Result {
     key: `tag:${tag}`,
     title: tag,
     subtitle: members.map((command) => command.title).join(", "),
-    icon: symbolIcon(tagSymbols[tag] ?? members[0]?.icon ?? "gearshape"),
+    icon: symbolIcon(tagSymbols[tag] ?? members[0]?.icon ?? "gearshape.fill"),
     action: { kind: "enter", scope: { kind: "tag", tag }, title: tag },
   };
 }
@@ -264,7 +271,7 @@ function commandScopeResults(input: Input, commandId: string): Result[] {
           key: `choice:${command.id}:${choice.id}`,
           title: choice.title,
           subtitle: choice.current ? "current" : "",
-          icon: symbolIcon(command.icon),
+          icon: symbolIcon(choice.icon ?? command.icon),
           action: { kind: "exec", commandId: command.id, steps: fillSteps(command.steps, { id: choice.id }) },
         } satisfies Result,
       }));

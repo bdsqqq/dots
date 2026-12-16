@@ -4,7 +4,7 @@
 //      opinion on apps vs commands and can show any supplied rows.
 //
 // @prop rows - array of results.ts Result { key, title, subtitle, icon, action }
-//   icon is { kind: "app", name } or { kind: "symbol", glyph }
+//   icon is { kind: "app", name } or { kind: "symbol", name } (an SF Symbol)
 // @prop currentIndex - keyboard-highlighted row
 // @signal activated(row) - a row was tapped/clicked or chosen with enter
 
@@ -13,12 +13,14 @@ import Quickshell
 import Quickshell.Widgets
 import "../design" as Design
 import "../primitives" as Primitives
+import "../symbols" as Symbols
 
 ListView {
     id: root
 
     property var rows: []
-    readonly property int rowHeight: 56
+    // 44 is apple's minimum touch target; smaller rows are hard to tap on the handheld.
+    readonly property int rowHeight: 44
 
     signal activated(var row)
 
@@ -44,7 +46,7 @@ ListView {
 
         Rectangle {
             anchors.fill: parent
-            radius: Design.Theme.t.radiusRoundedMd
+            radius: Design.Theme.t.radiusRoundedSm
             color: tap.pressed ? Design.Theme.t.activeOverlay
                 : (item.index === root.currentIndex || tap.containsMouse) ? Design.Theme.t.hover
                 : "transparent"
@@ -54,15 +56,15 @@ ListView {
             }
         }
 
-        // apps keep their own themed icon; shell actions draw an SF Symbol as one
-        // SF Pro character in the text colour, so they follow light/dark mode.
+        // apps keep their own themed icon; shell actions draw an SF Symbol in
+        // the text colour, so they follow light/dark mode.
         Item {
             id: icon
             anchors.left: parent.left
-            anchors.leftMargin: Design.Theme.t.space3
+            anchors.leftMargin: Design.Theme.t.space2
             anchors.verticalCenter: parent.verticalCenter
-            width: 32
-            height: 32
+            width: 24
+            height: 24
 
             IconImage {
                 anchors.fill: parent
@@ -70,23 +72,22 @@ ListView {
                 source: visible ? Quickshell.iconPath(item.modelData.icon.name, "application-x-executable") : ""
             }
 
-            Text {
-                anchors.centerIn: parent
+            Symbols.Symbol {
+                anchors.fill: parent
                 visible: item.modelData.icon.kind === "symbol"
-                text: visible ? item.modelData.icon.glyph : ""
-                font.family: "SF Pro"
-                font.pixelSize: 22
+                name: visible ? item.modelData.icon.name : ""
+                pointSize: 15
                 color: Design.Theme.t.foreground
             }
         }
 
         Column {
             anchors.left: icon.right
-            anchors.leftMargin: Design.Theme.t.space3
+            anchors.leftMargin: Design.Theme.t.space2
             anchors.right: chevron.left
             anchors.rightMargin: Design.Theme.t.space2
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: 0
 
             Primitives.T {
                 width: parent.width
@@ -107,7 +108,7 @@ ListView {
         Primitives.T {
             id: chevron
             anchors.right: parent.right
-            anchors.rightMargin: Design.Theme.t.space3
+            anchors.rightMargin: Design.Theme.t.space2
             anchors.verticalCenter: parent.verticalCenter
             text: item.opensStep ? "›" : ""
             tone: "muted"
