@@ -1,0 +1,11 @@
+{
+  "bundle": "/Applications/tldraw office.app",
+  "bundleId": "com.tldraw.desktop",
+  "compare": "short",
+  "feed": {
+    "kind": "github",
+    "repo": "tldraw/tldraw-office",
+    "tag": "v{version}",
+    "asset": "tldraw-office-mac-arm64.zip"
+  }
+}

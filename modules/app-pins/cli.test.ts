@@ -23,11 +23,15 @@ test("parse dispatches each operation with exactly its inputs", () => {
 test("publish-file takes a name and a repo-relative path", () => {
   assert.deepEqual(parse(["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "--cache-dir", "/c", "--notify", "s", "a/./b.md"], catalog),
     { op: "publish-file", repo: "/r", remote: "x", host: "h", cacheDir: "/c", notify: true, name: "s", path: "a/b.md" });
+  assert.equal((parse(["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "--app", "tldraw", "s", "a"], catalog) as { app?: unknown }).app,
+    catalog.tldraw);
   for (const [argv, expected] of [
     [["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "s"], /NAME PATH/],
     [["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "s", "/etc/passwd"], /inside the repo/],
     [["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "s", "../x"], /inside the repo/],
     [["publish-file", "--remote", "x", "--host", "h", "s", "a"], /needs --repo/],
+    [["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "--app", "nope", "s", "a"], /pinned app bundle/],
+    [["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "--app", "codex", "s", "a"], /pinned app bundle/],
   ] as const) assert.throws(() => parse([...argv], catalog), (e: unknown) => e instanceof UsageError && expected.test(e.message));
 });
 

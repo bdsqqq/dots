@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "app": "tldraw",
+  "version": "1.27.0",
+  "build": "1.27.0",
+  "darwin": {
+    "arm64": {
+      "url": "https://github.com/tldraw/tldraw-office/releases/download/v1.27.0/tldraw-office-mac-arm64.zip",
+      "sha256": "ff060892ca0edc861ce1ae35b4e34742a91798dbaaabe711bda513a95260f620",
+      "format": "zip"
+    }
+  }
+}

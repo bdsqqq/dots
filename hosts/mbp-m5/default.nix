@@ -105,9 +105,10 @@ in
     wifiServiceName = "iPad";
   };
   # self-updating apps record their own updates into tracked pins.
-  my.appPins.apps = [ "rex" "helium" "obs" "t3-code" "tailscale" "claude" "codex" ];
-  # tldraw office rewrites its bundled skill through the live skills link; publish it.
-  my.appPins.files = [{ name = "tldraw-skill"; path = "modules/agents/skills/tldraw-offline/SKILL.md"; }];
+  my.appPins.apps = [ "rex" "helium" "obs" "t3-code" "tailscale" "tldraw" "claude" "codex" ];
+  # tldraw office rewrites its bundled skill through the live skills link; publish it,
+  # but only from a tldraw at or above its pin, so an older app can't downgrade it.
+  my.appPins.files = [{ name = "tldraw-skill"; path = "modules/agents/skills/tldraw-offline/SKILL.md"; app = "tldraw"; }];
   # Helium ships with Sparkle checks off; update it like the other pinned apps.
   system.defaults.CustomUserPreferences."net.imput.helium" = {
     SUEnableAutomaticChecks = true;

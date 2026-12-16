@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { due, installedApp, record, type App, type Deps, type RecordResult, type Store } from "./pins.ts";
+import { due, floor, installedApp, nativeDeps, record, type App, type BundleApp, type Deps, type RecordResult, type Store } from "./pins.ts";
 
 export type PublishOptions = {
   remote: string;
@@ -157,19 +157,23 @@ export async function publish(app: App, deps: Deps, options: PublishOptions): Pr
 
 /**
  * a repo file that a program rewrites in place (e.g. a skill the tldraw app installs
- * through the live skills link). no floor: the last write wins, but only a write.
+ * through the live skills link). the last write wins, but only a write. with `app`, only
+ * a write from an app at or above its pin on main: an older writer can't downgrade it.
  */
-export type RepoFile = { name: string; path: string };
+export type RepoFile = { name: string; path: string; app?: BundleApp };
 export type PublishFileOptions = PublishOptions & { repo: string };
 export type PublishFileResult =
   | { status: "absent" | "clean"; networkSkipped: true; attempts: 0; timings: PublishTimings }
   | { status: "unchanged"; networkSkipped: false; attempts: number; timings: PublishTimings }
+  /** the owning app is missing, or older than its pin on main: its write is not trusted. */
+  | { status: "app_absent" | "app_below_pin"; networkSkipped: false; attempts: number; timings: PublishTimings;
+      installed?: string; pinned?: string }
   | { status: "published"; networkSkipped: false; attempts: number; timings: PublishTimings; commit: string };
 
 export const fileMessage = (file: RepoFile, host: string) =>
   `bump ${file.name} (auto-committed from ${host})\n\n${file.path} rewritten in place; last writer wins.\n`;
 
-export async function publishFile(file: RepoFile, options: PublishFileOptions): Promise<PublishFileResult> {
+export async function publishFile(file: RepoFile, options: PublishFileOptions, deps: Deps = nativeDeps): Promise<PublishFileResult> {
   const cache = join(options.cacheDir, `file-${file.name}.git`), branch = options.branch ?? "main";
   const env = { ...process.env, ...options.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=20" };
   const timings: PublishTimings = { fetchMs: 0, feedMs: 0, pushMs: 0 };
@@ -201,6 +205,15 @@ export async function publishFile(file: RepoFile, options: PublishFileOptions): 
     let current: string | null = null;
     try { current = git(cache, ["rev-parse", "--verify", "--quiet", `${base}:${file.path}`], env); } catch { /* absent on main */ }
     if (current === blob) return { status: "unchanged", networkSkipped: false, attempts: attempt, timings };
+
+    // checked against the pin on the main just fetched, so a pin another mac raised counts.
+    if (file.app) {
+      const f = floor(file.app, overlay(cache, base, env), deps);
+      if (f.status === "absent" || f.status === "below") {
+        return { status: f.status === "absent" ? "app_absent" : "app_below_pin", networkSkipped: false, attempts: attempt,
+          timings, installed: f.installed, pinned: f.pinned };
+      }
+    }
 
     started = performance.now();
     const created = commit(cache, base, new Map([[file.path, content]]), fileMessage(file, options.host), env);

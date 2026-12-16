@@ -215,7 +215,24 @@ test("modules declare their own apps, pinned beside the spec", t => {
   assert.equal(apps.demo.pin, "modules/demo/app-pin.json");
   // the real repo: every app is declared by the module that owns it.
   const real = loadApps();
-  for (const name of ["rex", "helium", "t3-code", "tailscale", "claude", "codex"]) {
+  for (const name of ["rex", "helium", "t3-code", "tailscale", "tldraw", "claude", "codex"]) {
     assert.equal(real[name]?.pin, `modules/${name}/app-pin.json`);
   }
+});
+
+test("the tldraw spec pins the exact GitHub release asset of the installed build", onMac, async t => {
+  const root = fixture(t), repo = join(root, "repo");
+  const spec = { ...loadApps().tldraw, bundle: join(root, "apps/tldraw office.app") } as App;
+  bundle(spec.bundle, "com.tldraw.desktop", "1.27.0");
+  const url = "https://github.com/tldraw/tldraw-office/releases/download/v1.27.0/tldraw-office-mac-arm64.zip";
+  const d = deps({}, { "https://api.github.com/repos/tldraw/tldraw-office/releases/tags/v1.27.0": { assets: [
+    { name: "tldraw-office-mac-universal.zip", browser_download_url: "https://example.test/universal.zip", digest: `sha256:${"1".repeat(64)}` },
+    { name: "tldraw-office-mac-arm64.zip", browser_download_url: url, digest: `sha256:${"2".repeat(64)}` },
+  ] } });
+  assert.equal((await record(spec, worktree(repo), d)).status, "recorded");
+  const pin = JSON.parse(readFileSync(join(repo, spec.pin), "utf8"));
+  assert.deepEqual([pin.app, pin.version, pin.darwin.arm64], ["tldraw", "1.27.0", { url, sha256: "2".repeat(64), format: "zip" }]);
+  // the committed pin names the same asset, and is valid.
+  const committed = JSON.parse(readFileSync(new URL("../tldraw/app-pin.json", import.meta.url), "utf8"));
+  assert.equal(committed.darwin.arm64.url, url);
 });

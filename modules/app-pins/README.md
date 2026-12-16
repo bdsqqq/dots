@@ -11,7 +11,7 @@ that owns it, in `app-pin.spec.json`, with its pin beside it in
 `app-pin.json` (e.g. [`../rex/`](../rex), [`../claude/`](../claude)). two
 kinds are pinned:
 
-- **mac app bundles** (rex, helium, t3 code, tailscale).
+- **mac app bundles** (rex, helium, t3 code, tldraw office, tailscale).
 - **record-only apps** (tailscale) set `"install": false`: the pin records
   what the updater accepted, and nothing installs it. tailscale's bundle is
   root-owned and carries a system extension, so how to install a pin of it is
@@ -104,18 +104,28 @@ hashes for every pinned platform, and selects the running build with a link.
 `my.appPins.files` publishes tracked files that a program rewrites in place,
 like the tldraw skill tldraw office writes through the live skills link. a
 launchd agent watches the file and commits it from the same private clone,
-as `bump <name> (auto-committed from <host>)`. there is no floor here: any
-local write replaces main. two guards keep that safe:
+as `bump <name> (auto-committed from <host>)`. any local write replaces main,
+with these guards:
 
 - a file equal to the checkout's `HEAD` is never pushed, so a checkout that
   merely lags main can't revert it. only an actual local edit publishes.
 - a file equal to main is skipped, so two macs that both see one write
   through syncthing make one commit, not two.
+- a file whose entry names its writer (`app = "tldraw"`, a pinned app bundle)
+  publishes only while that app is installed at or above its pin on the
+  freshly fetched main, compared as the pin compares. otherwise the run skips
+  with `app_below_pin` or `app_absent`, logging the installed and pinned
+  versions. a stale app can no longer push its older file, and the pin's
+  floor installs keep every mac's app current.
 
-an older app rewriting its file is a write, and wins. keep one version of
-the writer installed across macs. if a pull lands while syncthing still
-carries an older edit, that edit can win too; uncommitted hand edits to the
-file publish the same way.
+uncommitted hand edits to the file publish the same way. without `app`, an
+older writer's rewrite is a write too, and wins.
+
+the gate checks the app on the mac that runs the agent, not the mac that
+wrote the file. syncthing carries the working tree, so a file an older mac
+wrote reaches a newer mac, whose agent sees a current app and publishes it.
+that window closes once the older mac activates and installs the pin. it is
+accepted: closing it would mean recording each write's origin.
 
 ## limits
 
