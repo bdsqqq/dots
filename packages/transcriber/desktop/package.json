@@ -1,0 +1,24 @@
+{
+  "name": "transcriber-desktop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun scripts/dev.ts",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build": "bun scripts/build-native.ts",
+    "test": "bun test --timeout 60000 core",
+    "test:web": "playwright test --config web/playwright.config.ts",
+    "typecheck": "../node_modules/.bin/tsc -p tsconfig.json && ../node_modules/.bin/tsc -p web/tsconfig.json"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "vite": "8.3.5"
+  }
+}

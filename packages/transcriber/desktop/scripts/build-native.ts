@@ -1,0 +1,21 @@
+// Builds the app: the engine binary, the web interface, the icons, the Swift shell, signed ad hoc.
+// usage: bun scripts/build-native.ts [--dmg] [--out <directory>]     (default: build/)
+import { execFileSync } from 'node:child_process'
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { build, dmg, engine, icons, infoPlist, resources, root, sign, web } from './bundle'
+import { VERSION } from '../core/version'
+
+const outFlag = process.argv.indexOf('--out')
+const out = outFlag > 0 ? resolve(process.argv[outFlag + 1]!) : build
+const app = join(out, 'Transcriber.app')
+await engine(); await web(); await icons()
+await rm(app, { recursive: true, force: true })
+await mkdir(join(app, 'Contents/MacOS'), { recursive: true })
+const sources = (await readdir(join(root, 'native'))).filter(f => f.endsWith('.swift')).map(f => join(root, 'native', f))
+execFileSync('swiftc', ['-O', '-parse-as-library', '-target', 'arm64-apple-macos26.0', ...sources, '-o', join(app, 'Contents/MacOS/Transcriber')], { stdio: 'inherit' })
+await writeFile(join(app, 'Contents/Info.plist'), infoPlist({ name: 'Transcriber', id: 'local.bdsqqq.transcriber', executable: 'Transcriber', version: VERSION, minimumSystem: '26.0' }))
+await resources(join(app, 'Contents/Resources'))
+sign(app)
+if (process.argv.includes('--dmg')) await dmg(app, 'Transcriber', join(out, 'Transcriber.dmg'))
+console.log(app)
