@@ -14,6 +14,20 @@ rebuild or activation.
   `pnpm run build:web` in the package. a failure prints the manual command
   and does not abort activation.
 
+## the mac app
+
+`transcriber-app install` builds Transcriber.app from this checkout and links
+it into `~/Applications` (`transcriber-app uninstall` removes the link). the
+app is never part of a host's system closure, so a broken or slow app build
+cannot fail activation; the previous app stays in place until a build
+succeeds. only the Swift shell and icons are in the build (nixpkgs swift +
+the macOS 26 SDK, no Xcode, ad-hoc `rcodesign`). its engine is this host's
+`transcriber`, so engine and page edits need no app rebuild; rerun
+`transcriber-app install` after changing `desktop/native` or `desktop/icon`.
+
+CI builds `checks.aarch64-darwin.transcriber` (the vitest suite) and
+`checks.aarch64-darwin.transcriber-app` on every push.
+
 ## what nix does not do
 
 - models are never downloaded during activation. run

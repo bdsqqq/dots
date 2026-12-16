@@ -47,8 +47,10 @@ export type Stubs = Awaited<ReturnType<typeof makeStubTools>>
 export const testConfig = (patch: Partial<Config> = {}) => ({ ...defaultConfig, toolDirectories: [], ...patch }) as Config
 
 export const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
-export const childrenOf = (pid: number) => { try { return execFileSync('pgrep', ['-P', String(pid)], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(Number) } catch { return [] } }
-export const groupOf = (pgid: number) => { try { return execFileSync('pgrep', ['-g', String(pgid)], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(Number) } catch { return [] } }
+/** pid, ppid and process group of every process, from `ps` (the same on macOS and linux; pgrep is not everywhere). */
+const processTable = () => { try { return execFileSync('ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8' }).trim().split('\n').map(line => line.trim().split(/\s+/).map(Number) as [number, number, number]) } catch { return [] } }
+export const childrenOf = (pid: number) => processTable().filter(([, ppid]) => ppid === pid).map(([child]) => child)
+export const groupOf = (pgid: number) => processTable().filter(([, , group]) => group === pgid).map(([member]) => member)
 /** Every process below `pid`, however deep. */
 export function descendants(pid: number): number[] { return childrenOf(pid).flatMap(child => [child, ...descendants(child)]) }
 
