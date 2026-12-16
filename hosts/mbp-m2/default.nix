@@ -58,6 +58,7 @@ in
     ../../modules/tmux
     ../../modules/agents
     ../../modules/gog
+    ../../modules/transcription
     ../../modules/wacli
     ../../modules/goplaces
     ../../modules/annas-archive
@@ -111,6 +112,7 @@ in
   # other hosts keep the pi extension's decrypt-on-demand fallback.
   my.mymind.credential.required = true;
   my.annasArchive.enable = true;
+  my.transcription.enable = true;
   # the wrapper pins account and client, so plain `gog ...` works without flags.
   # secrets.yaml is encrypted to the key mbp-m2 shares with the user.
   my.gog = {

@@ -44,6 +44,7 @@ in
     ../../modules/darwin-transcription
     ../../modules/agents
     ../../modules/gog
+    ../../modules/transcription
     ../../modules/wacli
     ../../modules/goplaces
     ../../modules/annas-archive
@@ -124,6 +125,7 @@ in
     state = "/Users/bdsqqq/Library/Application Support/photo-intelligence";
   };
   my.darwinTranscription.enable = true;
+  my.transcription.enable = true;
   my.hueControl = {
     enable = true;
     publishService = true;

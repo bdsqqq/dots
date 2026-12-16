@@ -88,7 +88,7 @@ as a plain count. with Reduce Motion the icon holds a still frame.
   mode 600) carried in the page address's fragment and removed from it at once;
   exact Host and Origin checks; no CORS; JSON bodies up to 1 MiB. recordings
   must be inside `allowedRoots` (Settings → Folders; default: your home folder
-  and `/Volumes`), judged after resolving symlinks. saving settings can widen
+  and `/Volumes`; on linux `/media`, `/mnt` and `/run/media`), judged after resolving symlinks. saving settings can widen
   those folders and choose tool directories, so the token is worth what your
   user account is worth. after a restart an open browser tab says it is no
   longer connected; open it again from the app or `transcriber open`.
@@ -97,7 +97,8 @@ as a plain count. with Reduce Motion the icon holds a still frame.
   list of the server's allowed folders. nothing is uploaded. the app has no
   such limit: it sees real paths.
 
-files live in `~/Library/Application Support/Transcriber/` (`TRANSCRIBER_HOME`):
+files live in `~/Library/Application Support/Transcriber/` on macOS and
+`/transcriber` (default `~/.local/state/transcriber`) on linux (`TRANSCRIBER_HOME`):
 `config.json`, `state.json`, `previews/`, `server.json`, `server.log`.
 
 ## operations
