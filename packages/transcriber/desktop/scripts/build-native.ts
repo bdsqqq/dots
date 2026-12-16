@@ -1,10 +1,10 @@
 // Builds the app: the engine binary, the web interface, the icons, the Swift shell, signed ad hoc.
-// usage: bun scripts/build-native.ts [--dmg] [--out <directory>]     (default: build/)
+// usage: node scripts/build-native.ts [--dmg] [--out <directory>]     (default: build/)
 import { execFileSync } from 'node:child_process'
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { build, dmg, engine, icons, infoPlist, resources, root, sign, web } from './bundle'
-import { VERSION } from '../core/version'
+import { build, dmg, engine, icons, infoPlist, resources, root, sign, web } from './bundle.ts'
+import { VERSION } from '../core/version.ts'
 
 const outFlag = process.argv.indexOf('--out')
 const out = outFlag > 0 ? resolve(process.argv[outFlag + 1]!) : build

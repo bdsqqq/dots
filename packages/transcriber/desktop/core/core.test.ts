@@ -1,16 +1,18 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { afterAll, beforeAll, expect, test } from 'vitest'
+import { existsSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
 import { copyFile, mkdtemp, readdir, readFile, rm, unlink, writeFile, chmod, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { defaultConfig, loadConfig, parseConfig, saveConfig, type Config } from './config'
-import { createQueue } from './queue'
-import { transcribeRecording, writeBeside } from './transcribe'
-import { createEngine } from './engine'
-import { parseVolume, splitForReview } from './split'
-import type { EngineEvent, QueueItem } from './protocol'
-import type { TranscriptionModel } from '../../src/transcription'
+import { defaultConfig, loadConfig, parseConfig, saveConfig, type Config } from './config.ts'
+import { createQueue } from './queue.ts'
+import { transcribeRecording, writeBeside } from './transcribe.ts'
+import { createEngine } from './engine.ts'
+import { parseVolume, splitForReview } from './split.ts'
+import type { EngineEvent, QueueItem } from './protocol.ts'
+import type { TranscriptionModel } from '../../src/transcription.ts'
 
 let root: string, recording: string
 beforeAll(async () => {
@@ -106,7 +108,7 @@ test('queue runs one job at a time, continues after a failure, dedupes pending p
   queue.add(['/x/a', '/x/bad', '/x/a'])
   queue.add(['/x/c'])
   expect(queue.items().map(i => i.status)).toEqual(['processing', 'queued', 'queued'])
-  for (let i = 0; i < 3; i++) { while (!gates.length) await Bun.sleep(1); gates.shift()!() }
+  for (let i = 0; i < 3; i++) { while (!gates.length) await sleep(1); gates.shift()!() }
   await done.promise
   expect(max).toBe(1); expect(loads).toBe(3)
   expect(queue.items().map(i => [i.name, i.status])).toEqual([['a', 'saved'], ['bad', 'failed'], ['c', 'saved']])
@@ -126,7 +128,7 @@ test('cancel removes only a waiting file; cancelAll stops the running job, disca
     onChange: () => {}, onIdle: () => done.resolve(),
   })
   const [a, b, c, d] = queue.add(['/x/a', '/x/b', '/x/c', '/x/d']) as [QueueItem, QueueItem, QueueItem, QueueItem]
-  const started = async (path: string) => { while (!gates.has(path)) await Bun.sleep(1) }
+  const started = async (path: string) => { while (!gates.has(path)) await sleep(1) }
   await started('/x/a')
   expect(queue.items().map(i => i.status)).toEqual(['processing', 'queued', 'queued', 'queued'])
   expect(queue.cancel(c.id).status).toBe('cancelled')
@@ -149,7 +151,7 @@ test('cancel removes only a waiting file; cancelAll stops the running job, disca
   // the queue is reusable afterwards
   const again = queue.add(['/x/e'])[0]!
   await started('/x/e'); gates.get('/x/e')!.resolve()
-  while (queue.items().find(i => i.id === again.id)!.status !== 'saved') await Bun.sleep(1)
+  while (queue.items().find(i => i.id === again.id)!.status !== 'saved') await sleep(1)
 })
 
 test('a job that finishes before the stop lands is reported saved, not cancelled', async () => {
@@ -159,9 +161,9 @@ test('a job that finishes before the stop lands is reported saved, not cancelled
     transcribe: (_d, _c, path) => new Promise(resolve => { release = () => resolve({ output: path + '.md' }) }),
     stopWork: () => {}, onChange: () => {},
   })
-  queue.add(['/x/late']); while (!release) await Bun.sleep(1)
+  queue.add(['/x/late']); while (!release) await sleep(1)
   queue.cancelAll(); release()
-  while (queue.items()[0]!.status === 'processing') await Bun.sleep(1)
+  while (queue.items()[0]!.status === 'processing') await sleep(1)
   expect(queue.items()[0]).toMatchObject({ status: 'saved', output: '/x/late.md' })
 })
 
@@ -175,20 +177,20 @@ test('finished rows can be removed or cleared; waiting and running rows cannot; 
     onChange: () => {}, onRemove: ids => removed.push(ids),
   })
   const [a, b, bad, hold] = queue.add([join(dir, 'a'), join(dir, 'b'), join(dir, 'bad'), join(dir, 'hold')]) as QueueItem[] as [QueueItem, QueueItem, QueueItem, QueueItem]
-  while (queue.items().find(i => i.id === hold.id)!.status !== 'processing') await Bun.sleep(1)
+  while (queue.items().find(i => i.id === hold.id)!.status !== 'processing') await sleep(1)
   expect(queue.items().map(i => i.status)).toEqual(['saved', 'saved', 'failed', 'processing'])
   expect(() => queue.remove(hold.id)).toThrow('Cancel it first')
   expect(() => queue.remove('nope')).toThrow('No such queue item')
   expect(queue.remove(a.id)).toEqual([a.id])
   expect(queue.items().map(i => i.name)).toEqual(['b', 'bad', 'hold'])
-  expect((await Bun.file(join(dir, 'a.md')).exists())).toBe(true) // removing a row never touches the transcript
+  expect(existsSync(join(dir, 'a.md'))).toBe(true) // removing a row never touches the transcript
   // engine-level refresh: delete b's transcript, then it disappears; the failed and running rows stay
   const events: EngineEvent[] = []
   const engine = createEngine({ configFile: join(dir, 'config.json'), workRoot: join(dir, 'w') }, e => events.push(e))
   expect(await engine.handle({ id: '1', type: 'refresh' })).toEqual([])
   expect(queue.dropFinished([hold.id, 'unknown'])).toEqual([])
   gate.resolve()
-  while (queue.busy) await Bun.sleep(1)
+  while (queue.busy) await sleep(1)
   expect(queue.clearFinished().length).toBe(3)
   expect(queue.items()).toEqual([])
   expect(removed.flat().length).toBe(4)
@@ -211,14 +213,14 @@ test('refresh drops saved rows whose transcript was deleted, keeping failed rows
   expect(dropped).toHaveLength(1)
   expect(engine.queue.items().map(i => i.name)).toEqual(['kept.mkv', 'missing.mkv'])
   expect(events.filter(e => e.type === 'removed')).toEqual([{ type: 'removed', ids: dropped }])
-  expect(await Bun.file(join(dir, 'kept.md')).exists()).toBe(true)
+  expect(existsSync(join(dir, 'kept.md'))).toBe(true)
   expect(await engine.handle({ id: '4', type: 'refresh' })).toEqual([])        // idempotent
   expect(await engine.handle({ id: '5', type: 'clearFinished' })).toHaveLength(2)
   expect(engine.queue.items()).toEqual([])
   await expect(engine.handle({ id: '6', type: 'remove', itemId: dropped[0] })).rejects.toThrow('No such queue item')
 })
 
-const fakeTracks = (id: string): import('./protocol').TrackPreview[] => [0, 1, 2].map(index => ({ index, title: ['mixed', 'my mic', 'desktop audio'][index], codec: 'aac', channels: 1, durationSeconds: 6, meanVolumeDb: -20 - index, path: '/tmp/' + id + '/track-' + index + '.m4a', bytes: 100 }))
+const fakeTracks = (id: string): import('./protocol.ts').TrackPreview[] => [0, 1, 2].map(index => ({ index, title: ['mixed', 'my mic', 'desktop audio'][index], codec: 'aac', channels: 1, durationSeconds: 6, meanVolumeDb: -20 - index, path: '/tmp/' + id + '/track-' + index + '.m4a', bytes: 100 }))
 
 test('the real split extracts one playable preview per audio track, in track order, and cleans up on abort', async () => {
   const dir = join(root, 'realsplit')
@@ -235,7 +237,7 @@ test('the real split extracts one playable preview per audio track, in track ord
   // an already-aborted split does nothing and leaves nothing behind
   const aborted = new AbortController(); aborted.abort()
   await expect(splitForReview({ previewDirectory: join(root, 'aborted') }, recording, aborted.signal)).rejects.toThrow()
-  expect(await Bun.file(join(root, 'aborted', 'track-0.m4a')).exists()).toBe(false)
+  expect(existsSync(join(root, 'aborted', 'track-0.m4a'))).toBe(false)
   // a file with no audio fails clearly, and a non-media file fails without leaving previews
   const silent = join(root, 'video-only.mkv')
   execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:d=1', '-c:v', 'libx264', silent])
@@ -259,14 +261,14 @@ test('staged files wait: nothing runs until they are stepped forward, named, or 
     onChange: () => {}, onIdle: () => idle.current.resolve(),
   })
   const [a, b, c] = queue.add(['/x/a', '/x/b', '/x/c'], 'split') as [QueueItem, QueueItem, QueueItem]
-  await Bun.sleep(30)
+  await sleep(30)
   expect(queue.items().map(i => [i.status, i.next])).toEqual([['staged', 'split'], ['staged', 'split'], ['staged', 'split']])
   expect(transcribed).toEqual([]); expect(splits).toBe(0)                      // dropping starts nothing
   expect(queue.busy).toBe(false)
 
   // step 1: split only a. Its tracks appear with names prefilled from the settings; b and c are untouched.
   queue.advance(a.id)
-  while (queue.items()[0]!.next !== 'transcribe') await Bun.sleep(1)
+  while (queue.items()[0]!.next !== 'transcribe') await sleep(1)
   const reviewed = queue.items()[0]!
   expect(reviewed.status).toBe('staged')
   expect(reviewed.review!.tracks.map(t => t.index)).toEqual([0, 1, 2])
@@ -290,7 +292,7 @@ test('staged files wait: nothing runs until they are stepped forward, named, or 
 
   // an unnamed review cannot be advanced or played: nothing is transcribed as nobody
   idle.current = Promise.withResolvers<void>()
-  queue.advance(b.id); while (queue.items()[1]!.next !== 'transcribe') await Bun.sleep(1)
+  queue.advance(b.id); while (queue.items()[1]!.next !== 'transcribe') await sleep(1)
   queue.setNames(b.id, [{ track: 1, name: '' }, { track: 2, name: '' }])
   expect(() => queue.advance(b.id)).toThrow('Name at least one track')
 
@@ -316,10 +318,10 @@ test('cancelling a staged file stops its split, deletes its previews and never t
   })
   const [a, b] = queue.add(['/x/a', '/x/b'], 'split') as [QueueItem, QueueItem]
   queue.advance(a.id)
-  await Bun.sleep(20)
+  await sleep(20)
   expect(() => queue.advance(a.id)).toThrow('still being split')                 // a button mashed twice does nothing
   queue.cancel(a.id)
-  await Bun.sleep(20)
+  await sleep(20)
   expect(aborted).toBe(true); expect(dropped).toContain(a.id)
   expect(queue.items()[0]!.status).toBe('cancelled')
   expect(queue.items()[0]!.review).toBeUndefined()
@@ -340,10 +342,10 @@ test('a failed split leaves the file staged with the reason, and its button trie
   })
   const [a] = queue.add(['/x/a'], 'split') as [QueueItem]
   queue.advance(a.id)
-  while (!queue.items()[0]!.error) await Bun.sleep(1)
+  while (!queue.items()[0]!.error) await sleep(1)
   expect(queue.items()[0]).toMatchObject({ status: 'staged', next: 'split', error: 'This file has no audio tracks.' })
   queue.advance(a.id)
-  while (queue.items()[0]!.next !== 'transcribe') await Bun.sleep(1)
+  while (queue.items()[0]!.next !== 'transcribe') await sleep(1)
   expect(queue.items()[0]!.error).toBeUndefined()
   expect(attempts).toBe(2)
 })
@@ -356,15 +358,15 @@ test('the onDrop setting chooses review or immediate; an explicit mode overrides
   const engine = createEngine({ configFile: config, workRoot: join(dir, 'w'), model: fakeModel([]), split: async ({ previewDirectory }) => fakeTracks(previewDirectory) }, e => { if (e.type === 'idle') idle.current.resolve() })
   expect((await loadConfig(config)).onDrop).toBe('review')                       // the default is review
   await engine.handle({ id: '1', type: 'add', paths: [file] })
-  await Bun.sleep(100)
+  await sleep(100)
   expect(engine.queue.items()[0]!.status).toBe('staged')                          // review: nothing ran
-  expect(await Bun.file(join(dir, 'a.md')).exists()).toBe(false)
+  expect(existsSync(join(dir, 'a.md'))).toBe(false)
   await engine.handle({ id: '2', type: 'clearFinished' }); engine.queue.cancelAll(); await engine.handle({ id: '3', type: 'clearFinished' })
   await saveConfig({ ...defaultConfig, onDrop: 'immediate' }, config)
   await engine.handle({ id: '4', type: 'add', paths: [file] })                   // immediate: runs to completion
   await idle.current.promise
   expect(engine.queue.items().at(-1)!.status).toBe('saved')
-  expect(await Bun.file(join(dir, 'a.md')).exists()).toBe(true)
+  expect(existsSync(join(dir, 'a.md'))).toBe(true)
   // an old config file written before this setting existed still loads, as review
   const { onDrop: _gone, ...legacy } = defaultConfig
   expect(parseConfig(legacy).onDrop).toBeUndefined()
@@ -386,7 +388,7 @@ test('engine commands validate input and share the queue; serve speaks NDJSON ov
   expect(await engine.handle({ id: '5', type: 'cancelAll' })).toEqual({ cancelled: 0 })
   expect(checks.map(c => c.name)).toEqual(['ffmpeg', 'ffprobe', 'whisper-cli', 'whisper-vad-speech-segments', 'model', 'speech detector'])
 
-  const child = spawn('bun', [join(import.meta.dir, 'cli.ts'), 'serve'], { env: { ...process.env, TRANSCRIBER_CONFIG: file }, stdio: ['pipe', 'pipe', 'inherit'] })
+  const child = spawn(process.execPath, [join(import.meta.dirname, 'cli.ts'), 'serve'], { env: { ...process.env, TRANSCRIBER_CONFIG: file }, stdio: ['pipe', 'pipe', 'inherit'] })
   const lines = createInterface({ input: child.stdout! })
   const received: EngineEvent[] = []
   const next = (predicate: (e: EngineEvent) => boolean) => new Promise<EngineEvent>(resolve => {

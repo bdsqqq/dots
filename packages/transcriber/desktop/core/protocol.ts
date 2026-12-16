@@ -1,11 +1,11 @@
-import type { Config, EngineEvent as CoreEvent, FailureKind, QueueItem } from './contract'
+import type { Config, EngineEvent as CoreEvent, FailureKind, QueueItem } from './contract.ts'
 
 /**
  * Newline-delimited JSON for `transcriber serve`, the stdio adapter.
  * A request is `{ id, op, input }`, where `op` is any operation in contract.ts.
  * The data shapes and operations themselves are declared once, in contract.ts.
  */
-export type { Check, QueueItem, Review, TrackName, TrackPreview } from './contract'
+export type { Check, QueueItem, Review, TrackName, TrackPreview } from './contract.ts'
 
 /**
  * An older request shape `serve` still accepts: `{ id, type, ...input }`, with these names for the same operations.

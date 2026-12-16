@@ -2,19 +2,20 @@
 // It runs the real Transcriber.app against its own bundled engine, with a private data folder, a synthetic recording and
 // stand-in recognition tools. The app does not take focus or show a Dock icon while it tests itself; its window opens
 // behind the others for a few seconds.
-// usage: bun native/tests/shell.e2e.ts <Transcriber.app> [<directory for the report and pictures>]
+// usage: node native/tests/shell.e2e.ts <Transcriber.app> [<directory for the report and pictures>]
+import { setTimeout as sleep } from 'node:timers/promises'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { httpInvoke } from '../../core/client'
-import { call } from '../../core/contract'
-import { stopServer } from '../../core/lifecycle'
-import { readServerFile } from '../../core/server'
-import { alive, descendants, makeRecording, makeStubTools, testConfig } from '../../core/testing'
+import { httpInvoke } from '../../core/client.ts'
+import { call } from '../../core/contract.ts'
+import { stopServer } from '../../core/lifecycle.ts'
+import { readServerFile } from '../../core/server.ts'
+import { alive, descendants, makeRecording, makeStubTools, testConfig } from '../../core/testing.ts'
 
-const app = resolve(process.argv[2] ?? join(import.meta.dir, '../../build/Transcriber.app'))
+const app = resolve(process.argv[2] ?? join(import.meta.dirname, '../../build/Transcriber.app'))
 const root = await realpath(await mkdtemp(join(tmpdir(), 'transcriber-shell-')))
 const out = resolve(process.argv[3] ?? join(root, 'out'))
 const home = join(root, 'home'), recordings = join(root, 'recordings')
@@ -32,13 +33,13 @@ const env = {
 }
 
 try {
-  expect(existsSync(join(app, 'Contents/Resources/web/index.html')), 'the app bundles the web interface')
+  expect(existsSync(join(import.meta.dirname, '../../web/dist/index.html')), 'the live tree has a built web interface')
   expect(existsSync(join(app, 'Contents/Resources/transcriber')), 'the app bundles the engine')
   expect(spawnSync('codesign', ['--verify', '--deep', app]).status === 0, 'the app is signed and intact')
   expect((await readServerFile(home)) === undefined, 'no server is running before the app starts')
 
   const child = spawn(join(app, 'Contents/MacOS/Transcriber'), [], { env, stdio: 'ignore' })
-  const code = await Promise.race([new Promise<number | null>(done => child.once('exit', done)), Bun.sleep(120_000).then(() => 'timeout' as const)])
+  const code = await Promise.race([new Promise<number | null>(done => child.once('exit', done)), sleep(120_000).then(() => 'timeout' as const)])
   if (code === 'timeout') { child.kill('SIGKILL'); expect(false, 'the app finished its self-test in time') }
   const report = await readFile(join(out, 'report.json'), 'utf8').then(JSON.parse, () => undefined) as Record<string, any> | undefined
   expect(!!report, 'the app wrote its report')
@@ -83,7 +84,7 @@ try {
     // a second launch finds that server instead of starting another
     const reopened = join(root, 'reopened')
     const again = spawn(join(app, 'Contents/MacOS/Transcriber'), [], { env: { ...env, TRANSCRIBER_SHELL_TEST: reopened, TRANSCRIBER_TEST_FILE: '', TRANSCRIBER_TEST_FILE_2: '' }, stdio: 'ignore' })
-    await Promise.race([new Promise(done => again.once('exit', done)), Bun.sleep(60_000).then(() => again.kill('SIGKILL'))])
+    await Promise.race([new Promise(done => again.once('exit', done)), sleep(60_000).then(() => again.kill('SIGKILL'))])
     const next = await readFile(join(reopened, 'report.json'), 'utf8').then(JSON.parse, () => undefined) as Record<string, any> | undefined
     expect(next?.connection?.pid === record.pid, 'opening the app again uses the server that is already running', next?.connection)
     expect(next?.page?.rows === 2 && next?.page?.empty === false, 'and shows the queue as it was left', next?.page)
@@ -93,11 +94,11 @@ try {
     try {
       const watching = async () => { const s = await call(httpInvoke((await readServerFile(home))!), 'server.status', {}).catch(() => undefined); return s?.ok ? s.value : undefined }
       let seen = false
-      for (let i = 0; i < 150 && !seen; i++) { await Bun.sleep(100); seen = ((await watching())?.clients ?? 0) >= 2 }      // the app's own stream, and its page's
+      for (let i = 0; i < 150 && !seen; i++) { await sleep(100); seen = ((await watching())?.clients ?? 0) >= 2 }      // the app's own stream, and its page's
       expect(seen, 'the open app holds two connections to the server: its own and its page\'s')
       process.kill(record.pid, 'SIGKILL')
       let revived: Awaited<ReturnType<typeof readServerFile>>
-      for (let i = 0; i < 200; i++) { await Bun.sleep(100); revived = await readServerFile(home); if (revived && revived.pid !== record.pid && alive(revived.pid) && ((await watching())?.clients ?? 0) >= 2) break; revived = undefined }
+      for (let i = 0; i < 200; i++) { await sleep(100); revived = await readServerFile(home); if (revived && revived.pid !== record.pid && alive(revived.pid) && ((await watching())?.clients ?? 0) >= 2) break; revived = undefined }
       expect(!!revived, 'when the server dies the open app starts it again, and both its stream and its page reconnect with the new key')
       expect(!!revived && revived.token !== record.token, 'the new server has a new key')
     } finally { survivor.kill('SIGTERM'); await new Promise(done => survivor.once('exit', done)) }

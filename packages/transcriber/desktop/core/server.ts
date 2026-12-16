@@ -6,10 +6,10 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { dataDirectory } from './config'
-import { openEngine, type EngineDeps } from './engine'
-import { startHttp, type Http } from './http'
-import { VERSION } from './version'
+import { dataDirectory } from './config.ts'
+import { openEngine, type EngineDeps } from './engine.ts'
+import { startHttp, type Http } from './http.ts'
+import { VERSION } from './version.ts'
 
 export type ServerFile = { pid: number; port: number; token: string; version: string; startedAt: string }
 export const serverFile = (home = dataDirectory()) => join(home, 'server.json')
@@ -18,7 +18,7 @@ export const logFile = (home = dataDirectory()) => join(home, 'server.log')
 export const defaultPort = 47823
 export const defaultIdleExitSeconds = 600
 
-export class AlreadyRunning extends Error { constructor(readonly pid: number) { super(`A Transcriber server is already running (pid ${pid}).`) } }
+export class AlreadyRunning extends Error { readonly pid: number; constructor(pid: number) { super(`A Transcriber server is already running (pid ${pid}).`); this.pid = pid } }
 
 export const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' } }
 
@@ -103,7 +103,7 @@ export async function runServer(options: ServerOptions = {}) {
   }
 
   const token = randomBytes(32).toString('base64url')
-  try { http = startHttp({ engine, token, port: options.port ?? defaultPort, devOrigin: options.devOrigin, webDirectory: options.webDirectory, onActivity: touch }) }
+  try { http = await startHttp({ engine, token, port: options.port ?? defaultPort, devOrigin: options.devOrigin, webDirectory: options.webDirectory, onActivity: touch }) }
   catch (error) { await rm(lockFile(home), { force: true }); throw error }
   engine.attach(() => ({ port: http!.port, clients: http!.clients(), idleExitAt }), () => { setTimeout(() => void shutdown(), 50) })
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => void shutdown())

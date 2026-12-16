@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { type } from 'arktype'
-import { ConfigSchema, type Config, type SpeakerTrack } from './contract'
+import { ConfigSchema, type Config, type SpeakerTrack } from './contract.ts'
 
 export { ConfigSchema }
 export type { Config, SpeakerTrack }

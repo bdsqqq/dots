@@ -109,16 +109,18 @@ than silently returning an empty transcript.
 ## verification
 
 ```sh
-bun install --frozen-lockfile
-bun run check
-bun test src
+pnpm install --frozen-lockfile
+pnpm run typecheck
+pnpm exec vitest run
 ```
 
-`check` typechecks the socket API and its tests. tests exercise real ffmpeg
+`typecheck` covers the socket API, the desktop engine, and the page. the code runs
+directly under node's type stripping, so it avoids TypeScript-only runtime syntax
+(`erasableSyntaxOnly`) and imports relative modules with their `.ts` extension. tests exercise real ffmpeg
 extraction/track delays and a controlled recognition adapter; they do not
 measure speech-recognition accuracy.
 
-`bun run test:smoke` explicitly runs real inference on macOS `say` synthetic
+`pnpm run test:smoke` explicitly runs real inference on macOS `say` synthetic
 speech (Samantha voice must already be installed). it asserts nonempty speech
 recognition, twelve seconds of preserved leading silence, and two seconds of
 inter-track delay. it does not use private recordings or download models.

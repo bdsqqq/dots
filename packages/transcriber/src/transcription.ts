@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type } from "arktype";
-import { requireProcess } from "./process";
+import { requireProcess } from "./process.ts";
 
 const audioSocket = Symbol("audio");
 

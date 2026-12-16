@@ -1,13 +1,14 @@
 /** Shared by the tests only: synthetic recordings, stand-in recognition tools, and clients for each interface. */
+import { setTimeout as sleep } from 'node:timers/promises'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { defaultConfig } from './config'
-import type { Config, Invoke, QueueItem, Result } from './contract'
-import { readServerFile, type ServerFile } from './server'
+import { defaultConfig } from './config.ts'
+import type { Config, Invoke, QueueItem, Result } from './contract.ts'
+import { readServerFile, type ServerFile } from './server.ts'
 
-export const cli = join(import.meta.dir, 'cli.ts')
+export const cli = join(import.meta.dirname, 'cli.ts')
 
 /** Synthetic OBS layout: 0 mixed, 1 mic, 2 desktop. Tones, never speech. */
 export function makeRecording(path: string, seconds = 2) {
@@ -32,13 +33,13 @@ for a in "$@"; do
 done
 exit 0`))
   for (const tool of ['whisper-vad-speech-segments', 'whisper-cli']) await chmod(join(bin, tool), 0o755)
-  const pids = async (tool: 'vad' | 'whisper') => (await Bun.file(join(control, tool + '.pids')).text().catch(() => '')).split('\n').filter(Boolean).map(Number)
+  const pids = async (tool: 'vad' | 'whisper') => (await readFile(join(control, tool + '.pids'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(Number)
   return {
     bin, control, pids,
     /** PATH with the stand-ins first, so they are found before any real tool. */
     path: [bin, process.env.PATH].join(delimiter),
     hold: (tool: 'vad' | 'whisper') => writeFile(join(control, 'hold-' + tool), ''),
-    release: (tool: 'vad' | 'whisper') => Bun.file(join(control, 'hold-' + tool)).delete().catch(() => {}),
+    release: (tool: 'vad' | 'whisper') => rm(join(control, 'hold-' + tool), { force: true }),
   }
 }
 export type Stubs = Awaited<ReturnType<typeof makeStubTools>>
@@ -52,7 +53,7 @@ export const groupOf = (pgid: number) => { try { return execFileSync('pgrep', ['
 export function descendants(pid: number): number[] { return childrenOf(pid).flatMap(child => [child, ...descendants(child)]) }
 
 export async function until<T>(read: () => T | undefined | false | Promise<T | undefined | false>, what: string, ms = 20_000): Promise<T> {
-  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(20)) { const value = await read(); if (value) return value }
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) { const value = await read(); if (value) return value }
   throw Error('timed out waiting for ' + what)
 }
 
@@ -64,7 +65,7 @@ export const env = (home: string, stubs?: Stubs, extra: Record<string, string> =
 /** Starts a real `transcriber server` process on a free port and waits until it answers. */
 export async function startServer(home: string, stubs?: Stubs, options: { idleExit?: number; args?: string[] } = {}) {
   await mkdir(home, { recursive: true })
-  const child = spawn('bun', [cli, 'server', '--port', '0', '--idle-exit', String(options.idleExit ?? 0), ...(options.args ?? [])], { env: env(home, stubs), stdio: ['ignore', 'ignore', 'pipe'] })
+  const child = spawn(process.execPath, [cli, 'server', '--port', '0', '--idle-exit', String(options.idleExit ?? 0), ...(options.args ?? [])], { env: env(home, stubs), stdio: ['ignore', 'ignore', 'pipe'] })
   let stderr = ''
   child.stderr!.on('data', chunk => { stderr += chunk })
   const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)))

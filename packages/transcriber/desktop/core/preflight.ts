@@ -1,7 +1,7 @@
 import { access, constants, stat } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
-import type { Config } from './config'
-import type { Check } from './protocol'
+import type { Config } from './config.ts'
+import type { Check } from './protocol.ts'
 
 export const tools = ['ffmpeg', 'ffprobe', 'whisper-cli', 'whisper-vad-speech-segments'] as const
 

@@ -2,7 +2,8 @@
 
 transcribes recordings locally with whisper.cpp. one small server on your Mac
 holds the queue and the settings; the Mac app, a browser tab, the terminal and
-an agent are all windows onto it. about 90 MB as an app, about 47 MB as a dmg.
+an agent are all windows onto it. the app is a thin Swift shell; the engine and the
+page run from this source tree, so editing them needs no app rebuild.
 
 ```text
  browser tab        Transcriber.app             agent              terminal
@@ -172,7 +173,7 @@ whisper model alone is about 1.6 GB. apps opened from Finder get a minimal
 ## layout of the code
 
 ```text
-core/                the engine (TypeScript, compiled to one binary)
+core/                the engine (TypeScript, run directly by node from this tree)
   contract.ts          every operation and data shape; browser-safe, imports only arktype
   operations.ts        the handlers, and `invoke`: the one validated way in
   queue.ts             the queue's states and rules      store.ts     the queue on disk; what a restart may assume
@@ -216,14 +217,15 @@ the app and the browser.
 ## build and test
 
 ```sh
-bun install                                   # once, in desktop/
-bun scripts/build-native.ts [--dmg] [--out <dir>]   # engine + web + icons + app → build/Transcriber.app
-bun scripts/dev.ts                            # server (scratch data) + Vite with hot reload; prints the address
-bun test --timeout 60000 core                 # engine, server, every interface
-node_modules/.bin/playwright test --config web/playwright.config.ts   # the page, in WebKit, against a real server
-bun native/tests/shell.e2e.ts build/Transcriber.app                   # the built app, checking itself
+pnpm install                                  # once, in the package root
+pnpm run build:web                            # web/dist, which the server serves from this tree
+node scripts/build-native.ts [--dmg] [--out <dir>]  # engine launcher + icons + app → build/Transcriber.app
+node scripts/dev.ts                           # server (scratch data) + Vite with hot reload; prints the address
+pnpm exec vitest run                          # engine, server, every interface (from the package root)
+pnpm run test:web                             # the page, in WebKit, against a real server
+node native/tests/shell.e2e.ts build/Transcriber.app                   # the built app, checking itself
 swiftc -parse-as-library native/QueueModel.swift native/tests/QueueModelTests.swift -o build/tests/QueueModelTests && build/tests/QueueModelTests
-../node_modules/.bin/tsc -p tsconfig.json && ../node_modules/.bin/tsc -p web/tsconfig.json
+pnpm run typecheck
 ```
 
 no test uses a real recording or loads a model. recordings are tones made by

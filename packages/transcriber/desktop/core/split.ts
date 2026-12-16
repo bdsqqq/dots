@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process'
 import { mkdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { TrackPreview } from './protocol'
-import { RecordingError } from './transcribe'
+import type { TrackPreview } from './protocol.ts'
+import { RecordingError } from './transcribe.ts'
 
 /** Runs a tool to completion, or kills it as soon as the signal aborts. */
 function run(command: string[], signal: AbortSignal): Promise<{ stdout: string; stderr: string }> {

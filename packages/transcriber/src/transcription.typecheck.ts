@@ -1,4 +1,4 @@
-import { audio, combine, labelSpeaker, render, splitTracks, transcribe, whisperCpp, type Transcript } from "./transcription";
+import { audio, combine, labelSpeaker, render, splitTracks, transcribe, whisperCpp, type Transcript } from "./transcription.ts";
 
 // Checked, never executed: invalid socket connections must not compile.
 async function connections(text: Transcript) {

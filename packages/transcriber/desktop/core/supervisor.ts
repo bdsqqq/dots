@@ -1,9 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import type { Job, WorkerMessage } from './work'
+import type { Job, WorkerMessage } from './work.ts'
 
 /** A worker's own failure, carrying the reason code it reported (e.g. "missing-track"). */
-export class JobError extends Error { constructor(message: string, readonly code?: string) { super(message) } }
+export class JobError extends Error { readonly code?: string; constructor(message: string, code?: string) { super(message); this.code = code } }
 
 /**
  * Starts one worker process per job and makes sure none outlives its usefulness.

@@ -5,11 +5,12 @@ import { randomUUID } from 'node:crypto'
 import {
   audio, combine, labelSpeaker, render, splitTracks, transcribe as recognize, whisperCpp,
   type Transcript, type TranscriptionModel,
-} from '../../src/transcription'
-import type { Config, SpeakerTrack } from './config'
+} from '../../src/transcription.ts'
+import type { Config, SpeakerTrack } from './config.ts'
 
 export class RecordingError extends Error {
-  constructor(readonly code: 'not-a-file' | 'missing-track' | 'output-unwritable' | 'no-audio', message: string) { super(message) }
+  readonly code: 'not-a-file' | 'missing-track' | 'output-unwritable' | 'no-audio'
+  constructor(code: 'not-a-file' | 'missing-track' | 'output-unwritable' | 'no-audio', message: string) { super(message); this.code = code }
 }
 
 /** Everything that differs between the app, the CLI, and tests is passed in, not read ambiently. */

@@ -1,7 +1,7 @@
 // Not a check: writes pictures of the page for a person to look at. Runs only when TRANSCRIBER_SHOTS=<directory> is set.
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { test, expect, row } from './support'
+import { test, expect, row } from './support.ts'
 
 const out = process.env.TRANSCRIBER_SHOTS
 test.skip(!out, 'set TRANSCRIBER_SHOTS=<directory> to write screenshots')

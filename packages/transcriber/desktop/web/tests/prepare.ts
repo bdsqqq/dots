@@ -1,8 +1,8 @@
-// Run with bun by web/tests/support.ts: makes one test's private world (stand-in recognition tools, synthetic recordings, settings).
-// usage: bun web/tests/prepare.ts <directory> <recording-name>...   → prints JSON
+// Run with node by web/tests/support.ts: makes one test's private world (stand-in recognition tools, synthetic recordings, settings).
+// usage: node web/tests/prepare.ts <directory> <recording-name>...   → prints JSON
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { makeRecording, makeStubTools, testConfig } from '../../core/testing'
+import { makeRecording, makeStubTools, testConfig } from '../../core/testing.ts'
 
 const [directory, ...names] = process.argv.slice(2) as [string, ...string[]]
 await mkdir(directory, { recursive: true })

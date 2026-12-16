@@ -18,13 +18,14 @@ export type QueueItem = { id: string; name: string; path: string; status: string
 
 export class TestApp {
   running!: Running
-  constructor(readonly world: World) {}
+  readonly world: World
+  constructor(world: World) { this.world = world }
   get recordings() { return this.world.recordings }
   recording(name: string) { return join(this.world.recordings, name) }
   transcript(name: string) { return join(this.world.recordings, name.replace(/\.mkv$/, '.md')) }
 
   async start() {
-    const child = spawn('bun', [cli, 'server', '--port', '0', '--idle-exit', '0', '--web', webDirectory], {
+    const child = spawn(process.execPath, [cli, 'server', '--port', '0', '--idle-exit', '0', '--web', webDirectory], {
       env: { ...process.env, TRANSCRIBER_HOME: this.world.home, TRANSCRIBER_CONFIG: join(this.world.home, 'config.json'), TRANSCRIBER_BASE_PATH: this.world.path }, stdio: 'ignore',
     })
     const file = join(this.world.home, 'server.json')
@@ -73,7 +74,7 @@ export class TestApp {
 export const test = base.extend<{ app: TestApp }>({
   app: async ({}, use) => {
     const directory = mkdtempSync(join(tmpdir(), 'transcriber-web-'))
-    const world = JSON.parse(execFileSync('bun', [join(here, 'prepare.ts'), directory, 'alpha.mkv', 'beta.mkv', 'gamma.mkv'], { encoding: 'utf8' })) as World
+    const world = JSON.parse(execFileSync(process.execPath, [join(here, 'prepare.ts'), directory, 'alpha.mkv', 'beta.mkv', 'gamma.mkv'], { encoding: 'utf8' })) as World
     const app = new TestApp(world)
     await app.start()
     try { await use(app) }

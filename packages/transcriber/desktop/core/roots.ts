@@ -4,7 +4,8 @@ import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node
 
 /** A path the engine refuses, kept distinguishable: malformed, outside the allowed folders, or not there. */
 export class PathError extends Error {
-  constructor(readonly kind: 'invalid-input' | 'denied' | 'not-found', readonly code: string, message: string) { super(message) }
+  readonly kind: 'invalid-input' | 'denied' | 'not-found'; readonly code: string
+  constructor(kind: 'invalid-input' | 'denied' | 'not-found', code: string, message: string) { super(message); this.kind = kind; this.code = code }
 }
 
 /** Used when the settings name no folders: the home folder, and external drives. */

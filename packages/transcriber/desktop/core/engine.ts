@@ -4,19 +4,19 @@ import { mkdir, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { splitForReview } from './split'
-import { configPath, ConfigError, dataDirectory, loadConfig, type Config } from './config'
-import { searchPath } from './preflight'
-import { createQueue, QueueError, type PersistedItem } from './queue'
-import { RecordingError, transcribeRecording, type TranscribeDeps } from './transcribe'
-import { legacyCommands, type EngineEvent } from './protocol'
-import type { EngineEvent as CoreEvent, Invoke, ServerStatus, TrackPreview } from './contract'
-import { createInvoke, failureOf, OperationFailure } from './operations'
-import { defaultRoots, PathError, realRoots } from './roots'
-import { openStore, recover, sweepPartials, type Store } from './store'
-import { createSupervisor } from './supervisor'
-import { selfCommand } from './self'
-import { VERSION } from './version'
+import { splitForReview } from './split.ts'
+import { configPath, ConfigError, dataDirectory, loadConfig, type Config } from './config.ts'
+import { searchPath } from './preflight.ts'
+import { createQueue, QueueError, type PersistedItem } from './queue.ts'
+import { RecordingError, transcribeRecording, type TranscribeDeps } from './transcribe.ts'
+import { legacyCommands, type EngineEvent } from './protocol.ts'
+import type { EngineEvent as CoreEvent, Invoke, ServerStatus, TrackPreview } from './contract.ts'
+import { createInvoke, failureOf, OperationFailure } from './operations.ts'
+import { defaultRoots, PathError, realRoots } from './roots.ts'
+import { openStore, recover, sweepPartials, type Store } from './store.ts'
+import { createSupervisor } from './supervisor.ts'
+import { selfCommand } from './self.ts'
+import { VERSION } from './version.ts'
 
 export type EngineDeps = {
   configFile?: string
@@ -182,7 +182,7 @@ export async function serve(deps: EngineDeps, input: NodeJS.ReadableStream = pro
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.once(signal, () => { void engine.shutdown().finally(() => process.exit(143)) })
   let config: Config
   try { config = await engine.load() }
-  catch (error) { emit({ type: 'reply', id: 'startup', ok: false, error: describe(error) }); config = (await import('./config')).defaultConfig }
+  catch (error) { emit({ type: 'reply', id: 'startup', ok: false, error: describe(error) }); config = (await import('./config.ts')).defaultConfig }
   emit({ type: 'ready', configPath: engine.file, config, items: engine.queue.items() })
   const lines = createInterface({ input })
   for await (const line of lines) {
@@ -199,7 +199,7 @@ export async function serve(deps: EngineDeps, input: NodeJS.ReadableStream = pro
   process.exit(0)
 }
 
-export function describe(error: unknown): { code: string; message: string; kind?: import('./contract').FailureKind } {
+export function describe(error: unknown): { code: string; message: string; kind?: import('./contract.ts').FailureKind } {
   const failure = failureOf(error)
   if (failure) return { code: failure.code, message: failure.message, kind: failure.kind }
   if (error instanceof ConfigError || error instanceof RecordingError || error instanceof QueueError || error instanceof PathError) return { code: error.code, message: error.message }

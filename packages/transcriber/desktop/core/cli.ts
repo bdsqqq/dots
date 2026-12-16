@@ -1,15 +1,16 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 import { parseArgs } from 'node:util'
+import { text as readAll } from 'node:stream/consumers'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { call, catalog, contracts, isOpName, type FailureKind, type Invoke, type QueueItem, type Result } from './contract'
-import { httpInvoke, resilientInvoke, streamEvents } from './client'
-import { createEngine, serve } from './engine'
-import { ensureServer, probe, stopServer } from './lifecycle'
-import { mcp } from './mcp'
-import { AlreadyRunning, defaultIdleExitSeconds, defaultPort, logFile, readServerFile, runServer } from './server'
-import { work } from './work'
+import { join, resolve } from 'node:path'
+import { call, catalog, contracts, isOpName, type FailureKind, type Invoke, type QueueItem, type Result } from './contract.ts'
+import { httpInvoke, resilientInvoke, streamEvents } from './client.ts'
+import { createEngine, serve } from './engine.ts'
+import { ensureServer, probe, stopServer } from './lifecycle.ts'
+import { mcp } from './mcp.ts'
+import { AlreadyRunning, defaultIdleExitSeconds, defaultPort, logFile, readServerFile, runServer } from './server.ts'
+import { work } from './work.ts'
 
 /** Exit statuses: a resolved failure is never 0. Wrong input is 2 (like a usage error); anything unexpected is 70. */
 const exitOf: Record<FailureKind, number> = { 'invalid-input': 2, denied: 1, 'not-found': 1, conflict: 1, unavailable: 1 }
@@ -41,7 +42,7 @@ configuration: ~/Library/Application Support/Transcriber/config.json (override w
 }
 
 const { positionals, values } = parseArgs({
-  args: Bun.argv.slice(2), allowPositionals: true, strict: true,
+  args: process.argv.slice(2), allowPositionals: true, strict: true,
   options: {
     json: { type: 'boolean' }, force: { type: 'boolean' }, print: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     input: { type: 'string' }, port: { type: 'string' }, 'dev-origin': { type: 'string' }, web: { type: 'string' }, 'idle-exit': { type: 'string' },
@@ -67,7 +68,7 @@ async function guarded(run: () => Promise<void>) {
   try { await run() } catch (error) { console.error('unexpected: ' + (error instanceof Error ? error.message : String(error))); process.exitCode = 70 }
 }
 async function readInput(source: string | undefined): Promise<unknown> {
-  const text = source === '-' ? await Bun.stdin.text() : source
+  const text = source === '-' ? await readAll(process.stdin) : source
   if (text === undefined || !text.trim()) return {}
   try { return JSON.parse(text) } catch { console.error('invalid-input (invalid-json): the input is not valid JSON'); process.exit(2) }
 }
@@ -78,7 +79,8 @@ else if (command === 'work') await work()
 else if (command === 'server') {
   const port = Number(values.port ?? process.env.TRANSCRIBER_PORT ?? defaultPort)
   const idle = Number(values['idle-exit'] ?? process.env.TRANSCRIBER_IDLE_EXIT_SECONDS ?? defaultIdleExitSeconds)
-  const beside = join(dirname(process.execPath), 'web')
+  // The built page in the live tree (`pnpm run build:web`); --web overrides it.
+  const beside = join(import.meta.dirname, '..', 'web', 'dist')
   try {
     const server = await runServer({ port, idleExitSeconds: idle, devOrigin: values['dev-origin'], webDirectory: values.web ?? (existsSync(join(beside, 'index.html')) ? beside : undefined) })
     console.error(`${new Date().toISOString()} transcriber server ${server.version} pid ${server.pid} on http://127.0.0.1:${server.port}`)
