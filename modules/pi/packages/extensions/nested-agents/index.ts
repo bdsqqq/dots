@@ -21,7 +21,7 @@ const CONTEXT_NAMES = [
 const MAX_FILE_BYTES = 32 * 1024;
 const MAX_EVENT_BYTES = 128 * 1024;
 // Shell output is not a path contract; do not guess targets from command text.
-const OBSERVATION_TOOLS = new Set(["read", "look_at", "edit", "write"]);
+const OBSERVATION_TOOLS = new Set(["read", "edit", "write"]);
 
 type TargetPath = {
   path: string;
@@ -170,8 +170,6 @@ function observationTargets(event: {
       targets.push({ path: value, assumeFile });
   };
   add(event.input.path, event.toolName !== "read");
-  if (event.toolName === "look_at" && Array.isArray(event.input.referenceFiles))
-    event.input.referenceFiles.forEach((file) => add(file, true));
   return targets;
 }
 
@@ -511,7 +509,7 @@ if (import.meta.vitest) {
       },
     );
 
-    it.each(["read", "look_at", "edit", "write"])(
+    it.each(["read", "edit", "write"])(
       "appends instructions once after successful %s without registering a permission gate",
       (tool) => {
         const { root, file } = fixture();
@@ -526,27 +524,14 @@ if (import.meta.vitest) {
       },
     );
 
-    it("loads directory scope and look_at reference scopes, without duplicate ancestors", () => {
-      const { root, file } = fixture();
+    it("loads directory scope", () => {
+      const { root } = fixture();
       const handlers = harness();
       const directory = handlers.tool_result!(
         result(path.join(root, "packages/app")),
         { cwd: root },
       );
       expect(directory.content[1].text).toContain("app rule");
-      const outside = fixture();
-      const observed = handlers.tool_result!(
-        {
-          ...result(file, "look_at"),
-          input: {
-            path: file,
-            referenceFiles: [outside.file, outside.file, 7],
-          },
-        },
-        { cwd: root },
-      );
-      expect(observed.content[1].text.match(/app rule/g)).toHaveLength(1);
-      expect(observed.content[1].text).toContain(outside.nestedContext);
     });
 
     it.each([

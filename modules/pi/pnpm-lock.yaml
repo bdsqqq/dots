@@ -665,34 +665,6 @@ importers:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@26.6.11)(vite@8.3.8(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.0))
 
-  packages/extensions/look-at:
-    dependencies:
-      '@bds_pi/config':
-        specifier: workspace:*
-        version: link:../../core/config
-      '@bds_pi/pi-spawn':
-        specifier: workspace:*
-        version: link:../../core/pi-spawn
-      '@bds_pi/prompt-patch':
-        specifier: workspace:*
-        version: link:../../core/prompt-patch
-      '@bds_pi/sub-agent-render':
-        specifier: workspace:*
-        version: link:../../core/sub-agent-render
-      typebox:
-        specifier: 'catalog:'
-        version: 1.4.8
-    devDependencies:
-      '@earendil-works/pi-coding-agent':
-        specifier: 'catalog:'
-        version: 1.10.0(patch_hash=a7598bfb7602893679fe11ffdb1d3b0ba5a3ef58725b65f9e0f78ea1cacdf776)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
-      '@earendil-works/pi-tui':
-        specifier: 'catalog:'
-        version: 1.10.0(patch_hash=621d6666e708ebd59ff33eb6c5cac6abe3d79593ac46bec177e3c7f29c620ad3)
-      vitest:
-        specifier: ^5.1.0
-        version: 5.1.2(@types/node@26.6.11)(vite@8.3.8(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.0))
-
   packages/extensions/oracle:
     dependencies:
       '@bds_pi/config':
