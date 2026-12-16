@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import darwin_transcription as transcription
+import archive as transcription
 
 
 class DarwinTranscriptionTests(unittest.TestCase):

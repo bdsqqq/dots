@@ -377,15 +377,7 @@ inputs@{ self, flake-parts, stylix, ... }:
             touch "$out"
           '';
 
-        checks.darwin-transcription = pkgs.runCommand "darwin-transcription-tests"
-          {
-            nativeBuildInputs = [ pkgs.python3 ];
-          } ''
-          cp ${./modules/darwin-transcription/darwin_transcription.py} darwin_transcription.py
-          cp ${./modules/darwin-transcription/test_darwin_transcription.py} test_darwin_transcription.py
-          python -m unittest -v test_darwin_transcription.py
-          touch "$out"
-        '';
+        checks.transcriber-archive = import ./modules/transcription/archive-check.nix { inherit pkgs; };
 
         checks.wikiman-logging = import ./modules/wikiman/logging-check.nix { inherit pkgs; };
 
