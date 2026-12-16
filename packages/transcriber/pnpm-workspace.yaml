@@ -1,0 +1,5 @@
+# the hosts' pnpm policy rejects releases younger than two days
+# (modules/node-pnpm/config.yaml). vitest resolved magic-string 1.5.0 the day
+# it was published; pin the previous release until 1.5.x ages past the policy.
+overrides:
+  magic-string: 1.4.5
