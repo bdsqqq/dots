@@ -35,14 +35,7 @@ import { visibleWidth, stripTerminalSequences } from "@earendil-works/pi-tui";
 
 assertOfflineRenderingArgs(process.argv.slice(2));
 const root = fileURLToPath(new URL("../../../", import.meta.url));
-const agentTools = [
-  "oracle",
-  "finder",
-  "delegate",
-  "librarian",
-  "look_at",
-  "code_review",
-];
+const agentTools = ["oracle", "finder", "delegate", "librarian", "code_review"];
 const temporary = mkdtempSync(join(realpathSync(tmpdir()), "pi-rendering-"));
 const put = (path: string, value: string | Buffer) => {
   mkdirSync(dirname(path), { recursive: true });
@@ -450,7 +443,11 @@ async function runSampler({
   );
   state(
     "read-image",
-    [call("read", { path: join(root, "packages/core/box-format/fixtures/susuwatari.jpg") })],
+    [
+      call("read", {
+        path: join(root, "packages/core/box-format/fixtures/susuwatari.jpg"),
+      }),
+    ],
     "[Image:",
   );
   state(
@@ -499,11 +496,6 @@ async function runSampler({
       finder: { query: "find fixture" },
       delegate: { prompt: "explain fixture", description: "fixture" },
       librarian: { query: "fixture" },
-      look_at: {
-        path: join(temporary, "image.png"),
-        objective: "describe",
-        context: "fixture",
-      },
       code_review: { diff_description: "fixture diff" },
     };
     state(`direct-${name}`, [call(name, args[name])], "SUBAGENT_FIXTURE", true);

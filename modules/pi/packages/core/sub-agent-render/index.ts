@@ -1303,7 +1303,6 @@ if (import.meta.vitest) {
         (
           await import("../../extensions/librarian/index.js")
         ).createLibrarianTool(),
-        (await import("../../extensions/look-at/index.js")).createLookAtTool(),
         (await import("../../extensions/oracle/index.js")).createOracleTool(),
       ];
       const args = {

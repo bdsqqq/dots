@@ -30,20 +30,14 @@ const expected = (await loadExtensionContractTools(built))
   .map((tool) => tool.name)
   .sort();
 const native = ["edit", "write"];
-const agentTools = [
-  "oracle",
-  "finder",
-  "delegate",
-  "librarian",
-  "look_at",
-  "code_review",
-];
+const agentTools = ["oracle", "finder", "delegate", "librarian", "code_review"];
 const retired = [
   "apply_patch",
   "format_file",
   "undo_edit",
   "find",
   "grep",
+  "look_at",
   "ls",
   "read_session",
   "search_sessions",
@@ -230,15 +224,6 @@ try {
       "SUBAGENT_FIXTURE",
     ],
     ["librarian", { query: "explain fixture" }, "SUBAGENT_FIXTURE"],
-    [
-      "look_at",
-      {
-        path: join(temporary, "image.png"),
-        objective: "describe",
-        context: "fixture",
-      },
-      "SUBAGENT_FIXTURE",
-    ],
     ["code_review", { diff_description: "fixture diff" }, "SUBAGENT_FIXTURE"],
     [
       "read_github",
