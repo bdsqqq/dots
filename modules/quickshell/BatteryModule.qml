@@ -160,6 +160,7 @@ Item {
 
                 Primitives.T {
                     text: batteryPercent + "%"
+                    numeric: true
                     tone: "fg"
                     size: "bodySm"
                     Layout.alignment: Qt.AlignVCenter

@@ -1,4 +1,4 @@
-{ lib, pkgs, hostSystem ? null, ... }:
+{ lib, pkgs, inputs, hostSystem ? null, ... }:
 
 let
   isLinux = lib.hasInfix "linux" hostSystem;
@@ -15,6 +15,11 @@ else {
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''
         ln -sfn "${config.home.homeDirectory}/${quickshellDir}" $HOME/.config/quickshell
       '';
+
+    # SF Symbols as Apple ships them (symbols/extract.swift), from the private
+    # private-assets repo: licensed like SF Pro, so never in this repo.
+    # symbols/Symbol.qml reads them from here.
+    xdg.dataFile."sf-symbols".source = "${inputs.private-assets}/sf-symbols";
 
     # enable sd-switch so home-manager restarts services on config change
     systemd.user.startServices = "sd-switch";

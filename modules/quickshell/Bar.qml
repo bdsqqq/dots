@@ -2,6 +2,7 @@ import Quickshell
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import QtQuick
+import "design" as Design
 import QtQuick.Layouts
 
 PanelWindow {
@@ -63,7 +64,8 @@ PanelWindow {
                 anchors.centerIn: parent
                 text: "∗"
                 color: "#ffffff"
-                font.family: "Berkeley Mono"
+                font.family: Design.Theme.t.fontSans
+                renderType: Text.NativeRendering
                 font.pixelSize: 24
             }
 
@@ -89,7 +91,8 @@ PanelWindow {
         Text {
             id: clock
             color: clockMouse.containsMouse || bar.controlCenterOpen ? "#d1d5db" : "#ffffff"
-            font.family: "Berkeley Mono"
+            font.family: Design.Theme.t.fontNumeric
+            renderType: Text.NativeRendering
             font.pixelSize: 24
             Layout.alignment: Qt.AlignVCenter
 
@@ -133,7 +136,8 @@ PanelWindow {
 
                     text: "[" + modelData.id + "]"
                     color: modelData.id === Hyprland.focusedWorkspace?.id ? "#d1d5db" : "#6b7280"
-                    font.family: "Berkeley Mono"
+                    font.family: Design.Theme.t.fontNumeric
+                    renderType: Text.NativeRendering
                     font.pixelSize: 24
                     font.bold: modelData.id === Hyprland.focusedWorkspace?.id
 

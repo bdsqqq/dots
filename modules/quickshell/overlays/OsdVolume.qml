@@ -11,6 +11,7 @@ import QtQuick.Layouts
 import "../design" as Design
 import "../controls" as Controls
 import "../primitives" as Primitives
+import "../symbols" as Symbols
 
 Primitives.Surface {
     id: root
@@ -44,12 +45,15 @@ Primitives.Surface {
             Layout.fillWidth: true
             spacing: Design.Theme.t.space3
 
-            // speaker icon (simplified using unicode for reliability)
-            Text {
-                text: Pipewire.defaultAudioSink?.audio.muted ? "mute" : "vol"
-                color: Pipewire.defaultAudioSink?.audio.muted ? Design.Theme.t.muted : Design.Theme.t.fg
-                font.family: "Berkeley Mono"
-                font.pixelSize: Design.Theme.t.bodySm
+            // the waves light up with the volume; muting slides the speaker
+            // over and draws the slash, like SF Symbols on macOS.
+            Symbols.Symbol {
+                Layout.preferredWidth: 22
+                Layout.preferredHeight: 18
+                name: Pipewire.defaultAudioSink?.audio.muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
+                value: root.visualVolume
+                pointSize: 13
+                color: Design.Theme.t.fg
             }
 
             Item { Layout.fillWidth: true }
@@ -57,7 +61,8 @@ Primitives.Surface {
             Text {
                 text: Math.round(root.visualVolume * 100) + "%"
                 color: Pipewire.defaultAudioSink?.audio.muted ? Design.Theme.t.muted : Design.Theme.t.fg
-                font.family: "Berkeley Mono"
+                font.family: Design.Theme.t.fontNumeric
+                renderType: Text.NativeRendering
                 font.pixelSize: Design.Theme.t.bodyMd
 
                 Behavior on color {

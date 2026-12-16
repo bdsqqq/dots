@@ -80,6 +80,7 @@ Item {
 
                 Primitives.T {
                     text: Math.round(brightnessModule.brightness * 100) + "%"
+                    numeric: true
                     tone: "fg"
                     size: "bodySm"
                     horizontalAlignment: Text.AlignRight

@@ -39,7 +39,8 @@ Item {
             Text {
                 text: root.notification.summary || "notification"
                 color: Design.Theme.t.fg
-                font.family: "Berkeley Mono"
+                font.family: Design.Theme.t.fontSans
+                renderType: Text.NativeRendering
                 font.pixelSize: Design.Theme.t.bodyMd
                 font.weight: Font.Medium
                 elide: Text.ElideRight
@@ -50,7 +51,8 @@ Item {
                 id: dismissButton
                 text: "×"
                 color: dismissMouse.containsMouse ? Design.Theme.t.fg : Design.Theme.t.border
-                font.family: "Berkeley Mono"
+                font.family: Design.Theme.t.fontSans
+                renderType: Text.NativeRendering
                 font.pixelSize: Design.Theme.t.textBase
                 font.weight: Font.Normal
 
@@ -77,7 +79,8 @@ Item {
         Text {
             text: root.notification.body
             color: Design.Theme.t.muted
-            font.family: "Berkeley Mono"
+            font.family: Design.Theme.t.fontSans
+            renderType: Text.NativeRendering
             font.pixelSize: Design.Theme.t.bodySm
             font.weight: Font.Normal
             wrapMode: Text.WordWrap
@@ -91,7 +94,8 @@ Item {
         Text {
             text: root.notification.appName
             color: Design.Theme.t.subtle
-            font.family: "Berkeley Mono"
+            font.family: Design.Theme.t.fontSans
+            renderType: Text.NativeRendering
             font.pixelSize: Design.Theme.t.text2xs
             font.weight: Font.Normal
             elide: Text.ElideRight
@@ -131,7 +135,8 @@ Item {
                         anchors.centerIn: parent
                         text: actionChip.modelData.text
                         color: Design.Theme.t.muted
-                        font.family: "Berkeley Mono"
+                        font.family: Design.Theme.t.fontSans
+                        renderType: Text.NativeRendering
                         font.pixelSize: Design.Theme.t.text2xs
                     }
 

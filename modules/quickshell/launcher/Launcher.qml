@@ -215,9 +215,16 @@ PanelWindow {
 
     Primitives.Surface {
         id: panel
-        anchors.centerIn: parent
-        width: Math.min(root.screen.width - Design.Theme.t.space8 * 2, 560)
-        height: Math.min(root.screen.height - Design.Theme.t.space8 * 2, 640)
+        // macos spotlight scale: compact, and only as tall as its rows. the top
+        // edge stays put while the list grows or shrinks, so typing doesn't
+        // make the search field jump.
+        readonly property int maxHeight: Math.min(root.screen.height - Design.Theme.t.space8 * 2, 480)
+        readonly property int chromeHeight: Design.Theme.t.space2 * 3 + 40
+        readonly property int emptyHeight: 44
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: Math.round((root.screen.height - maxHeight) / 2)
+        width: Math.min(root.screen.width - Design.Theme.t.space8 * 2, 460)
+        height: Math.min(maxHeight, chromeHeight + Math.max(emptyHeight, list.contentHeight))
         radiusToken: "lg"
 
         // swallow taps on the panel so they don't reach the close backdrop.
@@ -225,28 +232,28 @@ PanelWindow {
 
         Column {
             anchors.fill: parent
-            anchors.margins: Design.Theme.t.space4
-            spacing: Design.Theme.t.space3
+            anchors.margins: Design.Theme.t.space2
+            spacing: Design.Theme.t.space2
 
             Row {
                 id: header
                 width: parent.width
-                height: 48
+                height: 40
                 spacing: Design.Theme.t.space2
 
                 // back is a tap target for touch; escape/backspace do the same.
                 Rectangle {
                     id: backButton
                     visible: root.trail.length > 1
-                    width: visible ? 48 : 0
-                    height: 48
-                    radius: Design.Theme.t.radiusRoundedMd
+                    width: visible ? 40 : 0
+                    height: 40
+                    radius: Design.Theme.t.radiusRoundedSm
                     color: backTap.pressed ? Design.Theme.t.activeOverlay : backTap.containsMouse ? Design.Theme.t.hover : Design.Theme.t.mutedSurface
 
                     Primitives.T {
                         anchors.centerIn: parent
                         text: "‹"
-                        size: "titleLg"
+                        size: "bodyMd"
                     }
 
                     MouseArea {
@@ -260,8 +267,8 @@ PanelWindow {
                 Rectangle {
                     id: searchBox
                     width: parent.width - backButton.width - (backButton.visible ? parent.spacing : 0)
-                    height: 48
-                    radius: Design.Theme.t.radiusRoundedMd
+                    height: 40
+                    radius: Design.Theme.t.radiusRoundedSm
                     color: Design.Theme.t.mutedSurface
                     border.color: search.activeFocus ? Design.Theme.t.ring : Design.Theme.t.border
                     border.width: 1
@@ -269,12 +276,13 @@ PanelWindow {
                     TextInput {
                         id: search
                         anchors.fill: parent
-                        anchors.leftMargin: Design.Theme.t.space4
-                        anchors.rightMargin: Design.Theme.t.space4
+                        anchors.leftMargin: Design.Theme.t.space3
+                        anchors.rightMargin: Design.Theme.t.space3
                         verticalAlignment: TextInput.AlignVCenter
                         color: Design.Theme.t.foreground
-                        font.family: "Berkeley Mono"
-                        font.pixelSize: Design.Theme.t.textBase
+                        font.family: Design.Theme.t.fontSans
+                        renderType: TextInput.NativeRendering
+                        font.pixelSize: Design.Theme.t.bodyMd
                         clip: true
                         text: root.query
                         onTextEdited: root.query = text
@@ -298,7 +306,7 @@ PanelWindow {
 
                     Primitives.T {
                         anchors.left: parent.left
-                        anchors.leftMargin: Design.Theme.t.space4
+                        anchors.leftMargin: Design.Theme.t.space3
                         anchors.verticalCenter: parent.verticalCenter
                         visible: root.query.length === 0
                         tone: "muted"
@@ -319,7 +327,9 @@ PanelWindow {
         }
 
         Primitives.T {
-            anchors.centerIn: parent
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Design.Theme.t.space2 + (panel.emptyHeight - height) / 2
             visible: root.rows.length === 0
             tone: "muted"
             text: "no matches"

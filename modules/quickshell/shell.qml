@@ -161,16 +161,20 @@ ShellRoot {
     IpcHandler {
         target: "launcher"
 
+        // open/close/toggle start empty; only `search` prefills.
         function toggle(): void {
+            root.launcherQuery = ""
             root.launcherOpen = !root.launcherOpen
         }
 
         function open(): void {
+            root.launcherQuery = ""
             root.launcherOpen = true
         }
 
         function close(): void {
             root.launcherOpen = false
+            root.launcherQuery = ""
         }
 
         // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.

@@ -83,6 +83,12 @@ Item {
     property int textBase: 16
     property int text2xl: 24
 
+    // font families. words are SF Pro; numbers (clock, percents, workspace
+    // indices) stay Berkeley Mono so digits keep a fixed width and don't jitter
+    // as values change.
+    readonly property string fontSans: "SF Pro"
+    readonly property string fontNumeric: "Berkeley Mono"
+
     // semantic typography
     property int bodySm: textXs
     property int bodyMd: textSm

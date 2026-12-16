@@ -5,6 +5,8 @@
 //
 // @prop tone - semantic color: "fg" | "bg" | "muted" | "subtle"
 // @prop size - semantic size: "bodySm" | "bodyMd" | "titleLg"
+// @prop numeric - set for numbers (percents, clocks): fixed-width Berkeley Mono
+//   instead of SF Pro, so changing values don't shift the layout
 
 import QtQuick
 import "../design" as Design
@@ -14,9 +16,12 @@ Text {
 
     property string tone: "fg"
     property string size: "bodyMd"
+    property bool numeric: false
 
-    // default font family for the entire shell
-    font.family: "Berkeley Mono"
+    font.family: numeric ? Design.Theme.t.fontNumeric : Design.Theme.t.fontSans
+    // freetype draws the glyphs (hinted, at the real pixel size) instead of Qt's
+    // distance-field text, which renders soft at fractional scale.
+    renderType: Text.NativeRendering
 
     // map semantic tone to theme color
     color: {
