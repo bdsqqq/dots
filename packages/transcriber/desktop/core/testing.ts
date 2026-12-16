@@ -24,7 +24,7 @@ export function makeRecording(path: string, seconds = 2) {
 export async function makeStubTools(directory: string) {
   const bin = join(directory, 'bin'), control = join(directory, 'control')
   await mkdir(bin, { recursive: true }); await mkdir(control, { recursive: true })
-  const script = (tool: string, body: string) => `#!/bin/bash\necho $$ >> "${control}/${tool}.pids"\nwhile [ -e "${control}/hold-${tool}" ]; do sleep 0.05; done\n${body}\n`
+  const script = (tool: string, body: string) => `#!/usr/bin/env bash\necho $$ >> "${control}/${tool}.pids"\nwhile [ -e "${control}/hold-${tool}" ]; do sleep 0.05; done\n${body}\n`
   await writeFile(join(bin, 'whisper-vad-speech-segments'), script('vad', 'echo "VAD segment 0: start = 0.10, end = 1.50"\necho "Final speech segments after filtering: 1"'))
   await writeFile(join(bin, 'whisper-cli'), script('whisper', `seen=0
 for a in "$@"; do

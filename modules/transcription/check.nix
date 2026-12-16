@@ -10,6 +10,7 @@ let
     fileset = lib.fileset.unions [
       (root + "/package.json")
       (root + "/pnpm-lock.yaml")
+      (root + "/pnpm-workspace.yaml")
       (root + "/tsconfig.json")
       (root + "/vitest.config.ts")
       (root + "/src")
@@ -31,8 +32,7 @@ pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
     fetcherVersion = 4;
     # fetchPnpmDeps output differs per platform (optional native deps), so each has its own hash.
     hash = {
-      aarch64-darwin = "sha256-ZjnpXDz9HyLKWzRulgM1MaHEPBVBhb1pZIxcMKr1S5s=";
-      aarch64-linux = "sha256-0vAHhbxBEMWyFjZ80/WkJuYcxw7CmV1p48MshcUjqSY=";
+      aarch64-darwin = "sha256-J/3UpPxJLaejggYVSiI8CMBrmbZtLaiCwHp6J1Mwz2k=";
     }.${pkgs.stdenv.hostPlatform.system} or lib.fakeHash;
   };
   nativeBuildInputs = [ pkgs.nodejs_latest pnpm pkgs.pnpmConfigHook pkgs.ffmpeg ]
