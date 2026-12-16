@@ -5,6 +5,7 @@ import Quickshell.Services.Pipewire
 import QtQuick
 
 import "overlays" as Overlays
+import "launcher" as Launcher
 
 ShellRoot {
     id: root
@@ -12,6 +13,7 @@ ShellRoot {
     property alias niriState: _niriState
     property bool controlCenterOpen: false
     property bool barVisible: false
+    property bool launcherOpen: false
 
     function showVolumeOsd(): void {
         if (controlCenterOpen) {
@@ -155,6 +157,22 @@ ShellRoot {
         }
     }
 
+    IpcHandler {
+        target: "launcher"
+
+        function toggle(): void {
+            root.launcherOpen = !root.launcherOpen
+        }
+
+        function open(): void {
+            root.launcherOpen = true
+        }
+
+        function close(): void {
+            root.launcherOpen = false
+        }
+    }
+
     // keep ipc for explicit callers, but source osd from pipewire changes too.
     IpcHandler {
         target: "volume"
@@ -186,6 +204,18 @@ ShellRoot {
             required property var modelData
             screen: modelData
             isOpen: root.controlCenterOpen
+        }
+    }
+
+    // one launcher per screen, all driven by the same open state.
+    Variants {
+        model: Quickshell.screens
+
+        Launcher.Launcher {
+            required property var modelData
+            screen: modelData
+            isOpen: root.launcherOpen
+            onCloseRequested: root.launcherOpen = false
         }
     }
 

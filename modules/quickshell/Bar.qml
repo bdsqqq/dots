@@ -52,7 +52,7 @@ PanelWindow {
             color: launcherMouse.pressed ? "#242424" : launcherMouse.containsMouse ? "#171717" : "transparent"
 
             function activate() {
-                Quickshell.execDetached(["vicinae", "toggle"])
+                Quickshell.execDetached(["qs", "ipc", "call", "launcher", "toggle"])
             }
 
             Accessible.role: Accessible.Button
