@@ -13,9 +13,22 @@ const catalog = loadApps();
 
 test("parse dispatches each operation with exactly its inputs", () => {
   assert.deepEqual(parse(["record", "--repo", "/r", "rex"], catalog), { op: "record", repo: "/r", apps: [catalog.rex] });
-  assert.deepEqual(parse(["install", "--repo", "/r"], catalog).apps, Object.values(catalog), "no app means all");
+  const all = parse(["install", "--repo", "/r"], catalog);
+  assert.ok(all.op === "install");
+  assert.deepEqual(all.apps, Object.values(catalog), "no app means all");
   const p = parse(["publish", "--remote", "git@x:y.git", "--host", "mbp-m2", "--cache-dir", "/c", "--notify", "helium"], catalog);
   assert.deepEqual(p, { op: "publish", remote: "git@x:y.git", host: "mbp-m2", cacheDir: "/c", notify: true, apps: [catalog.helium] });
+});
+
+test("publish-file takes a name and a repo-relative path", () => {
+  assert.deepEqual(parse(["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "--cache-dir", "/c", "--notify", "s", "a/./b.md"], catalog),
+    { op: "publish-file", repo: "/r", remote: "x", host: "h", cacheDir: "/c", notify: true, name: "s", path: "a/b.md" });
+  for (const [argv, expected] of [
+    [["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "s"], /NAME PATH/],
+    [["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "s", "/etc/passwd"], /inside the repo/],
+    [["publish-file", "--repo", "/r", "--remote", "x", "--host", "h", "s", "../x"], /inside the repo/],
+    [["publish-file", "--remote", "x", "--host", "h", "s", "a"], /needs --repo/],
+  ] as const) assert.throws(() => parse([...argv], catalog), (e: unknown) => e instanceof UsageError && expected.test(e.message));
 });
 
 test("invalid invocations fail before any work, naming the problem", () => {

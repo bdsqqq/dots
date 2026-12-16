@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { message, publish } from "./publish.ts";
+import { message, publish, publishFile } from "./publish.ts";
 import { AppPinError, loadApps, type BundleApp as App, type Deps } from "./pins.ts";
 
 const onMac = { skip: process.platform !== "darwin" && "reads bundle versions with plutil" };
@@ -196,4 +196,87 @@ test("offline no-op results still name the build they checked", onMac, async t =
   const r = await publish(f.spec, f.deps(), f.options);
   assert.ok(r.status === "unchanged" && r.networkSkipped);
   assert.deepEqual([r.from, r.to], ["1.2.0", "1.2.0"]);
+});
+
+const skill = "modules/agents/skills/demo/SKILL.md";
+function fileFixture(t: { after: (f: () => void) => void }) {
+  const root = mkdtempSync(join(tmpdir(), "app-pins-file-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const remote = join(root, "remote.git"), user = join(root, "user");
+  git(root, "init", "--bare", "--initial-branch=main", remote);
+  git(root, "clone", remote, user);
+  mkdirSync(join(user, "modules/agents/skills/demo"), { recursive: true });
+  writeFileSync(join(user, skill), "v1\n");
+  writeFileSync(join(user, "notes.md"), "committed\n");
+  git(user, "add", "."); git(user, "commit", "-m", "initial"); git(user, "push", "origin", "main");
+  const file = { name: "demo-skill", path: skill };
+  const options = (repo = user, host = "mbp-test") => ({ repo, remote, host, cacheDir: join(root, `caches-${host}`), env });
+  return { root, remote, user, file, options };
+}
+
+test("a rewritten repo file is published alone, and the checkout is untouched", async t => {
+  const f = fileFixture(t);
+  writeFileSync(join(f.user, "notes.md"), "uncommitted edit\n");
+  writeFileSync(join(f.user, skill), "v2\n");
+  const before = [git(f.user, "status", "--porcelain=v1"), readFileSync(join(f.user, ".git/index")).toString("base64")];
+  const r = await publishFile(f.file, f.options());
+  assert.equal(r.status, "published");
+  assert.equal(git(f.remote, "log", "-1", "--format=%s", "main"), "bump demo-skill (auto-committed from mbp-test)");
+  assert.equal(git(f.remote, "diff", "--name-only", "main~1", "main"), skill, "only the file changes");
+  assert.equal(git(f.remote, "show", `main:${skill}`), "v2");
+  assert.deepEqual([git(f.user, "status", "--porcelain=v1"), readFileSync(join(f.user, ".git/index")).toString("base64")], before);
+  assert.equal((await publishFile(f.file, f.options())).status, "unchanged", "no empty commits");
+});
+
+test("a file equal to the checkout's HEAD is never pushed, so a stale checkout can't revert main", async t => {
+  const f = fileFixture(t);
+  const other = join(f.root, "other");
+  git(f.root, "clone", f.remote, other);
+  writeFileSync(join(other, skill), "v3\n");
+  git(other, "commit", "-am", "newer elsewhere"); git(other, "push", "origin", "main");
+  const r = await publishFile(f.file, { ...f.options(), remote: join(f.root, "missing.git") });
+  assert.deepEqual([r.status, r.networkSkipped], ["clean", true], "decided without the network");
+  assert.equal(git(f.remote, "show", `main:${skill}`), "v3");
+});
+
+test("last writer wins: an older write still replaces a newer main", async t => {
+  const f = fileFixture(t);
+  const other = join(f.root, "other");
+  git(f.root, "clone", f.remote, other);
+  writeFileSync(join(other, skill), "v3\n");
+  git(other, "commit", "-am", "newer elsewhere"); git(other, "push", "origin", "main");
+  writeFileSync(join(f.user, skill), "v2\n");
+  assert.equal((await publishFile(f.file, f.options())).status, "published");
+  assert.equal(git(f.remote, "show", `main:${skill}`), "v2");
+  assert.equal(git(f.remote, "log", "--format=%s", "main"), "bump demo-skill (auto-committed from mbp-test)\nnewer elsewhere\ninitial");
+});
+
+test("two macs seeing the same synced write make one commit", async t => {
+  const f = fileFixture(t);
+  const twin = join(f.root, "twin");
+  git(f.root, "clone", f.remote, twin);
+  for (const dir of [f.user, twin]) writeFileSync(join(dir, skill), "v2\n");
+  const results = await Promise.all([publishFile(f.file, f.options(f.user, "mac-a")), publishFile(f.file, f.options(twin, "mac-b"))]);
+  assert.deepEqual(results.map(r => r.status).sort(), ["published", "unchanged"]);
+  assert.equal(git(f.remote, "rev-list", "--count", "main"), "2");
+});
+
+test("a rejected push is retried after a refetch", async t => {
+  const f = fileFixture(t);
+  writeFileSync(join(f.user, skill), "v2\n");
+  // the server refuses the first push, as when main moves between fetch and push.
+  const marker = join(f.root, "rejected-once");
+  writeFileSync(join(f.remote, "hooks/pre-receive"), `#!/bin/sh\n[ -e "${marker}" ] && exit 0\ntouch "${marker}"\nexit 1\n`, { mode: 0o755 });
+  const r = await publishFile(f.file, f.options());
+  assert.deepEqual([r.status, r.attempts], ["published", 2]);
+  assert.equal(git(f.remote, "show", `main:${skill}`), "v2");
+  assert.equal(git(f.remote, "rev-list", "--count", "main"), "2");
+});
+
+test("a missing file is absent, not a deletion", async t => {
+  const f = fileFixture(t);
+  rmSync(join(f.user, skill));
+  const r = await publishFile(f.file, f.options());
+  assert.equal(r.status, "absent");
+  assert.equal(git(f.remote, "show", `main:${skill}`), "v1");
 });

@@ -3,7 +3,7 @@
  * throwaway index, so the user's checkout is never touched, whatever state it's in.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -147,6 +147,68 @@ export async function publish(app: App, deps: Deps, options: PublishOptions): Pr
       git(cache, ["update-ref", tracking(branch), created, base], env);
       timings.pushMs += elapsed(started);
       return { status: "published", networkSkipped: false, attempts: attempt, timings, record: result, commit: created };
+    } catch (error) {
+      timings.pushMs += elapsed(started);
+      if (attempt === attempts) throw error;
+    }
+  }
+  throw new Error("unreachable");
+}
+
+/**
+ * a repo file that a program rewrites in place (e.g. a skill the tldraw app installs
+ * through the live skills link). no floor: the last write wins, but only a write.
+ */
+export type RepoFile = { name: string; path: string };
+export type PublishFileOptions = PublishOptions & { repo: string };
+export type PublishFileResult =
+  | { status: "absent" | "clean"; networkSkipped: true; attempts: 0; timings: PublishTimings }
+  | { status: "unchanged"; networkSkipped: false; attempts: number; timings: PublishTimings }
+  | { status: "published"; networkSkipped: false; attempts: number; timings: PublishTimings; commit: string };
+
+export const fileMessage = (file: RepoFile, host: string) =>
+  `bump ${file.name} (auto-committed from ${host})\n\n${file.path} rewritten in place; last writer wins.\n`;
+
+export async function publishFile(file: RepoFile, options: PublishFileOptions): Promise<PublishFileResult> {
+  const cache = join(options.cacheDir, `file-${file.name}.git`), branch = options.branch ?? "main";
+  const env = { ...process.env, ...options.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=20" };
+  const timings: PublishTimings = { fetchMs: 0, feedMs: 0, pushMs: 0 };
+  const local = join(options.repo, file.path);
+  if (!existsSync(local)) return { status: "absent", networkSkipped: true, attempts: 0, timings };
+  const content = readFileSync(local, "utf8");
+
+  // only a local write is published. a file equal to the checkout's HEAD is just a
+  // checkout, maybe a stale one, and pushing it would revert main. read-only git:
+  // hash-object without -w and rev-parse never touch the user's index or tree.
+  const userGit = (args: string[], input?: string) => execFileSync("git", ["-C", options.repo, ...args],
+    { encoding: "utf8", env, input, stdio: ["pipe", "pipe", "pipe"], timeout: 60_000 }).trim();
+  const blob = userGit(["hash-object", "--stdin"], content);
+  let head: string | null = null;
+  try { head = userGit(["rev-parse", "--verify", "--quiet", `HEAD:${file.path}`]); } catch { /* new file */ }
+  if (blob === head) return { status: "clean", networkSkipped: true, attempts: 0, timings };
+
+  const attempts = options.attempts ?? 5;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let started = performance.now();
+    if (!existsSync(join(cache, "HEAD"))) clone(cache, options.remote, branch, env);
+    git(cache, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${tracking(branch)}`], env);
+    markFetched(cache);
+    const base = git(cache, ["rev-parse", tracking(branch)], env);
+    timings.fetchMs += elapsed(started);
+
+    // blob ids are content hashes, so another mac publishing the same write first
+    // (both see it through syncthing) ends here, with no second commit.
+    let current: string | null = null;
+    try { current = git(cache, ["rev-parse", "--verify", "--quiet", `${base}:${file.path}`], env); } catch { /* absent on main */ }
+    if (current === blob) return { status: "unchanged", networkSkipped: false, attempts: attempt, timings };
+
+    started = performance.now();
+    const created = commit(cache, base, new Map([[file.path, content]]), fileMessage(file, options.host), env);
+    try {
+      git(cache, ["push", "--quiet", "origin", `${created}:refs/heads/${branch}`], env);
+      git(cache, ["update-ref", tracking(branch), created, base], env);
+      timings.pushMs += elapsed(started);
+      return { status: "published", networkSkipped: false, attempts: attempt, timings, commit: created };
     } catch (error) {
       timings.pushMs += elapsed(started);
       if (attempt === attempts) throw error;
