@@ -19,6 +19,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          # the fonts flake input is the private bdsqqq/private-assets repo; nix
+          # only fetches it when evaluating something that uses the fonts.
+          extra-conf: |
+            access-tokens = github.com=${{ secrets.PRIVATE_ASSETS_TOKEN }}
 
       - run: nix flake update
 

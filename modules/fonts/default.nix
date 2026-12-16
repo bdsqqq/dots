@@ -24,4 +24,11 @@ let
       platforms = lib.platforms.all;
     };
   };
-in { fonts.packages = [ berkeleyMono pkgs.nerd-fonts.jetbrains-mono ]; }
+in {
+  # the fonts are moving to the private bdsqqq/private-assets input; root's nix
+  # needs the token before any host can evaluate that.
+  imports = [ ../github/nix-access-token.nix ];
+  my.github.nixAccessToken.enable = true;
+
+  fonts.packages = [ berkeleyMono pkgs.nerd-fonts.jetbrains-mono ];
+}
