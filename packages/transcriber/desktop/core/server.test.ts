@@ -2,7 +2,7 @@
 // Synthetic recordings and stand-in recognition tools only; no model is ever loaded.
 import { setTimeout as sleep } from 'node:timers/promises'
 import { afterAll, beforeAll, expect, test } from 'vitest'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -33,9 +33,18 @@ const ok = async <T,>(invoke: Invoke, op: string, input: unknown = {}) => {
   return result.value as T
 }
 const stop = async (server: Awaited<ReturnType<typeof startServer>>) => { server.child.kill('SIGTERM'); await server.exited }
-const cpuSeconds = (pid: number) => {
-  const [minutes, seconds] = spawnSync('ps', ['-o', 'time=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim().split(':')
-  return Number(minutes) * 60 + Number(seconds)
+/**
+ * CPU seconds used so far by `pid`, or undefined where nothing may read it: macOS's setuid /bin/ps is the only
+ * reader there (nixpkgs' ps lacks the entitlement), and nix builds on darwin may not run it. Linux reads /proc.
+ */
+const cpuSeconds = (pid: number): number | undefined => {
+  if (process.platform !== 'darwin') {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]!.split(' ')
+    return (Number(stat[11]) + Number(stat[12])) / 100
+  }
+  const out = spawnSync('/bin/ps', ['-o', 'time=', '-p', String(pid)], { encoding: 'utf8' })
+  if (out.status !== 0 || !out.stdout) return undefined
+  return out.stdout.trim().split(':').map(Number).reduce((total, part) => total * 60 + part, 0)
 }
 
 test('killing the server mid-queue loses nothing: names and tracks survive, queued files resume, the running file is interrupted (never saved) and can be retried', async () => {
@@ -220,7 +229,8 @@ test('idle means idle: after work there is no worker, no ffmpeg, no whisper and 
   // and the server itself is asleep: no measurable CPU over a second
   const before = cpuSeconds(server.pid)
   await sleep(1200)
-  expect(cpuSeconds(server.pid) - before).toBeLessThan(0.1)
+  const after = cpuSeconds(server.pid)
+  if (before !== undefined && after !== undefined) expect(after - before).toBeLessThan(0.1)
 
   // nobody watching, nothing to do: it leaves, and gives up its address
   expect(await server.exited).toBe(0)

@@ -27,6 +27,7 @@ export const EXCLUDED: Record<string, string> = {
   "modules/pi/": "has its own vitest suite and CI job",
   "modules/tailnet-registry/": "bun tests, built by checks.tailnet-registry",
   "modules/html-stuff/": "bun tests, built by checks.html-stuff",
+  "packages/transcriber/": "vitest suite, built by checks.transcriber",
   "modules/household-intake/smb-audit.test.mjs":
     "built by checks.household-intake-smb-audit on the macOS job",
   "modules/secrets/check-ownership.test.ts":

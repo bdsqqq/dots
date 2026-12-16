@@ -38,14 +38,15 @@ ${o.extra ?? ''}
 }
 
 /**
- * The engine the app launches: a launcher that runs node on the live core/cli.ts.
+ * The engine the app launches: a launcher that runs node on the live core/cli.ts, or `command` when given
+ * (the nix build passes the host's `transcriber` wrapper, which also puts whisper.cpp and ffmpeg on PATH).
  * Nothing is compiled in, so edits to the TypeScript take effect at the next server start, without rebuilding the app.
  */
-export async function engine(options: { node?: string; cli?: string } = {}) {
+export async function engine(options: { command?: string } = {}) {
   const out = join(build, 'transcriber')
-  const node = options.node ?? process.execPath, cli = options.cli ?? join(root, 'core/cli.ts')
+  const command = options.command ? [options.command] : [process.execPath, join(root, 'core/cli.ts')]
   await mkdir(build, { recursive: true })
-  await writeFile(out, `#!/bin/sh\nexec ${quote(node)} ${quote(cli)} "$@"\n`, { mode: 0o755 })
+  await writeFile(out, `#!/bin/sh\nexec ${command.map(quote).join(' ')} "$@"\n`, { mode: 0o755 })
   return out
 }
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"

@@ -89,7 +89,8 @@ inputs@{ self, flake-parts, stylix, ... }:
           in {
             checks = scoped ./modules/household-intake/check.nix
               // scoped ./modules/backup/check.nix
-              // scoped ./modules/hue-control/checks.nix;
+              // scoped ./modules/hue-control/checks.nix
+              // scoped ./modules/transcription/checks.nix;
           };
       }];
 
