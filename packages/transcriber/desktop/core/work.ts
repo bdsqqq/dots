@@ -7,9 +7,9 @@
  */
 import { spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import type { Config, SpeakerTrack } from './contract'
-import { splitForReview } from './split'
-import { transcribeRecording } from './transcribe'
+import type { Config, SpeakerTrack } from './contract.ts'
+import { splitForReview } from './split.ts'
+import { transcribeRecording } from './transcribe.ts'
 
 export type Job =
   | { kind: 'transcribe'; config: Config; input: string; speakers?: readonly SpeakerTrack[]; workRoot: string }

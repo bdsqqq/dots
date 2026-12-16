@@ -1,9 +1,9 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from 'vitest';
 import { mkdtemp, readFile, readdir, rm, writeFile, chmod, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { requireProcess } from "./process";
-import { audio, combine, labelSpeaker, render, splitTracks, transcribe, whisperCpp, type Transcript, type TranscriptionModel } from "./transcription";
+import { requireProcess } from "./process.ts";
+import { audio, combine, labelSpeaker, render, splitTracks, transcribe, whisperCpp, type Transcript, type TranscriptionModel } from "./transcription.ts";
 
 let root: string;
 let recording: string;
@@ -114,12 +114,13 @@ test("whisper adapter uses seconds, restores clip offsets, forwards hints, retai
   await writeFile(detector, '#!/bin/sh\necho "Final speech segments after filtering: 1" >&2\necho "VAD segment 0: start = 0.80, end = 1.20" >&2\necho "Speech segment 0: start = 80.00, end = 120.00"\n');
   await chmod(detector, 0o755);
   const recognizer = join(bin, "whisper-cli");
-  await writeFile(recognizer, `#!/usr/bin/env bun
-const args = Bun.argv.slice(2);
+  await writeFile(recognizer, `#!/usr/bin/env node
+const { writeFile } = await import("node:fs/promises");
+const args = process.argv.slice(2);
 if (args[args.indexOf("-l") + 1] !== "en") throw Error("language lost");
 if (args[args.indexOf("--prompt") + 1] !== "quokka") throw Error("vocabulary lost");
 for (const path of args.slice(args.indexOf("-f") + 1)) {
-  await Bun.write(path + ".json", JSON.stringify({transcription:[{text:"quokka",offsets:{from:100,to:300}}]}));
+  await writeFile(path + ".json", JSON.stringify({transcription:[{text:"quokka",offsets:{from:100,to:300}}]}));
 }
 `);
   await chmod(recognizer, 0o755);
@@ -132,7 +133,7 @@ for (const path of args.slice(args.indexOf("-f") + 1)) {
     expect(raw).toBeDefined();
     expect(await readFile(join(root, "artifacts", raw!), "utf8")).toContain("quokka");
     const model = whisperCpp({ model: "fixture.bin", speechDetector: "fixture-vad.bin" });
-    await writeFile(recognizer, '#!/usr/bin/env bun\nconst args = Bun.argv.slice(2);\nfor (const path of args.slice(args.indexOf("-f") + 1)) await Bun.write(path + ".json", JSON.stringify({transcription:[]}));\n');
+    await writeFile(recognizer, '#!/usr/bin/env node\nconst { writeFile } = await import("node:fs/promises");\nconst args = process.argv.slice(2);\nfor (const path of args.slice(args.indexOf("-f") + 1)) await writeFile(path + ".json", JSON.stringify({transcription:[]}));\n');
     const emptySpeech = await transcribe({ audio: recording, model });
     expect(emptySpeech.segments).toEqual([]);
     expect(emptySpeech.review[0]!.reason).toBe("speech detected but no usable text recognized");

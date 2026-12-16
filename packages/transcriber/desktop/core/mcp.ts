@@ -11,8 +11,8 @@
  * Written by hand because the surface needed is small, and the official SDK brings a second schema library.
  */
 import { createInterface } from 'node:readline'
-import { contracts, opNames, type Invoke, type OpName } from './contract'
-import { VERSION } from './version'
+import { contracts, opNames, type Invoke, type OpName } from './contract.ts'
+import { VERSION } from './version.ts'
 
 export const modernVersions = ['2026-07-28']
 export const legacyVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
@@ -43,7 +43,7 @@ const instructions = 'Transcribes local recordings with whisper on this Mac. Fil
   + 'Transcripts are written beside each recording; read them from the "output" path. queue_cancel and queue_cancelAll discard work; config_save changes which folders may be read.'
 
 type Message = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> }
-class ProtocolError extends Error { constructor(readonly code: number, message: string, readonly data?: unknown) { super(message) } }
+class ProtocolError extends Error { readonly code: number; readonly data?: unknown; constructor(code: number, message: string, data?: unknown) { super(message); this.code = code; this.data = data } }
 
 export async function mcp(invoke: Invoke, input: NodeJS.ReadableStream = process.stdin, write = (line: string) => { process.stdout.write(line) }) {
   const reply = (id: Message['id'], result: unknown) => write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n')

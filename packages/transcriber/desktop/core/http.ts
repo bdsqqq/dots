@@ -3,11 +3,16 @@
  * It parses transport syntax, checks who is calling, and maps outcomes to status codes. It implements no operation.
  */
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
+import { openAsBlob } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join, sep } from 'node:path'
-import { catalog, type EngineEvent, type FailureKind, type Invoke, type Result, type ServerStatus, type Snapshot } from './contract'
-import { loadConfig } from './config'
-import type { Engine } from './engine'
+import { Readable } from 'node:stream'
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
+import { catalog, type EngineEvent, type FailureKind, type Invoke, type Result, type ServerStatus, type Snapshot } from './contract.ts'
+import { loadConfig } from './config.ts'
+import type { Engine } from './engine.ts'
 
 /** How each expected failure reads over HTTP. A resolved failure is never a 2xx. */
 export const statusOf: Record<FailureKind, number> = { 'invalid-input': 400, denied: 403, 'not-found': 404, conflict: 409, unavailable: 503 }
@@ -41,7 +46,25 @@ export type HttpOptions = {
   onActivity?: () => void
 }
 
-export function startHttp(options: HttpOptions) {
+/** Request bodies are read up to the limit and refused beyond it, so a huge upload cannot fill memory. */
+async function readBody(incoming: IncomingMessage): Promise<Buffer | 'too-large'> {
+  if (Number(incoming.headers['content-length'] ?? 0) > maxBodyBytes) { incoming.resume(); return 'too-large' }
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of incoming as AsyncIterable<Buffer>) {
+    size += chunk.length
+    if (size > maxBodyBytes) { incoming.resume(); return 'too-large' }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+const isFile = (path: string) => stat(path).then(info => info.isFile(), () => false)
+const types: Record<string, string> = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', json: 'application/json', ico: 'image/x-icon', woff2: 'font/woff2' }
+/** node:http sends no content type for a file on its own. */
+const contentType = (path: string) => types[path.slice(path.lastIndexOf('.') + 1).toLowerCase()] ?? 'application/octet-stream'
+
+export async function startHttp(options: HttpOptions) {
   const { engine } = options
   const expected = digest(options.token)
   const encoder = new TextEncoder()
@@ -66,7 +89,7 @@ export function startHttp(options: HttpOptions) {
     return header.startsWith('Bearer ') && timingSafeEqual(digest(header.slice(7)), expected)
   }
 
-  async function events(request: Request, server: Bun.Server<undefined>): Promise<Response> {
+  async function events(request: Request): Promise<Response> {
     if (clients.size + opening >= maxClients) return refuse(503, 'too-many-clients', `At most ${maxClients} windows can watch at once.`)
     opening++
     // Read before registering: from the last await to the snapshot nothing yields, so no change can fall between them.
@@ -94,16 +117,14 @@ export function startHttp(options: HttpOptions) {
       cancel() { if (mine) drop(mine) },
     })
     request.signal.addEventListener('abort', () => { if (mine) drop(mine) })
-    // An event stream is silent for as long as nothing happens; the default idle timeout would cut it.
-    server.timeout(request, 0)
     return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
   }
 
   async function preview(request: Request, ticket: string): Promise<Response> {
     const path = engine.previewPath(ticket)
     if (!path) return refuse(404, 'no-such-preview', 'This listening copy no longer exists.')
-    const file = Bun.file(path)
-    if (!(await file.exists())) return refuse(404, 'no-such-preview', 'This listening copy no longer exists.')
+    if (!(await isFile(path))) return refuse(404, 'no-such-preview', 'This listening copy no longer exists.')
+    const file = await openAsBlob(path)
     const headers = { 'content-type': 'audio/mp4', 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
     const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') ?? '')
     if (range && (range[1] || range[2])) {
@@ -127,8 +148,7 @@ export function startHttp(options: HttpOptions) {
         try { relative = decodeURIComponent(pathname) } catch { return refuse(400, 'bad-path', 'Malformed path.') }
         const wanted = await realpath(join(root, relative === '/' ? 'index.html' : relative)).catch(() => undefined)
         if (wanted && wanted.startsWith(root + sep)) {
-          const file = Bun.file(wanted)
-          if (await file.exists()) return new Response(file, { headers })
+          if (await isFile(wanted)) return new Response(await openAsBlob(wanted), { headers: { ...headers, 'content-type': contentType(wanted) } })
         }
         if (relative !== '/') return refuse(404, 'not-found', 'No such page.')
       }
@@ -137,10 +157,10 @@ export function startHttp(options: HttpOptions) {
     return new Response(placeholder, { headers: { ...headers, 'content-type': 'text/html; charset=utf-8' } })
   }
 
-  async function handle(request: Request, server: Bun.Server<undefined>): Promise<Response> {
-    const origin = `http://127.0.0.1:${server.port}`
+  async function handle(request: Request, port: number): Promise<Response> {
+    const origin = `http://127.0.0.1:${port}`
     // Exact Host: a page on another name that resolves here (DNS rebinding) is not talking to "127.0.0.1:<port>".
-    if (request.headers.get('host') !== `127.0.0.1:${server.port}`) return refuse(421, 'wrong-host', 'This server answers only as ' + origin)
+    if (request.headers.get('host') !== `127.0.0.1:${port}`) return refuse(421, 'wrong-host', 'This server answers only as ' + origin)
     const from = request.headers.get('origin')
     if (from !== null && from !== origin && from !== options.devOrigin) return refuse(403, 'foreign-origin', 'Requests from other sites are refused.')
     const url = new URL(request.url)
@@ -155,7 +175,7 @@ export function startHttp(options: HttpOptions) {
     if (path.startsWith('/api/')) {
       if (!authorized(request)) return refuse(401, 'unauthorized', 'Missing or wrong token. Open the page again from the app or with `transcriber open`.')
       options.onActivity?.()
-      if (path === '/api/events' && request.method === 'GET') return events(request, server)
+      if (path === '/api/events' && request.method === 'GET') return events(request)
       if (path === '/api/ops' && request.method === 'GET') return json(catalog().filter(op => !op.hide.includes('browser')))
       if (path.startsWith('/api/op/')) {
         if (request.method !== 'POST') return refuse(405, 'method-not-allowed', 'Operations are called with POST.')
@@ -173,26 +193,65 @@ export function startHttp(options: HttpOptions) {
     return page(path)
   }
 
-  const listen = (port: number) => Bun.serve({
-    hostname: '127.0.0.1', port, maxRequestBodySize: maxBodyBytes,
-    fetch: (request, server) => handle(request, server as Bun.Server<undefined>),
-    // An unexpected exception is a 500 with its own shape: never a success, never an operation failure.
-    error: error => json({ ok: false, unexpected: { message: error instanceof Error ? error.message : String(error) } }, 500),
-  })
-  let server: ReturnType<typeof listen>
-  try { server = listen(options.port) }
+  // An unexpected exception is a 500 with its own shape: never a success, never an operation failure.
+  const unexpected = (error: unknown) => json({ ok: false, unexpected: { message: error instanceof Error ? error.message : String(error) } }, 500)
+  const server = createServer((incoming, outgoing) => void respond(incoming, outgoing))
+  // An event stream is silent for as long as nothing happens; no idle timeout may cut it.
+  server.requestTimeout = 0; server.timeout = 0
+  const port = () => (server.address() as AddressInfo).port
+
+  /** node:http to fetch Request/Response and back, so `handle` stays one transport-free function. */
+  async function respond(incoming: IncomingMessage, outgoing: ServerResponse) {
+    const abort = new AbortController()
+    outgoing.once('close', () => abort.abort())
+    let response: Response
+    try {
+      const body = incoming.method === 'GET' || incoming.method === 'HEAD' ? undefined : await readBody(incoming)
+      if (body === 'too-large') response = refuse(413, 'too-large', 'Request body too large.')
+      else {
+        const headers = new Headers()
+        for (const [name, value] of Object.entries(incoming.headers)) {
+          for (const one of Array.isArray(value) ? value : value === undefined ? [] : [value]) headers.append(name, one)
+        }
+        const request = new Request(`http://127.0.0.1:${port()}${incoming.url ?? '/'}`, { method: incoming.method, headers, body: body && new Uint8Array(body), signal: abort.signal })
+        response = await handle(request, port()).catch(unexpected)
+      }
+    } catch (error) { response = unexpected(error) }
+    const head: Record<string, string> = {}
+    response.headers.forEach((value, name) => { head[name] = value })
+    outgoing.writeHead(response.status, head)
+    if (!response.body || incoming.method === 'HEAD') { outgoing.end(); void response.body?.cancel(); return }
+    if (head['content-type'] === 'text/event-stream') outgoing.flushHeaders()
+    const stream = Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>)
+    stream.on('error', () => outgoing.destroy())
+    outgoing.once('close', () => stream.destroy())
+    stream.pipe(outgoing)
+  }
+
+  async function listen(port: number) {
+    await new Promise<void>((resolve, reject) => {
+      const failed = (error: Error) => { server.off('listening', listening); reject(error) }
+      const listening = () => { server.off('error', failed); resolve() }
+      server.once('error', failed); server.once('listening', listening)
+      server.listen(port, '127.0.0.1')
+    })
+  }
+  try { await listen(options.port) }
   catch (error) {
     if (options.strictPort || options.port === 0 || (error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
-    server = listen(0)
+    await listen(0)
   }
 
   return {
-    port: server.port as number,
-    origin: `http://127.0.0.1:${server.port}`,
+    port: port(),
+    origin: `http://127.0.0.1:${port()}`,
     /** Sends one change to every open window, stamped with the revision it produced. */
     broadcast(event: EngineEvent) { const stamped = { ...event, revision: engine.revision() }; for (const client of [...clients]) send(client, stamped) },
     clients: () => clients.size,
-    async stop() { for (const client of [...clients]) drop(client); await server.stop(true) },
+    async stop() {
+      for (const client of [...clients]) drop(client)
+      await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections() })
+    },
   }
 }
-export type Http = ReturnType<typeof startHttp>
+export type Http = Awaited<ReturnType<typeof startHttp>>

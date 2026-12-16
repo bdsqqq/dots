@@ -1,13 +1,14 @@
 /** Finding, starting and stopping the server. Every client goes through `ensureServer`; none of them owns the server. */
 import { spawn } from 'node:child_process'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { closeSync, openSync } from 'node:fs'
 import { mkdir, rm, stat } from 'node:fs/promises'
-import { dataDirectory } from './config'
-import { call, type ServerStatus } from './contract'
-import { httpInvoke } from './client'
-import { alive, logFile, readServerFile, serverFile, type ServerFile } from './server'
-import { selfCommand } from './self'
-import { VERSION } from './version'
+import { dataDirectory } from './config.ts'
+import { call, type ServerStatus } from './contract.ts'
+import { httpInvoke } from './client.ts'
+import { alive, logFile, readServerFile, serverFile, type ServerFile } from './server.ts'
+import { selfCommand } from './self.ts'
+import { VERSION } from './version.ts'
 
 export type Ensured = ServerFile & { started: boolean; notice?: string }
 
@@ -23,7 +24,7 @@ export async function probe(record: ServerFile | undefined): Promise<ServerStatu
 }
 
 async function waitFor<T>(read: () => Promise<T | undefined>, ms: number): Promise<T | undefined> {
-  for (const until = Date.now() + ms; Date.now() < until; await Bun.sleep(50)) { const value = await read(); if (value !== undefined) return value }
+  for (const until = Date.now() + ms; Date.now() < until; await sleep(50)) { const value = await read(); if (value !== undefined) return value }
   return undefined
 }
 

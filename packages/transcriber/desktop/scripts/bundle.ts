@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-export const root = join(import.meta.dir, '..')
+export const root = join(import.meta.dirname, '..')
 export const build = join(root, 'build')
 
 /** Recordings the Dock icon accepts. LSHandlerRank None: accept drops without becoming the default opener. */
@@ -37,26 +37,31 @@ ${o.extra ?? ''}
 `
 }
 
-export async function engine() {
+/**
+ * The engine the app launches: a launcher that runs node on the live core/cli.ts.
+ * Nothing is compiled in, so edits to the TypeScript take effect at the next server start, without rebuilding the app.
+ */
+export async function engine(options: { node?: string; cli?: string } = {}) {
   const out = join(build, 'transcriber')
-  execFileSync('bun', ['build', '--compile', join(root, 'core/cli.ts'), '--outfile', out], { stdio: 'inherit' })
+  const node = options.node ?? process.execPath, cli = options.cli ?? join(root, 'core/cli.ts')
+  await mkdir(build, { recursive: true })
+  await writeFile(out, `#!/bin/sh\nexec ${quote(node)} ${quote(cli)} "$@"\n`, { mode: 0o755 })
   return out
 }
+const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
 
 /** The page the server serves: built by Vite into web/dist. */
 export async function web() {
-  execFileSync(join(root, 'node_modules/.bin/vite'), ['build', '--config', join(root, 'web/vite.config.ts'), '--logLevel', 'warn'], { stdio: 'inherit' })
+  execFileSync(join(root, '..', 'node_modules/.bin/vite'), ['build', '--config', join(root, 'web/vite.config.ts'), '--logLevel', 'warn'], { stdio: 'inherit' })
   return join(root, 'web/dist')
 }
 
-export async function icons() { execFileSync('bun', [join(root, 'scripts/icons.ts')], { stdio: 'inherit' }) }
+export async function icons() { execFileSync(process.execPath, [join(root, 'scripts/icons.ts')], { stdio: 'inherit' }) }
 
-/** Copy engine, web interface and icons into Contents/Resources. The server finds `web` beside its own binary. */
+/** Copy the engine launcher and icons into Contents/Resources. The server serves web/dist from the live tree. */
 export async function resources(resourcesDir: string) {
   await mkdir(resourcesDir, { recursive: true })
   await cp(join(build, 'transcriber'), join(resourcesDir, 'transcriber'))
-  await rm(join(resourcesDir, 'web'), { recursive: true, force: true })
-  await cp(join(root, 'web/dist'), join(resourcesDir, 'web'), { recursive: true })
   await cp(join(build, 'icons/AppIcon.icns'), join(resourcesDir, 'AppIcon.icns'))
   await rm(join(resourcesDir, 'frames'), { recursive: true, force: true })
   await cp(join(build, 'icons/frames'), join(resourcesDir, 'frames'), { recursive: true })

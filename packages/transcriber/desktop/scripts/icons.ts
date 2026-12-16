@@ -2,9 +2,9 @@
 import { execFileSync } from 'node:child_process'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { FRAME_COUNT, renderIcon, renderSmallIcon, type IconState } from '../icon/icon'
+import { FRAME_COUNT, renderIcon, renderSmallIcon, type IconState } from '../icon/icon.ts'
 
-const root = join(import.meta.dir, '..'), out = join(root, 'build/icons'), svg = join(out, 'svg')
+const root = join(import.meta.dirname, '..'), out = join(root, 'build/icons'), svg = join(out, 'svg')
 await rm(out, { recursive: true, force: true })
 await mkdir(svg, { recursive: true }); await mkdir(join(out, 'frames'), { recursive: true })
 const rasterizer = join(root, 'build/rasterize')

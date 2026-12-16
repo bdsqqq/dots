@@ -2,8 +2,8 @@ import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs
 import { basename, dirname, extname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { type } from 'arktype'
-import { QueueItemSchema, SpeakerSchema, TrackNameSchema } from './contract'
-import type { PersistedItem } from './queue'
+import { QueueItemSchema, SpeakerSchema, TrackNameSchema } from './contract.ts'
+import type { PersistedItem } from './queue.ts'
 
 const StateSchema = type({
   version: '1',

@@ -1,6 +1,6 @@
 // The page against the real server: every behaviour the native window had, driven the way a person would.
 import { existsSync, readFileSync, unlinkSync } from 'node:fs'
-import { test, expect, row, type TestApp } from './support'
+import { test, expect, row, type TestApp } from './support.ts'
 import type { Page } from '@playwright/test'
 
 const values = (fields: import('@playwright/test').Locator) => fields.evaluateAll(all => all.map(field => (field as HTMLInputElement).value))

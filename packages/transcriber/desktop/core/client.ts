@@ -1,5 +1,5 @@
 /** The remote side of `Invoke`: the same call shape as the engine's own, carried over HTTP to the server. */
-import type { Invoke, Result, StreamEvent } from './contract'
+import type { Invoke, Result, StreamEvent } from './contract.ts'
 
 export type Connection = { port: number; token: string }
 /** The server could not be reached, or no longer accepts this token. Not an operation outcome. */

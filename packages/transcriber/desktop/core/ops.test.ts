@@ -1,16 +1,17 @@
 // One scenario, four doors: the handler called directly, `serve` (stdio), the HTTP server, and MCP.
 // Each runs the real pipeline (real ffmpeg, a real worker process) on a synthetic recording, with stand-in recognition tools.
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, test } from 'vitest'
+import { existsSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { catalog, contracts, opNames, type Invoke, type QueueItem, type Result } from './contract'
-import { httpInvoke } from './client'
-import { openEngine } from './engine'
-import { statusOf } from './http'
-import { tools } from './mcp'
-import { cli, env, itemsOf, lineClient, makeRecording, makeStubTools, mcpInvoke, startServer, stopStartedServers, stdioInvoke, testConfig, until, type Stubs } from './testing'
+import { catalog, contracts, opNames, type Invoke, type QueueItem, type Result } from './contract.ts'
+import { httpInvoke } from './client.ts'
+import { openEngine } from './engine.ts'
+import { statusOf } from './http.ts'
+import { tools } from './mcp.ts'
+import { cli, env, itemsOf, lineClient, makeRecording, makeStubTools, mcpInvoke, startServer, stopStartedServers, stdioInvoke, testConfig, until, type Stubs } from './testing.ts'
 
 let root: string
 beforeAll(async () => { root = await realpath(await mkdtemp(join(tmpdir(), 'transcriber-ops-'))) })
@@ -46,7 +47,7 @@ async function scenario(invoke: Invoke, dir: string, stubs: Stubs) {
   seen.namesBeforeSplit = outcome(await invoke('queue.setNames', { itemId: id, names: [{ track: 1, name: 'x' }] }))
   seen.split = outcome(await invoke('queue.advance', { itemId: id }))
   const reviewed = await until(async () => { const i = await item(); return i.review ? i : undefined }, 'the split')
-  seen.review = { tracks: reviewed.review!.tracks.map(t => [t.index, t.title, t.codec]), names: reviewed.review!.names, copies: (await Promise.all(reviewed.review!.tracks.map(t => Bun.file(t.path).exists()))) }
+  seen.review = { tracks: reviewed.review!.tracks.map(t => [t.index, t.title, t.codec]), names: reviewed.review!.names, copies: (await Promise.all(reviewed.review!.tracks.map(t => existsSync(t.path)))) }
   seen.unknownTrack = outcome(await invoke('queue.setNames', { itemId: id, names: [{ track: 9, name: 'ghost' }] }))
   seen.named = value<QueueItem>(await invoke('queue.setNames', { itemId: id, names: [{ track: 1, name: 'Watts' }, { track: 2, name: '' }] })).review!.names
 
@@ -59,13 +60,13 @@ async function scenario(invoke: Invoke, dir: string, stubs: Stubs) {
   seen.removeRunning = outcome(await invoke('queue.remove', { itemId: id }))
   seen.advanceRunning = outcome(await invoke('queue.advance', { itemId: id }))
   seen.stillRunning = (await item()).status
-  seen.noTranscriptYet = !(await Bun.file(join(dir, 'session.md')).exists())
+  seen.noTranscriptYet = !(existsSync(join(dir, 'session.md')))
   await stubs.release('whisper')
   const saved = await until(async () => { const i = await item(); return i.status === 'saved' || i.status === 'failed' ? i : undefined }, 'the transcript')
   seen.saved = { status: saved.status, error: saved.error, output: saved.output === join(dir, 'session.md') }
   const text = await readFile(join(dir, 'session.md'), 'utf8')
   seen.transcript = { watts: text.includes('**Watts:** stub words'), ana: text.includes('**Ana:** stub words'), bruno: text.includes('bruno') }
-  seen.copiesDeleted = (await Promise.all(reviewed.review!.tracks.map(t => Bun.file(t.path).exists())))
+  seen.copiesDeleted = (await Promise.all(reviewed.review!.tracks.map(t => existsSync(t.path))))
 
   seen.retrySaved = outcome(await invoke('queue.retry', { itemId: id }))
   seen.cancelSaved = outcome(await invoke('queue.cancel', { itemId: id }))
@@ -74,7 +75,7 @@ async function scenario(invoke: Invoke, dir: string, stubs: Stubs) {
   seen.cancelAll = value(await invoke('queue.cancelAll', {}))
   seen.removed = value<string[]>(await invoke('queue.remove', { itemId: id })).length
   seen.empty = (await itemsOf(invoke)).length
-  seen.transcriptKept = await Bun.file(join(dir, 'session.md')).exists()
+  seen.transcriptKept = existsSync(join(dir, 'session.md'))
   seen.checks = value<{ name: string }[]>(await invoke('setup.check', {})).map(c => c.name)
   return seen
 }
@@ -137,7 +138,7 @@ test('the same operations give the same outcome called directly, over stdio, ove
   // stdio: `transcriber serve`
   {
     const { dir, home, stubs } = await place('stdio')
-    const client = lineClient(spawn('bun', [cli, 'serve'], { env: env(home, stubs), stdio: ['pipe', 'pipe', 'inherit'] }))
+    const client = lineClient(spawn(process.execPath, [cli, 'serve'], { env: env(home, stubs), stdio: ['pipe', 'pipe', 'inherit'] }))
     try { results.stdio = await scenario(stdioInvoke(client), dir, stubs) } finally { await client.close() }
   }
   // HTTP: a real server process
@@ -150,7 +151,7 @@ test('the same operations give the same outcome called directly, over stdio, ove
   {
     const { dir, home, stubs } = await place('mcp')
     const server = await startServer(home, stubs)
-    const client = lineClient(spawn('bun', [cli, 'mcp'], { env: env(home, stubs), stdio: ['pipe', 'pipe', 'inherit'] }))
+    const client = lineClient(spawn(process.execPath, [cli, 'mcp'], { env: env(home, stubs), stdio: ['pipe', 'pipe', 'inherit'] }))
     try {
       const hello = await client.request({ jsonrpc: '2.0', method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '0' } } }) as { result: { protocolVersion: string; capabilities: unknown } }
       expect(hello.result).toMatchObject({ protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'transcriber' } })
@@ -194,7 +195,7 @@ test('a resolved failure never reads as success on any interface: status code, e
     expect(await conflict.json()).toMatchObject({ ok: false, failure: { kind: 'conflict', code: 'not-removable' } })
 
     // CLI: the same conflict exits non-zero and prints nothing on stdout; success exits 0
-    const run = (...args: string[]) => spawnSync('bun', [cli, ...args], { env: env(home, stubs), encoding: 'utf8' })
+    const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { env: env(home, stubs), encoding: 'utf8' })
     const refused = run('queue.remove', id)
     expect([refused.status, refused.stdout]).toEqual([1, ''])
     expect(refused.stderr).toContain('conflict (not-removable)')
@@ -207,7 +208,7 @@ test('a resolved failure never reads as success on any interface: status code, e
     expect((JSON.parse(listed.stdout) as { items: QueueItem[] }).items.map(i => i.status)).toEqual(['staged'])
 
     // MCP: the same conflict is an error result with its kind
-    const client = lineClient(spawn('bun', [cli, 'mcp'], { env: env(home, stubs), stdio: ['pipe', 'pipe', 'inherit'] }))
+    const client = lineClient(spawn(process.execPath, [cli, 'mcp'], { env: env(home, stubs), stdio: ['pipe', 'pipe', 'inherit'] }))
     try {
       const reply = await client.request({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'queue_remove', arguments: { itemId: id } } }) as { result: { isError: boolean; structuredContent: unknown } }
       expect(reply.result.isError).toBe(true)
@@ -229,7 +230,7 @@ test('a resolved failure never reads as success on any interface: status code, e
       const body = await response.json() as Record<string, unknown>
       expect(body.ok).toBe(false); expect(body.failure).toBeUndefined(); expect(body.unexpected).toBeDefined()
       await expect(httpInvoke(other.record)('config.get', {})).rejects.toThrow()
-      expect(spawnSync('bun', [cli, 'call', 'config.get'], { env: env(broken.home, broken.stubs), encoding: 'utf8' }).status).toBe(70)
+      expect(spawnSync(process.execPath, [cli, 'call', 'config.get'], { env: env(broken.home, broken.stubs), encoding: 'utf8' }).status).toBe(70)
     } finally { other.child.kill('SIGTERM'); await other.exited }
   } finally { server.child.kill('SIGTERM'); await server.exited }
 }, 60_000)
@@ -246,7 +247,7 @@ test('every interface is projected from the one catalog: nothing is listed twice
       expect([name, result.ok || result.failure.code !== 'unknown-operation']).toEqual([name, true])
     }
     // MCP: one tool per operation, with the operation's own schema and effect
-    const client = lineClient(spawn('bun', [cli, 'mcp'], { env: env(home, stubs), stdio: ['pipe', 'pipe', 'inherit'] }))
+    const client = lineClient(spawn(process.execPath, [cli, 'mcp'], { env: env(home, stubs), stdio: ['pipe', 'pipe', 'inherit'] }))
     try {
       const listed = await client.request({ jsonrpc: '2.0', method: 'tools/list' }) as { result: { tools: { name: string; inputSchema: { type: string; required?: string[] }; annotations: { destructiveHint: boolean; readOnlyHint: boolean } }[] } }
       expect(listed.result.tools.map(t => t.name)).toEqual(opNames.filter(name => name !== 'server.stop').map(name => name.replace('.', '_')))
@@ -257,9 +258,9 @@ test('every interface is projected from the one catalog: nothing is listed twice
       expect(byName.get('queue_list')!.annotations.readOnlyHint).toBe(true)
     } finally { await client.close() }
     // CLI: `ops` prints the same catalog, and help names every operation
-    const printed = JSON.parse(spawnSync('bun', [cli, 'ops', '--json'], { encoding: 'utf8' }).stdout)
+    const printed = JSON.parse(spawnSync(process.execPath, [cli, 'ops', '--json'], { encoding: 'utf8' }).stdout)
     expect(printed).toEqual(JSON.parse(JSON.stringify(catalog())))
-    const help = spawnSync('bun', [cli, '--help'], { encoding: 'utf8' }).stdout
+    const help = spawnSync(process.execPath, [cli, '--help'], { encoding: 'utf8' }).stdout
     for (const name of opNames) expect(help).toContain(name)
   } finally { server.child.kill('SIGTERM'); await server.exited }
 }, 60_000)
@@ -267,7 +268,7 @@ test('every interface is projected from the one catalog: nothing is listed twice
 test('MCP follows the published protocol in both eras: per-request metadata and server/discover (2026-07-28), and the initialize handshake (2025-11-25 and earlier)', async () => {
   const { home, stubs } = await place('mcp-protocol')
   const server = await startServer(home, stubs)
-  const client = lineClient(spawn('bun', [cli, 'mcp'], { env: env(home, stubs), stdio: ['pipe', 'pipe', 'inherit'] }))
+  const client = lineClient(spawn(process.execPath, [cli, 'mcp'], { env: env(home, stubs), stdio: ['pipe', 'pipe', 'inherit'] }))
   const meta = (version = '2026-07-28') => ({ 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientInfo': { name: 'test', version: '0' }, 'io.modelcontextprotocol/clientCapabilities': {} })
   const rpc = (method: string, params?: Record<string, unknown>) => client.request({ jsonrpc: '2.0', method, ...(params ? { params } : {}) }) as Promise<{ jsonrpc: string; id: string; result?: Record<string, any>; error?: { code: number; message: string; data?: any } }>
   try {

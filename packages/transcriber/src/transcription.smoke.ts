@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { requireProcess } from "./process";
-import { combine, labelSpeaker, render, splitTracks, transcribe, whisperCpp } from "./transcription";
+import { requireProcess } from "./process.ts";
+import { combine, labelSpeaker, render, splitTracks, transcribe, whisperCpp } from "./transcription.ts";
 
 // Explicit opt-in: real local inference on public synthetic speech, never private recordings.
 const root = fileURLToPath(new URL("../runs/", import.meta.url));
@@ -14,7 +14,7 @@ const speech = join(work, "speech.aiff");
 const wav = join(work, "speech.wav");
 const recording = join(work, "tracks.mkv");
 await requireProcess(["say", "-v", "Samantha", "-o", speech,
-  "Hello Bruno. This is a recording for testing transcription. We are keeping the original timestamps."]);
+  "Hello Robin. This is a recording for testing transcription. We are keeping the original timestamps."]);
 await requireProcess(["ffmpeg", "-v", "error", "-n", "-i", speech, "-af", "adelay=12000:all=1", "-ar", "16000", "-ac", "1", wav]);
 await requireProcess(["ffmpeg", "-v", "error", "-n", "-i", wav, "-itsoffset", "2", "-i", wav,
   "-map", "0:a", "-map", "1:a", "-c:a", "pcm_s16le", "-metadata:s:a:0", "title=my mic",

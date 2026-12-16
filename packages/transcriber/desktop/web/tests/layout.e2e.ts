@@ -1,7 +1,7 @@
 // Layout is a property of pixels, so pixels are what is checked: every state of the window, at every size from the
 // smallest the app allows up to a wide one, including short windows. Nothing here names a breakpoint; the rules are
 // what a person would notice: nothing cut off sideways, nothing on top of something else, the main buttons always there.
-import { test, expect, row } from './support'
+import { test, expect, row } from './support.ts'
 import type { Page } from '@playwright/test'
 
 const widths = [300, 320, 360, 400, 430, 480, 560, 640, 700, 820, 1000, 1200]

@@ -1,14 +1,15 @@
 import { basename, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Config, SpeakerTrack } from './config'
-import type { TranscribeDeps } from './transcribe'
-import type { QueueItem, TrackName, TrackPreview } from './protocol'
+import type { Config, SpeakerTrack } from './config.ts'
+import type { TranscribeDeps } from './transcribe.ts'
+import type { QueueItem, TrackName, TrackPreview } from './protocol.ts'
 
 /** A queue item as it is written to disk: plus the speakers chosen in review, and names typed before listening copies were lost. */
 export type PersistedItem = QueueItem & { speakers?: SpeakerTrack[]; rememberedNames?: TrackName[] }
 
 export class QueueError extends Error {
-  constructor(readonly code: 'not-found' | 'not-cancellable' | 'not-removable' | 'not-advanceable' | 'not-retryable' | 'busy' | 'no-names' | 'invalid-names', message: string) { super(message) }
+  readonly code: 'not-found' | 'not-cancellable' | 'not-removable' | 'not-advanceable' | 'not-retryable' | 'busy' | 'no-names' | 'invalid-names'
+  constructor(code: 'not-found' | 'not-cancellable' | 'not-removable' | 'not-advanceable' | 'not-retryable' | 'busy' | 'no-names' | 'invalid-names', message: string) { super(message); this.code = code }
 }
 
 export type QueueDeps = {

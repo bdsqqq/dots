@@ -1,18 +1,21 @@
 // The server as a real process: durability across a kill, cancellation, idleness, security, many clients, lifecycle.
 // Synthetic recordings and stand-in recognition tools only; no model is ever loaded.
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { afterAll, beforeAll, expect, test } from 'vitest'
+import { existsSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
-import type { Invoke, QueueItem, StreamEvent } from './contract'
-import { httpInvoke, streamEvents } from './client'
-import { ensureServer, probe, stopServer } from './lifecycle'
-import { listDirectory, realRoots, resolveInside } from './roots'
-import { readServerFile } from './server'
-import { openStore, recover } from './store'
-import { createSupervisor } from './supervisor'
-import { alive, cli, descendants, env, groupOf, itemsOf, makeRecording, makeStubTools, startServer, stopStartedServers, testConfig, until } from './testing'
+import type { Invoke, QueueItem, StreamEvent } from './contract.ts'
+import { httpInvoke, streamEvents } from './client.ts'
+import { ensureServer, probe, stopServer } from './lifecycle.ts'
+import { listDirectory, realRoots, resolveInside } from './roots.ts'
+import { readServerFile } from './server.ts'
+import { openStore, recover } from './store.ts'
+import { createSupervisor } from './supervisor.ts'
+import { alive, cli, descendants, env, groupOf, itemsOf, makeRecording, makeStubTools, startServer, stopStartedServers, testConfig, until } from './testing.ts'
 
 let root: string
 beforeAll(async () => { root = await realpath(await mkdtemp(join(tmpdir(), 'transcriber-server-'))) })
@@ -63,7 +66,7 @@ test('killing the server mid-queue loses nothing: names and tracks survive, queu
   server.child.kill('SIGKILL'); await server.exited
   // its worker notices the closed pipe and takes ffmpeg/whisper down with it: no orphaned GPU work
   await until(() => [...workers, whisper].every(pid => !alive(pid)), 'the orphaned worker to stop')
-  expect(await Bun.file(join(dir, 'running.md')).exists()).toBe(false)
+  expect(existsSync(join(dir, 'running.md'))).toBe(false)
 
   // a new server, with recognition still held so the resumed file can be observed waiting
   server = await startServer(home, stubs)
@@ -77,7 +80,7 @@ test('killing the server mid-queue loses nothing: names and tracks survive, queu
   // typed names and split tracks are intact, and the listening copies are still playable
   expect(byName('reviewed.mkv').review!.names).toEqual([{ track: 0, name: '' }, { track: 1, name: 'Watts' }, { track: 2, name: 'Alan' }])
   expect(byName('reviewed.mkv').review!.tracks.map(t => t.path)).toEqual(split.review!.tracks.map(t => t.path))
-  expect(await Promise.all(byName('reviewed.mkv').review!.tracks.map(t => Bun.file(t.path).exists()))).toEqual([true, true, true])
+  expect(await Promise.all(byName('reviewed.mkv').review!.tracks.map(t => existsSync(t.path)))).toEqual([true, true, true])
   expect(byName('untouched.mkv')).toMatchObject({ status: 'staged', next: 'split' })
   // the approved file resumes by itself
   await until(async () => (await itemsOf(invoke)).find(i => i.name === 'waiting.mkv')!.status === 'processing', 'the queued file to resume')
@@ -91,7 +94,7 @@ test('killing the server mid-queue loses nothing: names and tracks survive, queu
   await ok(invoke, 'queue.retry', { itemId: byName('running.mkv').id })
   await ok(invoke, 'queue.advance', { itemId: reviewedId })
   await until(async () => (await itemsOf(invoke)).filter(i => i.status === 'saved').length === 3, 'retry and review to finish')
-  expect(await Bun.file(join(dir, 'running.md')).exists()).toBe(true)
+  expect(existsSync(join(dir, 'running.md'))).toBe(true)
   const text = await readFile(join(dir, 'reviewed.md'), 'utf8')
   expect(text).toContain('**Watts:**'); expect(text).toContain('**Alan:**'); expect(text).not.toContain('ana')
   expect((await readdir(dir)).filter(name => name.endsWith('.partial'))).toEqual([])
@@ -126,7 +129,7 @@ test('recovery rules: lost listening copies send a file back to split and keep i
   expect(interrupted.map(i => i.id)).toEqual(['running'])
 
   // remembered names are applied when the file is split again
-  const { createQueue } = await import('./queue')
+  const { createQueue } = await import('./queue.ts')
   const queue = createQueue({
     loadConfig: async () => testConfig(), transcribe: async () => ({ output: 'x' }), onChange: () => {}, initial: [by('lost')],
     split: async () => [0, 1, 2].map(index => ({ index, codec: 'aac', channels: 1, path: '/p/' + index, bytes: 1 })),
@@ -143,7 +146,7 @@ test('recovery rules: lost listening copies send a file back to split and keep i
   expect(store.initial.items).toEqual([])
   expect(store.notice).toContain('moved to')
   expect((await readdir(dir)).some(name => name.startsWith('state.corrupt-'))).toBe(true)
-  expect(await Bun.file(file).exists()).toBe(false)
+  expect(existsSync(file)).toBe(false)
   // writes are atomic and the last state always lands
   for (let revision = 1; revision <= 20; revision++) store.set({ revision, items: [] })
   await store.flush()
@@ -201,7 +204,7 @@ test('idle means idle: after work there is no worker, no ffmpeg, no whisper and 
   expect(during).toMatchObject({ children: 1, activeJob: recording, idleExitAt: null })
   const worker = descendants(server.pid)[0]!
   expect(groupOf(worker)).toContain(whisper)
-  await Bun.sleep(3500)
+  await sleep(3500)
   expect(alive(server.pid)).toBe(true)                      // busy for longer than the idle grace: still here
   await stubs.release('whisper')
   await until(async () => (await itemsOf(invoke))[0]!.status === 'saved', 'the transcript')
@@ -216,13 +219,13 @@ test('idle means idle: after work there is no worker, no ffmpeg, no whisper and 
   expect(commands).toEqual([])
   // and the server itself is asleep: no measurable CPU over a second
   const before = cpuSeconds(server.pid)
-  await Bun.sleep(1200)
+  await sleep(1200)
   expect(cpuSeconds(server.pid) - before).toBeLessThan(0.1)
 
   // nobody watching, nothing to do: it leaves, and gives up its address
   expect(await server.exited).toBe(0)
   expect(await readServerFile(home)).toBeUndefined()
-  expect(await Bun.file(join(home, 'server.lock')).exists()).toBe(false)
+  expect(existsSync(join(home, 'server.lock'))).toBe(false)
 
   // an open window keeps it alive past the grace period; closing it lets it go
   const second = await startServer(home, stubs, { idleExit: 2 })
@@ -230,7 +233,7 @@ test('idle means idle: after work there is no worker, no ffmpeg, no whisper and 
   const events = streamEvents(second.record, abort.signal)
   const first = await events.next()
   expect(first.value).toMatchObject({ type: 'snapshot', items: [{ status: 'saved' }], server: { clients: 1 } })
-  await Bun.sleep(3000)
+  await sleep(3000)
   expect(alive(second.pid)).toBe(true)
   // files waiting for review do not keep it alive either: they are on disk
   const other = join(dir, 'b.mkv'); makeRecording(other, 1)
@@ -318,9 +321,15 @@ test('the server answers only its own page: token, exact Host, own Origin, JSON 
     expect((await request('/api/events')).status).toBe(401)
     expect((await request('/api/ops')).status).toBe(401)
     // Host must be exactly 127.0.0.1:<port> (a rebinding page arrives with its own name)
+    // (node's fetch replaces a Host header with the URL's, so these go out as raw HTTP)
+    const raw = (path: string, method: string, headers: Record<string, string>, body?: string) => new Promise<number>((resolve, reject) => {
+      const outgoing = httpRequest({ host: '127.0.0.1', port, path, method, headers }, response => { response.resume(); resolve(response.statusCode!) })
+      outgoing.once('error', reject); outgoing.end(body)
+    })
+    expect(await raw('/', 'GET', { host: `127.0.0.1:${port}` })).toBe(200)   // the raw client can pass
     for (const host of ['localhost:' + port, 'evil.example:' + port, '127.0.0.1', '127.0.0.1:1', `127.0.0.1:${port}.evil.example`]) {
-      expect([host, (await request('/api/op/queue.list', { ...jsonPost, headers: { ...auth, 'content-type': 'application/json', host } })).status]).toEqual([host, 421])
-      expect((await request('/', { headers: { host } })).status).toBe(421)
+      expect([host, await raw('/api/op/queue.list', 'POST', { ...auth, 'content-type': 'application/json', host }, '{}')]).toEqual([host, 421])
+      expect([host, await raw('/', 'GET', { host })]).toEqual([host, 421])
     }
     // Origin: absent (a non-browser client), the server's own, or the one dev origin
     for (const [origin, status] of [[base, 200], ['http://127.0.0.1:5173', 200], ['http://localhost:' + port, 403], ['https://evil.example', 403], ['null', 403], [`http://127.0.0.1:${port}.evil.example`, 403]] as const) {
@@ -452,9 +461,9 @@ test('many windows see the same state: each gets a snapshot first, then the same
 test('whoever needs the server starts it, nobody owns it: concurrent starts yield one server, it outlives its starter, and stop refuses to lose a running file', async () => {
   const { dir, home, stubs } = await place('lifecycle')
   const recording = join(dir, 'a.mkv'); makeRecording(recording, 1)
-  const run = (...args: string[]) => spawnSync('bun', [cli, ...args], { env: env(home, stubs, { TRANSCRIBER_PORT: '0', TRANSCRIBER_IDLE_EXIT_SECONDS: '0' }), encoding: 'utf8' })
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { env: env(home, stubs, { TRANSCRIBER_PORT: '0', TRANSCRIBER_IDLE_EXIT_SECONDS: '0' }), encoding: 'utf8' })
   const start = () => new Promise<{ pid: number; port: number; token: string; started: boolean }>((resolve, reject) => {
-    const child = spawn('bun', [cli, 'start', '--json'], { env: env(home, stubs, { TRANSCRIBER_PORT: '0', TRANSCRIBER_IDLE_EXIT_SECONDS: '0' }), stdio: ['ignore', 'pipe', 'inherit'] })
+    const child = spawn(process.execPath, [cli, 'start', '--json'], { env: env(home, stubs, { TRANSCRIBER_PORT: '0', TRANSCRIBER_IDLE_EXIT_SECONDS: '0' }), stdio: ['ignore', 'pipe', 'inherit'] })
     let out = ''; child.stdout.on('data', chunk => { out += chunk })
     child.once('exit', code => code === 0 ? resolve(JSON.parse(out)) : reject(Error('start failed: ' + out)))
   })
@@ -559,7 +568,7 @@ test('the supervisor reports a worker\'s own failure, a worker that dies, and ki
   const [worker] = stubborn.pids() as [number]
   expect(groupOf(worker).sort()).toEqual([worker, grandchild].sort())
   stubborn.stop('transcribe')                                       // a different kind of job: untouched
-  await Bun.sleep(100); expect(alive(worker)).toBe(true)
+  await sleep(100); expect(alive(worker)).toBe(true)
   stubborn.stop(); stubborn.stop()
   await expect(running).rejects.toThrow('process failed')
   await until(() => !alive(grandchild) && groupOf(worker).length === 0, 'the group to be empty')

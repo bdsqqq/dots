@@ -5,15 +5,16 @@
  */
 import { access } from 'node:fs/promises'
 import { type } from 'arktype'
-import { contracts, isOpName, type Config, type EngineEvent, type Failure, type FailureKind, type Input, type Invoke, type OpName, type Output, type ServerStatus } from './contract'
-import { ConfigError, loadConfig, saveConfig } from './config'
-import { preflight } from './preflight'
-import { QueueError, type createQueue } from './queue'
-import { listDirectory, PathError, resolveInside } from './roots'
+import { contracts, isOpName, type Config, type EngineEvent, type Failure, type FailureKind, type Input, type Invoke, type OpName, type Output, type ServerStatus } from './contract.ts'
+import { ConfigError, loadConfig, saveConfig } from './config.ts'
+import { preflight } from './preflight.ts'
+import { QueueError, type createQueue } from './queue.ts'
+import { listDirectory, PathError, resolveInside } from './roots.ts'
 
 /** An expected failure raised by a handler. */
 export class OperationFailure extends Error {
-  constructor(readonly kind: FailureKind, readonly code: string, message: string) { super(message) }
+  readonly kind: FailureKind; readonly code: string
+  constructor(kind: FailureKind, code: string, message: string) { super(message); this.kind = kind; this.code = code }
 }
 
 /** Everything a handler may touch is listed here; nothing is read from argv, a request, or process globals. */

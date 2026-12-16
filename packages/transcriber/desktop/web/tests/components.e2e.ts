@@ -1,5 +1,5 @@
 // Components given their data: no provider, no server state, no request. The same views the app uses.
-import { test, expect, watchApi } from './support'
+import { test, expect, watchApi } from './support.ts'
 
 const calls = (page: import('@playwright/test').Page) => page.evaluate(() => (window as unknown as { calls?: unknown[] }).calls ?? [])
 
