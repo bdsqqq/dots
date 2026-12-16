@@ -17,9 +17,8 @@ diarization.
 - `complete.json` is written last. its presence means artifact validation
   finished, not that humans approved the transcript.
 
-Homebrew supplies whisper.cpp because the locked nixpkgs version trails the
-version used by the proven local workflow. `doctor` records and checks that
-mutable boundary.
+nixpkgs supplies whisper.cpp (Metal on darwin). `doctor` records and checks
+its version.
 
 ## bootstrap
 

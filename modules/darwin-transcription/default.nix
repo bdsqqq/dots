@@ -59,8 +59,8 @@ in
 
     whisperBinary = lib.mkOption {
       type = lib.types.str;
-      default = "${config.homebrew.prefix}/bin/whisper-cli";
-      description = "Homebrew whisper.cpp CLI with Metal and current VAD support";
+      default = "${pkgs.whisper-cpp}/bin/whisper-cli";
+      description = "whisper.cpp CLI (nixpkgs; Metal on darwin)";
     };
   };
 
@@ -71,10 +71,6 @@ in
         message = "my.darwinTranscription is supported only on Darwin";
       }
     ];
-
-    # nixpkgs currently trails the whisper.cpp version used by proven local
-    # runs. keep that mutable boundary explicit and verify it in `doctor`.
-    homebrew.brews = [ "whisper-cpp" ];
 
     home-manager.users.${cfg.user} = { lib, ... }: {
       home.packages = [

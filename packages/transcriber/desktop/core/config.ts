@@ -4,13 +4,13 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { type } from 'arktype'
 import { ConfigSchema, type Config, type SpeakerTrack } from './contract.ts'
+import { modelDirectory, models } from './models.ts'
 
 export { ConfigSchema }
 export type { Config, SpeakerTrack }
 
 export class ConfigError extends Error { readonly code = 'invalid-config' }
 
-const cache = join(homedir(), '.cache/whisper.cpp')
 export const defaultConfig: Config = {
   version: 1,
   mode: 'split',
@@ -18,13 +18,18 @@ export const defaultConfig: Config = {
   speakers: [{ track: 1, name: 'ana' }, { track: 2, name: 'bruno' }],
   language: 'pt',
   vocabulary: [],
-  model: join(cache, 'ggml-large-v3-turbo.bin'),
-  speechDetector: join(cache, 'ggml-silero-v6.2.0.bin'),
-  toolDirectories: ['/opt/homebrew/bin', '/usr/local/bin', join('/etc/profiles/per-user', process.env.USER ?? '', 'bin'), '/run/current-system/sw/bin', join(homedir(), '.nix-profile/bin')],
+  model: join(modelDirectory(), models[0]!.file),
+  speechDetector: join(modelDirectory(), models[1]!.file),
+  // Searched after PATH, for apps opened from Finder with a minimal PATH. Nix profiles come first so the
+  // nix-provided whisper.cpp wins over any leftover Homebrew copy.
+  toolDirectories: [join('/etc/profiles/per-user', process.env.USER ?? '', 'bin'), '/run/current-system/sw/bin', join(homedir(), '.nix-profile/bin'), '/opt/homebrew/bin', '/usr/local/bin'],
 }
 
 /** Where the server keeps its settings, queue, listening copies and its address. */
-export const dataDirectory = () => process.env.TRANSCRIBER_HOME ?? join(homedir(), 'Library/Application Support/Transcriber')
+export const dataDirectory = () => process.env.TRANSCRIBER_HOME
+  ?? (process.platform === 'darwin'
+    ? join(homedir(), 'Library/Application Support/Transcriber')
+    : join(process.env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'transcriber'))
 export const configPath = () => process.env.TRANSCRIBER_CONFIG ?? join(dataDirectory(), 'config.json')
 
 /** Validate untrusted JSON (UI saves, hand edits). Every exposed entry path calls this. */

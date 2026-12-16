@@ -9,7 +9,7 @@ export class PathError extends Error {
 }
 
 /** Used when the settings name no folders: the home folder, and external drives. */
-export const defaultRoots = () => [homedir(), '/Volumes']
+export const defaultRoots = () => process.platform === 'darwin' ? [homedir(), '/Volumes'] : [homedir(), '/media', '/mnt', '/run/media']
 
 /** Roots as the disk really has them (symlinks resolved). A root that does not exist allows nothing. */
 export async function realRoots(roots: readonly string[]): Promise<string[]> {

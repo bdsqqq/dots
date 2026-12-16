@@ -48,6 +48,7 @@ in
     ../../modules/tmux
     ../../modules/agents
     ../../modules/gog
+    ../../modules/transcription
     ../../modules/wacli
     ../../modules/goplaces
     ../../modules/annas-archive
@@ -90,6 +91,7 @@ in
   users.users.bdsqqq.home = "/Users/bdsqqq";
   system.primaryUser = "bdsqqq";
   my.primaryUser = "bdsqqq";
+  my.transcription.enable = true;
   # the name in .sops.yaml of the key this machine decrypts with: it holds the owner's ssh key.
   my.secrets.recipient = "user_bdsqqq";
   my.cliProxyApi = {

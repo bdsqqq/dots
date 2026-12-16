@@ -8,6 +8,8 @@ import { call, catalog, contracts, isOpName, type FailureKind, type Invoke, type
 import { httpInvoke, resilientInvoke, streamEvents } from './client.ts'
 import { createEngine, serve } from './engine.ts'
 import { ensureServer, probe, stopServer } from './lifecycle.ts'
+import { configPath } from './config.ts'
+import { fetchModels, verify } from './models.ts'
 import { mcp } from './mcp.ts'
 import { AlreadyRunning, defaultIdleExitSeconds, defaultPort, logFile, readServerFile, runServer } from './server.ts'
 import { work } from './work.ts'
@@ -22,6 +24,8 @@ function usage() {
   transcriber run <file>...        transcribe now, in the background server; prints each transcript's path
   transcriber check                verify tools and model files (runs no model)
   transcriber config               print the configuration path and contents
+  transcriber models verify        check the pinned model files' hashes
+  transcriber models fetch         download missing pinned model files (about 1.6 GB), verifying each
 
   transcriber start [--json]       make sure the server is running; print where it is
   transcriber stop [--force]       stop the server (the queue is kept); --force also stops a running file
@@ -38,7 +42,7 @@ operations (* changes state, ! discards work):
 ${ops}
 
 the server starts when first needed and exits after ${defaultIdleExitSeconds / 60} minutes with nothing to do and no window open.
-configuration: ~/Library/Application Support/Transcriber/config.json (override with TRANSCRIBER_CONFIG)`
+configuration: ${configPath()} (override with TRANSCRIBER_CONFIG)`
 }
 
 const { positionals, values } = parseArgs({
@@ -113,7 +117,7 @@ else if (command === 'open') await guarded(async () => {
   // The token rides in the fragment, which is never sent to a server or written to its log.
   const url = `http://127.0.0.1:${server.port}/#token=${server.token}`
   if (values.print) console.log(url)
-  else spawn('/usr/bin/open', [url], { stdio: 'ignore', detached: true }).unref()
+  else spawn(process.platform === 'darwin' ? '/usr/bin/open' : 'xdg-open', [url], { stdio: 'ignore', detached: true }).on('error', () => console.log(url)).unref()
 })
 else if (command === 'mcp') await mcp(remote())
 else if (command === 'ops') {
@@ -127,6 +131,11 @@ else if (command === 'check') await guarded(async () => {
   process.exitCode = result.value.every(c => c.ok) ? 0 : 1
 })
 else if (command === 'config') await guarded(async () => finish(await call(local(), 'config.get', {})))
+else if (command === 'models' && (rest[0] === 'verify' || rest[0] === 'fetch')) await guarded(async () => {
+  const states = rest[0] === 'fetch' ? await fetchModels({ log: line => console.error(line) }) : await verify()
+  for (const s of states) console.log(`${s.state === 'ok' ? 'ok      ' : s.state.toUpperCase().padEnd(8)}  ${s.name}  ${s.path}`)
+  process.exitCode = states.every(s => s.state === 'ok') ? 0 : 1
+})
 else if (command === 'run' && rest.length) await guarded(async () => {
   // A terminal run is explicit: no review step. The work happens in the server, so it survives this terminal.
   const server = await ensureServer()
