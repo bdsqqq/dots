@@ -17,6 +17,8 @@
           allowBuiltinFetchGit = true;
         };
         env = old.env // { NIRI_BUILD_COMMIT = src.shortRev; };
+        # `niri --version` prints "26.04 (<rev>)", not the nix version.
+        preVersionCheck = ''version="26.04 (${src.shortRev})"'';
       })
     else pkgs.niri;
   programs.dconf.enable = true;
