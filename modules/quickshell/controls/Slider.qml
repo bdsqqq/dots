@@ -163,7 +163,8 @@ Item {
             height: root.thumbRestSize
             radius: width / 2
             color: "white"
-            border.width: Design.Theme.t.isLight ? 1 : 0
+            // ringed whenever the ink is dark (light mode, or glass flipped dark).
+            border.width: root.ink.fg.hslLightness < 0.5 ? 1 : 0
             border.color: root.ink.thumbRing
 
             Behavior on width { NumberAnimation { duration: Design.Theme.t.durationFast } }

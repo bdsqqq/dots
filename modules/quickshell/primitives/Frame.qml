@@ -28,8 +28,11 @@
 // @prop fill, stroke - solid and highlight: fill and border colours; default
 //   to the card colour (or the mode's hover) and the mode's border. set them
 //   for state colours or on glass
-// @prop ink - read-only colours for content: glass's dark set on glass,
-//   the mode's otherwise. pass it to labels, symbols and controls.
+// @prop ink - read-only colours for content: glass's light set on glass,
+//   the mode's otherwise. clear glass over a backdrop flips to the dark set
+//   when what's under it is bright (vibrant ink, VibrantInk.qml). pass it to
+//   labels, symbols and controls.
+// @prop inkTone - read-only "light" | "dark": the set `ink` resolved to
 // @prop metrics - read-only {topLeft, topRight, bottomRight, bottomLeft,
 //   padding, border}; pass it as the next frame's `outer`.
 
@@ -71,7 +74,10 @@ Item {
     property color stroke: Design.Theme.t.border
 
     readonly property bool glass: material === "glass"
-    readonly property var ink: glass ? Design.Theme.t.glassInk : Design.Theme.t.ink
+    readonly property bool vibrant: glass && tint === "clear" && backdrop !== null
+    readonly property string inkTone: vibrant && vibrantInk.item ? vibrantInk.item.tone : "light"
+    readonly property var ink: !glass ? Design.Theme.t.ink
+        : inkTone === "dark" ? Design.Theme.t.glassInkDark : Design.Theme.t.glassInk
     readonly property real inset: padding + border
     readonly property var metrics: Logic.resolveFrame({
         radius: radius,
@@ -118,6 +124,18 @@ Item {
             backdrop: root.backdrop
             tint: root.tint
             spec: Design.Theme.t.liquidGlass
+        }
+    }
+
+    // vibrant ink: samples the backdrop under the face once per placement.
+    Loader {
+        id: vibrantInk
+        active: root.vibrant
+        sourceComponent: VibrantInk {
+            target: root
+            backdrop: root.backdrop
+            veil: Design.Theme.t.liquidGlass.clearVeil
+            lift: Design.Theme.t.liquidGlass.clearLift
         }
     }
 

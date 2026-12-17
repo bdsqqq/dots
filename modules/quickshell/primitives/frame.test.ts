@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { bevelWidth, blendBevel, finishGlass, maxShapes, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, veilAt, type PackedShapes, type Quad } from "./glass.ts";
+import { bevelWidth, blendBevel, faceLuminance, finishGlass, inkFlip, maxShapes, pickInkTone, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, veilAt, type PackedShapes, type Quad } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -332,7 +332,7 @@ test("expanding the control center grows a card without changing the slot count"
   assert.equal(open.count, maxShapes);
 });
 
-const tintSpec = { stainedVeil: 0.94, clearLift: 0.03, insetLift: 0.1 };
+const tintSpec = { stainedVeil: 0.94, clearVeil: 0.22, clearLift: 0.03, insetLift: 0.1 };
 const rimSpec: Quad = [0.4, 0.42, 0.1, 0.88];
 
 test("merge 0 is the plain minimum: an 8px card gap stays open, +4 midway, not −2", () => {
@@ -371,7 +371,7 @@ test("a stained bevel stays black over white while it still refracts", () => {
 test("clear glass lifts toward white and keeps a white rim, strongest top-left and bottom", () => {
   assert.ok(Math.abs(finishGlass(0, 0, 0.03, true) - 0.03) < 1e-12);
   assert.equal(finishGlass(1, 0, 0.03, true), 1);
-  assert.equal(resolveTint("clear", [0, 0, 10, 10], tintSpec).veil[0], 0);
+  assert.equal(resolveTint("clear", [0, 0, 10, 10], tintSpec).veil[0], 0.22, "clear keeps a faint veil");
   const at = (nx: number, ny: number, v = 0) => rimAlpha(nx, ny, 0, v, rimSpec);
   assert.ok(Math.abs(at(-Math.SQRT1_2, -Math.SQRT1_2) - 0.4) < 1e-9, "top-left");
   assert.ok(Math.abs(at(0, 1) - 0.42) < 1e-9, "bottom");
@@ -401,4 +401,29 @@ test("a fade projects onto its segment, clamps, opens late and handles reversed 
   // degenerate: coincident endpoints keep the start value.
   assert.equal(v(500, 500, [5, 5, 5, 5]), 0.99);
   assert.equal(resolveTint({ from: [0, 0], to: [1, 1], startVeil: 0.5, endVeil: 0.2 }, [0, 0, 10, 10], tintSpec).veil[1], 0.2);
+});
+
+/** n pixels of one sRGB colour as RGBA bytes. */
+function flat(r: number, g: number, b: number, n = 16): number[] {
+  return Array.from({ length: n }, () => [r, g, b, 255]).flat();
+}
+
+test("vibrant ink: white and black text tie at inkFlip, and clear glass picks the one that wins", () => {
+  // the tie: both contrasts equal at Y = inkFlip.
+  assert.ok(Math.abs(1.05 / (inkFlip + 0.05) - (inkFlip + 0.05) / 0.05) < 1e-9);
+  const ink = (rgba: number[]) => pickInkTone(faceLuminance(rgba, tintSpec.clearVeil, tintSpec.clearLift));
+  assert.equal(ink(flat(255, 255, 255)), "dark", "pure white");
+  assert.equal(ink(flat(240, 240, 235)), "dark", "paper");
+  assert.equal(ink(flat(0, 0, 0)), "light", "black");
+  assert.equal(ink(flat(40, 80, 50)), "light", "a mid-dark green wallpaper");
+  assert.equal(ink(flat(220, 30, 30)), "light", "saturated red reads white");
+  assert.equal(ink(flat(20, 40, 200)), "light", "saturated blue reads white");
+  // red/blue stripes average dark enough for white.
+  assert.equal(ink([...flat(220, 30, 30, 8), ...flat(20, 40, 200, 8)]), "light", "stripes");
+  // white with a little dark text on it is still white.
+  assert.equal(ink([...flat(255, 255, 255, 14), ...flat(0, 0, 0, 2)]), "dark", "a page of text");
+  // the veil moves the flip: an unveiled light grey goes dark sooner than veiled.
+  const grey = flat(200, 200, 200);
+  assert.ok(faceLuminance(grey, 0, 0.03) > faceLuminance(grey, tintSpec.clearVeil, 0.03));
+  assert.equal(faceLuminance([], 0.22, 0.03), 0, "no pixels: black, light ink");
 });
