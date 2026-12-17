@@ -6,12 +6,30 @@
 // fade across the whole stack, arcs included. the attached top and right are
 // grown off the window, so only the exposed outline carries bevel and rim.
 //
+// while the control center owns the right (shell.qml, primitives/surfaces.ts)
+// the stack floats top left instead: a clear card, 16 below the bar and from
+// the side, all corners round, no arcs, no bar contact. while the launcher
+// owns focus, or the left slot can't fit, notices park: unmapped, no mask or
+// span, expiry paused, the server and the sender-close path still live. the
+// shell parks the stack while it moves between slots, so each slot maps on
+// its own fresh capture.
+//
 // the window maps with its first notification and unmaps after the last one
 // has left; a snapshot is taken on each map (primitives/GlassBackdrop.qml),
 // so a burst shares one frozen frame and the stack can change height over it.
 //
-// @prop topInset - the bar's height while it shows, else 0: the stack hangs
-//   from it, and the bar carries black through `contactSpan` (shell.qml)
+// the window keeps clear of exclusive zones (the bar while it reserves, and
+// any other top panel that displaces it), so it starts at the bar's actual
+// bottom; it spans the output's height below them, so its top on the output
+// is screen.height - height (assumes no bottom zones).
+//
+// @prop topInset - the bar's height while it shows without reserving space
+//   (over fullscreen), else 0: the stack hangs from the bar either way, and
+//   the bar carries black through `contactSpan` (shell.qml)
+// @prop mode - "right" (hanging), "left" (floating) or "parked"; change it
+//   only through "parked", never between two mapped slots
+// @prop reserve - another surface's bounds on the output (the volume OSD with
+//   its shadow) or null: the stack stops short of it where they share columns
 // @prop contactSpan - read-only: the stack's width at its top edge, arcs
 //   included, while its glass shows; 0 otherwise
 
@@ -28,10 +46,19 @@ PanelWindow {
 
     required screen
     property real topInset: 0
+    property string mode: "right"
+    property var reserve: null
+    readonly property bool floating: mode === "left"
+    readonly property bool parked: mode === "parked"
     property int popupWidth: 320
+    // the floating card: 16 clear of the bar and the side, all corners round.
+    readonly property int floatGap: Design.Theme.t.space4
+    readonly property int floatRadius: Design.Theme.t.cardRadius
     property int cornerRadius: 8
     property int wmGap: 8
 
+    // rows slide in from and out to the screen edge they sit against.
+    readonly property real slideFrom: floating ? -popupWidth : popupWidth
     property int enterDuration: 200
     property int exitDuration: 150
 
@@ -39,41 +66,63 @@ PanelWindow {
     readonly property real spill: spec.spill
     // the attached top and right reach this far past the window, like the bar.
     readonly property real overscan: spec.spill
-    property int maxHeight: screen.height - topInset - wmGap - cornerRadius - spill
+    // the window's top on the output: below every exclusive zone, plus topInset.
+    readonly property real originY: screen.height - height
+    // the stack's top-left on the output and how far down it may grow.
+    readonly property real stackX: floating ? floatGap : screen.width - popupWidth
+    readonly property real stackTop: originY + (floating ? floatGap : 0)
+    readonly property real stackLimit: floating ? screen.height - floatGap - spill : screen.height - wmGap - cornerRadius - spill
+    // a reserve present when the window mapped stays honoured until it remaps:
+    // the capture froze it there (primitives/surfaces.ts stackReserve).
+    property var reserveAtMap: null
+    onVisibleChanged: reserveAtMap = visible ? reserve : null
+    readonly property var effectiveReserve: Logic.stackReserve(reserve, reserveAtMap)
+    property int maxHeight: Logic.stackMaxHeight(stackX, stackTop, popupWidth, stackLimit, effectiveReserve, wmGap)
 
     property list<QtObject> notifications: []
     readonly property int notificationCount: notifications.length
     readonly property bool hasNotifications: notificationCount > 0
     // mapped from the first arrival until the last exit has played out.
     property bool lingering: false
-    readonly property bool shown: hasNotifications || lingering
-    onHasNotificationsChanged: {
-        if (hasNotifications) linger.stop()
-        else { lingering = true; linger.restart() }
+    // primitives/surfaces.ts lingerStep: an arrival or parking ends the
+    // linger, or a parked stack emptied by its sender remaps empty on release.
+    function stepLinger(event: string): void {
+        const next = Logic.lingerStep(lingering, event, parked)
+        lingering = next.lingering
+        if (next.timer === "start") linger.restart()
+        else linger.stop()
     }
+    onHasNotificationsChanged: stepLinger(hasNotifications ? "arrive" : "empty")
+    onParkedChanged: if (parked) stepLinger("park")
     Timer {
         id: linger
         interval: popup.exitDuration + 100
-        onTriggered: popup.lingering = false
+        onTriggered: popup.stepLinger("elapsed")
     }
 
     readonly property real bodyHeight: surface.height
-    readonly property real contactSpan: snapshot.revealed && bodyHeight >= 1 ? popupWidth + cornerRadius : 0
+    readonly property real contactSpan: !floating && snapshot.revealed && bodyHeight >= 1 ? popupWidth + cornerRadius : 0
 
+    // hanging: anchored top right under the bar. floating: anchored top left
+    // at the output's corner, the card placed inside with room for its shadow.
+    // only ever changes while unmapped (see mode).
     anchors {
         top: true
-        right: true
+        bottom: true
+        right: !floating
+        left: floating
     }
-    // hangs from the bar's actual height whether or not it reserves space
-    // (over fullscreen it floats; see Bar.qml).
-    exclusionMode: ExclusionMode.Ignore
+    // below exclusive zones (exclusiveZone 0: respect, reserve nothing), so
+    // it follows the bar wherever it is placed; over fullscreen the bar
+    // floats instead (Bar.qml), hence topInset.
     margins.top: topInset
 
-    // room for the shadow left of and below the glass.
-    implicitWidth: spill + cornerRadius + popupWidth
-    implicitHeight: Math.max(1, Math.min(surface.height, maxHeight) + cornerRadius + spill)
+    // room for the shadow left of and below the glass (both sides floating).
+    // full height below the zones; the mask limits input to the stack.
+    implicitWidth: floating ? floatGap + popupWidth + spill : spill + cornerRadius + popupWidth
+    implicitHeight: screen.height
 
-    visible: shown
+    visible: Logic.noticeMapped(notificationCount, lingering, parked)
     color: "transparent"
 
     WlrLayershell.layer: WlrLayer.Overlay
@@ -83,8 +132,11 @@ PanelWindow {
 
     mask: Region {
         item: snapshot.revealed && popup.hasNotifications ? surface : emptyMask
-        // clicks outside the stack's rounded bottom-left corner pass through.
-        bottomLeftRadius: popup.cornerRadius
+        // clicks outside the stack's rounded corners pass through.
+        bottomLeftRadius: popup.floating ? popup.floatRadius : popup.cornerRadius
+        topLeftRadius: popup.floating ? popup.floatRadius : 0
+        topRightRadius: popup.floating ? popup.floatRadius : 0
+        bottomRightRadius: popup.floating ? popup.floatRadius : 0
     }
 
     Item {
@@ -97,7 +149,8 @@ PanelWindow {
         id: snapshot
         screen: popup.screen
         mapped: popup.visible
-        outputOrigin: Qt.point(popup.screen.width - popup.width, popup.topInset)
+        // moves with the anchors, so the capture and the mask agree.
+        outputOrigin: Qt.point(popup.floating ? 0 : popup.screen.width - popup.width, popup.originY)
     }
 
     component NotifWrapper: QtObject {
@@ -171,7 +224,7 @@ PanelWindow {
             y: -popup.overscan - popup.spill
             width: popup.cornerRadius + popup.popupWidth + popup.overscan + popup.spill * 2
             height: popup.overscan + surface.height + popup.cornerRadius + popup.spill * 2
-            visible: surface.height >= 1
+            visible: !popup.floating && surface.height >= 1
             spec: popup.spec
             backdrop: snapshot.texture
             shapes: Logic.hangingStack(popup.popupWidth, surface.height, popup.cornerRadius, popup.overscan)
@@ -187,12 +240,27 @@ PanelWindow {
             })
         }
 
+        // floating: one clear card, no contact, no arcs.
+        Primitives.LiquidGlass {
+            x: surface.x - popup.spill
+            y: surface.y - popup.spill
+            width: surface.width + popup.spill * 2
+            height: surface.height + popup.spill * 2
+            visible: popup.floating && surface.height >= 1
+            spec: popup.spec
+            backdrop: snapshot.texture
+            metrics: ({ topLeft: popup.floatRadius, topRight: popup.floatRadius, bottomRight: popup.floatRadius, bottomLeft: popup.floatRadius, padding: 0, border: 0 })
+            tint: "clear"
+        }
+
         Item {
             id: surface
-            x: popup.spill + popup.cornerRadius
-            y: 0
+            x: popup.floating ? popup.stackX : popup.spill + popup.cornerRadius
+            y: popup.floating ? popup.floatGap : 0
             width: popupWidth
-            height: notificationList.contentHeight > 0 ? Math.min(notificationList.contentHeight - popup.cornerRadius, popup.maxHeight - popup.cornerRadius) : 0
+            // hanging, the last row's bottom padding runs into the arc below.
+            readonly property real tuck: popup.floating ? 0 : popup.cornerRadius
+            height: notificationList.contentHeight > 0 ? Math.min(notificationList.contentHeight - tuck, popup.maxHeight - tuck) : 0
             clip: true
 
             Behavior on height {
@@ -240,7 +308,7 @@ PanelWindow {
                             NumberAnimation {
                                 target: delegateWrapper
                                 property: "x"
-                                to: popup.popupWidth
+                                to: popup.slideFrom
                                 duration: popup.exitDuration
                                 easing.type: Easing.OutQuint
                             }
@@ -267,6 +335,7 @@ PanelWindow {
                         notification: delegateWrapper.modelData.notification
                         width: parent.width
                         isLast: delegateWrapper.index === popup.notificationCount - 1
+                        paused: popup.parked
 
                         onDismissed: delegateWrapper.modelData.remove()
                         onExpired: delegateWrapper.modelData.remove()
@@ -284,7 +353,7 @@ PanelWindow {
                         }
                         NumberAnimation {
                             property: "x"
-                            from: popup.popupWidth
+                            from: popup.slideFrom
                             to: 0
                             duration: popup.enterDuration
                             easing.type: Easing.OutQuint

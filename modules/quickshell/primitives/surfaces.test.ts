@@ -1,0 +1,189 @@
+/**
+ * surface ownership (surfaces.ts): every arrival order DESIGN.md slice A names.
+ *
+ *   node --experimental-strip-types --test modules/quickshell/primitives/surfaces.test.ts
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  expiryLeft, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, stackMaxHeight,
+  type Occupancy, type Owner, type Surfaces,
+} from "./surfaces.ts";
+
+const empty: Occupancy = { noticesMapped: false, osdMapped: false };
+const notices: Occupancy = { noticesMapped: true, osdMapped: false };
+const osd: Occupancy = { noticesMapped: false, osdMapped: true };
+
+function open(s: Surfaces, which: "launcher" | "controls", occ = empty): Surfaces { return requestOwner(s, which, true, occ); }
+function close(s: Surfaces, which: "launcher" | "controls", occ = empty): Surfaces { return requestOwner(s, which, false, occ); }
+function at(owner: Owner, slot: Surfaces["slot"]): Surfaces { return { wanted: owner, granted: owner, slot, moving: false, settling: false }; }
+
+test("controls with nothing on screen map at once; notices then float left", () => {
+  assert.deepEqual(open(initialSurfaces, "controls"), at("controls", "left"));
+  assert.equal(noticeMode(open(initialSurfaces, "controls"), true), "left");
+});
+
+test("controls over a hanging stack: notices leave first, controls capture after the settle", () => {
+  const s = open(initialSurfaces, "controls", notices);
+  assert.equal(s.granted, "none", "controls hold off: the stack is still on the right");
+  assert.ok(s.settling && s.moving);
+  assert.equal(s.slot, "right");
+  assert.deepEqual(settle(s), at("controls", "left"));
+});
+
+test("closing controls brings notices back to the right after they leave the left", () => {
+  const s = close(at("controls", "left"), "controls", notices);
+  assert.ok(s.settling && s.moving);
+  assert.equal(s.granted, "none");
+  assert.deepEqual(settle(s), at("none", "right"));
+});
+
+test("closing controls with no notices still waits for its window, then restores the right slot", () => {
+  const s = close(at("controls", "left"), "controls");
+  assert.ok(s.settling);
+  assert.equal(osdAction(s), "defer");
+  assert.deepEqual(settle(s), at("none", "right"));
+});
+
+test("launcher and controls: latest open wins, the old owner unmaps before the new one captures", () => {
+  const a = open(at("controls", "left"), "launcher", notices);
+  assert.equal(a.granted, "none");
+  assert.equal(a.wanted, "launcher");
+  assert.deepEqual(settle(a), at("launcher", "parked"));
+  const b = open(at("launcher", "parked"), "controls");
+  assert.equal(b.granted, "none", "the launcher's window is still up");
+  assert.deepEqual(settle(b), at("controls", "left"));
+});
+
+test("closing the owner that already lost changes nothing", () => {
+  const s = at("launcher", "parked");
+  assert.equal(close(s, "controls"), s);
+});
+
+test("rapid toggles while settling grant only the latest request", () => {
+  let s = open(initialSurfaces, "controls", notices);
+  s = open(s, "launcher", empty);
+  s = close(s, "launcher", empty);
+  s = open(s, "controls", empty);
+  assert.ok(s.settling);
+  assert.deepEqual(settle(s), at("controls", "left"));
+});
+
+test("launcher parks notices; release resumes them on the right", () => {
+  const s = open(initialSurfaces, "launcher", notices);
+  assert.ok(s.settling && s.moving);
+  const held = settle(s);
+  assert.equal(noticeMode(held, true), "parked");
+  const back = close(held, "launcher");
+  assert.equal(back.granted, "none");
+  assert.ok(back.settling, "the launcher leaves before notices capture");
+  assert.deepEqual(settle(back), at("none", "right"));
+});
+
+test("a notice arriving while parked stays parked; arriving under controls maps left", () => {
+  assert.equal(noticeMode(at("launcher", "parked"), true), "parked");
+  assert.equal(noticeMode(at("controls", "left"), true), "left");
+});
+
+test("narrow outputs park notices instead of overlapping the controls", () => {
+  assert.equal(noticeMode(at("controls", "left"), false), "parked");
+  assert.equal(noticeMode(at("none", "right"), false), "right");
+});
+
+test("osd: shows alone, dropped under an owner, deferred while surfaces settle", () => {
+  assert.equal(osdAction(initialSurfaces), "show");
+  assert.equal(osdAction(at("controls", "left")), "drop");
+  assert.equal(osdAction(at("launcher", "parked")), "drop");
+  assert.equal(osdAction(open(at("controls", "left"), "launcher")), "drop");
+  assert.equal(osdAction(close(at("controls", "left"), "controls", notices)), "defer");
+});
+
+test("launcher opening over a visible osd settles first, and the osd is not replayed", () => {
+  const s = open(initialSurfaces, "launcher", osd);
+  assert.equal(s.granted, "none");
+  assert.ok(s.settling);
+  assert.equal(osdAction(s), "drop");
+  const done = settle(s);
+  assert.equal(done.granted, "launcher");
+  assert.equal(osdAction(close(done, "launcher")), "defer");
+});
+
+test("settle is a no-op when nothing is moving", () => {
+  assert.equal(settle(initialSurfaces), initialSurfaces);
+  const s = at("controls", "left");
+  assert.equal(plan(s, "controls", notices), s);
+});
+
+test("osd sits bottom centre, its shadow 24 above the edge", () => {
+  const r = osdRect({ width: 1280, height: 800 }, { width: 300, height: 80 }, 18);
+  assert.deepEqual(r, { x: 490, y: 800 - 24 - 18 - 80, width: 300, height: 80 });
+  const reserved = inflate(r, 18);
+  assert.equal(reserved.y + reserved.height, 800 - 24);
+});
+
+test("notices coexist with the osd only while disjoint", () => {
+  const r = inflate(osdRect({ width: 1280, height: 800 }, { width: 300, height: 80 }, 18), 18);
+  // right-hand stack at x 942..1280 doesn't share columns with the pill at 472..808.
+  assert.equal(stackMaxHeight(942, 32, 338, 760, r), 728);
+  assert.ok(!intersects({ x: 942, y: 32, width: 338, height: 728 }, r));
+  // a column over the pill stops 8 above its shadow.
+  assert.equal(stackMaxHeight(500, 32, 338, 760, r), r.y - 8 - 32);
+  assert.ok(!intersects({ x: 500, y: 32, width: 338, height: r.y - 8 - 32 }, r));
+  assert.equal(stackMaxHeight(0, 900, 10, 760, null), 0);
+});
+
+test("left slot fit: 16 from the edge and from the panel", () => {
+  assert.ok(fitsLeft(1280, 452, 320));
+  assert.ok(fitsLeft(352 + 452, 452, 320));
+  assert.ok(!fitsLeft(351 + 452, 452, 320));
+  assert.ok(!fitsLeft(600, 600, 320));
+});
+
+test("touching rects are disjoint", () => {
+  assert.ok(!intersects({ x: 0, y: 0, width: 10, height: 10 }, { x: 10, y: 0, width: 10, height: 10 }));
+  assert.ok(intersects({ x: 0, y: 0, width: 10, height: 10 }, { x: 9, y: 9, width: 10, height: 10 }));
+});
+
+test("an arrival during the linger, parked, then closed by its sender leaves nothing mapped", () => {
+  // the last row leaves: the window lingers for its exit.
+  let l = lingerStep(false, "empty", false);
+  assert.deepEqual(l, { lingering: true, timer: "start" });
+  // a new notice arrives mid-linger: the linger ends with the timer.
+  l = lingerStep(l.lingering, "arrive", false);
+  assert.deepEqual(l, { lingering: false, timer: "stop" });
+  // the launcher opens: parked.
+  l = lingerStep(l.lingering, "park", true);
+  assert.equal(noticeMapped(1, l.lingering, true), false);
+  // the sender closes it while parked: nothing to play out.
+  l = lingerStep(l.lingering, "empty", true);
+  assert.equal(l.lingering, false);
+  // the launcher closes: release must not remap an empty window.
+  assert.equal(noticeMapped(0, l.lingering, false), false);
+});
+
+test("parking mid-linger ends it; the elapsed timer ends it too", () => {
+  assert.equal(lingerStep(true, "park", true).lingering, false);
+  assert.equal(lingerStep(true, "elapsed", false).lingering, false);
+  assert.equal(noticeMapped(0, true, false), true, "an exit still playing keeps the window");
+});
+
+test("a stack mapped over the osd keeps that reservation after the osd leaves", () => {
+  const pill = { x: 0, y: 600, width: 300, height: 100 };
+  assert.equal(stackReserve(null, pill), pill);
+  assert.equal(stackReserve(pill, null), pill);
+  assert.equal(stackReserve(null, null), null);
+  // the stack stops above the stale pill, as it did while it showed.
+  assert.equal(stackMaxHeight(16, 48, 320, 760, stackReserve(null, pill)), 600 - 8 - 48);
+});
+
+test("parking pauses expiry; handoffs never extend a notice", () => {
+  // 5s notice, runs 2s, parks; resumes with 3s left.
+  let left = expiryLeft(5000, 1000, 3000);
+  assert.equal(left, 3000);
+  // ten park/resume handoffs of 100ms each: 1000ms spent, not reset.
+  let now = 10_000;
+  for (let i = 0; i < 10; i++) { left = expiryLeft(left, now, now + 100); now += 5000; }
+  assert.equal(left, 2000);
+  assert.equal(expiryLeft(100, 0, 500), 0);
+  assert.equal(expiryLeft(100, 500, 0), 100, "a clock running backwards spends nothing");
+});
