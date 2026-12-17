@@ -31,6 +31,10 @@ Item {
     readonly property bool resolved: settled
     property string probed: "light"
     property bool settled: false
+    // bumps with every backdrop: a new snapshot at the same spot is a new reading.
+    property int generation: 0
+    property int retries: 0
+    readonly property int maxRetries: 6
 
     readonly property int grid: 8
     // where the target sits on the backdrop; placementKey reads every
@@ -42,20 +46,21 @@ Item {
         return Qt.rect(p.x, p.y, target.width, target.height)
     }
     // what a grab was taken for; a callback for anything else is stale.
-    readonly property string identity: placement + "|" + veil + "|" + lift
+    readonly property string identity: generation + "|" + placement + "|" + veil + "|" + lift
     // a grab fails while the window isn't exposed; retry when it is.
     readonly property bool exposed: Window.window !== null && Window.window.visible
 
     visible: false
-    onIdentityChanged: settle.restart()
+    onIdentityChanged: { retries = 0; settle.restart() }
     // a new snapshot is a new showing: unresolved until it's read.
     onBackdropChanged: {
-        if (!backdrop) probed = "light"
+        probed = "light"
+        generation++
         settled = false
         timeout.restart()
         settle.restart()
     }
-    onExposedChanged: if (exposed) settle.restart()
+    onExposedChanged: if (exposed) { retries = 0; settle.restart() }
     Component.onCompleted: { settle.restart(); timeout.start() }
 
     // coalesce the layout's first few passes into one grab.
@@ -86,7 +91,7 @@ Item {
             if (taken !== root.identity || !root.backdrop) return
             reader.take(result.url)
         }, Qt.size(grid, grid))
-        if (!ok && exposed) retry.restart()
+        if (!ok && exposed && retries < maxRetries) { retries++; retry.restart() }
     }
 
     ShaderEffectSource {

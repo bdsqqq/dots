@@ -56,8 +56,14 @@ Text {
 
     // only animate what's on screen: a frame resolving its ink while hidden
     // (Frame.inkReady) shows its final colours, not a fade through the others.
+    // a light↔dark flip (vibrant ink) snaps: fading through mid-grey would be
+    // unreadable on every backdrop.
     Behavior on color {
+        id: fade
         enabled: root.visible
-        ColorAnimation { duration: Design.Theme.t.durationFast }
+        ColorAnimation {
+            duration: (root.color.hslLightness > 0.5) !== (Qt.color(fade.targetValue).hslLightness > 0.5)
+                ? 0 : Design.Theme.t.durationFast
+        }
     }
 }
