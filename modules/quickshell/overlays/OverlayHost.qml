@@ -90,7 +90,8 @@ PanelWindow {
     function materialize(): void {
         if (!backdrop.revealed || !osdLoader.item || closing) return
         motion.shown = true
-        if (backdrop.texture === null) motion.snap(1)
+        // timedOut, not texture: texture's binding can lag revealed by a beat.
+        if (backdrop.timedOut) motion.snap(1)
     }
 
     Connections {
