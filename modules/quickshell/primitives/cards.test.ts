@@ -144,3 +144,15 @@ test("S8: the mask is the cards and the title, gaps pass through, clipped to the
   // the 8px gap between the second and third card is outside every rect but the third's × margin.
   assert.equal(hitRects([], 0, 0, 320, 300, 10, null).length, 0);
 });
+
+test("icons: image, then appIcon, then the desktop entry's; paths as is, names resolved, else none", async () => {
+  const { iconSource } = await import("./stack.ts");
+  const theme = (n: string) => (n === "slack" ? "/run/icons/slack.svg" : "");
+  assert.equal(iconSource("image://qsimage/1", "slack", "x", theme), "image://qsimage/1");
+  assert.equal(iconSource("", "/tmp/shot.png", "", theme), "file:///tmp/shot.png");
+  assert.equal(iconSource("", "file:///a.png", "", theme), "file:///a.png");
+  assert.equal(iconSource("", "slack", "", theme), "/run/icons/slack.svg");
+  assert.equal(iconSource("", "missing-icon", "slack", theme), "/run/icons/slack.svg", "an unknown name falls through");
+  assert.equal(iconSource("", "", "", theme), "");
+  assert.equal(iconSource(null, undefined, "missing", theme), "");
+});

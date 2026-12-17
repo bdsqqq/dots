@@ -385,3 +385,26 @@ export function hitRects(
   }
   return out;
 }
+
+/**
+ * a card's app icon (macOS refs 17/18): the notice's `image`, else its
+ * `appIcon`, else its desktop entry's icon. a path or url loads as is; a bare
+ * name is a theme icon for `resolve` (Quickshell.iconPath(name, true): "" when
+ * missing). "" means no icon: the card draws none and keeps its text where it
+ * was.
+ */
+export function iconSource(
+  image: string | null | undefined,
+  appIcon: string | null | undefined,
+  entryIcon: string | null | undefined,
+  resolve: (name: string) => string,
+): string {
+  for (const s of [image, appIcon, entryIcon]) {
+    if (!s) continue;
+    if (s.startsWith("/")) return "file://" + s;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
+    const p = resolve(s);
+    if (p) return p;
+  }
+  return "";
+}

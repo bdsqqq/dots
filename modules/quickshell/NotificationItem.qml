@@ -1,8 +1,11 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Shapes
+import Quickshell
 import "design" as Design
 import "primitives" as Primitives
 import "symbols" as Symbols
+import "primitives/FrameLogic.js" as Logic
 
 // one notification card's ink (docs/MATERIAL.md, "cards that recede"). the
 // stack paints each card's glass (NotificationPopups.qml) at the card's
@@ -32,6 +35,18 @@ Item {
     property int maxActions: 4
     readonly property var shownActions: Array.prototype.slice.call(notificationActions, 0, maxActions)
 
+    // the app icon on the leading edge (stack.ts iconSource): the notice's
+    // image, its appIcon, else its desktop entry's; "" draws none and the
+    // text keeps its place.
+    readonly property string iconSource: {
+        const n = root.notification
+        if (!n) return ""
+        const entry = n.desktopEntry ? DesktopEntries.byId(n.desktopEntry) : null
+        return Logic.iconSource(n.image, n.appIcon, entry ? entry.icon : "", name => Quickshell.iconPath(name, true))
+    }
+    readonly property int iconSize: 32
+    readonly property bool hasIcon: iconSource !== "" && iconImage.status !== Image.Error
+
     signal dismissed()
     signal activated()
 
@@ -52,15 +67,49 @@ Item {
         onTapped: root.activated()
     }
 
+    // the icon: one image drawn as the fill of a rounded shape, no layer or
+    // effect per card. cached and decoded off the gui thread at its size.
+    Image {
+        id: iconImage
+        source: root.iconSource
+        sourceSize.width: root.iconSize * 2
+        sourceSize.height: root.iconSize * 2
+        asynchronous: true
+        fillMode: Image.PreserveAspectCrop
+        width: root.iconSize
+        height: root.iconSize
+        visible: false
+    }
+    Shape {
+        id: icon
+        x: root.padding
+        // centred on the title line.
+        y: root.padding + titleRow.height / 2 - height / 2
+        width: root.iconSize
+        height: root.iconSize
+        visible: root.hasIcon && iconImage.status === Image.Ready
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeWidth: -1
+            fillItem: iconImage
+            // the fill maps the texture at its own size: decoded at 2x for
+            // fractional scales, drawn back down to the icon's box.
+            fillTransform: PlanarTransform.fromScale(root.iconSize / Math.max(1, iconImage.implicitWidth), root.iconSize / Math.max(1, iconImage.implicitHeight))
+            PathRectangle { width: root.iconSize; height: root.iconSize; radius: 8 }
+        }
+    }
+
     ColumnLayout {
         id: contentLayout
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.margins: root.padding
+        anchors.leftMargin: root.padding + (root.hasIcon ? root.iconSize + Design.Theme.t.space2 : 0)
         spacing: 2
 
         RowLayout {
+            id: titleRow
             Layout.fillWidth: true
             spacing: Design.Theme.t.space2
 
