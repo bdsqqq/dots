@@ -1,14 +1,25 @@
 // Slider.qml
-// Fluid Functionalism compact slider port with normalized value API.
-// why: upstream uses a 20px thumb hitbox, 16px visible thumb, 18px bordered
-//      track, hover preview, and snapped movement so state changes are legible.
+// Fluid Functionalism compact slider port with normalized value API, and a
+// Liquid Glass knob: a small white pill at rest that, on touch-down, springs
+// into a clear lens ~1.8× wider and ~1.75× taller over the track, so the fill
+// and ticks under it stay visible ("the transparent liquid lens can be seen
+// through to precisely observe the value underneath it", WWDC25 219 @4:10).
+// it stretches with drag velocity ("sliders preserve momentum and stretch",
+// WWDC25 284 @18:07) and springs back to the pill on release.
+// why: an 18px bordered track, hover preview, and a knob that gets out of the
+//      way of the value while it's being set.
 //
 // @prop value - external source of truth, minimumValue..maximumValue
-// @prop step - value increment for snapping
+// @prop step - value increment for snapping while dragging
+// @prop showTicks, tickValues - ticks; with ticks, a release near one snaps to it
 // @signal changeEnd(value) - emitted when interaction completes
+// test hooks: beginPress(x), movePress(x, ms), endPress() drive a drag
+//   without a pointer.
 
 import QtQuick
 import "../design" as Design
+import "../primitives" as Primitives
+import "../primitives/FrameLogic.js" as Logic
 
 Item {
     id: root
@@ -31,10 +42,21 @@ Item {
     property bool pressed: false
     property real hoverValue: dragValue
 
-    readonly property int thumbSize: 20
-    readonly property int thumbRestSize: 16
+    // the knob's usable travel is inset by half this on each side.
+    readonly property int thumbSize: 24
+    // rest pill; the lens is 1.8 × 1.75 of it (bilalgursen/liquid-glass
+    // RangeSlider.tsx:50-52: 132×68 → 245×120).
+    readonly property int knobRestWidth: 22
+    readonly property int knobRestHeight: 16
+    readonly property real knobLensWidth: knobRestWidth * 1.8
+    readonly property real knobLensHeight: knobRestHeight * 1.75
     readonly property int trackHeight: 18
     readonly property int trackInset: 1
+    // the knob layer's room past the slider: the lens's overhang + shadow.
+    readonly property int lensMargin: 20
+    readonly property int minHitHeight: 44
+    // a release within this share of the range of a tick (or an end) lands on it.
+    readonly property real tickSnapShare: 0.03
     readonly property bool showingDragValue: pressed || pendingExternalSync
     readonly property real visualValue: showingDragValue ? dragValue : clamp(value)
     readonly property real visualPercent: percentForValue(visualValue)
@@ -44,7 +66,24 @@ Item {
     readonly property real thumbCenterX: thumbX + thumbSize / 2
     readonly property real hoverCenterX: hoverPercent * usableWidth + thumbSize / 2
 
-    implicitHeight: thumbSize + 16
+    // knob motion: `glass` is a spring toward pressed (0 pill, 1 lens);
+    // `velocity` is the pointer's px/s, decaying once it stops.
+    property real glass: 0
+    property real glassVelocity: 0
+    property real velocity: 0
+    property real lastMoveX: 0
+    property real lastMoveMs: 0
+    readonly property var stretch: Logic.stretch(velocity)
+    readonly property real knobWidth: (knobRestWidth + (knobLensWidth - knobRestWidth) * glass) * stretch.x
+    readonly property real knobHeight: (knobRestHeight + (knobLensHeight - knobRestHeight) * glass) * stretch.y
+    // the drawn centre: follows thumbCenterX, eased when not pressed.
+    property real knobCenterX: thumbCenterX
+    Behavior on knobCenterX {
+        enabled: !root.pressed
+        NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+    }
+
+    implicitHeight: 36
     opacity: enabled ? 1 : 0.5
 
     function clamp(v) {
@@ -67,6 +106,38 @@ Item {
         return snap(minimumValue + (thumbLeft / usable) * (maximumValue - minimumValue))
     }
 
+    function beginPress(x) {
+        pendingExternalSync = false
+        syncTimeout.stop()
+        pressed = true
+        velocity = 0
+        lastMoveX = x
+        lastMoveMs = Date.now()
+        hoverValue = valueForX(x)
+        dragValue = hoverValue
+    }
+
+    function movePress(x, ms) {
+        const now = ms === undefined ? Date.now() : ms
+        const dt = now - lastMoveMs
+        if (dt > 0) velocity = (x - lastMoveX) / dt * 1000
+        lastMoveX = x
+        lastMoveMs = now
+        hoverValue = valueForX(x)
+        if (pressed) dragValue = hoverValue
+    }
+
+    function endPress() {
+        if (!pressed) return
+        if (showTicks)
+            dragValue = Logic.snapToTicks(dragValue, tickValues.map(Number), minimumValue, maximumValue,
+                                          tickSnapShare * (maximumValue - minimumValue))
+        pressed = false
+        pendingExternalSync = true
+        syncTimeout.restart()
+        changeEnd(dragValue)
+    }
+
     onValueChanged: {
         if (pressed) return
 
@@ -82,92 +153,101 @@ Item {
         dragValue = clamp(value)
     }
 
-    Rectangle {
-        id: track
-        x: root.trackInset
-        y: Math.round((root.height - root.trackHeight) / 2)
-        width: Math.max(0, root.width - root.trackInset * 2)
-        height: root.trackHeight
-        radius: height / 2
-        color: "transparent"
-        border.width: 1
-        border.color: root.ink.line
-        clip: true
-
-        Rectangle {
-            id: fill
-            x: 0
-            y: 0
-            width: Math.max(0, Math.min(track.width, root.thumbCenterX - track.x))
-            height: parent.height
-            radius: parent.radius
-            color: root.enabled ? root.ink.fill : root.ink.fillDisabled
-
-            Behavior on width {
-                enabled: !root.pressed
-                NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+    // the press spring and the stretch's decay. runs only while moving.
+    FrameAnimation {
+        running: root.pressed || root.glass !== (root.pressed ? 1 : 0) || root.velocity !== 0
+        onTriggered: {
+            const dt = frameTime
+            const target = root.pressed ? 1 : 0
+            const s = Logic.springStep({ x: root.glass, v: root.glassVelocity }, target,
+                                       Logic.pressSpring.omega, Logic.pressSpring.zeta, dt)
+            if (Logic.springSettled(s, target, 0.002)) {
+                root.glass = target
+                root.glassVelocity = 0
+            } else {
+                root.glass = s.x
+                root.glassVelocity = s.v
             }
-        }
-
-        Repeater {
-            model: root.showTicks ? root.tickValues : []
-
-            Rectangle {
-                readonly property real tickValue: Number(modelData)
-                width: 3
-                height: 3
-                radius: 1.5
-                x: Math.max(0, Math.min(track.width - width, root.percentForValue(tickValue) * track.width - width / 2))
-                y: Math.round((track.height - height) / 2)
-                color: root.percentForValue(tickValue) <= root.visualPercent ? root.ink.onFill : root.ink.line
-                opacity: root.percentForValue(tickValue) <= root.visualPercent ? 0.9 : 1
-
-                Behavior on color {
-                    ColorAnimation { duration: Design.Theme.t.durationFast }
-                }
-            }
-        }
-
-        Rectangle {
-            id: hoverPreview
-            visible: root.hovered && !root.pressed && root.enabled
-            x: Math.max(0, Math.min(root.thumbCenterX, root.hoverCenterX) - track.x)
-            y: 0
-            width: Math.abs(root.hoverCenterX - root.thumbCenterX)
-            height: parent.height
-            radius: parent.radius
-            color: root.ink.preview
-            opacity: visible ? 1 : 0
-
-            Behavior on opacity {
-                NumberAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutQuad }
-            }
+            // stretch eases out once the finger stops (no move events).
+            const v = Logic.decay(root.velocity, dt, 0.08)
+            root.velocity = Math.abs(v) < 20 ? 0 : v
         }
     }
 
+    // the track and the knob's own layer: everything here is what the lens
+    // refracts (fill, ticks, hover preview); text never is. sized past the
+    // slider so the lens and its shadow aren't clipped.
     Item {
-        id: thumbBox
-        x: root.thumbX
-        y: Math.round((root.height - root.thumbSize) / 2)
-        width: root.thumbSize
-        height: root.thumbSize
+        id: knobLayer
+        x: -root.lensMargin
+        y: -root.lensMargin
+        width: root.width + root.lensMargin * 2
+        height: root.height + root.lensMargin * 2
 
-        Behavior on x {
-            enabled: !root.pressed
-            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+        layer.enabled: true
+        layer.smooth: true
+        layer.effect: Primitives.KnobLens {
+            lensRect: Qt.rect(root.knobCenterX + root.lensMargin, root.height / 2 + root.lensMargin,
+                              root.knobWidth, root.knobHeight)
+            glass: root.glass
         }
 
         Rectangle {
-            anchors.centerIn: parent
-            width: root.thumbRestSize
-            height: root.thumbRestSize
-            radius: width / 2
-            color: "white"
-            border.width: Design.Theme.t.isLight ? 1 : 0
-            border.color: root.ink.thumbRing
+            id: track
+            x: root.lensMargin + root.trackInset
+            y: root.lensMargin + Math.round((root.height - root.trackHeight) / 2)
+            width: Math.max(0, root.width - root.trackInset * 2)
+            height: root.trackHeight
+            radius: height / 2
+            color: "transparent"
+            border.width: 1
+            border.color: root.ink.line
+            clip: true
 
-            Behavior on width { NumberAnimation { duration: Design.Theme.t.durationFast } }
-            Behavior on height { NumberAnimation { duration: Design.Theme.t.durationFast } }
+            Rectangle {
+                id: fill
+                x: 0
+                y: 0
+                width: Math.max(0, Math.min(track.width, root.knobCenterX - root.trackInset))
+                height: parent.height
+                radius: parent.radius
+                color: root.enabled ? root.ink.fill : root.ink.fillDisabled
+            }
+
+            Repeater {
+                model: root.showTicks ? root.tickValues : []
+
+                Rectangle {
+                    readonly property real tickValue: Number(modelData)
+                    width: 3
+                    height: 3
+                    radius: 1.5
+                    x: Math.max(0, Math.min(track.width - width, root.percentForValue(tickValue) * track.width - width / 2))
+                    y: Math.round((track.height - height) / 2)
+                    color: root.percentForValue(tickValue) <= root.visualPercent ? root.ink.onFill : root.ink.line
+                    opacity: root.percentForValue(tickValue) <= root.visualPercent ? 0.9 : 1
+
+                    Behavior on color {
+                        ColorAnimation { duration: Design.Theme.t.durationFast }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: hoverPreview
+                visible: root.hovered && !root.pressed && root.enabled
+                x: Math.max(0, Math.min(root.thumbCenterX, root.hoverCenterX) - root.trackInset)
+                y: 0
+                width: Math.abs(root.hoverCenterX - root.thumbCenterX)
+                height: parent.height
+                radius: parent.radius
+                color: root.ink.preview
+                opacity: visible ? 1 : 0
+
+                Behavior on opacity {
+                    NumberAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutQuad }
+                }
+            }
         }
     }
 
@@ -184,6 +264,9 @@ Item {
     MouseArea {
         id: mouse
         anchors.fill: parent
+        // at least 44px tall without changing the slider's layout height.
+        anchors.topMargin: -Math.max(0, (root.minHitHeight - root.height) / 2)
+        anchors.bottomMargin: anchors.topMargin
         enabled: root.enabled
         hoverEnabled: true
         cursorShape: Qt.SizeHorCursor
@@ -191,25 +274,14 @@ Item {
         onEntered: root.hovered = true
         onExited: {
             root.hovered = false
-            root.pressed = false
+            if (root.pressed && !pressed) root.endPress()
         }
         onPositionChanged: function(mouse) {
-            root.hoverValue = root.valueForX(mouse.x)
-            if (pressed) root.dragValue = root.hoverValue
+            if (root.pressed) root.movePress(mouse.x)
+            else root.hoverValue = root.valueForX(mouse.x)
         }
-        onPressed: function(mouse) {
-            root.pendingExternalSync = false
-            syncTimeout.stop()
-            root.pressed = true
-            root.hoverValue = root.valueForX(mouse.x)
-            root.dragValue = root.hoverValue
-        }
-        onReleased: {
-            root.pressed = false
-            root.pendingExternalSync = true
-            syncTimeout.restart()
-            root.changeEnd(root.dragValue)
-        }
-        onCanceled: root.pressed = false
+        onPressed: function(mouse) { root.beginPress(mouse.x) }
+        onReleased: root.endPress()
+        onCanceled: root.endPress()
     }
 }
