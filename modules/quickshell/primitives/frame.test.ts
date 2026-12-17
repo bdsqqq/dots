@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { bevelWidth, blendBevel, fillCrop, finishGlass, maxShapes, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
+import { bevelWidth, blendBevel, bridgeRim, fillCrop, hangingStack, finishGlass, maxShapes, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -533,4 +533,100 @@ test("an attached tint with no sides is the clear end; a free side never darkens
   assert.equal(resolveTint({ attached: { top: 10 }, endVeil: 0 }, [0, 0, 1, 1], tintSpec).veil[1], 0, "endVeil overrides");
   // ramps and fixed tints carry no edges.
   assert.deepEqual(resolveTint("clear", [0, 0, 1, 1], tintSpec).edges, [0, 0, 0, 0]);
+});
+
+/** NotificationPopups.qml's painter: a 320-wide stack, radius 8, overscan = spill = 18. window px → group px: (x - spill, y + overscan). */
+function notifStack(height = 120, width = 320, r = 8, o = 18, spill = 18) {
+  const packed = packShapes(hangingStack(width, height, r, o), spill);
+  const field = (wx: number, wy: number) => {
+    let d = Infinity;
+    for (let i = 0; i < packed.count; i++) d = Math.min(d, roundedBoxDistance(wx, wy + o + spill, packed.rects[i]!, packed.radii[i]!));
+    return d;
+  };
+  const bounds: Quad = [spill, spill, r + width + o, o + height + r];
+  // NotificationPopups.qml: the top fade spans the whole stack + its bottom arc.
+  const tint = resolveTint({ attached: { top: height + r, right: 32 }, overscan: o }, bounds, tintSpec);
+  const v = (wx: number, wy: number) => tintVeilAt(wx, wy + o + spill, tint);
+  return { packed, field, v, tint, winWidth: spill + r + width };
+}
+
+test("a negative radius cuts a reverse arc: a disk on that corner, exact inside", () => {
+  const rect: Quad = [0, 0, 24, 26];
+  const cut: Quad = [0, 0, 0, -8];
+  // the disk sits on the bottom-left corner (0, 26).
+  assert.ok(roundedBoxDistance(1, 25, rect, cut) > 0, "inside the disk is outside the shape");
+  assert.ok(Math.abs(roundedBoxDistance(8, 26 - 0.001, rect, cut) - 0) < 0.01, "on the arc");
+  assert.ok(roundedBoxDistance(12, 10, rect, cut) < 0);
+  assert.equal(roundedBoxDistance(12, 13, rect, [0, 0, 0, 0]), roundedBoxDistance(12, 13, rect, [0, 0, 0, -0]), "-0 is square");
+  // other corners stay square.
+  assert.ok(roundedBoxDistance(23.9, 0.1, rect, cut) < 0);
+});
+
+test("the notification stack is one body: reverse arcs at the bar's seam and the right edge, a rounded bottom-left", () => {
+  const { field, packed, winWidth } = notifStack(120);
+  assert.equal(packed.count, 3);
+  const r = 8, spill = 18, h = 120;
+  const left = spill + r; // the body's left edge, window px
+  // top arc: tangent to the seam at the window's spill, meeting the body r down.
+  assert.ok(field(spill + 0.5, 0.2) < 0.5, "the arc reaches the seam at its left end");
+  assert.ok(field(spill + 1, 4) > 0, "under the arc is outside");
+  assert.ok(Math.abs(field(left, r + 0.5)) < 0.6, "the arc meets the body's left edge");
+  // body: inside and its left edge.
+  assert.ok(field(left + 40, 60) < -30);
+  assert.ok(Math.abs(field(left, 60)) < 1e-9);
+  // bottom-right arc into the right edge under the stack.
+  assert.ok(field(winWidth - 0.5, h + r - 3) < 0, "flush right, the arc reaches down nearly r");
+  assert.ok(field(winWidth - 0.2, h + r + 0.5) > 0, "and ends there, tangent to the edge");
+  assert.ok(field(winWidth - r + 1, h + r - 1) > 0, "inside the disk is outside");
+  assert.ok(field(winWidth - 4, h + 0.5) < 0, "under the body's bottom near the right edge, the arc fills");
+  // rounded bottom-left: the corner pixel is out.
+  assert.ok(field(left + 0.5, h - 0.5) > 0);
+  // no seam: depth is continuous across where the fillets join the body.
+  for (let y = 0; y < h; y += 0.5) assert.ok(Math.abs(field(left + 10, y + 0.5) - field(left + 10, y)) <= 0.5 + 1e-9, `top-left join at y=${y}`);
+  for (let x = left; x < winWidth; x += 0.5) assert.ok(Math.abs(field(x + 0.5, h - 4) - field(x, h - 4)) <= 0.5 + 1e-9, `bottom-right join at x=${x}`);
+  // empty stack: nothing drawn.
+  assert.equal(packShapes(hangingStack(320, 0.5, 8, 18), 18).count, 0);
+});
+
+test("the stack is black at the bar's seam and the right edge, arcs included, opening down and left", () => {
+  const { v, winWidth } = notifStack(240);
+  const spill = 18;
+  for (const x of [spill + 1, spill + 100, winWidth - 1]) assert.equal(v(x, 0), 1, `black along the seam at x=${x}`);
+  assert.equal(v(winWidth, 150), 1, "black at the right edge");
+  assert.equal(v(winWidth, 240 + 7), 1, "the bottom arc is in the same fade: black at the edge");
+  assert.ok(v(spill + 4, 2) > 0.95, "the top arc is black");
+  // the whole stack: still dark halfway, clear only at the bottom arc.
+  assert.ok(v(spill + 100, 124) > 0.8, "halfway down still dark, like the island in refs/2");
+  assert.ok(Math.abs(v(spill + 100, 240 + 8) - clear) < 1e-12, "clear at the bottom of the arc");
+  for (let y = 1; y <= 248; y++) assert.ok(v(spill + 100, y) <= v(spill + 100, y - 1));
+  // a short stack opens over its own height.
+  const short = notifStack(60);
+  assert.ok(Math.abs(short.v(spill + 100, 68) - clear) < 1e-12);
+});
+
+test("bar bridge: black through the hanging span at every depth, tapering back over the shoulder, rim off inside", () => {
+  const width = 1280, barHeight = 32, spill = 18, span = 328;
+  const tint = resolveTint(
+    { attached: { left: barHeight, top: barHeight, right: barHeight }, overscan: spill, bridge: { from: width - span, to: width + spill, taper: barHeight } },
+    [spill, spill, width + spill * 2, barHeight + spill],
+    tintSpec,
+  );
+  const v = (col: number, row: number) => tintVeilAt(spill * 2 + col, spill * 2 + row, tint);
+  const plain = resolveTint({ attached: { left: barHeight, top: barHeight, right: barHeight }, overscan: spill }, [spill, spill, width + spill * 2, barHeight + spill], tintSpec);
+  const p = (col: number, row: number) => tintVeilAt(spill * 2 + col, spill * 2 + row, plain);
+  for (let row = 0; row <= barHeight; row++) {
+    assert.equal(v(width - span, row), 1, `black at the span's left end, row ${row}`);
+    assert.equal(v(width - 100, row), 1, `black mid-span, row ${row}`);
+  }
+  // the shoulder: monotonic back to the normal fade one bar height out.
+  for (let col = width - span; col > width - span - barHeight; col--) assert.ok(v(col - 1, barHeight - 1) <= v(col, barHeight - 1));
+  assert.equal(v(width - span - barHeight, barHeight), p(width - span - barHeight, barHeight), "back to the bar's fade");
+  assert.equal(v(400, 20), p(400, 20), "far away: untouched");
+  // the bottom rim: off inside the span, on outside it, in item px.
+  const b = tint.bridge;
+  assert.equal(bridgeRim(spill * 2 + width - 100, b), 0);
+  assert.equal(bridgeRim(spill * 2 + 400, b), 1);
+  assert.equal(bridgeRim(spill * 2 + 400, plain.bridge), 1, "no bridge: rim everywhere");
+  // no span, no bridge.
+  assert.deepEqual(resolveTint({ attached: { top: 1 }, bridge: { from: 5, to: 5, taper: 1 } }, [0, 0, 10, 10], tintSpec).bridge, [0, 0, 0, 0]);
 });

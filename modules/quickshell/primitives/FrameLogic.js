@@ -172,8 +172,11 @@ function smoothMin(a, b, k) {
 
 /**
  * signed distance from (px, py) to a rounded rect, negative inside; each
- * quadrant uses its own corner, capped at half the shorter side. the shader's
- * `sdRR`.
+ * quadrant uses its own corner, capped at half the shorter side. a negative
+ * radius is a concave cut instead: a disk of that radius (capped at the
+ * shorter side) centred on that corner is removed from the whole rect, the
+ * reverse arc a fillet needs (`hangingStack`). exact inside, a bound outside.
+ * the shader's `sdRR`.
  */
 function roundedBoxDistance(px, py, rect, radii) {
   const hx = rect[2] / 2;
@@ -181,10 +184,40 @@ function roundedBoxDistance(px, py, rect, radii) {
   const qx = px - rect[0] - hx;
   const qy = py - rect[1] - hy;
   const corner = qx < 0 ? (qy < 0 ? radii[0] : radii[3]) : qy < 0 ? radii[1] : radii[2];
-  const r = Math.min(corner, Math.min(hx, hy));
+  const r = Math.min(Math.max(corner, 0), Math.min(hx, hy));
   const dx = Math.abs(qx) - hx + r;
   const dy = Math.abs(qy) - hy + r;
-  return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - r;
+  let d = Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - r;
+  // corners in radii order: top-left, top-right, bottom-right, bottom-left.
+  const cx = [-hx, hx, hx, -hx];
+  const cy = [-hy, -hy, hy, hy];
+  for (let i = 0; i < 4; i++) {
+    const c = radii[i];
+    if (c < 0) d = Math.max(d, Math.min(-c, 2 * Math.min(hx, hy)) - Math.hypot(qx - cx[i], qy - cy[i]));
+  }
+  return d;
+}
+
+/**
+ * a notification stack hanging from the top-right (../docs/MATERIAL.md, bezel
+ * bleed): a `width` × `height` body flush right with a rounded bottom-left,
+ * a reverse arc into the top edge left of it, and one under its bottom-right
+ * into the right edge, each a `radius` square minus a disk at its
+ * bottom-left corner. the attached top and right grow by `overscan` past the
+ * window so they carry no bevel or rim. coordinates: the group's top-left is
+ * (0, 0); the window's top-left is (0, overscan). each fillet reaches `lap`
+ * px into the body, past its bevel: a plain-minimum union only reads a seam
+ * where both distances are shallow, and there the body's own edge is the
+ * outline. empty below 1px of height.
+ */
+function hangingStack(width, height, radius, overscan, lap = 16) {
+  const corners = (bl) => ({ topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: bl, padding: 0, border: 0 });
+  if (!(height >= 1)) return [];
+  return [
+    { x: radius, y: 0, width: width + overscan, height: height + overscan, metrics: corners(Math.min(radius, height)) },
+    { x: 0, y: 0, width: radius + lap, height: radius + overscan, metrics: corners(-radius) },
+    { x: width, y: overscan + height - lap, width: radius + overscan, height: radius + lap, metrics: corners(-radius) },
+  ];
 }
 
 /**
@@ -201,15 +234,23 @@ function roundedBoxDistance(px, py, rect, radii) {
  * t is the smallest distance / length over the attached sides, so a corner
  * stays black on either edge. `overscan` px past each attached side (glass
  * grown off screen) stays black and doesn't count toward the distance.
+ *
+ * `bridge` is a panel hanging from this glass (notifications under the bar):
+ * from/to are px along x from the contact rect's left, the panel's contact
+ * span including its reverse arcs. the glass is black through the span at
+ * every depth and tapers back to the edge fade over `taper` px either side.
  */
+
+/** a contact span along x and its shoulder taper, px. */
 
 /** the tokens a tint resolves against (design/Tokens.qml liquidGlass). */
 
 /**
- * the shader's `tintRamp`, `tintVeil`, `tintEdges` and `tintContact`: ramp
- * endpoints in painter px; start veil, end veil, base lift, inset lift; fade
- * lengths left, top, right, bottom (0 = not attached; all 0 = the ramp); the
- * contact rect [x0, y0, x1, y1] the edges measure from. `bounds` is the
+ * the shader's `tintRamp`, `tintVeil`, `tintEdges`, `tintContact` and
+ * `tintBridge`: ramp endpoints in painter px; start veil, end veil, base lift,
+ * inset lift; fade lengths left, top, right, bottom (0 = not attached; all 0 =
+ * the ramp); the contact rect [x0, y0, x1, y1] the edges measure from; the
+ * bridge [x0, x1, taper, on] in painter px (on = 0: none). `bounds` is the
  * visible glass [x, y, width, height] in painter px. an unknown tint is stained.
  */
 function resolveTint(tint, bounds, spec) {
@@ -230,8 +271,10 @@ function resolveTint(tint, bounds, spec) {
     const start = tint.startVeil ?? 1;
     const end = tint.endVeil ?? spec.clearVeil;
     // nothing attached: no black source (../docs/MATERIAL.md), the clear end.
-    if (edges.every((l) => l === 0)) return { ramp: [0, 0, 0, 0], veil: [end, end, spec.clearLift, spec.insetLift], edges: free, contact: free };
-    return { ramp: [0, 0, 0, 0], veil: [start, end, spec.clearLift, spec.insetLift], edges, contact };
+    if (edges.every((l) => l === 0)) return { ramp: [0, 0, 0, 0], veil: [end, end, spec.clearLift, spec.insetLift], edges: free, contact: free, bridge: free };
+    const b = tint.bridge;
+    const bridge = b && b.to > b.from ? [contact[0] + b.from, contact[0] + b.to, Math.max(b.taper, 1e-6), 1] : free;
+    return { ramp: [0, 0, 0, 0], veil: [start, end, spec.clearLift, spec.insetLift], edges, contact, bridge };
   }
   if (tint !== null && typeof tint === "object") {
     const a = at(tint.from);
@@ -241,10 +284,11 @@ function resolveTint(tint, bounds, spec) {
       veil: [tint.startVeil ?? 0.99, tint.endVeil ?? 0, spec.clearLift, spec.insetLift],
       edges: free,
       contact: free,
+      bridge: free,
     };
   }
   const v = tint === "clear" ? spec.clearVeil : spec.stainedVeil;
-  return { ramp: [0, 0, 0, 0], veil: [v, v, spec.clearLift, spec.insetLift], edges: free, contact: free };
+  return { ramp: [0, 0, 0, 0], veil: [v, v, spec.clearLift, spec.insetLift], edges: free, contact: free, bridge: free };
 }
 
 /**
@@ -252,7 +296,7 @@ function resolveTint(tint, bounds, spec) {
  * else the ramp. the shader's `veilAt`.
  */
 function tintVeilAt(px, py, t) {
-  if (t.edges.some((l) => l > 0)) return edgeVeilAt(px, py, t.contact, t.edges, t.veil[0], t.veil[1]);
+  if (t.edges.some((l) => l > 0)) return edgeVeilAt(px, py, t.contact, t.edges, t.veil[0], t.veil[1], t.bridge);
   return veilAt(px, py, t.ramp, t.veil[0], t.veil[1]);
 }
 
@@ -260,14 +304,17 @@ function tintVeilAt(px, py, t) {
  * bezel bleed: t = the smallest clamped distance / length from each attached
  * side of `contact` (lengths left, top, right, bottom; 0 = free), mixed by
  * t^2.5 from `startVeil` to `endVeil`. outside the contact rect, 0 distance.
+ * a `bridge` [x0, x1, taper, on] adds t = (px outside [x0, x1]) / taper:
+ * black through the span, back to the edge fade at the shoulders.
  */
-function edgeVeilAt(px, py, contact, edges, startVeil, endVeil) {
+function edgeVeilAt(px, py, contact, edges, startVeil, endVeil, bridge = [0, 0, 0, 0]) {
   const dist = [px - contact[0], py - contact[1], contact[2] - px, contact[3] - py];
   let t = 1;
   for (let i = 0; i < 4; i++) {
     const l = edges[i] ?? 0;
     if (l > 0) t = Math.min(t, Math.min(Math.max((dist[i] ?? 0) / l, 0), 1));
   }
+  if (bridge[3] > 0.5) t = Math.min(t, Math.min(Math.max(bridge[0] - px, px - bridge[1], 0) / bridge[2], 1));
   return Math.min(Math.max(startVeil + (endVeil - startVeil) * Math.pow(t, 2.5), 0), 1);
 }
 
@@ -311,6 +358,20 @@ function rimAlpha(nx, ny, dIn, veil, rim) {
   // nl^4: the straight top and left sides (nl = .71) get lit × .25, the quiet value.
   const a = Math.max(rim[2], Math.max(rim[0] * Math.pow(Math.max(nl, 0), 4), rim[1] * Math.pow(Math.max(ny, 0), 2)));
   return Math.min(Math.max(m * a * (1 - rim[3] * veil), 0), 1);
+}
+
+/**
+ * how much of the rim survives at x: 0 inside a bridge's span, where a panel
+ * hangs from this glass and the outline continues into it, 1 elsewhere, over
+ * 1px. the shader's rim mask in `shade`.
+ */
+function bridgeRim(px, bridge) {
+  if (bridge[3] < 0.5) return 1;
+  const s = (e0, e1, x) => {
+    const t = Math.min(Math.max((x - e0) / (e1 - e0), 0), 1);
+    return t * t * (3 - 2 * t);
+  };
+  return 1 - s(bridge[0] - 0.5, bridge[0] + 0.5, px) * (1 - s(bridge[1] - 0.5, bridge[1] + 0.5, px));
 }
 
 /** the geometry a qml Item exposes; `parent` is null at the window's root. */

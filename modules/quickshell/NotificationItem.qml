@@ -5,11 +5,16 @@ import "design" as Design
 import "primitives" as Primitives
 import "symbols" as Symbols
 
+// one notification's content on the stack's glass. the stack paints the
+// glass; this draws in glassInk, light over the black top and the clear veil
+// alike (docs/MATERIAL.md).
 Item {
     id: root
 
-    required property Notification notification
+    // a Notification, or a stand-in with the same fields (a test harness).
+    required property var notification
     required property bool isLast
+    property var ink: Design.Theme.t.glassInk
 
     property int padding: Design.Theme.t.space4
     readonly property string actionsKey: "actions"
@@ -20,13 +25,6 @@ Item {
 
     implicitWidth: parent ? parent.width : contentLayout.implicitWidth + padding * 2
     implicitHeight: contentLayout.implicitHeight + padding * 2
-
-    Rectangle {
-        anchors.fill: parent
-        color: "transparent"
-        bottomLeftRadius: Design.Theme.t.radiusMd
-        clip: true
-    }
 
     ColumnLayout {
         id: contentLayout
@@ -41,7 +39,8 @@ Item {
             Primitives.T {
                 text: root.notification.summary || "notification"
                 size: "headline"
-                tone: "bezel"
+                ink: root.ink
+                tone: "fg"
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
@@ -52,7 +51,7 @@ Item {
                 implicitHeight: 16
                 name: "xmark"
                 pointSize: 11
-                color: dismissMouse.containsMouse ? Design.Theme.t.bezelForeground : Design.Theme.t.bezelMuted
+                color: dismissMouse.containsMouse ? root.ink.fg : root.ink.muted
 
                 Behavior on color {
                     ColorAnimation { duration: Design.Theme.t.durationSlow; easing.type: Easing.OutQuint }
@@ -76,7 +75,8 @@ Item {
 
         Primitives.T {
             text: root.notification.body
-            tone: "bezelMuted"
+            ink: root.ink
+            tone: "muted"
             wrapMode: Text.WordWrap
             lineHeight: 1.25
             Layout.fillWidth: true
@@ -88,7 +88,8 @@ Item {
         Primitives.T {
             text: root.notification.appName
             size: "caption"
-            tone: "bezelMuted"
+            ink: root.ink
+            tone: "muted"
             elide: Text.ElideRight
             Layout.fillWidth: true
             visible: text.length > 0
@@ -104,11 +105,11 @@ Item {
 
                 Rectangle {
                     id: actionChip
-                    required property NotificationAction modelData
+                    required property var modelData
 
                     implicitWidth: actionText.implicitWidth + Design.Theme.t.space4
                     implicitHeight: Design.Theme.t.rowHeight - Design.Theme.t.space1
-                    color: actionMouse.pressed ? Design.Theme.t.bezelPressed : actionMouse.containsMouse ? Design.Theme.t.bezelHover : Qt.rgba(1, 1, 1, 0.06)
+                    color: actionMouse.pressed ? root.ink.pressed : actionMouse.containsMouse ? root.ink.hover : root.ink.well
                     radius: height / 2
 
                     Behavior on color {
@@ -120,7 +121,8 @@ Item {
                         anchors.centerIn: parent
                         text: actionChip.modelData.text
                         size: "footnote"
-                        tone: "bezel"
+                        ink: root.ink
+                        tone: "fg"
                     }
 
                     MouseArea {
@@ -136,10 +138,11 @@ Item {
     }
 
     Timer {
-        interval: root.notification.expireTimeout > 0 ? root.notification.expireTimeout : 5000
+        interval: root.notification && root.notification.expireTimeout > 0 ? root.notification.expireTimeout : 5000
         running: true
         onTriggered: {
-            root.notification.expire()
+            // closed elsewhere already: the wrapper removes itself on closed.
+            if (root.notification) root.notification.expire()
             root.expired()
         }
     }
