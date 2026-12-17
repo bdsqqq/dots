@@ -105,6 +105,7 @@ one functional plane, not a pile of lenses. use [depth to show hierarchy](https:
 
 ### control center · 1280×800 landscape
 
+[CONTROLS.md](./CONTROLS.md) supersedes the fixed slots, gestures and focus rules below; keep the material levels and picker sampling.
 use the [iOS grid](./refs/9-ios-control-center.jpg) with [Mac horizontal slider cards](./refs/12-macos-control-center.jpg). right-align four 88px columns with 12px gaps and 16px outer padding (420 total); on narrow screens reflow to two columns and make wide modules span both. leave gaps open, no enclosing slab. [horizontal travel](https://developer.apple.com/design/human-interface-guidelines/sliders#Best-practices) keeps vertical flicks distinct from adjustment with the [existing axis lock](../controls/Slider.qml:16). all targets ≥44×44, including chevrons and switches.
 
 - **upper left 2×2:** connectivity tile. two 1×1 round [toggles](https://developer.apple.com/design/human-interface-guidelines/toggles#Best-practices) for [Wi-Fi](../NetworkModule.qml:178) and [Bluetooth](../BluetoothModule.qml:257), then a separate status/disclosure row. blue active fill plus changed glyph and accessible state, [never color alone](https://developer.apple.com/design/human-interface-guidelines/color#Inclusive-color). show pending, not guessed success ([controls](https://developer.apple.com/design/human-interface-guidelines/controls#Best-practices)).
