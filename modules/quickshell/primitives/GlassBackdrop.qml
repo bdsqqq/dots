@@ -41,6 +41,8 @@ Item {
     property url wallpaper: ""
 
     readonly property bool snapshot: wallpaper.toString().length === 0
+    // the window's fractional scale; follows it when the output's scale changes.
+    readonly property real pixelRatio: QsWindow.window ? QsWindow.window.devicePixelRatio : 1
     readonly property bool ready: snapshot ? capture.hasContent : image.status === Image.Ready
     readonly property bool timedOut: latch.timedOut
     readonly property bool revealed: mapped && (!snapshot || ready || timedOut)
@@ -92,7 +94,9 @@ Item {
         hideSource: true
         sourceRect: root.crop ? Qt.rect(root.crop.x, root.crop.y, root.crop.width, root.crop.height) : Qt.rect(0, 0, 0, 0)
         // a wallpaper texture at the output's physical px: left at 0, Qt sizes
-        // it as the crop (image px) × the device scale, ~4× the memory.
-        textureSize: root.snapshot ? capture.sourceSize : Qt.size(Math.round(root.width * Screen.devicePixelRatio), Math.round(root.height * Screen.devicePixelRatio))
+        // it as the crop (image px) × the device scale, ~4× the memory. the
+        // window's ratio is the fractional scale (1.5); Screen's is Qt's
+        // integer output scale (2).
+        textureSize: root.snapshot ? capture.sourceSize : Qt.size(Math.round(root.width * root.pixelRatio), Math.round(root.height * root.pixelRatio))
     }
 }
