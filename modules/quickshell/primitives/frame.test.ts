@@ -339,7 +339,9 @@ test("expanding the control center grows a card without changing the slot count"
   assert.equal(open.count, maxShapes);
 });
 
-const tintSpec = { stainedVeil: 0.94, clearVeil: 0.22, clearLift: 0.03, insetLift: 0.1 };
+// mirrors Tokens.qml liquidGlass; expectations derive from clearVeil, not a literal.
+const tintSpec = { stainedVeil: 0.94, clearVeil: 0.38, clearLift: 0.03, insetLift: 0.1 };
+const clear = tintSpec.clearVeil;
 const rimSpec: Quad = [0.4, 0.42, 0.1, 0.88];
 
 test("merge 0 is the plain minimum: an 8px card gap stays open, +4 midway, not −2", () => {
@@ -378,7 +380,7 @@ test("a stained bevel stays black over white while it still refracts", () => {
 test("clear glass lifts toward white and keeps a white rim, strongest top-left and bottom", () => {
   assert.ok(Math.abs(finishGlass(0, 0, 0.03, true) - 0.03) < 1e-12);
   assert.equal(finishGlass(1, 0, 0.03, true), 1);
-  assert.equal(resolveTint("clear", [0, 0, 10, 10], tintSpec).veil[0], 0.22, "clear keeps a faint veil");
+  assert.equal(resolveTint("clear", [0, 0, 10, 10], tintSpec).veil[0], clear, "clear keeps a faint veil");
   const at = (nx: number, ny: number, v = 0) => rimAlpha(nx, ny, 0, v, rimSpec);
   assert.ok(Math.abs(at(-Math.SQRT1_2, -Math.SQRT1_2) - 0.4) < 1e-9, "top-left");
   assert.ok(Math.abs(at(0, 1) - 0.42) < 1e-9, "bottom");
@@ -496,8 +498,8 @@ test("the bar's top is bezel black on white and opens to the clear veil over one
   assert.equal(v(960, 0), 1, "opaque at the top edge");
   for (const c of [0, 0.5, 1]) assert.equal(finishGlass(c, v(960, 0), veil[2], true), 0, "#000 like ScreenCorners, even over white");
   assert.equal(rimAlpha(0, -1, 0, v(960, 0), rimSpec) <= 0.1 * 0.12 + 1e-12, true, "any top rim is damped to ≤.012, and sits in the overscan");
-  assert.ok(Math.abs(v(960, barHeight / 2) - (1 - (1 - 0.22) * Math.pow(0.5, 2.5))) < 1e-12, "midway still ~.86: opens late");
-  assert.ok(Math.abs(v(960, barHeight) - 0.22) < 1e-12, "the clear veil at the bottom edge, mid-bar");
+  assert.ok(Math.abs(v(960, barHeight / 2) - (1 - (1 - clear) * Math.pow(0.5, 2.5))) < 1e-12, "midway still dark: opens late");
+  assert.ok(Math.abs(v(960, barHeight) - clear) < 1e-12, "the clear veil at the bottom edge, mid-bar");
   for (let row = 1; row <= barHeight; row++) assert.ok(v(960, row) <= v(960, row - 1), "monotonic");
 });
 
@@ -510,8 +512,8 @@ test("bezel bleed: the bar's flush ends stay black on every row, the smaller t w
   }
   // the bottom row: black at both ends, opening inward, clear-ish only past one bar height.
   assert.ok(v(barHeight / 2, last) > 0.8, "half a bar height in, still dark");
-  assert.ok(Math.abs(v(width / 2, barHeight) - 0.22) < 1e-12, "middle of the bottom edge is the clear veil");
-  assert.ok(v(width / 2, last) < 0.3, "middle of the last row is clear-ish");
+  assert.ok(Math.abs(v(width / 2, barHeight) - clear) < 1e-12, "middle of the bottom edge is the clear veil");
+  assert.ok(v(width / 2, last) < clear + 0.08, "middle of the last row is clear-ish");
   for (let col = 1; col <= barHeight; col++) {
     assert.ok(v(col, last) <= v(col - 1, last), "monotonic from the left end");
     assert.equal(v(col, last), v(width - col, last), "symmetric ends");
@@ -523,10 +525,10 @@ test("bezel bleed: the bar's flush ends stay black on every row, the smaller t w
 
 test("an attached tint with no sides is the clear end; a free side never darkens", () => {
   const none = resolveTint({ attached: {} }, [0, 0, 100, 100], tintSpec);
-  assert.deepEqual(none.veil.slice(0, 2), [0.22, 0.22]);
-  assert.equal(tintVeilAt(0, 0, none), 0.22);
+  assert.deepEqual(none.veil.slice(0, 2), [clear, clear]);
+  assert.equal(tintVeilAt(0, 0, none), clear);
   const top = resolveTint({ attached: { top: 10 } }, [0, 0, 100, 100], tintSpec);
-  assert.ok(Math.abs(tintVeilAt(0, 50, top) - 0.22) < 1e-12, "the free left side stays clear");
+  assert.ok(Math.abs(tintVeilAt(0, 50, top) - clear) < 1e-12, "the free left side stays clear");
   assert.equal(tintVeilAt(50, 0, top), 1);
   assert.equal(resolveTint({ attached: { top: 10 }, endVeil: 0 }, [0, 0, 1, 1], tintSpec).veil[1], 0, "endVeil overrides");
   // ramps and fixed tints carry no edges.
