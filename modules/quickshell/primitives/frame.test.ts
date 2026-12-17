@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { bevelWidth, blendBevel, faceLuminance, fillCrop, finishGlass, inkFlip, maxShapes, pickInkTone, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
+import { bevelWidth, blendBevel, fillCrop, finishGlass, maxShapes, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -302,24 +302,29 @@ function ccStack(heights: readonly number[], scroll = 0) {
   });
 }
 
-test("the control center packs its five cards into the five slots and necks across each 8px gap", () => {
+test("the control center packs its five cards into the five slots and leaves each 8px gap open", () => {
   const shapes = ccStack([88, 88, 132, 92, 88]);
   const packed = packShapes(shapes, 18);
   assert.equal(packed.count, maxShapes);
   assert.deepEqual(packed.rects[0], [18, 26, 288, 88]);
   assert.deepEqual(packed.rects[4], [18, 18 + 8 + 88 + 8 + 88 + 8 + 132 + 8 + 92 + 8, 288, 88]);
   assert.deepEqual(packed.radii[2], [20, 20, 20, 20]);
-  // midway across each gap the merged field is inside (a neck); 4 − 6 = −2.
+  // ControlCenter leaves merge at 0: midway across each gap the field is
+  // outside by half the gap, +4, everywhere across the card's width, so the
+  // shader draws shadow there but no face or rim (cov = 0.5 − d ≤ 0).
   const field = (x: number, y: number) =>
     packed.rects.slice(0, packed.count).reduce((d, r, i) => {
       const s = roundedBoxDistance(x, y, r, packed.radii[i]!);
-      return i === 0 ? s : smoothMin(d, s, k);
+      return i === 0 ? s : smoothMin(d, s, 0);
     }, 0);
   for (let i = 0; i < 4; i++) {
     const mid = packed.rects[i]![1] + packed.rects[i]![3] + 4;
-    assert.ok(Math.abs(field(18 + 144, mid) - -2) < 1e-9, `gap ${i} joins`);
-    // the corners pull the side edge in: a waist, not a wall.
-    assert.ok(field(18 + 1, mid) > 0, `gap ${i} pinches at the side`);
+    for (const x of [18 + 24, 18 + 144, 18 + 264]) {
+      assert.equal(field(x, mid), 4, `gap ${i} open at x=${x}`);
+    }
+    assert.ok(field(18 + 1, mid) > 4, `gap ${i} wider still at the corners`);
+    // the card edges either side are still drawn: on the outline 1px in.
+    assert.ok(field(18 + 144, mid - 5) < 0 && field(18 + 144, mid + 5) < 0, `gap ${i} has both edges`);
   }
 });
 
@@ -334,7 +339,9 @@ test("expanding the control center grows a card without changing the slot count"
   assert.equal(open.count, maxShapes);
 });
 
-const tintSpec = { stainedVeil: 0.94, clearVeil: 0.22, clearLift: 0.03, insetLift: 0.1 };
+// mirrors Tokens.qml liquidGlass; expectations derive from clearVeil, not a literal.
+const tintSpec = { stainedVeil: 0.94, clearVeil: 0.38, clearLift: 0.03, insetLift: 0.1 };
+const clear = tintSpec.clearVeil;
 const rimSpec: Quad = [0.4, 0.42, 0.1, 0.88];
 
 test("merge 0 is the plain minimum: an 8px card gap stays open, +4 midway, not −2", () => {
@@ -373,7 +380,7 @@ test("a stained bevel stays black over white while it still refracts", () => {
 test("clear glass lifts toward white and keeps a white rim, strongest top-left and bottom", () => {
   assert.ok(Math.abs(finishGlass(0, 0, 0.03, true) - 0.03) < 1e-12);
   assert.equal(finishGlass(1, 0, 0.03, true), 1);
-  assert.equal(resolveTint("clear", [0, 0, 10, 10], tintSpec).veil[0], 0.22, "clear keeps a faint veil");
+  assert.equal(resolveTint("clear", [0, 0, 10, 10], tintSpec).veil[0], clear, "clear keeps a faint veil");
   const at = (nx: number, ny: number, v = 0) => rimAlpha(nx, ny, 0, v, rimSpec);
   assert.ok(Math.abs(at(-Math.SQRT1_2, -Math.SQRT1_2) - 0.4) < 1e-9, "top-left");
   assert.ok(Math.abs(at(0, 1) - 0.42) < 1e-9, "bottom");
@@ -403,31 +410,6 @@ test("a fade projects onto its segment, clamps, opens late and handles reversed 
   // degenerate: coincident endpoints keep the start value.
   assert.equal(v(500, 500, [5, 5, 5, 5]), 0.99);
   assert.equal(resolveTint({ from: [0, 0], to: [1, 1], startVeil: 0.5, endVeil: 0.2 }, [0, 0, 10, 10], tintSpec).veil[1], 0.2);
-});
-
-/** n pixels of one sRGB colour as RGBA bytes. */
-function flat(r: number, g: number, b: number, n = 16): number[] {
-  return Array.from({ length: n }, () => [r, g, b, 255]).flat();
-}
-
-test("vibrant ink: white and black text tie at inkFlip, and clear glass picks the one that wins", () => {
-  // the tie: both contrasts equal at Y = inkFlip.
-  assert.ok(Math.abs(1.05 / (inkFlip + 0.05) - (inkFlip + 0.05) / 0.05) < 1e-9);
-  const ink = (rgba: number[]) => pickInkTone(faceLuminance(rgba, tintSpec.clearVeil, tintSpec.clearLift));
-  assert.equal(ink(flat(255, 255, 255)), "dark", "pure white");
-  assert.equal(ink(flat(240, 240, 235)), "dark", "paper");
-  assert.equal(ink(flat(0, 0, 0)), "light", "black");
-  assert.equal(ink(flat(40, 80, 50)), "light", "a mid-dark green wallpaper");
-  assert.equal(ink(flat(220, 30, 30)), "light", "saturated red reads white");
-  assert.equal(ink(flat(20, 40, 200)), "light", "saturated blue reads white");
-  // red/blue stripes average dark enough for white.
-  assert.equal(ink([...flat(220, 30, 30, 8), ...flat(20, 40, 200, 8)]), "light", "stripes");
-  // white with a little dark text on it is still white.
-  assert.equal(ink([...flat(255, 255, 255, 14), ...flat(0, 0, 0, 2)]), "dark", "a page of text");
-  // the veil moves the flip: an unveiled light grey goes dark sooner than veiled.
-  const grey = flat(200, 200, 200);
-  assert.ok(faceLuminance(grey, 0, 0.03) > faceLuminance(grey, tintSpec.clearVeil, 0.03));
-  assert.equal(faceLuminance([], 0.22, 0.03), 0, "no pixels: black, light ink");
 });
 
 test("placementKey changes when any ancestor of either end moves, or the item resizes", () => {
@@ -516,8 +498,8 @@ test("the bar's top is bezel black on white and opens to the clear veil over one
   assert.equal(v(960, 0), 1, "opaque at the top edge");
   for (const c of [0, 0.5, 1]) assert.equal(finishGlass(c, v(960, 0), veil[2], true), 0, "#000 like ScreenCorners, even over white");
   assert.equal(rimAlpha(0, -1, 0, v(960, 0), rimSpec) <= 0.1 * 0.12 + 1e-12, true, "any top rim is damped to ≤.012, and sits in the overscan");
-  assert.ok(Math.abs(v(960, barHeight / 2) - (1 - (1 - 0.22) * Math.pow(0.5, 2.5))) < 1e-12, "midway still ~.86: opens late");
-  assert.ok(Math.abs(v(960, barHeight) - 0.22) < 1e-12, "the clear veil at the bottom edge, mid-bar");
+  assert.ok(Math.abs(v(960, barHeight / 2) - (1 - (1 - clear) * Math.pow(0.5, 2.5))) < 1e-12, "midway still dark: opens late");
+  assert.ok(Math.abs(v(960, barHeight) - clear) < 1e-12, "the clear veil at the bottom edge, mid-bar");
   for (let row = 1; row <= barHeight; row++) assert.ok(v(960, row) <= v(960, row - 1), "monotonic");
 });
 
@@ -530,8 +512,8 @@ test("bezel bleed: the bar's flush ends stay black on every row, the smaller t w
   }
   // the bottom row: black at both ends, opening inward, clear-ish only past one bar height.
   assert.ok(v(barHeight / 2, last) > 0.8, "half a bar height in, still dark");
-  assert.ok(Math.abs(v(width / 2, barHeight) - 0.22) < 1e-12, "middle of the bottom edge is the clear veil");
-  assert.ok(v(width / 2, last) < 0.3, "middle of the last row is clear-ish");
+  assert.ok(Math.abs(v(width / 2, barHeight) - clear) < 1e-12, "middle of the bottom edge is the clear veil");
+  assert.ok(v(width / 2, last) < clear + 0.08, "middle of the last row is clear-ish");
   for (let col = 1; col <= barHeight; col++) {
     assert.ok(v(col, last) <= v(col - 1, last), "monotonic from the left end");
     assert.equal(v(col, last), v(width - col, last), "symmetric ends");
@@ -543,10 +525,10 @@ test("bezel bleed: the bar's flush ends stay black on every row, the smaller t w
 
 test("an attached tint with no sides is the clear end; a free side never darkens", () => {
   const none = resolveTint({ attached: {} }, [0, 0, 100, 100], tintSpec);
-  assert.deepEqual(none.veil.slice(0, 2), [0.22, 0.22]);
-  assert.equal(tintVeilAt(0, 0, none), 0.22);
+  assert.deepEqual(none.veil.slice(0, 2), [clear, clear]);
+  assert.equal(tintVeilAt(0, 0, none), clear);
   const top = resolveTint({ attached: { top: 10 } }, [0, 0, 100, 100], tintSpec);
-  assert.ok(Math.abs(tintVeilAt(0, 50, top) - 0.22) < 1e-12, "the free left side stays clear");
+  assert.ok(Math.abs(tintVeilAt(0, 50, top) - clear) < 1e-12, "the free left side stays clear");
   assert.equal(tintVeilAt(50, 0, top), 1);
   assert.equal(resolveTint({ attached: { top: 10 }, endVeil: 0 }, [0, 0, 1, 1], tintSpec).veil[1], 0, "endVeil overrides");
   // ramps and fixed tints carry no edges.
