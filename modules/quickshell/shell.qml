@@ -4,6 +4,7 @@ import Quickshell.Io
 import Quickshell.Services.Pipewire
 import QtQuick
 
+import "design" as Design
 import "overlays" as Overlays
 import "launcher" as Launcher
 
@@ -261,6 +262,8 @@ ShellRoot {
         Overlays.OverlayHost {
             required property var modelData
             screen: modelData
+            // where the bar reserves space (see Bar.qml's exclusiveZone)
+            topInset: root.barVisible && !root.niriState.isFullscreen ? Design.Theme.t.barHeight : 0
         }
     }
 

@@ -58,8 +58,8 @@ tokens. paths below are on that branch, or in the package's `src/output.css`
   `quickshell-notifications` (opacity 0.95, blur true, xray false) in
   `modules/niri/home.nix`.
 - **shaders**: `MultiEffect` is available (qtdeclarative 6.12). `qsb`, the shader
-  compiler, isn't in quickshell's closure; add `qt6.qtshadertools` explicitly
-  before relying on custom shaders.
+  compiler, isn't in quickshell's closure; `primitives/build-shaders.ts` pulls
+  `qt6.qtshadertools` from the flake's nixpkgs.
 
 ## liquid glass prior art
 
@@ -71,6 +71,33 @@ tokens. paths below are on that branch, or in the package's `src/output.css`
   [Telegram's Metal shader](https://github.com/TelegramMessenger/Telegram-iOS/blob/master/submodules/TelegramUI/Components/LiquidGlassShapes/Metal/LiquidGlassShapes.metal).
 - merging shapes: [How shapes melt into each other](https://preetsuthar.me/writing/how-shapes-melt-into-each-other)
   (smooth min of distance fields; the blur + alpha threshold "goo" as the cheap version).
-- refraction needs the pixels behind the panel. the shell can't read other
-  windows, so the chosen route (option B) is niri blur behind + the shell
-  drawing tint, rim and merging on top.
+- refraction needs the pixels behind the panel. the first route (option B,
+  niri blur + tint) was rejected; the shell now reads a screencopy snapshot
+  (below).
+- **ported:** the-best-liquid-glass at
+  [6ee84fc](https://github.com/lzq20121022-tech/the-best-liquid-glass/blob/6ee84fc6a8c502cb475faae43d58e42e089738d5/js/shaders.js)
+  (MIT). its `noInvert` clamps the refraction at the shape's middle; off, rim
+  pixels sample the far side and the edge mirrors, as on iOS (Flutter
+  liquid_glass_renderer gets the same when refractionAmount > refractionHeight).
+
+## backdrop capture on lgo-z2e (2026-12-16 probes)
+
+- **ScreencopyView** (`Quickshell.Wayland`, 0.3.2) captures the output via
+  wlr-screencopy: 1920x1200 physical for a 1280x800 logical output.
+  [docs](https://quickshell.org/docs/v0.3.0/types/Quickshell.Wayland/ScreencopyView)
+- **it includes the shell's own layers**: live capture under a panel feeds the
+  panel back into itself. niri 26.04 can block a layer out of capture (black),
+  not hide it.
+- **it only captures while its window is mapped**: with the window hidden,
+  `captureFrame()` does nothing; the first frame lands ~25-45ms after mapping.
+  unmapping drops the content (`hasContent` false). so: map transparent, wait
+  for `hasContent`, then paint. prior art for that order:
+  [sijin-xb's backdrop-blur](https://github.com/sijin-xb/dotfiles/blob/main/docs/backdrop-blur.md).
+- **toggling `captureSource` null → screen while mapped crashed quickshell**
+  (two runs, probe config); setting it from the window's `visible` did not.
+- the capture's scene node isn't a texture provider; a `ShaderEffectSource`
+  over it (`textureSize: sourceSize`, `hideSource`) is.
+- **runtime**: Qt 6.12.0 (qtbase/qtdeclarative in quickshell's closure); `qsb`
+  6.12.0 from nixpkgs `qt6.qtshadertools`, output byte-identical across runs.
+- **cost**: one `top` 1s sample while showing: 34.8% of one core (capture +
+  first frames); 0.0% while it sits shown and after.

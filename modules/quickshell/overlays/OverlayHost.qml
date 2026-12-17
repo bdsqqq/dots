@@ -3,18 +3,22 @@
 // Why: OSDs need to appear above all content without taking exclusive zone.
 //      The host stays fullscreen for easy positioning, but the mask restricts
 //      the live layer region to the loaded OSD so it does not steal clicks.
+// glass OSDs refract a snapshot of the screen taken as the host maps, before
+// the OSD paints (the capture would include it otherwise; ../docs/DESIGN.md).
 
 import Quickshell
 import Quickshell.Wayland
 import QtQuick
 
 import "../design" as Design
-import "../primitives" as Primitives
 
 PanelWindow {
     id: root
 
     required property var screen
+    // keeps the osd clear of the bar; the host itself covers the whole output
+    // so its coordinates are the snapshot's.
+    property real topInset: 0
 
     // only materialize when an osd exists.
     // why: an always-visible fullscreen PanelWindow can intercept pointer input
@@ -25,17 +29,52 @@ PanelWindow {
     // constrain the surface + input region to the active osd bounds.
     // why: the host stays fullscreen for easy positioning, but only the osd
     //      itself should exist as an interactive layer-shell region.
+    // the osd is invisible while its snapshot is being taken; region geometry
+    // ignores visibility, so gate on it or that blank rect eats clicks.
     mask: Region {
-        item: osdLoader.item ? osdLoader.item : emptyMask
+        item: osdLoader.visible && osdLoader.item ? osdLoader.item : emptyMask
     }
 
-    // blur behind the osd's painted outline, independent of the input mask.
-    // null once the osd unloads, so no blur lingers.
-    BackgroundEffect.blurRegion: osdLoader.item ? osdBlur : null
+    // one frame of the output, captured each time the host maps and dropped
+    // when it unmaps. screencopy only runs while the window is mapped, so the
+    // host maps fully transparent first and reveals the osd once the frame
+    // lands, or after 150ms with the black face alone.
+    ScreencopyView {
+        id: capture
+        anchors.fill: parent
+        captureSource: root.visible ? root.screen : null
+        live: false
+    }
 
-    Primitives.FrameRegion {
-        id: osdBlur
-        frame: osdLoader.item
+    // the capture's node isn't a texture provider; this is, at capture
+    // resolution (physical px). hides the capture itself.
+    ShaderEffectSource {
+        id: backdrop
+        anchors.fill: parent
+        sourceItem: capture
+        hideSource: true
+        visible: false
+        textureSize: capture.sourceSize
+    }
+
+    readonly property bool backdropReady: capture.hasContent
+    property bool backdropTimedOut: false
+
+    Timer {
+        running: root.visible && !root.backdropReady
+        interval: 150
+        onTriggered: root.backdropTimedOut = true
+    }
+
+    onVisibleChanged: if (!visible) backdropTimedOut = false
+
+    Binding {
+        when: osdLoader.item !== null
+        target: osdLoader.item
+        property: "backdrop"
+        // a frame that lands after the black fallback is showing would capture
+        // the osd itself, so a timed-out showing stays black until it hides.
+        value: root.backdropReady && !root.backdropTimedOut ? backdrop : null
     }
 
     Item {
@@ -54,8 +93,8 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-overlay-host"
 
-    // non-exclusive: does not reserve space
-    exclusiveZone: 0
+    // covers the bar's zone too, without reserving space: see topInset.
+    exclusionMode: ExclusionMode.Ignore
 
     property var hideTimer: null
 
@@ -66,8 +105,9 @@ PanelWindow {
             id: osdLoader
             anchors.top: parent.top
             anchors.right: parent.right
-            anchors.topMargin: Design.Theme.t.space3
+            anchors.topMargin: root.topInset + Design.Theme.t.space3
             anchors.rightMargin: Design.Theme.t.space3
+            visible: root.backdropReady || root.backdropTimedOut
             active: false
             sourceComponent: null
         }

@@ -41,13 +41,24 @@ proposed `Tokens.qml` role pairs use the [spacing](../design/Tokens.qml:71), [la
 
 ## glass contract
 
-`Frame` paints; its transparent `PanelWindow` owns `BackgroundEffect.blurRegion`. use a `FrameRegion` adapter per glass frame: bind [Region.item and all four radii](./RESEARCH.md:48) to the painted item and its metrics, never to role constants. combine visible regions, intersect scrolling groups with their viewport, return null when empty or disabled. keep [input masks](../overlays/OverlayHost.qml:27) independent. the OSD host follows `osdLoader.item`, including [unload](../overlays/OverlayHost.qml:99).
+(superseded for material `glass` by [liquid glass (revised)](#liquid-glass-revised); kept for other materials.) `Frame` paints; its transparent `PanelWindow` owns `BackgroundEffect.blurRegion`. use a `FrameRegion` adapter per glass frame: bind [Region.item and all four radii](./RESEARCH.md:48) to the painted item and its metrics, never to role constants. combine visible regions, intersect scrolling groups with their viewport, return null when empty or disabled. keep [input masks](../overlays/OverlayHost.qml:32) independent. the OSD host follows `osdLoader.item`, including [unload](../overlays/OverlayHost.qml:145).
 
 - **control center:** make each [card](../ControlCenter.qml:165) glass, not the [transparent screen-height container](../ControlCenter.qml:118). expose each module's frame to the window; update region positions on scroll and expansion. no blur in the gaps.
 - **notifications:** match each [reverse arc](../NotificationPopups.qml:133) by combining its corner square minus a quarter disk with the body. drive arc, subtraction and continuous rim from one radius and animated height. don't blur a [bounding box](../primitives/ConcavePanel.qml:175).
 - **palette:** propose `glassTint` black at 80% dark / 86% light, `glassRim` white at 16% / 22%, 1px inside exposed edges. use [bezel foreground, hover and pressed](../design/Tokens.qml:120) in both modes; lift glass muted ink to `#B8B8B8`. pass a dark palette through labels, symbols, tracks and rows on glass, not a global mode change. keep [legacy `glass`](../design/Tokens.qml:60) and screen corners untouched. fallback: opaque black, no blur.
 - **xray on** everywhere: [wallpaper only](./RESEARCH.md:53), not windows. retire the [notification override including 0.95 opacity](../../niri/home.nix:54) with that migration so the frame controls opacity and blur bounds. no new layer rules.
 - **merging:** try [MultiEffect, not a custom shader](./RESEARCH.md:60). in one control center window, blur a mask of two neighboring silhouettes, then use it as a thresholded mask for one tint. derive the rim from two nearby thresholds; never blur text. keep compositor blur on the original union; the bridge is tint only. disable if a seam shows. defer [smooth-min distance fields and refraction](./RESEARCH.md:66); no `qsb` dependency or cross-window capture.
+
+## liquid glass (revised)
+
+the stained-glass OSD (black tint over niri blur) was rejected: "that is NOT tinted glass". the target is iOS 26 dark liquid glass: a near-black face, a flat undisplaced centre, a bevel in the outer ~12px that refracts and **mirrors** what's behind it, a hairline rim and a faint shadow. this supersedes the glass contract above for material `glass`; the FrameRegion/BackgroundEffect path stays for other materials.
+
+- **shader:** [liquidglass.frag](../primitives/shaders/liquidglass.frag) ports [the-best-liquid-glass](./RESEARCH.md:77) (MIT): rounded-rect SDF with the frame's four resolved radii, Snell refraction through a squircle bevel, Fresnel, contact ring, glare, rim. refraction is strong enough (and noInvert off) that rim pixels sample past the middle, which flips edge content. `mapAll` is the seam for smooth-min merging later. tuned values live in [`liquidGlass`](../design/Tokens.qml:136).
+- **backdrop: a snapshot, not live.** [OverlayHost](../overlays/OverlayHost.qml:40) maps fully transparent, captures one frame of the output with `ScreencopyView`, then reveals the OSD. live capture includes the panel itself (feedback loop), and niri can only black out a layer from capture, not hide it. a re-trigger while visible keeps the old frame; the next show takes a new one.
+- **no niri blur:** the reference has no frost, and blur behind a 0.88 veil only greys the face. the host covers the whole output ([exclusionMode Ignore](../overlays/OverlayHost.qml:93)) so its coordinates are the snapshot's; `topInset` keeps the OSD below the bar.
+- **fallback:** no frame within [150ms](../overlays/OverlayHost.qml:61) → the opaque black face, no texture.
+- **build:** Qt 6 ShaderEffect needs a `.qsb`. [build-shaders.ts](../primitives/build-shaders.ts) compiles it with `qsb` from nixpkgs and commits it, since the shell runs from the working tree; `--check` fails on a stale file.
+- **follow-up:** live refraction once niri ships a layer-rule that hides a layer from screencopy (`kind="hide"`-style, not block-out). then `live: true` without the feedback loop; budget GPU per frame.
 
 ## slices
 

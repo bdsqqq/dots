@@ -127,12 +127,31 @@ Item {
     readonly property color bezelHover: Qt.rgba(1, 1, 1, 0.08)
     readonly property color bezelPressed: Qt.rgba(1, 1, 1, 0.14)
 
-    // stained glass: a dark tint over compositor blur, dark in both modes, so
-    // ink on glass is always the light set below plus bezelHover/bezelPressed.
-    // the rim is 1px inside the outline and takes no layout space.
+    // liquid glass (Frame material "glass"): a near-black face refracting a
+    // snapshot of the screen, dark in both modes, so ink on glass is always
+    // the light set below plus bezelHover/bezelPressed. read by
+    // primitives/shaders/liquidglass.frag; lengths in logical px. the rim is
+    // drawn inside the outline and takes no layout space.
     // legacy `glass*` above are the solid card's aliases, not these.
-    readonly property color glassTint: Qt.rgba(0, 0, 0, isLight ? 0.86 : 0.80)
-    readonly property color glassRim: Qt.rgba(1, 1, 1, isLight ? 0.22 : 0.16)
+    readonly property var liquidGlass: ({
+        veil: 0.88,          // black over the flat face
+        rimVeil: 0.3,       // black over the bevel's outer edge
+        bezel: 12,           // bevel width
+        thickness: 24,       // glass height at the bevel's inner edge
+        refraction: 2.0,     // > 1 pushes edge samples past the middle: mirrored rim
+        ior: 1.5,
+        rim: 0.55,           // hairline highlight
+        rimWidth: 1.2,
+        rimFar: 0.7,         // highlight on the corner away from the light
+        fresnel: 0.35,
+        contact: 1.2,        // darker ring just inside the edge
+        glare: 0.25,
+        glareRadius: 3,
+        shadow: 0.18,
+        shadowRadius: 14,
+        shadowOffsetY: 4,
+        spill: 18            // paint past the outline: shadowRadius + shadowOffsetY
+    })
 
     // ink: the colours content draws with. controls take one as `ink` and
     // default to the mode's; glass frames pass glassInk to their content, so
