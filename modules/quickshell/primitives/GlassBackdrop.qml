@@ -27,6 +27,7 @@
 // @prop ready, timedOut, revealed - read-only; reveal the glass on `revealed`
 
 import QtQuick
+import QtQuick.Window
 import Quickshell
 import Quickshell.Wayland
 import "FrameLogic.js" as Logic
@@ -90,6 +91,8 @@ Item {
         sourceItem: root.snapshot ? capture : image
         hideSource: true
         sourceRect: root.crop ? Qt.rect(root.crop.x, root.crop.y, root.crop.width, root.crop.height) : Qt.rect(0, 0, 0, 0)
-        textureSize: root.snapshot ? capture.sourceSize : Qt.size(0, 0)
+        // a wallpaper texture at the output's physical px: left at 0, Qt sizes
+        // it as the crop (image px) × the device scale, ~4× the memory.
+        textureSize: root.snapshot ? capture.sourceSize : Qt.size(Math.round(root.width * Screen.devicePixelRatio), Math.round(root.height * Screen.devicePixelRatio))
     }
 }
