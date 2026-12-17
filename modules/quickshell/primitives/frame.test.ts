@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { bevelWidth, blendBevel, faceLuminance, fillCrop, finishGlass, inkFlip, maxShapes, pickInkTone, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
+import { bevelWidth, blendBevel, cellLuminance, faceLuminance, fillCrop, finishGlass, inkFlip, maxShapes, pickInkTone, placementKey, packShapes, regionLuminance, relativeKey, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -433,6 +433,49 @@ test("vibrant ink: white and black text tie at inkFlip, and clear glass picks th
   const grey = flat(200, 200, 200);
   assert.ok(faceLuminance(grey, 0, 0.03) > faceLuminance(grey, tintSpec.clearVeil, 0.03));
   assert.equal(faceLuminance([], 0.22, 0.03), 0, "no pixels: black, light ink");
+});
+
+test("per-region ink: a split face reads each half on its own, the whole face averages", () => {
+  const grid = 8;
+  // top half black, bottom half white: rows 0-3 black, 4-7 white.
+  const rgba = Array.from({ length: grid * grid }, (_, i) => (Math.floor(i / grid) < 4 ? [0, 0, 0, 255] : [255, 255, 255, 255])).flat();
+  const veil = tintSpec.clearVeil, lift = tintSpec.clearLift;
+  const cells = cellLuminance(rgba, veil, lift);
+  assert.equal(cells.length, grid * grid);
+  const whole = faceLuminance(rgba, veil, lift);
+  assert.ok(Math.abs(whole - cells.reduce((a, b) => a + b, 0) / cells.length) < 1e-12, "faceLuminance is the mean of the cells");
+  const tone = (x0: number, y0: number, x1: number, y1: number) => pickInkTone(regionLuminance(cells, grid, x0, y0, x1, y1));
+  assert.equal(tone(0, 0, 1, 0.2), "light", "a row in the dark top");
+  assert.equal(tone(0, 0.8, 1, 1), "dark", "a row in the white bottom");
+  assert.ok(Math.abs(regionLuminance(cells, grid, 0, 0, 1, 1) - whole) < 1e-12, "the whole face is the face's mean");
+  // a box straddling the seam weights each cell by coverage: 1/4 dark, 3/4 white.
+  const white = cells[grid * grid - 1]!;
+  assert.ok(Math.abs(regionLuminance(cells, grid, 0, 0.375, 1, 0.875) - white * 0.75 - cells[0]! * 0.25) < 1e-12);
+  // vertical split: left dark, right white.
+  const v = cellLuminance(Array.from({ length: grid * grid }, (_, i) => (i % grid < 4 ? [0, 0, 0, 255] : [255, 255, 255, 255])).flat(), veil, lift);
+  assert.equal(pickInkTone(regionLuminance(v, grid, 0.05, 0, 0.3, 1)), "light", "a label on the dark left");
+  assert.equal(pickInkTone(regionLuminance(v, grid, 0.8, 0, 0.95, 1)), "dark", "a value on the white right");
+  // degenerate and out-of-range boxes clamp instead of reading past the grid.
+  const near = (a: number, b: number | undefined, msg: string) => assert.ok(Math.abs(a - (b ?? NaN)) < 1e-12, msg);
+  near(regionLuminance(v, grid, 0.9, 0.5, 0.9, 0.5), v[4 * grid + 7], "zero area: the cell under it");
+  near(regionLuminance(v, grid, -1, -1, 0.1, 0.1), v[0], "clamped to the face");
+  assert.equal(regionLuminance([], grid, 0, 0, 1, 1), 0, "no reading: black");
+});
+
+test("relativeKey tracks moves inside the face but not the face's own", () => {
+  type Node = { x: number; y: number; width: number; height: number; parent: Node | null };
+  const node = (parent: Node | null, x = 0, y = 0): Node => ({ x, y, width: 10, height: 10, parent });
+  const root = node(null);
+  const face = node(root, 16, 200);
+  const row = node(face, 12, 40);
+  const label = node(row, 30, 4);
+  const before = relativeKey(label, face);
+  face.y = 120; // the card scrolled
+  assert.equal(relativeKey(label, face), before, "the face moving keeps the key");
+  row.y = 80; // an accordion above opened
+  assert.notEqual(relativeKey(label, face), before, "a parent inside the face moved");
+  assert.equal(relativeKey(null, face), "");
+  assert.equal(relativeKey(label, null), "");
 });
 
 test("placementKey changes when any ancestor of either end moves, or the item resizes", () => {

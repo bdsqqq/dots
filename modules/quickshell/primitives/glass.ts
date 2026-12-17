@@ -294,14 +294,52 @@ export function toLinear(c: number): number {
  * empty input reads as black.
  */
 export function faceLuminance(rgba: ArrayLike<number>, veil: number, lift: number): number {
+  const cells = cellLuminance(rgba, veil, lift);
+  if (cells.length === 0) return 0;
+  return cells.reduce((sum, y) => sum + y, 0) / cells.length;
+}
+
+/**
+ * per-pixel relative luminance of the same grab, finished like
+ * `faceLuminance`: row-major, one value per RGBA quad. kept so a face's
+ * children can read the part of the grab under them (`regionLuminance`).
+ */
+export function cellLuminance(rgba: ArrayLike<number>, veil: number, lift: number): number[] {
   const n = Math.floor(rgba.length / 4);
-  if (n === 0) return 0;
-  let sum = 0;
+  const cells: number[] = [];
   for (let i = 0; i < n; i++) {
     const ch = (k: number) => toLinear(finishGlass((rgba[i * 4 + k] ?? 0) / 255, veil, lift, true));
-    sum += 0.2126 * ch(0) + 0.7152 * ch(1) + 0.0722 * ch(2);
+    cells.push(0.2126 * ch(0) + 0.7152 * ch(1) + 0.0722 * ch(2));
   }
-  return sum / n;
+  return cells;
+}
+
+/**
+ * the mean luminance of the part of a `grid`×`grid` cell map under a box,
+ * given as fractions of the face (0–1, clamped): each cell weighted by how
+ * much of it the box covers. a box with no area reads the cell under its
+ * corner. per-region vibrant ink: a label over the bright half of a split face
+ * reads that half, not the whole face's average.
+ */
+export function regionLuminance(cells: ArrayLike<number>, grid: number, x0: number, y0: number, x1: number, y1: number): number {
+  if (cells.length < grid * grid || grid < 1) return 0;
+  const clamp = (v: number) => Math.min(Math.max(v * grid, 0), grid);
+  const ax = clamp(Math.min(x0, x1)), bx = clamp(Math.max(x0, x1));
+  const ay = clamp(Math.min(y0, y1)), by = clamp(Math.max(y0, y1));
+  if (bx - ax <= 0 || by - ay <= 0) {
+    const cx = Math.min(Math.floor(ax), grid - 1), cy = Math.min(Math.floor(ay), grid - 1);
+    return cells[cy * grid + cx] ?? 0;
+  }
+  let sum = 0, area = 0;
+  for (let cy = Math.floor(ay); cy < Math.ceil(by); cy++) {
+    const h = Math.min(by, cy + 1) - Math.max(ay, cy);
+    for (let cx = Math.floor(ax); cx < Math.ceil(bx); cx++) {
+      const w = Math.min(bx, cx + 1) - Math.max(ax, cx);
+      sum += (cells[cy * grid + cx] ?? 0) * w * h;
+      area += w * h;
+    }
+  }
+  return area > 0 ? sum / area : 0;
 }
 
 /** the ink for a face of luminance `y`: dark past `inkFlip`, light otherwise. */
@@ -334,6 +372,19 @@ export function placementKey(item: Placed | null, to: Placed | null): string {
     return parts.join(";");
   };
   return item.width + "x" + item.height + "|" + chain(item) + "|" + chain(to);
+}
+
+/**
+ * where `item` sits inside `ancestor`: its size and every position from it up
+ * to (not including) `ancestor`. like `placementKey`, for bindings, but blind to
+ * moves of `ancestor` itself, so scrolling a whole card doesn't re-read its
+ * children's regions.
+ */
+export function relativeKey(item: Placed | null, ancestor: Placed | null): string {
+  if (!item || !ancestor) return "";
+  const parts: string[] = [item.width + "x" + item.height];
+  for (let p: Placed | null = item; p && p !== ancestor; p = p.parent) parts.push(p.x + "," + p.y);
+  return parts.join(";");
 }
 
 export type Size = { readonly width: number; readonly height: number };

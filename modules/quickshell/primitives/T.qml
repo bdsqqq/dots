@@ -21,6 +21,9 @@ Text {
     property string size: "body"
     property bool numeric: false
     property var ink: Design.Theme.t.ink
+    // a vibrant glass face's ink: the set for the part of the face under this
+    // label (Frame.inkAt), not the whole face's average.
+    readonly property var localInk: ink && ink.frame ? ink.frame.inkAt(root) : ink
 
     readonly property bool emphasized: size === "headline" || size === "title"
 
@@ -34,12 +37,12 @@ Text {
 
     color: {
         switch (tone) {
-            case "muted": return ink.muted
-            case "subtle": return ink.subtle
+            case "muted": return localInk.muted
+            case "subtle": return localInk.subtle
             case "bg": return Design.Theme.t.background
             case "bezel": return Design.Theme.t.bezelForeground
             case "bezelMuted": return Design.Theme.t.bezelMuted
-            default: return ink.fg
+            default: return localInk.fg
         }
     }
 

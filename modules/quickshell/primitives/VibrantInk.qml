@@ -14,6 +14,9 @@
 // @prop veil, lift - the face's veil and base lift (Tokens liquidGlass)
 // @prop deadline - ms to wait for the first reading
 // @prop tone - read-only "light" | "dark"
+// @prop cells - read-only: the same reading per grab pixel (grid × grid,
+//   row-major luminance), for per-region ink (Frame.inkAt, glass.ts
+//   regionLuminance); empty until the first reading
 // @prop resolved - read-only; true once `tone` is worth showing
 
 import QtQuick
@@ -30,6 +33,7 @@ Item {
     readonly property string tone: probed
     readonly property bool resolved: settled
     property string probed: "light"
+    property var cells: []
     property bool settled: false
     // bumps with every backdrop: a new snapshot at the same spot is a new reading.
     property int generation: 0
@@ -55,6 +59,7 @@ Item {
     // a new snapshot is a new showing: unresolved until it's read.
     onBackdropChanged: {
         probed = "light"
+        cells = []
         generation++
         settled = false
         timeout.restart()
@@ -132,7 +137,9 @@ Item {
             pending = ""
             // tone first: content takes its colours while still hidden, then
             // resolved reveals it (Frame.inkReady).
-            root.probed = Logic.pickInkTone(Logic.faceLuminance(data, root.veil, root.lift))
+            const cells = Logic.cellLuminance(data, root.veil, root.lift)
+            root.cells = cells
+            root.probed = Logic.pickInkTone(cells.length ? cells.reduce((a, b) => a + b, 0) / cells.length : 0)
             timeout.stop()
             root.settled = true
         }

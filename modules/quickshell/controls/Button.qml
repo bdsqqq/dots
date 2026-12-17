@@ -27,6 +27,9 @@ Primitives.Surface {
     property bool hovered: false
     property bool pressed: false
     property var ink: Design.Theme.t.ink
+    // the set for the part of a vibrant glass face under this control
+    // (Frame.inkAt); content inside narrows it again.
+    readonly property var localInk: ink && ink.frame ? ink.frame.inkAt(root) : ink
     property bool iconOnly: size === "icon-sm" || size === "icon" || size === "icon-lg"
 
     signal clicked
@@ -90,9 +93,9 @@ Primitives.Surface {
                 case "secondary": return Design.Theme.t.accent
                 case "tertiary":
                 case "ghost":
-                case "outline": return root.ink.pressed
+                case "outline": return root.localInk.pressed
                 case "fill": return Qt.rgba(Design.Theme.t.foreground.r, Design.Theme.t.foreground.g, Design.Theme.t.foreground.b, 0.80)
-                default: return root.ink.pressed
+                default: return root.localInk.pressed
             }
         }
 
@@ -107,8 +110,8 @@ Primitives.Surface {
             case "tertiary":
             case "ghost":
             case "outline":
-                if (isPressed) return root.ink.pressed
-                if (isHovered) return root.ink.hover
+                if (isPressed) return root.localInk.pressed
+                if (isHovered) return root.localInk.hover
                 return "transparent"
             default:
                 return "transparent"
@@ -121,9 +124,9 @@ Primitives.Surface {
             case "fill":
                 return Design.Theme.t.background
             case "ghost":
-                return hovered || pressed || active ? root.ink.fg : root.ink.muted
+                return hovered || pressed || active ? root.localInk.fg : root.localInk.muted
             default:
-                return root.ink.fg
+                return root.localInk.fg
         }
     }
 

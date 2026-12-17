@@ -30,6 +30,9 @@ Item {
     property bool hovered: false
     property var outer: null
     property var ink: Design.Theme.t.ink
+    // the set for the part of a vibrant glass face under this control
+    // (Frame.inkAt); content inside narrows it again.
+    readonly property var localInk: ink && ink.frame ? ink.frame.inkAt(root) : ink
 
     signal toggled(bool expanded)
 
@@ -50,7 +53,7 @@ Item {
         outer: root.outer
         margin: -Design.Theme.t.rowBleed
         material: "highlight"
-        fill: root.ink.hover
+        fill: root.localInk.hover
         opacity: root.hovered && !root.disabled ? 1 : 0
 
         Behavior on opacity {
@@ -69,7 +72,7 @@ Item {
         Primitives.T {
             id: label
             text: root.title
-            ink: root.ink
+            ink: root.localInk
             elide: Text.ElideRight
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
@@ -78,7 +81,7 @@ Item {
         Primitives.T {
             text: root.detail
             visible: root.detail.length > 0
-            ink: root.ink
+            ink: root.localInk
             size: "footnote"
             tone: "muted"
             elide: Text.ElideRight
@@ -91,7 +94,7 @@ Item {
             id: chevron
             name: "chevron.right"
             pointSize: 11
-            color: root.ink.muted
+            color: (root.localInk.frame ? root.localInk.frame.inkAt(chevron) : root.localInk).muted
             rotation: root.expanded ? 90 : 0
             Layout.preferredWidth: Design.Theme.t.iconColumn
             Layout.preferredHeight: Design.Theme.t.iconColumn
