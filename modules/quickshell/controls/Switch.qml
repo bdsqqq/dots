@@ -11,6 +11,9 @@
 //   own (Frame.ink) so the switch stays legible on glass in both modes
 // test hooks: beginPress(x), movePress(x, ms), endPress(ms) drive a drag
 //   without a pointer (x in the switch's px).
+// @prop holdEnabled - opt-in long press: 450ms without passing `holdSlop`
+//   cancels the press (no toggle) and emits `held()`; off by default.
+// @signal held()
 
 import QtQuick
 import QtQuick.Layouts
@@ -57,6 +60,26 @@ Item {
     readonly property real knobScale: 1 + (lensScale - 1) * glass
 
     signal toggled(bool checked)
+    signal held()
+    property bool holdEnabled: false
+    readonly property int holdSlop: 6
+    property real holdX: 0
+    property real holdY: 0
+    // runs only during a press: nothing ticks at rest.
+    Timer {
+        id: holdTimer
+        interval: Logic.holdMs
+        // the preview goes first, so the release finds no press to commit.
+        onTriggered: { root.cancelPress(); root.held() }
+    }
+    function armHold(x, y) {
+        holdX = x
+        holdY = y
+        if (holdEnabled) holdTimer.restart()
+    }
+    function trackHold(x, y) {
+        if (holdTimer.running && !Logic.holdSurvives(x - holdX, y - holdY, holdSlop)) holdTimer.stop()
+    }
 
     implicitWidth: trackWidth + (label.length > 0 ? labelText.implicitWidth + 10 : 0)
     implicitHeight: 32
@@ -219,9 +242,9 @@ Item {
         onEntered: root.hovered = true
         onExited: root.hovered = false
         // the root's x: the hit area's own x is offset by its left margin.
-        onPressed: function(mouse) { root.beginPress(mouse.x + anchors.leftMargin) }
-        onPositionChanged: function(mouse) { root.movePress(mouse.x + anchors.leftMargin) }
-        onReleased: root.endPress()
-        onCanceled: root.cancelPress()
+        onPressed: function(mouse) { root.beginPress(mouse.x + anchors.leftMargin); root.armHold(mouse.x, mouse.y) }
+        onPositionChanged: function(mouse) { root.trackHold(mouse.x, mouse.y); root.movePress(mouse.x + anchors.leftMargin) }
+        onReleased: { holdTimer.stop(); root.endPress() }
+        onCanceled: { holdTimer.stop(); root.cancelPress() }
     }
 }

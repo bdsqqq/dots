@@ -500,6 +500,14 @@ const wifi = {
 
 const deviceId = (address) => opaqueId("b", [address.toUpperCase()]);
 const btIdPattern = handlePattern("b");
+const addressShaped = /^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/i;
+
+/** a name worth showing: bluez falls back to the address as the alias, which must not leave through publish. */
+function deviceName(name, address) {
+  const n = typeof name === "string" ? name.trim() : "";
+  if (n === "" || addressShaped.test(n) || n.toUpperCase() === address.toUpperCase() || n.replace(/-/g, ":").toUpperCase() === address.toUpperCase()) return "Bluetooth device";
+  return n;
+}
 
 function adoptBluetooth(raw) {
   if (!isRecord(raw)) return undefined;
@@ -514,7 +522,7 @@ function adoptBluetooth(raw) {
     seen[id] = true;
     const b = Number(d.battery);
     const battery = d.battery === null || d.battery === undefined || !Number.isFinite(b) ? null : Math.max(0, Math.min(100, Math.round(b)));
-    devices.push({ id, name: typeof d.name === "string" && d.name ? d.name : "unknown device", connected: !!r.powered && !!d.connected, battery, address: d.address });
+    devices.push({ id, name: deviceName(d.name, d.address), connected: !!r.powered && !!d.connected, battery, address: d.address });
   }
   devices.sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name));
   return { state: { enabled: !!r.powered, scanning: !!r.powered && !!r.scanning, devices } };
@@ -612,7 +620,14 @@ const bluetooth = {
  * and writes through the same objects; this file never does I/O. a sink's
  * handle hashes its node id with its name, so a recycled node id under
  * another sink is a different handle and an old one is stale.
+ *
+ * mute and volume never settle on Quickshell's PwNode cache (its setters
+ * store the value before pipewire confirms): the provider reads the target
+ * node back with `wpctl get-volume <node>` under the request's id
+ * (`confirmed`), and only that readback applies or fails a request.
  */
+
+/** `volume` is unclamped percent (a 140% sink is 140); views clamp. */
 
 const sinkId = (node, name) => opaqueId("s", [String(node), name]);
 const sinkPattern = handlePattern("s");
@@ -629,14 +644,22 @@ function adoptSound(raw) {
     sinks.push({ id: sinkId(node, name), label: typeof label === "string" && label ? label : name || "unknown", node });
   }
   const cur = sinks.find((x) => x.node === r.current);
+  const confirmed = {};
+  if (isRecord(r.confirmed))
+    for (const k of Object.keys(r.confirmed)) {
+      const c = (r.confirmed)[k];
+      if (isRecord(c) && typeof c["node"] === "number" && typeof c["muted"] === "boolean" && typeof c["volume"] === "number" && Number.isFinite(c["volume"]))
+        confirmed[k] = { node: c["node"], muted: c["muted"], volume: c["volume"], final: c["final"] === true };
+    }
   const bound = cur !== undefined && typeof r.muted === "boolean" && typeof r.volume === "number" && Number.isFinite(r.volume);
   return {
     state: {
       sinks,
       current: cur ? cur.id : null,
       muted: bound ? !!r.muted : false,
-      volume: bound ? clampPercent((r.volume) * 100) : 0,
+      volume: bound ? Math.max(0, Math.round((r.volume) * 100)) : 0,
       bound,
+      confirmed,
     },
   };
 }
@@ -645,6 +668,30 @@ const sinkTarget = (id, s) => {
   const k = s.sinks.find((x) => x.id === id);
   return k ? { node: k.node } : undefined;
 };
+
+/** one `wpctl get-volume` line ("Volume: 0.42" / "Volume: 0.42 [MUTED]"), or null. */
+function wpctlVolume(text) {
+  const m = /^\s*Volume:\s*([0-9]+(?:\.[0-9]+)?)(\s+\[MUTED\])?\s*$/.exec(String(text ?? "").split("\n")[0] ?? "");
+  if (!m) return null;
+  const volume = Number(m[1]);
+  return Number.isFinite(volume) ? { muted: m[2] !== undefined, volume } : null;
+}
+/** how often and how long the provider rereads a written node. */
+const confirmEveryMs = 250;
+const confirmTries = 10;
+
+/**
+ * a write's settlement: the handle it was sent to must still be the default
+ * (a recycled node id under another name is another handle), and only the
+ * request's own wpctl readback of that node counts.
+ */
+function settleWrite(t, s, id, matches) {
+  if (!t || s.current !== t.id || !s.sinks.some((x) => x.id === t.id)) return { failed: "disappeared" };
+  const c = s.confirmed[id];
+  if (!c || c.node !== t.node) return "pending";
+  if (matches(c)) return "applied";
+  return c.final ? { failed: "driver" } : "pending";
+}
 
 const selectOutput = {
   parse: (raw) => (typeof raw === "string" && sinkPattern.test(raw) ? raw : undefined),
@@ -664,15 +711,10 @@ const setMuted = {
   // the sink it was sent to: a default that changes meanwhile isn't this one.
   target: (next, s) => {
     const k = s.current ? sinkTarget(s.current, s) : undefined;
-    return k ? { node: k.node, muted: next } : undefined;
+    return k && s.current ? { id: s.current, node: k.node, muted: next } : undefined;
   },
   noop: (next, s) => s.muted === next,
-  settle: (next, s, r) => {
-    const t = r.target;
-    const cur = s.sinks.find((x) => x.id === s.current);
-    if (!t || !cur || cur.node !== t.node) return { failed: "disappeared" };
-    return s.bound && s.muted === next ? "applied" : "pending";
-  },
+  settle: (next, s, r) => settleWrite(r.target, s, r.id, (c) => c.muted === next),
   timeoutMs: 3000,
 };
 
@@ -689,13 +731,11 @@ const setVolume = {
   },
   target: (input, s) => {
     const k = sinkTarget(input.id, s);
-    return k ? { node: k.node, percent: input.percent } : undefined;
+    return k ? { id: input.id, node: k.node, percent: input.percent } : undefined;
   },
+  // unclamped: a 140% sink asked for 100% still needs the write.
   noop: (input, s) => s.current === input.id && s.volume === input.percent,
-  settle: (input, s) => {
-    if (s.current !== input.id) return { failed: "disappeared" };
-    return s.bound && Math.abs(s.volume - input.percent) <= 1 ? "applied" : "pending";
-  },
+  settle: (input, s, r) => settleWrite(r.target, s, r.id, (c) => Math.abs(Math.round(c.volume * 100) - input.percent) <= 1),
   timeoutMs: 3000,
 };
 
@@ -703,7 +743,7 @@ const soundCall = (op, input) => ({ op, input });
 
 function soundRange(s) {
   const id = s.current ?? "";
-  return { percent: s.volume, min: 0, max: 100, change: (p) => soundCall("setVolume", { id, percent: clampPercent(p) }) };
+  return { percent: clampPercent(s.volume), min: 0, max: 100, change: (p) => soundCall("setVolume", { id, percent: clampPercent(p) }) };
 }
 
 const sound = {
@@ -716,20 +756,20 @@ const sound = {
   publish: (s) => ({
     current: s.current,
     muted: s.muted,
-    volume: s.bound ? s.volume : null,
+    volume: s.bound ? clampPercent(s.volume) : null,
     outputs: s.sinks.map(({ id, label }) => ({ id, label })),
   }),
   face(s) {
     const name = s.sinks.find((x) => x.id === s.current)?.label ?? "no output";
     if (!s.bound) return { symbol: "speaker.slash.fill", summary: name };
-    return { symbol: s.muted ? "speaker.slash.fill" : "speaker.wave.3.fill", value: s.volume / 100, summary: s.muted ? "muted" : `${s.volume}%` };
+    return { symbol: s.muted ? "speaker.slash.fill" : "speaker.wave.3.fill", value: clampPercent(s.volume) / 100, summary: s.muted ? "muted" : `${clampPercent(s.volume)}%` };
   },
   // the toggle is "sound on": checked while unmuted.
   toggle: (s) => ({ on: s.bound && !s.muted, change: (next) => soundCall("setMuted", !next) }),
   range: soundRange,
   sections(s, _view) {
     const out = [];
-    if (s.bound) out.push({ title: "Volume", rows: [{ key: "volume", kind: "range", label: "Volume", detail: s.muted ? "muted" : `${s.volume}%`, control: soundRange(s) }] });
+    if (s.bound) out.push({ title: "Volume", rows: [{ key: "volume", kind: "range", label: "Volume", detail: s.muted ? "muted" : `${clampPercent(s.volume)}%`, control: soundRange(s) }] });
     out.push({ title: "Output", rows: s.sinks.map((k) => ({ key: k.id, kind: "choice", label: k.label, checked: k.id === s.current, action: soundCall("selectOutput", k.id) })) });
     return out;
   },
@@ -938,6 +978,13 @@ const wifiHoldMs = holdMs;
 const wifiRescanHoldMs = rescanHoldMs;
 const wifiRadioGraceMs = radioGraceMs;
 
+/** for the sound provider: one `wpctl get-volume` output, parsed; and its retry cadence. */
+function soundWpctlVolume(text) {
+  return wpctlVolume(text);
+}
+const soundConfirmEveryMs = confirmEveryMs;
+const soundConfirmTries = confirmTries;
+
 /** what a view says about a refused or failed request of any vertical. */
 function failText(id, op, reason, s) {
   if (id === "wifi") return wifiMessage(op, reason, !(typeof s === "object" && s !== null && (s).hardware === false));
@@ -987,14 +1034,21 @@ function detailOf(book, id, avail, note, seen) {
     if (failed && failed.op === op && JSON.stringify(failed.input) === JSON.stringify(input)) return failText(id, op, failed.reason ?? "driver", s);
     return "";
   };
+  const rangeError = (op) => {
+    if (note && note.op === op) return failText(id, op, note.reason, s);
+    if (failed && failed.op === op) return failText(id, op, failed.reason ?? "driver", s);
+    return "";
+  };
   let claimed = false;
   const sections = [];
   for (const sec of v.sections(s, "detail")) {
     const rows = [];
     for (const r of sec.rows) {
       const action = r.kind === "choice" || r.kind === "button" ? { op: String(r.action.op), input: r.action.input } : null;
-      const busy = action !== null && pending !== undefined && sameCall(action, pending.op, pending.input);
-      const err = action ? errorFor(action.op, action.input) : "";
+      // a range row stands for every value of its op: any pending or failed one is its.
+      const rangeOp = r.kind === "range" ? String((r.control.change(r.control.percent)).op) : "";
+      const busy = action !== null ? pending !== undefined && sameCall(action, pending.op, pending.input) : rangeOp !== "" && pending !== undefined && pending.op === rangeOp;
+      const err = action ? errorFor(action.op, action.input) : rangeOp ? rangeError(rangeOp) : "";
       if (err) claimed = true;
       const deco = rowSymbol(id, r.key, s);
       rows.push({
@@ -1008,7 +1062,7 @@ function detailOf(book, id, avail, note, seen) {
         symbol: deco.symbol,
         value: deco.value,
         action,
-        range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max } : null,
+        range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max, op: rangeOp } : null,
       });
     }
     sections.push({ title: sec.title, rows });

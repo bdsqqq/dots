@@ -6,7 +6,7 @@
 import { adoptWith, type Row, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book } from "./vertical.ts";
 import { driverLine, holdMs, needsCredentials, prune, radioGraceMs, rescanHoldMs, wifi, wifiMessage } from "./wifi.ts";
 import { bluetooth } from "./bluetooth.ts";
-import { sound } from "./sound.ts";
+import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
 import { display } from "./display.ts";
 import { battery, modeSymbol } from "./battery.ts";
 
@@ -83,6 +83,13 @@ export const wifiHoldMs = holdMs;
 export const wifiRescanHoldMs = rescanHoldMs;
 export const wifiRadioGraceMs = radioGraceMs;
 
+/** for the sound provider: one `wpctl get-volume` output, parsed; and its retry cadence. */
+export function soundWpctlVolume(text: string): unknown {
+  return wpctlVolume(text);
+}
+export const soundConfirmEveryMs = confirmEveryMs;
+export const soundConfirmTries = confirmTries;
+
 /** what a view says about a refused or failed request of any vertical. */
 export function failText(id: string, op: string, reason: string, s: unknown): string {
   if (id === "wifi") return wifiMessage(op, reason, !(typeof s === "object" && s !== null && (s as { hardware?: boolean }).hardware === false));
@@ -111,7 +118,8 @@ export type DetailRow = {
   symbol: string;
   value: number;
   action: { op: string; input: unknown } | null;
-  range: { percent: number; min: number; max: number } | null;
+  /** a range row's value and the op its changes send (busy/failure match on it). */
+  range: { percent: number; min: number; max: number; op: string } | null;
 };
 export type DetailSection = { title: string; rows: DetailRow[] };
 export type Detail = {
@@ -162,14 +170,21 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
     if (failed && failed.op === op && JSON.stringify(failed.input) === JSON.stringify(input)) return failText(id, op, failed.reason ?? "driver", s);
     return "";
   };
+  const rangeError = (op: string): string => {
+    if (note && note.op === op) return failText(id, op, note.reason, s);
+    if (failed && failed.op === op) return failText(id, op, failed.reason ?? "driver", s);
+    return "";
+  };
   let claimed = false;
   const sections: DetailSection[] = [];
   for (const sec of v.sections(s, "detail")) {
     const rows: DetailRow[] = [];
     for (const r of sec.rows as readonly Row<any>[]) {
       const action = r.kind === "choice" || r.kind === "button" ? { op: String(r.action.op), input: r.action.input } : null;
-      const busy = action !== null && pending !== undefined && sameCall(action, pending.op, pending.input);
-      const err = action ? errorFor(action.op, action.input) : "";
+      // a range row stands for every value of its op: any pending or failed one is its.
+      const rangeOp = r.kind === "range" ? String((r.control.change(r.control.percent) as { op: unknown }).op) : "";
+      const busy = action !== null ? pending !== undefined && sameCall(action, pending.op, pending.input) : rangeOp !== "" && pending !== undefined && pending.op === rangeOp;
+      const err = action ? errorFor(action.op, action.input) : rangeOp ? rangeError(rangeOp) : "";
       if (err) claimed = true;
       const deco = rowSymbol(id, r.key, s);
       rows.push({
@@ -183,7 +198,7 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
         symbol: deco.symbol,
         value: deco.value,
         action,
-        range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max } : null,
+        range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max, op: rangeOp } : null,
       });
     }
     sections.push({ title: sec.title, rows });

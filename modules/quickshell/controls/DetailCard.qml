@@ -41,9 +41,10 @@ ColumnLayout {
 
     spacing: 0
 
-    function run(action: var): void {
+    function run(action: var, choice: bool): void {
         if (!action) return
         const r = registry.invoke(vertical, action.op, action.input)
+        submitted = choice && r && r.accepted && singleChoiceOps.indexOf(action.op) >= 0 ? r.accepted : ""
         if (r && r.error) {
             note = { op: action.op, input: action.input, reason: r.error }
             noteClear.restart()
@@ -60,17 +61,44 @@ ColumnLayout {
         onTriggered: root.note = null
     }
 
-    // discovery while this card lists rows (wi-fi's scanner).
-    Component.onCompleted: registry.hold(vertical, holdKey, true)
-    Component.onDestruction: registry.hold(vertical, holdKey, false)
-    // providers drop holds that go quiet: refresh while this card exists
-    // (open only; nothing runs once it's gone).
+    // discovery while this card is live and lists rows (wi-fi's scanner):
+    // one hold, on the shown vertical, reconciled when the vertical changes
+    // under a reused card (ipc), the card goes, or its radio comes back on
+    // (a radio switched off drops every hold in the provider).
+    property bool live: true
+    property string heldVertical: ""
+    readonly property string wantHold: live ? vertical : ""
+    readonly property bool radioOn: model.toggle === null || model.toggle.on
+    function reconcileHold(): void {
+        if (heldVertical !== "" && heldVertical !== wantHold) registry.hold(heldVertical, holdKey, false)
+        if (wantHold !== "") registry.hold(wantHold, holdKey, true)
+        heldVertical = wantHold
+    }
+    onWantHoldChanged: reconcileHold()
+    onRadioOnChanged: if (radioOn) reconcileHold()
+    Component.onCompleted: reconcileHold()
+    Component.onDestruction: if (heldVertical !== "") registry.hold(heldVertical, holdKey, false)
+    // wi-fi's holds expire (two minutes): renew only that one, only while
+    // held. nothing runs for the other verticals.
     Timer {
         interval: 60000
         repeat: true
-        running: true
+        running: root.heldVertical === "wifi"
         onTriggered: root.registry.hold(root.vertical, root.holdKey, true)
     }
+
+    // a single choice (an output, a power mode, a network) returns to the
+    // previous level once its request applies; a failed one stays to say so.
+    readonly property var singleChoiceOps: ["selectOutput", "setMode", "connect"]
+    property string submitted: ""
+    readonly property string submittedPhase: {
+        registry.book
+        if (submitted === "") return ""
+        const r = JSON.parse(registry.status(submitted))
+        return r && r.phase ? r.phase : ""
+    }
+    onSubmittedPhaseChanged: if (submittedPhase === "applied") { submitted = ""; back() }
+    onVerticalChanged: submitted = ""
 
     // ── back row: chevron, title, the switch.
     RowLayout {
@@ -124,7 +152,7 @@ ColumnLayout {
             disabled: root.model.toggle === null || root.model.toggle.busy
             onToggled: function(next) {
                 const t = root.model.toggle
-                if (t && next !== t.on) root.run(t.action)
+                if (t && next !== t.on) root.run(t.action, false)
             }
         }
     }
@@ -134,8 +162,8 @@ ColumnLayout {
         ink: root.ink
         outer: root.outer
         model: root.model
-        onActivated: function(action) { root.run(action) }
-        onRanged: function(key, fraction) { root.run(root.registry.rangeCall(root.vertical, key, fraction)) }
+        onActivated: function(action) { root.run(action, true) }
+        onRanged: function(key, fraction) { root.run(root.registry.rangeCall(root.vertical, key, fraction), false) }
     }
 
     // ── footer: "{Title} settings…", only with a settings route.

@@ -9,9 +9,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { adoptIn, detailOf, faceOf, invokeIn, invokeJson, observeIn, rangeCall, readOut, statusIn } from "./registry.ts";
-import { emptyBook, type Availability } from "./vertical.ts";
+import { emptyBook, expire, type Availability } from "./vertical.ts";
 import { deviceId } from "./bluetooth.ts";
-import { sinkId } from "./sound.ts";
+import { sinkId, wpctlVolume } from "./sound.ts";
 
 let gen = 0;
 const at = (id: string, raw: unknown): Availability<unknown> => adoptIn(id, raw, ++gen);
@@ -76,9 +76,9 @@ test("sound: recycled node ids are stale, volume bounds, mute targets the sink i
   for (const bad of [-1, 101, Number.NaN, "50"]) assert.deepEqual(invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: bad }, a, 0).start, { error: "invalid" });
   assert.deepEqual(invokeIn(emptyBook, "sound", "setVolume", { id: buds, percent: 30 }, a, 0).start, { error: "unavailable" }, "only the default sink");
   const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 30 }, a, 0);
-  assert.equal((statusIn(observeIn(v.book, "sound", at("sound", snd({ volume: 0.3 }))), "sound-1") as { phase: string }).phase, "applied");
+  assert.equal((statusIn(observeIn(v.book, "sound", at("sound", snd({ volume: 0.3, confirmed: { "sound-1": { node: 41, muted: false, volume: 0.3, final: false } } }))), "sound-1") as { phase: string }).phase, "applied");
   const m = invokeIn(emptyBook, "sound", "setMuted", true, a, 0);
-  assert.deepEqual(m.dispatch?.target, { node: 41, muted: true });
+  assert.deepEqual(m.dispatch?.target, { id: speakers, node: 41, muted: true });
   const moved = observeIn(m.book, "sound", at("sound", snd({ current: 52, muted: true })));
   assert.deepEqual(statusIn(moved, "sound-1"), { request: "sound-1", vertical: "sound", op: "setMuted", phase: "failed", reason: "disappeared" });
   assert.deepEqual(invokeIn(emptyBook, "sound", "setMuted", true, at("sound", snd({ muted: null, volume: null })), 0).start, { error: "unavailable" });
@@ -157,4 +157,88 @@ test("Logic.js runs detailOf the same (Qt engine subset)", () => {
   const adopt = context["adoptIn"] as typeof adoptIn;
   const d = (context["detailOf"] as typeof detailOf)(context["emptyBook"] as typeof emptyBook, "sound", adopt("sound", snd(), 1), null, "");
   assert.deepEqual(JSON.parse(JSON.stringify(d.sections.map((s) => s.title))), ["Volume", "Output"]);
+});
+
+const phase = (book: Parameters<typeof statusIn>[0], id: string) => (statusIn(book, id) as { phase: string; reason?: string });
+
+test("sound: mute and volume settle only on the request's own wpctl readback (S2)", () => {
+  const speakers = sinkId(41, "alsa.speakers");
+  const m = invokeIn(emptyBook, "sound", "setMuted", true, at("sound", snd()), 0);
+  assert.deepEqual(m.dispatch?.target, { id: speakers, node: 41, muted: true });
+  // Quickshell's cache already says muted; no confirmation yet → pending.
+  let book = observeIn(m.book, "sound", at("sound", snd({ muted: true })));
+  assert.equal(phase(book, "sound-1").phase, "pending");
+  // confirmation disagrees, not final → still pending.
+  const c = (muted: boolean, final: boolean) => ({ "sound-1": { node: 41, muted, volume: 0.5, final } });
+  book = observeIn(book, "sound", at("sound", snd({ muted: true, confirmed: c(false, false) })));
+  assert.equal(phase(book, "sound-1").phase, "pending");
+  // last retry still disagrees → failed.
+  const failedBook = observeIn(book, "sound", at("sound", snd({ muted: true, confirmed: c(false, true) })));
+  assert.deepEqual([phase(failedBook, "sound-1").phase, phase(failedBook, "sound-1").reason], ["failed", "driver"]);
+  // no confirmation at all until the deadline → timeout.
+  assert.deepEqual(phase(expire(book, 10_000), "sound-1").reason, "timeout");
+  // a matching confirmation of another node doesn't count; of this node applies.
+  book = observeIn(book, "sound", at("sound", snd({ confirmed: { "sound-1": { node: 52, muted: true, volume: 0.5, final: false } } })));
+  assert.equal(phase(book, "sound-1").phase, "pending");
+  book = observeIn(book, "sound", at("sound", snd({ confirmed: c(true, false) })));
+  assert.equal(phase(book, "sound-1").phase, "applied");
+  assert.deepEqual(wpctlVolume("Volume: 0.42 [MUTED]\n"), { muted: true, volume: 0.42 });
+  assert.deepEqual(wpctlVolume("Volume: 1.40"), { muted: false, volume: 1.4 });
+  assert.equal(wpctlVolume("garbage"), null);
+});
+
+test("sound: a 140% sink still dispatches 100%; views clamp (S7)", () => {
+  const speakers = sinkId(41, "alsa.speakers");
+  const a = at("sound", snd({ volume: 1.4 }));
+  const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 100 }, a, 0);
+  assert.ok(v.dispatch, "not a noop");
+  assert.deepEqual(v.dispatch?.target, { id: speakers, node: 41, percent: 100 });
+  assert.equal((readOut(emptyBook, "sound", a) as { state: { volume: number } }).state.volume, 100);
+  assert.deepEqual(faceOf("sound", a), { symbol: "speaker.wave.3.fill", value: 1, summary: "100%", on: true });
+  const book = observeIn(v.book, "sound", at("sound", snd({ volume: 1, confirmed: { "sound-1": { node: 41, muted: false, volume: 1, final: false } } })));
+  assert.equal(phase(book, "sound-1").phase, "applied");
+});
+
+test("sound: a replacement sink with the same node id but another name fails a pending mute (S8)", () => {
+  const m = invokeIn(emptyBook, "sound", "setMuted", true, at("sound", snd()), 0);
+  const swapped = snd({ sinks: [{ node: 41, name: "alsa.hdmi", label: "HDMI" }], muted: true, confirmed: { "sound-1": { node: 41, muted: true, volume: 0.5, final: false } } });
+  const book = observeIn(m.book, "sound", at("sound", swapped));
+  assert.deepEqual([phase(book, "sound-1").phase, phase(book, "sound-1").reason], ["failed", "disappeared"]);
+});
+
+test("bluetooth: two connected devices both show connected; setConnected targets are absolute (S4)", () => {
+  const two = bt({ devices: [
+    { address: "AA:BB:CC:00:11:22", name: "buds", connected: true, battery: 80 },
+    { address: "AA:BB:CC:00:11:33", name: "pad", connected: true, battery: null },
+  ] });
+  const a = at("bluetooth", two);
+  const s = (a as { state: { devices: { name: string; connected: boolean; battery: number | null }[] } }).state;
+  assert.deepEqual(s.devices.map((d) => [d.name, d.connected, d.battery]), [["buds", true, 80], ["pad", true, null]]);
+  const pad = deviceId("AA:BB:CC:00:11:33");
+  assert.equal(invokeIn(emptyBook, "bluetooth", "setConnected", { id: pad, connected: true }, a, 0).dispatch, undefined, "connecting a connected device is a noop");
+  const off = invokeIn(emptyBook, "bluetooth", "setConnected", { id: pad, connected: false }, a, 0);
+  assert.deepEqual(off.dispatch?.target, { address: "AA:BB:CC:00:11:33", connected: false });
+});
+
+test("detailOf: a pending range op marks its row busy; a failed one lands on it (S13)", () => {
+  const speakers = sinkId(41, "alsa.speakers");
+  const a = at("sound", snd());
+  const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 30 }, a, 0);
+  let d = detailOf(v.book, "sound", a, null, "");
+  const row = d.sections[0]!.rows[0]!;
+  assert.deepEqual([row.key, row.busy, row.range?.op], ["volume", true, "setVolume"]);
+  d = detailOf(expire(v.book, 10_000), "sound", a, null, "");
+  assert.deepEqual([d.sections[0]!.rows[0]!.error, d.sections[0]!.rows[0]!.detail, d.note], [true, "timed out · tap to retry", ""]);
+  const b = invokeIn(emptyBook, "display", "setBrightness", 40, at("display", { backend: true, percent: 60 }), 0);
+  assert.equal(detailOf(b.book, "display", at("display", { backend: true, percent: 60 }), null, "").sections[0]!.rows[0]!.busy, true);
+});
+
+test("bluetooth: an address-shaped alias is replaced before publishing (S14)", () => {
+  const a = at("bluetooth", bt({ devices: [
+    { address: "AA:BB:CC:00:11:22", name: "AA:BB:CC:00:11:22", connected: false },
+    { address: "AA:BB:CC:00:11:33", name: "aa-bb-cc-00-11-44", connected: false },
+  ] }));
+  const out = JSON.stringify(readOut(emptyBook, "bluetooth", a));
+  assert.ok(!/AA:BB|aa-bb/i.test(out), out);
+  assert.deepEqual((a as { state: { devices: { name: string }[] } }).state.devices.map((d) => d.name), ["Bluetooth device", "Bluetooth device"]);
 });

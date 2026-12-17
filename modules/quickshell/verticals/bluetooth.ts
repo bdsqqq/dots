@@ -19,6 +19,14 @@ export type BluetoothOps = { setEnabled: boolean; setScanning: boolean; setConne
 
 export const deviceId = (address: string): string => opaqueId("b", [address.toUpperCase()]);
 const btIdPattern = handlePattern("b");
+const addressShaped = /^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/i;
+
+/** a name worth showing: bluez falls back to the address as the alias, which must not leave through publish. */
+export function deviceName(name: unknown, address: string): string {
+  const n = typeof name === "string" ? name.trim() : "";
+  if (n === "" || addressShaped.test(n) || n.toUpperCase() === address.toUpperCase() || n.replace(/-/g, ":").toUpperCase() === address.toUpperCase()) return "Bluetooth device";
+  return n;
+}
 
 export function adoptBluetooth(raw: unknown): { state: Bluetooth } | { unavailable: string } | undefined {
   if (!isRecord(raw)) return undefined;
@@ -33,7 +41,7 @@ export function adoptBluetooth(raw: unknown): { state: Bluetooth } | { unavailab
     seen[id] = true;
     const b = Number(d.battery);
     const battery = d.battery === null || d.battery === undefined || !Number.isFinite(b) ? null : Math.max(0, Math.min(100, Math.round(b)));
-    devices.push({ id, name: typeof d.name === "string" && d.name ? d.name : "unknown device", connected: !!r.powered && !!d.connected, battery, address: d.address });
+    devices.push({ id, name: deviceName(d.name, d.address), connected: !!r.powered && !!d.connected, battery, address: d.address });
   }
   devices.sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name));
   return { state: { enabled: !!r.powered, scanning: !!r.powered && !!r.scanning, devices } };

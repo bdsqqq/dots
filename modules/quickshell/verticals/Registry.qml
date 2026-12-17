@@ -20,7 +20,8 @@
 // bluetooth, display and battery read modules that still poll on their own
 // (BluetoothModule, BrightnessModule, BatteryModule live in each control
 // center); a control center hands its instances over with `attach(id, module)`
-// and the first one wins. sound reads Pipewire directly.
+// and the first one attached is read; when it detaches, the next remaining
+// one takes over. sound reads Pipewire directly.
 
 import QtQuick
 import Quickshell
@@ -69,14 +70,31 @@ Scope {
         SoundProvider {}
     }
 
-    // a control center's module instances: the first attached one is read.
+    // control centers' module instances, per id, in attach order: the first
+    // one is read; detaching it promotes the next.
+    property var attached: ({ bluetooth: [], display: [], battery: [] })
+    function providerFor(id: string): var {
+        return id === "bluetooth" ? bluetoothProvider : id === "display" ? displayProvider : id === "battery" ? batteryProvider : null
+    }
     function attach(id: string, module: var): void {
-        const p = id === "bluetooth" ? bluetoothProvider : id === "display" ? displayProvider : id === "battery" ? batteryProvider : null
-        if (p && (p.source === null || module === null)) p.source = module
+        const p = providerFor(id)
+        if (!p || !module) return
+        const list = attached[id].filter(m => m !== module)
+        list.push(module)
+        setAttached(id, list)
     }
     function detach(id: string, module: var): void {
-        const p = id === "bluetooth" ? bluetoothProvider : id === "display" ? displayProvider : id === "battery" ? batteryProvider : null
-        if (p && p.source === module) p.source = null
+        const p = providerFor(id)
+        if (!p) return
+        setAttached(id, attached[id].filter(m => m !== module && m !== null))
+    }
+    function setAttached(id: string, list: var): void {
+        const next = Object.assign({}, attached)
+        next[id] = list
+        attached = next
+        const head = list.length > 0 ? list[0] : null
+        const p = providerFor(id)
+        if (p.source !== head) p.source = head
     }
 
     function adoptAll(): void {

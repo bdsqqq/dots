@@ -19,7 +19,6 @@
 
 import Quickshell
 import Quickshell.Wayland
-import Quickshell.Services.Pipewire
 import QtQuick
 import QtQuick.Layouts
 
@@ -43,7 +42,10 @@ PanelWindow {
     // { id, seq } from `controls detail`: opens that vertical's detail card,
     // lifted out of the slot that shows it.
     property var detailRequest: ({ id: "", seq: 0 })
-    onDetailRequestChanged: if (detailRequest.id !== "") openDetail(detailRequest.id)
+    // only the output the request names (niri's focused one, shell.qml);
+    // a request for no particular output ("") is anyone's, like before.
+    readonly property bool ownsDetail: detailRequest.id !== "" && (!detailRequest.output || (screen && detailRequest.output === screen.name))
+    onDetailRequestChanged: if (ownsDetail) openDetail(detailRequest.id)
     readonly property var wifi: registry.stateOf("wifi")
     readonly property bool wifiOn: wifi !== null && wifi.enabled
     readonly property var wifiPending: registry.pendingFor("wifi")
@@ -158,6 +160,10 @@ PanelWindow {
         if (route.length > 1) route = route.slice(0, route.length - 1)
         else expanded = ""
     }
+    // a member opened from the group (["group", "wifi"]) pops to the group;
+    // a detail opened alone collapses. Esc/back do this; a tap outside
+    // dismisses the whole expansion.
+
 
     // the long-press gate (CONTROLS.md "hold any vertical"): a TapHandler on
     // the presentation that only watches (DragThreshold takes a passive
@@ -166,23 +172,24 @@ PanelWindow {
     // goes disabled for a moment, which cancels the press below (Switch and
     // Slider cancel without a write, MouseArea clicks never fire). movement
     // past the drag threshold cancels the hold: sliders and flicks win.
-    // KNOWN GAP: a control whose MouseArea accepts the press before this
-    // parent handler sees it (RoundToggle discs, Switch, Slider track) never
-    // reports the hold, so there a long press still acts as a tap.
+    // controls that grab the press themselves (RoundToggle discs, Switch,
+    // Slider tracks) run their own hold (`holdEnabled`, `held()`): it cancels
+    // their preview, swallows the release and calls `holdOpen` here.
     // `vertical: "group"` is the cluster chrome: holding it expands the group.
     property bool holdConsumed: false
+    function holdOpen(vertical, slot) {
+        holdConsumed = true
+        if (vertical === "group") openGroup()
+        else openDetail(vertical, slot)
+        Qt.callLater(() => { controlCenter.holdConsumed = false })
+    }
     component Hold: TapHandler {
         id: hold
         required property string vertical
         property string slot: ""
         gesturePolicy: TapHandler.DragThreshold
         longPressThreshold: 0.45
-        onLongPressed: {
-            controlCenter.holdConsumed = true
-            if (hold.vertical === "group") controlCenter.openGroup()
-            else controlCenter.openDetail(hold.vertical, hold.slot)
-            Qt.callLater(() => { controlCenter.holdConsumed = false })
-        }
+        onLongPressed: controlCenter.holdOpen(hold.vertical, hold.slot)
     }
     readonly property alias expansionLayer: expansion
     // what stays drawn in its slot until the card has collapsed back into it.
@@ -235,8 +242,12 @@ PanelWindow {
         height: 0
     }
 
-    PwObjectTracker {
-        objects: [ Pipewire.defaultAudioSink ]
+    // keyboard back pops one level (member → group → slot). a Shortcut
+    // runs before the expansion's own Esc handler, which dismisses outright.
+    Shortcut {
+        sequences: ["Escape", "Back"]
+        enabled: expansion.shown
+        onActivated: controlCenter.goBack()
     }
 
     // anchored right, below any reserved strip at the top: its origin on the
@@ -361,6 +372,8 @@ PanelWindow {
                                 checked: controlCenter.wifiOn
                                 pending: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.wifiInvoke("power", "setEnabled", next) }
+                                holdEnabled: true
+                                onHeld: controlCenter.holdOpen("wifi", "")
                             }
                             Hold { vertical: "wifi" }
                         }
@@ -379,6 +392,8 @@ PanelWindow {
                                 checked: face !== null && face.on === true
                                 pending: pend !== null && pend.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.registry.invoke("bluetooth", "setEnabled", next) }
+                                holdEnabled: true
+                                onHeld: controlCenter.holdOpen("bluetooth", "")
                             }
                             Hold { vertical: "bluetooth" }
                         }
@@ -394,10 +409,11 @@ PanelWindow {
                         stacked: true
                         rowHeight: 76
                         title: controlCenter.wifiTitle
-                        detail: !bluetooth.bluetoothOn ? "bluetooth off"
-                            : bluetooth.togglePending ? "bluetooth…"
-                            : bluetooth.connectedName.length > 0 ? bluetooth.connectedName
-                            : bluetooth.scanning ? "scanning" : "bluetooth on"
+                        readonly property var btFace: controlCenter.registry.face("bluetooth")
+                        readonly property var btPend: controlCenter.registry.pendingFor("bluetooth")
+                        detail: btFace === null ? "bluetooth…"
+                            : btPend !== null && btPend.op === "setEnabled" ? "bluetooth…"
+                            : btFace.on ? (btFace.summary === "on" ? "bluetooth on" : btFace.summary) : "bluetooth off"
                         // the cluster discloses all members, even with radios off.
                         expanded: controlCenter.expanded === "connectivity"
                         onToggled: function(next) { if (next) controlCenter.openGroup(); else controlCenter.expanded = "" }
@@ -437,7 +453,12 @@ PanelWindow {
                         rowHeight: 88
                         symbol: "airplay.audio"
                         title: "output"
-                        detail: Pipewire.defaultAudioSink?.nickname || Pipewire.defaultAudioSink?.description || Pipewire.defaultAudioSink?.name || "none"
+                        readonly property var soundState: controlCenter.registry.stateOf("sound")
+                        detail: {
+                            const st = soundState
+                            const k = st ? st.sinks.find(x => x.id === st.current) : undefined
+                            return k ? k.label : "none"
+                        }
                         expanded: controlCenter.expanded === "output"
                         onToggled: function(next) { if (next) controlCenter.openDetail("sound", "output"); else controlCenter.expanded = "" }
                     }
@@ -468,6 +489,11 @@ PanelWindow {
                 height: controlCenter.grid.display.height
                 frame.tint: "clear"
                 frame.backdrop: snapshot.texture
+                registry: controlCenter.registry
+                driver: controlCenter.registry.supplied === null
+                holdEnabled: true
+                onHeld: controlCenter.holdOpen("display", "display")
+                onDisclosed: controlCenter.openDetail("display", "display")
                 Hold { vertical: "display" }
             }
 
@@ -490,16 +516,22 @@ PanelWindow {
                         id: soundHeader
                         ink: soundCard.ink
                         rowHeight: 44
-                        readonly property real level: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
-                        readonly property bool muted: Pipewire.defaultAudioSink?.audio.muted ?? false
-                        symbol: muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
+                        // the sound vertical's readback (verticals/sound.ts
+                        // publish clamps 0..100): no Pipewire reads or
+                        // writes here, so supplied providers stay the only driver.
+                        readonly property var st: controlCenter.registry.stateOf("sound")
+                        readonly property var pend: controlCenter.registry.pendingFor("sound")
+                        readonly property bool bound: st !== null && st.bound
+                        readonly property real level: bound ? Math.max(0, Math.min(100, st.volume)) / 100 : 0
+                        readonly property bool muted: bound && st.muted
+                        symbol: muted || !bound ? "speaker.slash.fill" : "speaker.wave.3.fill"
                         symbolValue: level
                         title: "sound"
                         detail: muted ? "muted" : ""
 
                         Primitives.T {
                             ink: soundCard.ink
-                            text: Math.round(soundHeader.level * 100) + "%"
+                            text: soundHeader.bound ? Math.round(soundHeader.level * 100) + "%" : "…"
                             numeric: true
                             size: "footnote"
                             tone: "muted"
@@ -507,12 +539,24 @@ PanelWindow {
 
                         Controls.Switch {
                             ink: soundCard.ink
-                            checked: !(Pipewire.defaultAudioSink?.audio.muted ?? true)
-                            disabled: !Pipewire.defaultAudioSink?.audio
-                            onToggled: function(next) {
-                                if (Pipewire.defaultAudioSink?.audio) {
-                                    Pipewire.defaultAudioSink.audio.muted = !next;
-                                }
+                            checked: soundHeader.bound && !soundHeader.muted
+                            disabled: !soundHeader.bound || (soundHeader.pend !== null && soundHeader.pend.op === "setMuted")
+                            holdEnabled: true
+                            onHeld: controlCenter.holdOpen("sound", "sound")
+                            onToggled: function(next) { controlCenter.registry.invoke("sound", "setMuted", !next) }
+                        }
+
+                        // the disclosure: a ≥44px target; the header around
+                        // the switch opens the detail on a short tap too.
+                        Item {
+                            Layout.preferredWidth: 44
+                            Layout.preferredHeight: 44
+                            Symbols.Symbol {
+                                anchors.centerIn: parent
+                                width: 14; height: 14
+                                name: "chevron.right"
+                                pointSize: 11
+                                color: soundCard.ink.muted
                             }
                         }
                     }
@@ -521,14 +565,25 @@ PanelWindow {
                         ink: soundCard.ink
                         Layout.fillWidth: true
                         Layout.preferredHeight: 44
-                        value: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
-                        enabled: !!Pipewire.defaultAudioSink?.audio
+                        value: soundHeader.level
+                        enabled: soundHeader.bound
+                        holdEnabled: true
+                        onHeld: controlCenter.holdOpen("sound", "sound")
                         onChangeEnd: function(val) {
-                            if (Pipewire.defaultAudioSink?.audio) {
-                                Pipewire.defaultAudioSink.audio.volume = val;
-                            }
+                            const c = controlCenter.registry.rangeCall("sound", "volume", val)
+                            if (c) controlCenter.registry.invoke("sound", c.op, c.input)
                         }
                     }
+                }
+                // the header's non-switch area: a short tap opens the detail.
+                // under the header's children, so the switch keeps its taps.
+                MouseArea {
+                    z: -1
+                    x: controlCenter.tileInset
+                    width: parent.width - controlCenter.tileInset * 2
+                    height: 44
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: controlCenter.openDetail("sound", "sound")
                 }
             }
         }
@@ -603,6 +658,7 @@ PanelWindow {
             registry: controlCenter.registry
             vertical: controlCenter.shownView
             holdKey: controlCenter.holdKey
+            live: controlCenter.expanded !== ""
             ink: expansion.ink
             outer: controlCenter.rowOuter
             // the settings window is a later slice: no footer yet.
@@ -741,16 +797,22 @@ PanelWindow {
         }
     }
 
-    // state and actions only: the connectivity tile draws them. the
-    // registry's providers read these modules (verticals/Registry.qml attach).
-    BluetoothModule { id: bluetooth }
+    // the real modules the registry's providers read (verticals/Registry.qml
+    // attach). with supplied providers (fixtures, stubs) no bluetooth module
+    // exists and brightness runs no driver: nothing reaches real hardware.
+    readonly property bool realDrivers: registry.supplied === null
+    Loader {
+        id: bluetoothLoader
+        active: controlCenter.realDrivers
+        sourceComponent: BluetoothModule {}
+        onItemChanged: if (item) controlCenter.registry.attach("bluetooth", item)
+    }
     Component.onCompleted: {
-        registry.attach("bluetooth", bluetooth)
-        registry.attach("display", brightness)
-        registry.attach("battery", battery)
+        if (realDrivers) registry.attach("display", brightness)
+        if (realDrivers) registry.attach("battery", battery)
     }
     Component.onDestruction: {
-        registry.detach("bluetooth", bluetooth)
+        if (bluetoothLoader.item) registry.detach("bluetooth", bluetoothLoader.item)
         registry.detach("display", brightness)
         registry.detach("battery", battery)
     }

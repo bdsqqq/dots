@@ -21,6 +21,8 @@ QtObject {
     property var _model: Logic.emptyNiriModel()
     // output name -> [w, h]; reassigned (not mutated) so bindings update.
     property var tiles: ({})
+    // the output of niri's focused workspace ("" until the stream says).
+    property string focusedOutput: ""
 
     function fullscreenOn(screen): bool {
         if (!screen) return false
@@ -58,6 +60,8 @@ QtObject {
                     return
                 }
                 if (!Logic.applyNiriEvent(root._model, parsed)) return
+                const focus = Logic.focusedOutput(root._model)
+                if (focus !== root.focusedOutput) root.focusedOutput = focus
                 const next = Logic.activeTiles(root._model)
                 if (JSON.stringify(next) !== JSON.stringify(root.tiles)) root.tiles = next
             }

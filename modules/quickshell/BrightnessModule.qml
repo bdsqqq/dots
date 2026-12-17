@@ -19,6 +19,19 @@ Item {
 
     property real brightness: 0.5
     readonly property int minimumBrightnessPercent: 3
+    // driver: false (a control center with supplied providers) runs no
+    // brightnessctl and reads no sysfs. registry: when set, the card shows
+    // the display vertical's readback and writes through `invoke`, so the
+    // registry's provider is the only writer and a preview never reads back.
+    property bool driver: true
+    property var registry: null
+    readonly property var vertical: registry ? registry.stateOf("display") : null
+    // a hold on the track (Slider.holdEnabled) and a tap on the header:
+    // ControlCenter opens the display detail for both.
+    signal held()
+    signal disclosed()
+    property bool holdEnabled: false
+    readonly property real shownLevel: registry ? (vertical ? vertical.percent / 100 : 0) : brightness
 
     implicitHeight: card.implicitHeight
 
@@ -27,10 +40,17 @@ Item {
     // level holds. brightnessctl and logind both write that file.
     property string device: ""
     property int maxBrightness: 0
+    // for verticals/DisplayProvider.qml: `brightness` above is what the
+    // slider shows (set before the write lands). these are only the device:
+    // probed once brightnessctl -m finished; readPercent is the last level
+    // read from sysfs (-1 until the first read).
+    property bool probed: false
+    readonly property bool hasBacklight: probed && device.length > 0 && maxBrightness > 0
+    property int readPercent: -1
 
     Process {
         id: deviceProbe
-        running: true
+        running: brightnessModule.driver
         command: ["brightnessctl", "-m"]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -39,15 +59,17 @@ Item {
                     brightnessModule.maxBrightness = parseInt(parts[4]) || 0;
                     brightnessModule.device = parts[0];
                 }
+                brightnessModule.probed = true;
             }
         }
+        onExited: brightnessModule.probed = true
     }
 
     // `brightness` is the requested level, what the slider shows. the kernel
     // notifies `actual_brightness` (not `brightness`) on hardware/hotkey
     // changes, so that file is watched too, as a trigger to reread the
     // requested level. both are reread whenever the panel opens.
-    readonly property string sysfsDir: device.length > 0 ? "/sys/class/backlight/" + device + "/" : ""
+    readonly property string sysfsDir: driver && device.length > 0 ? "/sys/class/backlight/" + device + "/" : ""
     FileView {
         id: levelFile
         path: brightnessModule.sysfsDir.length > 0 ? brightnessModule.sysfsDir + "brightness" : ""
@@ -70,9 +92,10 @@ Item {
     function adopt(raw) {
         if (!(maxBrightness > 0) || isNaN(raw)) return;
         const percent = Math.round(raw * 100 / maxBrightness);
+        readPercent = percent;
         const next = Math.max(minimumBrightnessPercent, percent) / 100;
         if (next !== brightness) brightness = next;
-        if (percent < minimumBrightnessPercent) {
+        if (percent < minimumBrightnessPercent && driver) {
             brightnessSetter.targetPercent = minimumBrightnessPercent;
             brightnessSetter.running = true;
         }
@@ -104,34 +127,65 @@ Item {
             spacing: 0
 
             Controls.CardHeader {
+                id: header
                 ink: card.ink
                 rowHeight: 44
-                symbol: brightnessModule.brightness < 0.5 ? "sun.min.fill" : "sun.max.fill"
+                symbol: brightnessModule.shownLevel < 0.5 ? "sun.min.fill" : "sun.max.fill"
                 title: "display"
 
                 Primitives.T {
                     ink: card.ink
-                    text: Math.round(brightnessModule.brightness * 100) + "%"
+                    text: brightnessModule.registry && !brightnessModule.vertical ? "…" : Math.round(brightnessModule.shownLevel * 100) + "%"
                     numeric: true
                     size: "footnote"
                     tone: "muted"
+                }
+                // the disclosure: a ≥44px target at the trailing end.
+                Item {
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 44
+                    visible: brightnessModule.registry !== null
+                    Symbols.Symbol {
+                        anchors.centerIn: parent
+                        width: 14; height: 14
+                        name: "chevron.right"
+                        pointSize: 11
+                        color: card.ink.muted
+                    }
                 }
             }
 
             Controls.Slider {
                 id: slider
                 ink: card.ink
+                holdEnabled: brightnessModule.holdEnabled
+                onHeld: brightnessModule.held()
                 Layout.fillWidth: true
                 Layout.preferredHeight: 44
                 minimumValue: brightnessModule.minimumBrightnessPercent / 100
-                value: brightnessModule.brightness
+                value: brightnessModule.shownLevel
+                enabled: !brightnessModule.registry || brightnessModule.vertical !== null
                 onChangeEnd: function (val) {
+                    if (brightnessModule.registry) {
+                        brightnessModule.registry.invoke("display", "setBrightness", Math.max(brightnessModule.minimumBrightnessPercent, Math.round(val * 100)));
+                        return;
+                    }
                     let clampedValue = Math.max(brightnessModule.minimumBrightnessPercent / 100, val);
                     brightnessModule.brightness = clampedValue;
                     brightnessSetter.targetPercent = Math.max(brightnessModule.minimumBrightnessPercent, Math.round(clampedValue * 100));
                     brightnessSetter.running = true;
                 }
             }
+        }
+        // the header row (no switch on this card) is the short-tap disclosure.
+        MouseArea {
+            x: content.x
+            y: content.y + header.y
+            width: content.width
+            height: header.height
+            enabled: brightnessModule.registry !== null
+            cursorShape: Qt.PointingHandCursor
+            onClicked: brightnessModule.disclosed()
         }
     }
 }
