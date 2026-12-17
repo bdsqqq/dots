@@ -473,8 +473,12 @@ PanelWindow {
                                         color: panel.content.fg
                                         visible: search.cursorVisible && lit
 
+                                        // the system turned blinking off
+                                        // (Qt: flash time under 2ms): no timers.
+                                        readonly property bool blinks: Qt.styleHints.cursorFlashTime >= 2
                                         function wake(): void {
                                             lit = true
+                                            if (!blinks) return
                                             blinkWindow.restart()
                                             blink.restart()
                                         }
@@ -494,7 +498,7 @@ PanelWindow {
                                             id: blink
                                             interval: Math.max(250, Qt.styleHints.cursorFlashTime / 2)
                                             repeat: true
-                                            running: blinkWindow.running && search.cursorVisible
+                                            running: caret.blinks && blinkWindow.running && search.cursorVisible
                                             onTriggered: caret.lit = !caret.lit
                                         }
                                         Component.onCompleted: wake()
