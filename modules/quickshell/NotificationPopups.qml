@@ -1,15 +1,33 @@
+// NotificationPopups.qml
+// the notification stack: one liquid glass body hanging from the top-right,
+// under the bar, with a reverse arc into the top edge on its left and one
+// into the right edge under it (docs/MATERIAL.md, bezel bleed). black where it
+// meets the bar and the right edge, opening to clear glass down and left, one
+// fade across the whole stack, arcs included. the attached top and right are
+// grown off the window, so only the exposed outline carries bevel and rim.
+//
+// the window maps with its first notification and unmaps after the last one
+// has left; a snapshot is taken on each map (primitives/GlassBackdrop.qml),
+// so a burst shares one frozen frame and the stack can change height over it.
+//
+// @prop topInset - the bar's height while it shows, else 0: the stack hangs
+//   from it, and the bar carries black through `contactSpan` (shell.qml)
+// @prop contactSpan - read-only: the stack's width at its top edge, arcs
+//   included, while its glass shows; 0 otherwise
+
 import QtQuick
-import "design" as Design
-import QtQuick.Shapes
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Services.Notifications
+import "design" as Design
+import "primitives" as Primitives
+import "primitives/FrameLogic.js" as Logic
 
 PanelWindow {
     id: popup
 
-    required property var screen
-    property int barHeight: 30
+    required screen
+    property real topInset: 0
     property int popupWidth: 320
     property int cornerRadius: 8
     property int wmGap: 8
@@ -17,31 +35,54 @@ PanelWindow {
     property int enterDuration: 200
     property int exitDuration: 150
 
-    property int maxHeight: screen.height - barHeight - wmGap - cornerRadius 
+    readonly property var spec: Design.Theme.t.liquidGlass
+    readonly property real spill: spec.spill
+    // the attached top and right reach this far past the window, like the bar.
+    readonly property real overscan: spec.spill
+    property int maxHeight: screen.height - topInset - wmGap - cornerRadius - spill
 
     property list<QtObject> notifications: []
     readonly property int notificationCount: notifications.length
     readonly property bool hasNotifications: notificationCount > 0
+    // mapped from the first arrival until the last exit has played out.
+    property bool lingering: false
+    readonly property bool shown: hasNotifications || lingering
+    onHasNotificationsChanged: {
+        if (hasNotifications) linger.stop()
+        else { lingering = true; linger.restart() }
+    }
+    Timer {
+        id: linger
+        interval: popup.exitDuration + 100
+        onTriggered: popup.lingering = false
+    }
+
+    readonly property real bodyHeight: surface.height
+    readonly property real contactSpan: snapshot.revealed && bodyHeight >= 1 ? popupWidth + cornerRadius : 0
 
     anchors {
         top: true
         right: true
     }
+    // hangs from the bar's actual height whether or not it reserves space
+    // (over fullscreen it floats; see Bar.qml).
+    exclusionMode: ExclusionMode.Ignore
+    margins.top: topInset
 
-    implicitWidth: hasNotifications ? popupWidth + cornerRadius : 1
-    implicitHeight: hasNotifications ? Math.min(contentContainer.height + cornerRadius, maxHeight) : 1
+    // room for the shadow left of and below the glass.
+    implicitWidth: spill + cornerRadius + popupWidth
+    implicitHeight: Math.max(1, Math.min(surface.height, maxHeight) + cornerRadius + spill)
 
+    visible: shown
     color: "transparent"
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-notifications"
 
-    margins.top: 0
-
     exclusiveZone: 0
 
     mask: Region {
-        item: hasNotifications ? contentMask : emptyMask
+        item: snapshot.revealed && popup.hasNotifications ? surface : emptyMask
     }
 
     Item {
@@ -50,18 +91,16 @@ PanelWindow {
         height: 0
     }
 
-    Item {
-        id: contentMask
-        x: 0
-        y: 0
-        width: popup.implicitWidth
-        height: popup.implicitHeight
+    Primitives.GlassBackdrop {
+        id: snapshot
+        screen: popup.screen
+        mapped: popup.visible
+        outputOrigin: Qt.point(popup.screen.width - popup.width, popup.topInset)
     }
 
-    visible: true
-
     component NotifWrapper: QtObject {
-        required property Notification notification
+        // a Notification, or a stand-in with the same fields (a test harness).
+        required property var notification
         property bool removing: false
 
         function remove(): void {
@@ -78,16 +117,23 @@ PanelWindow {
         }
     }
 
-    NotificationServer {
-        id: notifServer
-        bodySupported: true
-        actionsSupported: true
-        imageSupported: true
+    // newest first.
+    function add(notification): void {
+        notification.tracked = true
+        const wrapper = wrapperComponent.createObject(popup, { notification: notification })
+        popup.notifications = [wrapper, ...popup.notifications]
+    }
 
-        onNotification: notification => {
-            notification.tracked = true
-            const wrapper = wrapperComponent.createObject(popup, { notification: notification })
-            popup.notifications = [wrapper, ...popup.notifications]
+    // the session's notification daemon; a test harness turns it off and
+    // feeds add() instead, leaving the live one alone.
+    property bool serve: true
+    LazyLoader {
+        active: popup.serve
+        NotificationServer {
+            bodySupported: true
+            actionsSupported: true
+            imageSupported: true
+            onNotification: notification => popup.add(notification)
         }
     }
 
@@ -97,76 +143,42 @@ PanelWindow {
     }
 
     Item {
-        id: contentContainer
-        visible: popup.hasNotifications
-        anchors.top: parent.top
-        anchors.right: parent.right
-        width: popupWidth + cornerRadius
-        height: surface.height + cornerRadius
+        id: stage
+        anchors.fill: parent
+        // hidden, not invisible, while the snapshot is taken.
+        opacity: snapshot.revealed ? 1 : 0
 
-        // Top-left corner: concave rounded ┐
-        Shape {
-            id: topLeftCorner
+        // one body: the stack, its two reverse arcs and the attached top and
+        // right grown by the overscan, in the painter's group coordinates
+        // (top-left at the window's (spill, -overscan)). bezel bleed: black at
+        // the bar's seam and the right edge, opening by t^2.5 over three bar
+        // heights down (capped at the stack) and one bar height in.
+        Primitives.LiquidGlass {
+            id: glass
             x: 0
-            y: 0
-            width: cornerRadius
-            height: cornerRadius
-
-            ShapePath {
-                strokeWidth: -1
-                fillColor: Design.Theme.t.bezel
-
-                startX: cornerRadius
-                startY: 0
-
-                PathLine { relativeX: 0; relativeY: cornerRadius }
-
-                PathArc {
-                    relativeX: -cornerRadius
-                    relativeY: -cornerRadius
-                    radiusX: cornerRadius
-                    radiusY: cornerRadius
-                    direction: PathArc.Counterclockwise
-                }
-            }
-        }
-        // bottom-right corner: concave rounded ┐
-        Shape {
-            id: bottomRightCorner
-            x: 0
-            y: 0
-            width: cornerRadius
-            height: cornerRadius
-
-            ShapePath {
-                strokeWidth: -1
-                fillColor: Design.Theme.t.bezel
-
-                startX: popupWidth + cornerRadius - 1
-                startY: surface.height
-
-                PathLine { relativeX: 0; relativeY: cornerRadius }
-
-                PathArc {
-                    relativeX: -cornerRadius
-                    relativeY: -cornerRadius
-                    radiusX: cornerRadius
-                    radiusY: cornerRadius
-                    direction: PathArc.Counterclockwise
-                }
-            }
+            y: -popup.overscan - popup.spill
+            width: popup.cornerRadius + popup.popupWidth + popup.overscan + popup.spill * 2
+            height: popup.overscan + surface.height + popup.cornerRadius + popup.spill * 2
+            visible: surface.height >= 1
+            spec: popup.spec
+            backdrop: snapshot.texture
+            shapes: Logic.hangingStack(popup.popupWidth, surface.height, popup.cornerRadius, popup.overscan)
+            tint: ({
+                attached: {
+                    top: Math.max(1, Math.min(Design.Theme.t.barHeight * 3, surface.height)),
+                    right: Design.Theme.t.barHeight
+                },
+                overscan: popup.overscan
+            })
         }
 
-        // Main notification surface
-        Rectangle {
+        Item {
             id: surface
-            x: cornerRadius
+            x: popup.spill + popup.cornerRadius
             y: 0
             width: popupWidth
             height: notificationList.contentHeight > 0 ? Math.min(notificationList.contentHeight - popup.cornerRadius, popup.maxHeight - popup.cornerRadius) : 0
-            color: Design.Theme.t.bezel
             clip: true
-            bottomLeftRadius: cornerRadius
 
             Behavior on height {
                 NumberAnimation {
@@ -235,11 +247,45 @@ PanelWindow {
                         }
                     }
 
+                    // vibrant ink per item, over the part of the fade it sits
+                    // on: light over the black top, flipping only where the
+                    // clear glass shows something bright. the dismiss button
+                    // reads its own patch.
+                    Primitives.VibrantInk {
+                        id: ink
+                        target: notifItem
+                        backdrop: snapshot.texture
+                        lift: popup.spec.clearLift
+                        veil: popup.spec.clearVeil
+                        veils: {
+                            void Logic.placementKey(notifItem, glass)
+                            const p = notifItem.mapToItem(glass, 0, 0)
+                            return Logic.veilGrid([p.x, p.y, notifItem.width, notifItem.height], glass.resolvedTint, 8)
+                        }
+                    }
+
+                    Primitives.VibrantInk {
+                        id: dismissInk
+                        target: notifItem.dismissTarget
+                        backdrop: snapshot.texture
+                        lift: popup.spec.clearLift
+                        veil: popup.spec.clearVeil
+                        veils: {
+                            const t = notifItem.dismissTarget
+                            void Logic.placementKey(t, glass)
+                            const p = t.mapToItem(glass, 0, 0)
+                            return Logic.veilGrid([p.x, p.y, t.width, t.height], glass.resolvedTint, 8)
+                        }
+                    }
+
                     NotificationItem {
                         id: notifItem
                         notification: delegateWrapper.modelData.notification
                         width: parent.width
                         isLast: delegateWrapper.index === popup.notificationCount - 1
+                        ink: ink.tone === "dark" ? Design.Theme.t.glassInkDark : Design.Theme.t.glassInk
+                        dismissInk: dismissInk.tone === "dark" ? Design.Theme.t.glassInkDark : Design.Theme.t.glassInk
+                        inkReady: ink.resolved && dismissInk.resolved
 
                         onDismissed: delegateWrapper.modelData.remove()
                         onExpired: delegateWrapper.modelData.remove()

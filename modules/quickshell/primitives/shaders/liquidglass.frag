@@ -8,7 +8,7 @@
 // see ../../docs/MATERIAL.md, "material contract". compiled to
 // liquidglass.frag.qsb by ../build-shaders.ts; LiquidGlass.qml binds the
 // uniforms. smin, sdRR, veilAt, finish and the rim mirror smoothMin,
-// roundedBoxDistance, veilAt, finishGlass and rimAlpha in ../glass.ts, whose
+// roundedBoxDistance, veilAt/edgeVeilAt, finishGlass, rimAlpha and bridgeRim in ../glass.ts, whose
 // tests pin them; change them together.
 //
 // ported from the-best-liquid-glass's js/shaders.js at 6ee84fc
@@ -68,6 +68,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 tintVeil;      // start veil, end veil, base lift, inset lift
     vec4 tintEdges;     // bezel bleed fade lengths: left, top, right, bottom; 0 = free, all 0 = the ramp
     vec4 tintContact;   // the contact rect the edges measure from: x0, y0, x1, y1
+    vec4 tintBridge;    // a panel hanging from this glass: span x0, x1, shoulder taper, on (0 = none)
     vec4 bevel;         // per shape: width = min(x, y × shortest side); thickness = z × width; w unused
     float refraction;   // refraction multiplier
     float ior;
@@ -83,12 +84,20 @@ layout(std140, binding = 0) uniform buf {
 };
 layout(binding = 1) uniform sampler2D backdropSource;
 
-// rounded box, per-corner radius picked by quadrant (sdRR at n = 2)
+// rounded box, per-corner radius picked by quadrant (sdRR at n = 2). a
+// negative radius cuts a disk of that radius centred on the corner out of the
+// whole box instead: a reverse arc (glass.ts hangingStack).
 float sdRR(vec2 q, vec2 h, vec4 r4) {
     float r = q.x < 0.0 ? (q.y < 0.0 ? r4.x : r4.w) : (q.y < 0.0 ? r4.y : r4.z);
-    r = min(r, min(h.x, h.y));
+    r = clamp(r, 0.0, min(h.x, h.y));
     vec2 d = abs(q) - h + r;
-    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+    float dist = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+    float m = 2.0 * min(h.x, h.y);
+    if (r4.x < 0.0) dist = max(dist, min(-r4.x, m) - length(q - vec2(-h.x, -h.y)));
+    if (r4.y < 0.0) dist = max(dist, min(-r4.y, m) - length(q - vec2(h.x, -h.y)));
+    if (r4.z < 0.0) dist = max(dist, min(-r4.z, m) - length(q - h));
+    if (r4.w < 0.0) dist = max(dist, min(-r4.w, m) - length(q - vec2(-h.x, h.y)));
+    return dist;
 }
 
 float sdShape(vec2 p, vec4 rect, vec4 r4) {
@@ -181,6 +190,8 @@ float veilAt(vec2 p) {
         vec4 te = clamp(dist / max(tintEdges, vec4(1e-6)), 0.0, 1.0);
         te = mix(vec4(1.0), te, step(vec4(1e-6), tintEdges));
         float t = min(min(te.x, te.y), min(te.z, te.w));
+        // black through a hanging panel's span, back to the edge fade over the taper
+        if (tintBridge.w > 0.5) t = min(t, clamp(max(max(tintBridge.x - p.x, p.x - tintBridge.y), 0.0) / tintBridge.z, 0.0, 1.0));
         return clamp(mix(tintVeil.x, tintVeil.y, pow(t, 2.5)), 0.0, 1.0);
     }
     vec2 ab = tintRamp.zw - tintRamp.xy;
@@ -264,6 +275,8 @@ vec3 shade(vec2 p, float dU, float v) {
     // the top-left lobe falls as nl^4, so the straight top and left sides
     // (nl = .71) get lit × .25 = quiet, not more.
     float rimM = 1.0 - smoothstep(0.5, 1.0, max(-dU, 0.0));
+    // no rim where a hanging panel continues the outline (glass.ts bridgeRim)
+    if (tintBridge.w > 0.5) rimM *= 1.0 - smoothstep(tintBridge.x - 0.5, tintBridge.x + 0.5, p.x) * (1.0 - smoothstep(tintBridge.y - 0.5, tintBridge.y + 0.5, p.x));
     float rimA = max(rim.z, max(rim.x * pow(max(nl, 0.0), 4.0), rim.y * pow(max(n2.y, 0.0), 2.0)));
     c = mix(c, vec3(1.0), clamp(rimM * rimA * (1.0 - rim.w * v), 0.0, 1.0));
     return c;

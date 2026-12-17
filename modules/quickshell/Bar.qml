@@ -17,6 +17,11 @@ PanelWindow {
     property bool isFullscreen: niriState ? niriState.isFullscreen : false
     property bool controlCenterOpen: false
     property bool barVisible: false
+    // a panel hanging from the bar's bottom right (the notification stack):
+    // its width at the seam, arcs included, or 0. the bar stays black through
+    // it, tapers back to its fade over one bar height and drops its bottom
+    // rim there (docs/MATERIAL.md, bezel bleed).
+    property real hangingSpan: 0
     signal controlCenterToggled()
 
     anchors {
@@ -71,7 +76,12 @@ PanelWindow {
         metrics: ({ topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0, padding: 0, border: 0 })
         backdrop: wallpaper.texture
         spec: Design.Theme.t.liquidGlass
-        tint: ({ attached: { left: bar.barHeight, top: bar.barHeight, right: bar.barHeight }, overscan: spill })
+        // the bridge is in px from the window's left edge.
+        tint: ({
+            attached: { left: bar.barHeight, top: bar.barHeight, right: bar.barHeight },
+            overscan: spill,
+            bridge: bar.hangingSpan > 0 ? { from: bar.width - bar.hangingSpan, to: bar.width + spill, taper: bar.barHeight } : null
+        })
     }
 
     RowLayout {

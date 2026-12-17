@@ -16,6 +16,9 @@ ShellRoot {
     property bool barVisible: false
     property bool launcherOpen: false
     property string launcherQuery: ""
+    // each output's notification stack width at the bar's seam (0: none),
+    // so its bar carries the black through it. keyed by output name.
+    property var hangingSpans: ({})
 
     function showVolumeOsd(): void {
         if (controlCenterOpen) {
@@ -204,6 +207,7 @@ ShellRoot {
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
             barVisible: root.barVisible
+            hangingSpan: root.barVisible ? (root.hangingSpans[modelData.name] ?? 0) : 0
             onControlCenterToggled: root.controlCenterOpen = !root.controlCenterOpen
         }
     }
@@ -251,6 +255,13 @@ ShellRoot {
         NotificationPopups {
             required property var modelData
             screen: modelData
+            // the bar's actual height wherever it shows, reserved or floating.
+            topInset: root.barVisible ? Design.Theme.t.barHeight : 0
+            onContactSpanChanged: {
+                const next = Object.assign({}, root.hangingSpans)
+                next[modelData.name] = contactSpan
+                root.hangingSpans = next
+            }
         }
     }
 

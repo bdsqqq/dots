@@ -12,6 +12,8 @@
 // @prop target - the glass item whose footprint to sample
 // @prop backdrop - GlassBackdrop's texture, or null (reads as black: light ink)
 // @prop veil, lift - the face's veil and base lift (Tokens liquidGlass)
+// @prop veils - optional: a veil per grid cell, row-major (glass.ts veilGrid),
+//   for content on part of a fading glass; overrides `veil`
 // @prop deadline - ms to wait for the first reading
 // @prop tone - read-only "light" | "dark"
 // @prop resolved - read-only; true once `tone` is worth showing
@@ -26,6 +28,7 @@ Item {
     property Item backdrop: null
     property real veil: 0
     property real lift: 0
+    property var veils: null
     property int deadline: 150
     readonly property string tone: probed
     readonly property bool resolved: settled
@@ -46,7 +49,7 @@ Item {
         return Qt.rect(p.x, p.y, target.width, target.height)
     }
     // what a grab was taken for; a callback for anything else is stale.
-    readonly property string identity: generation + "|" + placement + "|" + veil + "|" + lift
+    readonly property string identity: generation + "|" + placement + "|" + veil + "|" + lift + "|" + (veils ? veils.join(",") : "")
     // a grab fails while the window isn't exposed; retry when it is.
     readonly property bool exposed: Window.window !== null && Window.window.visible
 
@@ -132,7 +135,7 @@ Item {
             pending = ""
             // tone first: content takes its colours while still hidden, then
             // resolved reveals it (Frame.inkReady).
-            root.probed = Logic.pickInkTone(Logic.faceLuminance(data, root.veil, root.lift))
+            root.probed = Logic.pickInkTone(Logic.faceLuminance(data, root.veil, root.lift, root.veils))
             timeout.stop()
             root.settled = true
         }
