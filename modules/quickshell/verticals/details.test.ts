@@ -78,7 +78,7 @@ test("sound: recycled node ids are stale, volume bounds, mute targets the sink i
   const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 30 }, a, 0);
   assert.equal((statusIn(observeIn(v.book, "sound", at("sound", snd({ volume: 0.3 }))), "sound-1") as { phase: string }).phase, "applied");
   const m = invokeIn(emptyBook, "sound", "setMuted", true, a, 0);
-  assert.deepEqual(m.dispatch?.target, { node: 41 });
+  assert.deepEqual(m.dispatch?.target, { node: 41, muted: true });
   const moved = observeIn(m.book, "sound", at("sound", snd({ current: 52, muted: true })));
   assert.deepEqual(statusIn(moved, "sound-1"), { request: "sound-1", vertical: "sound", op: "setMuted", phase: "failed", reason: "disappeared" });
   assert.deepEqual(invokeIn(emptyBook, "sound", "setMuted", true, at("sound", snd({ muted: null, volume: null })), 0).start, { error: "unavailable" });

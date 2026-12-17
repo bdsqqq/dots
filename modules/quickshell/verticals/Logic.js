@@ -662,7 +662,10 @@ const setMuted = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   check: (_, s) => (s.bound ? undefined : "unavailable"),
   // the sink it was sent to: a default that changes meanwhile isn't this one.
-  target: (_, s) => (s.current ? sinkTarget(s.current, s) : undefined),
+  target: (next, s) => {
+    const k = s.current ? sinkTarget(s.current, s) : undefined;
+    return k ? { node: k.node, muted: next } : undefined;
+  },
   noop: (next, s) => s.muted === next,
   settle: (next, s, r) => {
     const t = r.target;

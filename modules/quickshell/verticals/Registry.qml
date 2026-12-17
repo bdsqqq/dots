@@ -16,6 +16,11 @@
 //
 // @prop supplied - optional { id: provider } replacing the real providers, for
 //   fixtures and stubs. while set, the real providers aren't created: no I/O.
+//
+// bluetooth, display and battery read modules that still poll on their own
+// (BluetoothModule, BrightnessModule, BatteryModule live in each control
+// center); a control center hands its instances over with `attach(id, module)`
+// and the first one wins. sound reads Pipewire directly.
 
 import QtQuick
 import Quickshell
@@ -27,7 +32,13 @@ Scope {
     id: registry
 
     property var supplied: null
-    readonly property var providers: supplied ?? ({ wifi: wifiLoader.item })
+    readonly property var providers: supplied ?? ({
+        wifi: wifiLoader.item,
+        bluetooth: bluetoothProvider,
+        sound: soundLoader.item,
+        display: displayProvider,
+        battery: batteryProvider
+    })
     property var avail: ({})
     property var book: Logic.emptyBook
     // the only writer of `book` after start: releases settled requests' watchers.
@@ -47,6 +58,25 @@ Scope {
         id: wifiLoader
         active: registry.supplied === null
         Shell.NetworkModule {}
+    }
+
+    BluetoothProvider { id: bluetoothProvider }
+    DisplayProvider { id: displayProvider }
+    BatteryProvider { id: batteryProvider }
+    LazyLoader {
+        id: soundLoader
+        active: registry.supplied === null
+        SoundProvider {}
+    }
+
+    // a control center's module instances: the first attached one is read.
+    function attach(id: string, module: var): void {
+        const p = id === "bluetooth" ? bluetoothProvider : id === "display" ? displayProvider : id === "battery" ? batteryProvider : null
+        if (p && (p.source === null || module === null)) p.source = module
+    }
+    function detach(id: string, module: var): void {
+        const p = id === "bluetooth" ? bluetoothProvider : id === "display" ? displayProvider : id === "battery" ? batteryProvider : null
+        if (p && p.source === module) p.source = null
     }
 
     function adoptAll(): void {
@@ -150,5 +180,20 @@ Scope {
 
     function needsCredentials(row: var): bool {
         return Logic.wifiNeedsCredentials(row)
+    }
+
+    // ---- detail cards (controls/DetailCard.qml): plain view models.
+    function detail(id: string, note: var, seen: string): var {
+        return Logic.detailOf(book, id, avail[id], note, seen)
+    }
+    function rangeCall(id: string, key: string, fraction: real): var {
+        return Logic.rangeCall(id, key, avail[id], fraction)
+    }
+    function face(id: string): var {
+        return Logic.faceOf(id, avail[id])
+    }
+    function titleOf(id: string): string {
+        const v = Logic.verticalOf(id)
+        return v ? v.title : id
     }
 }

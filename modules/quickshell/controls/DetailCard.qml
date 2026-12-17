@@ -1,0 +1,151 @@
+// DetailCard.qml
+// one vertical's detail card (docs/CONTROLS.md, "hold any vertical → its one
+// detail card"): a back row (≥44 back chevron, title, the vertical's switch
+// when it has one), its detail sections (Sections.qml), then a
+// "{Title} settings…" footer once a settings route exists.
+//
+// every write goes through `registry.invoke`; a refusal (busy, needs a
+// password…) shows on its row for a few seconds, a failed request until the
+// card closes or another one finishes. while a vertical lists discoverable
+// rows (wi-fi) the card holds discovery on; it releases on close.
+//
+// @prop registry - verticals/Registry.qml
+// @prop vertical - the vertical id ("wifi", "sound", …)
+// @prop ink - the card's ink (glass ink), @prop outer - its resolved metrics
+// @prop backLabel - accessible name of the back button
+// @prop openSettings - optional function(id): shows "{Title} settings…" when set
+// @signal back - the back chevron (or Esc via the host)
+
+import QtQuick
+import QtQuick.Layouts
+import "../design" as Design
+import "../primitives" as Primitives
+import "../symbols" as Symbols
+
+ColumnLayout {
+    id: root
+
+    required property var registry
+    required property string vertical
+    property var ink: Design.Theme.t.glassInk
+    property var outer: null
+    property string holdKey: "detail"
+    property var openSettings: null
+
+    signal back()
+
+    // { op, input, reason } of an immediate refusal, or null.
+    property var note: null
+    property string seen: ""
+    readonly property var model: registry.detail(vertical, note, seen)
+
+    spacing: 0
+
+    function run(action: var): void {
+        if (!action) return
+        const r = registry.invoke(vertical, action.op, action.input)
+        if (r && r.error) {
+            note = { op: action.op, input: action.input, reason: r.error }
+            noteClear.restart()
+        } else {
+            note = null
+            // a retry clears the old failure's text: the new request owns the row.
+            const f = registry.failureFor(vertical)
+            if (f) seen = f.id
+        }
+    }
+    Timer {
+        id: noteClear
+        interval: 4000
+        onTriggered: root.note = null
+    }
+
+    // discovery while this card lists rows (wi-fi's scanner).
+    Component.onCompleted: registry.hold(vertical, holdKey, true)
+    Component.onDestruction: registry.hold(vertical, holdKey, false)
+
+    // ── back row: chevron, title, the switch.
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 56
+        spacing: Design.Theme.t.space2
+
+        Item {
+            id: backButton
+            Layout.preferredWidth: 44
+            Layout.preferredHeight: 44
+            Layout.leftMargin: -Design.Theme.t.space2
+            Accessible.role: Accessible.Button
+            Accessible.name: "back"
+            Rectangle {
+                anchors.centerIn: parent
+                width: 36
+                height: 36
+                radius: 18
+                color: backArea.pressed ? root.ink.pressed : backArea.containsMouse ? root.ink.hover : "transparent"
+            }
+            Symbols.Symbol {
+                anchors.centerIn: parent
+                width: 20
+                height: 20
+                name: "chevron.left"
+                pointSize: 15
+                color: root.ink.fg
+            }
+            MouseArea {
+                id: backArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.back()
+            }
+        }
+
+        Primitives.T {
+            ink: root.ink
+            text: root.model.title
+            size: "title"
+            elide: Text.ElideRight
+            Layout.fillWidth: true
+        }
+
+        Switch {
+            visible: root.model.toggle !== null
+            ink: root.ink
+            checked: root.model.toggle !== null && root.model.toggle.on
+            disabled: root.model.toggle === null || root.model.toggle.busy
+            onToggled: function(next) {
+                const t = root.model.toggle
+                if (t && next !== t.on) root.run(t.action)
+            }
+        }
+    }
+
+    Sections {
+        Layout.fillWidth: true
+        ink: root.ink
+        outer: root.outer
+        model: root.model
+        onActivated: function(action) { root.run(action) }
+        onRanged: function(key, fraction) { root.run(root.registry.rangeCall(root.vertical, key, fraction)) }
+    }
+
+    // ── footer: "{Title} settings…", only with a settings route.
+    Rectangle {
+        visible: root.openSettings !== null
+        Layout.fillWidth: true
+        Layout.topMargin: Design.Theme.t.space1
+        Layout.preferredHeight: 1
+        color: root.ink.line
+    }
+    MenuItem {
+        visible: root.openSettings !== null
+        Layout.fillWidth: true
+        implicitHeight: 44
+        ink: root.ink
+        outer: root.outer
+        label: root.model.title + " settings…"
+        onSelected: root.openSettings(root.vertical)
+    }
+    Item { Layout.preferredHeight: Design.Theme.t.space2 }
+}

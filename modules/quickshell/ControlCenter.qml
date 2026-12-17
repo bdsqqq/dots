@@ -28,6 +28,7 @@ import "controlcenter" as Controlcenter
 import "controlcenter/GridLogic.js" as Grid
 import "design" as Design
 import "primitives" as Primitives
+import "symbols" as Symbols
 
 PanelWindow {
     id: controlCenter
@@ -39,10 +40,10 @@ PanelWindow {
     // verticals/Registry.qml, shared by every screen. wi-fi reads and writes
     // through it; the other tiles still use their modules until D2b.
     required property var registry
-    // { id, seq } from `controls detail`; until one detail card exists (E2),
-    // wi-fi's detail is the connectivity tile's expansion.
+    // { id, seq } from `controls detail`: opens that vertical's detail card,
+    // lifted out of the slot that shows it.
     property var detailRequest: ({ id: "", seq: 0 })
-    onDetailRequestChanged: if (detailRequest.id === "wifi") expanded = "connectivity"
+    onDetailRequestChanged: if (detailRequest.id !== "") openDetail(detailRequest.id)
     readonly property var wifi: registry.stateOf("wifi")
     readonly property bool wifiOn: wifi !== null && wifi.enabled
     readonly property var wifiPending: registry.pendingFor("wifi")
@@ -116,30 +117,77 @@ PanelWindow {
         return wifi.current !== null ? wifiName(wifi.current) : "not connected"
     }
 
-    // the network list is visible: hold wi-fi's scanner so unknown networks
-    // show; released when it hides. refreshed while open (the provider drops
-    // holds that go quiet, e.g. a screen that vanished).
-    readonly property bool wifiListing: isOpen && expanded === "connectivity" && wifiOn
-    readonly property string wifiHoldKey: "controlcenter-" + (screen ? screen.name : "")
-    onWifiListingChanged: registry.hold("wifi", wifiHoldKey, wifiListing)
-    Component.onDestruction: registry.hold("wifi", wifiHoldKey, false)
-    Timer {
-        interval: 60000
-        repeat: true
-        running: controlCenter.wifiListing
-        onTriggered: controlCenter.registry.hold("wifi", controlCenter.wifiHoldKey, true)
-    }
-    // the one open expansion: "" | "connectivity" | "output" | "battery".
-    // the same disclosure again, a tap outside the card, Esc/back or the
-    // panel closing clears it.
+    // a detail card listing rows holds its vertical's discovery (wi-fi's
+    // scanner) under this key while it exists.
+    readonly property string holdKey: "controlcenter-" + (screen ? screen.name : "")
+
+    // the one open expansion, by slot: "" | "connectivity" | "output" |
+    // "battery" | "display" | "sound". a tap outside the card, Esc or the
+    // panel closing clears it; back pops `route`.
     property string expanded: ""
+    // what the card shows, a stack: ["group"], ["group", "wifi"], ["sound"]…
+    // back pops; popping the last collapses the card into its slot.
+    property var route: []
+    readonly property string view: route.length > 0 ? route[route.length - 1] : ""
+    // what the card draws: the last view, kept while it collapses.
+    property string shownView: ""
+    onViewChanged: if (view !== "") shownView = view
+    // which slot lifts for a vertical's detail.
+    function slotFor(id) {
+        switch (id) {
+            case "wifi": case "bluetooth": return "connectivity"
+            case "sound": return expanded === "sound" ? "sound" : "output"
+            case "battery": return "battery"
+            case "display": return "display"
+            default: return ""
+        }
+    }
+    function openDetail(id, slot) {
+        const key = slot || slotFor(id)
+        if (key === "") return
+        route = [id]
+        expanded = key
+    }
+    function openGroup() {
+        route = ["group"]
+        expanded = "connectivity"
+    }
+    function push(view) { route = route.concat([view]) }
+    function goBack() {
+        if (route.length > 1) route = route.slice(0, route.length - 1)
+        else expanded = ""
+    }
+
+    // the long-press gate (CONTROLS.md "hold any vertical"): an overlay on
+    // a presentation whose TapHandler only watches (DragThreshold takes a
+    // passive grab, so the switch / track / disc below still gets the press).
+    // 450ms stationary opens the detail and consumes the release: the grid
+    // goes disabled for a moment, which cancels the press below (Switch and
+    // Slider cancel without a write, MouseArea clicks never fire). movement
+    // past the drag threshold cancels the hold: sliders and flicks win.
+    // `vertical: "group"` is the cluster chrome: holding it expands the group.
+    property bool holdConsumed: false
+    component Hold: Item {
+        id: hold
+        required property string vertical
+        property string slot: ""
+        anchors.fill: parent
+        z: 100
+        TapHandler {
+            gesturePolicy: TapHandler.DragThreshold
+            longPressThreshold: 0.45
+            onLongPressed: {
+                controlCenter.holdConsumed = true
+                if (hold.vertical === "group") controlCenter.openGroup()
+                else controlCenter.openDetail(hold.vertical, hold.slot)
+                Qt.callLater(() => { controlCenter.holdConsumed = false })
+            }
+        }
+    }
     readonly property alias expansionLayer: expansion
     // what stays drawn in its slot until the card has collapsed back into it.
     property string lifted: ""
-    onExpandedChanged: if (expanded !== "") lifted = expanded
-    function toggleExpanded(key, next) {
-        expanded = next ? key : (expanded === key ? "" : expanded)
-    }
+    onExpandedChanged: if (expanded !== "") lifted = expanded; else route = []
 
     readonly property int panelTopGap: Design.Theme.t.space2
     readonly property int tileInset: Design.Theme.t.space4
@@ -279,6 +327,7 @@ PanelWindow {
             boundsBehavior: Flickable.StopAtBounds
             // the grid holds still under an open card.
             interactive: !expansion.shown
+            enabled: !controlCenter.holdConsumed
 
             // ── connectivity · 2×2: two round radios, then status + disclosure
             Tile {
@@ -313,6 +362,7 @@ PanelWindow {
                                 pending: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.wifiInvoke("power", "setEnabled", next) }
                             }
+                            Hold { vertical: "wifi" }
                         }
 
                         Item {
@@ -324,15 +374,18 @@ PanelWindow {
                                 label: "bluetooth"
                                 symbol: "bluetooth"
                                 offSymbol: "bluetooth.slash"
-                                checked: bluetooth.bluetoothOn
-                                pending: bluetooth.togglePending
-                                onToggled: bluetooth.togglePower()
+                                readonly property var face: controlCenter.registry.face("bluetooth")
+                                readonly property var pend: controlCenter.registry.pendingFor("bluetooth")
+                                checked: face !== null && face.on === true
+                                pending: pend !== null && pend.op === "setEnabled"
+                                onToggled: function(next) { controlCenter.registry.invoke("bluetooth", "setEnabled", next) }
                             }
+                            Hold { vertical: "bluetooth" }
                         }
                     }
 
                     // status + disclosure: the tile's lower half. tapping it
-                    // lifts both lists into the expansion over the grid.
+                    // lifts the group card (both members) over the grid.
                     Controls.Accordion {
                         id: connectivityDetail
                         Layout.fillWidth: true
@@ -345,11 +398,19 @@ PanelWindow {
                             : bluetooth.togglePending ? "bluetooth…"
                             : bluetooth.connectedName.length > 0 ? bluetooth.connectedName
                             : bluetooth.scanning ? "scanning" : "bluetooth on"
-                        // nothing to list with both radios off.
-                        disabled: !controlCenter.wifiOn && !bluetooth.bluetoothOn
-                        expanded: controlCenter.expanded === "connectivity" && !disabled
-                        onToggled: function(next) { controlCenter.toggleExpanded("connectivity", next) }
+                        // the cluster discloses all members, even with radios off.
+                        expanded: controlCenter.expanded === "connectivity"
+                        onToggled: function(next) { if (next) controlCenter.openGroup(); else controlCenter.expanded = "" }
                     }
+                }
+                // the cluster's status strip is group chrome: hold expands the group.
+                Hold {
+                    vertical: "group"
+                    anchors.fill: undefined
+                    x: connectivityContent.x + connectivityDetail.x
+                    y: connectivityContent.y + connectivityDetail.y
+                    width: connectivityDetail.width
+                    height: connectivityDetail.height
                 }
             }
 
@@ -378,9 +439,10 @@ PanelWindow {
                         title: "output"
                         detail: Pipewire.defaultAudioSink?.nickname || Pipewire.defaultAudioSink?.description || Pipewire.defaultAudioSink?.name || "none"
                         expanded: controlCenter.expanded === "output"
-                        onToggled: function(next) { controlCenter.toggleExpanded("output", next) }
+                        onToggled: function(next) { if (next) controlCenter.openDetail("sound", "output"); else controlCenter.expanded = "" }
                     }
                 }
+                Hold { vertical: "sound"; slot: "output" }
             }
 
             // ── battery · 2×1 pill: % and power mode; opens the modes over the grid
@@ -393,7 +455,8 @@ PanelWindow {
                 frame.tint: "clear"
                 frame.backdrop: snapshot.texture
                 expanded: controlCenter.expanded === "battery"
-                onToggled: function(next) { controlCenter.toggleExpanded("battery", next) }
+                onToggled: function(next) { if (next) controlCenter.openDetail("battery", "battery"); else controlCenter.expanded = "" }
+                Hold { vertical: "battery" }
             }
 
             // ── display · 4×1 slider card
@@ -405,6 +468,7 @@ PanelWindow {
                 height: controlCenter.grid.display.height
                 frame.tint: "clear"
                 frame.backdrop: snapshot.texture
+                Hold { vertical: "display" }
             }
 
             // ── sound · 4×1 slider card: % and on/off switch in a 44px
@@ -414,6 +478,7 @@ PanelWindow {
                 rect: controlCenter.grid.sound
                 // a rounded card like display's, not a pill (refs/12).
                 radius: 28
+                Hold { vertical: "sound"; slot: "sound" }
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -492,12 +557,9 @@ PanelWindow {
                 width: width - Grid.padding * 2,
                 height: height - controlCenter.panelTopGap - Grid.padding
             })
-            // connectivity's names want the panel's width; a pill's list
-            // grows to three columns.
-            preferredWidth: controlCenter.lifted === "connectivity" ? width - Grid.padding * 2 : Grid.column * 3 + Grid.gap * 2
-            content: controlCenter.lifted === "connectivity" ? connectivityList
-                : controlCenter.lifted === "output" ? outputList
-                : controlCenter.lifted === "battery" ? batteryList : null
+            // detail cards and the group want the panel's width.
+            preferredWidth: width - Grid.padding * 2
+            content: expansionContent
             onDismissed: controlCenter.expanded = ""
             onClosed: controlCenter.lifted = ""
         }
@@ -511,213 +573,185 @@ PanelWindow {
             case "connectivity": return { rect: grid.connectivity, item: connectivityCard, radius: 32 }
             case "output": return { rect: grid.output, item: outputCard, radius: 44 }
             case "battery": return { rect: grid.battery, item: battery, radius: 44 }
+            case "display": return { rect: grid.display, item: brightness, radius: 28 }
+            case "sound": return { rect: grid.sound, item: soundCard, radius: 28 }
             default: return null
         }
     }
 
-    // ── expansion contents: a header that closes it (the same disclosure,
-    // turned open), then the list. laid out once at the card's open width.
+    // ── expansion contents (ExpansionLayer's `content`): the group card or
+    // the route's detail card, laid out once at the card's open width. back
+    // pops the route; popping the last collapses into the slot.
+    readonly property var groupMembers: ["wifi", "bluetooth"]
     Component {
-        id: connectivityList
-        ColumnLayout {
-            spacing: 0
-            Controls.Accordion {
-                Layout.fillWidth: true
-                Layout.leftMargin: controlCenter.tileInset
-                Layout.rightMargin: controlCenter.tileInset
-                ink: expansion.ink
-                outer: controlCenter.rowOuter
-                stacked: true
-                rowHeight: 76
-                title: controlCenter.wifiTitle
-                detail: connectivityDetail.detail
-                expanded: true
-                onToggled: controlCenter.expanded = ""
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.leftMargin: controlCenter.tileInset
-                Layout.rightMargin: controlCenter.tileInset
-                Layout.bottomMargin: Design.Theme.t.space2
-                spacing: 0
-                    Primitives.T {
-                        ink: expansion.ink
-                        text: "networks"
-                        size: "footnote"
-                        tone: "muted"
-                        visible: controlCenter.wifiOn
-                        Layout.preferredHeight: 28
-                        verticalAlignment: Text.AlignBottom
-                    }
-
-                    // at most six networks: the strongest, already sorted.
-                    Repeater {
-                        model: controlCenter.wifiShown
-
-                        Controls.MenuItem {
-                            ink: expansion.ink
-                            outer: controlCenter.rowOuter
-                            required property var modelData
-                            Layout.fillWidth: true
-                            implicitHeight: 44
-                            label: controlCenter.wifiPending !== null && controlCenter.wifiPending.input === modelData.id ? "connecting…" : modelData.name
-                            detail: controlCenter.wifiRowDetail(modelData)
-                            // wifi's bars light up with the signal, like the macOS menu.
-                            symbol: "wifi"
-                            symbolValue: modelData.signal / 100
-                            checked: controlCenter.wifi !== null && controlCenter.wifi.current === modelData.id
-                            onSelected: controlCenter.wifiInvoke(modelData.id, "connect", modelData.id)
-                        }
-                    }
-
-                    Primitives.T {
-                        ink: expansion.ink
-                        visible: controlCenter.wifiOn && controlCenter.wifiNetworks.length === 0
-                        text: "searching…"
-                        tone: "muted"
-                        size: "footnote"
-                        Layout.preferredHeight: 44
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    RowLayout {
-                        visible: bluetooth.bluetoothOn
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 44
-
-                        Primitives.T {
-                            ink: expansion.ink
-                            text: "devices"
-                            size: "footnote"
-                            tone: "muted"
-                            Layout.fillWidth: true
-                        }
-
-                        Controls.Button {
-                            ink: expansion.ink
-                            size: "sm"
-                            variant: "ghost"
-                            active: bluetooth.scanning
-                            text: bluetooth.scanning ? "stop" : "scan"
-                            Layout.preferredHeight: 44
-                            onClicked: bluetooth.toggleScan()
-                        }
-                    }
-
-                    Repeater {
-                        model: bluetooth.bluetoothOn ? bluetooth.devices : null
-
-                        Controls.MenuItem {
-                            ink: expansion.ink
-                            outer: controlCenter.rowOuter
-                            required property var model
-                            Layout.fillWidth: true
-                            implicitHeight: 44
-                            label: model.name
-                            detail: bluetooth.connectedDevice === model.mac ? "connected" : "paired"
-                            checked: bluetooth.connectedDevice === model.mac
-                            onSelected: bluetooth.toggleDevice(model.mac)
-                        }
-                    }
+        id: expansionContent
+        Item {
+            implicitHeight: page.item ? page.item.implicitHeight : 0
+            // a Loader sizes its item to itself: the inset lives here.
+            Loader {
+                id: page
+                x: controlCenter.tileInset
+                width: parent.width - controlCenter.tileInset * 2
+                sourceComponent: controlCenter.shownView === "group" ? groupCard : controlCenter.shownView !== "" ? detailCard : null
             }
         }
     }
 
     Component {
-        id: outputList
-        ColumnLayout {
-            spacing: 0
-            Controls.Accordion {
-                Layout.fillWidth: true
-                Layout.leftMargin: controlCenter.tileInset
-                Layout.rightMargin: controlCenter.tileInset
-                ink: expansion.ink
-                outer: controlCenter.rowOuter
-                stacked: true
-                rowHeight: 88
-                symbol: "airplay.audio"
-                title: "output"
-                detail: outputDetail.detail
-                expanded: true
-                onToggled: controlCenter.expanded = ""
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.leftMargin: controlCenter.tileInset
-                Layout.rightMargin: controlCenter.tileInset
-                Layout.bottomMargin: Design.Theme.t.space2
-                spacing: 0
-                    Repeater {
-                        model: Pipewire.nodes
-
-                        Controls.MenuItem {
-                            ink: expansion.ink
-                            outer: controlCenter.rowOuter
-                            required property PwNode modelData
-                            visible: modelData.isSink && modelData.audio && !modelData.isStream
-                            Layout.fillWidth: true
-                            implicitHeight: visible ? 44 : 0
-                            label: modelData.nickname || modelData.description || modelData.name || "unknown"
-                            checked: modelData === Pipewire.defaultAudioSink
-                            onSelected: Pipewire.preferredDefaultAudioSink = modelData
-                        }
-                    }
-            }
+        id: detailCard
+        Controls.DetailCard {
+            registry: controlCenter.registry
+            vertical: controlCenter.shownView
+            holdKey: controlCenter.holdKey
+            ink: expansion.ink
+            outer: controlCenter.rowOuter
+            // the settings window is a later slice: no footer yet.
+            openSettings: null
+            onBack: controlCenter.goBack()
         }
     }
 
+    // the connectivity group open (refs/10): back row, then one large cell
+    // per member, glyph disc above title and summary; the disc toggles, the
+    // cell drills into the member's detail card.
     Component {
-        id: batteryList
+        id: groupCard
         ColumnLayout {
             spacing: 0
-            Controls.Accordion {
+
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.leftMargin: Design.Theme.t.cardPadding
-                Layout.rightMargin: Design.Theme.t.cardPadding
-                ink: expansion.ink
-                outer: controlCenter.rowOuter
-                stacked: true
-                rowHeight: 88
-                symbol: battery.batterySymbol(battery.batteryPercent, battery.batteryStatus)
-                title: battery.batteryPercent + "%"
-                detail: battery.profileLabel(battery.currentPowerProfile) + (battery.batteryStatus === "charging" ? " · charging" : "")
-                expanded: true
-                onToggled: controlCenter.expanded = ""
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.leftMargin: Design.Theme.t.cardPadding
-                Layout.rightMargin: Design.Theme.t.cardPadding
-                Layout.bottomMargin: Design.Theme.t.space2
-                spacing: 0
-                // status and draw: the pill only has room for the mode.
+                Layout.preferredHeight: 56
+                spacing: Design.Theme.t.space2
+                Item {
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 44
+                    Layout.leftMargin: -Design.Theme.t.space2
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "back"
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 36; height: 36; radius: 18
+                        color: groupBack.pressed ? expansion.ink.pressed : groupBack.containsMouse ? expansion.ink.hover : "transparent"
+                    }
+                    Symbols.Symbol {
+                        anchors.centerIn: parent
+                        width: 20; height: 20
+                        name: "chevron.left"
+                        pointSize: 15
+                        color: expansion.ink.fg
+                    }
+                    MouseArea {
+                        id: groupBack
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: controlCenter.goBack()
+                    }
+                }
                 Primitives.T {
                     ink: expansion.ink
-                    text: battery.batteryStatus + (battery.powerDraw > 0 ? " · " + battery.powerDraw.toFixed(1) + " W" : "")
-                    size: "footnote"
-                    tone: "muted"
+                    text: "Connectivity"
+                    size: "title"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 28
-                    verticalAlignment: Text.AlignVCenter
                 }
+            }
+
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.bottomMargin: Design.Theme.t.space4
+                columns: 2
+                columnSpacing: Grid.gap
+                rowSpacing: Grid.gap
+
                 Repeater {
-                    model: battery.profiles
-                    Controls.MenuItem {
-                        ink: expansion.ink
-                        outer: controlCenter.rowOuter
-                        required property var modelData
+                    model: controlCenter.groupMembers
+                    Item {
+                        id: cell
+                        required property string modelData
+                        readonly property var face: controlCenter.registry.face(modelData)
+                        readonly property var pend: controlCenter.registry.pendingFor(modelData)
+                        readonly property var avail: controlCenter.registry.avail[modelData] ?? { status: "loading" }
                         Layout.fillWidth: true
-                        implicitHeight: 44
-                        label: battery.profileLabel(modelData.id)
-                        symbol: modelData.symbol
-                        checked: battery.currentPowerProfile === modelData.id
-                        onSelected: battery.setProfile(modelData.id)
+                        Layout.preferredHeight: 156
+                        Accessible.role: Accessible.Button
+                        Accessible.name: controlCenter.registry.titleOf(modelData)
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 28
+                            color: cellArea.pressed ? expansion.ink.pressed : expansion.ink.well
+                            border.width: 1
+                            border.color: expansion.ink.line
+                        }
+                        // the whole cell drills in; the disc above it toggles.
+                        MouseArea {
+                            id: cellArea
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: controlCenter.push(cell.modelData)
+                        }
+                        Controls.RoundToggle {
+                            x: 16; y: 16
+                            width: 56; height: 56
+                            ink: expansion.ink
+                            label: controlCenter.registry.titleOf(cell.modelData)
+                            symbol: cell.modelData
+                            offSymbol: cell.modelData + ".slash"
+                            checked: cell.face !== null && cell.face.on === true
+                            pending: cell.pend !== null && cell.pend.op === "setEnabled"
+                            enabled: cell.face !== null
+                            onToggled: function(next) { controlCenter.registry.invoke(cell.modelData, "setEnabled", next) }
+                        }
+                        Column {
+                            x: 16
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 16
+                            width: parent.width - 32
+                            Primitives.T {
+                                ink: expansion.ink
+                                text: controlCenter.registry.titleOf(cell.modelData)
+                                size: "headline"
+                                width: parent.width
+                                elide: Text.ElideRight
+                            }
+                            Row {
+                                spacing: 4
+                                width: parent.width
+                                Primitives.T {
+                                    ink: expansion.ink
+                                    text: cell.face !== null ? cell.face.summary
+                                        : cell.avail.status === "unavailable" ? "unavailable" : "…"
+                                    size: "footnote"
+                                    tone: "muted"
+                                    elide: Text.ElideRight
+                                    width: Math.min(implicitWidth, parent.width - 20)
+                                }
+                                Symbols.Symbol {
+                                    width: 14; height: 14
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: "chevron.right"
+                                    pointSize: 10
+                                    color: expansion.ink.muted
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    // state and actions only: the connectivity tile draws them.
+    // state and actions only: the connectivity tile draws them. the
+    // registry's providers read these modules (verticals/Registry.qml attach).
     BluetoothModule { id: bluetooth }
+    Component.onCompleted: {
+        registry.attach("bluetooth", bluetooth)
+        registry.attach("display", brightness)
+        registry.attach("battery", battery)
+    }
+    Component.onDestruction: {
+        registry.detach("bluetooth", bluetooth)
+        registry.detach("display", brightness)
+        registry.detach("battery", battery)
+    }
 }
