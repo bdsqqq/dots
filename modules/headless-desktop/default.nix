@@ -76,7 +76,10 @@ in
           "--shell=kiosk"
           "--idle-time=0"
           "--socket=${hostSocket}"
+          # ready only once the socket exists, so niri doesn't race it.
+          "--modules=systemd-notify.so"
         ];
+        Type = "notify";
         Restart = "on-failure";
       };
     };
@@ -103,6 +106,12 @@ in
         RestartSec = 2;
       };
       Install.WantedBy = [ "default.target" ];
+    };
+
+    # follow niri across restarts instead of keeping a dead socket.
+    systemd.user.services.quickshell.Unit = {
+      After = [ "niri-headless.service" ];
+      BindsTo = [ "niri-headless.service" ];
     };
 
     home.packages = [ pkgs.grim ];
