@@ -32,10 +32,12 @@ Item {
     signal hidden()
 
     function snap(value: real): void {
+        // already at rest at zero: hidden() has fired for this close.
+        const wasHidden = !anim.running && position <= 0 && velocity === 0
         position = value
         velocity = 0
         anim.running = false
-        if (!shown && value <= 0) hidden()
+        if (!shown && value <= 0 && !wasHidden) hidden()
     }
 
     onShownChanged: anim.running = true
