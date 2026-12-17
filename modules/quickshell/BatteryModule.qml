@@ -20,7 +20,21 @@ Item {
     property string batteryStatus: "unknown"
     property real powerDraw: 0.0
     property string currentPowerProfile: "custom"
+    // input: ControlCenter's expansion shows this pill's modes.
     property bool expanded: false
+    signal toggled(bool next)
+
+    // the modes the expansion lists, and the setter it calls.
+    readonly property var profiles: [
+        { id: "power-saver", symbol: "leaf.fill" },
+        { id: "balanced", symbol: "gauge.with.dots.needle.50percent" },
+        { id: "performance", symbol: "bolt.fill" }
+    ]
+    function setProfile(id) {
+        if (currentPowerProfile === id) return
+        powerProfileSetter.targetProfile = id
+        powerProfileSetter.running = true
+    }
 
     implicitHeight: modes.implicitHeight
 
@@ -106,7 +120,7 @@ Item {
     }
 
     // a 2×1 pill (docs/refs/12): glyph, battery % and status over the power
-    // mode; tapping it opens the modes inline (an accordion until the picker).
+    // mode; tapping it opens the modes in ControlCenter's expansion layer.
     Primitives.Frame {
         id: card
         anchors.fill: parent
@@ -114,8 +128,9 @@ Item {
         // ControlCenter paints the five cards as one merged body.
         grouped: true
         padding: 0
-        // a pill at rest (Frame caps at half the short side); open, a card.
-        radius: batteryModule.expanded ? 32 : 44
+        // a pill (Frame caps at half the short side); the expansion's card
+        // morphs its own radius.
+        radius: 44
 
         Controls.Accordion {
             id: modes
@@ -132,45 +147,9 @@ Item {
             symbol: batterySymbol(batteryPercent, batteryStatus)
             title: batteryPercent + "%"
             detail: profileLabel(currentPowerProfile) + (batteryStatus === "charging" ? " · charging" : "")
+            // the modes open in ControlCenter's expansion layer, over the grid.
             expanded: batteryModule.expanded
-            onToggled: function(next) { batteryModule.expanded = next }
-
-            // status and draw, in the open card (the pill only has room for
-            // the mode).
-            Primitives.T {
-                ink: card.ink
-                text: batteryStatus + (powerDraw > 0 ? " · " + powerDraw.toFixed(1) + " W" : "")
-                size: "footnote"
-                tone: "muted"
-                Layout.fillWidth: true
-                Layout.preferredHeight: 28
-                verticalAlignment: Text.AlignVCenter
-            }
-
-            Repeater {
-                model: [
-                    { id: "power-saver", symbol: "leaf.fill" },
-                    { id: "balanced", symbol: "gauge.with.dots.needle.50percent" },
-                    { id: "performance", symbol: "bolt.fill" }
-                ]
-
-                Controls.MenuItem {
-                    ink: card.ink
-                    outer: modes.outer
-                    required property var modelData
-                    Layout.fillWidth: true
-                    implicitHeight: 44
-                    label: profileLabel(modelData.id)
-                    symbol: modelData.symbol
-                    checked: currentPowerProfile === modelData.id
-                    onSelected: {
-                        if (currentPowerProfile !== modelData.id) {
-                            powerProfileSetter.targetProfile = modelData.id;
-                            powerProfileSetter.running = true;
-                        }
-                    }
-                }
-            }
+            onToggled: function(next) { batteryModule.toggled(next) }
         }
     }
 }
