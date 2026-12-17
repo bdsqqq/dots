@@ -75,7 +75,9 @@ PanelWindow {
         wifiNote = null
         // closing the panel drops the expansion outright, no collapse.
         expanded = ""
+        wantedRoute = []
         expansion.snapClosed()
+        route = []
     }
     Timer {
         id: wifiNoteClear
@@ -132,13 +134,19 @@ PanelWindow {
     // "battery" | "display" | "sound". a tap outside the card, Esc or the
     // panel closing clears it; back pops `route`.
     property string expanded: ""
-    // what the card shows, a stack: ["group"], ["group", "wifi"], ["sound"]…
-    // back pops; popping the last collapses the card into its slot.
+    // where the card is headed, a stack: ["group"], ["group", "wifi"],
+    // ["sound"]… and what it shows now (`route`). they differ while another
+    // slot's card still collapses (the old content stays until it's in) or
+    // the card is closing (wanted [], route kept). back pops both; popping
+    // the last collapses the card into its slot.
+    property var wantedRoute: []
     property var route: []
-    readonly property string view: route.length > 0 ? route[route.length - 1] : ""
-    // what the card draws: the last view, kept while it collapses.
-    property string shownView: ""
-    onViewChanged: if (view !== "") shownView = view
+    readonly property string shownView: route.length > 0 ? route[route.length - 1] : ""
+    // the displayed route follows the wanted one once its slot is the one out.
+    function syncRoute() {
+        if (expanded !== "" && expanded === lifted && wantedRoute.length > 0) route = wantedRoute
+    }
+    onLiftedChanged: if (lifted === "") route = []; else syncRoute()
     // which slot lifts for a vertical's detail.
     function slotFor(id) {
         switch (id) {
@@ -152,17 +160,38 @@ PanelWindow {
     function openDetail(id, slot) {
         const key = slot || slotFor(id)
         if (key === "") return
-        route = [id]
-        expanded = key
+        navigate(key, [id])
     }
-    function openGroup() {
-        route = ["group"]
-        expanded = "connectivity"
+    function openGroup() { navigate("connectivity", ["group"]) }
+    function navigate(key, next) {
+        wantedRoute = next
+        if (expanded === key) syncRoute()
+        else expanded = key
     }
-    function push(view) { route = route.concat([view]) }
+    function closeExpansion() {
+        wantedRoute = []
+        expanded = ""
+    }
+    // a disclosure's own request (a tap, the expansion's catcher): its
+    // default route, or, for the card still out (collapsing), a reversal
+    // that keeps whatever it shows.
+    function request(key) {
+        if (key === "") closeExpansion()
+        else if (key === lifted && route.length > 0) navigate(key, route)
+        else if (key === "connectivity") openGroup()
+        else if (key === "output") openDetail("sound", "output")
+        else openDetail(key, key)
+    }
+    function push(view) {
+        if (expanded === "") return
+        wantedRoute = route.concat([view])
+        syncRoute()
+    }
     function goBack() {
-        if (route.length > 1) route = route.slice(0, route.length - 1)
-        else expanded = ""
+        if (route.length > 1) {
+            wantedRoute = route.slice(0, route.length - 1)
+            syncRoute()
+        } else closeExpansion()
     }
     // a member opened from the group (["group", "wifi"]) pops to the group;
     // a detail opened alone collapses. Esc/back do this; a tap outside
@@ -196,9 +225,14 @@ PanelWindow {
         onLongPressed: controlCenter.holdOpen(hold.vertical, hold.slot)
     }
     readonly property alias expansionLayer: expansion
-    // what stays drawn in its slot until the card has collapsed back into it.
+    // the key whose card is out (open or collapsing), drawn from its slot
+    // until it has collapsed back in. another disclosure waits for that
+    // (goo.ts liftOnRequest); the same one reverses at once.
     property string lifted: ""
-    onExpandedChanged: if (expanded !== "") lifted = expanded; else route = []
+    onExpandedChanged: {
+        lifted = Grid.liftOnRequest(lifted, expanded)
+        syncRoute()
+    }
 
     readonly property int panelTopGap: Design.Theme.t.space2
     readonly property int tileInset: Design.Theme.t.space4
@@ -235,7 +269,7 @@ PanelWindow {
     // open, the whole strip: a tap outside the card closes it rather than
     // reaching the app below.
     mask: Region {
-        item: !snapshot.revealed ? nothing : expansion.shown ? expansion : cardsHit
+        item: !snapshot.revealed ? nothing : expansion.active ? expansion : cardsHit
     }
     // keys only while a card is open (Esc/back closes it).
     WlrLayershell.keyboardFocus: expansion.shown ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
@@ -340,8 +374,8 @@ PanelWindow {
             contentHeight: controlCenter.grid.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            // the grid holds still under an open card.
-            interactive: !expansion.shown
+            // the grid holds still under a card, collapsing too.
+            interactive: !expansion.active
             enabled: !controlCenter.holdConsumed
 
             // ── connectivity · 2×2: two round radios, then status + disclosure
@@ -420,7 +454,7 @@ PanelWindow {
                             : btFace.on ? (btFace.summary === "on" ? "bluetooth on" : btFace.summary) : "bluetooth off"
                         // the cluster discloses all members, even with radios off.
                         expanded: controlCenter.expanded === "connectivity"
-                        onToggled: function(next) { if (next) controlCenter.openGroup(); else controlCenter.expanded = "" }
+                        onToggled: function(next) { if (next) controlCenter.openGroup(); else controlCenter.closeExpansion() }
                     }
                 }
                 // the cluster's status strip is group chrome: hold expands the group.
@@ -464,7 +498,7 @@ PanelWindow {
                             return k ? k.label : "none"
                         }
                         expanded: controlCenter.expanded === "output"
-                        onToggled: function(next) { if (next) controlCenter.openDetail("sound", "output"); else controlCenter.expanded = "" }
+                        onToggled: function(next) { if (next) controlCenter.openDetail("sound", "output"); else controlCenter.closeExpansion() }
                     }
                 }
                 Hold { vertical: "sound"; slot: "output" }
@@ -480,7 +514,7 @@ PanelWindow {
                 frame.tint: "clear"
                 frame.backdrop: snapshot.texture
                 expanded: controlCenter.expanded === "battery"
-                onToggled: function(next) { if (next) controlCenter.openDetail("battery", "battery"); else controlCenter.expanded = "" }
+                onToggled: function(next) { if (next) controlCenter.openDetail("battery", "battery"); else controlCenter.closeExpansion() }
                 Hold { vertical: "battery" }
             }
 
@@ -542,6 +576,7 @@ PanelWindow {
                         }
 
                         Controls.Switch {
+                            id: soundSwitch
                             ink: soundCard.ink
                             checked: soundHeader.bound && !soundHeader.muted
                             disabled: !soundHeader.bound || (soundHeader.pend !== null && soundHeader.pend.op === "setMuted")
@@ -553,6 +588,7 @@ PanelWindow {
                         // the disclosure: a ≥44px target; the header around
                         // the switch opens the detail on a short tap too.
                         Item {
+                            id: soundChevron
                             Layout.preferredWidth: 44
                             Layout.preferredHeight: 44
                             Symbols.Symbol {
@@ -589,39 +625,66 @@ PanelWindow {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: controlCenter.openDetail("sound", "sound")
                 }
+                // the header's disclosure span for the expansion's catcher:
+                // title and percent, up to the switch (never the switch).
+                Item {
+                    id: soundDisclosure
+                    x: controlCenter.tileInset
+                    width: Math.max(0, soundHeader.x + soundSwitch.parent.x + soundSwitch.x - Design.Theme.t.space2)
+                    height: 44
+                }
             }
         }
 
-        // ── the one expansion: lifts out of its slot, over the grid.
-        Controlcenter.ExpansionLayer {
-            id: expansion
-            anchors.fill: parent
-            shown: controlCenter.isOpen && controlCenter.expanded !== ""
-            backdrop: snapshot.texture
-            dimRect: ({ x: cardsHit.x, y: cardsHit.y, width: cardsHit.width, height: cardsHit.height })
-            readonly property var slot: controlCenter.lifted === "" ? null : controlCenter.slotOf(controlCenter.lifted)
-            source: slot === null ? null : {
-                x: slot.rect.x,
-                y: slot.rect.y - flickable.contentY,
-                width: slot.rect.width,
-                height: slot.rect.height
-            }
-            sourceItem: slot === null ? null : slot.item
-            sourceRadius: slot === null ? 32 : slot.radius
-            radius: 32
-            // the panel's usable rect: inside the outer padding.
-            panel: ({
-                x: Grid.padding,
-                y: controlCenter.panelTopGap,
-                width: width - Grid.padding * 2,
-                height: height - controlCenter.panelTopGap - Grid.padding
-            })
-            // detail cards and the group want the panel's width.
-            preferredWidth: width - Grid.padding * 2
-            content: expansionContent
-            onDismissed: controlCenter.expanded = ""
-            onClosed: controlCenter.lifted = ""
+    }
+
+    // ── the one expansion: lifts out of its slot, over the grid.
+    Controlcenter.ExpansionLayer {
+        id: expansion
+        anchors.fill: parent
+        opacity: stack.opacity
+        shown: Grid.expansionShown(controlCenter.isOpen, controlCenter.lifted, controlCenter.expanded)
+        backdrop: snapshot.texture
+        // levels 1-2 it refracts, live while it moves: a sibling below this
+        // layer, so the capture never holds the card.
+        grid: stack
+        readonly property var slot: controlCenter.lifted === "" ? null : controlCenter.slotOf(controlCenter.lifted)
+        source: slot === null ? null : {
+            x: slot.rect.x,
+            y: slot.rect.y - flickable.contentY,
+            width: slot.rect.width,
+            height: slot.rect.height
         }
+        sourceItem: slot === null ? null : slot.item
+        sourceRadius: slot === null ? 32 : slot.radius
+        radius: 32
+        // the panel's usable rect: inside the outer padding.
+        panel: ({
+            x: Grid.padding,
+            y: controlCenter.panelTopGap,
+            width: width - Grid.padding * 2,
+            height: height - controlCenter.panelTopGap - Grid.padding
+        })
+        // detail cards and the group want the panel's width.
+        preferredWidth: width - Grid.padding * 2
+        content: expansionContent
+        // Esc/back pop one level (the Shortcut above usually wins).
+        onDismissed: controlCenter.goBack()
+        // a tap outside the card: on another exposed disclosure it queues
+        // that one, on the source's own it toggles (collapsing: reverses);
+        // anywhere else it closes (goo.ts catcherTap).
+        wanted: controlCenter.expanded
+        sourceKey: controlCenter.lifted
+        disclosures: [
+            { key: "connectivity", item: connectivityDetail.disabled ? null : connectivityDetail },
+            { key: "output", item: outputDetail },
+            { key: "battery", item: battery.trigger },
+            { key: "display", item: brightness.header },
+            { key: "sound", item: soundDisclosure },
+            { key: "sound", item: soundChevron }
+        ]
+        onRequested: function(key) { controlCenter.request(key) }
+        onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
     }
 
     // the expansion's rows nest in the card's resolved corners.
@@ -662,7 +725,9 @@ PanelWindow {
             registry: controlCenter.registry
             vertical: controlCenter.shownView
             holdKey: controlCenter.holdKey
-            live: controlCenter.expanded !== ""
+            // discovery only while it's the card shown, not collapsing or
+            // waiting for another slot's card.
+            live: expansion.shown
             ink: expansion.ink
             outer: controlCenter.rowOuter
             // the settings window is a later slice: no footer yet.

@@ -16,6 +16,8 @@ Item {
     // the card's frame, for ControlCenter's merged glass: its geometry is this
     // item's, its metrics the card's resolved radii.
     property alias frame: card
+    // the header row: the expansion's catcher maps this disclosure.
+    property alias header: header
 
     property real brightness: 0.5
     readonly property int minimumBrightnessPercent: 3
