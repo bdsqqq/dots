@@ -33,6 +33,9 @@ inputs: final: prev: {
       bluez # bluetoothctl (BluetoothModule.qml)
       networkmanager # nmcli (NetworkModule.qml)
       brightnessctl # brightnessctl (BrightnessModule.qml)
+      systemd # busctl (NetworkModule.qml)
+      bash # sh (NetworkModule.qml runs its busctl scripts through sh -c)
+      coreutils # cut, sleep, tr (NetworkModule.qml)
     ];
   in final.symlinkJoin {
     name = "quickshell-wrapped";
