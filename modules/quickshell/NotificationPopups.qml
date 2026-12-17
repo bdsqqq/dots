@@ -135,8 +135,10 @@ PanelWindow {
 
     // input over what paints only: the title row and each card's visible
     // span with a square for its × (stack.ts hitRects); the gaps between
-    // cards, the shadows and everything else pass through. a fixed pool of
-    // regions, recomputed only when the layout or the scroll changes.
+    // cards, the shadows and everything else pass through. one Region per
+    // rect, from a pool that grows to the most rects seen (stack.ts
+    // regionPool) and never drops a card; recomputed only when the layout or
+    // the scroll changes.
     readonly property var hitRects: snapshot.revealed && hasNotifications
         ? Logic.hitRects(notificationList.paintedSpans(), cardX, surface.y + notificationList.y, popupWidth, notificationList.height, 26,
             titled ? { x: cardX, y: surface.y, width: popupWidth, height: titleHeight } : null)
@@ -149,13 +151,16 @@ PanelWindow {
         width: r ? r.width : 0
         height: r ? r.height : 0
     }
-    mask: Region {
-        HitRegion { slot: 0 } HitRegion { slot: 1 } HitRegion { slot: 2 } HitRegion { slot: 3 }
-        HitRegion { slot: 4 } HitRegion { slot: 5 } HitRegion { slot: 6 } HitRegion { slot: 7 }
-        HitRegion { slot: 8 } HitRegion { slot: 9 } HitRegion { slot: 10 } HitRegion { slot: 11 }
-        HitRegion { slot: 12 } HitRegion { slot: 13 } HitRegion { slot: 14 } HitRegion { slot: 15 }
-        HitRegion { slot: 16 } HitRegion { slot: 17 } HitRegion { slot: 18 } HitRegion { slot: 19 }
-        HitRegion { slot: 20 } HitRegion { slot: 21 } HitRegion { slot: 22 } HitRegion { slot: 23 }
+    mask: Region { id: hitMask }
+    property int regionCount: 0
+    onHitRectsChanged: {
+        const next = Logic.regionPool(regionCount, hitRects.length)
+        for (let i = regionCount; i < next; i++) hitMask.regions.push(hitRegion.createObject(hitMask, { slot: i }))
+        regionCount = next
+    }
+    Component {
+        id: hitRegion
+        HitRegion {}
     }
 
     Primitives.GlassBackdrop {
@@ -186,6 +191,14 @@ PanelWindow {
         // its row's group slot when it left: an exit keeps its last look
         // while the list has already moved on (index −1).
         property var lastSlot: null
+        // the server object stays alive until this wrapper is released: an
+        // exit still reads its text and actions after the close, and a
+        // qsimage icon borrows its bytes (Quickshell Retainable). a test
+        // harness's stand-ins are plain objects and skip it.
+        readonly property RetainableLock retain: RetainableLock {
+            object: popup.serve ? wrapper.notification : null
+            locked: true
+        }
 
         // expiry lives here, not in the row's view: a ListView destroys rows
         // scrolled out of its cache, and that must never restart the clock.
@@ -229,6 +242,9 @@ PanelWindow {
             function onAppNameChanged() { wrapper.resync.restart() }
             function onActionsChanged() { wrapper.resync.restart() }
             function onHintsChanged() { wrapper.resync.restart() }
+            // the server sets the image (and appIcon) apart from the rest.
+            function onImageChanged() { wrapper.resync.restart() }
+            function onAppIconChanged() { wrapper.resync.restart() }
         }
         // one resync per replacement, after all its fields have landed.
         readonly property Timer resync: Timer {
@@ -312,8 +328,8 @@ PanelWindow {
     // scroll anchor is handed to a row that keeps its place first.
     function place(uid: int, key: string, from: int): void {
         const before = []
-        for (let i = 0; i < rowModel.count; i++) before.push(i === from ? "" : rowModel.get(i).key)
-        notificationList.arriving(key, before)
+        for (let i = 0; i < rowModel.count; i++) before.push(rowModel.get(i).key)
+        notificationList.arriving(key, before, from)
         if (from < 0) rowModel.insert(0, { uid: uid, key: key })
         else {
             rowModel.setProperty(from, "key", key)
@@ -504,13 +520,14 @@ PanelWindow {
                     return Logic.exitPlays(span, height, popup.visible && !popup.parked && snapshot.revealed)
                 }
                 // an arrival keyed `key` goes in at the top (before: the
-                // keys now, "" for a row about to move): hold a row that
-                // keeps its place, measured before anything moves.
-                function arriving(key: string, before: var): void {
+                // keys now; from: the row moving there, or -1): hold a row
+                // that is shown before and after and never moves (stack.ts
+                // stableAfterArrival), measured before anything moves.
+                function arriving(key: string, before: var, from: int): void {
                     if (!anchorRow) return
                     const items = rowItems()
                     const rows = items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
-                    const stable = Logic.stableAfterArrival(before, popup.expanded, key).map((ok, i) => ok && before[i] !== "" && !!items[i] && !!items[i].modelData && !items[i].modelData.removing)
+                    const stable = Logic.stableAfterArrival(before, popup.expanded, key, from).map((ok, i) => ok && !!items[i] && !!items[i].modelData && !items[i].modelData.removing)
                     const a = Logic.arrivalAnchor(rows, contentY, rowIndex(anchorRow), stable)
                     anchorRow = a ? items[a.index].modelData : null
                     anchorOffset = a ? a.offset : 0
@@ -741,6 +758,9 @@ PanelWindow {
                             notification: row.modelData ? row.modelData.notification : ({ summary: "", body: "", appName: "" })
                             time: row.modelData ? row.modelData.time : ""
                             groupSize: row.fronting ? row.slot.size : 1
+                            // hidden members load no icon; a released wrapper
+                            // lets go of its image before its notice can die.
+                            iconActive: row.shown && !!row.modelData && !row.modelData.released
                             // only resting rows take taps; a receding row
                             // never activates under the one covering it.
                             enabled: row.shown && row.recession.resting

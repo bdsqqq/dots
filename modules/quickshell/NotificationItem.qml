@@ -18,6 +18,7 @@ import "primitives/FrameLogic.js" as Logic
 // @prop notification - a Notification, or a stand-in with the same fields
 // @prop time - the arrival time to show top right
 // @prop groupSize - members of the collapsed group this card fronts (1: none)
+// @prop iconActive - whether to load the icon at all (false: hidden, leaving)
 // @prop revealed - read-only: whether × and actions show
 // @signal dismissed - the × was tapped
 // @signal activated - the card's body (not × or an action) was tapped
@@ -28,6 +29,7 @@ Item {
     required property var notification
     property string time: ""
     property int groupSize: 1
+    property bool iconActive: true
     property var ink: Design.Theme.t.glassInk
     property int padding: Design.Theme.t.space3 + Design.Theme.t.space1
     readonly property var notificationActions: (root.notification && root.notification["actions"]) || []
@@ -45,6 +47,12 @@ Item {
         return Logic.iconSource(n.image, n.appIcon, entry ? entry.icon : "", name => Quickshell.iconPath(name, true))
     }
     readonly property int iconSize: 32
+    // a notice's own pixels (image-data hints) come from Quickshell's qsimage
+    // provider, which wraps the notice's bytes without copying and ignores
+    // sourceSize: load it synchronously and uncached, only while the stack
+    // keeps the notice alive (NotifWrapper.retain). a huge image is decoded
+    // at full size, once per card that shows it.
+    readonly property bool ownPixels: iconSource.startsWith("image://qsimage/")
     readonly property bool hasIcon: iconSource !== "" && iconImage.status !== Image.Error
 
     signal dismissed()
@@ -68,13 +76,15 @@ Item {
     }
 
     // the icon: one image drawn as the fill of a rounded shape, no layer or
-    // effect per card. cached and decoded off the gui thread at its size.
+    // effect per card. files and theme icons are cached and decoded off the
+    // gui thread at their size.
     Image {
         id: iconImage
-        source: root.iconSource
+        source: root.iconActive ? root.iconSource : ""
         sourceSize.width: root.iconSize * 2
         sourceSize.height: root.iconSize * 2
-        asynchronous: true
+        asynchronous: !root.ownPixels
+        cache: !root.ownPixels
         fillMode: Image.PreserveAspectCrop
         width: root.iconSize
         height: root.iconSize

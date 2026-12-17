@@ -369,8 +369,7 @@ ShellRoot {
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
             // the bar reserves its zone, which the stack already keeps below;
-            // over fullscreen it floats, so start under its height instead.
-            // notices are cards on a plain surface: no bar bridge.
+            // over fullscreen it floats, so hang from its height instead.
             topInset: root.barVisible && root.niriState.fullscreenOn(modelData) ? Design.Theme.t.barHeight : 0
         }
     }
