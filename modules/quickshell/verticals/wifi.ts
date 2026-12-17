@@ -135,7 +135,7 @@ const setEnabled: Op<boolean, Wifi> = {
  * busctl prints the message, sometimes the name: match both.
  */
 export function driverReason(text: string): "denied" | "driver" {
-  return /PermissionDenied|AccessDenied|Not authorized|not allowed|Permission denied|Access denied|polkit|InteractiveAuthorizationRequired/i.test(String(text ?? "")) ? "denied" : "driver";
+  return /PermissionDenied|AccessDenied|Not authorized|not allowed|Permission denied|Access denied|polkit|InteractiveAuthorizationRequired|Interactive authentication required/i.test(String(text ?? "")) ? "denied" : "driver";
 }
 
 /**
@@ -170,7 +170,11 @@ const connect: Op<string, Wifi> = {
   // it connects only a network that still matches all of it.
   target: (id, s): NetworkTarget | undefined => {
     const n = s.networks.find((x) => x.id === id);
-    return n ? { name: n.name, security: n.security, profiles: n.profiles, before: [...new Set(s.networks.flatMap((x) => x.profiles))].sort() } : undefined;
+    if (!n) return undefined;
+    // no flatMap/flat: Qt 6.12's QML engine lacks them (this runs from Logic.js).
+    const seen: { [uuid: string]: true } = {};
+    for (const x of s.networks) for (const p of x.profiles) seen[p] = true;
+    return { name: n.name, security: n.security, profiles: n.profiles, before: Object.keys(seen).sort() };
   },
   noop: (id, s) => s.current === id,
   settle: (id, s, r): Settle => {

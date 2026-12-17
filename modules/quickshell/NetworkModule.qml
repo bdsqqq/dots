@@ -109,6 +109,10 @@ QtObject {
     }
 
     function put(map: string, request: string, value: var): void {
+        // an unchanged sample changes nothing: don't wake the readback (and
+        // the whole network list) for it.
+        const cur = provider[map][request]
+        if (value === undefined ? !(request in provider[map]) : JSON.stringify(cur) === JSON.stringify(value)) return
         const next = Object.assign({}, provider[map])
         if (value === undefined) delete next[request]
         else next[request] = value
@@ -274,7 +278,11 @@ QtObject {
         if (watchedRequest === request) { watched = null; watchedRequest = "" }
         // an expired run is killed; its exit and lines are already ignored.
         expireRun(request)
-        if (request in radio) put("radio", request, undefined)
-        if (request in scans) put("scans", request, undefined)
+        // settlement can run inside `readback`'s own evaluation: clear after
+        // it, or the binding loops and keeps the stale sample.
+        Qt.callLater(() => {
+            if (request in radio) put("radio", request, undefined)
+            if (request in scans) put("scans", request, undefined)
+        })
     }
 }

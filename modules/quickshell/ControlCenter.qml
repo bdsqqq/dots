@@ -94,13 +94,16 @@ PanelWindow {
         if (registry.needsCredentials(row)) return "password"
         return ""
     }
+    // the rows the list shows: the six strongest. a failure on any other row
+    // (gone, or pushed down by signal) shows on the title instead.
+    readonly property var wifiShown: wifiNetworks.slice(0, 6)
     readonly property string wifiTitle: {
         if (wifiPending !== null && wifiPending.op === "setEnabled") return "wi-fi…"
         if (wifiNote && wifiNote.key === "power") return "wi-fi " + wifiNote.text
         if (wifiFailure && wifiFailure.op === "setEnabled") return "wi-fi " + wifiText(wifiFailure.op, wifiFailure.reason)
         // a failure whose row is gone (a joined network that left the list)
         // says so on the title instead of vanishing with the row.
-        if (wifiFailure && wifiFailure.op === "connect" && !wifiNetworks.some(n => n.id === wifiFailure.input))
+        if (wifiFailure && wifiFailure.op === "connect" && !wifiShown.some(n => n.id === wifiFailure.input))
             return "wi-fi · " + wifiText(wifiFailure.op, wifiFailure.reason)
         if (wifiAvail.status === "loading") return "wi-fi…"
         if (wifiAvail.status === "unavailable") return "wi-fi unavailable"
@@ -339,7 +342,7 @@ PanelWindow {
 
                         // at most six networks: the strongest, already sorted.
                         Repeater {
-                            model: controlCenter.wifiNetworks.slice(0, 6)
+                            model: controlCenter.wifiShown
 
                             Controls.MenuItem {
                                 ink: connectivityCard.ink

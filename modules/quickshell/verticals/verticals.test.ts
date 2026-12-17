@@ -327,7 +327,7 @@ test("round 2 S4: NetworkManager permission errors are denied, others driver", (
     "org.freedesktop.DBus.Error.AccessDenied: Rejected send message",
     "Interactive authentication required.",
   ];
-  for (const text of real.slice(0, 5)) assert.equal(driverReason(text), "denied", text);
+  for (const text of real) assert.equal(driverReason(text), "denied", text);
   assert.equal(driverReason("Failed to set property WirelessEnabled: Connection timed out"), "driver");
   assert.equal(driverReason("Could not activate remote peer."), "driver");
   assert.deepEqual(driverLine(`wifi-3 error ${real[0]}`, "wifi-3"), { request: "wifi-3", failed: "denied" });
