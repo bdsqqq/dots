@@ -163,4 +163,7 @@ test("every extracted symbol parses", { skip: !existsSync(extracted) && `no symb
   // one flipped the muted speaker. the same speaker must be the same outline.
   const body = wave.layers.find((layer) => layer.level === 0);
   assert.ok(slash.layers.some((layer) => layer.d === body?.d), "speaker.slash.fill is the left-to-right copy");
+  // power.circle.fill's glyph has opacity="0.0" for monochrome only; it paints here.
+  const power = parseSymbol(readFileSync(join(extracted, "power.circle.fill.svg"), "utf8"));
+  assert.deepEqual(power.layers.map((layer) => layer.opacity), [1, 1]);
 });

@@ -178,7 +178,9 @@ export function parseSymbol(svg: string): SymbolData {
     const level = hierarchical ? levelNames[hierarchical.slice(hierarchical.indexOf(":") + 1)] : 0;
     if (level === undefined) fail(`unknown hierarchy level in ${hierarchical}`);
     const threshold = rule["-sfsymbols-variable-threshold"];
-    const opacity = rule["opacity"] ?? attrs["opacity"];
+    // only the hierarchical rule counts: a path's own opacity attribute is for
+    // monochrome, where power.circle.fill's glyph is a hole in the circle.
+    const opacity = rule["opacity"];
     const d = attrs["d"] ?? "";
     layers.push({
       d,
