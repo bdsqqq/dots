@@ -1,0 +1,34 @@
+quickshell: retry an image-copy-capture frame that fails on buffer constraints.
+
+ext-image-copy-capture-v1 lets the compositor fail a pending frame with
+buffer_constraints when the session's constraints change (an output mode
+change), then send the new constraints and `done`. niri does exactly that
+(src/niri.rs, refresh of image-copy sessions: "fail it before sending the new
+constraints"). quickshell treated the failure as impossible and called qFatal,
+so resizing an output (or the nested winit window) under a live ScreencopyView
+aborted the shell.
+
+fix: destroy the failed frame and mark a capture pending; the session's next
+`done` starts it at the new size.
+upstream code: https://git.outfoxxed.me/outfoxxed/quickshell/src/branch/master/src/wayland/screencopy/image_copy_capture/image_copy_capture.cpp
+upstream report: none found as of quickshell 2b4501a (2026-12-17).
+
+--- a/src/wayland/screencopy/image_copy_capture/image_copy_capture.cpp
++++ b/src/wayland/screencopy/image_copy_capture/image_copy_capture.cpp
+@@ -181,8 +181,14 @@ void IccScreencopyContext::ext_image_copy_capture_frame_v1_ready() {
+ void IccScreencopyContext::ext_image_copy_capture_frame_v1_failed(uint32_t reason) {
+ 	switch (static_cast<IccCaptureFrame::failure_reason>(reason)) {
+ 	case IccCaptureFrame::failure_reason_buffer_constraints:
+-		qFatal(logIcc) << "Got a buffer_constraints failure, however the buffer matches the last sent "
+-		                  "size. There is a bug in quickshell or your compositor.";
++		// the constraints changed under the pending frame (an output mode
++		// change). compositors fail the frame before sending the new
++		// constraints, so drop it and capture again on the next `done`.
++		qCInfo(logIcc) << "Frame failed on stale buffer constraints, retrying after the next done for"
++		               << this;
++		this->IccCaptureFrame::destroy();
++		this->damage = QRect();
++		this->capturePending = true;
+ 		break;
+ 	case IccCaptureFrame::failure_reason_stopped:
+ 		// Handled in the ExtCaptureSession handler.
