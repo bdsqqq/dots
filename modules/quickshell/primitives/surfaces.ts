@@ -1,0 +1,149 @@
+/**
+ * who owns which part of an output (../docs/MATERIAL.md, "own space, not just
+ * z"). the launcher and the control center are exclusive, latest open wins;
+ * notices hang on the right, float top left while the control center owns the
+ * right, and park while the launcher owns focus. the volume OSD sits bottom
+ * centre and only shows while neither owns the screen.
+ *
+ * every surface freezes one capture as it maps (GlassBackdrop.qml), so a
+ * surface must never map while the one it replaces is still on screen: the
+ * capture would photograph its exit. `requestOwner` unmaps what leaves first
+ * and holds the rest (`settling`) until the shell reports `settle`, a short
+ * timer after the unmaps; then the new owner maps and notices remap in their
+ * new slot with a fresh capture.
+ *
+ * pure: shell.qml keeps the state and runs the timer. build.ts bundles this
+ * file into FrameLogic.js, so keep to syntax qml's engine runs.
+ */
+
+export type Owner = "none" | "launcher" | "controls";
+/** where notices may map; `parked` keeps them alive but unmapped. */
+export type NoticeSlot = "right" | "left" | "parked";
+
+export type Surfaces = {
+  /** the latest request. */
+  readonly wanted: Owner;
+  /** the owner whose window is mapped. */
+  readonly granted: Owner;
+  /** where notices map once nothing is moving. */
+  readonly slot: NoticeSlot;
+  /** notices are held unmapped while their slot changes. */
+  readonly moving: boolean;
+  /** waiting for unmapped surfaces to leave the screen before anything captures. */
+  readonly settling: boolean;
+};
+
+/** what is on screen right now, read off the windows. */
+export type Occupancy = {
+  readonly noticesMapped: boolean;
+  readonly osdMapped: boolean;
+};
+
+export const initialSurfaces: Surfaces = { wanted: "none", granted: "none", slot: "right", moving: false, settling: false };
+
+export function noticeSlotFor(owner: Owner): NoticeSlot {
+  if (owner === "launcher") return "parked";
+  if (owner === "controls") return "left";
+  return "right";
+}
+
+/**
+ * open (`open`) or close one owner. opening replaces the other owner; closing
+ * an owner that isn't the latest request changes nothing.
+ */
+export function requestOwner(s: Surfaces, which: Exclude<Owner, "none">, open: boolean, occ: Occupancy): Surfaces {
+  const wanted: Owner = open ? which : s.wanted === which ? "none" : s.wanted;
+  return plan(s, wanted, occ);
+}
+
+/** re-plan toward `wanted` from the current state. */
+export function plan(s: Surfaces, wanted: Owner, occ: Occupancy): Surfaces {
+  const slot = noticeSlotFor(wanted);
+  if (wanted === s.granted && slot === s.slot && !s.moving && !s.settling) {
+    return s.wanted === wanted ? s : { wanted, granted: s.granted, slot: s.slot, moving: s.moving, settling: s.settling };
+  }
+  const ownerLeaves = s.granted !== "none" && s.granted !== wanted;
+  const noticesLeave = occ.noticesMapped && slot !== s.slot;
+  const osdLeaves = wanted !== "none" && occ.osdMapped;
+  if (s.settling || ownerLeaves || noticesLeave || osdLeaves) {
+    return {
+      wanted,
+      granted: s.granted === wanted ? s.granted : "none",
+      slot: s.slot,
+      moving: s.moving || slot !== s.slot,
+      settling: true,
+    };
+  }
+  return { wanted, granted: wanted, slot, moving: false, settling: false };
+}
+
+/** the unmapped surfaces have left: map the latest request and the notices' new slot. */
+export function settle(s: Surfaces): Surfaces {
+  if (!s.settling) return s;
+  return { wanted: s.wanted, granted: s.wanted, slot: noticeSlotFor(s.wanted), moving: false, settling: false };
+}
+
+/**
+ * what a volume change does now: `show`, `defer` (retry after the settle; a
+ * fresh change, not a replay) or `drop` (an owner holds the screen; never
+ * replayed later).
+ */
+export function osdAction(s: Surfaces): "show" | "defer" | "drop" {
+  if (s.wanted !== "none") return "drop";
+  if (s.settling || s.granted !== "none") return "defer";
+  return "show";
+}
+
+/** how one output shows notices: its slot, or parked where the left slot can't fit. */
+export function noticeMode(s: Surfaces, fitsLeft: boolean): NoticeSlot {
+  if (s.slot === "left" && !fitsLeft) return "parked";
+  return s.slot;
+}
+
+import type { Size } from "./glass.ts";
+
+export type Rect = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+
+/**
+ * the volume pill, bottom centre: its shadow (`spill` past the outline) ends
+ * `edge` px above the output's bottom edge.
+ */
+export function osdRect(output: Size, pill: Size, spill: number, edge = 24): Rect {
+  return {
+    x: Math.round((output.width - pill.width) / 2),
+    y: output.height - edge - spill - pill.height,
+    width: pill.width,
+    height: pill.height,
+  };
+}
+
+/** a rect grown by `d` on every side: a surface's reserved bounds including its shadow. */
+export function inflate(r: Rect, d: number): Rect {
+  return { x: r.x - d, y: r.y - d, width: r.width + d * 2, height: r.height + d * 2 };
+}
+
+/** overlap with positive area; touching edges are disjoint. */
+export function intersects(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+/**
+ * whether a floating stack `width` wide fits left of a control center
+ * `controlsWidth` wide, `gap` clear of the screen edge and of the panel.
+ */
+export function fitsLeft(outputWidth: number, controlsWidth: number, width: number, gap = 16): boolean {
+  return gap + width + gap <= outputWidth - controlsWidth;
+}
+
+/**
+ * the tallest a notice stack whose top-left is (x, top), `width` wide, may
+ * grow: down to `limit`, or to `gap` above `reserve` (the OSD's bounds) when
+ * the two would share columns. they coexist only while disjoint.
+ */
+export function stackMaxHeight(x: number, top: number, width: number, limit: number, reserve: Rect | null, gap = 8): number {
+  let bottom = limit;
+  if (reserve && x < reserve.x + reserve.width && reserve.x < x + width) {
+    bottom = Math.min(bottom, reserve.y - gap);
+  }
+  return Math.max(0, bottom - top);
+}
