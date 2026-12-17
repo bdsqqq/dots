@@ -1,8 +1,29 @@
 # one stain across the glass
 
-references (the spec): [1 dark pill](./refs/1-dark-pill.jpg), [2 siri, stained → clear](./refs/2-siri-stained-to-clear.jpg), [3 home, clear](./refs/3-home-clear.jpg), [4 toolbar, clear pills on a fading bar](./refs/4-toolbar-clear-pills.jpg).
+references (the spec): [1 dark pill](./refs/1-dark-pill.jpg), [2 siri, stained → clear](./refs/2-siri-stained-to-clear.jpg), [3 home, clear](./refs/3-home-clear.jpg), [4 toolbar, clear pills on a fading bar](./refs/4-toolbar-clear-pills.jpg), [5 glass pills over text](./refs/5-composer-pills-over-text.jpg), [6 glass menu over text](./refs/6-menu-over-text.jpg). content (text, icons) sits on top of the glass and is never refracted; Apple keeps it legible with vibrant ink, not keylines, and avoids glass on glass.
 
-stain the face and bevel together. only the white hairline catches light over black. the same bevel stretches and flips the wallpaper where the stain clears. replaces [uniform dark glass and automatic joins](./DESIGN.md#liquid-glass-rollout).
+## bezel bleed
+
+black belongs to the device, not the widget. the island in [Siri](./refs/2-siri-stained-to-clear.jpg) and the bezel above the [toolbar](./refs/4-toolbar-clear-pills.jpg) turn into glass as they extend into the screen. a floating panel has no black source.
+
+- the host passes `attached` (a set of physical sides, default `none` → clear) and fade lengths per side. count painted contact, including a continuous bridge through the bar, never a transparent window anchor, shadow or scroll clip.
+- measure inward from each contact on the undisplaced face and bevel, excluding spill. start with `t = clamp(distance / length, 0, 1)`; mix opaque [bezel black](../design/Tokens.qml:129) into clear by `t^2.5`. at a corner take the **smaller t**: either edge stays black, no double tint. follow the rounded cutout, not its bounding box.
+- start with one visible bar height for the bar and side contacts, three for hanging panels’ top fade; cap each at the available depth. measure once per joined body, never per row. these are tuning values, not measurements.
+- abut [ScreenCorners](../ScreenCorners.qml:11) at the same opaque `#000000`; no smooth-min across windows. suppress rim, bevel and shadow on joined sides. keep the [reverse arcs](../NotificationPopups.qml:107) in the same fade; light only the exposed outline.
+- where a panel meets the bar, pass its contact span including the arcs to both painters. carry solid black through that span of the bar, taper back to the normal bar fade at the shoulders and interrupt the bottom rim there. start the panel fade at that shared black seam. use the [actual inset](./DESIGN.md#one-outline-one-rim); without a bridge or direct top contact, drop `top`.
+
+**launcher:** recommend (a) floating and clear. keep [search fixed above results](../launcher/Launcher.qml:252); the cost is keeping results legible over busy windows. (b) for Siri’s silhouette, hang it from the top bezel through the bar, fade down to clear **before** a bottom search field. that needs a bar join, reordered results and a stable field position as results shrink or the keyboard opens.
+
+**branch changes** (`feat/quickshell-glass-*`):
+
+- `bar`: replace the partial top tint with opaque contact, keep wallpaper sampling and mask the rim at joins.
+- `cc`: keep five separate clear cards. neither a new strip nor a stained first card: the [side padding](../ControlCenter.qml:113) and [top gap](../ControlCenter.qml:153) belong to the transparent window.
+- `launcher2`: remove `headerFade` and the inverted Siri comparison. keep the waist and flat field/back fills; compare both lobes with [clear glass](./refs/3-home-clear.jpg).
+- `ink`: make faint grey the clear endpoint, not a second black ramp. use vibrant ink on clear areas and light ink over black. check muted text on white and stripes.
+
+I THINK(?) separately rounded coordinates at 1.5× could expose a one-pixel seam. check the corners and arc endpoints on white while the stack opens, with the bar reserved and over fullscreen.
+
+this supersedes the stained default, fixed veil endpoints, inset search lenses and inverted launcher test below. **†** marks revised assignments.
 
 ## targets from the owner's three crops
 
@@ -24,12 +45,13 @@ source pixels and mean RGB (0–255), not alpha. settings below are proposed fit
 
 | surface | material and placement |
 | --- | --- |
-| [bar](../Bar.qml:49) | stained top → clear bottom over the last 35% of the visible strip; wallpaper only, bottom rim only |
-| [notifications](../NotificationPopups.qml:162) | one stain from the top attachment, fade down over the last quarter of the visible stack, not per message |
-| [launcher](../launcher/Launcher.qml:272) | mirror Siri vertically: results stay black, fade **up** from the header seam to clear at the top, because [search is above results](../launcher/Launcher.qml:300). keep the single header/results waist |
-| [control center](../ControlCenter.qml:87) | five separate clear widgets, one snapshot; never join parallel card edges |
+| [screen corners](../ScreenCorners.qml:11) † | solid bezel cutouts, not glass; no rim |
+| [bar](../Bar.qml:22) † | top + flush ends → clear inward over wallpaper; rim only along the exposed bottom |
+| [notifications](../NotificationPopups.qml:162) † | top through the bar + flush right → fade down and left across one stack, including both arcs |
+| [launcher](../launcher/Launcher.qml:272) † | `none`: clear floating header and results, search above, one waist |
+| [control center](../ControlCenter.qml:87) † | `none`: five inset clear cards, one snapshot, open gaps; no edge strip |
 | [volume OSD](../overlays/OsdVolume.qml:19) | clear floating pill, not attached to a screen edge |
-| search, back, buttons, switch tracks | clear inset lenses; keep focus, pressed, checked and disabled cues above the lens |
+| search, back, buttons, switch tracks † | flat lighter fills for launcher search and back; clear inset lenses elsewhere. preserve focus, pressed, checked and disabled cues |
 
 keep [glassInk](../design/Tokens.qml:182) for dark regions. on clear glass give light glyphs a tight dark keyline and muted labels a local dark backing if needed; check the weakest label on white. don't darken the bevel to fix text.
 
