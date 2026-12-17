@@ -14,6 +14,9 @@ Item {
     // the card's frame, for ControlCenter's merged glass: its geometry is this
     // item's, its metrics the card's resolved radii.
     property alias frame: card
+    // the pill's actual tap target (not its transparent corners): the
+    // expansion's catcher maps disclosures against it.
+    property alias trigger: modes
 
     property int batteryPercent: 0
     property string batteryStatus: "unknown"
