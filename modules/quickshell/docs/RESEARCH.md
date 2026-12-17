@@ -94,6 +94,19 @@ tokens. paths below are on that branch, or in the package's `src/output.css`
   live glass now relies on. quickshell prefers ext-image-copy-capture and, with
   `live`, asks for a frame on each paint; niri answers only on damage outside
   the hidden layers.
+  measured on lgo-z2e (2026-12-17, niri 1c42182 nested as a winit window,
+  bar and launcher mapped live, `/proc/<pid>/stat` over 5-10s): a client
+  animating under the glass costs niri ~7% and the shell ~5-9% of a core;
+  when that client stops (its animation ends, or SIGSTOP) both drop to 0% and
+  `WAYLAND_DEBUG` shows it commits nothing. so idle CPU after motion means a
+  client still committing (damage), not a capture loop: find it with
+  `WAYLAND_DEBUG=1` on the suspect, not in the glass.
+- **mode changes fail the pending frame**: niri sends
+  `failed(buffer_constraints)` before the new constraints when an output's
+  size changes; quickshell 2b4501a aborted on it (qFatal). patched in
+  [quickshell-icc-buffer-constraints.patch](../quickshell-icc-buffer-constraints.patch):
+  retry on the next `done`. 30 resizes of the nested window with bar and
+  launcher live: 62 retries, no abort; the unpatched build aborts within 10.
 - **it only captures while its window is mapped**: with the window hidden,
   `captureFrame()` does nothing; the first frame lands ~25-45ms after mapping.
   unmapping drops the content (`hasContent` false). so: map transparent, wait
