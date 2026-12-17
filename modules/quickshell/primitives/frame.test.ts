@@ -135,6 +135,69 @@ test("the launcher's lobes meet on a seam and pinch to a waist, not a straight w
   assert.ok(gapField(0, 6.01) < 0 && gapField(0, 5.99) > 0);
 });
 
+/**
+ * shade()'s bevel in shaders/liquidglass.frag: the refracted sample offset and
+ * the veil at p, with the launcher's spec (design/Tokens.qml liquidGlass).
+ * mirrors the shader line for line; change them together.
+ */
+function bevelSample(map: (x: number, y: number) => number, px: number, py: number, inner: number) {
+  const bezel = 12, thickness = 24, refraction = 2, ior = 1.5, veil = 0.88, rimVeil = 0.3, glareRadius = 3;
+  const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+  const prof = (x: number) => Math.pow(Math.max(1 - Math.pow(1 - clamp(x, 0, 1), 4), 0), 0.25);
+  let dIn = Math.max(-map(px, py), 0);
+  const w = clamp(bezel, 1, Math.max(inner * 0.98, 1));
+  let nx = 0, ny = 0;
+  if (dIn < Math.max(w, glareRadius * 3) + 2) {
+    const e = 0.75;
+    const gx = map(px + e, py) - map(px - e, py);
+    const gy = map(px, py + e) - map(px, py - e);
+    const gl = Math.hypot(gx, gy);
+    if (gl > 1e-6) { nx = gx / gl; ny = gy / gl; }
+    dIn /= Math.max(gl / 1.5, 0.05);
+  }
+  const x = dIn / w;
+  let hgt = 1, slope = 0;
+  if (x < 1) {
+    const xc = Math.max(x, 0.002);
+    hgt = prof(xc);
+    const xa = Math.max(xc - 0.002, 0), xb = Math.min(xc + 0.002, 1);
+    slope = (prof(xb) - prof(xa)) / (xb - xa) * thickness / w;
+  }
+  const nl = Math.hypot(nx * slope, ny * slope, 1);
+  const N = [nx * slope / nl, ny * slope / nl, 1 / nl] as const;
+  // glsl refract(I = (0, 0, -1), N, eta)
+  const eta = 1 / ior;
+  const cosI = -N[2];
+  const kk = 1 - eta * eta * (1 - cosI * cosI);
+  const s = kk < 0 ? 0 : -(eta * cosI + Math.sqrt(kk));
+  const R = [s * N[0], s * N[1], -eta + s * N[2]] as const;
+  const scale = hgt * thickness * refraction / Math.max(-R[2], 0.06);
+  const t = clamp(x, 0, 1);
+  return { dx: R[0] * scale, dy: R[1] * scale, veil: rimVeil + (veil - rimVeil) * t * t * (3 - 2 * t) };
+}
+
+test("the bevel stays flat across a merged join and still refracts at the outer edge and waist", () => {
+  // the launcher: two 460-wide lobes touching at y = 60; inner = 30.
+  const seam = 60;
+  const top: Quad = [0, 0, 460, seam];
+  const bottom: Quad = [0, seam, 460, 240];
+  const map = (x: number, y: number) => smoothMin(roundedBoxDistance(x, y, top, r24), roundedBoxDistance(x, y, bottom, r24), k);
+  const step = 1 / 1.5; // one physical px at 1.5x
+  for (const x of [20, 40, 230]) {
+    let prev = bevelSample(map, x, seam - 20, 30);
+    for (let y = seam - 20 + step; y <= seam + 20; y += step) {
+      const s = bevelSample(map, x, y, 30);
+      // was ~4.06px and ~0.59 veil at the seam before slope-scaling the depth.
+      assert.ok(Math.hypot(s.dx - prev.dx, s.dy - prev.dy) < 0.05, `displacement jumps at x=${x}, y=${y.toFixed(2)}`);
+      assert.ok(Math.abs(s.veil - prev.veil) < 0.01, `veil jumps at x=${x}, y=${y.toFixed(2)}`);
+      prev = s;
+    }
+    assert.ok(bevelSample(map, x, seam, 30).veil > 0.87, "the join wears the flat face's veil");
+  }
+  assert.ok(bevelSample(map, 230, 2, 30).dy > 15, "the top edge still refracts");
+  assert.ok(bevelSample(map, 8, seam, 30).dx > 15, "the side waist still refracts");
+});
+
 test("rounded box distance uses each quadrant's own corner", () => {
   const rect: Quad = [0, 0, 100, 60];
   assert.equal(roundedBoxDistance(50, 30, rect, r24), -30, "centre: half the shorter side");

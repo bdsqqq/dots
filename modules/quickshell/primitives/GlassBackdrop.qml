@@ -38,20 +38,22 @@ Item {
 
     readonly property bool snapshot: wallpaper.toString().length === 0
     readonly property bool ready: snapshot ? capture.hasContent : image.status === Image.Ready
-    // latched for this showing; reset on unmap.
-    property bool timedOut: false
+    readonly property bool timedOut: latch.timedOut
     readonly property bool revealed: mapped && (!snapshot || ready || timedOut)
     readonly property Item texture: ready && !timedOut ? provider : null
 
     width: screen ? screen.width : 0
     height: screen ? screen.height : 0
 
-    onMappedChanged: if (!mapped) timedOut = false
+    onMappedChanged: if (!mapped) latch.timedOut = false
 
     Timer {
-        running: root.snapshot && root.mapped && !root.ready && !root.timedOut
+        id: latch
+        // latched for this showing; reset on unmap.
+        property bool timedOut: false
+        running: root.snapshot && root.mapped && !root.ready && !timedOut
         interval: 150
-        onTriggered: root.timedOut = true
+        onTriggered: timedOut = true
     }
 
     ScreencopyView {

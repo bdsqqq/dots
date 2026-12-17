@@ -142,17 +142,23 @@ float prof(float x) {
     return pow(max(1.0 - pow(1.0 - x, 4.0), 0.0), 0.25);
 }
 
+// shade's bevel math is mirrored by bevelSample in ../frame.test.ts, which
+// pins it smooth across a merged join; change them together.
 vec3 shade(vec2 p, float dU) {
     float dIn = max(-dU, 0.0);
     float w = clamp(bezel, 1.0, max(inner * 0.98, 1.0));
-    float x = dIn / w;
 
     vec2 n2 = vec2(0.0);
     if (dIn < max(w, glareRadius * 3.0) + 2.0) {
         vec2 gr = grad(p);
         float gl = length(gr);
         if (gl > 1e-6) n2 = gr / gl;    // outward 2d normal
+        // depth over slope: where two shapes join, smin sinks the field ~k/4
+        // with almost no slope, which would read as a bevel along the seam.
+        // outer edges have slope ~1 and keep their bevel.
+        dIn /= max(gl / 1.5, 0.05);
     }
+    float x = dIn / w;
     float hgt = 1.0, slope = 0.0;
     if (x < 1.0) {
         float xc = max(x, 0.002);
