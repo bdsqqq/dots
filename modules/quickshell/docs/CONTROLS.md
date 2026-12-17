@@ -106,6 +106,7 @@ render the same toggle/range and section rows in both hosts. distinguish off, lo
 ## launcher and settings
 
 - project registry metadata into [launcher results](../launcher/results.ts). `wifi` opens the same picker **in the launcher** from the result row; keep query/selection on back. `wifi settings` routes directly. replace [duplicate steps](../launcher/commands.ts) with typed calls for migrated commands; retain tags, choices, percent shortcuts and unrelated `exec`. close on applied, not on dispatch.
+- a vertical with a range (`display`, `sound`) renders its **live slider inline** as the launcher row once its step is entered (`brightness`, `volume`): the same `Slider` and knob lens as the control center, bound to the provider, left/right adjusting while focused. the `set to N%` rows stay below it as shortcuts, and typing a number still jumps there.
 - IPC detail requests [controls ownership](../primitives/surfaces.ts) first; show on grant even without a configured slot. discard superseded requests. only the invoking output (focused output for IPC) hosts the picker and grabs keys.
 - card footer, launcher and `qs ipc call settings open wifi` share one route. reject unknown IDs before dismissal. close the requesting overlay, release its keyboard grab, clear filters, select the page, focus its first control. latest request wins. settings isn't an overlay owner; controls can subsequently open above it.
 
