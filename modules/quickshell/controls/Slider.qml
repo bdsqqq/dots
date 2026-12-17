@@ -20,6 +20,8 @@ Item {
     property bool enabled: true
     property bool showTicks: true
     property var tickValues: [0.25, 0.5, 0.75]
+    // colours; a glass frame passes its own (Frame.ink).
+    property var ink: Design.Theme.t.ink
 
     signal changeEnd(real value)
 
@@ -89,7 +91,7 @@ Item {
         radius: height / 2
         color: "transparent"
         border.width: 1
-        border.color: Design.Theme.t.border
+        border.color: root.ink.line
         clip: true
 
         Rectangle {
@@ -99,7 +101,7 @@ Item {
             width: Math.max(0, Math.min(track.width, root.thumbCenterX - track.x))
             height: parent.height
             radius: parent.radius
-            color: root.enabled ? Design.Theme.t.active : Design.Theme.t.muted
+            color: root.enabled ? root.ink.fill : root.ink.fillDisabled
 
             Behavior on width {
                 enabled: !root.pressed
@@ -117,7 +119,7 @@ Item {
                 radius: 1.5
                 x: Math.max(0, Math.min(track.width - width, root.percentForValue(tickValue) * track.width - width / 2))
                 y: Math.round((track.height - height) / 2)
-                color: root.percentForValue(tickValue) <= root.visualPercent ? Design.Theme.t.bg : Design.Theme.t.border
+                color: root.percentForValue(tickValue) <= root.visualPercent ? root.ink.onFill : root.ink.line
                 opacity: root.percentForValue(tickValue) <= root.visualPercent ? 0.9 : 1
 
                 Behavior on color {
@@ -134,7 +136,7 @@ Item {
             width: Math.abs(root.hoverCenterX - root.thumbCenterX)
             height: parent.height
             radius: parent.radius
-            color: Design.Theme.t.overlayOn(Design.Theme.t.accent, 0.18)
+            color: root.ink.preview
             opacity: visible ? 1 : 0
 
             Behavior on opacity {
@@ -162,7 +164,7 @@ Item {
             radius: width / 2
             color: "white"
             border.width: Design.Theme.t.isLight ? 1 : 0
-            border.color: Design.Theme.t.border
+            border.color: root.ink.thumbRing
 
             Behavior on width { NumberAnimation { duration: Design.Theme.t.durationFast } }
             Behavior on height { NumberAnimation { duration: Design.Theme.t.durationFast } }

@@ -9,6 +9,7 @@ import Quickshell.Wayland
 import QtQuick
 
 import "../design" as Design
+import "../primitives" as Primitives
 
 PanelWindow {
     id: root
@@ -26,6 +27,15 @@ PanelWindow {
     //      itself should exist as an interactive layer-shell region.
     mask: Region {
         item: osdLoader.item ? osdLoader.item : emptyMask
+    }
+
+    // blur behind the osd's painted outline, independent of the input mask.
+    // null once the osd unloads, so no blur lingers.
+    BackgroundEffect.blurRegion: osdLoader.item ? osdBlur : null
+
+    Primitives.FrameRegion {
+        id: osdBlur
+        frame: osdLoader.item
     }
 
     Item {
