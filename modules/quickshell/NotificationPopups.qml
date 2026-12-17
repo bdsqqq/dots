@@ -165,7 +165,10 @@ PanelWindow {
             shapes: Logic.hangingStack(popup.popupWidth, surface.height, popup.cornerRadius, popup.overscan)
             tint: ({
                 attached: {
-                    top: Math.max(1, Math.min(Design.Theme.t.barHeight * 3, surface.height)),
+                    // the island in refs/2 stays black most of the way and opens
+                    // only near the bottom: fade over the whole stack, so light
+                    // ink holds over white too.
+                    top: Math.max(1, surface.height + popup.cornerRadius),
                     right: Design.Theme.t.barHeight
                 },
                 overscan: popup.overscan
