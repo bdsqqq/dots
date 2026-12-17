@@ -615,8 +615,8 @@ PanelWindow {
                             Layout.fillWidth: true
                             implicitHeight: 44
                             label: model.name
-                            detail: bluetooth.connectedDevice === model.mac ? "connected" : "paired"
-                            checked: bluetooth.connectedDevice === model.mac
+                            detail: model.connected ? "connected" : "paired"
+                            checked: model.connected
                             onSelected: bluetooth.toggleDevice(model.mac)
                         }
                     }

@@ -1,5 +1,6 @@
 import Quickshell
 import Quickshell.Bluetooth
+import Quickshell.Io
 import QtQuick
 
 Item {
@@ -13,8 +14,15 @@ Item {
     // 5s, open or not).
     readonly property alias devices: pairedDevicesModel
     readonly property var adapter: Bluetooth.defaultAdapter
-    readonly property bool bluetoothOn: adapter !== null && adapter.enabled
-    property bool togglePending: false
+    // the radio as bluez reports it. Quickshell's `enabled` setter caches the
+    // new value before the D-Bus write and only logs a refusal, so the power
+    // toggle goes through busctl (`powerScript`) and this holds the read-back
+    // value while that request runs.
+    readonly property bool bluetoothOn: adapter !== null && (powerRun !== null ? powerReadback : adapter.enabled)
+    readonly property bool togglePending: powerRun !== null && powerReadback !== powerTarget
+    property var powerRun: null
+    property bool powerTarget: false
+    property bool powerReadback: false
     readonly property bool scanning: adapter !== null && adapter.discovering
     property bool expanded: false
 
@@ -40,7 +48,7 @@ Item {
 
     // the tile's Repeater reads model.mac / model.name; the ListModel only
     // changes when the paired set or a name does.
-    readonly property var pairedRows: paired.map(d => ({ mac: d.address, name: d.name }))
+    readonly property var pairedRows: paired.map(d => ({ mac: d.address, name: d.name, connected: d.connected }))
     onPairedRowsChanged: syncRows()
     Component.onCompleted: syncRows()
 
@@ -49,7 +57,7 @@ Item {
         let same = rows.length === pairedDevicesModel.count;
         for (let i = 0; same && i < rows.length; i++) {
             const r = pairedDevicesModel.get(i);
-            same = r.mac === rows[i].mac && r.name === rows[i].name;
+            same = r.mac === rows[i].mac && r.name === rows[i].name && r.connected === rows[i].connected;
         }
         if (same) return;
         pairedDevicesModel.clear();
@@ -67,17 +75,58 @@ Item {
         return null;
     }
 
-    // the radio answers through enabledChanged; the timer only bounds a
-    // request bluez never confirms.
-    Connections {
-        target: bluetoothModule.adapter
-        function onEnabledChanged() { bluetoothModule.togglePending = false }
+    // ---- power: one busctl run per request. Set Powered, then Get until it
+    // matches or ~3s pass; each line is "<request> read|final|error <value>".
+    // a refusal or a never-confirmed write reads back the old state.
+    // $1 request id, $2 adapter object path, $3 true|false.
+    readonly property string powerScript: [
+        "a=\"org.bluez $2 org.bluez.Adapter1 Powered\"",
+        "if ! out=$(busctl set-property $a b \"$3\" 2>&1); then v=$(busctl get-property $a | cut -d' ' -f2); echo \"$1 error ${v:-false}\"; exit 0; fi",
+        "i=0; while :; do v=$(busctl get-property $a | cut -d' ' -f2) || { echo \"$1 error false\"; exit 0; }",
+        "  [ \"$v\" = \"$3\" ] && { echo \"$1 final $v\"; exit 0; }",
+        "  i=$((i+1)); [ $i -ge 12 ] && { echo \"$1 final $v\"; exit 0; }",
+        "  echo \"$1 read $v\"; sleep 0.25; done"
+    ].join("\n")
+    property int powerRequests: 0
+    property Component powerRunner: Process {
+        id: run
+        property string request: ""
+        stdout: SplitParser {
+            onRead: function(line) { bluetoothModule.onPowerLine(run, line) }
+        }
+        onExited: bluetoothModule.endPower(run)
     }
+    function onPowerLine(run, line) {
+        if (powerRun !== run) return;
+        const parts = line.trim().split(" ");
+        if (parts.length < 3 || parts[0] !== run.request) return;
+        const v = parts[2] === "true";
+        if (v !== powerReadback) powerReadback = v;
+        if (parts[1] === "error") console.warn("bluetooth: power write refused");
+        // a final line settles the request: hand back to the adapter's own
+        // value once it agrees (bluez's PropertiesChanged may trail the Get).
+        if (parts[1] !== "read") settleTimer.restart();
+    }
+    function endPower(run) {
+        if (powerRun !== run) { Qt.callLater(() => run.destroy()); return; }
+        if (!settleTimer.running) settleTimer.restart();
+    }
+    // after a request settles, the read-back value holds for a moment so a
+    // trailing PropertiesChanged can't flicker the switch; then the run goes.
     Timer {
-        id: pendingExpiry
-        interval: 5000
-        running: bluetoothModule.togglePending
-        onTriggered: bluetoothModule.togglePending = false
+        id: settleTimer
+        interval: 500
+        onTriggered: {
+            const run = bluetoothModule.powerRun;
+            bluetoothModule.powerRun = null;
+            if (run) { run.running = false; run.destroy(); }
+        }
+    }
+    // a busctl that never answers: the request settles on the last read-back.
+    Timer {
+        interval: 4000
+        running: bluetoothModule.powerRun !== null
+        onTriggered: settleTimer.restart()
     }
 
     // discovery stops itself after 10s, as before.
@@ -90,9 +139,16 @@ Item {
 
     // ControlCenter draws the radio and its list in the connectivity tile.
     function togglePower() {
-        if (togglePending || !adapter) return;
-        togglePending = true;
-        adapter.enabled = !adapter.enabled;
+        if (powerRun !== null || !adapter) return;
+        const next = !adapter.enabled;
+        powerTarget = next;
+        powerReadback = adapter.enabled;
+        const request = "bt" + (++powerRequests);
+        powerRun = powerRunner.createObject(bluetoothModule, {
+            request: request,
+            command: ["sh", "-c", powerScript, "bt-power", request, adapter.dbusPath, next ? "true" : "false"]
+        });
+        powerRun.running = true;
     }
 
     function toggleScan() {
