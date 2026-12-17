@@ -53,9 +53,11 @@ PanelWindow {
     }
 
     // one square shape grown past the top and sides by the spill (overscan),
-    // so only its bottom edge, bevel and rim fall inside the window. one fade
-    // across the whole visible strip: smoky at the top edge, clear at the
-    // bottom, so the wallpaper reads through the full height.
+    // so only its bottom edge, bevel and rim fall inside the window: the top
+    // and flush ends are attached to the bezel, the bottom is the only
+    // exposed side. bezel bleed (../docs/MATERIAL.md): opaque bezel black at
+    // the top edge, the same #000 as ScreenCorners, opening by t^2.5 to clear
+    // at the bottom over one bar height.
     Primitives.LiquidGlass {
         readonly property real spill: Design.Theme.t.liquidGlass.spill
         // the shape, minus spill: overscan above, then the visible strip.
@@ -67,7 +69,7 @@ PanelWindow {
         metrics: ({ topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0, padding: 0, border: 0 })
         backdrop: wallpaper.texture
         spec: Design.Theme.t.liquidGlass
-        tint: ({ from: [0.5, spill / shapeHeight], to: [0.5, 1], startVeil: 0.82, endVeil: 0 })
+        tint: ({ from: [0.5, spill / shapeHeight], to: [0.5, 1], startVeil: 1, endVeil: 0 })
     }
 
     RowLayout {
