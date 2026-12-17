@@ -3,6 +3,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import QtQuick
 import "design" as Design
+import "symbols" as Symbols
 import QtQuick.Layouts
 
 PanelWindow {
@@ -60,13 +61,11 @@ PanelWindow {
             Accessible.name: "Open application launcher"
             Accessible.onPressAction: launcherButton.activate()
 
-            Text {
-                anchors.centerIn: parent
-                text: "∗"
+            Symbols.Symbol {
+                anchors.fill: parent
+                name: "asterisk"
+                pointSize: 14
                 color: "#ffffff"
-                font.family: Design.Theme.t.fontSans
-                renderType: Text.NativeRendering
-                font.pixelSize: 24
             }
 
             MouseArea {

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell.Services.Notifications
 import "design" as Design
+import "symbols" as Symbols
 
 Item {
     id: root
@@ -47,14 +48,13 @@ Item {
                 Layout.fillWidth: true
             }
 
-            Text {
+            Symbols.Symbol {
                 id: dismissButton
-                text: "×"
+                implicitWidth: 16
+                implicitHeight: 16
+                name: "xmark"
+                pointSize: 11
                 color: dismissMouse.containsMouse ? Design.Theme.t.fg : Design.Theme.t.border
-                font.family: Design.Theme.t.fontSans
-                renderType: Text.NativeRendering
-                font.pixelSize: Design.Theme.t.textBase
-                font.weight: Font.Normal
 
                 Behavior on color {
                     ColorAnimation { duration: Design.Theme.t.durationSlow; easing.type: Easing.OutQuint }

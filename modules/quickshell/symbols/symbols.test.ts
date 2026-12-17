@@ -15,7 +15,7 @@ import {
   cubicBezier,
   incoming,
   layerOpacity,
-  maskedCount,
+  drawGroups,
   outgoing,
   parseSymbol,
   partners,
@@ -61,16 +61,16 @@ const muted = parseSymbol(
   ),
 );
 
-test("layers keep their hierarchy level, threshold, eraser flag and tags", () => {
+test("layers keep their hierarchy level, threshold, cut flags and tags", () => {
   assert.deepEqual(
-    speaker.layers.map((layer) => [layer.level, layer.threshold, layer.eraser, layer.tags]),
+    speaker.layers.map((layer) => [layer.level, layer.threshold, layer.clearBehind, layer.tags]),
     [
       [1, 0.68, false, ["speaker"]],
       [1, 0, false, ["speaker"]],
       [0, null, false, ["speaker"]],
     ],
   );
-  assert.equal(muted.layers[1]?.eraser, true);
+  assert.deepEqual([muted.layers[1]?.clearBehind, muted.layers[1]?.opacity], [true, 0]);
   assert.deepEqual([speaker.width, speaker.height, speaker.scale, speaker.tx, speaker.ty], [12, 10, 0.01, 1, 9]);
 });
 
@@ -90,23 +90,23 @@ test("opacity: hierarchy levels, and variable layers light from their threshold"
   assert.deepEqual(speaker.layers.map((layer) => layerOpacity(layer, 0.68)), [1, 1, 1]);
 });
 
-test("erasers mask everything painted before the last one", () => {
-  assert.equal(maskedCount(speaker), 0);
-  assert.equal(maskedCount(muted), 2);
-  const placed = plan(muted, null, 1, 20, 20).incoming;
-  assert.deepEqual(placed.map((layer) => [layer.masked, layer.layer.eraser]), [
-    [true, false],
-    [false, true],
-    [false, false],
-  ]);
-});
-
-test("a layer between two erasers can't be masked correctly, so it's refused", () => {
-  const eraser = { css: "primary{-sfsymbols-clear-behind:true;}", d: square(0, 10) };
-  assert.throws(
-    () => parseSymbol(svg([eraser, { css: "primary{}", d: square(0, 10) }, eraser])),
-    /between erasers/,
+test("each painted run is cut by the clear-behind layers after it", () => {
+  const groups = (symbol: SymbolData): number[][][] =>
+    drawGroups(plan(symbol, null, 1, 20, 20).incoming).map((group) => [
+      group.painted.map((placed) => symbol.layers.indexOf(placed.layer)),
+      group.cutters.map((placed) => symbol.layers.indexOf(placed.layer)),
+    ]);
+  assert.deepEqual(groups(speaker), [[[0, 1, 2], []]]);
+  // the slash's invisible cutter cuts the speaker; the slash itself isn't cut.
+  assert.deepEqual(groups(muted), [[[0], [1]], [[2], []]]);
+  // a battery: the fill is cut by the outline, which is cut by nothing and paints.
+  const battery = parseSymbol(
+    svg([
+      { css: "secondary{-sfsymbols-clear-behind:true;}", d: square(100, 200) },
+      { css: "primary{-sfsymbols-clear-behind:true;}", d: square(0, 400) },
+    ]),
   );
+  assert.deepEqual(groups(battery), [[[0], [1]], [[1], []]]);
 });
 
 test("replace: same-size layers slide across, the rest are replaced", () => {

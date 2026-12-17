@@ -12,6 +12,7 @@
 import QtQuick
 import QtQuick.Layouts
 import "../design" as Design
+import "../symbols" as Symbols
 
 Item {
     id: root
@@ -102,19 +103,15 @@ Item {
             }
         }
 
-        Text {
+        Symbols.Symbol {
             id: chevron
-            text: "›"
+            name: "chevron.right"
+            pointSize: 11
             color: root.expanded || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: Design.Theme.t.fontSans
-            renderType: Text.NativeRendering
-            font.pixelSize: 18
-            font.weight: root.expanded || root.hovered ? Font.DemiBold : Font.Normal
             rotation: root.expanded ? 90 : 0
             Layout.preferredWidth: 16
+            Layout.preferredHeight: 16
             Layout.alignment: Qt.AlignVCenter
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
 
             Behavior on rotation {
                 NumberAnimation { duration: Design.Theme.t.durationFast; easing.type: Easing.OutQuad }

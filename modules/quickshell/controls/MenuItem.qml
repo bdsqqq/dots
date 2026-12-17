@@ -6,11 +6,14 @@
 // @prop label - primary row text
 // @prop detail - optional trailing/status text
 // @prop checked - selected/current row state
+// @prop symbol - optional trailing SF Symbol, e.g. "wifi"
+// @prop symbolValue - 0..1 variable value for that symbol (signal strength)
 // @signal selected - emitted when activated
 
 import QtQuick
 import QtQuick.Layouts
 import "../design" as Design
+import "../symbols" as Symbols
 
 Item {
     id: root
@@ -18,6 +21,8 @@ Item {
     property string label: ""
     property string detail: ""
     property bool checked: false
+    property string symbol: ""
+    property real symbolValue: -1
     property bool hovered: false
 
     signal selected
@@ -72,6 +77,17 @@ Item {
             Behavior on color {
                 ColorAnimation { duration: Design.Theme.t.durationFast }
             }
+        }
+
+        Symbols.Symbol {
+            visible: root.symbol.length > 0
+            name: root.symbol
+            value: root.symbolValue
+            pointSize: 12
+            color: root.checked || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
+            Layout.preferredWidth: 18
+            Layout.preferredHeight: 18
+            Layout.alignment: Qt.AlignVCenter
         }
     }
 

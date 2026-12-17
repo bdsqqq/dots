@@ -152,12 +152,14 @@ function parseSymbol(svg) {
     const level = hierarchical ? levelNames[hierarchical.slice(hierarchical.indexOf(":") + 1)] : 0;
     if (level === undefined) fail(`unknown hierarchy level in ${hierarchical}`);
     const threshold = rule["-sfsymbols-variable-threshold"];
+    const opacity = rule["opacity"] ?? attrs["opacity"];
     const d = attrs["d"] ?? "";
     layers.push({
       d,
       level,
       threshold: threshold === undefined ? null : Number(threshold),
-      eraser: rule["-sfsymbols-clear-behind"] === "true",
+      opacity: opacity === undefined ? 1 : Number(opacity),
+      clearBehind: rule["-sfsymbols-clear-behind"] === "true",
       tags: (rule["-sfsymbols-layer-tags"] ?? "").split(/\s+/).filter((tag) => tag.length > 0),
       box: pathBox(d),
     });
@@ -171,7 +173,6 @@ function parseSymbol(svg) {
     ty: ty ?? 0,
     layers,
   };
-  maskedCount(parsed);
   return parsed;
 }
 
@@ -186,23 +187,9 @@ function layerOpacity(layer, value) {
   return levelOpacity[layer.level] ?? 1;
 }
 
-/**
- * erasers cut everything painted before them. Symbol.qml draws layers
- * [0, maskedCount) through one mask made of all erasers, so an ordinary layer
- * between two erasers would be cut by the later one too: refuse those.
- */
-function maskedCount(symbol) {
-  let first = -1;
-  let last = -1;
-  symbol.layers.forEach((layer, index) => {
-    if (!layer.eraser) return;
-    if (first < 0) first = index;
-    last = index;
-  });
-  for (let index = first + 1; index < last; index++) {
-    if (!symbol.layers[index]?.eraser) fail("an ordinary layer sits between erasers; Symbol.qml can't mask that");
-  }
-  return last + 1;
+/** a shape the renderer paints: not a pure cutout. */
+function painted(layer) {
+  return layer.opacity > 0;
 }
 
 const parsed = {};
@@ -264,8 +251,7 @@ function sliding(seconds) {
 function placeLayers(symbol, unit, width, height) {
   const originX = (width - symbol.width * unit) / 2;
   const originY = (height - symbol.height * unit) / 2;
-  const masked = maskedCount(symbol);
-  return symbol.layers.map((layer, index) => {
+  return symbol.layers.map((layer) => {
     const pt = layerBox(symbol, layer);
     const box = {
       x0: originX + pt.x0 * unit,
@@ -282,7 +268,6 @@ function placeLayers(symbol, unit, width, height) {
       cx: (box.x0 + box.x1) / 2,
       cy: (box.y0 + box.y1) / 2,
       from: null,
-      masked: index < masked && !layer.eraser,
     };
   });
 }
@@ -310,11 +295,30 @@ function plan(current, previous, unit, width, height) {
         cx: placed.cx,
         cy: placed.cy,
         from: { layer: source.layer, cx: source.cx, cy: source.cy },
-        masked: placed.masked,
       };
     }),
-    outgoing: old.filter((_, index) => pairs.indexOf(index) < 0),
+    outgoing: old.filter((placed, index) => painted(placed.layer) && pairs.indexOf(index) < 0),
   };
+}
+
+/**
+ * how Symbol.qml paints a symbol: runs of painted layers, each drawn through
+ * one mask made of the clear-behind layers after it. a slash's invisible
+ * cutter makes the gap around the slash; a battery's outline cuts its fill so
+ * the two never overlap.
+ */
+
+function drawGroups(placed) {
+  const groups = [];
+  placed.forEach((item, index) => {
+    if (!painted(item.layer)) return;
+    const cutters = placed.filter((later, laterIndex) => laterIndex > index && later.layer.clearBehind);
+    const last = groups[groups.length - 1];
+    const same = last && last.cutters.length === cutters.length && last.cutters.every((cutter, i) => cutter === cutters[i]);
+    if (last && same) last.painted.push(item);
+    else groups.push({ painted: [item], cutters });
+  });
+  return groups;
 }
 
 /**
@@ -359,10 +363,10 @@ function sameSize(a, b) {
 function partners(from, to) {
   const taken = [];
   return to.layers.map((layer) => {
-    if (layer.eraser) return -1;
+    if (!painted(layer)) return -1;
     const box = layerBox(to, layer);
     const index = from.layers.findIndex(
-      (candidate, i) => !taken[i] && !candidate.eraser && sameSize(layerBox(from, candidate), box),
+      (candidate, i) => !taken[i] && painted(candidate) && sameSize(layerBox(from, candidate), box),
    );
     if (index >= 0) taken[index] = true;
     return index;

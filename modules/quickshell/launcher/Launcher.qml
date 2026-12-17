@@ -22,6 +22,7 @@ import Quickshell.Services.Pipewire
 import Quickshell.Wayland
 import "../design" as Design
 import "../primitives" as Primitives
+import "../symbols" as Symbols
 import "LauncherLogic.js" as Logic
 
 PanelWindow {
@@ -250,10 +251,11 @@ PanelWindow {
                     radius: Design.Theme.t.radiusRoundedSm
                     color: backTap.pressed ? Design.Theme.t.activeOverlay : backTap.containsMouse ? Design.Theme.t.hover : Design.Theme.t.mutedSurface
 
-                    Primitives.T {
-                        anchors.centerIn: parent
-                        text: "‹"
-                        size: "bodyMd"
+                    Symbols.Symbol {
+                        anchors.fill: parent
+                        name: "chevron.left"
+                        pointSize: 13
+                        color: Design.Theme.t.foreground
                     }
 
                     MouseArea {
