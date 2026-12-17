@@ -78,11 +78,11 @@ Item {
     // ---- power: one busctl run per request. Set Powered, then Get until it
     // matches or ~3s pass; each line is "<request> read|final|error <value>".
     // a refusal or a never-confirmed write reads back the old state.
-    // $1 request id, $2 adapter object path, $3 true|false.
+    // $1 request id, $2 adapter object path, $3 true|false, $4 the value before.
     readonly property string powerScript: [
         "a=\"org.bluez $2 org.bluez.Adapter1 Powered\"",
-        "if ! out=$(busctl set-property $a b \"$3\" 2>&1); then v=$(busctl get-property $a | cut -d' ' -f2); echo \"$1 error ${v:-false}\"; exit 0; fi",
-        "i=0; while :; do v=$(busctl get-property $a | cut -d' ' -f2) || { echo \"$1 error false\"; exit 0; }",
+        "if ! out=$(busctl set-property $a b \"$3\" 2>&1); then v=$(busctl get-property $a | cut -d' ' -f2); echo \"$1 error ${v:-$4}\"; exit 0; fi",
+        "i=0; while :; do v=$(busctl get-property $a | cut -d' ' -f2) || { echo \"$1 error $4\"; exit 0; }",
         "  [ \"$v\" = \"$3\" ] && { echo \"$1 final $v\"; exit 0; }",
         "  i=$((i+1)); [ $i -ge 12 ] && { echo \"$1 final $v\"; exit 0; }",
         "  echo \"$1 read $v\"; sleep 0.25; done"
@@ -146,7 +146,7 @@ Item {
         const request = "bt" + (++powerRequests);
         powerRun = powerRunner.createObject(bluetoothModule, {
             request: request,
-            command: ["sh", "-c", powerScript, "bt-power", request, adapter.dbusPath, next ? "true" : "false"]
+            command: ["sh", "-c", powerScript, "bt-power", request, adapter.dbusPath, next ? "true" : "false", next ? "false" : "true"]
         });
         powerRun.running = true;
     }
