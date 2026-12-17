@@ -51,16 +51,6 @@ let
         }
     }
 
-    layer-rule {
-        match namespace="quickshell-notifications"
-        opacity 0.95
-
-        background-effect {
-            blur true
-            xray false
-        }
-    }
-
   '';
 
   screenshotDir = "/home/bdsqqq/commonplace/01_files/_utilities/screenshots";
