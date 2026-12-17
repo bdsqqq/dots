@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  fitsLeft, inflate, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, stackMaxHeight,
+  expiryLeft, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, stackMaxHeight,
   type Occupancy, type Owner, type Surfaces,
 } from "./surfaces.ts";
 
@@ -142,4 +142,48 @@ test("left slot fit: 16 from the edge and from the panel", () => {
 test("touching rects are disjoint", () => {
   assert.ok(!intersects({ x: 0, y: 0, width: 10, height: 10 }, { x: 10, y: 0, width: 10, height: 10 }));
   assert.ok(intersects({ x: 0, y: 0, width: 10, height: 10 }, { x: 9, y: 9, width: 10, height: 10 }));
+});
+
+test("an arrival during the linger, parked, then closed by its sender leaves nothing mapped", () => {
+  // the last row leaves: the window lingers for its exit.
+  let l = lingerStep(false, "empty", false);
+  assert.deepEqual(l, { lingering: true, timer: "start" });
+  // a new notice arrives mid-linger: the linger ends with the timer.
+  l = lingerStep(l.lingering, "arrive", false);
+  assert.deepEqual(l, { lingering: false, timer: "stop" });
+  // the launcher opens: parked.
+  l = lingerStep(l.lingering, "park", true);
+  assert.equal(noticeMapped(1, l.lingering, true), false);
+  // the sender closes it while parked: nothing to play out.
+  l = lingerStep(l.lingering, "empty", true);
+  assert.equal(l.lingering, false);
+  // the launcher closes: release must not remap an empty window.
+  assert.equal(noticeMapped(0, l.lingering, false), false);
+});
+
+test("parking mid-linger ends it; the elapsed timer ends it too", () => {
+  assert.equal(lingerStep(true, "park", true).lingering, false);
+  assert.equal(lingerStep(true, "elapsed", false).lingering, false);
+  assert.equal(noticeMapped(0, true, false), true, "an exit still playing keeps the window");
+});
+
+test("a stack mapped over the osd keeps that reservation after the osd leaves", () => {
+  const pill = { x: 0, y: 600, width: 300, height: 100 };
+  assert.equal(stackReserve(null, pill), pill);
+  assert.equal(stackReserve(pill, null), pill);
+  assert.equal(stackReserve(null, null), null);
+  // the stack stops above the stale pill, as it did while it showed.
+  assert.equal(stackMaxHeight(16, 48, 320, 760, stackReserve(null, pill)), 600 - 8 - 48);
+});
+
+test("parking pauses expiry; handoffs never extend a notice", () => {
+  // 5s notice, runs 2s, parks; resumes with 3s left.
+  let left = expiryLeft(5000, 1000, 3000);
+  assert.equal(left, 3000);
+  // ten park/resume handoffs of 100ms each: 1000ms spent, not reset.
+  let now = 10_000;
+  for (let i = 0; i < 10; i++) { left = expiryLeft(left, now, now + 100); now += 5000; }
+  assert.equal(left, 2000);
+  assert.equal(expiryLeft(100, 0, 500), 0);
+  assert.equal(expiryLeft(100, 500, 0), 100, "a clock running backwards spends nothing");
 });

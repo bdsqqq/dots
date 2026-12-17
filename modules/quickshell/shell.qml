@@ -172,9 +172,15 @@ ShellRoot {
             lastMuted = audio.muted
             hasSnapshot = true
 
-            if (volumeChanged || mutedChanged) {
-                volumeOsdDebounce.restart()
+            if (!volumeChanged && !mutedChanged) return
+            // decided as observed: a change under a wanted owner is dropped
+            // now, so closing that owner inside the debounce can't turn it
+            // into a deferred replay.
+            if (Logic.osdAction(root.surfaces) === "drop") {
+                volumeOsdDebounce.stop()
+                return
             }
+            volumeOsdDebounce.restart()
         }
 
         onAudioChanged: syncSnapshot()
@@ -326,8 +332,9 @@ ShellRoot {
                 ? "parked"
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
-            // the bar's actual height wherever it shows, reserved or floating.
-            topInset: root.barVisible ? Design.Theme.t.barHeight : 0
+            // the bar reserves its zone, which the stack already keeps below;
+            // over fullscreen it floats, so hang from its height instead.
+            topInset: root.barVisible && root.niriState.isFullscreen ? Design.Theme.t.barHeight : 0
             function publishSpan(span) {
                 const next = Object.assign({}, root.hangingSpans)
                 if (span > 0) next[modelData.name] = span

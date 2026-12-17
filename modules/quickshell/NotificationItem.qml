@@ -4,6 +4,7 @@ import Quickshell.Services.Notifications
 import "design" as Design
 import "primitives" as Primitives
 import "symbols" as Symbols
+import "primitives/FrameLogic.js" as Logic
 
 // one notification's content on the stack's glass. the stack paints the
 // glass; this draws in glassInk, light over the black top and the clear veil
@@ -14,8 +15,8 @@ Item {
     // a Notification, or a stand-in with the same fields (a test harness).
     required property var notification
     required property bool isLast
-    // parked (NotificationPopups.qml): hold expiry; it starts over on resume,
-    // so a notice parked behind the launcher still gets its full time.
+    // parked (NotificationPopups.qml): hold expiry and resume with what was
+    // left (primitives/surfaces.ts expiryLeft), so handoffs never extend it.
     property bool paused: false
     property var ink: Design.Theme.t.glassInk
 
@@ -140,9 +141,24 @@ Item {
         }
     }
 
+    readonly property int expireMs: root.notification && root.notification.expireTimeout > 0 ? root.notification.expireTimeout : 5000
+    property real remainingMs: expireMs
+    property real runningSince: 0
+    function syncExpiry(): void {
+        if (paused) {
+            if (expiry.running) remainingMs = Logic.expiryLeft(remainingMs, runningSince, Date.now())
+            expiry.stop()
+        } else {
+            runningSince = Date.now()
+            expiry.interval = Math.max(1, remainingMs)
+            expiry.restart()
+        }
+    }
+    onPausedChanged: syncExpiry()
+    Component.onCompleted: syncExpiry()
+
     Timer {
-        interval: root.notification && root.notification.expireTimeout > 0 ? root.notification.expireTimeout : 5000
-        running: !root.paused
+        id: expiry
         onTriggered: {
             // closed elsewhere already: the wrapper removes itself on closed.
             if (root.notification) root.notification.expire()

@@ -18,8 +18,14 @@
 // has left; a snapshot is taken on each map (primitives/GlassBackdrop.qml),
 // so a burst shares one frozen frame and the stack can change height over it.
 //
-// @prop topInset - the bar's height while it shows, else 0: the stack hangs
-//   from it, and the bar carries black through `contactSpan` (shell.qml)
+// the window keeps clear of exclusive zones (the bar while it reserves, and
+// any other top panel that displaces it), so it starts at the bar's actual
+// bottom; it spans the output's height below them, so its top on the output
+// is screen.height - height (assumes no bottom zones).
+//
+// @prop topInset - the bar's height while it shows without reserving space
+//   (over fullscreen), else 0: the stack hangs from the bar either way, and
+//   the bar carries black through `contactSpan` (shell.qml)
 // @prop mode - "right" (hanging), "left" (floating) or "parked"; change it
 //   only through "parked", never between two mapped slots
 // @prop reserve - another surface's bounds on the output (the volume OSD with
@@ -60,27 +66,38 @@ PanelWindow {
     readonly property real spill: spec.spill
     // the attached top and right reach this far past the window, like the bar.
     readonly property real overscan: spec.spill
+    // the window's top on the output: below every exclusive zone, plus topInset.
+    readonly property real originY: screen.height - height
     // the stack's top-left on the output and how far down it may grow.
     readonly property real stackX: floating ? floatGap : screen.width - popupWidth
-    readonly property real stackTop: floating ? topInset + floatGap : topInset
+    readonly property real stackTop: originY + (floating ? floatGap : 0)
     readonly property real stackLimit: floating ? screen.height - floatGap - spill : screen.height - wmGap - cornerRadius - spill
-    property int maxHeight: Logic.stackMaxHeight(stackX, stackTop, popupWidth, stackLimit, reserve, wmGap)
+    // a reserve present when the window mapped stays honoured until it remaps:
+    // the capture froze it there (primitives/surfaces.ts stackReserve).
+    property var reserveAtMap: null
+    onVisibleChanged: reserveAtMap = visible ? reserve : null
+    readonly property var effectiveReserve: Logic.stackReserve(reserve, reserveAtMap)
+    property int maxHeight: Logic.stackMaxHeight(stackX, stackTop, popupWidth, stackLimit, effectiveReserve, wmGap)
 
     property list<QtObject> notifications: []
     readonly property int notificationCount: notifications.length
     readonly property bool hasNotifications: notificationCount > 0
     // mapped from the first arrival until the last exit has played out.
     property bool lingering: false
-    readonly property bool shown: hasNotifications || lingering
-    onHasNotificationsChanged: {
-        if (hasNotifications) linger.stop()
-        // parked rows leave nothing on screen to play out.
-        else if (!parked) { lingering = true; linger.restart() }
+    // primitives/surfaces.ts lingerStep: an arrival or parking ends the
+    // linger, or a parked stack emptied by its sender remaps empty on release.
+    function stepLinger(event: string): void {
+        const next = Logic.lingerStep(lingering, event, parked)
+        lingering = next.lingering
+        if (next.timer === "start") linger.restart()
+        else linger.stop()
     }
+    onHasNotificationsChanged: stepLinger(hasNotifications ? "arrive" : "empty")
+    onParkedChanged: if (parked) stepLinger("park")
     Timer {
         id: linger
         interval: popup.exitDuration + 100
-        onTriggered: popup.lingering = false
+        onTriggered: popup.stepLinger("elapsed")
     }
 
     readonly property real bodyHeight: surface.height
@@ -91,21 +108,21 @@ PanelWindow {
     // only ever changes while unmapped (see mode).
     anchors {
         top: true
+        bottom: true
         right: !floating
         left: floating
     }
-    // hangs from the bar's actual height whether or not it reserves space
-    // (over fullscreen it floats; see Bar.qml).
-    exclusionMode: ExclusionMode.Ignore
-    margins.top: floating ? 0 : topInset
+    // below exclusive zones (exclusiveZone 0: respect, reserve nothing), so
+    // it follows the bar wherever it is placed; over fullscreen the bar
+    // floats instead (Bar.qml), hence topInset.
+    margins.top: topInset
 
     // room for the shadow left of and below the glass (both sides floating).
+    // full height below the zones; the mask limits input to the stack.
     implicitWidth: floating ? floatGap + popupWidth + spill : spill + cornerRadius + popupWidth
-    implicitHeight: floating
-        ? Math.max(1, stackTop + Math.min(surface.height, maxHeight) + spill)
-        : Math.max(1, Math.min(surface.height, maxHeight) + cornerRadius + spill)
+    implicitHeight: screen.height
 
-    visible: shown && !parked
+    visible: Logic.noticeMapped(notificationCount, lingering, parked)
     color: "transparent"
 
     WlrLayershell.layer: WlrLayer.Overlay
@@ -133,7 +150,7 @@ PanelWindow {
         screen: popup.screen
         mapped: popup.visible
         // moves with the anchors, so the capture and the mask agree.
-        outputOrigin: popup.floating ? Qt.point(0, 0) : Qt.point(popup.screen.width - popup.width, popup.topInset)
+        outputOrigin: Qt.point(popup.floating ? 0 : popup.screen.width - popup.width, popup.originY)
     }
 
     component NotifWrapper: QtObject {
@@ -239,7 +256,7 @@ PanelWindow {
         Item {
             id: surface
             x: popup.floating ? popup.stackX : popup.spill + popup.cornerRadius
-            y: popup.floating ? popup.stackTop : 0
+            y: popup.floating ? popup.floatGap : 0
             width: popupWidth
             // hanging, the last row's bottom padding runs into the arc below.
             readonly property real tuck: popup.floating ? 0 : popup.cornerRadius

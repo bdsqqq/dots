@@ -147,3 +147,40 @@ export function stackMaxHeight(x: number, top: number, width: number, limit: num
   }
   return Math.max(0, bottom - top);
 }
+
+/**
+ * the notice window stays mapped after its last row leaves (`lingering`) so
+ * the exit can play out. an arrival or parking ends the linger: a parked
+ * stack has nothing to play out, and a linger left set across a park would
+ * remap an empty window on release.
+ */
+export type LingerEvent = "arrive" | "empty" | "park" | "elapsed";
+export function lingerStep(lingering: boolean, event: LingerEvent, parked: boolean): { lingering: boolean; timer: "start" | "stop" } {
+  if (event === "empty" && !parked) return { lingering: true, timer: "start" };
+  if (event === "elapsed") return { lingering: false, timer: "stop" };
+  if (event === "empty") return { lingering, timer: "stop" };
+  return { lingering: false, timer: "stop" };
+}
+
+/** whether the notice window maps: rows, or an exit still playing, and not parked. */
+export function noticeMapped(rows: number, lingering: boolean, parked: boolean): boolean {
+  return !parked && (rows > 0 || lingering);
+}
+
+/**
+ * the reserve a mapped stack honours: the live one, else the one present when
+ * it mapped. its capture froze whatever stood there, so it must not grow over
+ * that spot until it remaps.
+ */
+export function stackReserve(live: Rect | null, atMap: Rect | null): Rect | null {
+  return live ?? atMap;
+}
+
+/**
+ * a notice's expiry left after running from `startedAt` until `now` (ms).
+ * parking pauses it here; resuming runs only what's left, so handoffs never
+ * extend a notice.
+ */
+export function expiryLeft(remaining: number, startedAt: number, now: number): number {
+  return Math.max(0, remaining - Math.max(0, now - startedAt));
+}

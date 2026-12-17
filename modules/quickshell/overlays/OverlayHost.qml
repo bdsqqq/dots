@@ -19,7 +19,10 @@ import "../primitives/FrameLogic.js" as Logic
 PanelWindow {
     id: root
 
-    required property var screen
+    // PanelWindow already has `screen`; redeclaring it shadowed the window's
+    // own (as ControlCenter.qml found), so the reservation and snapshot could
+    // read another output.
+    required screen
     // the host covers the whole output so its coordinates are the snapshot's.
     // the osd sits bottom centre, its shadow this far clear of the edge
     // (docs/MATERIAL.md, "own space, not just z").
@@ -74,7 +77,6 @@ PanelWindow {
     anchors.bottom: true
     anchors.left: true
     anchors.right: true
-    screen: root.screen
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-overlay-host"

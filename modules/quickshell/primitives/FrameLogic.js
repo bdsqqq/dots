@@ -667,3 +667,40 @@ function stackMaxHeight(x, top, width, limit, reserve, gap = 8) {
   }
   return Math.max(0, bottom - top);
 }
+
+/**
+ * the notice window stays mapped after its last row leaves (`lingering`) so
+ * the exit can play out. an arrival or parking ends the linger: a parked
+ * stack has nothing to play out, and a linger left set across a park would
+ * remap an empty window on release.
+ */
+
+function lingerStep(lingering, event, parked) {
+  if (event === "empty" && !parked) return { lingering: true, timer: "start" };
+  if (event === "elapsed") return { lingering: false, timer: "stop" };
+  if (event === "empty") return { lingering, timer: "stop" };
+  return { lingering: false, timer: "stop" };
+}
+
+/** whether the notice window maps: rows, or an exit still playing, and not parked. */
+function noticeMapped(rows, lingering, parked) {
+  return !parked && (rows > 0 || lingering);
+}
+
+/**
+ * the reserve a mapped stack honours: the live one, else the one present when
+ * it mapped. its capture froze whatever stood there, so it must not grow over
+ * that spot until it remaps.
+ */
+function stackReserve(live, atMap) {
+  return live ?? atMap;
+}
+
+/**
+ * a notice's expiry left after running from `startedAt` until `now` (ms).
+ * parking pauses it here; resuming runs only what's left, so handoffs never
+ * extend a notice.
+ */
+function expiryLeft(remaining, startedAt, now) {
+  return Math.max(0, remaining - Math.max(0, now - startedAt));
+}
