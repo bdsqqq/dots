@@ -4,19 +4,27 @@
 // writes go to the node the vertical resolved at submission, by id.
 //
 // Quickshell's PwNodeAudio setters cache the new muted/volume before
-// pipewire confirms, so the node's own properties can't settle a write.
-// after each setMuted/setVolume the provider reads the target node back
-// with `wpctl get-volume <node id>` (argv, no shell), every
+// pipewire confirms, and skip a write equal to that cache, so its
+// properties neither settle a write nor show state, and a retry after a
+// rejected one would never leave. mute/volume are written with
+// `wpctl set-mute|set-volume <node id>` and read with `wpctl get-volume`
+// (argv, no shell): `heard` is the default node's latest reading (taken
+// when the default or Quickshell's view of it changes, and from every
+// confirmation of it); after each write the target node is read back every
 // soundConfirmEveryMs up to soundConfirmTries times, under the request's id;
 // sound.ts applies only when that readback matches, and fails "driver" when
 // the last one (`final`) still doesn't.
 //
+// each node gets a `gen` when it first shows up in Pipewire.nodes, never
+// reused: a node removed and re-added under the same id and name is a new
+// handle.
+//
 // provider contract (what Registry.qml uses; a stub implements the same):
 //   readback: {
 //     backend: bool,                       false → unavailable ("no pipewire")
-//     sinks: [{ node: int, name: string, label: string }],
+//     sinks: [{ node: int, name: string, gen: int, label: string }],
 //     current: int,                        default sink's node id, or -1
-//     muted: bool | null, volume: real | null,   default sink, 0..1 (may exceed 1); null until bound
+//     heard: { node: int, muted: bool, volume: real } | null,   wpctl; 0..1 (may exceed 1)
 //     confirmed: { [request]: { node: int, muted: bool, volume: real, final: bool } }
 //   }
 //   dispatch(request, op, target)
@@ -44,25 +52,69 @@ Scope {
 
     // request id → { node, muted, volume, final }, from wpctl only.
     property var confirmed: ({})
+    // the default node as wpctl last read it: { node, muted, volume } or null.
+    property var heard: null
+
+    // node object → gen. mutated inside `readback` without notifying: it only
+    // remembers which objects were already seen.
+    property var gens: ({ seen: [], next: 0 })
+    function genOf(n: var, live: var): int {
+        const g = gens
+        for (let i = 0; i < g.seen.length; i++) if (g.seen[i].o === n) { live.push(g.seen[i]); return g.seen[i].g }
+        const e = { o: n, g: ++g.next }
+        live.push(e)
+        return e.g
+    }
 
     readonly property var readback: {
         const sinks = []
+        const live = []
         const nodes = Pipewire.nodes.values
         for (let i = 0; i < nodes.length; i++) {
             const n = nodes[i]
             if (!n || !n.isSink || !n.audio || n.isStream) continue
-            sinks.push({ node: n.id, name: n.name || "", label: n.nickname || n.description || n.name || "" })
+            sinks.push({ node: n.id, name: n.name || "", gen: genOf(n, live), label: n.nickname || n.description || n.name || "" })
         }
+        gens.seen = live // a removed node's entry goes; re-adding it mints a new gen.
         const d = Pipewire.defaultAudioSink
-        const bound = d && d.audio && d.ready !== false
         return {
             backend: true,
             sinks: sinks,
             current: d ? d.id : -1,
-            muted: bound ? d.audio.muted : null,
-            volume: bound ? d.audio.volume : null,
+            heard: heard,
             confirmed: confirmed
         }
+    }
+
+    // ---- hearing: reread the default node when it, or Quickshell's view of it, changes.
+    readonly property int hearNode: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.id : -1
+    readonly property var hearCue: {
+        const d = Pipewire.defaultAudioSink
+        return d && d.audio && d.ready !== false ? [d.id, d.audio.muted, d.audio.volume] : null
+    }
+    onHearCueChanged: hear()
+    onHearNodeChanged: { if (heard && heard.node !== hearNode) heard = null; hear() }
+    property bool hearAgain: false
+    function hear(): void {
+        if (hearNode < 0) return
+        if (hearer.running) { hearAgain = true; return }
+        hearer.node = hearNode
+        hearer.command = ["wpctl", "get-volume", String(hearNode)]
+        hearer.running = true
+    }
+    function heardText(node: int, text: string): void {
+        const v = Logic.soundWpctlVolume(text)
+        if (!v || node !== hearNode) return
+        if (heard && heard.node === node && heard.muted === v.muted && heard.volume === v.volume) return
+        heard = { node: node, muted: v.muted, volume: v.volume }
+    }
+    Process {
+        id: hearer
+        property int node: -1
+        stdout: StdioCollector {
+            onStreamFinished: provider.heardText(hearer.node, text)
+        }
+        onExited: if (provider.hearAgain) { provider.hearAgain = false; Qt.callLater(provider.hear) }
     }
 
     function nodeOf(id: int): var {
@@ -87,9 +139,15 @@ Scope {
             id: c
             property string request: ""
             property int node: -1
+            property var write: []
             property int tries: 0
             // false once its request settled: output is ignored.
             property bool live: true
+            // the write, then the readbacks: a nonzero exit still reads back.
+            property Process writer: Process {
+                command: c.write
+                onExited: if (c.live) c.again.start()
+            }
             property Process proc: Process {
                 command: ["wpctl", "get-volume", String(c.node)]
                 stdout: StdioCollector {
@@ -103,12 +161,12 @@ Scope {
         }
     }
 
-    function confirm(request: string, node: int): void {
-        const c = confirmer.createObject(provider, { request: request, node: node })
+    function confirm(request: string, node: int, write: var): void {
+        const c = confirmer.createObject(provider, { request: request, node: node, write: write })
         const next = Object.assign({}, runs)
         next[request] = c
         runs = next
-        c.again.start()
+        c.writer.running = true
     }
 
     function onConfirmText(c: var, text: string): void {
@@ -116,7 +174,7 @@ Scope {
         c.tries += 1
         const final = c.tries >= Logic.soundConfirmTries
         const v = Logic.soundWpctlVolume(text)
-        if (v) put(c.request, { node: c.node, muted: v.muted, volume: v.volume, final: final })
+        if (v) { put(c.request, { node: c.node, muted: v.muted, volume: v.volume, final: final }); heardText(c.node, text) }
         else if (final) { failed(c.request, "driver"); return }
         if (!final) c.again.start()
     }
@@ -126,10 +184,9 @@ Scope {
         if (!n) { failed(request, "disappeared"); return }
         if (op === "selectOutput") { Pipewire.preferredDefaultAudioSink = n; return }
         if (!n.audio) { failed(request, "disappeared"); return }
-        if (op === "setMuted") n.audio.muted = target.muted
-        else if (op === "setVolume") n.audio.volume = target.percent / 100
-        else return
-        confirm(request, target.node)
+        const node = String(target.node)
+        if (op === "setMuted") confirm(request, target.node, ["wpctl", "set-mute", node, target.muted ? "1" : "0"])
+        else if (op === "setVolume") confirm(request, target.node, ["wpctl", "set-volume", node, (target.percent / 100).toFixed(2)])
     }
 
     function settled(request: string): void {
@@ -137,6 +194,7 @@ Scope {
         if (c) {
             c.live = false
             c.again.stop()
+            if (c.writer.running) c.writer.running = false
             if (c.proc.running) c.proc.running = false
             const next = Object.assign({}, runs)
             delete next[request]

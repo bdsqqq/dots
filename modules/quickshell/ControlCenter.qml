@@ -49,7 +49,20 @@ PanelWindow {
     function ownsDetail(r) {
         return r.id !== "" && (!r.output || (screen !== null && r.output === screen.name))
     }
-    onDetailRequestChanged: if (ownsDetail(detailRequest)) openDetail(detailRequest.id)
+    // a request is consumed once the panel is granted (isOpen), latest seq
+    // only: one made before the grant waits for it, one cancelled before
+    // it (shell.qml clears the request) never shows on a later open. an
+    // output that doesn't own the latest request drops its own card, so
+    // only the owner keeps keyboard focus.
+    property int consumedSeq: 0
+    function consumeDetail() {
+        const r = detailRequest
+        if (!isOpen || r.seq <= consumedSeq) return
+        consumedSeq = r.seq
+        if (ownsDetail(r)) openDetail(r.id)
+        else closeExpansion()
+    }
+    onDetailRequestChanged: consumeDetail()
     readonly property var wifi: registry.stateOf("wifi")
     readonly property bool wifiOn: wifi !== null && wifi.enabled
     readonly property var wifiPending: registry.pendingFor("wifi")
@@ -78,7 +91,7 @@ PanelWindow {
         wantedRoute = []
         expansion.snapClosed()
         route = []
-    }
+    } else consumeDetail()
     Timer {
         id: wifiNoteClear
         interval: 4000
@@ -108,6 +121,36 @@ PanelWindow {
         if (registry.needsCredentials(row)) return "password"
         return ""
     }
+    // the grid's own sliders and switches (sound mute/volume, display level):
+    // a refusal says so in the card's header for a few seconds, and a
+    // volume change made while the last one awaits confirmation waits for
+    // it, the latest one winning, instead of being refused as busy.
+    property var gridNote: null // { id, text }
+    Timer {
+        id: gridNoteClear
+        interval: 4000
+        onTriggered: controlCenter.gridNote = null
+    }
+    function gridInvoke(id, op, input) {
+        const r = registry.invoke(id, op, input)
+        if (r && r.error) {
+            gridNote = { id: id, text: registry.failText(id, op, r.error) }
+            gridNoteClear.restart()
+        } else if (gridNote && gridNote.id === id) gridNote = null
+        return r
+    }
+    property var volumeQueued: null
+    readonly property var soundPending: registry.pendingFor("sound")
+    function setVolume(call) {
+        if (soundPending !== null) { volumeQueued = call; return }
+        volumeQueued = null
+        gridInvoke("sound", call.op, call.input)
+    }
+    onSoundPendingChanged: if (soundPending === null && volumeQueued !== null) {
+        const c = volumeQueued
+        Qt.callLater(() => controlCenter.setVolume(c))
+    }
+
     // the rows the list shows: the six strongest. a failure on any other row
     // (gone, or pushed down by signal) shows on the title instead. none while
     // the list is closed: signal readings would rebuild hidden rows and draw.
@@ -514,6 +557,8 @@ PanelWindow {
                 frame.tint: "clear"
                 frame.backdrop: snapshot.texture
                 expanded: controlCenter.expanded === "battery"
+                driver: controlCenter.realDrivers
+                supplied: controlCenter.realDrivers ? null : controlCenter.registry.stateOf("battery")
                 onToggled: function(next) { if (next) controlCenter.openDetail("battery", "battery"); else controlCenter.closeExpansion() }
                 Hold { vertical: "battery" }
             }
@@ -565,7 +610,7 @@ PanelWindow {
                         symbol: muted || !bound ? "speaker.slash.fill" : "speaker.wave.3.fill"
                         symbolValue: level
                         title: "sound"
-                        detail: muted ? "muted" : ""
+                        detail: controlCenter.gridNote && controlCenter.gridNote.id === "sound" ? controlCenter.gridNote.text : muted ? "muted" : ""
 
                         Primitives.T {
                             ink: soundCard.ink
@@ -582,7 +627,7 @@ PanelWindow {
                             disabled: !soundHeader.bound || (soundHeader.pend !== null && soundHeader.pend.op === "setMuted")
                             holdEnabled: true
                             onHeld: controlCenter.holdOpen("sound", "sound")
-                            onToggled: function(next) { controlCenter.registry.invoke("sound", "setMuted", !next) }
+                            onToggled: function(next) { controlCenter.gridInvoke("sound", "setMuted", !next) }
                         }
 
                         // the disclosure: a ≥44px target; the header around
@@ -611,7 +656,7 @@ PanelWindow {
                         onHeld: controlCenter.holdOpen("sound", "sound")
                         onChangeEnd: function(val) {
                             const c = controlCenter.registry.rangeCall("sound", "volume", val)
-                            if (c) controlCenter.registry.invoke("sound", c.op, c.input)
+                            if (c) controlCenter.setVolume(c)
                         }
                     }
                 }
@@ -826,6 +871,9 @@ PanelWindow {
                             pending: cell.pend !== null && cell.pend.op === "setEnabled"
                             enabled: cell.face !== null
                             onToggled: function(next) { controlCenter.registry.invoke(cell.modelData, "setEnabled", next) }
+                            // the disc grabs its own press: hold drills in, no toggle.
+                            holdEnabled: true
+                            onHeld: controlCenter.push(cell.modelData)
                         }
                         Column {
                             x: 16

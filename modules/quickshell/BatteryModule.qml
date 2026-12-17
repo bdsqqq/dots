@@ -25,6 +25,21 @@ Item {
     property string currentPowerProfile: "custom"
     // input: ControlCenter's expansion shows this pill's modes.
     property bool expanded: false
+    // driver: false (a control center with supplied providers) reads no
+    // sysfs, runs no profile process or poll; `supplied` (the battery
+    // vertical's state, verticals/battery.ts) is what the pill shows then.
+    property bool driver: true
+    property var supplied: null
+    onSuppliedChanged: adoptSupplied()
+    Component.onCompleted: adoptSupplied()
+    function adoptSupplied() {
+        const s = supplied
+        if (driver || !s) return
+        batteryPercent = s.percent
+        batteryStatus = s.status
+        powerDraw = s.watts
+        currentPowerProfile = s.profile ?? "custom"
+    }
     signal toggled(bool next)
 
     // the modes the expansion lists, and the setter it calls.
@@ -34,7 +49,7 @@ Item {
         { id: "performance", symbol: "bolt.fill" }
     ]
     function setProfile(id) {
-        if (currentPowerProfile === id) return
+        if (!driver || currentPowerProfile === id) return
         powerProfileSetter.targetProfile = id
         powerProfileSetter.running = true
     }
@@ -49,16 +64,17 @@ Item {
     // (waitForJob emits loaded synchronously), so the first frame shows this
     // read, not the sample from the last time the panel was open.
     readonly property bool shown: Window.window !== null && Window.window.visible
-    onShownChanged: if (shown) { readBattery(true); powerProfileReader.running = true }
+    onShownChanged: if (shown && driver) { readBattery(true); powerProfileReader.running = true }
 
-    FileView { id: capacityFile; path: "/sys/class/power_supply/BAT0/capacity"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
-    FileView { id: statusFile; path: "/sys/class/power_supply/BAT0/status"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
-    FileView { id: powerFile; path: "/sys/class/power_supply/BAT0/power_now"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
+    FileView { id: capacityFile; path: !batteryModule.driver ? "" : "/sys/class/power_supply/BAT0/capacity"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
+    FileView { id: statusFile; path: !batteryModule.driver ? "" : "/sys/class/power_supply/BAT0/status"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
+    FileView { id: powerFile; path: !batteryModule.driver ? "" : "/sys/class/power_supply/BAT0/power_now"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
 
     // files still loading since the last readBattery(): the three values are
     // adopted together, once all of them landed.
     property int loading: 0
     function readBattery(wait) {
+        if (!driver) return;
         loading = 3;
         const files = [capacityFile, statusFile, powerFile];
         for (let i = 0; i < files.length; i++) {
@@ -81,7 +97,7 @@ Item {
 
     Timer {
         interval: 5000
-        running: batteryModule.shown
+        running: batteryModule.shown && batteryModule.driver
         repeat: true
         onTriggered: batteryModule.readBattery()
     }

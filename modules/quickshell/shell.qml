@@ -48,6 +48,10 @@ ShellRoot {
         }
         surfaces = next
         if (next.settling) settleTimer.restart()
+        // a detail request not yet shown is cancelled with the panel it
+        // asked for: it never surfaces on a later open.
+        if (next.wanted !== "controls" && controlsDetail.id !== "")
+            controlsDetail = { id: "", output: "", seq: controlsDetail.seq + 1 }
     }
 
     function toggle(which: string): void {

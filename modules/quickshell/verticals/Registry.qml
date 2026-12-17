@@ -196,6 +196,15 @@ Scope {
         return Logic.wifiText(op, reason, hardware)
     }
 
+    function detailRun(prev: var, action: var, choice: bool, result: var, prior: var): var {
+        return Logic.detailRun(prev, action, choice, result, prior)
+    }
+
+    // what a view says about a refused or failed request of `id`.
+    function failText(id: string, op: string, reason: string): string {
+        return Logic.failText(id, op, reason, stateOf(id))
+    }
+
     function needsCredentials(row: var): bool {
         return Logic.wifiNeedsCredentials(row)
     }

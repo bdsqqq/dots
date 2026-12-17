@@ -37,6 +37,13 @@ Item {
 
     implicitHeight: card.implicitHeight
 
+    property string note: ""
+    Timer {
+        id: noteClear
+        interval: 4000
+        onTriggered: brightnessModule.note = ""
+    }
+
     // one brightnessctl at startup names the device and its maximum; after
     // that the sysfs file is watched (inotify), so nothing runs while the
     // level holds. brightnessctl and logind both write that file.
@@ -134,6 +141,8 @@ Item {
                 rowHeight: 44
                 symbol: brightnessModule.shownLevel < 0.5 ? "sun.min.fill" : "sun.max.fill"
                 title: "display"
+                // a refused write says so here for a few seconds.
+                detail: brightnessModule.note
 
                 Primitives.T {
                     ink: card.ink
@@ -169,7 +178,9 @@ Item {
                 enabled: !brightnessModule.registry || brightnessModule.vertical !== null
                 onChangeEnd: function (val) {
                     if (brightnessModule.registry) {
-                        brightnessModule.registry.invoke("display", "setBrightness", Math.max(brightnessModule.minimumBrightnessPercent, Math.round(val * 100)));
+                        const r = brightnessModule.registry.invoke("display", "setBrightness", Math.max(brightnessModule.minimumBrightnessPercent, Math.round(val * 100)));
+                        brightnessModule.note = r && r.error ? brightnessModule.registry.failText("display", "setBrightness", r.error) : "";
+                        if (brightnessModule.note !== "") noteClear.restart();
                         return;
                     }
                     let clampedValue = Math.max(brightnessModule.minimumBrightnessPercent / 100, val);

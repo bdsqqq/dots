@@ -246,3 +246,28 @@ export function faceOf(id: string, avail: Availability<unknown> | undefined): un
   const t = v.toggle ? v.toggle(avail.state) : null;
   return { symbol: typeof f.symbol === "string" ? f.symbol : "", value: f.value ?? -1, summary: f.summary, on: t ? t.on : null };
 }
+
+/** a detail card's single-choice ops: they return to the previous level once applied. */
+export const singleChoiceOps = ["selectOutput", "setMode", "connect"] as const;
+export type DetailRunState = { submitted: string; seen: string };
+export type DetailRunOutcome = DetailRunState & { note: { op: string; input: unknown; reason: string } | null };
+
+/**
+ * what a detail card keeps after one `invoke`. `prior` is the vertical's
+ * failure read BEFORE dispatch: a driver that fails synchronously records a
+ * new failure, which must still show. a refusal (busy…) leaves the accepted
+ * choice in flight (it returns once applied) and notes the refusal; an
+ * accepted request owns the row, so the failure it replaces is seen.
+ */
+export function detailRun(
+  prev: DetailRunState,
+  action: { op: string; input: unknown },
+  choice: boolean,
+  result: { accepted?: string; error?: string } | null | undefined,
+  prior: { id: string } | null | undefined,
+): DetailRunOutcome {
+  if (result && result.error) return { submitted: prev.submitted, seen: prev.seen, note: { op: action.op, input: action.input, reason: result.error } };
+  const accepted = result && result.accepted ? result.accepted : "";
+  const single = choice && accepted !== "" && (singleChoiceOps as readonly string[]).indexOf(action.op) >= 0;
+  return { submitted: single ? accepted : "", seen: prior ? prior.id : prev.seen, note: null };
+}

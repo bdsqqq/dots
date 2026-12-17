@@ -43,17 +43,17 @@ ColumnLayout {
 
     function run(action: var, choice: bool): void {
         if (!action) return
+        // the failure this request replaces, read before dispatch: a driver
+        // that fails synchronously records a new one that must still show.
+        const prior = registry.failureFor(vertical)
         const r = registry.invoke(vertical, action.op, action.input)
-        submitted = choice && r && r.accepted && singleChoiceOps.indexOf(action.op) >= 0 ? r.accepted : ""
-        if (r && r.error) {
-            note = { op: action.op, input: action.input, reason: r.error }
-            noteClear.restart()
-        } else {
-            note = null
-            // a retry clears the old failure's text: the new request owns the row.
-            const f = registry.failureFor(vertical)
-            if (f) seen = f.id
-        }
+        // verticals/registry.ts detailRun: a refusal (busy…) keeps an
+        // accepted choice in flight, so it still returns once it applies.
+        const o = registry.detailRun({ submitted: submitted, seen: seen }, action, choice, r, prior)
+        submitted = o.submitted
+        seen = o.seen
+        note = o.note
+        if (note !== null) noteClear.restart()
     }
     Timer {
         id: noteClear
@@ -89,7 +89,6 @@ ColumnLayout {
 
     // a single choice (an output, a power mode, a network) returns to the
     // previous level once its request applies; a failed one stays to say so.
-    readonly property var singleChoiceOps: ["selectOutput", "setMode", "connect"]
     property string submitted: ""
     readonly property string submittedPhase: {
         registry.book
@@ -98,7 +97,13 @@ ColumnLayout {
         return r && r.phase ? r.phase : ""
     }
     onSubmittedPhaseChanged: if (submittedPhase === "applied") { submitted = ""; back() }
-    onVerticalChanged: submitted = ""
+    // a reused card (ipc) starts clean for its new vertical.
+    onVerticalChanged: {
+        submitted = ""
+        note = null
+        noteClear.stop()
+        seen = ""
+    }
 
     // ── back row: chevron, title, the switch.
     RowLayout {

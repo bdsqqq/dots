@@ -24,11 +24,16 @@ const bt = (over: object = {}) => ({
   ],
   ...over,
 });
-const snd = (over: object = {}) => ({
-  backend: true, current: 41,
-  sinks: [{ node: 41, name: "alsa.speakers", label: "Speakers" }, { node: 52, name: "bluez.buds", label: "buds" }],
-  muted: false, volume: 0.5, ...over,
-});
+/** `muted`/`volume` become wpctl's `heard` reading of the default node; null → none yet. */
+const snd = (over: Record<string, unknown> = {}) => {
+  const { muted = false, volume = 0.5, ...rest } = over;
+  const r: Record<string, unknown> = {
+    backend: true, current: 41,
+    sinks: [{ node: 41, name: "alsa.speakers", gen: 1, label: "Speakers" }, { node: 52, name: "bluez.buds", gen: 2, label: "buds" }],
+    ...rest,
+  };
+  return "heard" in rest ? r : { ...r, heard: muted === null || volume === null ? null : { node: r["current"], muted, volume } };
+};
 
 test("bluetooth: connected first, opaque ids, no addresses published", () => {
   const a = at("bluetooth", bt());
@@ -66,10 +71,10 @@ test("bluetooth: scan and power", () => {
 });
 
 test("sound: recycled node ids are stale, volume bounds, mute targets the sink it was sent to", () => {
-  const speakers = sinkId(41, "alsa.speakers");
-  const buds = sinkId(52, "bluez.buds");
+  const speakers = sinkId(41, "alsa.speakers", 1);
+  const buds = sinkId(52, "bluez.buds", 2);
   const a = at("sound", snd());
-  assert.deepEqual(invokeIn(emptyBook, "sound", "selectOutput", sinkId(52, "something.else"), a, 0).start, { error: "stale" });
+  assert.deepEqual(invokeIn(emptyBook, "sound", "selectOutput", sinkId(52, "something.else", 2), a, 0).start, { error: "stale" });
   const sel = invokeIn(emptyBook, "sound", "selectOutput", buds, a, 0);
   assert.deepEqual(sel.dispatch?.target, { node: 52 });
   assert.equal((statusIn(observeIn(sel.book, "sound", at("sound", snd({ current: 52 }))), "sound-1") as { phase: string }).phase, "applied");
@@ -162,10 +167,10 @@ test("Logic.js runs detailOf the same (Qt engine subset)", () => {
 const phase = (book: Parameters<typeof statusIn>[0], id: string) => (statusIn(book, id) as { phase: string; reason?: string });
 
 test("sound: mute and volume settle only on the request's own wpctl readback (S2)", () => {
-  const speakers = sinkId(41, "alsa.speakers");
+  const speakers = sinkId(41, "alsa.speakers", 1);
   const m = invokeIn(emptyBook, "sound", "setMuted", true, at("sound", snd()), 0);
   assert.deepEqual(m.dispatch?.target, { id: speakers, node: 41, muted: true });
-  // Quickshell's cache already says muted; no confirmation yet → pending.
+  // wpctl already hears it muted; no confirmation of this request yet → pending.
   let book = observeIn(m.book, "sound", at("sound", snd({ muted: true })));
   assert.equal(phase(book, "sound-1").phase, "pending");
   // confirmation disagrees, not final → still pending.
@@ -188,7 +193,7 @@ test("sound: mute and volume settle only on the request's own wpctl readback (S2
 });
 
 test("sound: a 140% sink still dispatches 100%; views clamp (S7)", () => {
-  const speakers = sinkId(41, "alsa.speakers");
+  const speakers = sinkId(41, "alsa.speakers", 1);
   const a = at("sound", snd({ volume: 1.4 }));
   const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 100 }, a, 0);
   assert.ok(v.dispatch, "not a noop");
@@ -201,7 +206,7 @@ test("sound: a 140% sink still dispatches 100%; views clamp (S7)", () => {
 
 test("sound: a replacement sink with the same node id but another name fails a pending mute (S8)", () => {
   const m = invokeIn(emptyBook, "sound", "setMuted", true, at("sound", snd()), 0);
-  const swapped = snd({ sinks: [{ node: 41, name: "alsa.hdmi", label: "HDMI" }], muted: true, confirmed: { "sound-1": { node: 41, muted: true, volume: 0.5, final: false } } });
+  const swapped = snd({ sinks: [{ node: 41, name: "alsa.hdmi", gen: 1, label: "HDMI" }], muted: true, confirmed: { "sound-1": { node: 41, muted: true, volume: 0.5, final: false } } });
   const book = observeIn(m.book, "sound", at("sound", swapped));
   assert.deepEqual([phase(book, "sound-1").phase, phase(book, "sound-1").reason], ["failed", "disappeared"]);
 });
@@ -221,7 +226,7 @@ test("bluetooth: two connected devices both show connected; setConnected targets
 });
 
 test("detailOf: a pending range op marks its row busy; a failed one lands on it (S13)", () => {
-  const speakers = sinkId(41, "alsa.speakers");
+  const speakers = sinkId(41, "alsa.speakers", 1);
   const a = at("sound", snd());
   const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 30 }, a, 0);
   let d = detailOf(v.book, "sound", a, null, "");
@@ -241,4 +246,71 @@ test("bluetooth: an address-shaped alias is replaced before publishing (S14)", (
   const out = JSON.stringify(readOut(emptyBook, "bluetooth", a));
   assert.ok(!/AA:BB|aa-bb/i.test(out), out);
   assert.deepEqual((a as { state: { devices: { name: string }[] } }).state.devices.map((d) => d.name), ["Bluetooth device", "Bluetooth device"]);
+});
+
+test("sound: a rejected mute leaves state unmuted, so a retry dispatches again (S2)", () => {
+  const speakers = sinkId(41, "alsa.speakers", 1);
+  const m = invokeIn(emptyBook, "sound", "setMuted", true, at("sound", snd()), 0);
+  // pipewire refused: wpctl reads the node back unmuted on every try.
+  const refused = at("sound", snd({ muted: false, confirmed: { "sound-1": { node: 41, muted: false, volume: 0.5, final: true } } }));
+  const book = observeIn(m.book, "sound", refused);
+  assert.deepEqual([phase(book, "sound-1").phase, phase(book, "sound-1").reason], ["failed", "driver"]);
+  assert.equal((readOut(book, "sound", refused) as { state: { muted: boolean } }).state.muted, false);
+  const retry = invokeIn(book, "sound", "setMuted", true, refused, 1);
+  assert.deepEqual(retry.dispatch?.target, { id: speakers, node: 41, muted: true }, "not a noop");
+  // same for volume: a refused 30% leaves 50%, and 30% again dispatches.
+  const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 30 }, at("sound", snd()), 0);
+  const vRefused = at("sound", snd({ confirmed: { "sound-1": { node: 41, muted: false, volume: 0.5, final: true } } }));
+  const vBook = observeIn(v.book, "sound", vRefused);
+  assert.equal(phase(vBook, "sound-1").phase, "failed");
+  assert.ok(invokeIn(vBook, "sound", "setVolume", { id: speakers, percent: 30 }, vRefused, 1).dispatch);
+  // no wpctl reading of the default node → not bound, whatever Quickshell caches.
+  assert.deepEqual(invokeIn(emptyBook, "sound", "setMuted", true, at("sound", snd({ heard: null })), 0).start, { error: "unavailable" });
+  assert.deepEqual(invokeIn(emptyBook, "sound", "setMuted", true, at("sound", snd({ heard: { node: 52, muted: false, volume: 0.5 } })), 0).start, { error: "unavailable" }, "another node's reading doesn't bind the default");
+});
+
+test("sound: volume settles only on the exact rounded percent (S5)", () => {
+  const speakers = sinkId(41, "alsa.speakers", 1);
+  const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 15 }, at("sound", snd({ volume: 0.14 })), 0);
+  assert.ok(v.dispatch, "14 → 15 is not a noop");
+  const c = (volume: number, final: boolean) => ({ "sound-1": { node: 41, muted: false, volume, final } });
+  let book = observeIn(v.book, "sound", at("sound", snd({ volume: 0.14, confirmed: c(0.14, false) })));
+  assert.equal(phase(book, "sound-1").phase, "pending", "an unchanged 14% is not 15%");
+  const failed = observeIn(book, "sound", at("sound", snd({ volume: 0.14, confirmed: c(0.14, true) })));
+  assert.deepEqual([phase(failed, "sound-1").phase, phase(failed, "sound-1").reason], ["failed", "driver"]);
+  book = observeIn(book, "sound", at("sound", snd({ volume: 0.15, confirmed: c(0.1501, false) })));
+  assert.equal(phase(book, "sound-1").phase, "applied");
+});
+
+test("sound: a node removed and re-added under the same id and name retires old handles (S6)", () => {
+  const speakersOnly = [{ node: 41, name: "alsa.speakers", gen: 1, label: "Speakers" }];
+  const before = sinkId(52, "bluez.buds", 2);
+  const gone = snd({ sinks: speakersOnly });
+  const back = snd({ sinks: [...speakersOnly, { node: 52, name: "bluez.buds", gen: 3, label: "buds" }] });
+  assert.ok(invokeIn(emptyBook, "sound", "selectOutput", before, at("sound", snd()), 0).dispatch);
+  assert.deepEqual(invokeIn(emptyBook, "sound", "selectOutput", before, at("sound", gone), 0).start, { error: "stale" });
+  assert.deepEqual(invokeIn(emptyBook, "sound", "selectOutput", before, at("sound", back), 0).start, { error: "stale" }, "the retired handle stays retired");
+  assert.ok(invokeIn(emptyBook, "sound", "selectOutput", sinkId(52, "bluez.buds", 3), at("sound", back), 0).dispatch);
+  // a pending select of the old appearance fails even when the new one becomes default.
+  const sel = invokeIn(emptyBook, "sound", "selectOutput", before, at("sound", snd()), 0);
+  const book = observeIn(sel.book, "sound", at("sound", { ...back, current: 52 }));
+  assert.deepEqual([phase(book, "sound-1").phase, phase(book, "sound-1").reason], ["failed", "disappeared"]);
+});
+
+test("S8: a busy refusal keeps the accepted choice; a synchronous driver failure still shows", async () => {
+  const { detailRun } = await import("./registry.ts");
+  const pick = { op: "selectOutput", input: "sink-a" };
+  const first = detailRun({ submitted: "", seen: "" }, pick, true, { accepted: "r1" }, null);
+  assert.equal(first.submitted, "r1");
+  const refused = detailRun(first, { op: "selectOutput", input: "sink-b" }, true, { error: "busy" }, null);
+  assert.equal(refused.submitted, "r1", "a refused second choice must not drop the first");
+  assert.deepEqual(refused.note, { op: "selectOutput", input: "sink-b", reason: "busy" });
+  // the prior failure (f0) is what the new request replaces; f1, recorded by
+  // a driver failing inside invoke, is not marked seen.
+  const retry = detailRun({ submitted: "", seen: "" }, pick, true, { accepted: "r2" }, { id: "f0" });
+  assert.equal(retry.seen, "f0");
+  assert.notEqual(retry.seen, "f1");
+  const plain = detailRun({ submitted: "", seen: "x" }, { op: "setMuted", input: true }, false, { accepted: "r3" }, null);
+  assert.equal(plain.submitted, "");
+  assert.equal(plain.seen, "x");
 });

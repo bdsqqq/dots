@@ -617,19 +617,21 @@ const bluetooth = {
 /**
  * the sound vertical: output choice, mute and volume of the default sink.
  * SoundProvider.qml reads Quickshell.Services.Pipewire into a `SoundReadback`
- * and writes through the same objects; this file never does I/O. a sink's
- * handle hashes its node id with its name, so a recycled node id under
- * another sink is a different handle and an old one is stale.
+ * and writes through wpctl; this file never does I/O. a sink's handle hashes
+ * its node id, its name and the provider's per-appearance `gen`, so a
+ * recycled node id, or the same node removed and re-added, is a different
+ * handle and an old one is stale.
  *
- * mute and volume never settle on Quickshell's PwNode cache (its setters
- * store the value before pipewire confirms): the provider reads the target
- * node back with `wpctl get-volume <node>` under the request's id
- * (`confirmed`), and only that readback applies or fails a request.
+ * mute and volume never come from Quickshell's PwNode cache (its setters
+ * store the value before pipewire confirms and skip writes equal to it):
+ * the shown state and every noop check use `heard`, the default node as
+ * `wpctl get-volume` last read it, and a request settles only on its own
+ * readback (`confirmed`).
  */
 
 /** `volume` is unclamped percent (a 140% sink is 140); views clamp. */
 
-const sinkId = (node, name) => opaqueId("s", [String(node), name]);
+const sinkId = (node, name, gen) => opaqueId("s", [String(node), name, String(gen)]);
 const sinkPattern = handlePattern("s");
 
 function adoptSound(raw) {
@@ -639,9 +641,9 @@ function adoptSound(raw) {
   const sinks = [];
   for (const k of Array.isArray(r.sinks) ? r.sinks : []) {
     if (!isRecord(k)) continue;
-    const node = k["node"], name = k["name"], label = k["label"];
-    if (typeof node !== "number" || !Number.isInteger(node) || typeof name !== "string") continue;
-    sinks.push({ id: sinkId(node, name), label: typeof label === "string" && label ? label : name || "unknown", node });
+    const node = k["node"], name = k["name"], gen = k["gen"], label = k["label"];
+    if (typeof node !== "number" || !Number.isInteger(node) || typeof name !== "string" || typeof gen !== "number" || !Number.isInteger(gen)) continue;
+    sinks.push({ id: sinkId(node, name, gen), label: typeof label === "string" && label ? label : name || "unknown", node });
   }
   const cur = sinks.find((x) => x.node === r.current);
   const confirmed = {};
@@ -651,13 +653,14 @@ function adoptSound(raw) {
       if (isRecord(c) && typeof c["node"] === "number" && typeof c["muted"] === "boolean" && typeof c["volume"] === "number" && Number.isFinite(c["volume"]))
         confirmed[k] = { node: c["node"], muted: c["muted"], volume: c["volume"], final: c["final"] === true };
     }
-  const bound = cur !== undefined && typeof r.muted === "boolean" && typeof r.volume === "number" && Number.isFinite(r.volume);
+  const h = isRecord(r.heard) ? r.heard : null;
+  const bound = cur !== undefined && h !== null && h["node"] === cur.node && typeof h["muted"] === "boolean" && typeof h["volume"] === "number" && Number.isFinite(h["volume"]);
   return {
     state: {
       sinks,
       current: cur ? cur.id : null,
-      muted: bound ? !!r.muted : false,
-      volume: bound ? Math.max(0, Math.round((r.volume) * 100)) : 0,
+      muted: bound ? h["muted"] === true : false,
+      volume: bound ? Math.max(0, Math.round((h["volume"]) * 100)) : 0,
       bound,
       confirmed,
     },
@@ -713,6 +716,7 @@ const setMuted = {
     const k = s.current ? sinkTarget(s.current, s) : undefined;
     return k && s.current ? { id: s.current, node: k.node, muted: next } : undefined;
   },
+  // `muted` is wpctl's reading: a rejected write left no optimistic value here.
   noop: (next, s) => s.muted === next,
   settle: (next, s, r) => settleWrite(r.target, s, r.id, (c) => c.muted === next),
   timeoutMs: 3000,
@@ -735,7 +739,7 @@ const setVolume = {
   },
   // unclamped: a 140% sink asked for 100% still needs the write.
   noop: (input, s) => s.current === input.id && s.volume === input.percent,
-  settle: (input, s, r) => settleWrite(r.target, s, r.id, (c) => Math.abs(Math.round(c.volume * 100) - input.percent) <= 1),
+  settle: (input, s, r) => settleWrite(r.target, s, r.id, (c) => Math.round(c.volume * 100) === input.percent),
   timeoutMs: 3000,
 };
 
@@ -1109,4 +1113,27 @@ function faceOf(id, avail) {
   const f = v.face(avail.state);
   const t = v.toggle ? v.toggle(avail.state) : null;
   return { symbol: typeof f.symbol === "string" ? f.symbol : "", value: f.value ?? -1, summary: f.summary, on: t ? t.on : null };
+}
+
+/** a detail card's single-choice ops: they return to the previous level once applied. */
+const singleChoiceOps = ["selectOutput", "setMode", "connect"];
+
+/**
+ * what a detail card keeps after one `invoke`. `prior` is the vertical's
+ * failure read BEFORE dispatch: a driver that fails synchronously records a
+ * new failure, which must still show. a refusal (busy…) leaves the accepted
+ * choice in flight (it returns once applied) and notes the refusal; an
+ * accepted request owns the row, so the failure it replaces is seen.
+ */
+function detailRun(
+  prev,
+  action,
+  choice,
+  result,
+  prior,
+) {
+  if (result && result.error) return { submitted: prev.submitted, seen: prev.seen, note: { op: action.op, input: action.input, reason: result.error } };
+  const accepted = result && result.accepted ? result.accepted : "";
+  const single = choice && accepted !== "" && (singleChoiceOps).indexOf(action.op) >= 0;
+  return { submitted: single ? accepted : "", seen: prior ? prior.id : prev.seen, note: null };
 }
