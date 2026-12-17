@@ -62,7 +62,7 @@ export function spanHeight(rows: number): number {
   return rows * row + Math.max(0, rows - 1) * gap;
 }
 
-function rect(x: number, y: number, width: number, height: number): Rect {
+export function rect(x: number, y: number, width: number, height: number): Rect {
   return { x, y, width, height };
 }
 

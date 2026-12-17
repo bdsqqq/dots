@@ -10,8 +10,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { render } from "../launcher/build.ts";
 
 const here = new URL(".", import.meta.url);
-/** dependency order: grid.ts uses layout.ts's spans. */
-export const sources = ["layout.ts", "grid.ts"] as const;
+/** dependency order: grid.ts uses layout.ts's spans; goo.ts uses grid.ts's rect and mix. */
+export const sources = ["layout.ts", "grid.ts", "goo.ts"] as const;
 const outputPath = new URL("GridLogic.js", here);
 
 export function readSource(name: string): string {
