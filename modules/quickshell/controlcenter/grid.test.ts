@@ -153,7 +153,7 @@ test("expansion never reflows: packing has no expansion input, the source keeps 
   assert.deepEqual(again, base);
 });
 
-test("expandRect: anchors at the source corner nearest the panel center", () => {
+test("expandRect: keeps the outer edge and the top, grows toward the center and down", () => {
   const panel = { x: 16, y: 8, width: 388, height: 600 };
   const g = packSlots({ width: 420, top: 8, slots: defaults });
   const want = { width: 300, height: 250 };
@@ -163,9 +163,15 @@ test("expandRect: anchors at the source corner nearest the panel center", () => 
   // top-right pill grows left and down: pinned at its top-right corner.
   const out = g.byKey["output"]!.rect;
   assert.deepEqual(expandRect(out, want, panel), { x: out.x + out.width - 300, y: out.y, ...want });
-  // a bottom-right source grows up and left.
+  // a low right-hand source grows left; down would overrun, so it slides up to fit.
   const corner = { x: 304, y: 500, width: 100, height: 88 };
-  assert.deepEqual(expandRect(corner, want, panel), { x: 104, y: 338, ...want });
+  assert.deepEqual(expandRect(corner, want, panel), { x: 104, y: 358, ...want });
+  // ref 16: a right-hand tile below the middle keeps its top-right corner, opens left and down.
+  const bt = { x: 216, y: 300, width: 188, height: 188 };
+  assert.deepEqual(expandRect(bt, { width: 300, height: 260 }, panel), { x: 104, y: 300, width: 300, height: 260 });
+  // an interior source left of the center keeps its left edge and top, grows right and down.
+  const inner = { x: 116, y: 108, width: 88, height: 88 };
+  assert.deepEqual(expandRect(inner, { width: 144, height: 144 }, { x: 16, y: 8, width: 388, height: 600 }), { x: 116, y: 108, width: 144, height: 144 });
   // never smaller than the source.
   assert.deepEqual(expandRect(g.byKey["screen"]!.rect, { width: 10, height: 10 }, panel), g.byKey["screen"]!.rect);
 });
@@ -204,4 +210,10 @@ test("GridLogic.js packs the tracked layout.json the same as grid.ts", () => {
   assert.equal(r.error, "");
   const input = { width: 420, top: 8, slots: r.layout.slots };
   assert.deepEqual(JSON.parse(JSON.stringify(pack(input))), JSON.parse(JSON.stringify(packSlots(input))));
+});
+
+test("a slot keyed __proto__ is an ordinary placement", () => {
+  const g = packSlots({ width: 420, top: 8, slots: [{ key: "__proto__", size: "1x1" }] });
+  assert.ok(Object.keys(g.byKey).includes("__proto__"));
+  assert.equal(Object.getPrototypeOf(g.byKey), null);
 });

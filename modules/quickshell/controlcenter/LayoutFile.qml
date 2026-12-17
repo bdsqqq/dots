@@ -48,7 +48,11 @@ Item {
     }
 
     function _offer(read) {
-        if (root.holding) root._pending = read
+        // remember a good read now, even if it's held: a broken save during the
+        // same gesture then falls back to it, not to the read before.
+        if (read.source === "file") root._lastGood = read.layout
+        if (root.holding) root._pending = read.source === "file" ? read
+            : { layout: root._lastGood || read.layout, error: read.error, source: root._lastGood ? "last-good" : read.source }
         else root._apply(read)
     }
 

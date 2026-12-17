@@ -91,3 +91,12 @@ test("expansion survives a reload only for an unchanged key and target", () => {
   assert.equal(keepExpansion(a, { slots: [{ key: "nearby", size: "1x1", id: "wifi" }] }, "nearby"), "nearby");
   assert.equal(keepExpansion(a, a, null), null);
 });
+
+test("a bad size still reports unknown fields and ids", () => {
+  const r = parseLayout({ version: 1, slots: [{ key: "a", size: "3x1", id: "wfi", foo: 1 }] });
+  assert.ok(!r.ok);
+  const text = r.errors.join("\n");
+  assert.match(text, /size/);
+  assert.match(text, /foo: unknown field/);
+  assert.match(text, /"wfi"/);
+});

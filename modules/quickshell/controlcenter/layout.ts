@@ -101,6 +101,11 @@ function parseSlot(raw: unknown, at: string, errors: string[]): Slot | undefined
   if (typeof key !== "string" || key === "") errors.push(`${at}.key: expected a nonempty string, got ${quote(key)}`);
   if (!isSize(size)) {
     errors.push(`${at}.size: ${quote(size)} isn't one of ${slotSizes.join(", ")}`);
+    // the size picks the shape; still report what's wrong regardless of it.
+    const any = [...new Set([...singleFields, ...groupFields])];
+    for (const field of Object.keys(raw)) if (!any.includes(field)) errors.push(`${at}.${field}: unknown field`);
+    for (const id of ["id" in raw ? [raw["id"]] : [], Array.isArray(raw["ids"]) ? raw["ids"] : []].flat())
+      if (typeof id !== "string" || !isVertical(id)) errors.push(`${at}: unknown vertical ${quote(id)} (known: ${verticalIds.join(", ")})`);
     return undefined;
   }
   const allowed = size === "2x2" ? groupFields : singleFields;

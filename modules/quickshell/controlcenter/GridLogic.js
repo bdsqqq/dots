@@ -97,6 +97,11 @@ function parseSlot(raw, at, errors) {
   if (typeof key !== "string" || key === "") errors.push(`${at}.key: expected a nonempty string, got ${quote(key)}`);
   if (!isSize(size)) {
     errors.push(`${at}.size: ${quote(size)} isn't one of ${slotSizes.join(", ")}`);
+    // the size picks the shape; still report what's wrong regardless of it.
+    const any = [...new Set([...singleFields, ...groupFields])];
+    for (const field of Object.keys(raw)) if (!any.includes(field)) errors.push(`${at}.${field}: unknown field`);
+    for (const id of ["id" in raw ? [raw["id"]] : [], Array.isArray(raw["ids"]) ? raw["ids"] : []].flat())
+      if (typeof id !== "string" || !isVertical(id)) errors.push(`${at}: unknown vertical ${quote(id)} (known: ${verticalIds.join(", ")})`);
     return undefined;
   }
   const allowed = size === "2x2" ? groupFields : singleFields;
@@ -306,7 +311,8 @@ function packSlots(input) {
     return true;
   };
   const placements = [];
-  const byKey = {};
+  // no prototype: a slot keyed "__proto__" is just a key.
+  const byKey = Object.create(null);
   let cursor = 0;
   let bottom = input.top;
   for (const slot of input.slots) {
@@ -383,17 +389,18 @@ function batchShapes(grid, limit = shapesPerDraw) {
  * where an expanded slot's card settles. expansion never reflows the grid:
  * the source keeps its rect (and its hole) while the card grows from it on a
  * layer above, over its neighbours. the card is at least the source, at most
- * the panel; it stays pinned to the source corner nearest the panel's center
- * (so it grows toward the middle), then slides only as far as needed to stay
- * inside `panel`. pass the panel's usable rect (inside its padding).
+ * the panel. like a menu (docs/refs/16: a right-hand tile's card keeps the
+ * tile's top-right corner and opens left and down): horizontally it keeps the
+ * source's outer edge and grows toward the panel's center; vertically it keeps
+ * the source's top and opens down. then it slides only as far as needed to stay
+ * inside `panel`. pass the panel's usable rect.
  */
 function expandRect(source, preferred, panel) {
   const width = Math.min(panel.width, Math.max(source.width, preferred.width));
   const height = Math.min(panel.height, Math.max(source.height, preferred.height));
   const towardRight = source.x + source.width / 2 <= panel.x + panel.width / 2;
-  const towardDown = source.y + source.height / 2 <= panel.y + panel.height / 2;
   const x = towardRight ? source.x : source.x + source.width - width;
-  const y = towardDown ? source.y : source.y + source.height - height;
+  const y = source.y;
   const clamp = (v, lo, size) => Math.max(lo, Math.min(v, lo + size));
   return rect(clamp(x, panel.x, panel.width - width), clamp(y, panel.y, panel.height - height), width, height);
 }
