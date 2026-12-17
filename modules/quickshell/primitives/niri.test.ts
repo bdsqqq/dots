@@ -21,7 +21,7 @@ import {
 } from "./niri.ts";
 
 const rule = `layer-rule {
-    match namespace="^quickshell-(bar|notifications|overlay-host|control-center|launcher)$"
+    match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher)$"
 
     block-out-from "screen-capture" kind="hide"
 }`;
@@ -176,4 +176,11 @@ test("fullscreen is per output, against the output's current size", () => {
   assert.equal(activeTiles(m)["DP-1"], undefined);
   assert.equal(applyNiriEvent(m, { KeyboardLayoutSwitched: { idx: 0 } }), false);
   assert.equal(coversOutput(undefined, 1920, 1200), false);
+});
+
+test("the notification center is a glass namespace the rule must cover", () => {
+  assert.ok((glassNamespaces as readonly string[]).includes("quickshell-notification-center"));
+  assert.equal(glassNamespaces.length, 6);
+  // the five-namespace rule from before the center no longer hides every glass layer.
+  assert.equal(check(rule.replace("notifications|notification-center|", "notifications|")).ok, false);
 });

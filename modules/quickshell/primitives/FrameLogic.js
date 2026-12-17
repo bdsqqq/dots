@@ -543,9 +543,10 @@ function sliderCommits(axis, canceled) {
 
 /**
  * who owns which part of an output (../docs/MATERIAL.md, "own space, not just
- * z"). the launcher and the control center are exclusive, latest open wins;
- * notices hang on the right, float top left while the control center owns the
- * right, and park while the launcher owns focus. the volume OSD sits bottom
+ * z"). the launcher, the control center and the notification center are
+ * exclusive, latest open wins; notices hang on the right, float top left while
+ * the control center owns the right, and park while the launcher owns focus or
+ * the notification center owns the right (they are in it anyway). the volume OSD sits bottom
  * centre and only shows while neither owns the screen.
  *
  * every surface freezes one capture as it maps (GlassBackdrop.qml), so a
@@ -566,7 +567,7 @@ function sliderCommits(axis, canceled) {
 const initialSurfaces = { wanted: "none", granted: "none", slot: "right", moving: false, settling: false };
 
 function noticeSlotFor(owner) {
-  if (owner === "launcher") return "parked";
+  if (owner === "launcher" || owner === "center") return "parked";
   if (owner === "controls") return "left";
   return "right";
 }
@@ -1531,6 +1532,7 @@ function coversOutput(tile, width, height) {
 const glassNamespaces = [
   "quickshell-bar",
   "quickshell-notifications",
+  "quickshell-notification-center",
   "quickshell-overlay-host",
   "quickshell-control-center",
   "quickshell-launcher",

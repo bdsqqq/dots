@@ -429,6 +429,7 @@ export function coversOutput(tile: readonly [number, number] | undefined, width:
 export const glassNamespaces = [
   "quickshell-bar",
   "quickshell-notifications",
+  "quickshell-notification-center",
   "quickshell-overlay-host",
   "quickshell-control-center",
   "quickshell-launcher",
