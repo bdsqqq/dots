@@ -873,10 +873,247 @@ function anchorHandoff(
  * whether a leaving row's wrapper waits for an exit animation: only a row
  * with a delegate that shows inside the viewport plays one. `span` is the
  * delegate's untransformed viewport top and bottom, or null without one;
- * anything else releases its wrapper at once.
+ * anything else (a hidden group member, a parked or unmapped stack:
+ * `mapped` false) releases its wrapper at once.
  */
-function exitPlays(span, viewportHeight) {
-  return span !== null && span.bottom > 0 && span.top < viewportHeight && span.bottom > span.top;
+function exitPlays(span, viewportHeight, mapped = true) {
+  return mapped && span !== null && span.bottom > 0 && span.top < viewportHeight && span.bottom > span.top;
+}
+
+/**
+ * grouped notifications (../docs/MATERIAL.md, "cards that recede"): a
+ * collapsed group shows its newest card in front with up to two blank faces
+ * peeking below it. face `d` (1…min(count−1, 2)) is the front scaled by
+ * 1 − .06d about its bottom centre, moved down .022 × frontWidth × d, at
+ * opacity 1 − .2d. rects are true outlines in the front's coordinates, not a
+ * scaled snapshot, so glass can refract at the real place.
+ */
+const peekShrink = 0.06;
+const peekDrop = 0.022;
+const peekFade = 0.2;
+const maxPeeks = 2;
+
+/** the faces behind a collapsed group's front card, farthest first (paint order). */
+function peekFaces(count, width, height) {
+  const n = Math.max(0, Math.min(maxPeeks, Math.floor(count) - 1));
+  const faces = [];
+  for (let d = n; d >= 1; d--) {
+    const scale = 1 - peekShrink * d;
+    const drop = peekDrop * width * d;
+    faces.push({
+      d,
+      x: (width - width * scale) / 2,
+      y: height - height * scale + drop,
+      width: width * scale,
+      height: height * scale,
+      scale,
+      opacity: 1 - peekFade * d,
+    });
+  }
+  return faces;
+}
+
+/** the room a collapsed group reserves below its front card for its peeks. */
+function peekReserve(count, width) {
+  return peekDrop * width * Math.max(0, Math.min(maxPeeks, Math.floor(count) - 1));
+}
+
+/**
+ * each row's place in its group. `keys` are the rows' group keys in list
+ * order (newest first, groups contiguous: see regroupMoves); `expanded` the
+ * keys the user opened. a group of one is a plain card.
+ */
+function groupSlots(keys, expanded) {
+  // null-prototype: an app called "constructor" is just a key.
+  const size = Object.create(null);
+  for (const k of keys) size[k] = (size[k] ?? 0) + 1;
+  const seen = Object.create(null);
+  return keys.map((key) => {
+    const pos = seen[key] ?? 0;
+    seen[key] = pos + 1;
+    const n = size[key];
+    const collapsed = n > 1 && !(owns(expanded, key) && expanded[key]);
+    return { key, pos, size: n, collapsed, shown: !collapsed || pos === 0, header: n > 1 && !collapsed && pos === 0 };
+  });
+}
+
+/**
+ * after a new row is inserted at 0, the ListModel moves that bring the rest of
+ * its group right behind it, in order, so groups stay contiguous and the
+ * newest group leads. each [from, to] applies to the list as left by the
+ * previous move.
+ */
+function regroupMoves(keys) {
+  const list = keys.slice();
+  const key = list[0];
+  const moves = [];
+  if (key === undefined) return moves;
+  let next = 1;
+  for (let i = 1; i < list.length; i++) {
+    if (list[i] !== key) continue;
+    if (i !== next) {
+      moves.push([i, next]);
+      const [k] = list.splice(i, 1);
+      list.splice(next, 0, k);
+    }
+    next++;
+  }
+  return moves;
+}
+
+/**
+ * a rect laid out in a row's untransformed coordinates (`width` wide, top at
+ * viewport `y`), after that row's recession: scaled about its top centre and
+ * moved to `r.top`, relative to the row's untransformed top. glass gets these
+ * as real geometry (its placement tracks x/y/size, not transforms), so it
+ * refracts at the place the transformed ink shows.
+ */
+function recedeRect(
+  rect,
+  r,
+  y,
+  width,
+) {
+  const s = r.scale;
+  return { x: width / 2 + (rect.x - width / 2) * s, y: r.top - y + rect.y * s, width: rect.width * s, height: rect.height * s };
+}
+
+/** own keys only: QML hands plain objects, which inherit `constructor` and friends. */
+function owns(dict, key) {
+  return !!dict && Object.prototype.hasOwnProperty.call(dict, key);
+}
+
+/**
+ * a notice's group key: its sender's desktop entry, namespaced so it never
+ * meets a display name; without one, its app name; without that, itself.
+ * the app name is only ever a label.
+ */
+function groupKey(desktopEntry, appName, uid) {
+  if (desktopEntry) return "desktop:" + desktopEntry;
+  if (appName) return "name:" + appName;
+  return "notice:" + uid;
+}
+
+/** why a notice leaves its stack. */
+
+/**
+ * the one server call a leaving notice makes, if any. leaving the stack (the
+ * wrapper's release, after its exit plays) is separate and never calls the
+ * server. the user's dismissals (×, group ×, clear all) dismiss; the clock
+ * expires; a notice the server already closed (its `closed` signal: an
+ * action, the sender, our own call re-entering) makes none.
+ */
+function leaveCall(reason, serverClosed) {
+  if (serverClosed || reason === "closed") return null;
+  return reason === "dismissed" ? "dismiss" : "expire";
+}
+
+/**
+ * for each row before an arrival keyed `key` goes in at 0 (inserted, or moved
+ * there from `from` and re-keyed; then regroupMoves): whether it can hold the
+ * scroll. it must be shown both before and after (a collapsed group's old
+ * front hides behind the new one; re-keying a front can reveal its hidden
+ * successor) and never be moved itself: its group's older rows move up behind
+ * the arrival, but an expanded group already in place moves nothing.
+ */
+function stableAfterArrival(keys, expanded, key, from = -1) {
+  const shownBefore = groupSlots(keys, expanded).map((s) => s.shown);
+  // the list after, as original indices (-1: the arrival).
+  const ids = [-1];
+  for (let i = 0; i < keys.length; i++) if (i !== from) ids.push(i);
+  const list = ids.map((id) => (id < 0 ? key : keys[id]));
+  const moved = new Set ();
+  for (const [a, b] of regroupMoves(list)) {
+    const [id] = ids.splice(a, 1);
+    const [k] = list.splice(a, 1);
+    ids.splice(b, 0, id);
+    list.splice(b, 0, k);
+    moved.add(id);
+  }
+  const shownAfter = [];
+  groupSlots(list, expanded).forEach((s, i) => {
+    if (ids[i] >= 0) shownAfter[ids[i] ] = s.shown;
+  });
+  return keys.map((_, i) => i !== from && !moved.has(i) && shownBefore[i] && !!shownAfter[i]);
+}
+
+/**
+ * the anchor to hold through an arrival: `anchor` itself if it stays, else
+ * the next stable row (else the closest before), with contentY's offset into
+ * it measured now. null: keep no anchor.
+ */
+function arrivalAnchor(
+  rows,
+  contentY,
+  anchor,
+  stable,
+) {
+  if (anchor < 0) return null;
+  for (let i = anchor; i < rows.length; i++) if (stable[i]) return { index: i, offset: contentY - rows[i] .y };
+  for (let i = anchor - 1; i >= 0; i--) if (stable[i]) return { index: i, offset: contentY - rows[i] .y };
+  return null;
+}
+
+/**
+ * the stack's input region: each painted card's span (viewport px, as
+ * visibleSpan) clipped to the viewport [0, viewportHeight] and moved by
+ * (x, top) into window px, a `corner` square over its top-left corner for its
+ * × (when that corner shows), plus the title row. the gaps between cards and
+ * everything else pass through.
+ */
+function hitRects(
+  spans,
+  x,
+  top,
+  width,
+  viewportHeight,
+  corner,
+  title,
+) {
+  const out = title && title.height > 0 ? [title] : [];
+  for (const s of spans) {
+    const a = Math.max(0, s.top);
+    const b = Math.min(viewportHeight, s.bottom);
+    if (b - a < 1) continue;
+    out.push({ x: Math.round(x), y: Math.round(top + a), width: Math.round(width), height: Math.round(b - a) });
+    // the × hangs into the list's top margin, so it may start above 0.
+    if (corner > 0 && s.top >= 0) out.push({ x: Math.round(x - corner / 2), y: Math.round(top + s.top - corner / 2), width: corner, height: corner });
+  }
+  return out;
+}
+
+/**
+ * how many mask regions the stack keeps for `needed` rects (hitRects) when it
+ * holds `current`: never fewer than needed, so no painted card loses its
+ * input, grown in steps of eight so a scroll that adds a rect or two doesn't
+ * create one region per frame, and never shrunk (an unused region is empty
+ * and adds nothing to the mask).
+ */
+function regionPool(current, needed) {
+  return needed <= current ? current : Math.ceil(needed / 8) * 8;
+}
+
+/**
+ * a card's app icon (macOS refs 17/18): the notice's `image`, else its
+ * `appIcon`, else its desktop entry's icon. a path or url loads as is; a bare
+ * name is a theme icon for `resolve` (Quickshell.iconPath(name, true): "" when
+ * missing). "" means no icon: the card draws none and keeps its text where it
+ * was.
+ */
+function iconSource(
+  image,
+  appIcon,
+  entryIcon,
+  resolve,
+) {
+  for (const s of [image, appIcon, entryIcon]) {
+    if (!s) continue;
+    if (s.startsWith("/")) return "file://" + s;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return s;
+    const p = resolve(s);
+    if (p) return p;
+  }
+  return "";
 }
 
 // --- niri.ts

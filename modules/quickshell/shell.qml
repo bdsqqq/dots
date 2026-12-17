@@ -26,9 +26,6 @@ ShellRoot {
     // once an owner is requested again.
     property bool osdPending: false
     property string launcherQuery: ""
-    // each output's notification stack width at the bar's seam (0: none),
-    // so its bar carries the black through it. keyed by output name.
-    property var hangingSpans: ({})
     // the latest `controls detail <id>` request; a navigation, not a write.
     // ControlCenter shows it; superseded by the next request.
     property var controlsDetail: ({ id: "", seq: 0 })
@@ -314,7 +311,6 @@ ShellRoot {
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
             barVisible: root.barVisible
-            hangingSpan: root.barVisible ? (root.hangingSpans[modelData.name] ?? 0) : 0
             onControlCenterToggled: root.toggle("controls")
         }
     }
@@ -375,17 +371,6 @@ ShellRoot {
             // the bar reserves its zone, which the stack already keeps below;
             // over fullscreen it floats, so hang from its height instead.
             topInset: root.barVisible && root.niriState.fullscreenOn(modelData) ? Design.Theme.t.barHeight : 0
-            function publishSpan(span) {
-                const next = Object.assign({}, root.hangingSpans)
-                if (span > 0) next[modelData.name] = span
-                else delete next[modelData.name]
-                root.hangingSpans = next
-            }
-            onContactSpanChanged: publishSpan(contactSpan)
-            // an output that goes away mid-notification takes its span with
-            // it; a replacement popup on the same name starts from its own.
-            Component.onCompleted: publishSpan(contactSpan)
-            Component.onDestruction: publishSpan(0)
         }
     }
 

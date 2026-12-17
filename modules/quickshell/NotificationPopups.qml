@@ -1,37 +1,39 @@
 // NotificationPopups.qml
-// the notification stack: one liquid glass body hanging from the top-right,
-// under the bar, with a reverse arc into the top edge on its left and one
-// into the right edge under it (docs/MATERIAL.md, bezel bleed). black where it
-// meets the bar and the right edge, opening to clear glass down and left, one
-// fade across the whole stack, arcs included. the attached top and right are
-// grown off the window, so only the exposed outline carries bevel and rim.
+// the notification tray: a plain, unpainted surface that houses one glass
+// card per notification, with gaps between them (docs/MATERIAL.md, "cards
+// that recede"; macOS Notification Center). the surface has no glass, veil or
+// bezel black, and no bar bridge: the cards float 8 under the bar and 8 from
+// the right edge (or 16 from the bar and the left edge while the control
+// center owns the right, see primitives/surfaces.ts).
 //
-// while the control center owns the right (shell.qml, primitives/surfaces.ts)
-// the stack floats top left instead: a clear card, 16 below the bar and from
-// the side, all corners round, no arcs, no bar contact. while the launcher
-// owns focus, or the left slot can't fit, notices park: unmapped, no mask or
-// span, expiry paused, the server and the sender-close path still live. the
-// shell parks the stack while it moves between slots, so each slot maps on
-// its own fresh capture.
+// with two or more notices a title row ("notifications" + clear all) sits on
+// the surface in flat light ink; cards scroll back under it (stack.ts
+// recede, H = its bottom). same-app notices group: collapsed, the newest card
+// fronts up to two blank peeking faces (stack.ts peekFaces); a tap on the
+// front expands the group in place under a header ("app" · show less · ×).
+// hover or a press reveals a card's × (top-left corner) and actions.
+//
+// each card paints its own LiquidGlass at its transformed rect (stack.ts
+// recedeRect): a resting stack is a handful of static ShaderEffects, nothing
+// animates or polls at idle. peeks are separate painters behind the front;
+// packing them into one draw would union their outlines and erase the
+// front's edge.
+//
+// while the launcher owns focus, or the left slot can't fit, notices park:
+// unmapped, no mask, expiry paused, the server and the sender-close path
+// still live. the shell parks the stack while it moves between slots, so each
+// slot maps on its own fresh capture.
 //
 // the window maps with its first notification and unmaps after the last one
 // has left; the backdrop is captured live while mapped
 // (primitives/GlassBackdrop.qml), so the stack can change height over it.
 //
-// the window keeps clear of exclusive zones (the bar while it reserves, and
-// any other top panel that displaces it), so it starts at the bar's actual
-// bottom; it spans the output's height below them, so its top on the output
-// is screen.height - height (assumes no bottom zones).
-//
 // @prop topInset - the bar's height while it shows without reserving space
-//   (over fullscreen), else 0: the stack hangs from the bar either way, and
-//   the bar carries black through `contactSpan` (shell.qml)
-// @prop mode - "right" (hanging), "left" (floating) or "parked"; change it
-//   only through "parked", never between two mapped slots
+//   (over fullscreen), else 0
+// @prop mode - "right", "left" or "parked"; change it only through "parked",
+//   never between two mapped slots
 // @prop reserve - another surface's bounds on the output (the volume OSD with
 //   its shadow) or null: the stack stops short of it where they share columns
-// @prop contactSpan - read-only: the stack's width at its top edge, arcs
-//   included, while its glass shows; 0 otherwise
 
 import QtQuick
 import Quickshell
@@ -39,6 +41,7 @@ import Quickshell.Wayland
 import Quickshell.Services.Notifications
 import "design" as Design
 import "primitives" as Primitives
+import "symbols" as Symbols
 import "primitives/FrameLogic.js" as Logic
 import "primitives/ScrollEdgeLogic.js" as EdgeLogic
 
@@ -52,27 +55,26 @@ PanelWindow {
     readonly property bool floating: mode === "left"
     readonly property bool parked: mode === "parked"
     property int popupWidth: 320
-    // the floating card: 16 clear of the bar and the side, all corners round.
-    readonly property int floatGap: Design.Theme.t.space4
-    readonly property int floatRadius: Design.Theme.t.cardRadius
-    property int cornerRadius: 8
+    // cards clear the bar and the side by this much.
+    readonly property int edgeGap: floating ? Design.Theme.t.space4 : Design.Theme.t.space2
+    readonly property int cardRadius: Design.Theme.t.cardRadius
+    readonly property int cardGap: Design.Theme.t.space2
     property int wmGap: 8
 
-    // rows slide in from and out to the screen edge they sit against.
+    // cards slide in from and out to the screen edge they sit against.
     readonly property real slideFrom: floating ? -popupWidth : popupWidth
     property int enterDuration: 200
     property int exitDuration: 150
 
     readonly property var spec: Design.Theme.t.liquidGlass
     readonly property real spill: spec.spill
-    // the attached top and right reach this far past the window, like the bar.
-    readonly property real overscan: spec.spill
     // the window's top on the output: below every exclusive zone, plus topInset.
     readonly property real originY: screen.height - height
-    // the stack's top-left on the output and how far down it may grow.
-    readonly property real stackX: floating ? floatGap : screen.width - popupWidth
-    readonly property real stackTop: originY + (floating ? floatGap : 0)
-    readonly property real stackLimit: floating ? screen.height - floatGap - spill : screen.height - wmGap - cornerRadius - spill
+    // the cards' left edge in the window, and the column on the output.
+    readonly property real cardX: floating ? edgeGap : spill
+    readonly property real stackX: floating ? edgeGap : screen.width - edgeGap - popupWidth
+    readonly property real stackTop: originY + edgeGap
+    readonly property real stackLimit: screen.height - wmGap - spill
     // a reserve present when the window mapped stays honoured until it remaps:
     // the capture froze it there (primitives/surfaces.ts stackReserve).
     property var reserveAtMap: null
@@ -83,6 +85,9 @@ PanelWindow {
     property list<QtObject> notifications: []
     readonly property int notificationCount: notifications.length
     readonly property bool hasNotifications: notificationCount > 0
+    // the title row: only once there's more than one notice to clear.
+    readonly property bool titled: notificationCount >= 2
+    readonly property real titleHeight: titled ? 40 : 0
     // mapped from the first arrival until the last exit has played out.
     property bool lingering: false
     // primitives/surfaces.ts lingerStep: an arrival or parking ends the
@@ -94,19 +99,17 @@ PanelWindow {
         else linger.stop()
     }
     onHasNotificationsChanged: stepLinger(hasNotifications ? "arrive" : "empty")
-    onParkedChanged: if (parked) stepLinger("park")
+    // parking mid-exit: nobody sees the rest, release now.
+    onParkedChanged: if (parked) {
+        stepLinger("park")
+        for (const uid of Object.keys(wrappers)) if (wrappers[uid].removing) wrappers[uid].release()
+    }
     Timer {
         id: linger
         interval: popup.exitDuration + 100
         onTriggered: popup.stepLinger("elapsed")
     }
 
-    readonly property real bodyHeight: surface.height
-    readonly property real contactSpan: !floating && snapshot.revealed && bodyHeight >= 1 ? popupWidth + cornerRadius : 0
-
-    // hanging: anchored top right under the bar. floating: anchored top left
-    // at the output's corner, the card placed inside with room for its shadow.
-    // only ever changes while unmapped (see mode).
     anchors {
         top: true
         bottom: true
@@ -118,9 +121,8 @@ PanelWindow {
     // floats instead (Bar.qml), hence topInset.
     margins.top: topInset
 
-    // room for the shadow left of and below the glass (both sides floating).
-    // full height below the zones; the mask limits input to the stack.
-    implicitWidth: floating ? floatGap + popupWidth + spill : spill + cornerRadius + popupWidth
+    // room for the cards' shadows on the open side(s).
+    implicitWidth: floating ? edgeGap + popupWidth + spill : spill + popupWidth + edgeGap
     implicitHeight: screen.height
 
     visible: Logic.noticeMapped(notificationCount, lingering, parked)
@@ -131,19 +133,34 @@ PanelWindow {
 
     exclusiveZone: 0
 
-    mask: Region {
-        item: snapshot.revealed && popup.hasNotifications ? surface : emptyMask
-        // clicks outside the stack's rounded corners pass through.
-        bottomLeftRadius: popup.floating ? popup.floatRadius : popup.cornerRadius
-        topLeftRadius: popup.floating ? popup.floatRadius : 0
-        topRightRadius: popup.floating ? popup.floatRadius : 0
-        bottomRightRadius: popup.floating ? popup.floatRadius : 0
+    // input over what paints only: the title row and each card's visible
+    // span with a square for its × (stack.ts hitRects); the gaps between
+    // cards, the shadows and everything else pass through. one Region per
+    // rect, from a pool that grows to the most rects seen (stack.ts
+    // regionPool) and never drops a card; recomputed only when the layout or
+    // the scroll changes.
+    readonly property var hitRects: snapshot.revealed && hasNotifications
+        ? Logic.hitRects(notificationList.paintedSpans(), cardX, surface.y + notificationList.y, popupWidth, notificationList.height, 26,
+            titled ? { x: cardX, y: surface.y, width: popupWidth, height: titleHeight } : null)
+        : []
+    component HitRegion: Region {
+        required property int slot
+        readonly property var r: popup.hitRects[slot] ?? null
+        x: r ? r.x : 0
+        y: r ? r.y : 0
+        width: r ? r.width : 0
+        height: r ? r.height : 0
     }
-
-    Item {
-        id: emptyMask
-        width: 0
-        height: 0
+    mask: Region { id: hitMask }
+    property int regionCount: 0
+    onHitRectsChanged: {
+        const next = Logic.regionPool(regionCount, hitRects.length)
+        for (let i = regionCount; i < next; i++) hitMask.regions.push(hitRegion.createObject(hitMask, { slot: i }))
+        regionCount = next
+    }
+    Component {
+        id: hitRegion
+        HitRegion {}
     }
 
     Primitives.GlassBackdrop {
@@ -155,12 +172,33 @@ PanelWindow {
     }
 
     component NotifWrapper: QtObject {
+        id: wrapper
         // a Notification, or a stand-in with the same fields (a test harness).
         required property var notification
         // the row's key in rowModel.
         required property int uid
+        // the group: the sender's desktop entry (stack.ts groupKey); the app
+        // name is only its label.
+        required property string key
+        // arrival, for the card's corner.
+        readonly property string time: Qt.formatTime(new Date(), "hh:mm")
         property bool removing: false
         property bool released: false
+        // the server closed it (its `closed`): never call it again.
+        property bool serverClosed: false
+        // whether its row plays an exit; decided at removal (stack.ts exitPlays).
+        property bool exitAnimated: false
+        // its row's group slot when it left: an exit keeps its last look
+        // while the list has already moved on (index −1).
+        property var lastSlot: null
+        // the server object stays alive until this wrapper is released: an
+        // exit still reads its text and actions after the close, and a
+        // qsimage icon borrows its bytes (Quickshell Retainable). a test
+        // harness's stand-ins are plain objects and skip it.
+        readonly property RetainableLock retain: RetainableLock {
+            object: popup.serve ? wrapper.notification : null
+            locked: true
+        }
 
         // expiry lives here, not in the row's view: a ListView destroys rows
         // scrolled out of its cache, and that must never restart the clock.
@@ -183,31 +221,63 @@ PanelWindow {
         onPausedChanged: syncExpiry()
         Component.onCompleted: syncExpiry()
         readonly property Timer expiry: Timer {
-            onTriggered: {
-                // closed elsewhere already: onClosed removes the row.
-                if (notification) notification.expire()
-                remove()
-            }
+            onTriggered: wrapper.leave("expired")
         }
 
-        // the daemon destroys a closed notification (an action on a
-        // nonresident one, a close from the sender): drop its row too, or the
-        // stack, its snapshot and the bar's black span stay forever.
+        // the daemon closed it (an action on a nonresident one, the sender,
+        // our own expire/dismiss re-entering): the row goes, no call back.
         readonly property Connections closedWatch: Connections {
-            target: notification
+            target: wrapper.notification
             ignoreUnknownSignals: true
-            function onClosed() { remove() }
+            function onClosed() {
+                wrapper.serverClosed = true
+                wrapper.leave("closed")
+            }
+            // a replacement (same id, updated in place; no new arrival):
+            // fresh clock, and a new key if the sender changed.
+            function onSummaryChanged() { wrapper.resync.restart() }
+            function onBodyChanged() { wrapper.resync.restart() }
+            function onExpireTimeoutChanged() { wrapper.resync.restart() }
+            function onDesktopEntryChanged() { wrapper.resync.restart() }
+            function onAppNameChanged() { wrapper.resync.restart() }
+            function onActionsChanged() { wrapper.resync.restart() }
+            function onHintsChanged() { wrapper.resync.restart() }
+            // the server sets the image (and appIcon) apart from the rest.
+            function onImageChanged() { wrapper.resync.restart() }
+            function onAppIconChanged() { wrapper.resync.restart() }
+        }
+        // one resync per replacement, after all its fields have landed.
+        readonly property Timer resync: Timer {
+            interval: 0
+            onTriggered: wrapper.replaced()
+        }
+        function replaced(): void {
+            if (removing || !notification) return
+            clock = null
+            syncExpiry()
+            const next = Logic.groupKey(notification.desktopEntry, notification.appName, uid)
+            if (next !== key) popup.rekey(this, next)
         }
 
-        function remove(): void {
+        // leaving the stack: `reason` is "dismissed" (the user), "expired"
+        // (the clock) or "closed" (the server). the server hears at most one
+        // close (stack.ts leaveCall); the wrapper's release is separate.
+        function leave(reason: string): void {
             if (removing) return
             removing = true
             expiry.stop()
             // the rows that stay hold still through the collapse, and an exit
-            // nobody can see doesn't hold the wrapper (stack.ts anchorHandoff,
-            // exitPlays).
+            // nobody can see (a hidden group member, a parked stack) doesn't
+            // hold the wrapper (stack.ts anchorHandoff, exitPlays).
             notificationList.leaving(this)
-            const plays = notificationList.exitShows(this)
+            exitAnimated = notificationList.exitShows(this)
+            lastSlot = notificationList.slotOf(this)
+            const call = Logic.leaveCall(reason, serverClosed)
+            // re-enters onClosed, which sees `removing` and returns.
+            if (call && notification) {
+                if (call === "dismiss") notification.dismiss()
+                else notification.expire()
+            }
             popup.notifications = popup.notifications.filter(n => n !== this)
             // one row out, not a new model: the list keeps its delegates and
             // its scroll (rowModel).
@@ -217,16 +287,16 @@ PanelWindow {
                     break
                 }
             }
-            if (!plays) dismiss()
+            popup.syncKeys()
+            if (!exitAnimated) release()
         }
+        function remove(): void { leave("dismissed") }
 
-        // once per wrapper: at the end of an exit that shows, else at removal.
-        function dismiss(): void {
+        // once per wrapper: at the end of an exit that shows, else at
+        // removal. never calls the server.
+        function release(): void {
             if (released) return
             released = true
-            if (notification) {
-                notification.dismiss()
-            }
             delete popup.wrappers[uid]
             popup.wrapperCount = Object.keys(popup.wrappers).length
             destroy()
@@ -236,7 +306,7 @@ PanelWindow {
     // the list's model: one { uid } per row, mutated in place so an arrival
     // or a removal never resets the delegates or the scroll position.
     ListModel { id: rowModel }
-    property var wrappers: ({})
+    property var wrappers: Object.create(null)
     // live wrappers, for a test harness: equals notificationCount at rest.
     property int wrapperCount: 0
     property int nextUid: 0
@@ -245,11 +315,71 @@ PanelWindow {
     function add(notification): void {
         notification.tracked = true
         const uid = nextUid++
-        const wrapper = wrapperComponent.createObject(popup, { notification: notification, uid: uid })
+        const key = Logic.groupKey(notification.desktopEntry, notification.appName, uid)
+        const wrapper = wrapperComponent.createObject(popup, { notification: notification, uid: uid, key: key })
         wrappers[uid] = wrapper
         wrapperCount = Object.keys(wrappers).length
         popup.notifications = [wrapper, ...popup.notifications]
-        rowModel.insert(0, { uid: uid })
+        place(uid, key, -1)
+    }
+
+    // rows for `uid` at the top (inserted, or moved from `from`), with its
+    // group's older rows pulled up behind it so groups stay contiguous. the
+    // scroll anchor is handed to a row that keeps its place first.
+    function place(uid: int, key: string, from: int): void {
+        const before = []
+        for (let i = 0; i < rowModel.count; i++) before.push(rowModel.get(i).key)
+        notificationList.arriving(key, before, from)
+        if (from < 0) rowModel.insert(0, { uid: uid, key: key })
+        else {
+            rowModel.setProperty(from, "key", key)
+            if (from !== 0) rowModel.move(from, 0, 1)
+        }
+        const keys = []
+        for (let i = 0; i < rowModel.count; i++) keys.push(rowModel.get(i).key)
+        for (const m of Logic.regroupMoves(keys)) rowModel.move(m[0], m[1], 1)
+        syncKeys()
+    }
+
+    // a replacement that changed its sender: it moves to its new group.
+    function rekey(wrapper, key: string): void {
+        wrapper.key = key
+        for (let i = 0; i < rowModel.count; i++) {
+            if (rowModel.get(i).uid === wrapper.uid) {
+                place(wrapper.uid, key, i)
+                return
+            }
+        }
+    }
+
+    // each row's group key, in list order, and which groups the user opened.
+    property var keys: []
+    property var expanded: Object.create(null)
+    readonly property var slots: Logic.groupSlots(keys, expanded)
+    readonly property int lastShown: {
+        for (let i = slots.length - 1; i >= 0; i--) if (slots[i].shown) return i
+        return -1
+    }
+    function syncKeys(): void {
+        const k = []
+        for (let i = 0; i < rowModel.count; i++) k.push(rowModel.get(i).key)
+        keys = k
+        // a group that dropped below two forgets it was open.
+        const next = Object.create(null)
+        for (const g of Object.keys(expanded)) if (k.filter(x => x === g).length > 1) next[g] = true
+        if (Object.keys(next).length !== Object.keys(expanded).length) expanded = next
+    }
+    function setExpanded(key: string, open: bool): void {
+        const next = Object.assign(Object.create(null), expanded)
+        if (open) next[key] = true
+        else delete next[key]
+        expanded = next
+    }
+    function dismissGroup(key: string): void {
+        for (const n of notifications.filter(n => n.key === key)) n.leave("dismissed")
+    }
+    function clearAll(): void {
+        for (const n of notifications.slice()) n.leave("dismissed")
     }
 
     // the session's notification daemon; a test harness turns it off and
@@ -276,82 +406,67 @@ PanelWindow {
         // hidden, not invisible, while the snapshot is taken.
         opacity: snapshot.revealed ? 1 : 0
 
-        // one body: the stack, its two reverse arcs and the attached top and
-        // right grown by the overscan, in the painter's group coordinates
-        // (top-left at the window's (spill, -overscan)). bezel bleed: black at
-        // the bar's seam and the right edge, opening by t^2.5 over the whole
-        // stack down (refs/2: the island stays black most of the way) and one
-        // bar height in.
-        Primitives.LiquidGlass {
-            id: glass
-            x: 0
-            y: -popup.overscan - popup.spill
-            width: popup.cornerRadius + popup.popupWidth + popup.overscan + popup.spill * 2
-            height: popup.overscan + surface.height + popup.cornerRadius + popup.spill * 2
-            visible: !popup.floating && surface.height >= 1
-            spec: popup.spec
-            backdrop: snapshot.texture
-            shapes: Logic.hangingStack(popup.popupWidth, surface.height, popup.cornerRadius, popup.overscan)
-            tint: ({
-                attached: {
-                    // the island in refs/2 stays black most of the way and opens
-                    // only near the bottom: fade over the whole stack, so light
-                    // ink holds over white too.
-                    top: Math.max(1, surface.height + popup.cornerRadius),
-                    right: Design.Theme.t.barHeight
-                },
-                overscan: popup.overscan
-            })
-        }
-
-        // floating: one clear card, no contact, no arcs.
-        Primitives.LiquidGlass {
-            x: surface.x - popup.spill
-            y: surface.y - popup.spill
-            width: surface.width + popup.spill * 2
-            height: surface.height + popup.spill * 2
-            visible: popup.floating && surface.height >= 1
-            spec: popup.spec
-            backdrop: snapshot.texture
-            metrics: ({ topLeft: popup.floatRadius, topRight: popup.floatRadius, bottomRight: popup.floatRadius, bottomLeft: popup.floatRadius, padding: 0, border: 0 })
-            tint: "clear"
-        }
-
+        // the column: title row, then the list. unpainted: only the cards
+        // inside carry glass.
         Item {
             id: surface
-            x: popup.floating ? popup.stackX : popup.spill + popup.cornerRadius
-            y: popup.floating ? popup.floatGap : 0
-            width: popupWidth
-            // hanging, the last row's bottom padding runs into the arc below.
-            readonly property real tuck: popup.floating ? 0 : popup.cornerRadius
-            height: notificationList.contentHeight > 0 ? Math.min(notificationList.contentHeight - tuck, popup.maxHeight - tuck) : 0
-            clip: true
+            x: 0
+            y: popup.edgeGap
+            width: parent.width
+            height: popup.titleHeight + Math.max(0, notificationList.height - notificationList.topMargin)
 
-            Behavior on height {
-                NumberAnimation {
-                    duration: popup.exitDuration
-                    easing.type: Easing.OutQuint
+            // "notifications" and clear all, flat light ink on the surface.
+            Item {
+                id: titleRow
+                x: popup.cardX
+                width: popup.popupWidth
+                height: popup.titleHeight
+                visible: popup.titled
+                opacity: popup.titled ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: popup.enterDuration } }
+
+                Primitives.T {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: -2
+                    text: "notifications"
+                    size: "title"
+                    ink: Design.Theme.t.glassInk
+                }
+                CircleButton {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: -2
+                    onClicked: popup.clearAll()
                 }
             }
 
-            // flicks only on overflow; the body stays put (its height is
-            // capped by maxHeight), only rows move. the list runs the tuck
-            // past the clip so a stack that fits doesn't count as scrolling.
+            // flicks only on overflow; rows recede under the title row. the
+            // list starts `topMargin` above the first card, so the × hanging
+            // off a card's corner stays inside it.
             ListView {
                 id: notificationList
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                // the target height, not the animated one: a growing stack
-                // that will fit never reads as scrolled mid-animation.
-                height: Math.min(contentHeight, popup.maxHeight)
+                x: popup.cardX - inset
+                y: popup.titleHeight - topMargin
+                width: popup.popupWidth + inset
+                readonly property real inset: 10
+                topMargin: inset
+                height: Math.min(contentHeight + topMargin, popup.maxHeight - popup.titleHeight + topMargin)
                 objectName: "notificationList"
                 model: rowModel
                 spacing: 0
-                interactive: contentHeight > height + 0.5
+                interactive: contentHeight + topMargin > height + 0.5
                 boundsBehavior: Flickable.StopAtBounds
-                // no header over the list: rows recede at its top (H = 0).
-                readonly property real headerBottom: 0
+                // rows recede at the title row's bottom: the first card's top.
+                readonly property real headerBottom: topMargin
+
+                Behavior on height {
+                    NumberAnimation {
+                        duration: popup.exitDuration
+                        easing.type: Easing.OutQuint
+                    }
+                }
 
                 // the receding rows' own blur, for the scroll edge to take
                 // max(6p, 10b) per pixel in one pass (scrolledge.ts radiusAt).
@@ -394,13 +509,45 @@ PanelWindow {
                     if (wrapper !== anchorRow) return
                     const items = rowItems()
                     const rows = items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
-                    const h = Logic.anchorHandoff(rows, contentY, rowIndex(wrapper), i => !items[i] || !items[i].modelData || items[i].modelData.removing)
+                    const h = Logic.anchorHandoff(rows, contentY, rowIndex(wrapper), i => !items[i] || !items[i].modelData || items[i].modelData.removing || items[i].height <= 0)
                     anchorRow = h ? items[h.index].modelData : null
                     anchorOffset = h ? h.offset : 0
                 }
+                // hidden group members and a parked or unmapped stack: no exit.
                 function exitShows(wrapper): bool {
                     const item = rowItems().find(it => it && it.modelData === wrapper)
-                    return Logic.exitPlays(item ? { top: item.y - contentY, bottom: item.y + item.height - contentY } : null, height)
+                    const span = item && item.shown ? { top: item.y - contentY, bottom: item.y + item.contentH - contentY } : null
+                    return Logic.exitPlays(span, height, popup.visible && !popup.parked && snapshot.revealed)
+                }
+                // an arrival keyed `key` goes in at the top (before: the
+                // keys now; from: the row moving there, or -1): hold a row
+                // that is shown before and after and never moves (stack.ts
+                // stableAfterArrival), measured before anything moves.
+                function arriving(key: string, before: var, from: int): void {
+                    if (!anchorRow) return
+                    const items = rowItems()
+                    const rows = items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
+                    const stable = Logic.stableAfterArrival(before, popup.expanded, key, from).map((ok, i) => ok && !!items[i] && !!items[i].modelData && !items[i].modelData.removing)
+                    const a = Logic.arrivalAnchor(rows, contentY, rowIndex(anchorRow), stable)
+                    anchorRow = a ? items[a.index].modelData : null
+                    anchorOffset = a ? a.offset : 0
+                    // nothing re-picks the anchor while rows move.
+                    collapse.restart()
+                }
+                function slotOf(wrapper): var {
+                    const item = rowItems().find(it => it && it.modelData === wrapper)
+                    return item ? item.slot : null
+                }
+                // each painted row's visible span, for the input mask.
+                function paintedSpans(): var {
+                    const out = []
+                    void contentY; void count; void height
+                    for (const child of contentItem.children) {
+                        const r = child.recession
+                        if (!r || r.retired || !child.shown || !child.modelData || child.modelData.removing) continue
+                        out.push(child.span)
+                    }
+                    return out
                 }
                 // a removal's collapse, plus a frame.
                 Timer {
@@ -417,7 +564,7 @@ PanelWindow {
                     if (pinning || (collapse.running && !userMoving)) return
                     const items = rowItems()
                     const rows = items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
-                    const a = Logic.scrollAnchor(rows, contentY, start, i => !items[i] || !items[i].modelData || items[i].modelData.removing)
+                    const a = Logic.scrollAnchor(rows, contentY, start, i => !items[i] || !items[i].modelData || items[i].modelData.removing || items[i].height <= 0)
                     anchorRow = a ? items[a.index].modelData : null
                     anchorOffset = a ? a.offset : 0
                 }
@@ -442,138 +589,224 @@ PanelWindow {
                 onHeightChanged: repin()
 
                 delegate: Item {
-                    id: delegateWrapper
+                    id: row
                     required property int uid
                     required property int index
                     // read once: the wrapper outlives its removal animation.
                     readonly property QtObject modelData: popup.wrappers[uid] ?? null
                     onYChanged: if (modelData && modelData === notificationList.anchorRow) notificationList.repin()
 
-                    width: notificationList.width
-                    height: notifItem.implicitHeight
-                    opacity: 1
-                    x: 0
+                    // this row's place in its group (stack.ts groupSlots).
+                    readonly property var slot: (modelData && modelData.removing && modelData.lastSlot) || (popup.slots[index] ?? { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false })
+                    readonly property bool shown: slot.shown
+                    readonly property bool fronting: slot.collapsed && slot.pos === 0
+                    readonly property real headerHeight: slot.header ? 36 : 0
+                    readonly property real cardHeight: notifItem.implicitHeight
+                    readonly property real peekHeight: fronting ? Logic.peekReserve(slot.size, popup.popupWidth) : 0
+                    // the row's content and the gap after it; hidden group
+                    // members take no room at all.
+                    readonly property real contentH: shown ? headerHeight + cardHeight + peekHeight : 0
+                    readonly property real gap: shown && index < popup.lastShown ? popup.cardGap : 0
+                    readonly property real inset: notificationList.inset
 
-                    ListView.onRemove: removeAnim.start()
+                    width: notificationList.width
+                    height: contentH + gap
+                    visible: shown
+                    x: 0
+                    // expand / collapse in place.
+                    Behavior on height {
+                        enabled: !removeAnim.running
+                        NumberAnimation { duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                    }
+
+                    // only an exit that shows holds its slot (stack.ts
+                    // exitPlays); a hidden or parked row goes at once.
+                    ListView.onRemove: if (modelData && modelData.exitAnimated) removeAnim.start()
 
                     SequentialAnimation {
                         id: removeAnim
 
-                        PropertyAction {
-                            target: delegateWrapper
-                            property: "ListView.delayRemove"
-                            value: true
-                        }
+                        PropertyAction { target: row; property: "ListView.delayRemove"; value: true }
                         ParallelAnimation {
-                            NumberAnimation {
-                                target: delegateWrapper
-                                property: "opacity"
-                                to: 0
-                                duration: popup.exitDuration
-                                easing.type: Easing.OutQuint
-                            }
-                            NumberAnimation {
-                                target: delegateWrapper
-                                property: "x"
-                                to: popup.slideFrom
-                                duration: popup.exitDuration
-                                easing.type: Easing.OutQuint
-                            }
-                            NumberAnimation {
-                                target: delegateWrapper
-                                property: "height"
-                                to: 0
-                                duration: popup.exitDuration
-                                easing.type: Easing.OutQuint
-                            }
+                            NumberAnimation { target: row; property: "opacity"; to: 0; duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                            NumberAnimation { target: row; property: "x"; to: popup.slideFrom; duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                            NumberAnimation { target: row; property: "height"; to: 0; duration: popup.exitDuration; easing.type: Easing.OutQuint }
                         }
-                        ScriptAction {
-                            script: if (delegateWrapper.modelData) delegateWrapper.modelData.dismiss()
-                        }
-                        PropertyAction {
-                            target: delegateWrapper
-                            property: "ListView.delayRemove"
-                            value: false
-                        }
+                        ScriptAction { script: if (row.modelData) row.modelData.release() }
+                        PropertyAction { target: row; property: "ListView.delayRemove"; value: false }
                     }
 
                     // receding (primitives/stack.ts): once this row's
-                    // untransformed top passes the header bottom it lifts,
-                    // shrinks about its top centre, dims and blurs while the
-                    // next row, drawn in front, covers it; its ink is clipped
-                    // where it's covered. one transform for the whole row.
+                    // untransformed top passes the title row's bottom it
+                    // lifts, shrinks about its top centre, dims and blurs while
+                    // the next row, drawn in front, covers it. one transform
+                    // for the row's ink and the same rects for its glass.
                     readonly property real viewY: y - notificationList.contentY
-                    readonly property real gap: index < popup.notificationCount - 1 ? notificationList.spacing : 0
-                    readonly property var recession: Logic.recede(viewY, height, gap, notificationList.headerBottom)
-                    readonly property var span: Logic.visibleSpan(recession, viewY, height, gap)
+                    readonly property var recession: Logic.recede(viewY, contentH, gap, notificationList.headerBottom)
+                    readonly property var span: Logic.visibleSpan(recession, viewY, contentH, gap)
                     z: index
+
+                    // glass: the peeks first (behind), then the card. real
+                    // rects, not a scaled snapshot (stack.ts recedeRect).
+                    Repeater {
+                        model: row.fronting ? Logic.peekFaces(row.slot.size, popup.popupWidth, row.cardHeight) : []
+                        Primitives.LiquidGlass {
+                            required property var modelData
+                            readonly property var r: Logic.recedeRect({ x: row.inset + modelData.x, y: row.headerHeight + modelData.y, width: modelData.width, height: modelData.height }, row.recession, row.viewY, row.width)
+                            x: r.x - popup.spill
+                            y: r.y - popup.spill
+                            width: r.width + popup.spill * 2
+                            height: r.height + popup.spill * 2
+                            visible: !row.recession.retired
+                            opacity: modelData.opacity * row.recession.opacity
+                            spec: popup.spec
+                            backdrop: snapshot.texture
+                            tint: "clear"
+                            metrics: Logic.resolveFrame({ radius: popup.cardRadius * modelData.scale * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
+                        }
+                    }
+                    Primitives.LiquidGlass {
+                        readonly property var r: Logic.recedeRect({ x: row.inset, y: row.headerHeight, width: popup.popupWidth, height: row.cardHeight }, row.recession, row.viewY, row.width)
+                        x: r.x - popup.spill
+                        y: r.y - popup.spill
+                        width: r.width + popup.spill * 2
+                        // covered glass is cut with the ink.
+                        height: Math.max(0, Math.min(r.height, row.span.bottom - row.viewY - r.y)) + popup.spill * 2
+                        visible: row.shown && !row.recession.retired && height > popup.spill * 2 + 1
+                        opacity: row.recession.opacity
+                        spec: popup.spec
+                        backdrop: snapshot.texture
+                        tint: "clear"
+                        metrics: Logic.resolveFrame({ radius: popup.cardRadius * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
+                    }
 
                     Item {
                         id: face
                         width: parent.width
                         // covered ink is cut, so nothing shows through the row in front.
-                        height: delegateWrapper.recession.resting ? delegateWrapper.height
-                            : (delegateWrapper.span.bottom - delegateWrapper.span.top) / delegateWrapper.recession.scale
-                        clip: !delegateWrapper.recession.resting
-                        visible: !delegateWrapper.recession.retired
-                        opacity: delegateWrapper.recession.opacity
+                        height: row.recession.resting ? row.height
+                            : (row.span.bottom - row.span.top) / row.recession.scale
+                        clip: !row.recession.resting
+                        visible: row.shown && !row.recession.retired
+                        opacity: row.recession.opacity
                         transform: [
                             Scale {
                                 origin.x: face.width / 2
                                 origin.y: 0
-                                xScale: delegateWrapper.recession.scale
-                                yScale: delegateWrapper.recession.scale
+                                xScale: row.recession.scale
+                                yScale: row.recession.scale
                             },
-                            Translate { y: delegateWrapper.recession.top - delegateWrapper.viewY }
+                            Translate { y: row.recession.top - row.viewY }
                         ]
                         // its blur is the scroll edge's (blurRows): one
                         // pass, max(6p, 10b) per pixel, never stacked.
 
+                        // an expanded group's header: app · show less · ×.
+                        Item {
+                            x: row.inset
+                            width: popup.popupWidth
+                            height: row.headerHeight
+                            visible: row.slot.header
+                            enabled: row.recession.resting
+                            Primitives.T {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                // the key is the desktop entry; the label is the app's name.
+                                text: (row.modelData && row.modelData.notification && row.modelData.notification.appName) || row.slot.key.replace(/^[a-z]+:/, "")
+                                size: "headline"
+                                ink: Design.Theme.t.glassInk
+                                elide: Text.ElideRight
+                                width: parent.width - 150
+                            }
+                            Row {
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                Rectangle {
+                                    implicitWidth: lessText.implicitWidth + 20
+                                    implicitHeight: 24
+                                    radius: 12
+                                    color: lessMouse.pressed ? Qt.rgba(1, 1, 1, 0.3) : lessMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
+                                    border.color: Qt.rgba(1, 1, 1, 0.12)
+                                    Primitives.T {
+                                        id: lessText
+                                        anchors.centerIn: parent
+                                        text: "show less"
+                                        size: "footnote"
+                                        ink: Design.Theme.t.glassInk
+                                    }
+                                    MouseArea {
+                                        id: lessMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: popup.setExpanded(row.slot.key, false)
+                                    }
+                                }
+                                CircleButton { onClicked: popup.dismissGroup(row.slot.key) }
+                            }
+                        }
+
                         NotificationItem {
                             id: notifItem
+                            x: row.inset
+                            y: row.headerHeight
+                            width: popup.popupWidth
+                            height: row.cardHeight
                             // the wrapper is gone for the last frame of its exit.
-                            notification: delegateWrapper.modelData ? delegateWrapper.modelData.notification : ({ summary: "", body: "", appName: "" })
-                            width: face.width
-                            isLast: delegateWrapper.index === popup.notificationCount - 1
+                            notification: row.modelData ? row.modelData.notification : ({ summary: "", body: "", appName: "" })
+                            time: row.modelData ? row.modelData.time : ""
+                            groupSize: row.fronting ? row.slot.size : 1
+                            // hidden members load no icon; a released wrapper
+                            // lets go of its image before its notice can die.
+                            iconActive: row.shown && !!row.modelData && !row.modelData.released
                             // only resting rows take taps; a receding row
                             // never activates under the one covering it.
-                            enabled: delegateWrapper.recession.resting
-
-                            onDismissed: if (delegateWrapper.modelData) delegateWrapper.modelData.remove()
+                            enabled: row.shown && row.recession.resting
+                            onDismissed: if (row.modelData) row.modelData.leave("dismissed")
+                            // a collapsed group's front opens the group.
+                            onActivated: if (row.fronting) popup.setExpanded(row.slot.key, true)
                         }
                     }
                 }
 
+                // an arrival slides in from its edge. a burst interrupts this
+                // with `displaced` (ViewTransition, "handling interrupted
+                // animations"), so displaced also finishes opacity and x:
+                // otherwise a row stays at whatever opacity it had reached.
                 add: Transition {
                     ParallelAnimation {
-                        NumberAnimation {
-                            property: "opacity"
-                            from: 0
-                            to: 1
-                            duration: popup.enterDuration
-                            easing.type: Easing.OutQuint
-                        }
-                        NumberAnimation {
-                            property: "x"
-                            from: popup.slideFrom
-                            to: 0
-                            duration: popup.enterDuration
-                            easing.type: Easing.OutQuint
-                        }
+                        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: popup.enterDuration; easing.type: Easing.OutQuint }
+                        NumberAnimation { property: "x"; from: popup.slideFrom; to: 0; duration: popup.enterDuration; easing.type: Easing.OutQuint }
                     }
                 }
 
                 displaced: Transition {
-                    NumberAnimation {
-                        property: "y"
-                        duration: popup.exitDuration
-                        easing.type: Easing.OutQuint
+                    ParallelAnimation {
+                        NumberAnimation { property: "y"; duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                        NumberAnimation { property: "opacity"; to: 1; duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                        NumberAnimation { property: "x"; to: 0; duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                    }
+                }
+                move: Transition {
+                    ParallelAnimation {
+                        NumberAnimation { property: "y"; duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                        NumberAnimation { property: "opacity"; to: 1; duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                        NumberAnimation { property: "x"; to: 0; duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                    }
+                }
+                moveDisplaced: Transition {
+                    ParallelAnimation {
+                        NumberAnimation { property: "y"; duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                        NumberAnimation { property: "opacity"; to: 1; duration: popup.exitDuration; easing.type: Easing.OutQuint }
+                        NumberAnimation { property: "x"; to: 0; duration: popup.exitDuration; easing.type: Easing.OutQuint }
                     }
                 }
             }
 
             // rows blur and fade past the bare edges while more is hidden
-            // there (primitives/ScrollEdge.qml); a stack that fits skips it.
+            // there (primitives/ScrollEdge.qml); a list that fits skips it.
             Primitives.ScrollEdge {
                 id: edge
                 z: 1
@@ -581,10 +814,32 @@ PanelWindow {
                 bandTop: 32
                 bandBottom: 32
                 rows: notificationList.blurRows()
-                // the list runs the tuck past the clip: measure the bottom
-                // band from the edge that shows.
-                bottomInset: surface.tuck
             }
+        }
+    }
+
+    // a round × on the surface: clear all, dismiss a group.
+    component CircleButton: Rectangle {
+        signal clicked()
+        implicitWidth: 24
+        implicitHeight: 24
+        radius: 12
+        color: mouse.pressed ? Qt.rgba(1, 1, 1, 0.3) : mouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
+        border.color: Qt.rgba(1, 1, 1, 0.12)
+        Symbols.Symbol {
+            anchors.centerIn: parent
+            implicitWidth: 10
+            implicitHeight: 10
+            name: "xmark"
+            pointSize: 8
+            color: Design.Theme.t.glassInk.fg
+        }
+        MouseArea {
+            id: mouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: parent.clicked()
         }
     }
 }
