@@ -10,9 +10,10 @@
 // the tiles stay separate lenses: merge 0 is a plain minimum, so each 12px gap
 // stays open (shadow, no face or rim; primitives/glass.ts), and no slab joins
 // them. one painter draws all five outlines behind the scrolling grid; the
-// window takes taps only over the tiles. inline detail (accordions) grows a
-// tile down and pushes the tiles below; slice E replaces it with expansion
-// and pickers.
+// window takes taps only over the tiles. tiles rest at their span and never
+// grow: a disclosure (connectivity's list, the output and battery pills)
+// opens one expansion above the grid (controlcenter/ExpansionLayer.qml,
+// docs/CONTROLS.md "place it"); the slot stays put and nothing reflows.
 //
 // @prop isOpen - controlled by the shell
 
@@ -23,6 +24,7 @@ import QtQuick
 import QtQuick.Layouts
 
 import "controls" as Controls
+import "controlcenter" as Controlcenter
 import "controlcenter/GridLogic.js" as Grid
 import "design" as Design
 import "primitives" as Primitives
@@ -38,9 +40,9 @@ PanelWindow {
     // through it; the other tiles still use their modules until D2b.
     required property var registry
     // { id, seq } from `controls detail`; until one detail card exists (E2),
-    // wi-fi's detail is the connectivity tile's inline list.
+    // wi-fi's detail is the connectivity tile's expansion.
     property var detailRequest: ({ id: "", seq: 0 })
-    onDetailRequestChanged: if (detailRequest.id === "wifi") connectivityExpanded = true
+    onDetailRequestChanged: if (detailRequest.id === "wifi") expanded = "connectivity"
     readonly property var wifi: registry.stateOf("wifi")
     readonly property bool wifiOn: wifi !== null && wifi.enabled
     readonly property var wifiPending: registry.pendingFor("wifi")
@@ -64,6 +66,9 @@ PanelWindow {
     onIsOpenChanged: if (!isOpen) {
         wifiSeenFailure = wifiFailure ? wifiFailure.id : wifiSeenFailure
         wifiNote = null
+        // closing the panel drops the expansion outright, no collapse.
+        expanded = ""
+        expansion.snapClosed()
     }
     Timer {
         id: wifiNoteClear
@@ -114,7 +119,7 @@ PanelWindow {
     // the network list is visible: hold wi-fi's scanner so unknown networks
     // show; released when it hides. refreshed while open (the provider drops
     // holds that go quiet, e.g. a screen that vanished).
-    readonly property bool wifiListing: isOpen && connectivityExpanded && wifiOn
+    readonly property bool wifiListing: isOpen && expanded === "connectivity" && wifiOn
     readonly property string wifiHoldKey: "controlcenter-" + (screen ? screen.name : "")
     onWifiListingChanged: registry.hold("wifi", wifiHoldKey, wifiListing)
     Component.onDestruction: registry.hold("wifi", wifiHoldKey, false)
@@ -124,19 +129,28 @@ PanelWindow {
         running: controlCenter.wifiListing
         onTriggered: controlCenter.registry.hold("wifi", controlCenter.wifiHoldKey, true)
     }
-    property bool soundOutputExpanded: false
-    property bool connectivityExpanded: false
+    // the one open expansion: "" | "connectivity" | "output" | "battery".
+    // the same disclosure again, a tap outside the card, Esc/back or the
+    // panel closing clears it.
+    property string expanded: ""
+    readonly property alias expansionLayer: expansion
+    // what stays drawn in its slot until the card has collapsed back into it.
+    property string lifted: ""
+    onExpandedChanged: if (expanded !== "") lifted = expanded
+    function toggleExpanded(key, next) {
+        expanded = next ? key : (expanded === key ? "" : expanded)
+    }
 
     readonly property int panelTopGap: Design.Theme.t.space2
     readonly property int tileInset: Design.Theme.t.space4
-    // content heights in; rects out. a tile rests at its span and grows with
-    // its inline detail.
+    // every tile rests at its span: expansion lifts out of the grid instead of
+    // growing a tile, so nothing here depends on what's open.
     readonly property var grid: Grid.layoutGrid({
         width: width,
         top: panelTopGap,
-        connectivity: connectivityContent.implicitHeight,
-        output: outputContent.implicitHeight,
-        battery: battery.implicitHeight,
+        connectivity: 0,
+        output: 0,
+        battery: 0,
         display: 0,
         sound: 0
     })
@@ -159,9 +173,13 @@ PanelWindow {
 
     // taps land only on the cards, and not at all until the glass shows;
     // everything else on the strip falls through to the windows below.
+    // open, the whole strip: a tap outside the card closes it rather than
+    // reaching the app below.
     mask: Region {
-        item: snapshot.revealed ? cardsHit : nothing
+        item: !snapshot.revealed ? nothing : expansion.shown ? expansion : cardsHit
     }
+    // keys only while a card is open (Esc/back closes it).
+    WlrLayershell.keyboardFocus: expansion.shown ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     Item {
         id: nothing
@@ -185,18 +203,19 @@ PanelWindow {
     // the five tiles: each one's rect in the grid and the frame whose
     // resolved radii it wears.
     readonly property var tiles: [
-        { rect: grid.connectivity, frame: connectivityCard },
-        { rect: grid.output, frame: outputCard },
-        { rect: grid.battery, frame: battery.frame },
-        { rect: grid.display, frame: brightness.frame },
-        { rect: grid.sound, frame: soundCard }
+        { key: "connectivity", rect: grid.connectivity, frame: connectivityCard },
+        { key: "output", rect: grid.output, frame: outputCard },
+        { key: "battery", rect: grid.battery, frame: battery.frame },
+        { key: "display", rect: grid.display, frame: brightness.frame },
+        { key: "sound", rect: grid.sound, frame: soundCard }
     ]
     // the grid's span in the viewport: scrolling and expansion move it (and
     // the glass with it) over the frozen snapshot; the pixels stay put.
     readonly property real glassTop: grid.connectivity.y - flickable.contentY
     readonly property real glassBottom: glassTop + grid.height - Grid.padding - grid.connectivity.y
-    // relative to glassTop and the window's left edge.
-    readonly property var glassShapes: tiles.map(tile => ({
+    // relative to glassTop and the window's left edge. a lifted slot's glass
+    // is the expansion card's while it's out: the hole stays.
+    readonly property var glassShapes: tiles.filter(tile => !(expansion.active && tile.key === lifted)).map(tile => ({
         x: tile.rect.x,
         y: tile.rect.y - grid.connectivity.y,
         width: tile.rect.width,
@@ -216,8 +235,7 @@ PanelWindow {
         tint: "clear"
         backdrop: snapshot.texture
         padding: 0
-        // no Behavior: the glass shapes read the same rects, and inline detail
-        // already animates the content height that drives them.
+        // no Behavior: tiles rest at their span; expansion lifts, never grows.
     }
 
     Item {
@@ -259,6 +277,8 @@ PanelWindow {
             contentHeight: controlCenter.grid.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            // the grid holds still under an open card.
+            interactive: !expansion.shown
 
             // ── connectivity · 2×2: two round radios, then status + disclosure
             Tile {
@@ -312,7 +332,7 @@ PanelWindow {
                     }
 
                     // status + disclosure: the tile's lower half. tapping it
-                    // opens both lists inline (slice E grows the tile instead).
+                    // lifts both lists into the expansion over the grid.
                     Controls.Accordion {
                         id: connectivityDetail
                         Layout.fillWidth: true
@@ -327,97 +347,17 @@ PanelWindow {
                             : bluetooth.scanning ? "scanning" : "bluetooth on"
                         // nothing to list with both radios off.
                         disabled: !controlCenter.wifiOn && !bluetooth.bluetoothOn
-                        expanded: controlCenter.connectivityExpanded && !disabled
-                        onToggled: function(next) { controlCenter.connectivityExpanded = next }
-
-                        Primitives.T {
-                            ink: connectivityCard.ink
-                            text: "networks"
-                            size: "footnote"
-                            tone: "muted"
-                            visible: controlCenter.wifiOn
-                            Layout.preferredHeight: 28
-                            verticalAlignment: Text.AlignBottom
-                        }
-
-                        // at most six networks: the strongest, already sorted.
-                        Repeater {
-                            model: controlCenter.wifiShown
-
-                            Controls.MenuItem {
-                                ink: connectivityCard.ink
-                                outer: connectivityDetail.outer
-                                required property var modelData
-                                Layout.fillWidth: true
-                                implicitHeight: 44
-                                label: controlCenter.wifiPending !== null && controlCenter.wifiPending.input === modelData.id ? "connecting…" : modelData.name
-                                detail: controlCenter.wifiRowDetail(modelData)
-                                // wifi's bars light up with the signal, like the macOS menu.
-                                symbol: "wifi"
-                                symbolValue: modelData.signal / 100
-                                checked: controlCenter.wifi !== null && controlCenter.wifi.current === modelData.id
-                                onSelected: controlCenter.wifiInvoke(modelData.id, "connect", modelData.id)
-                            }
-                        }
-
-                        Primitives.T {
-                            ink: connectivityCard.ink
-                            visible: controlCenter.wifiOn && controlCenter.wifiNetworks.length === 0
-                            text: "searching…"
-                            tone: "muted"
-                            size: "footnote"
-                            Layout.preferredHeight: 44
-                            verticalAlignment: Text.AlignVCenter
-                        }
-
-                        RowLayout {
-                            visible: bluetooth.bluetoothOn
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 44
-
-                            Primitives.T {
-                                ink: connectivityCard.ink
-                                text: "devices"
-                                size: "footnote"
-                                tone: "muted"
-                                Layout.fillWidth: true
-                            }
-
-                            Controls.Button {
-                                ink: connectivityCard.ink
-                                size: "sm"
-                                variant: "ghost"
-                                active: bluetooth.scanning
-                                text: bluetooth.scanning ? "stop" : "scan"
-                                Layout.preferredHeight: 44
-                                onClicked: bluetooth.toggleScan()
-                            }
-                        }
-
-                        Repeater {
-                            model: bluetooth.bluetoothOn ? bluetooth.devices : null
-
-                            Controls.MenuItem {
-                                ink: connectivityCard.ink
-                                outer: connectivityDetail.outer
-                                required property var model
-                                Layout.fillWidth: true
-                                implicitHeight: 44
-                                label: model.name
-                                detail: bluetooth.connectedDevice === model.mac ? "connected" : "paired"
-                                checked: bluetooth.connectedDevice === model.mac
-                                onSelected: bluetooth.toggleDevice(model.mac)
-                            }
-                        }
+                        expanded: controlCenter.expanded === "connectivity" && !disabled
+                        onToggled: function(next) { controlCenter.toggleExpanded("connectivity", next) }
                     }
                 }
             }
 
-            // ── output · 2×1 pill: current sink; opens the sink list inline
+            // ── output · 2×1 pill: current sink; opens the sink list over the grid
             Tile {
                 id: outputCard
                 rect: controlCenter.grid.output
-                radius: controlCenter.soundOutputExpanded ? 32 : 44
+                radius: 44
 
                 ColumnLayout {
                     id: outputContent
@@ -437,29 +377,13 @@ PanelWindow {
                         symbol: "airplay.audio"
                         title: "output"
                         detail: Pipewire.defaultAudioSink?.nickname || Pipewire.defaultAudioSink?.description || Pipewire.defaultAudioSink?.name || "none"
-                        expanded: controlCenter.soundOutputExpanded
-                        onToggled: function(next) { controlCenter.soundOutputExpanded = next }
-
-                        Repeater {
-                            model: Pipewire.nodes
-
-                            Controls.MenuItem {
-                                ink: outputCard.ink
-                                outer: outputDetail.outer
-                                required property PwNode modelData
-                                visible: modelData.isSink && modelData.audio && !modelData.isStream
-                                Layout.fillWidth: true
-                                implicitHeight: visible ? 44 : 0
-                                label: modelData.nickname || modelData.description || modelData.name || "unknown"
-                                checked: modelData === Pipewire.defaultAudioSink
-                                onSelected: Pipewire.preferredDefaultAudioSink = modelData
-                            }
-                        }
+                        expanded: controlCenter.expanded === "output"
+                        onToggled: function(next) { controlCenter.toggleExpanded("output", next) }
                     }
                 }
             }
 
-            // ── battery · 2×1 pill: % and power mode; opens the modes inline
+            // ── battery · 2×1 pill: % and power mode; opens the modes over the grid
             BatteryModule {
                 id: battery
                 x: controlCenter.grid.battery.x
@@ -468,6 +392,8 @@ PanelWindow {
                 height: controlCenter.grid.battery.height
                 frame.tint: "clear"
                 frame.backdrop: snapshot.texture
+                expanded: controlCenter.expanded === "battery"
+                onToggled: function(next) { controlCenter.toggleExpanded("battery", next) }
             }
 
             // ── display · 4×1 slider card
@@ -537,6 +463,255 @@ PanelWindow {
                                 Pipewire.defaultAudioSink.audio.volume = val;
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // ── the one expansion: lifts out of its slot, over the grid.
+        Controlcenter.ExpansionLayer {
+            id: expansion
+            anchors.fill: parent
+            shown: controlCenter.isOpen && controlCenter.expanded !== ""
+            backdrop: snapshot.texture
+            dimRect: ({ x: cardsHit.x, y: cardsHit.y, width: cardsHit.width, height: cardsHit.height })
+            readonly property var slot: controlCenter.lifted === "" ? null : controlCenter.slotOf(controlCenter.lifted)
+            source: slot === null ? null : {
+                x: slot.rect.x,
+                y: slot.rect.y - flickable.contentY,
+                width: slot.rect.width,
+                height: slot.rect.height
+            }
+            sourceItem: slot === null ? null : slot.item
+            sourceRadius: slot === null ? 32 : slot.radius
+            radius: 32
+            // the panel's usable rect: inside the outer padding.
+            panel: ({
+                x: Grid.padding,
+                y: controlCenter.panelTopGap,
+                width: width - Grid.padding * 2,
+                height: height - controlCenter.panelTopGap - Grid.padding
+            })
+            // connectivity's names want the panel's width; a pill's list
+            // grows to three columns.
+            preferredWidth: controlCenter.lifted === "connectivity" ? width - Grid.padding * 2 : Grid.column * 3 + Grid.gap * 2
+            content: controlCenter.lifted === "connectivity" ? connectivityList
+                : controlCenter.lifted === "output" ? outputList
+                : controlCenter.lifted === "battery" ? batteryList : null
+            onDismissed: controlCenter.expanded = ""
+            onClosed: controlCenter.lifted = ""
+        }
+    }
+
+    // the expansion's rows nest in the card's resolved corners.
+    readonly property var rowOuter: Object.assign({ topLeft: 32, topRight: 32, bottomRight: 32, bottomLeft: 32, border: 0 }, expansion.metrics ?? {}, { padding: tileInset })
+    // where a lifted slot sits and what it draws.
+    function slotOf(key) {
+        switch (key) {
+            case "connectivity": return { rect: grid.connectivity, item: connectivityCard, radius: 32 }
+            case "output": return { rect: grid.output, item: outputCard, radius: 44 }
+            case "battery": return { rect: grid.battery, item: battery, radius: 44 }
+            default: return null
+        }
+    }
+
+    // ── expansion contents: a header that closes it (the same disclosure,
+    // turned open), then the list. laid out once at the card's open width.
+    Component {
+        id: connectivityList
+        ColumnLayout {
+            spacing: 0
+            Controls.Accordion {
+                Layout.fillWidth: true
+                Layout.leftMargin: controlCenter.tileInset
+                Layout.rightMargin: controlCenter.tileInset
+                ink: expansion.ink
+                outer: controlCenter.rowOuter
+                stacked: true
+                rowHeight: 76
+                title: controlCenter.wifiTitle
+                detail: connectivityDetail.detail
+                expanded: true
+                onToggled: controlCenter.expanded = ""
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: controlCenter.tileInset
+                Layout.rightMargin: controlCenter.tileInset
+                Layout.bottomMargin: Design.Theme.t.space2
+                spacing: 0
+                    Primitives.T {
+                        ink: expansion.ink
+                        text: "networks"
+                        size: "footnote"
+                        tone: "muted"
+                        visible: controlCenter.wifiOn
+                        Layout.preferredHeight: 28
+                        verticalAlignment: Text.AlignBottom
+                    }
+
+                    // at most six networks: the strongest, already sorted.
+                    Repeater {
+                        model: controlCenter.wifiShown
+
+                        Controls.MenuItem {
+                            ink: expansion.ink
+                            outer: controlCenter.rowOuter
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: 44
+                            label: controlCenter.wifiPending !== null && controlCenter.wifiPending.input === modelData.id ? "connecting…" : modelData.name
+                            detail: controlCenter.wifiRowDetail(modelData)
+                            // wifi's bars light up with the signal, like the macOS menu.
+                            symbol: "wifi"
+                            symbolValue: modelData.signal / 100
+                            checked: controlCenter.wifi !== null && controlCenter.wifi.current === modelData.id
+                            onSelected: controlCenter.wifiInvoke(modelData.id, "connect", modelData.id)
+                        }
+                    }
+
+                    Primitives.T {
+                        ink: expansion.ink
+                        visible: controlCenter.wifiOn && controlCenter.wifiNetworks.length === 0
+                        text: "searching…"
+                        tone: "muted"
+                        size: "footnote"
+                        Layout.preferredHeight: 44
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    RowLayout {
+                        visible: bluetooth.bluetoothOn
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 44
+
+                        Primitives.T {
+                            ink: expansion.ink
+                            text: "devices"
+                            size: "footnote"
+                            tone: "muted"
+                            Layout.fillWidth: true
+                        }
+
+                        Controls.Button {
+                            ink: expansion.ink
+                            size: "sm"
+                            variant: "ghost"
+                            active: bluetooth.scanning
+                            text: bluetooth.scanning ? "stop" : "scan"
+                            Layout.preferredHeight: 44
+                            onClicked: bluetooth.toggleScan()
+                        }
+                    }
+
+                    Repeater {
+                        model: bluetooth.bluetoothOn ? bluetooth.devices : null
+
+                        Controls.MenuItem {
+                            ink: expansion.ink
+                            outer: controlCenter.rowOuter
+                            required property var model
+                            Layout.fillWidth: true
+                            implicitHeight: 44
+                            label: model.name
+                            detail: bluetooth.connectedDevice === model.mac ? "connected" : "paired"
+                            checked: bluetooth.connectedDevice === model.mac
+                            onSelected: bluetooth.toggleDevice(model.mac)
+                        }
+                    }
+            }
+        }
+    }
+
+    Component {
+        id: outputList
+        ColumnLayout {
+            spacing: 0
+            Controls.Accordion {
+                Layout.fillWidth: true
+                Layout.leftMargin: controlCenter.tileInset
+                Layout.rightMargin: controlCenter.tileInset
+                ink: expansion.ink
+                outer: controlCenter.rowOuter
+                stacked: true
+                rowHeight: 88
+                symbol: "airplay.audio"
+                title: "output"
+                detail: outputDetail.detail
+                expanded: true
+                onToggled: controlCenter.expanded = ""
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: controlCenter.tileInset
+                Layout.rightMargin: controlCenter.tileInset
+                Layout.bottomMargin: Design.Theme.t.space2
+                spacing: 0
+                    Repeater {
+                        model: Pipewire.nodes
+
+                        Controls.MenuItem {
+                            ink: expansion.ink
+                            outer: controlCenter.rowOuter
+                            required property PwNode modelData
+                            visible: modelData.isSink && modelData.audio && !modelData.isStream
+                            Layout.fillWidth: true
+                            implicitHeight: visible ? 44 : 0
+                            label: modelData.nickname || modelData.description || modelData.name || "unknown"
+                            checked: modelData === Pipewire.defaultAudioSink
+                            onSelected: Pipewire.preferredDefaultAudioSink = modelData
+                        }
+                    }
+            }
+        }
+    }
+
+    Component {
+        id: batteryList
+        ColumnLayout {
+            spacing: 0
+            Controls.Accordion {
+                Layout.fillWidth: true
+                Layout.leftMargin: Design.Theme.t.cardPadding
+                Layout.rightMargin: Design.Theme.t.cardPadding
+                ink: expansion.ink
+                outer: controlCenter.rowOuter
+                stacked: true
+                rowHeight: 88
+                symbol: battery.batterySymbol(battery.batteryPercent, battery.batteryStatus)
+                title: battery.batteryPercent + "%"
+                detail: battery.profileLabel(battery.currentPowerProfile) + (battery.batteryStatus === "charging" ? " · charging" : "")
+                expanded: true
+                onToggled: controlCenter.expanded = ""
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: Design.Theme.t.cardPadding
+                Layout.rightMargin: Design.Theme.t.cardPadding
+                Layout.bottomMargin: Design.Theme.t.space2
+                spacing: 0
+                // status and draw: the pill only has room for the mode.
+                Primitives.T {
+                    ink: expansion.ink
+                    text: battery.batteryStatus + (battery.powerDraw > 0 ? " · " + battery.powerDraw.toFixed(1) + " W" : "")
+                    size: "footnote"
+                    tone: "muted"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 28
+                    verticalAlignment: Text.AlignVCenter
+                }
+                Repeater {
+                    model: battery.profiles
+                    Controls.MenuItem {
+                        ink: expansion.ink
+                        outer: controlCenter.rowOuter
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: 44
+                        label: battery.profileLabel(modelData.id)
+                        symbol: modelData.symbol
+                        checked: battery.currentPowerProfile === modelData.id
+                        onSelected: battery.setProfile(modelData.id)
                     }
                 }
             }
