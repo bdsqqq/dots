@@ -141,7 +141,7 @@ Item {
     // legacy `glass*` above are the solid card's aliases, not these.
     readonly property var liquidGlass: ({
         stainedVeil: 0.94,   // black over face and bevel for the `stained` tint
-        clearVeil: 0.22,     // the `clear` tint's faint grey: dims the backdrop so light ink reads (docs/refs/3, 6)
+        clearVeil: 0.38,     // the `clear` tint's faint grey: light ink reads over the painting and over white, the painting still shows (docs/refs/3, 6)
         clearLift: 0.03,     // lift toward white, scaled by 1 − veil
         insetLift: 0.10,     // the same for inset lenses (not drawn yet)
         bevelMax: 14,        // bevel width per shape: min(bevelMax, bevelShare × shortest side)

@@ -35,7 +35,7 @@ source pixels and mean RGB (0–255), not alpha. settings below are proposed fit
 
 ## material contract
 
-- one `tint` per `LiquidGlass` or [Frame](../primitives/Frame.qml:113), not per lobe: joined shapes share one continuous ramp. `stained` (default, black veil .94), `clear` (a faint grey veil, `clearVeil` .22), or `fade(from, to, startVeil, endVeil)`.
+- one `tint` per `LiquidGlass` or [Frame](../primitives/Frame.qml:113), not per lobe: joined shapes share one continuous ramp. `stained` (default, black veil .94), `clear` (a faint grey veil, `clearVeil` .38), or `fade(from, to, startVeil, endVeil)`.
 - endpoints are fractions of visible bounds excluding [bar overscan](../Bar.qml:56) and spill. project the **undisplaced** pixel onto the segment, clamp t to 0–1 and mix veils by t^2.5 for the late opening in 1. default .99 → 0; coincident endpoints use the start value.
 - keep [Snell and depth/slope correction](../primitives/shaders/liquidglass.frag:145). start bevel width w = min(14 logical px, 16% of shortest side), thickness 3w, IOR 1.5, refraction 2, inversion allowed. target peak travel ≈.58 of a small pill's height. no frost, saturation adjustment or centre displacement.
 - combine refraction, Fresnel, contact and glare **before** the veil; clamp RGB, lift toward white by .03 for clear glass, then multiply by (1 − veil). remove [rimVeil and the late raw-colour mixes](../primitives/shaders/liquidglass.frag:182). keep centre samples free of edge lighting. null source: opaque black interior, no lift.
