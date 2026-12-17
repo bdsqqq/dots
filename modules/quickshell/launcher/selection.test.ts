@@ -40,9 +40,9 @@ test("reopening and stepping in or out start at the first row, revealed", () => 
 });
 
 test("keyboard navigation clamps to the rows and reveals", () => {
-  assert.deepEqual(settle(base({ change: "navigate", index: 29, selectionInView: false })), { index: 29, replace: false, scroll: "reveal", defer: false });
-  assert.equal(settle(base({ change: "navigate", index: 40 })).index, 39);
-  assert.equal(settle(base({ change: "navigate", index: -1 })).index, 0);
+  assert.deepEqual(settle(base({ change: "navigate", index: 28, delta: 1, selectionInView: false })), { index: 29, replace: false, scroll: "reveal", defer: false });
+  assert.equal(settle(base({ change: "navigate", index: 39, delta: 1 })).index, 39);
+  assert.equal(settle(base({ change: "navigate", index: 0, delta: -1 })).index, 0);
 });
 
 test("a passive refresh with identical rows keeps the model and the scroll", () => {
@@ -105,4 +105,14 @@ test("the qml library carries settle and providersFor", () => {
   const s = base({ next: rows(40).filter((_, i) => i !== 0) });
   assert.deepEqual(JSON.stringify(ctx.settle!(s)), JSON.stringify(settle(s)));
   assert.deepEqual([...ctx.providersFor!({ kind: "command", commandId: "output-device" }, commands)], ["audio-sinks"]);
+});
+
+test("navigating during a pending refresh steps from the selected row in the new rows", () => {
+  const shown = rows(40);
+  // a row lands above the selection (r28) while the list was moving.
+  const next = [...shown.slice(0, 10), row("new"), ...shown.slice(10)];
+  const down = settle({ change: "navigate", shown, next, index: 28, delta: 1, selectionInView: true, moving: false });
+  assert.equal(next[down.index]!.key, "r29", "one row past r28, not r28 again");
+  const up = settle({ change: "navigate", shown, next, index: 28, delta: -1, selectionInView: true, moving: false });
+  assert.equal(next[up.index]!.key, "r27");
 });

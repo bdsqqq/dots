@@ -21,8 +21,10 @@ export type Settle = {
   readonly shown: readonly Result[];
   /** the rows just computed. */
   readonly next: readonly Result[];
-  /** the selection, already moved for "navigate". */
+  /** the selection, an index into `shown`. */
   readonly index: number;
+  /** "navigate" only: rows to move the selection by, applied in `next`. */
+  readonly delta?: number;
   /** the selected row was wholly in the sharp area before this change. */
   readonly selectionInView: boolean;
   /** a flick or drag is in progress. */
@@ -55,8 +57,14 @@ export function settle(s: Settle): Settled {
     case "reopen":
     case "step":
       return { index: 0, replace, scroll: "reveal", defer: false };
-    case "navigate":
-      return { index: clampIndex(s.index, s.next.length), replace, scroll: "reveal", defer: false };
+    case "navigate": {
+      // a pending refresh may have moved the selected row: find it in the new
+      // rows first, then step from there.
+      const key = s.shown[s.index]?.key;
+      const at = key === undefined ? -1 : s.next.findIndex((row) => row.key === key);
+      const from = at >= 0 ? at : clampIndex(s.index, s.next.length);
+      return { index: clampIndex(from + (s.delta ?? 0), s.next.length), replace, scroll: "reveal", defer: false };
+    }
     case "refresh": {
       if (!replace) return { index: clampIndex(s.index, s.next.length), replace, scroll: "keep", defer: false };
       if (s.moving) return { index: s.index, replace: false, scroll: "keep", defer: true };

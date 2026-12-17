@@ -108,7 +108,7 @@ PanelWindow {
 
     // brings `shown`, the selection and the scroll in line with `rows`.
     // change: a selection.ts Change, or "" to tell step/query/refresh apart.
-    function settle(change, index): void {
+    function settle(change, delta): void {
         const now = { query: query, scope: JSON.stringify(trail.map(function(step) { return step.scope })) }
         if (change === "")
             change = now.scope !== settledFor.scope ? "step" : now.query !== settledFor.query ? "query" : "refresh"
@@ -116,7 +116,8 @@ PanelWindow {
             change: change,
             shown: shown,
             next: rows,
-            index: index === undefined ? currentIndex : index,
+            index: currentIndex,
+            delta: delta === undefined ? 0 : delta,
             selectionInView: list.selectionInView(),
             moving: list.moving || list.dragging
         })
@@ -134,13 +135,15 @@ PanelWindow {
             list.currentIndex = Qt.binding(function() { return root.currentIndex })
         }
         currentIndex = plan.index
+        // a replaced model resets the viewport; put it back first, so a reveal
+        // only moves as far as the selection needs (none if it's already sharp).
+        if (plan.replace) list.restoreY(keptY)
         if (plan.scroll === "reveal") list.revealCurrent()
-        else if (plan.replace) list.restoreY(keptY)
     }
 
     function navigate(delta): void {
         if (shown.length === 0) return
-        settle("navigate", currentIndex + delta)
+        settle("navigate", delta)
     }
 
     function reset(): void {
