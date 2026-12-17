@@ -139,6 +139,12 @@ Item {
     // primitives/shaders/liquidglass.frag; lengths in logical px. the rim is
     // drawn inside the outline and takes no layout space.
     // legacy `glass*` above are the solid card's aliases, not these.
+    // glass refracts the live output (primitives/GlassBackdrop.qml). needs
+    // niri's hide-from-capture layer rule (../niri/home.nix, niri after
+    // 689c1e91); without it the glass captures itself and repaints forever.
+    // false: one frozen frame per showing, the bar on the wallpaper.
+    readonly property bool liveBackdrop: true
+
     readonly property var liquidGlass: ({
         stainedVeil: 0.94,   // black over face and bevel for the `stained` tint
         clearVeil: 0.38,     // the `clear` tint's faint grey: light ink reads over the painting and over white, the painting still shows (docs/refs/3, 6)

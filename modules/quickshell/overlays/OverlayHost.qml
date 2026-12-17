@@ -49,9 +49,9 @@ PanelWindow {
         item: osdLoader.visible && osdLoader.item ? osdLoader.item : emptyMask
     }
 
-    // one frame of the output, taken each time the host maps; the osd stays
-    // hidden until it lands, or GlassBackdrop's deadline passes and it shows
-    // the black face alone.
+    // the output, captured live while the host is mapped; the osd stays
+    // hidden until the first frame lands, or GlassBackdrop's deadline passes
+    // and it shows the black face until one does.
     // the host covers the whole output, so its origin is the output's.
     Primitives.GlassBackdrop {
         id: backdrop

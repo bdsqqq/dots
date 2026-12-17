@@ -1,5 +1,5 @@
 // LiquidGlass.qml
-// paints glass: shaders/liquidglass.frag over a frozen backdrop. the caller
+// paints glass: shaders/liquidglass.frag over a captured backdrop. the caller
 // sizes it to the glass grown by spec.spill on every side (room for the
 // shadow). one frame by default; a stack of up to five shapes draws in one
 // pass, as separate outlines unless `merge` > 0 joins those within merge / 2

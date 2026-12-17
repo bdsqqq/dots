@@ -1,28 +1,43 @@
 // GlassBackdrop.qml
-// what a window's glass refracts: one frozen frame of its output, captured
-// each time the window maps and dropped when it unmaps, or a wallpaper image.
-// one per window; pass `texture` to every glass painter in it (Frame's or
-// LiquidGlass's `backdrop`), never capture per frame or per delegate.
+// what a window's glass refracts: its output, captured live while the window
+// is mapped, or a wallpaper image. one per window; pass `texture` to every
+// glass painter in it (Frame's or LiquidGlass's `backdrop`), never capture
+// per delegate.
 //
-// screencopy only runs while the window is mapped and includes the window
-// itself, so the window maps with its glass hidden (opacity 0, empty input
-// region), this captures, and the window reveals once `revealed` turns true:
-// on the first frame, or after 250ms with `texture` null (the opaque black
-// face). a frame landing after that would photograph the revealed glass, so
-// a timed-out showing stays black until it unmaps. see ../docs/DESIGN.md.
+// live (the default, design/Tokens.qml liveBackdrop): niri hides the glass layers from screen capture
+// (../../niri/home.nix, `block-out-from "screen-capture" kind="hide"`), so the
+// capture is the desktop behind the glass and follows it as it changes. the
+// view asks for the next frame on each paint; niri sends one only when the
+// output takes damage outside the hidden layers, so a still desktop is idle
+// and the glass's own repaints don't feed back.
+//
+// screencopy only runs while the window is mapped, so the window maps with
+// its glass hidden (opacity 0, empty input region) and reveals once
+// `revealed` turns true: on the first frame, or after 250ms with `texture`
+// null (the opaque black face) until a frame lands. see ../docs/DESIGN.md.
+//
+// `liveBackdrop: false` is the kill switch, and what niri without the hide
+// rule needs (it would feed the glass back into itself): one frozen frame per
+// showing. the glass itself is in that capture, so a frame landing after the
+// 250ms deadline would photograph the revealed glass; a timed-out showing
+// stays black until it unmaps.
 //
 // place it as a direct child of the window's content item: `texture` covers
 // the whole output in window coordinates, offset by -outputOrigin, so glass
-// maps its own position onto the snapshot without stretching.
+// maps its own position onto the capture without stretching.
 //
 // @prop screen - the window's output
 // @prop mapped - the window's visibility; the capture source follows it, never
 //   toggled while mapped (cycling it crashed quickshell; ../docs/RESEARCH.md)
 // @prop outputOrigin - the window's top-left on that output, logical px
-// @prop wallpaper - an image url to use instead of a capture: no screencopy,
-//   revealed as soon as mapped, black until (or unless) the image loads.
-//   cropped like swaybg's `-m fill` (glass.ts fillCrop), so it lines up with
-//   the wallpaper swaybg draws on this output
+// @prop live - capture continuously instead of once per showing. set once,
+//   never while mapped
+// @prop wallpaper - an image url: with `live`, the fallback when no capture
+//   lands by the deadline (no screencopy, e.g. an unsupported compositor);
+//   without it, used instead of a capture (revealed as soon as mapped, black
+//   until or unless the image loads). cropped like swaybg's `-m fill`
+//   (glass.ts fillCrop), so it lines up with the wallpaper swaybg draws on
+//   this output. capture-only windows leave it empty
 // @prop texture - read-only texture provider, or null for the black face
 // @prop ready, timedOut, revealed - read-only; reveal the glass on `revealed`
 
@@ -31,6 +46,7 @@ import QtQuick.Window
 import Quickshell
 import Quickshell.Wayland
 import "FrameLogic.js" as Logic
+import "../design" as Design
 
 Item {
     id: root
@@ -38,17 +54,23 @@ Item {
     required property var screen
     required property bool mapped
     property point outputOrigin: Qt.point(0, 0)
+    property bool live: Design.Theme.t.liveBackdrop
     property url wallpaper: ""
 
-    readonly property bool snapshot: wallpaper.toString().length === 0
+    readonly property bool hasWallpaper: wallpaper.toString().length > 0
+    // capture at all: always when live, else only without a wallpaper.
+    readonly property bool capturing: live || !hasWallpaper
+    // the image stands in: no capture, or a live one that missed its deadline.
+    readonly property bool showWallpaper: hasWallpaper && (!capturing || (timedOut && !capture.hasContent))
     // the window's fractional scale; follows it when the output's scale changes.
     readonly property real pixelRatio: QsWindow.window ? QsWindow.window.devicePixelRatio : 1
-    readonly property bool ready: snapshot ? capture.hasContent : image.status === Image.Ready
+    readonly property bool ready: showWallpaper ? image.status === Image.Ready : capture.hasContent
     readonly property bool timedOut: latch.timedOut
-    readonly property bool revealed: mapped && (!snapshot || ready || timedOut)
-    readonly property Item texture: ready && !timedOut ? provider : null
+    readonly property bool revealed: mapped && (!capturing || ready || timedOut)
+    // frozen mode: a late frame shows the glass itself, so stay black.
+    readonly property Item texture: ready && (live || showWallpaper || !timedOut) ? provider : null
     // the wallpaper's part on this output, in image px.
-    readonly property var crop: ready && !snapshot
+    readonly property var crop: ready && showWallpaper
         ? Logic.fillCrop({ width: width, height: height }, { width: image.implicitWidth, height: image.implicitHeight })
         : null
 
@@ -61,7 +83,7 @@ Item {
         id: latch
         // latched for this showing; reset on unmap.
         property bool timedOut: false
-        running: root.snapshot && root.mapped && !root.ready && !timedOut
+        running: root.capturing && root.mapped && !capture.hasContent && !timedOut
         interval: 250
         onTriggered: timedOut = true
     }
@@ -69,11 +91,11 @@ Item {
     ScreencopyView {
         id: capture
         anchors.fill: parent
-        captureSource: root.snapshot && root.mapped ? root.screen : null
-        live: false
+        captureSource: root.capturing && root.mapped ? root.screen : null
+        live: root.live
     }
 
-    // at its own size; the provider crops it.
+    // at its own size; the provider crops it. not loaded for capture-only windows.
     Image {
         id: image
         source: root.wallpaper
@@ -90,13 +112,13 @@ Item {
         width: root.width
         height: root.height
         visible: false
-        sourceItem: root.snapshot ? capture : image
+        sourceItem: root.showWallpaper ? image : capture
         hideSource: true
         sourceRect: root.crop ? Qt.rect(root.crop.x, root.crop.y, root.crop.width, root.crop.height) : Qt.rect(0, 0, 0, 0)
         // a wallpaper texture at the output's physical px: left at 0, Qt sizes
         // it as the crop (image px) × the device scale, ~4× the memory. the
         // window's ratio is the fractional scale (1.5); Screen's is Qt's
         // integer output scale (2).
-        textureSize: root.snapshot ? capture.sourceSize : Qt.size(Math.round(root.width * root.pixelRatio), Math.round(root.height * root.pixelRatio))
+        textureSize: !root.showWallpaper ? capture.sourceSize : Qt.size(Math.round(root.width * root.pixelRatio), Math.round(root.height * root.pixelRatio))
     }
 }

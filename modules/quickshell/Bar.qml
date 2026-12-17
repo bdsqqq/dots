@@ -46,10 +46,11 @@ PanelWindow {
         if (niriState) niriState.setScreenSize(screen.width, screen.height)
     }
 
-    // liquid glass over swaybg's wallpaper, not a capture: the bar stays
-    // mapped, and a capture would freeze whatever was on screen at login.
-    // windows don't show through it. black until, or unless, the image loads.
-    // keep the path in step with ../niri/home.nix (swaybg -m fill).
+    // liquid glass over the live output (niri hides the bar from capture),
+    // so windows passing under it show through. the wallpaper stands in when
+    // no capture lands, and always with liveBackdrop off (a frozen capture of
+    // an always-mapped bar would keep whatever was on screen at login). keep
+    // the path in step with ../niri/home.nix (swaybg -m fill).
     Primitives.GlassBackdrop {
         id: wallpaper
         screen: bar.screen
@@ -64,7 +65,7 @@ PanelWindow {
     // the top edge and both flush ends, the same #000 as ScreenCorners,
     // opening by t^2.5 over one bar height from each, the smaller t winning.
     // the clear end is clearVeil's faint grey, like all clear glass: it keeps
-    // a visible bottom edge over the wallpaper (docs/refs/4).
+    // a visible bottom edge over whatever is behind (docs/refs/4).
     Primitives.LiquidGlass {
         readonly property real spill: Design.Theme.t.liquidGlass.spill
         // the shape, minus spill: overscan above, then the visible strip.

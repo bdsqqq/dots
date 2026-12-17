@@ -87,7 +87,13 @@ tokens. paths below are on that branch, or in the package's `src/output.css`
   [docs](https://quickshell.org/docs/v0.3.0/types/Quickshell.Wayland/ScreencopyView)
 - **it includes the shell's own layers**: live capture under a panel feeds the
   panel back into itself. niri 26.04 can block a layer out of capture (black),
-  not hide it.
+  not hide it. niri main since
+  [689c1e91](https://github.com/niri-wm/niri/pull/4800) (2026-11-13) can:
+  `block-out-from "screen-capture" kind="hide"` skips the layer for
+  wlr-screencopy, ext-image-copy-capture and niri's screenshots, which is what
+  live glass now relies on. quickshell prefers ext-image-copy-capture and, with
+  `live`, asks for a frame on each paint; niri answers only on damage outside
+  the hidden layers.
 - **it only captures while its window is mapped**: with the window hidden,
   `captureFrame()` does nothing; the first frame lands ~25-45ms after mapping.
   unmapping drops the content (`hasContent` false). so: map transparent, wait
