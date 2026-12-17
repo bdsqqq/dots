@@ -6,7 +6,8 @@
 #
 # contract: if a QML file calls a binary via Process, add it here.
 #
-# quickshell-screencopy-output.patch applies everywhere; hosts can add more
+# quickshell-screencopy-output.patch, quickshell-icc-buffer-constraints.patch
+# and quickshell-screencopy-frame-interval.patch apply everywhere; hosts can add more
 # through inputs.quickshellPatches (modules/headless-desktop does).
 inputs: final: prev: {
   quickshellWrapped = let
@@ -14,7 +15,11 @@ inputs: final: prev: {
       inputs.quickshell.packages.${final.stdenv.hostPlatform.system}.default;
     unwrapped = upstream.unwrapped.overrideAttrs (old: {
       patches = (old.patches or [ ])
-        ++ [ ./quickshell-screencopy-output.patch ]
+        ++ [
+          ./quickshell-screencopy-output.patch
+          ./quickshell-icc-buffer-constraints.patch
+          ./quickshell-screencopy-frame-interval.patch
+        ]
         ++ (inputs.quickshellPatches or [ ]);
     });
     # the upstream wrapper copies its unwrapped build; point it at ours.

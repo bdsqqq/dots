@@ -15,8 +15,8 @@
 // its own fresh capture.
 //
 // the window maps with its first notification and unmaps after the last one
-// has left; a snapshot is taken on each map (primitives/GlassBackdrop.qml),
-// so a burst shares one frozen frame and the stack can change height over it.
+// has left; the backdrop is captured live while mapped
+// (primitives/GlassBackdrop.qml), so the stack can change height over it.
 //
 // the window keeps clear of exclusive zones (the bar while it reserves, and
 // any other top panel that displaces it), so it starts at the bar's actual

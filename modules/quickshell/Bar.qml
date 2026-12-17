@@ -15,7 +15,8 @@ PanelWindow {
     property bool hyprlandAvailable: typeof Hyprland !== "undefined"
     property bool isHyprland: hyprlandAvailable && Hyprland.workspaces.count > 0
     property var niriState: null
-    property bool isFullscreen: niriState ? niriState.isFullscreen : false
+    // a fullscreen window on this bar's output, not just the focused one.
+    property bool isFullscreen: niriState ? niriState.fullscreenOn(screen) : false
     property bool controlCenterOpen: false
     property bool barVisible: false
     // a panel hanging from the bar's bottom right (the notification stack):
@@ -43,18 +44,18 @@ PanelWindow {
 
     exclusiveZone: barVisible && !isFullscreen ? barHeight : 0
 
-    Component.onCompleted: {
-        if (niriState) niriState.setScreenSize(screen.width, screen.height)
-    }
-
-    // liquid glass over swaybg's wallpaper, not a capture: the bar stays
-    // mapped, and a capture would freeze whatever was on screen at login.
-    // windows don't show through it. black until, or unless, the image loads.
-    // keep the path in step with ../niri/home.nix (swaybg -m fill).
+    // liquid glass over the live output (niri hides the bar from capture),
+    // so windows passing under it show through. the wallpaper stands in when
+    // no capture lands, and always with liveBackdrop off (a frozen capture of
+    // an always-mapped bar would keep whatever was on screen at login). keep
+    // the path in step with ../niri/home.nix (swaybg -m fill).
     Primitives.GlassBackdrop {
         id: wallpaper
         screen: bar.screen
         mapped: bar.visible
+        // over a fullscreen game the bar keeps its last frame rather than
+        // capturing each game frame.
+        active: !bar.isFullscreen
         wallpaper: "file:///etc/wallpaper.jpg"
     }
 
@@ -65,7 +66,7 @@ PanelWindow {
     // the top edge and both flush ends, the same #000 as ScreenCorners,
     // opening by t^2.5 over one bar height from each, the smaller t winning.
     // the clear end is clearVeil's faint grey, like all clear glass: it keeps
-    // a visible bottom edge over the wallpaper (docs/refs/4).
+    // a visible bottom edge over whatever is behind (docs/refs/4).
     Primitives.LiquidGlass {
         readonly property real spill: Design.Theme.t.liquidGlass.spill
         // the shape, minus spill: overscan above, then the visible strip.

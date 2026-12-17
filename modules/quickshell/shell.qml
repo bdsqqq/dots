@@ -374,7 +374,7 @@ ShellRoot {
             reserve: root.osdReserveOn(modelData)
             // the bar reserves its zone, which the stack already keeps below;
             // over fullscreen it floats, so hang from its height instead.
-            topInset: root.barVisible && root.niriState.isFullscreen ? Design.Theme.t.barHeight : 0
+            topInset: root.barVisible && root.niriState.fullscreenOn(modelData) ? Design.Theme.t.barHeight : 0
             function publishSpan(span) {
                 const next = Object.assign({}, root.hangingSpans)
                 if (span > 0) next[modelData.name] = span

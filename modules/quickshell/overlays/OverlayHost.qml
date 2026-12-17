@@ -54,14 +54,16 @@ PanelWindow {
         item: osdLoader.visible && osdLoader.item && !root.closing ? osdLoader.item : emptyMask
     }
 
-    // one frame of the output, taken each time the host maps; the osd stays
-    // hidden until it lands, or GlassBackdrop's deadline passes and it shows
-    // the black face alone.
+    // the output, captured live while the host is mapped; the osd stays
+    // hidden until the first frame lands, or GlassBackdrop's deadline passes
+    // and it shows the black face until one does.
     // the host covers the whole output, so its origin is the output's.
     Primitives.GlassBackdrop {
         id: backdrop
         screen: root.screen
         mapped: root.visible
+        // no captures while the osd is faded out.
+        active: motion.progress > 0
     }
 
     Binding {
@@ -90,8 +92,10 @@ PanelWindow {
     function materialize(): void {
         if (!backdrop.revealed || !osdLoader.item || closing) return
         motion.shown = true
-        // timedOut, not texture: texture's binding can lag revealed by a beat.
-        if (backdrop.timedOut) motion.snap(1)
+        // timed out and still black: no ramp. a live frame that landed late
+        // restores the texture without clearing timedOut, and then a retrigger
+        // mid-dismiss reverses the spring like any other showing.
+        if (backdrop.timedOut && !backdrop.texture) motion.snap(1)
     }
 
     Connections {

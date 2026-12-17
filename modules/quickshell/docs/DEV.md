@@ -23,7 +23,7 @@ quickshell reloads QML on change. this overwrites htz-lab's copy; commit there f
 export XDG_RUNTIME_DIR=/run/user/1000
 eval "$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|NIRI_SOCKET)=' | sed 's/^/export /')"
 qs ipc call launcher open        # also: volume showOsd, control-center open, bar toggle
-grim /tmp/shot.png               # whole output, 1920x1200
+grim /tmp/shot.png               # whole output, 1920x1200, minus live glass (below)
 systemctl --user restart quickshell          # full restart
 journalctl --user -u quickshell -f           # qml warnings
 systemctl --user restart niri-headless       # restarts niri and quickshell
@@ -35,3 +35,30 @@ background; `swaybg -i <png> -m fill &` puts any image there. kill it by PID.
 copy a screenshot to the mac: `scp htz-lab:/tmp/shot.png .`
 
 no pipewire, so the volume OSD shows without a sink.
+
+## screenshots of live glass
+
+with the hide rule (../../niri/home.nix) niri drops the glass layers from every
+screen capture, its own screenshots and grim included, so a capture taken
+inside the niri that runs the shell shows the desktop without bar, launcher,
+OSD or notifications. photograph that niri from outside: on htz-lab, `grim`
+against weston (`WAYLAND_DISPLAY=wayland-headless`,
+[hostSocket](../../headless-desktop/default.nix:15)); for niri nested as a winit window, the parent niri's window
+screenshot:
+
+```sh
+id=$(niri msg --json windows | jq '.[] | select(.title == "niri") | .id')
+niri msg action screenshot-window --id "$id" --path /tmp/shot.png
+```
+
+## nested niri on lgo-z2e
+
+a scratch niri as a winit window inside the running session, with a scratch
+shell in it; never the live shell. build the branch's niri as the normal user
+(`nix build .#nixosConfigurations.lgo-z2e.config.programs.niri.package`),
+then `niri -c <test.kdl>` and point quickshell at its socket
+(`niri.wayland-N.<pid>.sock` in `$XDG_RUNTIME_DIR`: set `WAYLAND_DISPLAY` and
+`NIRI_SOCKET`). `qs ipc -p <checkout> call bar toggle` reaches the scratch
+shell (`show` collides with `qs ipc show`). kill each process by its pid.
+the glass logs its mode once at startup: `glass: live backdrop (...)` or
+`glass: frozen backdrop (<why>)` (../design/Compositor.qml).
