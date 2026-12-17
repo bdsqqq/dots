@@ -5,7 +5,8 @@
  * shapes closer than k/2 grow a neck and share one bevel and rim.
  *
  * shaders/liquidglass.frag mirrors `smoothMin` and `roundedBoxDistance`
- * (smin, sdRR); change them together. `packShapes` runs in qml: build.ts
+ * (smin, sdRR); change them together. `fillCrop` places the bar's wallpaper
+ * (GlassBackdrop.qml). `packShapes` and `fillCrop` run in qml: build.ts
  * bundles this file into FrameLogic.js, so keep to syntax qml's engine runs.
  */
 import type { FrameMetrics } from "./frame.ts";
@@ -197,4 +198,20 @@ export function rimAlpha(nx: number, ny: number, dIn: number, veil: number, rim:
   // nl^4: the straight top and left sides (nl = .71) get lit × .25, the quiet value.
   const a = Math.max(rim[2], Math.max(rim[0] * Math.pow(Math.max(nl, 0), 4), rim[1] * Math.pow(Math.max(ny, 0), 2)));
   return Math.min(Math.max(m * a * (1 - rim[3] * veil), 0), 1);
+}
+
+export type Size = { readonly width: number; readonly height: number };
+export type Box = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+
+/**
+ * the part of a wallpaper, in image px, that swaybg's `-m fill` shows on an
+ * output: scaled to cover it and centred, the overflow cropped. swaybg's
+ * background-image.c does this per buffer; the aspect ratio, and so the crop,
+ * is the same in logical and physical px.
+ */
+export function fillCrop(output: Size, image: Size): Box {
+  const scale = Math.max(output.width / image.width, output.height / image.height);
+  const width = output.width / scale;
+  const height = output.height / scale;
+  return { x: (image.width - width) / 2, y: (image.height - height) / 2, width: width, height: height };
 }
