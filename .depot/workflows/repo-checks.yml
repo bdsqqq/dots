@@ -42,11 +42,6 @@ jobs:
           fi
 
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-        with:
-          # the fonts flake input is the private bdsqqq/private-assets repo; nix
-          # only fetches it when evaluating something that uses the fonts.
-          extra-conf: |
-            access-tokens = github.com=${{ secrets.PRIVATE_ASSETS_TOKEN }}
 
       # every check, enumerated: a new check runs here without editing this file.
       - name: list x86_64-linux flake checks
