@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { bevelWidth, blendBevel, faceLuminance, finishGlass, inkFlip, maxShapes, pickInkTone, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, veilAt, type PackedShapes, type Quad } from "./glass.ts";
+import { bevelWidth, blendBevel, faceLuminance, finishGlass, inkFlip, maxShapes, pickInkTone, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, veilAt, type PackedShapes, type Quad } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -426,4 +426,27 @@ test("vibrant ink: white and black text tie at inkFlip, and clear glass picks th
   const grey = flat(200, 200, 200);
   assert.ok(faceLuminance(grey, 0, 0.03) > faceLuminance(grey, tintSpec.clearVeil, 0.03));
   assert.equal(faceLuminance([], 0.22, 0.03), 0, "no pixels: black, light ink");
+});
+
+test("placementKey changes when any ancestor of either end moves, or the item resizes", () => {
+  type Node = { x: number; y: number; width: number; height: number; parent: Node | null };
+  const node = (parent: Node | null, x = 0, y = 0): Node => ({ x, y, width: 10, height: 10, parent });
+  const root = node(null);
+  const loader = node(root, 500, 40);
+  const face = node(loader, 0, 0);
+  const backdrop = node(root, 0, 0);
+  const before = placementKey(face, backdrop);
+  assert.equal(placementKey(face, backdrop), before, "stable when nothing moves");
+  loader.y = 140; // the OSD loader drops by the bar's inset
+  assert.notEqual(placementKey(face, backdrop), before, "an ancestor moved");
+  const moved = placementKey(face, backdrop);
+  backdrop.x = -20;
+  assert.notEqual(placementKey(face, backdrop), moved, "the backdrop moved");
+  const shifted = placementKey(face, backdrop);
+  face.width = 12;
+  assert.notEqual(placementKey(face, backdrop), shifted, "the item resized");
+  face.parent = node(root, 0, 0);
+  assert.notEqual(placementKey(face, backdrop), placementKey(node(loader), backdrop), "reparented");
+  assert.equal(placementKey(null, backdrop), "");
+  assert.equal(placementKey(face, null), "");
 });

@@ -296,3 +296,23 @@ function faceLuminance(rgba, veil, lift) {
 function pickInkTone(y) {
   return y > inkFlip ? "dark" : "light";
 }
+
+/** the geometry a qml Item exposes; `parent` is null at the window's root. */
+
+/**
+ * a key for where `item` sits relative to `to`: its size and the position of
+ * every ancestor of both, up to their roots. qml doesn't track mapToItem, but
+ * it does track every property read during a binding, so a binding that calls
+ * this re-evaluates whenever any ancestor moves or is reparented (a loader
+ * re-anchored by a margin, say). LiquidGlass.origin and VibrantInk.footprint
+ * share it; VibrantInk also uses the key to drop superseded grabs.
+ */
+function placementKey(item, to) {
+  if (!item || !to) return "";
+  const chain = (start) => {
+    const parts = [];
+    for (let p = start; p; p = p.parent) parts.push(p.x + "," + p.y);
+    return parts.join(";");
+  };
+  return item.width + "x" + item.height + "|" + chain(item) + "|" + chain(to);
+}

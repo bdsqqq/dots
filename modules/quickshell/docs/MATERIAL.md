@@ -31,7 +31,7 @@ source pixels and mean RGB (0–255), not alpha. settings below are proposed fit
 | [volume OSD](../overlays/OsdVolume.qml:19) | clear floating pill, not attached to a screen edge |
 | search, back, buttons, switch tracks | clear inset lenses; keep focus, pressed, checked and disabled cues above the lens |
 
-keep [glassInk](../design/Tokens.qml:187) for dark regions. clear glass uses vibrant ink, as Apple does: the faint veil dims the backdrop, and [VibrantInk](../primitives/VibrantInk.qml) samples an 8×8 grab of the backdrop under the frame once per placement and flips `Frame.ink` to `glassInkDark` when its veiled luminance passes the white/black contrast tie ([pickInkTone](../primitives/glass.ts)). no keyline; check the weakest label on white. don't darken the bevel to fix text.
+keep [glassInk](../design/Tokens.qml:187) for dark regions. clear glass uses vibrant ink, as Apple does: the faint veil dims the backdrop, and [VibrantInk](../primitives/VibrantInk.qml) samples an 8×8 grab of the backdrop under the frame once per placement and flips `Frame.ink` to `glassInkDark` when its veiled luminance passes the white/black contrast tie ([pickInkTone](../primitives/glass.ts)). the content stays hidden until the first reading (`Frame.inkReady`, at most 150ms), so it never fades through the wrong ink; a parent moving re-samples (`placementKey`). it averages the whole face, so a label over a small bright patch on a dark face keeps light ink; per-region ink would sample sub-rects of the same grab and hand each child its own tone, without changing `Frame.ink`'s callers. no keyline; check the weakest label on white. don't darken the bevel to fix text.
 
 ## two draws for two outlines
 

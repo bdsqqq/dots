@@ -33,6 +33,8 @@
 //   when what's under it is bright (vibrant ink, VibrantInk.qml). pass it to
 //   labels, symbols and controls.
 // @prop inkTone - read-only "light" | "dark": the set `ink` resolved to
+// @prop inkReady - read-only; false while vibrant ink is still sampling (at
+//   most VibrantInk's deadline). a window revealing glass waits on it too.
 // @prop metrics - read-only {topLeft, topRight, bottomRight, bottomLeft,
 //   padding, border}; pass it as the next frame's `outer`.
 
@@ -76,6 +78,7 @@ Item {
     readonly property bool glass: material === "glass"
     readonly property bool vibrant: glass && tint === "clear" && backdrop !== null
     readonly property string inkTone: vibrant && vibrantInk.item ? vibrantInk.item.tone : "light"
+    readonly property bool inkReady: !vibrant || (vibrantInk.item !== null && vibrantInk.item.resolved)
     readonly property var ink: !glass ? Design.Theme.t.ink
         : inkTone === "dark" ? Design.Theme.t.glassInkDark : Design.Theme.t.glassInk
     readonly property real inset: padding + border

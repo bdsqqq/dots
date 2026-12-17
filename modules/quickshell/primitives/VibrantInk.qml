@@ -5,10 +5,16 @@
 // backdrop under `target` is grabbed once per placement, read back through a
 // Canvas and averaged (glass.ts faceLuminance / pickInkTone).
 //
+// `resolved` turns true with the first reading, or after `deadline` ms with
+// the light ink; hide the content until then (Frame.inkReady), so it shows in
+// its final colours instead of animating through the wrong ones.
+//
 // @prop target - the glass item whose footprint to sample
 // @prop backdrop - GlassBackdrop's texture, or null (reads as black: light ink)
 // @prop veil, lift - the face's veil and base lift (Tokens liquidGlass)
+// @prop deadline - ms to wait for the first reading
 // @prop tone - read-only "light" | "dark"
+// @prop resolved - read-only; true once `tone` is worth showing
 
 import QtQuick
 import "FrameLogic.js" as Logic
@@ -20,24 +26,37 @@ Item {
     property Item backdrop: null
     property real veil: 0
     property real lift: 0
+    property int deadline: 150
     readonly property string tone: probed
+    readonly property bool resolved: settled
     property string probed: "light"
+    property bool settled: false
 
     readonly property int grid: 8
-    // the footprint in backdrop coordinates; mapToItem isn't tracked, so
-    // name what moves it (as LiquidGlass.origin does).
+    // where the target sits on the backdrop; placementKey reads every
+    // ancestor's position, so a moved parent re-probes (glass.ts).
+    readonly property string placement: Logic.placementKey(target, backdrop)
     readonly property rect footprint: {
-        if (!backdrop || !target) return Qt.rect(0, 0, 0, 0)
-        void target.x; void target.y; void target.width; void target.height
-        void backdrop.x; void backdrop.y; void backdrop.width; void backdrop.height
+        if (!backdrop || !target || !placement) return Qt.rect(0, 0, 0, 0)
         const p = target.mapToItem(backdrop, 0, 0)
         return Qt.rect(p.x, p.y, target.width, target.height)
     }
+    // what a grab was taken for; a callback for anything else is stale.
+    readonly property string identity: placement + "|" + veil + "|" + lift
+    // a grab fails while the window isn't exposed; retry when it is.
+    readonly property bool exposed: Window.window !== null && Window.window.visible
 
     visible: false
-    onFootprintChanged: settle.restart()
-    onBackdropChanged: { if (!backdrop) probed = "light"; settle.restart() }
-    onVeilChanged: settle.restart()
+    onIdentityChanged: settle.restart()
+    // a new snapshot is a new showing: unresolved until it's read.
+    onBackdropChanged: {
+        if (!backdrop) probed = "light"
+        settled = false
+        timeout.restart()
+        settle.restart()
+    }
+    onExposedChanged: if (exposed) settle.restart()
+    Component.onCompleted: { settle.restart(); timeout.start() }
 
     // coalesce the layout's first few passes into one grab.
     Timer {
@@ -46,13 +65,28 @@ Item {
         onTriggered: root.probe()
     }
 
+    // retry a rejected grab while the window is up (a hidden one waits for
+    // exposedChanged).
+    Timer {
+        id: retry
+        interval: 50
+        onTriggered: root.probe()
+    }
+
+    Timer {
+        id: timeout
+        interval: root.deadline
+        onTriggered: root.settled = true
+    }
+
     function probe() {
         if (!backdrop || footprint.width < 1 || footprint.height < 1) return
-        sample.grabToImage(function(result) {
-            reader.pending = result.url
-            reader.loadImage(result.url)
-            if (reader.isImageLoaded(result.url)) reader.read()
+        const taken = identity
+        const ok = sample.grabToImage(function(result) {
+            if (taken !== root.identity || !root.backdrop) return
+            reader.take(result.url)
         }, Qt.size(grid, grid))
+        if (!ok && exposed) retry.restart()
     }
 
     ShaderEffectSource {
@@ -76,15 +110,26 @@ Item {
         height: root.grid
         renderStrategy: Canvas.Immediate
         onImageLoaded: read()
+        // the newest grab wins; an older one still loading is dropped.
+        function take(url) {
+            if (pending && pending !== url) unloadImage(pending)
+            pending = url
+            loadImage(url)
+            if (isImageLoaded(url)) read()
+        }
         function read() {
-            if (!pending) return
+            if (!pending || !isImageLoaded(pending)) return
             const ctx = getContext("2d")
             ctx.clearRect(0, 0, width, height)
             ctx.drawImage(pending, 0, 0, width, height)
             const data = ctx.getImageData(0, 0, width, height).data
             unloadImage(pending)
             pending = ""
+            // tone first: content takes its colours while still hidden, then
+            // resolved reveals it (Frame.inkReady).
             root.probed = Logic.pickInkTone(Logic.faceLuminance(data, root.veil, root.lift))
+            timeout.stop()
+            root.settled = true
         }
     }
 }

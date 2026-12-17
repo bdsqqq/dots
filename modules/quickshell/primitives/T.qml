@@ -54,7 +54,10 @@ Text {
         }
     }
 
+    // only animate what's on screen: a frame resolving its ink while hidden
+    // (Frame.inkReady) shows its final colours, not a fade through the others.
     Behavior on color {
+        enabled: root.visible
         ColorAnimation { duration: Design.Theme.t.durationFast }
     }
 }
