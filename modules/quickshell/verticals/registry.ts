@@ -3,11 +3,14 @@
  * Registry.qml calls with plain data. every caller (views, ipc, launcher)
  * goes through `invoke` here, so they share one parser and one set of checks.
  */
-import { adoptWith, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book } from "./vertical.ts";
+import { adoptWith, type Row, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book } from "./vertical.ts";
 import { driverLine, holdMs, needsCredentials, prune, radioGraceMs, rescanHoldMs, wifi, wifiMessage } from "./wifi.ts";
+import { bluetooth } from "./bluetooth.ts";
+import { sound } from "./sound.ts";
+import { display } from "./display.ts";
+import { battery, modeSymbol } from "./battery.ts";
 
-// other verticals join here.
-export const verticals = { wifi } satisfies Record<string, AnyVertical>;
+export const verticals = { wifi, bluetooth, sound, display, battery } satisfies Record<string, AnyVertical>;
 export type VerticalId = keyof typeof verticals;
 
 export function verticalIds(): string[] {
@@ -79,3 +82,152 @@ export function wifiPruneHolds(holds: Record<string, number>, now: number): Reco
 export const wifiHoldMs = holdMs;
 export const wifiRescanHoldMs = rescanHoldMs;
 export const wifiRadioGraceMs = radioGraceMs;
+
+/** what a view says about a refused or failed request of any vertical. */
+export function failText(id: string, op: string, reason: string, s: unknown): string {
+  if (id === "wifi") return wifiMessage(op, reason, !(typeof s === "object" && s !== null && (s as { hardware?: boolean }).hardware === false));
+  if (reason === "busy") return "busy";
+  if (reason === "stale") return "gone · refreshing";
+  if (reason === "disappeared") return "gone";
+  if (reason === "timeout") return "timed out · tap to retry";
+  if (reason === "denied") return "not allowed";
+  if (reason === "unavailable" || reason === "invalid") return "unavailable";
+  return "didn't apply · tap to retry";
+}
+
+const sameCall = (a: { op: unknown; input: unknown } | undefined, op: string, input: unknown): boolean =>
+  a !== undefined && a.op === op && JSON.stringify(a.input) === JSON.stringify(input);
+
+export type DetailRow = {
+  key: string;
+  kind: "status" | "choice" | "button" | "range";
+  label: string;
+  detail: string;
+  checked: boolean;
+  /** this row's request is in flight. */
+  busy: boolean;
+  /** an error (refusal or failure) shows instead of detail. */
+  error: boolean;
+  symbol: string;
+  value: number;
+  action: { op: string; input: unknown } | null;
+  range: { percent: number; min: number; max: number } | null;
+};
+export type DetailSection = { title: string; rows: DetailRow[] };
+export type Detail = {
+  id: string;
+  title: string;
+  /** "loading" | "unavailable" | "ready" */
+  status: string;
+  reason: string;
+  /** a refusal or failure not tied to a row still listed. */
+  note: string;
+  toggle: { on: boolean; busy: boolean; action: { op: string; input: unknown } } | null;
+  sections: DetailSection[];
+  /** "" | "empty": a ready list with nothing to show. */
+  empty: string;
+};
+
+/** a decoration views draw beside a row: wifi bars by signal, a mode glyph. */
+function rowSymbol(id: string, key: string, s: unknown): { symbol: string; value: number } {
+  if (id === "wifi") {
+    const n = (s as { networks: readonly { id: string; signal: number }[] }).networks.find((x) => x.id === key);
+    if (n) return { symbol: "wifi", value: n.signal / 100 };
+  }
+  if (id === "battery") {
+    const m = modeSymbol(key);
+    if (m) return { symbol: m, value: -1 };
+  }
+  return { symbol: "", value: -1 };
+}
+
+/**
+ * the plain view model a detail card renders: the vertical's detail sections,
+ * its toggle, and per-row pending / failure text. `note` is a fresh refusal
+ * from `invoke` the caller keeps ({ op, input, reason }), or null; `seen`
+ * is the id of a failure the view already dismissed.
+ */
+export function detailOf(book: Book, id: string, avail: Availability<unknown> | undefined, note: { op: string; input: unknown; reason: string } | null, seen: string): Detail {
+  const v = verticalOf(id);
+  const base: Detail = { id, title: v ? v.title : id, status: "loading", reason: "", note: "", toggle: null, sections: [], empty: "" };
+  if (!v || !avail) return Object.assign(base, { status: "unavailable", reason: "unknown" });
+  if (avail.status === "loading") return base;
+  if (avail.status === "unavailable") return Object.assign(base, { status: "unavailable", reason: avail.reason });
+  const s = avail.state;
+  const pending = pendingOf(book, id);
+  const f0 = failureOf(book, id);
+  const failed = f0 && f0.id !== seen ? f0 : undefined;
+  const errorFor = (op: string, input: unknown): string => {
+    if (note && note.op === op && JSON.stringify(note.input) === JSON.stringify(input)) return failText(id, op, note.reason, s);
+    if (failed && failed.op === op && JSON.stringify(failed.input) === JSON.stringify(input)) return failText(id, op, failed.reason ?? "driver", s);
+    return "";
+  };
+  let claimed = false;
+  const sections: DetailSection[] = [];
+  for (const sec of v.sections(s, "detail")) {
+    const rows: DetailRow[] = [];
+    for (const r of sec.rows as readonly Row<any>[]) {
+      const action = r.kind === "choice" || r.kind === "button" ? { op: String(r.action.op), input: r.action.input } : null;
+      const busy = action !== null && pending !== undefined && sameCall(action, pending.op, pending.input);
+      const err = action ? errorFor(action.op, action.input) : "";
+      if (err) claimed = true;
+      const deco = rowSymbol(id, r.key, s);
+      rows.push({
+        key: r.key,
+        kind: r.kind,
+        label: r.label,
+        detail: err || (busy ? "…" : (r.detail ?? (id === "wifi" && r.kind === "choice" && r.key !== "power" && needsCredentials((s as { networks: readonly { id: string; known: boolean; security: string }[] }).networks.find((n) => n.id === r.key) ?? { known: true, security: "" }) ? "password" : ""))),
+        checked: r.kind === "choice" ? r.checked : false,
+        busy,
+        error: err !== "",
+        symbol: deco.symbol,
+        value: deco.value,
+        action,
+        range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max } : null,
+      });
+    }
+    sections.push({ title: sec.title, rows });
+  }
+  // the toggle lives in the header: drop the section that only repeats it.
+  let toggle: Detail["toggle"] = null;
+  if (v.toggle) {
+    const t = v.toggle(s);
+    const c = t.change(!t.on) as { op: unknown; input: unknown };
+    const action = { op: String(c.op), input: c.input };
+    toggle = { on: t.on, busy: pending !== undefined && pending.op === action.op, action };
+    const err = errorFor(action.op, action.input);
+    if (err) { claimed = true; base.note = err; }
+    const first = sections[0];
+    if (first && first.rows.length === 1 && first.rows[0]!.key === "power") sections.shift();
+  }
+  if (!claimed) {
+    if (note) base.note = failText(id, note.op, note.reason, s);
+    else if (failed) base.note = failText(id, failed.op, failed.reason ?? "driver", s);
+  }
+  const listed = sections.some((x) => x.rows.length > 0);
+  // a radio switched off lists nothing on purpose; that isn't "empty".
+  const radioOff = toggle !== null && !toggle.on && toggle.action.op === "setEnabled";
+  return Object.assign(base, { status: "ready", toggle, sections: sections.filter((x) => x.rows.length > 0), empty: listed || radioOff ? "" : "empty" });
+}
+
+/** a range row's change, as a call: the view converts its 0..1 slider here. */
+export function rangeCall(id: string, key: string, avail: Availability<unknown> | undefined, fraction: number): { op: string; input: unknown } | null {
+  const v = verticalOf(id);
+  if (!v || !avail || avail.status !== "ready") return null;
+  for (const sec of v.sections(avail.state, "detail"))
+    for (const r of sec.rows as readonly Row<any>[])
+      if (r.key === key && r.kind === "range") {
+        const c = r.control.change(r.control.min + (r.control.max - r.control.min) * Math.max(0, Math.min(1, fraction))) as { op: unknown; input: unknown };
+        return { op: String(c.op), input: c.input };
+      }
+  return null;
+}
+
+/** a vertical's face (symbol, value, summary) for a member cell, or null while not ready. */
+export function faceOf(id: string, avail: Availability<unknown> | undefined): unknown {
+  const v = verticalOf(id);
+  if (!v || !avail || avail.status !== "ready") return null;
+  const f = v.face(avail.state);
+  const t = v.toggle ? v.toggle(avail.state) : null;
+  return { symbol: typeof f.symbol === "string" ? f.symbol : "", value: f.value ?? -1, summary: f.summary, on: t ? t.on : null };
+}
