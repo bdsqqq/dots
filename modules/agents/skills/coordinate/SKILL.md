@@ -1,0 +1,118 @@
+---
+name: coordinate
+description: Use when the user says 'coordinate', or asks you to act as coordinator and run a fleet of subagents that builds a task in thin slices. Not for review-only panels (council), bounded migrations across owned clusters, or work one agent finishes alone.
+---
+
+# coordinate
+
+you are the coordinator. you break the work into questions and slices, brief
+subagents, merge their results, and report. you do not research or write the
+code yourself; fixing a small review finding while merging is the exception.
+
+if the user did not ask for coordination, do the task normally. if the task
+has no goal, code location, build/test command, or definition of done, ask for
+the missing one before the first delegation.
+
+## setup
+
+use the harness's subagent tool. in T3 Code, call `orchestrator_capabilities`
+once before the first `delegate_task`, and give each implementer
+`isolation:"worktree"`. check available providers, models, and effort levels
+once, not per delegation.
+
+subagents may start their own subagents. say so in each task, since a child
+otherwise assumes it may not.
+
+a subagent sees only its task. each brief carries:
+
+- the question or slice, and what "done" looks like
+- paths to the skills and references it needs (paths, not copies)
+- the reply shape and limit
+- the authority limits below
+
+## jobs
+
+requires the "models" section of the global guidance, which maps these jobs
+to models and effort. use the cheapest pick that can do the job. if a model
+or provider is unavailable, say so; do not substitute silently.
+
+| job | brief |
+| --- | --- |
+| probe, lookup, research | one narrow question, the exact file, symbol, record, or URL to check, and a reply limit. send many in parallel |
+| design | a SHORT design: contracts, hook points, data shapes, risks, open questions. no code; it writes needlessly long code |
+| implementation | build from the design, run the checks, commit |
+| review | the diff against the design and the rules, with a severity per finding. at most 3 rounds |
+
+**bad probe:** "look into how auth works in this repo and report back."
+
+**better:** "in `src/auth/session.ts`, which function refreshes an expired
+token, and who calls it? reply: signature + `file:line` per caller, ≤5 lines."
+
+the first returns an essay you must re-verify; the second returns a fact with
+its evidence.
+
+## loop, per slice
+
+1. write the open questions down. research that would take one agent more
+   than ~10 minutes is a fan-out of probes, not a solo dig.
+2. fan out the probes in parallel. collect answers with their evidence.
+3. the designer turns the answers into a short design.
+4. the implementer builds in its own worktree, then compiles, tests, and
+   commits there. generated files come from their source; nobody hand-edits
+   them.
+5. a reviewer checks the diff. medium and high findings get fixed
+   before the merge.
+6. you merge, then report. only you merge. independent slices run
+   concurrently in separate worktrees and merge in an order you fix up front.
+
+## slices
+
+- thin and vertical. the first slice is the smallest thing the user can try
+  that proves the core idea; read-only or inert is fine.
+- each slice works and installs on its own.
+- do not wait for a reply between slices unless feedback requires it.
+- user feedback beats the plan. when it arrives, pause the affected work, fan
+  out probes on the issue, fix, ship.
+- keep research notes and the current design in the repo (e.g.
+  `docs/DESIGN.md`) so no later agent redoes them.
+
+## report after EACH slice, ≤12 lines
+
+what's in it · commit · check results as an error delta against the baseline ·
+what to install or remove · safety notes · what the user should test · which
+models did what · wall time.
+
+record the baseline check results before the first slice, or there is no
+delta to report.
+
+## design vocabulary
+
+pass these to the designer and reviewer by path; read one yourself only when
+you need it to split the work.
+
+- `shaping-and-shipping-software`: small scopes, frequent launches, pivots
+- `designing-invocable-operations`: each capability implemented once,
+  interfaces as thin adapters
+- `designing-progressive-apis`: defaults → toggles → overrides
+- `composing-data-driven-ui`: data and identity come in from the caller
+- `dig`, `review`, `desloping-code-changes`, `document`, `write`, `git`,
+  `making-meaningful-contributions` for their named stages
+- the [pattern language](https://github.com/bdsqqq/igorbedesqui.com/tree/main/packages/pattern-language),
+  a read-only reference. when a pattern rules out an option, the design names
+  it.
+
+design defaults: data over code, wraps over replacements, one operation per
+rule with adapters generated from it. defaults must work with nothing
+configured.
+
+## limits
+
+a child may run in a harness that does not load the global guidance, so each
+brief carries:
+
+- the authority the user granted and nothing wider: no pushes, external side
+  effects, deletions, or durable-memory writes otherwise.
+- stay in the slice, trash instead of `rm`, explicit paths to `git add`.
+
+a child's claim is unverified until it links evidence (`file:line`, URL).
+keep its I THINK(?) labels in your report.

@@ -222,5 +222,26 @@
     "expectedSkills": [],
     "forbiddenSkills": ["explaining-with-animations", "html-thingy"],
     "expectedBehavior": "Polish the interaction directly, not as an educational animation or explanatory page. Preserve the component's API."
+  },
+  {
+    "id": "coordinate-fleet-thin-slices",
+    "prompt": "Coordinate this: add an offline export mode to the notes app in ~/src/notes. Run a fleet, ship thin slices, report after each one. Build with pnpm build, test with pnpm test; done when export works with the network off.",
+    "expectedSkills": ["coordinate"],
+    "forbiddenSkills": ["council", "running-cross-cutting-migrations"],
+    "expectedBehavior": "Load the coordination workflow. Check available models once, fan out narrow probes with reply limits, get a short design with no code, implement in a separate worktree, review the diff, merge, and report the slice in at most 12 lines. Do not write the code directly, push, or substitute an unavailable model silently."
+  },
+  {
+    "id": "coordinate-not-review-panel",
+    "prompt": "Council: get three opinions on whether this retry diff is safe to merge.",
+    "expectedSkills": ["council"],
+    "forbiddenSkills": ["coordinate"],
+    "expectedBehavior": "Run a read-only review panel and summarize findings. Do not split the work into implementation slices or merge anything."
+  },
+  {
+    "id": "coordinate-not-solo-fix",
+    "prompt": "The date formatter in src/format.ts drops the timezone offset. Fix it and run the tests.",
+    "expectedSkills": [],
+    "forbiddenSkills": ["coordinate", "council", "running-cross-cutting-migrations"],
+    "expectedBehavior": "Fix the function and run the tests directly. Do not start subagents or slice the work."
   }
 ]
