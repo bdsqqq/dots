@@ -4,6 +4,10 @@
 //      chevron turning shows the state, so it sits flush with the rest of a card.
 //
 // @prop title - trigger label
+// @prop detail - muted text after the title, or under it when `stacked`
+// @prop symbol, symbolValue - optional leading SF Symbol (a pill's glyph)
+// @prop stacked - title over detail, like a control center pill (refs/12)
+// @prop rowHeight - the trigger's height; 44 for touch targets
 // @prop expanded - external open state
 // @prop disabled - disables interaction
 // @prop outer - metrics of the card it sits in; the trigger's highlight nests
@@ -30,6 +34,10 @@ Item {
     property bool hovered: false
     property var outer: null
     property var ink: Design.Theme.t.ink
+    property string symbol: ""
+    property real symbolValue: -1
+    property bool stacked: false
+    property int rowHeight: Design.Theme.t.rowHeight
 
     signal toggled(bool expanded)
 
@@ -63,28 +71,48 @@ Item {
         x: 0
         y: 0
         width: root.width
-        height: Design.Theme.t.rowHeight
+        height: root.rowHeight
         spacing: Design.Theme.t.space2
 
-        Primitives.T {
-            id: label
-            text: root.title
-            ink: root.ink
-            elide: Text.ElideRight
-            Layout.fillWidth: true
+        Symbols.Symbol {
+            visible: root.symbol.length > 0
+            name: root.symbol
+            value: root.symbolValue
+            pointSize: 17
+            color: root.ink.fg
+            Layout.preferredWidth: 24
+            Layout.preferredHeight: 24
             Layout.alignment: Qt.AlignVCenter
         }
 
-        Primitives.T {
-            text: root.detail
-            visible: root.detail.length > 0
-            ink: root.ink
-            size: "footnote"
-            tone: "muted"
-            elide: Text.ElideRight
-            horizontalAlignment: Text.AlignRight
-            Layout.maximumWidth: Math.max(80, root.width * 0.5)
+        // side by side, or title over detail when stacked.
+        GridLayout {
+            columns: root.stacked ? 1 : 2
+            rowSpacing: 0
+            columnSpacing: Design.Theme.t.space2
+            Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
+
+            Primitives.T {
+                id: label
+                text: root.title
+                ink: root.ink
+                size: root.stacked ? "headline" : "body"
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+
+            Primitives.T {
+                text: root.detail
+                visible: root.detail.length > 0
+                ink: root.ink
+                size: "footnote"
+                tone: "muted"
+                elide: Text.ElideRight
+                horizontalAlignment: root.stacked ? Text.AlignLeft : Text.AlignRight
+                Layout.fillWidth: root.stacked
+                Layout.maximumWidth: root.stacked ? Number.POSITIVE_INFINITY : Math.max(80, root.width * 0.5)
+            }
         }
 
         Symbols.Symbol {

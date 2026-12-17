@@ -1,23 +1,17 @@
 import Quickshell
 import Quickshell.Io
 import QtQuick
-import QtQuick.Layouts
-
-import "controls" as Controls
-import "design" as Design
-import "primitives" as Primitives
-import "symbols" as Symbols
 
 Item {
     id: bluetoothModule
 
-    // the card's frame, for ControlCenter's merged glass: its geometry is this
-    // item's, its metrics the card's resolved radii.
-    property alias frame: card
-
+    // bluetooth state and actions, no paint: ControlCenter's connectivity
+    // tile shows the radio, its status and the paired devices.
+    readonly property alias devices: pairedDevicesModel
     property alias bluetoothOn: bluez.powered
     property alias togglePending: bluez.togglePending
     property alias connectedDevice: bluez.connectedDevice
+    property alias connectedName: bluez.connectedName
     property alias scanning: bluez.scanning
     property bool expanded: false
 
@@ -25,8 +19,6 @@ Item {
         id: pairedDevicesModel
     }
 
-    implicitWidth: parent ? parent.width : 248
-    implicitHeight: card.implicitHeight
 
     Item {
         id: bluez
@@ -37,6 +29,7 @@ Item {
         property bool powered: false
         property bool togglePending: false
         property string connectedDevice: ""
+        property string connectedName: ""
         property bool scanning: false
         property int connectionCheckIndex: 0
 
@@ -125,6 +118,7 @@ Item {
 
                     pairedDevicesModel.clear();
                     bluez.connectedDevice = "";
+                    bluez.connectedName = "";
                     for (let j = 0; j < devices.length; j++) {
                         pairedDevicesModel.append(devices[j]);
                     }
@@ -155,6 +149,7 @@ Item {
             onExited: function(code, status) {
                 if (code === 0 && connectedState.buffer.indexOf("true") !== -1) {
                     bluez.connectedDevice = connectedState.targetMac;
+                    bluez.connectedName = pairedDevicesModel.get(bluez.connectionCheckIndex)?.name ?? "";
                 }
                 connectedState.buffer = "";
                 bluez.connectionCheckIndex++;
@@ -186,6 +181,7 @@ Item {
             command: ["bash", "-lc", "path=/org/bluez/hci0/dev_${0//:/_}; busctl call org.bluez \"$path\" org.bluez.Device1 Disconnect", targetMac]
             onExited: function(code, status) {
                 bluez.connectedDevice = "";
+                bluez.connectedName = "";
                 bluez.refresh();
             }
         }
@@ -226,74 +222,16 @@ Item {
         onTriggered: bluez.refresh()
     }
 
-    Primitives.Frame {
-        id: card
-        anchors.fill: parent
-        material: "glass"
-        // ControlCenter paints the five cards as one merged body.
-        grouped: true
+    // ControlCenter draws the radio and its list in the connectivity tile.
+    function togglePower() {
+        if (!togglePending) bluez.togglePower();
+    }
 
-        ColumnLayout {
-            id: contentLayout
-            anchors.fill: parent
-            spacing: Design.Theme.t.space1
+    function toggleScan() {
+        scanning ? bluez.stopScan() : bluez.startScan();
+    }
 
-            Controls.CardHeader {
-                ink: card.ink
-                symbol: bluetoothOn ? "bluetooth" : "bluetooth.slash"
-                title: "bluetooth"
-                detail: bluetoothOn ? (scanning ? "scanning" : "") : "off"
-
-                Controls.Button {
-                    ink: card.ink
-                    size: "sm"
-                    variant: "ghost"
-                    active: scanning
-                    text: scanning ? "stop" : "scan"
-                    visible: bluetoothOn
-                    onClicked: scanning ? bluez.stopScan() : bluez.startScan()
-                }
-
-                Controls.Switch {
-                    ink: card.ink
-                    checked: bluetoothOn
-                    disabled: togglePending
-                    onToggled: bluez.togglePower()
-                }
-            }
-
-            Controls.Accordion {
-                ink: card.ink
-                outer: card.metrics
-                Layout.fillWidth: true
-                title: "devices"
-                expanded: bluetoothModule.expanded
-                disabled: !bluetoothOn
-                onToggled: function(next) { bluetoothModule.expanded = next }
-
-                Repeater {
-                    model: bluetoothOn ? pairedDevicesModel : null
-
-                    Controls.MenuItem {
-                        id: deviceRow
-                        ink: card.ink
-                        outer: card.metrics
-                        required property var model
-                        Layout.fillWidth: true
-                        label: model.name
-                        detail: bluetoothModule.connectedDevice === model.mac ? "connected" : "paired"
-                        checked: bluetoothModule.connectedDevice === model.mac
-
-                        onSelected: {
-                            if (bluetoothModule.connectedDevice === model.mac) {
-                                bluez.disconnect(model.mac);
-                            } else {
-                                bluez.connect(model.mac);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    function toggleDevice(mac) {
+        connectedDevice === mac ? bluez.disconnect(mac) : bluez.connect(mac);
     }
 }

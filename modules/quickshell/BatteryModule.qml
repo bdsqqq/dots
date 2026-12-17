@@ -21,8 +21,7 @@ Item {
     property string currentPowerProfile: "custom"
     property bool expanded: false
 
-    implicitHeight: card.implicitHeight
-    Layout.fillWidth: true
+    implicitHeight: modes.implicitHeight
 
     Process {
         id: batteryReader
@@ -121,62 +120,56 @@ Item {
         return "battery.0percent";
     }
 
+    // a 2×1 pill (docs/refs/12): glyph, battery % and status over the power
+    // mode; tapping it opens the modes inline (an accordion until the picker).
     Primitives.Frame {
         id: card
         anchors.fill: parent
         material: "glass"
         // ControlCenter paints the five cards as one merged body.
         grouped: true
+        padding: 0
+        // a pill at rest (Frame caps at half the short side); open, a card.
+        radius: batteryModule.expanded ? 32 : 44
 
-        ColumnLayout {
-            id: contentColumn
-            anchors.fill: parent
-            spacing: Design.Theme.t.space1
+        Controls.Accordion {
+            id: modes
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Design.Theme.t.cardPadding
+            anchors.rightMargin: Design.Theme.t.cardPadding
+            ink: card.ink
+            // the content sits cardPadding in from the sides, not the frame's.
+            outer: Object.assign({}, card.metrics, { padding: Design.Theme.t.cardPadding })
+            stacked: true
+            // the whole pill is the trigger while closed.
+            rowHeight: 88
+            symbol: batterySymbol(batteryPercent, batteryStatus)
+            title: batteryPercent + "%"
+            detail: profileLabel(currentPowerProfile) + (batteryStatus === "charging" ? " · charging" : "")
+            expanded: batteryModule.expanded
+            onToggled: function(next) { batteryModule.expanded = next }
 
-            Controls.CardHeader {
-                ink: card.ink
-                symbol: batterySymbol(batteryPercent, batteryStatus)
-                title: "battery"
-                detail: batteryStatus + (powerDraw > 0 ? " · " + powerDraw.toFixed(1) + " W" : "")
+            Repeater {
+                model: [
+                    { id: "power-saver", symbol: "leaf.fill" },
+                    { id: "balanced", symbol: "gauge.with.dots.needle.50percent" },
+                    { id: "performance", symbol: "bolt.fill" }
+                ]
 
-                Primitives.T {
+                Controls.MenuItem {
                     ink: card.ink
-                    text: batteryPercent + "%"
-                    numeric: true
-                    size: "footnote"
-                    tone: "muted"
-                }
-            }
-
-            Controls.Accordion {
-                ink: card.ink
-                outer: card.metrics
-                Layout.fillWidth: true
-                title: "power mode"
-                detail: profileLabel(currentPowerProfile)
-                expanded: batteryModule.expanded
-                onToggled: function(next) { batteryModule.expanded = next }
-
-                Repeater {
-                    model: [
-                        { id: "power-saver", symbol: "leaf.fill" },
-                        { id: "balanced", symbol: "gauge.with.dots.needle.50percent" },
-                        { id: "performance", symbol: "bolt.fill" }
-                    ]
-
-                    Controls.MenuItem {
-                        ink: card.ink
-                        outer: card.metrics
-                        required property var modelData
-                        Layout.fillWidth: true
-                        label: profileLabel(modelData.id)
-                        symbol: modelData.symbol
-                        checked: currentPowerProfile === modelData.id
-                        onSelected: {
-                            if (currentPowerProfile !== modelData.id) {
-                                powerProfileSetter.targetProfile = modelData.id;
-                                powerProfileSetter.running = true;
-                            }
+                    outer: modes.outer
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: 44
+                    label: profileLabel(modelData.id)
+                    symbol: modelData.symbol
+                    checked: currentPowerProfile === modelData.id
+                    onSelected: {
+                        if (currentPowerProfile !== modelData.id) {
+                            powerProfileSetter.targetProfile = modelData.id;
+                            powerProfileSetter.running = true;
                         }
                     }
                 }

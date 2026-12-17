@@ -1,20 +1,13 @@
 import Quickshell
 import Quickshell.Io
 import QtQuick
-import QtQuick.Layouts
-
-import "controls" as Controls
-import "design" as Design
-import "primitives" as Primitives
-import "symbols" as Symbols
 
 Item {
     id: networkModule
 
-    // the card's frame, for ControlCenter's merged glass: its geometry is this
-    // item's, its metrics the card's resolved radii.
-    property alias frame: card
-
+    // wi-fi state and actions, no paint: ControlCenter's connectivity tile
+    // shows the radio, its status and the network list (docs/MATERIAL.md,
+    // "control center · 1280×800 landscape").
     property bool wifiEnabled: true
     property bool wifiTogglePending: false
     property string currentSSID: "disconnected"
@@ -22,8 +15,6 @@ Item {
     property string connectingTo: ""
     property bool expanded: false
 
-    implicitWidth: parent ? parent.width : 248
-    implicitHeight: card.implicitHeight
 
     Process {
         id: scanNetworks
@@ -156,89 +147,19 @@ Item {
     }
 
 
-    Primitives.Frame {
-        id: card
-        anchors.fill: parent
-        material: "glass"
-        // ControlCenter paints the five cards as one merged body.
-        grouped: true
+    // ControlCenter draws the radio and its list in the connectivity tile.
+    function setWifi(next) {
+        if (wifiTogglePending) return;
+        wifiTogglePending = true;
+        toggleWifi.enabling = next;
+        toggleWifi.running = true;
+    }
 
-        ColumnLayout {
-            id: contentColumn
-            anchors.fill: parent
-            spacing: Design.Theme.t.space1
-
-            Controls.CardHeader {
-                ink: card.ink
-                symbol: wifiEnabled ? "wifi" : "wifi.slash"
-                symbolValue: wifiEnabled && currentSSID !== "disconnected" ? -1 : 0
-                title: "wi-fi"
-                detail: (wifiEnabled && currentSSID !== "disconnected") ? currentSSID : (wifiEnabled ? "not connected" : "off")
-
-                Controls.Switch {
-                    ink: card.ink
-                    checked: wifiEnabled
-                    disabled: wifiTogglePending
-                    onToggled: function(next) {
-                        wifiTogglePending = true;
-                        toggleWifi.enabling = next;
-                        toggleWifi.running = true;
-                    }
-                }
-            }
-
-            Controls.Accordion {
-                ink: card.ink
-                outer: card.metrics
-                Layout.fillWidth: true
-                title: "networks"
-                expanded: networkModule.expanded
-                disabled: !wifiEnabled
-                onToggled: function(next) { networkModule.expanded = next }
-
-                ColumnLayout {
-                    id: networkListContainer
-                    Layout.fillWidth: true
-                    spacing: 0
-
-                    // at most six networks: the strongest, already sorted.
-                    Repeater {
-                        model: wifiEnabled ? networkList.slice(0, 6) : []
-
-                        Controls.MenuItem {
-                            id: networkRow
-                            ink: card.ink
-                            outer: card.metrics
-                            required property var modelData
-                            Layout.fillWidth: true
-                            label: networkModule.connectingTo === modelData.ssid ? "connecting…" : modelData.ssid
-                            // wifi's bars light up with the signal, like the macOS menu.
-                            symbol: "wifi"
-                            symbolValue: modelData.signal / 100
-                            checked: networkModule.currentSSID === modelData.ssid
-
-                            onSelected: {
-                                if (networkModule.currentSSID !== modelData.ssid && networkModule.connectingTo === "") {
-                                    networkModule.connectingTo = modelData.ssid;
-                                    connectNetwork.targetSSID = modelData.ssid;
-                                    connectNetwork.running = true;
-                                }
-                            }
-                        }
-                    }
-
-                    Primitives.T {
-                        id: scanStatus
-                        ink: card.ink
-                        visible: wifiEnabled && networkList.length === 0
-                        text: "searching…"
-                        tone: "muted"
-                        size: "footnote"
-                        Layout.preferredHeight: Design.Theme.t.rowHeight
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-            }
+    function connectTo(ssid) {
+        if (currentSSID !== ssid && connectingTo === "") {
+            connectingTo = ssid;
+            connectNetwork.targetSSID = ssid;
+            connectNetwork.running = true;
         }
     }
 }
