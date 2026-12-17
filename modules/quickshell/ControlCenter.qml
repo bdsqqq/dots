@@ -122,6 +122,8 @@ PanelWindow {
             width: parent.width + spec.spill * 2
             height: controlCenter.glassBottom - controlCenter.glassTop + spec.spill * 2
             spec: Design.Theme.t.liquidGlass
+            // still one merged body until its cards separate (docs/MATERIAL.md).
+            merge: spec.merge
             backdrop: snapshot.texture
             shapes: controlCenter.glassShapes
         }

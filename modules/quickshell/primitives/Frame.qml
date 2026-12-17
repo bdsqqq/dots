@@ -21,6 +21,8 @@
 //   mask: four bits (1 topLeft, 2 topRight, 4 bottomRight, 8 bottomLeft).
 // @prop backdrop - glass only: a texture provider covering the output, what
 //   the glass refracts (GlassBackdrop's texture). null draws the black face.
+// @prop tint - glass only: "stained" (default) | "clear" | a fade; see
+//   LiquidGlass.qml
 // @prop grouped - glass only: skip this frame's own glass; a LiquidGlass
 //   behind a stack paints it merged with its neighbours (see LiquidGlass.qml)
 // @prop fill, stroke - solid and highlight: fill and border colours; default
@@ -64,6 +66,7 @@ Item {
     property int mask: Logic.allCorners
     property Item backdrop: null
     property bool grouped: false
+    property var tint: "stained"
     property color fill: material === "highlight" ? Design.Theme.t.hover : Design.Theme.t.card
     property color stroke: Design.Theme.t.border
 
@@ -113,6 +116,7 @@ Item {
         sourceComponent: LiquidGlass {
             metrics: root.metrics
             backdrop: root.backdrop
+            tint: root.tint
             spec: Design.Theme.t.liquidGlass
         }
     }

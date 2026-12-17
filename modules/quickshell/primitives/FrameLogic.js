@@ -128,10 +128,12 @@ function packShapes(shapes, offset) {
 
 /**
  * polynomial smooth minimum of two signed distances: the plain minimum,
- * pulled in by up to k/4 where they're within k of each other. the shader's
- * `smin`.
+ * pulled in by up to k/4 where they're within k of each other. k = 0 (the
+ * default `merge`) is the plain minimum, before any division by k. the
+ * shader's `smin`.
  */
 function smoothMin(a, b, k) {
+  if (!(k > 0)) return Math.min(a, b);
   const h = Math.max(k - Math.abs(a - b), 0);
   return Math.min(a, b) - (h * h) / (4 * k);
 }
@@ -151,4 +153,73 @@ function roundedBoxDistance(px, py, rect, radii) {
   const dx = Math.abs(qx) - hx + r;
   const dy = Math.abs(qy) - hy + r;
   return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - r;
+}
+
+/**
+ * a glass's tint (../docs/MATERIAL.md, "material contract"): `stained` (the
+ * default, black veil), `clear` (none), or a fade between two points given as
+ * fractions of the glass's visible bounds, from `startVeil` (default .99) to
+ * `endVeil` (default 0). one per painter: joined shapes share one ramp.
+ */
+
+/** the tokens a tint resolves against (design/Tokens.qml liquidGlass). */
+
+/**
+ * the shader's `tintRamp` and `tintVeil`: endpoints in painter px, then start
+ * veil, end veil, base lift, inset lift. `bounds` is the visible glass
+ * [x, y, width, height] in painter px. an unknown tint is stained.
+ */
+function resolveTint(tint, bounds, spec) {
+  const at = (f) => [bounds[0] + f[0] * bounds[2], bounds[1] + f[1] * bounds[3]];
+  if (tint !== null && typeof tint === "object") {
+    const a = at(tint.from);
+    const b = at(tint.to);
+    return {
+      ramp: [a[0], a[1], b[0], b[1]],
+      veil: [tint.startVeil ?? 0.99, tint.endVeil ?? 0, spec.clearLift, spec.insetLift],
+    };
+  }
+  const v = tint === "clear" ? 0 : spec.stainedVeil;
+  return { ramp: [0, 0, 0, 0], veil: [v, v, spec.clearLift, spec.insetLift] };
+}
+
+/**
+ * the veil at a pixel: its undisplaced position projected onto the ramp, t
+ * clamped to 0–1, mixed by t^2.5 so the glass opens late. coincident endpoints
+ * keep the start value. the shader's `veilAt`.
+ */
+function veilAt(px, py, ramp, startVeil, endVeil) {
+  const abx = ramp[2] - ramp[0];
+  const aby = ramp[3] - ramp[1];
+  const len2 = abx * abx + aby * aby;
+  const t = len2 > 1e-6 ? Math.min(Math.max(((px - ramp[0]) * abx + (py - ramp[1]) * aby) / len2, 0), 1) : 0;
+  return Math.min(Math.max(startVeil + (endVeil - startVeil) * Math.pow(t, 2.5), 0), 1);
+}
+
+/**
+ * one channel after refraction, Fresnel, contact and glare: clamped, lifted
+ * toward white by `lift` scaled by how clear the glass is (not over a null
+ * source), then multiplied by 1 − veil. the shader's finish in `shade`.
+ */
+function finishGlass(channel, veil, lift, hasBackdrop) {
+  const l = hasBackdrop ? lift * (1 - veil) : 0;
+  const c = Math.min(Math.max(channel, 0), 1);
+  return (c + (1 - c) * l) * (1 - veil);
+}
+
+/**
+ * the white inner rim's alpha at depth `dIn` (logical px inside the outline)
+ * with outward normal (nx, ny), y down: `lit` toward the top-left light,
+ * `bottom` along the bottom, `quiet` elsewhere, damped by `damp` × veil.
+ * 1px wide. the shader's rim in `shade`.
+ */
+function rimAlpha(nx, ny, dIn, veil, rim) {
+  const smooth = (e0, e1, x) => {
+    const t = Math.min(Math.max((x - e0) / (e1 - e0), 0), 1);
+    return t * t * (3 - 2 * t);
+  };
+  const m = 1 - smooth(0.5, 1, Math.max(dIn, 0));
+  const nl = (nx * -Math.SQRT1_2) + (ny * -Math.SQRT1_2);
+  const a = Math.max(rim[2], Math.max(rim[0] * Math.pow(Math.max(nl, 0), 2), rim[1] * Math.pow(Math.max(ny, 0), 2)));
+  return Math.min(Math.max(m * a * (1 - rim[3] * veil), 0), 1);
 }

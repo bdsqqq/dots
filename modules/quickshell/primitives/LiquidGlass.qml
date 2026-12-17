@@ -1,8 +1,9 @@
 // LiquidGlass.qml
 // paints glass: shaders/liquidglass.frag over a frozen backdrop. the caller
 // sizes it to the glass grown by spec.spill on every side (room for the
-// shadow). one frame by default; a stack of up to five shapes draws as one
-// body, merged where they come within spec.merge / 2 of each other (glass.ts).
+// shadow). one frame by default; a stack of up to five shapes draws in one
+// pass, as separate outlines unless `merge` > 0 joins those within merge / 2
+// of each other (glass.ts). see ../docs/MATERIAL.md.
 //
 // @prop metrics - a single frame's metrics (four radii); the shape is the
 //   item minus spill. ignored when `shapes` is set
@@ -12,6 +13,9 @@
 // @prop backdrop - a texture provider covering the output (GlassBackdrop's
 //   texture), or null for the opaque black face
 // @prop spec - Theme.t.liquidGlass
+// @prop tint - "stained" (default) | "clear" | { from: [fx, fy], to: [fx, fy],
+//   startVeil, endVeil }, endpoints as fractions of the item minus spill
+// @prop merge - smooth-min k; 0 (default) keeps shapes apart
 
 import QtQuick
 import "FrameLogic.js" as Logic
@@ -23,6 +27,8 @@ ShaderEffect {
     property var shapes: null
     property Item backdrop: null
     required property var spec
+    property var tint: "stained"
+    property real merge: 0
 
     readonly property real spill: spec.spill
     readonly property var packed: Logic.packShapes(shapes ?? (metrics ? [{
@@ -33,6 +39,7 @@ ShaderEffect {
         metrics: metrics
     }] : []), spill)
     function slot(quad) { return Qt.vector4d(quad[0], quad[1], quad[2], quad[3]) }
+    readonly property var resolvedTint: Logic.resolveTint(tint, [spill, spill, width - spill * 2, height - spill * 2], spec)
 
     // shader inputs, named as in liquidglass.frag
     readonly property size size: Qt.size(width, height)
@@ -47,7 +54,6 @@ ShaderEffect {
     readonly property vector4d radii2: slot(packed.radii[2])
     readonly property vector4d radii3: slot(packed.radii[3])
     readonly property vector4d radii4: slot(packed.radii[4])
-    readonly property real merge: spec.merge
     readonly property real inner: packed.inner
     // mapToItem isn't tracked, so name what moves this item relative to the
     // backdrop: its own size and position (a right- or bottom-anchored frame
@@ -62,15 +68,13 @@ ShaderEffect {
     readonly property size backdropSize: backdrop ? Qt.size(backdrop.width, backdrop.height) : Qt.size(1, 1)
     readonly property real hasBackdrop: backdrop ? 1 : 0
     readonly property Item backdropSource: backdrop ?? blank
-    readonly property real veil: spec.veil
-    readonly property real rimVeil: spec.rimVeil
+    readonly property vector4d tintRamp: slot(resolvedTint.ramp)
+    readonly property vector4d tintVeil: slot(resolvedTint.veil)
     readonly property real bezel: spec.bezel
     readonly property real thickness: spec.thickness
     readonly property real refraction: spec.refraction
     readonly property real ior: spec.ior
-    readonly property real rim: spec.rim
-    readonly property real rimWidth: spec.rimWidth
-    readonly property real rimFar: spec.rimFar
+    readonly property vector4d rim: Qt.vector4d(spec.rimLit, spec.rimBottom, spec.rimQuiet, spec.rimDamp)
     readonly property real fresnel: spec.fresnel
     readonly property real contact: spec.contact
     readonly property real glare: spec.glare

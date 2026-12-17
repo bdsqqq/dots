@@ -132,22 +132,25 @@ Item {
     readonly property color bezelHover: Qt.rgba(1, 1, 1, 0.08)
     readonly property color bezelPressed: Qt.rgba(1, 1, 1, 0.14)
 
-    // liquid glass (Frame material "glass"): a near-black face refracting a
-    // snapshot of the screen, dark in both modes, so ink on glass is always
-    // the light set below plus bezelHover/bezelPressed. read by
+    // liquid glass (Frame material "glass"): a face refracting a snapshot of
+    // the screen under one veil, stained (near-black) by default or clear
+    // (docs/MATERIAL.md). ink on stained glass is the light set below plus
+    // bezelHover/bezelPressed, in both modes. read by
     // primitives/shaders/liquidglass.frag; lengths in logical px. the rim is
     // drawn inside the outline and takes no layout space.
     // legacy `glass*` above are the solid card's aliases, not these.
     readonly property var liquidGlass: ({
-        veil: 0.88,          // black over the flat face
-        rimVeil: 0.3,       // black over the bevel's outer edge
+        stainedVeil: 0.94,   // black over face and bevel for the `stained` tint
+        clearLift: 0.03,     // lift toward white, scaled by 1 − veil
+        insetLift: 0.10,     // the same for inset lenses (not drawn yet)
         bezel: 12,           // bevel width
         thickness: 24,       // glass height at the bevel's inner edge
         refraction: 2.0,     // > 1 pushes edge samples past the middle: mirrored rim
         ior: 1.5,
-        rim: 0.55,           // hairline highlight
-        rimWidth: 1.2,
-        rimFar: 0.7,         // highlight on the corner away from the light
+        rimLit: 0.40,        // white 1px inner rim toward the top-left light
+        rimBottom: 0.42,     // ... along the bottom
+        rimQuiet: 0.10,      // ... on the quiet sides
+        rimDamp: 0.88,       // rim × (1 − rimDamp × veil)
         fresnel: 0.35,
         contact: 1.2,        // darker ring just inside the edge
         glare: 0.25,
@@ -156,7 +159,7 @@ Item {
         shadowRadius: 14,
         shadowOffsetY: 4,
         spill: 18,           // paint past the outline: shadowRadius + shadowOffsetY
-        merge: 24            // smooth-min k: shapes closer than 12 join (primitives/glass.ts)
+        merge: 24            // the launcher's smooth-min k: lobes closer than 12 join (primitives/glass.ts). LiquidGlass defaults to 0, no join
     })
 
     // ink: the colours content draws with. controls take one as `ink` and

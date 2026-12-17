@@ -7,7 +7,7 @@
 // screencopy only runs while the window is mapped and includes the window
 // itself, so the window maps with its glass hidden (opacity 0, empty input
 // region), this captures, and the window reveals once `revealed` turns true:
-// on the first frame, or after 150ms with `texture` null (the opaque black
+// on the first frame, or after 250ms with `texture` null (the opaque black
 // face). a frame landing after that would photograph the revealed glass, so
 // a timed-out showing stays black until it unmaps. see ../docs/DESIGN.md.
 //
@@ -52,7 +52,7 @@ Item {
         // latched for this showing; reset on unmap.
         property bool timedOut: false
         running: root.snapshot && root.mapped && !root.ready && !timedOut
-        interval: 150
+        interval: 250
         onTriggered: timedOut = true
     }
 

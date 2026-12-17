@@ -273,6 +273,7 @@ PanelWindow {
             anchors.fill: parent
             anchors.margins: -spec.spill
             spec: Design.Theme.t.liquidGlass
+            merge: spec.merge
             backdrop: snapshot.texture
             shapes: [
                 { x: 0, y: 0, width: stack.width, height: stack.seam, metrics: panel.metrics },

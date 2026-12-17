@@ -2,9 +2,9 @@
 // Volume overlay displaying sink status with slider.
 // Why: same Slider control as ControlCenter ensures visual consistency.
 //      Minimal layout optimized for quick glance during key presses.
-// a glass root frame: OverlayHost hands it a snapshot of the screen as
-// `backdrop` to refract, and its content draws with the frame's dark glass
-// ink in both modes.
+// a clear glass root frame: OverlayHost hands it a snapshot of the screen as
+// `backdrop` to refract, and its content draws with the frame's glass ink in
+// both modes.
 
 import Quickshell
 import Quickshell.Services.Pipewire
@@ -24,6 +24,7 @@ Primitives.Frame {
     property real availableWidth: 0
 
     material: "glass"
+    tint: "clear"
     width: availableWidth > 0 ? Math.min(availableWidth * 0.36, Math.max(availableWidth * 0.18, implicitWidth)) : implicitWidth
     height: implicitHeight
 

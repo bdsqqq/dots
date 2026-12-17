@@ -1,12 +1,15 @@
 #version 440
 // liquidglass.frag
-// dark liquid glass over a frozen backdrop: up to five rounded rects with
-// per-corner radii, merged by a smooth minimum into one body, a bevel near the
-// edge that refracts (and past the shape's middle, mirrors) what's behind it,
-// a near-black veil, a hairline rim and a soft shadow outside. compiled to
+// liquid glass over a frozen backdrop: up to five rounded rects with
+// per-corner radii, optionally merged by a smooth minimum into one body, a
+// bevel near the edge that refracts (and past the shape's middle, mirrors)
+// what's behind it, one veil over face and bevel alike (stained, clear, or a
+// fade between two points), a white hairline rim and a soft shadow outside.
+// see ../../docs/MATERIAL.md, "material contract". compiled to
 // liquidglass.frag.qsb by ../build-shaders.ts; LiquidGlass.qml binds the
-// uniforms. smin and sdRR mirror smoothMin and roundedBoxDistance in
-// ../glass.ts, whose tests pin the join distances; change them together.
+// uniforms. smin, sdRR, veilAt, finish and the rim mirror smoothMin,
+// roundedBoxDistance, veilAt, finishGlass and rimAlpha in ../glass.ts, whose
+// tests pin them; change them together.
 //
 // ported from the-best-liquid-glass's js/shaders.js at 6ee84fc
 // (https://github.com/lzq20121022-tech/the-best-liquid-glass): sdRR, the
@@ -57,20 +60,18 @@ layout(std140, binding = 0) uniform buf {
     vec4 radii2;
     vec4 radii3;
     vec4 radii4;
-    float merge;        // smooth-min k: edges closer than merge / 2 join
+    float merge;        // smooth-min k: edges closer than merge / 2 join; 0 = plain min
     float inner;        // half the shortest shape side; caps the bevel
     vec2 origin;        // item's top-left in backdrop coordinates
     vec2 backdropSize;  // backdrop texture's extent in logical px
     float hasBackdrop;  // 0: no snapshot, draw the face over black
-    float veil;         // black over the flat face
-    float rimVeil;      // black over the bevel's outer edge
+    vec4 tintRamp;      // veil ramp endpoints in item px: from.xy, to.xy
+    vec4 tintVeil;      // start veil, end veil, base lift, inset lift
     float bezel;        // bevel width
     float thickness;    // glass height at the bevel's inner edge
     float refraction;   // refraction multiplier
     float ior;
-    float rim;          // hairline highlight strength
-    float rimWidth;
-    float rimFar;       // highlight on the side facing away from the light
+    vec4 rim;           // white inner rim alpha: lit (top-left), bottom, quiet sides, veil damping
     float fresnel;
     float contact;      // darkening ring just inside the edge
     float glare;
@@ -81,8 +82,6 @@ layout(std140, binding = 0) uniform buf {
     vec2 shadowOffset;
 };
 layout(binding = 1) uniform sampler2D backdropSource;
-
-float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 // rounded box, per-corner radius picked by quadrant (sdRR at n = 2)
 float sdRR(vec2 q, vec2 h, vec4 r4) {
@@ -100,6 +99,7 @@ float sdShape(vec2 p, vec4 rect, vec4 r4) {
 // polynomial smooth minimum: within k of each other, two fields pull in by up
 // to k / 4, so a gap under k / 2 closes with a neck
 float smin(float a, float b, float k) {
+    if (k <= 0.0) return min(a, b);
     float h = max(k - abs(a - b), 0.0);
     return min(a, b) - h * h / (4.0 * k);
 }
@@ -142,9 +142,18 @@ float prof(float x) {
     return pow(max(1.0 - pow(1.0 - x, 4.0), 0.0), 0.25);
 }
 
+// black over the pixel: the tint's ramp at the undisplaced pixel, t clamped,
+// mixed late (t^2.5); coincident endpoints keep the start value.
+float veilAt(vec2 p) {
+    vec2 ab = tintRamp.zw - tintRamp.xy;
+    float len2 = dot(ab, ab);
+    float t = len2 > 1e-6 ? clamp(dot(p - tintRamp.xy, ab) / len2, 0.0, 1.0) : 0.0;
+    return clamp(mix(tintVeil.x, tintVeil.y, pow(t, 2.5)), 0.0, 1.0);
+}
+
 // shade's bevel math is mirrored by bevelSample in ../frame.test.ts, which
 // pins it smooth across a merged join; change them together.
-vec3 shade(vec2 p, float dU) {
+vec3 shade(vec2 p, float dU, float v) {
     float dIn = max(-dU, 0.0);
     float w = clamp(bezel, 1.0, max(inner * 0.98, 1.0));
 
@@ -177,11 +186,7 @@ vec3 shade(vec2 p, float dU) {
     vec2 d0 = R0.xy / max(-R0.z, 0.06) * depth * refraction;
 
     vec3 raw = bgAt(p + d0);
-    float l = luma(raw);
-
-    // near-black face; the bevel's outer edge lets more of the content through
-    float v = mix(rimVeil, veil, smoothstep(0.0, 1.0, x));
-    vec3 c = mix(raw, vec3(0.0), clamp(v, 0.0, 1.0));
+    vec3 c = raw;
 
     // fresnel: content just outside the edge, folded into the grazing rim
     float F0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
@@ -190,7 +195,7 @@ vec3 shade(vec2 p, float dU) {
     float fa = clamp(F * fresnel, 0.0, 1.0);
     if (fa > 0.002) {
         vec3 env = bgAt(p + n2 * (dIn * 1.6 + w * 0.35));
-        c = mix(c, env * (1.0 - veil * 0.5), fa);
+        c = mix(c, env, fa);
     }
 
     // contact shade refracted into the bevel: a thin darker ring at the edge
@@ -208,11 +213,16 @@ vec3 shade(vec2 p, float dU) {
     float gla = clamp(ang * exp(-dIn / max(glareRadius, 0.5)) * glare, 0.0, 1.0);
     c = mix(c, raw * 1.2 + vec3(0.08), gla);
 
-    // hairline rim, lit side and the opposite corner, coloured by content
-    float rimM = 1.0 - smoothstep(rimWidth * 0.3, rimWidth, dIn);
-    float rimA = mix(0.25, 1.0, pow(abs(nl), 1.6)) * (nl >= 0.0 ? 1.0 : rimFar);
-    vec3 rimC = mix(vec3(0.85), raw, 0.5) + vec3(0.1) * l;
-    c = mix(c, rimC, clamp(rimM * rimA * rim, 0.0, 1.0));
+    // one veil over face and bevel: clamp, lift clear glass toward white (not
+    // a null source), then darken. a stained bevel stays black over white.
+    float lift = hasBackdrop > 0.5 ? tintVeil.z * (1.0 - v) : 0.0;
+    c = mix(clamp(c, 0.0, 1.0), vec3(1.0), lift) * (1.0 - v);
+
+    // last, a white 1px inner rim: brightest top-left and along the bottom,
+    // quiet on the sides, mostly hidden by a dark veil. no wallpaper in it.
+    float rimM = 1.0 - smoothstep(0.5, 1.0, max(-dU, 0.0));
+    float rimA = max(rim.z, max(rim.x * pow(max(nl, 0.0), 2.0), rim.y * pow(max(n2.y, 0.0), 2.0)));
+    c = mix(c, vec3(1.0), clamp(rimM * rimA * (1.0 - rim.w * v), 0.0, 1.0));
     return c;
 }
 
@@ -224,7 +234,7 @@ void main() {
     vec4 col = vec4(0.0, 0.0, 0.0, sh);     // premultiplied
     if (dU < 1.0) {
         float cov = clamp(0.5 - dU, 0.0, 1.0);
-        col = mix(col, vec4(shade(p, dU), 1.0), cov);
+        col = mix(col, vec4(shade(p, dU, veilAt(p)), 1.0), cov);
     }
     fragColor = col * qt_Opacity;
 }

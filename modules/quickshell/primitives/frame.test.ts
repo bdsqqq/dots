@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { maxShapes, packShapes, roundedBoxDistance, smoothMin, type Quad } from "./glass.ts";
+import { finishGlass, maxShapes, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, veilAt, type Quad } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -136,12 +136,12 @@ test("the launcher's lobes meet on a seam and pinch to a waist, not a straight w
 });
 
 /**
- * shade()'s bevel in shaders/liquidglass.frag: the refracted sample offset and
- * the veil at p, with the launcher's spec (design/Tokens.qml liquidGlass).
+ * shade()'s bevel in shaders/liquidglass.frag: the refracted sample offset,
+ * normal and depth at p, with the launcher's spec (design/Tokens.qml liquidGlass).
  * mirrors the shader line for line; change them together.
  */
 function bevelSample(map: (x: number, y: number) => number, px: number, py: number, inner: number) {
-  const bezel = 12, thickness = 24, refraction = 2, ior = 1.5, veil = 0.88, rimVeil = 0.3, glareRadius = 3;
+  const bezel = 12, thickness = 24, refraction = 2, ior = 1.5, glareRadius = 3;
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
   const prof = (x: number) => Math.pow(Math.max(1 - Math.pow(1 - clamp(x, 0, 1), 4), 0), 0.25);
   let dIn = Math.max(-map(px, py), 0);
@@ -172,8 +172,7 @@ function bevelSample(map: (x: number, y: number) => number, px: number, py: numb
   const s = kk < 0 ? 0 : -(eta * cosI + Math.sqrt(kk));
   const R = [s * N[0], s * N[1], -eta + s * N[2]] as const;
   const scale = hgt * thickness * refraction / Math.max(-R[2], 0.06);
-  const t = clamp(x, 0, 1);
-  return { dx: R[0] * scale, dy: R[1] * scale, veil: rimVeil + (veil - rimVeil) * t * t * (3 - 2 * t) };
+  return { dx: R[0] * scale, dy: R[1] * scale, nx, ny, dIn };
 }
 
 test("the bevel stays flat across a merged join and still refracts at the outer edge and waist", () => {
@@ -189,10 +188,8 @@ test("the bevel stays flat across a merged join and still refracts at the outer 
       const s = bevelSample(map, x, y, 30);
       // was ~4.06px and ~0.59 veil at the seam before slope-scaling the depth.
       assert.ok(Math.hypot(s.dx - prev.dx, s.dy - prev.dy) < 0.05, `displacement jumps at x=${x}, y=${y.toFixed(2)}`);
-      assert.ok(Math.abs(s.veil - prev.veil) < 0.01, `veil jumps at x=${x}, y=${y.toFixed(2)}`);
       prev = s;
     }
-    assert.ok(bevelSample(map, x, seam, 30).veil > 0.87, "the join wears the flat face's veil");
   }
   assert.ok(bevelSample(map, 230, 2, 30).dy > 15, "the top edge still refracts");
   assert.ok(bevelSample(map, 8, seam, 30).dx > 15, "the side waist still refracts");
@@ -288,4 +285,73 @@ test("expanding the control center grows a card without changing the slot count"
   assert.deepEqual(open.rects.slice(0, 4), rest.rects.slice(0, 4));
   assert.equal(open.rects[4]![3], 188);
   assert.equal(open.count, maxShapes);
+});
+
+const tintSpec = { stainedVeil: 0.94, clearLift: 0.03, insetLift: 0.1 };
+const rimSpec: Quad = [0.4, 0.42, 0.1, 0.88];
+
+test("merge 0 is the plain minimum: an 8px card gap stays open, +4 midway, not −2", () => {
+  assert.equal(smoothMin(4, 4, 0), 4);
+  assert.equal(smoothMin(-3, 7, 0), -3);
+  assert.equal(gapField(8), -2, "k = 24 still necks for the launcher");
+  const open = (gap: number) => {
+    const top: Quad = [0, 0, 460, 52];
+    const bottom: Quad = [0, 52 + gap, 460, 200];
+    const y = 52 + gap / 2;
+    return smoothMin(roundedBoxDistance(230, y, top, r24), roundedBoxDistance(230, y, bottom, r24), 0);
+  };
+  assert.equal(open(8), 4);
+  assert.ok(Number.isFinite(open(0)), "no division by k = 0");
+});
+
+test("a stained bevel stays black over white while it still refracts", () => {
+  // the OSD's card, 200 × 100 at 20, sampled inside the 1px hairline over a white backdrop.
+  const rect: Quad = [0, 0, 200, 100];
+  const map = (x: number, y: number) => roundedBoxDistance(x, y, rect, [20, 20, 20, 20]);
+  const { veil } = resolveTint("stained", rect, tintSpec);
+  assert.equal(veil[0], 0.94);
+  for (const [x, y] of [[100, 1.5], [100, 4], [1.5, 50], [6, 50], [100, 98.5], [198.5, 50], [8, 8]] as const) {
+    const s = bevelSample(map, x, y, 50);
+    assert.ok(Math.hypot(s.dx, s.dy) > 0.5, `displaced at ${x},${y}`);
+    // the brightest a channel gets before the veil: glare's raw × 1.2 + .08 on white, clamped.
+    const before = 1 * 1.2 + 0.08;
+    const face = finishGlass(before, veil[0], veil[2], true);
+    const lit: number = face + (1 - face) * rimAlpha(s.nx, s.ny, s.dIn, veil[0], rimSpec);
+    assert.ok(lit <= 0.06 + 1e-9, `channel ${lit.toFixed(4)} at ${x},${y}`);
+  }
+  // the null source: opaque black interior, no lift.
+  assert.equal(finishGlass(0, 0, 0.03, false), 0);
+});
+
+test("clear glass lifts toward white and keeps a white rim, strongest top-left and bottom", () => {
+  assert.ok(Math.abs(finishGlass(0, 0, 0.03, true) - 0.03) < 1e-12);
+  assert.equal(finishGlass(1, 0, 0.03, true), 1);
+  assert.equal(resolveTint("clear", [0, 0, 10, 10], tintSpec).veil[0], 0);
+  const at = (nx: number, ny: number, v = 0) => rimAlpha(nx, ny, 0, v, rimSpec);
+  assert.ok(Math.abs(at(-Math.SQRT1_2, -Math.SQRT1_2) - 0.4) < 1e-9, "top-left");
+  assert.ok(Math.abs(at(0, 1) - 0.42) < 1e-9, "bottom");
+  assert.ok(Math.abs(at(1, 0) - 0.1) < 1e-9, "quiet right side");
+  assert.ok(Math.abs(at(0, 1, 0.94) - 0.42 * (1 - 0.88 * 0.94)) < 1e-9, "damped by the veil");
+  assert.equal(rimAlpha(0, 1, 1.5, 0, rimSpec), 0, "1px wide");
+});
+
+test("a fade projects onto its segment, clamps, opens late and handles reversed and degenerate ramps", () => {
+  const { ramp, veil } = resolveTint({ from: [0, 0], to: [0, 1] }, [10, 20, 100, 200], tintSpec);
+  assert.deepEqual(ramp, [10, 20, 10, 220]);
+  assert.deepEqual(veil, [0.99, 0, 0.03, 0.1]);
+  const v = (x: number, y: number, r: Quad = ramp) => veilAt(x, y, r, veil[0], veil[1]);
+  assert.equal(v(50, 0), 0.99, "before the start clamps");
+  assert.equal(v(50, 500), 0, "past the end clamps");
+  assert.ok(Math.abs(v(50, 120) - 0.99 * (1 - Math.pow(0.5, 2.5))) < 1e-12, "midpoint opens late");
+  assert.ok(v(50, 120) > 0.8);
+  assert.equal(v(0, 120), v(90, 120), "projection ignores the perpendicular");
+  // reversed: same segment walked the other way.
+  const back: Quad = [10, 220, 10, 20];
+  assert.equal(v(50, 220, back), 0.99);
+  assert.ok(Math.abs(v(50, 120, back) - v(50, 120)) < 1e-12);
+  // diagonal: the midpoint of the diagonal.
+  assert.ok(Math.abs(v(60, 120, [10, 20, 110, 220]) - v(50, 120)) < 1e-12);
+  // degenerate: coincident endpoints keep the start value.
+  assert.equal(v(500, 500, [5, 5, 5, 5]), 0.99);
+  assert.equal(resolveTint({ from: [0, 0], to: [1, 1], startVeil: 0.5, endVeil: 0.2 }, [0, 0, 10, 10], tintSpec).veil[1], 0.2);
 });
