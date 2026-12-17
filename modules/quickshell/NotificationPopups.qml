@@ -406,7 +406,10 @@ PanelWindow {
                 Timer {
                     id: collapse
                     interval: popup.exitDuration + 50
-                    onTriggered: notificationList.capture()
+                    // the collapse may have shrunk the extent below contentY
+                    // (several rows leaving at the bottom): clamp first, then
+                    // take the anchor from where the list really is.
+                    onTriggered: { notificationList.repin(); notificationList.capture() }
                 }
                 onMovementEnded: capture()
                 onFlickEnded: capture()
@@ -420,11 +423,13 @@ PanelWindow {
                 }
                 function repin(): void {
                     if (pinning || userMoving) return
+                    // no anchor: at the top, new rows show at the top.
                     let y = start
                     if (anchorRow) {
                         const item = rowItems().find(it => it && it.modelData === anchorRow)
-                        if (!item || anchorRow.removing) { capture(); return }
-                        y = Logic.anchoredY(item.y, anchorOffset, start, end)
+                        // anchor gone: keep where we are, within the new extent.
+                        y = item && !anchorRow.removing ? Logic.anchoredY(item.y, anchorOffset, start, end)
+                            : Math.max(start, Math.min(contentY, Math.max(start, end)))
                     }
                     if (Math.abs(y - contentY) < 0.01) return
                     pinning = true
