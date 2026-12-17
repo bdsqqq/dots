@@ -1,0 +1,76 @@
+quickshell: retry an image-copy-capture frame that fails on buffer constraints.
+
+ext-image-copy-capture-v1 lets the compositor fail a pending frame with
+buffer_constraints when the session's constraints change (an output mode
+change). quickshell treated the failure as impossible and called qFatal, so
+resizing an output (or the nested winit window) under a live ScreencopyView
+aborted the shell.
+
+the failure can land on either side of the new constraints' `done`:
+- niri fails pending frames before sending the new constraints (src/niri.rs,
+  refresh of image-copy sessions: "fail it before sending the new
+  constraints"), so the next `done` is still to come;
+- a frame submitted just before a resize reaches the compositor after it sent
+  `done`; Smithay rejects it on the stale size (image_copy_capture/mod.rs) and
+  sends no further `done`.
+
+fix: count `done`s and record the count each frame was submitted under. on
+failure, destroy the frame; if a newer `done` already arrived, capture again at
+once, else mark the capture pending for the next `done`.
+upstream code: https://git.outfoxxed.me/outfoxxed/quickshell/src/branch/master/src/wayland/screencopy/image_copy_capture/image_copy_capture.cpp
+upstream report: none found as of quickshell 2b4501a (2026-12-17).
+
+--- a/src/wayland/screencopy/image_copy_capture/image_copy_capture.cpp
++++ b/src/wayland/screencopy/image_copy_capture/image_copy_capture.cpp
+@@ -93,6 +93,7 @@
+ 
+ void IccScreencopyContext::ext_image_copy_capture_session_v1_done() {
+ 	this->statePending = false;
++	this->constraintsGeneration++;
+ 
+ 	if (this->capturePending) {
+ 		this->doCapture();
+@@ -123,6 +124,7 @@
+ 		return;
+ 	}
+ 
++	this->submittedGeneration = this->constraintsGeneration;
+ 	this->IccCaptureFrame::init(this->IccCaptureSession::create_frame());
+ 	this->IccCaptureFrame::attach_buffer(backbuffer->buffer());
+ 
+@@ -181,8 +183,20 @@
+ void IccScreencopyContext::ext_image_copy_capture_frame_v1_failed(uint32_t reason) {
+ 	switch (static_cast<IccCaptureFrame::failure_reason>(reason)) {
+ 	case IccCaptureFrame::failure_reason_buffer_constraints:
+-		qFatal(logIcc) << "Got a buffer_constraints failure, however the buffer matches the last sent "
+-		                  "size. There is a bug in quickshell or your compositor.";
++		// the constraints changed under this frame (an output mode change).
++		// compositors fail it before or after sending the new constraints, so
++		// drop it, then capture at once if a newer `done` already arrived, else
++		// on the next one.
++		this->IccCaptureFrame::destroy();
++		this->damage = QRect();
++		if (!this->statePending && this->submittedGeneration != this->constraintsGeneration) {
++			qCInfo(logIcc) << "Frame failed on stale buffer constraints, retrying now for" << this;
++			this->doCapture();
++		} else {
++			qCInfo(logIcc) << "Frame failed on stale buffer constraints, retrying after the next done for"
++			               << this;
++			this->capturePending = true;
++		}
+ 		break;
+ 	case IccCaptureFrame::failure_reason_stopped:
+ 		// Handled in the ExtCaptureSession handler.
+--- a/src/wayland/screencopy/image_copy_capture/image_copy_capture_p.hpp
++++ b/src/wayland/screencopy/image_copy_capture/image_copy_capture_p.hpp
+@@ -44,6 +44,10 @@
+ 	buffer::WlBufferRequest request;
+ 	bool statePending = true;
+ 	bool capturePending = false;
++	// bumped on every `done`; a frame failed on buffer constraints retries
++	// immediately when it was submitted under an older generation.
++	quint64 constraintsGeneration = 0;
++	quint64 submittedGeneration = 0;
+ 	QRect damage;
+ 	QRect lastDamage;
+ };

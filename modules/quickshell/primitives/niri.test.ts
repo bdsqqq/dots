@@ -1,0 +1,179 @@
+/**
+ * the glass hide-rule check (niri.ts) against configs niri would load.
+ *
+ *   node --experimental-strip-types --test modules/quickshell/primitives/niri.test.ts
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  activeTiles,
+  applyNiriEvent,
+  coversOutput,
+  emptyNiriModel,
+  glassNamespaces,
+  glassVerdict,
+  hidesFromCapture,
+  parseKdl,
+  portableRegex,
+  reconnectDelay,
+  strongerTrigger,
+} from "./niri.ts";
+
+const rule = `layer-rule {
+    match namespace="^quickshell-(bar|notifications|overlay-host|control-center|launcher)$"
+
+    block-out-from "screen-capture" kind="hide"
+}`;
+const check = (cfg: string) => hidesFromCapture(cfg, glassNamespaces);
+
+test("the rule as home.nix writes it passes", () => {
+  assert.equal(check(`input {\n  keyboard { xkb { layout "us"; } }\n}\n${rule}\n`).ok, true);
+});
+
+test("home.nix carries the rule this check accepts", () => {
+  const nix = readFileSync(new URL("../../niri/home.nix", import.meta.url), "utf8");
+  const start = nix.indexOf("layer-rule {\n        match namespace=\"^quickshell-");
+  assert.ok(start > 0, "glass layer-rule missing from home.nix");
+  const end = nix.indexOf("\n    }\n", start);
+  assert.equal(check(nix.slice(start, end + 6)).ok, true);
+});
+
+test("commented-out rules don't count", () => {
+  assert.equal(check(rule.replace(/^/gm, "// ")).ok, false);
+  assert.equal(check(`/* ${rule} */`).ok, false);
+  assert.equal(check(`/* outer /* nested */ ${rule} */`).ok, false);
+  assert.equal(check(`/-${rule}`).ok, false);
+  assert.equal(check(rule.replace("block-out-from", "/-block-out-from")).ok, false);
+  assert.equal(check(rule.replace('kind="hide"', '/-kind="hide"')).ok, false);
+  assert.equal(check(`// block-out-from "screen-capture" kind="hide"\nlayer-rule { match namespace="^quickshell-"; }`).ok, false);
+});
+
+test("a rule for other namespaces doesn't count", () => {
+  assert.equal(check(rule.replace(/namespace="[^"]*"/, 'namespace="^waybar$"')).ok, false);
+  // covers only some glass layers.
+  assert.equal(check(rule.replace(/namespace="[^"]*"/, 'namespace="^quickshell-bar$"')).ok, false);
+});
+
+test("block-out without kind=hide, or for screencast only, doesn't count", () => {
+  assert.equal(check(rule.replace(' kind="hide"', "")).ok, false);
+  assert.equal(check(rule.replace("screen-capture", "screencast")).ok, false);
+});
+
+test("a later rule overriding block-out-from undoes it", () => {
+  assert.equal(check(`${rule}\nlayer-rule { match namespace="^quickshell-bar$"; block-out-from "screencast"; }`).ok, false);
+  // only sometimes (at-startup) is still not reliably hidden.
+  assert.equal(check(`${rule}\nlayer-rule { match at-startup=true; block-out-from "screencast"; }`).ok, false);
+  // a later rule that doesn't touch block-out-from leaves it.
+  assert.equal(check(`${rule}\nlayer-rule { match namespace="^quickshell-"; opacity 0.9; }`).ok, true);
+});
+
+test("excludes, catch-alls and odd syntax", () => {
+  assert.equal(check(rule.replace("\n\n", '\n    exclude namespace="bar"\n')).ok, false);
+  assert.equal(check('layer-rule { block-out-from "screen-capture" kind="hide"; }').ok, true);
+  assert.equal(check(`layer-rule { match namespace=r#"^quickshell-"#; block-out-from r"screen-capture" kind="hide"; }`).ok, true);
+  assert.equal(check(`layer-rule {\n  match \\\n    namespace="^quickshell-"\n  block-out-from "screen-capture" kind="hide"\n}`).ok, true);
+  assert.equal(check(`${rule}\ninclude "extra.kdl"`).ok, false);
+});
+
+test("parseKdl keeps strings containing comment markers", () => {
+  const [nd] = parseKdl('spawn-sh-at-startup "echo // not /* a comment"');
+  assert.deepEqual(nd?.args, ["echo // not /* a comment"]);
+});
+
+test("regexes outside the rust/js common subset leave coverage unknown", () => {
+  // rust's \\z: the bar really is excluded there; js reads `z` and keeps it.
+  const ex = (re: string) => check(rule.replace("\n\n", `\n    exclude namespace=r"${re}"\n`));
+  assert.equal(ex("^quickshell-bar\\z").ok, false);
+  assert.equal(ex("\\Aquickshell-bar$").ok, false);
+  assert.equal(ex("(?i)^QUICKSHELL-BAR$").ok, false);
+  assert.equal(ex("^\\p{L}+-bar$").ok, false);
+  // the same constructs in a match can't prove the rule hides anything.
+  const m = (re: string) => check(`layer-rule { match namespace=r"${re}"; block-out-from "screen-capture" kind="hide"; }`).ok;
+  assert.equal(m("^quickshell-\\w+\\z"), false);
+  assert.equal(m("(?i)^quickshell-"), false);
+  assert.equal(m("\\Aquickshell-"), false);
+  assert.equal(m("^\\p{L}+-"), false);
+  assert.equal(m("^quickshell-[\\w\\-]+$"), true);
+  // an exclude in the subset that misses the glass still passes.
+  assert.equal(ex("^waybar$").ok, true);
+});
+
+test("portableRegex accepts the common subset only", () => {
+  for (const ok of ["^quickshell-(bar|launcher)$", "a.b", "[a-z0-9_]+", "[^x]", "x{2}", "x{1,3}?", "\\.\\-\\d\\w\\s", "a*?b+?", "[\\d.]", ""])
+    assert.equal(portableRegex(ok), true, ok);
+  for (const bad of ["\\z", "\\A", "(?i)x", "(?:x)", "\\p{L}", "\\bx", "x++", "x*+", "[[:alpha:]]", "[a&&b]", "[a--b]", "[\\d-z]", "[a-\\d]", "\\x41", "é", "x{,3}", "*x", "(x", "x)", "]", "\\"])
+    assert.equal(portableRegex(bad), false, bad);
+});
+
+test("a reload that leaves the probed file unchanged freezes until it changes", () => {
+  const up = { streamUp: true, stamp: null, foreign: false };
+  let s = { streamUp: true, ...glassVerdict(up, { trigger: "start", stamp: "1:2 10 5", ok: true, why: "ok" }) };
+  assert.equal(s.foreign, false);
+  // the connect replay isn't a reload.
+  let v = glassVerdict(s, { trigger: "replay", stamp: "1:2 10 5", ok: true, why: "ok" });
+  assert.equal(v.live, true);
+  // load-config-file --path elsewhere: ConfigLoaded, our file untouched.
+  v = glassVerdict(s, { trigger: "reload", stamp: "1:2 10 5", ok: true, why: "ok" });
+  assert.deepEqual([v.live, v.foreign], [false, true]);
+  s = { streamUp: true, ...v };
+  // stays frozen across reconnect replays and further unchanged reloads.
+  for (const trigger of ["replay", "reload", "start"] as const)
+    assert.equal(glassVerdict(s, { trigger, stamp: "1:2 10 5", ok: true, why: "ok" }).live, false);
+  // the main config changed but no reload came (niri watches the other file):
+  // a reconnect replay doesn't clear the latch.
+  assert.equal(glassVerdict(s, { trigger: "replay", stamp: "1:2 10 6", ok: true, why: "ok" }).live, false);
+  // a failed probe keeps the latch.
+  assert.equal(glassVerdict(s, { trigger: "reload", stamp: null, ok: false, why: "timeout" }).foreign, true);
+  // the main config changed and reprobes clean: live again.
+  v = glassVerdict(s, { trigger: "reload", stamp: "1:2 10 6", ok: true, why: "ok" });
+  assert.deepEqual([v.live, v.foreign], [true, false]);
+  // ...unless the changed file lacks the rule.
+  assert.equal(glassVerdict(s, { trigger: "reload", stamp: "1:2 11 6", ok: false, why: "no rule" }).live, false);
+});
+
+test("no live glass while the event stream is down; triggers and backoff", () => {
+  const s = { streamUp: false, stamp: "a", foreign: false };
+  assert.equal(glassVerdict(s, { trigger: "start", stamp: "a", ok: true, why: "ok" }).live, false);
+  assert.equal(strongerTrigger(null, "replay"), "replay");
+  assert.equal(strongerTrigger("reload", "replay"), "reload");
+  assert.equal(strongerTrigger("start", "reload"), "reload");
+  const seq = [0];
+  for (let i = 0; i < 9; i++) seq.push(reconnectDelay(seq[seq.length - 1] as number));
+  assert.deepEqual(seq.slice(1), [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+});
+
+test("fullscreen is per output, against the output's current size", () => {
+  const m = emptyNiriModel();
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [
+    { id: 1, output: "DP-1", is_active: true, active_window_id: 10 },
+    { id: 2, output: "eDP-1", is_active: true, active_window_id: 20 },
+    { id: 3, output: "eDP-1", is_active: false, active_window_id: 30 },
+  ] } });
+  applyNiriEvent(m, { WindowsChanged: { windows: [
+    { id: 10, workspace_id: 1, layout: { tile_size: [2560, 1440] } },
+    { id: 20, workspace_id: 2, layout: { tile_size: [900, 1188] } },
+    { id: 30, workspace_id: 3, layout: { tile_size: [1920, 1200] } },
+  ] } });
+  let t = activeTiles(m);
+  // fullscreen on DP-1 doesn't touch eDP-1's bar.
+  assert.equal(coversOutput(t["DP-1"], 2560, 1440), true);
+  assert.equal(coversOutput(t["eDP-1"], 1920, 1200), false);
+  // switching eDP-1 to the workspace with a fullscreen window.
+  applyNiriEvent(m, { WorkspaceActivated: { id: 3, focused: false } });
+  t = activeTiles(m);
+  assert.equal(coversOutput(t["eDP-1"], 1920, 1200), true);
+  assert.equal(coversOutput(t["DP-1"], 2560, 1440), true);
+  // the output grows (mode change): the old-size tile no longer covers it.
+  assert.equal(coversOutput(t["eDP-1"], 2880, 1800), false);
+  // and shrinking to the tile's size counts again, against the new size only.
+  assert.equal(coversOutput(t["eDP-1"], 1920, 1200), true);
+  // unfullscreen via layout change, and closing the window.
+  applyNiriEvent(m, { WindowLayoutsChanged: { changes: [[30, { tile_size: [960, 1188] }]] } });
+  assert.equal(coversOutput(activeTiles(m)["eDP-1"], 1920, 1200), false);
+  applyNiriEvent(m, { WorkspaceActiveWindowChanged: { workspace_id: 1, active_window_id: null } });
+  applyNiriEvent(m, { WindowClosed: { id: 10 } });
+  assert.equal(activeTiles(m)["DP-1"], undefined);
+  assert.equal(applyNiriEvent(m, { KeyboardLayoutSwitched: { idx: 0 } }), false);
+  assert.equal(coversOutput(undefined, 1920, 1200), false);
+});

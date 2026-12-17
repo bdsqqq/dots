@@ -139,6 +139,18 @@ Item {
     // primitives/shaders/liquidglass.frag; lengths in logical px. the rim is
     // drawn inside the outline and takes no layout space.
     // legacy `glass*` above are the solid card's aliases, not these.
+    // glass refracts the live output (primitives/GlassBackdrop.qml) when the
+    // running niri hides it from capture (../niri/home.nix, niri after
+    // 689c1e91); Compositor.qml probes that, so true only allows it. false:
+    // one frozen frame per showing, the bar on the wallpaper.
+    readonly property bool liveBackdrop: true
+    // the least ms between live glass captures (ScreencopyView frameInterval,
+    // ../quickshell-screencopy-frame-interval.patch): 33 caps it at ~30 Hz.
+    // the bevel only refracts a ~12px rim and the face is near-black, so motion
+    // behind it reads fine at 30 Hz; uncapped it follows the client, a capture
+    // and a full glass repaint per frame of a 144 Hz game.
+    readonly property int liveBackdropIntervalMs: 33
+
     readonly property var liquidGlass: ({
         stainedVeil: 0.94,   // black over face and bevel for the `stained` tint
         clearVeil: 0.38,     // the `clear` tint's faint grey: light ink reads over the painting and over white, the painting still shows (docs/refs/3, 6)
