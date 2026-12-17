@@ -41,7 +41,6 @@ Item {
     readonly property int dragDeadZone: 2
     // the knob layer's room past the track: the swollen knob + its shadow.
     readonly property int lensMargin: 12
-    readonly property int minHitHeight: 44
     readonly property int minHitWidth: 44
 
     // position: 0 off .. 1 on, a spring (or the finger while dragging).
@@ -74,7 +73,11 @@ Item {
     function movePress(x, ms) {
         if (!pressed) return
         const t = ms === undefined ? Date.now() : ms
-        samples = samples.concat([{ t: t, x: x }]).slice(-12)
+        // keep the flick window by age, plus the sample just before it, so a
+        // fast input rate can't push the window's start out.
+        const kept = samples.concat([{ t: t, x: x }])
+        while (kept.length > 1 && kept[1].t <= t - Logic.flickWindowMs) kept.shift()
+        samples = kept
         const delta = x - pressStartX
         if (!dragging && Math.abs(delta) < dragDeadZone) return
         dragging = true
@@ -184,10 +187,10 @@ Item {
 
     MouseArea {
         anchors.fill: parent
-        // at least 44×44 without changing the switch's layout size: an
-        // unlabelled 34px switch reaches 5px past each side.
-        anchors.topMargin: -Math.max(0, (root.minHitHeight - root.height) / 2)
-        anchors.bottomMargin: anchors.topMargin
+        // 44 wide without changing the switch's layout size: an unlabelled
+        // 34px switch reaches 5px past each side. not taller than its row:
+        // the slider and accordion rows sit 4–8px above and below, and a
+        // taller target would take their taps.
         anchors.leftMargin: -Math.max(0, (root.minHitWidth - root.width) / 2)
         anchors.rightMargin: anchors.leftMargin
         enabled: !root.disabled
