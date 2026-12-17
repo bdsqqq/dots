@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { renderEdgeLogic } from "./build-shaders.ts";
-import { bareBand, blurRadius, edgeStrength, fade, fits, headerExtra, hidden, hiddenRamp, reveal, smooth, strengthAt, treatment, type Viewport } from "./scrolledge.ts";
+import { bareBand, blurRadius, edgeStrength, fade, fits, headerExtra, hidden, hiddenRamp, maxRows, radiusAt, reveal, smooth, strengthAt, treatment, type Viewport } from "./scrolledge.ts";
 
 const near = (a: number, b: number, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} ≉ ${b}`);
 
@@ -121,4 +121,28 @@ test("the shader's constants match", () => {
   assert.equal(constant("hiddenRamp"), hiddenRamp);
   assert.equal(constant("blurRadius"), blurRadius);
   assert.equal(constant("fadeAmount"), fade);
+});
+
+test("the bottom band is measured from a visible clip edge (review S4)", () => {
+  const e = { hiddenTop: 0, hiddenBottom: 400, bandTop: 32, bandBottom: 32 };
+  // 8px tucked under the clip: full strength at the visible edge, not 8px below it.
+  near(strengthAt(392, 400, e, 8), 1);
+  near(strengthAt(360, 400, e, 8), 0);
+  near(strengthAt(376, 400, e, 8), 0.5);
+  near(strengthAt(376, 400, e), smooth(1 - 24 / 32));
+});
+
+test("radiusAt: no rows is the plain edge (the launcher), at most two rows count", () => {
+  const e = { hiddenTop: 400, hiddenBottom: 400, bandTop: 32, bandBottom: 32 };
+  for (const y of [0, 10, 31, 200, 390]) near(radiusAt(y, 400, e), treatment(strengthAt(y, 400, e)).radius);
+  assert.equal(maxRows, 2);
+  const rows = [0, 1, 2].map((i) => ({ top: 100, bottom: 200, radius: i + 1 }));
+  near(radiusAt(150, 400, e, rows), 2);
+});
+
+test("the shader carries two row slots and the bottom inset", () => {
+  const frag = readFileSync(new URL("shaders/scrolledge.frag", import.meta.url), "utf8");
+  assert.match(frag, /float bottomInset;/);
+  assert.match(frag, /vec4 row0;\s*vec4 row1;/);
+  assert.match(frag, /max\(blurRadius \* b, own\)/);
 });

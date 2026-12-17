@@ -37,9 +37,35 @@ export interface Edges {
   readonly bandBottom: number;
 }
 
-/** b at viewport y: the larger edge, never the sum. */
-export function strengthAt(y: number, height: number, e: Edges): number {
-  return Math.max(edgeStrength(e.hiddenTop, y, e.bandTop), edgeStrength(e.hiddenBottom, height - y, e.bandBottom));
+/**
+ * b at viewport y: the larger edge, never the sum. `bottomInset` px of the
+ * viewport sit below a clip that hides them, so the bottom band is measured
+ * from the visible edge instead (the hanging notification stack's tuck).
+ */
+export function strengthAt(y: number, height: number, e: Edges, bottomInset = 0): number {
+  return Math.max(edgeStrength(e.hiddenTop, y, e.bandTop), edgeStrength(e.hiddenBottom, height - bottomInset - y, e.bandBottom));
+}
+
+/** shader slots for receding rows: at most two rows recede at once. */
+export const maxRows = 2;
+
+/** a row with a blur of its own (stack.ts recession) over viewport [top, bottom). */
+export interface BlurRow {
+  readonly top: number;
+  readonly bottom: number;
+  readonly radius: number;
+}
+
+/**
+ * the blur radius a pixel at viewport y gets: the scroll edge's 10b or the
+ * radius of a row covering it, whichever is larger, never both stacked. the
+ * shader takes this per pixel, so a row straddling the band is blurred by the
+ * band where the band is stronger and by its own recession elsewhere.
+ */
+export function radiusAt(y: number, height: number, e: Edges, rows: readonly BlurRow[] = [], bottomInset = 0): number {
+  let own = 0;
+  for (const row of rows.slice(0, maxRows)) if (y >= row.top && y < row.bottom) own = Math.max(own, row.radius);
+  return Math.max(blurRadius * strengthAt(y, height, e, bottomInset), own);
 }
 
 /** what a pixel at strength b gets: blur radius and premultiplied scale. */

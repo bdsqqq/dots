@@ -184,3 +184,32 @@ export function stackReserve(live: Rect | null, atMap: Rect | null): Rect | null
 export function expiryLeft(remaining: number, startedAt: number, now: number): number {
   return Math.max(0, remaining - Math.max(0, now - startedAt));
 }
+
+/**
+ * a notice's expiry clock, owned by its notice rather than whatever draws it:
+ * `remaining` ms left as of `since`, running unless `since` is null (parked).
+ * scrolling a row out of the list's cache destroys its view, never this.
+ */
+export interface ExpiryClock {
+  readonly remaining: number;
+  readonly since: number | null;
+}
+
+export function startExpiry(ms: number, now: number): ExpiryClock {
+  return { remaining: ms, since: now };
+}
+
+/** park: freeze what's left. pausing a paused clock changes nothing. */
+export function pauseExpiry(c: ExpiryClock, now: number): ExpiryClock {
+  return c.since === null ? c : { remaining: expiryLeft(c.remaining, c.since, now), since: null };
+}
+
+/** resume with only what was left. */
+export function resumeExpiry(c: ExpiryClock, now: number): ExpiryClock {
+  return c.since === null ? { remaining: c.remaining, since: now } : c;
+}
+
+/** ms until it expires at `now`, or null while parked. */
+export function expiryDue(c: ExpiryClock, now: number): number | null {
+  return c.since === null ? null : expiryLeft(c.remaining, c.since, now);
+}
