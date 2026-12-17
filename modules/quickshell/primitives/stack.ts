@@ -324,14 +324,32 @@ export function leaveCall(reason: LeaveReason, serverClosed: boolean): "dismiss"
 }
 
 /**
- * for each row before an arrival keyed `key` is inserted at 0 (then
- * regroupMoves): whether it keeps its place and stays shown, so it can hold
- * the scroll. its group's older rows move up behind the arrival, and a
- * collapsed group's old front hides behind the new one.
+ * for each row before an arrival keyed `key` goes in at 0 (inserted, or moved
+ * there from `from` and re-keyed; then regroupMoves): whether it can hold the
+ * scroll. it must be shown both before and after (a collapsed group's old
+ * front hides behind the new one; re-keying a front can reveal its hidden
+ * successor) and never be moved itself: its group's older rows move up behind
+ * the arrival, but an expanded group already in place moves nothing.
  */
-export function stableAfterArrival(keys: readonly string[], expanded: Readonly<Record<string, boolean>>, key: string): boolean[] {
-  const after = groupSlots([key, ...keys], expanded);
-  return keys.map((k, i) => k !== key && after[i + 1]!.shown);
+export function stableAfterArrival(keys: readonly string[], expanded: Readonly<Record<string, boolean>>, key: string, from = -1): boolean[] {
+  const shownBefore = groupSlots(keys, expanded).map((s) => s.shown);
+  // the list after, as original indices (-1: the arrival).
+  const ids: number[] = [-1];
+  for (let i = 0; i < keys.length; i++) if (i !== from) ids.push(i);
+  const list = ids.map((id) => (id < 0 ? key : keys[id]!));
+  const moved = new Set<number>();
+  for (const [a, b] of regroupMoves(list)) {
+    const [id] = ids.splice(a, 1);
+    const [k] = list.splice(a, 1);
+    ids.splice(b, 0, id!);
+    list.splice(b, 0, k!);
+    moved.add(id!);
+  }
+  const shownAfter: boolean[] = [];
+  groupSlots(list, expanded).forEach((s, i) => {
+    if (ids[i]! >= 0) shownAfter[ids[i]!] = s.shown;
+  });
+  return keys.map((_, i) => i !== from && !moved.has(i) && shownBefore[i]! && !!shownAfter[i]);
 }
 
 /**
@@ -384,6 +402,17 @@ export function hitRects(
     if (corner > 0 && s.top >= 0) out.push({ x: Math.round(x - corner / 2), y: Math.round(top + s.top - corner / 2), width: corner, height: corner });
   }
   return out;
+}
+
+/**
+ * how many mask regions the stack keeps for `needed` rects (hitRects) when it
+ * holds `current`: never fewer than needed, so no painted card loses its
+ * input, grown in steps of eight so a scroll that adds a rect or two doesn't
+ * create one region per frame, and never shrunk (an unused region is empty
+ * and adds nothing to the mask).
+ */
+export function regionPool(current: number, needed: number): number {
+  return needed <= current ? current : Math.ceil(needed / 8) * 8;
 }
 
 /**

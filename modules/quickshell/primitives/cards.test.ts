@@ -126,6 +126,29 @@ test("S4: an arrival for a lower group keeps the anchor; a group front hiding ha
   assert.equal(arrivalAnchor(rows, 0, -1, stable), null);
 });
 
+test("round 2 S2: a same-app arrival over an expanded group already first keeps the anchor", () => {
+  // 30 expanded rows of one app, scrolled into the middle: nothing moves, nothing hides.
+  const keys = Array.from({ length: 30 }, () => "c");
+  const rows = keys.map((_, i) => ({ y: i * 88, h: 80 }));
+  const stable = stableAfterArrival(keys, { c: true }, "c");
+  assert.ok(stable.every(Boolean));
+  assert.deepEqual(arrivalAnchor(rows, 1000, 11, stable), { index: 11, offset: 1000 - 968 });
+  // collapsed, the old front hides: the next shown row holds.
+  const collapsed = stableAfterArrival(["c", "c", "x"], {}, "c");
+  assert.deepEqual(collapsed, [false, false, true]);
+  // an expanded group below others still moves up: its rows can't hold.
+  assert.deepEqual(stableAfterArrival(["a", "c", "c"], { c: true }, "c"), [true, false, false]);
+});
+
+test("round 2 S3: re-keying a collapsed front never hands the anchor to its hidden successor", () => {
+  // P A A C B: the first A (index 1) becomes B and moves to the top.
+  const keys = ["P", "A", "A", "C", "B"];
+  const stable = stableAfterArrival(keys, {}, "B", 1);
+  assert.deepEqual(stable, [true, false, false, true, false], "the second A was hidden before: not a candidate");
+  const rows = [{ y: 0, h: 80 }, { y: 88, h: 80 }, { y: 168, h: 0 }, { y: 176, h: 80 }, { y: 264, h: 80 }];
+  assert.deepEqual(arrivalAnchor(rows, 100, 1, stable), { index: 3, offset: 100 - 176 });
+});
+
 test("S8: the mask is the cards and the title, gaps pass through, clipped to the viewport", () => {
   const title = { x: 10, y: 8, width: 320, height: 40 };
   const r = hitRects([{ top: -30, bottom: 20 }, { top: 28, bottom: 108 }, { top: 116, bottom: 400 }, { top: 5, bottom: 5 }], 10, 48, 320, 300, 26, title);
@@ -143,6 +166,20 @@ test("S8: the mask is the cards and the title, gaps pass through, clipped to the
   assert.equal(inside(200, 100), true);
   // the 8px gap between the second and third card is outside every rect but the third's × margin.
   assert.equal(hitRects([], 0, 0, 320, 300, 10, null).length, 0);
+});
+
+test("round 2 S6: the region pool covers every painted card, however many", async () => {
+  const { regionPool } = await import("./stack.ts");
+  // thirteen short cards in a tall viewport, each with its × square, plus the title.
+  const spans = Array.from({ length: 13 }, (_, i) => ({ top: i * 48, bottom: i * 48 + 40 }));
+  const rects = hitRects(spans, 10, 48, 320, 2000, 26, { x: 10, y: 8, width: 320, height: 40 });
+  assert.equal(rects.length, 27);
+  const pool = regionPool(0, rects.length);
+  assert.ok(pool >= rects.length);
+  assert.equal(pool, 32);
+  assert.equal(regionPool(pool, 3), pool, "never shrinks");
+  assert.equal(regionPool(32, 33), 40);
+  assert.equal(regionPool(0, 0), 0);
 });
 
 test("icons: image, then appIcon, then the desktop entry's; paths as is, names resolved, else none", async () => {
