@@ -23,6 +23,9 @@ Item {
     property real pressStartX: 0
     property real pressOriginX: 0
     property var ink: Design.Theme.t.ink
+    // the set for the part of a vibrant glass face under this control
+    // (Frame.inkAt); content inside narrows it again.
+    readonly property var localInk: ink && ink.frame ? ink.frame.inkAt(root) : ink
 
     readonly property int trackWidth: 34
     readonly property int trackHeight: 20
@@ -61,10 +64,10 @@ Item {
             Layout.preferredHeight: root.trackHeight
             radius: root.trackHeight / 2
             color: root.checked
-                ? (root.hovered ? root.ink.preview : root.ink.fill)
-                : (root.hovered ? root.ink.hover : root.ink.well)
+                ? (root.hovered ? root.localInk.preview : root.localInk.fill)
+                : (root.hovered ? root.localInk.hover : root.localInk.well)
             border.width: root.checked ? 0 : 1
-            border.color: root.ink.line
+            border.color: root.localInk.line
 
             Behavior on color {
                 ColorAnimation { duration: Design.Theme.t.durationFast }
@@ -77,7 +80,7 @@ Item {
                 width: root.activeThumbWidth
                 height: root.activeThumbHeight
                 radius: height / 2
-                color: root.ink.fg
+                color: root.localInk.fg
 
                 Behavior on x {
                     enabled: !root.dragging
@@ -102,7 +105,7 @@ Item {
             id: labelText
             text: root.label
             visible: root.label.length > 0
-            ink: root.ink
+            ink: root.localInk
             tone: root.checked ? "fg" : "muted"
             Layout.alignment: Qt.AlignVCenter
         }

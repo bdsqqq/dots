@@ -27,31 +27,35 @@ RowLayout {
     property string title: ""
     property string detail: ""
     property var ink: Design.Theme.t.ink
+    // the set for the part of a vibrant glass face under this control
+    // (Frame.inkAt); content inside narrows it again.
+    readonly property var localInk: ink && ink.frame ? ink.frame.inkAt(root) : ink
 
     Layout.fillWidth: true
     Layout.preferredHeight: Design.Theme.t.rowHeight
     spacing: Design.Theme.t.space2
 
     Symbols.Symbol {
+        id: symbolGlyph
         Layout.preferredWidth: Design.Theme.t.iconColumn
         Layout.preferredHeight: Design.Theme.t.iconColumn
         Layout.alignment: Qt.AlignVCenter
         name: root.symbol
         value: root.symbolValue
         pointSize: 14
-        color: root.ink.fg
+        color: (root.localInk.frame ? root.localInk.frame.inkAt(symbolGlyph) : root.localInk).fg
     }
 
     Primitives.T {
         text: root.title
-        ink: root.ink
+        ink: root.localInk
         size: "headline"
         Layout.alignment: Qt.AlignVCenter
     }
 
     Primitives.T {
         text: root.detail
-        ink: root.ink
+        ink: root.localInk
         size: "footnote"
         tone: "muted"
         visible: text.length > 0

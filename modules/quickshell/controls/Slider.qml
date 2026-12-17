@@ -22,6 +22,9 @@ Item {
     property var tickValues: [0.25, 0.5, 0.75]
     // colours; a glass frame passes its own (Frame.ink).
     property var ink: Design.Theme.t.ink
+    // the set for the part of a vibrant glass face under this control
+    // (Frame.inkAt); content inside narrows it again.
+    readonly property var localInk: ink && ink.frame ? ink.frame.inkAt(root) : ink
 
     signal changeEnd(real value)
 
@@ -91,7 +94,7 @@ Item {
         radius: height / 2
         color: "transparent"
         border.width: 1
-        border.color: root.ink.line
+        border.color: root.localInk.line
         clip: true
 
         Rectangle {
@@ -101,7 +104,7 @@ Item {
             width: Math.max(0, Math.min(track.width, root.thumbCenterX - track.x))
             height: parent.height
             radius: parent.radius
-            color: root.enabled ? root.ink.fill : root.ink.fillDisabled
+            color: root.enabled ? root.localInk.fill : root.localInk.fillDisabled
 
             Behavior on width {
                 enabled: !root.pressed
@@ -119,7 +122,7 @@ Item {
                 radius: 1.5
                 x: Math.max(0, Math.min(track.width - width, root.percentForValue(tickValue) * track.width - width / 2))
                 y: Math.round((track.height - height) / 2)
-                color: root.percentForValue(tickValue) <= root.visualPercent ? root.ink.onFill : root.ink.line
+                color: root.percentForValue(tickValue) <= root.visualPercent ? root.localInk.onFill : root.localInk.line
                 opacity: root.percentForValue(tickValue) <= root.visualPercent ? 0.9 : 1
 
                 // hidden (an overlay settling its ink): take the colour at once.
@@ -138,7 +141,7 @@ Item {
             width: Math.abs(root.hoverCenterX - root.thumbCenterX)
             height: parent.height
             radius: parent.radius
-            color: root.ink.preview
+            color: root.localInk.preview
             opacity: visible ? 1 : 0
 
             Behavior on opacity {
@@ -167,9 +170,9 @@ Item {
             color: "white"
             // ringed whenever the ink is dark (light mode, or glass flipped dark).
             // ink tokens are strings or colours; a typed property makes either a colour.
-            readonly property color inkFg: root.ink.fg
+            readonly property color inkFg: root.localInk.fg
             border.width: inkFg.hslLightness < 0.5 ? 1 : 0
-            border.color: root.ink.thumbRing
+            border.color: root.localInk.thumbRing
 
             Behavior on width { NumberAnimation { duration: Design.Theme.t.durationFast } }
             Behavior on height { NumberAnimation { duration: Design.Theme.t.durationFast } }

@@ -32,6 +32,8 @@
 //   the mode's otherwise. clear glass over a backdrop flips to the dark set
 //   when what's under it is bright (vibrant ink, VibrantInk.qml). pass it to
 //   labels, symbols and controls.
+//   a vibrant face's set carries `frame`; content resolves its own region
+//   with `ink.frame.inkAt(item)` (T and the controls do).
 // @prop inkTone - read-only "light" | "dark": the set `ink` resolved to
 // @prop inkReady - read-only; false while vibrant ink is still sampling (at
 //   most VibrantInk's deadline). a window revealing glass waits on it too.
@@ -79,8 +81,31 @@ Item {
     readonly property bool vibrant: glass && tint === "clear" && backdrop !== null
     readonly property string inkTone: vibrant && vibrantInk.item ? vibrantInk.item.tone : "light"
     readonly property bool inkReady: !vibrant || (vibrantInk.item !== null && vibrantInk.item.resolved)
+    // a vibrant face's ink also carries `frame`, so content handed it can ask
+    // for the part of the face under itself (inkAt) without new plumbing.
     readonly property var ink: !glass ? Design.Theme.t.ink
-        : inkTone === "dark" ? Design.Theme.t.glassInkDark : Design.Theme.t.glassInk
+        : !vibrant ? Design.Theme.t.glassInk
+        : Object.assign({ frame: root }, inkTone === "dark" ? Design.Theme.t.glassInkDark : Design.Theme.t.glassInk)
+
+    // per-region vibrant ink: the set for the part of this face's reading
+    // under `item` (a descendant), so a label over the bright half of a split
+    // backdrop flips on its own. falls back to the face's set.
+    function inkAt(item) {
+        const v = vibrantInk.item
+        const face = ink
+        if (!vibrant || !v || !item || width <= 0 || height <= 0) return face
+        // read for the binding: where `item` sits in this face, and the cells.
+        if (!Logic.relativeKey(item, root) || v.cells.length < v.grid * v.grid) return face
+        // text reads where its glyphs paint, not its layout box: a label
+        // filling a row would otherwise average the whole row.
+        const w = item.contentWidth !== undefined ? Math.min(item.width, item.contentWidth) : item.width
+        const align = item.horizontalAlignment
+        const dx = align === Text.AlignRight ? item.width - w : align === Text.AlignHCenter ? (item.width - w) / 2 : 0
+        const p = item.mapToItem(root, dx, 0)
+        const y = Logic.regionLuminance(v.cells, v.grid, p.x / width, p.y / height,
+            (p.x + w) / width, (p.y + item.height) / height)
+        return Object.assign({ frame: root }, Logic.pickInkTone(y) === "dark" ? Design.Theme.t.glassInkDark : Design.Theme.t.glassInk)
+    }
     readonly property real inset: padding + border
     readonly property var metrics: Logic.resolveFrame({
         radius: radius,

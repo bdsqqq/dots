@@ -31,6 +31,9 @@ Item {
     property bool hovered: false
     property var outer: null
     property var ink: Design.Theme.t.ink
+    // the set for the part of a vibrant glass face under this control
+    // (Frame.inkAt); content inside narrows it again.
+    readonly property var localInk: ink && ink.frame ? ink.frame.inkAt(root) : ink
 
     signal selected
 
@@ -46,7 +49,7 @@ Item {
         outer: root.outer
         margin: -Design.Theme.t.rowBleed
         material: "highlight"
-        fill: root.checked ? root.ink.pressed : (root.hovered ? root.ink.hover : "transparent")
+        fill: root.checked ? root.localInk.pressed : (root.hovered ? root.localInk.hover : "transparent")
     }
 
     RowLayout {
@@ -55,7 +58,7 @@ Item {
 
         Primitives.T {
             text: root.label
-            ink: root.ink
+            ink: root.localInk
             size: root.checked ? "headline" : "body"
             elide: Text.ElideRight
             Layout.fillWidth: true
@@ -65,7 +68,7 @@ Item {
         Primitives.T {
             text: root.detail
             visible: root.detail.length > 0
-            ink: root.ink
+            ink: root.localInk
             size: "footnote"
             tone: "muted"
             elide: Text.ElideRight
@@ -75,11 +78,12 @@ Item {
         }
 
         Symbols.Symbol {
+            id: symbolGlyph
             visible: root.symbol.length > 0
             name: root.symbol
             value: root.symbolValue
             pointSize: 13
-            color: root.ink.fg
+            color: (root.localInk.frame ? root.localInk.frame.inkAt(symbolGlyph) : root.localInk).fg
             Layout.preferredWidth: Design.Theme.t.iconColumn
             Layout.preferredHeight: Design.Theme.t.iconColumn
             Layout.alignment: Qt.AlignVCenter
