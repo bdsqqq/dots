@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import Quickshell.Io
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 
 import "controls" as Controls
 import "design" as Design
@@ -42,14 +43,29 @@ Item {
         }
     }
 
+    // `brightness` is the requested level, what the slider shows. the kernel
+    // notifies `actual_brightness` (not `brightness`) on hardware/hotkey
+    // changes, so that file is watched too, as a trigger to reread the
+    // requested level. both are reread whenever the panel opens.
+    readonly property string sysfsDir: device.length > 0 ? "/sys/class/backlight/" + device + "/" : ""
     FileView {
         id: levelFile
-        path: brightnessModule.device.length > 0 ? "/sys/class/backlight/" + brightnessModule.device + "/brightness" : ""
+        path: brightnessModule.sysfsDir.length > 0 ? brightnessModule.sysfsDir + "brightness" : ""
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
         onLoaded: brightnessModule.adopt(parseInt(text()))
     }
+    FileView {
+        id: actualFile
+        path: brightnessModule.sysfsDir.length > 0 ? brightnessModule.sysfsDir + "actual_brightness" : ""
+        watchChanges: true
+        preload: false
+        printErrors: false
+        onFileChanged: levelFile.reload()
+    }
+    readonly property bool shown: Window.window !== null && Window.window.visible
+    onShownChanged: if (shown && levelFile.path.length > 0) levelFile.reload()
 
     function adopt(raw) {
         if (!(maxBrightness > 0) || isNaN(raw)) return;
