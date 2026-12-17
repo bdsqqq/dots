@@ -185,7 +185,7 @@ function matcher(m: KdlNode, namespace: string): Tri {
     let re: RegExp;
     try {
       re = new RegExp(m.props[key] as string);
-    } catch {
+    } catch (e) {
       state = "maybe";
       continue;
     }

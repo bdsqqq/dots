@@ -1060,7 +1060,7 @@ function matcher(m, namespace) {
     let re;
     try {
       re = new RegExp(m.props[key]);
-    } catch {
+    } catch (e) {
       state = "maybe";
       continue;
     }
