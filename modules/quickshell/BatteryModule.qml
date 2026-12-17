@@ -2,6 +2,7 @@ import Quickshell
 import Quickshell.Io
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 
 import "controls" as Controls
 import "design" as Design
@@ -23,60 +24,55 @@ Item {
 
     implicitHeight: modes.implicitHeight
 
-    Process {
-        id: batteryReader
-        command: ["cat", "/sys/class/power_supply/BAT0/capacity", "/sys/class/power_supply/BAT0/status", "/sys/class/power_supply/BAT0/power_now"]
+    // reads run only while the control center is mapped: nothing shows the
+    // battery anywhere else, and sysfs power_supply files don't notify
+    // (upower isn't running here). FileView reads in-process, no children.
+    readonly property bool shown: Window.window !== null && Window.window.visible
+    onShownChanged: if (shown) { readBattery(); powerProfileReader.running = true }
 
-        property string buffer: ""
+    FileView { id: capacityFile; path: "/sys/class/power_supply/BAT0/capacity"; blockLoading: true; printErrors: false }
+    FileView { id: statusFile; path: "/sys/class/power_supply/BAT0/status"; blockLoading: true; printErrors: false }
+    FileView { id: powerFile; path: "/sys/class/power_supply/BAT0/power_now"; blockLoading: true; printErrors: false }
 
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(data) {
-                batteryReader.buffer += data;
-            }
-        }
+    // assignments are skipped when a value holds, so an unchanged poll
+    // touches no binding and draws no frame.
+    function readBattery() {
+        capacityFile.reload();
+        statusFile.reload();
+        powerFile.reload();
+        const percent = parseInt(capacityFile.text()) || 0;
+        const status = (statusFile.text() || "unknown").trim().toLowerCase();
+        const draw = Math.round((parseInt(powerFile.text()) || 0) / 100000) / 10;
+        if (percent !== batteryPercent) batteryPercent = percent;
+        if (status !== batteryStatus) batteryStatus = status;
+        if (draw !== powerDraw) powerDraw = draw;
+    }
 
-        onExited: function(code, status) {
-            if (code === 0) {
-                let lines = batteryReader.buffer.trim().split("\n");
-                if (lines.length >= 2) {
-                    batteryPercent = parseInt(lines[0]) || 0;
-                    batteryStatus = lines[1].toLowerCase();
-                    if (lines.length >= 3) {
-                        let powerMicrowatts = parseInt(lines[2]) || 0;
-                        powerDraw = powerMicrowatts / 1000000.0;
-                    }
-                }
-            }
-            batteryReader.buffer = "";
-        }
+    Timer {
+        interval: 5000
+        running: batteryModule.shown
+        repeat: true
+        onTriggered: batteryModule.readBattery()
     }
 
     Process {
         id: powerProfileReader
         command: ["bash", "-c", "set -e; cat /sys/firmware/acpi/platform_profile; cat /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference | sort -u; cat /sys/devices/system/cpu/cpufreq/boost /sys/devices/system/cpu/cpufreq/policy*/boost | sort -u; cat /sys/class/drm/card*/device/power_dpm_force_performance_level"]
 
-        property string buffer: ""
-
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(data) {
-                powerProfileReader.buffer += data;
-            }
-        }
+        stdout: StdioCollector { id: profileOut }
 
         onExited: function(code, status) {
-            let lines = powerProfileReader.buffer.trim().split("\n");
-            currentPowerProfile = "custom";
+            const lines = profileOut.text.trim().split("\n");
+            let next = "custom";
             if (code === 0 && lines.length === 4 && lines[2] === "1" && lines[3] === "auto") {
                 if (lines[0] === "balanced" && lines[1] === "balance_power")
-                    currentPowerProfile = "balanced";
+                    next = "balanced";
                 else if (lines[0] === "performance" && lines[1] === "performance")
-                    currentPowerProfile = "performance";
+                    next = "performance";
                 else if (lines[0] === "low-power" && lines[1] === "power")
-                    currentPowerProfile = "power-saver";
+                    next = "power-saver";
             }
-            powerProfileReader.buffer = "";
+            if (next !== currentPowerProfile) currentPowerProfile = next;
         }
     }
 
@@ -86,17 +82,6 @@ Item {
         command: ["systemctl", "start", "legion-power-profile@" + targetProfile + ".service"]
 
         onExited: function(code, status) {
-            powerProfileReader.running = true;
-        }
-    }
-
-    Timer {
-        interval: 5000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: {
-            batteryReader.running = true;
             powerProfileReader.running = true;
         }
     }
