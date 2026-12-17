@@ -44,8 +44,12 @@ PanelWindow {
     property var detailRequest: ({ id: "", seq: 0 })
     // only the output the request names (niri's focused one, shell.qml);
     // a request for no particular output ("") is anyone's, like before.
-    readonly property bool ownsDetail: detailRequest.id !== "" && (!detailRequest.output || (screen && detailRequest.output === screen.name))
-    onDetailRequestChanged: if (ownsDetail) openDetail(detailRequest.id)
+    // computed here, not as a binding: a binding read inside this handler
+    // can still hold the previous request's answer.
+    function ownsDetail(r) {
+        return r.id !== "" && (!r.output || (screen !== null && r.output === screen.name))
+    }
+    onDetailRequestChanged: if (ownsDetail(detailRequest)) openDetail(detailRequest.id)
     readonly property var wifi: registry.stateOf("wifi")
     readonly property bool wifiOn: wifi !== null && wifi.enabled
     readonly property var wifiPending: registry.pendingFor("wifi")
