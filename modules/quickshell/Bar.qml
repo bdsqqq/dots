@@ -1,4 +1,5 @@
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import QtQuick
@@ -163,6 +164,30 @@ PanelWindow {
                 running: clock.shown
                 repeat: true
                 onTriggered: clock.tick()
+            }
+
+            // Qt timers run on the monotonic clock, which stops during
+            // suspend: after resume the minute timer would fire up to a
+            // minute late. logind's PrepareForSleep(false) ticks and realigns
+            // at once. one blocked busctl per signal while the bar is mapped
+            // (no wakeups); a bus without logind retries once a minute.
+            Process {
+                id: sleepWatch
+                running: clock.shown
+                command: ["busctl", "--system", "wait", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep"]
+                stdout: SplitParser {
+                    onRead: function(line) { if (line.indexOf("false") >= 0) clock.tick() }
+                }
+                onExited: function(code) {
+                    if (!clock.shown) return
+                    if (code === 0) Qt.callLater(() => { if (clock.shown) sleepWatch.running = true })
+                    else sleepRetry.restart()
+                }
+            }
+            Timer {
+                id: sleepRetry
+                interval: 60000
+                onTriggered: if (clock.shown) sleepWatch.running = true
             }
 
             MouseArea {
