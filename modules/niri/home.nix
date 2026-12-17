@@ -51,6 +51,17 @@ let
         }
     }
 
+    // quickshell's glass samples its output live (modules/quickshell/primitives/
+    // GlassBackdrop.qml); hide the glass surfaces from every capture so they
+    // never refract themselves. "screen-capture" also drops them from niri's
+    // own screenshots, so keep the match to glass surfaces only. needs niri
+    // after 689c1e91 (niri-wm/niri#4800); niri-flake's schema lacks `kind`.
+    layer-rule {
+        match namespace="^quickshell-(bar|notifications|overlay-host|control-center|launcher)$"
+
+        block-out-from "screen-capture" kind="hide"
+    }
+
   '';
 
   screenshotDir = "/home/bdsqqq/commonplace/01_files/_utilities/screenshots";
