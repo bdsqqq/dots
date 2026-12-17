@@ -29,7 +29,7 @@
 // @prop preferredWidth - the card's width open; its height is the content's
 // @prop content - a Component, laid out once at the open width
 // @prop backdrop - the window's GlassBackdrop texture
-// @prop dimRect - the grid's extent, dimmed behind the card
+// @prop dimRect - the grid's extent (unused while there is no dim; kept for local dimming)
 // @prop active - read-only: the layer exists (shown or still collapsing)
 // @prop progress - read-only: the spring, clamped to 0..1
 // @prop cardRect - read-only: the card's current rect, or null
@@ -101,16 +101,10 @@ Item {
                 enabled: root.shown
                 onClicked: root.dismissed()
 
-                // over the grid only, not the strip around it.
-                Rectangle {
-                    x: root.dimRect ? root.dimRect.x : 0
-                    y: root.dimRect ? root.dimRect.y : 0
-                    width: root.dimRect ? root.dimRect.width : 0
-                    height: root.dimRect ? root.dimRect.height : 0
-                    radius: 28
-                    color: "black"
-                    opacity: 0.28 * Math.min(Math.max(layer.m, 0), 1)
-                }
+                // no fill behind the card: a panel-wide dim joins the gaps
+                // into one slab (MATERIAL.md: no enclosing slab). the card's
+                // own shadow separates it; local dimming comes with the
+                // glass-on-glass card.
             }
 
             Primitives.Frame {
@@ -162,6 +156,9 @@ Item {
                             scale: layer.ink.to.scale
                             transformOrigin: Item.Top
                             focus: true
+                            // opacity doesn't stop input: while collapsing (or
+                            // not yet fully in), the rows can't be tapped.
+                            enabled: root.shown && layer.ink.to.opacity >= 0.999
 
                             Keys.onPressed: function(event) {
                                 if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back) {
