@@ -134,9 +134,11 @@ PanelWindow {
     // panel closing clears it.
     property string expanded: ""
     readonly property alias expansionLayer: expansion
-    // what stays drawn in its slot until the card has collapsed back into it.
+    // the key whose card is out (open or collapsing), drawn from its slot
+    // until it has collapsed back in. another disclosure waits for that
+    // (goo.ts liftOnRequest); the same one reverses at once.
     property string lifted: ""
-    onExpandedChanged: if (expanded !== "") lifted = expanded
+    onExpandedChanged: lifted = Grid.liftOnRequest(lifted, expanded)
     function toggleExpanded(key, next) {
         expanded = next ? key : (expanded === key ? "" : expanded)
     }
@@ -176,7 +178,7 @@ PanelWindow {
     // open, the whole strip: a tap outside the card closes it rather than
     // reaching the app below.
     mask: Region {
-        item: !snapshot.revealed ? nothing : expansion.shown ? expansion : cardsHit
+        item: !snapshot.revealed ? nothing : expansion.active ? expansion : cardsHit
     }
     // keys only while a card is open (Esc/back closes it).
     WlrLayershell.keyboardFocus: expansion.shown ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
@@ -277,8 +279,8 @@ PanelWindow {
             contentHeight: controlCenter.grid.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            // the grid holds still under an open card.
-            interactive: !expansion.shown
+            // the grid holds still under a card, collapsing too.
+            interactive: !expansion.active
 
             // ── connectivity · 2×2: two round radios, then status + disclosure
             Tile {
@@ -468,39 +470,43 @@ PanelWindow {
             }
         }
 
-        // ── the one expansion: lifts out of its slot, over the grid.
-        Controlcenter.ExpansionLayer {
-            id: expansion
-            anchors.fill: parent
-            shown: controlCenter.isOpen && controlCenter.expanded !== ""
-            backdrop: snapshot.texture
-            dimRect: ({ x: cardsHit.x, y: cardsHit.y, width: cardsHit.width, height: cardsHit.height })
-            readonly property var slot: controlCenter.lifted === "" ? null : controlCenter.slotOf(controlCenter.lifted)
-            source: slot === null ? null : {
-                x: slot.rect.x,
-                y: slot.rect.y - flickable.contentY,
-                width: slot.rect.width,
-                height: slot.rect.height
-            }
-            sourceItem: slot === null ? null : slot.item
-            sourceRadius: slot === null ? 32 : slot.radius
-            radius: 32
-            // the panel's usable rect: inside the outer padding.
-            panel: ({
-                x: Grid.padding,
-                y: controlCenter.panelTopGap,
-                width: width - Grid.padding * 2,
-                height: height - controlCenter.panelTopGap - Grid.padding
-            })
-            // connectivity's names want the panel's width; a pill's list
-            // grows to three columns.
-            preferredWidth: controlCenter.lifted === "connectivity" ? width - Grid.padding * 2 : Grid.column * 3 + Grid.gap * 2
-            content: controlCenter.lifted === "connectivity" ? connectivityList
-                : controlCenter.lifted === "output" ? outputList
-                : controlCenter.lifted === "battery" ? batteryList : null
-            onDismissed: controlCenter.expanded = ""
-            onClosed: controlCenter.lifted = ""
+    }
+
+    // ── the one expansion: lifts out of its slot, over the grid.
+    Controlcenter.ExpansionLayer {
+        id: expansion
+        anchors.fill: parent
+        opacity: stack.opacity
+        shown: Grid.expansionShown(controlCenter.isOpen, controlCenter.lifted, controlCenter.expanded)
+        backdrop: snapshot.texture
+        // levels 1-2 it refracts, live while it moves: a sibling below this
+        // layer, so the capture never holds the card.
+        grid: stack
+        readonly property var slot: controlCenter.lifted === "" ? null : controlCenter.slotOf(controlCenter.lifted)
+        source: slot === null ? null : {
+            x: slot.rect.x,
+            y: slot.rect.y - flickable.contentY,
+            width: slot.rect.width,
+            height: slot.rect.height
         }
+        sourceItem: slot === null ? null : slot.item
+        sourceRadius: slot === null ? 32 : slot.radius
+        radius: 32
+        // the panel's usable rect: inside the outer padding.
+        panel: ({
+            x: Grid.padding,
+            y: controlCenter.panelTopGap,
+            width: width - Grid.padding * 2,
+            height: height - controlCenter.panelTopGap - Grid.padding
+        })
+        // connectivity's names want the panel's width; a pill's list
+        // grows to three columns.
+        preferredWidth: controlCenter.lifted === "connectivity" ? width - Grid.padding * 2 : Grid.column * 3 + Grid.gap * 2
+        content: controlCenter.lifted === "connectivity" ? connectivityList
+            : controlCenter.lifted === "output" ? outputList
+            : controlCenter.lifted === "battery" ? batteryList : null
+        onDismissed: controlCenter.expanded = ""
+        onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
     }
 
     // the expansion's rows nest in the card's resolved corners.
