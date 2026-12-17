@@ -9,7 +9,7 @@
 //
 // @prop ink - colours for track, thumb and label; a glass frame passes its
 //   own (Frame.ink) so the switch stays legible on glass in both modes
-// test hooks: beginPress(x), movePress(x, ms), endPress() drive a drag
+// test hooks: beginPress(x), movePress(x, ms), endPress(ms) drive a drag
 //   without a pointer (x in the switch's px).
 
 import QtQuick
@@ -42,6 +42,7 @@ Item {
     // the knob layer's room past the track: the swollen knob + its shadow.
     readonly property int lensMargin: 12
     readonly property int minHitHeight: 44
+    readonly property int minHitWidth: 44
 
     // position: 0 off .. 1 on, a spring (or the finger while dragging).
     property real position: checked ? 1 : 0
@@ -80,10 +81,11 @@ Item {
         dragPosition = Math.max(0, Math.min(1, pressOrigin + delta / thumbTravel))
     }
 
-    function endPress() {
+    function endPress(ms) {
         if (!pressed) return
         const wasDragging = dragging
-        const v = Logic.flickVelocity(samples, Logic.flickWindowMs)
+        // the window ends at release, so a move then a hold reads as still.
+        const v = Logic.releaseVelocity(samples, ms === undefined ? Date.now() : ms, Logic.flickWindowMs)
         pressed = false
         // the spring picks up from where the finger left it.
         position = dragPosition
@@ -182,17 +184,21 @@ Item {
 
     MouseArea {
         anchors.fill: parent
-        // at least 44px tall without changing the switch's layout height.
+        // at least 44×44 without changing the switch's layout size: an
+        // unlabelled 34px switch reaches 5px past each side.
         anchors.topMargin: -Math.max(0, (root.minHitHeight - root.height) / 2)
         anchors.bottomMargin: anchors.topMargin
+        anchors.leftMargin: -Math.max(0, (root.minHitWidth - root.width) / 2)
+        anchors.rightMargin: anchors.leftMargin
         enabled: !root.disabled
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
 
         onEntered: root.hovered = true
         onExited: root.hovered = false
-        onPressed: function(mouse) { root.beginPress(mouse.x) }
-        onPositionChanged: function(mouse) { root.movePress(mouse.x) }
+        // the root's x: the hit area's own x is offset by its left margin.
+        onPressed: function(mouse) { root.beginPress(mouse.x + anchors.leftMargin) }
+        onPositionChanged: function(mouse) { root.movePress(mouse.x + anchors.leftMargin) }
         onReleased: root.endPress()
         onCanceled: root.cancelPress()
     }

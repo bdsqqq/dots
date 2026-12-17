@@ -13,8 +13,12 @@
 // @prop step - value increment for snapping while dragging
 // @prop showTicks, tickValues - ticks; with ticks, a release near one snaps to it
 // @signal changeEnd(value) - emitted when interaction completes
-// test hooks: beginPress(x), movePress(x, ms), endPress() drive a drag
-//   without a pointer.
+// a press commits only as a tap or a horizontal drag: it locks to an axis
+// after `axisSlop` px; horizontal then holds the gesture against the control
+// center's Flickable, vertical (or a cancel, when the Flickable takes it)
+// restores the pre-press value and emits nothing, so a scroll can't set it.
+// test hooks: beginPress(x, y), movePress(x, ms, y), endPress(), cancelPress()
+//   drive a drag without a pointer.
 
 import QtQuick
 import "../design" as Design
@@ -41,6 +45,12 @@ Item {
     property bool hovered: false
     property bool pressed: false
     property real hoverValue: dragValue
+    // the press's origin and locked axis ("none" | "x" | "y", knob.ts dragAxis).
+    property real pressX: 0
+    property real pressY: 0
+    property string axis: "none"
+    // under Flickable's drag threshold, so a horizontal drag locks first.
+    readonly property int axisSlop: 6
 
     // the knob's usable travel is inset by half this on each side.
     readonly property int thumbSize: 24
@@ -106,10 +116,13 @@ Item {
         return snap(minimumValue + (thumbLeft / usable) * (maximumValue - minimumValue))
     }
 
-    function beginPress(x) {
+    function beginPress(x, y) {
         pendingExternalSync = false
         syncTimeout.stop()
         pressed = true
+        pressX = x
+        pressY = y === undefined ? 0 : y
+        axis = "none"
         velocity = 0
         lastMoveX = x
         lastMoveMs = Date.now()
@@ -117,22 +130,47 @@ Item {
         dragValue = hoverValue
     }
 
-    function movePress(x, ms) {
+    function movePress(x, ms, y) {
+        if (!pressed) return
+        axis = Logic.dragAxis(x - pressX, (y === undefined ? pressY : y) - pressY, axisSlop, axis)
+        // a vertical swipe belongs to the Flickable: the knob goes back to `value`.
+        if (axis === "y") {
+            dragValue = clamp(value)
+            velocity = 0
+            return
+        }
         const now = ms === undefined ? Date.now() : ms
         const dt = now - lastMoveMs
         if (dt > 0) velocity = (x - lastMoveX) / dt * 1000
         lastMoveX = x
         lastMoveMs = now
         hoverValue = valueForX(x)
-        if (pressed) dragValue = hoverValue
+        dragValue = hoverValue
     }
 
     function endPress() {
+        finishPress(false)
+    }
+
+    function cancelPress() {
+        finishPress(true)
+    }
+
+    function finishPress(canceled) {
         if (!pressed) return
+        if (!Logic.sliderCommits(axis, canceled)) {
+            // no snap, no changeEnd: the knob springs back to `value`.
+            pressed = false
+            axis = "none"
+            velocity = 0
+            dragValue = clamp(value)
+            return
+        }
         if (showTicks)
             dragValue = Logic.snapToTicks(dragValue, tickValues.map(Number), minimumValue, maximumValue,
                                           tickSnapShare * (maximumValue - minimumValue))
         pressed = false
+        axis = "none"
         pendingExternalSync = true
         syncTimeout.restart()
         changeEnd(dragValue)
@@ -153,9 +191,10 @@ Item {
         dragValue = clamp(value)
     }
 
-    // the press spring and the stretch's decay. runs only while moving.
+    // the press spring and the stretch's decay. runs only while moving:
+    // a settled, stationary press idles.
     FrameAnimation {
-        running: root.pressed || root.glass !== (root.pressed ? 1 : 0) || root.velocity !== 0
+        running: root.glass !== (root.pressed ? 1 : 0) || root.glassVelocity !== 0 || root.velocity !== 0
         onTriggered: {
             const dt = frameTime
             const target = root.pressed ? 1 : 0
@@ -270,6 +309,8 @@ Item {
         enabled: root.enabled
         hoverEnabled: true
         cursorShape: Qt.SizeHorCursor
+        // once horizontal, the Flickable can't take the gesture.
+        preventStealing: root.axis === "x"
 
         onEntered: root.hovered = true
         onExited: {
@@ -277,11 +318,11 @@ Item {
             if (root.pressed && !pressed) root.endPress()
         }
         onPositionChanged: function(mouse) {
-            if (root.pressed) root.movePress(mouse.x)
+            if (root.pressed) root.movePress(mouse.x, undefined, mouse.y)
             else root.hoverValue = root.valueForX(mouse.x)
         }
-        onPressed: function(mouse) { root.beginPress(mouse.x) }
+        onPressed: function(mouse) { root.beginPress(mouse.x, mouse.y) }
         onReleased: root.endPress()
-        onCanceled: root.endPress()
+        onCanceled: root.cancelPress()
     }
 }

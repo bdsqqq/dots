@@ -406,20 +406,22 @@ function decay(v, dt, tau) {
 /** a pointer sample: time in ms, position in px. */
 
 /**
- * velocity (px/ms) across the samples within `windowMs` of the last one;
- * 0 with fewer than two or no elapsed time.
+ * velocity (px/ms) over the `windowMs` ending at `releaseT`, the finger held
+ * at each sample's x until the next: moving then holding still reads as slow.
+ * a press shorter than the window divides by its own length.
  */
-function flickVelocity(samples, windowMs) {
+function releaseVelocity(samples, releaseT, windowMs) {
+  const first = samples[0];
   const last = samples[samples.length - 1];
-  if (!last) return 0;
-  let first = last;
-  for (let i = samples.length - 1; i >= 0; i--) {
-    const s = samples[i];
-    if (last.t - s.t > windowMs) break;
-    first = s;
+  if (!first || !last) return 0;
+  const from = Math.max(releaseT - windowMs, first.t);
+  let x0 = first.x;
+  for (const s of samples) {
+    if (s.t > from) break;
+    x0 = s.x;
   }
-  const dt = last.t - first.t;
-  return dt > 0 ? (last.x - first.x) / dt : 0;
+  const dt = releaseT - from;
+  return dt > 0 ? (last.x - x0) / dt : 0;
 }
 
 /** the switch's flick threshold, px/ms over the last 80ms (Switch.tsx). */
@@ -438,17 +440,40 @@ function switchDecision(position, velocity) {
 /**
  * the slider's release snap: the nearest of `ticks` plus both ends when it's
  * within `radius` (in value units), else `value` unchanged. no ticks, no snap.
+ * the radius is inclusive up to a range-scaled epsilon, so .28 → .25 at .03.
  */
 function snapToTicks(value, ticks, min, max, radius) {
   if (ticks.length === 0) return value;
+  const limit = radius + Math.abs(max - min) * 1e-9;
   let best = value;
-  let bestDist = radius;
+  let bestDist = Infinity;
   for (const t of [min, ...ticks, max]) {
     const d = Math.abs(value - t);
-    if (d <= bestDist) {
+    if (d <= limit && d < bestDist) {
       best = t;
       bestDist = d;
     }
   }
   return best;
+}
+
+/** a press's committed axis: none until it moves `slop` px, then the dominant one. */
+
+/**
+ * locks a slider press to an axis once it travels `slop` px; ties go to x.
+ * once locked it stays: pass the current lock as `locked`.
+ */
+function dragAxis(dx, dy, slop, locked = "none") {
+  if (locked !== "none") return locked;
+  if (Math.hypot(dx, dy) < slop) return "none";
+  return Math.abs(dx) >= Math.abs(dy) ? "x" : "y";
+}
+
+/**
+ * whether a slider press ends by committing its value: a release on the x axis
+ * or a tap does; a vertical swipe, or a cancel (the flickable took the
+ * gesture), restores the pre-press value instead.
+ */
+function sliderCommits(axis, canceled) {
+  return !canceled && axis !== "y";
 }
