@@ -4,7 +4,8 @@
 // dilated by `radius` px (a full ring) and fading out over a second ring at
 // 2x, composited under the source. see Keyline.qml and docs/MATERIAL.md.
 // the item's layer.sourceRect grows the texture by Keyline.pad on every side,
-// so the keyline has room past the glyph's box.
+// so the keyline has room past the glyph's box; keyline.vert grows the quad
+// to match.
 // compiled to keyline.frag.qsb by ../build-shaders.ts.
 
 layout(location = 0) in vec2 qt_TexCoord0;
@@ -15,7 +16,8 @@ layout(std140, binding = 0) uniform buf {
     float qt_Opacity;
     vec2 size;      // texture size in px, padding included
     float radius;   // keyline width in px
-    vec4 keyline;   // keyline colour, straight alpha
+    float pad;      // capture padding past the item's box, in px
+    vec4 keyline;   // keyline colour, premultiplied by Qt
 };
 
 layout(binding = 1) uniform sampler2D source;
@@ -37,7 +39,6 @@ void main() {
         near = max(near, alphaAt(px + d * radius * 0.5));
         far = max(far, alphaAt(px + d * radius * 2.0));
     }
-    float k = max(near, far * 0.45) * keyline.a;
-    vec4 under = vec4(keyline.rgb * k, k);
+    vec4 under = keyline * max(near, far * 0.45);
     fragColor = (src + under * (1.0 - src.a)) * qt_Opacity;
 }

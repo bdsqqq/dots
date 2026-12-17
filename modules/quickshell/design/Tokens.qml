@@ -204,7 +204,7 @@ Item {
     // trackWell: a dark well under the slider so its fill reads on white.
     // the plain inks leave both unset, so nothing else changes.
     readonly property var clearGlassInk: Object.assign({}, glassInk, {
-        keyline: Qt.rgba(0, 0, 0, 0.55),
+        keyline: Qt.rgba(0, 0, 0, 0.45),
         trackWell: Qt.rgba(0, 0, 0, 0.22)
     })
 

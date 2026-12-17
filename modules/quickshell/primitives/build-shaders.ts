@@ -1,5 +1,5 @@
 /**
- * compiles shaders/*.frag into the committed shaders/*.frag.qsb that
+ * compiles shaders/*.frag and *.vert into the committed shaders/*.qsb that
  * ShaderEffect loads.
  *
  * Qt 6's ShaderEffect only takes precompiled .qsb packs, and the shell runs
@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 const shaders = new URL("shaders/", import.meta.url);
 const flake = fileURLToPath(new URL("../../../", import.meta.url));
-export const sources = ["liquidglass.frag", "keyline.frag"] as const;
+export const sources = ["liquidglass.frag", "keyline.vert", "keyline.frag"] as const;
 const qsbArgs = ["--glsl", "300 es,330"];
 
 function hasQsb(): boolean {
