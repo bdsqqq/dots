@@ -100,3 +100,9 @@ test("a bad size still reports unknown fields and ids", () => {
   assert.match(text, /foo: unknown field/);
   assert.match(text, /"wfi"/);
 });
+
+test("the bundle avoids array methods Qt 6.12's QML engine lacks", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const js = await readFile(new URL("./GridLogic.js", import.meta.url), "utf8");
+  for (const m of [".flat(", ".flatMap(", ".findLast(", ".at("]) assert.ok(!js.includes(m), `GridLogic.js uses ${m}`);
+});
