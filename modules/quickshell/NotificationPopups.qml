@@ -160,6 +160,7 @@ PanelWindow {
         // the row's key in rowModel.
         required property int uid
         property bool removing: false
+        property bool released: false
 
         // expiry lives here, not in the row's view: a ListView destroys rows
         // scrolled out of its cache, and that must never restart the clock.
@@ -202,6 +203,11 @@ PanelWindow {
             if (removing) return
             removing = true
             expiry.stop()
+            // the rows that stay hold still through the collapse, and an exit
+            // nobody can see doesn't hold the wrapper (stack.ts anchorHandoff,
+            // exitPlays).
+            notificationList.leaving(this)
+            const plays = notificationList.exitShows(this)
             popup.notifications = popup.notifications.filter(n => n !== this)
             // one row out, not a new model: the list keeps its delegates and
             // its scroll (rowModel).
@@ -211,13 +217,18 @@ PanelWindow {
                     break
                 }
             }
+            if (!plays) dismiss()
         }
 
+        // once per wrapper: at the end of an exit that shows, else at removal.
         function dismiss(): void {
+            if (released) return
+            released = true
             if (notification) {
                 notification.dismiss()
             }
             delete popup.wrappers[uid]
+            popup.wrapperCount = Object.keys(popup.wrappers).length
             destroy()
         }
     }
@@ -226,6 +237,8 @@ PanelWindow {
     // or a removal never resets the delegates or the scroll position.
     ListModel { id: rowModel }
     property var wrappers: ({})
+    // live wrappers, for a test harness: equals notificationCount at rest.
+    property int wrapperCount: 0
     property int nextUid: 0
 
     // newest first.
@@ -234,6 +247,7 @@ PanelWindow {
         const uid = nextUid++
         const wrapper = wrapperComponent.createObject(popup, { notification: notification, uid: uid })
         wrappers[uid] = wrapper
+        wrapperCount = Object.keys(wrappers).length
         popup.notifications = [wrapper, ...popup.notifications]
         rowModel.insert(0, { uid: uid })
     }
@@ -355,7 +369,11 @@ PanelWindow {
                 // keep what's visible still while rows arrive and leave above
                 // it (stack.ts scrollAnchor): pin the first row not on its way
                 // out at its offset under contentY. at the top nothing is
-                // pinned, so arrivals show at the top.
+                // pinned, so arrivals show at the top. a finger or a flick
+                // owns contentY while it moves: no pinning then, and the
+                // anchor is taken again where it stops. a leaving anchor hands
+                // off to the row after it before it collapses, and nothing
+                // re-picks the anchor until the collapse is over.
                 readonly property real start: originY - topMargin
                 readonly property real end: originY + contentHeight + bottomMargin - height
                 property QtObject anchorRow: null
@@ -366,8 +384,34 @@ PanelWindow {
                     for (let i = 0; i < count; i++) out.push(itemAtIndex(i))
                     return out
                 }
+                readonly property bool userMoving: moving || dragging || flicking
+                function rowIndex(wrapper): int {
+                    const items = rowItems()
+                    return items.findIndex(it => it && it.modelData === wrapper)
+                }
+                function leaving(wrapper): void {
+                    collapse.restart()
+                    if (wrapper !== anchorRow) return
+                    const items = rowItems()
+                    const rows = items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
+                    const h = Logic.anchorHandoff(rows, contentY, rowIndex(wrapper), i => !items[i] || !items[i].modelData || items[i].modelData.removing)
+                    anchorRow = h ? items[h.index].modelData : null
+                    anchorOffset = h ? h.offset : 0
+                }
+                function exitShows(wrapper): bool {
+                    const item = rowItems().find(it => it && it.modelData === wrapper)
+                    return Logic.exitPlays(item ? { top: item.y - contentY, bottom: item.y + item.height - contentY } : null, height)
+                }
+                // a removal's collapse, plus a frame.
+                Timer {
+                    id: collapse
+                    interval: popup.exitDuration + 50
+                    onTriggered: notificationList.capture()
+                }
+                onMovementEnded: capture()
+                onFlickEnded: capture()
                 function capture(): void {
-                    if (pinning) return
+                    if (pinning || (collapse.running && !userMoving)) return
                     const items = rowItems()
                     const rows = items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
                     const a = Logic.scrollAnchor(rows, contentY, start, i => !items[i] || !items[i].modelData || items[i].modelData.removing)
@@ -375,7 +419,7 @@ PanelWindow {
                     anchorOffset = a ? a.offset : 0
                 }
                 function repin(): void {
-                    if (pinning) return
+                    if (pinning || userMoving) return
                     let y = start
                     if (anchorRow) {
                         const item = rowItems().find(it => it && it.modelData === anchorRow)

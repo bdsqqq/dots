@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { anchoredY, hitRow, recede, recedeBlur, rowTops, scrollAnchor, stackSmooth, visibleSpan } from "./stack.ts";
+import { anchorHandoff, anchoredY, exitPlays, hitRow, recede, recedeBlur, rowTops, scrollAnchor, stackSmooth, visibleSpan } from "./stack.ts";
 import { blurRadius, radiusAt, smooth } from "./scrolledge.ts";
 
 const near = (a: number, b: number, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} ≉ ${b}`);
@@ -173,4 +173,36 @@ test("anchor: a removal above keeps the visible row; a removal of the anchor use
   // clamped to the new end when the list got shorter.
   assert.equal(anchoredY(300, 40, 0, 120), 120);
   assert.equal(anchoredY(-10, 0, 0, 120), 0);
+});
+
+test("the leaving anchor hands off to the row after it, measured before the collapse", () => {
+  // ten 100px rows at contentY 120: row 1 holds the view, row 2 shows at viewport y 80.
+  const before = tops(Array(10).fill(100));
+  const a = scrollAnchor(before, 120, 0)!;
+  assert.deepEqual(a, { index: 1, offset: 20 });
+  const h = anchorHandoff(before, 120, a.index)!;
+  assert.deepEqual(h, { index: 2, offset: -80 });
+  // row 1 collapses to 0 and is gone: row 2 now starts at 100 in content, and
+  // contentY follows it, so row 2 stays at viewport y 80 the whole way.
+  for (const collapsed of [100, 60, 0]) {
+    const rowY = 100 + collapsed;
+    const y = anchoredY(rowY, h.offset, 0, 1000 - 400);
+    assert.equal(rowY - y, 80);
+  }
+  // rows already leaving are passed over; the last row hands back to the one before it.
+  assert.deepEqual(anchorHandoff(before, 120, 1, (i) => i === 2), { index: 3, offset: 120 - 300 });
+  assert.deepEqual(anchorHandoff(before, 850, 9), { index: 8, offset: 50 });
+  assert.equal(anchorHandoff(tops([100]), 10, 0), null);
+});
+
+test("a leaving row's wrapper waits only for an exit that shows", () => {
+  // no delegate: released at once.
+  assert.equal(exitPlays(null, 400), false);
+  // above or below the viewport: nothing to see, released at once.
+  assert.equal(exitPlays({ top: -300, bottom: -200 }, 400), false);
+  assert.equal(exitPlays({ top: 400, bottom: 500 }, 400), false);
+  // partly or fully in view: the exit plays and releases it at its end.
+  assert.equal(exitPlays({ top: -50, bottom: 50 }, 400), true);
+  assert.equal(exitPlays({ top: 350, bottom: 450 }, 400), true);
+  assert.equal(exitPlays({ top: 100, bottom: 200 }, 400), true);
 });

@@ -140,3 +140,31 @@ export function scrollAnchor(
 export function anchoredY(rowY: number, offset: number, start: number, end: number): number {
   return Math.min(Math.max(start, end), Math.max(start, rowY + offset));
 }
+
+/**
+ * the anchor to hold while row `leaving` goes: the next row that stays (else
+ * the closest one before it), with contentY's offset into it measured now,
+ * before the leaver collapses, so the rows that stay keep their viewport
+ * place through the collapse. null when nothing stays.
+ */
+export function anchorHandoff(
+  rows: readonly { readonly y: number; readonly h: number }[],
+  contentY: number,
+  leaving: number,
+  skip: (index: number) => boolean = () => false,
+): { index: number; offset: number } | null {
+  const stays = (i: number) => i !== leaving && !skip(i);
+  for (let i = leaving + 1; i < rows.length; i++) if (stays(i)) return { index: i, offset: contentY - rows[i]!.y };
+  for (let i = leaving - 1; i >= 0; i--) if (stays(i)) return { index: i, offset: contentY - rows[i]!.y };
+  return null;
+}
+
+/**
+ * whether a leaving row's wrapper waits for an exit animation: only a row
+ * with a delegate that shows inside the viewport plays one. `span` is the
+ * delegate's untransformed viewport top and bottom, or null without one;
+ * anything else releases its wrapper at once.
+ */
+export function exitPlays(span: { readonly top: number; readonly bottom: number } | null, viewportHeight: number): boolean {
+  return span !== null && span.bottom > 0 && span.top < viewportHeight && span.bottom > span.top;
+}
