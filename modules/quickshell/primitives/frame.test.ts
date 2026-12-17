@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
+import { springSettled, springStep, type Spring } from "./knob.ts";
 import { bevelWidth, blendBevel, bridgeRim, fillCrop, hangingStack, finishGlass, maxShapes, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
@@ -143,7 +144,7 @@ test("the launcher's lobes meet on a seam and pinch to a waist, not a straight w
  */
 const bevelSpec = { bevelMax: 14, bevelShare: 0.16, bevelDepth: 3 };
 
-function bevelSample(map: (x: number, y: number) => number, px: number, py: number, packed: PackedShapes) {
+function bevelSample(map: (x: number, y: number) => number, px: number, py: number, packed: PackedShapes, progress = 1) {
   const refraction = 2, ior = 1.5, glareRadius = 3;
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
   const prof = (x: number) => Math.pow(Math.max(1 - Math.pow(1 - clamp(x, 0, 1), 4), 0), 0.25);
@@ -175,7 +176,7 @@ function bevelSample(map: (x: number, y: number) => number, px: number, py: numb
   const kk = 1 - eta * eta * (1 - cosI * cosI);
   const s = kk < 0 ? 0 : -(eta * cosI + Math.sqrt(kk));
   const R = [s * N[0], s * N[1], -eta + s * N[2]] as const;
-  const scale = hgt * thickness * refraction / Math.max(-R[2], 0.06);
+  const scale = hgt * thickness * refraction / Math.max(-R[2], 0.06) * progress;
   return { dx: R[0] * scale, dy: R[1] * scale, nx, ny, dIn };
 }
 
@@ -629,4 +630,75 @@ test("bar bridge: black through the hanging span at every depth, tapering back o
   assert.equal(bridgeRim(spill * 2 + 400, plain.bridge), 1, "no bridge: rim everywhere");
   // no span, no bridge.
   assert.deepEqual(resolveTint({ attached: { top: 1 }, bridge: { from: 5, to: 5, taper: 1 } }, [0, 0, 10, 10], tintSpec).bridge, [0, 0, 0, 0]);
+});
+
+/**
+ * materialize (docs/MATERIAL.md, "materialize vs morph"): the shader's
+ * opticalProgress and materialVeil. a null source ignores progress (the black
+ * fallback, directly); attached seams keep their veil; free glass scales it.
+ */
+const opticalProgress = (progress: number, hasBackdrop: boolean) => hasBackdrop ? Math.min(Math.max(progress, 0), 1) : 1;
+const materialVeil = (veil: number, attached: boolean, m: number) => attached ? veil : veil * m;
+/** GlassMotion.qml's spring. */
+const materialize = { omega: 22, zeta: 1 } as const;
+
+test("materialize: zero, half and full displacement scale the lens, and zero is a flat pass-through", () => {
+  const rect: Quad = [0, 0, 200, 60];
+  const map = (x: number, y: number) => roundedBoxDistance(x, y, rect, [20, 20, 20, 20]);
+  const packed = packed1(rect, 20);
+  for (const [x, y] of [[100, 1], [100, 4], [3, 30], [8, 8]] as const) {
+    const full = bevelSample(map, x, y, packed, 1);
+    const half = bevelSample(map, x, y, packed, 0.5);
+    const zero = bevelSample(map, x, y, packed, 0);
+    assert.ok(Math.hypot(full.dx, full.dy) > 0.5, `full refracts at ${x},${y}`);
+    assert.ok(Math.abs(half.dx - full.dx / 2) < 1e-9 && Math.abs(half.dy - full.dy / 2) < 1e-9, `half at ${x},${y}`);
+    assert.equal(Math.hypot(zero.dx, zero.dy), 0, `no lens at 0, ${x},${y}`);
+  }
+  // at 0 a clear face is the backdrop itself: no veil, no lift, no rim, no shadow.
+  const { veil } = resolveTint("clear", rect, tintSpec);
+  const m = opticalProgress(0, true);
+  const v = materialVeil(veil[0], false, m);
+  for (const c of [0, 0.3, 1]) assert.equal(finishGlass(c, v, veil[2] * m, true), c);
+  assert.equal(rimAlpha(0, -1, 0, v, rimSpec) * m, 0);
+  // full progress is the resting glass, byte for byte.
+  assert.equal(materialVeil(veil[0], false, opticalProgress(1, true)), veil[0]);
+  assert.equal(opticalProgress(1.2, true), 1, "clamped above");
+  assert.equal(opticalProgress(-0.1, true), 0, "clamped below");
+});
+
+test("materialize keeps attached seams black and shows the black fallback directly", () => {
+  const { v } = barTint();
+  assert.equal(materialVeil(v(960, 0), true, opticalProgress(0, true)), 1, "bar seam black at progress 0");
+  assert.equal(opticalProgress(0, false), 1, "no snapshot: no ramp");
+});
+
+function run(s: Spring, target: number, seconds: number, dt = 1 / 60): { s: Spring; xs: number[] } {
+  const xs: number[] = [];
+  for (let t = 0; t < seconds; t += dt) { s = springStep(s, target, materialize.omega, materialize.zeta, dt); xs.push(s.x); }
+  return { s, xs };
+}
+
+test("materialize springs in at ω 22, ζ 1: monotone, no overshoot, settled within ½ s", () => {
+  const { s, xs } = run({ x: 0, v: 0 }, 1, 0.5);
+  for (let i = 1; i < xs.length; i++) assert.ok(xs[i]! >= xs[i - 1]! && xs[i]! <= 1, `monotone at frame ${i}`);
+  assert.ok(springSettled(s, 1, 0.002), `settled at ${s.x.toFixed(4)}`);
+  // half way inside the first ~80ms: fast enough to read as appearing, not fading.
+  const half = xs.findIndex(x => x >= 0.5);
+  assert.ok(half > 0 && half <= 6, `half at frame ${half}`);
+});
+
+test("materialize reverses and retriggers with its velocity, and its optical progress stays in [0,1]", () => {
+  // close mid-open: keeps moving up briefly on its velocity, then turns back.
+  const opening = run({ x: 0, v: 0 }, 1, 0.05).s;
+  assert.ok(opening.v > 0);
+  const closing = run(opening, 0, 0.6);
+  assert.ok(closing.xs[0]! > opening.x - 0.05, "no jump on reverse");
+  assert.ok(springSettled(closing.s, 0, 0.002), "settles closed: safe to unload");
+  for (const x of closing.xs) assert.ok(opticalProgress(x, true) >= 0 && opticalProgress(x, true) <= 1);
+  // retrigger mid-close: turns back up from where it is.
+  const mid = run({ x: 1, v: 0 }, 0, 0.06).s;
+  assert.ok(mid.v < 0 && mid.x > 0 && mid.x < 1);
+  const back = run(mid, 1, 0.5);
+  assert.ok(Math.abs(back.xs[0]! - mid.x) < 0.05, "continuous");
+  assert.ok(springSettled(back.s, 1, 0.002));
 });
