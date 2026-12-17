@@ -80,7 +80,8 @@ ShaderEffect {
 
     ShaderEffectSource {
         id: layer
-        sourceItem: root.target
+        // detached while bypassed, so Qt releases the target's layer.
+        sourceItem: root.active ? root.target : null
         live: true
         hideSource: root.active
         mipmap: true

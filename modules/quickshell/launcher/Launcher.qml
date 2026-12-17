@@ -189,6 +189,9 @@ PanelWindow {
             reset()
             query = requestedQuery
             search.forceActiveFocus()
+            // the same query keeps the same rows, so no onRowsChanged:
+            // undo a flick left over from the last open.
+            list.revealCurrent()
         }
     }
     onRequestedQueryChanged: {
@@ -321,6 +324,17 @@ PanelWindow {
                     readonly property int spacing: Design.Theme.t.space2
                     anchors.fill: parent
 
+                    // the header's padding and gaps are not holes: taps and
+                    // hover there must not reach the rows scrolled behind it.
+                    // under the controls (same z, declared first), over the list.
+                    MouseArea {
+                        z: 2
+                        width: header.width
+                        height: header.height
+                        hoverEnabled: true
+                        onClicked: search.forceActiveFocus()
+                    }
+
                     Row {
                         id: header
                         // above the rows and their edge effect: always sharp.
@@ -431,9 +445,20 @@ PanelWindow {
                         ink: panel.content
                         onActivated: function(row) { root.activate(row) }
                         // keyboard selection stays wholly in the sharp area.
-                        onCurrentIndexChanged: list.contentY = edge.reveal(list.originY + currentIndex * (rowHeight + spacing), rowHeight)
-                        // new results start from the top, below the field.
-                        onRowsChanged: positionViewAtBeginning()
+                        // not positionViewAtBeginning(): it puts row zero at
+                        // contentY 0, ignoring topMargin, so behind the field.
+                        function revealCurrent(): void {
+                            if (count === 0) return
+                            cancelFlick()
+                            forceLayout()
+                            const i = Math.min(currentIndex, count - 1)
+                            contentY = edge.reveal(originY + i * (rowHeight + spacing), rowHeight)
+                        }
+                        onCurrentIndexChanged: revealCurrent()
+                        // new results (the query resets the selection to 0)
+                        // start below the field; a provider refresh keeps the
+                        // selection in view.
+                        onRowsChanged: revealCurrent()
                     }
 
                     // one effect for the list: header depth + 12 under the
