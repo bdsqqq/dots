@@ -6,9 +6,9 @@
 //
 // liquid glass over a snapshot of the output, taken as the window maps
 // (../primitives/GlassBackdrop.qml): two lobes, header and results, drawn as
-// one body that pinches where they meet. the body is siri's panel flipped
-// (../docs/refs/2-siri-stained-to-clear.jpg): results stay black and the
-// glass opens upward from the seam to clear at the top (tint.ts). the field
+// one body that pinches where they meet. it floats, touching no screen edge,
+// so it has no black to bleed in (../docs/MATERIAL.md, "bezel bleed"): both
+// lobes are the shared `clear` tint (../docs/refs/3-home-clear.jpg). the field
 // and back button are flat light fills on it, never a second glass: apple
 // avoids glass on glass (wwdc25 219). until the snapshot lands the panel
 // is transparent and takes no taps, but it already has keyboard focus, so
@@ -279,7 +279,8 @@ PanelWindow {
             spec: Design.Theme.t.liquidGlass
             merge: spec.merge
             backdrop: snapshot.texture
-            tint: Logic.headerFade(stack.seam, stack.height, spec.stainedVeil)
+            // clear resolves against spec, so it follows the token's clear veil.
+            tint: "clear"
             shapes: [
                 { x: 0, y: 0, width: stack.width, height: stack.seam, metrics: panel.metrics },
                 { x: 0, y: stack.seam, width: stack.width, height: stack.height - stack.seam, metrics: panel.metrics }
