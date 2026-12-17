@@ -1,10 +1,11 @@
 // T.qml
-// Text primitive wrapping Theme tokens.
-// why: centralizes typography decisions (font family, color tones, sizing) in one place.
-//      prevents hardcoded font.pixelSize and color values scattered through components.
+// the shell's only text style entry point: every label picks a semantic size
+// and tone here, never a raw pixelSize or colour.
 //
-// @prop tone - semantic color: "fg" | "bg" | "muted" | "subtle"
-// @prop size - semantic size: "bodySm" | "bodyMd" | "titleLg"
+// @prop size - "caption" | "footnote" | "body" | "headline" | "title"
+//   (old names: "bodySm" = footnote, "bodyMd" = body, "titleLg" = 24px)
+// @prop tone - "fg" | "muted" | "subtle" | "bg", or the bezel's: "bezel" |
+//   "bezelMuted" (text on the always-black bar and notifications)
 // @prop numeric - set for numbers (percents, clocks): fixed-width Berkeley Mono
 //   instead of SF Pro, so changing values don't shift the layout
 
@@ -15,32 +16,42 @@ Text {
     id: root
 
     property string tone: "fg"
-    property string size: "bodyMd"
+    property string size: "body"
     property bool numeric: false
 
+    readonly property bool emphasized: size === "headline" || size === "title"
+
     font.family: numeric ? Design.Theme.t.fontNumeric : Design.Theme.t.fontSans
+    font.weight: emphasized ? Design.Theme.t.weightEmphasis : Design.Theme.t.weightRegular
     // freetype draws the glyphs (hinted, at the real pixel size) instead of Qt's
     // distance-field text, which renders soft at fractional scale.
     renderType: Text.NativeRendering
+    // labels that may run long (names, ssids) set elide themselves; eliding by
+    // default lets a layout squeeze short values like the clock to nothing.
 
-    // map semantic tone to theme color
     color: {
         switch (tone) {
-            case "fg": return Design.Theme.t.fg
-            case "bg": return Design.Theme.t.black
-            case "muted": return Design.Theme.t.muted
+            case "muted": return Design.Theme.t.mutedForeground
             case "subtle": return Design.Theme.t.subtle
-            default: return Design.Theme.t.fg
+            case "bg": return Design.Theme.t.background
+            case "bezel": return Design.Theme.t.bezelForeground
+            case "bezelMuted": return Design.Theme.t.bezelMuted
+            default: return Design.Theme.t.foreground
         }
     }
 
-    // map semantic size to theme typography
     font.pixelSize: {
         switch (size) {
-            case "bodySm": return Design.Theme.t.bodySm
-            case "bodyMd": return Design.Theme.t.bodyMd
+            case "caption": return Design.Theme.t.textCaption
+            case "footnote":
+            case "bodySm": return Design.Theme.t.textFootnote
+            case "title": return Design.Theme.t.textTitle
             case "titleLg": return Design.Theme.t.titleLg
-            default: return Design.Theme.t.bodyMd
+            default: return Design.Theme.t.textBody
         }
+    }
+
+    Behavior on color {
+        ColorAnimation { duration: Design.Theme.t.durationFast }
     }
 }

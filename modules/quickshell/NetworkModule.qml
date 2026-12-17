@@ -157,47 +157,19 @@ Item {
         anchors.fill: parent
         showBorder: true
 
-        implicitHeight: contentColumn.implicitHeight + Design.Theme.t.space3 * 2
+        implicitHeight: contentColumn.implicitHeight + Design.Theme.t.cardPadding * 2
 
         ColumnLayout {
             id: contentColumn
             anchors.fill: parent
-            anchors.margins: Design.Theme.t.space3
-            spacing: Design.Theme.t.space2
+            anchors.margins: Design.Theme.t.cardPadding
+            spacing: Design.Theme.t.space1
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 32
-                spacing: Design.Theme.t.space2
-
-                Item { width: 12; Layout.fillHeight: true }
-
-                Symbols.Symbol {
-                    Layout.preferredWidth: 20
-                    Layout.preferredHeight: 20
-                    Layout.alignment: Qt.AlignVCenter
-                    name: wifiEnabled ? "wifi" : "wifi.slash"
-                    pointSize: 13
-                    color: Design.Theme.t.foreground
-                    value: wifiEnabled && currentSSID !== "disconnected" ? -1 : 0
-                }
-
-                Primitives.T {
-                    text: "wifi"
-                    tone: "muted"
-                    size: "bodySm"
-                    Layout.alignment: Qt.AlignVCenter
-                }
-
-                Primitives.T {
-                    text: (wifiEnabled && currentSSID !== "disconnected") ? currentSSID : ""
-                    tone: "fg"
-                    size: "bodySm"
-                    elide: Text.ElideRight
-                    horizontalAlignment: Text.AlignRight
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignVCenter
-                }
+            Controls.CardHeader {
+                symbol: wifiEnabled ? "wifi" : "wifi.slash"
+                symbolValue: wifiEnabled && currentSSID !== "disconnected" ? -1 : 0
+                title: "wi-fi"
+                detail: (wifiEnabled && currentSSID !== "disconnected") ? currentSSID : (wifiEnabled ? "not connected" : "off")
 
                 Controls.Switch {
                     checked: wifiEnabled
@@ -208,8 +180,6 @@ Item {
                         toggleWifi.running = true;
                     }
                 }
-
-                Item { width: 12; Layout.fillHeight: true }
             }
 
             Controls.Accordion {
@@ -222,22 +192,17 @@ Item {
                 ColumnLayout {
                     id: networkListContainer
                     Layout.fillWidth: true
-                    spacing: 2
+                    spacing: 0
 
-                    ListView {
-                        id: networkListView
-                        Layout.fillWidth: true
-                        implicitHeight: Math.min(contentHeight, 132)
-                        model: networkList
-                        clip: true
-                        spacing: 2
-                        visible: wifiEnabled && networkList.length > 0
+                    // at most six networks: the strongest, already sorted.
+                    Repeater {
+                        model: wifiEnabled ? networkList.slice(0, 6) : []
 
-                        delegate: Controls.MenuItem {
+                        Controls.MenuItem {
                             id: networkRow
                             required property var modelData
-                            width: networkListView.width
-                            label: networkModule.connectingTo === modelData.ssid ? "connecting..." : modelData.ssid
+                            Layout.fillWidth: true
+                            label: networkModule.connectingTo === modelData.ssid ? "connecting…" : modelData.ssid
                             // wifi's bars light up with the signal, like the macOS menu.
                             symbol: "wifi"
                             symbolValue: modelData.signal / 100
@@ -256,9 +221,11 @@ Item {
                     Primitives.T {
                         id: scanStatus
                         visible: wifiEnabled && networkList.length === 0
-                        text: "scanning..."
-                        tone: "subtle"
-                        size: "bodySm"
+                        text: "searching…"
+                        tone: "muted"
+                        size: "footnote"
+                        Layout.preferredHeight: Design.Theme.t.rowHeight
+                        verticalAlignment: Text.AlignVCenter
                     }
                 }
             }

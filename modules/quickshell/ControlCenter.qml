@@ -144,7 +144,7 @@ PanelWindow {
                 id: contentColumn
                 y: controlCenter.panelTopGap
                 width: flickable.width
-                spacing: Design.Theme.t.space4
+                spacing: Design.Theme.t.space2
 
                 // ia pass (macos-inspired, not visual mimic):
                 // - connectivity cards: wifi + bluetooth
@@ -165,46 +165,27 @@ PanelWindow {
                     Primitives.Surface {
                         Layout.fillWidth: true
                         showBorder: true
-                        implicitHeight: volumeContent.implicitHeight + Design.Theme.t.space3 * 2
+                        implicitHeight: volumeContent.implicitHeight + Design.Theme.t.cardPadding * 2
 
                         ColumnLayout {
                             id: volumeContent
                             anchors.fill: parent
-                            anchors.margins: Design.Theme.t.space3
-                            spacing: Design.Theme.t.space2
+                            anchors.margins: Design.Theme.t.cardPadding
+                            spacing: Design.Theme.t.space1
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 32
-                                spacing: Design.Theme.t.space2
-
-                                Item { width: 12; Layout.fillHeight: true }
-
-                                Symbols.Symbol {
-                                    Layout.preferredWidth: 20
-                                    Layout.preferredHeight: 20
-                                    Layout.alignment: Qt.AlignVCenter
-                                    name: Pipewire.defaultAudioSink?.audio.muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
-                                    value: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
-                                    pointSize: 13
-                                    color: Design.Theme.t.foreground
-                                }
+                            Controls.CardHeader {
+                                id: soundHeader
+                                readonly property real level: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
+                                symbol: Pipewire.defaultAudioSink?.audio.muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
+                                symbolValue: level
+                                title: "sound"
+                                detail: Pipewire.defaultAudioSink?.audio.muted ? "muted" : ""
 
                                 Primitives.T {
-                                    text: "sound"
-                                    tone: "muted"
-                                    size: "bodySm"
-                                    Layout.alignment: Qt.AlignVCenter
-                                }
-
-                                Primitives.T {
-                                    text: Math.round(Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0)) * 100) + "%"
+                                    text: Math.round(soundHeader.level * 100) + "%"
                                     numeric: true
-                                    tone: Pipewire.defaultAudioSink?.audio.muted ? "subtle" : "fg"
-                                    size: "bodySm"
-                                    horizontalAlignment: Text.AlignRight
-                                    Layout.fillWidth: true
-                                    Layout.alignment: Qt.AlignVCenter
+                                    size: "footnote"
+                                    tone: "muted"
                                 }
 
                                 Controls.Switch {
@@ -216,8 +197,6 @@ PanelWindow {
                                         }
                                     }
                                 }
-
-                                Item { width: 12; Layout.fillHeight: true }
                             }
 
                             Controls.Slider {
@@ -240,7 +219,7 @@ PanelWindow {
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 2
+                                    spacing: 0
 
                                     Repeater {
                                         model: Pipewire.nodes
@@ -250,7 +229,7 @@ PanelWindow {
                                             required property PwNode modelData
                                             visible: modelData.isSink && modelData.audio && !modelData.isStream
                                             Layout.fillWidth: true
-                                            implicitHeight: visible ? 32 : 0
+                                            implicitHeight: visible ? Design.Theme.t.rowHeight : 0
                                             label: modelData.nickname || modelData.description || modelData.name || "unknown"
                                             checked: modelData === Pipewire.defaultAudioSink
 

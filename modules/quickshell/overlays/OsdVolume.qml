@@ -16,7 +16,7 @@ import "../symbols" as Symbols
 Primitives.Surface {
     id: root
 
-    readonly property int panelPadding: Design.Theme.t.space4
+    readonly property int panelPadding: Design.Theme.t.cardPadding
     readonly property real desiredWidth: layout.implicitWidth + panelPadding * 2
     readonly property real sinkVolume: Pipewire.defaultAudioSink?.audio.volume ?? 0
     readonly property real visualVolume: Math.max(0, Math.min(1, sinkVolume))
@@ -43,13 +43,13 @@ Primitives.Surface {
         // header: icon + label + percentage
         RowLayout {
             Layout.fillWidth: true
-            spacing: Design.Theme.t.space3
+            spacing: Design.Theme.t.space2
 
             // the waves light up with the volume; muting slides the speaker
             // over and draws the slash, like SF Symbols on macOS.
             Symbols.Symbol {
-                Layout.preferredWidth: 22
-                Layout.preferredHeight: 18
+                Layout.preferredWidth: Design.Theme.t.iconColumn
+                Layout.preferredHeight: Design.Theme.t.iconColumn
                 name: Pipewire.defaultAudioSink?.audio.muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
                 value: root.visualVolume
                 pointSize: 13
@@ -58,16 +58,10 @@ Primitives.Surface {
 
             Item { Layout.fillWidth: true }
 
-            Text {
+            Primitives.T {
                 text: Math.round(root.visualVolume * 100) + "%"
-                color: Pipewire.defaultAudioSink?.audio.muted ? Design.Theme.t.muted : Design.Theme.t.fg
-                font.family: Design.Theme.t.fontNumeric
-                renderType: Text.NativeRendering
-                font.pixelSize: Design.Theme.t.bodyMd
-
-                Behavior on color {
-                    ColorAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutQuint }
-                }
+                numeric: true
+                tone: Pipewire.defaultAudioSink?.audio.muted ? "muted" : "fg"
             }
         }
 
