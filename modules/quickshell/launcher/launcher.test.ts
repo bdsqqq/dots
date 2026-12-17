@@ -8,6 +8,8 @@ import { commands } from "./commands.ts";
 import { render } from "./build.ts";
 import { tagSymbols } from "./results.ts";
 import { symbolNames, type SymbolName } from "../symbols/names.ts";
+import { headerFade } from "./tint.ts";
+import { resolveTint, veilAt } from "../primitives/glass.ts";
 
 const apps: App[] = [
   { id: "steam.desktop", name: "Steam", genericName: "Game Launcher" },
@@ -222,4 +224,30 @@ test("switch options never look alike: off is the slashed symbol", () => {
   }
   const profiles = run("", { kind: "command", commandId: "power-profile" }).map((row) => row.icon);
   assert.equal(new Set(profiles.map((icon) => JSON.stringify(icon))).size, 3);
+});
+
+test("the body fades up from the header seam: black results, clear top", () => {
+  const spec = { stainedVeil: 0.94, clearLift: 0.03, insetLift: 0.1 };
+  const spill = 18;
+  const [width, height, seam] = [460, 300, 58];
+  const fade = headerFade(seam, height, spec.stainedVeil);
+  assert.notEqual(fade, "stained");
+  const { ramp, veil } = resolveTint(fade, [spill, spill, width, height], spec);
+  const at = (y: number): number => veilAt(spill + width / 2, spill + y, ramp, veil[0], veil[1]);
+  assert.equal(at(height), 0.94, "results bottom stays stained");
+  assert.equal(at(seam + 1), 0.94, "just under the seam stays stained");
+  assert.ok(Math.abs(at(seam) - 0.94) < 1e-9, "the seam starts the fade");
+  assert.equal(at(0), 0, "the top edge is clear");
+  // monotone: clearer the higher up, and late (t^2.5): still dark halfway.
+  for (let y = 1; y <= seam; y++) assert.ok(at(y - 1) <= at(y) + 1e-12, `monotone at ${y}`);
+  assert.ok(at(seam / 2) > 0.7, "halfway up the header is still mostly stained");
+  // x doesn't matter: the ramp is vertical.
+  assert.equal(veilAt(spill, spill + 20, ramp, veil[0], veil[1]), at(20));
+});
+
+test("a collapsed body is stained, not a fade over nothing", () => {
+  assert.equal(headerFade(0, 300, 0.94), "stained");
+  assert.equal(headerFade(40, 0, 0.94), "stained");
+  const past = headerFade(400, 300, 0.94);
+  assert.ok(past !== "stained" && past.from[1] === 1);
 });
