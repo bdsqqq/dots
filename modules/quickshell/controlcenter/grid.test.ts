@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { batchShapes, expandRect, columnsFor, fullWidth, gap, layoutGrid, packSlots, padding, panelWidth, shapesPerDraw, slotBands, spanHeight, type GridLayout, type PackSlot, type Rect, type SlotGrid } from "./grid.ts";
+import { batchShapes, crossfade, expandRect, mix, morphRect, columnsFor, fullWidth, gap, layoutGrid, packSlots, padding, panelWidth, shapesPerDraw, slotBands, spanHeight, type GridLayout, type PackSlot, type Rect, type SlotGrid } from "./grid.ts";
 import { renderLogic } from "./build.ts";
 
 const rest = { top: 8, connectivity: 0, output: 0, battery: 0, display: 0, sound: 0 };
@@ -216,4 +216,39 @@ test("a slot keyed __proto__ is an ordinary placement", () => {
   const g = packSlots({ width: 420, top: 8, slots: [{ key: "__proto__", size: "1x1" }] });
   assert.ok(Object.keys(g.byKey).includes("__proto__"));
   assert.equal(Object.getPrototypeOf(g.byKey), null);
+});
+
+test("morphRect: the source at 0, the expandRect at 1, linear between, clamped outside", () => {
+  const from = { x: 216, y: 8, width: 188, height: 88 };
+  const to = expandRect(from, { width: 288, height: 260 }, { x: 16, y: 8, width: 388, height: 776 });
+  assert.deepEqual(to, { x: 116, y: 8, width: 288, height: 260 });
+  assert.deepEqual(morphRect(from, to, 0), from);
+  assert.deepEqual(morphRect(from, to, 1), to);
+  assert.deepEqual(morphRect(from, to, 0.5), { x: 166, y: 8, width: 238, height: 174 });
+  assert.deepEqual(morphRect(from, to, -0.2), from);
+  assert.deepEqual(morphRect(from, to, 1.3), to);
+  // the morph keeps the source's anchor corner (here top-right) fixed throughout.
+  for (const m of [0.1, 0.37, 0.8]) {
+    const r = morphRect(from, to, m);
+    assert.equal(r.x + r.width, from.x + from.width);
+    assert.equal(r.y, from.y);
+  }
+  assert.equal(mix(32, 44, 0.25), 35);
+});
+
+test("crossfade: ink swaps between m .25 and .75 on the smoothstep", () => {
+  assert.deepEqual(crossfade(0), { from: { opacity: 1, scale: 1, y: -0 }, to: { opacity: 0, scale: 0.96, y: 4 } });
+  assert.deepEqual(crossfade(0.25), crossfade(0));
+  assert.deepEqual(crossfade(1), { from: { opacity: 0, scale: 0.96, y: -4 }, to: { opacity: 1, scale: 1, y: 0 } });
+  assert.deepEqual(crossfade(0.75), crossfade(1));
+  const mid = crossfade(0.5);
+  assert.equal(mid.from.opacity, 0.5);
+  assert.equal(mid.to.opacity, 0.5);
+  // monotonic: the new ink never dips.
+  let last = -1;
+  for (let m = 0; m <= 1; m += 0.05) {
+    const a = crossfade(m).to.opacity;
+    assert.ok(a >= last);
+    last = a;
+  }
 });
