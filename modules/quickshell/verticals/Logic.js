@@ -20,12 +20,15 @@
 
 /** what a fresh readback says about one request. */
 
+/** what settle sees of its own request: the id the driver keys its readbacks by. */
+
 /**
  * one operation. `parse` returns undefined for anything it rejects (including
  * wrong types), so every entry path (view, ipc, launcher) runs the same
  * validation. `check` sees current state: membership, availability, denial.
- * `target` resolves what the driver needs (e.g. an opaque row id → its name)
- * so the driver never re-validates. `settle` reads a readback.
+ * `target` resolves what the driver needs (e.g. an opaque row id → the exact
+ * network it named) so the driver never re-validates. `noop` says the state already is what was asked: applied, not dispatched.
+ * `settle` reads a readback against its own request.
  */
 
 // the registry erases A: ops are looked up by name at runtime; the literal registry keeps the types.
@@ -66,8 +69,8 @@ function failureOf(book, vertical) {
  * the one checked path. unknown vertical/op and unparsable input are
  * "invalid"; not ready is "unavailable"; another request in flight on the
  * same provider is "busy" (writes are serialized per provider); then the
- * op's own check. accepted requests that the current readback already
- * satisfies are applied at once and not dispatched: reconnecting the
+ * op's own check. accepted requests the current state already satisfies
+ * (`noop`) are applied at once and not dispatched: reconnecting the
  * current network would drop it.
  */
 function begin(
@@ -89,7 +92,7 @@ function begin(
   if (refused) return fail(refused);
   const seq = book.seq + 1;
   const id = `${v.id}-${seq}`;
-  const already = def.settle(input, avail.state) === "applied";
+  const already = def.noop ? def.noop(input, avail.state) : false;
   const request = {
     id,
     vertical: v.id,
@@ -121,18 +124,27 @@ function observe(book, v, avail) {
   return update(book, (r) => {
     if (r.vertical !== v.id || r.phase !== "pending" || avail.generation <= r.after) return r;
     const def = v.ops[r.op];
-    const s = def.settle(r.input, avail.state);
+    const s = def.settle(r.input, avail.state, { id: r.id });
     if (s === "pending") return r;
     if (s === "applied") return Object.assign({}, r, { phase: "applied" });
     return Object.assign({}, r, { phase: "failed", reason: s.failed });
   });
 }
 
-/** the driver reported an error for a request (or for the vertical's pending one). */
-function failRequest(book, idOrVertical, reason) {
-  return update(book, (r) =>
-    r.phase === "pending" && (r.id === idOrVertical || r.vertical === idOrVertical) ? Object.assign({}, r, { phase: "failed", reason }) : r,
- );
+/**
+ * the driver reported an error for one request, by id. a late report for a
+ * request that already settled (or an unknown id) changes nothing: it never
+ * lands on a newer request of the same vertical.
+ */
+function failRequest(book, request, reason) {
+  return update(book, (r) => (r.phase === "pending" && r.id === request ? Object.assign({}, r, { phase: "failed", reason }) : r));
+}
+
+/** ids pending in `before` that aren't pending in `after`: their driver-side watchers can go. */
+function settledBetween(before, after) {
+  if (before === after) return [];
+  const still = new Set(after.requests.filter((r) => r.phase === "pending").map((r) => r.id));
+  return before.requests.filter((r) => r.phase === "pending" && !still.has(r.id)).map((r) => r.id);
 }
 
 function expire(book, now) {
@@ -151,12 +163,18 @@ function statusOf(book, id) {
     : { request: r.id, vertical: r.vertical, op: r.op, phase: r.phase };
 }
 
-/** ipc arguments arrive as JSON text; anything unparsable is undefined, so it's rejected as invalid. */
+/**
+ * ipc arguments arrive as JSON text. blank text means JSON `null` (an op
+ * without input); anything else unparsable is a decode failure, rejected as
+ * invalid before any op sees it.
+ */
 function decode(text) {
+  if (typeof text !== "string") return { ok: false };
+  if (text.trim() === "") return { ok: true, value: null };
   try {
-    return JSON.parse(text);
+    return { ok: true, value: JSON.parse(text) };
   } catch (_) {
-    return undefined;
+    return { ok: false };
   }
 }
 
@@ -168,13 +186,22 @@ function decode(text) {
  * Quickshell.Networking and runs the driver; this file never does I/O.
  */
 
+/**
+ * `id` names one network identity: SSID + security + saved profiles. a
+ * network that changes under the same name (open → saved WPA) gets a new id,
+ * so an old handle is stale instead of silently retargeting.
+ */
+
+/** what the driver gets for a connect: the exact network it must still find. */
+
 /** what the provider reads back: plain data, copied out of the network objects. */
 
-/** FNV-1a: a stable, opaque handle for a network name. not an index, not the name. */
-function networkId(name) {
+/** FNV-1a over SSID, security and saved profile uuids: a stable, opaque handle. not an index, not the name. */
+function networkId(name, security = "", profiles = []) {
+  const key = [name, security, ...[...profiles].sort()].join("\u0000");
   let h = 0x811c9dc5;
-  for (let i = 0; i < name.length; i++) {
-    h ^= name.charCodeAt(i);
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return `w${h.toString(36)}`;
@@ -183,40 +210,58 @@ function networkId(name) {
 const isObject = (raw) => typeof raw === "object" && raw !== null && !Array.isArray(raw);
 const open = (security) => security === "" || security === "Open" || security === "Owe";
 
+/** an unknown secured network: connect is denied until credentials exist (entered elsewhere). */
+function needsCredentials(n) {
+  return !n.known && !open(n.security);
+}
+
 function adoptWifi(raw) {
   if (!isObject(raw)) return undefined;
   const r = raw;
   if (!r.backend) return { unavailable: "no NetworkManager" };
   if (!r.device) return { unavailable: "no wi-fi device" };
-  const byName = new Map ();
+  const byId = new Map ();
   for (const n of r.networks ?? []) {
     if (typeof n.name !== "string" || n.name.length === 0) continue; // hidden networks have no name to show
-    const prev = byName.get(n.name);
+    const security = String(n.security ?? "");
+    const known = !!n.known;
+    const profiles = known && Array.isArray(n.profiles) ? n.profiles.filter((p) => typeof p === "string").sort() : [];
+    const id = networkId(n.name, security, profiles);
+    const prev = byId.get(id);
     const signal = Math.round(Math.max(0, Math.min(1, Number(n.signal) || 0)) * 100);
     if (prev && prev.signal >= signal && !n.connected) continue;
-    byName.set(n.name, {
-      id: networkId(n.name),
-      name: n.name,
-      signal,
-      security: String(n.security ?? ""),
-      known: !!n.known,
-      connected: !!n.connected,
-      connecting: !!n.connecting,
-    });
+    byId.set(id, { id, name: n.name, signal, security, known, profiles, connected: !!n.connected, connecting: !!n.connecting });
   }
-  const all = [...byName.values()];
+  const all = [...byId.values()];
   const current = r.enabled ? (all.find((n) => n.connected)?.id ?? null) : null;
   const connecting = r.enabled ? (all.find((n) => n.connecting)?.id ?? null) : null;
   // current first, then by signal.
   all.sort((a, b) => Number(b.id === current) - Number(a.id === current) || b.signal - a.signal || a.name.localeCompare(b.name));
-  const networks = r.enabled ? all.map(({ id, name, signal, security, known }) => ({ id, name, signal, security, known })) : [];
-  return { state: { enabled: !!r.enabled, hardware: !!r.hardware, current, scanning: !!r.scanning && !!r.enabled, networks, connecting } };
+  const networks = r.enabled ? all.map(({ id, name, signal, security, known, profiles }) => ({ id, name, signal, security, known, profiles })) : [];
+  const radio = {};
+  if (isObject(r.radio)) for (const [k, v] of Object.entries(r.radio)) if (typeof v === "boolean") radio[k] = v;
+  const scans = {};
+  if (isObject(r.scans))
+    for (const [k, v] of Object.entries(r.scans))
+      if (isObject(v) && Number.isFinite(v["before"]) && Number.isFinite(v["latest"])) scans[k] = { before: Number(v["before"]), latest: Number(v["latest"]) };
+  return { state: { enabled: !!r.enabled, hardware: !!r.hardware, current, scanning: !!r.scanning && !!r.enabled, networks, connecting, radio, scans } };
 }
 
+/**
+ * the provider writes NetworkManager's WirelessEnabled itself (a D-Bus Set,
+ * not Quickshell's optimistic setter) and, once that call succeeds, reads the
+ * property back under the request's id. only that readback settles: a write
+ * error fails the request through the driver instead.
+ */
 const setEnabled = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   check: (next, s) => (next && !s.hardware ? "denied" : undefined),
-  settle: (next, s) => (s.enabled === next ? "applied" : "pending"),
+  noop: (next, s) => s.enabled === next,
+  settle: (next, s, r) => {
+    const read = s.radio[r.id];
+    if (read === undefined) return "pending";
+    return read === next ? "applied" : { failed: "denied" };
+  },
   timeoutMs: 8000,
 };
 
@@ -228,11 +273,17 @@ const connect = {
     const row = s.networks.find((n) => n.id === id);
     if (!row) return "stale";
     // no secrets travel through here: an unknown secured network needs credentials elsewhere.
-    if (!row.known && !open(row.security)) return "denied";
+    // views show "denied" on such a row as "needs a password".
+    if (needsCredentials(row)) return "denied";
     return undefined;
   },
-  // the driver gets the network name, resolved from the opaque id at submission.
-  target: (id, s) => s.networks.find((n) => n.id === id)?.name,
+  // the driver gets the exact identity, resolved from the opaque id at submission;
+  // it connects only a network that still matches all of it.
+  target: (id, s) => {
+    const n = s.networks.find((x) => x.id === id);
+    return n ? { name: n.name, security: n.security, profiles: n.profiles } : undefined;
+  },
+  noop: (id, s) => s.current === id,
   settle: (id, s) => {
     if (s.current === id) return "applied";
     if (!s.enabled || !s.networks.some((n) => n.id === id)) return { failed: "disappeared" };
@@ -241,11 +292,22 @@ const connect = {
   timeoutMs: 30000,
 };
 
+/**
+ * a rescan applies when NetworkManager reports a scan that finished after the
+ * request: the device's LastScan newer than it was just before the provider's
+ * RequestScan. a rate-limited request still applies if a scan lands in time
+ * (the results are as fresh); otherwise it times out. holding the scanner, so
+ * unknown networks show, is separate: the provider does that for list views.
+ */
 const rescan = {
-  parse: (raw) => (raw === null || raw === undefined || raw === "" ? null : undefined),
+  parse: (raw) => (raw === null ? null : undefined),
   check: (_, s) => (s.enabled ? undefined : "unavailable"),
-  settle: (_, s) => (s.scanning ? "applied" : s.enabled ? "pending" : { failed: "disappeared" }),
-  timeoutMs: 5000,
+  settle: (_, s, r) => {
+    if (!s.enabled) return { failed: "disappeared" };
+    const scan = s.scans[r.id];
+    return scan && scan.latest > scan.before ? "applied" : "pending";
+  },
+  timeoutMs: 20000,
 };
 
 const call = (op, input) => ({ op, input });
@@ -265,7 +327,12 @@ const wifi = {
   supports: ["disc", "pill", "member", "card"],
   ops: { setEnabled, connect, rescan },
   adopt: adoptWifi,
-  publish: (s) => ({ enabled: s.enabled, current: s.current, scanning: s.scanning, networks: s.networks }),
+  publish: (s) => ({
+    enabled: s.enabled,
+    current: s.current,
+    scanning: s.scanning,
+    networks: s.networks.map(({ id, name, signal, security, known }) => ({ id, name, signal, security, known })),
+  }),
   face(s) {
     const face = { symbol: s.enabled ? "wifi" : "wifi.slash", summary: summary(s) };
     if (s.enabled && s.current) face.value = (s.networks.find((n) => n.id === s.current)?.signal ?? 0) / 100;
@@ -319,7 +386,9 @@ function invokeIn(book, id, op, raw, avail, now) {
 
 /** the ipc form: the input is JSON text. */
 function invokeJson(book, id, op, text, avail, now) {
-  return begin(book, verticalOf(id), op, decode(text), avail, now);
+  const d = decode(text);
+  if (!d.ok) return { book, start: { error: "invalid" } };
+  return begin(book, verticalOf(id), op, d.value, avail, now);
 }
 
 function observeIn(book, id, avail) {
@@ -341,4 +410,9 @@ function readOut(book, id, avail) {
 
 function statusIn(book, request) {
   return statusOf(book, request);
+}
+
+/** for views: whether a published wi-fi row can't be joined without credentials. */
+function wifiNeedsCredentials(row) {
+  return typeof row === "object" && row !== null && needsCredentials(row);
 }

@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
 import { adoptIn, invokeIn, invokeJson, observeIn, readOut, statusIn, verticalIds } from "./registry.ts";
-import { emptyBook, expire, failRequest, keepFinished, pendingOf, type Availability, type Book } from "./vertical.ts";
+import { emptyBook, expire, failRequest, keepFinished, pendingOf, settledBetween, type Availability, type Book } from "./vertical.ts";
 import { networkId, wifi, type WifiReadback } from "./wifi.ts";
 
 const home = { name: "home", signal: 0.8, security: "Wpa2Psk", known: true, connected: true, connecting: false };
@@ -22,6 +22,7 @@ const office = { name: "office", signal: 0.3, security: "Sae", known: true, conn
 function readback(over: Partial<WifiReadback> = {}): WifiReadback {
   return { backend: true, device: true, enabled: true, hardware: true, scanning: false, networks: [home, cafe, locked, office], ...over };
 }
+const idOf = (n: { name: string; security: string; profiles?: readonly string[] }) => networkId(n.name, n.security, n.profiles ?? []);
 let generation = 0;
 const ready = (over: Partial<WifiReadback> = {}): Availability<unknown> => adoptIn("wifi", readback(over), ++generation);
 
@@ -37,9 +38,9 @@ test("adopt: loading, unavailable, current first then by signal, opaque ids", ()
   assert.equal(a.status, "ready");
   const s = (a as { state: { current: string; networks: { id: string; name: string }[] } }).state;
   assert.deepEqual(s.networks.map((n) => n.name), ["home", "neighbour", "cafe", "office"]);
-  assert.equal(s.current, networkId("home"));
+  assert.equal(s.current, idOf(home));
   for (const n of s.networks) assert.match(n.id, /^w[0-9a-z]+$/);
-  assert.notEqual(networkId("home"), networkId("cafe"));
+  assert.notEqual(idOf(home), idOf(cafe));
 });
 
 test("adopt: duplicate access points collapse to the strongest; hidden skipped; off lists nothing", () => {
@@ -64,6 +65,15 @@ test("parse: every path rejects wrong types as invalid, unknown ids/ops too", ()
   assert.deepEqual(invokeJson(emptyBook, "wifi", "setEnabled", "nope", avail, 0).start, { error: "invalid" });
   assert.deepEqual(invokeJson(emptyBook, "wifi", "setEnabled", "\"false\"", avail, 0).start, { error: "invalid" });
   assert.ok("accepted" in invokeJson(emptyBook, "wifi", "setEnabled", "false", avail, 0).start);
+  // S3: a decode failure is invalid before any op sees it; rescan wants JSON null (or blank).
+  for (const bad of ["not JSON", "{", "undefined", "\"\"", "0", "{}"]) {
+    const j = invokeJson(emptyBook, "wifi", "rescan", bad, avail, 0);
+    assert.deepEqual(j.start, { error: "invalid" }, bad);
+    assert.equal(j.dispatch, undefined);
+  }
+  assert.ok("accepted" in invokeJson(emptyBook, "wifi", "rescan", "null", avail, 0).start);
+  assert.ok("accepted" in invokeJson(emptyBook, "wifi", "rescan", "", avail, 0).start);
+  assert.deepEqual(invokeIn(emptyBook, "wifi", "rescan", undefined, avail, 0).start, { error: "invalid" });
 });
 
 test("availability: loading and unavailable reject before dispatch", () => {
@@ -76,20 +86,35 @@ test("availability: loading and unavailable reject before dispatch", () => {
 test("denial: enabling under a hardware block; connecting to an unknown secured network", () => {
   assert.deepEqual(invokeIn(emptyBook, "wifi", "setEnabled", true, ready({ enabled: false, hardware: false }), 0).start, { error: "denied" });
   assert.ok("accepted" in invokeIn(emptyBook, "wifi", "setEnabled", false, ready({ hardware: false }), 0).start, "turning off stays allowed");
-  assert.deepEqual(invokeIn(emptyBook, "wifi", "connect", networkId("neighbour"), ready(), 0).start, { error: "denied" });
-  assert.ok("accepted" in invokeIn(emptyBook, "wifi", "connect", networkId("cafe"), ready(), 0).start, "open is fine");
-  assert.ok("accepted" in invokeIn(emptyBook, "wifi", "connect", networkId("office"), ready(), 0).start, "known is fine");
+  assert.deepEqual(invokeIn(emptyBook, "wifi", "connect", idOf(locked), ready(), 0).start, { error: "denied" });
+  assert.ok("accepted" in invokeIn(emptyBook, "wifi", "connect", idOf(cafe), ready(), 0).start, "open is fine");
+  assert.ok("accepted" in invokeIn(emptyBook, "wifi", "connect", idOf(office), ready(), 0).start, "known is fine");
 });
 
 test("stale ids: a network that left the list, or the radio off", () => {
   const gone = networkId("gone");
   assert.deepEqual(invokeIn(emptyBook, "wifi", "connect", gone, ready(), 0).start, { error: "stale" });
-  assert.deepEqual(invokeIn(emptyBook, "wifi", "connect", networkId("cafe"), ready({ enabled: false }), 0).start, { error: "unavailable" });
+  assert.deepEqual(invokeIn(emptyBook, "wifi", "connect", idOf(cafe), ready({ enabled: false }), 0).start, { error: "unavailable" });
 });
 
-test("dispatch resolves the opaque id to the name; nothing else", () => {
-  const r = invokeIn(emptyBook, "wifi", "connect", networkId("cafe"), ready(), 0);
-  assert.deepEqual(r.dispatch, { vertical: "wifi", request: "wifi-1", op: "connect", input: networkId("cafe"), target: "cafe" });
+test("dispatch resolves the opaque id to the exact identity; nothing else", () => {
+  const r = invokeIn(emptyBook, "wifi", "connect", idOf(cafe), ready(), 0);
+  assert.deepEqual(r.dispatch, { vertical: "wifi", request: "wifi-1", op: "connect", input: idOf(cafe), target: { name: "cafe", security: "Open", profiles: [] } });
+});
+
+test("S4: same SSID with different security or a saved profile is a new id; the old handle is stale", () => {
+  const old = idOf(cafe);
+  const replaced = { ...cafe, security: "Wpa2Psk", known: true, profiles: ["uuid-1"] };
+  assert.deepEqual(invokeIn(emptyBook, "wifi", "connect", old, ready({ networks: [home, replaced] }), 0).start, { error: "stale" });
+  assert.deepEqual(invokeIn(emptyBook, "wifi", "connect", old, ready({ networks: [home, { ...cafe, security: "Wpa2Psk" }] }), 0).start, { error: "stale" });
+  assert.ok("accepted" in invokeIn(emptyBook, "wifi", "connect", idOf(replaced), ready({ networks: [home, replaced] }), 0).start);
+  // a pending connect whose target changed identity settles as disappeared, not applied.
+  const c = invokeIn(emptyBook, "wifi", "connect", old, ready(), 0);
+  const changed = observeIn(c.book, "wifi", ready({ networks: [home, { ...replaced, connected: true }] }));
+  assert.deepEqual(statusIn(changed, "wifi-1"), { request: "wifi-1", vertical: "wifi", op: "connect", phase: "failed", reason: "disappeared" });
+  // profile identity doesn't leak into published rows.
+  const out = readOut(emptyBook, "wifi", ready({ networks: [replaced] })) as { state: { networks: object[] } };
+  assert.ok(out.state.networks.every((n) => !("profiles" in n)));
 });
 
 test("readback: accepted is pending; only a newer matching readback applies it", () => {
@@ -100,12 +125,63 @@ test("readback: accepted is pending; only a newer matching readback applies it",
   // an older poll that happens to match doesn't count.
   const stale = adoptIn("wifi", readback({ enabled: false }), (before as { generation: number }).generation);
   assert.equal(pendingOf(observeIn(r.book, "wifi", stale), "wifi")?.id, id);
-  // a newer one that doesn't match yet keeps it pending.
+  // a newer one that doesn't carry this request's readback keeps it pending.
   let book = observeIn(r.book, "wifi", ready());
   assert.equal(pendingOf(book, "wifi")?.id, id);
-  book = observeIn(book, "wifi", ready({ enabled: false }));
+  book = observeIn(book, "wifi", ready({ radio: { [id]: false } }));
   assert.deepEqual(statusIn(book, id), { request: id, vertical: "wifi", op: "setEnabled", phase: "applied" });
   assert.equal(pendingOf(book, "wifi"), undefined);
+});
+
+test("S1: setEnabled settles only on its own WirelessEnabled readback, not the optimistic cache", () => {
+  const r = invokeIn(emptyBook, "wifi", "setEnabled", false, ready(), 0);
+  const id = (r.start as { accepted: string }).accepted;
+  // Quickshell's cached wifiEnabled flips before NM answers: not enough.
+  let book = observeIn(r.book, "wifi", ready({ enabled: false }));
+  assert.equal((statusIn(book, id) as { phase: string }).phase, "pending");
+  // a readback for another request doesn't count.
+  book = observeIn(book, "wifi", ready({ enabled: false, radio: { "wifi-99": false } }));
+  assert.equal((statusIn(book, id) as { phase: string }).phase, "pending");
+  // NM accepted the Set but reads back the old value: refused.
+  const refused = observeIn(book, "wifi", ready({ radio: { [id]: true } }));
+  assert.deepEqual(statusIn(refused, id), { request: id, vertical: "wifi", op: "setEnabled", phase: "failed", reason: "denied" });
+  // the Set call itself failed: the driver reports it by request id.
+  const failed = failRequest(book, id, "driver");
+  assert.deepEqual(statusIn(failed, id), { request: id, vertical: "wifi", op: "setEnabled", phase: "failed", reason: "driver" });
+  // nor does a failed request turn applied on a later readback.
+  assert.equal((statusIn(observeIn(failed, "wifi", ready({ radio: { [id]: false } })), id) as { phase: string }).phase, "failed");
+});
+
+test("S5: driver failures target a request id; a late failure of an old request leaves the new one alone", () => {
+  const a = invokeIn(emptyBook, "wifi", "connect", idOf(office), ready(), 0);
+  const ida = (a.start as { accepted: string }).accepted;
+  let book = expire(a.book, 30000); // the connect timed out; its watcher is due for release
+  assert.deepEqual(settledBetween(a.book, book), [ida]);
+  const b = invokeIn(book, "wifi", "setEnabled", false, ready(), 30001);
+  const idb = (b.start as { accepted: string }).accepted;
+  book = failRequest(b.book, ida, "credentials"); // the old connect's late NoSecrets
+  assert.equal((statusIn(book, idb) as { phase: string }).phase, "pending");
+  assert.equal(book, b.book, "nothing changed");
+  // the vertical name isn't a request id any more.
+  assert.equal(failRequest(b.book, "wifi", "driver"), b.book);
+  assert.deepEqual(settledBetween(book, book), []);
+});
+
+test("S7: rescan applies on a LastScan newer than before its own RequestScan, not on the scanner flag", () => {
+  const r = invokeIn(emptyBook, "wifi", "rescan", null, ready(), 0);
+  const id = (r.start as { accepted: string }).accepted;
+  assert.ok(r.dispatch);
+  let book = observeIn(r.book, "wifi", ready({ scanning: true }));
+  assert.equal((statusIn(book, id) as { phase: string }).phase, "pending", "scanner on isn't a scan");
+  book = observeIn(book, "wifi", ready({ scans: { [id]: { before: 1000, latest: 1000 } } }));
+  assert.equal((statusIn(book, id) as { phase: string }).phase, "pending", "no newer scan yet");
+  assert.equal((statusIn(observeIn(book, "wifi", ready({ scans: { "wifi-99": { before: 0, latest: 5 } } })), id) as { phase: string }).phase, "pending", "another request's scan");
+  book = observeIn(book, "wifi", ready({ scans: { [id]: { before: 1000, latest: 2500 } } }));
+  assert.equal((statusIn(book, id) as { phase: string }).phase, "applied");
+  // radio off meanwhile: disappeared.
+  assert.equal((statusIn(observeIn(r.book, "wifi", ready({ enabled: false })), id) as { reason?: string }).reason, "disappeared");
+  // timeout when NM never reports a newer scan (e.g. rate-limited).
+  assert.equal((statusIn(expire(r.book, 20000), id) as { reason?: string }).reason, "timeout");
 });
 
 test("readback: already-satisfied requests apply at once (still dispatched)", () => {
@@ -118,7 +194,7 @@ test("readback: already-satisfied requests apply at once (still dispatched)", ()
 test("busy: one write in flight per provider", () => {
   const r = invokeIn(emptyBook, "wifi", "setEnabled", false, ready(), 0);
   assert.deepEqual(invokeIn(r.book, "wifi", "setEnabled", true, ready(), 1).start, { error: "busy" });
-  assert.deepEqual(invokeIn(r.book, "wifi", "connect", networkId("cafe"), ready(), 1).start, { error: "busy" });
+  assert.deepEqual(invokeIn(r.book, "wifi", "connect", idOf(cafe), ready(), 1).start, { error: "busy" });
 });
 
 test("failures: driver error, timeout, network disappearing", () => {
@@ -130,7 +206,7 @@ test("failures: driver error, timeout, network disappearing", () => {
   assert.deepEqual(statusIn(t, ida), { request: ida, vertical: "wifi", op: "setEnabled", phase: "failed", reason: "timeout" });
   assert.equal(expire(a.book, 7999), a.book, "unchanged book is the same object");
 
-  const c = invokeIn(emptyBook, "wifi", "connect", networkId("cafe"), ready(), 0);
+  const c = invokeIn(emptyBook, "wifi", "connect", idOf(cafe), ready(), 0);
   const idc = (c.start as { accepted: string }).accepted;
   const left = observeIn(c.book, "wifi", ready({ networks: [home] }));
   assert.deepEqual(statusIn(left, idc), { request: idc, vertical: "wifi", op: "connect", phase: "failed", reason: "disappeared" });
@@ -160,7 +236,7 @@ test("read: public state with opaque ids, pending and last failure; no names lea
   assert.ok(out.state.networks.every((n) => !n.id.includes(n.name)));
   assert.ok(!("connecting" in out.state) && !("hardware" in out.state));
   const r = invokeIn(emptyBook, "wifi", "setEnabled", false, avail, 0);
-  const failed = failRequest(r.book, "wifi", "driver");
+  const failed = failRequest(r.book, "wifi-1", "driver");
   assert.deepEqual((readOut(failed, "wifi", avail) as { failure: unknown }).failure, { request: "wifi-1", reason: "driver" });
   assert.deepEqual(readOut(emptyBook, "nope", avail), { error: "unknown" });
   assert.deepEqual(readOut(emptyBook, "wifi", { status: "loading" }), { status: "loading", pending: null, failure: null });
@@ -174,7 +250,7 @@ test("face, toggle and sections emit calls, not commands", () => {
   assert.deepEqual(detail.map((x) => x.title), ["Wi-Fi", "Networks"]);
   const row = detail[1]!.rows[0]!;
   assert.equal(row.kind, "choice");
-  assert.deepEqual(row.kind === "choice" && row.action, { op: "connect", input: networkId("home") });
+  assert.deepEqual(row.kind === "choice" && row.action, { op: "connect", input: idOf(home) });
   assert.deepEqual(wifi.sections(s, "settings").map((x) => x.rows.length), [1, 2, 2]);
   const off = (ready({ enabled: false }) as { state: Parameters<typeof wifi.face>[0] }).state;
   assert.deepEqual(wifi.face(off), { symbol: "wifi.slash", summary: "off" });

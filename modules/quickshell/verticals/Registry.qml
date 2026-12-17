@@ -6,7 +6,13 @@
 // only when a newer provider readback matches it (docs/CONTROLS.md).
 //
 // views read `avail[id]` (loading | unavailable | ready + state) and
-// `pendingFor(id)` / `failureFor(id)`.
+// `pendingFor(id)` / `failureFor(id)`. a view listing a vertical's rows
+// calls `hold(id, key, true)` while visible and `false` when it goes, so the
+// provider keeps discovery (wi-fi's scanner) on only while someone looks.
+//
+// every book change goes through `commit`, which tells providers which
+// requests settled so they drop per-request watchers; driver failures name
+// their request id, so a late failure never lands on a newer request.
 //
 // @prop supplied - optional { id: provider } replacing the real providers, for
 //   fixtures and stubs. while set, the real providers aren't created: no I/O.
@@ -24,6 +30,16 @@ Scope {
     readonly property var providers: supplied ?? ({ wifi: wifiLoader.item })
     property var avail: ({})
     property var book: Logic.emptyBook
+    // the only writer of `book` after start: releases settled requests' watchers.
+    function commit(next: var): void {
+        const done = Logic.settledBetween(book, next)
+        book = next
+        for (const request of done) {
+            const r = Logic.statusIn(next, request)
+            const p = r && r.vertical ? providers[r.vertical] : null
+            if (p && p.settled) p.settled(request)
+        }
+    }
     property int generation: 0
 
     // the real wi-fi provider, only when nothing is supplied.
@@ -43,7 +59,7 @@ Scope {
             book2 = Logic.observeIn(book2, id, next[id])
         }
         avail = next
-        book = book2
+        commit(book2)
     }
 
     function adoptOne(id: string): void {
@@ -54,7 +70,7 @@ Scope {
         const next = Object.assign({}, avail)
         next[id] = a
         avail = next
-        book = Logic.observeIn(book, id, a)
+        commit(Logic.observeIn(book, id, a))
     }
 
     // one Connections per provider: readback changes settle requests.
@@ -65,7 +81,7 @@ Scope {
             target: registry.providers[modelData] ?? null
             ignoreUnknownSignals: true
             function onReadbackChanged() { registry.adoptOne(modelData) }
-            function onFailed(reason) { registry.book = Logic.failRequest(registry.book, modelData, reason) }
+            function onFailed(request, reason) { registry.commit(Logic.failRequest(registry.book, request, reason)) }
         }
     }
 
@@ -77,13 +93,13 @@ Scope {
         interval: 500
         repeat: true
         running: Logic.hasPending(registry.book)
-        onTriggered: registry.book = Logic.expire(registry.book, Date.now())
+        onTriggered: registry.commit(Logic.expire(registry.book, Date.now()))
     }
 
     function finish(begun: var): var {
-        book = begun.book
+        book = begun.book // only adds a request; nothing settles here
         const d = begun.dispatch
-        if (d) providers[d.vertical].dispatch(d.op, d.target)
+        if (d) providers[d.vertical].dispatch(d.request, d.op, d.target)
         return begun.start
     }
 
@@ -120,5 +136,15 @@ Scope {
 
     function failureFor(id: string): var {
         return Logic.failureOf(book, id) ?? null
+    }
+
+    // keep a vertical's discovery on while `key` (a view) shows its rows.
+    function hold(id: string, key: string, on: bool): void {
+        const p = providers[id]
+        if (p && p.hold) p.hold(key, on)
+    }
+
+    function needsCredentials(row: var): bool {
+        return Logic.wifiNeedsCredentials(row)
     }
 }

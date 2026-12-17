@@ -22,18 +22,23 @@ export type FailReason = "denied" | "disappeared" | "timeout" | "driver" | "cred
 /** what a fresh readback says about one request. */
 export type Settle = "pending" | "applied" | { failed: FailReason };
 
+/** what settle sees of its own request: the id the driver keys its readbacks by. */
+export type Submitted = { id: string };
+
 /**
  * one operation. `parse` returns undefined for anything it rejects (including
  * wrong types), so every entry path (view, ipc, launcher) runs the same
  * validation. `check` sees current state: membership, availability, denial.
- * `target` resolves what the driver needs (e.g. an opaque row id → its name)
- * so the driver never re-validates. `settle` reads a readback.
+ * `target` resolves what the driver needs (e.g. an opaque row id → the exact
+ * network it named) so the driver never re-validates. `noop` says the state already is what was asked: applied, not dispatched.
+ * `settle` reads a readback against its own request.
  */
 export type Op<T, S> = {
   parse(raw: unknown): T | undefined;
   check?(input: T, s: S): StartError | undefined;
   target?(input: T, s: S): unknown;
-  settle(input: T, s: S): Settle;
+  noop?(input: T, s: S): boolean;
+  settle(input: T, s: S, r: Submitted): Settle;
   /** ms after which a still-pending request fails with "timeout". */
   timeoutMs: number;
 };
@@ -126,8 +131,8 @@ export type Begun = { book: Book; start: Start; dispatch?: { vertical: string; r
  * the one checked path. unknown vertical/op and unparsable input are
  * "invalid"; not ready is "unavailable"; another request in flight on the
  * same provider is "busy" (writes are serialized per provider); then the
- * op's own check. accepted requests that the current readback already
- * satisfies are applied at once and not dispatched: reconnecting the
+ * op's own check. accepted requests the current state already satisfies
+ * (`noop`) are applied at once and not dispatched: reconnecting the
  * current network would drop it.
  */
 export function begin(
@@ -149,7 +154,7 @@ export function begin(
   if (refused) return fail(refused);
   const seq = book.seq + 1;
   const id = `${v.id}-${seq}`;
-  const already = def.settle(input, avail.state) === "applied";
+  const already = def.noop ? def.noop(input, avail.state) : false;
   const request: Request = {
     id,
     vertical: v.id,
@@ -181,18 +186,27 @@ export function observe(book: Book, v: AnyVertical, avail: Availability<unknown>
   return update(book, (r) => {
     if (r.vertical !== v.id || r.phase !== "pending" || avail.generation <= r.after) return r;
     const def = v.ops[r.op] as Op<unknown, unknown>;
-    const s = def.settle(r.input, avail.state);
+    const s = def.settle(r.input, avail.state, { id: r.id });
     if (s === "pending") return r;
     if (s === "applied") return Object.assign({}, r, { phase: "applied" });
     return Object.assign({}, r, { phase: "failed", reason: s.failed });
   });
 }
 
-/** the driver reported an error for a request (or for the vertical's pending one). */
-export function failRequest(book: Book, idOrVertical: string, reason: FailReason): Book {
-  return update(book, (r) =>
-    r.phase === "pending" && (r.id === idOrVertical || r.vertical === idOrVertical) ? Object.assign({}, r, { phase: "failed", reason }) : r,
-  );
+/**
+ * the driver reported an error for one request, by id. a late report for a
+ * request that already settled (or an unknown id) changes nothing: it never
+ * lands on a newer request of the same vertical.
+ */
+export function failRequest(book: Book, request: string, reason: FailReason): Book {
+  return update(book, (r) => (r.phase === "pending" && r.id === request ? Object.assign({}, r, { phase: "failed", reason }) : r));
+}
+
+/** ids pending in `before` that aren't pending in `after`: their driver-side watchers can go. */
+export function settledBetween(before: Book, after: Book): string[] {
+  if (before === after) return [];
+  const still = new Set(after.requests.filter((r) => r.phase === "pending").map((r) => r.id));
+  return before.requests.filter((r) => r.phase === "pending" && !still.has(r.id)).map((r) => r.id);
 }
 
 export function expire(book: Book, now: number): Book {
@@ -213,11 +227,17 @@ export function statusOf(book: Book, id: string): Status {
     : { request: r.id, vertical: r.vertical, op: r.op, phase: r.phase };
 }
 
-/** ipc arguments arrive as JSON text; anything unparsable is undefined, so it's rejected as invalid. */
-export function decode(text: string): unknown {
+/**
+ * ipc arguments arrive as JSON text. blank text means JSON `null` (an op
+ * without input); anything else unparsable is a decode failure, rejected as
+ * invalid before any op sees it.
+ */
+export function decode(text: string): { ok: true; value: unknown } | { ok: false } {
+  if (typeof text !== "string") return { ok: false };
+  if (text.trim() === "") return { ok: true, value: null };
   try {
-    return JSON.parse(text);
+    return { ok: true, value: JSON.parse(text) };
   } catch (_) {
-    return undefined;
+    return { ok: false };
   }
 }

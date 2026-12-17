@@ -49,6 +49,72 @@ PanelWindow {
         const n = wifiNetworks.find(r => r.id === id)
         return n ? n.name : ""
     }
+    // "loading" | "unavailable" | "ready": unavailable isn't "off".
+    readonly property var wifiAvail: registry.avail["wifi"] ?? { status: "loading" }
+
+    // feedback stays in place, in the tile's own ink: an immediate refusal
+    // (`invoke` returned an error) shows for a few seconds on the row or the
+    // title; a failed request shows until the panel closes or another finishes.
+    property var wifiNote: null // { key: row id | "power", text }
+    property string wifiSeenFailure: ""
+    readonly property var wifiFailure: {
+        const f = registry.failureFor("wifi")
+        return f && f.id !== wifiSeenFailure ? f : null
+    }
+    onIsOpenChanged: if (!isOpen) {
+        wifiSeenFailure = wifiFailure ? wifiFailure.id : wifiSeenFailure
+        wifiNote = null
+    }
+    Timer {
+        id: wifiNoteClear
+        interval: 4000
+        onTriggered: controlCenter.wifiNote = null
+    }
+    readonly property var startText: ({ denied: "needs a password", stale: "gone · refreshing", busy: "busy", unavailable: "unavailable", invalid: "unavailable" })
+    readonly property var failText: ({ credentials: "needs a password · tap to retry", timeout: "timed out · tap to retry", disappeared: "out of range", driver: "couldn't join · tap to retry", denied: "refused" })
+    function wifiInvoke(key, op, input) {
+        const r = registry.invoke("wifi", op, input)
+        if (r && r.error) {
+            wifiNote = { key: key, text: startText[r.error] ?? r.error }
+            wifiNoteClear.restart()
+        } else {
+            wifiNote = null
+            // a retry clears the old failure's text; the new request owns the row.
+            if (wifiFailure) wifiSeenFailure = wifiFailure.id
+        }
+    }
+    // what a network row says under its name, if anything.
+    function wifiRowDetail(row) {
+        if (wifiNote && wifiNote.key === row.id) return wifiNote.text
+        const f = wifiFailure
+        if (f && f.op === "connect" && f.input === row.id) return failText[f.reason] ?? f.reason
+        if (registry.needsCredentials(row)) return "password"
+        return ""
+    }
+    readonly property string wifiTitle: {
+        if (wifiPending !== null && wifiPending.op === "setEnabled") return "wi-fi…"
+        if (wifiNote && wifiNote.key === "power") return "wi-fi " + wifiNote.text
+        if (wifiFailure && wifiFailure.op === "setEnabled")
+            return wifiFailure.reason === "timeout" ? "wi-fi didn't switch · timed out" : "wi-fi didn't switch · " + (failText[wifiFailure.reason] ?? wifiFailure.reason)
+        if (wifiAvail.status === "loading") return "wi-fi…"
+        if (wifiAvail.status === "unavailable") return "wi-fi unavailable"
+        if (!wifiOn) return "wi-fi off"
+        return wifi.current !== null ? wifiName(wifi.current) : "not connected"
+    }
+
+    // the network list is visible: hold wi-fi's scanner so unknown networks
+    // show; released when it hides. refreshed while open (the provider drops
+    // holds that go quiet, e.g. a screen that vanished).
+    readonly property bool wifiListing: isOpen && connectivityExpanded && wifiOn
+    readonly property string wifiHoldKey: "controlcenter-" + (screen ? screen.name : "")
+    onWifiListingChanged: registry.hold("wifi", wifiHoldKey, wifiListing)
+    Component.onDestruction: registry.hold("wifi", wifiHoldKey, false)
+    Timer {
+        interval: 60000
+        repeat: true
+        running: controlCenter.wifiListing
+        onTriggered: controlCenter.registry.hold("wifi", controlCenter.wifiHoldKey, true)
+    }
     property bool soundOutputExpanded: false
     property bool connectivityExpanded: false
 
@@ -216,7 +282,7 @@ PanelWindow {
                                 offSymbol: "wifi.slash"
                                 checked: controlCenter.wifiOn
                                 pending: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled"
-                                onToggled: function(next) { controlCenter.registry.invoke("wifi", "setEnabled", next) }
+                                onToggled: function(next) { controlCenter.wifiInvoke("power", "setEnabled", next) }
                             }
                         }
 
@@ -245,9 +311,7 @@ PanelWindow {
                         outer: Object.assign({}, connectivityCard.metrics, { padding: controlCenter.tileInset })
                         stacked: true
                         rowHeight: 76
-                        title: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled" ? "wi-fi…"
-                            : !controlCenter.wifiOn ? "wi-fi off"
-                            : controlCenter.wifi.current !== null ? controlCenter.wifiName(controlCenter.wifi.current) : "not connected"
+                        title: controlCenter.wifiTitle
                         detail: !bluetooth.bluetoothOn ? "bluetooth off"
                             : bluetooth.togglePending ? "bluetooth…"
                             : bluetooth.connectedName.length > 0 ? bluetooth.connectedName
@@ -278,11 +342,12 @@ PanelWindow {
                                 Layout.fillWidth: true
                                 implicitHeight: 44
                                 label: controlCenter.wifiPending !== null && controlCenter.wifiPending.input === modelData.id ? "connecting…" : modelData.name
+                                detail: controlCenter.wifiRowDetail(modelData)
                                 // wifi's bars light up with the signal, like the macOS menu.
                                 symbol: "wifi"
                                 symbolValue: modelData.signal / 100
                                 checked: controlCenter.wifi !== null && controlCenter.wifi.current === modelData.id
-                                onSelected: controlCenter.registry.invoke("wifi", "connect", modelData.id)
+                                onSelected: controlCenter.wifiInvoke(modelData.id, "connect", modelData.id)
                             }
                         }
 

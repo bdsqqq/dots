@@ -3,8 +3,8 @@
  * Registry.qml calls with plain data. every caller (views, ipc, launcher)
  * goes through `invoke` here, so they share one parser and one set of checks.
  */
-import { adoptWith, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Book } from "./vertical.ts";
-import { wifi } from "./wifi.ts";
+import { adoptWith, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book } from "./vertical.ts";
+import { needsCredentials, wifi } from "./wifi.ts";
 
 // other verticals join here.
 export const verticals = { wifi } satisfies Record<string, AnyVertical>;
@@ -28,8 +28,10 @@ export function invokeIn(book: Book, id: string, op: string, raw: unknown, avail
 }
 
 /** the ipc form: the input is JSON text. */
-export function invokeJson(book: Book, id: string, op: string, text: string, avail: Availability<unknown>, now: number) {
-  return begin(book, verticalOf(id), op, decode(text), avail, now);
+export function invokeJson(book: Book, id: string, op: string, text: string, avail: Availability<unknown>, now: number): Begun {
+  const d = decode(text);
+  if (!d.ok) return { book, start: { error: "invalid" as const } };
+  return begin(book, verticalOf(id), op, d.value, avail, now);
 }
 
 export function observeIn(book: Book, id: string, avail: Availability<unknown>): Book {
@@ -51,4 +53,9 @@ export function readOut(book: Book, id: string, avail: Availability<unknown> | u
 
 export function statusIn(book: Book, request: string): unknown {
   return statusOf(book, request);
+}
+
+/** for views: whether a published wi-fi row can't be joined without credentials. */
+export function wifiNeedsCredentials(row: unknown): boolean {
+  return typeof row === "object" && row !== null && needsCredentials(row as { known: boolean; security: string });
 }
