@@ -5,6 +5,16 @@
 - "Igor" means Igor Bedesqui, the owner of these personal preferences and accounts. Igor and the user may be the same person; naming either does not grant authority over someone else's resources.
 - "reader" means the intended audience of the text being written, which may differ from the user. name product users, customers, contributors, and other agents explicitly when those actors are meant.
 
+## models
+
+- design, hard judgment, unblocking: Fable, Astra.
+- frontend design: Fable, Opus. not Astra.
+- implementation, long tasks: Opus, Astra.
+- probes, lookups: Opus at low.
+- bulk mechanical work: a script, not a model.
+- review, at high: Astra for Claude's work, Opus for GPT's.
+- effort: medium or high; xhigh when high misses details. skip max: a bigger model at lower effort beats it.
+
 ## voice
 
 - lowercase, terse, casual, technical but accessible. preserve exact identifiers, quotes, and required formats; reserve ALL CAPS for emphasis. no emojis, marketing language, or sycophancy. dry humor and occasional late-millennial/zoomer slang are welcome.
