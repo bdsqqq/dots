@@ -59,6 +59,8 @@ PanelWindow {
         if (isOpen) {
             mapped = true
             dragDx = 0
+            // each opening starts at the newest, like macOS.
+            list.positionViewAtBeginning()
             materialize()
         } else {
             motion.shown = false
@@ -145,12 +147,17 @@ PanelWindow {
         focus: true
         Keys.onEscapePressed: center.closeRequested()
 
-        // a tap anywhere outside the cards closes.
+        // a tap outside the cards closes: left of the column, or below its list.
         TapHandler {
-            onTapped: center.closeRequested()
+            onTapped: (point) => {
+                const p = point.position
+                if (p.x < column.x || p.y > column.y + list.y + list.height + Design.Theme.t.space2) center.closeRequested()
+            }
         }
 
-        // the edge blur and veil, right `band` px only.
+        // the edge blur and veil, right `band` px only. drawn once into
+        // `blurred`, which paints it and is what the cards refract, so they
+        // sit on the softened backdrop as macOS's do (one pass, one blit).
         ShaderEffect {
             id: edgeBlur
             readonly property Item texture: snapshot.texture
@@ -170,6 +177,19 @@ PanelWindow {
             readonly property Item source: texture
             fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
         }
+        ShaderEffectSource {
+            id: blurred
+            x: edgeBlur.x
+            width: edgeBlur.width
+            height: edgeBlur.height
+            visible: edgeBlur.visible
+            sourceItem: edgeBlur.visible ? edgeBlur : null
+            hideSource: true
+            live: true
+            textureSize: Qt.size(Math.ceil(width * snapshot.pixelRatio), Math.ceil(height * snapshot.pixelRatio))
+        }
+        // what the cards refract: the softened band, or the black face.
+        readonly property Item cardBackdrop: snapshot.texture ? blurred : null
         // the black fallback (no capture by the deadline): the veil alone.
         Rectangle {
             x: center.width - width
@@ -204,8 +224,6 @@ PanelWindow {
                     else center.dragDx = 0
                 }
             }
-            // taps on the column's empty space don't close.
-            TapHandler {}
 
             Item {
                 id: titleRow
@@ -306,7 +324,7 @@ PanelWindow {
                             opacity: modelData.opacity * row.recession.opacity
                             progress: row.materialize
                             spec: center.spec
-                            backdrop: snapshot.texture
+                            backdrop: stage.cardBackdrop
                             tint: "clear"
                             metrics: Logic.resolveFrame({ radius: center.cardRadius * modelData.scale * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
                         }
@@ -321,7 +339,7 @@ PanelWindow {
                         opacity: row.recession.opacity
                         progress: row.materialize
                         spec: center.spec
-                        backdrop: snapshot.texture
+                        backdrop: stage.cardBackdrop
                         tint: "clear"
                         metrics: Logic.resolveFrame({ radius: center.cardRadius * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
                     }
