@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell.Services.Notifications
 import "design" as Design
+import "primitives" as Primitives
 import "symbols" as Symbols
 
 Item {
@@ -37,13 +38,10 @@ Item {
             Layout.fillWidth: true
             spacing: Design.Theme.t.space2
 
-            Text {
+            Primitives.T {
                 text: root.notification.summary || "notification"
-                color: Design.Theme.t.fg
-                font.family: Design.Theme.t.fontSans
-                renderType: Text.NativeRendering
-                font.pixelSize: Design.Theme.t.bodyMd
-                font.weight: Font.Medium
+                size: "headline"
+                tone: "bezel"
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
@@ -54,7 +52,7 @@ Item {
                 implicitHeight: 16
                 name: "xmark"
                 pointSize: 11
-                color: dismissMouse.containsMouse ? Design.Theme.t.fg : Design.Theme.t.border
+                color: dismissMouse.containsMouse ? Design.Theme.t.bezelForeground : Design.Theme.t.bezelMuted
 
                 Behavior on color {
                     ColorAnimation { duration: Design.Theme.t.durationSlow; easing.type: Easing.OutQuint }
@@ -76,28 +74,21 @@ Item {
             }
         }
 
-        Text {
+        Primitives.T {
             text: root.notification.body
-            color: Design.Theme.t.muted
-            font.family: Design.Theme.t.fontSans
-            renderType: Text.NativeRendering
-            font.pixelSize: Design.Theme.t.bodySm
-            font.weight: Font.Normal
+            tone: "bezelMuted"
             wrapMode: Text.WordWrap
-            lineHeight: 1.35
+            lineHeight: 1.25
             Layout.fillWidth: true
             visible: text.length > 0
             maximumLineCount: 3
             elide: Text.ElideRight
         }
 
-        Text {
+        Primitives.T {
             text: root.notification.appName
-            color: Design.Theme.t.subtle
-            font.family: Design.Theme.t.fontSans
-            renderType: Text.NativeRendering
-            font.pixelSize: Design.Theme.t.text2xs
-            font.weight: Font.Normal
+            size: "caption"
+            tone: "bezelMuted"
             elide: Text.ElideRight
             Layout.fillWidth: true
             visible: text.length > 0
@@ -115,29 +106,21 @@ Item {
                     id: actionChip
                     required property NotificationAction modelData
 
-                    implicitWidth: actionText.implicitWidth + Design.Theme.t.space3
-                    implicitHeight: actionText.implicitHeight + Design.Theme.t.space1 + 2
-                    color: actionMouse.containsMouse ? Design.Theme.t.bgHover : "transparent"
-                    border.width: 1
-                    border.color: actionMouse.containsMouse ? Design.Theme.t.gray700 : Design.Theme.t.bg
-                    radius: Design.Theme.t.radiusSm
+                    implicitWidth: actionText.implicitWidth + Design.Theme.t.space4
+                    implicitHeight: Design.Theme.t.rowHeight - Design.Theme.t.space1
+                    color: actionMouse.pressed ? Design.Theme.t.bezelPressed : actionMouse.containsMouse ? Design.Theme.t.bezelHover : Qt.rgba(1, 1, 1, 0.06)
+                    radius: height / 2
 
                     Behavior on color {
-                        ColorAnimation { duration: Design.Theme.t.durationSlow; easing.type: Easing.OutQuint }
+                        ColorAnimation { duration: Design.Theme.t.durationFast }
                     }
 
-                    Behavior on border.color {
-                        ColorAnimation { duration: Design.Theme.t.durationSlow; easing.type: Easing.OutQuint }
-                    }
-
-                    Text {
+                    Primitives.T {
                         id: actionText
                         anchors.centerIn: parent
                         text: actionChip.modelData.text
-                        color: Design.Theme.t.muted
-                        font.family: Design.Theme.t.fontSans
-                        renderType: Text.NativeRendering
-                        font.pixelSize: Design.Theme.t.text2xs
+                        size: "footnote"
+                        tone: "bezel"
                     }
 
                     MouseArea {

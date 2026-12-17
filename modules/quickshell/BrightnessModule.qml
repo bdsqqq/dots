@@ -57,48 +57,24 @@ Item {
         anchors.fill: parent
         showBorder: true
 
-        implicitHeight: content.implicitHeight + Design.Theme.t.space3 * 2
+        implicitHeight: content.implicitHeight + Design.Theme.t.cardPadding * 2
 
         ColumnLayout {
             id: content
             anchors.fill: parent
-            anchors.margins: Design.Theme.t.space3
-            spacing: Design.Theme.t.space2
+            anchors.margins: Design.Theme.t.cardPadding
+            spacing: Design.Theme.t.space1
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 32
-                spacing: Design.Theme.t.space2
-
-                Item { width: 12; Layout.fillHeight: true }
-
-                Symbols.Symbol {
-                    Layout.preferredWidth: 20
-                    Layout.preferredHeight: 20
-                    Layout.alignment: Qt.AlignVCenter
-                    name: brightnessModule.brightness < 0.5 ? "sun.min.fill" : "sun.max.fill"
-                    pointSize: 13
-                    color: Design.Theme.t.foreground
-                }
-
-                Primitives.T {
-                    text: "display"
-                    tone: "muted"
-                    size: "bodySm"
-                    Layout.alignment: Qt.AlignVCenter
-                }
+            Controls.CardHeader {
+                symbol: brightnessModule.brightness < 0.5 ? "sun.min.fill" : "sun.max.fill"
+                title: "display"
 
                 Primitives.T {
                     text: Math.round(brightnessModule.brightness * 100) + "%"
                     numeric: true
-                    tone: "fg"
-                    size: "bodySm"
-                    horizontalAlignment: Text.AlignRight
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignVCenter
+                    size: "footnote"
+                    tone: "muted"
                 }
-
-                Item { width: 12; Layout.fillHeight: true }
             }
 
             Controls.Slider {

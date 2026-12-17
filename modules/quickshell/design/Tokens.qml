@@ -89,12 +89,43 @@ Item {
     readonly property string fontSans: "SF Pro"
     readonly property string fontNumeric: "Berkeley Mono"
 
-    // semantic typography
-    property int bodySm: textXs
-    property int bodyMd: textSm
+    // semantic typography, after apple's text styles (sizes in logical px).
+    // every Text in the shell picks one of these through primitives/T.qml.
+    //   caption   11  timestamps, app names, tertiary detail
+    //   footnote  12  secondary values, subtitles
+    //   body      14  rows, inputs, primary text
+    //   headline  14  semibold: card and section titles
+    //   title     17  semibold: panel titles
+    property int textCaption: text2xs
+    property int textFootnote: textXs
+    property int textBody: textSm
+    property int textTitle: 17
+    readonly property int weightRegular: Font.Normal
+    readonly property int weightEmphasis: Font.DemiBold
+    // older names, kept so callers migrate without breaking.
+    property int bodySm: textFootnote
+    property int bodyMd: textBody
     property int titleLg: text2xl
 
+    // layout: one inset for everything inside a card, so titles, sliders and
+    // rows share a left edge. hover/selection backgrounds bleed past it.
+    property int cardPadding: space4
+    property int rowHeight: 32
+    property int rowBleed: space2
+    property int iconColumn: 20
+    property int barHeight: 32
+
+    // the bar, notifications and screen corners are the screen's bezel: pure
+    // black in both modes, so they read as the edge of the display.
+    readonly property color bezel: "#000000"
+    readonly property color bezelForeground: "#F5F5F5"
+    readonly property color bezelMuted: "#737373"
+    readonly property color bezelHover: Qt.rgba(1, 1, 1, 0.08)
+    readonly property color bezelPressed: Qt.rgba(1, 1, 1, 0.14)
+
     // radius scale. Fluid's default shape is pill; rounded is available for denser surfaces.
+    // nested shapes use radiusInner: a card's radius minus its padding, so
+    // corners stay concentric.
     property int radiusSm: 8
     property int radiusMd: 20
     property int radiusLg: 24
@@ -102,6 +133,7 @@ Item {
     property int radiusRoundedSm: 8
     property int radiusRoundedMd: 12
     property int radiusPill: 20
+    property int radiusInner: Math.max(4, radiusMd - cardPadding)
 
     // motion timing from Fluid Functionalism spring tokens.
     property int durationFast: 80

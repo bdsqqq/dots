@@ -98,6 +98,15 @@ Item {
         }
     }
 
+    function profileLabel(id) {
+        switch (id) {
+            case "power-saver": return "low power";
+            case "balanced": return "balanced";
+            case "performance": return "performance";
+            default: return id;
+        }
+    }
+
     // apple's battery levels round to the nearest quarter, like the macOS menu bar.
     function batterySymbol(percent, status) {
         if (status === "charging") return "battery.100percent.bolt";
@@ -113,118 +122,51 @@ Item {
         anchors.fill: parent
         showBorder: true
 
-        implicitHeight: contentColumn.implicitHeight + Design.Theme.t.space3 * 2
+        implicitHeight: contentColumn.implicitHeight + Design.Theme.t.cardPadding * 2
 
         ColumnLayout {
             id: contentColumn
             anchors.fill: parent
-            anchors.margins: Design.Theme.t.space3
-            spacing: Design.Theme.t.space2
+            anchors.margins: Design.Theme.t.cardPadding
+            spacing: Design.Theme.t.space1
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 32
-                spacing: Design.Theme.t.space2
-
-                Item { width: 12; Layout.fillHeight: true }
-
-                Symbols.Symbol {
-                    Layout.preferredWidth: 24
-                    Layout.preferredHeight: 20
-                    Layout.alignment: Qt.AlignVCenter
-                    name: batterySymbol(batteryPercent, batteryStatus)
-                    pointSize: 13
-                    color: Design.Theme.t.foreground
-                }
-
-                Primitives.T {
-                    text: "power"
-                    tone: "muted"
-                    size: "bodySm"
-                    Layout.alignment: Qt.AlignVCenter
-                }
-
-                Primitives.T {
-                    text: batteryStatus
-                    tone: "subtle"
-                    size: "bodySm"
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignVCenter
-                }
-
-                Primitives.T {
-                    text: powerDraw > 0 ? "drain " + powerDraw.toFixed(1) + "W" : ""
-                    tone: "subtle"
-                    size: "bodySm"
-                    visible: powerDraw > 0
-                    Layout.alignment: Qt.AlignVCenter
-                }
+            Controls.CardHeader {
+                symbol: batterySymbol(batteryPercent, batteryStatus)
+                title: "battery"
+                detail: batteryStatus + (powerDraw > 0 ? " · " + powerDraw.toFixed(1) + " W" : "")
 
                 Primitives.T {
                     text: batteryPercent + "%"
                     numeric: true
-                    tone: "fg"
-                    size: "bodySm"
-                    Layout.alignment: Qt.AlignVCenter
+                    size: "footnote"
+                    tone: "muted"
                 }
-
-                Item { width: 12; Layout.fillHeight: true }
             }
 
             Controls.Accordion {
                 Layout.fillWidth: true
-                title: "performance"
-                detail: currentPowerProfile
+                title: "power mode"
+                detail: profileLabel(currentPowerProfile)
                 expanded: batteryModule.expanded
                 onToggled: function(next) { batteryModule.expanded = next }
 
-                ColumnLayout {
-                    id: expandedContentColumn
-                    Layout.fillWidth: true
-                    spacing: Design.Theme.t.space3
+                Repeater {
+                    model: [
+                        { id: "power-saver", symbol: "leaf.fill" },
+                        { id: "balanced", symbol: "gauge.with.dots.needle.50percent" },
+                        { id: "performance", symbol: "bolt.fill" }
+                    ]
 
-                    ColumnLayout {
+                    Controls.MenuItem {
+                        required property var modelData
                         Layout.fillWidth: true
-                        spacing: Design.Theme.t.space1
-
-                        Item {
-                            Layout.fillWidth: true
-                            implicitHeight: 24
-
-                            Primitives.T {
-                                anchors.left: parent.left
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: "power profile"
-                                tone: "subtle"
-                                size: "bodySm"
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Design.Theme.t.space2
-
-                            Repeater {
-                                model: [
-                                    { id: "power-saver", label: "save" },
-                                    { id: "balanced", label: "balanced" },
-                                    { id: "performance", label: "fast" }
-                                ]
-
-                                Controls.Button {
-                                    required property var modelData
-                                    size: "sm"
-                                    variant: "ghost"
-                                    active: currentPowerProfile === modelData.id
-                                    text: modelData.label
-                                    onClicked: {
-                                        if (currentPowerProfile !== modelData.id) {
-                                            powerProfileSetter.targetProfile = modelData.id;
-                                            powerProfileSetter.running = true;
-                                        }
-                                    }
-                                }
+                        label: profileLabel(modelData.id)
+                        symbol: modelData.symbol
+                        checked: currentPowerProfile === modelData.id
+                        onSelected: {
+                            if (currentPowerProfile !== modelData.id) {
+                                powerProfileSetter.targetProfile = modelData.id;
+                                powerProfileSetter.running = true;
                             }
                         }
                     }

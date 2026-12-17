@@ -5,6 +5,7 @@
 import QtQuick
 import QtQuick.Layouts
 import "../design" as Design
+import "../primitives" as Primitives
 
 Item {
     id: root
@@ -99,19 +100,12 @@ Item {
             }
         }
 
-        Text {
+        Primitives.T {
             id: labelText
             text: root.label
             visible: root.label.length > 0
-            color: root.checked ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: Design.Theme.t.fontSans
-            renderType: Text.NativeRendering
-            font.pixelSize: 13
+            tone: root.checked ? "fg" : "muted"
             Layout.alignment: Qt.AlignVCenter
-
-            Behavior on color {
-                ColorAnimation { duration: Design.Theme.t.durationFast }
-            }
         }
     }
 

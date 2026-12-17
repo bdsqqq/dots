@@ -1,5 +1,6 @@
 import QtQuick
 import "design" as Design
+import "primitives" as Primitives
 import Quickshell
 import Quickshell.Io
 
@@ -83,16 +84,13 @@ Item {
         Repeater {
             model: workspaces
 
-            Text {
+            Primitives.T {
                 required property int index
                 property var ws: workspaces.get(index)
 
                 text: "[" + (ws ? ws.idx : "") + "]"
-                color: ws && ws.isFocused ? "#d1d5db" : "#6b7280"
-                font.family: Design.Theme.t.fontNumeric
-                renderType: Text.NativeRendering
-                font.pixelSize: 24
-                font.bold: ws ? ws.isFocused : false
+                numeric: true
+                tone: ws && ws.isFocused ? "bezel" : "bezelMuted"
 
                 MouseArea {
                     anchors.fill: parent

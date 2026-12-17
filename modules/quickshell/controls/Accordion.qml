@@ -1,8 +1,7 @@
 // Accordion.qml
 // Fluid Functionalism accordion port.
-// why: accordion state should be readable without extra labels: open items get a
-//      soft active surface, hovered triggers preview the click target, and the
-//      chevron/text weight make expansion legible.
+// why: a section that opens in place. the trigger is an ordinary row and the
+//      chevron turning shows the state, so it sits flush with the rest of a card.
 //
 // @prop title - trigger label
 // @prop expanded - external open state
@@ -12,6 +11,7 @@
 import QtQuick
 import QtQuick.Layouts
 import "../design" as Design
+import "../primitives" as Primitives
 import "../symbols" as Symbols
 
 Item {
@@ -31,25 +31,16 @@ Item {
     implicitHeight: trigger.height + contentFrame.height
     opacity: disabled ? 0.5 : 1
 
-    Rectangle {
-        id: openBackground
-        anchors.fill: parent
-        radius: Design.Theme.t.radiusMd
-        color: Design.Theme.t.accent
-        opacity: root.expanded ? (Design.Theme.t.isLight ? 0.20 : 0.12) : 0
-
-        Behavior on opacity {
-            NumberAnimation { duration: Design.Theme.t.durationFast; easing.type: Easing.OutQuad }
-        }
-    }
-
+    // the trigger is a row like any other: same height, same text edge as the
+    // card's header, highlight bleeding rowBleed past it. open sections get no
+    // extra panel; the chevron turning says it.
     Rectangle {
         id: hoverBackground
-        x: trigger.x
-        y: trigger.y
-        width: trigger.width
+        x: -Design.Theme.t.rowBleed
+        y: 0
+        width: root.width + Design.Theme.t.rowBleed * 2
         height: trigger.height
-        radius: Design.Theme.t.radiusMd
+        radius: Design.Theme.t.radiusInner
         color: Design.Theme.t.hover
         opacity: root.hovered && !root.disabled ? 1 : 0
 
@@ -63,86 +54,65 @@ Item {
         x: 0
         y: 0
         width: root.width
-        height: 32
-        spacing: 10
+        height: Design.Theme.t.rowHeight
+        spacing: Design.Theme.t.space2
 
-        Item { width: 12; Layout.fillHeight: true }
-
-        Text {
+        Primitives.T {
             id: label
             text: root.title
-            color: root.expanded || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: Design.Theme.t.fontSans
-            renderType: Text.NativeRendering
-            font.pixelSize: 13
-            font.weight: root.expanded ? Font.DemiBold : Font.Normal
             elide: Text.ElideRight
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
-
-            Behavior on color {
-                ColorAnimation { duration: Design.Theme.t.durationFast }
-            }
         }
 
-        Text {
+        Primitives.T {
             text: root.detail
             visible: root.detail.length > 0
-            color: root.expanded || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: Design.Theme.t.fontSans
-            renderType: Text.NativeRendering
-            font.pixelSize: 13
-            font.weight: root.expanded ? Font.DemiBold : Font.Normal
+            size: "footnote"
+            tone: "muted"
             elide: Text.ElideRight
             horizontalAlignment: Text.AlignRight
-            Layout.maximumWidth: Math.max(80, root.width * 0.4)
+            Layout.maximumWidth: Math.max(80, root.width * 0.5)
             Layout.alignment: Qt.AlignVCenter
-
-            Behavior on color {
-                ColorAnimation { duration: Design.Theme.t.durationFast }
-            }
         }
 
         Symbols.Symbol {
             id: chevron
             name: "chevron.right"
             pointSize: 11
-            color: root.expanded || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
+            color: Design.Theme.t.mutedForeground
             rotation: root.expanded ? 90 : 0
-            Layout.preferredWidth: 16
-            Layout.preferredHeight: 16
+            Layout.preferredWidth: Design.Theme.t.iconColumn
+            Layout.preferredHeight: Design.Theme.t.iconColumn
             Layout.alignment: Qt.AlignVCenter
 
             Behavior on rotation {
-                NumberAnimation { duration: Design.Theme.t.durationFast; easing.type: Easing.OutQuad }
-            }
-
-            Behavior on color {
-                ColorAnimation { duration: Design.Theme.t.durationFast }
+                NumberAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutCubic }
             }
         }
-
-        Item { width: 12; Layout.fillHeight: true }
     }
 
+    // the clip box is rowBleed wider on each side so row highlights inside
+    // aren't cut off; the column itself sits on the text edge.
     Item {
         id: contentFrame
-        x: 0
+        x: -Design.Theme.t.rowBleed
         y: trigger.height
-        width: root.width
-        height: root.expanded ? contentColumn.implicitHeight + 16 : 0
+        width: root.width + Design.Theme.t.rowBleed * 2
+        height: root.expanded ? contentColumn.implicitHeight + Design.Theme.t.space1 : 0
         clip: true
 
         Behavior on height {
-            NumberAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutQuad }
+            NumberAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutCubic }
         }
 
+        // rows inside share the trigger's edge; their highlights bleed like it.
         ColumnLayout {
             id: contentColumn
-            x: 12
-            y: 4
-            width: Math.max(0, contentFrame.width - 24)
-            spacing: 2
+            x: Design.Theme.t.rowBleed
+            y: 0
+            width: root.width
+            spacing: 0
         }
     }
 

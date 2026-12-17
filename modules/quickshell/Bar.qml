@@ -3,13 +3,14 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import QtQuick
 import "design" as Design
+import "primitives" as Primitives
 import "symbols" as Symbols
 import QtQuick.Layouts
 
 PanelWindow {
     id: bar
 
-    property int barHeight: 45
+    property int barHeight: Design.Theme.t.barHeight
     property bool hyprlandAvailable: typeof Hyprland !== "undefined"
     property bool isHyprland: hyprlandAvailable && Hyprland.workspaces.count > 0
     property var niriState: null
@@ -26,7 +27,7 @@ PanelWindow {
 
     implicitHeight: barVisible ? barHeight : 0
     visible: barVisible
-    color: "#000000"
+    color: Design.Theme.t.bezel
 
     // niri covers the top layer with focused fullscreen windows, so the bar
     // lives on overlay to stay reachable over games. over fullscreen it floats
@@ -42,16 +43,21 @@ PanelWindow {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 8
-        anchors.rightMargin: 8
-        spacing: 0
+        anchors.leftMargin: Design.Theme.t.space2
+        anchors.rightMargin: Design.Theme.t.space3
+        spacing: Design.Theme.t.space2
 
         Rectangle {
             id: launcherButton
-            Layout.preferredWidth: 44
-            Layout.fillHeight: true
-            radius: 4
-            color: launcherMouse.pressed ? "#242424" : launcherMouse.containsMouse ? "#171717" : "transparent"
+            Layout.preferredWidth: Design.Theme.t.barHeight
+            Layout.preferredHeight: Design.Theme.t.barHeight - Design.Theme.t.space1 * 2
+            Layout.alignment: Qt.AlignVCenter
+            radius: height / 2
+            color: launcherMouse.pressed ? Design.Theme.t.bezelPressed : launcherMouse.containsMouse ? Design.Theme.t.bezelHover : "transparent"
+
+            Behavior on color {
+                ColorAnimation { duration: Design.Theme.t.durationFast }
+            }
 
             function activate() {
                 Quickshell.execDetached(["qs", "ipc", "call", "launcher", "toggle"])
@@ -64,8 +70,8 @@ PanelWindow {
             Symbols.Symbol {
                 anchors.fill: parent
                 name: "asterisk"
-                pointSize: 14
-                color: "#ffffff"
+                pointSize: 13
+                color: Design.Theme.t.bezelForeground
             }
 
             MouseArea {
@@ -77,8 +83,6 @@ PanelWindow {
             }
         }
 
-        Item { Layout.preferredWidth: 8 }
-
         Loader {
             id: workspacesLoader
             Layout.alignment: Qt.AlignVCenter
@@ -87,21 +91,15 @@ PanelWindow {
 
         Item { Layout.fillWidth: true }
 
-        Text {
+        Primitives.T {
             id: clock
-            color: clockMouse.containsMouse || bar.controlCenterOpen ? "#d1d5db" : "#ffffff"
-            font.family: Design.Theme.t.fontNumeric
-            renderType: Text.NativeRendering
-            font.pixelSize: 24
+            numeric: true
+            tone: clockMouse.containsMouse || bar.controlCenterOpen ? "bezelMuted" : "bezel"
             Layout.alignment: Qt.AlignVCenter
 
             property date currentTime: new Date()
 
             text: Qt.formatDateTime(currentTime, "yyyy-MM-dd HH:mm")
-
-            Behavior on color {
-                ColorAnimation { duration: 100; easing.type: Easing.OutQuint }
-            }
 
             Timer {
                 interval: 1000
@@ -130,15 +128,12 @@ PanelWindow {
             Repeater {
                 model: Hyprland.workspaces
 
-                Text {
+                Primitives.T {
                     required property HyprlandWorkspace modelData
 
                     text: "[" + modelData.id + "]"
-                    color: modelData.id === Hyprland.focusedWorkspace?.id ? "#d1d5db" : "#6b7280"
-                    font.family: Design.Theme.t.fontNumeric
-                    renderType: Text.NativeRendering
-                    font.pixelSize: 24
-                    font.bold: modelData.id === Hyprland.focusedWorkspace?.id
+                    numeric: true
+                    tone: modelData.id === Hyprland.focusedWorkspace?.id ? "bezel" : "bezelMuted"
 
                     MouseArea {
                         anchors.fill: parent

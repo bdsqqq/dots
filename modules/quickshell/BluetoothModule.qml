@@ -227,43 +227,24 @@ Item {
         anchors.fill: parent
         showBorder: true
 
-        implicitHeight: contentLayout.implicitHeight + Design.Theme.t.space3 * 2
+        implicitHeight: contentLayout.implicitHeight + Design.Theme.t.cardPadding * 2
 
         ColumnLayout {
             id: contentLayout
             anchors.fill: parent
-            anchors.margins: Design.Theme.t.space3
-            spacing: Design.Theme.t.space2
+            anchors.margins: Design.Theme.t.cardPadding
+            spacing: Design.Theme.t.space1
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 32
-                spacing: Design.Theme.t.space2
-
-                Item { width: 12; Layout.fillHeight: true }
-
-                Symbols.Symbol {
-                    Layout.preferredWidth: 20
-                    Layout.preferredHeight: 20
-                    Layout.alignment: Qt.AlignVCenter
-                    name: bluetoothOn ? "bluetooth" : "bluetooth.slash"
-                    pointSize: 13
-                    color: Design.Theme.t.foreground
-                }
-
-                Primitives.T {
-                    text: "bluetooth"
-                    tone: "muted"
-                    size: "bodySm"
-                    Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignVCenter
-                }
+            Controls.CardHeader {
+                symbol: bluetoothOn ? "bluetooth" : "bluetooth.slash"
+                title: "bluetooth"
+                detail: bluetoothOn ? (scanning ? "scanning" : "") : "off"
 
                 Controls.Button {
                     size: "sm"
                     variant: "ghost"
                     active: scanning
-                    text: scanning ? "stop scan" : "scan"
+                    text: scanning ? "stop" : "scan"
                     visible: bluetoothOn
                     onClicked: scanning ? bluez.stopScan() : bluez.startScan()
                 }
@@ -273,8 +254,6 @@ Item {
                     disabled: togglePending
                     onToggled: bluez.togglePower()
                 }
-
-                Item { width: 12; Layout.fillHeight: true }
             }
 
             Controls.Accordion {
@@ -284,19 +263,13 @@ Item {
                 disabled: !bluetoothOn
                 onToggled: function(next) { bluetoothModule.expanded = next }
 
-                ListView {
-                    id: deviceList
-                    Layout.fillWidth: true
-                    implicitHeight: Math.min(contentHeight, 108)
-                    clip: true
-                    spacing: 2
-                    model: pairedDevicesModel
-                    visible: bluetoothOn && pairedDevicesModel.count > 0
+                Repeater {
+                    model: bluetoothOn ? pairedDevicesModel : null
 
-                    delegate: Controls.MenuItem {
+                    Controls.MenuItem {
                         id: deviceRow
                         required property var model
-                        width: deviceList.width
+                        Layout.fillWidth: true
                         label: model.name
                         detail: bluetoothModule.connectedDevice === model.mac ? "connected" : "paired"
                         checked: bluetoothModule.connectedDevice === model.mac

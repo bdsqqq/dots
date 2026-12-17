@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Wayland
 import QtQuick
+import "design" as Design
 
 PanelWindow {
     id: corners
@@ -8,7 +9,7 @@ PanelWindow {
     required property var screen
 
     property int cornerRadius: 8
-    property color cornerColor: "#000000"
+    property color cornerColor: Design.Theme.t.bezel
 
     anchors {
         top: true

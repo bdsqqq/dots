@@ -1,4 +1,5 @@
 import QtQuick
+import "design" as Design
 import QtQuick.Shapes
 import Quickshell
 import Quickshell.Wayland
@@ -113,7 +114,7 @@ PanelWindow {
 
             ShapePath {
                 strokeWidth: -1
-                fillColor: "#000000"
+                fillColor: Design.Theme.t.bezel
 
                 startX: cornerRadius
                 startY: 0
@@ -139,7 +140,7 @@ PanelWindow {
 
             ShapePath {
                 strokeWidth: -1
-                fillColor: "#000000"
+                fillColor: Design.Theme.t.bezel
 
                 startX: popupWidth + cornerRadius - 1
                 startY: surface.height
@@ -163,7 +164,7 @@ PanelWindow {
             y: 0
             width: popupWidth
             height: notificationList.contentHeight > 0 ? Math.min(notificationList.contentHeight - popup.cornerRadius, popup.maxHeight - popup.cornerRadius) : 0
-            color: "#000000"
+            color: Design.Theme.t.bezel
             clip: true
             bottomLeftRadius: cornerRadius
 

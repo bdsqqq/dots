@@ -1,4 +1,5 @@
 import QtQuick
+import "design" as Design
 import Quickshell
 import Quickshell.Io
 
@@ -6,7 +7,7 @@ QtObject {
     id: root
 
     property bool isFullscreen: false
-    property int barHeight: 45
+    property int barHeight: Design.Theme.t.barHeight
     
     property var _focusedWindowId: null
     property var _windows: ({})

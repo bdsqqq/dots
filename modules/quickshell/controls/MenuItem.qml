@@ -1,7 +1,8 @@
 // MenuItem.qml
 // Fluid Functionalism menu/list row port.
 // why: selectable rows are not mini-cards. upstream uses a lightweight row with
-//      13px text, 8px horizontal padding, hover preview, and semibold selected text.
+//      body text, a hover preview that bleeds past the card's text edge, and an
+//      emphasized label for the current row.
 //
 // @prop label - primary row text
 // @prop detail - optional trailing/status text
@@ -13,6 +14,7 @@
 import QtQuick
 import QtQuick.Layouts
 import "../design" as Design
+import "../primitives" as Primitives
 import "../symbols" as Symbols
 
 Item {
@@ -27,11 +29,15 @@ Item {
 
     signal selected
 
-    implicitHeight: 32
+    implicitHeight: Design.Theme.t.rowHeight
 
+    // the background bleeds rowBleed past the text, so the label lines up with
+    // the card's other text while the highlight still has room to breathe.
     Rectangle {
         anchors.fill: parent
-        radius: Design.Theme.t.radiusRoundedSm
+        anchors.leftMargin: -Design.Theme.t.rowBleed
+        anchors.rightMargin: -Design.Theme.t.rowBleed
+        radius: Design.Theme.t.radiusInner
         color: root.checked ? Design.Theme.t.activeOverlay : (root.hovered ? Design.Theme.t.hover : "transparent")
 
         Behavior on color {
@@ -41,52 +47,35 @@ Item {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 8
-        anchors.rightMargin: 8
-        spacing: 8
+        spacing: Design.Theme.t.space2
 
-        Text {
+        Primitives.T {
             text: root.label
-            color: root.checked || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: Design.Theme.t.fontSans
-            renderType: Text.NativeRendering
-            font.pixelSize: 13
-            font.weight: root.checked ? Font.DemiBold : Font.Normal
+            size: root.checked ? "headline" : "body"
             elide: Text.ElideRight
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
-
-            Behavior on color {
-                ColorAnimation { duration: Design.Theme.t.durationFast }
-            }
         }
 
-        Text {
+        Primitives.T {
             text: root.detail
             visible: root.detail.length > 0
-            color: root.checked ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            font.family: Design.Theme.t.fontSans
-            renderType: Text.NativeRendering
-            font.pixelSize: 13
-            font.weight: root.checked ? Font.DemiBold : Font.Normal
+            size: "footnote"
+            tone: "muted"
             elide: Text.ElideRight
             horizontalAlignment: Text.AlignRight
             Layout.maximumWidth: Math.max(48, root.width * 0.35)
             Layout.alignment: Qt.AlignVCenter
-
-            Behavior on color {
-                ColorAnimation { duration: Design.Theme.t.durationFast }
-            }
         }
 
         Symbols.Symbol {
             visible: root.symbol.length > 0
             name: root.symbol
             value: root.symbolValue
-            pointSize: 12
-            color: root.checked || root.hovered ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
-            Layout.preferredWidth: 18
-            Layout.preferredHeight: 18
+            pointSize: 13
+            color: Design.Theme.t.foreground
+            Layout.preferredWidth: Design.Theme.t.iconColumn
+            Layout.preferredHeight: Design.Theme.t.iconColumn
             Layout.alignment: Qt.AlignVCenter
         }
     }
