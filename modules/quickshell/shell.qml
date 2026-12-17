@@ -7,6 +7,7 @@ import QtQuick
 import "design" as Design
 import "overlays" as Overlays
 import "launcher" as Launcher
+import "verticals" as Verticals
 import "primitives/FrameLogic.js" as Logic
 
 ShellRoot {
@@ -28,6 +29,9 @@ ShellRoot {
     // each output's notification stack width at the bar's seam (0: none),
     // so its bar carries the black through it. keyed by output name.
     property var hangingSpans: ({})
+    // the latest `controls detail <id>` request; a navigation, not a write.
+    // ControlCenter shows it; superseded by the next request.
+    property var controlsDetail: ({ id: "", seq: 0 })
 
     function occupancy(): var {
         const anyVisible = list => {
@@ -215,6 +219,40 @@ ShellRoot {
         }
     }
 
+    // one registry for every screen: one provider per vertical, so nothing
+    // polls twice (docs/CONTROLS.md, "the vertical owns behavior").
+    Verticals.Registry {
+        id: verticals
+    }
+
+    // `qs ipc call controls invoke wifi setEnabled false`: the input is JSON
+    // text, run through the same parser and checks as a tap. returns JSON:
+    // {"accepted":"wifi-3"} (a request id, not success) or {"error":…}.
+    IpcHandler {
+        target: "controls"
+
+        function invoke(id: string, op: string, input: string): string {
+            return verticals.invokeJson(id, op, input)
+        }
+
+        function read(id: string): string {
+            return verticals.read(id)
+        }
+
+        // pending → applied (fresh matching readback) or failed.
+        function status(request: string): string {
+            return verticals.status(request)
+        }
+
+        // navigation only: opens the control center at that vertical.
+        function detail(id: string): string {
+            if (!verticals.has(id)) return JSON.stringify({ error: "unknown" })
+            root.request("controls", true)
+            root.controlsDetail = { id: id, seq: root.controlsDetail.seq + 1 }
+            return JSON.stringify({ shown: id })
+        }
+    }
+
     IpcHandler {
         target: "bar"
 
@@ -291,6 +329,8 @@ ShellRoot {
             required property var modelData
             screen: modelData
             isOpen: root.controlCenterOpen
+            registry: verticals
+            detailRequest: root.controlsDetail
         }
     }
 
