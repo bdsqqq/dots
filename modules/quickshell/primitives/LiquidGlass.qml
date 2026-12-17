@@ -54,14 +54,11 @@ ShaderEffect {
     readonly property vector4d radii2: slot(packed.radii[2])
     readonly property vector4d radii3: slot(packed.radii[3])
     readonly property vector4d radii4: slot(packed.radii[4])
-    // mapToItem isn't tracked, so name what moves this item relative to the
-    // backdrop: its own size and position (a right- or bottom-anchored frame
-    // shifts as it grows) and the backdrop's (it covers the output, offset by
-    // the window's origin on it).
+    // mapToItem isn't tracked; placementKey reads every ancestor's position
+    // (both ends) so this re-maps when any of them moves (glass.ts).
     readonly property point origin: {
         if (!backdrop) return Qt.point(0, 0)
-        void x; void y; void width; void height
-        void backdrop.x; void backdrop.y; void backdrop.width; void backdrop.height
+        void Logic.placementKey(root, backdrop)
         return mapToItem(backdrop, 0, 0)
     }
     readonly property size backdropSize: backdrop ? Qt.size(backdrop.width, backdrop.height) : Qt.size(1, 1)

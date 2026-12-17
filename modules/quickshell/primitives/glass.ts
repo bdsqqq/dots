@@ -124,6 +124,8 @@ export function roundedBoxDistance(px: number, py: number, rect: Quad, radii: Qu
  * default, black veil), `clear` (none), or a fade between two points given as
  * fractions of the glass's visible bounds, from `startVeil` (default .99) to
  * `endVeil` (default 0). one per painter: joined shapes share one ramp.
+ * clear glass still carries a faint veil (`clearVeil`), so it dims what's
+ * behind it and the ink below has a narrower range to beat.
  */
 export type Tint =
   | "stained"
@@ -136,7 +138,12 @@ export type Tint =
     };
 
 /** the tokens a tint resolves against (design/Tokens.qml liquidGlass). */
-export type TintSpec = { readonly stainedVeil: number; readonly clearLift: number; readonly insetLift: number };
+export type TintSpec = {
+  readonly stainedVeil: number;
+  readonly clearVeil: number;
+  readonly clearLift: number;
+  readonly insetLift: number;
+};
 
 /**
  * the shader's `tintRamp` and `tintVeil`: endpoints in painter px, then start
@@ -153,7 +160,7 @@ export function resolveTint(tint: Tint | null | undefined, bounds: Quad, spec: T
       veil: [tint.startVeil ?? 0.99, tint.endVeil ?? 0, spec.clearLift, spec.insetLift],
     };
   }
-  const v = tint === "clear" ? 0 : spec.stainedVeil;
+  const v = tint === "clear" ? spec.clearVeil : spec.stainedVeil;
   return { ramp: [0, 0, 0, 0], veil: [v, v, spec.clearLift, spec.insetLift] };
 }
 
@@ -197,4 +204,71 @@ export function rimAlpha(nx: number, ny: number, dIn: number, veil: number, rim:
   // nl^4: the straight top and left sides (nl = .71) get lit × .25, the quiet value.
   const a = Math.max(rim[2], Math.max(rim[0] * Math.pow(Math.max(nl, 0), 4), rim[1] * Math.pow(Math.max(ny, 0), 2)));
   return Math.min(Math.max(m * a * (1 - rim[3] * veil), 0), 1);
+}
+
+/**
+ * vibrant ink: which glyph set reads on a glass face, from the backdrop under
+ * it. Apple's clear glass flips its labels and symbols light ↔ dark with what's
+ * behind (WWDC25 219, 323); no keyline. "light" is glassInk, "dark" glassInkDark.
+ */
+export type InkTone = "light" | "dark";
+
+/**
+ * the WCAG relative luminance where white and black text tie (both ≈4.58:1):
+ * (1.05 / (Y + .05)) = ((Y + .05) / .05) → Y = √(1.05 × .05) − .05.
+ */
+export const inkFlip = Math.sqrt(1.05 * 0.05) - 0.05;
+
+/** an sRGB channel (0–1) to linear light. */
+export function toLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+/**
+ * the face's mean relative luminance from RGBA bytes of the backdrop under it
+ * (a small, downscaled grab): each channel finished as the shader does
+ * (`finishGlass`, without refraction or rim), then averaged as linear Y.
+ * empty input reads as black.
+ */
+export function faceLuminance(rgba: ArrayLike<number>, veil: number, lift: number): number {
+  const n = Math.floor(rgba.length / 4);
+  if (n === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const ch = (k: number) => toLinear(finishGlass((rgba[i * 4 + k] ?? 0) / 255, veil, lift, true));
+    sum += 0.2126 * ch(0) + 0.7152 * ch(1) + 0.0722 * ch(2);
+  }
+  return sum / n;
+}
+
+/** the ink for a face of luminance `y`: dark past `inkFlip`, light otherwise. */
+export function pickInkTone(y: number): InkTone {
+  return y > inkFlip ? "dark" : "light";
+}
+
+/** the geometry a qml Item exposes; `parent` is null at the window's root. */
+export type Placed = {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly parent: Placed | null;
+};
+
+/**
+ * a key for where `item` sits relative to `to`: its size and the position of
+ * every ancestor of both, up to their roots. qml doesn't track mapToItem, but
+ * it does track every property read during a binding, so a binding that calls
+ * this re-evaluates whenever any ancestor moves or is reparented (a loader
+ * re-anchored by a margin, say). LiquidGlass.origin and VibrantInk.footprint
+ * share it; VibrantInk also uses the key to drop superseded grabs.
+ */
+export function placementKey(item: Placed | null, to: Placed | null): string {
+  if (!item || !to) return "";
+  const chain = (start: Placed): string => {
+    const parts: string[] = [];
+    for (let p: Placed | null = start; p; p = p.parent) parts.push(p.x + "," + p.y);
+    return parts.join(";");
+  };
+  return item.width + "x" + item.height + "|" + chain(item) + "|" + chain(to);
 }

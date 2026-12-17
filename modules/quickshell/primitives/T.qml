@@ -54,7 +54,19 @@ Text {
         }
     }
 
+    // only animate what's on screen: a frame resolving its ink while hidden
+    // (Frame.inkReady) shows its final colours, not a fade through the others.
+    // a light↔dark flip of the ink (vibrant ink) snaps: fading through
+    // mid-grey would be unreadable on every backdrop. fixed tones (bezel hover
+    // and focus, bg) keep their fade.
+    readonly property bool followsInk: tone === "fg" || tone === "muted" || tone === "subtle"
     Behavior on color {
-        ColorAnimation { duration: Design.Theme.t.durationFast }
+        id: fade
+        enabled: root.visible
+        ColorAnimation {
+            duration: root.followsInk
+                && (root.color.hslLightness > 0.5) !== (Qt.color(fade.targetValue).hslLightness > 0.5)
+                ? 0 : Design.Theme.t.durationFast
+        }
     }
 }
