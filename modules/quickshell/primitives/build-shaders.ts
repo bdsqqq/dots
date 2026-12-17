@@ -14,17 +14,26 @@
  *
  *   node --experimental-strip-types modules/quickshell/primitives/build-shaders.ts [--check]
  *
- * --check exits 1 if a committed .qsb is stale.
+ * it also bundles scrolledge.ts, the edge shader's reference math, into
+ * ScrollEdgeLogic.js for ScrollEdge.qml, the way build.ts makes FrameLogic.js.
+ *
+ * --check exits 1 if a committed .qsb or ScrollEdgeLogic.js is stale.
  */
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { render } from "../launcher/build.ts";
 
 const shaders = new URL("shaders/", import.meta.url);
 const flake = fileURLToPath(new URL("../../../", import.meta.url));
-export const sources = ["liquidglass.frag", "knoblens.frag"] as const;
+export const sources = ["liquidglass.frag", "knoblens.frag", "scrolledge.frag"] as const;
+const logic = new URL("ScrollEdgeLogic.js", import.meta.url);
+
+export function renderEdgeLogic(): string {
+  return render((name) => readFileSync(new URL(name, import.meta.url), "utf8"), ["scrolledge.ts"]);
+}
 const qsbArgs = ["--glsl", "300 es,330"];
 
 function hasQsb(): boolean {
@@ -47,6 +56,12 @@ export function compile(name: string): Buffer {
 
 function main(): void {
   const check = process.argv.includes("--check");
+  const edge = renderEdgeLogic();
+  if (!check) writeFileSync(logic, edge);
+  else if (readFileSync(logic, "utf8") !== edge) {
+    console.error("ScrollEdgeLogic.js is stale: run build-shaders.ts");
+    process.exitCode = 1;
+  }
   for (const name of sources) {
     const target = new URL(`${name}.qsb`, shaders);
     const expected = compile(name);

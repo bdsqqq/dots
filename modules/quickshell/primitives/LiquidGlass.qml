@@ -19,6 +19,9 @@
 //   endVeil, bridge: { from, to, taper } }, bezel bleed from physical edges
 //   (glass.ts Tint); `bridge` keeps a hanging panel's span black, without rim
 // @prop merge - smooth-min k; 0 (default) keeps shapes apart
+// @prop progress - materialize, 0..1 (default 1): lens, highlights, rim,
+//   shadow and free veil ramp from none; attached seams stay black and a null
+//   backdrop draws the black face regardless (GlassMotion.qml)
 
 import QtQuick
 import "FrameLogic.js" as Logic
@@ -32,6 +35,7 @@ ShaderEffect {
     required property var spec
     property var tint: "stained"
     property real merge: 0
+    property real progress: 1
 
     readonly property real spill: spec.spill
     readonly property var packed: Logic.packShapes(shapes ?? (metrics ? [{

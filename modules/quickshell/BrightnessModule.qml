@@ -20,7 +20,6 @@ Item {
     readonly property int minimumBrightnessPercent: 3
 
     implicitHeight: card.implicitHeight
-    Layout.fillWidth: true
 
     Process {
         id: brightnessReader
@@ -56,20 +55,28 @@ Item {
         onTriggered: brightnessReader.running = true
     }
 
+    // a 4×1 slider card (docs/refs/12): a 44px header with the percentage,
+    // then a 44px track target, side insets only.
     Primitives.Frame {
         id: card
         anchors.fill: parent
         material: "glass"
         // ControlCenter paints the five cards as one merged body.
         grouped: true
+        padding: 0
+        // a rounded card, not a pill: the Mac's slider cards (refs/12).
+        radius: 28
 
         ColumnLayout {
             id: content
             anchors.fill: parent
-            spacing: Design.Theme.t.space1
+            anchors.leftMargin: Design.Theme.t.cardPadding
+            anchors.rightMargin: Design.Theme.t.cardPadding
+            spacing: 0
 
             Controls.CardHeader {
                 ink: card.ink
+                rowHeight: 44
                 symbol: brightnessModule.brightness < 0.5 ? "sun.min.fill" : "sun.max.fill"
                 title: "display"
 
@@ -86,6 +93,7 @@ Item {
                 id: slider
                 ink: card.ink
                 Layout.fillWidth: true
+                Layout.preferredHeight: 44
                 minimumValue: brightnessModule.minimumBrightnessPercent / 100
                 value: brightnessModule.brightness
                 onChangeEnd: function (val) {

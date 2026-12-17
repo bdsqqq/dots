@@ -7,6 +7,11 @@
 // own the top right.
 // glass OSDs refract a snapshot of the screen taken as the host maps, before
 // the OSD paints (the capture would include it otherwise; ../docs/DESIGN.md).
+// once revealed the glass materializes (GlassMotion drives the osd's
+// `progress`); its timeout dematerializes it with input already dropped, and
+// only then unloads, so texture and window stay up while it settles. a black
+// fallback shows at full progress, no ramp. an owner taking the screen
+// (`hide()`) still unmaps at once: never photograph the exit.
 
 import Quickshell
 import Quickshell.Wayland
@@ -46,7 +51,7 @@ PanelWindow {
     // the osd is invisible while its snapshot is being taken; region geometry
     // ignores visibility, so gate on it or that blank rect eats clicks.
     mask: Region {
-        item: osdLoader.visible && osdLoader.item ? osdLoader.item : emptyMask
+        item: osdLoader.visible && osdLoader.item && !root.closing ? osdLoader.item : emptyMask
     }
 
     // the output, captured live while the host is mapped; the osd stays
@@ -64,6 +69,34 @@ PanelWindow {
         target: osdLoader.item
         property: "backdrop"
         value: backdrop.texture
+    }
+
+    // dismissing: input is gone, the glass is dematerializing.
+    property bool closing: false
+
+    Primitives.GlassMotion {
+        id: motion
+        onHidden: if (root.closing) root.unload()
+    }
+
+    Binding {
+        when: osdLoader.item !== null
+        target: osdLoader.item
+        property: "progress"
+        value: motion.progress
+    }
+
+    // materialize on reveal; a timed-out (black) showing skips the ramp.
+    function materialize(): void {
+        if (!backdrop.revealed || !osdLoader.item || closing) return
+        motion.shown = true
+        // timedOut, not texture: texture's binding can lag revealed by a beat.
+        if (backdrop.timedOut) motion.snap(1)
+    }
+
+    Connections {
+        target: backdrop
+        function onRevealedChanged(): void { root.materialize() }
     }
 
     Item {
@@ -111,11 +144,15 @@ PanelWindow {
             hideTimer.destroy()
             hideTimer = null
         }
+        // a retrigger mid-dismiss turns the spring around with its velocity.
+        closing = false
 
         const shouldReload = osdLoader.sourceComponent !== component || osdLoader.item === null
 
         if (shouldReload) {
             osdLoader.active = false
+            motion.shown = false
+            motion.snap(0)
             osdLoader.sourceComponent = component
             osdLoader.active = true
         }
@@ -127,16 +164,37 @@ PanelWindow {
         }
 
         const timer = Qt.createQmlObject(
-            `import QtQuick; Timer { interval: ${timeoutMs}; running: true; onTriggered: { root.hide(); } }`,
+            `import QtQuick; Timer { interval: ${timeoutMs}; running: true; onTriggered: { root.dismiss(); } }`,
             root
         )
         hideTimer = timer
+        materialize()
     }
 
+    // the timeout: drop input now, dematerialize, unload once settled.
+    function dismiss() {
+        stopTimer()
+        if (!osdLoader.item) return
+        closing = true
+        if (motion.progress <= 0 && motion.settled) unload()
+        else motion.shown = false
+    }
+
+    // an owner takes the screen: unmap at once, never photograph the exit.
     function hide() {
+        unload()
+    }
+
+    function unload() {
+        stopTimer()
+        closing = false
+        motion.shown = false
+        motion.snap(0)
         osdLoader.active = false
         osdLoader.sourceComponent = null
+    }
 
+    function stopTimer() {
         if (hideTimer) {
             hideTimer.stop()
             hideTimer.destroy()
