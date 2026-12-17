@@ -39,7 +39,9 @@ import Quickshell.Wayland
 import Quickshell.Services.Notifications
 import "design" as Design
 import "primitives" as Primitives
+import QtQuick.Effects
 import "primitives/FrameLogic.js" as Logic
+import "primitives/ScrollEdgeLogic.js" as EdgeLogic
 
 PanelWindow {
     id: popup
@@ -270,12 +272,24 @@ PanelWindow {
                 }
             }
 
+            // flicks only on overflow; the body stays put (its height is
+            // capped by maxHeight), only rows move. the list runs the tuck
+            // past the clip so a stack that fits doesn't count as scrolling.
             ListView {
                 id: notificationList
-                anchors.fill: parent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                // the target height, not the animated one: a growing stack
+                // that will fit never reads as scrolled mid-animation.
+                height: Math.min(contentHeight, popup.maxHeight)
+                objectName: "notificationList"
                 model: popup.notifications
                 spacing: 0
-                interactive: false
+                interactive: contentHeight > height + 0.5
+                boundsBehavior: Flickable.StopAtBounds
+                // no header over the list: rows recede at its top (H = 0).
+                readonly property real headerBottom: 0
 
                 delegate: Item {
                     id: delegateWrapper
@@ -283,7 +297,7 @@ PanelWindow {
                     required property int index
 
                     width: notificationList.width
-                    height: notifItem.height
+                    height: notifItem.implicitHeight
                     opacity: 1
                     x: 0
 
@@ -330,15 +344,61 @@ PanelWindow {
                         }
                     }
 
-                    NotificationItem {
-                        id: notifItem
-                        notification: delegateWrapper.modelData.notification
-                        width: parent.width
-                        isLast: delegateWrapper.index === popup.notificationCount - 1
-                        paused: popup.parked
+                    // receding (primitives/stack.ts): once this row's
+                    // untransformed top passes the header bottom it lifts,
+                    // shrinks about its top centre, dims and blurs while the
+                    // next row, drawn in front, covers it; its ink is clipped
+                    // where it's covered. one transform for the whole row.
+                    readonly property real viewY: y - notificationList.contentY
+                    readonly property real gap: index < popup.notificationCount - 1 ? notificationList.spacing : 0
+                    readonly property var recession: Logic.recede(viewY, height, gap, notificationList.headerBottom)
+                    readonly property var span: Logic.visibleSpan(recession, viewY, height, gap)
+                    // the scroll edge's strength over what still shows.
+                    readonly property real edgeB: EdgeLogic.strengthAt((span.top + span.bottom) / 2, notificationList.height, {
+                        hiddenTop: edge.hiddenTop, hiddenBottom: edge.hiddenBottom,
+                        bandTop: edge.active ? edge.bandTop : 0, bandBottom: edge.active ? edge.bandBottom : 0
+                    })
+                    readonly property real blurPx: Logic.rowBlur(recession.blur, edgeB)
+                    z: index
 
-                        onDismissed: delegateWrapper.modelData.remove()
-                        onExpired: delegateWrapper.modelData.remove()
+                    Item {
+                        id: face
+                        width: parent.width
+                        // covered ink is cut, so nothing shows through the row in front.
+                        height: delegateWrapper.recession.resting ? delegateWrapper.height
+                            : (delegateWrapper.span.bottom - delegateWrapper.span.top) / delegateWrapper.recession.scale
+                        clip: !delegateWrapper.recession.resting
+                        visible: !delegateWrapper.recession.retired
+                        opacity: delegateWrapper.recession.opacity
+                        transform: [
+                            Scale {
+                                origin.x: face.width / 2
+                                origin.y: 0
+                                xScale: delegateWrapper.recession.scale
+                                yScale: delegateWrapper.recession.scale
+                            },
+                            Translate { y: delegateWrapper.recession.top - delegateWrapper.viewY }
+                        ]
+                        layer.enabled: delegateWrapper.blurPx > 0.25
+                        layer.effect: MultiEffect {
+                            blurEnabled: true
+                            blurMax: 16
+                            blur: Math.min(1, delegateWrapper.blurPx / 16)
+                        }
+
+                        NotificationItem {
+                            id: notifItem
+                            notification: delegateWrapper.modelData.notification
+                            width: face.width
+                            isLast: delegateWrapper.index === popup.notificationCount - 1
+                            paused: popup.parked
+                            // only resting rows take taps; a receding row
+                            // never activates under the one covering it.
+                            enabled: delegateWrapper.recession.resting
+
+                            onDismissed: delegateWrapper.modelData.remove()
+                            onExpired: delegateWrapper.modelData.remove()
+                        }
                     }
                 }
 
@@ -368,6 +428,16 @@ PanelWindow {
                         easing.type: Easing.OutQuint
                     }
                 }
+            }
+
+            // rows blur and fade past the bare edges while more is hidden
+            // there (primitives/ScrollEdge.qml); a stack that fits skips it.
+            Primitives.ScrollEdge {
+                id: edge
+                z: 1
+                target: notificationList
+                bandTop: 32
+                bandBottom: 32
             }
         }
     }
