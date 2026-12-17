@@ -2,6 +2,8 @@
 // Volume overlay displaying sink status with slider.
 // Why: same Slider control as ControlCenter ensures visual consistency.
 //      Minimal layout optimized for quick glance during key presses.
+// a glass root frame: OverlayHost blurs behind it via FrameRegion, and its
+// content draws with the frame's dark glass ink in both modes.
 
 import Quickshell
 import Quickshell.Services.Pipewire
@@ -13,21 +15,16 @@ import "../controls" as Controls
 import "../primitives" as Primitives
 import "../symbols" as Symbols
 
-Primitives.Surface {
+Primitives.Frame {
     id: root
 
-    readonly property int panelPadding: Design.Theme.t.cardPadding
-    readonly property real desiredWidth: layout.implicitWidth + panelPadding * 2
     readonly property real sinkVolume: Pipewire.defaultAudioSink?.audio.volume ?? 0
     readonly property real visualVolume: Math.max(0, Math.min(1, sinkVolume))
     property real availableWidth: 0
 
-    implicitWidth: availableWidth > 0 ? Math.min(availableWidth * 0.36, Math.max(availableWidth * 0.18, desiredWidth)) : desiredWidth
-    implicitHeight: layout.implicitHeight + panelPadding * 2
-    width: implicitWidth
+    material: "glass"
+    width: availableWidth > 0 ? Math.min(availableWidth * 0.36, Math.max(availableWidth * 0.18, implicitWidth)) : implicitWidth
     height: implicitHeight
-
-    showBorder: true
 
     // track sink for volume/muted updates
     PwObjectTracker {
@@ -37,7 +34,6 @@ Primitives.Surface {
     ColumnLayout {
         id: layout
         anchors.fill: parent
-        anchors.margins: root.panelPadding
         spacing: Design.Theme.t.space2
 
         // header: icon + label + percentage
@@ -53,7 +49,7 @@ Primitives.Surface {
                 name: Pipewire.defaultAudioSink?.audio.muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
                 value: root.visualVolume
                 pointSize: 13
-                color: Design.Theme.t.fg
+                color: root.ink.fg
             }
 
             Item { Layout.fillWidth: true }
@@ -61,6 +57,7 @@ Primitives.Surface {
             Primitives.T {
                 text: Math.round(root.visualVolume * 100) + "%"
                 numeric: true
+                ink: root.ink
                 tone: Pipewire.defaultAudioSink?.audio.muted ? "muted" : "fg"
             }
         }
@@ -69,6 +66,7 @@ Primitives.Surface {
         Controls.Slider {
             Layout.fillWidth: true
             value: root.visualVolume
+            ink: root.ink
             enabled: Pipewire.defaultAudioSink?.audio !== null && !Pipewire.defaultAudioSink?.audio.muted
             onChangeEnd: function(val) {
                 if (Pipewire.defaultAudioSink?.audio) {

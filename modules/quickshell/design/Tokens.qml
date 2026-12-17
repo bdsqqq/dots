@@ -110,6 +110,10 @@ Item {
     // layout: one inset for everything inside a card, so titles, sliders and
     // rows share a left edge. hover/selection backgrounds bleed past it.
     property int cardPadding: space4
+    // frame roles pair a declared radius with a padding (see primitives/Frame.qml).
+    // padding excludes the inside border.
+    property int cardRadius: radiusMd
+    property int cardBorder: 0
     property int rowHeight: 32
     property int rowBleed: space2
     property int iconColumn: 20
@@ -122,6 +126,39 @@ Item {
     readonly property color bezelMuted: "#737373"
     readonly property color bezelHover: Qt.rgba(1, 1, 1, 0.08)
     readonly property color bezelPressed: Qt.rgba(1, 1, 1, 0.14)
+
+    // stained glass: a dark tint over compositor blur, dark in both modes, so
+    // ink on glass is always the light set below plus bezelHover/bezelPressed.
+    // the rim is 1px inside the outline and takes no layout space.
+    // legacy `glass*` above are the solid card's aliases, not these.
+    readonly property color glassTint: Qt.rgba(0, 0, 0, isLight ? 0.86 : 0.80)
+    readonly property color glassRim: Qt.rgba(1, 1, 1, isLight ? 0.22 : 0.16)
+
+    // ink: the colours content draws with. controls take one as `ink` and
+    // default to the mode's; glass frames pass glassInk to their content, so
+    // the dark palette applies locally instead of switching the global mode.
+    readonly property var ink: ({
+        fg: foreground,
+        muted: mutedForeground,
+        subtle: subtle,
+        line: border,
+        fill: active,
+        fillDisabled: muted,
+        onFill: bg,
+        preview: overlayOn(accent, 0.18),
+        thumbRing: border
+    })
+    readonly property var glassInk: ({
+        fg: bezelForeground,
+        muted: "#B8B8B8",
+        subtle: bezelMuted,
+        line: Qt.rgba(1, 1, 1, 0.12),
+        fill: "#525252",
+        fillDisabled: "#B8B8B8",
+        onFill: "#252525",
+        preview: "#717171",
+        thumbRing: "transparent"
+    })
 
     // radius scale. Fluid's default shape is pill; rounded is available for denser surfaces.
     // nested shapes use radiusInner: a card's radius minus its padding, so

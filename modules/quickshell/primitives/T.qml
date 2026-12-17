@@ -6,6 +6,8 @@
 //   (old names: "bodySm" = footnote, "bodyMd" = body, "titleLg" = 24px)
 // @prop tone - "fg" | "muted" | "subtle" | "bg", or the bezel's: "bezel" |
 //   "bezelMuted" (text on the always-black bar and notifications)
+// @prop ink - colours for fg/muted/subtle; a glass frame passes its own
+//   (Frame.ink) so text on glass stays light in both modes
 // @prop numeric - set for numbers (percents, clocks): fixed-width Berkeley Mono
 //   instead of SF Pro, so changing values don't shift the layout
 
@@ -18,6 +20,7 @@ Text {
     property string tone: "fg"
     property string size: "body"
     property bool numeric: false
+    property var ink: Design.Theme.t.ink
 
     readonly property bool emphasized: size === "headline" || size === "title"
 
@@ -31,12 +34,12 @@ Text {
 
     color: {
         switch (tone) {
-            case "muted": return Design.Theme.t.mutedForeground
-            case "subtle": return Design.Theme.t.subtle
+            case "muted": return ink.muted
+            case "subtle": return ink.subtle
             case "bg": return Design.Theme.t.background
             case "bezel": return Design.Theme.t.bezelForeground
             case "bezelMuted": return Design.Theme.t.bezelMuted
-            default: return Design.Theme.t.foreground
+            default: return ink.fg
         }
     }
 

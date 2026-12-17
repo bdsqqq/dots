@@ -1,0 +1,115 @@
+// Frame.qml
+// a surface that owns its inset and its four corners. it resolves its radii
+// from a role's declared radius and the metrics of the frame it sits in, and
+// publishes the result as `metrics` for the frames inside it (FrameLogic.js,
+// from frame.ts; see ../docs/DESIGN.md).
+//
+// the caller injects the enclosing frame: `outer: card.metrics`, never found
+// by walking parents, so a clip box or wrapper in between can't change the
+// answer. leave `outer` null for a root.
+//
+// lays out one child, inset by padding + border; the frame's implicit size is
+// the child's plus twice that inset.
+//
+// @prop role - "card": the declared radius / padding / border defaults
+// @prop outer - the enclosing frame's metrics, or null for a root
+// @prop material - "solid" | "glass" | "highlight"
+// @prop fit - "nested" | "force" | "cover" | "start" | "end"; covers need outer
+// @prop radius, padding, border, margin, mask - overrides; 0 is a value.
+//   margin is the caller's own signed margin: lay it out with the same value.
+//   mask: four bits (1 topLeft, 2 topRight, 4 bottomRight, 8 bottomLeft).
+// @prop ink - read-only colours for content: glass's dark set on glass,
+//   the mode's otherwise. pass it to labels, symbols and controls.
+// @prop metrics - read-only {topLeft, topRight, bottomRight, bottomLeft,
+//   padding, border}; pass it as the next frame's `outer`.
+
+import QtQuick
+import "../design" as Design
+import "FrameLogic.js" as Logic
+
+Item {
+    id: root
+
+    default property alias contentData: content.data
+
+    property string role: "card"
+    property var outer: null
+    property string material: "solid"
+    property string fit: "nested"
+
+    readonly property var roleSpec: {
+        const t = Design.Theme.t
+        switch (role) {
+            case "card": return { radius: t.cardRadius, padding: t.cardPadding, border: t.cardBorder }
+            default:
+                console.warn("Frame: unknown role", role)
+                return { radius: t.cardRadius, padding: t.cardPadding, border: t.cardBorder }
+        }
+    }
+
+    property real radius: roleSpec.radius
+    property real padding: roleSpec.padding
+    property real border: roleSpec.border
+    property real margin: 0
+    property int mask: Logic.allCorners
+
+    readonly property bool glass: material === "glass"
+    readonly property var ink: glass ? Design.Theme.t.glassInk : Design.Theme.t.ink
+    readonly property real inset: padding + border
+    readonly property var metrics: Logic.resolveFrame({
+        radius: radius,
+        padding: padding,
+        border: border,
+        margin: margin,
+        mask: mask,
+        fit: fit,
+        outer: outer,
+        width: width,
+        height: height
+    })
+
+    readonly property Item body: content.children.length > 0 ? content.children[0] : null
+    implicitWidth: (body ? body.implicitWidth : 0) + inset * 2
+    implicitHeight: (body ? body.implicitHeight : 0) + inset * 2
+
+    Rectangle {
+        id: fill
+        anchors.fill: parent
+        topLeftRadius: root.metrics.topLeft
+        topRightRadius: root.metrics.topRight
+        bottomRightRadius: root.metrics.bottomRight
+        bottomLeftRadius: root.metrics.bottomLeft
+        color: {
+            switch (root.material) {
+                case "glass": return Design.Theme.t.glassTint
+                case "highlight": return Design.Theme.t.hover
+                default: return Design.Theme.t.card
+            }
+        }
+        border.width: root.border
+        border.color: Design.Theme.t.border
+
+        Behavior on color {
+            ColorAnimation { duration: Design.Theme.t.durationFast }
+        }
+    }
+
+    // glass rim: 1px inside the outline, over any border, no layout space.
+    Rectangle {
+        anchors.fill: parent
+        visible: root.glass
+        topLeftRadius: root.metrics.topLeft
+        topRightRadius: root.metrics.topRight
+        bottomRightRadius: root.metrics.bottomRight
+        bottomLeftRadius: root.metrics.bottomLeft
+        color: "transparent"
+        border.width: 1
+        border.color: Design.Theme.t.glassRim
+    }
+
+    Item {
+        id: content
+        anchors.fill: parent
+        anchors.margins: root.inset
+    }
+}
