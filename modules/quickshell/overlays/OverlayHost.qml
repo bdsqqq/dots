@@ -29,8 +29,10 @@ PanelWindow {
     // constrain the surface + input region to the active osd bounds.
     // why: the host stays fullscreen for easy positioning, but only the osd
     //      itself should exist as an interactive layer-shell region.
+    // the osd is invisible while its snapshot is being taken; region geometry
+    // ignores visibility, so gate on it or that blank rect eats clicks.
     mask: Region {
-        item: osdLoader.item ? osdLoader.item : emptyMask
+        item: osdLoader.visible && osdLoader.item ? osdLoader.item : emptyMask
     }
 
     // one frame of the output, captured each time the host maps and dropped
@@ -70,7 +72,9 @@ PanelWindow {
         when: osdLoader.item !== null
         target: osdLoader.item
         property: "backdrop"
-        value: root.backdropReady ? backdrop : null
+        // a frame that lands after the black fallback is showing would capture
+        // the osd itself, so a timed-out showing stays black until it hides.
+        value: root.backdropReady && !root.backdropTimedOut ? backdrop : null
     }
 
     Item {
