@@ -1,165 +1,288 @@
+// NetworkModule.qml
+// the wi-fi provider: headless, one per shell (verticals/Registry.qml owns it).
+// reads Quickshell.Networking's network objects into a plain `readback`, and
+// runs whatever verticals/wifi.ts already checked. no polling for state: the
+// readback is a binding over NetworkManager's live objects. see
+// docs/CONTROLS.md, "the vertical owns behavior".
+//
+// two writes bypass Quickshell on purpose:
+// - the radio: Quickshell's `wifiEnabled` setter caches the new value before
+//   the D-Bus write and only logs a failure, so it would read as applied even
+//   when NetworkManager refused. busctl does the Set, then Gets until the
+//   value matches or a ~3s grace ends (rfkill state lands via udev after the
+//   Set); those Gets, keyed by request id, settle the request (`radio`).
+// - rescan: Quickshell rate-limits RequestScan and never says if a scan ran.
+//   busctl reads the device's LastScan, requests a scan, then watches LastScan
+//   until it moves (`scans`); wifi.ts applies on a newer LastScan.
+//
+// provider contract (what Registry.qml uses):
+//   readback                 plain data; verticals/wifi.ts `adopt` turns it into state
+//   dispatch(request, op, target)   start a checked request; returns nothing
+//   settled(request)         the request finished; drop its watchers and readbacks
+//   hold(key, on)            keep the scanner on while some view lists networks
+//                            (a rescan also holds it briefly, for ipc readers)
+//   failed(request, reason)  the driver refused or errored for that request
+
 import Quickshell
 import Quickshell.Io
+import Quickshell.Networking
 import QtQuick
 
-Item {
-    id: networkModule
+import "verticals/Logic.js" as Logic
 
-    // wi-fi state and actions, no paint: ControlCenter's connectivity tile
-    // shows the radio, its status and the network list (docs/MATERIAL.md,
-    // "control center · 1280×800 landscape").
-    property bool wifiEnabled: true
-    property bool wifiTogglePending: false
-    property string currentSSID: "disconnected"
-    property var networkList: []
-    property string connectingTo: ""
-    property bool expanded: false
+QtObject {
+    id: provider
 
+    signal failed(string request, string reason)
 
-    Process {
-        id: scanNetworks
-        command: ["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list"]
+    // WifiSecurityType's enum, in declaration order (quickshell 0.3.2).
+    readonly property var securityNames: ["Wpa3SuiteB192", "Sae", "Wpa2Eap", "Wpa2Psk", "WpaEap", "WpaPsk", "StaticWep", "DynamicWep", "Leap", "Owe", "Open", "Unknown"]
 
-        property string buffer: ""
-
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(data) {
-                scanNetworks.buffer += data;
-            }
+    readonly property var device: {
+        const list = Networking.devices.values
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].type === DeviceType.Wifi) return list[i]
         }
+        return null
+    }
 
-        onExited: function(code, status) {
-            if (code === 0) {
-                let lines = scanNetworks.buffer.trim().split("\n");
-                let networks = [];
-                let seen = {};
-                for (let i = 0; i < lines.length; i++) {
-                    let parts = lines[i].split(":");
-                    if (parts[0] && !seen[parts[0]]) {
-                        seen[parts[0]] = true;
-                        networks.push({
-                            ssid: parts[0],
-                            signal: parseInt(parts[1]) || 0,
-                            security: parts[2] || ""
-                        });
-                    }
-                }
-                networks.sort((a, b) => b.signal - a.signal);
-                networkList = networks;
-            }
-            scanNetworks.buffer = "";
+    // request id → WirelessEnabled read back after that request's Set.
+    property var radio: ({})
+    // request id → { before, latest } LastScan, for rescans.
+    property var scans: ({})
+
+    // touching Networking here also starts its backend, which is lazy.
+    readonly property var readback: {
+        const d = device
+        const nets = []
+        const objects = d && d.networks ? d.networks.values : []
+        for (let i = 0; i < objects.length; i++) {
+            const n = objects[i]
+            if (!n) continue
+            nets.push({
+                name: n.name,
+                signal: n.signalStrength,
+                security: securityNames[n.security] ?? "Unknown",
+                known: n.known,
+                profiles: provider.profilesOf(n),
+                connected: n.connected,
+                connecting: n.state === ConnectionState.Connecting
+            })
+        }
+        return {
+            backend: Networking.backend !== NetworkBackendType.None,
+            device: d !== null,
+            enabled: Networking.wifiEnabled,
+            hardware: Networking.wifiHardwareEnabled,
+            scanning: d ? d.scannerEnabled : false,
+            networks: nets,
+            radio: radio,
+            scans: scans
         }
     }
 
-    Process {
-        id: getActiveConnection
-        command: ["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"]
+    function profilesOf(n: var): var {
+        const list = n.nmSettings ?? []
+        const out = []
+        for (let i = 0; i < list.length; i++) if (list[i] && list[i].uuid) out.push(list[i].uuid)
+        return out.sort()
+    }
 
-        property string buffer: ""
+    function sameList(a: var, b: var): bool {
+        if (a.length !== b.length) return false
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+        return true
+    }
 
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(data) {
-                getActiveConnection.buffer += data;
-            }
+    // the exact network a connect named: same SSID, security and saved profiles.
+    function networkMatching(t: var): var {
+        const objects = device && device.networks ? device.networks.values : []
+        for (let i = 0; i < objects.length; i++) {
+            const n = objects[i]
+            if (!n || n.name !== t.name) continue
+            if ((securityNames[n.security] ?? "Unknown") !== t.security) continue
+            if (n.known && !sameList(profilesOf(n), t.profiles)) continue
+            if (!n.known && t.profiles.length > 0) continue
+            return n
         }
+        return null
+    }
 
-        onExited: function(code, status) {
-            if (code === 0) {
-                let lines = getActiveConnection.buffer.trim().split("\n");
-                for (let i = 0; i < lines.length; i++) {
-                    let parts = lines[i].split(":");
-                    if (parts[1] === "802-11-wireless") {
-                        currentSSID = parts[0];
-                        getActiveConnection.buffer = "";
-                        return;
-                    }
-                }
-                currentSSID = "disconnected";
-            }
-            getActiveConnection.buffer = "";
+    function put(map: string, request: string, value: var): void {
+        // an unchanged sample changes nothing: don't wake the readback (and
+        // the whole network list) for it.
+        const cur = provider[map][request]
+        if (value === undefined ? !(request in provider[map]) : JSON.stringify(cur) === JSON.stringify(value)) return
+        const next = Object.assign({}, provider[map])
+        if (value === undefined) delete next[request]
+        else next[request] = value
+        provider[map] = next
+    }
+
+    // ---- connect: one watcher, owned by one request, dropped on settlement.
+    property var watched: null
+    property string watchedRequest: ""
+    property Connections failures: Connections {
+        target: provider.watched
+        ignoreUnknownSignals: true
+        function onConnectionFailed(reason) {
+            const request = provider.watchedRequest
+            provider.watched = null
+            provider.watchedRequest = ""
+            provider.failed(request, reason === ConnectionFailReason.NoSecrets ? "credentials" : "driver")
         }
     }
 
-    Process {
-        id: wifiRadioStatus
-        command: ["nmcli", "-t", "-f", "WIFI", "radio"]
-
-        property string buffer: ""
-
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(data) {
-                wifiRadioStatus.buffer += data;
+    // ---- driver runs: one Process per request, created at dispatch and
+    // destroyed when it exits or its request settles. each run carries its
+    // request id and tags every line with it, so an expired run (timed out,
+    // superseded by a retry) can't settle or fail a newer request: its lines
+    // and exit are ignored, and settlement kills it. (one shared Process
+    // would queue a retry behind the old run's exit.)
+    property var runs: ({}) // request id → Process
+    property Component runner: Component {
+        Process {
+            id: run
+            property string request: ""
+            // false once its request settled: lines and exit are ignored.
+            property bool live: true
+            stdout: SplitParser {
+                onRead: function(line) { if (run.live) provider.onDriverLine(run.request, line) }
             }
-        }
-
-        onExited: function(code, status) {
-            if (code === 0) {
-                wifiEnabled = wifiRadioStatus.buffer.trim() === "enabled";
-                if (!wifiEnabled) {
-                    currentSSID = "disconnected";
-                    networkList = [];
-                }
-            }
-            wifiRadioStatus.buffer = "";
-        }
-    }
-
-    Process {
-        id: toggleWifi
-        property bool enabling: true
-        command: ["nmcli", "radio", "wifi", enabling ? "on" : "off"]
-        onExited: function(code, status) {
-            wifiTogglePending = false;
-            wifiRadioStatus.running = true;
-            if (code === 0 && enabling) {
-                pollTimer.restart();
-                scanNetworks.running = true;
+            onExited: function(code) {
+                // a live run that failed without saying why: driver error.
+                if (run.live && code !== 0) provider.failed(run.request, "driver")
+                provider.forget(run)
             }
         }
     }
-
-    Process {
-        id: connectNetwork
-        property string targetSSID: ""
-        command: ["nmcli", "device", "wifi", "connect", targetSSID]
-        onExited: function(code, status) {
-            connectingTo = "";
-            getActiveConnection.running = true;
+    function startRun(request: string, script: string, args: var): void {
+        const p = runner.createObject(provider, { request: request, command: ["sh", "-c", script, "wifi-" + request, request].concat(args) })
+        const next = Object.assign({}, runs)
+        next[request] = p
+        runs = next
+        p.running = true
+    }
+    function forget(p: var): void {
+        if (runs[p.request] === p) {
+            const next = Object.assign({}, runs)
+            delete next[p.request]
+            runs = next
+        }
+        p.destroy()
+    }
+    // the request settled (applied, failed, timed out): stop its run.
+    function expireRun(request: string): void {
+        const p = runs[request]
+        if (!p) return
+        p.live = false
+        if (p.running) p.running = false // killed; its exit only cleans up
+        else forget(p)
+    }
+    function onDriverLine(request: string, line: string): void {
+        const d = Logic.wifiDriverLine(line, request)
+        if (!d) return
+        if (d.failed) { provider.failed(request, d.failed); return }
+        if (d.radio) { put("radio", request, d.radio); return }
+        if (d.scan) {
+            const prev = scans[request]
+            const next = d.scan === "before" ? { before: d.at, latest: d.at } : { before: prev ? prev.before : d.at, latest: d.at }
+            put("scans", request, next)
+            // a scan landed: keep discovery on a while, so `controls read` lists unknown networks.
+            if (next.latest > next.before) holdFor("rescan", Logic.wifiRescanHoldMs)
         }
     }
 
-    Timer {
-        id: pollTimer
-        interval: 10000
-        running: true
+    // ---- radio: Set on NetworkManager's own object, then Get until it
+    // matches or the grace runs out. NM's getter folds in rfkill state udev
+    // reports after the Set returns, so an early mismatch prints `read` (still
+    // pending) and only the last one prints `final` (wifi.ts: denied).
+    // $1 request id, $2 true|false.
+    readonly property string radioScript: [
+        "nm='org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled'",
+        "if ! out=$(busctl set-property $nm b \"$2\" 2>&1); then echo \"$1 error $(printf '%s' \"$out\" | tr '\\n' ' ')\"; exit 0; fi",
+        "i=0; while :; do v=$(busctl get-property $nm | cut -d' ' -f2) || { echo \"$1 error get-property failed\"; exit 0; }",
+        "  [ \"$v\" = \"$2\" ] && { echo \"$1 read $v\"; exit 0; }",
+        "  i=$((i+1)); [ $i -ge " + Math.round(Logic.wifiRadioGraceMs / 250) + " ] && { echo \"$1 final $v\"; exit 0; }",
+        "  echo \"$1 read $v\"; sleep 0.25; done"
+    ].join("\n")
+
+    // ---- rescan: LastScan before, RequestScan, then LastScan until it moves.
+    // prints "before <ms>", then "latest <ms>" whenever LastScan changes,
+    // until it passes before or 18s go by. RequestScan may be refused
+    // (rate limit, busy); a scan landing in time still counts.
+    // $1 request id, $2 interface.
+    readonly property string scanScript: [
+        "dev=$(busctl call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager GetDeviceByIpIface s \"$2\" | cut -d'\"' -f2); [ -n \"$dev\" ] || { echo \"$1 error no device\"; exit 0; }",
+        "ls() { busctl get-property org.freedesktop.NetworkManager \"$dev\" org.freedesktop.NetworkManager.Device.Wireless LastScan | cut -d' ' -f2; }",
+        "b=$(ls) || { echo \"$1 error LastScan unreadable\"; exit 0; }; echo \"$1 before $b\"",
+        "busctl call org.freedesktop.NetworkManager \"$dev\" org.freedesktop.NetworkManager.Device.Wireless RequestScan 'a{sv}' 0 >/dev/null 2>&1 || true",
+        "i=0; while [ $i -lt 36 ]; do sleep 0.5; l=$(ls) || { echo \"$1 error LastScan unreadable\"; exit 0; }; echo \"$1 latest $l\"; [ \"$l\" -gt \"$b\" ] && exit 0; i=$((i+1)); done"
+    ].join("\n")
+
+    // ---- discovery holds: views that list networks keep the scanner on, so
+    // unknown inactive networks show (Quickshell hides them otherwise); a
+    // rescan holds it for rescanHoldMs after its scan lands. key → expiry;
+    // a hold ends on release, radio off, or expiry.
+    property var holds: ({})
+    readonly property bool holding: Object.keys(holds).length > 0
+    readonly property bool scannerWanted: holding && Networking.wifiEnabled && device !== null
+    onScannerWantedChanged: if (device) device.scannerEnabled = scannerWanted
+    onDeviceChanged: if (device) device.scannerEnabled = scannerWanted
+    property Connections radioOff: Connections {
+        target: Networking
+        function onWifiEnabledChanged() { if (!Networking.wifiEnabled) provider.holds = ({}) }
+    }
+    property Timer holdExpiry: Timer {
+        interval: 1000
         repeat: true
-        triggeredOnStart: true
+        running: provider.holding
         onTriggered: {
-            wifiRadioStatus.running = true;
-            if (wifiEnabled && !wifiTogglePending) {
-                scanNetworks.running = true;
-                getActiveConnection.running = true;
-            }
+            const next = Logic.wifiPruneHolds(provider.holds, Date.now())
+            if (Object.keys(next).length !== Object.keys(provider.holds).length) provider.holds = next
         }
     }
 
-
-    // ControlCenter draws the radio and its list in the connectivity tile.
-    function setWifi(next) {
-        if (wifiTogglePending) return;
-        wifiTogglePending = true;
-        toggleWifi.enabling = next;
-        toggleWifi.running = true;
+    function hold(key: string, on: bool): void {
+        if (on) { holdFor(key, Logic.wifiHoldMs); return }
+        const next = Object.assign({}, holds)
+        delete next[key]
+        holds = next
+    }
+    function holdFor(key: string, ms: int): void {
+        if (!Networking.wifiEnabled) return
+        const next = Object.assign({}, holds)
+        next[key] = Date.now() + ms
+        holds = next
     }
 
-    function connectTo(ssid) {
-        if (currentSSID !== ssid && connectingTo === "") {
-            connectingTo = ssid;
-            connectNetwork.targetSSID = ssid;
-            connectNetwork.running = true;
+    function dispatch(request: string, op: string, target: var): void {
+        if (op === "setEnabled") {
+            startRun(request, radioScript, [target ? "true" : "false"])
+        } else if (op === "connect") {
+            const n = target ? networkMatching(target) : null
+            if (!n) { failed(request, "disappeared"); return }
+            watched = n
+            watchedRequest = request
+            n.connect()
+        } else if (op === "rescan") {
+            if (!device) { failed(request, "disappeared"); return }
+            // ipc rescans have no view holding discovery: hold it through
+            // the scan and rescanHoldMs past it (refreshed when it lands).
+            holdFor("rescan", Logic.wifiRescanHoldMs)
+            startRun(request, scanScript, [device.name])
         }
+    }
+
+    function settled(request: string): void {
+        if (watchedRequest === request) { watched = null; watchedRequest = "" }
+        // an expired run is killed; its exit and lines are already ignored.
+        expireRun(request)
+        // settlement can run inside `readback`'s own evaluation: clear after
+        // it, or the binding loops and keeps the stale sample.
+        Qt.callLater(() => {
+            if (request in radio) put("radio", request, undefined)
+            if (request in scans) put("scans", request, undefined)
+        })
     }
 }

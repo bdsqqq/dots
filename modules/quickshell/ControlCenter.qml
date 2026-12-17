@@ -34,6 +34,96 @@ PanelWindow {
     // window's own, so the snapshot could sample another output.
     required screen
     property bool isOpen: false
+    // verticals/Registry.qml, shared by every screen. wi-fi reads and writes
+    // through it; the other tiles still use their modules until D2b.
+    required property var registry
+    // { id, seq } from `controls detail`; until one detail card exists (E2),
+    // wi-fi's detail is the connectivity tile's inline list.
+    property var detailRequest: ({ id: "", seq: 0 })
+    onDetailRequestChanged: if (detailRequest.id === "wifi") connectivityExpanded = true
+    readonly property var wifi: registry.stateOf("wifi")
+    readonly property bool wifiOn: wifi !== null && wifi.enabled
+    readonly property var wifiPending: registry.pendingFor("wifi")
+    readonly property var wifiNetworks: wifiOn ? wifi.networks : []
+    function wifiName(id) {
+        const n = wifiNetworks.find(r => r.id === id)
+        return n ? n.name : ""
+    }
+    // "loading" | "unavailable" | "ready": unavailable isn't "off".
+    readonly property var wifiAvail: registry.avail["wifi"] ?? { status: "loading" }
+
+    // feedback stays in place, in the tile's own ink: an immediate refusal
+    // (`invoke` returned an error) shows for a few seconds on the row or the
+    // title; a failed request shows until the panel closes or another finishes.
+    property var wifiNote: null // { key: row id | "power", text }
+    property string wifiSeenFailure: ""
+    readonly property var wifiFailure: {
+        const f = registry.failureFor("wifi")
+        return f && f.id !== wifiSeenFailure ? f : null
+    }
+    onIsOpenChanged: if (!isOpen) {
+        wifiSeenFailure = wifiFailure ? wifiFailure.id : wifiSeenFailure
+        wifiNote = null
+    }
+    Timer {
+        id: wifiNoteClear
+        interval: 4000
+        onTriggered: controlCenter.wifiNote = null
+    }
+    // operation-specific text (verticals/wifi.ts wifiMessage): a blocked
+    // power-on isn't "needs a password".
+    function wifiText(op, reason) {
+        return registry.wifiText(op, reason, wifi === null || wifi.hardware !== false)
+    }
+    function wifiInvoke(key, op, input) {
+        const r = registry.invoke("wifi", op, input)
+        if (r && r.error) {
+            wifiNote = { key: key, text: wifiText(op, r.error) }
+            wifiNoteClear.restart()
+        } else {
+            wifiNote = null
+            // a retry clears the old failure's text; the new request owns the row.
+            if (wifiFailure) wifiSeenFailure = wifiFailure.id
+        }
+    }
+    // what a network row says under its name, if anything.
+    function wifiRowDetail(row) {
+        if (wifiNote && wifiNote.key === row.id) return wifiNote.text
+        const f = wifiFailure
+        if (f && f.op === "connect" && f.input === row.id) return wifiText(f.op, f.reason)
+        if (registry.needsCredentials(row)) return "password"
+        return ""
+    }
+    // the rows the list shows: the six strongest. a failure on any other row
+    // (gone, or pushed down by signal) shows on the title instead.
+    readonly property var wifiShown: wifiNetworks.slice(0, 6)
+    readonly property string wifiTitle: {
+        if (wifiPending !== null && wifiPending.op === "setEnabled") return "wi-fi…"
+        if (wifiNote && wifiNote.key === "power") return "wi-fi " + wifiNote.text
+        if (wifiFailure && wifiFailure.op === "setEnabled") return "wi-fi " + wifiText(wifiFailure.op, wifiFailure.reason)
+        // a failure whose row is gone (a joined network that left the list)
+        // says so on the title instead of vanishing with the row.
+        if (wifiFailure && wifiFailure.op === "connect" && !wifiShown.some(n => n.id === wifiFailure.input))
+            return "wi-fi · " + wifiText(wifiFailure.op, wifiFailure.reason)
+        if (wifiAvail.status === "loading") return "wi-fi…"
+        if (wifiAvail.status === "unavailable") return "wi-fi unavailable"
+        if (!wifiOn) return "wi-fi off"
+        return wifi.current !== null ? wifiName(wifi.current) : "not connected"
+    }
+
+    // the network list is visible: hold wi-fi's scanner so unknown networks
+    // show; released when it hides. refreshed while open (the provider drops
+    // holds that go quiet, e.g. a screen that vanished).
+    readonly property bool wifiListing: isOpen && connectivityExpanded && wifiOn
+    readonly property string wifiHoldKey: "controlcenter-" + (screen ? screen.name : "")
+    onWifiListingChanged: registry.hold("wifi", wifiHoldKey, wifiListing)
+    Component.onDestruction: registry.hold("wifi", wifiHoldKey, false)
+    Timer {
+        interval: 60000
+        repeat: true
+        running: controlCenter.wifiListing
+        onTriggered: controlCenter.registry.hold("wifi", controlCenter.wifiHoldKey, true)
+    }
     property bool soundOutputExpanded: false
     property bool connectivityExpanded: false
 
@@ -199,9 +289,9 @@ PanelWindow {
                                 label: "wi-fi"
                                 symbol: "wifi"
                                 offSymbol: "wifi.slash"
-                                checked: network.wifiEnabled
-                                pending: network.wifiTogglePending
-                                onToggled: function(next) { network.setWifi(next) }
+                                checked: controlCenter.wifiOn
+                                pending: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled"
+                                onToggled: function(next) { controlCenter.wifiInvoke("power", "setEnabled", next) }
                             }
                         }
 
@@ -230,15 +320,13 @@ PanelWindow {
                         outer: Object.assign({}, connectivityCard.metrics, { padding: controlCenter.tileInset })
                         stacked: true
                         rowHeight: 76
-                        title: !network.wifiEnabled ? "wi-fi off"
-                            : network.wifiTogglePending ? "wi-fi…"
-                            : network.currentSSID !== "disconnected" ? network.currentSSID : "not connected"
+                        title: controlCenter.wifiTitle
                         detail: !bluetooth.bluetoothOn ? "bluetooth off"
                             : bluetooth.togglePending ? "bluetooth…"
                             : bluetooth.connectedName.length > 0 ? bluetooth.connectedName
                             : bluetooth.scanning ? "scanning" : "bluetooth on"
                         // nothing to list with both radios off.
-                        disabled: !network.wifiEnabled && !bluetooth.bluetoothOn
+                        disabled: !controlCenter.wifiOn && !bluetooth.bluetoothOn
                         expanded: controlCenter.connectivityExpanded && !disabled
                         onToggled: function(next) { controlCenter.connectivityExpanded = next }
 
@@ -247,14 +335,14 @@ PanelWindow {
                             text: "networks"
                             size: "footnote"
                             tone: "muted"
-                            visible: network.wifiEnabled
+                            visible: controlCenter.wifiOn
                             Layout.preferredHeight: 28
                             verticalAlignment: Text.AlignBottom
                         }
 
                         // at most six networks: the strongest, already sorted.
                         Repeater {
-                            model: network.wifiEnabled ? network.networkList.slice(0, 6) : []
+                            model: controlCenter.wifiShown
 
                             Controls.MenuItem {
                                 ink: connectivityCard.ink
@@ -262,18 +350,19 @@ PanelWindow {
                                 required property var modelData
                                 Layout.fillWidth: true
                                 implicitHeight: 44
-                                label: network.connectingTo === modelData.ssid ? "connecting…" : modelData.ssid
+                                label: controlCenter.wifiPending !== null && controlCenter.wifiPending.input === modelData.id ? "connecting…" : modelData.name
+                                detail: controlCenter.wifiRowDetail(modelData)
                                 // wifi's bars light up with the signal, like the macOS menu.
                                 symbol: "wifi"
                                 symbolValue: modelData.signal / 100
-                                checked: network.currentSSID === modelData.ssid
-                                onSelected: network.connectTo(modelData.ssid)
+                                checked: controlCenter.wifi !== null && controlCenter.wifi.current === modelData.id
+                                onSelected: controlCenter.wifiInvoke(modelData.id, "connect", modelData.id)
                             }
                         }
 
                         Primitives.T {
                             ink: connectivityCard.ink
-                            visible: network.wifiEnabled && network.networkList.length === 0
+                            visible: controlCenter.wifiOn && controlCenter.wifiNetworks.length === 0
                             text: "searching…"
                             tone: "muted"
                             size: "footnote"
@@ -455,6 +544,5 @@ PanelWindow {
     }
 
     // state and actions only: the connectivity tile draws them.
-    NetworkModule { id: network }
     BluetoothModule { id: bluetooth }
 }
