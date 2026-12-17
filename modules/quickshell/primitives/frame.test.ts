@@ -302,24 +302,29 @@ function ccStack(heights: readonly number[], scroll = 0) {
   });
 }
 
-test("the control center packs its five cards into the five slots and necks across each 8px gap", () => {
+test("the control center packs its five cards into the five slots and leaves each 8px gap open", () => {
   const shapes = ccStack([88, 88, 132, 92, 88]);
   const packed = packShapes(shapes, 18);
   assert.equal(packed.count, maxShapes);
   assert.deepEqual(packed.rects[0], [18, 26, 288, 88]);
   assert.deepEqual(packed.rects[4], [18, 18 + 8 + 88 + 8 + 88 + 8 + 132 + 8 + 92 + 8, 288, 88]);
   assert.deepEqual(packed.radii[2], [20, 20, 20, 20]);
-  // midway across each gap the merged field is inside (a neck); 4 − 6 = −2.
+  // ControlCenter leaves merge at 0: midway across each gap the field is
+  // outside by half the gap, +4, everywhere across the card's width, so the
+  // shader draws shadow there but no face or rim (cov = 0.5 − d ≤ 0).
   const field = (x: number, y: number) =>
     packed.rects.slice(0, packed.count).reduce((d, r, i) => {
       const s = roundedBoxDistance(x, y, r, packed.radii[i]!);
-      return i === 0 ? s : smoothMin(d, s, k);
+      return i === 0 ? s : smoothMin(d, s, 0);
     }, 0);
   for (let i = 0; i < 4; i++) {
     const mid = packed.rects[i]![1] + packed.rects[i]![3] + 4;
-    assert.ok(Math.abs(field(18 + 144, mid) - -2) < 1e-9, `gap ${i} joins`);
-    // the corners pull the side edge in: a waist, not a wall.
-    assert.ok(field(18 + 1, mid) > 0, `gap ${i} pinches at the side`);
+    for (const x of [18 + 24, 18 + 144, 18 + 264]) {
+      assert.equal(field(x, mid), 4, `gap ${i} open at x=${x}`);
+    }
+    assert.ok(field(18 + 1, mid) > 4, `gap ${i} wider still at the corners`);
+    // the card edges either side are still drawn: on the outline 1px in.
+    assert.ok(field(18 + 144, mid - 5) < 0 && field(18 + 144, mid + 5) < 0, `gap ${i} has both edges`);
   }
 });
 
