@@ -7,21 +7,91 @@ import QtQuick
 import "design" as Design
 import "overlays" as Overlays
 import "launcher" as Launcher
+import "primitives/FrameLogic.js" as Logic
 
 ShellRoot {
     id: root
 
     property alias niriState: _niriState
-    property bool controlCenterOpen: false
     property bool barVisible: false
-    property bool launcherOpen: false
+    // who owns the screen (primitives/surfaces.ts): the launcher and the
+    // control center are exclusive, latest open wins. a new owner maps only
+    // after what it replaces has left, so its capture never photographs that
+    // exit; notices move between slots the same way.
+    property var surfaces: Logic.initialSurfaces
+    readonly property bool controlCenterOpen: surfaces.granted === "controls"
+    readonly property bool launcherOpen: surfaces.granted === "launcher"
+    // a volume change while surfaces settle back to none; shown after, never
+    // once an owner is requested again.
+    property bool osdPending: false
     property string launcherQuery: ""
     // each output's notification stack width at the bar's seam (0: none),
     // so its bar carries the black through it. keyed by output name.
     property var hangingSpans: ({})
 
+    function occupancy(): var {
+        const anyVisible = list => {
+            for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) return true
+            return false
+        }
+        return { noticesMapped: anyVisible(noticeHosts.instances), osdMapped: anyVisible(overlayHosts.instances) }
+    }
+
+    function request(which: string, open: bool): void {
+        const next = Logic.requestOwner(surfaces, which, open, occupancy())
+        if (next.wanted !== "none") {
+            // an owner takes the screen: cancel the osd, never replay it.
+            volumeOsdDebounce.stop()
+            osdPending = false
+            hideVolumeOsd()
+        }
+        surfaces = next
+        if (next.settling) settleTimer.restart()
+    }
+
+    function toggle(which: string): void {
+        request(which, surfaces.wanted !== which)
+    }
+
+    // the control center's width on `screen`, for the left slot's fit.
+    function controlsWidthOn(screen): real {
+        const list = controlCenters.instances
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].screen === screen) return list[i].implicitWidth
+        }
+        return 0
+    }
+
+    // the osd's reserved bounds on `screen`, or null.
+    function osdReserveOn(screen): var {
+        const list = overlayHosts.instances
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].screen === screen) return list[i].reserved
+        }
+        return null
+    }
+
+    // unmapped surfaces need a few frames to leave the output before anything
+    // captures into their space.
+    Timer {
+        id: settleTimer
+        interval: 200
+        onTriggered: {
+            root.surfaces = Logic.settle(root.surfaces)
+            if (root.osdPending) {
+                root.osdPending = false
+                root.showVolumeOsd()
+            }
+        }
+    }
+
     function showVolumeOsd(): void {
-        if (controlCenterOpen) {
+        const action = Logic.osdAction(surfaces)
+        if (action === "drop") {
+            return
+        }
+        if (action === "defer") {
+            osdPending = true
             return
         }
 
@@ -41,13 +111,6 @@ ShellRoot {
             if (host && host.hide) {
                 host.hide()
             }
-        }
-    }
-
-    onControlCenterOpenChanged: {
-        if (controlCenterOpen) {
-            volumeOsdDebounce.stop()
-            hideVolumeOsd()
         }
     }
 
@@ -134,15 +197,15 @@ ShellRoot {
         target: "control-center"
 
         function toggleControlCenter(): void {
-            root.controlCenterOpen = !root.controlCenterOpen
+            root.toggle("controls")
         }
 
         function open(): void {
-            root.controlCenterOpen = true
+            root.request("controls", true)
         }
 
         function close(): void {
-            root.controlCenterOpen = false
+            root.request("controls", false)
         }
     }
 
@@ -168,23 +231,23 @@ ShellRoot {
         // open/close/toggle start empty; only `search` prefills.
         function toggle(): void {
             root.launcherQuery = ""
-            root.launcherOpen = !root.launcherOpen
+            root.toggle("launcher")
         }
 
         function open(): void {
             root.launcherQuery = ""
-            root.launcherOpen = true
+            root.request("launcher", true)
         }
 
         function close(): void {
-            root.launcherOpen = false
+            root.request("launcher", false)
             root.launcherQuery = ""
         }
 
         // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.
         // why: lets keybinds and scripts jump straight to a result.
         function search(query: string): void {
-            root.launcherOpen = true
+            root.request("launcher", true)
             root.launcherQuery = query
         }
     }
@@ -208,13 +271,14 @@ ShellRoot {
             controlCenterOpen: root.controlCenterOpen
             barVisible: root.barVisible
             hangingSpan: root.barVisible ? (root.hangingSpans[modelData.name] ?? 0) : 0
-            onControlCenterToggled: root.controlCenterOpen = !root.controlCenterOpen
+            onControlCenterToggled: root.toggle("controls")
         }
     }
 
     // keep control center overlay standalone (no fullscreen backdrop).
     // why: backdrop eats clicks intended for apps when control center is open.
     Variants {
+        id: controlCenters
         model: Quickshell.screens
 
         ControlCenter {
@@ -234,7 +298,7 @@ ShellRoot {
             isOpen: root.launcherOpen
             requestedQuery: root.launcherQuery
             onCloseRequested: {
-                root.launcherOpen = false
+                root.request("launcher", false)
                 root.launcherQuery = ""
             }
         }
@@ -250,11 +314,18 @@ ShellRoot {
     }
 
     Variants {
+        id: noticeHosts
         model: Quickshell.screens
 
         NotificationPopups {
             required property var modelData
             screen: modelData
+            // held unmapped while moving between slots; parked under the
+            // launcher, or where the left slot can't fit beside the controls.
+            mode: root.surfaces.moving
+                ? "parked"
+                : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
+            reserve: root.osdReserveOn(modelData)
             // the bar's actual height wherever it shows, reserved or floating.
             topInset: root.barVisible ? Design.Theme.t.barHeight : 0
             function publishSpan(span) {
@@ -279,8 +350,6 @@ ShellRoot {
         Overlays.OverlayHost {
             required property var modelData
             screen: modelData
-            // where the bar reserves space (see Bar.qml's exclusiveZone)
-            topInset: root.barVisible && !root.niriState.isFullscreen ? Design.Theme.t.barHeight : 0
         }
     }
 

@@ -14,6 +14,9 @@ Item {
     // a Notification, or a stand-in with the same fields (a test harness).
     required property var notification
     required property bool isLast
+    // parked (NotificationPopups.qml): hold expiry; it starts over on resume,
+    // so a notice parked behind the launcher still gets its full time.
+    property bool paused: false
     property var ink: Design.Theme.t.glassInk
 
     property int padding: Design.Theme.t.space4
@@ -139,7 +142,7 @@ Item {
 
     Timer {
         interval: root.notification && root.notification.expireTimeout > 0 ? root.notification.expireTimeout : 5000
-        running: true
+        running: !root.paused
         onTriggered: {
             // closed elsewhere already: the wrapper removes itself on closed.
             if (root.notification) root.notification.expire()

@@ -3,6 +3,8 @@
 // Why: OSDs need to appear above all content without taking exclusive zone.
 //      The host stays fullscreen for easy positioning, but the mask restricts
 //      the live layer region to the loaded OSD so it does not steal clicks.
+// the osd sits bottom centre, clear of the control center and notices that
+// own the top right.
 // glass OSDs refract a snapshot of the screen taken as the host maps, before
 // the OSD paints (the capture would include it otherwise; ../docs/DESIGN.md).
 
@@ -12,14 +14,22 @@ import QtQuick
 
 import "../design" as Design
 import "../primitives" as Primitives
+import "../primitives/FrameLogic.js" as Logic
 
 PanelWindow {
     id: root
 
     required property var screen
-    // keeps the osd clear of the bar; the host itself covers the whole output
-    // so its coordinates are the snapshot's.
-    property real topInset: 0
+    // the host covers the whole output so its coordinates are the snapshot's.
+    // the osd sits bottom centre, its shadow this far clear of the edge
+    // (docs/MATERIAL.md, "own space, not just z").
+    property real bottomClearance: Design.Theme.t.space6
+    readonly property real spill: Design.Theme.t.liquidGlass.spill
+    // read-only: the loaded osd's bounds on the output including its shadow,
+    // or null. notices coexist with it only while disjoint (shell.qml).
+    readonly property var reserved: osdLoader.item
+        ? Logic.inflate(Logic.osdRect({ width: width, height: height }, { width: osdLoader.item.width, height: osdLoader.item.height }, spill, bottomClearance), spill)
+        : null
 
     // only materialize when an osd exists.
     // why: an always-visible fullscreen PanelWindow can intercept pointer input
@@ -69,7 +79,7 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-overlay-host"
 
-    // covers the bar's zone too, without reserving space: see topInset.
+    // covers the bar's zone too, without reserving space.
     exclusionMode: ExclusionMode.Ignore
 
     property var hideTimer: null
@@ -79,10 +89,9 @@ PanelWindow {
 
         Loader {
             id: osdLoader
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.topMargin: root.topInset + Design.Theme.t.space3
-            anchors.rightMargin: Design.Theme.t.space3
+            anchors.bottom: parent.bottom
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottomMargin: root.bottomClearance + root.spill
             visible: backdrop.revealed
             active: false
             sourceComponent: null
