@@ -151,7 +151,12 @@ PanelWindow {
             // the label shows minutes: wake once per minute boundary, and only
             // while the bar is mapped (it catches up on show).
             readonly property bool shown: bar.visible
-            onShownChanged: if (shown) tick()
+            onShownChanged: {
+                if (shown) tick()
+                sleepRetry.stop()
+                sleepWatch.running = shown
+            }
+            Component.onCompleted: sleepWatch.running = shown
             function tick() {
                 const now = new Date()
                 currentTime = now
@@ -170,10 +175,10 @@ PanelWindow {
             // suspend: after resume the minute timer would fire up to a
             // minute late. logind's PrepareForSleep(false) ticks and realigns
             // at once. one blocked busctl per signal while the bar is mapped
-            // (no wakeups); a bus without logind retries once a minute.
+            // (no wakeups); a bus without logind retries once a minute. started
+            // and stopped imperatively: onExited restarts it.
             Process {
                 id: sleepWatch
-                running: clock.shown
                 command: ["busctl", "--system", "wait", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep"]
                 stdout: SplitParser {
                     onRead: function(line) { if (line.indexOf("false") >= 0) clock.tick() }
