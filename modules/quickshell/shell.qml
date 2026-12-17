@@ -22,6 +22,7 @@ ShellRoot {
     property var surfaces: Logic.initialSurfaces
     readonly property bool controlCenterOpen: surfaces.granted === "controls"
     readonly property bool launcherOpen: surfaces.granted === "launcher"
+    readonly property bool centerOpen: surfaces.granted === "center"
     // a volume change while surfaces settle back to none; shown after, never
     // once an owner is requested again.
     property bool osdPending: false
@@ -200,6 +201,41 @@ ShellRoot {
         }
     }
 
+    // the notification center (NotificationCenter.qml): the history every
+    // screen's popups record into, and `qs ipc call notifications
+    // toggleCenter` (lisgd's right-edge swipe, ../niri/home.nix).
+    NotificationHistory {
+        id: notificationHistory
+    }
+    IpcHandler {
+        target: "notifications"
+
+        function toggleCenter(): void {
+            root.toggle("center")
+        }
+
+        function open(): void {
+            root.request("center", true)
+        }
+
+        function close(): void {
+            root.request("center", false)
+        }
+    }
+
+    Variants {
+        model: Quickshell.screens
+
+        NotificationCenter {
+            required property var modelData
+            screen: modelData
+            isOpen: root.centerOpen
+            history: notificationHistory
+            topInset: root.barVisible ? Design.Theme.t.barHeight : 0
+            onCloseRequested: root.request("center", false)
+        }
+    }
+
     IpcHandler {
         target: "control-center"
 
@@ -368,6 +404,7 @@ ShellRoot {
                 ? "parked"
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
+            history: notificationHistory
             // the bar reserves its zone, which the stack already keeps below;
             // over fullscreen it floats, so hang from its height instead.
             topInset: root.barVisible && root.niriState.fullscreenOn(modelData) ? Design.Theme.t.barHeight : 0

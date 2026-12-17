@@ -1,0 +1,444 @@
+// NotificationCenter.qml
+// the notification center, like macOS's: a full-height column on the right
+// listing the history of notifications (NotificationHistory.qml), grouped by
+// app like the popups (stack.ts groupSlots, peeks, "show less" + ×), over a
+// progressive edge blur that grows from the right bezel and fades to nothing
+// toward the centre (center.ts edgeAt, shaders/edgeblur.frag).
+//
+// opens from a right-edge swipe (lisgd, ../niri/home.nix) or `qs ipc call
+// notifications toggleCenter`; closes on Escape, a tap outside the cards, or
+// a swipe back toward the bezel. it owns the right while open
+// (primitives/surfaces.ts "center"): popups park, the launcher and control
+// center take over only by closing it (latest open wins).
+//
+// the window covers the output (its coordinates are the capture's) and maps
+// only while open or animating: closed, nothing captures, paints or ticks.
+// the column slides in on GlassMotion's spring; the cards materialize as it
+// lands. the backdrop is one ShaderEffect over the live capture's mipmapped
+// texture, only as wide as the band.
+//
+// TODO: widgets below the notifications (calendar, batteries, reminders in
+// the refs) are out of scope for now.
+//
+// @prop isOpen - controlled by the shell
+// @prop history - the shell's NotificationHistory
+// @prop topInset - px to keep clear at the top (the bar), 0 for none
+// @signal closeRequested - Escape, a tap outside, or a swipe back
+
+import QtQuick
+import Quickshell
+import Quickshell.Wayland
+import "design" as Design
+import "primitives" as Primitives
+import "symbols" as Symbols
+import "primitives/FrameLogic.js" as Logic
+
+PanelWindow {
+    id: center
+
+    required screen
+    property bool isOpen: false
+    required property QtObject history
+    property real topInset: 0
+
+    signal closeRequested()
+
+    readonly property int popupWidth: 320
+    readonly property int sideGap: Design.Theme.t.space4
+    readonly property int columnWidth: popupWidth + sideGap * 2
+    readonly property int cardRadius: Design.Theme.t.cardRadius
+    readonly property int cardGap: Design.Theme.t.space2
+    readonly property real titleHeight: 44
+    readonly property var spec: Design.Theme.t.liquidGlass
+    readonly property real spill: spec.spill
+    readonly property real band: Logic.edgeBand(width, columnWidth)
+
+    // mapped from open until the close has played out.
+    property bool mapped: false
+    onIsOpenChanged: {
+        if (isOpen) {
+            mapped = true
+            dragDx = 0
+            materialize()
+        } else {
+            motion.shown = false
+            // never revealed: nothing to play out.
+            if (!snapshot.revealed) motion.snap(0)
+        }
+    }
+    function materialize(): void {
+        if (!isOpen || !snapshot.revealed) return
+        motion.shown = true
+        if (snapshot.timedOut && !snapshot.texture) motion.snap(1)
+    }
+    Connections {
+        target: snapshot
+        function onRevealedChanged(): void { center.materialize() }
+    }
+    Primitives.GlassMotion {
+        id: motion
+        onHidden: {
+            center.mapped = false
+            center.expanded = Object.create(null)
+        }
+    }
+    readonly property real progress: motion.progress
+
+    anchors {
+        top: true
+        bottom: true
+        left: true
+        right: true
+    }
+    exclusionMode: ExclusionMode.Ignore
+    visible: mapped
+    color: "transparent"
+
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.namespace: "quickshell-notification-center"
+    WlrLayershell.keyboardFocus: isOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+    // closing: input drops at once, the exit plays under it.
+    mask: Region { item: center.isOpen ? stage : emptyMask }
+    Item { id: emptyMask; width: 0; height: 0 }
+
+    Primitives.GlassBackdrop {
+        id: snapshot
+        screen: center.screen
+        mapped: center.visible
+        mipmap: true
+    }
+
+    // the history in display order (groups contiguous at their newest), and
+    // which groups the user opened; forgotten on close.
+    property var expanded: Object.create(null)
+    readonly property var rows: {
+        const entries = history ? history.entries : []
+        const order = Logic.centerOrder(entries.map(e => e.key))
+        return order.map(i => entries[i])
+    }
+    readonly property var slots: Logic.groupSlots(rows.map(e => e.key), expanded)
+    readonly property int lastShown: {
+        for (let i = slots.length - 1; i >= 0; i--) if (slots[i].shown) return i
+        return -1
+    }
+    // a test harness's scroll.
+    function scrollTo(y: real): void { list.contentY = list.originY - list.topMargin + y }
+    function setExpanded(key: string, open: bool): void {
+        const next = Object.assign(Object.create(null), expanded)
+        if (open) next[key] = true
+        else delete next[key]
+        expanded = next
+    }
+
+    // a drag toward the bezel, px (≥ 0); springs back unless it closes.
+    property real dragDx: 0
+    Behavior on dragDx {
+        enabled: !swipe.active
+        NumberAnimation { duration: 180; easing.type: Easing.OutQuint }
+    }
+
+    Item {
+        id: stage
+        anchors.fill: parent
+        opacity: snapshot.revealed ? 1 : 0
+        focus: true
+        Keys.onEscapePressed: center.closeRequested()
+
+        // a tap anywhere outside the cards closes.
+        TapHandler {
+            onTapped: center.closeRequested()
+        }
+
+        // the edge blur and veil, right `band` px only.
+        ShaderEffect {
+            id: edgeBlur
+            readonly property Item texture: snapshot.texture
+            x: center.width - width
+            width: center.band
+            height: center.height
+            visible: texture !== null && center.progress > 0.001
+            readonly property size size: Qt.size(width, height)
+            readonly property point origin: Qt.point(x, 0)
+            readonly property size backdropSize: Qt.size(snapshot.width, snapshot.height)
+            readonly property real band: width
+            // a drag back fades the backdrop with the column.
+            readonly property real progress: center.progress * (1 - Math.min(1, center.dragDx / center.columnWidth))
+            readonly property real blurMax: Logic.edgeBlurMax
+            readonly property real veilMax: Logic.edgeVeilMax
+            readonly property real texelScale: snapshot.pixelRatio
+            readonly property Item source: texture
+            fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
+        }
+        // the black fallback (no capture by the deadline): the veil alone.
+        Rectangle {
+            x: center.width - width
+            width: center.band
+            height: center.height
+            visible: snapshot.texture === null
+            opacity: center.progress
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: "transparent" }
+                GradientStop { position: 1; color: Qt.rgba(0, 0, 0, Logic.edgeVeilMax) }
+            }
+        }
+
+        // the column: title row, then the cards. slides from the bezel.
+        Item {
+            id: column
+            x: center.width - center.columnWidth + Logic.slideOffset(center.progress, center.columnWidth, center.dragDx)
+            y: center.topInset
+            width: center.columnWidth
+            height: center.height - center.topInset
+
+            // a swipe back toward the bezel closes; the list keeps vertical drags.
+            DragHandler {
+                id: swipe
+                target: null
+                xAxis.enabled: true
+                yAxis.enabled: false
+                onTranslationChanged: center.dragDx = Math.max(0, translation.x)
+                onActiveChanged: if (!active) {
+                    if (Logic.swipeCloses(translation.x, centroid.velocity.x, center.columnWidth)) center.closeRequested()
+                    else center.dragDx = 0
+                }
+            }
+            // taps on the column's empty space don't close.
+            TapHandler {}
+
+            Item {
+                id: titleRow
+                x: center.sideGap
+                y: Design.Theme.t.space2
+                width: center.popupWidth
+                height: center.titleHeight
+                opacity: Logic.cardProgress(center.progress)
+
+                Primitives.T {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Notification Center"
+                    size: "title"
+                    ink: Design.Theme.t.glassInk
+                }
+                CircleButton {
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: center.rows.length > 0
+                    onClicked: center.history.clearAll()
+                }
+            }
+
+            Primitives.T {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: titleRow.y + titleRow.height + 48
+                visible: center.rows.length === 0
+                opacity: Logic.cardProgress(center.progress)
+                text: "no notifications"
+                tone: "muted"
+                ink: Design.Theme.t.glassInk
+            }
+
+            ListView {
+                id: list
+                readonly property real inset: 10
+                x: center.sideGap - inset
+                y: titleRow.y + titleRow.height - topMargin
+                width: center.popupWidth + inset
+                height: Math.min(contentHeight + topMargin, column.height - y - Design.Theme.t.space4)
+                topMargin: inset
+                model: center.rows
+                spacing: 0
+                interactive: contentHeight + topMargin > height + 0.5
+                boundsBehavior: Flickable.StopAtBounds
+                readonly property real headerBottom: topMargin
+
+                function blurRows(): var {
+                    const out = []
+                    void contentY; void count
+                    for (const child of contentItem.children) {
+                        const r = child.recession
+                        if (!r || r.retired || !(r.blur > 0.02)) continue
+                        out.push({ top: child.span.top, bottom: child.span.bottom, radius: r.blur })
+                    }
+                    return out.sort((a, b) => b.radius - a.radius).slice(0, 2)
+                }
+
+                delegate: Item {
+                    id: row
+                    required property var modelData
+                    required property int index
+                    readonly property var slot: center.slots[index] ?? { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }
+                    readonly property bool shown: slot.shown
+                    readonly property bool fronting: slot.collapsed && slot.pos === 0
+                    readonly property real headerHeight: slot.header ? 36 : 0
+                    readonly property real cardHeight: notifItem.implicitHeight
+                    readonly property real peekHeight: fronting ? Logic.peekReserve(slot.size, center.popupWidth) : 0
+                    readonly property real contentH: shown ? headerHeight + cardHeight + peekHeight : 0
+                    readonly property real gap: shown && index < center.lastShown ? center.cardGap : 0
+                    readonly property real inset: list.inset
+                    // the live notice while its popup holds it (actions work), else the snapshot.
+                    readonly property var notice: modelData ? (modelData.live || modelData) : ({ summary: "", body: "", appName: "" })
+
+                    width: list.width
+                    height: contentH + gap
+                    visible: shown
+                    Behavior on height { NumberAnimation { duration: 150; easing.type: Easing.OutQuint } }
+
+                    readonly property real viewY: y - list.contentY
+                    readonly property var recession: Logic.recede(viewY, contentH, gap, list.headerBottom)
+                    readonly property var span: Logic.visibleSpan(recession, viewY, contentH, gap)
+                    readonly property real materialize: Logic.cardProgress(center.progress)
+                    z: index
+
+                    Repeater {
+                        model: row.fronting ? Logic.peekFaces(row.slot.size, center.popupWidth, row.cardHeight) : []
+                        Primitives.LiquidGlass {
+                            required property var modelData
+                            readonly property var r: Logic.recedeRect({ x: row.inset + modelData.x, y: row.headerHeight + modelData.y, width: modelData.width, height: modelData.height }, row.recession, row.viewY, row.width)
+                            x: r.x - center.spill
+                            y: r.y - center.spill
+                            width: r.width + center.spill * 2
+                            height: r.height + center.spill * 2
+                            visible: !row.recession.retired
+                            opacity: modelData.opacity * row.recession.opacity
+                            progress: row.materialize
+                            spec: center.spec
+                            backdrop: snapshot.texture
+                            tint: "clear"
+                            metrics: Logic.resolveFrame({ radius: center.cardRadius * modelData.scale * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
+                        }
+                    }
+                    Primitives.LiquidGlass {
+                        readonly property var r: Logic.recedeRect({ x: row.inset, y: row.headerHeight, width: center.popupWidth, height: row.cardHeight }, row.recession, row.viewY, row.width)
+                        x: r.x - center.spill
+                        y: r.y - center.spill
+                        width: r.width + center.spill * 2
+                        height: Math.max(0, Math.min(r.height, row.span.bottom - row.viewY - r.y)) + center.spill * 2
+                        visible: row.shown && !row.recession.retired && height > center.spill * 2 + 1
+                        opacity: row.recession.opacity
+                        progress: row.materialize
+                        spec: center.spec
+                        backdrop: snapshot.texture
+                        tint: "clear"
+                        metrics: Logic.resolveFrame({ radius: center.cardRadius * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
+                    }
+
+                    Item {
+                        id: face
+                        width: parent.width
+                        height: row.recession.resting ? row.height : (row.span.bottom - row.span.top) / row.recession.scale
+                        clip: !row.recession.resting
+                        visible: row.shown && !row.recession.retired
+                        opacity: row.recession.opacity * row.materialize
+                        transform: [
+                            Scale {
+                                origin.x: face.width / 2
+                                origin.y: 0
+                                xScale: row.recession.scale
+                                yScale: row.recession.scale
+                            },
+                            Translate { y: row.recession.top - row.viewY }
+                        ]
+
+                        // an expanded group's header: app · show less · ×.
+                        Item {
+                            x: row.inset
+                            width: center.popupWidth
+                            height: row.headerHeight
+                            visible: row.slot.header
+                            enabled: row.recession.resting
+                            Primitives.T {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 4
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: (row.modelData && row.modelData.appName) || row.slot.key.replace(/^[a-z]+:/, "")
+                                size: "headline"
+                                ink: Design.Theme.t.glassInk
+                                elide: Text.ElideRight
+                                width: parent.width - 150
+                            }
+                            Row {
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                Rectangle {
+                                    implicitWidth: lessText.implicitWidth + 20
+                                    implicitHeight: 24
+                                    radius: 12
+                                    color: lessMouse.pressed ? Qt.rgba(1, 1, 1, 0.3) : lessMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
+                                    border.color: Qt.rgba(1, 1, 1, 0.12)
+                                    Primitives.T {
+                                        id: lessText
+                                        anchors.centerIn: parent
+                                        text: "show less"
+                                        size: "footnote"
+                                        ink: Design.Theme.t.glassInk
+                                    }
+                                    MouseArea {
+                                        id: lessMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: center.setExpanded(row.slot.key, false)
+                                    }
+                                }
+                                CircleButton { onClicked: center.history.dismissGroup(row.slot.key) }
+                            }
+                        }
+
+                        NotificationItem {
+                            id: notifItem
+                            x: row.inset
+                            y: row.headerHeight
+                            width: center.popupWidth
+                            height: row.cardHeight
+                            notification: row.notice
+                            time: row.modelData ? row.modelData.time : ""
+                            groupSize: row.fronting ? row.slot.size : 1
+                            iconActive: row.shown
+                            enabled: row.shown && row.recession.resting && center.isOpen
+                            onDismissed: if (row.modelData) center.history.dismiss(row.modelData.id)
+                            onActivated: if (row.fronting) center.setExpanded(row.slot.key, true)
+                        }
+                    }
+                }
+            }
+
+            // rows blur and fade past the bare edges while more is hidden there.
+            Primitives.ScrollEdge {
+                z: 1
+                target: list
+                bandTop: 32
+                bandBottom: 32
+                rows: list.blurRows()
+            }
+        }
+    }
+
+    component CircleButton: Rectangle {
+        signal clicked()
+        implicitWidth: 24
+        implicitHeight: 24
+        radius: 12
+        color: mouse.pressed ? Qt.rgba(1, 1, 1, 0.3) : mouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
+        border.color: Qt.rgba(1, 1, 1, 0.12)
+        Symbols.Symbol {
+            anchors.centerIn: parent
+            implicitWidth: 10
+            implicitHeight: 10
+            name: "xmark"
+            pointSize: 8
+            color: Design.Theme.t.glassInk.fg
+        }
+        MouseArea {
+            id: mouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: parent.clicked()
+        }
+    }
+}

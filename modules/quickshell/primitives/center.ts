@@ -1,0 +1,98 @@
+/**
+ * the notification center (../NotificationCenter.qml): a full-height column on
+ * the right over a progressive edge blur, like macOS's. pure, so qml runs the
+ * same code the tests do: build.ts bundles this file into FrameLogic.js; keep
+ * to syntax qml's engine runs (no object spread, no Array.flat/at).
+ *
+ * the backdrop: one pass over the live capture (GlassBackdrop) across a band
+ * `band` px wide at the right bezel. t = distance from the right edge / band;
+ * s = S(1 − t) × progress; blur radius = edgeBlurMax × s and the rgb is
+ * darkened by edgeVeilMax × s. at the bezel the backdrop is soft and dim, at
+ * the band's inner edge untouched. ./shaders/edgeblur.frag mirrors edgeAt.
+ */
+
+/** blur radius at the bezel, logical px. */
+export const edgeBlurMax = 28;
+/** darkening at the bezel: rgb × (1 − this). light ink reads on it. */
+export const edgeVeilMax = 0.38;
+/** the band reaches this far past the column's inner edge. */
+export const edgeFadePast = 160;
+
+/** S(t) = u²(3 − 2u), u = clamp(t, 0, 1); the curve scrolledge.ts and stack.ts use. */
+function centerSmooth(t: number): number {
+  const u = Math.min(1, Math.max(0, t));
+  return u * u * (3 - 2 * u);
+}
+
+export interface EdgeSample {
+  /** 0..1 at this pixel. */
+  readonly strength: number;
+  /** blur radius, logical px. */
+  readonly radius: number;
+  /** rgb darkening, 0..1. */
+  readonly veil: number;
+}
+
+/** the edge effect `distance` px in from the right bezel, in a band `band` wide, at `progress` (0 closed, 1 open). */
+export function edgeAt(distance: number, band: number, progress: number): EdgeSample {
+  if (!(band > 0) || !(progress > 0)) return { strength: 0, radius: 0, veil: 0 };
+  const t = Math.max(0, distance) / band;
+  const s = centerSmooth(1 - t) * Math.min(1, progress);
+  return { strength: s, radius: edgeBlurMax * s, veil: edgeVeilMax * s };
+}
+
+/** the band for an output `outputWidth` wide and a column `columnWidth` wide (its margins included): never wider than the output. */
+export function edgeBand(outputWidth: number, columnWidth: number): number {
+  return Math.max(0, Math.min(outputWidth, columnWidth + edgeFadePast));
+}
+
+/** the column's x offset while sliding in from the right: `travel` px out at 0, home at 1; a drag `dx` (≥ 0, toward the bezel) adds to it. */
+export function slideOffset(progress: number, travel: number, dx: number): number {
+  return (1 - Math.min(1, Math.max(0, progress))) * travel + Math.max(0, dx);
+}
+
+/** the cards materialize as the column lands: 0 until half way, then up to 1. */
+export function cardProgress(progress: number): number {
+  return centerSmooth((progress - 0.5) / 0.5);
+}
+
+/** a drag toward the bezel closes past a third of the column or on a flick (px/s); anything else springs back. */
+export function swipeCloses(dx: number, velocity: number, width: number): boolean {
+  return dx > width / 3 || (velocity > 600 && dx > 16);
+}
+
+/**
+ * history order: newest first, each group contiguous at its newest member's
+ * place. `keys` are the entries' group keys, newest first; returns their
+ * indices in display order.
+ */
+export function centerOrder(keys: readonly string[]): number[] {
+  const groups: string[] = [];
+  const members: Record<string, number[]> = Object.create(null);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i] as string;
+    if (!members[k]) {
+      members[k] = [];
+      groups.push(k);
+    }
+    (members[k] as number[]).push(i);
+  }
+  let out: number[] = [];
+  for (const k of groups) out = out.concat(members[k] as number[]);
+  return out;
+}
+
+/** history keeps at most this many; the oldest go first. */
+export const historyLimit = 100;
+
+/**
+ * a history entry's place after a record: the index of the entry it replaces
+ * (same live notification, or same server id), or −1 for a new one.
+ */
+export function historyMatch(entries: readonly { readonly source: unknown; readonly id: number }[], source: unknown, id: number): number {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i] as { readonly source: unknown; readonly id: number };
+    if (e.source === source || (id > 0 && e.id === id)) return i;
+  }
+  return -1;
+}
