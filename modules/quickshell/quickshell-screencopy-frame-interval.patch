@@ -1,0 +1,122 @@
+quickshell: cap a live ScreencopyView's frame requests with `frameInterval`.
+
+a live ScreencopyView asks for the next frame on every paint, so a client
+animating under it at 144 Hz costs a capture and a repaint of everything that
+samples it per client frame. `frameInterval` (ms, default 0 = unchanged)
+spaces requests: a paint inside the interval schedules one request for when it
+ends instead. the compositor still only answers on damage, so a still output
+stays idle either way.
+upstream report: none found as of quickshell 2b4501a (2026-12-17).
+
+--- a/src/wayland/screencopy/view.hpp
++++ b/src/wayland/screencopy/view.hpp
+@@ -3,7 +3,9 @@
+ #include <qobject.h>
+ #include <qproperty.h>
+ #include <qqmlintegration.h>
++#include <qelapsedtimer.h>
+ #include <qquickitem.h>
++#include <qtimer.h>
+ #include <qsgnode.h>
+ #include <qtmetamacros.h>
+ 
+@@ -31,6 +33,9 @@
+ 	/// If true, a live video feed from the capture source will be displayed instead of a still image.
+ 	/// Defaults to false.
+ 	Q_PROPERTY(bool live READ live WRITE setLive NOTIFY liveChanged);
++	/// With @@live, the least time between frame requests, in ms. 0 (the default)
++	/// requests the next frame on every paint.
++	Q_PROPERTY(int frameInterval READ frameInterval WRITE setFrameInterval NOTIFY frameIntervalChanged);
+ 	/// If true, the view has content ready to display. Content is not always immediately available,
+ 	/// and this property can be used to avoid displaying it until ready.
+ 	Q_PROPERTY(bool hasContent READ default NOTIFY hasContentChanged BINDABLE bindableHasContent);
+@@ -58,6 +63,9 @@
+ 	[[nodiscard]] bool live() const { return this->mLive; }
+ 	void setLive(bool live);
+ 
++	[[nodiscard]] int frameInterval() const { return this->mFrameInterval; }
++	void setFrameInterval(int frameInterval);
++
+ 	[[nodiscard]] QBindable<bool> bindableHasContent() { return &this->bHasContent; }
+ 	[[nodiscard]] QBindable<QSize> bindableSourceSize() { return &this->bSourceSize; }
+ 	[[nodiscard]] QBindable<QSizeF> bindableConstraintSize() { return &this->bConstraintSize; }
+@@ -69,6 +77,7 @@
+ 	void captureSourceChanged();
+ 	void paintCursorsChanged();
+ 	void liveChanged();
++	void frameIntervalChanged();
+ 	void hasContentChanged();
+ 	void sourceSizeChanged();
+ 	void constraintSizeChanged();
+@@ -81,6 +90,7 @@
+ 	void onFrameCaptured();
+ 	void destroyContextWithUpdate() { this->destroyContext(); }
+ 	void onBuffersReady();
++	void requestLiveFrame();
+ 
+ private:
+ 	void destroyContext(bool update = true);
+@@ -97,6 +107,9 @@
+ 	QObject* mCaptureSource = nullptr;
+ 	bool mPaintCursors = false;
+ 	bool mLive = false;
++	int mFrameInterval = 0;
++	QElapsedTimer lastRequest;
++	QTimer liveTimer;
+ 	ScreencopyContext* context = nullptr;
+ 	bool completed = false;
+ };
+--- a/src/wayland/screencopy/view.cpp
++++ b/src/wayland/screencopy/view.cpp
+@@ -14,6 +14,9 @@
+ namespace qs::wayland::screencopy {
+ 
+ ScreencopyView::ScreencopyView(QQuickItem* parent): QQuickItem(parent) {
++	this->liveTimer.setSingleShot(true);
++	QObject::connect(&this->liveTimer, &QTimer::timeout, this, &ScreencopyView::requestLiveFrame);
++
+ 	this->bImplicitSize.setBinding([this] {
+ 		auto constraint = this->bConstraintSize.value();
+ 		auto size = this->bSourceSize.value().toSizeF();
+@@ -75,6 +78,28 @@
+ 	emit this->liveChanged();
+ }
+ 
++void ScreencopyView::setFrameInterval(int frameInterval) {
++	if (frameInterval == this->mFrameInterval) return;
++	this->mFrameInterval = frameInterval;
++	emit this->frameIntervalChanged();
++}
++
++// gui thread. asks for the next live frame, at most once per frameInterval.
++void ScreencopyView::requestLiveFrame() {
++	if (!this->mLive || !this->context) return;
++
++	if (this->mFrameInterval > 0 && this->lastRequest.isValid()) {
++		auto wait = this->mFrameInterval - this->lastRequest.elapsed();
++		if (wait > 0) {
++			if (!this->liveTimer.isActive()) this->liveTimer.start(static_cast<int>(wait));
++			return;
++		}
++	}
++
++	this->lastRequest.start();
++	this->context->captureFrame();
++}
++
+ void ScreencopyView::createContext() {
+ 	this->destroyContext(false);
+ 	this->context = ScreencopyManager::createContext(this->mCaptureSource, this->mPaintCursors);
+@@ -171,7 +196,11 @@
+ 	node->setRect(this->boundingRect());
+ 	node->setFiltering(QSGTexture::Linear); // NOLINT (misc-include-cleaner)
+ 
+-	if (this->mLive) this->context->captureFrame();
++	if (this->mLive) {
++		if (this->mFrameInterval <= 0) this->context->captureFrame();
++		// updatePaintNode runs on the render thread; the timer lives on the gui thread.
++		else QMetaObject::invokeMethod(this, &ScreencopyView::requestLiveFrame, Qt::QueuedConnection);
++	}
+ 	return node;
+ }
+ 

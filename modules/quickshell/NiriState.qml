@@ -1,116 +1,80 @@
 import QtQuick
 import "design" as Design
+import "primitives/FrameLogic.js" as Logic
 import Quickshell
 import Quickshell.Io
+
+// niri's workspaces and windows from its event stream, enough to tell which
+// outputs a fullscreen window covers (primitives/niri.ts activeTiles). niri's
+// IPC has no fullscreen flag: the active window of an output's active
+// workspace counts when its tile covers that output's current logical size.
+//
+// fullscreenOn(screen) - binds per output; reevaluates on niri events and on
+//   the screen's size. keeps its last answer while the event stream is down
+//   (it reconnects with backoff)
 
 QtObject {
     id: root
 
-    property bool isFullscreen: false
     property int barHeight: Design.Theme.t.barHeight
-    
-    property var _focusedWindowId: null
-    property var _windows: ({})
-    property var _screenSize: null
+
+    property var _model: Logic.emptyNiriModel()
+    // output name -> [w, h]; reassigned (not mutated) so bindings update.
+    property var tiles: ({})
+
+    function fullscreenOn(screen): bool {
+        if (!screen) return false
+        return Logic.coversOutput(tiles[screen.name], screen.width, screen.height)
+    }
 
     property Socket _socket: Socket {
         id: niriSocket
         path: Quickshell.env("NIRI_SOCKET")
         connected: false
 
+        // niri drops slow readers and quickshell's Socket doesn't reconnect:
+        // retry with backoff (no timer while connected). the stream replays
+        // workspaces and windows on connect, so the model starts over.
         onConnectedChanged: {
-            if (connected) {
-                write(JSON.stringify("EventStream") + "\n")
-                flush()
+            if (!connected) {
+                root.retry()
+                return
             }
+            reconnect.stop()
+            root._retryMs = 0
+            root._model = Logic.emptyNiriModel()
+            write(JSON.stringify("EventStream") + "\n")
+            flush()
         }
+        onError: if (!connected) root.retry()
 
         parser: SplitParser {
             onRead: data => {
+                let parsed
                 try {
-                    const parsed = JSON.parse(data.trim())
-                    root._handleEvent(parsed)
+                    parsed = JSON.parse(data.trim())
                 } catch (e) {
                     console.error("NiriState: parse error", e)
+                    return
                 }
+                if (!Logic.applyNiriEvent(root._model, parsed)) return
+                const next = Logic.activeTiles(root._model)
+                if (JSON.stringify(next) !== JSON.stringify(root.tiles)) root.tiles = next
             }
         }
     }
 
-    function _handleEvent(parsed) {
-        if (parsed.Ok && parsed.Ok.Windows) {
-            _handleWindowsChanged(parsed.Ok.Windows)
-        } else if (parsed.WindowsChanged) {
-            _handleWindowsChanged(parsed.WindowsChanged.windows)
-        } else if (parsed.WindowOpenedOrChanged) {
-            _handleWindowOpenedOrChanged(parsed.WindowOpenedOrChanged.window)
-        } else if (parsed.WindowClosed) {
-            delete _windows[parsed.WindowClosed.id]
-            _updateFullscreen()
-        } else if (parsed.WindowFocusChanged) {
-            _focusedWindowId = parsed.WindowFocusChanged.id
-            _updateFullscreen()
-        } else if (parsed.WindowLayoutsChanged) {
-            _handleLayoutsChanged(parsed.WindowLayoutsChanged.changes)
-        }
+    property int _retryMs: 0
+    function retry(): void {
+        if (!niriSocket.path || reconnect.running) return
+        _retryMs = Logic.reconnectDelay(_retryMs)
+        reconnect.interval = _retryMs
+        reconnect.start()
     }
 
-    function _handleWindowsChanged(windows) {
-        _windows = {}
-        for (const w of windows) {
-            _windows[w.id] = w
-            if (w.is_focused) _focusedWindowId = w.id
-        }
-        _updateFullscreen()
-    }
-
-    function _handleWindowOpenedOrChanged(window) {
-        _windows[window.id] = window
-        if (window.is_focused) _focusedWindowId = window.id
-        _updateFullscreen()
-    }
-
-    function _handleLayoutsChanged(changes) {
-        for (const [id, layout] of changes) {
-            if (_windows[id]) {
-                _windows[id].layout = layout
-            }
-        }
-        _updateFullscreen()
-    }
-
-    function _updateFullscreen() {
-        if (_focusedWindowId === null) {
-            isFullscreen = false
-            return
-        }
-        
-        const focusedWindow = _windows[_focusedWindowId]
-        if (!focusedWindow || !focusedWindow.layout) {
-            isFullscreen = false
-            return
-        }
-
-        const layout = focusedWindow.layout
-        const tileSize = layout.tile_size
-        
-        if (!tileSize || !_screenSize) {
-            isFullscreen = false
-            return
-        }
-
-        // heuristic: if tile covers full screen dimensions, it's fullscreen
-        // allow small tolerance for floating point/rounding
-        const tolerance = 2
-        const coversWidth = tileSize[0] >= (_screenSize.width - tolerance)
-        const coversHeight = tileSize[1] >= (_screenSize.height - tolerance)
-        
-        isFullscreen = coversWidth && coversHeight
-    }
-
-    function setScreenSize(width, height) {
-        _screenSize = { width: width, height: height }
-        _updateFullscreen()
+    property Timer _reconnect: Timer {
+        id: reconnect
+        onTriggered: niriSocket.connected = true
     }
 
     Component.onCompleted: {

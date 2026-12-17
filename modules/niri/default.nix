@@ -1,8 +1,26 @@
-{ lib, config, pkgs, ... }: {
+{ lib, config, pkgs, inputs ? { }, ... }: {
   programs.niri.enable = true;
-  # nixpkgs carries 26.04 with the matching libdisplay-info ABI; the pinned
-  # niri-flake builder still requires removed 0.2 packaging. Keep its settings module.
-  programs.niri.package = pkgs.niri;
+  # nixpkgs's niri recipe, rebuilt from the pinned `niri-unstable` source: the
+  # niri-flake builder still requires removed libdisplay-info 0.2 packaging, and
+  # main carries `block-out-from "screen-capture" kind="hide"` (niri-wm/niri#4800),
+  # which quickshell's live glass needs (modules/quickshell/docs/DESIGN.md).
+  # main builds against libdisplay-info 0.4. drop the override once a release
+  # with #4800 lands in nixpkgs. without the input (package.test.ts), plain pkgs.niri.
+  programs.niri.package =
+    if inputs ? niri-unstable then
+      let src = inputs.niri-unstable; in
+      (pkgs.niri.override { libdisplay-info_0_3 = pkgs.libdisplay-info; }).overrideAttrs (old: {
+        version = "26.04-unstable-${src.shortRev}";
+        inherit src;
+        cargoDeps = pkgs.rustPlatform.importCargoLock {
+          lockFile = "${src}/Cargo.lock";
+          allowBuiltinFetchGit = true;
+        };
+        env = old.env // { NIRI_BUILD_COMMIT = src.shortRev; };
+        # `niri --version` prints "26.04 (<rev>)", not the nix version.
+        preVersionCheck = ''version="26.04 (${src.shortRev})"'';
+      })
+    else pkgs.niri;
   programs.dconf.enable = true;
 
   boot.kernelModules = lib.mkIf (config.networking.hostName == "lgo-z2e") [ "uinput" ];

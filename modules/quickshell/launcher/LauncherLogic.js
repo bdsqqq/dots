@@ -488,6 +488,17 @@ const commands = [
     steps: [["systemctl", "suspend"]],
   },
   {
+    id: "logout",
+    kind: "confirm",
+    title: "log out",
+    icon: "power.circle.fill",
+    tags: ["power"],
+    keywords: ["logout", "sign out", "exit session", "quit niri"],
+    confirm: "log out now",
+    // ends the niri session; greetd shows the login again.
+    steps: [["niri", "msg", "action", "quit", "--skip-confirmation"]],
+  },
+  {
     id: "reboot",
     kind: "confirm",
     title: "restart",
