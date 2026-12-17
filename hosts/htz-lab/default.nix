@@ -56,6 +56,7 @@ in
     ../../modules/pi
     ../../modules/t3-code
     ../../modules/t3-code/server.nix
+    ../../modules/headless-desktop
   ];
 
   nixpkgs.hostPlatform = "x86_64-linux";

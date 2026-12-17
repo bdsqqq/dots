@@ -1,0 +1,37 @@
+# developing the shell on htz-lab
+
+htz-lab runs the shell headless, from [headless-desktop](../../headless-desktop/default.nix):
+a weston headless output (1920x1200), niri nested in it at scale 1.5 (1280x800
+logical, like lgo-z2e), quickshell from `~/.config/quickshell`, which links to
+this checkout. everything renders on the CPU (mesa llvmpipe).
+
+## edit loop
+
+htz-lab has no syncthing; its checkout is a git clone that the hourly upgrade
+fast-forwards. for uncommitted edits, push the directory from the mac:
+
+```sh
+rsync -a --delete ~/commonplace/01_files/nix/modules/quickshell/ \
+  htz-lab:commonplace/01_files/nix/modules/quickshell/
+```
+
+quickshell reloads QML on change. this overwrites htz-lab's copy; commit there first if it has edits.
+
+## on htz-lab (`ssh htz-lab`)
+
+```sh
+export XDG_RUNTIME_DIR=/run/user/1000
+eval "$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|NIRI_SOCKET)=' | sed 's/^/export /')"
+qs ipc call launcher open        # also: volume showOsd, control-center open, bar toggle
+grim /tmp/shot.png               # whole output, 1920x1200
+systemctl --user restart quickshell          # full restart
+journalctl --user -u quickshell -f           # qml warnings
+systemctl --user restart niri-headless       # restarts niri and quickshell
+```
+
+high-contrast content behind a surface: `swaybg -c '#ff00ff' &` fills the
+background; `swaybg -i <png> -m fill &` puts any image there. kill it by PID.
+
+copy a screenshot to the mac: `scp htz-lab:/tmp/shot.png .`
+
+no pipewire, so the volume OSD shows without a sink.

@@ -1,0 +1,18 @@
+--- a/src/wayland/buffer/dmabuf.cpp
++++ b/src/wayland/buffer/dmabuf.cpp
+@@ -310,9 +310,14 @@
+ 	MANAGER = this;
+ 	this->initialize();
+ 
+-	if (this->isActive()) {
++	// get_default_feedback is v4+. a v3 global (e.g. niri's winit backend on a
++	// software renderer) would kill the connection; report no tranches instead
++	// so buffers fall back to shm.
++	if (this->isActive() && zwp_linux_dmabuf_v1_get_version(this->object()) >= 4) {
+ 		qCDebug(logDmabuf) << "Requesting default dmabuf feedback...";
+ 		new LinuxDmabufFeedback(this->get_default_feedback());
++	} else if (this->isActive()) {
++		this->feedbackDone();
+ 	}
+ }
+ 
