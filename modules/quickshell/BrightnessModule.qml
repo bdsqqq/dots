@@ -38,6 +38,12 @@ Item {
     implicitHeight: card.implicitHeight
 
     property string note: ""
+    // the request this card sent last: its later failure shows in the
+    // header like a refusal (registry.ts gridText), until the next or close.
+    property string mine: ""
+    property bool open: true
+    onOpenChanged: if (!open) { mine = ""; note = "" }
+    readonly property string headerText: registry ? registry.gridText("display", mine, note) : note
     Timer {
         id: noteClear
         interval: 4000
@@ -142,7 +148,7 @@ Item {
                 symbol: brightnessModule.shownLevel < 0.5 ? "sun.min.fill" : "sun.max.fill"
                 title: "display"
                 // a refused write says so here for a few seconds.
-                detail: brightnessModule.note
+                detail: brightnessModule.headerText
 
                 Primitives.T {
                     ink: card.ink
@@ -180,6 +186,7 @@ Item {
                     if (brightnessModule.registry) {
                         const r = brightnessModule.registry.invoke("display", "setBrightness", Math.max(brightnessModule.minimumBrightnessPercent, Math.round(val * 100)));
                         brightnessModule.note = r && r.error ? brightnessModule.registry.failText("display", "setBrightness", r.error) : "";
+                        if (r && r.accepted) brightnessModule.mine = r.accepted;
                         if (brightnessModule.note !== "") noteClear.restart();
                         return;
                     }

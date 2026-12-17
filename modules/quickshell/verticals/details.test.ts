@@ -314,3 +314,30 @@ test("S8: a busy refusal keeps the accepted choice; a synchronous driver failure
   assert.equal(plain.submitted, "");
   assert.equal(plain.seen, "x");
 });
+
+test("S1: an applied choice clears; only a live card navigates back", async () => {
+  const { detailSettled } = await import("./registry.ts");
+  assert.deepEqual(detailSettled("applied", true), { clear: true, back: true });
+  // collapsing or hidden: battery applies while sound is queued → no back(), the queued route stands.
+  assert.deepEqual(detailSettled("applied", false), { clear: true, back: false });
+  assert.deepEqual(detailSettled("pending", true), { clear: false, back: false });
+  assert.deepEqual(detailSettled("failed", true), { clear: false, back: false });
+});
+
+test("S4: a grid header's accepted write that later fails reads like a refusal", async () => {
+  const { gridText, failText } = await import("./registry.ts");
+  const { failRequest } = await import("./vertical.ts");
+  const a = at("sound", snd());
+  const mute = invokeIn(emptyBook, "sound", "setMuted", true, a, 0);
+  const id = (mute.start as { accepted: string }).accepted;
+  assert.equal(gridText(mute.book, "sound", id, "", a), "", "pending: nothing to say");
+  const failed = failRequest(mute.book, id, "driver");
+  assert.equal(gridText(failed, "sound", id, "", a), failText("sound", "setMuted", "driver", a));
+  assert.equal(gridText(failed, "sound", id, "", a), "didn't apply · tap to retry");
+  // an immediate refusal wins; someone else's request isn't this header's.
+  assert.equal(gridText(failed, "sound", id, "busy", a), "busy");
+  assert.equal(gridText(failed, "sound", "", "", a), "");
+  assert.equal(gridText(failed, "sound", "sound-99", "", a), "");
+  const timedOut = expire(mute.book, Date.now() + 3_600_000);
+  assert.equal(gridText(timedOut, "sound", id, "", a), "timed out · tap to retry");
+});

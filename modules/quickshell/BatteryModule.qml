@@ -26,20 +26,17 @@ Item {
     // input: ControlCenter's expansion shows this pill's modes.
     property bool expanded: false
     // driver: false (a control center with supplied providers) reads no
-    // sysfs, runs no profile process or poll; `supplied` (the battery
-    // vertical's state, verticals/battery.ts) is what the pill shows then.
+    // sysfs, runs no profile process or poll.
+    // supplied: the battery vertical's state (verticals/battery.ts), shared
+    // by every screen. while it's ready the pill renders it, not this
+    // module's own reads: only the first attached module is written to and
+    // refreshed (verticals/Registry.qml), so another screen's own fields
+    // would lag a mode change. the fields above stay the provider's readback.
     property bool driver: true
     property var supplied: null
-    onSuppliedChanged: adoptSupplied()
-    Component.onCompleted: adoptSupplied()
-    function adoptSupplied() {
-        const s = supplied
-        if (driver || !s) return
-        batteryPercent = s.percent
-        batteryStatus = s.status
-        powerDraw = s.watts
-        currentPowerProfile = s.profile ?? "custom"
-    }
+    readonly property int shownPercent: supplied ? supplied.percent : batteryPercent
+    readonly property string shownStatus: supplied ? supplied.status : batteryStatus
+    readonly property string shownProfile: supplied ? (supplied.profile ?? "custom") : currentPowerProfile
     signal toggled(bool next)
 
     // the modes the expansion lists, and the setter it calls.
@@ -177,9 +174,9 @@ Item {
             stacked: true
             // the whole pill is the trigger while closed.
             rowHeight: 88
-            symbol: batterySymbol(batteryPercent, batteryStatus)
-            title: batteryPercent + "%"
-            detail: profileLabel(currentPowerProfile) + (batteryStatus === "charging" ? " · charging" : "")
+            symbol: batterySymbol(shownPercent, shownStatus)
+            title: shownPercent + "%"
+            detail: profileLabel(shownProfile) + (shownStatus === "charging" ? " · charging" : "")
             // the modes open in ControlCenter's expansion layer, over the grid.
             expanded: batteryModule.expanded
             onToggled: function(next) { batteryModule.toggled(next) }

@@ -200,6 +200,15 @@ Scope {
         return Logic.detailRun(prev, action, choice, result, prior)
     }
 
+    function detailSettled(phase: string, live: bool): var {
+        return Logic.detailSettled(phase, live)
+    }
+
+    // a grid header's line: its refusal note, else its own request's failure.
+    function gridText(id: string, mine: string, note: string): string {
+        return Logic.gridText(book, id, mine, note, stateOf(id))
+    }
+
     // what a view says about a refused or failed request of `id`.
     function failText(id: string, op: string, reason: string): string {
         return Logic.failText(id, op, reason, stateOf(id))

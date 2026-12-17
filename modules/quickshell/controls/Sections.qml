@@ -61,12 +61,18 @@ ColumnLayout {
         text: root.model ? root.model.note : ""
     }
 
+    // counts, not arrays: a readback (a confirmed volume) rebuilds the
+    // model's arrays, and an array model would recreate every delegate,
+    // dropping a drag in progress. delegates read their row by index, so
+    // they stay and only their bindings update; a count change rebuilds.
+    readonly property var sectionList: status === "ready" && model ? model.sections : []
     Repeater {
-        model: root.status === "ready" && root.model ? root.model.sections : []
+        model: root.sectionList.length
 
         ColumnLayout {
             id: section
-            required property var modelData
+            required property int index
+            readonly property var modelData: root.sectionList[index] ?? { title: "", rows: [] }
             Layout.fillWidth: true
             spacing: 0
 
@@ -82,11 +88,12 @@ ColumnLayout {
             }
 
             Repeater {
-                model: section.modelData.rows
+                model: section.modelData.rows.length
 
                 Loader {
                     id: rowLoader
-                    required property var modelData
+                    required property int index
+                    readonly property var modelData: section.modelData.rows[index] ?? { kind: "status", key: "", label: "", detail: "" }
                     Layout.fillWidth: true
                     Layout.preferredHeight: 44
                     sourceComponent: modelData.kind === "range" ? rangeRow

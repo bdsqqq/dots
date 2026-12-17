@@ -86,6 +86,8 @@ PanelWindow {
     onIsOpenChanged: if (!isOpen) {
         wifiSeenFailure = wifiFailure ? wifiFailure.id : wifiSeenFailure
         wifiNote = null
+        gridNote = null
+        gridMine = ({})
         // closing the panel drops the expansion outright, no collapse.
         expanded = ""
         wantedRoute = []
@@ -126,6 +128,13 @@ PanelWindow {
     // volume change made while the last one awaits confirmation waits for
     // it, the latest one winning, instead of being refused as busy.
     property var gridNote: null // { id, text }
+    // the request each grid header sent last, per vertical: its later
+    // failure (a write that didn't stick) shows in the same header, worded
+    // like a refusal (registry.ts gridText), until the next one or close.
+    property var gridMine: ({})
+    function gridText(id) {
+        return registry.gridText(id, gridMine[id] ?? "", gridNote && gridNote.id === id ? gridNote.text : "")
+    }
     Timer {
         id: gridNoteClear
         interval: 4000
@@ -136,7 +145,12 @@ PanelWindow {
         if (r && r.error) {
             gridNote = { id: id, text: registry.failText(id, op, r.error) }
             gridNoteClear.restart()
-        } else if (gridNote && gridNote.id === id) gridNote = null
+        } else {
+            if (gridNote && gridNote.id === id) gridNote = null
+            const next = Object.assign({}, gridMine)
+            next[id] = r && r.accepted ? r.accepted : ""
+            gridMine = next
+        }
         return r
     }
     property var volumeQueued: null
@@ -558,7 +572,7 @@ PanelWindow {
                 frame.backdrop: snapshot.texture
                 expanded: controlCenter.expanded === "battery"
                 driver: controlCenter.realDrivers
-                supplied: controlCenter.realDrivers ? null : controlCenter.registry.stateOf("battery")
+                supplied: controlCenter.registry.stateOf("battery")
                 onToggled: function(next) { if (next) controlCenter.openDetail("battery", "battery"); else controlCenter.closeExpansion() }
                 Hold { vertical: "battery" }
             }
@@ -573,6 +587,7 @@ PanelWindow {
                 frame.tint: "clear"
                 frame.backdrop: snapshot.texture
                 registry: controlCenter.registry
+                open: controlCenter.isOpen
                 driver: controlCenter.registry.supplied === null
                 holdEnabled: true
                 onHeld: controlCenter.holdOpen("display", "display")
@@ -610,7 +625,8 @@ PanelWindow {
                         symbol: muted || !bound ? "speaker.slash.fill" : "speaker.wave.3.fill"
                         symbolValue: level
                         title: "sound"
-                        detail: controlCenter.gridNote && controlCenter.gridNote.id === "sound" ? controlCenter.gridNote.text : muted ? "muted" : ""
+                        readonly property string fault: controlCenter.gridText("sound")
+                        detail: fault !== "" ? fault : muted ? "muted" : ""
 
                         Primitives.T {
                             ink: soundCard.ink

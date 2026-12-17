@@ -89,14 +89,23 @@ ColumnLayout {
 
     // a single choice (an output, a power mode, a network) returns to the
     // previous level once its request applies; a failed one stays to say so.
+    // only a live card goes back (registry.ts detailSettled): one collapsing
+    // or waiting behind another slot's card would cancel the route queued
+    // after it. read on book changes, outside any binding: clearing
+    // `submitted` inside a binding's change handler re-entered it.
     property string submitted: ""
-    readonly property string submittedPhase: {
-        registry.book
-        if (submitted === "") return ""
+    function settleSubmitted(): void {
+        if (submitted === "") return
         const r = JSON.parse(registry.status(submitted))
-        return r && r.phase ? r.phase : ""
+        const s = registry.detailSettled(r && r.phase ? r.phase : "", live)
+        if (!s.clear) return
+        submitted = ""
+        if (s.back) back()
     }
-    onSubmittedPhaseChanged: if (submittedPhase === "applied") { submitted = ""; back() }
+    Connections {
+        target: root.registry
+        function onBookChanged() { Qt.callLater(root.settleSubmitted) }
+    }
     // a reused card (ipc) starts clean for its new vertical.
     onVerticalChanged: {
         submitted = ""

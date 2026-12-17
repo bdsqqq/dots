@@ -1137,3 +1137,27 @@ function detailRun(
   const single = choice && accepted !== "" && (singleChoiceOps).indexOf(action.op) >= 0;
   return { submitted: single ? accepted : "", seen: prior ? prior.id : prev.seen, note: null };
 }
+
+/**
+ * what a detail card does once its single choice's request settles. only a
+ * live card (shown, not collapsing or waiting behind another slot's card)
+ * navigates back: a card on its way out must not cancel the route queued
+ * after it. an applied choice is cleared either way.
+ */
+function detailSettled(phase, live) {
+  const applied = phase === "applied";
+  return { clear: applied, back: applied && live };
+}
+
+/**
+ * a grid header's line (sound mute/volume, the display level): an immediate
+ * refusal (`note`, already worded) wins; else the failure of the request
+ * this header sent (`mine`, its accepted id), worded like a refusal. a
+ * failure of someone else's request (the detail card, ipc) isn't this
+ * header's to show.
+ */
+function gridText(book, id, mine, note, s) {
+  if (note !== "") return note;
+  const f = failureOf(book, id);
+  return mine !== "" && f !== undefined && f.id === mine ? failText(id, f.op, f.reason ?? "driver", s) : "";
+}
