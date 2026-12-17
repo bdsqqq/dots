@@ -1,0 +1,136 @@
+/**
+ * receding rows (stack.ts): transform endpoints, different heights, scrolling
+ * both ways and the topmost hit (DESIGN.md slice C1).
+ *
+ *   node --experimental-strip-types --test modules/quickshell/primitives/stack.test.ts
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { edgeBlurRadius, hitRow, recede, rowBlur, rowTops, stackSmooth, visibleSpan } from "./stack.ts";
+import { blurRadius, smooth } from "./scrolledge.ts";
+
+const near = (a: number, b: number, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} ≉ ${b}`);
+
+test("shares the scroll edge's curve and blur radius", () => {
+  for (const t of [-1, 0, 0.25, 0.5, 0.8, 1, 2]) near(stackSmooth(t), smooth(t));
+  assert.equal(edgeBlurRadius, blurRadius);
+});
+
+test("below or at H a row is left alone", () => {
+  for (const y of [0, 10, 500]) {
+    const r = recede(y, 100, 0, 0);
+    assert.deepEqual(r, { t: 0, p: 0, top: y, scale: 1, opacity: 1, blur: 0, resting: true, retired: false });
+  }
+  assert.equal(recede(40, 100, 0, 40).top, 40, "exactly at H is still resting");
+});
+
+test("start endpoint: just past H the transform is continuous with rest", () => {
+  const r = recede(-1e-6, 100, 0, 0);
+  assert.equal(r.resting, false);
+  near(r.top, 0, 1e-4);
+  near(r.scale, 1, 1e-9);
+  near(r.opacity, 1, 1e-9);
+  near(r.blur, 0, 1e-9);
+});
+
+test("end endpoint: at t=1 the row has lifted, shrunk, faded and retired", () => {
+  const r = recede(-100, 100, 0, 0);
+  assert.equal(r.t, 1);
+  assert.equal(r.p, 1);
+  near(r.top, -20, 1e-9);
+  near(r.scale, 0.9);
+  near(r.opacity, 0);
+  near(r.blur, 6);
+  assert.equal(r.retired, true);
+  assert.deepEqual(recede(-5000, 100, 0, 0), r, "clamped past t=1");
+});
+
+test("the lift is min(24, .2h): short rows lift less, tall rows cap at 24", () => {
+  near(recede(-60, 60, 0, 0).top, -12);
+  near(recede(-200, 200, 0, 0).top, -24);
+  near(recede(-400, 400, 0, 0).top, -24);
+  // the 2t − t² ease: three quarters of the lift by half way.
+  near(recede(-100, 200, 0, 0).top, -24 * 0.75);
+});
+
+test("t spans the row and its gap, measured from H", () => {
+  const r = recede(40 - 55, 100, 10, 40);
+  near(r.t, 0.5);
+  near(r.p, 0.5);
+  near(r.scale, 0.95);
+  near(r.opacity, 0.85, 1e-9);
+  near(recede(40 - 110, 100, 10, 40).t, 1);
+});
+
+test("opacity holds (1 − .3p) until t=.8, then fades out by t=1", () => {
+  const at = (t: number) => recede(-t * 100, 100, 0, 0);
+  near(at(0.8).opacity, 1 - 0.3 * stackSmooth(0.8));
+  assert.ok(at(0.9).opacity < at(0.8).opacity);
+  near(at(0.9).opacity, (1 - 0.3 * stackSmooth(0.9)) * 0.5);
+  assert.ok(at(0.99).opacity < 0.01);
+});
+
+test("monotone as y falls, and scrolling back retraces exactly", () => {
+  const ys = Array.from({ length: 101 }, (_, i) => 30 - i * 1.3);
+  const down = ys.map((y) => recede(y, 87, 6, 30));
+  for (let i = 1; i < down.length; i++) {
+    assert.ok(down[i]!.t >= down[i - 1]!.t);
+    assert.ok(down[i]!.scale <= down[i - 1]!.scale);
+    assert.ok(down[i]!.opacity <= down[i - 1]!.opacity + 1e-12);
+    assert.ok(down[i]!.top <= down[i - 1]!.top + 1e-12);
+  }
+  const up = [...ys].reverse().map((y) => recede(y, 87, 6, 30));
+  assert.deepEqual([...up].reverse(), down, "no hysteresis: back is the same path");
+});
+
+test("the next row covers: a receding row's ink stops at the next row's top", () => {
+  // two rows, 100 and 60 tall, gap 8, scrolled 50 past H = 0.
+  const [a, b] = rowTops([100, 60], 8, 50);
+  const ra = recede(a!.y, a!.h, a!.g, 0);
+  const span = visibleSpan(ra, a!.y, a!.h, a!.g);
+  near(span.bottom, b!.y);
+  assert.ok(span.top < span.bottom);
+  assert.equal(recede(b!.y, b!.h, b!.g, 0).resting, true);
+  // once retired nothing paints.
+  const gone = rowTops([100, 60], 8, 108);
+  const rg = recede(gone[0]!.y, 100, 8, 0);
+  assert.equal(rg.retired, true);
+  const s = visibleSpan(rg, gone[0]!.y, 100, 8);
+  assert.equal(s.top, s.bottom);
+});
+
+test("different heights recede at their own rate", () => {
+  const rows = rowTops([140, 60, 90], 0, 70);
+  const r0 = recede(rows[0]!.y, rows[0]!.h, rows[0]!.g, 0);
+  near(r0.t, 0.5);
+  assert.equal(recede(rows[1]!.y, 60, 0, 0).resting, true);
+  const deeper = rowTops([140, 60, 90], 0, 170);
+  near(recede(deeper[1]!.y, 60, 0, 0).t, 0.5);
+  assert.equal(recede(deeper[0]!.y, 140, 0, 0).retired, true);
+});
+
+test("topmost hit: the covering row wins, receding rows swallow taps", () => {
+  const W = 320;
+  const rows = rowTops([100, 80, 80], 0, 50);
+  // y=60 is row 1 (top at 50): resting, so it activates.
+  assert.equal(hitRow(rows, 0, W, 160, 60), 1);
+  // y=10 shows receding row 0 only: swallowed, never passed through.
+  assert.equal(hitRow(rows, 0, W, 160, 10), -1);
+  // row 0 has shrunk about its centre, so its sides no longer catch taps.
+  assert.equal(hitRow(rows, 0, W, 2, 10), -1);
+  // the last row and past it.
+  assert.equal(hitRow(rows, 0, W, 160, 200), 2);
+  assert.equal(hitRow(rows, 0, W, 160, 300), -1);
+  // with a header, only the resting rows below H take taps.
+  const withHeader = rowTops([100, 80], 0, 0);
+  assert.equal(hitRow(withHeader, 40, W, 160, 50), -1, "row 0 has slid under H");
+});
+
+test("blur is max(6p, 10b) once, not summed with the scroll edge", () => {
+  near(rowBlur(6, 0), 6);
+  near(rowBlur(0, 1), 0, 1e-9);
+  near(rowBlur(6, 1), 0, 1e-9, );
+  const edge = 10 * 0.3;
+  near(Math.hypot(rowBlur(6, 0.3), edge), 6);
+  near(rowBlur(2, 0.5), 0);
+});
