@@ -247,45 +247,11 @@ PanelWindow {
                         }
                     }
 
-                    // vibrant ink per item, over the part of the fade it sits
-                    // on: light over the black top, flipping only where the
-                    // clear glass shows something bright. the dismiss button
-                    // reads its own patch.
-                    Primitives.VibrantInk {
-                        id: ink
-                        target: notifItem
-                        backdrop: snapshot.texture
-                        lift: popup.spec.clearLift
-                        veil: popup.spec.clearVeil
-                        veils: {
-                            void Logic.placementKey(notifItem, glass)
-                            const p = notifItem.mapToItem(glass, 0, 0)
-                            return Logic.veilGrid([p.x, p.y, notifItem.width, notifItem.height], glass.resolvedTint, 8)
-                        }
-                    }
-
-                    Primitives.VibrantInk {
-                        id: dismissInk
-                        target: notifItem.dismissTarget
-                        backdrop: snapshot.texture
-                        lift: popup.spec.clearLift
-                        veil: popup.spec.clearVeil
-                        veils: {
-                            const t = notifItem.dismissTarget
-                            void Logic.placementKey(t, glass)
-                            const p = t.mapToItem(glass, 0, 0)
-                            return Logic.veilGrid([p.x, p.y, t.width, t.height], glass.resolvedTint, 8)
-                        }
-                    }
-
                     NotificationItem {
                         id: notifItem
                         notification: delegateWrapper.modelData.notification
                         width: parent.width
                         isLast: delegateWrapper.index === popup.notificationCount - 1
-                        ink: ink.tone === "dark" ? Design.Theme.t.glassInkDark : Design.Theme.t.glassInk
-                        dismissInk: dismissInk.tone === "dark" ? Design.Theme.t.glassInkDark : Design.Theme.t.glassInk
-                        inkReady: ink.resolved && dismissInk.resolved
 
                         onDismissed: delegateWrapper.modelData.remove()
                         onExpired: delegateWrapper.modelData.remove()

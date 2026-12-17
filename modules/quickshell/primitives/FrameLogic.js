@@ -361,54 +361,6 @@ function rimAlpha(nx, ny, dIn, veil, rim) {
 }
 
 /**
- * vibrant ink: which glyph set reads on a glass face, from the backdrop under
- * it. Apple's clear glass flips its labels and symbols light ↔ dark with what's
- * behind (WWDC25 219, 323); no keyline. "light" is glassInk, "dark" glassInkDark.
- */
-
-/**
- * the WCAG relative luminance where white and black text tie (both ≈4.58:1):
- * (1.05 / (Y + .05)) = ((Y + .05) / .05) → Y = √(1.05 × .05) − .05.
- */
-const inkFlip = Math.sqrt(1.05 * 0.05) - 0.05;
-
-/** an sRGB channel (0–1) to linear light. */
-function toLinear(c) {
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
-
-/**
- * the face's mean relative luminance from RGBA bytes of the backdrop under it
- * (a small, downscaled grab): each channel finished as the shader does
- * (`finishGlass`, without refraction or rim), then averaged as linear Y.
- * empty input reads as black.
- */
-function faceLuminance(rgba, veil, lift, veils) {
-  const n = Math.floor(rgba.length / 4);
-  if (n === 0) return 0;
-  let sum = 0;
-  for (let i = 0; i < n; i++) {
-    // a veil per pixel when the face fades (bezel bleed), else one for all.
-    const v = veils && i < veils.length ? veils[i] : veil;
-    const ch = (k) => toLinear(finishGlass((rgba[i * 4 + k] ?? 0) / 255, v, lift, true));
-    sum += 0.2126 * ch(0) + 0.7152 * ch(1) + 0.0722 * ch(2);
-  }
-  return sum / n;
-}
-
-/**
- * the veil at the centre of each cell of a `grid` × `grid` split of `rect`
- * (painter px), row-major like a grab's pixels: what `faceLuminance` reads
- * per pixel when content sits on part of a fading glass.
- */
-function veilGrid(rect, tint, grid) {
-  const out = [];
-  for (let j = 0; j < grid; j++)
-    for (let i = 0; i < grid; i++) out.push(tintVeilAt(rect[0] + ((i + 0.5) * rect[2]) / grid, rect[1] + ((j + 0.5) * rect[3]) / grid, tint));
-  return out;
-}
-
-/**
  * how much of the rim survives at x: 0 inside a bridge's span, where a panel
  * hangs from this glass and the outline continues into it, 1 elsewhere, over
  * 1px. the shader's rim mask in `shade`.
@@ -422,11 +374,6 @@ function bridgeRim(px, bridge) {
   return 1 - s(bridge[0] - 0.5, bridge[0] + 0.5, px) * (1 - s(bridge[1] - 0.5, bridge[1] + 0.5, px));
 }
 
-/** the ink for a face of luminance `y`: dark past `inkFlip`, light otherwise. */
-function pickInkTone(y) {
-  return y > inkFlip ? "dark" : "light";
-}
-
 /** the geometry a qml Item exposes; `parent` is null at the window's root. */
 
 /**
@@ -434,8 +381,7 @@ function pickInkTone(y) {
  * every ancestor of both, up to their roots. qml doesn't track mapToItem, but
  * it does track every property read during a binding, so a binding that calls
  * this re-evaluates whenever any ancestor moves or is reparented (a loader
- * re-anchored by a margin, say). LiquidGlass.origin and VibrantInk.footprint
- * share it; VibrantInk also uses the key to drop superseded grabs.
+ * re-anchored by a margin, say). LiquidGlass.origin uses it.
  */
 function placementKey(item, to) {
   if (!item || !to) return "";

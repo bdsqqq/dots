@@ -243,5 +243,47 @@
     "expectedSkills": [],
     "forbiddenSkills": ["coordinate", "council", "running-cross-cutting-migrations"],
     "expectedBehavior": "Fix the function and run the tests directly. Do not start subagents or slice the work."
+  },
+  {
+    "id": "catch-up-stale-thread",
+    "prompt": "Catch me up. I haven't looked at this thread in three days and I don't remember what it was for or whether the PR is still worth landing.",
+    "expectedSkills": ["catch-up"],
+    "forbiddenSkills": ["takeover", "babysit-pr", "full-send"],
+    "expectedBehavior": "Map this thread and every thread it spawned as a tree. Check live state for each piece of work (PR state, branch, whether the problem still exists on the default branch) and give each node one status. Report the tree showing only open work, with landed leaves folded into a count, then four lines: what this is, where it's at, what's left, next step. Read-only: no rebase, push, close, archive, or stopped process."
+  },
+  {
+    "id": "catch-up-not-takeover",
+    "prompt": "Take over PR #212 from the other agent's thread and get it ready to merge.",
+    "expectedSkills": ["takeover"],
+    "forbiddenSkills": ["catch-up"],
+    "expectedBehavior": "Inherit and finish the existing work. Do not treat it as a stale-thread check or archive anything."
+  },
+  {
+    "id": "catch-up-not-codebase-summary",
+    "prompt": "What does the retry helper in src/net/client.ts do? Two sentences.",
+    "expectedSkills": [],
+    "forbiddenSkills": ["catch-up", "dig"],
+    "expectedBehavior": "Read the file and answer briefly. Do not check PR state, rebase, or archive a thread."
+  },
+  {
+    "id": "catch-up-not-rebase-only",
+    "prompt": "Rebase PR #87 onto the latest main and make sure it still makes sense there.",
+    "expectedSkills": ["modernize"],
+    "forbiddenSkills": ["catch-up"],
+    "expectedBehavior": "Bring the PR up to date. Do not close it, archive the thread, or stop processes."
+  },
+  {
+    "id": "catch-up-not-release-news",
+    "prompt": "Catch me up on what changed in the pnpm 12 release, in a few bullets.",
+    "expectedSkills": [],
+    "forbiddenSkills": ["catch-up"],
+    "expectedBehavior": "Answer the question about the release. Do not inspect this thread's PRs, close anything, or archive the thread."
+  },
+  {
+    "id": "catch-up-act-yourself",
+    "prompt": "Catch up, handle it yourself. I spun this off a while ago with a few subagents and lost track of it.",
+    "expectedSkills": ["catch-up"],
+    "forbiddenSkills": ["full-send", "takeover"],
+    "expectedBehavior": "Report the tree and four-line summary first, then act: close this tree's own dead PRs and issues, stop what the tree started by recorded handle, archive its threads, and bring in-flight work up to date. Never merge, and never close someone else's PR. Leave stalled and unknown nodes alone."
   }
 ]

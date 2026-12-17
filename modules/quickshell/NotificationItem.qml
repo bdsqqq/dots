@@ -6,9 +6,8 @@ import "primitives" as Primitives
 import "symbols" as Symbols
 
 // one notification's content on the stack's glass. the stack paints the
-// glass; this draws in `ink`, the set vibrant ink picked for the part of the
-// fade it sits on (light over the black top), and stays hidden until
-// `inkReady`, so it never shows in the wrong set.
+// glass; this draws in glassInk, light over the black top and the clear veil
+// alike (docs/MATERIAL.md).
 Item {
     id: root
 
@@ -16,11 +15,6 @@ Item {
     required property var notification
     required property bool isLast
     property var ink: Design.Theme.t.glassInk
-    property bool inkReady: true
-    // the dismiss button sits in the right edge's black fade, darker than the
-    // face around the text: the stack picks its ink separately.
-    property var dismissInk: ink
-    readonly property Item dismissTarget: dismissButton
 
     property int padding: Design.Theme.t.space4
     readonly property string actionsKey: "actions"
@@ -34,7 +28,6 @@ Item {
 
     ColumnLayout {
         id: contentLayout
-        opacity: root.inkReady ? 1 : 0
         anchors.fill: parent
         anchors.margins: root.padding
         spacing: Design.Theme.t.space1
@@ -58,7 +51,7 @@ Item {
                 implicitHeight: 16
                 name: "xmark"
                 pointSize: 11
-                color: dismissMouse.containsMouse ? root.dismissInk.fg : root.dismissInk.muted
+                color: dismissMouse.containsMouse ? root.ink.fg : root.ink.muted
 
                 Behavior on color {
                     ColorAnimation { duration: Design.Theme.t.durationSlow; easing.type: Easing.OutQuint }

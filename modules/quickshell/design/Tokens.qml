@@ -141,7 +141,7 @@ Item {
     // legacy `glass*` above are the solid card's aliases, not these.
     readonly property var liquidGlass: ({
         stainedVeil: 0.94,   // black over face and bevel for the `stained` tint
-        clearVeil: 0.22,     // the `clear` tint's faint grey: dims the backdrop so glassInk wins (docs/refs/3, 6)
+        clearVeil: 0.38,     // the `clear` tint's faint grey: light ink reads over the painting and over white, the painting still shows (docs/refs/3, 6)
         clearLift: 0.03,     // lift toward white, scaled by 1 − veil
         insetLift: 0.10,     // the same for inset lenses (not drawn yet)
         bevelMax: 14,        // bevel width per shape: min(bevelMax, bevelShare × shortest side)
@@ -199,24 +199,9 @@ Item {
         preview: "#717171",
         thumbRing: "transparent"
     })
-    // vibrant ink's dark set: clear glass over a bright backdrop flips its
-    // content to this (primitives/VibrantInk.qml, glass.ts pickInkTone), the
-    // way Apple's symbols flip light ↔ dark. Frame.ink picks it on its own.
-    readonly property var glassInkDark: ({
-        fg: "#141414",
-        muted: "#3D3D3D",
-        subtle: "#5C5C5C",
-        line: Qt.rgba(0, 0, 0, 0.16),
-        ring: Qt.rgba(0, 0, 0, 0.32),
-        well: Qt.rgba(0, 0, 0, 0.06),
-        hover: Qt.rgba(0, 0, 0, 0.08),
-        pressed: Qt.rgba(0, 0, 0, 0.14),
-        fill: "#3D3D3D",
-        fillDisabled: "#8A8A8A",
-        onFill: "#E5E5E5",
-        preview: "#9A9A9A",
-        thumbRing: Qt.rgba(0, 0, 0, 0.24)
-    })
+    // the launcher's content: glassInk pushed to pure white, with muted text
+    // closer to fg, so subtitles and the placeholder read on its tall face.
+    readonly property var launcherInk: Object.assign({}, glassInk, { fg: "#FFFFFF", muted: "#D6D6D6" })
 
     // radius scale. Fluid's default shape is pill; rounded is available for denser surfaces.
     // nested shapes use radiusInner: a card's radius minus its padding, so
