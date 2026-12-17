@@ -120,14 +120,15 @@ export function failureOf(book: Book, vertical: string): Request | undefined {
   return undefined;
 }
 
-export type Begun = { book: Book; start: Start; dispatch?: { op: string; input: unknown; target: unknown } };
+export type Begun = { book: Book; start: Start; dispatch?: { vertical: string; request: string; op: string; input: unknown; target: unknown } };
 
 /**
  * the one checked path. unknown vertical/op and unparsable input are
  * "invalid"; not ready is "unavailable"; another request in flight on the
  * same provider is "busy" (writes are serialized per provider); then the
  * op's own check. accepted requests that the current readback already
- * satisfies are applied at once (a no-op still dispatches: idempotent).
+ * satisfies are applied at once and not dispatched: reconnecting the
+ * current network would drop it.
  */
 export function begin(
   book: Book,
@@ -159,11 +160,9 @@ export function begin(
     deadline: now + def.timeoutMs,
     phase: already ? "applied" : "pending",
   };
-  return {
-    book: { seq, requests: trim([...book.requests, request]) },
-    start: { accepted: id },
-    dispatch: { op, input, target: def.target ? def.target(input, avail.state) : input },
-  };
+  const begun: Begun = { book: { seq, requests: trim([...book.requests, request]) }, start: { accepted: id } };
+  if (!already) begun.dispatch = { vertical: v.id, request: id, op, input, target: def.target ? def.target(input, avail.state) : input };
+  return begun;
 }
 
 function update(book: Book, pick: (r: Request) => Request): Book {
@@ -184,20 +183,20 @@ export function observe(book: Book, v: AnyVertical, avail: Availability<unknown>
     const def = v.ops[r.op] as Op<unknown, unknown>;
     const s = def.settle(r.input, avail.state);
     if (s === "pending") return r;
-    if (s === "applied") return { ...r, phase: "applied" };
-    return { ...r, phase: "failed", reason: s.failed };
+    if (s === "applied") return Object.assign({}, r, { phase: "applied" });
+    return Object.assign({}, r, { phase: "failed", reason: s.failed });
   });
 }
 
 /** the driver reported an error for a request (or for the vertical's pending one). */
 export function failRequest(book: Book, idOrVertical: string, reason: FailReason): Book {
   return update(book, (r) =>
-    r.phase === "pending" && (r.id === idOrVertical || r.vertical === idOrVertical) ? { ...r, phase: "failed", reason } : r,
+    r.phase === "pending" && (r.id === idOrVertical || r.vertical === idOrVertical) ? Object.assign({}, r, { phase: "failed", reason }) : r,
   );
 }
 
 export function expire(book: Book, now: number): Book {
-  return update(book, (r) => (r.phase === "pending" && now >= r.deadline ? { ...r, phase: "failed", reason: "timeout" } : r));
+  return update(book, (r) => (r.phase === "pending" && now >= r.deadline ? Object.assign({}, r, { phase: "failed", reason: "timeout" }) : r));
 }
 
 export function hasPending(book: Book): boolean {
@@ -218,7 +217,7 @@ export function statusOf(book: Book, id: string): Status {
 export function decode(text: string): unknown {
   try {
     return JSON.parse(text);
-  } catch {
+  } catch (_) {
     return undefined;
   }
 }

@@ -34,6 +34,21 @@ PanelWindow {
     // window's own, so the snapshot could sample another output.
     required screen
     property bool isOpen: false
+    // verticals/Registry.qml, shared by every screen. wi-fi reads and writes
+    // through it; the other tiles still use their modules until D2b.
+    required property var registry
+    // { id, seq } from `controls detail`; until one detail card exists (E2),
+    // wi-fi's detail is the connectivity tile's inline list.
+    property var detailRequest: ({ id: "", seq: 0 })
+    onDetailRequestChanged: if (detailRequest.id === "wifi") connectivityExpanded = true
+    readonly property var wifi: registry.stateOf("wifi")
+    readonly property bool wifiOn: wifi !== null && wifi.enabled
+    readonly property var wifiPending: registry.pendingFor("wifi")
+    readonly property var wifiNetworks: wifiOn ? wifi.networks : []
+    function wifiName(id) {
+        const n = wifiNetworks.find(r => r.id === id)
+        return n ? n.name : ""
+    }
     property bool soundOutputExpanded: false
     property bool connectivityExpanded: false
 
@@ -199,9 +214,9 @@ PanelWindow {
                                 label: "wi-fi"
                                 symbol: "wifi"
                                 offSymbol: "wifi.slash"
-                                checked: network.wifiEnabled
-                                pending: network.wifiTogglePending
-                                onToggled: function(next) { network.setWifi(next) }
+                                checked: controlCenter.wifiOn
+                                pending: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled"
+                                onToggled: function(next) { controlCenter.registry.invoke("wifi", "setEnabled", next) }
                             }
                         }
 
@@ -230,15 +245,15 @@ PanelWindow {
                         outer: Object.assign({}, connectivityCard.metrics, { padding: controlCenter.tileInset })
                         stacked: true
                         rowHeight: 76
-                        title: !network.wifiEnabled ? "wi-fi off"
-                            : network.wifiTogglePending ? "wi-fi…"
-                            : network.currentSSID !== "disconnected" ? network.currentSSID : "not connected"
+                        title: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled" ? "wi-fi…"
+                            : !controlCenter.wifiOn ? "wi-fi off"
+                            : controlCenter.wifi.current !== null ? controlCenter.wifiName(controlCenter.wifi.current) : "not connected"
                         detail: !bluetooth.bluetoothOn ? "bluetooth off"
                             : bluetooth.togglePending ? "bluetooth…"
                             : bluetooth.connectedName.length > 0 ? bluetooth.connectedName
                             : bluetooth.scanning ? "scanning" : "bluetooth on"
                         // nothing to list with both radios off.
-                        disabled: !network.wifiEnabled && !bluetooth.bluetoothOn
+                        disabled: !controlCenter.wifiOn && !bluetooth.bluetoothOn
                         expanded: controlCenter.connectivityExpanded && !disabled
                         onToggled: function(next) { controlCenter.connectivityExpanded = next }
 
@@ -247,14 +262,14 @@ PanelWindow {
                             text: "networks"
                             size: "footnote"
                             tone: "muted"
-                            visible: network.wifiEnabled
+                            visible: controlCenter.wifiOn
                             Layout.preferredHeight: 28
                             verticalAlignment: Text.AlignBottom
                         }
 
                         // at most six networks: the strongest, already sorted.
                         Repeater {
-                            model: network.wifiEnabled ? network.networkList.slice(0, 6) : []
+                            model: controlCenter.wifiNetworks.slice(0, 6)
 
                             Controls.MenuItem {
                                 ink: connectivityCard.ink
@@ -262,18 +277,18 @@ PanelWindow {
                                 required property var modelData
                                 Layout.fillWidth: true
                                 implicitHeight: 44
-                                label: network.connectingTo === modelData.ssid ? "connecting…" : modelData.ssid
+                                label: controlCenter.wifiPending !== null && controlCenter.wifiPending.input === modelData.id ? "connecting…" : modelData.name
                                 // wifi's bars light up with the signal, like the macOS menu.
                                 symbol: "wifi"
                                 symbolValue: modelData.signal / 100
-                                checked: network.currentSSID === modelData.ssid
-                                onSelected: network.connectTo(modelData.ssid)
+                                checked: controlCenter.wifi !== null && controlCenter.wifi.current === modelData.id
+                                onSelected: controlCenter.registry.invoke("wifi", "connect", modelData.id)
                             }
                         }
 
                         Primitives.T {
                             ink: connectivityCard.ink
-                            visible: network.wifiEnabled && network.networkList.length === 0
+                            visible: controlCenter.wifiOn && controlCenter.wifiNetworks.length === 0
                             text: "searching…"
                             tone: "muted"
                             size: "footnote"
@@ -455,6 +470,5 @@ PanelWindow {
     }
 
     // state and actions only: the connectivity tile draws them.
-    NetworkModule { id: network }
     BluetoothModule { id: bluetooth }
 }

@@ -67,7 +67,8 @@ function failureOf(book, vertical) {
  * "invalid"; not ready is "unavailable"; another request in flight on the
  * same provider is "busy" (writes are serialized per provider); then the
  * op's own check. accepted requests that the current readback already
- * satisfies are applied at once (a no-op still dispatches: idempotent).
+ * satisfies are applied at once and not dispatched: reconnecting the
+ * current network would drop it.
  */
 function begin(
   book,
@@ -99,11 +100,9 @@ function begin(
     deadline: now + def.timeoutMs,
     phase: already ? "applied" : "pending",
   };
-  return {
-    book: { seq, requests: trim([...book.requests, request]) },
-    start: { accepted: id },
-    dispatch: { op, input, target: def.target ? def.target(input, avail.state) : input },
-  };
+  const begun = { book: { seq, requests: trim([...book.requests, request]) }, start: { accepted: id } };
+  if (!already) begun.dispatch = { vertical: v.id, request: id, op, input, target: def.target ? def.target(input, avail.state) : input };
+  return begun;
 }
 
 function update(book, pick) {
@@ -124,20 +123,20 @@ function observe(book, v, avail) {
     const def = v.ops[r.op];
     const s = def.settle(r.input, avail.state);
     if (s === "pending") return r;
-    if (s === "applied") return { ...r, phase: "applied" };
-    return { ...r, phase: "failed", reason: s.failed };
+    if (s === "applied") return Object.assign({}, r, { phase: "applied" });
+    return Object.assign({}, r, { phase: "failed", reason: s.failed });
   });
 }
 
 /** the driver reported an error for a request (or for the vertical's pending one). */
 function failRequest(book, idOrVertical, reason) {
   return update(book, (r) =>
-    r.phase === "pending" && (r.id === idOrVertical || r.vertical === idOrVertical) ? { ...r, phase: "failed", reason } : r,
+    r.phase === "pending" && (r.id === idOrVertical || r.vertical === idOrVertical) ? Object.assign({}, r, { phase: "failed", reason }) : r,
  );
 }
 
 function expire(book, now) {
-  return update(book, (r) => (r.phase === "pending" && now >= r.deadline ? { ...r, phase: "failed", reason: "timeout" } : r));
+  return update(book, (r) => (r.phase === "pending" && now >= r.deadline ? Object.assign({}, r, { phase: "failed", reason: "timeout" }) : r));
 }
 
 function hasPending(book) {
@@ -156,7 +155,7 @@ function statusOf(book, id) {
 function decode(text) {
   try {
     return JSON.parse(text);
-  } catch {
+  } catch (_) {
     return undefined;
   }
 }
@@ -267,23 +266,20 @@ const wifi = {
   ops: { setEnabled, connect, rescan },
   adopt: adoptWifi,
   publish: (s) => ({ enabled: s.enabled, current: s.current, scanning: s.scanning, networks: s.networks }),
-  face: (s) => ({
-    symbol: s.enabled ? "wifi" : "wifi.slash",
-    ...(s.enabled && s.current ? { value: (s.networks.find((n) => n.id === s.current)?.signal ?? 0) / 100 } : {}),
-    summary: summary(s),
-  }),
+  face(s) {
+    const face = { symbol: s.enabled ? "wifi" : "wifi.slash", summary: summary(s) };
+    if (s.enabled && s.current) face.value = (s.networks.find((n) => n.id === s.current)?.signal ?? 0) / 100;
+    return face;
+  },
   toggle: (s) => ({ on: s.enabled, change: (next) => call("setEnabled", next) }),
   sections(s, view) {
     const power = { title: "Wi-Fi", rows: [{ key: "power", kind: "choice", label: "Wi-Fi", checked: s.enabled, action: call("setEnabled", !s.enabled) }] };
     if (!s.enabled) return [power];
-    const row = (n) => ({
-      key: n.id,
-      kind: "choice",
-      label: n.name,
-      ...(view === "settings" ? { detail: `${n.signal}% · ${n.security || "open"}` } : {}),
-      checked: n.id === s.current,
-      action: call("connect", n.id),
-    });
+    const row = (n) => {
+      const r = { key: n.id, kind: "choice", label: n.name, checked: n.id === s.current, action: call("connect", n.id) };
+      if (view === "settings") r.detail = `${n.signal}% · ${n.security || "open"}`;
+      return r;
+    };
     if (view === "detail") return [power, { title: "Networks", rows: s.networks.map(row) }];
     return [
       power,
@@ -338,9 +334,9 @@ function readOut(book, id, avail) {
   const pending = pendingOf(book, id);
   const failed = failureOf(book, id);
   const extra = { pending: pending ? pending.id : null, failure: failed ? { request: failed.id, reason: failed.reason } : null };
-  if (avail.status === "loading") return { status: "loading", ...extra };
-  if (avail.status === "unavailable") return { status: "unavailable", reason: avail.reason, ...extra };
-  return { status: "ready", state: v.publish(avail.state), ...extra };
+  if (avail.status === "loading") return Object.assign({ status: "loading" }, extra);
+  if (avail.status === "unavailable") return Object.assign({ status: "unavailable", reason: avail.reason }, extra);
+  return Object.assign({ status: "ready", state: v.publish(avail.state) }, extra);
 }
 
 function statusIn(book, request) {

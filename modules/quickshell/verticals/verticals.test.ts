@@ -89,7 +89,7 @@ test("stale ids: a network that left the list, or the radio off", () => {
 
 test("dispatch resolves the opaque id to the name; nothing else", () => {
   const r = invokeIn(emptyBook, "wifi", "connect", networkId("cafe"), ready(), 0);
-  assert.deepEqual(r.dispatch, { op: "connect", input: networkId("cafe"), target: "cafe" });
+  assert.deepEqual(r.dispatch, { vertical: "wifi", request: "wifi-1", op: "connect", input: networkId("cafe"), target: "cafe" });
 });
 
 test("readback: accepted is pending; only a newer matching readback applies it", () => {
@@ -112,7 +112,7 @@ test("readback: already-satisfied requests apply at once (still dispatched)", ()
   const r = invokeIn(emptyBook, "wifi", "setEnabled", true, ready(), 0);
   const id = (r.start as { accepted: string }).accepted;
   assert.equal((statusIn(r.book, id) as { phase: string }).phase, "applied");
-  assert.ok(r.dispatch);
+  assert.equal(r.dispatch, undefined);
 });
 
 test("busy: one write in flight per provider", () => {

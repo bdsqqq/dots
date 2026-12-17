@@ -3,7 +3,7 @@
  * NetworkModule.qml supplies readbacks (`WifiReadback`) from
  * Quickshell.Networking and runs the driver; this file never does I/O.
  */
-import type { Call, Op, Section, Settle, StartError, Vertical } from "./vertical.ts";
+import type { Call, Face, Op, Row, Section, Settle, StartError, Vertical } from "./vertical.ts";
 
 export type NetworkRow = { id: string; name: string; signal: number; security: string; known: boolean };
 export type Wifi = {
@@ -126,23 +126,20 @@ export const wifi = {
   ops: { setEnabled, connect, rescan },
   adopt: adoptWifi,
   publish: (s: Wifi) => ({ enabled: s.enabled, current: s.current, scanning: s.scanning, networks: s.networks }),
-  face: (s: Wifi) => ({
-    symbol: s.enabled ? "wifi" : "wifi.slash",
-    ...(s.enabled && s.current ? { value: (s.networks.find((n) => n.id === s.current)?.signal ?? 0) / 100 } : {}),
-    summary: summary(s),
-  }),
+  face(s: Wifi): Face {
+    const face: Face = { symbol: s.enabled ? "wifi" : "wifi.slash", summary: summary(s) };
+    if (s.enabled && s.current) face.value = (s.networks.find((n) => n.id === s.current)?.signal ?? 0) / 100;
+    return face;
+  },
   toggle: (s: Wifi) => ({ on: s.enabled, change: (next: boolean) => call("setEnabled", next) }),
   sections(s: Wifi, view: "detail" | "settings"): readonly Section<WifiOps>[] {
     const power: Section<WifiOps> = { title: "Wi-Fi", rows: [{ key: "power", kind: "choice", label: "Wi-Fi", checked: s.enabled, action: call("setEnabled", !s.enabled) }] };
     if (!s.enabled) return [power];
-    const row = (n: NetworkRow) => ({
-      key: n.id,
-      kind: "choice" as const,
-      label: n.name,
-      ...(view === "settings" ? { detail: `${n.signal}% · ${n.security || "open"}` } : {}),
-      checked: n.id === s.current,
-      action: call("connect", n.id),
-    });
+    const row = (n: NetworkRow): Row<WifiOps> => {
+      const r: Row<WifiOps> = { key: n.id, kind: "choice", label: n.name, checked: n.id === s.current, action: call("connect", n.id) };
+      if (view === "settings") r.detail = `${n.signal}% · ${n.security || "open"}`;
+      return r;
+    };
     if (view === "detail") return [power, { title: "Networks", rows: s.networks.map(row) }];
     return [
       power,

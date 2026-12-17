@@ -1,165 +1,99 @@
+// NetworkModule.qml
+// the wi-fi provider: headless, one per shell (verticals/Registry.qml owns it).
+// reads Quickshell.Networking's network objects into a plain `readback`, and
+// runs whatever verticals/wifi.ts already checked. no polling: the readback
+// is a binding over NetworkManager's live objects, so it re-evaluates when
+// they change. see docs/CONTROLS.md, "the vertical owns behavior".
+//
+// provider contract (what Registry.qml uses):
+//   readback   plain data; verticals/wifi.ts `adopt` turns it into state
+//   dispatch(op, target)   start a checked request; returns nothing
+//   failed(reason)         the driver refused or errored
+
 import Quickshell
-import Quickshell.Io
+import Quickshell.Networking
 import QtQuick
 
-Item {
-    id: networkModule
+QtObject {
+    id: provider
 
-    // wi-fi state and actions, no paint: ControlCenter's connectivity tile
-    // shows the radio, its status and the network list (docs/MATERIAL.md,
-    // "control center · 1280×800 landscape").
-    property bool wifiEnabled: true
-    property bool wifiTogglePending: false
-    property string currentSSID: "disconnected"
-    property var networkList: []
-    property string connectingTo: ""
-    property bool expanded: false
+    signal failed(string reason)
 
+    // WifiSecurityType's enum, in declaration order (quickshell 0.3.2).
+    readonly property var securityNames: ["Wpa3SuiteB192", "Sae", "Wpa2Eap", "Wpa2Psk", "WpaEap", "WpaPsk", "StaticWep", "DynamicWep", "Leap", "Owe", "Open", "Unknown"]
 
-    Process {
-        id: scanNetworks
-        command: ["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list"]
-
-        property string buffer: ""
-
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(data) {
-                scanNetworks.buffer += data;
-            }
+    readonly property var device: {
+        const list = Networking.devices.values
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].type === DeviceType.Wifi) return list[i]
         }
+        return null
+    }
 
-        onExited: function(code, status) {
-            if (code === 0) {
-                let lines = scanNetworks.buffer.trim().split("\n");
-                let networks = [];
-                let seen = {};
-                for (let i = 0; i < lines.length; i++) {
-                    let parts = lines[i].split(":");
-                    if (parts[0] && !seen[parts[0]]) {
-                        seen[parts[0]] = true;
-                        networks.push({
-                            ssid: parts[0],
-                            signal: parseInt(parts[1]) || 0,
-                            security: parts[2] || ""
-                        });
-                    }
-                }
-                networks.sort((a, b) => b.signal - a.signal);
-                networkList = networks;
-            }
-            scanNetworks.buffer = "";
+    // touching Networking here also starts its backend, which is lazy.
+    readonly property var readback: {
+        const d = device
+        const nets = []
+        const objects = d && d.networks ? d.networks.values : []
+        for (let i = 0; i < objects.length; i++) {
+            const n = objects[i]
+            if (!n) continue
+            nets.push({
+                name: n.name,
+                signal: n.signalStrength,
+                security: securityNames[n.security] ?? "Unknown",
+                known: n.known,
+                connected: n.connected,
+                connecting: n.state === ConnectionState.Connecting
+            })
+        }
+        return {
+            backend: Networking.backend !== NetworkBackendType.None,
+            device: d !== null,
+            enabled: Networking.wifiEnabled,
+            hardware: Networking.wifiHardwareEnabled,
+            scanning: d ? d.scannerEnabled : false,
+            networks: nets
         }
     }
 
-    Process {
-        id: getActiveConnection
-        command: ["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"]
-
-        property string buffer: ""
-
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(data) {
-                getActiveConnection.buffer += data;
-            }
+    function networkNamed(name: string): var {
+        const objects = device && device.networks ? device.networks.values : []
+        for (let i = 0; i < objects.length; i++) {
+            if (objects[i] && objects[i].name === name) return objects[i]
         }
+        return null
+    }
 
-        onExited: function(code, status) {
-            if (code === 0) {
-                let lines = getActiveConnection.buffer.trim().split("\n");
-                for (let i = 0; i < lines.length; i++) {
-                    let parts = lines[i].split(":");
-                    if (parts[1] === "802-11-wireless") {
-                        currentSSID = parts[0];
-                        getActiveConnection.buffer = "";
-                        return;
-                    }
-                }
-                currentSSID = "disconnected";
-            }
-            getActiveConnection.buffer = "";
+    // the network a connect is waiting on, to hear its failure.
+    property var watched: null
+    property Connections failures: Connections {
+        target: provider.watched
+        ignoreUnknownSignals: true
+        function onConnectionFailed(reason) {
+            provider.watched = null
+            provider.failed(reason === ConnectionFailReason.NoSecrets ? "credentials" : "driver")
         }
     }
 
-    Process {
-        id: wifiRadioStatus
-        command: ["nmcli", "-t", "-f", "WIFI", "radio"]
-
-        property string buffer: ""
-
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(data) {
-                wifiRadioStatus.buffer += data;
-            }
-        }
-
-        onExited: function(code, status) {
-            if (code === 0) {
-                wifiEnabled = wifiRadioStatus.buffer.trim() === "enabled";
-                if (!wifiEnabled) {
-                    currentSSID = "disconnected";
-                    networkList = [];
-                }
-            }
-            wifiRadioStatus.buffer = "";
-        }
+    // a rescan keeps the scanner on briefly, then releases it.
+    property Timer scanRelease: Timer {
+        interval: 15000
+        onTriggered: if (provider.device) provider.device.scannerEnabled = false
     }
 
-    Process {
-        id: toggleWifi
-        property bool enabling: true
-        command: ["nmcli", "radio", "wifi", enabling ? "on" : "off"]
-        onExited: function(code, status) {
-            wifiTogglePending = false;
-            wifiRadioStatus.running = true;
-            if (code === 0 && enabling) {
-                pollTimer.restart();
-                scanNetworks.running = true;
-            }
-        }
-    }
-
-    Process {
-        id: connectNetwork
-        property string targetSSID: ""
-        command: ["nmcli", "device", "wifi", "connect", targetSSID]
-        onExited: function(code, status) {
-            connectingTo = "";
-            getActiveConnection.running = true;
-        }
-    }
-
-    Timer {
-        id: pollTimer
-        interval: 10000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: {
-            wifiRadioStatus.running = true;
-            if (wifiEnabled && !wifiTogglePending) {
-                scanNetworks.running = true;
-                getActiveConnection.running = true;
-            }
-        }
-    }
-
-
-    // ControlCenter draws the radio and its list in the connectivity tile.
-    function setWifi(next) {
-        if (wifiTogglePending) return;
-        wifiTogglePending = true;
-        toggleWifi.enabling = next;
-        toggleWifi.running = true;
-    }
-
-    function connectTo(ssid) {
-        if (currentSSID !== ssid && connectingTo === "") {
-            connectingTo = ssid;
-            connectNetwork.targetSSID = ssid;
-            connectNetwork.running = true;
+    function dispatch(op: string, target: var): void {
+        if (op === "setEnabled") {
+            Networking.wifiEnabled = target
+        } else if (op === "connect") {
+            const n = networkNamed(target)
+            if (!n) { failed("disappeared"); return }
+            watched = n
+            n.connect()
+        } else if (op === "rescan") {
+            if (!device) { failed("disappeared"); return }
+            device.scannerEnabled = true
+            scanRelease.restart()
         }
     }
 }

@@ -44,9 +44,9 @@ export function readOut(book: Book, id: string, avail: Availability<unknown> | u
   const pending = pendingOf(book, id);
   const failed = failureOf(book, id);
   const extra = { pending: pending ? pending.id : null, failure: failed ? { request: failed.id, reason: failed.reason } : null };
-  if (avail.status === "loading") return { status: "loading", ...extra };
-  if (avail.status === "unavailable") return { status: "unavailable", reason: avail.reason, ...extra };
-  return { status: "ready", state: v.publish(avail.state), ...extra };
+  if (avail.status === "loading") return Object.assign({ status: "loading" }, extra);
+  if (avail.status === "unavailable") return Object.assign({ status: "unavailable", reason: avail.reason }, extra);
+  return Object.assign({ status: "ready", state: v.publish(avail.state) }, extra);
 }
 
 export function statusIn(book: Book, request: string): unknown {
