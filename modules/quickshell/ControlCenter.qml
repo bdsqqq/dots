@@ -158,30 +158,29 @@ PanelWindow {
         else expanded = ""
     }
 
-    // the long-press gate (CONTROLS.md "hold any vertical"): an overlay on
-    // a presentation whose TapHandler only watches (DragThreshold takes a
-    // passive grab, so the switch / track / disc below still gets the press).
+    // the long-press gate (CONTROLS.md "hold any vertical"): a TapHandler on
+    // the presentation that only watches (DragThreshold takes a passive
+    // grab, so the switch / track / disc inside still gets the press).
     // 450ms stationary opens the detail and consumes the release: the grid
     // goes disabled for a moment, which cancels the press below (Switch and
     // Slider cancel without a write, MouseArea clicks never fire). movement
     // past the drag threshold cancels the hold: sliders and flicks win.
+    // KNOWN GAP: a control whose MouseArea accepts the press before this
+    // parent handler sees it (RoundToggle discs, Switch, Slider track) never
+    // reports the hold, so there a long press still acts as a tap.
     // `vertical: "group"` is the cluster chrome: holding it expands the group.
     property bool holdConsumed: false
-    component Hold: Item {
+    component Hold: TapHandler {
         id: hold
         required property string vertical
         property string slot: ""
-        anchors.fill: parent
-        z: 100
-        TapHandler {
-            gesturePolicy: TapHandler.DragThreshold
-            longPressThreshold: 0.45
-            onLongPressed: {
-                controlCenter.holdConsumed = true
-                if (hold.vertical === "group") controlCenter.openGroup()
-                else controlCenter.openDetail(hold.vertical, hold.slot)
-                Qt.callLater(() => { controlCenter.holdConsumed = false })
-            }
+        gesturePolicy: TapHandler.DragThreshold
+        longPressThreshold: 0.45
+        onLongPressed: {
+            controlCenter.holdConsumed = true
+            if (hold.vertical === "group") controlCenter.openGroup()
+            else controlCenter.openDetail(hold.vertical, hold.slot)
+            Qt.callLater(() => { controlCenter.holdConsumed = false })
         }
     }
     readonly property alias expansionLayer: expansion
@@ -404,13 +403,13 @@ PanelWindow {
                     }
                 }
                 // the cluster's status strip is group chrome: hold expands the group.
-                Hold {
-                    vertical: "group"
-                    anchors.fill: undefined
+                // (group chrome: the strip's own hold, inside its bounds.)
+                Item {
                     x: connectivityContent.x + connectivityDetail.x
                     y: connectivityContent.y + connectivityDetail.y
                     width: connectivityDetail.width
                     height: connectivityDetail.height
+                    Hold { vertical: "group" }
                 }
             }
 

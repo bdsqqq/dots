@@ -63,6 +63,14 @@ ColumnLayout {
     // discovery while this card lists rows (wi-fi's scanner).
     Component.onCompleted: registry.hold(vertical, holdKey, true)
     Component.onDestruction: registry.hold(vertical, holdKey, false)
+    // providers drop holds that go quiet: refresh while this card exists
+    // (open only; nothing runs once it's gone).
+    Timer {
+        interval: 60000
+        repeat: true
+        running: true
+        onTriggered: root.registry.hold(root.vertical, root.holdKey, true)
+    }
 
     // ── back row: chevron, title, the switch.
     RowLayout {
