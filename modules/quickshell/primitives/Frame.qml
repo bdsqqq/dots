@@ -25,6 +25,9 @@
 //   LiquidGlass.qml
 // @prop grouped - glass only: skip this frame's own glass; a LiquidGlass
 //   behind a stack paints it merged with its neighbours (see LiquidGlass.qml)
+// @prop progress - glass only: materialize, 0..1 (default 1). the glass
+//   ramps its optics (LiquidGlass.qml); the content, its ink, fades and scales
+//   .97 → 1 about the centre. drive it from GlassMotion
 // @prop fill, stroke - solid and highlight: fill and border colours; default
 //   to the card colour (or the mode's hover) and the mode's border. set them
 //   for state colours or on glass
@@ -68,6 +71,7 @@ Item {
     property Item backdrop: null
     property bool grouped: false
     property var tint: "stained"
+    property real progress: 1
     property color fill: material === "highlight" ? Design.Theme.t.hover : Design.Theme.t.card
     property color stroke: Design.Theme.t.border
 
@@ -118,6 +122,7 @@ Item {
             metrics: root.metrics
             backdrop: root.backdrop
             tint: root.tint
+            progress: root.progress
             spec: Design.Theme.t.liquidGlass
         }
     }
@@ -126,5 +131,8 @@ Item {
         id: content
         anchors.fill: parent
         anchors.margins: root.inset
+        // only ink fades on materialize; the glass ramps its optics instead.
+        opacity: root.glass ? root.progress : 1
+        scale: root.glass ? 0.97 + 0.03 * Math.min(Math.max(root.progress, 0), 1) : 1
     }
 }
