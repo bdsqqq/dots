@@ -150,6 +150,18 @@ Item {
             expanded: batteryModule.expanded
             onToggled: function(next) { batteryModule.expanded = next }
 
+            // status and draw, in the open card (the pill only has room for
+            // the mode).
+            Primitives.T {
+                ink: card.ink
+                text: batteryStatus + (powerDraw > 0 ? " · " + powerDraw.toFixed(1) + " W" : "")
+                size: "footnote"
+                tone: "muted"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                verticalAlignment: Text.AlignVCenter
+            }
+
             Repeater {
                 model: [
                     { id: "power-saver", symbol: "leaf.fill" },

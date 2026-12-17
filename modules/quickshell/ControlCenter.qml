@@ -237,7 +237,9 @@ PanelWindow {
                             : bluetooth.togglePending ? "bluetooth…"
                             : bluetooth.connectedName.length > 0 ? bluetooth.connectedName
                             : bluetooth.scanning ? "scanning" : "bluetooth on"
-                        expanded: controlCenter.connectivityExpanded
+                        // nothing to list with both radios off.
+                        disabled: !network.wifiEnabled && !bluetooth.bluetoothOn
+                        expanded: controlCenter.connectivityExpanded && !disabled
                         onToggled: function(next) { controlCenter.connectivityExpanded = next }
 
                         Primitives.T {

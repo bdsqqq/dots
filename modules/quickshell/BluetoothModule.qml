@@ -66,10 +66,18 @@ Item {
             stopDiscovery.running = true;
         }
 
+        // a refresh collects the connected device here and publishes it once
+        // every check has answered, so the tile keeps the old name meanwhile.
+        property string checkedDevice: ""
+        property string checkedName: ""
+
         function checkNextConnection() {
             if (connectionCheckIndex < pairedDevicesModel.count) {
                 connectedState.targetMac = pairedDevicesModel.get(connectionCheckIndex).mac;
                 connectedState.running = true;
+            } else {
+                connectedDevice = checkedDevice;
+                connectedName = checkedName;
             }
         }
 
@@ -117,16 +125,15 @@ Item {
                     }
 
                     pairedDevicesModel.clear();
-                    bluez.connectedDevice = "";
-                    bluez.connectedName = "";
+                    bluez.checkedDevice = "";
+                    bluez.checkedName = "";
                     for (let j = 0; j < devices.length; j++) {
                         pairedDevicesModel.append(devices[j]);
                     }
 
-                    if (devices.length > 0) {
-                        bluez.connectionCheckIndex = 0;
-                        bluez.checkNextConnection();
-                    }
+                    // with no devices this publishes "" right away.
+                    bluez.connectionCheckIndex = 0;
+                    bluez.checkNextConnection();
                 }
                 pairedDevices.buffer = "";
             }
@@ -148,8 +155,8 @@ Item {
 
             onExited: function(code, status) {
                 if (code === 0 && connectedState.buffer.indexOf("true") !== -1) {
-                    bluez.connectedDevice = connectedState.targetMac;
-                    bluez.connectedName = pairedDevicesModel.get(bluez.connectionCheckIndex)?.name ?? "";
+                    bluez.checkedDevice = connectedState.targetMac;
+                    bluez.checkedName = pairedDevicesModel.get(bluez.connectionCheckIndex)?.name ?? "";
                 }
                 connectedState.buffer = "";
                 bluez.connectionCheckIndex++;
