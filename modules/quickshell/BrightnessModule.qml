@@ -64,8 +64,8 @@ Item {
         // ControlCenter paints the five cards as one merged body.
         grouped: true
         padding: 0
-        // round ends (Frame caps at half the short side).
-        radius: 44
+        // a rounded card, not a pill: the Mac's slider cards (refs/12).
+        radius: 28
 
         ColumnLayout {
             id: content

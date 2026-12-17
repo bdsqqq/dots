@@ -174,6 +174,7 @@ PanelWindow {
             Tile {
                 id: connectivityCard
                 rect: controlCenter.grid.connectivity
+                radius: 32
 
                 ColumnLayout {
                     id: connectivityContent
@@ -394,7 +395,8 @@ PanelWindow {
             Tile {
                 id: soundCard
                 rect: controlCenter.grid.sound
-                radius: 44
+                // a rounded card like display's, not a pill (refs/12).
+                radius: 28
 
                 ColumnLayout {
                     anchors.fill: parent
