@@ -56,8 +56,10 @@ PanelWindow {
     // so only its bottom edge, bevel and rim fall inside the window: the top
     // and flush ends are attached to the bezel, the bottom is the only
     // exposed side. bezel bleed (../docs/MATERIAL.md): opaque bezel black at
-    // the top edge, the same #000 as ScreenCorners, opening by t^2.5 to clear
-    // at the bottom over one bar height.
+    // the top edge and both flush ends, the same #000 as ScreenCorners,
+    // opening by t^2.5 over one bar height from each, the smaller t winning.
+    // the clear end is clearVeil's faint grey, like all clear glass: it keeps
+    // a visible bottom edge over the wallpaper (docs/refs/4).
     Primitives.LiquidGlass {
         readonly property real spill: Design.Theme.t.liquidGlass.spill
         // the shape, minus spill: overscan above, then the visible strip.
@@ -69,7 +71,7 @@ PanelWindow {
         metrics: ({ topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0, padding: 0, border: 0 })
         backdrop: wallpaper.texture
         spec: Design.Theme.t.liquidGlass
-        tint: ({ from: [0.5, spill / shapeHeight], to: [0.5, 1], startVeil: 1, endVeil: 0 })
+        tint: ({ attached: { left: bar.barHeight, top: bar.barHeight, right: bar.barHeight }, overscan: spill })
     }
 
     RowLayout {

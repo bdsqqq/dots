@@ -14,7 +14,9 @@
 //   texture), or null for the opaque black face
 // @prop spec - Theme.t.liquidGlass
 // @prop tint - "stained" (default) | "clear" | { from: [fx, fy], to: [fx, fy],
-//   startVeil, endVeil }, endpoints as fractions of the item minus spill
+//   startVeil, endVeil }, endpoints as fractions of the item minus spill |
+//   { attached: { left, top, right, bottom: fade px }, overscan, startVeil,
+//   endVeil }, bezel bleed from physical edges (glass.ts Tint)
 // @prop merge - smooth-min k; 0 (default) keeps shapes apart
 
 import QtQuick
@@ -66,6 +68,8 @@ ShaderEffect {
     readonly property Item backdropSource: backdrop ?? blank
     readonly property vector4d tintRamp: slot(resolvedTint.ramp)
     readonly property vector4d tintVeil: slot(resolvedTint.veil)
+    readonly property vector4d tintEdges: slot(resolvedTint.edges)
+    readonly property vector4d tintContact: slot(resolvedTint.contact)
     readonly property vector4d bevel: Qt.vector4d(spec.bevelMax, spec.bevelShare, spec.bevelDepth, 0)
     readonly property real refraction: spec.refraction
     readonly property real ior: spec.ior

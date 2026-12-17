@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { bevelWidth, blendBevel, faceLuminance, fillCrop, finishGlass, inkFlip, maxShapes, pickInkTone, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
+import { bevelWidth, blendBevel, faceLuminance, fillCrop, finishGlass, inkFlip, maxShapes, pickInkTone, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -501,19 +501,54 @@ test("fillCrop keeps the whole image on a matching output, at any scale", () => 
   assert.deepEqual(fillCrop({ width: 1280, height: 800 }, wallpaper), fillCrop({ width: 1920, height: 1200 }, wallpaper));
 });
 
-test("the bar's top is bezel black on white and opens to clear over one bar height", () => {
-  // Bar.qml: a square shape grown by the spill past the top, ramp from the
-  // visible top edge (y = spill) to the bottom, startVeil 1 → 0.
-  const spill = 18;
-  const barHeight = 32;
+/** Bar.qml's tint and LiquidGlass's bounds: a square shape grown by the spill past the top and both ends. */
+function barTint(width = 1920, barHeight = 32, spill = 18) {
   const shapeHeight = barHeight + spill;
-  const { ramp, veil } = resolveTint({ from: [0.5, spill / shapeHeight], to: [0.5, 1], startVeil: 1, endVeil: 0 }, [spill, spill, 1920, shapeHeight], tintSpec);
-  const top = spill * 2; // item px: the window's first row
-  const v = (row: number) => veilAt(500, top + row, ramp, veil[0], veil[1]);
-  assert.equal(v(0), 1, "opaque at the top edge");
-  for (const c of [0, 0.5, 1]) assert.equal(finishGlass(c, v(0), veil[2], true), 0, "#000 like ScreenCorners, even over white");
-  assert.equal(rimAlpha(0, -1, 0, v(0), rimSpec) <= 0.1 * 0.12 + 1e-12, true, "any top rim is damped to ≤.012, and sits in the overscan");
-  assert.ok(Math.abs(v(barHeight / 2) - (1 - Math.pow(0.5, 2.5))) < 1e-12, "midway still ~.82: opens late");
-  assert.equal(v(barHeight), 0, "clear at the bottom edge");
-  for (let row = 1; row <= barHeight; row++) assert.ok(v(row) <= v(row - 1), "monotonic");
+  const resolved = resolveTint({ attached: { left: barHeight, top: barHeight, right: barHeight }, overscan: spill }, [spill, spill, width + spill * 2, shapeHeight], tintSpec);
+  // item px of the window's first column and row: x = 2 * spill, y = 2 * spill.
+  const v = (col: number, row: number) => tintVeilAt(spill * 2 + col, spill * 2 + row, resolved);
+  return { resolved, v, width, barHeight };
+}
+
+test("the bar's top is bezel black on white and opens to the clear veil over one bar height", () => {
+  const { resolved, v, barHeight } = barTint();
+  const { veil } = resolved;
+  assert.equal(v(960, 0), 1, "opaque at the top edge");
+  for (const c of [0, 0.5, 1]) assert.equal(finishGlass(c, v(960, 0), veil[2], true), 0, "#000 like ScreenCorners, even over white");
+  assert.equal(rimAlpha(0, -1, 0, v(960, 0), rimSpec) <= 0.1 * 0.12 + 1e-12, true, "any top rim is damped to ≤.012, and sits in the overscan");
+  assert.ok(Math.abs(v(960, barHeight / 2) - (1 - (1 - 0.22) * Math.pow(0.5, 2.5))) < 1e-12, "midway still ~.86: opens late");
+  assert.ok(Math.abs(v(960, barHeight) - 0.22) < 1e-12, "the clear veil at the bottom edge, mid-bar");
+  for (let row = 1; row <= barHeight; row++) assert.ok(v(960, row) <= v(960, row - 1), "monotonic");
+});
+
+test("bezel bleed: the bar's flush ends stay black on every row, the smaller t wins at the corners", () => {
+  const { v, width, barHeight } = barTint();
+  const last = barHeight - 1;
+  for (let row = 0; row < barHeight; row++) {
+    assert.equal(v(0, row), 1, `left end black at row ${row}`);
+    assert.equal(v(width, row), 1, `right end black at row ${row}`);
+  }
+  // the bottom row: black at both ends, opening inward, clear-ish only past one bar height.
+  assert.ok(v(barHeight / 2, last) > 0.8, "half a bar height in, still dark");
+  assert.ok(Math.abs(v(width / 2, barHeight) - 0.22) < 1e-12, "middle of the bottom edge is the clear veil");
+  assert.ok(v(width / 2, last) < 0.3, "middle of the last row is clear-ish");
+  for (let col = 1; col <= barHeight; col++) {
+    assert.ok(v(col, last) <= v(col - 1, last), "monotonic from the left end");
+    assert.equal(v(col, last), v(width - col, last), "symmetric ends");
+  }
+  // min, not product: at the corner each edge alone sets the veil.
+  assert.equal(v(8, 24), Math.max(v(8, 200), v(960, 24)));
+  assert.equal(v(24, 8), v(960, 8), "near the top, the top edge decides");
+});
+
+test("an attached tint with no sides is the clear end; a free side never darkens", () => {
+  const none = resolveTint({ attached: {} }, [0, 0, 100, 100], tintSpec);
+  assert.deepEqual(none.veil.slice(0, 2), [0.22, 0.22]);
+  assert.equal(tintVeilAt(0, 0, none), 0.22);
+  const top = resolveTint({ attached: { top: 10 } }, [0, 0, 100, 100], tintSpec);
+  assert.ok(Math.abs(tintVeilAt(0, 50, top) - 0.22) < 1e-12, "the free left side stays clear");
+  assert.equal(tintVeilAt(50, 0, top), 1);
+  assert.equal(resolveTint({ attached: { top: 10 }, endVeil: 0 }, [0, 0, 1, 1], tintSpec).veil[1], 0, "endVeil overrides");
+  // ramps and fixed tints carry no edges.
+  assert.deepEqual(resolveTint("clear", [0, 0, 1, 1], tintSpec).edges, [0, 0, 0, 0]);
 });
