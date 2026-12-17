@@ -147,11 +147,22 @@ PanelWindow {
 
             text: Qt.formatDateTime(currentTime, "yyyy-MM-dd HH:mm")
 
+            // the label shows minutes: wake once per minute boundary, and only
+            // while the bar is mapped (it catches up on show).
+            readonly property bool shown: bar.visible
+            onShownChanged: if (shown) tick()
+            function tick() {
+                const now = new Date()
+                currentTime = now
+                minuteTimer.interval = 60000 - (now.getTime() % 60000) + 20
+            }
+
             Timer {
-                interval: 1000
-                running: true
+                id: minuteTimer
+                interval: 60000
+                running: clock.shown
                 repeat: true
-                onTriggered: clock.currentTime = new Date()
+                onTriggered: clock.tick()
             }
 
             MouseArea {

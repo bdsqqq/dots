@@ -95,8 +95,9 @@ PanelWindow {
         return ""
     }
     // the rows the list shows: the six strongest. a failure on any other row
-    // (gone, or pushed down by signal) shows on the title instead.
-    readonly property var wifiShown: wifiNetworks.slice(0, 6)
+    // (gone, or pushed down by signal) shows on the title instead. none while
+    // the list is closed: signal readings would rebuild hidden rows and draw.
+    readonly property var wifiShown: isOpen && connectivityExpanded ? wifiNetworks.slice(0, 6) : []
     readonly property string wifiTitle: {
         if (wifiPending !== null && wifiPending.op === "setEnabled") return "wi-fi…"
         if (wifiNote && wifiNote.key === "power") return "wi-fi " + wifiNote.text
