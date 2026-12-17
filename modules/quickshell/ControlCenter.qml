@@ -62,7 +62,7 @@ PanelWindow {
     // taps land only on the cards, and not at all until the glass shows;
     // everything else on the strip falls through to the windows below.
     mask: Region {
-        item: snapshot.revealed ? cardsHit : nothing
+        item: controlCenter.revealed ? cardsHit : nothing
     }
 
     Item {
@@ -93,6 +93,10 @@ PanelWindow {
         { box: brightness, frame: brightness.frame },
         { box: battery, frame: battery.frame }
     ]
+    // every card is a clear frame over the snapshot, so each picks its own
+    // vibrant ink (Frame.ink, primitives/VibrantInk.qml); show the glass once
+    // all five have, so no label fades through the wrong tone.
+    readonly property bool revealed: snapshot.revealed && cards.every(card => card.frame.inkReady)
     // the cards' span in the viewport: scrolling and expansion move it (and
     // the glass with it) over the frozen snapshot; the pixels stay put.
     readonly property real glassTop: contentColumn.y - flickable.contentY
@@ -111,8 +115,9 @@ PanelWindow {
         anchors.fill: parent
         anchors.leftMargin: controlCenter.panelPadding
         anchors.rightMargin: controlCenter.panelPadding
-        // hidden, not invisible, while the snapshot is taken.
-        opacity: snapshot.revealed ? 1 : 0
+        // hidden, not invisible, while the snapshot is taken and the cards
+        // pick their ink.
+        opacity: controlCenter.revealed ? 1 : 0
 
         // one painter for the five outlines, sized to their union plus spill;
         // the window's edge clips whatever has scrolled past it.
@@ -157,11 +162,15 @@ PanelWindow {
 
                 NetworkModule {
                     id: network
+                    frame.tint: "clear"
+                    frame.backdrop: snapshot.texture
                     Layout.fillWidth: true
                 }
 
                 BluetoothModule {
                     id: bluetooth
+                    frame.tint: "clear"
+                    frame.backdrop: snapshot.texture
                     Layout.fillWidth: true
                 }
 
@@ -170,6 +179,8 @@ PanelWindow {
                     Layout.fillWidth: true
                     material: "glass"
                     grouped: true
+                    tint: "clear"
+                    backdrop: snapshot.texture
 
                     ColumnLayout {
                         id: volumeContent
@@ -256,11 +267,15 @@ PanelWindow {
 
                 BrightnessModule {
                     id: brightness
+                    frame.tint: "clear"
+                    frame.backdrop: snapshot.texture
                     Layout.fillWidth: true
                 }
 
                 BatteryModule {
                     id: battery
+                    frame.tint: "clear"
+                    frame.backdrop: snapshot.texture
                     Layout.fillWidth: true
                 }
             }
