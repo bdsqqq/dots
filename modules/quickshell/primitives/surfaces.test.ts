@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  expiryLeft, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, stackMaxHeight,
+  expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, stackMaxHeight,
   type Occupancy, type Owner, type Surfaces,
 } from "./surfaces.ts";
 
@@ -186,4 +186,20 @@ test("parking pauses expiry; handoffs never extend a notice", () => {
   assert.equal(left, 2000);
   assert.equal(expiryLeft(100, 0, 500), 0);
   assert.equal(expiryLeft(100, 500, 0), 100, "a clock running backwards spends nothing");
+});
+
+test("expiry belongs to the notice, not its row view (review S3)", () => {
+  // a 480ms notice: its view scrolled away at 200ms and back at 900ms never
+  // touches the clock, so it is due at 480 regardless.
+  const c = startExpiry(480, 0);
+  assert.equal(expiryDue(c, 200), 280);
+  assert.equal(expiryDue(c, 480), 0);
+  // parking still pauses and resumes with what was left.
+  const parked = pauseExpiry(c, 100);
+  assert.equal(expiryDue(parked, 5000), null);
+  assert.deepEqual(pauseExpiry(parked, 9000), parked);
+  const resumed = resumeExpiry(parked, 5000);
+  assert.equal(expiryDue(resumed, 5000), 380);
+  assert.equal(expiryDue(resumed, 5380), 0);
+  assert.deepEqual(resumeExpiry(resumed, 6000), resumed, "resuming a running clock keeps it");
 });

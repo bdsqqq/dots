@@ -705,6 +705,31 @@ function expiryLeft(remaining, startedAt, now) {
   return Math.max(0, remaining - Math.max(0, now - startedAt));
 }
 
+/**
+ * a notice's expiry clock, owned by its notice rather than whatever draws it:
+ * `remaining` ms left as of `since`, running unless `since` is null (parked).
+ * scrolling a row out of the list's cache destroys its view, never this.
+ */
+
+function startExpiry(ms, now) {
+  return { remaining: ms, since: now };
+}
+
+/** park: freeze what's left. pausing a paused clock changes nothing. */
+function pauseExpiry(c, now) {
+  return c.since === null ? c : { remaining: expiryLeft(c.remaining, c.since, now), since: null };
+}
+
+/** resume with only what was left. */
+function resumeExpiry(c, now) {
+  return c.since === null ? { remaining: c.remaining, since: now } : c;
+}
+
+/** ms until it expires at `now`, or null while parked. */
+function expiryDue(c, now) {
+  return c.since === null ? null : expiryLeft(c.remaining, c.since, now);
+}
+
 // --- stack.ts
 
 /**
@@ -730,9 +755,6 @@ const recedeDim = 0.3;
 const recedeFadeFrom = 0.8;
 /** blur radius at full recession, logical px. */
 const recedeBlur = 6;
-/** the scroll edge's blur at full strength (scrolledge.ts blurRadius). */
-const edgeBlurRadius = 10;
-
 /** S(t) = u²(3 − 2u), u = clamp(t, 0, 1); the same curve as scrolledge.ts. */
 function stackSmooth(t) {
   const u = Math.min(1, Math.max(0, t));
@@ -759,17 +781,6 @@ function recede(y, h, g, H) {
     resting: t <= 0,
     retired: t >= 1,
   };
-}
-
-/**
- * the blur a row adds on its own so the total is max(6p, 10b) once, not the
- * recession and the scroll edge stacked: gaussian radii add in quadrature, so
- * the row contributes sqrt(total² − edge²). `b` is the edge strength over it.
- */
-function rowBlur(blur, b) {
-  const edge = edgeBlurRadius * Math.min(1, Math.max(0, b));
-  const total = Math.max(blur, edge);
-  return Math.sqrt(Math.max(0, total * total - edge * edge));
 }
 
 /**
@@ -812,4 +823,30 @@ function hitRow(rows, H, width, px, py) {
     }
   }
   return -1;
+}
+
+/**
+ * what keeps a scrolled stack still while rows arrive and leave: the first
+ * row whose bottom is below contentY, and how far contentY sits into it. null
+ * at the top (contentY at `start`): new rows then appear in view at the top.
+ * `skip` marks rows on their way out, which can't hold the view.
+ */
+function scrollAnchor(
+  rows,
+  contentY,
+  start,
+  skip = () => false,
+) {
+  if (contentY <= start + 0.5) return null;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (skip(i) || row.y + row.h <= contentY) continue;
+    return { index: i, offset: contentY - row.y };
+  }
+  return null;
+}
+
+/** the contentY that puts an anchored row back where it was, within [start, end]. */
+function anchoredY(rowY, offset, start, end) {
+  return Math.min(Math.max(start, end), Math.max(start, rowY + offset));
 }

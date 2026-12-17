@@ -6,14 +6,14 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { edgeBlurRadius, hitRow, recede, rowBlur, rowTops, stackSmooth, visibleSpan } from "./stack.ts";
-import { blurRadius, smooth } from "./scrolledge.ts";
+import { anchoredY, hitRow, recede, recedeBlur, rowTops, scrollAnchor, stackSmooth, visibleSpan } from "./stack.ts";
+import { blurRadius, radiusAt, smooth } from "./scrolledge.ts";
 
 const near = (a: number, b: number, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} ≉ ${b}`);
 
 test("shares the scroll edge's curve and blur radius", () => {
   for (const t of [-1, 0, 0.25, 0.5, 0.8, 1, 2]) near(stackSmooth(t), smooth(t));
-  assert.equal(edgeBlurRadius, blurRadius);
+  assert.ok(recedeBlur < blurRadius);
 });
 
 test("below or at H a row is left alone", () => {
@@ -126,11 +126,51 @@ test("topmost hit: the covering row wins, receding rows swallow taps", () => {
   assert.equal(hitRow(withHeader, 40, W, 160, 50), -1, "row 0 has slid under H");
 });
 
-test("blur is max(6p, 10b) once, not summed with the scroll edge", () => {
-  near(rowBlur(6, 0), 6);
-  near(rowBlur(0, 1), 0, 1e-9);
-  near(rowBlur(6, 1), 0, 1e-9, );
-  const edge = 10 * 0.3;
-  near(Math.hypot(rowBlur(6, 0.3), edge), 6);
-  near(rowBlur(2, 0.5), 0);
+test("blur is max(6p, 10b) per pixel, never stacked (review S1)", () => {
+  // h=112 at y=−56: a 32px bare top band over the row's top half.
+  const h = 112;
+  const r = recede(-56, h, 0, 0);
+  const span = visibleSpan(r, -56, h, 0);
+  const rows = [{ top: span.top, bottom: span.bottom, radius: r.blur }];
+  const e = { hiddenTop: 400, hiddenBottom: 400, bandTop: 32, bandBottom: 32 };
+  for (let y = Math.ceil(span.top); y < span.bottom; y++) {
+    near(radiusAt(y, 400, e, rows), Math.max(r.blur, 10 * (y < 32 ? smooth(1 - y / 32) : 0)));
+    assert.ok(radiusAt(y, 400, e, rows) >= r.blur, `y=${y} loses the recession blur`);
+  }
+  // past the band the recession alone: 6p (3px at p=.5).
+  near(radiusAt(40, 400, e, rows), 3);
+  near(radiusAt(0, 400, e, rows), 10);
+  // outside every row only the edge counts.
+  near(radiusAt(200, 400, e, rows), 0);
+  near(radiusAt(390, 400, e, rows), 10 * smooth(1 - 10 / 32));
+});
+
+const tops = (hs: number[]) => rowTops(hs, 0, 0).map((r) => ({ y: r.y, h: r.h }));
+
+test("anchor: at the top nothing holds, so arrivals show at the top (review S2)", () => {
+  assert.equal(scrollAnchor(tops([100, 100]), 0, 0), null);
+});
+
+test("anchor: a prepend above the view shifts contentY by the new row (review S2)", () => {
+  const before = tops([100, 120, 90, 110]);
+  const a = scrollAnchor(before, 64, 0)!;
+  assert.deepEqual(a, { index: 0, offset: 64 });
+  // a 80px row arrives at index 0: the anchored row is now index 1, at y 80.
+  const after = tops([80, 100, 120, 90, 110]);
+  assert.equal(anchoredY(after[a.index + 1]!.y, a.offset, 0, 500 - 200), 144);
+});
+
+test("anchor: a removal above keeps the visible row; a removal of the anchor uses the next (review S2)", () => {
+  const before = tops([100, 120, 90, 110]);
+  const a = scrollAnchor(before, 140, 0)!;
+  assert.deepEqual(a, { index: 1, offset: 40 });
+  // row 0 leaves: row 1 moves to y 0.
+  const after = tops([120, 90, 110]);
+  assert.equal(anchoredY(after[a.index - 1]!.y, a.offset, 0, 320 - 200), 40);
+  // the anchor itself leaving is skipped: the next row holds the view.
+  const b = scrollAnchor(before, 140, 0, (i) => i === 1)!;
+  assert.deepEqual(b, { index: 2, offset: 140 - 220 });
+  // clamped to the new end when the list got shorter.
+  assert.equal(anchoredY(300, 40, 0, 120), 120);
+  assert.equal(anchoredY(-10, 0, 0, 120), 0);
 });

@@ -21,9 +21,6 @@ export const recedeDim = 0.3;
 export const recedeFadeFrom = 0.8;
 /** blur radius at full recession, logical px. */
 export const recedeBlur = 6;
-/** the scroll edge's blur at full strength (scrolledge.ts blurRadius). */
-export const edgeBlurRadius = 10;
-
 /** S(t) = u²(3 − 2u), u = clamp(t, 0, 1); the same curve as scrolledge.ts. */
 export function stackSmooth(t: number): number {
   const u = Math.min(1, Math.max(0, t));
@@ -40,7 +37,7 @@ export interface Recede {
   /** uniform scale about the top centre. */
   readonly scale: number;
   readonly opacity: number;
-  /** the recession's own blur radius, before combining with the edge (rowBlur). */
+  /** the recession's own blur radius; the scroll edge takes max(this, 10b) per pixel (scrolledge.ts radiusAt). */
   readonly blur: number;
   /** untouched: only resting rows take taps. */
   readonly resting: boolean;
@@ -68,17 +65,6 @@ export function recede(y: number, h: number, g: number, H: number): Recede {
     resting: t <= 0,
     retired: t >= 1,
   };
-}
-
-/**
- * the blur a row adds on its own so the total is max(6p, 10b) once, not the
- * recession and the scroll edge stacked: gaussian radii add in quadrature, so
- * the row contributes sqrt(total² − edge²). `b` is the edge strength over it.
- */
-export function rowBlur(blur: number, b: number): number {
-  const edge = edgeBlurRadius * Math.min(1, Math.max(0, b));
-  const total = Math.max(blur, edge);
-  return Math.sqrt(Math.max(0, total * total - edge * edge));
 }
 
 /**
@@ -127,4 +113,30 @@ export function hitRow(rows: readonly Row[], H: number, width: number, px: numbe
     }
   }
   return -1;
+}
+
+/**
+ * what keeps a scrolled stack still while rows arrive and leave: the first
+ * row whose bottom is below contentY, and how far contentY sits into it. null
+ * at the top (contentY at `start`): new rows then appear in view at the top.
+ * `skip` marks rows on their way out, which can't hold the view.
+ */
+export function scrollAnchor(
+  rows: readonly { readonly y: number; readonly h: number }[],
+  contentY: number,
+  start: number,
+  skip: (index: number) => boolean = () => false,
+): { index: number; offset: number } | null {
+  if (contentY <= start + 0.5) return null;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (skip(i) || row.y + row.h <= contentY) continue;
+    return { index: i, offset: contentY - row.y };
+  }
+  return null;
+}
+
+/** the contentY that puts an anchored row back where it was, within [start, end]. */
+export function anchoredY(rowY: number, offset: number, start: number, end: number): number {
+  return Math.min(Math.max(start, end), Math.max(start, rowY + offset));
 }

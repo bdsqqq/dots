@@ -19,6 +19,12 @@
 //   its lobes; rows are clipped to their outline, so content scrolled behind
 //   a header stays inside the glass
 // @prop clipMerge - the shapes' smooth-min k (Tokens liquidGlass.merge)
+// @prop rows - optional: up to two { top, bottom, radius } in viewport px,
+//   rows that blur on their own (a receding notification, stack.ts); a pixel
+//   in one blurs by max(radius, 10b), never both stacked (scrolledge.ts
+//   radiusAt). default none: the plain edge
+// @prop bottomInset - px of the target below a clip that hides them; the
+//   bottom band is measured from the visible edge
 // @prop hiddenTop, hiddenBottom - read-only: scrollable px left on each side
 // @prop active - read-only: whether the effect is painting
 
@@ -33,6 +39,8 @@ ShaderEffect {
     property real bandBottom: Logic.bareBand
     property var clipShapes: []
     property real clipMerge: 0
+    property var rows: []
+    property real bottomInset: 0
 
     readonly property var viewport: ({
         contentY: target.contentY,
@@ -77,6 +85,13 @@ ShaderEffect {
     readonly property vector4d clipRect1: clipRect(1)
     readonly property vector4d clipRadii0: clipRadii(0)
     readonly property vector4d clipRadii1: clipRadii(1)
+    readonly property real rowCount: Math.min(Logic.maxRows, rows.length)
+    function row(i) {
+        const r = rows[i]
+        return r ? Qt.vector4d(r.top, r.bottom, r.radius, 0) : Qt.vector4d(0, 0, 0, 0)
+    }
+    readonly property vector4d row0: row(0)
+    readonly property vector4d row1: row(1)
 
     ShaderEffectSource {
         id: layer
