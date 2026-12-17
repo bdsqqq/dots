@@ -19,7 +19,7 @@ let
   # (jovian's wrapper), the rest is pinned here.
   steam-gamescope = pkgs.writeShellApplication {
     name = "steam-gamescope";
-    runtimeInputs = [ pkgs.niri pkgs.jq pkgs.gamescope ];
+    runtimeInputs = [ (config.programs.niri.package or pkgs.niri) pkgs.jq pkgs.gamescope ];
     text = builtins.readFile ./steam-gamescope.sh;
   };
 in
