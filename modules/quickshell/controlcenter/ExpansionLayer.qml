@@ -305,11 +305,9 @@ Item {
                     scale: xp.fade.to.scale
                     transformOrigin: Item.Top
                     focus: true
-                    // opacity doesn't stop input: until the card has arrived
-                    // (within a px of the open rect) and faded in, and while
-                    // collapsing, the rows can't be tapped (goo.ts
-                    // contentInteractive).
-                    enabled: Grid.contentInteractive(root.shown, xp.frame.card, xp.target, xp.fade.to.opacity)
+                    // the scope stays enabled so Esc/back work mid-morph; only
+                    // the rows below are gated (goo.ts contentInteractive).
+                    readonly property bool interactive: Grid.contentInteractive(root.shown, xp.frame.card, xp.target, xp.fade.to.opacity)
 
                     Keys.onPressed: function(event) {
                         if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back) {
@@ -322,6 +320,10 @@ Item {
                     Flickable {
                         id: list
                         anchors.fill: parent
+                        // opacity doesn't stop input: until the card has arrived
+                        // (within a px of the open rect) and faded in, and while
+                        // collapsing, the rows can't be tapped.
+                        enabled: parent.interactive
                         contentWidth: width
                         contentHeight: body.item ? body.item.implicitHeight : root.source.height
                         interactive: contentHeight > height

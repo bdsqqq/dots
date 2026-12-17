@@ -514,7 +514,7 @@ PanelWindow {
         disclosures: [
             { key: "connectivity", item: connectivityDetail.disabled ? null : connectivityDetail },
             { key: "output", item: outputDetail },
-            { key: "battery", item: battery }
+            { key: "battery", item: battery.trigger }
         ]
         onRequested: function(key) { controlCenter.expanded = key }
         onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
