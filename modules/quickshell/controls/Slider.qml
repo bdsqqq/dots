@@ -122,7 +122,9 @@ Item {
                 color: root.percentForValue(tickValue) <= root.visualPercent ? root.ink.onFill : root.ink.line
                 opacity: root.percentForValue(tickValue) <= root.visualPercent ? 0.9 : 1
 
+                // hidden (an overlay settling its ink): take the colour at once.
                 Behavior on color {
+                    enabled: parent.visible
                     ColorAnimation { duration: Design.Theme.t.durationFast }
                 }
             }
@@ -164,7 +166,9 @@ Item {
             radius: width / 2
             color: "white"
             // ringed whenever the ink is dark (light mode, or glass flipped dark).
-            border.width: root.ink.fg.hslLightness < 0.5 ? 1 : 0
+            // ink tokens are strings or colours; a typed property makes either a colour.
+            readonly property color inkFg: root.ink.fg
+            border.width: inkFg.hslLightness < 0.5 ? 1 : 0
             border.color: root.ink.thumbRing
 
             Behavior on width { NumberAnimation { duration: Design.Theme.t.durationFast } }
