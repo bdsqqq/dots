@@ -151,3 +151,47 @@ export function liftOnClosed(wanted: string): string {
 export function expansionShown(open: boolean, lifted: string, wanted: string): boolean {
   return open && wanted !== "" && wanted === lifted;
 }
+
+/** how close (px, every edge) the moving card must be to its open rect before its rows take input. */
+export const gooInputSlack = 1;
+
+/**
+ * the card's rows take taps only once it has arrived: shown, its geometry
+ * within `gooInputSlack` of the open rect on every edge, and its content
+ * fully faded in. the goo shader masks pixels, not pointer hits, so a row
+ * laid out at the open rect but outside the card's current outline must stay
+ * inert (ExpansionLayer also clips input to the live card rect).
+ */
+export function contentInteractive(shown: boolean, card: Rect, target: Rect, opacity: number): boolean {
+  if (!shown || !(opacity >= 0.999)) return false;
+  return (
+    Math.abs(card.x - target.x) <= gooInputSlack &&
+    Math.abs(card.y - target.y) <= gooInputSlack &&
+    Math.abs(card.x + card.width - target.x - target.width) <= gooInputSlack &&
+    Math.abs(card.y + card.height - target.y - target.height) <= gooInputSlack
+  );
+}
+
+export type Disclosure = { readonly key: string; readonly rect: Rect };
+
+function inside(px: number, py: number, r: Rect): boolean {
+  return px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height;
+}
+
+/**
+ * a tap on the expansion's full-panel catcher (outside the card). returns the
+ * new `wanted` key, or null to ignore the tap.
+ *
+ * - on an exposed disclosure (another tile's, or the source tile's own):
+ *   the same request a tap on it would make. the same key toggles (open →
+ *   collapse, collapsing → reverse); another key queues (liftOnRequest).
+ * - a disclosure under the card's current rect is hidden: inert.
+ * - anywhere else: dismiss ("") if anything is wanted, else ignore.
+ */
+export function catcherTap(px: number, py: number, disclosures: readonly Disclosure[], card: Rect | null, wanted: string): string | null {
+  if (card !== null && inside(px, py, card)) return null;
+  for (const d of disclosures) {
+    if (inside(px, py, d.rect)) return wanted === d.key ? "" : d.key;
+  }
+  return wanted === "" ? null : "";
+}

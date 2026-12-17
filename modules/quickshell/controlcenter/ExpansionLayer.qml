@@ -20,8 +20,13 @@
 //
 // nothing here exists while collapsed: the loader, the glass, the grid
 // capture and the face's ShaderEffectSource load when `shown` turns on and
-// unload once the spring settles at 0. settled open, nothing ticks: the
-// capture and the face go static, the ink's clip layer turns off.
+// unload once the spring settles at 0. settled open, nothing ticks: the face
+// goes static, the ink's clip layer turns off, and the grid capture, live,
+// re-renders only when the grid's scene changes (a static desktop: never).
+//
+// input: the rows wait until the card has arrived (goo.ts
+// contentInteractive) and sit in a clip the size of the live card rect, so
+// a partly open card never takes a tap outside its outline.
 //
 // place it as a sibling above the grid's item (not inside it), filling the
 // window's content.
@@ -46,7 +51,15 @@
 // @prop metrics - read-only: the card's open radii as Frame metrics, the
 //   `outer` for rows inside the content, or null
 // @fn snapClosed() - drop the layer now, no collapse (the panel hid)
-// @signal dismissed - tap outside the card, Esc or back: the caller closes
+// @prop wanted - the caller's requested key ("" none), for routing taps
+// @prop sourceKey - the lifted key: a tap on a collapsing card over its own
+//   slot asks for it again (reverse)
+// @prop disclosures - [{ key, item }]: every disclosure a tap outside the card
+//   may land on, the source's own included; a tap there goes through
+//   `requested` like a tap on the disclosure itself (goo.ts catcherTap)
+// @signal requested(key) - a tap on an exposed disclosure, or "" for a tap
+//   elsewhere: the caller sets its wanted key to it (queue, reverse, close)
+// @signal dismissed - Esc or back: the caller closes
 // @signal closed - settled back in the slot; the caller may drop the source
 
 import QtQuick
@@ -68,6 +81,9 @@ Item {
     property real preferredWidth: 0
     property Component content: null
     property Item backdrop: null
+    property string wanted: ""
+    property string sourceKey: ""
+    property var disclosures: []
 
     readonly property bool active: loader.active
     readonly property real progress: motion.progress
@@ -80,6 +96,20 @@ Item {
     }
 
     signal dismissed()
+    signal requested(string key)
+
+    // a tap on the catcher at (px, py), this item's coordinates.
+    function route(px: real, py: real, card: var): void {
+        const ds = []
+        for (let i = 0; i < root.disclosures.length; i++) {
+            const d = root.disclosures[i]
+            if (!d.item || !d.item.visible) continue
+            const r = d.item.mapToItem(root, 0, 0, d.item.width, d.item.height)
+            ds.push({ key: d.key, rect: { x: r.x, y: r.y, width: r.width, height: r.height } })
+        }
+        const next = Grid.catcherTap(px, py, ds, card, root.wanted)
+        if (next !== null) root.requested(next)
+    }
     signal closed()
 
     Primitives.GlassMotion {
@@ -121,20 +151,27 @@ Item {
             function local(r) { return Qt.vector4d(r.x - area.x, r.y - area.y, r.width, r.height) }
 
             // the tap-outside catcher; it and the grid's scroll lock hold
-            // through the collapse. the window's mask bounds it.
+            // through the collapse. the window's mask bounds it. a tap on an
+            // exposed disclosure requests it (queue, reverse); elsewhere it
+            // closes; hidden tiles' actions never see it.
             MouseArea {
                 anchors.fill: parent
-                onClicked: if (root.shown) root.dismissed()
+                onClicked: function(mouse) { root.route(mouse.x, mouse.y, xp.frame.card) }
             }
 
-            // levels 1-2 under the card, half-res, live only while the card
-            // moves: then it freezes with the grid it last saw.
+            // levels 1-2 under the card, half-res. live: it re-renders only
+            // when the grid's scene is dirty (the shared backdrop caps that at
+            // its own ≤30Hz capture; a static desktop: nothing), so tiles under
+            // a settled card keep up with what's behind them.
             ShaderEffectSource {
                 id: capture
                 visible: false
                 sourceItem: root.grid
                 hideSource: false
-                live: xp.moving
+                live: true
+                // a new crop or size must not remap the old texture.
+                onSourceRectChanged: scheduleUpdate()
+                onTextureSizeChanged: scheduleUpdate()
                 recursive: false
                 sourceRect: Qt.rect(xp.area.x, xp.area.y, xp.area.width, xp.area.height)
                 textureSize: Qt.size(Math.ceil(xp.area.width * xp.pixelRatio / 2), Math.ceil(xp.area.height * xp.pixelRatio / 2))
@@ -196,12 +233,20 @@ Item {
                 fragmentShader: Qt.resolvedUrl("../primitives/shaders/googlass.frag.qsb")
             }
 
-            // taps on the card's own empty space stay on the card.
+            // taps on the card's own empty space stay on the card (a
+            // collapsing card answers its source's disclosure: reverse).
             MouseArea {
                 x: xp.frame.card.x
                 y: xp.frame.card.y
                 width: xp.frame.card.width
                 height: xp.frame.card.height
+                onClicked: function(mouse) {
+                    const s = root.source
+                    const px = mouse.x + x, py = mouse.y + y
+                    if (!root.shown && root.sourceKey !== "" && s !== null
+                        && px >= s.x && px < s.x + s.width && py >= s.y && py < s.y + s.height)
+                        root.requested(root.sourceKey)
+                }
             }
 
             // the ink: each endpoint laid out once at its own rect, clipped to
@@ -238,20 +283,33 @@ Item {
                     transformOrigin: Item.Top
                 }
 
+                // input never reaches past the card's live outline: the goo
+                // shader masks pixels, not hits, so the content sits in a
+                // clip the size of the current card rect.
+                Item {
+                    id: inputClip
+                    x: xp.frame.card.x - xp.area.x
+                    y: xp.frame.card.y - xp.area.y
+                    width: xp.frame.card.width
+                    height: xp.frame.card.height
+                    clip: true
+
                 // the card's content, arriving, at the open rect.
                 FocusScope {
                     id: open
-                    x: xp.target.x - xp.area.x
-                    y: xp.target.y - xp.area.y + xp.fade.to.y
+                    x: xp.target.x - xp.frame.card.x
+                    y: xp.target.y - xp.frame.card.y + xp.fade.to.y
                     width: xp.target.width
                     height: xp.target.height
                     opacity: xp.fade.to.opacity
                     scale: xp.fade.to.scale
                     transformOrigin: Item.Top
                     focus: true
-                    // opacity doesn't stop input: while collapsing (or not yet
-                    // fully in), the rows can't be tapped.
-                    enabled: root.shown && xp.fade.to.opacity >= 0.999
+                    // opacity doesn't stop input: until the card has arrived
+                    // (within a px of the open rect) and faded in, and while
+                    // collapsing, the rows can't be tapped (goo.ts
+                    // contentInteractive).
+                    enabled: Grid.contentInteractive(root.shown, xp.frame.card, xp.target, xp.fade.to.opacity)
 
                     Keys.onPressed: function(event) {
                         if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back) {
@@ -276,6 +334,7 @@ Item {
                             sourceComponent: root.content
                         }
                     }
+                }
                 }
             }
 

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { gooField, gooFrame, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
+import { catcherTap, contentInteractive, gooInputSlack, gooField, gooFrame, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
 import { springSettled, springStep } from "../primitives/knob.ts";
 import { renderLogic } from "./build.ts";
 import { rect } from "./grid.ts";
@@ -113,6 +113,57 @@ test("queue: another key waits for the current card to close; the same key rever
   assert.equal(expansionShown(false, "battery", "battery"), false);
   // closed with nothing wanted: nothing lifted.
   assert.equal(liftOnClosed(""), "");
+});
+
+test("rows take input only once the card has arrived and faded in", () => {
+  const open = target;
+  assert.equal(contentInteractive(true, open, open, 1), true);
+  // within the slack on every edge: arrived.
+  const near = { x: open.x + gooInputSlack, y: open.y - gooInputSlack, width: open.width, height: open.height + gooInputSlack };
+  assert.equal(contentInteractive(true, near, open, 1), true);
+  // the review's repro: mid-open, the card still short of the sixth row.
+  const short = { ...open, height: open.height - 28.5 };
+  assert.equal(contentInteractive(true, short, open, 1), false);
+  // overshooting past the target counts as not arrived either.
+  assert.equal(contentInteractive(true, { ...open, width: open.width + 3 }, open, 1), false);
+  // arrived but still fading in, or collapsing: inert.
+  assert.equal(contentInteractive(true, open, open, 0.98), false);
+  assert.equal(contentInteractive(false, open, open, 1), false);
+  // along a real open: never interactive before the spring settles within the slack.
+  let s = { x: 0, v: 0 };
+  let seen = false;
+  for (let i = 0; i < 240; i++) {
+    s = springStep(s, 1, gooSpring.omega, gooSpring.zeta, 1 / 60);
+    const f = gooFrame(source, target, 44, 32, s.x);
+    const ok = contentInteractive(true, f.card, target, 1);
+    if (ok) {
+      seen = true;
+      assert.ok(Math.abs(f.card.y + f.card.height - target.y - target.height) <= gooInputSlack, `frame ${i}`);
+    }
+  }
+  assert.ok(seen);
+});
+
+test("catcher taps: disclosures route through the request, elsewhere dismisses", () => {
+  const out = { key: "output", rect: { x: 0, y: 0, width: 100, height: 50 } };
+  const bat = { key: "battery", rect: { x: 0, y: 60, width: 100, height: 50 } };
+  const ds = [out, bat];
+  const card = { x: 120, y: 0, width: 100, height: 200 };
+  // output open, battery's pill tapped: queue battery (output collapses first).
+  assert.equal(catcherTap(10, 70, ds, card, "output"), "battery");
+  // the open source tapped: collapse.
+  assert.equal(catcherTap(10, 10, ds, card, "output"), "");
+  // collapsing (wanted ""), the source tapped: reverse.
+  assert.equal(catcherTap(10, 10, ds, card, ""), "output");
+  // queued battery, output still collapsing, output tapped: it reverses.
+  assert.equal(catcherTap(10, 10, ds, card, "battery"), "output");
+  // a disclosure under the card is hidden: inert.
+  assert.equal(catcherTap(130, 10, [{ key: "battery", rect: card }], card, "output"), null);
+  // elsewhere: dismiss while something is wanted, ignore once nothing is.
+  assert.equal(catcherTap(500, 500, ds, card, "output"), "");
+  assert.equal(catcherTap(500, 500, ds, card, ""), null);
+  // no card (unloaded): still routes.
+  assert.equal(catcherTap(10, 70, ds, null, ""), "battery");
 });
 
 test("the bundle exposes goo.ts to qml and matches it", () => {

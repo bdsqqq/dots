@@ -506,6 +506,17 @@ PanelWindow {
             : controlCenter.lifted === "output" ? outputList
             : controlCenter.lifted === "battery" ? batteryList : null
         onDismissed: controlCenter.expanded = ""
+        // a tap outside the card: on another exposed disclosure it queues
+        // that one, on the source's own it toggles (collapsing: reverses);
+        // anywhere else it closes (goo.ts catcherTap).
+        wanted: controlCenter.expanded
+        sourceKey: controlCenter.lifted
+        disclosures: [
+            { key: "connectivity", item: connectivityDetail.disabled ? null : connectivityDetail },
+            { key: "output", item: outputDetail },
+            { key: "battery", item: battery }
+        ]
+        onRequested: function(key) { controlCenter.expanded = key }
         onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
     }
 
