@@ -1,10 +1,10 @@
 // ControlCenter.qml
 // the control center: five cards down the right edge, drawn as one liquid
 // glass body over a snapshot of the output taken as the window maps
-// (primitives/GlassBackdrop.qml). the cards pinch together across their 8px
-// gaps (smooth-min, primitives/glass.ts); expanding an accordion or scrolling
-// moves the glass, never the captured pixels. see docs/DESIGN.md, "liquid
-// glass rollout".
+// (primitives/GlassBackdrop.qml). the cards stay separate, clear lenses: merge
+// 0 is a plain minimum, so each 8px gap stays open (shadow, no face or rim;
+// primitives/glass.ts). expanding an accordion or scrolling moves the glass,
+// never the captured pixels. see docs/MATERIAL.md, "proposed assignments".
 //
 // each module owns its card (`frame`, a grouped glass Frame) and draws its
 // content in the card's ink; this window paints all five outlines once,
@@ -122,8 +122,9 @@ PanelWindow {
             width: parent.width + spec.spill * 2
             height: controlCenter.glassBottom - controlCenter.glassTop + spec.spill * 2
             spec: Design.Theme.t.liquidGlass
-            // still one merged body until its cards separate (docs/MATERIAL.md).
-            merge: spec.merge
+            // five separate clear cards: never join parallel card edges
+            // (docs/MATERIAL.md). merge stays at its default, 0.
+            tint: "clear"
             backdrop: snapshot.texture
             shapes: controlCenter.glassShapes
         }
@@ -156,11 +157,15 @@ PanelWindow {
 
                 NetworkModule {
                     id: network
+                    frame.tint: "clear"
+                    frame.backdrop: snapshot.texture
                     Layout.fillWidth: true
                 }
 
                 BluetoothModule {
                     id: bluetooth
+                    frame.tint: "clear"
+                    frame.backdrop: snapshot.texture
                     Layout.fillWidth: true
                 }
 
@@ -169,6 +174,8 @@ PanelWindow {
                     Layout.fillWidth: true
                     material: "glass"
                     grouped: true
+                    tint: "clear"
+                    backdrop: snapshot.texture
 
                     ColumnLayout {
                         id: volumeContent
@@ -255,11 +262,15 @@ PanelWindow {
 
                 BrightnessModule {
                     id: brightness
+                    frame.tint: "clear"
+                    frame.backdrop: snapshot.texture
                     Layout.fillWidth: true
                 }
 
                 BatteryModule {
                     id: battery
+                    frame.tint: "clear"
+                    frame.backdrop: snapshot.texture
                     Layout.fillWidth: true
                 }
             }
