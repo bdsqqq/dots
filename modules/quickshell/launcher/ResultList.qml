@@ -37,6 +37,9 @@ ListView {
     flickableDirection: Flickable.VerticalFlick
     keyNavigationEnabled: false
     highlightMoveDuration: 0
+    // the host scrolls the selection into view (Launcher.qml, edge.reveal),
+    // keeping it clear of the blurred band under the search row.
+    highlightFollowsCurrentItem: false
 
     delegate: Item {
         id: item
