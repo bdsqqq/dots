@@ -1,14 +1,18 @@
 // ControlCenter.qml
-// the control center: five cards down the right edge, drawn as one liquid
-// glass body over a snapshot of the output taken as the window maps
-// (primitives/GlassBackdrop.qml). the cards stay separate, clear lenses: merge
-// 0 is a plain minimum, so each 8px gap stays open (shadow, no face or rim;
-// primitives/glass.ts). expanding an accordion or scrolling moves the glass,
-// never the captured pixels. see docs/MATERIAL.md, "proposed assignments".
+// the control center: a right-aligned grid of five clear glass tiles over a
+// snapshot of the output taken as the window maps (primitives/GlassBackdrop.qml).
+// four 88px columns, 12px gaps, 16px padding (420); a 2×2 connectivity tile
+// (wi-fi and bluetooth radios, status), two 2×1 pills (output, battery), then
+// 4×1 display and sound slider cards. narrow screens get two columns, every
+// tile spanning both (controlcenter/grid.ts). see docs/MATERIAL.md,
+// "control center · 1280×800 landscape".
 //
-// each module owns its card (`frame`, a grouped glass Frame) and draws its
-// content in the card's ink; this window paints all five outlines once,
-// behind the scrolling column, and takes taps only over the cards.
+// the tiles stay separate lenses: merge 0 is a plain minimum, so each 12px gap
+// stays open (shadow, no face or rim; primitives/glass.ts), and no slab joins
+// them. one painter draws all five outlines behind the scrolling grid; the
+// window takes taps only over the tiles. inline detail (accordions) grows a
+// tile down and pushes the tiles below; slice E replaces it with expansion
+// and pickers.
 //
 // @prop isOpen - controlled by the shell
 
@@ -19,6 +23,7 @@ import QtQuick
 import QtQuick.Layouts
 
 import "controls" as Controls
+import "controlcenter/GridLogic.js" as Grid
 import "design" as Design
 import "primitives" as Primitives
 
@@ -30,12 +35,21 @@ PanelWindow {
     required screen
     property bool isOpen: false
     property bool soundOutputExpanded: false
+    property bool connectivityExpanded: false
 
-    readonly property int panelPadding: Design.Theme.t.space4
     readonly property int panelTopGap: Design.Theme.t.space2
-    readonly property int oneColumnMinWidth: 320
-    readonly property int twoColumnMinWidth: 560
-    readonly property bool canUseTwoColumns: screen.width >= twoColumnMinWidth + panelPadding * 2
+    readonly property int tileInset: Design.Theme.t.space4
+    // content heights in; rects out. a tile rests at its span and grows with
+    // its inline detail.
+    readonly property var grid: Grid.layoutGrid({
+        width: width,
+        top: panelTopGap,
+        connectivity: connectivityContent.implicitHeight,
+        output: outputContent.implicitHeight,
+        battery: battery.implicitHeight,
+        display: 0,
+        sound: 0
+    })
 
     anchors {
         top: true
@@ -43,13 +57,7 @@ PanelWindow {
         right: true
     }
 
-    implicitWidth: Math.min(
-        screen.width,
-        Math.max(
-            contentColumn.implicitWidth + panelPadding * 2,
-            (canUseTwoColumns ? twoColumnMinWidth : oneColumnMinWidth) + panelPadding * 2
-        )
-    )
+    implicitWidth: Grid.panelWidth(screen.width)
 
     visible: isOpen
     color: "transparent"
@@ -84,33 +92,47 @@ PanelWindow {
         outputOrigin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.screen.height - controlCenter.height)
     }
 
-    // the five cards top to bottom: each one's box in the column and the frame
-    // whose resolved radii it wears (a module's card fills the module).
-    readonly property var cards: [
-        { box: network, frame: network.frame },
-        { box: bluetooth, frame: bluetooth.frame },
-        { box: volumeCard, frame: volumeCard },
-        { box: brightness, frame: brightness.frame },
-        { box: battery, frame: battery.frame }
+    // the five tiles: each one's rect in the grid and the frame whose
+    // resolved radii it wears.
+    readonly property var tiles: [
+        { rect: grid.connectivity, frame: connectivityCard },
+        { rect: grid.output, frame: outputCard },
+        { rect: grid.battery, frame: battery.frame },
+        { rect: grid.display, frame: brightness.frame },
+        { rect: grid.sound, frame: soundCard }
     ]
-    // the cards' span in the viewport: scrolling and expansion move it (and
+    // the grid's span in the viewport: scrolling and expansion move it (and
     // the glass with it) over the frozen snapshot; the pixels stay put.
-    readonly property real glassTop: contentColumn.y - flickable.contentY
-    readonly property real glassBottom: glassTop + contentColumn.height
-    // relative to glassTop, the glass item's own origin minus spill.
-    readonly property var glassShapes: cards.map(card => ({
-        x: card.box.x,
-        y: card.box.y,
-        width: card.box.width,
-        height: card.box.height,
-        metrics: card.frame.metrics
+    readonly property real glassTop: grid.connectivity.y - flickable.contentY
+    readonly property real glassBottom: glassTop + grid.height - Grid.padding - grid.connectivity.y
+    // relative to glassTop and the window's left edge.
+    readonly property var glassShapes: tiles.map(tile => ({
+        x: tile.rect.x,
+        y: tile.rect.y - grid.connectivity.y,
+        width: tile.rect.width,
+        height: tile.rect.height,
+        metrics: tile.frame.metrics
     }))
+
+    // the content inside a tile: side insets, then the tile's own rows.
+    component Tile: Primitives.Frame {
+        required property var rect
+        x: rect.x
+        y: rect.y
+        width: rect.width
+        height: rect.height
+        material: "glass"
+        grouped: true
+        tint: "clear"
+        backdrop: snapshot.texture
+        padding: 0
+        // no Behavior: the glass shapes read the same rects, and inline detail
+        // already animates the content height that drives them.
+    }
 
     Item {
         id: stack
         anchors.fill: parent
-        anchors.leftMargin: controlCenter.panelPadding
-        anchors.rightMargin: controlCenter.panelPadding
         // hidden, not invisible, while the snapshot is taken.
         opacity: snapshot.revealed ? 1 : 0
 
@@ -122,18 +144,21 @@ PanelWindow {
             width: parent.width + spec.spill * 2
             height: controlCenter.glassBottom - controlCenter.glassTop + spec.spill * 2
             spec: Design.Theme.t.liquidGlass
-            // five separate clear cards: never join parallel card edges
-            // (docs/MATERIAL.md). merge stays at its default, 0.
+            // five separate clear tiles: never join them (docs/MATERIAL.md).
+            // merge stays at its default, 0.
             tint: "clear"
             backdrop: snapshot.texture
             shapes: controlCenter.glassShapes
         }
 
-        // the cards' extent within the viewport: the input region.
+        // the tiles' extent within the viewport: the input region. the gaps
+        // between tiles take taps too (a missed tap shouldn't reach the app
+        // under the panel); outside the grid falls through.
         Item {
             id: cardsHit
+            x: Grid.padding
             y: Math.max(0, controlCenter.glassTop)
-            width: parent.width
+            width: parent.width - Grid.padding * 2
             height: Math.max(0, Math.min(parent.height, controlCenter.glassBottom) - y)
         }
 
@@ -141,139 +166,295 @@ PanelWindow {
             id: flickable
             anchors.fill: parent
             contentWidth: width
-            contentHeight: contentColumn.implicitHeight + controlCenter.panelTopGap + Design.Theme.t.space4
+            contentHeight: controlCenter.grid.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
 
-            // ia pass (macos-inspired, not visual mimic):
-            // - connectivity cards: wifi + bluetooth
-            // - media/display cards: sound + brightness
-            // - status/performance card: battery + tdp/gpu detail
-            ColumnLayout {
-                id: contentColumn
-                y: controlCenter.panelTopGap
-                width: flickable.width
-                spacing: Design.Theme.t.space2
+            // ── connectivity · 2×2: two round radios, then status + disclosure
+            Tile {
+                id: connectivityCard
+                rect: controlCenter.grid.connectivity
+                radius: 32
 
-                NetworkModule {
-                    id: network
-                    frame.tint: "clear"
-                    frame.backdrop: snapshot.texture
-                    Layout.fillWidth: true
-                }
+                ColumnLayout {
+                    id: connectivityContent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: controlCenter.tileInset
+                    anchors.rightMargin: controlCenter.tileInset
+                    spacing: 0
 
-                BluetoothModule {
-                    id: bluetooth
-                    frame.tint: "clear"
-                    frame.backdrop: snapshot.texture
-                    Layout.fillWidth: true
-                }
+                    // two 1×1 cells: the radios centred in each half.
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 100
+                        spacing: 0
 
-                Primitives.Frame {
-                    id: volumeCard
-                    Layout.fillWidth: true
-                    material: "glass"
-                    grouped: true
-                    tint: "clear"
-                    backdrop: snapshot.texture
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Controls.RoundToggle {
+                                anchors.centerIn: parent
+                                ink: connectivityCard.ink
+                                label: "wi-fi"
+                                symbol: "wifi"
+                                offSymbol: "wifi.slash"
+                                checked: network.wifiEnabled
+                                pending: network.wifiTogglePending
+                                onToggled: function(next) { network.setWifi(next) }
+                            }
+                        }
 
-                    ColumnLayout {
-                        id: volumeContent
-                        anchors.fill: parent
-                        spacing: Design.Theme.t.space1
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Controls.RoundToggle {
+                                anchors.centerIn: parent
+                                ink: connectivityCard.ink
+                                label: "bluetooth"
+                                symbol: "bluetooth"
+                                offSymbol: "bluetooth.slash"
+                                checked: bluetooth.bluetoothOn
+                                pending: bluetooth.togglePending
+                                onToggled: bluetooth.togglePower()
+                            }
+                        }
+                    }
 
-                        Controls.CardHeader {
-                            id: soundHeader
-                            ink: volumeCard.ink
-                            readonly property real level: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
-                            symbol: Pipewire.defaultAudioSink?.audio.muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
-                            symbolValue: level
-                            title: "sound"
-                            detail: Pipewire.defaultAudioSink?.audio.muted ? "muted" : ""
+                    // status + disclosure: the tile's lower half. tapping it
+                    // opens both lists inline (slice E grows the tile instead).
+                    Controls.Accordion {
+                        id: connectivityDetail
+                        Layout.fillWidth: true
+                        ink: connectivityCard.ink
+                        outer: Object.assign({}, connectivityCard.metrics, { padding: controlCenter.tileInset })
+                        stacked: true
+                        rowHeight: 76
+                        title: !network.wifiEnabled ? "wi-fi off"
+                            : network.wifiTogglePending ? "wi-fi…"
+                            : network.currentSSID !== "disconnected" ? network.currentSSID : "not connected"
+                        detail: !bluetooth.bluetoothOn ? "bluetooth off"
+                            : bluetooth.togglePending ? "bluetooth…"
+                            : bluetooth.connectedName.length > 0 ? bluetooth.connectedName
+                            : bluetooth.scanning ? "scanning" : "bluetooth on"
+                        // nothing to list with both radios off.
+                        disabled: !network.wifiEnabled && !bluetooth.bluetoothOn
+                        expanded: controlCenter.connectivityExpanded && !disabled
+                        onToggled: function(next) { controlCenter.connectivityExpanded = next }
+
+                        Primitives.T {
+                            ink: connectivityCard.ink
+                            text: "networks"
+                            size: "footnote"
+                            tone: "muted"
+                            visible: network.wifiEnabled
+                            Layout.preferredHeight: 28
+                            verticalAlignment: Text.AlignBottom
+                        }
+
+                        // at most six networks: the strongest, already sorted.
+                        Repeater {
+                            model: network.wifiEnabled ? network.networkList.slice(0, 6) : []
+
+                            Controls.MenuItem {
+                                ink: connectivityCard.ink
+                                outer: connectivityDetail.outer
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: 44
+                                label: network.connectingTo === modelData.ssid ? "connecting…" : modelData.ssid
+                                // wifi's bars light up with the signal, like the macOS menu.
+                                symbol: "wifi"
+                                symbolValue: modelData.signal / 100
+                                checked: network.currentSSID === modelData.ssid
+                                onSelected: network.connectTo(modelData.ssid)
+                            }
+                        }
+
+                        Primitives.T {
+                            ink: connectivityCard.ink
+                            visible: network.wifiEnabled && network.networkList.length === 0
+                            text: "searching…"
+                            tone: "muted"
+                            size: "footnote"
+                            Layout.preferredHeight: 44
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        RowLayout {
+                            visible: bluetooth.bluetoothOn
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 44
 
                             Primitives.T {
-                                ink: volumeCard.ink
-                                text: Math.round(soundHeader.level * 100) + "%"
-                                numeric: true
+                                ink: connectivityCard.ink
+                                text: "devices"
                                 size: "footnote"
                                 tone: "muted"
-                            }
-
-                            Controls.Switch {
-                                ink: volumeCard.ink
-                                checked: !(Pipewire.defaultAudioSink?.audio.muted ?? true)
-                                disabled: Pipewire.defaultAudioSink?.audio === null
-                                onToggled: function(next) {
-                                    if (Pipewire.defaultAudioSink?.audio) {
-                                        Pipewire.defaultAudioSink.audio.muted = !next;
-                                    }
-                                }
-                            }
-                        }
-
-                        Controls.Slider {
-                            ink: volumeCard.ink
-                            Layout.fillWidth: true
-                            value: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
-                            enabled: Pipewire.defaultAudioSink?.audio !== null
-                            onChangeEnd: function(val) {
-                                if (Pipewire.defaultAudioSink?.audio) {
-                                    Pipewire.defaultAudioSink.audio.volume = val;
-                                }
-                            }
-                        }
-
-                        Controls.Accordion {
-                            ink: volumeCard.ink
-                            outer: volumeCard.metrics
-                            Layout.fillWidth: true
-                            title: "output"
-                            detail: Pipewire.defaultAudioSink?.nickname || Pipewire.defaultAudioSink?.description || Pipewire.defaultAudioSink?.name || "unknown"
-                            expanded: controlCenter.soundOutputExpanded
-                            onToggled: function(next) { controlCenter.soundOutputExpanded = next }
-
-                            ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 0
+                            }
 
-                                Repeater {
-                                    model: Pipewire.nodes
+                            Controls.Button {
+                                ink: connectivityCard.ink
+                                size: "sm"
+                                variant: "ghost"
+                                active: bluetooth.scanning
+                                text: bluetooth.scanning ? "stop" : "scan"
+                                Layout.preferredHeight: 44
+                                onClicked: bluetooth.toggleScan()
+                            }
+                        }
 
-                                    Controls.MenuItem {
-                                        id: sinkItem
-                                        ink: volumeCard.ink
-                                        outer: volumeCard.metrics
-                                        required property PwNode modelData
-                                        visible: modelData.isSink && modelData.audio && !modelData.isStream
-                                        Layout.fillWidth: true
-                                        implicitHeight: visible ? Design.Theme.t.rowHeight : 0
-                                        label: modelData.nickname || modelData.description || modelData.name || "unknown"
-                                        checked: modelData === Pipewire.defaultAudioSink
+                        Repeater {
+                            model: bluetooth.bluetoothOn ? bluetooth.devices : null
 
-                                        onSelected: {
-                                            Pipewire.preferredDefaultAudioSink = modelData;
-                                        }
-                                    }
-                                }
+                            Controls.MenuItem {
+                                ink: connectivityCard.ink
+                                outer: connectivityDetail.outer
+                                required property var model
+                                Layout.fillWidth: true
+                                implicitHeight: 44
+                                label: model.name
+                                detail: bluetooth.connectedDevice === model.mac ? "connected" : "paired"
+                                checked: bluetooth.connectedDevice === model.mac
+                                onSelected: bluetooth.toggleDevice(model.mac)
                             }
                         }
                     }
                 }
+            }
 
-                BrightnessModule {
-                    id: brightness
-                    frame.tint: "clear"
-                    frame.backdrop: snapshot.texture
-                    Layout.fillWidth: true
+            // ── output · 2×1 pill: current sink; opens the sink list inline
+            Tile {
+                id: outputCard
+                rect: controlCenter.grid.output
+                radius: controlCenter.soundOutputExpanded ? 32 : 44
+
+                ColumnLayout {
+                    id: outputContent
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: controlCenter.tileInset
+                    anchors.rightMargin: controlCenter.tileInset
+                    spacing: 0
+
+                    Controls.Accordion {
+                        id: outputDetail
+                        Layout.fillWidth: true
+                        ink: outputCard.ink
+                        outer: Object.assign({}, outputCard.metrics, { padding: controlCenter.tileInset })
+                        stacked: true
+                        rowHeight: 88
+                        symbol: "airplay.audio"
+                        title: "output"
+                        detail: Pipewire.defaultAudioSink?.nickname || Pipewire.defaultAudioSink?.description || Pipewire.defaultAudioSink?.name || "none"
+                        expanded: controlCenter.soundOutputExpanded
+                        onToggled: function(next) { controlCenter.soundOutputExpanded = next }
+
+                        Repeater {
+                            model: Pipewire.nodes
+
+                            Controls.MenuItem {
+                                ink: outputCard.ink
+                                outer: outputDetail.outer
+                                required property PwNode modelData
+                                visible: modelData.isSink && modelData.audio && !modelData.isStream
+                                Layout.fillWidth: true
+                                implicitHeight: visible ? 44 : 0
+                                label: modelData.nickname || modelData.description || modelData.name || "unknown"
+                                checked: modelData === Pipewire.defaultAudioSink
+                                onSelected: Pipewire.preferredDefaultAudioSink = modelData
+                            }
+                        }
+                    }
                 }
+            }
 
-                BatteryModule {
-                    id: battery
-                    frame.tint: "clear"
-                    frame.backdrop: snapshot.texture
-                    Layout.fillWidth: true
+            // ── battery · 2×1 pill: % and power mode; opens the modes inline
+            BatteryModule {
+                id: battery
+                x: controlCenter.grid.battery.x
+                y: controlCenter.grid.battery.y
+                width: controlCenter.grid.battery.width
+                height: controlCenter.grid.battery.height
+                frame.tint: "clear"
+                frame.backdrop: snapshot.texture
+            }
+
+            // ── display · 4×1 slider card
+            BrightnessModule {
+                id: brightness
+                x: controlCenter.grid.display.x
+                y: controlCenter.grid.display.y
+                width: controlCenter.grid.display.width
+                height: controlCenter.grid.display.height
+                frame.tint: "clear"
+                frame.backdrop: snapshot.texture
+            }
+
+            // ── sound · 4×1 slider card: % and on/off switch in a 44px
+            // header, a 44px track below.
+            Tile {
+                id: soundCard
+                rect: controlCenter.grid.sound
+                // a rounded card like display's, not a pill (refs/12).
+                radius: 28
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: controlCenter.tileInset
+                    anchors.rightMargin: controlCenter.tileInset
+                    spacing: 0
+
+                    Controls.CardHeader {
+                        id: soundHeader
+                        ink: soundCard.ink
+                        rowHeight: 44
+                        readonly property real level: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
+                        readonly property bool muted: Pipewire.defaultAudioSink?.audio.muted ?? false
+                        symbol: muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
+                        symbolValue: level
+                        title: "sound"
+                        detail: muted ? "muted" : ""
+
+                        Primitives.T {
+                            ink: soundCard.ink
+                            text: Math.round(soundHeader.level * 100) + "%"
+                            numeric: true
+                            size: "footnote"
+                            tone: "muted"
+                        }
+
+                        Controls.Switch {
+                            ink: soundCard.ink
+                            checked: !(Pipewire.defaultAudioSink?.audio.muted ?? true)
+                            disabled: !Pipewire.defaultAudioSink?.audio
+                            onToggled: function(next) {
+                                if (Pipewire.defaultAudioSink?.audio) {
+                                    Pipewire.defaultAudioSink.audio.muted = !next;
+                                }
+                            }
+                        }
+                    }
+
+                    Controls.Slider {
+                        ink: soundCard.ink
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 44
+                        value: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
+                        enabled: !!Pipewire.defaultAudioSink?.audio
+                        onChangeEnd: function(val) {
+                            if (Pipewire.defaultAudioSink?.audio) {
+                                Pipewire.defaultAudioSink.audio.volume = val;
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+
+    // state and actions only: the connectivity tile draws them.
+    NetworkModule { id: network }
+    BluetoothModule { id: bluetooth }
 }

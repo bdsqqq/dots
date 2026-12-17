@@ -7,6 +7,7 @@
 // @prop symbolValue - variable value for the symbol (volume bars), -1 for none
 // @prop title - headline text ("wi-fi")
 // @prop detail - footnote after the title, muted ("Bike", "charging")
+// @prop rowHeight - the row's height; 44 where it's a touch target
 // @prop ink - colours for symbol and labels (the card's Frame.ink); trailing
 //   children take it from the caller
 // default children go on the trailing end
@@ -27,9 +28,10 @@ RowLayout {
     property string title: ""
     property string detail: ""
     property var ink: Design.Theme.t.ink
+    property int rowHeight: Design.Theme.t.rowHeight
 
     Layout.fillWidth: true
-    Layout.preferredHeight: Design.Theme.t.rowHeight
+    Layout.preferredHeight: rowHeight
     spacing: Design.Theme.t.space2
 
     Symbols.Symbol {

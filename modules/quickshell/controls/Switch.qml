@@ -42,6 +42,7 @@ Item {
     // the knob layer's room past the track: the swollen knob + its shadow.
     readonly property int lensMargin: 12
     readonly property int minHitWidth: 44
+    readonly property int minHitHeight: 44
 
     // position: 0 off .. 1 on, a spring (or the finger while dragging).
     property real position: checked ? 1 : 0
@@ -187,12 +188,14 @@ Item {
 
     MouseArea {
         anchors.fill: parent
-        // 44 wide without changing the switch's layout size: an unlabelled
-        // 34px switch reaches 5px past each side. not taller than its row:
-        // the slider and accordion rows sit 4–8px above and below, and a
-        // taller target would take their taps.
+        // 44×44 without changing the switch's layout size: an unlabelled
+        // 34×32 switch reaches 5px past each side and 6px above and below.
+        // that fills a 44px header row exactly (the control center's slider
+        // cards), so it never takes taps from the track beneath.
         anchors.leftMargin: -Math.max(0, (root.minHitWidth - root.width) / 2)
         anchors.rightMargin: anchors.leftMargin
+        anchors.topMargin: -Math.max(0, (root.minHitHeight - root.height) / 2)
+        anchors.bottomMargin: anchors.topMargin
         enabled: !root.disabled
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
