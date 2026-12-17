@@ -5,10 +5,25 @@
 # the deps into the wrapper.
 #
 # contract: if a QML file calls a binary via Process, add it here.
+#
+# quickshell-screencopy-output.patch applies everywhere; hosts can add more
+# through inputs.quickshellPatches (modules/headless-desktop does).
 inputs: final: prev: {
   quickshellWrapped = let
-    quickshellPkg =
+    upstream =
       inputs.quickshell.packages.${final.stdenv.hostPlatform.system}.default;
+    unwrapped = upstream.unwrapped.overrideAttrs (old: {
+      patches = (old.patches or [ ])
+        ++ [ ./quickshell-screencopy-output.patch ]
+        ++ (inputs.quickshellPatches or [ ]);
+    });
+    # the upstream wrapper copies its unwrapped build; point it at ours.
+    quickshellPkg = upstream.overrideAttrs {
+      installPhase = ''
+        mkdir -p $out
+        cp -r ${unwrapped}/* $out
+      '';
+    };
     runtimeDeps = with final; [
       bluez # bluetoothctl (BluetoothModule.qml)
       networkmanager # nmcli (NetworkModule.qml)
