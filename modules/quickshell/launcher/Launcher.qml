@@ -8,11 +8,15 @@
 // (../primitives/GlassBackdrop.qml): two lobes, header and results, drawn as
 // one body that pinches where they meet. it floats, touching no screen edge,
 // so it has no black to bleed in (../docs/MATERIAL.md, "bezel bleed"): both
-// lobes are the shared `clear` tint (../docs/refs/3-home-clear.jpg). the field
-// and back button are flat light fills on it, never a second glass: apple
-// avoids glass on glass (wwdc25 219). until the snapshot lands the panel
-// is transparent and takes no taps, but it already has keyboard focus, so
-// typing and escape work from the first frame; only activation waits.
+// lobes are the shared `clear` tint (../docs/refs/3-home-clear.jpg), with the
+// launcher's stronger veil (launcherGlass): it's tall and floats over busy
+// windows. every label, symbol and highlight takes the panel's vibrant ink
+// (Frame.ink, launcherInk / launcherInkDark), flipped light or dark by what's
+// under the whole face. the field and back button are flat light fills on
+// it, never a second glass: apple avoids glass on glass (wwdc25 219). until
+// the snapshot lands and the ink is picked, the panel is transparent and takes
+// no taps, but it already has keyboard focus, so typing and escape work from
+// the first frame; only activation waits.
 //
 // all ranking and "what does this row do" lives in results.ts/commands.ts
 // (compiled to LauncherLogic.js); this file only supplies live data (apps,
@@ -111,7 +115,7 @@ PanelWindow {
 
     function activate(row): void {
         // nothing runs from a panel the user can't see yet.
-        if (!snapshot.revealed) return
+        if (!stack.shown) return
         const action = row.action
         if (action.kind === "enter") {
             trail = trail.concat([{ scope: action.scope, title: action.title }])
@@ -222,7 +226,7 @@ PanelWindow {
 
     // no taps until the glass shows: an invisible panel mustn't eat them.
     mask: Region {
-        item: snapshot.revealed ? everything : nothing
+        item: stack.shown ? everything : nothing
     }
 
     Item {
@@ -266,9 +270,10 @@ PanelWindow {
         y: Math.round((root.screen.height - maxHeight) / 2)
         width: Math.min(root.screen.width - Design.Theme.t.space8 * 2, 460)
         height: Math.min(maxHeight, chromeHeight + Math.max(emptyHeight, list.contentHeight))
-        // hidden, not invisible, while the snapshot is taken: the search field
-        // keeps focus and takes keys.
-        opacity: snapshot.revealed ? 1 : 0
+        // hidden, not invisible, while the snapshot is taken and the ink
+        // picked: the search field keeps focus and takes keys.
+        readonly property bool shown: snapshot.revealed && panel.inkReady
+        opacity: shown ? 1 : 0
 
         // swallow taps on the panel so they don't reach the close backdrop.
         MouseArea { anchors.fill: parent }
@@ -276,11 +281,11 @@ PanelWindow {
         Primitives.LiquidGlass {
             anchors.fill: parent
             anchors.margins: -spec.spill
-            spec: Design.Theme.t.liquidGlass
+            spec: panel.spec
             merge: spec.merge
             backdrop: snapshot.texture
-            // clear resolves against spec, so it follows the token's clear veil.
-            tint: "clear"
+            // clear resolves against spec, so it takes launcherGlass's veil.
+            tint: panel.tint
             shapes: [
                 { x: 0, y: 0, width: stack.width, height: stack.seam, metrics: panel.metrics },
                 { x: 0, y: stack.seam, width: stack.width, height: stack.height - stack.seam, metrics: panel.metrics }
@@ -292,17 +297,24 @@ PanelWindow {
             anchors.fill: parent
             role: "panel"
             material: "glass"
-            // the LiquidGlass above paints it, split into lobes.
+            // the LiquidGlass above paints it, split into lobes; this frame
+            // only samples the same backdrop, veil and tint for its ink.
             grouped: true
-            // header controls: lighter, more opaque fills over the clearing
-            // glass (refs/6's selected capsule), a white hairline, and a
-            // brighter ring when focused. flat, so no glass on glass.
+            backdrop: snapshot.texture
+            tint: "clear"
+            spec: Design.Theme.t.launcherGlass
+            lightInk: Design.Theme.t.launcherInk
+            darkInk: Design.Theme.t.launcherInkDark
+            // header controls: lighter fills over the glass (refs/6's selected
+            // capsule), a white hairline, and a ring in the ink's tone when
+            // focused. flat, so no glass on glass. the fill stays faint: more
+            // white washes out the placeholder under light ink.
             readonly property var lens: ({
-                fill: Qt.rgba(1, 1, 1, 0.12),
-                hover: Qt.rgba(1, 1, 1, 0.16),
-                pressed: Qt.rgba(1, 1, 1, 0.22),
+                fill: Qt.rgba(1, 1, 1, 0.08),
+                hover: Qt.rgba(1, 1, 1, 0.12),
+                pressed: Qt.rgba(1, 1, 1, 0.18),
                 line: Qt.rgba(1, 1, 1, 0.16),
-                ring: Qt.rgba(1, 1, 1, 0.55)
+                ring: inkTone === "dark" ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(1, 1, 1, 0.55)
             })
 
             Item {

@@ -23,6 +23,10 @@
 //   the glass refracts (GlassBackdrop's texture). null draws the black face.
 // @prop tint - glass only: "stained" (default) | "clear" | a fade; see
 //   LiquidGlass.qml
+// @prop spec - glass only: the liquidGlass tokens it's drawn and sampled
+//   with (default Theme.t.liquidGlass); a grouped frame passes its painter's
+// @prop lightInk, darkInk - glass only: the sets `ink` picks between
+//   (default glassInk, glassInkDark)
 // @prop grouped - glass only: skip this frame's own glass; a LiquidGlass
 //   behind a stack paints it merged with its neighbours (see LiquidGlass.qml)
 // @prop fill, stroke - solid and highlight: fill and border colours; default
@@ -72,6 +76,9 @@ Item {
     property Item backdrop: null
     property bool grouped: false
     property var tint: "stained"
+    property var spec: Design.Theme.t.liquidGlass
+    property var lightInk: Design.Theme.t.glassInk
+    property var darkInk: Design.Theme.t.glassInkDark
     property color fill: material === "highlight" ? Design.Theme.t.hover : Design.Theme.t.card
     property color stroke: Design.Theme.t.border
 
@@ -80,7 +87,7 @@ Item {
     readonly property string inkTone: vibrant && vibrantInk.item ? vibrantInk.item.tone : "light"
     readonly property bool inkReady: !vibrant || (vibrantInk.item !== null && vibrantInk.item.resolved)
     readonly property var ink: !glass ? Design.Theme.t.ink
-        : inkTone === "dark" ? Design.Theme.t.glassInkDark : Design.Theme.t.glassInk
+        : inkTone === "dark" ? root.darkInk : root.lightInk
     readonly property real inset: padding + border
     readonly property var metrics: Logic.resolveFrame({
         radius: radius,
@@ -120,13 +127,13 @@ Item {
     // so solid frames don't pay for a shader.
     Loader {
         anchors.fill: parent
-        anchors.margins: -Design.Theme.t.liquidGlass.spill
+        anchors.margins: -root.spec.spill
         active: root.glass && !root.grouped
         sourceComponent: LiquidGlass {
             metrics: root.metrics
             backdrop: root.backdrop
             tint: root.tint
-            spec: Design.Theme.t.liquidGlass
+            spec: root.spec
         }
     }
 
@@ -137,8 +144,8 @@ Item {
         sourceComponent: VibrantInk {
             target: root
             backdrop: root.backdrop
-            veil: Design.Theme.t.liquidGlass.clearVeil
-            lift: Design.Theme.t.liquidGlass.clearLift
+            veil: root.spec.clearVeil
+            lift: root.spec.clearLift
         }
     }
 

@@ -163,6 +163,11 @@ Item {
         spill: 18,           // paint past the outline: shadowRadius + shadowOffsetY
         merge: 24            // the launcher's smooth-min k: lobes closer than 12 join (primitives/glass.ts). LiquidGlass defaults to 0, no join
     })
+    // the launcher's glass: still clear, with a stronger veil. it floats up to
+    // 480px tall over whatever is open, so .22 leaves busy wallpaper under its
+    // subtitles; .45 is the least that holds titles ≥ 4.5:1 and subtitles
+    // ≥ 3:1 with launcherInk over the painted wallpaper (docs/MATERIAL.md).
+    readonly property var launcherGlass: Object.assign({}, liquidGlass, { clearVeil: 0.45 })
 
     // ink: the colours content draws with. controls take one as `ink` and
     // default to the mode's; glass frames pass glassInk to their content, so
@@ -217,6 +222,11 @@ Item {
         preview: "#9A9A9A",
         thumbRing: Qt.rgba(0, 0, 0, 0.24)
     })
+    // the launcher's vibrant ink: glassInk / glassInkDark pushed to the
+    // extremes, with muted text closer to fg, so subtitles and the placeholder
+    // read on its tall face (launcherGlass). Frame.lightInk / darkInk.
+    readonly property var launcherInk: Object.assign({}, glassInk, { fg: "#FFFFFF", muted: "#D6D6D6" })
+    readonly property var launcherInkDark: Object.assign({}, glassInkDark, { fg: "#000000", muted: "#262626" })
 
     // radius scale. Fluid's default shape is pill; rounded is available for denser surfaces.
     // nested shapes use radiusInner: a card's radius minus its padding, so

@@ -48,12 +48,14 @@ source pixels and mean RGB (0–255), not alpha. settings below are proposed fit
 | [screen corners](../ScreenCorners.qml:11) † | solid bezel cutouts, not glass; no rim |
 | [bar](../Bar.qml:22) † | top + flush ends → clear inward over wallpaper; rim only along the exposed bottom |
 | [notifications](../NotificationPopups.qml:162) † | top through the bar + flush right → fade down and left across one stack, including both arcs |
-| [launcher](../launcher/Launcher.qml:272) † | `none`: clear floating header and results, search above, one waist |
+| [launcher](../launcher/Launcher.qml:272) † | `none`: clear floating header and results, search above, one waist; `launcherGlass` veil .45 and `launcherInk` (see below) |
 | [control center](../ControlCenter.qml:87) † | `none`: five inset clear cards, one snapshot, open gaps; no edge strip |
 | [volume OSD](../overlays/OsdVolume.qml:19) | clear floating pill, not attached to a screen edge |
 | search, back, buttons, switch tracks † | flat lighter fills for launcher search and back; clear inset lenses elsewhere. preserve focus, pressed, checked and disabled cues |
 
 keep [glassInk](../design/Tokens.qml:187) for dark regions. clear glass uses vibrant ink, as Apple does: the faint veil dims the backdrop, and [VibrantInk](../primitives/VibrantInk.qml) samples an 8×8 grab of the backdrop under the frame once per placement and flips `Frame.ink` to `glassInkDark` when its veiled luminance passes the white/black contrast tie ([pickInkTone](../primitives/glass.ts)). the content stays hidden until the first reading (`Frame.inkReady`, at most 150ms), so it never fades through the wrong ink; a parent moving re-samples (`placementKey`). it averages the whole face, so a label over a small bright patch on a dark face keeps light ink; per-region ink would sample sub-rects of the same grab and hand each child its own tone, without changing `Frame.ink`'s callers. no keyline; check the weakest label on white. don't darken the bevel to fix text.
+
+the launcher is the exception to .22: up to 480px tall over whatever is open, its subtitles lost the painted wallpaper at .22 (modelled weakest subtitle 1.0:1). it takes [launcherGlass](../design/Tokens.qml) (`clearVeil` .45, still clear) and [launcherInk / launcherInkDark](../design/Tokens.qml) (fg pure white/black, muted #D6D6D6 / #262626) through `Frame.spec`, `lightInk` and `darkInk`; the field fill drops to 8% white so the placeholder holds. measured on lgo-z2e, weakest title / subtitle / placeholder: wallpaper 4.98 / 3.27 / 3.15, white 5.39 / 3.88 / 5.05, stripes 9.54 / 6.56 / 6.56, dark 17.2 / 11.9 / 11.9. whole-face ink sufficed; per-region ink wasn't needed at this veil.
 
 ## two draws for two outlines
 
