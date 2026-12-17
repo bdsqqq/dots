@@ -39,6 +39,9 @@
 // @prop screen - the window's output
 // @prop mapped - the window's visibility; the capture source follows it, never
 //   toggled while mapped (cycling it crashed quickshell; ../docs/RESEARCH.md)
+// @prop active - keep a live capture following the output. false holds the
+//   last frame and requests none (glass faded out, or a bar over a fullscreen
+//   game); turning it back on fetches a fresh frame. default true
 // @prop outputOrigin - the window's top-left on that output, logical px
 // @prop live - capture continuously instead of once per showing. defaults to
 //   Compositor.liveCapture; may change while mapped
@@ -65,6 +68,7 @@ Item {
     required property bool mapped
     property point outputOrigin: Qt.point(0, 0)
     property bool live: Design.Compositor.liveCapture
+    property bool active: true
     property url wallpaper: ""
 
     readonly property bool hasWallpaper: wallpaper.toString().length > 0
@@ -112,7 +116,12 @@ Item {
         readonly property bool wanted: root.mapped && root.probed && (root.capturing || held)
         onWantedChanged: if (wanted) held = true
         captureSource: wanted ? root.screen : null
-        live: root.live
+        // frozen until revealed: the first frame comes with the source.
+        live: root.live && root.active && root.revealed
+        // ~30 Hz cap; only patched quickshell has it, and QML reloads from the
+        // checkout before an activation brings the binary, so set it only
+        // where it exists.
+        Component.onCompleted: if ("frameInterval" in capture) capture.frameInterval = Design.Tokens.liveBackdropIntervalMs
     }
 
     // at its own size; the provider crops it. not loaded for capture-only windows.

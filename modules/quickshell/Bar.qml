@@ -55,6 +55,9 @@ PanelWindow {
         id: wallpaper
         screen: bar.screen
         mapped: bar.visible
+        // over a fullscreen game the bar keeps its last frame rather than
+        // capturing each game frame.
+        active: !bar.isFullscreen
         wallpaper: "file:///etc/wallpaper.jpg"
     }
 

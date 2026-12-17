@@ -62,6 +62,8 @@ PanelWindow {
         id: backdrop
         screen: root.screen
         mapped: root.visible
+        // no captures while the osd is faded out.
+        active: motion.progress > 0
     }
 
     Binding {
