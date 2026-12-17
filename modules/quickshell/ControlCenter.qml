@@ -8,6 +8,7 @@ import QtQuick.Shapes
 import "controls" as Controls
 import "design" as Design
 import "primitives" as Primitives
+import "symbols" as Symbols
 
 PanelWindow {
     id: controlCenter
@@ -178,6 +179,16 @@ PanelWindow {
                                 spacing: Design.Theme.t.space2
 
                                 Item { width: 12; Layout.fillHeight: true }
+
+                                Symbols.Symbol {
+                                    Layout.preferredWidth: 20
+                                    Layout.preferredHeight: 20
+                                    Layout.alignment: Qt.AlignVCenter
+                                    name: Pipewire.defaultAudioSink?.audio.muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
+                                    value: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
+                                    pointSize: 13
+                                    color: Design.Theme.t.foreground
+                                }
 
                                 Primitives.T {
                                     text: "sound"

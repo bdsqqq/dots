@@ -105,13 +105,17 @@ ListView {
             }
         }
 
-        Primitives.T {
+        Symbols.Symbol {
             id: chevron
             anchors.right: parent.right
             anchors.rightMargin: Design.Theme.t.space2
             anchors.verticalCenter: parent.verticalCenter
-            text: item.opensStep ? "›" : ""
-            tone: "muted"
+            width: item.opensStep ? 12 : 0
+            height: 16
+            visible: item.opensStep
+            name: "chevron.right"
+            pointSize: 11
+            color: Design.Theme.t.mutedForeground
         }
 
         MouseArea {

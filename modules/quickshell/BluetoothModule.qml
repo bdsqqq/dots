@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import "controls" as Controls
 import "design" as Design
 import "primitives" as Primitives
+import "symbols" as Symbols
 
 Item {
     id: bluetoothModule
@@ -240,6 +241,15 @@ Item {
                 spacing: Design.Theme.t.space2
 
                 Item { width: 12; Layout.fillHeight: true }
+
+                Symbols.Symbol {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+                    Layout.alignment: Qt.AlignVCenter
+                    name: bluetoothOn ? "bluetooth" : "bluetooth.slash"
+                    pointSize: 13
+                    color: Design.Theme.t.foreground
+                }
 
                 Primitives.T {
                     text: "bluetooth"

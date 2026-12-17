@@ -37,10 +37,7 @@ Item {
     property real elapsed: Logic.replaceSeconds
 
     readonly property var layout: Logic.plan(current, previous, unit, width, height)
-    readonly property var outgoingLayers: layout.outgoing.filter(placed => !placed.layer.eraser)
-    readonly property var maskedLayers: layout.incoming.filter(placed => placed.masked)
-    readonly property var plainLayers: layout.incoming.filter(placed => !placed.masked && !placed.layer.eraser)
-    readonly property var eraserLayers: layout.incoming.filter(placed => placed.layer.eraser)
+    readonly property var groups: Logic.drawGroups(layout.incoming)
 
     implicitWidth: current ? current.width * unit : 0
     implicitHeight: current ? current.height * unit : 0
@@ -87,7 +84,7 @@ Item {
     }
 
     Repeater {
-        model: root.outgoingLayers
+        model: root.layout.outgoing
 
         Layer {
             required property var modelData
@@ -97,58 +94,56 @@ Item {
         }
     }
 
-    // layers under a slash, cut by the slash's eraser (its "clear behind" gap).
-    Item {
-        anchors.fill: parent
-        layer.enabled: root.eraserLayers.length > 0
-        layer.effect: MultiEffect {
-            maskEnabled: true
-            maskInverted: true
-            // MultiEffect's default thresholds (0..1, no spread) give a clean cut that
-            // matches AppKit. raising maskThresholdMax/spread let the slash's gap
-            // fill back in, leaving only a faint outline.
-            maskSource: erasers
-        }
-
-        Repeater {
-            model: root.maskedLayers
-
-            Layer {
-                required property var modelData
-                placed: modelData
-                strength: Logic.placedOpacity(modelData, root.value, slide)
-                presence: modelData.from ? 1 : Logic.incoming(root.elapsed)
-                slide: Logic.sliding(root.elapsed)
-            }
-        }
-    }
-
+    // each run of layers is cut by the clear-behind layers painted after it:
+    // the gap around a slash, or a battery's outline over its fill.
     Repeater {
-        model: root.plainLayers
+        model: root.groups
 
-        Layer {
+        Item {
+            id: group
+
             required property var modelData
-            placed: modelData
-            strength: Logic.placedOpacity(modelData, root.value, slide)
-            presence: modelData.from ? 1 : Logic.incoming(root.elapsed)
-            slide: Logic.sliding(root.elapsed)
-        }
-    }
 
-    Item {
-        id: erasers
-        anchors.fill: parent
-        visible: false
-        layer.enabled: true
+            anchors.fill: parent
+            layer.enabled: modelData.cutters.length > 0
+            layer.effect: MultiEffect {
+                maskEnabled: true
+                maskInverted: true
+                // MultiEffect's default thresholds (0..1, no spread) give a clean
+                // cut that matches AppKit. raising maskThresholdMax/spread let the
+                // slash's gap fill back in, leaving only a faint outline.
+                maskSource: cutters
+            }
 
-        Repeater {
-            model: root.eraserLayers
+            Repeater {
+                model: group.modelData.painted
 
-            Layer {
-                required property var modelData
-                placed: modelData
-                color: "black"
-                presence: Logic.incoming(root.elapsed)
+                Layer {
+                    required property var modelData
+                    placed: modelData
+                    strength: Logic.placedOpacity(modelData, root.value, slide) * modelData.layer.opacity
+                    presence: modelData.from ? 1 : Logic.incoming(root.elapsed)
+                    slide: Logic.sliding(root.elapsed)
+                }
+            }
+
+            Item {
+                id: cutters
+                anchors.fill: parent
+                visible: false
+                layer.enabled: true
+
+                Repeater {
+                    model: group.modelData.cutters
+
+                    Layer {
+                        required property var modelData
+                        placed: modelData
+                        color: "black"
+                        presence: modelData.from ? 1 : Logic.incoming(root.elapsed)
+                        slide: Logic.sliding(root.elapsed)
+                    }
+                }
             }
         }
     }

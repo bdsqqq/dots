@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import "controls" as Controls
 import "design" as Design
 import "primitives" as Primitives
+import "symbols" as Symbols
 
 Item {
     id: batteryModule
@@ -97,21 +98,14 @@ Item {
         }
     }
 
-    function batteryIcon(percent, status) {
-        if (status === "charging") return "⚡";
-        if (status === "full") return "█";
-        if (percent >= 80) return "█";
-        if (percent >= 60) return "▓";
-        if (percent >= 40) return "▒";
-        if (percent >= 20) return "░";
-        return "▁";
-    }
-
-    function statusColor(percent, status) {
-        if (status === "charging" || status === "full") return "#ffffff";
-        if (percent <= 10) return "#ef4444";
-        if (percent <= 20) return "#f97316";
-        return "#ffffff";
+    // apple's battery levels round to the nearest quarter, like the macOS menu bar.
+    function batterySymbol(percent, status) {
+        if (status === "charging") return "battery.100percent.bolt";
+        if (percent >= 88) return "battery.100percent";
+        if (percent >= 63) return "battery.75percent";
+        if (percent >= 38) return "battery.50percent";
+        if (percent >= 13) return "battery.25percent";
+        return "battery.0percent";
     }
 
     Primitives.Surface {
@@ -133,6 +127,15 @@ Item {
                 spacing: Design.Theme.t.space2
 
                 Item { width: 12; Layout.fillHeight: true }
+
+                Symbols.Symbol {
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 20
+                    Layout.alignment: Qt.AlignVCenter
+                    name: batterySymbol(batteryPercent, batteryStatus)
+                    pointSize: 13
+                    color: Design.Theme.t.foreground
+                }
 
                 Primitives.T {
                     text: "power"

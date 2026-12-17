@@ -18,8 +18,13 @@ export type Layer = {
   readonly level: number;
   /** variable value from which the layer lights up; null when it isn't variable. */
   readonly threshold: number | null;
-  /** draws nothing and cuts what's painted under it: the gap around a slash. */
-  readonly eraser: boolean;
+  /** 0 for shapes that only cut (the gap around a slash). */
+  readonly opacity: number;
+  /**
+   * cuts everything painted before it, then paints itself (unless its opacity
+   * is 0): the gap around a slash, or a battery outline over its fill.
+   */
+  readonly clearBehind: boolean;
   readonly tags: readonly string[];
   readonly box: Box;
 };
@@ -173,12 +178,14 @@ export function parseSymbol(svg: string): SymbolData {
     const level = hierarchical ? levelNames[hierarchical.slice(hierarchical.indexOf(":") + 1)] : 0;
     if (level === undefined) fail(`unknown hierarchy level in ${hierarchical}`);
     const threshold = rule["-sfsymbols-variable-threshold"];
+    const opacity = rule["opacity"] ?? attrs["opacity"];
     const d = attrs["d"] ?? "";
     layers.push({
       d,
       level,
       threshold: threshold === undefined ? null : Number(threshold),
-      eraser: rule["-sfsymbols-clear-behind"] === "true",
+      opacity: opacity === undefined ? 1 : Number(opacity),
+      clearBehind: rule["-sfsymbols-clear-behind"] === "true",
       tags: (rule["-sfsymbols-layer-tags"] ?? "").split(/\s+/).filter((tag) => tag.length > 0),
       box: pathBox(d),
     });
@@ -192,7 +199,6 @@ export function parseSymbol(svg: string): SymbolData {
     ty: ty ?? 0,
     layers,
   };
-  maskedCount(parsed);
   return parsed;
 }
 
@@ -207,24 +213,11 @@ export function layerOpacity(layer: Layer, value: number): number {
   return levelOpacity[layer.level] ?? 1;
 }
 
-/**
- * erasers cut everything painted before them. Symbol.qml draws layers
- * [0, maskedCount) through one mask made of all erasers, so an ordinary layer
- * between two erasers would be cut by the later one too: refuse those.
- */
-export function maskedCount(symbol: SymbolData): number {
-  let first = -1;
-  let last = -1;
-  symbol.layers.forEach((layer, index) => {
-    if (!layer.eraser) return;
-    if (first < 0) first = index;
-    last = index;
-  });
-  for (let index = first + 1; index < last; index++) {
-    if (!symbol.layers[index]?.eraser) fail("an ordinary layer sits between erasers; Symbol.qml can't mask that");
-  }
-  return last + 1;
+/** a shape the renderer paints: not a pure cutout. */
+export function painted(layer: Layer): boolean {
+  return layer.opacity > 0;
 }
+
 
 const parsed: Record<string, SymbolData> = {};
 
@@ -291,8 +284,6 @@ export type LayerPlan = {
   readonly cy: number;
   /** the previous symbol's matching layer this one slides from, or null. */
   readonly from: { readonly layer: Layer; readonly cx: number; readonly cy: number } | null;
-  /** cut by the symbol's erasers. */
-  readonly masked: boolean;
 };
 
 export type Plan = { readonly incoming: readonly LayerPlan[]; readonly outgoing: readonly LayerPlan[] };
@@ -301,8 +292,7 @@ export type Plan = { readonly incoming: readonly LayerPlan[]; readonly outgoing:
 export function placeLayers(symbol: SymbolData, unit: number, width: number, height: number): LayerPlan[] {
   const originX = (width - symbol.width * unit) / 2;
   const originY = (height - symbol.height * unit) / 2;
-  const masked = maskedCount(symbol);
-  return symbol.layers.map((layer, index) => {
+  return symbol.layers.map((layer) => {
     const pt = layerBox(symbol, layer);
     const box = {
       x0: originX + pt.x0 * unit,
@@ -319,7 +309,6 @@ export function placeLayers(symbol: SymbolData, unit: number, width: number, hei
       cx: (box.x0 + box.x1) / 2,
       cy: (box.y0 + box.y1) / 2,
       from: null,
-      masked: index < masked && !layer.eraser,
     };
   });
 }
@@ -347,11 +336,31 @@ export function plan(current: SymbolData | null, previous: SymbolData | null, un
         cx: placed.cx,
         cy: placed.cy,
         from: { layer: source.layer, cx: source.cx, cy: source.cy },
-        masked: placed.masked,
       };
     }),
-    outgoing: old.filter((_, index) => pairs.indexOf(index) < 0),
+    outgoing: old.filter((placed, index) => painted(placed.layer) && pairs.indexOf(index) < 0),
   };
+}
+
+/**
+ * how Symbol.qml paints a symbol: runs of painted layers, each drawn through
+ * one mask made of the clear-behind layers after it. a slash's invisible
+ * cutter makes the gap around the slash; a battery's outline cuts its fill so
+ * the two never overlap.
+ */
+export type DrawGroup = { readonly painted: readonly LayerPlan[]; readonly cutters: readonly LayerPlan[] };
+
+export function drawGroups(placed: readonly LayerPlan[]): DrawGroup[] {
+  const groups: { painted: LayerPlan[]; cutters: LayerPlan[] }[] = [];
+  placed.forEach((item, index) => {
+    if (!painted(item.layer)) return;
+    const cutters = placed.filter((later, laterIndex) => laterIndex > index && later.layer.clearBehind);
+    const last = groups[groups.length - 1];
+    const same = last && last.cutters.length === cutters.length && last.cutters.every((cutter, i) => cutter === cutters[i]);
+    if (last && same) last.painted.push(item);
+    else groups.push({ painted: [item], cutters });
+  });
+  return groups;
 }
 
 /**
@@ -396,10 +405,10 @@ function sameSize(a: Box, b: Box): boolean {
 export function partners(from: SymbolData, to: SymbolData): number[] {
   const taken: boolean[] = [];
   return to.layers.map((layer) => {
-    if (layer.eraser) return -1;
+    if (!painted(layer)) return -1;
     const box = layerBox(to, layer);
     const index = from.layers.findIndex(
-      (candidate, i) => !taken[i] && !candidate.eraser && sameSize(layerBox(from, candidate), box),
+      (candidate, i) => !taken[i] && painted(candidate) && sameSize(layerBox(from, candidate), box),
     );
     if (index >= 0) taken[index] = true;
     return index;

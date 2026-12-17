@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import "controls" as Controls
 import "design" as Design
 import "primitives" as Primitives
+import "symbols" as Symbols
 
 Item {
     id: networkModule
@@ -150,12 +151,6 @@ Item {
         }
     }
 
-    function signalIcon(signal) {
-        if (signal >= 75) return "⣿";
-        if (signal >= 50) return "⣶";
-        if (signal >= 25) return "⣤";
-        return "⣀";
-    }
 
     Primitives.Surface {
         id: card
@@ -176,6 +171,16 @@ Item {
                 spacing: Design.Theme.t.space2
 
                 Item { width: 12; Layout.fillHeight: true }
+
+                Symbols.Symbol {
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+                    Layout.alignment: Qt.AlignVCenter
+                    name: wifiEnabled ? "wifi" : "wifi.slash"
+                    pointSize: 13
+                    color: Design.Theme.t.foreground
+                    value: wifiEnabled && currentSSID !== "disconnected" ? -1 : 0
+                }
 
                 Primitives.T {
                     text: "wifi"
@@ -233,7 +238,9 @@ Item {
                             required property var modelData
                             width: networkListView.width
                             label: networkModule.connectingTo === modelData.ssid ? "connecting..." : modelData.ssid
-                            detail: signalIcon(modelData.signal)
+                            // wifi's bars light up with the signal, like the macOS menu.
+                            symbol: "wifi"
+                            symbolValue: modelData.signal / 100
                             checked: networkModule.currentSSID === modelData.ssid
 
                             onSelected: {

@@ -8,10 +8,18 @@
 export const symbolNames = [
   "airplay.audio",
   "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
+  "asterisk",
+  "battery.0percent",
   "battery.100percent",
+  "battery.100percent.bolt",
+  "battery.25percent",
+  "battery.50percent",
+  "battery.75percent",
   "bluetooth",
   "bluetooth.slash",
   "bolt.fill",
+  "chevron.left",
+  "chevron.right",
   "gauge.with.dots.needle.50percent",
   "gearshape.fill",
   "globe.americas.fill",
@@ -23,8 +31,10 @@ export const symbolNames = [
   "speaker.slash.fill",
   "speaker.wave.3.fill",
   "sun.max.fill",
+  "sun.min.fill",
   "wifi",
   "wifi.slash",
+  "xmark",
 ] as const;
 
 export type SymbolName = (typeof symbolNames)[number];
