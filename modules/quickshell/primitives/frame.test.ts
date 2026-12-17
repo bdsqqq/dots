@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { bevelWidth, blendBevel, faceLuminance, fillCrop, finishGlass, inkFlip, maxShapes, pickInkTone, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
+import { bevelWidth, blendBevel, fillCrop, finishGlass, maxShapes, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -403,31 +403,6 @@ test("a fade projects onto its segment, clamps, opens late and handles reversed 
   // degenerate: coincident endpoints keep the start value.
   assert.equal(v(500, 500, [5, 5, 5, 5]), 0.99);
   assert.equal(resolveTint({ from: [0, 0], to: [1, 1], startVeil: 0.5, endVeil: 0.2 }, [0, 0, 10, 10], tintSpec).veil[1], 0.2);
-});
-
-/** n pixels of one sRGB colour as RGBA bytes. */
-function flat(r: number, g: number, b: number, n = 16): number[] {
-  return Array.from({ length: n }, () => [r, g, b, 255]).flat();
-}
-
-test("vibrant ink: white and black text tie at inkFlip, and clear glass picks the one that wins", () => {
-  // the tie: both contrasts equal at Y = inkFlip.
-  assert.ok(Math.abs(1.05 / (inkFlip + 0.05) - (inkFlip + 0.05) / 0.05) < 1e-9);
-  const ink = (rgba: number[]) => pickInkTone(faceLuminance(rgba, tintSpec.clearVeil, tintSpec.clearLift));
-  assert.equal(ink(flat(255, 255, 255)), "dark", "pure white");
-  assert.equal(ink(flat(240, 240, 235)), "dark", "paper");
-  assert.equal(ink(flat(0, 0, 0)), "light", "black");
-  assert.equal(ink(flat(40, 80, 50)), "light", "a mid-dark green wallpaper");
-  assert.equal(ink(flat(220, 30, 30)), "light", "saturated red reads white");
-  assert.equal(ink(flat(20, 40, 200)), "light", "saturated blue reads white");
-  // red/blue stripes average dark enough for white.
-  assert.equal(ink([...flat(220, 30, 30, 8), ...flat(20, 40, 200, 8)]), "light", "stripes");
-  // white with a little dark text on it is still white.
-  assert.equal(ink([...flat(255, 255, 255, 14), ...flat(0, 0, 0, 2)]), "dark", "a page of text");
-  // the veil moves the flip: an unveiled light grey goes dark sooner than veiled.
-  const grey = flat(200, 200, 200);
-  assert.ok(faceLuminance(grey, 0, 0.03) > faceLuminance(grey, tintSpec.clearVeil, 0.03));
-  assert.equal(faceLuminance([], 0.22, 0.03), 0, "no pixels: black, light ink");
 });
 
 test("placementKey changes when any ancestor of either end moves, or the item resizes", () => {

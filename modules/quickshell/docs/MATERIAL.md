@@ -1,6 +1,6 @@
 # one stain across the glass
 
-references (the spec): [1 dark pill](./refs/1-dark-pill.jpg), [2 siri, stained → clear](./refs/2-siri-stained-to-clear.jpg), [3 home, clear](./refs/3-home-clear.jpg), [4 toolbar, clear pills on a fading bar](./refs/4-toolbar-clear-pills.jpg), [5 glass pills over text](./refs/5-composer-pills-over-text.jpg), [6 glass menu over text](./refs/6-menu-over-text.jpg). content (text, icons) sits on top of the glass and is never refracted; Apple keeps it legible with vibrant ink, not keylines, and avoids glass on glass.
+references (the spec): [1 dark pill](./refs/1-dark-pill.jpg), [2 siri, stained → clear](./refs/2-siri-stained-to-clear.jpg), [3 home, clear](./refs/3-home-clear.jpg), [4 toolbar, clear pills on a fading bar](./refs/4-toolbar-clear-pills.jpg), [5 glass pills over text](./refs/5-composer-pills-over-text.jpg), [6 glass menu over text](./refs/6-menu-over-text.jpg). content (text, icons) sits on top of the glass and is never refracted; content on glass is always light; the veil carries legibility, not keylines, and we avoid glass on glass.
 
 ## bezel bleed
 
@@ -19,7 +19,7 @@ black belongs to the device, not the widget. the island in [Siri](./refs/2-siri-
 - `bar`: replace the partial top tint with opaque contact, keep wallpaper sampling and mask the rim at joins.
 - `cc`: keep five separate clear cards. neither a new strip nor a stained first card: the [side padding](../ControlCenter.qml:113) and [top gap](../ControlCenter.qml:153) belong to the transparent window.
 - `launcher2`: remove `headerFade` and the inverted Siri comparison. keep the waist and flat field/back fills; compare both lobes with [clear glass](./refs/3-home-clear.jpg).
-- `ink`: make faint grey the clear endpoint, not a second black ramp. use vibrant ink on clear areas and light ink over black. check muted text on white and stripes.
+- `ink`: make faint grey the clear endpoint, not a second black ramp. content on glass is always light ink; tune the veil by eye against refs 3 and 6, over the wallpaper and over white.
 
 I THINK(?) separately rounded coordinates at 1.5× could expose a one-pixel seam. check the corners and arc endpoints on white while the stack opens, with the bar reserved and over fullscreen.
 
@@ -53,7 +53,7 @@ source pixels and mean RGB (0–255), not alpha. settings below are proposed fit
 | [volume OSD](../overlays/OsdVolume.qml:19) | clear floating pill, not attached to a screen edge |
 | search, back, buttons, switch tracks † | flat lighter fills for launcher search and back; clear inset lenses elsewhere. preserve focus, pressed, checked and disabled cues |
 
-keep [glassInk](../design/Tokens.qml:187) for dark regions. clear glass uses vibrant ink, as Apple does: the faint veil dims the backdrop, and [VibrantInk](../primitives/VibrantInk.qml) samples an 8×8 grab of the backdrop under the frame once per placement and flips `Frame.ink` to `glassInkDark` when its veiled luminance passes the white/black contrast tie ([pickInkTone](../primitives/glass.ts)). the content stays hidden until the first reading (`Frame.inkReady`, at most 150ms), so it never fades through the wrong ink; a parent moving re-samples (`placementKey`). it averages the whole face, so a label over a small bright patch on a dark face keeps light ink; per-region ink would sample sub-rects of the same grab and hand each child its own tone, without changing `Frame.ink`'s callers. no keyline; check the weakest label on white. don't darken the bevel to fix text.
+content on glass is always light ([glassInk](../design/Tokens.qml:187)); the veil carries legibility; no polarity flip. tune `clearVeil` by eye against refs [3](./refs/3-home-clear.jpg) and [6](./refs/6-menu-over-text.jpg), not by contrast ratios. no keyline; don't darken the bevel to fix text.
 
 ## two draws for two outlines
 

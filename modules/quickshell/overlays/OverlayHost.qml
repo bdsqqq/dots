@@ -83,8 +83,7 @@ PanelWindow {
             anchors.right: parent.right
             anchors.topMargin: root.topInset + Design.Theme.t.space3
             anchors.rightMargin: Design.Theme.t.space3
-            // and once a vibrant frame has picked its ink (Frame.inkReady).
-            visible: backdrop.revealed && (item === null || item.inkReady !== false)
+            visible: backdrop.revealed
             active: false
             sourceComponent: null
         }
