@@ -1,2 +1,3 @@
 singleton Tokens 1.0 Tokens.qml
 singleton Theme 1.0 Theme.qml
+singleton Compositor 1.0 Compositor.qml

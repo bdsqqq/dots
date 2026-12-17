@@ -1,6 +1,8 @@
 { pkgs, lib, config, inputs, hostSystem ? null, osConfig ? null, ... }:
 
 let
+  # the compositor's own build (../niri/default.nix), so `niri msg` matches it.
+  niri = osConfig.programs.niri.package or pkgs.niri;
   toggleTheme = import ../e-ink-glass/toggle-theme.nix { inherit pkgs; };
 
   # raw KDL bridge for niri 26.04 background effects. niri-flake still validates
@@ -51,6 +53,17 @@ let
         }
     }
 
+    // quickshell's glass samples its output live (modules/quickshell/primitives/
+    // GlassBackdrop.qml); hide the glass surfaces from every capture so they
+    // never refract themselves. "screen-capture" also drops them from niri's
+    // own screenshots, so keep the match to glass surfaces only. needs niri
+    // after 689c1e91 (niri-wm/niri#4800); niri-flake's schema lacks `kind`.
+    layer-rule {
+        match namespace="^quickshell-(bar|notifications|overlay-host|control-center|launcher)$"
+
+        block-out-from "screen-capture" kind="hide"
+    }
+
   '';
 
   screenshotDir = "/home/bdsqqq/commonplace/01_files/_utilities/screenshots";
@@ -72,7 +85,7 @@ let
     }
 
     focused_label() {
-      if window_json="$(${pkgs.niri}/bin/niri msg --json focused-window 2>/dev/null)"; then
+      if window_json="$(${niri}/bin/niri msg --json focused-window 2>/dev/null)"; then
         app="$(${pkgs.jq}/bin/jq -r '.app_id // "Screen"' <<<"$window_json")"
         title="$(${pkgs.jq}/bin/jq -r '.title // ""' <<<"$window_json")"
         app="$(sanitize "$app")"
@@ -167,7 +180,7 @@ let
         ;;
       window)
         before="$(${pkgs.coreutils}/bin/date +%s)"
-        ${pkgs.niri}/bin/niri msg action screenshot-window show-pointer=true
+        ${niri}/bin/niri msg action screenshot-window show-pointer=true
         file="$(${pkgs.findutils}/bin/find "$screenshot_dir" -maxdepth 1 -type f -newermt "@$before" -name '*source__screenshot*' -printf '%T@ %p\n' | ${pkgs.coreutils}/bin/sort -nr | ${pkgs.coreutils}/bin/head -n1 | ${pkgs.coreutils}/bin/cut -d' ' -f2-)"
         [ -n "$file" ] && notify_capture "$file"
         ;;

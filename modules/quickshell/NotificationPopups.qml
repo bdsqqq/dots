@@ -25,8 +25,8 @@
 // slot maps on its own fresh capture.
 //
 // the window maps with its first notification and unmaps after the last one
-// has left; a snapshot is taken on each map (primitives/GlassBackdrop.qml),
-// so a burst shares one frozen frame and the stack can change height over it.
+// has left; the backdrop is captured live while mapped
+// (primitives/GlassBackdrop.qml), so the stack can change height over it.
 //
 // @prop topInset - the bar's height while it shows without reserving space
 //   (over fullscreen), else 0

@@ -266,3 +266,38 @@ export function expandRect(source: Rect, preferred: Size, panel: Rect): Rect {
   const clamp = (v: number, lo: number, size: number): number => Math.max(lo, Math.min(v, lo + size));
   return rect(clamp(x, panel.x, panel.width - width), clamp(y, panel.y, panel.height - height), width, height);
 }
+
+/** a + (b − a)·m. */
+export function mix(a: number, b: number, m: number): number {
+  return a + (b - a) * m;
+}
+
+/**
+ * the expansion's outline at spring position `m`: x/y/w/h interpolated from
+ * the source slot (0) to its expandRect (1), m clamped to [0, 1] so a spring
+ * retargeted with velocity never pulls the card outside either endpoint
+ * (../docs/MATERIAL.md, "materialize vs morph"). radii interpolate the same
+ * way through Frame, which caps them at half the short side.
+ */
+export function morphRect(from: Rect, to: Rect, m: number): Rect {
+  const t = Math.min(Math.max(m, 0), 1);
+  return rect(mix(from.x, to.x, t), mix(from.y, to.y, t), mix(from.width, to.width, t), mix(from.height, to.height, t));
+}
+
+/** a layer of ink in the morph: opacity, scale about its anchor, y offset px. */
+export type Ink = { readonly opacity: number; readonly scale: number; readonly y: number };
+
+/**
+ * the content crossfade over the morph: a = S((m − .25) / .5). the source's
+ * ink leaves (opacity 1 − a, scale 1 − .04a, y −4a); the card's arrives
+ * (a, .96 + .04a, 4(1 − a)). both stay laid out at their own size, about
+ * fixed anchors: no text reflow (../docs/MATERIAL.md, "materialize vs morph").
+ */
+export function crossfade(m: number): { readonly from: Ink; readonly to: Ink } {
+  const u = Math.min(Math.max((m - 0.25) / 0.5, 0), 1);
+  const a = u * u * (3 - 2 * u);
+  return {
+    from: { opacity: 1 - a, scale: 1 - 0.04 * a, y: -4 * a },
+    to: { opacity: a, scale: 0.96 + 0.04 * a, y: 4 * (1 - a) },
+  };
+}

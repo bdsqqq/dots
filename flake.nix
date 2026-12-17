@@ -41,7 +41,7 @@
       inputs.niri-unstable.follows = "niri-unstable";
     };
     niri-unstable = {
-      url = "github:niri-wm/niri/v26.04";
+      url = "github:niri-wm/niri/1c42182a3e4bc9718dfbd7075c3a18247b14f07c";
       flake = false;
     };
     nix-darwin = {
