@@ -18,6 +18,8 @@
 // @prop radius, padding, border, margin, mask - overrides; 0 is a value.
 //   margin is the caller's own signed margin: lay it out with the same value.
 //   mask: four bits (1 topLeft, 2 topRight, 4 bottomRight, 8 bottomLeft).
+// @prop backdrop - glass only: a texture provider covering the window, what
+//   the glass refracts (see LiquidGlass.qml). null draws the black face alone.
 // @prop ink - read-only colours for content: glass's dark set on glass,
 //   the mode's otherwise. pass it to labels, symbols and controls.
 // @prop metrics - read-only {topLeft, topRight, bottomRight, bottomLeft,
@@ -52,6 +54,7 @@ Item {
     property real border: roleSpec.border
     property real margin: 0
     property int mask: Logic.allCorners
+    property Item backdrop: null
 
     readonly property bool glass: material === "glass"
     readonly property var ink: glass ? Design.Theme.t.glassInk : Design.Theme.t.ink
@@ -72,20 +75,15 @@ Item {
     implicitWidth: (body ? body.implicitWidth : 0) + inset * 2
     implicitHeight: (body ? body.implicitHeight : 0) + inset * 2
 
+    // solid and highlight: a filled outline, with the role's border.
     Rectangle {
-        id: fill
         anchors.fill: parent
+        visible: !root.glass
         topLeftRadius: root.metrics.topLeft
         topRightRadius: root.metrics.topRight
         bottomRightRadius: root.metrics.bottomRight
         bottomLeftRadius: root.metrics.bottomLeft
-        color: {
-            switch (root.material) {
-                case "glass": return Design.Theme.t.glassTint
-                case "highlight": return Design.Theme.t.hover
-                default: return Design.Theme.t.card
-            }
-        }
+        color: root.material === "highlight" ? Design.Theme.t.hover : Design.Theme.t.card
         border.width: root.border
         border.color: Design.Theme.t.border
 
@@ -94,17 +92,18 @@ Item {
         }
     }
 
-    // glass rim: 1px inside the outline, over any border, no layout space.
-    Rectangle {
+    // glass: liquid glass refracting `backdrop`, on the same outline; its rim
+    // is drawn in the shader and takes no layout space. loaded only for glass
+    // so solid frames don't pay for a shader.
+    Loader {
         anchors.fill: parent
-        visible: root.glass
-        topLeftRadius: root.metrics.topLeft
-        topRightRadius: root.metrics.topRight
-        bottomRightRadius: root.metrics.bottomRight
-        bottomLeftRadius: root.metrics.bottomLeft
-        color: "transparent"
-        border.width: 1
-        border.color: Design.Theme.t.glassRim
+        anchors.margins: -Design.Theme.t.liquidGlass.spill
+        active: root.glass
+        sourceComponent: LiquidGlass {
+            metrics: root.metrics
+            backdrop: root.backdrop
+            spec: Design.Theme.t.liquidGlass
+        }
     }
 
     Item {
