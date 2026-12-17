@@ -66,6 +66,8 @@ layout(std140, binding = 0) uniform buf {
     float hasBackdrop;  // 0: no snapshot, draw the face over black
     vec4 tintRamp;      // veil ramp endpoints in item px: from.xy, to.xy
     vec4 tintVeil;      // start veil, end veil, base lift, inset lift
+    vec4 tintEdges;     // bezel bleed fade lengths: left, top, right, bottom; 0 = free, all 0 = the ramp
+    vec4 tintContact;   // the contact rect the edges measure from: x0, y0, x1, y1
     vec4 bevel;         // per shape: width = min(x, y × shortest side); thickness = z × width; w unused
     float refraction;   // refraction multiplier
     float ior;
@@ -169,9 +171,18 @@ float prof(float x) {
     return pow(max(1.0 - pow(1.0 - x, 4.0), 0.0), 0.25);
 }
 
-// black over the pixel: the tint's ramp at the undisplaced pixel, t clamped,
-// mixed late (t^2.5); coincident endpoints keep the start value.
+// black over the pixel, at the undisplaced pixel, mixed late (t^2.5). with
+// attached edges (bezel bleed), t is the smallest distance / length over
+// them, so a corner stays black on either edge. else the tint's ramp, t
+// clamped; coincident endpoints keep the start value.
 float veilAt(vec2 p) {
+    if (max(max(tintEdges.x, tintEdges.y), max(tintEdges.z, tintEdges.w)) > 0.0) {
+        vec4 dist = vec4(p.x - tintContact.x, p.y - tintContact.y, tintContact.z - p.x, tintContact.w - p.y);
+        vec4 te = clamp(dist / max(tintEdges, vec4(1e-6)), 0.0, 1.0);
+        te = mix(vec4(1.0), te, step(vec4(1e-6), tintEdges));
+        float t = min(min(te.x, te.y), min(te.z, te.w));
+        return clamp(mix(tintVeil.x, tintVeil.y, pow(t, 2.5)), 0.0, 1.0);
+    }
     vec2 ab = tintRamp.zw - tintRamp.xy;
     float len2 = dot(ab, ab);
     float t = len2 > 1e-6 ? clamp(dot(p - tintRamp.xy, ab) / len2, 0.0, 1.0) : 0.0;

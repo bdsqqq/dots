@@ -90,7 +90,9 @@ Item {
 
                 text: "[" + (ws ? ws.idx : "") + "]"
                 numeric: true
-                tone: ws && ws.isFocused ? "bezel" : "bezelMuted"
+                // the bar's glass ink, not bezelMuted: see Bar.qml's clock.
+                ink: Design.Theme.t.glassInk
+                tone: ws && ws.isFocused ? "fg" : "muted"
 
                 MouseArea {
                     anchors.fill: parent

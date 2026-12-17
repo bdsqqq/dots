@@ -5,7 +5,8 @@
  * shapes closer than k/2 grow a neck and share one bevel and rim.
  *
  * shaders/liquidglass.frag mirrors `smoothMin` and `roundedBoxDistance`
- * (smin, sdRR); change them together. `packShapes` runs in qml: build.ts
+ * (smin, sdRR); change them together. `fillCrop` places the bar's wallpaper
+ * (GlassBackdrop.qml). `packShapes` and `fillCrop` run in qml: build.ts
  * bundles this file into FrameLogic.js, so keep to syntax qml's engine runs.
  */
 import type { FrameMetrics } from "./frame.ts";
@@ -126,6 +127,13 @@ export function roundedBoxDistance(px: number, py: number, rect: Quad, radii: Qu
  * `endVeil` (default 0). one per painter: joined shapes share one ramp.
  * clear glass still carries a faint veil (`clearVeil`), so it dims what's
  * behind it and the ink below has a narrower range to beat.
+ *
+ * or bezel bleed (../docs/MATERIAL.md): `attached` names the physical sides the
+ * glass touches, each with its fade length in px. black (`startVeil`, default
+ * 1) at a contact, opening to `endVeil` (default `clearVeil`) by t^2.5, where
+ * t is the smallest distance / length over the attached sides, so a corner
+ * stays black on either edge. `overscan` px past each attached side (glass
+ * grown off screen) stays black and doesn't count toward the distance.
  */
 export type Tint =
   | "stained"
@@ -133,6 +141,12 @@ export type Tint =
   | {
       readonly from: readonly [number, number];
       readonly to: readonly [number, number];
+      readonly startVeil?: number;
+      readonly endVeil?: number;
+    }
+  | {
+      readonly attached: { readonly left?: number; readonly top?: number; readonly right?: number; readonly bottom?: number };
+      readonly overscan?: number;
       readonly startVeil?: number;
       readonly endVeil?: number;
     };
@@ -146,22 +160,71 @@ export type TintSpec = {
 };
 
 /**
- * the shader's `tintRamp` and `tintVeil`: endpoints in painter px, then start
- * veil, end veil, base lift, inset lift. `bounds` is the visible glass
- * [x, y, width, height] in painter px. an unknown tint is stained.
+ * the shader's `tintRamp`, `tintVeil`, `tintEdges` and `tintContact`: ramp
+ * endpoints in painter px; start veil, end veil, base lift, inset lift; fade
+ * lengths left, top, right, bottom (0 = not attached; all 0 = the ramp); the
+ * contact rect [x0, y0, x1, y1] the edges measure from. `bounds` is the
+ * visible glass [x, y, width, height] in painter px. an unknown tint is stained.
  */
-export function resolveTint(tint: Tint | null | undefined, bounds: Quad, spec: TintSpec): { readonly ramp: Quad; readonly veil: Quad } {
+export function resolveTint(tint: Tint | null | undefined, bounds: Quad, spec: TintSpec): ResolvedTint {
   const at = (f: readonly [number, number]): [number, number] => [bounds[0] + f[0] * bounds[2], bounds[1] + f[1] * bounds[3]];
+  // no spread: qml's js engine rejects object spread in FrameLogic.js.
+  const free: Quad = [0, 0, 0, 0];
+  if (tint !== null && typeof tint === "object" && "attached" in tint) {
+    const s = tint.attached;
+    const len = (l: number | undefined) => Math.max(l ?? 0, 0);
+    const edges: Quad = [len(s.left), len(s.top), len(s.right), len(s.bottom)];
+    const o = Math.max(tint.overscan ?? 0, 0);
+    const contact: Quad = [
+      bounds[0] + (edges[0] > 0 ? o : 0),
+      bounds[1] + (edges[1] > 0 ? o : 0),
+      bounds[0] + bounds[2] - (edges[2] > 0 ? o : 0),
+      bounds[1] + bounds[3] - (edges[3] > 0 ? o : 0),
+    ];
+    const start = tint.startVeil ?? 1;
+    const end = tint.endVeil ?? spec.clearVeil;
+    // nothing attached: no black source (../docs/MATERIAL.md), the clear end.
+    if (edges.every((l) => l === 0)) return { ramp: [0, 0, 0, 0], veil: [end, end, spec.clearLift, spec.insetLift], edges: free, contact: free };
+    return { ramp: [0, 0, 0, 0], veil: [start, end, spec.clearLift, spec.insetLift], edges, contact };
+  }
   if (tint !== null && typeof tint === "object") {
     const a = at(tint.from);
     const b = at(tint.to);
     return {
       ramp: [a[0], a[1], b[0], b[1]],
       veil: [tint.startVeil ?? 0.99, tint.endVeil ?? 0, spec.clearLift, spec.insetLift],
+      edges: free,
+      contact: free,
     };
   }
   const v = tint === "clear" ? spec.clearVeil : spec.stainedVeil;
-  return { ramp: [0, 0, 0, 0], veil: [v, v, spec.clearLift, spec.insetLift] };
+  return { ramp: [0, 0, 0, 0], veil: [v, v, spec.clearLift, spec.insetLift], edges: free, contact: free };
+}
+
+export type ResolvedTint = { readonly ramp: Quad; readonly veil: Quad; readonly edges: Quad; readonly contact: Quad };
+
+/**
+ * the veil at a pixel for any resolved tint: attached edges when any is set,
+ * else the ramp. the shader's `veilAt`.
+ */
+export function tintVeilAt(px: number, py: number, t: ResolvedTint): number {
+  if (t.edges.some((l) => l > 0)) return edgeVeilAt(px, py, t.contact, t.edges, t.veil[0], t.veil[1]);
+  return veilAt(px, py, t.ramp, t.veil[0], t.veil[1]);
+}
+
+/**
+ * bezel bleed: t = the smallest clamped distance / length from each attached
+ * side of `contact` (lengths left, top, right, bottom; 0 = free), mixed by
+ * t^2.5 from `startVeil` to `endVeil`. outside the contact rect, 0 distance.
+ */
+export function edgeVeilAt(px: number, py: number, contact: Quad, edges: Quad, startVeil: number, endVeil: number): number {
+  const dist = [px - contact[0], py - contact[1], contact[2] - px, contact[3] - py];
+  let t = 1;
+  for (let i = 0; i < 4; i++) {
+    const l = edges[i] ?? 0;
+    if (l > 0) t = Math.min(t, Math.min(Math.max((dist[i] ?? 0) / l, 0), 1));
+  }
+  return Math.min(Math.max(startVeil + (endVeil - startVeil) * Math.pow(t, 2.5), 0), 1);
 }
 
 /**
@@ -271,4 +334,20 @@ export function placementKey(item: Placed | null, to: Placed | null): string {
     return parts.join(";");
   };
   return item.width + "x" + item.height + "|" + chain(item) + "|" + chain(to);
+}
+
+export type Size = { readonly width: number; readonly height: number };
+export type Box = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+
+/**
+ * the part of a wallpaper, in image px, that swaybg's `-m fill` shows on an
+ * output: scaled to cover it and centred, the overflow cropped. swaybg's
+ * background-image.c does this per buffer; the aspect ratio, and so the crop,
+ * is the same in logical and physical px.
+ */
+export function fillCrop(output: Size, image: Size): Box {
+  const scale = Math.max(output.width / image.width, output.height / image.height);
+  const width = output.width / scale;
+  const height = output.height / scale;
+  return { x: (image.width - width) / 2, y: (image.height - height) / 2, width: width, height: height };
 }

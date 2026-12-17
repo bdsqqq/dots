@@ -1,7 +1,8 @@
 /**
  * frame.ts's radius resolution, and the FrameLogic.js bundle qml loads.
  *
- * and glass.ts's shape packing and merge field, which shaders/liquidglass.frag mirrors.
+ * and glass.ts's shape packing and merge field, which shaders/liquidglass.frag mirrors,
+ * and the swaybg fill crop the bar's wallpaper uses.
  *
  *   node --experimental-strip-types --test modules/quickshell/primitives/frame.test.ts
  */
@@ -11,7 +12,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { bevelWidth, blendBevel, faceLuminance, finishGlass, inkFlip, maxShapes, pickInkTone, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, veilAt, type PackedShapes, type Quad } from "./glass.ts";
+import { bevelWidth, blendBevel, faceLuminance, fillCrop, finishGlass, inkFlip, maxShapes, pickInkTone, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -272,12 +273,13 @@ test("packShapes offsets by the spill, skips empty shapes, pads to five and reje
 test("the committed FrameLogic.js is the current build and qml's copy agrees", () => {
   const bundle = readFileSync(new URL("./FrameLogic.js", import.meta.url), "utf8");
   assert.equal(bundle, renderLogic(), "FrameLogic.js is stale: run build.ts");
-  const context: { resolveFrame?: typeof resolveFrame; packShapes?: typeof packShapes } = {};
-  vm.runInNewContext(`${bundle.replace(".pragma library", "")}\nthis.resolveFrame = resolveFrame;\nthis.packShapes = packShapes;`, context);
+  const context: { resolveFrame?: typeof resolveFrame; packShapes?: typeof packShapes; fillCrop?: typeof fillCrop } = {};
+  vm.runInNewContext(`${bundle.replace(".pragma library", "")}\nthis.resolveFrame = resolveFrame;\nthis.packShapes = packShapes;\nthis.fillCrop = fillCrop;`, context);
   const input: FrameInput = { radius: 8, padding: 0, border: 0, margin: -8, mask: 7, fit: "nested", outer: card, width: 100, height: 20 };
   assert.equal(JSON.stringify(context.resolveFrame!(input)), JSON.stringify(resolveFrame(input)));
   const shapes = [{ x: 0, y: 0, width: 460, height: 52, metrics: card }, { x: 0, y: 52, width: 460, height: 90, metrics: card }];
   assert.equal(JSON.stringify(context.packShapes!(shapes, 18)), JSON.stringify(packShapes(shapes, 18)));
+  assert.equal(JSON.stringify(context.fillCrop!({ width: 1920, height: 1200 }, wallpaper)), JSON.stringify(fillCrop({ width: 1920, height: 1200 }, wallpaper)));
 });
 
 test("control center rows nest at 12 in a 20 / 16 card, through any clip box", () => {
@@ -449,4 +451,104 @@ test("placementKey changes when any ancestor of either end moves, or the item re
   assert.notEqual(placementKey(face, backdrop), placementKey(node(loader), backdrop), "reparented");
   assert.equal(placementKey(null, backdrop), "");
   assert.equal(placementKey(face, null), "");
+});
+
+/** ../niri/wallpaper.jpg, swaybg's /etc/wallpaper.jpg. */
+const wallpaper: Size = { width: 2807, height: 2251 };
+
+/**
+ * swaybg's fill (background-image.c), transcribed: the image's offset on the
+ * output in image px, after scaling. the crop is its negation.
+ */
+function swaybgFillOffset(buffer: Size, image: Size): { x: number; y: number } {
+  const windowRatio = buffer.width / buffer.height;
+  const bgRatio = image.width / image.height;
+  if (windowRatio > bgRatio) {
+    const scale = buffer.width / image.width;
+    return { x: 0, y: buffer.height / 2 / scale - image.height / 2 };
+  }
+  const scale = buffer.height / image.height;
+  return { x: buffer.width / 2 / scale - image.width / 2, y: 0 };
+}
+
+function near(actual: number, expected: number, message: string) {
+  assert.ok(Math.abs(actual - expected) < 1e-9, `${message}: ${actual} vs ${expected}`);
+}
+
+test("fillCrop matches swaybg's fill on a wide and a tall output", () => {
+  // against the 2807×2251 (~5:4) wallpaper: 16:10 and 21:9 crop top and bottom, two portraits crop the sides.
+  for (const output of [{ width: 1920, height: 1200 }, { width: 3440, height: 1440 }, { width: 1200, height: 1920 }, { width: 1080, height: 2400 }]) {
+    const crop = fillCrop(output, wallpaper);
+    const offset = swaybgFillOffset(output, wallpaper);
+    near(crop.x, -offset.x, `${output.width}x${output.height} x`);
+    near(crop.y, -offset.y, `${output.width}x${output.height} y`);
+    near(crop.width / crop.height, output.width / output.height, `${output.width}x${output.height} keeps the output's aspect`);
+    near(crop.x * 2 + crop.width, wallpaper.width, "centred horizontally");
+    near(crop.y * 2 + crop.height, wallpaper.height, "centred vertically");
+  }
+  // wide: full width, top and bottom cropped.
+  assert.deepEqual(fillCrop({ width: 1920, height: 1200 }, wallpaper), { x: 0, y: (2251 - 2807 / 1.6) / 2, width: 2807, height: 2807 / 1.6 });
+  // portrait: full height, sides cropped.
+  const tall = fillCrop({ width: 1200, height: 1920 }, wallpaper);
+  assert.equal(tall.y, 0);
+  assert.equal(tall.height, 2251);
+});
+
+test("fillCrop keeps the whole image on a matching output, at any scale", () => {
+  assert.deepEqual(fillCrop({ width: 2807, height: 2251 }, wallpaper), { x: 0, y: 0, width: 2807, height: 2251 });
+  assert.deepEqual(fillCrop({ width: 1000, height: 500 }, { width: 2000, height: 1000 }), { x: 0, y: 0, width: 2000, height: 1000 });
+  // logical vs physical px: the same output at scale 1.5 crops the same.
+  assert.deepEqual(fillCrop({ width: 1280, height: 800 }, wallpaper), fillCrop({ width: 1920, height: 1200 }, wallpaper));
+});
+
+/** Bar.qml's tint and LiquidGlass's bounds: a square shape grown by the spill past the top and both ends. */
+function barTint(width = 1920, barHeight = 32, spill = 18) {
+  const shapeHeight = barHeight + spill;
+  const resolved = resolveTint({ attached: { left: barHeight, top: barHeight, right: barHeight }, overscan: spill }, [spill, spill, width + spill * 2, shapeHeight], tintSpec);
+  // item px of the window's first column and row: x = 2 * spill, y = 2 * spill.
+  const v = (col: number, row: number) => tintVeilAt(spill * 2 + col, spill * 2 + row, resolved);
+  return { resolved, v, width, barHeight };
+}
+
+test("the bar's top is bezel black on white and opens to the clear veil over one bar height", () => {
+  const { resolved, v, barHeight } = barTint();
+  const { veil } = resolved;
+  assert.equal(v(960, 0), 1, "opaque at the top edge");
+  for (const c of [0, 0.5, 1]) assert.equal(finishGlass(c, v(960, 0), veil[2], true), 0, "#000 like ScreenCorners, even over white");
+  assert.equal(rimAlpha(0, -1, 0, v(960, 0), rimSpec) <= 0.1 * 0.12 + 1e-12, true, "any top rim is damped to ≤.012, and sits in the overscan");
+  assert.ok(Math.abs(v(960, barHeight / 2) - (1 - (1 - 0.22) * Math.pow(0.5, 2.5))) < 1e-12, "midway still ~.86: opens late");
+  assert.ok(Math.abs(v(960, barHeight) - 0.22) < 1e-12, "the clear veil at the bottom edge, mid-bar");
+  for (let row = 1; row <= barHeight; row++) assert.ok(v(960, row) <= v(960, row - 1), "monotonic");
+});
+
+test("bezel bleed: the bar's flush ends stay black on every row, the smaller t wins at the corners", () => {
+  const { v, width, barHeight } = barTint();
+  const last = barHeight - 1;
+  for (let row = 0; row < barHeight; row++) {
+    assert.equal(v(0, row), 1, `left end black at row ${row}`);
+    assert.equal(v(width, row), 1, `right end black at row ${row}`);
+  }
+  // the bottom row: black at both ends, opening inward, clear-ish only past one bar height.
+  assert.ok(v(barHeight / 2, last) > 0.8, "half a bar height in, still dark");
+  assert.ok(Math.abs(v(width / 2, barHeight) - 0.22) < 1e-12, "middle of the bottom edge is the clear veil");
+  assert.ok(v(width / 2, last) < 0.3, "middle of the last row is clear-ish");
+  for (let col = 1; col <= barHeight; col++) {
+    assert.ok(v(col, last) <= v(col - 1, last), "monotonic from the left end");
+    assert.equal(v(col, last), v(width - col, last), "symmetric ends");
+  }
+  // min, not product: at the corner each edge alone sets the veil.
+  assert.equal(v(8, 24), Math.max(v(8, 200), v(960, 24)));
+  assert.equal(v(24, 8), v(960, 8), "near the top, the top edge decides");
+});
+
+test("an attached tint with no sides is the clear end; a free side never darkens", () => {
+  const none = resolveTint({ attached: {} }, [0, 0, 100, 100], tintSpec);
+  assert.deepEqual(none.veil.slice(0, 2), [0.22, 0.22]);
+  assert.equal(tintVeilAt(0, 0, none), 0.22);
+  const top = resolveTint({ attached: { top: 10 } }, [0, 0, 100, 100], tintSpec);
+  assert.ok(Math.abs(tintVeilAt(0, 50, top) - 0.22) < 1e-12, "the free left side stays clear");
+  assert.equal(tintVeilAt(50, 0, top), 1);
+  assert.equal(resolveTint({ attached: { top: 10 }, endVeil: 0 }, [0, 0, 1, 1], tintSpec).veil[1], 0, "endVeil overrides");
+  // ramps and fixed tints carry no edges.
+  assert.deepEqual(resolveTint("clear", [0, 0, 1, 1], tintSpec).edges, [0, 0, 0, 0]);
 });

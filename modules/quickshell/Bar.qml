@@ -41,6 +41,39 @@ PanelWindow {
         if (niriState) niriState.setScreenSize(screen.width, screen.height)
     }
 
+    // liquid glass over swaybg's wallpaper, not a capture: the bar stays
+    // mapped, and a capture would freeze whatever was on screen at login.
+    // windows don't show through it. black until, or unless, the image loads.
+    // keep the path in step with ../niri/home.nix (swaybg -m fill).
+    Primitives.GlassBackdrop {
+        id: wallpaper
+        screen: bar.screen
+        mapped: bar.visible
+        wallpaper: "file:///etc/wallpaper.jpg"
+    }
+
+    // one square shape grown past the top and sides by the spill (overscan),
+    // so only its bottom edge, bevel and rim fall inside the window: the top
+    // and flush ends are attached to the bezel, the bottom is the only
+    // exposed side. bezel bleed (../docs/MATERIAL.md): opaque bezel black at
+    // the top edge and both flush ends, the same #000 as ScreenCorners,
+    // opening by t^2.5 over one bar height from each, the smaller t winning.
+    // the clear end is clearVeil's faint grey, like all clear glass: it keeps
+    // a visible bottom edge over the wallpaper (docs/refs/4).
+    Primitives.LiquidGlass {
+        readonly property real spill: Design.Theme.t.liquidGlass.spill
+        // the shape, minus spill: overscan above, then the visible strip.
+        readonly property real shapeHeight: bar.barHeight + spill
+        x: -spill * 2
+        y: -spill * 2
+        width: bar.width + spill * 4
+        height: shapeHeight + spill * 2
+        metrics: ({ topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0, padding: 0, border: 0 })
+        backdrop: wallpaper.texture
+        spec: Design.Theme.t.liquidGlass
+        tint: ({ attached: { left: bar.barHeight, top: bar.barHeight, right: bar.barHeight }, overscan: spill })
+    }
+
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: Design.Theme.t.space2
@@ -94,7 +127,10 @@ PanelWindow {
         Primitives.T {
             id: clock
             numeric: true
-            tone: clockMouse.containsMouse || bar.controlCenterOpen ? "bezelMuted" : "bezel"
+            // light ink over the bar's black glass (../docs/MATERIAL.md): the
+            // glass set, whose muted stays readable where the fade opens.
+            ink: Design.Theme.t.glassInk
+            tone: clockMouse.containsMouse || bar.controlCenterOpen ? "muted" : "fg"
             Layout.alignment: Qt.AlignVCenter
 
             property date currentTime: new Date()
@@ -133,7 +169,8 @@ PanelWindow {
 
                     text: "[" + modelData.id + "]"
                     numeric: true
-                    tone: modelData.id === Hyprland.focusedWorkspace?.id ? "bezel" : "bezelMuted"
+                    ink: Design.Theme.t.glassInk
+                    tone: modelData.id === Hyprland.focusedWorkspace?.id ? "fg" : "muted"
 
                     MouseArea {
                         anchors.fill: parent

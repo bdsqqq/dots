@@ -23,7 +23,9 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-corners"
 
-    exclusiveZone: 0
+    // the corners are the physical bezel: ignore the bar's exclusive zone so the
+    // top cutouts sit at the screen edge, under the bar's opaque top.
+    exclusionMode: ExclusionMode.Ignore
 
     // Input mask: pass through everything except the 4 corner regions
     mask: Region {
