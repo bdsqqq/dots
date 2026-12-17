@@ -16,16 +16,8 @@ let
 
   # niri's winit backend offers linux-dmabuf v3 on llvmpipe; quickshell asks
   # for v4 feedback unconditionally and the compositor kills the connection.
-  upstream = inputs.quickshell.packages.${system}.default;
-  unwrapped = upstream.unwrapped.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ./quickshell-dmabuf-v3.patch ];
-  });
-  quickshell = upstream.overrideAttrs {
-    installPhase = ''
-      mkdir -p $out
-      cp -r ${unwrapped}/* $out
-    '';
-  };
+  # modules/quickshell/package.nix adds it on top of its own patches.
+  quickshellPatches = [ ./quickshell-dmabuf-v3.patch ];
 in
 {
   imports = [
@@ -35,9 +27,9 @@ in
     ../fonts
   ];
 
-  # the shared quickshell wrapper, built on the patched package.
+  # the shared quickshell wrapper, with the dmabuf patch added.
   nixpkgs.overlays = [
-    (import ../quickshell/package.nix { quickshell.packages.${system}.default = quickshell; })
+    (import ../quickshell/package.nix (inputs // { inherit quickshellPatches; }))
   ];
 
   # mesa (llvmpipe) at /run/opengl-driver.

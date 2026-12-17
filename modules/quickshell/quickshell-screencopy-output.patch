@@ -1,0 +1,163 @@
+quickshell: give the screencopy transform query its own wl_output listener.
+
+WlrScreencopyContext::OutputTransformQuery subclassed QtWayland::wl_output to
+read an output's transform. that wrapper shares Qt's static wl_output listener,
+and QtWayland's generated wl_output::fromObject only checks the listener before
+casting user_data. so when the compositor sends wl_surface.enter naming this
+extra wl_output (niri does, it binds per-client output resources),
+QWaylandScreen::fromWlOutput returns the query object cast to QWaylandScreen
+and Qt segfaults in QWaylandSurface::surface_enter or, later,
+oldestEnteredScreen -> QPlatformScreen::screen. seen on lgo-z2e with
+ScreencopyView surfaces (GlassBackdrop) mapping and unmapping.
+
+fix: bind a raw wl_output with a private listener, so fromObject rejects it.
+upstream code: https://git.outfoxxed.me/outfoxxed/quickshell/src/branch/master/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp
+upstream report: none found as of quickshell 2b4501a (2026-12-17).
+
+diff --git a/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp b/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp
+index dd61c22..89d0d85 100644
+--- a/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp
++++ b/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp
+@@ -10,6 +10,7 @@
+ #include <qtmetamacros.h>
+ #include <qtypes.h>
+ #include <qwaylandclientextension.h>
++#include <wayland-client-protocol.h>
+ #include <wayland-wlr-screencopy-unstable-v1-client-protocol.h>
+ 
+ #include "../../../core/logcat.hpp"
+@@ -162,41 +163,54 @@ void WlrScreencopyContext::submitFrame() {
+ WlrScreencopyContext::OutputTransformQuery::OutputTransformQuery(WlrScreencopyContext* context)
+     : context(context) {}
+ 
+-WlrScreencopyContext::OutputTransformQuery::~OutputTransformQuery() {
+-	if (this->isInitialized()) this->release();
++WlrScreencopyContext::OutputTransformQuery::~OutputTransformQuery() { this->release(); }
++
++void WlrScreencopyContext::OutputTransformQuery::release() {
++	if (this->output == nullptr) return;
++	wl_output_release(this->output);
++	this->output = nullptr;
+ }
+ 
++const ::wl_output_listener WlrScreencopyContext::OutputTransformQuery::LISTENER = {
++    .geometry = &OutputTransformQuery::onGeometry,
++    .mode = [](void*, ::wl_output*, uint32_t, int32_t, int32_t, int32_t) {},
++    .done = [](void*, ::wl_output*) {},
++    .scale = [](void*, ::wl_output*, int32_t) {},
++    .name = [](void*, ::wl_output*, const char*) {},
++    .description = [](void*, ::wl_output*, const char*) {},
++};
++
+ void WlrScreencopyContext::OutputTransformQuery::setScreen(
+     QtWaylandClient::QWaylandScreen* screen
+ ) {
+-	// cursed hack
+-	class QWaylandScreenReflector: public QtWaylandClient::QWaylandScreen {
+-	public:
+-		[[nodiscard]] int globalId() const { return this->m_outputId; }
+-	};
+-
+-	if (this->isInitialized()) this->release();
++	this->release();
+ 
+-	this->init(
++	this->output = static_cast<::wl_output*>(wl_registry_bind(
+ 	    screen->display()->wl_registry(),
+-	    static_cast<QWaylandScreenReflector*>(screen)->globalId(), // NOLINT
++	    screen->outputId(),
++	    &wl_output_interface,
+ 	    3
+-	);
+-}
+-
+-void WlrScreencopyContext::OutputTransformQuery::output_geometry(
+-    qint32 /*x*/,
+-    qint32 /*y*/,
+-    qint32 /*width*/,
+-    qint32 /*height*/,
+-    qint32 /*subpixel*/,
+-    const QString& /*make*/,
+-    const QString& /*model*/,
+-    qint32 transform
++	));
++
++	wl_output_add_listener(this->output, &LISTENER, this);
++}
++
++void WlrScreencopyContext::OutputTransformQuery::onGeometry(
++    void* data,
++    ::wl_output* /*output*/,
++    int32_t /*x*/,
++    int32_t /*y*/,
++    int32_t /*width*/,
++    int32_t /*height*/,
++    int32_t /*subpixel*/,
++    const char* /*make*/,
++    const char* /*model*/,
++    int32_t transform
+ ) {
+-	auto newTransform = this->transform == -1;
+-	this->transform = transform;
+-	this->context->updateTransform(newTransform);
++	auto* self = static_cast<OutputTransformQuery*>(data);
++	auto newTransform = self->transform == -1;
++	self->transform = transform;
++	self->context->updateTransform(newTransform);
+ }
+ 
+ } // namespace qs::wayland::screencopy::wlr
+diff --git a/src/wayland/screencopy/wlr_screencopy/wlr_screencopy_p.hpp b/src/wayland/screencopy/wlr_screencopy/wlr_screencopy_p.hpp
+index 6e7620c..de8a51c 100644
+--- a/src/wayland/screencopy/wlr_screencopy/wlr_screencopy_p.hpp
++++ b/src/wayland/screencopy/wlr_screencopy/wlr_screencopy_p.hpp
+@@ -45,28 +45,35 @@ private slots:
+ private:
+ 	void submitFrame();
+ 
+-	class OutputTransformQuery: public QtWayland::wl_output {
++	// a raw wl_output proxy with its own listener. subclassing QtWayland::wl_output
++	// would share Qt's listener, so QWaylandScreen::fromWlOutput would accept this
++	// proxy on wl_surface.enter and cast it to a QWaylandScreen.
++	class OutputTransformQuery {
+ 	public:
+ 		OutputTransformQuery(WlrScreencopyContext* context);
+-		~OutputTransformQuery() override;
++		~OutputTransformQuery();
+ 		Q_DISABLE_COPY_MOVE(OutputTransformQuery);
+ 
+ 		qint32 transform = -1;
+ 		void setScreen(QtWaylandClient::QWaylandScreen* screen);
+ 
+-	protected:
+-		void output_geometry(
+-		    qint32 x,
+-		    qint32 y,
+-		    qint32 width,
+-		    qint32 height,
+-		    qint32 subpixel,
+-		    const QString& make,
+-		    const QString& model,
+-		    qint32 transform
+-		) override;
+-
+ 	private:
++		void release();
++		static void onGeometry(
++		    void* data,
++		    ::wl_output* output,
++		    int32_t x,
++		    int32_t y,
++		    int32_t width,
++		    int32_t height,
++		    int32_t subpixel,
++		    const char* make,
++		    const char* model,
++		    int32_t transform
++		);
++		static const ::wl_output_listener LISTENER;
++
++		::wl_output* output = nullptr;
+ 		WlrScreencopyContext* context;
+ 	};
+ 
