@@ -15,15 +15,22 @@
 //
 // screencopy only runs while the window is mapped, so the window maps with
 // its glass hidden (opacity 0, empty input region) and reveals once
-// `revealed` turns true: on the first frame, or after 250ms with `texture`
-// null (the opaque black face) until a frame lands. see ../docs/DESIGN.md.
+// `revealed` turns true: on the first frame, or 250ms after mapping with
+// `texture` null (the opaque black face) until a frame lands. the deadline
+// counts from mapping, not from Compositor's probe, so a stalled probe can't
+// hold a showing hidden: nothing captures before `probed`, and a showing
+// revealed by the deadline first stays as frozen glass would.
 //
 // frozen, with `liveBackdrop: false` (the kill switch) or a compositor
 // without the hide rule (live, it would feed the glass back into itself): one
-// frame per showing. nothing captures or reveals before Compositor has
-// `probed`, so a window never maps live under a compositor that can't hide it. the glass itself is in that capture, so a frame landing after the
-// 250ms deadline would photograph the revealed glass; a timed-out showing
-// stays black until it unmaps.
+// frame per showing. the glass itself is in that capture, so a frame landing
+// after the 250ms deadline would photograph the revealed glass; a timed-out
+// showing stays black until it unmaps.
+//
+// `live` follows Compositor.liveCapture, which a niri config reload can flip
+// while mapped. that only toggles the view's `live`: once a showing has a
+// capture source it keeps it until unmap (cycling it crashed quickshell), so
+// glass gone frozen keeps its last frame and stops asking for more.
 //
 // place it as a direct child of the window's content item: `texture` covers
 // the whole output in window coordinates, offset by -outputOrigin, so glass
@@ -34,7 +41,7 @@
 //   toggled while mapped (cycling it crashed quickshell; ../docs/RESEARCH.md)
 // @prop outputOrigin - the window's top-left on that output, logical px
 // @prop live - capture continuously instead of once per showing. defaults to
-//   Compositor.liveCapture; set once, never while mapped
+//   Compositor.liveCapture; may change while mapped
 // @prop wallpaper - an image url: with `live`, the fallback when no capture
 //   lands by the deadline (no screencopy, e.g. an unsupported compositor);
 //   without it, used instead of a capture (revealed as soon as mapped, black
@@ -71,7 +78,7 @@ Item {
     readonly property real pixelRatio: QsWindow.window ? QsWindow.window.devicePixelRatio : 1
     readonly property bool ready: showWallpaper ? image.status === Image.Ready : capture.hasContent
     readonly property bool timedOut: latch.timedOut
-    readonly property bool revealed: mapped && probed && (!capturing || ready || timedOut)
+    readonly property bool revealed: mapped && (timedOut || probed && (!capturing || ready))
     // frozen mode: a late frame shows the glass itself, so stay black.
     readonly property Item texture: ready && (live || showWallpaper || !timedOut) ? provider : null
     // the wallpaper's part on this output, in image px.
@@ -82,13 +89,17 @@ Item {
     width: screen ? screen.width : 0
     height: screen ? screen.height : 0
 
-    onMappedChanged: if (!mapped) latch.timedOut = false
+    onMappedChanged: if (!mapped) {
+        latch.timedOut = false
+        capture.held = false
+    }
 
     Timer {
         id: latch
-        // latched for this showing; reset on unmap.
+        // latched for this showing; reset on unmap. runs from mapping until
+        // the showing can reveal on its own.
         property bool timedOut: false
-        running: root.capturing && root.mapped && root.probed && !capture.hasContent && !timedOut
+        running: root.mapped && !timedOut && !(root.probed && (!root.capturing || root.ready))
         interval: 250
         onTriggered: timedOut = true
     }
@@ -96,7 +107,11 @@ Item {
     ScreencopyView {
         id: capture
         anchors.fill: parent
-        captureSource: root.capturing && root.mapped && root.probed ? root.screen : null
+        // set for this showing; kept until unmap even if `capturing` drops.
+        property bool held: false
+        readonly property bool wanted: root.mapped && root.probed && (root.capturing || held)
+        onWantedChanged: if (wanted) held = true
+        captureSource: wanted ? root.screen : null
         live: root.live
     }
 
