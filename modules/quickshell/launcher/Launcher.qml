@@ -461,6 +461,45 @@ PanelWindow {
                                     text: root.query
                                     onTextEdited: root.query = text
 
+                                    // Qt's own cursor blinks forever: a full
+                                    // window repaint (glass and all) every
+                                    // half flash, 2 fps with the launcher
+                                    // idle. this one blinks a few seconds
+                                    // after open or an edit, then holds lit.
+                                    cursorDelegate: Rectangle {
+                                        id: caret
+                                        property bool lit: true
+                                        width: 1
+                                        color: panel.content.fg
+                                        visible: search.cursorVisible && lit
+
+                                        function wake(): void {
+                                            lit = true
+                                            blinkWindow.restart()
+                                            blink.restart()
+                                        }
+
+                                        Connections {
+                                            target: search
+                                            function onCursorVisibleChanged(): void { caret.wake() }
+                                            function onCursorPositionChanged(): void { caret.wake() }
+                                            function onTextChanged(): void { caret.wake() }
+                                        }
+                                        Timer {
+                                            id: blinkWindow
+                                            interval: 5000
+                                            onTriggered: caret.lit = true
+                                        }
+                                        Timer {
+                                            id: blink
+                                            interval: Math.max(250, Qt.styleHints.cursorFlashTime / 2)
+                                            repeat: true
+                                            running: blinkWindow.running && search.cursorVisible
+                                            onTriggered: caret.lit = !caret.lit
+                                        }
+                                        Component.onCompleted: wake()
+                                    }
+
                                     function activateCurrent(): void {
                                         if (root.shown.length > 0) root.activate(root.shown[Math.min(root.currentIndex, root.shown.length - 1)])
                                     }
