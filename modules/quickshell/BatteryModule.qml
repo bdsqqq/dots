@@ -41,25 +41,39 @@ Item {
     // reads run only while the control center is mapped: nothing shows the
     // battery anywhere else, and sysfs power_supply files don't notify
     // (upower isn't running here). FileView reads in-process, no children.
+    // reload() is asynchronous once a file has loaded, so values are adopted
+    // in onLoaded, never right after reload(). on open the read is waited for
+    // (waitForJob emits loaded synchronously), so the first frame shows this
+    // read, not the sample from the last time the panel was open.
     readonly property bool shown: Window.window !== null && Window.window.visible
-    onShownChanged: if (shown) { readBattery(); powerProfileReader.running = true }
+    onShownChanged: if (shown) { readBattery(true); powerProfileReader.running = true }
 
-    FileView { id: capacityFile; path: "/sys/class/power_supply/BAT0/capacity"; blockLoading: true; printErrors: false }
-    FileView { id: statusFile; path: "/sys/class/power_supply/BAT0/status"; blockLoading: true; printErrors: false }
-    FileView { id: powerFile; path: "/sys/class/power_supply/BAT0/power_now"; blockLoading: true; printErrors: false }
+    FileView { id: capacityFile; path: "/sys/class/power_supply/BAT0/capacity"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
+    FileView { id: statusFile; path: "/sys/class/power_supply/BAT0/status"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
+    FileView { id: powerFile; path: "/sys/class/power_supply/BAT0/power_now"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
 
+    // files still loading since the last readBattery(): the three values are
+    // adopted together, once all of them landed.
+    property int loading: 0
+    function readBattery(wait) {
+        loading = 3;
+        const files = [capacityFile, statusFile, powerFile];
+        for (let i = 0; i < files.length; i++) {
+            files[i].reload();
+            if (wait) files[i].waitForJob();
+        }
+    }
     // assignments are skipped when a value holds, so an unchanged poll
     // touches no binding and draws no frame.
-    function readBattery() {
-        capacityFile.reload();
-        statusFile.reload();
-        powerFile.reload();
+    function adopt() {
+        if (loading > 0 && --loading > 0) return;
         const percent = parseInt(capacityFile.text()) || 0;
         const status = (statusFile.text() || "unknown").trim().toLowerCase();
         const draw = Math.round((parseInt(powerFile.text()) || 0) / 100000) / 10;
         if (percent !== batteryPercent) batteryPercent = percent;
         if (status !== batteryStatus) batteryStatus = status;
         if (draw !== powerDraw) powerDraw = draw;
+        if (Quickshell.env("QS_TEST_LOG")) console.log("battery adopt", percent, status, draw, Date.now());
     }
 
     Timer {
