@@ -8,9 +8,9 @@ import "symbols" as Symbols
 // stack paints each card's glass (NotificationPopups.qml) at the card's
 // transformed place; this draws on it in glassInk. hover, or a press on
 // touch, reveals the card's × at its top-left corner and its actions as pills
-// at the bottom right (owner refs 18/19); at rest only the time shows. expiry
-// belongs to the notice (NotifWrapper), so scrolling this view away and back
-// never restarts the clock.
+// in their own row under the text (owner refs 18/19); at rest only the time
+// shows. expiry belongs to the notice (NotifWrapper), so scrolling this view
+// away and back never restarts the clock.
 //
 // @prop notification - a Notification, or a stand-in with the same fields
 // @prop time - the arrival time to show top right
@@ -28,6 +28,9 @@ Item {
     property var ink: Design.Theme.t.glassInk
     property int padding: Design.Theme.t.space3 + Design.Theme.t.space1
     readonly property var notificationActions: (root.notification && root.notification["actions"]) || []
+    // the first few; more would crowd the row (a notice rarely has more).
+    property int maxActions: 4
+    readonly property var shownActions: Array.prototype.slice.call(notificationActions, 0, maxActions)
 
     signal dismissed()
     signal activated()
@@ -99,43 +102,56 @@ Item {
             Layout.fillWidth: true
             visible: text.length > 0
         }
-    }
 
-    // actions: pills on the card, bottom right, only while revealed.
-    Row {
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.margins: Design.Theme.t.space2
-        spacing: Design.Theme.t.space1 + 2
-        opacity: root.revealed ? 1 : 0
-        visible: opacity > 0.01
-        enabled: root.revealed
-        Behavior on opacity { NumberAnimation { duration: Design.Theme.t.durationFast } }
+        // actions: one bounded row of pills under the text, never over it.
+        // the row's room is kept whenever there are actions, so a reveal
+        // never moves the card; the pills show only while revealed. at most
+        // `maxActions`, each at most an equal share of the row, elided.
+        Item {
+            id: actionRow
+            Layout.fillWidth: true
+            Layout.topMargin: Design.Theme.t.space1 + 2
+            implicitHeight: 26
+            visible: root.shownActions.length > 0
+            readonly property real spacing: Design.Theme.t.space1 + 2
+            readonly property real share: (width - spacing * (root.shownActions.length - 1)) / Math.max(1, root.shownActions.length)
 
-        Repeater {
-            model: root.notificationActions
+            Row {
+                anchors.right: parent.right
+                spacing: actionRow.spacing
+                opacity: root.revealed ? 1 : 0
+                visible: opacity > 0.01
+                enabled: root.revealed
+                Behavior on opacity { NumberAnimation { duration: Design.Theme.t.durationFast } }
 
-            Rectangle {
-                id: chip
-                required property var modelData
-                implicitWidth: chipText.implicitWidth + Design.Theme.t.space4
-                implicitHeight: 26
-                radius: height / 2
-                color: chipMouse.pressed ? Qt.rgba(1, 1, 1, 0.30) : chipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
-                border.color: root.ink.line
-                Primitives.T {
-                    id: chipText
-                    anchors.centerIn: parent
-                    text: chip.modelData.text
-                    size: "footnote"
-                    ink: root.ink
-                }
-                MouseArea {
-                    id: chipMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: chip.modelData.invoke()
+                Repeater {
+                    model: root.shownActions
+
+                    Rectangle {
+                        id: chip
+                        required property var modelData
+                        implicitWidth: Math.min(chipText.implicitWidth + Design.Theme.t.space4, actionRow.share)
+                        implicitHeight: 26
+                        radius: height / 2
+                        color: chipMouse.pressed ? Qt.rgba(1, 1, 1, 0.30) : chipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
+                        border.color: root.ink.line
+                        Primitives.T {
+                            id: chipText
+                            anchors.centerIn: parent
+                            width: Math.min(implicitWidth, chip.width - Design.Theme.t.space2)
+                            text: chip.modelData.text
+                            size: "footnote"
+                            ink: root.ink
+                            elide: Text.ElideRight
+                        }
+                        MouseArea {
+                            id: chipMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: chip.modelData.invoke()
+                        }
+                    }
                 }
             }
         }

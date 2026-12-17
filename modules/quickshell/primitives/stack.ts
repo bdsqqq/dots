@@ -163,10 +163,11 @@ export function anchorHandoff(
  * whether a leaving row's wrapper waits for an exit animation: only a row
  * with a delegate that shows inside the viewport plays one. `span` is the
  * delegate's untransformed viewport top and bottom, or null without one;
- * anything else releases its wrapper at once.
+ * anything else (a hidden group member, a parked or unmapped stack:
+ * `mapped` false) releases its wrapper at once.
  */
-export function exitPlays(span: { readonly top: number; readonly bottom: number } | null, viewportHeight: number): boolean {
-  return span !== null && span.bottom > 0 && span.top < viewportHeight && span.bottom > span.top;
+export function exitPlays(span: { readonly top: number; readonly bottom: number } | null, viewportHeight: number, mapped = true): boolean {
+  return mapped && span !== null && span.bottom > 0 && span.top < viewportHeight && span.bottom > span.top;
 }
 
 /**
@@ -237,14 +238,15 @@ export interface GroupSlot {
  * keys the user opened. a group of one is a plain card.
  */
 export function groupSlots(keys: readonly string[], expanded: Readonly<Record<string, boolean>>): GroupSlot[] {
-  const size: Record<string, number> = {};
+  // null-prototype: an app called "constructor" is just a key.
+  const size: Record<string, number> = Object.create(null);
   for (const k of keys) size[k] = (size[k] ?? 0) + 1;
-  const seen: Record<string, number> = {};
+  const seen: Record<string, number> = Object.create(null);
   return keys.map((key) => {
     const pos = seen[key] ?? 0;
     seen[key] = pos + 1;
     const n = size[key]!;
-    const collapsed = n > 1 && !expanded[key];
+    const collapsed = n > 1 && !(owns(expanded, key) && expanded[key]);
     return { key, pos, size: n, collapsed, shown: !collapsed || pos === 0, header: n > 1 && !collapsed && pos === 0 };
   });
 }
@@ -288,4 +290,98 @@ export function recedeRect(
 ): { x: number; y: number; width: number; height: number } {
   const s = r.scale;
   return { x: width / 2 + (rect.x - width / 2) * s, y: r.top - y + rect.y * s, width: rect.width * s, height: rect.height * s };
+}
+
+/** own keys only: QML hands plain objects, which inherit `constructor` and friends. */
+function owns(dict: Readonly<Record<string, unknown>> | null | undefined, key: string): boolean {
+  return !!dict && Object.prototype.hasOwnProperty.call(dict, key);
+}
+
+/**
+ * a notice's group key: its sender's desktop entry, namespaced so it never
+ * meets a display name; without one, its app name; without that, itself.
+ * the app name is only ever a label.
+ */
+export function groupKey(desktopEntry: string | null | undefined, appName: string | null | undefined, uid: number): string {
+  if (desktopEntry) return "desktop:" + desktopEntry;
+  if (appName) return "name:" + appName;
+  return "notice:" + uid;
+}
+
+/** why a notice leaves its stack. */
+export type LeaveReason = "dismissed" | "expired" | "closed";
+
+/**
+ * the one server call a leaving notice makes, if any. leaving the stack (the
+ * wrapper's release, after its exit plays) is separate and never calls the
+ * server. the user's dismissals (×, group ×, clear all) dismiss; the clock
+ * expires; a notice the server already closed (its `closed` signal: an
+ * action, the sender, our own call re-entering) makes none.
+ */
+export function leaveCall(reason: LeaveReason, serverClosed: boolean): "dismiss" | "expire" | null {
+  if (serverClosed || reason === "closed") return null;
+  return reason === "dismissed" ? "dismiss" : "expire";
+}
+
+/**
+ * for each row before an arrival keyed `key` is inserted at 0 (then
+ * regroupMoves): whether it keeps its place and stays shown, so it can hold
+ * the scroll. its group's older rows move up behind the arrival, and a
+ * collapsed group's old front hides behind the new one.
+ */
+export function stableAfterArrival(keys: readonly string[], expanded: Readonly<Record<string, boolean>>, key: string): boolean[] {
+  const after = groupSlots([key, ...keys], expanded);
+  return keys.map((k, i) => k !== key && after[i + 1]!.shown);
+}
+
+/**
+ * the anchor to hold through an arrival: `anchor` itself if it stays, else
+ * the next stable row (else the closest before), with contentY's offset into
+ * it measured now. null: keep no anchor.
+ */
+export function arrivalAnchor(
+  rows: readonly { readonly y: number; readonly h: number }[],
+  contentY: number,
+  anchor: number,
+  stable: readonly boolean[],
+): { index: number; offset: number } | null {
+  if (anchor < 0) return null;
+  for (let i = anchor; i < rows.length; i++) if (stable[i]) return { index: i, offset: contentY - rows[i]!.y };
+  for (let i = anchor - 1; i >= 0; i--) if (stable[i]) return { index: i, offset: contentY - rows[i]!.y };
+  return null;
+}
+
+export interface HitRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * the stack's input region: each painted card's span (viewport px, as
+ * visibleSpan) clipped to the viewport [0, viewportHeight] and moved by
+ * (x, top) into window px, a `corner` square over its top-left corner for its
+ * × (when that corner shows), plus the title row. the gaps between cards and
+ * everything else pass through.
+ */
+export function hitRects(
+  spans: readonly { readonly top: number; readonly bottom: number }[],
+  x: number,
+  top: number,
+  width: number,
+  viewportHeight: number,
+  corner: number,
+  title: HitRect | null,
+): HitRect[] {
+  const out: HitRect[] = title && title.height > 0 ? [title] : [];
+  for (const s of spans) {
+    const a = Math.max(0, s.top);
+    const b = Math.min(viewportHeight, s.bottom);
+    if (b - a < 1) continue;
+    out.push({ x: Math.round(x), y: Math.round(top + a), width: Math.round(width), height: Math.round(b - a) });
+    // the × hangs into the list's top margin, so it may start above 0.
+    if (corner > 0 && s.top >= 0) out.push({ x: Math.round(x - corner / 2), y: Math.round(top + s.top - corner / 2), width: corner, height: corner });
+  }
+  return out;
 }

@@ -76,3 +76,71 @@ test("recedeRect: identity at rest, scaled about the top centre when receding", 
   near(out.x + out.width / 2, 160 + (160 - 160) * r.scale);
   near(out.y, r.top + 54 + 20 * r.scale);
 });
+
+import { arrivalAnchor, exitPlays, groupKey, hitRects, leaveCall, stableAfterArrival } from "./stack.ts";
+
+test("S9: an app called constructor is just a key", () => {
+  const s = groupSlots(["constructor", "constructor", "toString"], {});
+  assert.deepEqual(s.map((x) => [x.size, x.shown]), [[2, true], [2, false], [1, true]]);
+  assert.equal(groupSlots(["constructor", "constructor"], { constructor: true })[1]!.shown, true);
+  assert.deepEqual(regroupMoves(["constructor", "x", "constructor"]), [[2, 1]]);
+  assert.equal(groupKey("constructor", "", 1), "desktop:constructor");
+});
+
+test("S6: group by desktop entry, not display name; name only as a fallback", () => {
+  assert.notEqual(groupKey("org.a.Mail", "Mail", 1), groupKey("org.b.Mail", "Mail", 2));
+  assert.equal(groupKey("org.a.Mail", "Mail", 1), groupKey("org.a.Mail", "Mail (2)", 2));
+  assert.equal(groupKey("", "Mail", 1), "name:Mail");
+  assert.notEqual(groupKey("Mail", "", 1), groupKey("", "Mail", 2), "namespaced: an id never meets a name");
+  assert.notEqual(groupKey("", "", 1), groupKey("", "", 2));
+});
+
+test("S2: release never calls the server; only the user dismisses, only the clock expires", () => {
+  assert.equal(leaveCall("dismissed", false), "dismiss");
+  assert.equal(leaveCall("expired", false), "expire");
+  assert.equal(leaveCall("closed", false), null, "closed by the server: release only");
+  assert.equal(leaveCall("closed", true), null);
+  assert.equal(leaveCall("expired", true), null, "closed during its exit: no second close");
+  assert.equal(leaveCall("dismissed", true), null);
+});
+
+test("S3/S5: hidden rows and parked stacks release at once, no exit", () => {
+  assert.equal(exitPlays({ top: 40, bottom: 40 }, 300), false, "hidden group member: zero height");
+  assert.equal(exitPlays(null, 300), false);
+  assert.equal(exitPlays({ top: 10, bottom: 90 }, 300), true);
+  assert.equal(exitPlays({ top: 10, bottom: 90 }, 300, false), false, "parked/unmapped");
+});
+
+test("S4: an arrival for a lower group keeps the anchor; a group front hiding hands off", () => {
+  // nine 80px cards (gap 8): a b c d e f g h i; scrolled to 190, anchor c (y 176).
+  const keys = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+  const rows = keys.map((_, i) => ({ y: i * 88, h: 80 }));
+  const stable = stableAfterArrival(keys, {}, "g");
+  assert.deepEqual(stable, [true, true, true, true, true, true, false, true, true]);
+  assert.deepEqual(arrivalAnchor(rows, 190, 2, stable), { index: 2, offset: 14 });
+  // the arrival is the anchor's own app: the old front hides, the next row holds.
+  const own = stableAfterArrival(keys, {}, "c");
+  assert.deepEqual(arrivalAnchor(rows, 190, 2, own), { index: 3, offset: 190 - 264 });
+  // expanded: the anchor's group moves up, so it can't hold either.
+  assert.equal(stableAfterArrival(["a", "c", "c"], { c: true }, "c")[2], false);
+  assert.equal(arrivalAnchor(rows, 0, -1, stable), null);
+});
+
+test("S8: the mask is the cards and the title, gaps pass through, clipped to the viewport", () => {
+  const title = { x: 10, y: 8, width: 320, height: 40 };
+  const r = hitRects([{ top: -30, bottom: 20 }, { top: 28, bottom: 108 }, { top: 116, bottom: 400 }, { top: 5, bottom: 5 }], 10, 48, 320, 300, 26, title);
+  assert.deepEqual(r, [
+    title,
+    { x: 10, y: 48, width: 320, height: 20 },
+    { x: 10, y: 76, width: 320, height: 80 },
+    { x: -3, y: 63, width: 26, height: 26 },
+    { x: 10, y: 164, width: 320, height: 184 },
+    { x: -3, y: 151, width: 26, height: 26 },
+  ]);
+  // the gap between the second and third card (window y 156..164) passes through right of the × square.
+  const inside = (px: number, py: number) => r.some((q) => px >= q.x && px < q.x + q.width && py >= q.y && py < q.y + q.height);
+  assert.equal(inside(200, 160), false);
+  assert.equal(inside(200, 100), true);
+  // the 8px gap between the second and third card is outside every rect but the third's × margin.
+  assert.equal(hitRects([], 0, 0, 320, 300, 10, null).length, 0);
+});

@@ -99,7 +99,11 @@ PanelWindow {
         else linger.stop()
     }
     onHasNotificationsChanged: stepLinger(hasNotifications ? "arrive" : "empty")
-    onParkedChanged: if (parked) stepLinger("park")
+    // parking mid-exit: nobody sees the rest, release now.
+    onParkedChanged: if (parked) {
+        stepLinger("park")
+        for (const uid of Object.keys(wrappers)) if (wrappers[uid].removing) wrappers[uid].release()
+    }
     Timer {
         id: linger
         interval: popup.exitDuration + 100
@@ -129,23 +133,29 @@ PanelWindow {
 
     exclusiveZone: 0
 
-    // input over the column only (title, cards and the × hanging off their
-    // corner); the shadows and the gaps around it pass through.
+    // input over what paints only: the title row and each card's visible
+    // span with a square for its × (stack.ts hitRects); the gaps between
+    // cards, the shadows and everything else pass through. a fixed pool of
+    // regions, recomputed only when the layout or the scroll changes.
+    readonly property var hitRects: snapshot.revealed && hasNotifications
+        ? Logic.hitRects(notificationList.paintedSpans(), cardX, surface.y + notificationList.y, popupWidth, notificationList.height, 26,
+            titled ? { x: cardX, y: surface.y, width: popupWidth, height: titleHeight } : null)
+        : []
+    component HitRegion: Region {
+        required property int slot
+        readonly property var r: popup.hitRects[slot] ?? null
+        x: r ? r.x : 0
+        y: r ? r.y : 0
+        width: r ? r.width : 0
+        height: r ? r.height : 0
+    }
     mask: Region {
-        item: snapshot.revealed && popup.hasNotifications ? hitArea : emptyMask
-    }
-
-    Item {
-        id: emptyMask
-        width: 0
-        height: 0
-    }
-    Item {
-        id: hitArea
-        x: popup.cardX - 10
-        y: surface.y - 10
-        width: popup.popupWidth + 10
-        height: surface.height + 10
+        HitRegion { slot: 0 } HitRegion { slot: 1 } HitRegion { slot: 2 } HitRegion { slot: 3 }
+        HitRegion { slot: 4 } HitRegion { slot: 5 } HitRegion { slot: 6 } HitRegion { slot: 7 }
+        HitRegion { slot: 8 } HitRegion { slot: 9 } HitRegion { slot: 10 } HitRegion { slot: 11 }
+        HitRegion { slot: 12 } HitRegion { slot: 13 } HitRegion { slot: 14 } HitRegion { slot: 15 }
+        HitRegion { slot: 16 } HitRegion { slot: 17 } HitRegion { slot: 18 } HitRegion { slot: 19 }
+        HitRegion { slot: 20 } HitRegion { slot: 21 } HitRegion { slot: 22 } HitRegion { slot: 23 }
     }
 
     Primitives.GlassBackdrop {
@@ -157,16 +167,25 @@ PanelWindow {
     }
 
     component NotifWrapper: QtObject {
+        id: wrapper
         // a Notification, or a stand-in with the same fields (a test harness).
         required property var notification
         // the row's key in rowModel.
         required property int uid
-        // the group: same app, newest first (stack.ts groupSlots).
+        // the group: the sender's desktop entry (stack.ts groupKey); the app
+        // name is only its label.
         required property string key
         // arrival, for the card's corner.
         readonly property string time: Qt.formatTime(new Date(), "hh:mm")
         property bool removing: false
         property bool released: false
+        // the server closed it (its `closed`): never call it again.
+        property bool serverClosed: false
+        // whether its row plays an exit; decided at removal (stack.ts exitPlays).
+        property bool exitAnimated: false
+        // its row's group slot when it left: an exit keeps its last look
+        // while the list has already moved on (index −1).
+        property var lastSlot: null
 
         // expiry lives here, not in the row's view: a ListView destroys rows
         // scrolled out of its cache, and that must never restart the clock.
@@ -189,31 +208,60 @@ PanelWindow {
         onPausedChanged: syncExpiry()
         Component.onCompleted: syncExpiry()
         readonly property Timer expiry: Timer {
-            onTriggered: {
-                // closed elsewhere already: onClosed removes the row.
-                if (notification) notification.expire()
-                remove()
-            }
+            onTriggered: wrapper.leave("expired")
         }
 
-        // the daemon destroys a closed notification (an action on a
-        // nonresident one, a close from the sender): drop its row too, or the
-        // stack, its snapshot and the bar's black span stay forever.
+        // the daemon closed it (an action on a nonresident one, the sender,
+        // our own expire/dismiss re-entering): the row goes, no call back.
         readonly property Connections closedWatch: Connections {
-            target: notification
+            target: wrapper.notification
             ignoreUnknownSignals: true
-            function onClosed() { remove() }
+            function onClosed() {
+                wrapper.serverClosed = true
+                wrapper.leave("closed")
+            }
+            // a replacement (same id, updated in place; no new arrival):
+            // fresh clock, and a new key if the sender changed.
+            function onSummaryChanged() { wrapper.resync.restart() }
+            function onBodyChanged() { wrapper.resync.restart() }
+            function onExpireTimeoutChanged() { wrapper.resync.restart() }
+            function onDesktopEntryChanged() { wrapper.resync.restart() }
+            function onAppNameChanged() { wrapper.resync.restart() }
+            function onActionsChanged() { wrapper.resync.restart() }
+            function onHintsChanged() { wrapper.resync.restart() }
+        }
+        // one resync per replacement, after all its fields have landed.
+        readonly property Timer resync: Timer {
+            interval: 0
+            onTriggered: wrapper.replaced()
+        }
+        function replaced(): void {
+            if (removing || !notification) return
+            clock = null
+            syncExpiry()
+            const next = Logic.groupKey(notification.desktopEntry, notification.appName, uid)
+            if (next !== key) popup.rekey(this, next)
         }
 
-        function remove(): void {
+        // leaving the stack: `reason` is "dismissed" (the user), "expired"
+        // (the clock) or "closed" (the server). the server hears at most one
+        // close (stack.ts leaveCall); the wrapper's release is separate.
+        function leave(reason: string): void {
             if (removing) return
             removing = true
             expiry.stop()
             // the rows that stay hold still through the collapse, and an exit
-            // nobody can see doesn't hold the wrapper (stack.ts anchorHandoff,
-            // exitPlays).
+            // nobody can see (a hidden group member, a parked stack) doesn't
+            // hold the wrapper (stack.ts anchorHandoff, exitPlays).
             notificationList.leaving(this)
-            const plays = notificationList.exitShows(this)
+            exitAnimated = notificationList.exitShows(this)
+            lastSlot = notificationList.slotOf(this)
+            const call = Logic.leaveCall(reason, serverClosed)
+            // re-enters onClosed, which sees `removing` and returns.
+            if (call && notification) {
+                if (call === "dismiss") notification.dismiss()
+                else notification.expire()
+            }
             popup.notifications = popup.notifications.filter(n => n !== this)
             // one row out, not a new model: the list keeps its delegates and
             // its scroll (rowModel).
@@ -224,16 +272,15 @@ PanelWindow {
                 }
             }
             popup.syncKeys()
-            if (!plays) dismiss()
+            if (!exitAnimated) release()
         }
+        function remove(): void { leave("dismissed") }
 
-        // once per wrapper: at the end of an exit that shows, else at removal.
-        function dismiss(): void {
+        // once per wrapper: at the end of an exit that shows, else at
+        // removal. never calls the server.
+        function release(): void {
             if (released) return
             released = true
-            if (notification) {
-                notification.dismiss()
-            }
             delete popup.wrappers[uid]
             popup.wrapperCount = Object.keys(popup.wrappers).length
             destroy()
@@ -243,7 +290,7 @@ PanelWindow {
     // the list's model: one { uid } per row, mutated in place so an arrival
     // or a removal never resets the delegates or the scroll position.
     ListModel { id: rowModel }
-    property var wrappers: ({})
+    property var wrappers: Object.create(null)
     // live wrappers, for a test harness: equals notificationCount at rest.
     property int wrapperCount: 0
     property int nextUid: 0
@@ -252,22 +299,46 @@ PanelWindow {
     function add(notification): void {
         notification.tracked = true
         const uid = nextUid++
-        const key = notification.appName || notification.desktopEntry || ("notice-" + uid)
+        const key = Logic.groupKey(notification.desktopEntry, notification.appName, uid)
         const wrapper = wrapperComponent.createObject(popup, { notification: notification, uid: uid, key: key })
         wrappers[uid] = wrapper
         wrapperCount = Object.keys(wrappers).length
         popup.notifications = [wrapper, ...popup.notifications]
-        rowModel.insert(0, { uid: uid, key: key })
-        // its group's older rows move up behind it, so groups stay contiguous.
+        place(uid, key, -1)
+    }
+
+    // rows for `uid` at the top (inserted, or moved from `from`), with its
+    // group's older rows pulled up behind it so groups stay contiguous. the
+    // scroll anchor is handed to a row that keeps its place first.
+    function place(uid: int, key: string, from: int): void {
+        const before = []
+        for (let i = 0; i < rowModel.count; i++) before.push(i === from ? "" : rowModel.get(i).key)
+        notificationList.arriving(key, before)
+        if (from < 0) rowModel.insert(0, { uid: uid, key: key })
+        else {
+            rowModel.setProperty(from, "key", key)
+            if (from !== 0) rowModel.move(from, 0, 1)
+        }
         const keys = []
         for (let i = 0; i < rowModel.count; i++) keys.push(rowModel.get(i).key)
         for (const m of Logic.regroupMoves(keys)) rowModel.move(m[0], m[1], 1)
         syncKeys()
     }
 
+    // a replacement that changed its sender: it moves to its new group.
+    function rekey(wrapper, key: string): void {
+        wrapper.key = key
+        for (let i = 0; i < rowModel.count; i++) {
+            if (rowModel.get(i).uid === wrapper.uid) {
+                place(wrapper.uid, key, i)
+                return
+            }
+        }
+    }
+
     // each row's group key, in list order, and which groups the user opened.
     property var keys: []
-    property var expanded: ({})
+    property var expanded: Object.create(null)
     readonly property var slots: Logic.groupSlots(keys, expanded)
     readonly property int lastShown: {
         for (let i = slots.length - 1; i >= 0; i--) if (slots[i].shown) return i
@@ -278,21 +349,21 @@ PanelWindow {
         for (let i = 0; i < rowModel.count; i++) k.push(rowModel.get(i).key)
         keys = k
         // a group that dropped below two forgets it was open.
-        const next = {}
-        for (const g in expanded) if (k.filter(x => x === g).length > 1) next[g] = true
+        const next = Object.create(null)
+        for (const g of Object.keys(expanded)) if (k.filter(x => x === g).length > 1) next[g] = true
         if (Object.keys(next).length !== Object.keys(expanded).length) expanded = next
     }
     function setExpanded(key: string, open: bool): void {
-        const next = Object.assign({}, expanded)
+        const next = Object.assign(Object.create(null), expanded)
         if (open) next[key] = true
         else delete next[key]
         expanded = next
     }
     function dismissGroup(key: string): void {
-        for (const n of notifications.filter(n => n.key === key)) n.remove()
+        for (const n of notifications.filter(n => n.key === key)) n.leave("dismissed")
     }
     function clearAll(): void {
-        for (const n of notifications.slice()) n.remove()
+        for (const n of notifications.slice()) n.leave("dismissed")
     }
 
     // the session's notification daemon; a test harness turns it off and
@@ -426,9 +497,40 @@ PanelWindow {
                     anchorRow = h ? items[h.index].modelData : null
                     anchorOffset = h ? h.offset : 0
                 }
+                // hidden group members and a parked or unmapped stack: no exit.
                 function exitShows(wrapper): bool {
                     const item = rowItems().find(it => it && it.modelData === wrapper)
-                    return Logic.exitPlays(item ? { top: item.y - contentY, bottom: item.y + item.height - contentY } : null, height)
+                    const span = item && item.shown ? { top: item.y - contentY, bottom: item.y + item.contentH - contentY } : null
+                    return Logic.exitPlays(span, height, popup.visible && !popup.parked && snapshot.revealed)
+                }
+                // an arrival keyed `key` goes in at the top (before: the
+                // keys now, "" for a row about to move): hold a row that
+                // keeps its place, measured before anything moves.
+                function arriving(key: string, before: var): void {
+                    if (!anchorRow) return
+                    const items = rowItems()
+                    const rows = items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
+                    const stable = Logic.stableAfterArrival(before, popup.expanded, key).map((ok, i) => ok && before[i] !== "" && !!items[i] && !!items[i].modelData && !items[i].modelData.removing)
+                    const a = Logic.arrivalAnchor(rows, contentY, rowIndex(anchorRow), stable)
+                    anchorRow = a ? items[a.index].modelData : null
+                    anchorOffset = a ? a.offset : 0
+                    // nothing re-picks the anchor while rows move.
+                    collapse.restart()
+                }
+                function slotOf(wrapper): var {
+                    const item = rowItems().find(it => it && it.modelData === wrapper)
+                    return item ? item.slot : null
+                }
+                // each painted row's visible span, for the input mask.
+                function paintedSpans(): var {
+                    const out = []
+                    void contentY; void count; void height
+                    for (const child of contentItem.children) {
+                        const r = child.recession
+                        if (!r || r.retired || !child.shown || !child.modelData || child.modelData.removing) continue
+                        out.push(child.span)
+                    }
+                    return out
                 }
                 // a removal's collapse, plus a frame.
                 Timer {
@@ -478,7 +580,7 @@ PanelWindow {
                     onYChanged: if (modelData && modelData === notificationList.anchorRow) notificationList.repin()
 
                     // this row's place in its group (stack.ts groupSlots).
-                    readonly property var slot: popup.slots[index] ?? { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }
+                    readonly property var slot: (modelData && modelData.removing && modelData.lastSlot) || (popup.slots[index] ?? { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false })
                     readonly property bool shown: slot.shown
                     readonly property bool fronting: slot.collapsed && slot.pos === 0
                     readonly property real headerHeight: slot.header ? 36 : 0
@@ -492,7 +594,7 @@ PanelWindow {
 
                     width: notificationList.width
                     height: contentH + gap
-                    visible: shown || removeAnim.running
+                    visible: shown
                     x: 0
                     // expand / collapse in place.
                     Behavior on height {
@@ -500,7 +602,9 @@ PanelWindow {
                         NumberAnimation { duration: popup.exitDuration; easing.type: Easing.OutQuint }
                     }
 
-                    ListView.onRemove: removeAnim.start()
+                    // only an exit that shows holds its slot (stack.ts
+                    // exitPlays); a hidden or parked row goes at once.
+                    ListView.onRemove: if (modelData && modelData.exitAnimated) removeAnim.start()
 
                     SequentialAnimation {
                         id: removeAnim
@@ -511,7 +615,7 @@ PanelWindow {
                             NumberAnimation { target: row; property: "x"; to: popup.slideFrom; duration: popup.exitDuration; easing.type: Easing.OutQuint }
                             NumberAnimation { target: row; property: "height"; to: 0; duration: popup.exitDuration; easing.type: Easing.OutQuint }
                         }
-                        ScriptAction { script: if (row.modelData) row.modelData.dismiss() }
+                        ScriptAction { script: if (row.modelData) row.modelData.release() }
                         PropertyAction { target: row; property: "ListView.delayRemove"; value: false }
                     }
 
@@ -591,7 +695,8 @@ PanelWindow {
                                 anchors.left: parent.left
                                 anchors.leftMargin: 4
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: row.slot.key
+                                // the key is the desktop entry; the label is the app's name.
+                                text: (row.modelData && row.modelData.notification && row.modelData.notification.appName) || row.slot.key.replace(/^[a-z]+:/, "")
                                 size: "headline"
                                 ink: Design.Theme.t.glassInk
                                 elide: Text.ElideRight
@@ -639,7 +744,7 @@ PanelWindow {
                             // only resting rows take taps; a receding row
                             // never activates under the one covering it.
                             enabled: row.shown && row.recession.resting
-                            onDismissed: if (row.modelData) row.modelData.remove()
+                            onDismissed: if (row.modelData) row.modelData.leave("dismissed")
                             // a collapsed group's front opens the group.
                             onActivated: if (row.fronting) popup.setExpanded(row.slot.key, true)
                         }
