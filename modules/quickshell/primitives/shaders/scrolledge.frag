@@ -4,7 +4,8 @@
 // one pass over a live layer of a scrolling viewport, blurring and fading its
 // premultiplied pixels as they slide under floating chrome or past a bare
 // edge. per edge, b = S(hidden / 16) × S(1 − distance / band); the stronger
-// edge wins. blur radius 10b, then RGBA × (1 − .85b). ../scrolledge.ts is the
+// edge wins. blur radius max(10b, a receding row's own radius over that
+// pixel), then RGBA × (1 − .85b). ../scrolledge.ts is the
 // reference for this math; ../ScrollEdge.qml binds it. compiled to
 // scrolledge.frag.qsb by ../build-shaders.ts.
 
@@ -27,6 +28,12 @@ layout(std140, binding = 0) uniform buf {
     vec4 clipRect1;
     vec4 clipRadii0;    // tl, tr, br, bl
     vec4 clipRadii1;
+    float bottomInset;  // px of the viewport below the visible clip edge
+    // optional receding rows (../stack.ts): viewport top, bottom, blur radius.
+    // a pixel inside one blurs by max(that radius, 10b), never both stacked.
+    float rowCount;
+    vec4 row0;
+    vec4 row1;
 };
 layout(binding = 1) uniform sampler2D source;   // premultiplied, mipmapped
 
@@ -79,14 +86,25 @@ vec4 tap(vec2 p, float lod) {
     return textureLod(source, p / size, lod);
 }
 
+bool inRow(float y, vec4 row) {
+    return y >= row.x && y < row.y;
+}
+
 void main() {
     vec2 p = qt_TexCoord0 * size;
-    float b = max(edgeStrength(hidden.x, p.y, band.x), edgeStrength(hidden.y, size.y - p.y, band.y));
-    if (b < 0.002) {
+    float b = max(edgeStrength(hidden.x, p.y, band.x), edgeStrength(hidden.y, size.y - bottomInset - p.y, band.y));
+    // where the row's own blur wins it reads only its own ink, as if blurred
+    // alone over clear: never the row in front that covers its bottom.
+    float own = 0.0;
+    vec2 span = vec2(-1e6, 1e6);
+    if (rowCount > 0.5 && inRow(p.y, row0)) { own = row0.z; span = row0.xy; }
+    if (rowCount > 1.5 && inRow(p.y, row1) && row1.z > own) { own = row1.z; span = row1.xy; }
+    if (b < 0.002 && own < 0.02) {
         fragColor = texture(source, qt_TexCoord0) * coverage(p) * qt_Opacity;
         return;
     }
-    float r = blurRadius * b;
+    float r = max(blurRadius * b, own);
+    if (blurRadius * b >= own) span = vec2(-1e6, 1e6);
     // a vogel disk of r: taps sit about r / sqrt(taps / 2) apart, so read a
     // mip that wide to fill the gaps instead of adding taps.
     float lod = max(0.0, log2(r * texelScale / sqrt(float(taps) * 0.5)));
@@ -95,7 +113,8 @@ void main() {
         float k = float(i) + 0.5;
         float a = k * golden;
         vec2 o = vec2(cos(a), sin(a)) * r * sqrt(k / float(taps));
-        sum += tap(p + o, lod);
+        vec2 q = p + o;
+        if (q.y >= span.x && q.y < span.y) sum += tap(q, lod);
     }
     fragColor = sum / float(taps) * (1.0 - fadeAmount * b) * coverage(p) * qt_Opacity;
 }

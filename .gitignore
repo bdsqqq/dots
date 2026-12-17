@@ -9,3 +9,4 @@ modules/media-feeds/*.sqlite
 .terraform.tfstate.lock.info
 __pycache__/
 *.py[cod]
+/modules/quickshell/docs/refs

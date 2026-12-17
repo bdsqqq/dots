@@ -1,5 +1,5 @@
 /**
- * writes GridLogic.js, the qml-loadable bundle of grid.ts, the same way
+ * writes GridLogic.js, the qml-loadable bundle of layout.ts and grid.ts, the same way
  * ../launcher/build.ts bundles the launcher.
  *
  *   node --experimental-strip-types modules/quickshell/controlcenter/build.ts [--check]
@@ -10,7 +10,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { render } from "../launcher/build.ts";
 
 const here = new URL(".", import.meta.url);
-export const sources = ["grid.ts"] as const;
+/** dependency order: grid.ts uses layout.ts's spans. */
+export const sources = ["layout.ts", "grid.ts"] as const;
 const outputPath = new URL("GridLogic.js", here);
 
 export function readSource(name: string): string {

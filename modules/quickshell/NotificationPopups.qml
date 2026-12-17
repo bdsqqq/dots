@@ -40,6 +40,7 @@ import Quickshell.Services.Notifications
 import "design" as Design
 import "primitives" as Primitives
 import "primitives/FrameLogic.js" as Logic
+import "primitives/ScrollEdgeLogic.js" as EdgeLogic
 
 PanelWindow {
     id: popup
@@ -156,7 +157,38 @@ PanelWindow {
     component NotifWrapper: QtObject {
         // a Notification, or a stand-in with the same fields (a test harness).
         required property var notification
+        // the row's key in rowModel.
+        required property int uid
         property bool removing: false
+        property bool released: false
+
+        // expiry lives here, not in the row's view: a ListView destroys rows
+        // scrolled out of its cache, and that must never restart the clock.
+        // parked, it holds and resumes with what was left (surfaces.ts
+        // ExpiryClock), so handoffs never extend a notice.
+        readonly property int expireMs: notification && notification.expireTimeout > 0 ? notification.expireTimeout : 5000
+        readonly property bool paused: popup.parked
+        property var clock: null
+        function syncExpiry(): void {
+            const now = Date.now()
+            if (!clock) clock = Logic.startExpiry(expireMs, now)
+            clock = paused ? Logic.pauseExpiry(clock, now) : Logic.resumeExpiry(clock, now)
+            const due = Logic.expiryDue(clock, now)
+            if (due === null || removing) expiry.stop()
+            else {
+                expiry.interval = Math.max(1, due)
+                expiry.restart()
+            }
+        }
+        onPausedChanged: syncExpiry()
+        Component.onCompleted: syncExpiry()
+        readonly property Timer expiry: Timer {
+            onTriggered: {
+                // closed elsewhere already: onClosed removes the row.
+                if (notification) notification.expire()
+                remove()
+            }
+        }
 
         // the daemon destroys a closed notification (an action on a
         // nonresident one, a close from the sender): drop its row too, or the
@@ -170,22 +202,54 @@ PanelWindow {
         function remove(): void {
             if (removing) return
             removing = true
+            expiry.stop()
+            // the rows that stay hold still through the collapse, and an exit
+            // nobody can see doesn't hold the wrapper (stack.ts anchorHandoff,
+            // exitPlays).
+            notificationList.leaving(this)
+            const plays = notificationList.exitShows(this)
             popup.notifications = popup.notifications.filter(n => n !== this)
+            // one row out, not a new model: the list keeps its delegates and
+            // its scroll (rowModel).
+            for (let i = 0; i < rowModel.count; i++) {
+                if (rowModel.get(i).uid === uid) {
+                    rowModel.remove(i)
+                    break
+                }
+            }
+            if (!plays) dismiss()
         }
 
+        // once per wrapper: at the end of an exit that shows, else at removal.
         function dismiss(): void {
+            if (released) return
+            released = true
             if (notification) {
                 notification.dismiss()
             }
+            delete popup.wrappers[uid]
+            popup.wrapperCount = Object.keys(popup.wrappers).length
             destroy()
         }
     }
 
+    // the list's model: one { uid } per row, mutated in place so an arrival
+    // or a removal never resets the delegates or the scroll position.
+    ListModel { id: rowModel }
+    property var wrappers: ({})
+    // live wrappers, for a test harness: equals notificationCount at rest.
+    property int wrapperCount: 0
+    property int nextUid: 0
+
     // newest first.
     function add(notification): void {
         notification.tracked = true
-        const wrapper = wrapperComponent.createObject(popup, { notification: notification })
+        const uid = nextUid++
+        const wrapper = wrapperComponent.createObject(popup, { notification: notification, uid: uid })
+        wrappers[uid] = wrapper
+        wrapperCount = Object.keys(wrappers).length
         popup.notifications = [wrapper, ...popup.notifications]
+        rowModel.insert(0, { uid: uid })
     }
 
     // the session's notification daemon; a test harness turns it off and
@@ -270,20 +334,123 @@ PanelWindow {
                 }
             }
 
+            // flicks only on overflow; the body stays put (its height is
+            // capped by maxHeight), only rows move. the list runs the tuck
+            // past the clip so a stack that fits doesn't count as scrolling.
             ListView {
                 id: notificationList
-                anchors.fill: parent
-                model: popup.notifications
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                // the target height, not the animated one: a growing stack
+                // that will fit never reads as scrolled mid-animation.
+                height: Math.min(contentHeight, popup.maxHeight)
+                objectName: "notificationList"
+                model: rowModel
                 spacing: 0
-                interactive: false
+                interactive: contentHeight > height + 0.5
+                boundsBehavior: Flickable.StopAtBounds
+                // no header over the list: rows recede at its top (H = 0).
+                readonly property real headerBottom: 0
+
+                // the receding rows' own blur, for the scroll edge to take
+                // max(6p, 10b) per pixel in one pass (scrolledge.ts radiusAt).
+                function blurRows(): var {
+                    const out = []
+                    void contentY; void count
+                    for (const child of contentItem.children) {
+                        const r = child.recession
+                        if (!r || r.retired || !(r.blur > 0.02)) continue
+                        out.push({ top: child.span.top, bottom: child.span.bottom, radius: r.blur })
+                    }
+                    return out.sort((a, b) => b.radius - a.radius).slice(0, EdgeLogic.maxRows)
+                }
+
+                // keep what's visible still while rows arrive and leave above
+                // it (stack.ts scrollAnchor): pin the first row not on its way
+                // out at its offset under contentY. at the top nothing is
+                // pinned, so arrivals show at the top. a finger or a flick
+                // owns contentY while it moves: no pinning then, and the
+                // anchor is taken again where it stops. a leaving anchor hands
+                // off to the row after it before it collapses, and nothing
+                // re-picks the anchor until the collapse is over.
+                readonly property real start: originY - topMargin
+                readonly property real end: originY + contentHeight + bottomMargin - height
+                property QtObject anchorRow: null
+                property real anchorOffset: 0
+                property bool pinning: false
+                function rowItems(): var {
+                    const out = []
+                    for (let i = 0; i < count; i++) out.push(itemAtIndex(i))
+                    return out
+                }
+                readonly property bool userMoving: moving || dragging || flicking
+                function rowIndex(wrapper): int {
+                    const items = rowItems()
+                    return items.findIndex(it => it && it.modelData === wrapper)
+                }
+                function leaving(wrapper): void {
+                    collapse.restart()
+                    if (wrapper !== anchorRow) return
+                    const items = rowItems()
+                    const rows = items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
+                    const h = Logic.anchorHandoff(rows, contentY, rowIndex(wrapper), i => !items[i] || !items[i].modelData || items[i].modelData.removing)
+                    anchorRow = h ? items[h.index].modelData : null
+                    anchorOffset = h ? h.offset : 0
+                }
+                function exitShows(wrapper): bool {
+                    const item = rowItems().find(it => it && it.modelData === wrapper)
+                    return Logic.exitPlays(item ? { top: item.y - contentY, bottom: item.y + item.height - contentY } : null, height)
+                }
+                // a removal's collapse, plus a frame.
+                Timer {
+                    id: collapse
+                    interval: popup.exitDuration + 50
+                    // the collapse may have shrunk the extent below contentY
+                    // (several rows leaving at the bottom): clamp first, then
+                    // take the anchor from where the list really is.
+                    onTriggered: { notificationList.repin(); notificationList.capture() }
+                }
+                onMovementEnded: capture()
+                onFlickEnded: capture()
+                function capture(): void {
+                    if (pinning || (collapse.running && !userMoving)) return
+                    const items = rowItems()
+                    const rows = items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
+                    const a = Logic.scrollAnchor(rows, contentY, start, i => !items[i] || !items[i].modelData || items[i].modelData.removing)
+                    anchorRow = a ? items[a.index].modelData : null
+                    anchorOffset = a ? a.offset : 0
+                }
+                function repin(): void {
+                    if (pinning || userMoving) return
+                    // no anchor: at the top, new rows show at the top.
+                    let y = start
+                    if (anchorRow) {
+                        const item = rowItems().find(it => it && it.modelData === anchorRow)
+                        // anchor gone: keep where we are, within the new extent.
+                        y = item && !anchorRow.removing ? Logic.anchoredY(item.y, anchorOffset, start, end)
+                            : Math.max(start, Math.min(contentY, Math.max(start, end)))
+                    }
+                    if (Math.abs(y - contentY) < 0.01) return
+                    pinning = true
+                    contentY = y
+                    pinning = false
+                }
+                onContentYChanged: capture()
+                onContentHeightChanged: repin()
+                onOriginYChanged: repin()
+                onHeightChanged: repin()
 
                 delegate: Item {
                     id: delegateWrapper
-                    required property QtObject modelData
+                    required property int uid
                     required property int index
+                    // read once: the wrapper outlives its removal animation.
+                    readonly property QtObject modelData: popup.wrappers[uid] ?? null
+                    onYChanged: if (modelData && modelData === notificationList.anchorRow) notificationList.repin()
 
                     width: notificationList.width
-                    height: notifItem.height
+                    height: notifItem.implicitHeight
                     opacity: 1
                     x: 0
 
@@ -321,7 +488,7 @@ PanelWindow {
                             }
                         }
                         ScriptAction {
-                            script: delegateWrapper.modelData.dismiss()
+                            script: if (delegateWrapper.modelData) delegateWrapper.modelData.dismiss()
                         }
                         PropertyAction {
                             target: delegateWrapper
@@ -330,15 +497,50 @@ PanelWindow {
                         }
                     }
 
-                    NotificationItem {
-                        id: notifItem
-                        notification: delegateWrapper.modelData.notification
-                        width: parent.width
-                        isLast: delegateWrapper.index === popup.notificationCount - 1
-                        paused: popup.parked
+                    // receding (primitives/stack.ts): once this row's
+                    // untransformed top passes the header bottom it lifts,
+                    // shrinks about its top centre, dims and blurs while the
+                    // next row, drawn in front, covers it; its ink is clipped
+                    // where it's covered. one transform for the whole row.
+                    readonly property real viewY: y - notificationList.contentY
+                    readonly property real gap: index < popup.notificationCount - 1 ? notificationList.spacing : 0
+                    readonly property var recession: Logic.recede(viewY, height, gap, notificationList.headerBottom)
+                    readonly property var span: Logic.visibleSpan(recession, viewY, height, gap)
+                    z: index
 
-                        onDismissed: delegateWrapper.modelData.remove()
-                        onExpired: delegateWrapper.modelData.remove()
+                    Item {
+                        id: face
+                        width: parent.width
+                        // covered ink is cut, so nothing shows through the row in front.
+                        height: delegateWrapper.recession.resting ? delegateWrapper.height
+                            : (delegateWrapper.span.bottom - delegateWrapper.span.top) / delegateWrapper.recession.scale
+                        clip: !delegateWrapper.recession.resting
+                        visible: !delegateWrapper.recession.retired
+                        opacity: delegateWrapper.recession.opacity
+                        transform: [
+                            Scale {
+                                origin.x: face.width / 2
+                                origin.y: 0
+                                xScale: delegateWrapper.recession.scale
+                                yScale: delegateWrapper.recession.scale
+                            },
+                            Translate { y: delegateWrapper.recession.top - delegateWrapper.viewY }
+                        ]
+                        // its blur is the scroll edge's (blurRows): one
+                        // pass, max(6p, 10b) per pixel, never stacked.
+
+                        NotificationItem {
+                            id: notifItem
+                            // the wrapper is gone for the last frame of its exit.
+                            notification: delegateWrapper.modelData ? delegateWrapper.modelData.notification : ({ summary: "", body: "", appName: "" })
+                            width: face.width
+                            isLast: delegateWrapper.index === popup.notificationCount - 1
+                            // only resting rows take taps; a receding row
+                            // never activates under the one covering it.
+                            enabled: delegateWrapper.recession.resting
+
+                            onDismissed: if (delegateWrapper.modelData) delegateWrapper.modelData.remove()
+                        }
                     }
                 }
 
@@ -368,6 +570,20 @@ PanelWindow {
                         easing.type: Easing.OutQuint
                     }
                 }
+            }
+
+            // rows blur and fade past the bare edges while more is hidden
+            // there (primitives/ScrollEdge.qml); a stack that fits skips it.
+            Primitives.ScrollEdge {
+                id: edge
+                z: 1
+                target: notificationList
+                bandTop: 32
+                bandBottom: 32
+                rows: notificationList.blurRows()
+                // the list runs the tuck past the clip: measure the bottom
+                // band from the edge that shows.
+                bottomInset: surface.tuck
             }
         }
     }
