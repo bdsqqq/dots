@@ -10,7 +10,8 @@ import Quickshell.Io
 // workspace counts when its tile covers that output's current logical size.
 //
 // fullscreenOn(screen) - binds per output; reevaluates on niri events and on
-//   the screen's size
+//   the screen's size. keeps its last answer while the event stream is down
+//   (it reconnects with backoff)
 
 QtObject {
     id: root
@@ -31,12 +32,21 @@ QtObject {
         path: Quickshell.env("NIRI_SOCKET")
         connected: false
 
+        // niri drops slow readers and quickshell's Socket doesn't reconnect:
+        // retry with backoff (no timer while connected). the stream replays
+        // workspaces and windows on connect, so the model starts over.
         onConnectedChanged: {
-            if (connected) {
-                write(JSON.stringify("EventStream") + "\n")
-                flush()
+            if (!connected) {
+                root.retry()
+                return
             }
+            reconnect.stop()
+            root._retryMs = 0
+            root._model = Logic.emptyNiriModel()
+            write(JSON.stringify("EventStream") + "\n")
+            flush()
         }
+        onError: if (!connected) root.retry()
 
         parser: SplitParser {
             onRead: data => {
@@ -52,6 +62,19 @@ QtObject {
                 if (JSON.stringify(next) !== JSON.stringify(root.tiles)) root.tiles = next
             }
         }
+    }
+
+    property int _retryMs: 0
+    function retry(): void {
+        if (!niriSocket.path || reconnect.running) return
+        _retryMs = Logic.reconnectDelay(_retryMs)
+        reconnect.interval = _retryMs
+        reconnect.start()
+    }
+
+    property Timer _reconnect: Timer {
+        id: reconnect
+        onTriggered: niriSocket.connected = true
     }
 
     Component.onCompleted: {
