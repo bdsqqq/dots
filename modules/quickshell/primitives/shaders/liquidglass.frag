@@ -81,6 +81,7 @@ layout(std140, binding = 0) uniform buf {
     float shadow;
     float shadowRadius;
     vec2 shadowOffset;
+    float progress;     // materialize 0..1: lens, highlights, rim, shadow and veil ramp from none to full
 };
 layout(binding = 1) uniform sampler2D backdropSource;
 
@@ -200,9 +201,23 @@ float veilAt(vec2 p) {
     return clamp(mix(tintVeil.x, tintVeil.y, pow(t, 2.5)), 0.0, 1.0);
 }
 
+// materialize (docs/MATERIAL.md, "materialize vs morph"): optical progress,
+// clamped; a null source shows the black fallback directly.
+float opticalProgress() {
+    return hasBackdrop > 0.5 ? clamp(progress, 0.0, 1.0) : 1.0;
+}
+
+// the veil at progress m: free glass ramps from none, but attached seams
+// (bezel bleed) stay black. frame.test.ts's materialVeil mirrors it.
+float materialVeil(vec2 p, float m) {
+    float v = veilAt(p);
+    bool attached = max(max(tintEdges.x, tintEdges.y), max(tintEdges.z, tintEdges.w)) > 0.0;
+    return attached ? v : v * m;
+}
+
 // shade's bevel math is mirrored by bevelSample in ../frame.test.ts, which
 // pins it smooth across a merged join; change them together.
-vec3 shade(vec2 p, float dU, float v) {
+vec3 shade(vec2 p, float dU, float v, float m) {
     float dIn = max(-dU, 0.0);
     float w = bevelAt(p);
     float thickness = bevel.z * w;
@@ -233,7 +248,7 @@ vec3 shade(vec2 p, float dU, float v) {
     // which is the mirrored rim
     vec3 I = vec3(0.0, 0.0, -1.0);
     vec3 R0 = refract(I, N, 1.0 / ior);
-    vec2 d0 = R0.xy / max(-R0.z, 0.06) * depth * refraction;
+    vec2 d0 = R0.xy / max(-R0.z, 0.06) * depth * refraction * m;
 
     vec3 raw = bgAt(p + d0);
     vec3 c = raw;
@@ -242,7 +257,7 @@ vec3 shade(vec2 p, float dU, float v) {
     float F0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
     float cosT = clamp(N.z, 0.0, 1.0);
     float F = F0 + (1.0 - F0) * pow(1.0 - cosT, 3.0);
-    float fa = clamp(F * fresnel, 0.0, 1.0);
+    float fa = clamp(F * fresnel * m, 0.0, 1.0);
     if (fa > 0.002) {
         vec3 env = bgAt(p + n2 * (dIn * 1.6 + w * 0.35));
         c = mix(c, env, fa);
@@ -254,20 +269,20 @@ vec3 shade(vec2 p, float dU, float v) {
         float band = max(shadowRadius * 0.16, 2.0);
         float cs = dS < 0.0 ? exp(dS / band) : 1.0 - smoothstep(0.0, shadowRadius * 0.5, dS);
         cs = max(cs, exp(-dIn / max(band * 0.55, 1.2)) * 0.85);
-        c *= 1.0 - clamp(cs * contact * 0.3, 0.0, 0.6);
+        c *= 1.0 - clamp(cs * contact * 0.3 * m, 0.0, 0.6);
     }
 
     // glare: a tight lift toward the light, tinted by the content below
     float nl = dot(n2, light);
     float ang = pow(max(nl, 0.0), 2.6) + 0.55 * pow(max(-nl, 0.0), 2.6);
-    float gla = clamp(ang * exp(-dIn / max(glareRadius, 0.5)) * glare, 0.0, 1.0);
+    float gla = clamp(ang * exp(-dIn / max(glareRadius, 0.5)) * glare * m, 0.0, 1.0);
     c = mix(c, raw * 1.2 + vec3(0.08), gla);
     // no snapshot: nothing to refract or catch light, just black under the rim
     if (hasBackdrop < 0.5) c = vec3(0.0);
 
     // one veil over face and bevel: clamp, lift clear glass toward white (not
     // a null source), then darken. a stained bevel stays black over white.
-    float lift = hasBackdrop > 0.5 ? tintVeil.z * (1.0 - v) : 0.0;
+    float lift = hasBackdrop > 0.5 ? tintVeil.z * (1.0 - v) * m : 0.0;
     c = mix(clamp(c, 0.0, 1.0), vec3(1.0), lift) * (1.0 - v);
 
     // last, a white 1px inner rim: brightest top-left and along the bottom,
@@ -278,19 +293,20 @@ vec3 shade(vec2 p, float dU, float v) {
     // no rim where a hanging panel continues the outline (glass.ts bridgeRim)
     if (tintBridge.w > 0.5) rimM *= 1.0 - smoothstep(tintBridge.x - 0.5, tintBridge.x + 0.5, p.x) * (1.0 - smoothstep(tintBridge.y - 0.5, tintBridge.y + 0.5, p.x));
     float rimA = max(rim.z, max(rim.x * pow(max(nl, 0.0), 4.0), rim.y * pow(max(n2.y, 0.0), 2.0)));
-    c = mix(c, vec3(1.0), clamp(rimM * rimA * (1.0 - rim.w * v), 0.0, 1.0));
+    c = mix(c, vec3(1.0), clamp(rimM * rimA * (1.0 - rim.w * v) * m, 0.0, 1.0));
     return c;
 }
 
 void main() {
     if (count < 0.5) { fragColor = vec4(0.0); return; }
     vec2 p = qt_TexCoord0 * size;
+    float m = opticalProgress();
     float dU = mapAll(p);
-    float sh = dU > -2.0 ? shadowAt(p) : 0.0;
+    float sh = dU > -2.0 ? shadowAt(p) * m : 0.0;
     vec4 col = vec4(0.0, 0.0, 0.0, sh);     // premultiplied
     if (dU < 1.0) {
         float cov = clamp(0.5 - dU, 0.0, 1.0);
-        col = mix(col, vec4(shade(p, dU, veilAt(p)), 1.0), cov);
+        col = mix(col, vec4(shade(p, dU, materialVeil(p, m), m), 1.0), cov);
     }
     fragColor = col * qt_Opacity;
 }
