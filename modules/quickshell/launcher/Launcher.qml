@@ -53,9 +53,25 @@ PanelWindow {
     property var trail: [{ scope: { kind: "root" }, title: "" }]
     readonly property var current: trail[trail.length - 1]
     property int currentIndex: 0
+    // the rows on screen. `rows` is recomputed on every input change; settle()
+    // decides whether that replaces these and whether the list scrolls
+    // (selection.ts).
+    property var shown: []
+    // the query and step `shown` was computed for: a rows change under the
+    // same ones is a passive refresh.
+    property var settledFor: ({ query: "", scope: "" })
+    // a refresh that arrived mid-flick, applied when the movement ends.
+    property bool refreshPending: false
 
-    // dynamic choices for "choose" commands, keyed by provider name.
-    readonly property var providers: ({ "audio-sinks": audioSinks() })
+    // dynamic choices for "choose" commands, keyed by provider name. only the
+    // current step's providers are read, so pipewire churn elsewhere doesn't
+    // recompute the rows.
+    readonly property var providers: {
+        const names = Logic.providersFor(current.scope, Logic.commands)
+        const out = {}
+        if (names.indexOf("audio-sinks") >= 0) out["audio-sinks"] = audioSinks()
+        return out
+    }
     readonly property var rows: Logic.results({
         query: query,
         scope: current.scope,
@@ -90,6 +106,43 @@ PanelWindow {
         apps = next
     }
 
+    // brings `shown`, the selection and the scroll in line with `rows`.
+    // change: a selection.ts Change, or "" to tell step/query/refresh apart.
+    function settle(change, index): void {
+        const now = { query: query, scope: JSON.stringify(trail.map(function(step) { return step.scope })) }
+        if (change === "")
+            change = now.scope !== settledFor.scope ? "step" : now.query !== settledFor.query ? "query" : "refresh"
+        const plan = Logic.settle({
+            change: change,
+            shown: shown,
+            next: rows,
+            index: index === undefined ? currentIndex : index,
+            selectionInView: list.selectionInView(),
+            moving: list.moving || list.dragging
+        })
+        if (plan.defer) {
+            refreshPending = true
+            return
+        }
+        refreshPending = false
+        settledFor = now
+        const keptY = list.contentY
+        if (plan.replace) {
+            shown = rows
+            // a new model resets ListView's currentIndex (and drops its binding)
+            // and its position; give both back before deciding the scroll.
+            list.currentIndex = Qt.binding(function() { return root.currentIndex })
+        }
+        currentIndex = plan.index
+        if (plan.scroll === "reveal") list.revealCurrent()
+        else if (plan.replace) list.restoreY(keptY)
+    }
+
+    function navigate(delta): void {
+        if (shown.length === 0) return
+        settle("navigate", currentIndex + delta)
+    }
+
     function reset(): void {
         trail = [{ scope: { kind: "root" }, title: "" }]
         query = ""
@@ -116,7 +169,6 @@ PanelWindow {
         if (action.kind === "enter") {
             trail = trail.concat([{ scope: action.scope, title: action.title }])
             query = ""
-            currentIndex = 0
             report("entered", row)
             return
         }
@@ -141,7 +193,6 @@ PanelWindow {
         if (trail.length > 1) {
             trail = trail.slice(0, trail.length - 1)
             query = ""
-            currentIndex = 0
         } else {
             closeRequested()
         }
@@ -191,18 +242,22 @@ PanelWindow {
             search.forceActiveFocus()
             // the same query keeps the same rows, so no onRowsChanged:
             // undo a flick left over from the last open.
-            list.revealCurrent()
+            settle("reopen")
         }
     }
     onRequestedQueryChanged: {
         if (isOpen && requestedQuery.length > 0) {
             reset()
             query = requestedQuery
+            settle("query")
         }
     }
-    onQueryChanged: currentIndex = 0
+    onRowsChanged: settle("")
 
-    Component.onCompleted: rebuildApps()
+    Component.onCompleted: {
+        rebuildApps()
+        settle("")
+    }
     Connections {
         target: DesktopEntries.applications
         function onValuesChanged(): void { root.rebuildApps() }
@@ -404,12 +459,12 @@ PanelWindow {
                                     onTextEdited: root.query = text
 
                                     function activateCurrent(): void {
-                                        if (root.rows.length > 0) root.activate(root.rows[Math.min(root.currentIndex, root.rows.length - 1)])
+                                        if (root.shown.length > 0) root.activate(root.shown[Math.min(root.currentIndex, root.shown.length - 1)])
                                     }
 
                                     Keys.onEscapePressed: root.back()
-                                    Keys.onUpPressed: root.currentIndex = Math.max(0, root.currentIndex - 1)
-                                    Keys.onDownPressed: root.currentIndex = Math.min(root.rows.length - 1, root.currentIndex + 1)
+                                    Keys.onUpPressed: root.navigate(-1)
+                                    Keys.onDownPressed: root.navigate(1)
                                     Keys.onReturnPressed: activateCurrent()
                                     Keys.onEnterPressed: activateCurrent()
                                     Keys.onPressed: function(event) {
@@ -439,26 +494,38 @@ PanelWindow {
                         id: list
                         anchors.fill: parent
                         topMargin: header.height + column.spacing
-                        rows: root.rows
+                        rows: root.shown
                         currentIndex: root.currentIndex
                         outer: panel.metrics
                         ink: panel.content
                         onActivated: function(row) { root.activate(row) }
-                        // keyboard selection stays wholly in the sharp area.
+                        // root.settle() says when to scroll (selection.ts); these
+                        // only measure and move.
+                        function rowTop(i: int): real {
+                            return originY + Math.min(i, count - 1) * (rowHeight + spacing)
+                        }
+                        // wholly in the sharp area: revealing it wouldn't move.
+                        function selectionInView(): bool {
+                            if (count === 0) return false
+                            return Math.abs(edge.reveal(rowTop(root.currentIndex), rowHeight) - contentY) < 0.5
+                        }
                         // not positionViewAtBeginning(): it puts row zero at
                         // contentY 0, ignoring topMargin, so behind the field.
                         function revealCurrent(): void {
                             if (count === 0) return
                             cancelFlick()
                             forceLayout()
-                            const i = Math.min(currentIndex, count - 1)
-                            contentY = edge.reveal(originY + i * (rowHeight + spacing), rowHeight)
+                            contentY = edge.reveal(rowTop(root.currentIndex), rowHeight)
                         }
-                        onCurrentIndexChanged: revealCurrent()
-                        // new results (the query resets the selection to 0)
-                        // start below the field; a provider refresh keeps the
-                        // selection in view.
-                        onRowsChanged: revealCurrent()
+                        // a replaced model resets the position: put it back,
+                        // clamped to the new extent.
+                        function restoreY(y: real): void {
+                            forceLayout()
+                            const start = originY - topMargin
+                            const end = Math.max(start, originY + contentHeight + bottomMargin - height)
+                            contentY = Math.min(end, Math.max(start, y))
+                        }
+                        onMovementEnded: if (root.refreshPending) root.settle("refresh")
                     }
 
                     // one effect for the list: header depth + 12 under the
@@ -483,7 +550,7 @@ PanelWindow {
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: (stack.emptyHeight - height) / 2
-                    visible: root.rows.length === 0
+                    visible: root.shown.length === 0
                     ink: panel.content
                     tone: "muted"
                     text: "no matches"

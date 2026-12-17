@@ -292,3 +292,14 @@ export function results(input: Input): Result[] {
       return commandScopeResults(input, input.scope.commandId);
   }
 }
+
+/**
+ * the providers this scope reads, so the qml only tracks (and refreshes on)
+ * live data that's on screen: the root and tag lists never show choices.
+ */
+export function providersFor(scope: Scope, commands: readonly Command[]): string[] {
+  if (scope.kind !== "command") return [];
+  const command = commands.find((candidate) => candidate.id === scope.commandId);
+  if (!command || command.kind !== "choose" || !("provider" in command.source)) return [];
+  return [command.source.provider];
+}

@@ -1,6 +1,6 @@
 /**
- * writes LauncherLogic.js, the qml-loadable bundle of match.ts, results.ts
- * and commands.ts.
+ * writes LauncherLogic.js, the qml-loadable bundle of match.ts, results.ts,
+ * commands.ts and selection.ts.
  *
  * qml only imports plain `.pragma library` scripts: one file, no modules, no
  * types. so the sources are concatenated in dependency order, node strips the
@@ -20,7 +20,7 @@ import { stripTypeScriptTypes } from "node:module";
 
 const here = new URL(".", import.meta.url);
 /** dependency order: a file may only use what an earlier file declares. */
-export const sources = ["match.ts", "results.ts", "commands.ts"] as const;
+export const sources = ["match.ts", "results.ts", "commands.ts", "selection.ts"] as const;
 const outputPath = new URL("LauncherLogic.js", here);
 
 function tidy(stripped: string): string {
