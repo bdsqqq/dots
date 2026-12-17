@@ -223,7 +223,10 @@ Item {
         width: root.width + root.lensMargin * 2
         height: root.height + root.lensMargin * 2
 
-        layer.enabled: true
+        // offscreen only while the knob is glass: at rest the shader would
+        // just draw the white pill over the track, which `restKnob` does
+        // without a layer.
+        layer.enabled: root.glass > 0
         layer.smooth: true
         layer.effect: Primitives.KnobLens {
             lensRect: Qt.rect(root.knobCenterX + root.lensMargin, root.height / 2 + root.lensMargin,
@@ -288,6 +291,20 @@ Item {
                 }
             }
         }
+    }
+
+    // the knob at glass 0, as knoblens.frag draws it: a white pill over the
+    // track, no shadow. stretch is 1 at rest (velocity decays to 0 first).
+    Rectangle {
+        id: restKnob
+        visible: !knobLayer.layer.enabled
+        width: root.knobWidth
+        height: root.knobHeight
+        x: root.knobCenterX - width / 2
+        y: root.height / 2 - height / 2
+        radius: Math.min(width, height) / 2
+        color: "white"
+        antialiasing: true
     }
 
     Timer {

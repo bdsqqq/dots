@@ -146,7 +146,9 @@ Item {
                 width: root.trackWidth + root.lensMargin * 2
                 height: root.trackHeight + root.lensMargin * 2
 
-                layer.enabled: true
+                // offscreen only while the knob is glass; at rest
+                // `restKnob` draws the same white disc without a layer.
+                layer.enabled: root.glass > 0
                 layer.smooth: true
                 layer.effect: Primitives.KnobLens {
                     readonly property real d: root.thumbSize * root.knobScale
@@ -173,6 +175,20 @@ Item {
                         ColorAnimation { duration: Design.Theme.t.durationFast }
                     }
                 }
+            }
+
+            // the knob at glass 0, as knoblens.frag draws it: a white disc
+            // over the track, no shadow.
+            Rectangle {
+                id: restKnob
+                visible: !knobLayer.layer.enabled
+                width: root.thumbSize * root.knobScale
+                height: width
+                x: root.thumbOffset + root.thumbSize / 2 + root.position * root.thumbTravel - width / 2
+                y: root.trackHeight / 2 - height / 2
+                radius: width / 2
+                color: "white"
+                antialiasing: true
             }
         }
 

@@ -131,7 +131,8 @@ Item {
                 id: cutters
                 anchors.fill: parent
                 visible: false
-                layer.enabled: true
+                // the mask's texture: only where there is something to cut.
+                layer.enabled: group.modelData.cutters.length > 0
 
                 Repeater {
                     model: group.modelData.cutters

@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import Quickshell.Io
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 
 import "controls" as Controls
 import "design" as Design
@@ -21,23 +22,59 @@ Item {
 
     implicitHeight: card.implicitHeight
 
-    Process {
-        id: brightnessReader
-        command: ["brightnessctl", "-m"]
+    // one brightnessctl at startup names the device and its maximum; after
+    // that the sysfs file is watched (inotify), so nothing runs while the
+    // level holds. brightnessctl and logind both write that file.
+    property string device: ""
+    property int maxBrightness: 0
 
-        stdout: SplitParser {
-            onRead: function (data) {
-                let parts = data.trim().split(",");
-                if (parts.length >= 4) {
-                    let percent = parseInt(parts[3].replace("%", ""));
-                    let clampedPercent = Math.max(brightnessModule.minimumBrightnessPercent, percent);
-                    brightnessModule.brightness = clampedPercent / 100;
-                    if (percent < brightnessModule.minimumBrightnessPercent) {
-                        brightnessSetter.targetPercent = brightnessModule.minimumBrightnessPercent;
-                        brightnessSetter.running = true;
-                    }
+    Process {
+        id: deviceProbe
+        running: true
+        command: ["brightnessctl", "-m"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const parts = text.trim().split("\n")[0].split(",");
+                if (parts.length >= 5) {
+                    brightnessModule.maxBrightness = parseInt(parts[4]) || 0;
+                    brightnessModule.device = parts[0];
                 }
             }
+        }
+    }
+
+    // `brightness` is the requested level, what the slider shows. the kernel
+    // notifies `actual_brightness` (not `brightness`) on hardware/hotkey
+    // changes, so that file is watched too, as a trigger to reread the
+    // requested level. both are reread whenever the panel opens.
+    readonly property string sysfsDir: device.length > 0 ? "/sys/class/backlight/" + device + "/" : ""
+    FileView {
+        id: levelFile
+        path: brightnessModule.sysfsDir.length > 0 ? brightnessModule.sysfsDir + "brightness" : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: brightnessModule.adopt(parseInt(text()))
+    }
+    FileView {
+        id: actualFile
+        path: brightnessModule.sysfsDir.length > 0 ? brightnessModule.sysfsDir + "actual_brightness" : ""
+        watchChanges: true
+        preload: false
+        printErrors: false
+        onFileChanged: levelFile.reload()
+    }
+    readonly property bool shown: Window.window !== null && Window.window.visible
+    onShownChanged: if (shown && levelFile.path.length > 0) levelFile.reload()
+
+    function adopt(raw) {
+        if (!(maxBrightness > 0) || isNaN(raw)) return;
+        const percent = Math.round(raw * 100 / maxBrightness);
+        const next = Math.max(minimumBrightnessPercent, percent) / 100;
+        if (next !== brightness) brightness = next;
+        if (percent < minimumBrightnessPercent) {
+            brightnessSetter.targetPercent = minimumBrightnessPercent;
+            brightnessSetter.running = true;
         }
     }
 
@@ -45,14 +82,6 @@ Item {
         id: brightnessSetter
         property int targetPercent: 50
         command: ["brightnessctl", "set", Math.max(brightnessModule.minimumBrightnessPercent, targetPercent) + "%"]
-    }
-
-    Timer {
-        interval: 2000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: brightnessReader.running = true
     }
 
     // a 4×1 slider card (docs/refs/12): a 44px header with the percentage,

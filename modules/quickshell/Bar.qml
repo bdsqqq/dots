@@ -1,4 +1,5 @@
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import QtQuick
@@ -148,11 +149,51 @@ PanelWindow {
 
             text: Qt.formatDateTime(currentTime, "yyyy-MM-dd HH:mm")
 
+            // the label shows minutes: wake once per minute boundary, and only
+            // while the bar is mapped (it catches up on show).
+            readonly property bool shown: bar.visible
+            onShownChanged: {
+                if (shown) tick()
+                sleepRetry.stop()
+                sleepWatch.running = shown
+            }
+            Component.onCompleted: sleepWatch.running = shown
+            function tick() {
+                const now = new Date()
+                currentTime = now
+                minuteTimer.interval = 60000 - (now.getTime() % 60000) + 20
+            }
+
             Timer {
-                interval: 1000
-                running: true
+                id: minuteTimer
+                interval: 60000
+                running: clock.shown
                 repeat: true
-                onTriggered: clock.currentTime = new Date()
+                onTriggered: clock.tick()
+            }
+
+            // Qt timers run on the monotonic clock, which stops during
+            // suspend: after resume the minute timer would fire up to a
+            // minute late. logind's PrepareForSleep(false) ticks and realigns
+            // at once. one blocked busctl per signal while the bar is mapped
+            // (no wakeups); a bus without logind retries once a minute. started
+            // and stopped imperatively: onExited restarts it.
+            Process {
+                id: sleepWatch
+                command: ["busctl", "--system", "wait", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep"]
+                stdout: SplitParser {
+                    onRead: function(line) { if (line.indexOf("false") >= 0) clock.tick() }
+                }
+                onExited: function(code) {
+                    if (!clock.shown) return
+                    if (code === 0) Qt.callLater(() => { if (clock.shown) sleepWatch.running = true })
+                    else sleepRetry.restart()
+                }
+            }
+            Timer {
+                id: sleepRetry
+                interval: 60000
+                onTriggered: if (clock.shown) sleepWatch.running = true
             }
 
             MouseArea {
