@@ -127,7 +127,10 @@ PanelWindow {
         Primitives.T {
             id: clock
             numeric: true
-            tone: clockMouse.containsMouse || bar.controlCenterOpen ? "bezelMuted" : "bezel"
+            // light ink over the bar's black glass (../docs/MATERIAL.md): the
+            // glass set, whose muted stays readable where the fade opens.
+            ink: Design.Theme.t.glassInk
+            tone: clockMouse.containsMouse || bar.controlCenterOpen ? "muted" : "fg"
             Layout.alignment: Qt.AlignVCenter
 
             property date currentTime: new Date()
@@ -166,7 +169,8 @@ PanelWindow {
 
                     text: "[" + modelData.id + "]"
                     numeric: true
-                    tone: modelData.id === Hyprland.focusedWorkspace?.id ? "bezel" : "bezelMuted"
+                    ink: Design.Theme.t.glassInk
+                    tone: modelData.id === Hyprland.focusedWorkspace?.id ? "fg" : "muted"
 
                     MouseArea {
                         anchors.fill: parent
