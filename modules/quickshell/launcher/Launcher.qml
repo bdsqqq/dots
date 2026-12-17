@@ -312,13 +312,19 @@ PanelWindow {
             Item {
                 anchors.fill: parent
 
-                Column {
+                // results fill the whole content area and scroll up behind the
+                // stationary search row (docs/MATERIAL.md, "scroll past the
+                // fold"): the first row rests below it, inset by header + gap,
+                // and rows under it blur and fade through `edge`.
+                Item {
                     id: column
+                    readonly property int spacing: Design.Theme.t.space2
                     anchors.fill: parent
-                    spacing: Design.Theme.t.space2
 
                     Row {
                         id: header
+                        // above the rows and their edge effect: always sharp.
+                        z: 2
                         width: parent.width
                         height: 44
                         spacing: Design.Theme.t.space2
@@ -417,14 +423,34 @@ PanelWindow {
                     // rows only paint their highlight.
                     ResultList {
                         id: list
-                        width: parent.width
-                        height: parent.height - header.height - parent.spacing
+                        anchors.fill: parent
+                        topMargin: header.height + column.spacing
                         rows: root.rows
                         currentIndex: root.currentIndex
                         outer: panel.metrics
                         ink: panel.content
                         onActivated: function(row) { root.activate(row) }
-                        onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+                        // keyboard selection stays wholly in the sharp area.
+                        onCurrentIndexChanged: list.contentY = edge.reveal(list.originY + currentIndex * (rowHeight + spacing), rowHeight)
+                        // new results start from the top, below the field.
+                        onRowsChanged: positionViewAtBeginning()
+                    }
+
+                    // one effect for the list: header depth + 12 under the
+                    // search row, a short bare-edge cue at the bottom. clipped
+                    // to the two lobes (in this item's px), so rows behind
+                    // the field stay inside the glass through the waist.
+                    Primitives.ScrollEdge {
+                        id: edge
+                        z: 1
+                        target: list
+                        bandTop: header.height + 12
+                        bandBottom: 32
+                        clipMerge: Design.Theme.t.liquidGlass.merge
+                        clipShapes: [
+                            { x: -panel.inset, y: -panel.inset, width: stack.width, height: stack.seam, metrics: panel.metrics },
+                            { x: -panel.inset, y: stack.seam - panel.inset, width: stack.width, height: stack.height - stack.seam, metrics: panel.metrics }
+                        ]
                     }
                 }
 

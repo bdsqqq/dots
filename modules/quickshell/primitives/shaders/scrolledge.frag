@@ -19,6 +19,14 @@ layout(std140, binding = 0) uniform buf {
     vec2 hidden;        // scrollable px left above, below; 0 at a true end
     vec2 band;          // band depth at the top, bottom edge; 0 = no effect
     float texelScale;   // physical px per logical px, for the mip level
+    // optional clip, in viewport px: up to two rounded rects joined by a
+    // smooth minimum, as liquidglass.frag draws its lobes. count 0 = none.
+    float clipCount;
+    float clipMerge;
+    vec4 clipRect0;     // x, y, w, h
+    vec4 clipRect1;
+    vec4 clipRadii0;    // tl, tr, br, bl
+    vec4 clipRadii1;
 };
 layout(binding = 1) uniform sampler2D source;   // premultiplied, mipmapped
 
@@ -38,6 +46,33 @@ float edgeStrength(float h, float distance, float depth) {
     return smoothUnit(h / hiddenRamp) * smoothUnit(1.0 - distance / depth);
 }
 
+// liquidglass.frag's sdRR and smin, positive radii only.
+float sdRR(vec2 q, vec2 h, vec4 r4) {
+    float r = q.x < 0.0 ? (q.y < 0.0 ? r4.x : r4.w) : (q.y < 0.0 ? r4.y : r4.z);
+    r = clamp(r, 0.0, min(h.x, h.y));
+    vec2 d = abs(q) - h + r;
+    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+}
+
+float sdRect(vec2 p, vec4 rect, vec4 r4) {
+    vec2 h = rect.zw * 0.5;
+    return sdRR(p - rect.xy - h, h, r4);
+}
+
+float smin(float a, float b, float k) {
+    if (k <= 0.0) return min(a, b);
+    float h = max(k - abs(a - b), 0.0);
+    return min(a, b) - h * h / (4.0 * k);
+}
+
+// 1 inside the clip, 0 outside, antialiased over a logical px.
+float coverage(vec2 p) {
+    if (clipCount < 0.5) return 1.0;
+    float d = sdRect(p, clipRect0, clipRadii0);
+    if (clipCount > 1.5) d = smin(d, sdRect(p, clipRect1, clipRadii1), clipMerge);
+    return clamp(0.5 - d, 0.0, 1.0);
+}
+
 // outside the viewport is clipped content: transparent, not the edge pixel.
 vec4 tap(vec2 p, float lod) {
     if (p.x < 0.0 || p.y < 0.0 || p.x > size.x || p.y > size.y) return vec4(0.0);
@@ -48,7 +83,7 @@ void main() {
     vec2 p = qt_TexCoord0 * size;
     float b = max(edgeStrength(hidden.x, p.y, band.x), edgeStrength(hidden.y, size.y - p.y, band.y));
     if (b < 0.002) {
-        fragColor = texture(source, qt_TexCoord0) * qt_Opacity;
+        fragColor = texture(source, qt_TexCoord0) * coverage(p) * qt_Opacity;
         return;
     }
     float r = blurRadius * b;
@@ -62,5 +97,5 @@ void main() {
         vec2 o = vec2(cos(a), sin(a)) * r * sqrt(k / float(taps));
         sum += tap(p + o, lod);
     }
-    fragColor = sum / float(taps) * (1.0 - fadeAmount * b) * qt_Opacity;
+    fragColor = sum / float(taps) * (1.0 - fadeAmount * b) * coverage(p) * qt_Opacity;
 }
