@@ -22,8 +22,11 @@ export type FailReason = "denied" | "disappeared" | "timeout" | "driver" | "cred
 /** what a fresh readback says about one request. */
 export type Settle = "pending" | "applied" | { failed: FailReason };
 
-/** what settle sees of its own request: the id the driver keys its readbacks by. */
-export type Submitted = { id: string };
+/**
+ * what settle sees of its own request: the id the driver keys its readbacks
+ * by, and the target resolved at submission (what the driver was sent).
+ */
+export type Submitted = { id: string; target?: unknown };
 
 /**
  * one operation. `parse` returns undefined for anything it rejects (including
@@ -86,6 +89,8 @@ export type Request = {
   input: unknown;
   /** readback generation at submission; only later readbacks settle it. */
   after: number;
+  /** what `target` resolved at submission; settle sees it. */
+  target?: unknown;
   at: number;
   deadline: number;
   phase: Phase;
@@ -155,18 +160,20 @@ export function begin(
   const seq = book.seq + 1;
   const id = `${v.id}-${seq}`;
   const already = def.noop ? def.noop(input, avail.state) : false;
+  const target = def.target ? def.target(input, avail.state) : input;
   const request: Request = {
     id,
     vertical: v.id,
     op,
     input,
     after: avail.generation,
+    target,
     at: now,
     deadline: now + def.timeoutMs,
     phase: already ? "applied" : "pending",
   };
   const begun: Begun = { book: { seq, requests: trim([...book.requests, request]) }, start: { accepted: id } };
-  if (!already) begun.dispatch = { vertical: v.id, request: id, op, input, target: def.target ? def.target(input, avail.state) : input };
+  if (!already) begun.dispatch = { vertical: v.id, request: id, op, input, target };
   return begun;
 }
 
@@ -186,7 +193,7 @@ export function observe(book: Book, v: AnyVertical, avail: Availability<unknown>
   return update(book, (r) => {
     if (r.vertical !== v.id || r.phase !== "pending" || avail.generation <= r.after) return r;
     const def = v.ops[r.op] as Op<unknown, unknown>;
-    const s = def.settle(r.input, avail.state, { id: r.id });
+    const s = def.settle(r.input, avail.state, { id: r.id, target: r.target });
     if (s === "pending") return r;
     if (s === "applied") return Object.assign({}, r, { phase: "applied" });
     return Object.assign({}, r, { phase: "failed", reason: s.failed });

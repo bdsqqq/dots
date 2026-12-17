@@ -20,7 +20,10 @@
 
 /** what a fresh readback says about one request. */
 
-/** what settle sees of its own request: the id the driver keys its readbacks by. */
+/**
+ * what settle sees of its own request: the id the driver keys its readbacks
+ * by, and the target resolved at submission (what the driver was sent).
+ */
 
 /**
  * one operation. `parse` returns undefined for anything it rejects (including
@@ -93,18 +96,20 @@ function begin(
   const seq = book.seq + 1;
   const id = `${v.id}-${seq}`;
   const already = def.noop ? def.noop(input, avail.state) : false;
+  const target = def.target ? def.target(input, avail.state) : input;
   const request = {
     id,
     vertical: v.id,
     op,
     input,
     after: avail.generation,
+    target,
     at: now,
     deadline: now + def.timeoutMs,
     phase: already ? "applied" : "pending",
   };
   const begun = { book: { seq, requests: trim([...book.requests, request]) }, start: { accepted: id } };
-  if (!already) begun.dispatch = { vertical: v.id, request: id, op, input, target: def.target ? def.target(input, avail.state) : input };
+  if (!already) begun.dispatch = { vertical: v.id, request: id, op, input, target };
   return begun;
 }
 
@@ -124,7 +129,7 @@ function observe(book, v, avail) {
   return update(book, (r) => {
     if (r.vertical !== v.id || r.phase !== "pending" || avail.generation <= r.after) return r;
     const def = v.ops[r.op];
-    const s = def.settle(r.input, avail.state, { id: r.id });
+    const s = def.settle(r.input, avail.state, { id: r.id, target: r.target });
     if (s === "pending") return r;
     if (s === "applied") return Object.assign({}, r, { phase: "applied" });
     return Object.assign({}, r, { phase: "failed", reason: s.failed });
@@ -192,7 +197,12 @@ function decode(text) {
  * so an old handle is stale instead of silently retargeting.
  */
 
-/** what the driver gets for a connect: the exact network it must still find. */
+/**
+ * what the driver gets for a connect: the exact network it must still find.
+ * `before` lists every saved profile uuid visible at submission: joining an
+ * unknown open network saves a new profile (a new id), and only a profile
+ * outside `before` can be that one.
+ */
 
 /** what the provider reads back: plain data, copied out of the network objects. */
 
@@ -239,7 +249,8 @@ function adoptWifi(raw) {
   all.sort((a, b) => Number(b.id === current) - Number(a.id === current) || b.signal - a.signal || a.name.localeCompare(b.name));
   const networks = r.enabled ? all.map(({ id, name, signal, security, known, profiles }) => ({ id, name, signal, security, known, profiles })) : [];
   const radio = {};
-  if (isObject(r.radio)) for (const [k, v] of Object.entries(r.radio)) if (typeof v === "boolean") radio[k] = v;
+  if (isObject(r.radio))
+    for (const [k, v] of Object.entries(r.radio)) if (isObject(v) && typeof v["value"] === "boolean") radio[k] = { value: v["value"], final: v["final"] === true };
   const scans = {};
   if (isObject(r.scans))
     for (const [k, v] of Object.entries(r.scans))
@@ -250,9 +261,13 @@ function adoptWifi(raw) {
 /**
  * the provider writes NetworkManager's WirelessEnabled itself (a D-Bus Set,
  * not Quickshell's optimistic setter) and, once that call succeeds, reads the
- * property back under the request's id. only that readback settles: a write
- * error fails the request through the driver instead.
+ * property back under the request's id, again and again for `radioGraceMs`.
+ * NM's getter folds in rfkill state that udev reports after the Set returns,
+ * so an early mismatch isn't a refusal: only a readback still mismatched once
+ * the provider marks it `final` is. a write error fails through the driver.
  */
+const radioGraceMs = 3000;
+
 const setEnabled = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   check: (next, s) => (next && !s.hardware ? "denied" : undefined),
@@ -260,10 +275,37 @@ const setEnabled = {
   settle: (next, s, r) => {
     const read = s.radio[r.id];
     if (read === undefined) return "pending";
-    return read === next ? "applied" : { failed: "denied" };
+    if (read.value === next) return "applied";
+    return read.final ? { failed: "denied" } : "pending";
   },
   timeoutMs: 8000,
 };
+
+/**
+ * a driver error's text → why it failed. NetworkManager refuses unprivileged
+ * callers with org.freedesktop.NetworkManager.PermissionDenied ("Not
+ * authorized to perform this operation"); the bus itself with AccessDenied.
+ * busctl prints the message, sometimes the name: match both.
+ */
+function driverReason(text) {
+  return /PermissionDenied|AccessDenied|Not authorized|not allowed|Permission denied|Access denied|polkit|InteractiveAuthorizationRequired/i.test(String(text ?? "")) ? "denied" : "driver";
+}
+
+/**
+ * the row ids a pending connect may now live under: its own id; for an
+ * unknown network (no profiles at submission), also a row with the same SSID
+ * and security whose saved profiles are all new since then, i.e. the profile
+ * the join itself created. a different security, or a profile that existed
+ * before, is someone else's network.
+ */
+function joinedAs(id, s, t) {
+  const out = s.networks.some((n) => n.id === id) ? [id] : [];
+  if (!t || t.profiles.length > 0) return out;
+  const before = new Set(t.before);
+  for (const n of s.networks)
+    if (n.id !== id && n.name === t.name && n.security === t.security && n.known && n.profiles.length > 0 && n.profiles.every((p) => !before.has(p))) out.push(n.id);
+  return out;
+}
 
 const idPattern = /^w[0-9a-z]{1,7}$/;
 const connect = {
@@ -281,13 +323,15 @@ const connect = {
   // it connects only a network that still matches all of it.
   target: (id, s) => {
     const n = s.networks.find((x) => x.id === id);
-    return n ? { name: n.name, security: n.security, profiles: n.profiles } : undefined;
+    return n ? { name: n.name, security: n.security, profiles: n.profiles, before: [...new Set(s.networks.flatMap((x) => x.profiles))].sort() } : undefined;
   },
   noop: (id, s) => s.current === id,
-  settle: (id, s) => {
+  settle: (id, s, r) => {
+    if (!s.enabled) return { failed: "disappeared" };
     if (s.current === id) return "applied";
-    if (!s.enabled || !s.networks.some((n) => n.id === id)) return { failed: "disappeared" };
-    return "pending";
+    const at = joinedAs(id, s, r.target);
+    if (s.current !== null && at.includes(s.current)) return "applied";
+    return at.length > 0 ? "pending" : { failed: "disappeared" };
   },
   timeoutMs: 30000,
 };
@@ -309,6 +353,66 @@ const rescan = {
   },
   timeoutMs: 20000,
 };
+
+/**
+ * the provider's busctl runs print lines tagged with the request id they were
+ * started for: `<id> read|final true|false` (radio), `<id> before|latest <ms>`
+ * (rescan), `<id> error <text>`. a line whose id isn't the active run's is an
+ * expired run's (timed out, superseded) and is dropped, so a late exit can't
+ * settle or fail a retry.
+ */
+
+function driverLine(line, active) {
+  const m = /^(\S+) (read|final|before|latest|error)(?: (.*))?$/.exec(String(line ?? "").trim());
+  if (!m || !active || m[1] !== active) return null;
+  const [, request, kind, rest = ""] = m;
+  if (kind === "error") return { request, failed: driverReason(rest) };
+  if (kind === "read" || kind === "final") {
+    if (rest !== "true" && rest !== "false") return { request, failed: "driver" };
+    return { request, radio: { value: rest === "true", final: kind === "final" } };
+  }
+  if (!/^-?\d+$/.test(rest)) return { request, failed: "driver" };
+  return { request, scan: kind, at: Number(rest) };
+}
+
+/**
+ * discovery holds: key → expiry (ms). a view refreshes its hold while it
+ * lists networks; a rescan holds for `rescanHoldMs` after it settles, so a
+ * following `controls read wifi` lists unknown networks without a view open.
+ */
+const holdMs = 120000;
+const rescanHoldMs = 30000;
+function prune(holds, now) {
+  const next = {};
+  for (const [k, until] of Object.entries(holds)) if (until > now) next[k] = until;
+  return next;
+}
+
+/**
+ * what a view says about a refused or failed request, by op: the same reason
+ * means different things to a radio and to a join. `hardware` is false while
+ * rfkill hard-blocks the radio. `null` op covers both.
+ */
+function wifiMessage(op, reason, hardware = true) {
+  if (op === "setEnabled") {
+    if (reason === "denied") return hardware ? "not allowed" : "blocked (hardware switch)";
+    if (reason === "timeout") return "didn't switch · timed out";
+    if (reason === "busy") return "busy";
+    if (reason === "unavailable" || reason === "invalid") return "unavailable";
+    return "didn't switch";
+  }
+  if (op === "connect") {
+    if (reason === "denied" || reason === "credentials") return "needs a password";
+    if (reason === "stale") return "gone · refreshing";
+    if (reason === "disappeared") return "out of range";
+    if (reason === "timeout") return "timed out · tap to retry";
+    if (reason === "busy") return "busy";
+    if (reason === "unavailable" || reason === "invalid") return "unavailable";
+    return "couldn't join · tap to retry";
+  }
+  if (op === "rescan") return reason === "timeout" ? "scan timed out" : "couldn't scan";
+  return reason;
+}
 
 const call = (op, input) => ({ op, input });
 
@@ -416,3 +520,23 @@ function statusIn(book, request) {
 function wifiNeedsCredentials(row) {
   return typeof row === "object" && row !== null && needsCredentials(row);
 }
+
+/** for views: what to say about a refused or failed wi-fi request. */
+function wifiText(op, reason, hardware) {
+  return wifiMessage(op, reason, hardware);
+}
+
+/** for the wi-fi provider: one tagged busctl line, or null if it isn't the active run's. */
+function wifiDriverLine(line, active) {
+  return driverLine(line, active);
+}
+
+/** for the wi-fi provider: discovery holds still live at `now`. */
+function wifiPruneHolds(holds, now) {
+  return prune(holds, now);
+}
+
+/** for the wi-fi provider: timings wifi.ts settles against. */
+const wifiHoldMs = holdMs;
+const wifiRescanHoldMs = rescanHoldMs;
+const wifiRadioGraceMs = radioGraceMs;

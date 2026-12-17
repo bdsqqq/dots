@@ -8,8 +8,9 @@
 // two writes bypass Quickshell on purpose:
 // - the radio: Quickshell's `wifiEnabled` setter caches the new value before
 //   the D-Bus write and only logs a failure, so it would read as applied even
-//   when NetworkManager refused. busctl does the Set, then a Get; only that
-//   Get, keyed by request id, settles the request (`radio`).
+//   when NetworkManager refused. busctl does the Set, then Gets until the
+//   value matches or a ~3s grace ends (rfkill state lands via udev after the
+//   Set); those Gets, keyed by request id, settle the request (`radio`).
 // - rescan: Quickshell rate-limits RequestScan and never says if a scan ran.
 //   busctl reads the device's LastScan, requests a scan, then watches LastScan
 //   until it moves (`scans`); wifi.ts applies on a newer LastScan.
@@ -19,12 +20,15 @@
 //   dispatch(request, op, target)   start a checked request; returns nothing
 //   settled(request)         the request finished; drop its watchers and readbacks
 //   hold(key, on)            keep the scanner on while some view lists networks
+//                            (a rescan also holds it briefly, for ipc readers)
 //   failed(request, reason)  the driver refused or errored for that request
 
 import Quickshell
 import Quickshell.Io
 import Quickshell.Networking
 import QtQuick
+
+import "verticals/Logic.js" as Logic
 
 QtObject {
     id: provider
@@ -125,71 +129,97 @@ QtObject {
         }
     }
 
-    // ---- radio: Set, then Get, both on NetworkManager's own object.
-    readonly property var nmArgs: ["org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "WirelessEnabled"]
-    property string radioRequest: ""
-    property bool radioWant: false
-    property Process radioWrite: Process {
-        command: ["busctl", "set-property"].concat(provider.nmArgs).concat(["b", provider.radioWant ? "true" : "false"])
-        stderr: StdioCollector { id: radioWriteErr }
-        onExited: function(code) {
-            const request = provider.radioRequest
-            if (!request) return // settled (timed out) meanwhile
-            if (code !== 0) {
-                console.warn("wifi: WirelessEnabled Set failed for", request, radioWriteErr.text.trim())
-                provider.radioRequest = ""
-                provider.failed(request, radioWriteErr.text.indexOf("ccess") !== -1 ? "denied" : "driver")
-                return
+    // ---- driver runs: one Process per request, created at dispatch and
+    // destroyed when it exits or its request settles. each run carries its
+    // request id and tags every line with it, so an expired run (timed out,
+    // superseded by a retry) can't settle or fail a newer request: its lines
+    // and exit are ignored, and settlement kills it. (one shared Process
+    // would queue a retry behind the old run's exit.)
+    property var runs: ({}) // request id → Process
+    property Component runner: Component {
+        Process {
+            id: run
+            property string request: ""
+            // false once its request settled: lines and exit are ignored.
+            property bool live: true
+            stdout: SplitParser {
+                onRead: function(line) { if (run.live) provider.onDriverLine(run.request, line) }
             }
-            radioRead.running = true
+            onExited: function(code) {
+                // a live run that failed without saying why: driver error.
+                if (run.live && code !== 0) provider.failed(run.request, "driver")
+                provider.forget(run)
+            }
         }
     }
-    property Process radioRead: Process {
-        command: ["busctl", "get-property"].concat(provider.nmArgs)
-        stdout: StdioCollector { id: radioReadOut }
-        onExited: function(code) {
-            const request = provider.radioRequest
-            provider.radioRequest = ""
-            if (!request) return
-            const m = /^b (true|false)/.exec(radioReadOut.text.trim())
-            if (code !== 0 || !m) { provider.failed(request, "driver"); return }
-            provider.put("radio", request, m[1] === "true")
+    function startRun(request: string, script: string, args: var): void {
+        const p = runner.createObject(provider, { request: request, command: ["sh", "-c", script, "wifi-" + request, request].concat(args) })
+        const next = Object.assign({}, runs)
+        next[request] = p
+        runs = next
+        p.running = true
+    }
+    function forget(p: var): void {
+        if (runs[p.request] === p) {
+            const next = Object.assign({}, runs)
+            delete next[p.request]
+            runs = next
+        }
+        p.destroy()
+    }
+    // the request settled (applied, failed, timed out): stop its run.
+    function expireRun(request: string): void {
+        const p = runs[request]
+        if (!p) return
+        p.live = false
+        if (p.running) p.running = false // killed; its exit only cleans up
+        else forget(p)
+    }
+    function onDriverLine(request: string, line: string): void {
+        const d = Logic.wifiDriverLine(line, request)
+        if (!d) return
+        if (d.failed) { provider.failed(request, d.failed); return }
+        if (d.radio) { put("radio", request, d.radio); return }
+        if (d.scan) {
+            const prev = scans[request]
+            const next = d.scan === "before" ? { before: d.at, latest: d.at } : { before: prev ? prev.before : d.at, latest: d.at }
+            put("scans", request, next)
+            // a scan landed: keep discovery on a while, so `controls read` lists unknown networks.
+            if (next.latest > next.before) holdFor("rescan", Logic.wifiRescanHoldMs)
         }
     }
+
+    // ---- radio: Set on NetworkManager's own object, then Get until it
+    // matches or the grace runs out. NM's getter folds in rfkill state udev
+    // reports after the Set returns, so an early mismatch prints `read` (still
+    // pending) and only the last one prints `final` (wifi.ts: denied).
+    // $1 request id, $2 true|false.
+    readonly property string radioScript: [
+        "nm='org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled'",
+        "if ! out=$(busctl set-property $nm b \"$2\" 2>&1); then echo \"$1 error $(printf '%s' \"$out\" | tr '\\n' ' ')\"; exit 0; fi",
+        "i=0; while :; do v=$(busctl get-property $nm | cut -d' ' -f2) || { echo \"$1 error get-property failed\"; exit 0; }",
+        "  [ \"$v\" = \"$2\" ] && { echo \"$1 read $v\"; exit 0; }",
+        "  i=$((i+1)); [ $i -ge " + Math.round(Logic.wifiRadioGraceMs / 250) + " ] && { echo \"$1 final $v\"; exit 0; }",
+        "  echo \"$1 read $v\"; sleep 0.25; done"
+    ].join("\n")
 
     // ---- rescan: LastScan before, RequestScan, then LastScan until it moves.
-    property string scanRequest: ""
-    property Process scanRun: Process {
-        // prints "before <ms>", then "latest <ms>" whenever LastScan changes,
-        // until it passes before or 18s go by. RequestScan may be refused
-        // (rate limit, busy); a scan landing in time still counts.
-        command: ["sh", "-c", [
-            "dev=$(busctl call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager GetDeviceByIpIface s \"$1\" | cut -d'\"' -f2); [ -n \"$dev\" ] || exit 3",
-            "ls() { busctl get-property org.freedesktop.NetworkManager \"$dev\" org.freedesktop.NetworkManager.Device.Wireless LastScan | cut -d' ' -f2; }",
-            "b=$(ls) || exit 4; echo \"before $b\"",
-            "busctl call org.freedesktop.NetworkManager \"$dev\" org.freedesktop.NetworkManager.Device.Wireless RequestScan 'a{sv}' 0 >/dev/null 2>&1 || echo refused",
-            "i=0; while [ $i -lt 36 ]; do sleep 0.5; l=$(ls) || exit 4; echo \"latest $l\"; [ \"$l\" -gt \"$b\" ] && exit 0; i=$((i+1)); done"
-        ].join("\n"), "wifi-rescan", provider.device ? provider.device.name : ""]
-        stdout: SplitParser {
-            onRead: function(line) {
-                const request = provider.scanRequest
-                const m = /^(before|latest) (-?\d+)$/.exec(line.trim())
-                if (!m || !request) return
-                const prev = provider.scans[request]
-                const v = Number(m[2])
-                provider.put("scans", request, m[1] === "before" ? { before: v, latest: v } : { before: prev ? prev.before : v, latest: v })
-            }
-        }
-        onExited: function(code) {
-            const request = provider.scanRequest
-            if (code !== 0 && request) provider.failed(request, "driver")
-        }
-    }
+    // prints "before <ms>", then "latest <ms>" whenever LastScan changes,
+    // until it passes before or 18s go by. RequestScan may be refused
+    // (rate limit, busy); a scan landing in time still counts.
+    // $1 request id, $2 interface.
+    readonly property string scanScript: [
+        "dev=$(busctl call org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager GetDeviceByIpIface s \"$2\" | cut -d'\"' -f2); [ -n \"$dev\" ] || { echo \"$1 error no device\"; exit 0; }",
+        "ls() { busctl get-property org.freedesktop.NetworkManager \"$dev\" org.freedesktop.NetworkManager.Device.Wireless LastScan | cut -d' ' -f2; }",
+        "b=$(ls) || { echo \"$1 error LastScan unreadable\"; exit 0; }; echo \"$1 before $b\"",
+        "busctl call org.freedesktop.NetworkManager \"$dev\" org.freedesktop.NetworkManager.Device.Wireless RequestScan 'a{sv}' 0 >/dev/null 2>&1 || true",
+        "i=0; while [ $i -lt 36 ]; do sleep 0.5; l=$(ls) || { echo \"$1 error LastScan unreadable\"; exit 0; }; echo \"$1 latest $l\"; [ \"$l\" -gt \"$b\" ] && exit 0; i=$((i+1)); done"
+    ].join("\n")
 
-    // ---- scanner holds: views that list networks keep the scanner on, so
-    // unknown inactive networks show (Quickshell hides them otherwise). a hold
-    // ends on release, radio off, or after holdMs without a refresh.
-    readonly property int holdMs: 120000
+    // ---- discovery holds: views that list networks keep the scanner on, so
+    // unknown inactive networks show (Quickshell hides them otherwise); a
+    // rescan holds it for rescanHoldMs after its scan lands. key → expiry;
+    // a hold ends on release, radio off, or expiry.
     property var holds: ({})
     readonly property bool holding: Object.keys(holds).length > 0
     readonly property bool scannerWanted: holding && Networking.wifiEnabled && device !== null
@@ -200,29 +230,31 @@ QtObject {
         function onWifiEnabledChanged() { if (!Networking.wifiEnabled) provider.holds = ({}) }
     }
     property Timer holdExpiry: Timer {
-        interval: 5000
+        interval: 1000
         repeat: true
         running: provider.holding
         onTriggered: {
-            const now = Date.now()
-            const next = {}
-            for (const k in provider.holds) if (provider.holds[k] > now) next[k] = provider.holds[k]
+            const next = Logic.wifiPruneHolds(provider.holds, Date.now())
             if (Object.keys(next).length !== Object.keys(provider.holds).length) provider.holds = next
         }
     }
 
     function hold(key: string, on: bool): void {
+        if (on) { holdFor(key, Logic.wifiHoldMs); return }
         const next = Object.assign({}, holds)
-        if (on && Networking.wifiEnabled) next[key] = Date.now() + holdMs
-        else delete next[key]
+        delete next[key]
+        holds = next
+    }
+    function holdFor(key: string, ms: int): void {
+        if (!Networking.wifiEnabled) return
+        const next = Object.assign({}, holds)
+        next[key] = Date.now() + ms
         holds = next
     }
 
     function dispatch(request: string, op: string, target: var): void {
         if (op === "setEnabled") {
-            radioRequest = request
-            radioWant = target
-            radioWrite.running = true
+            startRun(request, radioScript, [target ? "true" : "false"])
         } else if (op === "connect") {
             const n = target ? networkMatching(target) : null
             if (!n) { failed(request, "disappeared"); return }
@@ -231,15 +263,17 @@ QtObject {
             n.connect()
         } else if (op === "rescan") {
             if (!device) { failed(request, "disappeared"); return }
-            scanRequest = request
-            scanRun.running = true
+            // ipc rescans have no view holding discovery: hold it through
+            // the scan and rescanHoldMs past it (refreshed when it lands).
+            holdFor("rescan", Logic.wifiRescanHoldMs)
+            startRun(request, scanScript, [device.name])
         }
     }
 
     function settled(request: string): void {
         if (watchedRequest === request) { watched = null; watchedRequest = "" }
-        if (scanRequest === request) { scanRun.running = false; scanRequest = "" }
-        if (radioRequest === request) radioRequest = ""
+        // an expired run is killed; its exit and lines are already ignored.
+        expireRun(request)
         if (request in radio) put("radio", request, undefined)
         if (request in scans) put("scans", request, undefined)
     }

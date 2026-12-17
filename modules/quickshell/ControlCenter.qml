@@ -70,12 +70,15 @@ PanelWindow {
         interval: 4000
         onTriggered: controlCenter.wifiNote = null
     }
-    readonly property var startText: ({ denied: "needs a password", stale: "gone · refreshing", busy: "busy", unavailable: "unavailable", invalid: "unavailable" })
-    readonly property var failText: ({ credentials: "needs a password · tap to retry", timeout: "timed out · tap to retry", disappeared: "out of range", driver: "couldn't join · tap to retry", denied: "refused" })
+    // operation-specific text (verticals/wifi.ts wifiMessage): a blocked
+    // power-on isn't "needs a password".
+    function wifiText(op, reason) {
+        return registry.wifiText(op, reason, wifi === null || wifi.hardware !== false)
+    }
     function wifiInvoke(key, op, input) {
         const r = registry.invoke("wifi", op, input)
         if (r && r.error) {
-            wifiNote = { key: key, text: startText[r.error] ?? r.error }
+            wifiNote = { key: key, text: wifiText(op, r.error) }
             wifiNoteClear.restart()
         } else {
             wifiNote = null
@@ -87,15 +90,18 @@ PanelWindow {
     function wifiRowDetail(row) {
         if (wifiNote && wifiNote.key === row.id) return wifiNote.text
         const f = wifiFailure
-        if (f && f.op === "connect" && f.input === row.id) return failText[f.reason] ?? f.reason
+        if (f && f.op === "connect" && f.input === row.id) return wifiText(f.op, f.reason)
         if (registry.needsCredentials(row)) return "password"
         return ""
     }
     readonly property string wifiTitle: {
         if (wifiPending !== null && wifiPending.op === "setEnabled") return "wi-fi…"
         if (wifiNote && wifiNote.key === "power") return "wi-fi " + wifiNote.text
-        if (wifiFailure && wifiFailure.op === "setEnabled")
-            return wifiFailure.reason === "timeout" ? "wi-fi didn't switch · timed out" : "wi-fi didn't switch · " + (failText[wifiFailure.reason] ?? wifiFailure.reason)
+        if (wifiFailure && wifiFailure.op === "setEnabled") return "wi-fi " + wifiText(wifiFailure.op, wifiFailure.reason)
+        // a failure whose row is gone (a joined network that left the list)
+        // says so on the title instead of vanishing with the row.
+        if (wifiFailure && wifiFailure.op === "connect" && !wifiNetworks.some(n => n.id === wifiFailure.input))
+            return "wi-fi · " + wifiText(wifiFailure.op, wifiFailure.reason)
         if (wifiAvail.status === "loading") return "wi-fi…"
         if (wifiAvail.status === "unavailable") return "wi-fi unavailable"
         if (!wifiOn) return "wi-fi off"

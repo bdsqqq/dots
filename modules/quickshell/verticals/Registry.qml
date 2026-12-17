@@ -144,6 +144,10 @@ Scope {
         if (p && p.hold) p.hold(key, on)
     }
 
+    function wifiText(op: string, reason: string, hardware: bool): string {
+        return Logic.wifiText(op, reason, hardware)
+    }
+
     function needsCredentials(row: var): bool {
         return Logic.wifiNeedsCredentials(row)
     }

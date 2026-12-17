@@ -4,7 +4,7 @@
  * goes through `invoke` here, so they share one parser and one set of checks.
  */
 import { adoptWith, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book } from "./vertical.ts";
-import { needsCredentials, wifi } from "./wifi.ts";
+import { driverLine, holdMs, needsCredentials, prune, radioGraceMs, rescanHoldMs, wifi, wifiMessage } from "./wifi.ts";
 
 // other verticals join here.
 export const verticals = { wifi } satisfies Record<string, AnyVertical>;
@@ -59,3 +59,23 @@ export function statusIn(book: Book, request: string): unknown {
 export function wifiNeedsCredentials(row: unknown): boolean {
   return typeof row === "object" && row !== null && needsCredentials(row as { known: boolean; security: string });
 }
+
+/** for views: what to say about a refused or failed wi-fi request. */
+export function wifiText(op: string, reason: string, hardware: boolean): string {
+  return wifiMessage(op, reason, hardware);
+}
+
+/** for the wi-fi provider: one tagged busctl line, or null if it isn't the active run's. */
+export function wifiDriverLine(line: string, active: string): unknown {
+  return driverLine(line, active);
+}
+
+/** for the wi-fi provider: discovery holds still live at `now`. */
+export function wifiPruneHolds(holds: Record<string, number>, now: number): Record<string, number> {
+  return prune(holds, now);
+}
+
+/** for the wi-fi provider: timings wifi.ts settles against. */
+export const wifiHoldMs = holdMs;
+export const wifiRescanHoldMs = rescanHoldMs;
+export const wifiRadioGraceMs = radioGraceMs;

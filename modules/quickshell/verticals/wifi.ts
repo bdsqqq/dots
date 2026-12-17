@@ -11,8 +11,13 @@ import type { Call, Face, Op, Row, Section, Settle, StartError, Vertical } from 
  * so an old handle is stale instead of silently retargeting.
  */
 export type NetworkRow = { id: string; name: string; signal: number; security: string; known: boolean; profiles: readonly string[] };
-/** what the driver gets for a connect: the exact network it must still find. */
-export type NetworkTarget = { name: string; security: string; profiles: readonly string[] };
+/**
+ * what the driver gets for a connect: the exact network it must still find.
+ * `before` lists every saved profile uuid visible at submission: joining an
+ * unknown open network saves a new profile (a new id), and only a profile
+ * outside `before` can be that one.
+ */
+export type NetworkTarget = { name: string; security: string; profiles: readonly string[]; before: readonly string[] };
 export type Wifi = {
   enabled: boolean;
   /** rfkill hard block or missing hardware: enabling is denied. */
@@ -24,7 +29,7 @@ export type Wifi = {
   /** id of the network being connected, if any. */
   connecting: string | null;
   /** request id → NetworkManager's WirelessEnabled, read back after that request's Set succeeded. never published. */
-  radio: Readonly<Record<string, boolean>>;
+  radio: Readonly<Record<string, RadioRead>>;
   /**
    * request id → NetworkManager's LastScan on the wireless device (ms,
    * CLOCK_BOOTTIME; -1 never) read just before that request's RequestScan,
@@ -41,8 +46,8 @@ export type WifiReadback = {
   hardware: boolean;
   scanning: boolean;
   networks: readonly { name: string; signal: number; security: string; known: boolean; profiles?: readonly string[]; connected: boolean; connecting: boolean }[];
-  /** request id → WirelessEnabled as read after that request's own D-Bus Set completed. */
-  radio?: Readonly<Record<string, boolean>>;
+  /** request id → WirelessEnabled as read after that request's own D-Bus Set completed; `final` once the grace is over. */
+  radio?: Readonly<Record<string, { value: boolean; final: boolean }>>;
   scans?: Readonly<Record<string, { before: number; latest: number }>>;
 };
 
@@ -90,8 +95,9 @@ export function adoptWifi(raw: unknown): { state: Wifi } | { unavailable: string
   // current first, then by signal.
   all.sort((a, b) => Number(b.id === current) - Number(a.id === current) || b.signal - a.signal || a.name.localeCompare(b.name));
   const networks = r.enabled ? all.map(({ id, name, signal, security, known, profiles }) => ({ id, name, signal, security, known, profiles })) : [];
-  const radio: Record<string, boolean> = {};
-  if (isObject(r.radio)) for (const [k, v] of Object.entries(r.radio)) if (typeof v === "boolean") radio[k] = v;
+  const radio: Record<string, RadioRead> = {};
+  if (isObject(r.radio))
+    for (const [k, v] of Object.entries(r.radio)) if (isObject(v) && typeof v["value"] === "boolean") radio[k] = { value: v["value"], final: v["final"] === true };
   const scans: Record<string, { before: number; latest: number }> = {};
   if (isObject(r.scans))
     for (const [k, v] of Object.entries(r.scans))
@@ -102,9 +108,13 @@ export function adoptWifi(raw: unknown): { state: Wifi } | { unavailable: string
 /**
  * the provider writes NetworkManager's WirelessEnabled itself (a D-Bus Set,
  * not Quickshell's optimistic setter) and, once that call succeeds, reads the
- * property back under the request's id. only that readback settles: a write
- * error fails the request through the driver instead.
+ * property back under the request's id, again and again for `radioGraceMs`.
+ * NM's getter folds in rfkill state that udev reports after the Set returns,
+ * so an early mismatch isn't a refusal: only a readback still mismatched once
+ * the provider marks it `final` is. a write error fails through the driver.
  */
+export const radioGraceMs = 3000;
+export type RadioRead = { value: boolean; final: boolean };
 const setEnabled: Op<boolean, Wifi> = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   check: (next, s): StartError | undefined => (next && !s.hardware ? "denied" : undefined),
@@ -112,10 +122,37 @@ const setEnabled: Op<boolean, Wifi> = {
   settle: (next, s, r): Settle => {
     const read = s.radio[r.id];
     if (read === undefined) return "pending";
-    return read === next ? "applied" : { failed: "denied" };
+    if (read.value === next) return "applied";
+    return read.final ? { failed: "denied" } : "pending";
   },
   timeoutMs: 8000,
 };
+
+/**
+ * a driver error's text → why it failed. NetworkManager refuses unprivileged
+ * callers with org.freedesktop.NetworkManager.PermissionDenied ("Not
+ * authorized to perform this operation"); the bus itself with AccessDenied.
+ * busctl prints the message, sometimes the name: match both.
+ */
+export function driverReason(text: string): "denied" | "driver" {
+  return /PermissionDenied|AccessDenied|Not authorized|not allowed|Permission denied|Access denied|polkit|InteractiveAuthorizationRequired/i.test(String(text ?? "")) ? "denied" : "driver";
+}
+
+/**
+ * the row ids a pending connect may now live under: its own id; for an
+ * unknown network (no profiles at submission), also a row with the same SSID
+ * and security whose saved profiles are all new since then, i.e. the profile
+ * the join itself created. a different security, or a profile that existed
+ * before, is someone else's network.
+ */
+export function joinedAs(id: string, s: Wifi, t: NetworkTarget | undefined): string[] {
+  const out = s.networks.some((n) => n.id === id) ? [id] : [];
+  if (!t || t.profiles.length > 0) return out;
+  const before = new Set(t.before);
+  for (const n of s.networks)
+    if (n.id !== id && n.name === t.name && n.security === t.security && n.known && n.profiles.length > 0 && n.profiles.every((p) => !before.has(p))) out.push(n.id);
+  return out;
+}
 
 const idPattern = /^w[0-9a-z]{1,7}$/;
 const connect: Op<string, Wifi> = {
@@ -133,13 +170,15 @@ const connect: Op<string, Wifi> = {
   // it connects only a network that still matches all of it.
   target: (id, s): NetworkTarget | undefined => {
     const n = s.networks.find((x) => x.id === id);
-    return n ? { name: n.name, security: n.security, profiles: n.profiles } : undefined;
+    return n ? { name: n.name, security: n.security, profiles: n.profiles, before: [...new Set(s.networks.flatMap((x) => x.profiles))].sort() } : undefined;
   },
   noop: (id, s) => s.current === id,
-  settle: (id, s): Settle => {
+  settle: (id, s, r): Settle => {
+    if (!s.enabled) return { failed: "disappeared" };
     if (s.current === id) return "applied";
-    if (!s.enabled || !s.networks.some((n) => n.id === id)) return { failed: "disappeared" };
-    return "pending";
+    const at = joinedAs(id, s, r.target as NetworkTarget | undefined);
+    if (s.current !== null && at.includes(s.current)) return "applied";
+    return at.length > 0 ? "pending" : { failed: "disappeared" };
   },
   timeoutMs: 30000,
 };
@@ -161,6 +200,69 @@ const rescan: Op<null, Wifi> = {
   },
   timeoutMs: 20000,
 };
+
+/**
+ * the provider's busctl runs print lines tagged with the request id they were
+ * started for: `<id> read|final true|false` (radio), `<id> before|latest <ms>`
+ * (rescan), `<id> error <text>`. a line whose id isn't the active run's is an
+ * expired run's (timed out, superseded) and is dropped, so a late exit can't
+ * settle or fail a retry.
+ */
+export type DriverLine =
+  | { request: string; radio: RadioRead }
+  | { request: string; scan: "before" | "latest"; at: number }
+  | { request: string; failed: "denied" | "driver" };
+export function driverLine(line: string, active: string): DriverLine | null {
+  const m = /^(\S+) (read|final|before|latest|error)(?: (.*))?$/.exec(String(line ?? "").trim());
+  if (!m || !active || m[1] !== active) return null;
+  const [, request, kind, rest = ""] = m as unknown as [string, string, string, string | undefined];
+  if (kind === "error") return { request, failed: driverReason(rest) };
+  if (kind === "read" || kind === "final") {
+    if (rest !== "true" && rest !== "false") return { request, failed: "driver" };
+    return { request, radio: { value: rest === "true", final: kind === "final" } };
+  }
+  if (!/^-?\d+$/.test(rest)) return { request, failed: "driver" };
+  return { request, scan: kind as "before" | "latest", at: Number(rest) };
+}
+
+/**
+ * discovery holds: key → expiry (ms). a view refreshes its hold while it
+ * lists networks; a rescan holds for `rescanHoldMs` after it settles, so a
+ * following `controls read wifi` lists unknown networks without a view open.
+ */
+export const holdMs = 120000;
+export const rescanHoldMs = 30000;
+export function prune(holds: Readonly<Record<string, number>>, now: number): Record<string, number> {
+  const next: Record<string, number> = {};
+  for (const [k, until] of Object.entries(holds)) if (until > now) next[k] = until;
+  return next;
+}
+
+/**
+ * what a view says about a refused or failed request, by op: the same reason
+ * means different things to a radio and to a join. `hardware` is false while
+ * rfkill hard-blocks the radio. `null` op covers both.
+ */
+export function wifiMessage(op: string, reason: string, hardware = true): string {
+  if (op === "setEnabled") {
+    if (reason === "denied") return hardware ? "not allowed" : "blocked (hardware switch)";
+    if (reason === "timeout") return "didn't switch · timed out";
+    if (reason === "busy") return "busy";
+    if (reason === "unavailable" || reason === "invalid") return "unavailable";
+    return "didn't switch";
+  }
+  if (op === "connect") {
+    if (reason === "denied" || reason === "credentials") return "needs a password";
+    if (reason === "stale") return "gone · refreshing";
+    if (reason === "disappeared") return "out of range";
+    if (reason === "timeout") return "timed out · tap to retry";
+    if (reason === "busy") return "busy";
+    if (reason === "unavailable" || reason === "invalid") return "unavailable";
+    return "couldn't join · tap to retry";
+  }
+  if (op === "rescan") return reason === "timeout" ? "scan timed out" : "couldn't scan";
+  return reason;
+}
 
 const call = <K extends keyof WifiOps>(op: K, input: WifiOps[K]): Call<WifiOps> => ({ op, input }) as Call<WifiOps>;
 
