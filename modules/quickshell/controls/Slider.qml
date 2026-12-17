@@ -9,6 +9,7 @@
 
 import QtQuick
 import "../design" as Design
+import "../primitives" as Primitives
 
 Item {
     id: root
@@ -20,7 +21,9 @@ Item {
     property bool enabled: true
     property bool showTicks: true
     property var tickValues: [0.25, 0.5, 0.75]
-    // colours; a glass frame passes its own (Frame.ink).
+    // colours; a glass frame passes its own (Frame.ink). an ink with
+    // `trackWell` darkens the track and one with `keyline` shadows the thumb,
+    // so the slider reads on clear glass over white (Tokens.clearGlassInk).
     property var ink: Design.Theme.t.ink
 
     signal changeEnd(real value)
@@ -89,7 +92,7 @@ Item {
         width: Math.max(0, root.width - root.trackInset * 2)
         height: root.trackHeight
         radius: height / 2
-        color: "transparent"
+        color: root.ink.trackWell ?? "transparent"
         border.width: 1
         border.color: root.ink.line
         clip: true
@@ -165,6 +168,9 @@ Item {
             color: "white"
             border.width: Design.Theme.t.isLight ? 1 : 0
             border.color: root.ink.thumbRing
+            layer.enabled: root.ink.keyline !== undefined
+            layer.sourceRect: Qt.rect(-3, -3, width + 6, height + 6)
+            layer.effect: Primitives.Keyline { color: root.ink.keyline }
 
             Behavior on width { NumberAnimation { duration: Design.Theme.t.durationFast } }
             Behavior on height { NumberAnimation { duration: Design.Theme.t.durationFast } }

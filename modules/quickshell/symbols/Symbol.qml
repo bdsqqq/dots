@@ -12,11 +12,15 @@
 // @prop pointSize - like a font's: 13 draws the template's own size
 // @prop symbolScale - "small" | "medium" | "large", apple's optical scales
 // @prop value - 0..1 lights variable layers up to it; -1 shows no value
+// @prop keyline - a dark colour draws a tight keyline behind the symbol
+//   (primitives/Keyline.qml), for light symbols on clear glass; unset by
+//   default, no extra pass
 
 import QtQuick
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
+import "../primitives" as Primitives
 import "SymbolLogic.js" as Logic
 
 Item {
@@ -27,6 +31,11 @@ Item {
     property string symbolScale: "medium"
     property color color: "white"
     property real value: -1
+    property var keyline: undefined
+
+    layer.enabled: keyline !== undefined
+    layer.sourceRect: Qt.rect(-3, -3, width + 6, height + 6)
+    layer.effect: Primitives.Keyline { color: root.keyline }
 
     readonly property real unit: pointSize / Logic.templatePointSize * Logic.scaleFactor(symbolScale)
     readonly property string directory: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/sf-symbols"

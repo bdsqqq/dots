@@ -22,6 +22,9 @@ Primitives.Frame {
     readonly property real sinkVolume: Pipewire.defaultAudioSink?.audio.volume ?? 0
     readonly property real visualVolume: Math.max(0, Math.min(1, sinkVolume))
     property real availableWidth: 0
+    // clear glass: glass ink plus a dark keyline, so the light icon, label
+    // and slider stay readable when the backdrop is white (MATERIAL.md).
+    readonly property var glyphInk: Design.Theme.t.clearGlassInk
 
     material: "glass"
     tint: "clear"
@@ -51,7 +54,8 @@ Primitives.Frame {
                 name: Pipewire.defaultAudioSink?.audio.muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
                 value: root.visualVolume
                 pointSize: 13
-                color: root.ink.fg
+                color: root.glyphInk.fg
+                keyline: root.glyphInk.keyline
             }
 
             Item { Layout.fillWidth: true }
@@ -59,7 +63,7 @@ Primitives.Frame {
             Primitives.T {
                 text: Math.round(root.visualVolume * 100) + "%"
                 numeric: true
-                ink: root.ink
+                ink: root.glyphInk
                 tone: Pipewire.defaultAudioSink?.audio.muted ? "muted" : "fg"
             }
         }
@@ -68,7 +72,7 @@ Primitives.Frame {
         Controls.Slider {
             Layout.fillWidth: true
             value: root.visualVolume
-            ink: root.ink
+            ink: root.glyphInk
             enabled: Pipewire.defaultAudioSink?.audio !== null && !Pipewire.defaultAudioSink?.audio.muted
             onChangeEnd: function(val) {
                 if (Pipewire.defaultAudioSink?.audio) {

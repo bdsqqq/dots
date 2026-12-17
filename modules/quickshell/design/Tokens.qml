@@ -198,6 +198,15 @@ Item {
         preview: "#717171",
         thumbRing: "transparent"
     })
+    // clear glass shows the wallpaper through, so light glyphs can land on
+    // white. keyline: the colour T, Symbol and Slider draw a tight dark
+    // keyline in behind their glyphs and thumb (primitives/Keyline.qml);
+    // trackWell: a dark well under the slider so its fill reads on white.
+    // the plain inks leave both unset, so nothing else changes.
+    readonly property var clearGlassInk: Object.assign({}, glassInk, {
+        keyline: Qt.rgba(0, 0, 0, 0.55),
+        trackWell: Qt.rgba(0, 0, 0, 0.22)
+    })
 
     // radius scale. Fluid's default shape is pill; rounded is available for denser surfaces.
     // nested shapes use radiusInner: a card's radius minus its padding, so

@@ -7,7 +7,9 @@
 // @prop tone - "fg" | "muted" | "subtle" | "bg", or the bezel's: "bezel" |
 //   "bezelMuted" (text on the always-black bar and notifications)
 // @prop ink - colours for fg/muted/subtle; a glass frame passes its own
-//   (Frame.ink) so text on glass stays light in both modes
+//   (Frame.ink) so text on glass stays light in both modes. an ink with a
+//   `keyline` colour (Tokens.clearGlassInk) draws a tight dark keyline behind
+//   the glyphs, so light text on clear glass survives a white backdrop
 // @prop numeric - set for numbers (percents, clocks): fixed-width Berkeley Mono
 //   instead of SF Pro, so changing values don't shift the layout
 
@@ -53,6 +55,12 @@ Text {
             default: return Design.Theme.t.textBody
         }
     }
+
+    // one offscreen pass, only for inks that ask for it. Text.Outline is a
+    // hard 1px stroke that fattens the glyphs; Keyline fades out instead.
+    layer.enabled: ink.keyline !== undefined
+    layer.sourceRect: Qt.rect(-3, -3, width + 6, height + 6)
+    layer.effect: Keyline { color: root.ink.keyline }
 
     Behavior on color {
         ColorAnimation { duration: Design.Theme.t.durationFast }
