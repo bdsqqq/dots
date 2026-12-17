@@ -10,6 +10,7 @@ Item {
     width: workspacesRow.width
     height: workspacesRow.height
 
+    property var ink: Design.Theme.t.ink
     property ListModel workspaces: ListModel {}
 
     Component.onCompleted: {
@@ -90,7 +91,8 @@ Item {
 
                 text: "[" + (ws ? ws.idx : "") + "]"
                 numeric: true
-                tone: ws && ws.isFocused ? "bezel" : "bezelMuted"
+                ink: root.ink
+                tone: ws && ws.isFocused ? "fg" : "subtle"
 
                 MouseArea {
                     anchors.fill: parent

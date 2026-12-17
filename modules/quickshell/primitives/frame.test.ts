@@ -1,7 +1,8 @@
 /**
  * frame.ts's radius resolution, and the FrameLogic.js bundle qml loads.
  *
- * and glass.ts's shape packing and merge field, which shaders/liquidglass.frag mirrors.
+ * and glass.ts's shape packing and merge field, which shaders/liquidglass.frag mirrors,
+ * and the swaybg fill crop the bar's wallpaper uses.
  *
  *   node --experimental-strip-types --test modules/quickshell/primitives/frame.test.ts
  */
@@ -11,7 +12,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { maxShapes, packShapes, roundedBoxDistance, smoothMin, type Quad } from "./glass.ts";
+import { fillCrop, maxShapes, packShapes, roundedBoxDistance, smoothMin, type Quad, type Size } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -229,12 +230,13 @@ test("packShapes offsets by the spill, skips empty shapes, pads to five and reje
 test("the committed FrameLogic.js is the current build and qml's copy agrees", () => {
   const bundle = readFileSync(new URL("./FrameLogic.js", import.meta.url), "utf8");
   assert.equal(bundle, renderLogic(), "FrameLogic.js is stale: run build.ts");
-  const context: { resolveFrame?: typeof resolveFrame; packShapes?: typeof packShapes } = {};
-  vm.runInNewContext(`${bundle.replace(".pragma library", "")}\nthis.resolveFrame = resolveFrame;\nthis.packShapes = packShapes;`, context);
+  const context: { resolveFrame?: typeof resolveFrame; packShapes?: typeof packShapes; fillCrop?: typeof fillCrop } = {};
+  vm.runInNewContext(`${bundle.replace(".pragma library", "")}\nthis.resolveFrame = resolveFrame;\nthis.packShapes = packShapes;\nthis.fillCrop = fillCrop;`, context);
   const input: FrameInput = { radius: 8, padding: 0, border: 0, margin: -8, mask: 7, fit: "nested", outer: card, width: 100, height: 20 };
   assert.equal(JSON.stringify(context.resolveFrame!(input)), JSON.stringify(resolveFrame(input)));
   const shapes = [{ x: 0, y: 0, width: 460, height: 52, metrics: card }, { x: 0, y: 52, width: 460, height: 90, metrics: card }];
   assert.equal(JSON.stringify(context.packShapes!(shapes, 18)), JSON.stringify(packShapes(shapes, 18)));
+  assert.equal(JSON.stringify(context.fillCrop!({ width: 1920, height: 1200 }, wallpaper)), JSON.stringify(fillCrop({ width: 1920, height: 1200 }, wallpaper)));
 });
 
 test("control center rows nest at 12 in a 20 / 16 card, through any clip box", () => {
@@ -288,4 +290,52 @@ test("expanding the control center grows a card without changing the slot count"
   assert.deepEqual(open.rects.slice(0, 4), rest.rects.slice(0, 4));
   assert.equal(open.rects[4]![3], 188);
   assert.equal(open.count, maxShapes);
+});
+
+/** ../niri/wallpaper.jpg, swaybg's /etc/wallpaper.jpg. */
+const wallpaper: Size = { width: 2807, height: 2251 };
+
+/**
+ * swaybg's fill (background-image.c), transcribed: the image's offset on the
+ * output in image px, after scaling. the crop is its negation.
+ */
+function swaybgFillOffset(buffer: Size, image: Size): { x: number; y: number } {
+  const windowRatio = buffer.width / buffer.height;
+  const bgRatio = image.width / image.height;
+  if (windowRatio > bgRatio) {
+    const scale = buffer.width / image.width;
+    return { x: 0, y: buffer.height / 2 / scale - image.height / 2 };
+  }
+  const scale = buffer.height / image.height;
+  return { x: buffer.width / 2 / scale - image.width / 2, y: 0 };
+}
+
+function near(actual: number, expected: number, message: string) {
+  assert.ok(Math.abs(actual - expected) < 1e-9, `${message}: ${actual} vs ${expected}`);
+}
+
+test("fillCrop matches swaybg's fill on a wide and a tall output", () => {
+  // against the 2807×2251 (~5:4) wallpaper: 16:10 and 21:9 crop top and bottom, two portraits crop the sides.
+  for (const output of [{ width: 1920, height: 1200 }, { width: 3440, height: 1440 }, { width: 1200, height: 1920 }, { width: 1080, height: 2400 }]) {
+    const crop = fillCrop(output, wallpaper);
+    const offset = swaybgFillOffset(output, wallpaper);
+    near(crop.x, -offset.x, `${output.width}x${output.height} x`);
+    near(crop.y, -offset.y, `${output.width}x${output.height} y`);
+    near(crop.width / crop.height, output.width / output.height, `${output.width}x${output.height} keeps the output's aspect`);
+    near(crop.x * 2 + crop.width, wallpaper.width, "centred horizontally");
+    near(crop.y * 2 + crop.height, wallpaper.height, "centred vertically");
+  }
+  // wide: full width, top and bottom cropped.
+  assert.deepEqual(fillCrop({ width: 1920, height: 1200 }, wallpaper), { x: 0, y: (2251 - 2807 / 1.6) / 2, width: 2807, height: 2807 / 1.6 });
+  // portrait: full height, sides cropped.
+  const tall = fillCrop({ width: 1200, height: 1920 }, wallpaper);
+  assert.equal(tall.y, 0);
+  assert.equal(tall.height, 2251);
+});
+
+test("fillCrop keeps the whole image on a matching output, at any scale", () => {
+  assert.deepEqual(fillCrop({ width: 2807, height: 2251 }, wallpaper), { x: 0, y: 0, width: 2807, height: 2251 });
+  assert.deepEqual(fillCrop({ width: 1000, height: 500 }, { width: 2000, height: 1000 }), { x: 0, y: 0, width: 2000, height: 1000 });
+  // logical vs physical px: the same output at scale 1.5 crops the same.
+  assert.deepEqual(fillCrop({ width: 1280, height: 800 }, wallpaper), fillCrop({ width: 1920, height: 1200 }, wallpaper));
 });

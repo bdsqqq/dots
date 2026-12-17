@@ -17,6 +17,7 @@ PanelWindow {
     property bool isFullscreen: niriState ? niriState.isFullscreen : false
     property bool controlCenterOpen: false
     property bool barVisible: false
+    readonly property var ink: Design.Theme.t.glassInk
     signal controlCenterToggled()
 
     anchors {
@@ -41,6 +42,30 @@ PanelWindow {
         if (niriState) niriState.setScreenSize(screen.width, screen.height)
     }
 
+    // liquid glass over swaybg's wallpaper, not a capture: the bar stays
+    // mapped, and a capture would freeze whatever was on screen at login.
+    // windows don't show through it. black (the window's colour) until, or
+    // unless, the image loads. keep the path in step with ../niri/home.nix.
+    Primitives.GlassBackdrop {
+        id: wallpaper
+        screen: bar.screen
+        mapped: bar.visible
+        wallpaper: "file:///etc/wallpaper.jpg"
+    }
+
+    // one square shape grown past the top and sides by the spill, so only
+    // its bottom edge, bevel and rim fall inside the window.
+    Primitives.LiquidGlass {
+        readonly property real spill: Design.Theme.t.liquidGlass.spill
+        x: -spill * 2
+        y: -spill * 2
+        width: bar.width + spill * 4
+        height: bar.barHeight + spill * 3
+        metrics: ({ topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0, padding: 0, border: 0 })
+        backdrop: wallpaper.texture
+        spec: Design.Theme.t.liquidGlass
+    }
+
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: Design.Theme.t.space2
@@ -53,7 +78,7 @@ PanelWindow {
             Layout.preferredHeight: Design.Theme.t.barHeight - Design.Theme.t.space1 * 2
             Layout.alignment: Qt.AlignVCenter
             radius: height / 2
-            color: launcherMouse.pressed ? Design.Theme.t.bezelPressed : launcherMouse.containsMouse ? Design.Theme.t.bezelHover : "transparent"
+            color: launcherMouse.pressed ? bar.ink.pressed : launcherMouse.containsMouse ? bar.ink.hover : "transparent"
 
             Behavior on color {
                 ColorAnimation { duration: Design.Theme.t.durationFast }
@@ -71,7 +96,7 @@ PanelWindow {
                 anchors.fill: parent
                 name: "asterisk"
                 pointSize: 13
-                color: Design.Theme.t.bezelForeground
+                color: bar.ink.fg
             }
 
             MouseArea {
@@ -94,7 +119,8 @@ PanelWindow {
         Primitives.T {
             id: clock
             numeric: true
-            tone: clockMouse.containsMouse || bar.controlCenterOpen ? "bezelMuted" : "bezel"
+            ink: bar.ink
+            tone: clockMouse.containsMouse || bar.controlCenterOpen ? "subtle" : "fg"
             Layout.alignment: Qt.AlignVCenter
 
             property date currentTime: new Date()
@@ -133,7 +159,8 @@ PanelWindow {
 
                     text: "[" + modelData.id + "]"
                     numeric: true
-                    tone: modelData.id === Hyprland.focusedWorkspace?.id ? "bezel" : "bezelMuted"
+                    ink: bar.ink
+                    tone: modelData.id === Hyprland.focusedWorkspace?.id ? "fg" : "subtle"
 
                     MouseArea {
                         anchors.fill: parent
@@ -150,7 +177,7 @@ PanelWindow {
         Row {
             spacing: 0
 
-            NiriWorkspacesLoader {}
+            NiriWorkspacesLoader { ink: bar.ink }
         }
     }
 }

@@ -20,13 +20,16 @@
 //   toggled while mapped (cycling it crashed quickshell; ../docs/RESEARCH.md)
 // @prop outputOrigin - the window's top-left on that output, logical px
 // @prop wallpaper - an image url to use instead of a capture: no screencopy,
-//   revealed as soon as mapped, black until (or unless) the image loads
+//   revealed as soon as mapped, black until (or unless) the image loads.
+//   cropped like swaybg's `-m fill` (glass.ts fillCrop), so it lines up with
+//   the wallpaper swaybg draws on this output
 // @prop texture - read-only texture provider, or null for the black face
 // @prop ready, timedOut, revealed - read-only; reveal the glass on `revealed`
 
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
+import "FrameLogic.js" as Logic
 
 Item {
     id: root
@@ -41,6 +44,10 @@ Item {
     readonly property bool timedOut: latch.timedOut
     readonly property bool revealed: mapped && (!snapshot || ready || timedOut)
     readonly property Item texture: ready && !timedOut ? provider : null
+    // the wallpaper's part on this output, in image px.
+    readonly property var crop: ready && !snapshot
+        ? Logic.fillCrop({ width: width, height: height }, { width: image.implicitWidth, height: image.implicitHeight })
+        : null
 
     width: screen ? screen.width : 0
     height: screen ? screen.height : 0
@@ -63,12 +70,10 @@ Item {
         live: false
     }
 
-    // centre-cropped to the output, like swaybg's fill.
+    // at its own size; the provider crops it.
     Image {
         id: image
-        anchors.fill: parent
         source: root.wallpaper
-        fillMode: Image.PreserveAspectCrop
         asynchronous: true
     }
 
@@ -84,6 +89,7 @@ Item {
         visible: false
         sourceItem: root.snapshot ? capture : image
         hideSource: true
+        sourceRect: root.crop ? Qt.rect(root.crop.x, root.crop.y, root.crop.width, root.crop.height) : Qt.rect(0, 0, 0, 0)
         textureSize: root.snapshot ? capture.sourceSize : Qt.size(0, 0)
     }
 }
