@@ -199,6 +199,9 @@ Item {
         preview: "#717171",
         thumbRing: "transparent"
     })
+    // the launcher's content: glassInk pushed to pure white, with muted text
+    // closer to fg, so subtitles and the placeholder read on its tall face.
+    readonly property var launcherInk: Object.assign({}, glassInk, { fg: "#FFFFFF", muted: "#D6D6D6" })
 
     // radius scale. Fluid's default shape is pill; rounded is available for denser surfaces.
     // nested shapes use radiusInner: a card's radius minus its padding, so

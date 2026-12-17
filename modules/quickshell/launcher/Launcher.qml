@@ -6,7 +6,11 @@
 //
 // liquid glass over a snapshot of the output, taken as the window maps
 // (../primitives/GlassBackdrop.qml): two lobes, header and results, drawn as
-// one body that pinches where they meet. until the snapshot lands the panel
+// one body that pinches where they meet. it floats, touching no screen edge,
+// so it has no black to bleed in (../docs/MATERIAL.md, "bezel bleed"): both
+// lobes are the shared `clear` tint (../docs/refs/3-home-clear.jpg). the field
+// and back button are flat light fills on it, never a second glass: apple
+// avoids glass on glass (wwdc25 219). until the snapshot lands the panel
 // is transparent and takes no taps, but it already has keyboard focus, so
 // typing and escape work from the first frame; only activation waits.
 //
@@ -275,6 +279,8 @@ PanelWindow {
             spec: Design.Theme.t.liquidGlass
             merge: spec.merge
             backdrop: snapshot.texture
+            // clear resolves against spec, so it follows the token's clear veil.
+            tint: "clear"
             shapes: [
                 { x: 0, y: 0, width: stack.width, height: stack.seam, metrics: panel.metrics },
                 { x: 0, y: stack.seam, width: stack.width, height: stack.height - stack.seam, metrics: panel.metrics }
@@ -288,6 +294,20 @@ PanelWindow {
             material: "glass"
             // the LiquidGlass above paints it, split into lobes.
             grouped: true
+            // content on the launcher's tall face: glassInk pushed to pure
+            // white, with muted text closer to it, so subtitles and the
+            // placeholder read over busy windows. always light.
+            readonly property var content: Design.Theme.t.launcherInk
+            // header controls: lighter, more opaque fills over the clearing
+            // glass (refs/6's selected capsule), a white hairline, and a
+            // brighter ring when focused. flat, so no glass on glass.
+            readonly property var lens: ({
+                fill: Qt.rgba(1, 1, 1, 0.12),
+                hover: Qt.rgba(1, 1, 1, 0.16),
+                pressed: Qt.rgba(1, 1, 1, 0.22),
+                line: Qt.rgba(1, 1, 1, 0.16),
+                ring: Qt.rgba(1, 1, 1, 0.55)
+            })
 
             Item {
                 anchors.fill: parent
@@ -300,30 +320,35 @@ PanelWindow {
                     Row {
                         id: header
                         width: parent.width
-                        height: 40
+                        height: 44
                         spacing: Design.Theme.t.space2
 
                         // back is a tap target for touch; escape/backspace do the same.
                         Primitives.Frame {
                             id: backButton
                             visible: root.trail.length > 1
-                            width: visible ? 40 : 0
-                            height: 40
+                            width: visible ? 44 : 0
+                            height: 44
                             role: "field"
                             outer: panel.metrics
                             material: "highlight"
-                            fill: backTap.pressed ? panel.ink.pressed : backTap.containsMouse ? panel.ink.hover : panel.ink.well
+                            border: 1
+                            fill: backTap.pressed ? panel.lens.pressed : backTap.containsMouse ? panel.lens.hover : panel.lens.fill
+                            stroke: panel.lens.line
 
                             Symbols.Symbol {
                                 anchors.fill: parent
                                 name: "chevron.left"
                                 pointSize: 13
-                                color: panel.ink.fg
+                                color: panel.content.fg
                             }
 
+                            // the frame insets its child by its border; take
+                            // the full 44x44 back.
                             MouseArea {
                                 id: backTap
                                 anchors.fill: parent
+                                anchors.margins: -backButton.border
                                 hoverEnabled: true
                                 onClicked: root.back()
                             }
@@ -332,12 +357,13 @@ PanelWindow {
                         Primitives.Frame {
                             id: searchBox
                             width: parent.width - backButton.width - (backButton.visible ? parent.spacing : 0)
-                            height: 40
+                            height: 44
                             role: "field"
                             outer: panel.metrics
+                            material: "highlight"
                             border: 1
-                            fill: panel.ink.well
-                            stroke: search.activeFocus ? panel.ink.ring : panel.ink.line
+                            fill: panel.lens.fill
+                            stroke: search.activeFocus ? panel.lens.ring : panel.lens.line
 
                             Item {
                                 anchors.fill: parent
@@ -348,8 +374,8 @@ PanelWindow {
                                     anchors.leftMargin: Design.Theme.t.space3 - searchBox.border
                                     anchors.rightMargin: Design.Theme.t.space3 - searchBox.border
                                     verticalAlignment: TextInput.AlignVCenter
-                                    color: panel.ink.fg
-                                    selectionColor: panel.ink.fill
+                                    color: panel.content.fg
+                                    selectionColor: panel.content.fill
                                     font.family: Design.Theme.t.fontSans
                                     renderType: TextInput.NativeRendering
                                     font.pixelSize: Design.Theme.t.bodyMd
@@ -379,7 +405,7 @@ PanelWindow {
                                     anchors.leftMargin: search.anchors.leftMargin
                                     anchors.verticalCenter: parent.verticalCenter
                                     visible: root.query.length === 0
-                                    ink: panel.ink
+                                    ink: panel.content
                                     tone: "muted"
                                     text: root.trail.length > 1 ? root.current.title : "search apps and actions"
                                 }
@@ -396,7 +422,7 @@ PanelWindow {
                         rows: root.rows
                         currentIndex: root.currentIndex
                         outer: panel.metrics
-                        ink: panel.ink
+                        ink: panel.content
                         onActivated: function(row) { root.activate(row) }
                         onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
                     }
@@ -407,7 +433,7 @@ PanelWindow {
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: (stack.emptyHeight - height) / 2
                     visible: root.rows.length === 0
-                    ink: panel.ink
+                    ink: panel.content
                     tone: "muted"
                     text: "no matches"
                 }
