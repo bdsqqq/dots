@@ -1,14 +1,22 @@
 // Switch.qml
-// Fluid Functionalism switch port.
+// Fluid Functionalism switch port with a Liquid Glass knob: white at rest;
+// while pressed or travelling it swells ~1.55× into a clear lens that bends
+// the on/off track beneath it, then settles on a spring. "for sliders and
+// toggles, the knob transforms into Liquid Glass during interaction"
+// (developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass#Controls);
+// numbers from bilalgursen/liquid-glass Switch.tsx:34-55.
 // why: binary system state should read as an on/off switch, not as a selected button.
 //
 // @prop ink - colours for track, thumb and label; a glass frame passes its
 //   own (Frame.ink) so the switch stays legible on glass in both modes
+// test hooks: beginPress(x), movePress(x, ms), endPress(ms) drive a drag
+//   without a pointer (x in the switch's px).
 
 import QtQuick
 import QtQuick.Layouts
 import "../design" as Design
 import "../primitives" as Primitives
+import "../primitives/FrameLogic.js" as Logic
 
 Item {
     id: root
@@ -19,9 +27,9 @@ Item {
     property bool hovered: false
     property bool pressed: false
     property bool dragging: false
-    property real dragX: checked ? checkedX : uncheckedX
     property real pressStartX: 0
-    property real pressOriginX: 0
+    property real pressOrigin: 0
+    property var samples: []
     property var ink: Design.Theme.t.ink
 
     readonly property int trackWidth: 34
@@ -29,15 +37,23 @@ Item {
     readonly property int thumbSize: 16
     readonly property int thumbOffset: 2
     readonly property int thumbTravel: trackWidth - thumbSize - thumbOffset * 2
-    readonly property int pillExtend: 2
-    readonly property int pressExtend: 4
-    readonly property int pressShrink: 4
+    readonly property real lensScale: 1.55
     readonly property int dragDeadZone: 2
-    readonly property real activeThumbWidth: pressed ? thumbSize + pressExtend : (hovered ? thumbSize + pillExtend : thumbSize)
-    readonly property real activeThumbHeight: pressed ? thumbSize - pressShrink : thumbSize
-    readonly property real uncheckedX: thumbOffset
-    readonly property real checkedX: thumbOffset + thumbTravel - (activeThumbWidth - thumbSize)
-    readonly property real thumbY: pressed ? thumbOffset + pressShrink / 2 : thumbOffset
+    // the knob layer's room past the track: the swollen knob + its shadow.
+    readonly property int lensMargin: 12
+    readonly property int minHitWidth: 44
+
+    // position: 0 off .. 1 on, a spring (or the finger while dragging).
+    property real position: checked ? 1 : 0
+    property real positionVelocity: 0
+    property real dragPosition: 0
+    // glass: 0 white knob .. 1 lens, a spring toward pressed-or-travelling.
+    property real glass: 0
+    property real glassVelocity: 0
+    readonly property real positionTarget: dragging ? dragPosition : (checked ? 1 : 0)
+    readonly property bool travelling: Math.abs(position - positionTarget) > 0.03
+    readonly property real glassTarget: (pressed || travelling) ? 1 : 0
+    readonly property real knobScale: 1 + (lensScale - 1) * glass
 
     signal toggled(bool checked)
 
@@ -45,9 +61,69 @@ Item {
     implicitHeight: 32
     opacity: disabled ? 0.5 : 1
 
-    onCheckedChanged: {
-        if (!dragging) {
-            dragX = checked ? checkedX : uncheckedX
+    function beginPress(x) {
+        pressed = true
+        dragging = false
+        pressStartX = x
+        pressOrigin = checked ? 1 : 0
+        dragPosition = pressOrigin
+        samples = [{ t: Date.now(), x: x }]
+    }
+
+    function movePress(x, ms) {
+        if (!pressed) return
+        const t = ms === undefined ? Date.now() : ms
+        // keep the flick window by age, plus the sample just before it, so a
+        // fast input rate can't push the window's start out.
+        const kept = samples.concat([{ t: t, x: x }])
+        while (kept.length > 1 && kept[1].t <= t - Logic.flickWindowMs) kept.shift()
+        samples = kept
+        const delta = x - pressStartX
+        if (!dragging && Math.abs(delta) < dragDeadZone) return
+        dragging = true
+        dragPosition = Math.max(0, Math.min(1, pressOrigin + delta / thumbTravel))
+    }
+
+    function endPress(ms) {
+        if (!pressed) return
+        const wasDragging = dragging
+        // the window ends at release, so a move then a hold reads as still.
+        const v = Logic.releaseVelocity(samples, ms === undefined ? Date.now() : ms, Logic.flickWindowMs)
+        pressed = false
+        // the spring picks up from where the finger left it.
+        position = dragPosition
+        dragging = false
+        const next = wasDragging ? Logic.switchDecision(dragPosition, v) : !checked
+        if (next !== checked) toggled(next)
+    }
+
+    function cancelPress() {
+        pressed = false
+        dragging = false
+    }
+
+    // both springs; runs only while something moves.
+    FrameAnimation {
+        running: root.glass !== root.glassTarget || root.position !== root.positionTarget
+        onTriggered: {
+            const dt = frameTime
+            const pt = root.positionTarget
+            if (root.dragging) {
+                root.position = pt
+                root.positionVelocity = 0
+            } else {
+                const p = Logic.springStep({ x: root.position, v: root.positionVelocity }, pt,
+                                           Logic.switchSpring.omega, Logic.switchSpring.zeta, dt)
+                const done = Logic.springSettled(p, pt, 0.002)
+                root.position = done ? pt : p.x
+                root.positionVelocity = done ? 0 : p.v
+            }
+            const gt = root.glassTarget
+            const g = Logic.springStep({ x: root.glass, v: root.glassVelocity }, gt,
+                                       Logic.switchSpring.omega, Logic.switchSpring.zeta, dt)
+            const gd = Logic.springSettled(g, gt, 0.002)
+            root.glass = gd ? gt : g.x
+            root.glassVelocity = gd ? 0 : g.v
         }
     }
 
@@ -55,45 +131,46 @@ Item {
         anchors.centerIn: parent
         spacing: 10
 
-        Rectangle {
-            id: track
+        Item {
+            id: trackSlot
             Layout.preferredWidth: root.trackWidth
             Layout.preferredHeight: root.trackHeight
-            radius: root.trackHeight / 2
-            color: root.checked
-                ? (root.hovered ? root.ink.preview : root.ink.fill)
-                : (root.hovered ? root.ink.hover : root.ink.well)
-            border.width: root.checked ? 0 : 1
-            border.color: root.ink.line
 
-            Behavior on color {
-                ColorAnimation { duration: Design.Theme.t.durationFast }
-            }
+            // the track and the knob's own layer, grown so the swollen lens
+            // and its shadow aren't clipped; the label stays outside it.
+            Item {
+                id: knobLayer
+                x: -root.lensMargin
+                y: -root.lensMargin
+                width: root.trackWidth + root.lensMargin * 2
+                height: root.trackHeight + root.lensMargin * 2
 
-            Rectangle {
-                id: thumb
-                x: root.dragging ? root.dragX : (root.checked ? root.checkedX : root.uncheckedX)
-                y: root.thumbY
-                width: root.activeThumbWidth
-                height: root.activeThumbHeight
-                radius: height / 2
-                color: root.ink.fg
-
-                Behavior on x {
-                    enabled: !root.dragging
-                    NumberAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutCubic }
+                layer.enabled: true
+                layer.smooth: true
+                layer.effect: Primitives.KnobLens {
+                    readonly property real d: root.thumbSize * root.knobScale
+                    lensRect: Qt.rect(root.lensMargin + root.thumbOffset + root.thumbSize / 2 + root.position * root.thumbTravel,
+                                      root.lensMargin + root.trackHeight / 2,
+                                      d, d)
+                    glass: root.glass
                 }
 
-                Behavior on width {
-                    NumberAnimation { duration: Design.Theme.t.durationFast; easing.type: Easing.OutCubic }
-                }
+                Rectangle {
+                    id: track
+                    x: root.lensMargin
+                    y: root.lensMargin
+                    width: root.trackWidth
+                    height: root.trackHeight
+                    radius: root.trackHeight / 2
+                    color: root.checked
+                        ? (root.hovered ? root.ink.preview : root.ink.fill)
+                        : (root.hovered ? root.ink.hover : root.ink.well)
+                    border.width: root.checked ? 0 : 1
+                    border.color: root.ink.line
 
-                Behavior on height {
-                    NumberAnimation { duration: Design.Theme.t.durationFast; easing.type: Easing.OutCubic }
-                }
-
-                Behavior on y {
-                    NumberAnimation { duration: Design.Theme.t.durationFast; easing.type: Easing.OutCubic }
+                    Behavior on color {
+                        ColorAnimation { duration: Design.Theme.t.durationFast }
+                    }
                 }
             }
         }
@@ -110,53 +187,22 @@ Item {
 
     MouseArea {
         anchors.fill: parent
+        // 44 wide without changing the switch's layout size: an unlabelled
+        // 34px switch reaches 5px past each side. not taller than its row:
+        // the slider and accordion rows sit 4–8px above and below, and a
+        // taller target would take their taps.
+        anchors.leftMargin: -Math.max(0, (root.minHitWidth - root.width) / 2)
+        anchors.rightMargin: anchors.leftMargin
         enabled: !root.disabled
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
 
         onEntered: root.hovered = true
-        onExited: {
-            root.hovered = false
-            root.pressed = false
-            root.dragging = false
-            root.dragX = root.checked ? root.checkedX : root.uncheckedX
-        }
-        onPressed: function(mouse) {
-            root.pressed = true
-            root.dragging = false
-            root.pressStartX = mouse.x
-            root.pressOriginX = root.checked ? root.checkedX : root.uncheckedX
-            root.dragX = root.pressOriginX
-        }
-        onPositionChanged: function(mouse) {
-            if (!root.pressed) return
-
-            const delta = mouse.x - root.pressStartX
-            if (!root.dragging && Math.abs(delta) < root.dragDeadZone) return
-
-            root.dragging = true
-            const dragMax = root.trackWidth - root.thumbOffset - (root.thumbSize + root.pressExtend)
-            root.dragX = Math.max(root.uncheckedX, Math.min(dragMax, root.pressOriginX + delta))
-        }
-        onReleased: {
-            const wasDragging = root.dragging
-            root.pressed = false
-            root.dragging = false
-
-            if (wasDragging) {
-                const dragMax = root.trackWidth - root.thumbOffset - (root.thumbSize + root.pressExtend)
-                const shouldBeOn = root.dragX > (root.uncheckedX + dragMax) / 2
-                root.dragX = root.checked ? root.checkedX : root.uncheckedX
-                if (shouldBeOn !== root.checked) root.toggled(shouldBeOn)
-                return
-            }
-
-            root.toggled(!root.checked)
-        }
-        onCanceled: {
-            root.pressed = false
-            root.dragging = false
-            root.dragX = root.checked ? root.checkedX : root.uncheckedX
-        }
+        onExited: root.hovered = false
+        // the root's x: the hit area's own x is offset by its left margin.
+        onPressed: function(mouse) { root.beginPress(mouse.x + anchors.leftMargin) }
+        onPositionChanged: function(mouse) { root.movePress(mouse.x + anchors.leftMargin) }
+        onReleased: root.endPress()
+        onCanceled: root.cancelPress()
     }
 }

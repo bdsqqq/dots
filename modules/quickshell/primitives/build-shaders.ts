@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 const shaders = new URL("shaders/", import.meta.url);
 const flake = fileURLToPath(new URL("../../../", import.meta.url));
-export const sources = ["liquidglass.frag"] as const;
+export const sources = ["liquidglass.frag", "knoblens.frag"] as const;
 const qsbArgs = ["--glsl", "300 es,330"];
 
 function hasQsb(): boolean {
