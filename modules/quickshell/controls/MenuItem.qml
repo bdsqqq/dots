@@ -9,6 +9,9 @@
 // @prop checked - selected/current row state
 // @prop symbol - optional trailing SF Symbol, e.g. "wifi"
 // @prop symbolValue - 0..1 variable value for that symbol (signal strength)
+// @prop outer - metrics of the card the row sits in; the highlight nests in it
+//   at margin -rowBleed (a 20 / 16 card gives 12)
+// @prop ink - colours for label, symbol and highlight (the card's Frame.ink)
 // @signal selected - emitted when activated
 
 import QtQuick
@@ -26,6 +29,8 @@ Item {
     property string symbol: ""
     property real symbolValue: -1
     property bool hovered: false
+    property var outer: null
+    property var ink: Design.Theme.t.ink
 
     signal selected
 
@@ -33,16 +38,15 @@ Item {
 
     // the background bleeds rowBleed past the text, so the label lines up with
     // the card's other text while the highlight still has room to breathe.
-    Rectangle {
+    Primitives.Frame {
         anchors.fill: parent
-        anchors.leftMargin: -Design.Theme.t.rowBleed
-        anchors.rightMargin: -Design.Theme.t.rowBleed
-        radius: Design.Theme.t.radiusInner
-        color: root.checked ? Design.Theme.t.activeOverlay : (root.hovered ? Design.Theme.t.hover : "transparent")
-
-        Behavior on color {
-            ColorAnimation { duration: Design.Theme.t.durationFast }
-        }
+        anchors.leftMargin: margin
+        anchors.rightMargin: margin
+        role: "field"
+        outer: root.outer
+        margin: -Design.Theme.t.rowBleed
+        material: "highlight"
+        fill: root.checked ? root.ink.pressed : (root.hovered ? root.ink.hover : "transparent")
     }
 
     RowLayout {
@@ -51,6 +55,7 @@ Item {
 
         Primitives.T {
             text: root.label
+            ink: root.ink
             size: root.checked ? "headline" : "body"
             elide: Text.ElideRight
             Layout.fillWidth: true
@@ -60,6 +65,7 @@ Item {
         Primitives.T {
             text: root.detail
             visible: root.detail.length > 0
+            ink: root.ink
             size: "footnote"
             tone: "muted"
             elide: Text.ElideRight
@@ -73,7 +79,7 @@ Item {
             name: root.symbol
             value: root.symbolValue
             pointSize: 13
-            color: Design.Theme.t.foreground
+            color: root.ink.fg
             Layout.preferredWidth: Design.Theme.t.iconColumn
             Layout.preferredHeight: Design.Theme.t.iconColumn
             Layout.alignment: Qt.AlignVCenter

@@ -236,3 +236,57 @@ test("the committed FrameLogic.js is the current build and qml's copy agrees", (
   const shapes = [{ x: 0, y: 0, width: 460, height: 52, metrics: card }, { x: 0, y: 52, width: 460, height: 90, metrics: card }];
   assert.equal(JSON.stringify(context.packShapes!(shapes, 18)), JSON.stringify(packShapes(shapes, 18)));
 });
+
+test("control center rows nest at 12 in a 20 / 16 card, through any clip box", () => {
+  // the card as ControlCenter lays it out: 288 wide, a header and an open accordion.
+  const cc = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 288, height: 180 });
+  // a 32px row (MenuItem, accordion trigger) bleeds 8 past the text: 16 − 8 = 8 inset, radius 12, under the 16 cap.
+  assert.deepEqual(radii(frame({ outer: cc, margin: -8, width: 272, height: 32 })), [12, 12, 12, 12]);
+  // without the bleed it would sit at the switch and fall back to the declared 8.
+  assert.deepEqual(radii(frame({ outer: cc, margin: 0, width: 256, height: 32 })), [8, 8, 8, 8]);
+});
+
+/** five cards stacked like ControlCenter's column: 8px apart, scrolled up by `scroll`. */
+function ccStack(heights: readonly number[], scroll = 0) {
+  let y = 8 - scroll;
+  return heights.map(height => {
+    const metrics = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 288, height });
+    const shape = { x: 0, y, width: 288, height, metrics };
+    y += height + 8;
+    return shape;
+  });
+}
+
+test("the control center packs its five cards into the five slots and necks across each 8px gap", () => {
+  const shapes = ccStack([88, 88, 132, 92, 88]);
+  const packed = packShapes(shapes, 18);
+  assert.equal(packed.count, maxShapes);
+  assert.deepEqual(packed.rects[0], [18, 26, 288, 88]);
+  assert.deepEqual(packed.rects[4], [18, 18 + 8 + 88 + 8 + 88 + 8 + 132 + 8 + 92 + 8, 288, 88]);
+  assert.deepEqual(packed.radii[2], [20, 20, 20, 20]);
+  assert.equal(packed.inner, 44);
+  // midway across each gap the merged field is inside (a neck); 4 − 6 = −2.
+  const field = (x: number, y: number) =>
+    packed.rects.slice(0, packed.count).reduce((d, r, i) => {
+      const s = roundedBoxDistance(x, y, r, packed.radii[i]!);
+      return i === 0 ? s : smoothMin(d, s, k);
+    }, 0);
+  for (let i = 0; i < 4; i++) {
+    const mid = packed.rects[i]![1] + packed.rects[i]![3] + 4;
+    assert.ok(Math.abs(field(18 + 144, mid) - -2) < 1e-9, `gap ${i} joins`);
+    // the corners pull the side edge in: a waist, not a wall.
+    assert.ok(field(18 + 1, mid) > 0, `gap ${i} pinches at the side`);
+  }
+});
+
+test("expanding or scrolling the control center moves the shapes, not the slot count", () => {
+  const rest = packShapes(ccStack([88, 88, 132, 92, 88]), 18);
+  // the battery accordion opens by 3 rows + 4: only the last card grows.
+  const open = packShapes(ccStack([88, 88, 132, 92, 88 + 100]), 18);
+  assert.deepEqual(open.rects.slice(0, 4), rest.rects.slice(0, 4));
+  assert.equal(open.rects[4]![3], 188);
+  // scrolled by 120: every card moves up together, the first partly off-viewport.
+  const scrolled = packShapes(ccStack([88, 88, 132, 92, 188], 120), 18);
+  assert.equal(scrolled.count, maxShapes);
+  for (let i = 0; i < maxShapes; i++) assert.equal(scrolled.rects[i]![1], open.rects[i]![1] - 120);
+});

@@ -80,7 +80,9 @@ ShaderEffect {
     readonly property real shadowRadius: spec.shadowRadius
     readonly property point shadowOffset: Qt.point(0, spec.shadowOffsetY)
 
-    fragmentShader: "shaders/liquidglass.frag.qsb"
+    // resolved here: a bare relative url resolves against whichever file
+    // instantiates this (launcher/, the shell root), not primitives/.
+    fragmentShader: Qt.resolvedUrl("shaders/liquidglass.frag.qsb")
 
     // something to bind the sampler to when there's no snapshot; the shader
     // ignores it (hasBackdrop = 0).

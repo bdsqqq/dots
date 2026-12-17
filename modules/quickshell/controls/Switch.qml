@@ -1,6 +1,9 @@
 // Switch.qml
 // Fluid Functionalism switch port.
 // why: binary system state should read as an on/off switch, not as a selected button.
+//
+// @prop ink - colours for track, thumb and label; a glass frame passes its
+//   own (Frame.ink) so the switch stays legible on glass in both modes
 
 import QtQuick
 import QtQuick.Layouts
@@ -15,16 +18,11 @@ Item {
     property string label: ""
     property bool hovered: false
     property bool pressed: false
-    // Mirrors Fluid's Elevated primitive: read the current substrate level and
-    // render interactive surfaces as `min(substrate + offset, cap)`.
-    property int substrateLevel: 3
-    property int checkedOffset: 3
-    property int checkedHoverOffset: 4
-    property int surfaceCap: 8
     property bool dragging: false
     property real dragX: checked ? checkedX : uncheckedX
     property real pressStartX: 0
     property real pressOriginX: 0
+    property var ink: Design.Theme.t.ink
 
     readonly property int trackWidth: 34
     readonly property int trackHeight: 20
@@ -63,10 +61,10 @@ Item {
             Layout.preferredHeight: root.trackHeight
             radius: root.trackHeight / 2
             color: root.checked
-                ? Design.Theme.t.elevatedSurface(root.substrateLevel, root.hovered ? root.checkedHoverOffset : root.checkedOffset, root.surfaceCap)
-                : (root.hovered ? Design.Theme.t.overlayOn(Design.Theme.t.accent, 0.10) : Design.Theme.t.accent)
-            border.width: root.checked ? 1 : 0
-            border.color: Design.Theme.t.border
+                ? (root.hovered ? root.ink.preview : root.ink.fill)
+                : (root.hovered ? root.ink.hover : root.ink.well)
+            border.width: root.checked ? 0 : 1
+            border.color: root.ink.line
 
             Behavior on color {
                 ColorAnimation { duration: Design.Theme.t.durationFast }
@@ -79,7 +77,7 @@ Item {
                 width: root.activeThumbWidth
                 height: root.activeThumbHeight
                 radius: height / 2
-                color: Design.Theme.t.foreground
+                color: root.ink.fg
 
                 Behavior on x {
                     enabled: !root.dragging
@@ -104,6 +102,7 @@ Item {
             id: labelText
             text: root.label
             visible: root.label.length > 0
+            ink: root.ink
             tone: root.checked ? "fg" : "muted"
             Layout.alignment: Qt.AlignVCenter
         }

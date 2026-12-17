@@ -1,14 +1,26 @@
+// ControlCenter.qml
+// the control center: five cards down the right edge, drawn as one liquid
+// glass body over a snapshot of the output taken as the window maps
+// (primitives/GlassBackdrop.qml). the cards pinch together across their 8px
+// gaps (smooth-min, primitives/glass.ts); expanding an accordion or scrolling
+// moves the glass, never the captured pixels. see docs/DESIGN.md, "liquid
+// glass rollout".
+//
+// each module owns its card (`frame`, a grouped glass Frame) and draws its
+// content in the card's ink; this window paints all five outlines once,
+// behind the scrolling column, and takes taps only over the cards.
+//
+// @prop isOpen - controlled by the shell
+
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Services.Pipewire
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Shapes
 
 import "controls" as Controls
 import "design" as Design
 import "primitives" as Primitives
-import "symbols" as Symbols
 
 PanelWindow {
     id: controlCenter
@@ -18,16 +30,14 @@ PanelWindow {
     property bool soundOutputExpanded: false
 
     readonly property int panelPadding: Design.Theme.t.space4
-    readonly property int panelVerticalPadding: 0
     readonly property int panelTopGap: Design.Theme.t.space2
-    readonly property int panelMargin: 0
     readonly property int oneColumnMinWidth: 320
     readonly property int twoColumnMinWidth: 560
-    readonly property int panelMaxHeightPadding: 0
-    readonly property bool canUseTwoColumns: screen.width >= twoColumnMinWidth + panelPadding * 2 + panelMargin * 2
+    readonly property bool canUseTwoColumns: screen.width >= twoColumnMinWidth + panelPadding * 2
 
     anchors {
         top: true
+        bottom: true
         right: true
     }
 
@@ -36,11 +46,8 @@ PanelWindow {
         Math.max(
             contentColumn.implicitWidth + panelPadding * 2,
             (canUseTwoColumns ? twoColumnMinWidth : oneColumnMinWidth) + panelPadding * 2
-        ) + panelMargin * 2
+        )
     )
-    // surface loses `cornerRadius` height to preserve the bottom-right concave join.
-    // compensate here so last card content doesn't get clipped.
-    implicitHeight: screen.height
 
     visible: isOpen
     color: "transparent"
@@ -50,214 +57,207 @@ PanelWindow {
 
     exclusiveZone: 0
 
+    // taps land only on the cards, and not at all until the glass shows;
+    // everything else on the strip falls through to the windows below.
+    mask: Region {
+        item: snapshot.revealed ? cardsHit : nothing
+    }
+
+    Item {
+        id: nothing
+        width: 0
+        height: 0
+    }
+
     PwObjectTracker {
         objects: [ Pipewire.defaultAudioSink ]
     }
 
-    // panel geometry mirrors NotificationPopups: base surface + two reverse arcs.
-    // why: this makes corners feel "added" from outside instead of clipping into content.
+    // anchored right, below any reserved strip at the top: its origin on the
+    // output is what it lost on each side.
+    Primitives.GlassBackdrop {
+        id: snapshot
+        screen: controlCenter.screen
+        mapped: controlCenter.visible
+        outputOrigin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.screen.height - controlCenter.height)
+    }
+
+    // the five cards top to bottom: each one's box in the column and the frame
+    // whose resolved radii it wears (a module's card fills the module).
+    readonly property var cards: [
+        { box: network, frame: network.frame },
+        { box: bluetooth, frame: bluetooth.frame },
+        { box: volumeCard, frame: volumeCard },
+        { box: brightness, frame: brightness.frame },
+        { box: battery, frame: battery.frame }
+    ]
+    // the cards' span in the viewport: scrolling and expansion move it (and
+    // the glass with it) over the frozen snapshot; the pixels stay put.
+    readonly property real glassTop: contentColumn.y - flickable.contentY
+    readonly property real glassBottom: glassTop + contentColumn.height
+    // relative to glassTop, the glass item's own origin minus spill.
+    readonly property var glassShapes: cards.map(card => ({
+        x: card.box.x,
+        y: card.box.y,
+        width: card.box.width,
+        height: card.box.height,
+        metrics: card.frame.metrics
+    }))
+
     Item {
-        id: panel
+        id: stack
         anchors.fill: parent
-        anchors.margins: controlCenter.panelMargin
+        anchors.leftMargin: controlCenter.panelPadding
+        anchors.rightMargin: controlCenter.panelPadding
+        // hidden, not invisible, while the snapshot is taken.
+        opacity: snapshot.revealed ? 1 : 0
 
-        readonly property int cornerRadius: Design.Theme.t.radiusMd
-
-        Shape {
-            id: topLeftReverseArc
-            x: 0
-            y: 0
-            width: panel.cornerRadius
-            height: panel.cornerRadius
-
-            ShapePath {
-                strokeWidth: -1
-                fillColor: "transparent"
-
-                startX: panel.cornerRadius
-                startY: 0
-
-                PathLine { relativeX: 0; relativeY: panel.cornerRadius }
-
-                PathArc {
-                    relativeX: -panel.cornerRadius
-                    relativeY: -panel.cornerRadius
-                    radiusX: panel.cornerRadius
-                    radiusY: panel.cornerRadius
-                    direction: PathArc.Counterclockwise
-                }
-            }
+        // one painter for the five outlines, sized to their union plus spill;
+        // the window's edge clips whatever has scrolled past it.
+        Primitives.LiquidGlass {
+            x: -spec.spill
+            y: controlCenter.glassTop - spec.spill
+            width: parent.width + spec.spill * 2
+            height: controlCenter.glassBottom - controlCenter.glassTop + spec.spill * 2
+            spec: Design.Theme.t.liquidGlass
+            backdrop: snapshot.texture
+            shapes: controlCenter.glassShapes
         }
 
-        Shape {
-            id: bottomRightReverseArc
-            x: 0
-            y: 0
-            width: panel.cornerRadius
-            height: panel.cornerRadius
-
-            ShapePath {
-                strokeWidth: -1
-                fillColor: "transparent"
-
-                startX: panel.width - 1
-                startY: surface.height
-
-                PathLine { relativeX: 0; relativeY: panel.cornerRadius }
-
-                PathArc {
-                    relativeX: -panel.cornerRadius
-                    relativeY: -panel.cornerRadius
-                    radiusX: panel.cornerRadius
-                    radiusY: panel.cornerRadius
-                    direction: PathArc.Counterclockwise
-                }
-            }
+        // the cards' extent within the viewport: the input region.
+        Item {
+            id: cardsHit
+            width: parent.width
+            height: Math.max(0, Math.min(parent.height, controlCenter.glassBottom))
         }
 
-        Rectangle {
-            id: surface
-            x: panel.cornerRadius
-            y: 0
-            width: panel.width - panel.cornerRadius
-            height: panel.height
-            color: "transparent"
-            topLeftRadius: 0
-            topRightRadius: panel.cornerRadius
-            bottomLeftRadius: panel.cornerRadius
-            bottomRightRadius: 0
-            clip: true
-
-            Flickable {
+        Flickable {
             id: flickable
             anchors.fill: parent
-            anchors.leftMargin: controlCenter.panelPadding
-            anchors.rightMargin: controlCenter.panelPadding
-            anchors.topMargin: controlCenter.panelVerticalPadding
-            anchors.bottomMargin: controlCenter.panelVerticalPadding
             contentWidth: width
-            contentHeight: contentColumn.implicitHeight + controlCenter.panelTopGap
+            contentHeight: contentColumn.implicitHeight + controlCenter.panelTopGap + Design.Theme.t.space4
             clip: true
             boundsBehavior: Flickable.StopAtBounds
 
+            // ia pass (macos-inspired, not visual mimic):
+            // - connectivity cards: wifi + bluetooth
+            // - media/display cards: sound + brightness
+            // - status/performance card: battery + tdp/gpu detail
             ColumnLayout {
                 id: contentColumn
                 y: controlCenter.panelTopGap
                 width: flickable.width
                 spacing: Design.Theme.t.space2
 
-                // ia pass (macos-inspired, not visual mimic):
-                // - connectivity cards: wifi + bluetooth
-                // - media/display cards: sound + brightness
-                // - status/performance card: battery + tdp/gpu detail
-                ColumnLayout {
+                NetworkModule {
+                    id: network
                     Layout.fillWidth: true
-                    spacing: Design.Theme.t.space2
+                }
 
-                    NetworkModule {
-                        Layout.fillWidth: true
-                    }
+                BluetoothModule {
+                    id: bluetooth
+                    Layout.fillWidth: true
+                }
 
-                    BluetoothModule {
-                        Layout.fillWidth: true
-                    }
+                Primitives.Frame {
+                    id: volumeCard
+                    Layout.fillWidth: true
+                    material: "glass"
+                    grouped: true
 
-                    Primitives.Surface {
-                        Layout.fillWidth: true
-                        showBorder: true
-                        implicitHeight: volumeContent.implicitHeight + Design.Theme.t.cardPadding * 2
+                    ColumnLayout {
+                        id: volumeContent
+                        anchors.fill: parent
+                        spacing: Design.Theme.t.space1
 
-                        ColumnLayout {
-                            id: volumeContent
-                            anchors.fill: parent
-                            anchors.margins: Design.Theme.t.cardPadding
-                            spacing: Design.Theme.t.space1
+                        Controls.CardHeader {
+                            id: soundHeader
+                            ink: volumeCard.ink
+                            readonly property real level: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
+                            symbol: Pipewire.defaultAudioSink?.audio.muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
+                            symbolValue: level
+                            title: "sound"
+                            detail: Pipewire.defaultAudioSink?.audio.muted ? "muted" : ""
 
-                            Controls.CardHeader {
-                                id: soundHeader
-                                readonly property real level: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
-                                symbol: Pipewire.defaultAudioSink?.audio.muted ? "speaker.slash.fill" : "speaker.wave.3.fill"
-                                symbolValue: level
-                                title: "sound"
-                                detail: Pipewire.defaultAudioSink?.audio.muted ? "muted" : ""
-
-                                Primitives.T {
-                                    text: Math.round(soundHeader.level * 100) + "%"
-                                    numeric: true
-                                    size: "footnote"
-                                    tone: "muted"
-                                }
-
-                                Controls.Switch {
-                                    checked: !(Pipewire.defaultAudioSink?.audio.muted ?? true)
-                                    disabled: Pipewire.defaultAudioSink?.audio === null
-                                    onToggled: function(next) {
-                                        if (Pipewire.defaultAudioSink?.audio) {
-                                            Pipewire.defaultAudioSink.audio.muted = !next;
-                                        }
-                                    }
-                                }
+                            Primitives.T {
+                                ink: volumeCard.ink
+                                text: Math.round(soundHeader.level * 100) + "%"
+                                numeric: true
+                                size: "footnote"
+                                tone: "muted"
                             }
 
-                            Controls.Slider {
-                                Layout.fillWidth: true
-                                value: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
-                                enabled: Pipewire.defaultAudioSink?.audio !== null
-                                onChangeEnd: function(val) {
+                            Controls.Switch {
+                                ink: volumeCard.ink
+                                checked: !(Pipewire.defaultAudioSink?.audio.muted ?? true)
+                                disabled: Pipewire.defaultAudioSink?.audio === null
+                                onToggled: function(next) {
                                     if (Pipewire.defaultAudioSink?.audio) {
-                                        Pipewire.defaultAudioSink.audio.volume = val;
+                                        Pipewire.defaultAudioSink.audio.muted = !next;
                                     }
                                 }
                             }
+                        }
 
-                            Controls.Accordion {
+                        Controls.Slider {
+                            ink: volumeCard.ink
+                            Layout.fillWidth: true
+                            value: Math.max(0, Math.min(1, Pipewire.defaultAudioSink?.audio.volume ?? 0))
+                            enabled: Pipewire.defaultAudioSink?.audio !== null
+                            onChangeEnd: function(val) {
+                                if (Pipewire.defaultAudioSink?.audio) {
+                                    Pipewire.defaultAudioSink.audio.volume = val;
+                                }
+                            }
+                        }
+
+                        Controls.Accordion {
+                            ink: volumeCard.ink
+                            outer: volumeCard.metrics
+                            Layout.fillWidth: true
+                            title: "output"
+                            detail: Pipewire.defaultAudioSink?.nickname || Pipewire.defaultAudioSink?.description || Pipewire.defaultAudioSink?.name || "unknown"
+                            expanded: controlCenter.soundOutputExpanded
+                            onToggled: function(next) { controlCenter.soundOutputExpanded = next }
+
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                title: "output"
-                                detail: Pipewire.defaultAudioSink?.nickname || Pipewire.defaultAudioSink?.description || Pipewire.defaultAudioSink?.name || "unknown"
-                                expanded: controlCenter.soundOutputExpanded
-                                onToggled: function(next) { controlCenter.soundOutputExpanded = next }
+                                spacing: 0
 
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 0
+                                Repeater {
+                                    model: Pipewire.nodes
 
-                                    Repeater {
-                                        model: Pipewire.nodes
+                                    Controls.MenuItem {
+                                        id: sinkItem
+                                        ink: volumeCard.ink
+                                        outer: volumeCard.metrics
+                                        required property PwNode modelData
+                                        visible: modelData.isSink && modelData.audio && !modelData.isStream
+                                        Layout.fillWidth: true
+                                        implicitHeight: visible ? Design.Theme.t.rowHeight : 0
+                                        label: modelData.nickname || modelData.description || modelData.name || "unknown"
+                                        checked: modelData === Pipewire.defaultAudioSink
 
-                                        Controls.MenuItem {
-                                            id: sinkItem
-                                            required property PwNode modelData
-                                            visible: modelData.isSink && modelData.audio && !modelData.isStream
-                                            Layout.fillWidth: true
-                                            implicitHeight: visible ? Design.Theme.t.rowHeight : 0
-                                            label: modelData.nickname || modelData.description || modelData.name || "unknown"
-                                            checked: modelData === Pipewire.defaultAudioSink
-
-                                            onSelected: {
-                                                Pipewire.preferredDefaultAudioSink = modelData;
-                                            }
+                                        onSelected: {
+                                            Pipewire.preferredDefaultAudioSink = modelData;
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    BrightnessModule {
-                        Layout.fillWidth: true
-                    }
+                BrightnessModule {
+                    id: brightness
+                    Layout.fillWidth: true
+                }
 
-                    BatteryModule {
-                        Layout.fillWidth: true
-                    }
-
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: panel.cornerRadius + Design.Theme.t.space1
-                    }
+                BatteryModule {
+                    id: battery
+                    Layout.fillWidth: true
                 }
             }
         }
     }
-}
 }

@@ -7,6 +7,8 @@
 // @prop size - "sm" | "md" | "lg" | "icon-sm" | "icon" | "icon-lg"
 // @prop loading - disables the button and shows the loading spinner
 // @prop active - forces the engaged visual state
+// @prop ink - colours for ghost/tertiary fills and label; a glass frame
+//   passes its own (Frame.ink). primary and secondary keep the mode's
 
 import QtQuick
 import QtQuick.Layouts
@@ -24,6 +26,7 @@ Primitives.Surface {
     property bool active: false
     property bool hovered: false
     property bool pressed: false
+    property var ink: Design.Theme.t.ink
     property bool iconOnly: size === "icon-sm" || size === "icon" || size === "icon-lg"
 
     signal clicked
@@ -85,11 +88,11 @@ Primitives.Surface {
             switch (name) {
                 case "primary": return Qt.rgba(Design.Theme.t.foreground.r, Design.Theme.t.foreground.g, Design.Theme.t.foreground.b, 0.80)
                 case "secondary": return Design.Theme.t.accent
-                case "tertiary": return Design.Theme.t.activeOverlay
-                case "ghost": return Design.Theme.t.activeOverlay
-                case "outline": return Design.Theme.t.activeOverlay
+                case "tertiary":
+                case "ghost":
+                case "outline": return root.ink.pressed
                 case "fill": return Qt.rgba(Design.Theme.t.foreground.r, Design.Theme.t.foreground.g, Design.Theme.t.foreground.b, 0.80)
-                default: return Design.Theme.t.activeOverlay
+                default: return root.ink.pressed
             }
         }
 
@@ -104,8 +107,8 @@ Primitives.Surface {
             case "tertiary":
             case "ghost":
             case "outline":
-                if (isPressed) return Design.Theme.t.activeOverlay
-                if (isHovered) return Design.Theme.t.hover
+                if (isPressed) return root.ink.pressed
+                if (isHovered) return root.ink.hover
                 return "transparent"
             default:
                 return "transparent"
@@ -118,9 +121,9 @@ Primitives.Surface {
             case "fill":
                 return Design.Theme.t.background
             case "ghost":
-                return hovered || pressed || active ? Design.Theme.t.foreground : Design.Theme.t.mutedForeground
+                return hovered || pressed || active ? root.ink.fg : root.ink.muted
             default:
-                return Design.Theme.t.foreground
+                return root.ink.fg
         }
     }
 

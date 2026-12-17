@@ -11,6 +11,10 @@ import "symbols" as Symbols
 Item {
     id: networkModule
 
+    // the card's frame, for ControlCenter's merged glass: its geometry is this
+    // item's, its metrics the card's resolved radii.
+    property alias frame: card
+
     property bool wifiEnabled: true
     property bool wifiTogglePending: false
     property string currentSSID: "disconnected"
@@ -152,26 +156,27 @@ Item {
     }
 
 
-    Primitives.Surface {
+    Primitives.Frame {
         id: card
         anchors.fill: parent
-        showBorder: true
-
-        implicitHeight: contentColumn.implicitHeight + Design.Theme.t.cardPadding * 2
+        material: "glass"
+        // ControlCenter paints the five cards as one merged body.
+        grouped: true
 
         ColumnLayout {
             id: contentColumn
             anchors.fill: parent
-            anchors.margins: Design.Theme.t.cardPadding
             spacing: Design.Theme.t.space1
 
             Controls.CardHeader {
+                ink: card.ink
                 symbol: wifiEnabled ? "wifi" : "wifi.slash"
                 symbolValue: wifiEnabled && currentSSID !== "disconnected" ? -1 : 0
                 title: "wi-fi"
                 detail: (wifiEnabled && currentSSID !== "disconnected") ? currentSSID : (wifiEnabled ? "not connected" : "off")
 
                 Controls.Switch {
+                    ink: card.ink
                     checked: wifiEnabled
                     disabled: wifiTogglePending
                     onToggled: function(next) {
@@ -183,6 +188,8 @@ Item {
             }
 
             Controls.Accordion {
+                ink: card.ink
+                outer: card.metrics
                 Layout.fillWidth: true
                 title: "networks"
                 expanded: networkModule.expanded
@@ -200,6 +207,8 @@ Item {
 
                         Controls.MenuItem {
                             id: networkRow
+                            ink: card.ink
+                            outer: card.metrics
                             required property var modelData
                             Layout.fillWidth: true
                             label: networkModule.connectingTo === modelData.ssid ? "connecting…" : modelData.ssid
@@ -220,6 +229,7 @@ Item {
 
                     Primitives.T {
                         id: scanStatus
+                        ink: card.ink
                         visible: wifiEnabled && networkList.length === 0
                         text: "searching…"
                         tone: "muted"

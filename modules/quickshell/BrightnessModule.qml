@@ -12,6 +12,10 @@ import "symbols" as Symbols
 Item {
     id: brightnessModule
 
+    // the card's frame, for ControlCenter's merged glass: its geometry is this
+    // item's, its metrics the card's resolved radii.
+    property alias frame: card
+
     property real brightness: 0.5
     readonly property int minimumBrightnessPercent: 3
 
@@ -52,24 +56,25 @@ Item {
         onTriggered: brightnessReader.running = true
     }
 
-    Primitives.Surface {
+    Primitives.Frame {
         id: card
         anchors.fill: parent
-        showBorder: true
-
-        implicitHeight: content.implicitHeight + Design.Theme.t.cardPadding * 2
+        material: "glass"
+        // ControlCenter paints the five cards as one merged body.
+        grouped: true
 
         ColumnLayout {
             id: content
             anchors.fill: parent
-            anchors.margins: Design.Theme.t.cardPadding
             spacing: Design.Theme.t.space1
 
             Controls.CardHeader {
+                ink: card.ink
                 symbol: brightnessModule.brightness < 0.5 ? "sun.min.fill" : "sun.max.fill"
                 title: "display"
 
                 Primitives.T {
+                    ink: card.ink
                     text: Math.round(brightnessModule.brightness * 100) + "%"
                     numeric: true
                     size: "footnote"
@@ -79,6 +84,7 @@ Item {
 
             Controls.Slider {
                 id: slider
+                ink: card.ink
                 Layout.fillWidth: true
                 minimumValue: brightnessModule.minimumBrightnessPercent / 100
                 value: brightnessModule.brightness

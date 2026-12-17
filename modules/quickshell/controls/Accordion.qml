@@ -6,6 +6,10 @@
 // @prop title - trigger label
 // @prop expanded - external open state
 // @prop disabled - disables interaction
+// @prop outer - metrics of the card it sits in; the trigger's highlight nests
+//   in it at margin -rowBleed. rows inside take `outer` from the caller too:
+//   the clip box in between doesn't change their radius
+// @prop ink - colours for labels, chevron and highlight (the card's Frame.ink)
 // @signal toggled(expanded) - emitted when trigger is clicked
 
 import QtQuick
@@ -24,6 +28,8 @@ Item {
     property bool expanded: false
     property bool disabled: false
     property bool hovered: false
+    property var outer: null
+    property var ink: Design.Theme.t.ink
 
     signal toggled(bool expanded)
 
@@ -34,14 +40,17 @@ Item {
     // the trigger is a row like any other: same height, same text edge as the
     // card's header, highlight bleeding rowBleed past it. open sections get no
     // extra panel; the chevron turning says it.
-    Rectangle {
+    Primitives.Frame {
         id: hoverBackground
-        x: -Design.Theme.t.rowBleed
+        x: margin
         y: 0
-        width: root.width + Design.Theme.t.rowBleed * 2
+        width: root.width - margin * 2
         height: trigger.height
-        radius: Design.Theme.t.radiusInner
-        color: Design.Theme.t.hover
+        role: "field"
+        outer: root.outer
+        margin: -Design.Theme.t.rowBleed
+        material: "highlight"
+        fill: root.ink.hover
         opacity: root.hovered && !root.disabled ? 1 : 0
 
         Behavior on opacity {
@@ -60,6 +69,7 @@ Item {
         Primitives.T {
             id: label
             text: root.title
+            ink: root.ink
             elide: Text.ElideRight
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
@@ -68,6 +78,7 @@ Item {
         Primitives.T {
             text: root.detail
             visible: root.detail.length > 0
+            ink: root.ink
             size: "footnote"
             tone: "muted"
             elide: Text.ElideRight
@@ -80,7 +91,7 @@ Item {
             id: chevron
             name: "chevron.right"
             pointSize: 11
-            color: Design.Theme.t.mutedForeground
+            color: root.ink.muted
             rotation: root.expanded ? 90 : 0
             Layout.preferredWidth: Design.Theme.t.iconColumn
             Layout.preferredHeight: Design.Theme.t.iconColumn

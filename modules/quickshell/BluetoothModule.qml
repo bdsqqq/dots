@@ -11,6 +11,10 @@ import "symbols" as Symbols
 Item {
     id: bluetoothModule
 
+    // the card's frame, for ControlCenter's merged glass: its geometry is this
+    // item's, its metrics the card's resolved radii.
+    property alias frame: card
+
     property alias bluetoothOn: bluez.powered
     property alias togglePending: bluez.togglePending
     property alias connectedDevice: bluez.connectedDevice
@@ -222,25 +226,26 @@ Item {
         onTriggered: bluez.refresh()
     }
 
-    Primitives.Surface {
+    Primitives.Frame {
         id: card
         anchors.fill: parent
-        showBorder: true
-
-        implicitHeight: contentLayout.implicitHeight + Design.Theme.t.cardPadding * 2
+        material: "glass"
+        // ControlCenter paints the five cards as one merged body.
+        grouped: true
 
         ColumnLayout {
             id: contentLayout
             anchors.fill: parent
-            anchors.margins: Design.Theme.t.cardPadding
             spacing: Design.Theme.t.space1
 
             Controls.CardHeader {
+                ink: card.ink
                 symbol: bluetoothOn ? "bluetooth" : "bluetooth.slash"
                 title: "bluetooth"
                 detail: bluetoothOn ? (scanning ? "scanning" : "") : "off"
 
                 Controls.Button {
+                    ink: card.ink
                     size: "sm"
                     variant: "ghost"
                     active: scanning
@@ -250,6 +255,7 @@ Item {
                 }
 
                 Controls.Switch {
+                    ink: card.ink
                     checked: bluetoothOn
                     disabled: togglePending
                     onToggled: bluez.togglePower()
@@ -257,6 +263,8 @@ Item {
             }
 
             Controls.Accordion {
+                ink: card.ink
+                outer: card.metrics
                 Layout.fillWidth: true
                 title: "devices"
                 expanded: bluetoothModule.expanded
@@ -268,6 +276,8 @@ Item {
 
                     Controls.MenuItem {
                         id: deviceRow
+                        ink: card.ink
+                        outer: card.metrics
                         required property var model
                         Layout.fillWidth: true
                         label: model.name

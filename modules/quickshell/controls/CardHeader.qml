@@ -7,6 +7,8 @@
 // @prop symbolValue - variable value for the symbol (volume bars), -1 for none
 // @prop title - headline text ("wi-fi")
 // @prop detail - footnote after the title, muted ("Bike", "charging")
+// @prop ink - colours for symbol and labels (the card's Frame.ink); trailing
+//   children take it from the caller
 // default children go on the trailing end
 
 import QtQuick
@@ -24,6 +26,7 @@ RowLayout {
     property real symbolValue: -1
     property string title: ""
     property string detail: ""
+    property var ink: Design.Theme.t.ink
 
     Layout.fillWidth: true
     Layout.preferredHeight: Design.Theme.t.rowHeight
@@ -36,17 +39,19 @@ RowLayout {
         name: root.symbol
         value: root.symbolValue
         pointSize: 14
-        color: Design.Theme.t.foreground
+        color: root.ink.fg
     }
 
     Primitives.T {
         text: root.title
+        ink: root.ink
         size: "headline"
         Layout.alignment: Qt.AlignVCenter
     }
 
     Primitives.T {
         text: root.detail
+        ink: root.ink
         size: "footnote"
         tone: "muted"
         visible: text.length > 0

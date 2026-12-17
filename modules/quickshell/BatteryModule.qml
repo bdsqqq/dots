@@ -11,6 +11,10 @@ import "symbols" as Symbols
 Item {
     id: batteryModule
 
+    // the card's frame, for ControlCenter's merged glass: its geometry is this
+    // item's, its metrics the card's resolved radii.
+    property alias frame: card
+
     property int batteryPercent: 0
     property string batteryStatus: "unknown"
     property real powerDraw: 0.0
@@ -117,25 +121,26 @@ Item {
         return "battery.0percent";
     }
 
-    Primitives.Surface {
+    Primitives.Frame {
         id: card
         anchors.fill: parent
-        showBorder: true
-
-        implicitHeight: contentColumn.implicitHeight + Design.Theme.t.cardPadding * 2
+        material: "glass"
+        // ControlCenter paints the five cards as one merged body.
+        grouped: true
 
         ColumnLayout {
             id: contentColumn
             anchors.fill: parent
-            anchors.margins: Design.Theme.t.cardPadding
             spacing: Design.Theme.t.space1
 
             Controls.CardHeader {
+                ink: card.ink
                 symbol: batterySymbol(batteryPercent, batteryStatus)
                 title: "battery"
                 detail: batteryStatus + (powerDraw > 0 ? " · " + powerDraw.toFixed(1) + " W" : "")
 
                 Primitives.T {
+                    ink: card.ink
                     text: batteryPercent + "%"
                     numeric: true
                     size: "footnote"
@@ -144,6 +149,8 @@ Item {
             }
 
             Controls.Accordion {
+                ink: card.ink
+                outer: card.metrics
                 Layout.fillWidth: true
                 title: "power mode"
                 detail: profileLabel(currentPowerProfile)
@@ -158,6 +165,8 @@ Item {
                     ]
 
                     Controls.MenuItem {
+                        ink: card.ink
+                        outer: card.metrics
                         required property var modelData
                         Layout.fillWidth: true
                         label: profileLabel(modelData.id)
