@@ -4,8 +4,10 @@
 // glass painter in it (Frame's or LiquidGlass's `backdrop`), never capture
 // per delegate.
 //
-// live (the default, design/Tokens.qml liveBackdrop): niri hides the glass layers from screen capture
-// (../../niri/home.nix, `block-out-from "screen-capture" kind="hide"`), so the
+// live (design/Compositor.qml liveCapture: Tokens.liveBackdrop, and the
+// running niri carries and accepts the hide rule): niri hides the glass layers
+// from screen capture (../../niri/home.nix, `block-out-from "screen-capture"
+// kind="hide"`), so the
 // capture is the desktop behind the glass and follows it as it changes. the
 // view asks for the next frame on each paint; niri sends one only when the
 // output takes damage outside the hidden layers, so a still desktop is idle
@@ -16,9 +18,10 @@
 // `revealed` turns true: on the first frame, or after 250ms with `texture`
 // null (the opaque black face) until a frame lands. see ../docs/DESIGN.md.
 //
-// `liveBackdrop: false` is the kill switch, and what niri without the hide
-// rule needs (it would feed the glass back into itself): one frozen frame per
-// showing. the glass itself is in that capture, so a frame landing after the
+// frozen, with `liveBackdrop: false` (the kill switch) or a compositor
+// without the hide rule (live, it would feed the glass back into itself): one
+// frame per showing. nothing captures or reveals before Compositor has
+// `probed`, so a window never maps live under a compositor that can't hide it. the glass itself is in that capture, so a frame landing after the
 // 250ms deadline would photograph the revealed glass; a timed-out showing
 // stays black until it unmaps.
 //
@@ -30,8 +33,8 @@
 // @prop mapped - the window's visibility; the capture source follows it, never
 //   toggled while mapped (cycling it crashed quickshell; ../docs/RESEARCH.md)
 // @prop outputOrigin - the window's top-left on that output, logical px
-// @prop live - capture continuously instead of once per showing. set once,
-//   never while mapped
+// @prop live - capture continuously instead of once per showing. defaults to
+//   Compositor.liveCapture; set once, never while mapped
 // @prop wallpaper - an image url: with `live`, the fallback when no capture
 //   lands by the deadline (no screencopy, e.g. an unsupported compositor);
 //   without it, used instead of a capture (revealed as soon as mapped, black
@@ -54,19 +57,21 @@ Item {
     required property var screen
     required property bool mapped
     property point outputOrigin: Qt.point(0, 0)
-    property bool live: Design.Theme.t.liveBackdrop
+    property bool live: Design.Compositor.liveCapture
     property url wallpaper: ""
 
     readonly property bool hasWallpaper: wallpaper.toString().length > 0
     // capture at all: always when live, else only without a wallpaper.
     readonly property bool capturing: live || !hasWallpaper
+    // `live` is settled: nothing captures or reveals before.
+    readonly property bool probed: Design.Compositor.probed
     // the image stands in: no capture, or a live one that missed its deadline.
     readonly property bool showWallpaper: hasWallpaper && (!capturing || (timedOut && !capture.hasContent))
     // the window's fractional scale; follows it when the output's scale changes.
     readonly property real pixelRatio: QsWindow.window ? QsWindow.window.devicePixelRatio : 1
     readonly property bool ready: showWallpaper ? image.status === Image.Ready : capture.hasContent
     readonly property bool timedOut: latch.timedOut
-    readonly property bool revealed: mapped && (!capturing || ready || timedOut)
+    readonly property bool revealed: mapped && probed && (!capturing || ready || timedOut)
     // frozen mode: a late frame shows the glass itself, so stay black.
     readonly property Item texture: ready && (live || showWallpaper || !timedOut) ? provider : null
     // the wallpaper's part on this output, in image px.
@@ -83,7 +88,7 @@ Item {
         id: latch
         // latched for this showing; reset on unmap.
         property bool timedOut: false
-        running: root.capturing && root.mapped && !capture.hasContent && !timedOut
+        running: root.capturing && root.mapped && root.probed && !capture.hasContent && !timedOut
         interval: 250
         onTriggered: timedOut = true
     }
@@ -91,7 +96,7 @@ Item {
     ScreencopyView {
         id: capture
         anchors.fill: parent
-        captureSource: root.capturing && root.mapped ? root.screen : null
+        captureSource: root.capturing && root.mapped && root.probed ? root.screen : null
         live: root.live
     }
 

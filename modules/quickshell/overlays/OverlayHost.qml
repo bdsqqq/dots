@@ -90,8 +90,10 @@ PanelWindow {
     function materialize(): void {
         if (!backdrop.revealed || !osdLoader.item || closing) return
         motion.shown = true
-        // timedOut, not texture: texture's binding can lag revealed by a beat.
-        if (backdrop.timedOut) motion.snap(1)
+        // timed out and still black: no ramp. a live frame that landed late
+        // restores the texture without clearing timedOut, and then a retrigger
+        // mid-dismiss reverses the spring like any other showing.
+        if (backdrop.timedOut && !backdrop.texture) motion.snap(1)
     }
 
     Connections {
