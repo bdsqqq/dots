@@ -67,6 +67,11 @@ else {
 
   config = lib.mkMerge [
     {
+      specialisation.greeter-quickshell.configuration = {
+        my.login.greeter = "quickshell";
+        system.nixos.tags = [ "greeter-quickshell" ];
+      };
+
       services.greetd = {
         enable = true;
         settings.default_session =

@@ -84,6 +84,7 @@ in
     ../../modules/bluetooth
     ../../modules/audio
     ../../modules/flatpak
+    ../../modules/login
     ../../modules/niri
     ../../modules/mpv
     ../../modules/o11y/hwmon.nix
