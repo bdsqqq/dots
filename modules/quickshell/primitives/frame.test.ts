@@ -500,3 +500,20 @@ test("fillCrop keeps the whole image on a matching output, at any scale", () => 
   // logical vs physical px: the same output at scale 1.5 crops the same.
   assert.deepEqual(fillCrop({ width: 1280, height: 800 }, wallpaper), fillCrop({ width: 1920, height: 1200 }, wallpaper));
 });
+
+test("the bar's top is bezel black on white and opens to clear over one bar height", () => {
+  // Bar.qml: a square shape grown by the spill past the top, ramp from the
+  // visible top edge (y = spill) to the bottom, startVeil 1 → 0.
+  const spill = 18;
+  const barHeight = 32;
+  const shapeHeight = barHeight + spill;
+  const { ramp, veil } = resolveTint({ from: [0.5, spill / shapeHeight], to: [0.5, 1], startVeil: 1, endVeil: 0 }, [spill, spill, 1920, shapeHeight], tintSpec);
+  const top = spill * 2; // item px: the window's first row
+  const v = (row: number) => veilAt(500, top + row, ramp, veil[0], veil[1]);
+  assert.equal(v(0), 1, "opaque at the top edge");
+  for (const c of [0, 0.5, 1]) assert.equal(finishGlass(c, v(0), veil[2], true), 0, "#000 like ScreenCorners, even over white");
+  assert.equal(rimAlpha(0, -1, 0, v(0), rimSpec) <= 0.1 * 0.12 + 1e-12, true, "any top rim is damped to ≤.012, and sits in the overscan");
+  assert.ok(Math.abs(v(barHeight / 2) - (1 - Math.pow(0.5, 2.5))) < 1e-12, "midway still ~.82: opens late");
+  assert.equal(v(barHeight), 0, "clear at the bottom edge");
+  for (let row = 1; row <= barHeight; row++) assert.ok(v(row) <= v(row - 1), "monotonic");
+});
