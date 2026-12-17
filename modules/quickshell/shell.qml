@@ -1,5 +1,3 @@
-$ cat /tmp/dots-cards/modules/quickshell/shell.qml
-
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
@@ -50,13 +48,328 @@ ShellRoot {
         }
         surfaces = next
         if (next.settling) settleTimer.restart()
+    }
 
-... [319 lines truncated] ...
+    function toggle(which: string): void {
+        request(which, surfaces.wanted !== which)
+    }
 
+    // the control center's width on `screen`, for the left slot's fit.
+    function controlsWidthOn(screen): real {
+        const list = controlCenters.instances
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].screen === screen) return list[i].implicitWidth
+        }
+        return 0
+    }
+
+    // the osd's reserved bounds on `screen`, or null.
+    function osdReserveOn(screen): var {
+        const list = overlayHosts.instances
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].screen === screen) return list[i].reserved
+        }
+        return null
+    }
+
+    // unmapped surfaces need a few frames to leave the output before anything
+    // captures into their space.
+    Timer {
+        id: settleTimer
+        interval: 200
+        onTriggered: {
+            root.surfaces = Logic.settle(root.surfaces)
+            if (root.osdPending) {
+                root.osdPending = false
+                root.showVolumeOsd()
+            }
+        }
+    }
+
+    function showVolumeOsd(): void {
+        const action = Logic.osdAction(surfaces)
+        if (action === "drop") {
+            return
+        }
+        if (action === "defer") {
+            osdPending = true
+            return
+        }
+
+        const hosts = overlayHosts.instances
+        for (let i = 0; i < hosts.length; i++) {
+            const host = hosts[i]
+            if (host && host.show) {
+                host.show(volumeOsdComponent, { availableWidth: host.screen?.width ?? 0 }, { timeoutMs: 2000 })
+            }
+        }
+    }
+
+    function hideVolumeOsd(): void {
+        const hosts = overlayHosts.instances
+        for (let i = 0; i < hosts.length; i++) {
+            const host = hosts[i]
+            if (host && host.hide) {
+                host.hide()
+            }
+        }
+    }
+
+    // wrap the osd type in a Component so OverlayHost can instantiate it.
+    // why: qml types are not factory objects; createObject() lives on Component.
+    Component {
+        id: volumeOsdComponent
+
+        Overlays.OsdVolume {}
+    }
+
+    NiriState {
+        id: _niriState
+    }
+
+    // bind the current default sink before reading reactive audio properties.
+    // why: quickshell marks volume/mute invalid unless the node is tracked.
+    PwObjectTracker {
+        objects: Pipewire.defaultAudioSink ? [Pipewire.defaultAudioSink] : []
+    }
+
+    Timer {
+        id: volumeOsdDebounce
+        interval: 60
+        repeat: false
+        onTriggered: root.showVolumeOsd()
+    }
+
+    QtObject {
+        id: volumeWatch
+
+        property var audio: Pipewire.defaultAudioSink?.audio ?? null
+        property real lastVolume: -1
+        property bool lastMuted: false
+        property bool hasSnapshot: false
+
+        function syncSnapshot(): void {
+            if (!audio) {
+                hasSnapshot = false
+                lastVolume = -1
+                lastMuted = false
+                return
+            }
+
+            lastVolume = audio.volume
+            lastMuted = audio.muted
+            hasSnapshot = true
+        }
+
+        function handleAudioChange(): void {
+            if (!audio) {
+                return
+            }
+
+            const volumeChanged = !hasSnapshot || Math.abs(audio.volume - lastVolume) > 0.0001
+            const mutedChanged = !hasSnapshot || audio.muted !== lastMuted
+
+            lastVolume = audio.volume
+            lastMuted = audio.muted
+            hasSnapshot = true
+
+            if (!volumeChanged && !mutedChanged) return
+            // decided as observed: a change under a wanted owner is dropped
+            // now, so closing that owner inside the debounce can't turn it
+            // into a deferred replay.
+            if (Logic.osdAction(root.surfaces) === "drop") {
+                volumeOsdDebounce.stop()
+                return
+            }
+            volumeOsdDebounce.restart()
+        }
+
+        onAudioChanged: syncSnapshot()
+        Component.onCompleted: syncSnapshot()
+    }
+
+    Connections {
+        target: volumeWatch.audio
+
+        function onVolumeChanged(): void {
+            volumeWatch.handleAudioChange()
+        }
+
+        function onMutedChanged(): void {
+            volumeWatch.handleAudioChange()
+        }
+    }
+
+    IpcHandler {
+        target: "control-center"
+
+        function toggleControlCenter(): void {
+            root.toggle("controls")
+        }
+
+        function open(): void {
+            root.request("controls", true)
+        }
+
+        function close(): void {
+            root.request("controls", false)
+        }
+    }
+
+    // one registry for every screen: one provider per vertical, so nothing
+    // polls twice (docs/CONTROLS.md, "the vertical owns behavior").
+    Verticals.Registry {
+        id: verticals
+    }
+
+    // `qs ipc call controls invoke wifi setEnabled false`: the input is JSON
+    // text, run through the same parser and checks as a tap. returns JSON:
+    // {"accepted":"wifi-3"} (a request id, not success) or {"error":…}.
+    IpcHandler {
+        target: "controls"
+
+        function invoke(id: string, op: string, input: string): string {
+            return verticals.invokeJson(id, op, input)
+        }
+
+        function read(id: string): string {
+            return verticals.read(id)
+        }
+
+        // pending → applied (fresh matching readback) or failed.
+        function status(request: string): string {
+            return verticals.status(request)
+        }
+
+        // navigation only: opens the control center at that vertical.
+        function detail(id: string): string {
+            if (!verticals.has(id)) return JSON.stringify({ error: "unknown" })
+            root.request("controls", true)
+            root.controlsDetail = { id: id, seq: root.controlsDetail.seq + 1 }
+            return JSON.stringify({ shown: id })
+        }
+    }
+
+    IpcHandler {
+        target: "bar"
+
+        function toggle(): void {
+            root.barVisible = !root.barVisible
+        }
+
+        function show(): void {
+            root.barVisible = true
+        }
+
+        function hide(): void {
+            root.barVisible = false
+        }
+    }
+
+    IpcHandler {
+        target: "launcher"
+
+        // open/close/toggle start empty; only `search` prefills.
+        function toggle(): void {
+            root.launcherQuery = ""
+            root.toggle("launcher")
+        }
+
+        function open(): void {
+            root.launcherQuery = ""
+            root.request("launcher", true)
+        }
+
+        function close(): void {
+            root.request("launcher", false)
+            root.launcherQuery = ""
+        }
+
+        // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.
+        // why: lets keybinds and scripts jump straight to a result.
+        function search(query: string): void {
+            root.request("launcher", true)
+            root.launcherQuery = query
+        }
+    }
+
+    // keep ipc for explicit callers, but source osd from pipewire changes too.
+    IpcHandler {
+        target: "volume"
+
+        function showOsd(): void {
+            root.showVolumeOsd()
+        }
+    }
+
+    Variants {
+        model: Quickshell.screens
+
+        Bar {
+            required property var modelData
+            screen: modelData
+            niriState: root.niriState
+            controlCenterOpen: root.controlCenterOpen
+            barVisible: root.barVisible
+            onControlCenterToggled: root.toggle("controls")
+        }
+    }
+
+    // keep control center overlay standalone (no fullscreen backdrop).
+    // why: backdrop eats clicks intended for apps when control center is open.
+    Variants {
+        id: controlCenters
+        model: Quickshell.screens
+
+        ControlCenter {
+            required property var modelData
+            screen: modelData
+            isOpen: root.controlCenterOpen
+            registry: verticals
+            detailRequest: root.controlsDetail
+        }
+    }
+
+    // one launcher per screen, all driven by the same open state.
+    Variants {
+        model: Quickshell.screens
+
+        Launcher.Launcher {
+            required property var modelData
+            screen: modelData
+            isOpen: root.launcherOpen
+            requestedQuery: root.launcherQuery
+            onCloseRequested: {
+                root.request("launcher", false)
+                root.launcherQuery = ""
+            }
+        }
+    }
+
+    Variants {
+        model: Quickshell.screens
+
+        ScreenCorners {
+            required property var modelData
+            screen: modelData
+        }
+    }
+
+    Variants {
+        id: noticeHosts
+        model: Quickshell.screens
+
+        NotificationPopups {
+            required property var modelData
+            screen: modelData
+            // held unmapped while moving between slots; parked under the
+            // launcher, or where the left slot can't fit beside the controls.
+            mode: root.surfaces.moving
+                ? "parked"
+                : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
             // the bar reserves its zone, which the stack already keeps below;
-            // over fullscreen it floats, so start under its height instead.
-            // notices are cards on a plain surface: no bar bridge.
+            // over fullscreen it floats, so hang from its height instead.
             topInset: root.barVisible && root.niriState.fullscreenOn(modelData) ? Design.Theme.t.barHeight : 0
         }
     }
@@ -73,5 +386,3 @@ ShellRoot {
     }
 
 }
-
-[full output: /var/folders/fr/tldwdw292nvf089p7lx5f7100000gn/T/pi-bash-BkrDEI/output.log]
