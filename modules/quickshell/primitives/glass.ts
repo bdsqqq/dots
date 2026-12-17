@@ -30,8 +30,6 @@ export type PackedShapes = {
   readonly count: number;
   readonly rects: readonly Quad[];
   readonly radii: readonly Quad[];
-  /** half the shortest side among the shapes: the bevel never grows past it. */
-  readonly inner: number;
 };
 
 /**
@@ -42,22 +40,54 @@ export type PackedShapes = {
 export function packShapes(shapes: readonly GlassShape[], offset: number): PackedShapes {
   const rects: Quad[] = [];
   const radii: Quad[] = [];
-  let inner = 0;
   for (let i = 0; i < shapes.length; i++) {
     const s = shapes[i]!;
     if (!(s.width > 0 && s.height > 0)) continue;
     if (rects.length === maxShapes) throw new Error(`glass: more than ${maxShapes} shapes; paint them individually`);
     rects.push([s.x + offset, s.y + offset, s.width, s.height]);
     radii.push([s.metrics.topLeft, s.metrics.topRight, s.metrics.bottomRight, s.metrics.bottomLeft]);
-    const half = Math.min(s.width, s.height) / 2;
-    inner = rects.length === 1 ? half : Math.min(inner, half);
   }
   const count = rects.length;
   while (rects.length < maxShapes) {
     rects.push([0, 0, 0, 0]);
     radii.push([0, 0, 0, 0]);
   }
-  return { count: count, rects: rects, radii: radii, inner: inner };
+  return { count: count, rects: rects, radii: radii };
+}
+
+/** the bevel tokens (design/Tokens.qml liquidGlass), bound as the shader's `bevel`. */
+export type BevelSpec = { readonly bevelMax: number; readonly bevelShare: number; readonly bevelDepth: number };
+
+/**
+ * a shape's bevel width (../docs/MATERIAL.md): `bevelMax` logical px or
+ * `bevelShare` of its shortest side, whichever is less, so a small pill gets
+ * a proportionally deep bevel and a big card stops at the cap. the glass is
+ * `bevelDepth` × this thick. the shader's `bevelOf`.
+ */
+export function bevelWidth(rect: Quad, spec: BevelSpec): number {
+  return Math.min(spec.bevelMax, spec.bevelShare * Math.min(rect[2], rect[3]));
+}
+
+/**
+ * the bevel width at (px, py) in a stack: each shape's width, weighted by
+ * exp(−(d − nearest) / 4) on its signed distance, so it stays continuous
+ * where merged shapes meet. at least 1. the shader's `bevelAt`.
+ */
+export function blendBevel(px: number, py: number, packed: PackedShapes, spec: BevelSpec): number {
+  let lo = Infinity;
+  const d: number[] = [];
+  for (let i = 0; i < packed.count; i++) {
+    d.push(roundedBoxDistance(px, py, packed.rects[i]!, packed.radii[i]!));
+    lo = Math.min(lo, d[i]!);
+  }
+  let sw = 0;
+  let sb = 0;
+  for (let i = 0; i < packed.count; i++) {
+    const wt = Math.exp(-(d[i]! - lo) / 4);
+    sw += wt;
+    sb += wt * bevelWidth(packed.rects[i]!, spec);
+  }
+  return Math.max(sw > 0 ? sb / sw : 1, 1);
 }
 
 /**
@@ -164,6 +194,7 @@ export function rimAlpha(nx: number, ny: number, dIn: number, veil: number, rim:
   };
   const m = 1 - smooth(0.5, 1, Math.max(dIn, 0));
   const nl = (nx * -Math.SQRT1_2) + (ny * -Math.SQRT1_2);
-  const a = Math.max(rim[2], Math.max(rim[0] * Math.pow(Math.max(nl, 0), 2), rim[1] * Math.pow(Math.max(ny, 0), 2)));
+  // nl^4: the straight top and left sides (nl = .71) get lit × .25, the quiet value.
+  const a = Math.max(rim[2], Math.max(rim[0] * Math.pow(Math.max(nl, 0), 4), rim[1] * Math.pow(Math.max(ny, 0), 2)));
   return Math.min(Math.max(m * a * (1 - rim[3] * veil), 0), 1);
 }

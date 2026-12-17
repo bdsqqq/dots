@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
-import { finishGlass, maxShapes, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, veilAt, type Quad } from "./glass.ts";
+import { bevelWidth, blendBevel, finishGlass, maxShapes, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, veilAt, type PackedShapes, type Quad } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -140,12 +140,15 @@ test("the launcher's lobes meet on a seam and pinch to a waist, not a straight w
  * normal and depth at p, with the launcher's spec (design/Tokens.qml liquidGlass).
  * mirrors the shader line for line; change them together.
  */
-function bevelSample(map: (x: number, y: number) => number, px: number, py: number, inner: number) {
-  const bezel = 12, thickness = 24, refraction = 2, ior = 1.5, glareRadius = 3;
+const bevelSpec = { bevelMax: 14, bevelShare: 0.16, bevelDepth: 3 };
+
+function bevelSample(map: (x: number, y: number) => number, px: number, py: number, packed: PackedShapes) {
+  const refraction = 2, ior = 1.5, glareRadius = 3;
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
   const prof = (x: number) => Math.pow(Math.max(1 - Math.pow(1 - clamp(x, 0, 1), 4), 0), 0.25);
   let dIn = Math.max(-map(px, py), 0);
-  const w = clamp(bezel, 1, Math.max(inner * 0.98, 1));
+  const w = blendBevel(px, py, packed, bevelSpec);
+  const thickness = bevelSpec.bevelDepth * w;
   let nx = 0, ny = 0;
   if (dIn < Math.max(w, glareRadius * 3) + 2) {
     const e = 0.75;
@@ -175,24 +178,68 @@ function bevelSample(map: (x: number, y: number) => number, px: number, py: numb
   return { dx: R[0] * scale, dy: R[1] * scale, nx, ny, dIn };
 }
 
+/** two rects with the launcher's 24px corners, packed with no offset. */
+function packed2(a: Quad, b: Quad): PackedShapes {
+  const m = { topLeft: 24, topRight: 24, bottomRight: 24, bottomLeft: 24, padding: 0, border: 0 };
+  return packShapes([a, b].map(r => ({ x: r[0], y: r[1], width: r[2], height: r[3], metrics: m })), 0);
+}
+
+/** one rect with every corner at `radius`, packed with no offset. */
+function packed1(r: Quad, radius: number): PackedShapes {
+  const m = { topLeft: radius, topRight: radius, bottomRight: radius, bottomLeft: radius, padding: 0, border: 0 };
+  return packShapes([{ x: r[0], y: r[1], width: r[2], height: r[3], metrics: m }], 0);
+}
+
+test("the bevel is min(14, 16% of the shortest side), 3× as thick, per shape", () => {
+  assert.equal(bevelWidth([0, 0, 200, 60], bevelSpec), 0.16 * 60);
+  assert.equal(bevelWidth([0, 0, 288, 200], bevelSpec), 14, "capped");
+  // in a stack each shape keeps its own: the pill's 9.6 at its outer edge, the card's 14 at its own.
+  const packed = packed2([0, 0, 460, 60], [0, 60, 460, 240]);
+  assert.ok(Math.abs(blendBevel(230, 0, packed, bevelSpec) - 9.6) < 0.01);
+  assert.ok(Math.abs(blendBevel(230, 300, packed, bevelSpec) - 14) < 0.01);
+});
+
+test("a 60px pill's bevel travels ~.58 of its height, mirrors the far rim, and leaves the centre flat", () => {
+  const rect: Quad = [0, 0, 200, 60];
+  const packed = packed1(rect, 30);
+  const map = (x: number, y: number) => roundedBoxDistance(x, y, rect, [30, 30, 30, 30]);
+  let peak = 0;
+  for (let y = 0.05; y < 30; y += 0.05) peak = Math.max(peak, Math.abs(bevelSample(map, 100, y, packed).dy));
+  assert.ok(Math.abs(peak / 60 - 0.58) < 0.03, `peak travel ${peak.toFixed(2)}px = ${(peak / 60).toFixed(3)} of 60`);
+  // reversal: walking down from the top edge, the sampled row runs back up
+  // (the far side's features arrive in mirrored order) and starts past the middle.
+  const src = (y: number) => y + bevelSample(map, 100, y, packed).dy;
+  assert.ok(src(0.5) > 30, "the outermost rim samples past the middle");
+  assert.ok(src(1) > src(3) && src(3) > src(5), "mirrored: source rows decrease as the pixel moves inward");
+  // flat centre: past the bevel, no displacement at all.
+  for (const [x, y] of [[100, 30], [100, 12], [40, 30], [160, 20]] as const) {
+    const s = bevelSample(map, x, y, packed);
+    assert.equal(Math.hypot(s.dx, s.dy), 0, `centre at ${x},${y}`);
+  }
+});
+
 test("the bevel stays flat across a merged join and still refracts at the outer edge and waist", () => {
-  // the launcher: two 460-wide lobes touching at y = 60; inner = 30.
+  // the launcher: two 460-wide lobes touching at y = 60, bevels 9.6 and 14.
   const seam = 60;
   const top: Quad = [0, 0, 460, seam];
   const bottom: Quad = [0, seam, 460, 240];
+  const packed = packed2(top, bottom);
   const map = (x: number, y: number) => smoothMin(roundedBoxDistance(x, y, top, r24), roundedBoxDistance(x, y, bottom, r24), k);
   const step = 1 / 1.5; // one physical px at 1.5x
   for (const x of [20, 40, 230]) {
-    let prev = bevelSample(map, x, seam - 20, 30);
+    let prev = bevelSample(map, x, seam - 20, packed);
     for (let y = seam - 20 + step; y <= seam + 20; y += step) {
-      const s = bevelSample(map, x, y, 30);
+      const s = bevelSample(map, x, y, packed);
       // was ~4.06px and ~0.59 veil at the seam before slope-scaling the depth.
-      assert.ok(Math.hypot(s.dx - prev.dx, s.dy - prev.dy) < 0.05, `displacement jumps at x=${x}, y=${y.toFixed(2)}`);
+      // the card lobe's 14px bevel lets the hidden seam edge's flat tail
+      // through 10–13px below it: under .4px, in steps under .2.
+      assert.ok(Math.hypot(s.dx - prev.dx, s.dy - prev.dy) < 0.2, `displacement jumps at x=${x}, y=${y.toFixed(2)}`);
+      assert.ok(Math.hypot(s.dx, s.dy) < 0.5 || y < seam - 15, `seam refracts at x=${x}, y=${y.toFixed(2)}`);
       prev = s;
     }
   }
-  assert.ok(bevelSample(map, 230, 2, 30).dy > 15, "the top edge still refracts");
-  assert.ok(bevelSample(map, 8, seam, 30).dx > 15, "the side waist still refracts");
+  assert.ok(bevelSample(map, 230, 2, packed).dy > 15, "the top edge still refracts");
+  assert.ok(bevelSample(map, 8, seam, packed).dx > 15, "the side waist still refracts");
 });
 
 test("rounded box distance uses each quadrant's own corner", () => {
@@ -217,7 +264,6 @@ test("packShapes offsets by the spill, skips empty shapes, pads to five and reje
   assert.deepEqual(packed.radii[1], [24, 24, 16, 16]);
   assert.equal(packed.rects.length, maxShapes);
   assert.deepEqual(packed.rects[4], [0, 0, 0, 0]);
-  assert.equal(packed.inner, 20, "half the shortest side, 40 / 2");
   assert.equal(packShapes([], 18).count, 0);
   const six = Array.from({ length: 6 }, (_, i) => ({ x: 0, y: i * 50, width: 10, height: 10, metrics: m }));
   assert.throws(() => packShapes(six, 0), /more than 5 shapes/);
@@ -261,7 +307,6 @@ test("the control center packs its five cards into the five slots and necks acro
   assert.deepEqual(packed.rects[0], [18, 26, 288, 88]);
   assert.deepEqual(packed.rects[4], [18, 18 + 8 + 88 + 8 + 88 + 8 + 132 + 8 + 92 + 8, 288, 88]);
   assert.deepEqual(packed.radii[2], [20, 20, 20, 20]);
-  assert.equal(packed.inner, 44);
   // midway across each gap the merged field is inside (a neck); 4 − 6 = −2.
   const field = (x: number, y: number) =>
     packed.rects.slice(0, packed.count).reduce((d, r, i) => {
@@ -311,7 +356,7 @@ test("a stained bevel stays black over white while it still refracts", () => {
   const { veil } = resolveTint("stained", rect, tintSpec);
   assert.equal(veil[0], 0.94);
   for (const [x, y] of [[100, 1.5], [100, 4], [1.5, 50], [6, 50], [100, 98.5], [198.5, 50], [8, 8]] as const) {
-    const s = bevelSample(map, x, y, 50);
+    const s = bevelSample(map, x, y, packed1(rect, 20));
     assert.ok(Math.hypot(s.dx, s.dy) > 0.5, `displaced at ${x},${y}`);
     // the brightest a channel gets before the veil: glare's raw × 1.2 + .08 on white, clamped.
     const before = 1 * 1.2 + 0.08;
@@ -331,6 +376,8 @@ test("clear glass lifts toward white and keeps a white rim, strongest top-left a
   assert.ok(Math.abs(at(-Math.SQRT1_2, -Math.SQRT1_2) - 0.4) < 1e-9, "top-left");
   assert.ok(Math.abs(at(0, 1) - 0.42) < 1e-9, "bottom");
   assert.ok(Math.abs(at(1, 0) - 0.1) < 1e-9, "quiet right side");
+  assert.ok(Math.abs(at(-1, 0) - 0.1) < 1e-9, "quiet left side, as quiet as the right");
+  assert.ok(Math.abs(at(0, -1) - 0.1) < 1e-9, "quiet top");
   assert.ok(Math.abs(at(0, 1, 0.94) - 0.42 * (1 - 0.88 * 0.94)) < 1e-9, "damped by the veil");
   assert.equal(rimAlpha(0, 1, 1.5, 0, rimSpec), 0, "1px wide");
 });

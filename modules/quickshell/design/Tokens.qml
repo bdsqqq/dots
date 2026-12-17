@@ -143,8 +143,9 @@ Item {
         stainedVeil: 0.94,   // black over face and bevel for the `stained` tint
         clearLift: 0.03,     // lift toward white, scaled by 1 − veil
         insetLift: 0.10,     // the same for inset lenses (not drawn yet)
-        bezel: 12,           // bevel width
-        thickness: 24,       // glass height at the bevel's inner edge
+        bevelMax: 14,        // bevel width per shape: min(bevelMax, bevelShare × shortest side)
+        bevelShare: 0.16,
+        bevelDepth: 3,       // glass height at the bevel's inner edge, × bevel width
         refraction: 2.0,     // > 1 pushes edge samples past the middle: mirrored rim
         ior: 1.5,
         rimLit: 0.40,        // white 1px inner rim toward the top-left light

@@ -37,7 +37,8 @@ PanelWindow {
     }
 
     // one frame of the output, taken each time the host maps; the osd stays
-    // hidden until it lands, or 150ms pass and it shows the black face alone.
+    // hidden until it lands, or GlassBackdrop's deadline passes and it shows
+    // the black face alone.
     // the host covers the whole output, so its origin is the output's.
     Primitives.GlassBackdrop {
         id: backdrop

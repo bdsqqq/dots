@@ -54,7 +54,6 @@ ShaderEffect {
     readonly property vector4d radii2: slot(packed.radii[2])
     readonly property vector4d radii3: slot(packed.radii[3])
     readonly property vector4d radii4: slot(packed.radii[4])
-    readonly property real inner: packed.inner
     // mapToItem isn't tracked, so name what moves this item relative to the
     // backdrop: its own size and position (a right- or bottom-anchored frame
     // shifts as it grows) and the backdrop's (it covers the output, offset by
@@ -70,8 +69,7 @@ ShaderEffect {
     readonly property Item backdropSource: backdrop ?? blank
     readonly property vector4d tintRamp: slot(resolvedTint.ramp)
     readonly property vector4d tintVeil: slot(resolvedTint.veil)
-    readonly property real bezel: spec.bezel
-    readonly property real thickness: spec.thickness
+    readonly property vector4d bevel: Qt.vector4d(spec.bevelMax, spec.bevelShare, spec.bevelDepth, 0)
     readonly property real refraction: spec.refraction
     readonly property real ior: spec.ior
     readonly property vector4d rim: Qt.vector4d(spec.rimLit, spec.rimBottom, spec.rimQuiet, spec.rimDamp)

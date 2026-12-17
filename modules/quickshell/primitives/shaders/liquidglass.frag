@@ -61,14 +61,12 @@ layout(std140, binding = 0) uniform buf {
     vec4 radii3;
     vec4 radii4;
     float merge;        // smooth-min k: edges closer than merge / 2 join; 0 = plain min
-    float inner;        // half the shortest shape side; caps the bevel
     vec2 origin;        // item's top-left in backdrop coordinates
     vec2 backdropSize;  // backdrop texture's extent in logical px
     float hasBackdrop;  // 0: no snapshot, draw the face over black
     vec4 tintRamp;      // veil ramp endpoints in item px: from.xy, to.xy
     vec4 tintVeil;      // start veil, end veil, base lift, inset lift
-    float bezel;        // bevel width
-    float thickness;    // glass height at the bevel's inner edge
+    vec4 bevel;         // per shape: width = min(x, y × shortest side); thickness = z × width; w unused
     float refraction;   // refraction multiplier
     float ior;
     vec4 rim;           // white inner rim alpha: lit (top-left), bottom, quiet sides, veil damping
@@ -115,6 +113,35 @@ float mapAll(vec2 p) {
     return d;
 }
 
+// each shape's bevel width, from its own rect; glass.ts's bevelWidth
+float bevelOf(vec4 rect) {
+    return min(bevel.x, bevel.y * min(rect.z, rect.w));
+}
+
+// the bevel width at p: each live shape's, weighted by how near its outline
+// is (softmin over 4px), so it doesn't jump where merged shapes meet.
+// glass.ts's blendBevel.
+float bevelAt(vec2 p) {
+    float d[5];
+    float b[5];
+    d[0] = sdShape(p, rect0, radii0); b[0] = bevelOf(rect0);
+    d[1] = sdShape(p, rect1, radii1); b[1] = bevelOf(rect1);
+    d[2] = sdShape(p, rect2, radii2); b[2] = bevelOf(rect2);
+    d[3] = sdShape(p, rect3, radii3); b[3] = bevelOf(rect3);
+    d[4] = sdShape(p, rect4, radii4); b[4] = bevelOf(rect4);
+    int n = int(count + 0.5);
+    float lo = d[0];
+    for (int i = 1; i < 5; i++) if (i < n) lo = min(lo, d[i]);
+    float sw = 0.0, sb = 0.0;
+    for (int i = 0; i < 5; i++) {
+        if (i >= n) break;
+        float wt = exp(-(d[i] - lo) / 4.0);
+        sw += wt;
+        sb += wt * b[i];
+    }
+    return max(sb / sw, 1.0);
+}
+
 vec2 grad(vec2 p) {
     float e = 0.75;
     return vec2(mapAll(p + vec2(e, 0.0)) - mapAll(p - vec2(e, 0.0)),
@@ -155,7 +182,8 @@ float veilAt(vec2 p) {
 // pins it smooth across a merged join; change them together.
 vec3 shade(vec2 p, float dU, float v) {
     float dIn = max(-dU, 0.0);
-    float w = clamp(bezel, 1.0, max(inner * 0.98, 1.0));
+    float w = bevelAt(p);
+    float thickness = bevel.z * w;
 
     vec2 n2 = vec2(0.0);
     if (dIn < max(w, glareRadius * 3.0) + 2.0) {
@@ -212,6 +240,8 @@ vec3 shade(vec2 p, float dU, float v) {
     float ang = pow(max(nl, 0.0), 2.6) + 0.55 * pow(max(-nl, 0.0), 2.6);
     float gla = clamp(ang * exp(-dIn / max(glareRadius, 0.5)) * glare, 0.0, 1.0);
     c = mix(c, raw * 1.2 + vec3(0.08), gla);
+    // no snapshot: nothing to refract or catch light, just black under the rim
+    if (hasBackdrop < 0.5) c = vec3(0.0);
 
     // one veil over face and bevel: clamp, lift clear glass toward white (not
     // a null source), then darken. a stained bevel stays black over white.
@@ -220,8 +250,10 @@ vec3 shade(vec2 p, float dU, float v) {
 
     // last, a white 1px inner rim: brightest top-left and along the bottom,
     // quiet on the sides, mostly hidden by a dark veil. no wallpaper in it.
+    // the top-left lobe falls as nl^4, so the straight top and left sides
+    // (nl = .71) get lit × .25 = quiet, not more.
     float rimM = 1.0 - smoothstep(0.5, 1.0, max(-dU, 0.0));
-    float rimA = max(rim.z, max(rim.x * pow(max(nl, 0.0), 2.0), rim.y * pow(max(n2.y, 0.0), 2.0)));
+    float rimA = max(rim.z, max(rim.x * pow(max(nl, 0.0), 4.0), rim.y * pow(max(n2.y, 0.0), 2.0)));
     c = mix(c, vec3(1.0), clamp(rimM * rimA * (1.0 - rim.w * v), 0.0, 1.0));
     return c;
 }
