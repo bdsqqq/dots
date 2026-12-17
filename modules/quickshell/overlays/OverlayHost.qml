@@ -11,6 +11,7 @@ import Quickshell.Wayland
 import QtQuick
 
 import "../design" as Design
+import "../primitives" as Primitives
 
 PanelWindow {
     id: root
@@ -35,46 +36,20 @@ PanelWindow {
         item: osdLoader.visible && osdLoader.item ? osdLoader.item : emptyMask
     }
 
-    // one frame of the output, captured each time the host maps and dropped
-    // when it unmaps. screencopy only runs while the window is mapped, so the
-    // host maps fully transparent first and reveals the osd once the frame
-    // lands, or after 150ms with the black face alone.
-    ScreencopyView {
-        id: capture
-        anchors.fill: parent
-        captureSource: root.visible ? root.screen : null
-        live: false
-    }
-
-    // the capture's node isn't a texture provider; this is, at capture
-    // resolution (physical px). hides the capture itself.
-    ShaderEffectSource {
+    // one frame of the output, taken each time the host maps; the osd stays
+    // hidden until it lands, or 150ms pass and it shows the black face alone.
+    // the host covers the whole output, so its origin is the output's.
+    Primitives.GlassBackdrop {
         id: backdrop
-        anchors.fill: parent
-        sourceItem: capture
-        hideSource: true
-        visible: false
-        textureSize: capture.sourceSize
+        screen: root.screen
+        mapped: root.visible
     }
-
-    readonly property bool backdropReady: capture.hasContent
-    property bool backdropTimedOut: false
-
-    Timer {
-        running: root.visible && !root.backdropReady
-        interval: 150
-        onTriggered: root.backdropTimedOut = true
-    }
-
-    onVisibleChanged: if (!visible) backdropTimedOut = false
 
     Binding {
         when: osdLoader.item !== null
         target: osdLoader.item
         property: "backdrop"
-        // a frame that lands after the black fallback is showing would capture
-        // the osd itself, so a timed-out showing stays black until it hides.
-        value: root.backdropReady && !root.backdropTimedOut ? backdrop : null
+        value: backdrop.texture
     }
 
     Item {
@@ -107,7 +82,7 @@ PanelWindow {
             anchors.right: parent.right
             anchors.topMargin: root.topInset + Design.Theme.t.space3
             anchors.rightMargin: Design.Theme.t.space3
-            visible: root.backdropReady || root.backdropTimedOut
+            visible: backdrop.revealed
             active: false
             sourceComponent: null
         }

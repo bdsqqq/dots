@@ -11,15 +11,21 @@
 // lays out one child, inset by padding + border; the frame's implicit size is
 // the child's plus twice that inset.
 //
-// @prop role - "card": the declared radius / padding / border defaults
+// @prop role - "card" | "panel" | "field": the declared radius / padding /
+//   border defaults (field: inputs, buttons and row highlights, 8 / 0 / 0)
 // @prop outer - the enclosing frame's metrics, or null for a root
 // @prop material - "solid" | "glass" | "highlight"
 // @prop fit - "nested" | "force" | "cover" | "start" | "end"; covers need outer
 // @prop radius, padding, border, margin, mask - overrides; 0 is a value.
 //   margin is the caller's own signed margin: lay it out with the same value.
 //   mask: four bits (1 topLeft, 2 topRight, 4 bottomRight, 8 bottomLeft).
-// @prop backdrop - glass only: a texture provider covering the window, what
-//   the glass refracts (see LiquidGlass.qml). null draws the black face alone.
+// @prop backdrop - glass only: a texture provider covering the output, what
+//   the glass refracts (GlassBackdrop's texture). null draws the black face.
+// @prop grouped - glass only: skip this frame's own glass; a LiquidGlass
+//   behind a stack paints it merged with its neighbours (see LiquidGlass.qml)
+// @prop fill, stroke - solid and highlight: fill and border colours; default
+//   to the card colour (or the mode's hover) and the mode's border. set them
+//   for state colours or on glass
 // @prop ink - read-only colours for content: glass's dark set on glass,
 //   the mode's otherwise. pass it to labels, symbols and controls.
 // @prop metrics - read-only {topLeft, topRight, bottomRight, bottomLeft,
@@ -43,6 +49,8 @@ Item {
         const t = Design.Theme.t
         switch (role) {
             case "card": return { radius: t.cardRadius, padding: t.cardPadding, border: t.cardBorder }
+            case "panel": return { radius: t.panelRadius, padding: t.panelPadding, border: t.panelBorder }
+            case "field": return { radius: t.radiusSm, padding: 0, border: 0 }
             default:
                 console.warn("Frame: unknown role", role)
                 return { radius: t.cardRadius, padding: t.cardPadding, border: t.cardBorder }
@@ -55,6 +63,9 @@ Item {
     property real margin: 0
     property int mask: Logic.allCorners
     property Item backdrop: null
+    property bool grouped: false
+    property color fill: material === "highlight" ? Design.Theme.t.hover : Design.Theme.t.card
+    property color stroke: Design.Theme.t.border
 
     readonly property bool glass: material === "glass"
     readonly property var ink: glass ? Design.Theme.t.glassInk : Design.Theme.t.ink
@@ -83,9 +94,9 @@ Item {
         topRightRadius: root.metrics.topRight
         bottomRightRadius: root.metrics.bottomRight
         bottomLeftRadius: root.metrics.bottomLeft
-        color: root.material === "highlight" ? Design.Theme.t.hover : Design.Theme.t.card
+        color: root.fill
         border.width: root.border
-        border.color: Design.Theme.t.border
+        border.color: root.stroke
 
         Behavior on color {
             ColorAnimation { duration: Design.Theme.t.durationFast }
@@ -98,7 +109,7 @@ Item {
     Loader {
         anchors.fill: parent
         anchors.margins: -Design.Theme.t.liquidGlass.spill
-        active: root.glass
+        active: root.glass && !root.grouped
         sourceComponent: LiquidGlass {
             metrics: root.metrics
             backdrop: root.backdrop

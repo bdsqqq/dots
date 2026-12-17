@@ -1,16 +1,18 @@
 #version 440
 // liquidglass.frag
-// dark liquid glass over a frozen backdrop: one rounded rect with per-corner
-// radii, a bevel near the edge that refracts (and past the shape's middle,
-// mirrors) what's behind it, a near-black veil, a hairline rim and a soft
-// shadow outside. compiled to liquidglass.frag.qsb by ../build-shaders.ts;
-// LiquidGlass.qml binds the uniforms.
+// dark liquid glass over a frozen backdrop: up to five rounded rects with
+// per-corner radii, merged by a smooth minimum into one body, a bevel near the
+// edge that refracts (and past the shape's middle, mirrors) what's behind it,
+// a near-black veil, a hairline rim and a soft shadow outside. compiled to
+// liquidglass.frag.qsb by ../build-shaders.ts; LiquidGlass.qml binds the
+// uniforms. smin and sdRR mirror smoothMin and roundedBoxDistance in
+// ../glass.ts, whose tests pin the join distances; change them together.
 //
 // ported from the-best-liquid-glass's js/shaders.js at 6ee84fc
 // (https://github.com/lzq20121022-tech/the-best-liquid-glass): sdRR, the
 // gradient, shadowAt, prof and shade (Snell refraction, Fresnel, contact ring,
-// glare, rim). dropped: smooth-min merging of several shapes (one shape here;
-// mapAll is the seam to add it), frost, dispersion, jelly, tint, sprites.
+// glare, rim) and the smooth-min merge. dropped: frost, dispersion, jelly, tint,
+// sprites.
 // noInvert is off, so rim pixels may sample past the middle and flip.
 //
 // MIT License
@@ -38,14 +40,25 @@
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 
-// all lengths in logical px. the item is the frame grown by `spill` on every
-// side, so the shadow and the Fresnel samples have room outside the shape.
+// all lengths in logical px. the item is the shapes' union grown by the spec's
+// spill on every side, so the shadow and the Fresnel samples have room outside.
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
     vec2 size;          // item size
-    float spill;        // item edge to frame edge
-    vec4 radii;         // topLeft, topRight, bottomRight, bottomLeft
+    float count;        // live shapes, 1..5; rectN/radiiN past it are unused
+    vec4 rect0;         // x, y, width, height in item coordinates
+    vec4 rect1;
+    vec4 rect2;
+    vec4 rect3;
+    vec4 rect4;
+    vec4 radii0;        // topLeft, topRight, bottomRight, bottomLeft
+    vec4 radii1;
+    vec4 radii2;
+    vec4 radii3;
+    vec4 radii4;
+    float merge;        // smooth-min k: edges closer than merge / 2 join
+    float inner;        // half the shortest shape side; caps the bevel
     vec2 origin;        // item's top-left in backdrop coordinates
     vec2 backdropSize;  // backdrop texture's extent in logical px
     float hasBackdrop;  // 0: no snapshot, draw the face over black
@@ -79,8 +92,27 @@ float sdRR(vec2 q, vec2 h, vec4 r4) {
     return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
 }
 
+float sdShape(vec2 p, vec4 rect, vec4 r4) {
+    vec2 h = rect.zw * 0.5;
+    return sdRR(p - rect.xy - h, h, r4);
+}
+
+// polynomial smooth minimum: within k of each other, two fields pull in by up
+// to k / 4, so a gap under k / 2 closes with a neck
+float smin(float a, float b, float k) {
+    float h = max(k - abs(a - b), 0.0);
+    return min(a, b) - h * h / (4.0 * k);
+}
+
+// one field for the whole stack: fill, normals, contact, shadow and rim all
+// read it, so merged shapes share one outline. unrolled: no uniform arrays.
 float mapAll(vec2 p) {
-    return sdRR(p - size * 0.5, size * 0.5 - spill, radii);
+    float d = sdShape(p, rect0, radii0);
+    if (count > 1.5) d = smin(d, sdShape(p, rect1, radii1), merge);
+    if (count > 2.5) d = smin(d, sdShape(p, rect2, radii2), merge);
+    if (count > 3.5) d = smin(d, sdShape(p, rect3, radii3), merge);
+    if (count > 4.5) d = smin(d, sdShape(p, rect4, radii4), merge);
+    return d;
 }
 
 vec2 grad(vec2 p) {
@@ -112,8 +144,7 @@ float prof(float x) {
 
 vec3 shade(vec2 p, float dU) {
     float dIn = max(-dU, 0.0);
-    float inr = min(size.x, size.y) * 0.5 - spill;
-    float w = clamp(bezel, 1.0, max(inr * 0.98, 1.0));
+    float w = clamp(bezel, 1.0, max(inner * 0.98, 1.0));
     float x = dIn / w;
 
     vec2 n2 = vec2(0.0);
@@ -180,6 +211,7 @@ vec3 shade(vec2 p, float dU) {
 }
 
 void main() {
+    if (count < 0.5) { fragColor = vec4(0.0); return; }
     vec2 p = qt_TexCoord0 * size;
     float dU = mapAll(p);
     float sh = dU > -2.0 ? shadowAt(p) : 0.0;

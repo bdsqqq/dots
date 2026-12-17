@@ -114,6 +114,11 @@ Item {
     // padding excludes the inside border.
     property int cardRadius: radiusMd
     property int cardBorder: 0
+    // the launcher: 8 net inset, so a field at radiusSm nests to 24 − 8 = 16.
+    // no border; on glass the rim is drawn inside the outline.
+    property int panelRadius: radiusLg
+    property int panelPadding: space2
+    property int panelBorder: 0
     property int rowHeight: 32
     property int rowBleed: space2
     property int iconColumn: 20
@@ -150,17 +155,24 @@ Item {
         shadow: 0.18,
         shadowRadius: 14,
         shadowOffsetY: 4,
-        spill: 18            // paint past the outline: shadowRadius + shadowOffsetY
+        spill: 18,           // paint past the outline: shadowRadius + shadowOffsetY
+        merge: 24            // smooth-min k: shapes closer than 12 join (primitives/glass.ts)
     })
 
     // ink: the colours content draws with. controls take one as `ink` and
     // default to the mode's; glass frames pass glassInk to their content, so
     // the dark palette applies locally instead of switching the global mode.
+    // ring: a focused field's stroke; well, hover, pressed: field and row
+    // fills at rest, hovered (or selected) and pressed.
     readonly property var ink: ({
         fg: foreground,
         muted: mutedForeground,
         subtle: subtle,
         line: border,
+        ring: ring,
+        well: mutedSurface,
+        hover: hover,
+        pressed: activeOverlay,
         fill: active,
         fillDisabled: muted,
         onFill: bg,
@@ -172,6 +184,10 @@ Item {
         muted: "#B8B8B8",
         subtle: bezelMuted,
         line: Qt.rgba(1, 1, 1, 0.12),
+        ring: Qt.rgba(1, 1, 1, 0.28),
+        well: Qt.rgba(1, 1, 1, 0.05),
+        hover: bezelHover,
+        pressed: bezelPressed,
         fill: "#525252",
         fillDisabled: "#B8B8B8",
         onFill: "#252525",

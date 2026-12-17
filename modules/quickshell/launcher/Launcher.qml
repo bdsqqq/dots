@@ -2,7 +2,13 @@
 // touch-first launcher: apps plus system actions, searched with match-sorter
 // ranking, some actions taking a second step (pick a value, confirm).
 // why: vicinae's list can't be scrolled by touch on the handheld. this reuses
-//      the shell's own surface/tokens so it looks like the control center.
+//      the shell's own frames and tokens so it looks like the rest of it.
+//
+// liquid glass over a snapshot of the output, taken as the window maps
+// (../primitives/GlassBackdrop.qml): two lobes, header and results, drawn as
+// one body that pinches where they meet. until the snapshot lands the panel
+// is transparent and takes no taps, but it already has keyboard focus, so
+// typing and escape work from the first frame; only activation waits.
 //
 // all ranking and "what does this row do" lives in results.ts/commands.ts
 // (compiled to LauncherLogic.js); this file only supplies live data (apps,
@@ -100,6 +106,8 @@ PanelWindow {
     }
 
     function activate(row): void {
+        // nothing runs from a panel the user can't see yet.
+        if (!snapshot.revealed) return
         const action = row.action
         if (action.kind === "enter") {
             trail = trail.concat([{ scope: action.scope, title: action.title }])
@@ -208,133 +216,201 @@ PanelWindow {
     // keyboard only while open, so typing goes to the search field.
     WlrLayershell.keyboardFocus: isOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
+    // no taps until the glass shows: an invisible panel mustn't eat them.
+    mask: Region {
+        item: snapshot.revealed ? everything : nothing
+    }
+
+    Item {
+        id: everything
+        anchors.fill: parent
+    }
+
+    Item {
+        id: nothing
+        width: 0
+        height: 0
+    }
+
+    // the window sits below the bar's reserved strip (top edge only), so its
+    // origin on the output is whatever height it lost.
+    Primitives.GlassBackdrop {
+        id: snapshot
+        screen: root.screen
+        mapped: root.visible
+        outputOrigin: Qt.point(0, root.screen.height - root.height)
+    }
+
     // tapping outside the panel closes it.
     MouseArea {
         anchors.fill: parent
         onClicked: root.closeRequested()
     }
 
-    Primitives.Surface {
-        id: panel
+    Item {
+        id: stack
         // macos spotlight scale: compact, and only as tall as its rows. the top
         // edge stays put while the list grows or shrinks, so typing doesn't
         // make the search field jump.
         readonly property int maxHeight: Math.min(root.screen.height - Design.Theme.t.space8 * 2, 480)
-        readonly property int chromeHeight: Design.Theme.t.space2 * 3 + 40
+        readonly property int chromeHeight: panel.inset * 2 + header.height + column.spacing
         readonly property int emptyHeight: 44
+        // where the lobes meet: halfway through the gap under the header.
+        readonly property real seam: panel.inset + header.height + column.spacing / 2
+
         anchors.horizontalCenter: parent.horizontalCenter
         y: Math.round((root.screen.height - maxHeight) / 2)
         width: Math.min(root.screen.width - Design.Theme.t.space8 * 2, 460)
         height: Math.min(maxHeight, chromeHeight + Math.max(emptyHeight, list.contentHeight))
-        radiusToken: "lg"
+        // hidden, not invisible, while the snapshot is taken: the search field
+        // keeps focus and takes keys.
+        opacity: snapshot.revealed ? 1 : 0
 
         // swallow taps on the panel so they don't reach the close backdrop.
         MouseArea { anchors.fill: parent }
 
-        Column {
+        Primitives.LiquidGlass {
             anchors.fill: parent
-            anchors.margins: Design.Theme.t.space2
-            spacing: Design.Theme.t.space2
+            anchors.margins: -spec.spill
+            spec: Design.Theme.t.liquidGlass
+            backdrop: snapshot.texture
+            shapes: [
+                { x: 0, y: 0, width: stack.width, height: stack.seam, metrics: panel.metrics },
+                { x: 0, y: stack.seam, width: stack.width, height: stack.height - stack.seam, metrics: panel.metrics }
+            ]
+        }
 
-            Row {
-                id: header
-                width: parent.width
-                height: 40
-                spacing: Design.Theme.t.space2
+        Primitives.Frame {
+            id: panel
+            anchors.fill: parent
+            role: "panel"
+            material: "glass"
+            // the LiquidGlass above paints it, split into lobes.
+            grouped: true
 
-                // back is a tap target for touch; escape/backspace do the same.
-                Rectangle {
-                    id: backButton
-                    visible: root.trail.length > 1
-                    width: visible ? 40 : 0
-                    height: 40
-                    radius: Design.Theme.t.radiusRoundedSm
-                    color: backTap.pressed ? Design.Theme.t.activeOverlay : backTap.containsMouse ? Design.Theme.t.hover : Design.Theme.t.mutedSurface
+            Item {
+                anchors.fill: parent
 
-                    Symbols.Symbol {
-                        anchors.fill: parent
-                        name: "chevron.left"
-                        pointSize: 13
-                        color: Design.Theme.t.foreground
-                    }
+                Column {
+                    id: column
+                    anchors.fill: parent
+                    spacing: Design.Theme.t.space2
 
-                    MouseArea {
-                        id: backTap
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        onClicked: root.back()
-                    }
-                }
+                    Row {
+                        id: header
+                        width: parent.width
+                        height: 40
+                        spacing: Design.Theme.t.space2
 
-                Rectangle {
-                    id: searchBox
-                    width: parent.width - backButton.width - (backButton.visible ? parent.spacing : 0)
-                    height: 40
-                    radius: Design.Theme.t.radiusRoundedSm
-                    color: Design.Theme.t.mutedSurface
-                    border.color: search.activeFocus ? Design.Theme.t.ring : Design.Theme.t.border
-                    border.width: 1
+                        // back is a tap target for touch; escape/backspace do the same.
+                        Primitives.Frame {
+                            id: backButton
+                            visible: root.trail.length > 1
+                            width: visible ? 40 : 0
+                            height: 40
+                            role: "field"
+                            outer: panel.metrics
+                            material: "highlight"
+                            fill: backTap.pressed ? panel.ink.pressed : backTap.containsMouse ? panel.ink.hover : panel.ink.well
 
-                    TextInput {
-                        id: search
-                        anchors.fill: parent
-                        anchors.leftMargin: Design.Theme.t.space3
-                        anchors.rightMargin: Design.Theme.t.space3
-                        verticalAlignment: TextInput.AlignVCenter
-                        color: Design.Theme.t.foreground
-                        font.family: Design.Theme.t.fontSans
-                        renderType: TextInput.NativeRendering
-                        font.pixelSize: Design.Theme.t.bodyMd
-                        clip: true
-                        text: root.query
-                        onTextEdited: root.query = text
+                            Symbols.Symbol {
+                                anchors.fill: parent
+                                name: "chevron.left"
+                                pointSize: 13
+                                color: panel.ink.fg
+                            }
 
-                        function activateCurrent(): void {
-                            if (root.rows.length > 0) root.activate(root.rows[Math.min(root.currentIndex, root.rows.length - 1)])
+                            MouseArea {
+                                id: backTap
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: root.back()
+                            }
                         }
 
-                        Keys.onEscapePressed: root.back()
-                        Keys.onUpPressed: root.currentIndex = Math.max(0, root.currentIndex - 1)
-                        Keys.onDownPressed: root.currentIndex = Math.min(root.rows.length - 1, root.currentIndex + 1)
-                        Keys.onReturnPressed: activateCurrent()
-                        Keys.onEnterPressed: activateCurrent()
-                        Keys.onPressed: function(event) {
-                            if (event.key === Qt.Key_Backspace && root.query.length === 0 && root.trail.length > 1) {
-                                root.back()
-                                event.accepted = true
+                        Primitives.Frame {
+                            id: searchBox
+                            width: parent.width - backButton.width - (backButton.visible ? parent.spacing : 0)
+                            height: 40
+                            role: "field"
+                            outer: panel.metrics
+                            border: 1
+                            fill: panel.ink.well
+                            stroke: search.activeFocus ? panel.ink.ring : panel.ink.line
+
+                            Item {
+                                anchors.fill: parent
+
+                                TextInput {
+                                    id: search
+                                    anchors.fill: parent
+                                    anchors.leftMargin: Design.Theme.t.space3 - searchBox.border
+                                    anchors.rightMargin: Design.Theme.t.space3 - searchBox.border
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    color: panel.ink.fg
+                                    selectionColor: panel.ink.fill
+                                    font.family: Design.Theme.t.fontSans
+                                    renderType: TextInput.NativeRendering
+                                    font.pixelSize: Design.Theme.t.bodyMd
+                                    clip: true
+                                    text: root.query
+                                    onTextEdited: root.query = text
+
+                                    function activateCurrent(): void {
+                                        if (root.rows.length > 0) root.activate(root.rows[Math.min(root.currentIndex, root.rows.length - 1)])
+                                    }
+
+                                    Keys.onEscapePressed: root.back()
+                                    Keys.onUpPressed: root.currentIndex = Math.max(0, root.currentIndex - 1)
+                                    Keys.onDownPressed: root.currentIndex = Math.min(root.rows.length - 1, root.currentIndex + 1)
+                                    Keys.onReturnPressed: activateCurrent()
+                                    Keys.onEnterPressed: activateCurrent()
+                                    Keys.onPressed: function(event) {
+                                        if (event.key === Qt.Key_Backspace && root.query.length === 0 && root.trail.length > 1) {
+                                            root.back()
+                                            event.accepted = true
+                                        }
+                                    }
+                                }
+
+                                Primitives.T {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: search.anchors.leftMargin
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: root.query.length === 0
+                                    ink: panel.ink
+                                    tone: "muted"
+                                    text: root.trail.length > 1 ? root.current.title : "search apps and actions"
+                                }
                             }
                         }
                     }
 
-                    Primitives.T {
-                        anchors.left: parent.left
-                        anchors.leftMargin: Design.Theme.t.space3
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: root.query.length === 0
-                        tone: "muted"
-                        text: root.trail.length > 1 ? root.current.title : "search apps and actions"
+                    // the results lobe is drawn once behind this viewport;
+                    // rows only paint their highlight.
+                    ResultList {
+                        id: list
+                        width: parent.width
+                        height: parent.height - header.height - parent.spacing
+                        rows: root.rows
+                        currentIndex: root.currentIndex
+                        outer: panel.metrics
+                        ink: panel.ink
+                        onActivated: function(row) { root.activate(row) }
+                        onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
                     }
                 }
-            }
 
-            ResultList {
-                id: list
-                width: parent.width
-                height: parent.height - header.height - parent.spacing
-                rows: root.rows
-                currentIndex: root.currentIndex
-                onActivated: function(row) { root.activate(row) }
-                onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+                Primitives.T {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: (stack.emptyHeight - height) / 2
+                    visible: root.rows.length === 0
+                    ink: panel.ink
+                    tone: "muted"
+                    text: "no matches"
+                }
             }
-        }
-
-        Primitives.T {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: Design.Theme.t.space2 + (panel.emptyHeight - height) / 2
-            visible: root.rows.length === 0
-            tone: "muted"
-            text: "no matches"
         }
     }
 }

@@ -6,6 +6,9 @@
 // @prop rows - array of results.ts Result { key, title, subtitle, icon, action }
 //   icon is { kind: "app", name } or { kind: "symbol", name } (an SF Symbol)
 // @prop currentIndex - keyboard-highlighted row
+// @prop outer - metrics of the frame the list sits in; row highlights nest in
+//   it (flush with its content edge, so a 24 / 8 panel gives them 16)
+// @prop ink - colours for labels, symbols and highlights (the panel's)
 // @signal activated(row) - a row was tapped/clicked or chosen with enter
 
 import QtQuick
@@ -19,6 +22,8 @@ ListView {
     id: root
 
     property var rows: []
+    property var outer: null
+    property var ink: Design.Theme.t.ink
     // 44 is apple's minimum touch target; smaller rows are hard to tap on the handheld.
     readonly property int rowHeight: 44
 
@@ -44,16 +49,14 @@ ListView {
         width: root.width
         height: root.rowHeight
 
-        Rectangle {
+        Primitives.Frame {
             anchors.fill: parent
-            radius: Design.Theme.t.radiusRoundedSm
-            color: tap.pressed ? Design.Theme.t.activeOverlay
-                : (item.index === root.currentIndex || tap.containsMouse) ? Design.Theme.t.hover
+            role: "field"
+            outer: root.outer
+            material: "highlight"
+            fill: tap.pressed ? root.ink.pressed
+                : (item.index === root.currentIndex || tap.containsMouse) ? root.ink.hover
                 : "transparent"
-
-            Behavior on color {
-                ColorAnimation { duration: Design.Theme.t.durationFast }
-            }
         }
 
         // apps keep their own themed icon; shell actions draw an SF Symbol in
@@ -77,7 +80,7 @@ ListView {
                 visible: item.modelData.icon.kind === "symbol"
                 name: visible ? item.modelData.icon.name : ""
                 pointSize: 15
-                color: Design.Theme.t.foreground
+                color: root.ink.fg
             }
         }
 
@@ -92,6 +95,7 @@ ListView {
             Primitives.T {
                 width: parent.width
                 text: item.modelData.title
+                ink: root.ink
                 elide: Text.ElideRight
             }
 
@@ -99,6 +103,7 @@ ListView {
                 width: parent.width
                 visible: item.modelData.subtitle.length > 0
                 text: item.modelData.subtitle
+                ink: root.ink
                 tone: "muted"
                 size: "bodySm"
                 elide: Text.ElideRight
@@ -115,7 +120,7 @@ ListView {
             visible: item.opensStep
             name: "chevron.right"
             pointSize: 11
-            color: Design.Theme.t.mutedForeground
+            color: root.ink.muted
         }
 
         MouseArea {

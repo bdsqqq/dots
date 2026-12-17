@@ -1,32 +1,62 @@
 // LiquidGlass.qml
-// paints a glass Frame: shaders/liquidglass.frag over a frozen backdrop.
-// the caller sizes it to the frame grown by spec.spill on every side (room
-// for the shadow); the outline is the frame's resolved radii.
+// paints glass: shaders/liquidglass.frag over a frozen backdrop. the caller
+// sizes it to the glass grown by spec.spill on every side (room for the
+// shadow). one frame by default; a stack of up to five shapes draws as one
+// body, merged where they come within spec.merge / 2 of each other (glass.ts).
 //
-// @prop metrics - the frame's metrics (four radii)
-// @prop backdrop - a texture provider covering the window (a
-//   ShaderEffectSource), or null for the opaque black face
+// @prop metrics - a single frame's metrics (four radii); the shape is the
+//   item minus spill. ignored when `shapes` is set
+// @prop shapes - [{ x, y, width, height, metrics }] in the coordinates of the
+//   item minus spill (the group's top-left is 0,0), each with its frame's
+//   resolved radii. more than five is an error: paint those individually
+// @prop backdrop - a texture provider covering the output (GlassBackdrop's
+//   texture), or null for the opaque black face
 // @prop spec - Theme.t.liquidGlass
 
 import QtQuick
+import "FrameLogic.js" as Logic
 
 ShaderEffect {
     id: root
 
-    required property var metrics
+    property var metrics: null
+    property var shapes: null
     property Item backdrop: null
     required property var spec
 
+    readonly property real spill: spec.spill
+    readonly property var packed: Logic.packShapes(shapes ?? (metrics ? [{
+        x: 0,
+        y: 0,
+        width: width - spill * 2,
+        height: height - spill * 2,
+        metrics: metrics
+    }] : []), spill)
+    function slot(quad) { return Qt.vector4d(quad[0], quad[1], quad[2], quad[3]) }
+
     // shader inputs, named as in liquidglass.frag
     readonly property size size: Qt.size(width, height)
-    readonly property real spill: spec.spill
-    readonly property vector4d radii: Qt.vector4d(metrics.topLeft, metrics.topRight, metrics.bottomRight, metrics.bottomLeft)
+    readonly property real count: packed.count
+    readonly property vector4d rect0: slot(packed.rects[0])
+    readonly property vector4d rect1: slot(packed.rects[1])
+    readonly property vector4d rect2: slot(packed.rects[2])
+    readonly property vector4d rect3: slot(packed.rects[3])
+    readonly property vector4d rect4: slot(packed.rects[4])
+    readonly property vector4d radii0: slot(packed.radii[0])
+    readonly property vector4d radii1: slot(packed.radii[1])
+    readonly property vector4d radii2: slot(packed.radii[2])
+    readonly property vector4d radii3: slot(packed.radii[3])
+    readonly property vector4d radii4: slot(packed.radii[4])
+    readonly property real merge: spec.merge
+    readonly property real inner: packed.inner
     // mapToItem isn't tracked, so name what moves this item relative to the
-    // backdrop: its own size (a right- or bottom-anchored frame shifts as it
-    // grows) and the window's (the backdrop covers the window).
+    // backdrop: its own size and position (a right- or bottom-anchored frame
+    // shifts as it grows) and the backdrop's (it covers the output, offset by
+    // the window's origin on it).
     readonly property point origin: {
         if (!backdrop) return Qt.point(0, 0)
-        void width; void height; void backdrop.width; void backdrop.height
+        void x; void y; void width; void height
+        void backdrop.x; void backdrop.y; void backdrop.width; void backdrop.height
         return mapToItem(backdrop, 0, 0)
     }
     readonly property size backdropSize: backdrop ? Qt.size(backdrop.width, backdrop.height) : Qt.size(1, 1)

@@ -1,0 +1,87 @@
+// GlassBackdrop.qml
+// what a window's glass refracts: one frozen frame of its output, captured
+// each time the window maps and dropped when it unmaps, or a wallpaper image.
+// one per window; pass `texture` to every glass painter in it (Frame's or
+// LiquidGlass's `backdrop`), never capture per frame or per delegate.
+//
+// screencopy only runs while the window is mapped and includes the window
+// itself, so the window maps with its glass hidden (opacity 0, empty input
+// region), this captures, and the window reveals once `revealed` turns true:
+// on the first frame, or after 150ms with `texture` null (the opaque black
+// face). a frame landing after that would photograph the revealed glass, so
+// a timed-out showing stays black until it unmaps. see ../docs/DESIGN.md.
+//
+// place it as a direct child of the window's content item: `texture` covers
+// the whole output in window coordinates, offset by -outputOrigin, so glass
+// maps its own position onto the snapshot without stretching.
+//
+// @prop screen - the window's output
+// @prop mapped - the window's visibility; the capture source follows it, never
+//   toggled while mapped (cycling it crashed quickshell; ../docs/RESEARCH.md)
+// @prop outputOrigin - the window's top-left on that output, logical px
+// @prop wallpaper - an image url to use instead of a capture: no screencopy,
+//   revealed as soon as mapped, black until (or unless) the image loads
+// @prop texture - read-only texture provider, or null for the black face
+// @prop ready, timedOut, revealed - read-only; reveal the glass on `revealed`
+
+import QtQuick
+import Quickshell
+import Quickshell.Wayland
+
+Item {
+    id: root
+
+    required property var screen
+    required property bool mapped
+    property point outputOrigin: Qt.point(0, 0)
+    property url wallpaper: ""
+
+    readonly property bool snapshot: wallpaper.toString().length === 0
+    readonly property bool ready: snapshot ? capture.hasContent : image.status === Image.Ready
+    // latched for this showing; reset on unmap.
+    property bool timedOut: false
+    readonly property bool revealed: mapped && (!snapshot || ready || timedOut)
+    readonly property Item texture: ready && !timedOut ? provider : null
+
+    width: screen ? screen.width : 0
+    height: screen ? screen.height : 0
+
+    onMappedChanged: if (!mapped) timedOut = false
+
+    Timer {
+        running: root.snapshot && root.mapped && !root.ready && !root.timedOut
+        interval: 150
+        onTriggered: root.timedOut = true
+    }
+
+    ScreencopyView {
+        id: capture
+        anchors.fill: parent
+        captureSource: root.snapshot && root.mapped ? root.screen : null
+        live: false
+    }
+
+    // centre-cropped to the output, like swaybg's fill.
+    Image {
+        id: image
+        anchors.fill: parent
+        source: root.wallpaper
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+    }
+
+    // the capture's node isn't a texture provider; this is, at the source's
+    // resolution (physical px for a capture). hides the source, and isn't
+    // drawn itself.
+    ShaderEffectSource {
+        id: provider
+        x: -root.outputOrigin.x
+        y: -root.outputOrigin.y
+        width: root.width
+        height: root.height
+        visible: false
+        sourceItem: root.snapshot ? capture : image
+        hideSource: true
+        textureSize: root.snapshot ? capture.sourceSize : Qt.size(0, 0)
+    }
+}
