@@ -279,14 +279,13 @@ test("the control center packs its five cards into the five slots and necks acro
   }
 });
 
-test("expanding or scrolling the control center moves the shapes, not the slot count", () => {
+// scrolling moves the painter in production, not the packed rects, so it's
+// checked on a device, not here.
+test("expanding the control center grows a card without changing the slot count", () => {
   const rest = packShapes(ccStack([88, 88, 132, 92, 88]), 18);
   // the battery accordion opens by 3 rows + 4: only the last card grows.
   const open = packShapes(ccStack([88, 88, 132, 92, 88 + 100]), 18);
   assert.deepEqual(open.rects.slice(0, 4), rest.rects.slice(0, 4));
   assert.equal(open.rects[4]![3], 188);
-  // scrolled by 120: every card moves up together, the first partly off-viewport.
-  const scrolled = packShapes(ccStack([88, 88, 132, 92, 188], 120), 18);
-  assert.equal(scrolled.count, maxShapes);
-  for (let i = 0; i < maxShapes; i++) assert.equal(scrolled.rects[i]![1], open.rects[i]![1] - 120);
+  assert.equal(open.count, maxShapes);
 });

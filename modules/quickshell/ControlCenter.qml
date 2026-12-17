@@ -25,7 +25,9 @@ import "primitives" as Primitives
 PanelWindow {
     id: controlCenter
 
-    required property var screen
+    // PanelWindow already has `screen`; redeclaring it as a var shadowed the
+    // window's own, so the snapshot could sample another output.
+    required screen
     property bool isOpen: false
     property bool soundOutputExpanded: false
 
@@ -127,8 +129,9 @@ PanelWindow {
         // the cards' extent within the viewport: the input region.
         Item {
             id: cardsHit
+            y: Math.max(0, controlCenter.glassTop)
             width: parent.width
-            height: Math.max(0, Math.min(parent.height, controlCenter.glassBottom))
+            height: Math.max(0, Math.min(parent.height, controlCenter.glassBottom) - y)
         }
 
         Flickable {
