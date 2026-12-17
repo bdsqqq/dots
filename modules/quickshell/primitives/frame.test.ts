@@ -544,7 +544,8 @@ function notifStack(height = 120, width = 320, r = 8, o = 18, spill = 18) {
     return d;
   };
   const bounds: Quad = [spill, spill, r + width + o, o + height + r];
-  const tint = resolveTint({ attached: { top: Math.min(96, height), right: 32 }, overscan: o }, bounds, tintSpec);
+  // NotificationPopups.qml: the top fade spans the whole stack + its bottom arc.
+  const tint = resolveTint({ attached: { top: height + r, right: 32 }, overscan: o }, bounds, tintSpec);
   const v = (wx: number, wy: number) => tintVeilAt(wx, wy + o + spill, tint);
   return { packed, field, v, tint, winWidth: spill + r + width };
 }
@@ -594,11 +595,13 @@ test("the stack is black at the bar's seam and the right edge, arcs included, op
   assert.equal(v(winWidth, 150), 1, "black at the right edge");
   assert.equal(v(winWidth, 240 + 7), 1, "the bottom arc is in the same fade: black at the edge");
   assert.ok(v(spill + 4, 2) > 0.95, "the top arc is black");
-  assert.ok(Math.abs(v(spill + 100, 96) - clear) < 1e-12, "clear three bar heights down");
-  for (let y = 1; y <= 96; y++) assert.ok(v(spill + 100, y) <= v(spill + 100, y - 1));
-  // capped at the stack: a short stack still reaches clear at its bottom.
+  // the whole stack: still dark halfway, clear only at the bottom arc.
+  assert.ok(v(spill + 100, 124) > 0.8, "halfway down still dark, like the island in refs/2");
+  assert.ok(Math.abs(v(spill + 100, 240 + 8) - clear) < 1e-12, "clear at the bottom of the arc");
+  for (let y = 1; y <= 248; y++) assert.ok(v(spill + 100, y) <= v(spill + 100, y - 1));
+  // a short stack opens over its own height.
   const short = notifStack(60);
-  assert.ok(Math.abs(short.v(spill + 100, 60) - clear) < 1e-12);
+  assert.ok(Math.abs(short.v(spill + 100, 68) - clear) < 1e-12);
 });
 
 test("bar bridge: black through the hanging span at every depth, tapering back over the shoulder, rim off inside", () => {

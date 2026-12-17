@@ -83,6 +83,8 @@ PanelWindow {
 
     mask: Region {
         item: snapshot.revealed && popup.hasNotifications ? surface : emptyMask
+        // clicks outside the stack's rounded bottom-left corner pass through.
+        bottomLeftRadius: popup.cornerRadius
     }
 
     Item {
@@ -102,6 +104,15 @@ PanelWindow {
         // a Notification, or a stand-in with the same fields (a test harness).
         required property var notification
         property bool removing: false
+
+        // the daemon destroys a closed notification (an action on a
+        // nonresident one, a close from the sender): drop its row too, or the
+        // stack, its snapshot and the bar's black span stay forever.
+        readonly property Connections closedWatch: Connections {
+            target: notification
+            ignoreUnknownSignals: true
+            function onClosed() { remove() }
+        }
 
         function remove(): void {
             if (removing) return
@@ -151,8 +162,9 @@ PanelWindow {
         // one body: the stack, its two reverse arcs and the attached top and
         // right grown by the overscan, in the painter's group coordinates
         // (top-left at the window's (spill, -overscan)). bezel bleed: black at
-        // the bar's seam and the right edge, opening by t^2.5 over three bar
-        // heights down (capped at the stack) and one bar height in.
+        // the bar's seam and the right edge, opening by t^2.5 over the whole
+        // stack down (refs/2: the island stays black most of the way) and one
+        // bar height in.
         Primitives.LiquidGlass {
             id: glass
             x: 0

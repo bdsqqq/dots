@@ -257,11 +257,17 @@ ShellRoot {
             screen: modelData
             // the bar's actual height wherever it shows, reserved or floating.
             topInset: root.barVisible ? Design.Theme.t.barHeight : 0
-            onContactSpanChanged: {
+            function publishSpan(span) {
                 const next = Object.assign({}, root.hangingSpans)
-                next[modelData.name] = contactSpan
+                if (span > 0) next[modelData.name] = span
+                else delete next[modelData.name]
                 root.hangingSpans = next
             }
+            onContactSpanChanged: publishSpan(contactSpan)
+            // an output that goes away mid-notification takes its span with
+            // it; a replacement popup on the same name starts from its own.
+            Component.onCompleted: publishSpan(contactSpan)
+            Component.onDestruction: publishSpan(0)
         }
     }
 

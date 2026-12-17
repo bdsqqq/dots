@@ -138,10 +138,11 @@ Item {
     }
 
     Timer {
-        interval: root.notification.expireTimeout > 0 ? root.notification.expireTimeout : 5000
+        interval: root.notification && root.notification.expireTimeout > 0 ? root.notification.expireTimeout : 5000
         running: true
         onTriggered: {
-            root.notification.expire()
+            // closed elsewhere already: the wrapper removes itself on closed.
+            if (root.notification) root.notification.expire()
             root.expired()
         }
     }
