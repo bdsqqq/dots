@@ -14,7 +14,8 @@ PanelWindow {
     property bool hyprlandAvailable: typeof Hyprland !== "undefined"
     property bool isHyprland: hyprlandAvailable && Hyprland.workspaces.count > 0
     property var niriState: null
-    property bool isFullscreen: niriState ? niriState.isFullscreen : false
+    // a fullscreen window on this bar's output, not just the focused one.
+    property bool isFullscreen: niriState ? niriState.fullscreenOn(screen) : false
     property bool controlCenterOpen: false
     property bool barVisible: false
     // a panel hanging from the bar's bottom right (the notification stack):
@@ -41,10 +42,6 @@ PanelWindow {
     WlrLayershell.namespace: "quickshell-bar"
 
     exclusiveZone: barVisible && !isFullscreen ? barHeight : 0
-
-    Component.onCompleted: {
-        if (niriState) niriState.setScreenSize(screen.width, screen.height)
-    }
 
     // liquid glass over the live output (niri hides the bar from capture),
     // so windows passing under it show through. the wallpaper stands in when

@@ -1049,6 +1049,93 @@ function parseKdl(src) {
   return nodes();
 }
 
+const regexMeta = ".+*?()|[]{}^$\\-";
+const regexClassEscapes = "dws";
+
+/**
+ * is this regex in the subset where niri's rust `regex` and JS agree on ASCII
+ * input (layer namespaces are ASCII)? literals, `^ $ . | () [ ]`, `? * +`
+ * and `{m}`/`{m,}`/`{m,n}` (each optionally lazy), and the escapes `\d \w \s`
+ * plus escaped metacharacters. anything else (`(?i)`, `\z`, `\A`, `\b`,
+ * `\p{…}`, nested or set-operation classes, possessive quantifiers, non-ASCII)
+ * reads differently in one of them, so a rule using it can't be decided here.
+ */
+function portableRegex(src) {
+  let i = 0;
+  let depth = 0;
+  // can a quantifier follow here: after an atom, not after ^, |, ( or another quantifier.
+  let atom = false;
+  const n = src.length;
+  const escape = () => {
+    const e = src[i + 1];
+    if (e === undefined) return false;
+    if (!regexClassEscapes.includes(e) && !regexMeta.includes(e)) return false;
+    i += 2;
+    return true;
+  };
+  while (i < n) {
+    const c = src[i];
+    if (c.charCodeAt(0) > 0x7e || c.charCodeAt(0) < 0x20) return false;
+    if (c === "\\") {
+      if (!escape()) return false;
+      atom = true;
+    } else if (c === "(") {
+      if (src[i + 1] === "?") return false;
+      depth++;
+      i++;
+      atom = false;
+    } else if (c === ")") {
+      if (depth === 0) return false;
+      depth--;
+      i++;
+      atom = true;
+    } else if (c === "|" || c === "^") {
+      i++;
+      atom = false;
+    } else if (c === "$" || c === ".") {
+      i++;
+      atom = c === ".";
+    } else if (c === "?" || c === "*" || c === "+" || c === "{") {
+      if (!atom) return false;
+      if (c === "{") {
+        const m = /^\{\d+(,\d*)?\}/.exec(src.slice(i));
+        if (!m) return false;
+        i += m[0].length;
+      } else i++;
+      if (src[i] === "?") i++;
+      atom = false;
+    } else if (c === "[") {
+      i++;
+      if (src[i] === "^") i++;
+      if (src[i] === "]") return false;
+      while (i < n && src[i] !== "]") {
+        const d = src[i];
+        if (d.charCodeAt(0) > 0x7e || d.charCodeAt(0) < 0x20) return false;
+        // nested classes and rust's set operations (`&&`, `--`, `~~`).
+        if (d === "[" || ((d === "&" || d === "-" || d === "~") && src[i + 1] === d)) return false;
+        if (d === "\\") {
+          if (!escape()) return false;
+          // `\d-z`: a range from a class, an error in one, literal in the other.
+          if (src[i] === "-" && src[i + 1] !== "]") return false;
+          continue;
+        }
+        // `a-\d`, likewise.
+        if (d === "-" && src[i + 1] === "\\") return false;
+        i++;
+      }
+      if (i >= n) return false;
+      i++;
+      atom = true;
+    } else if (c === "]" || c === "}") {
+      return false;
+    } else {
+      i++;
+      atom = true;
+    }
+  }
+  return depth === 0;
+}
+
 /** does a `match`/`exclude` node select this namespace: yes, no, or only sometimes. */
 function matcher(m, namespace) {
   let state = "yes";
@@ -1058,6 +1145,10 @@ function matcher(m, namespace) {
       continue;
     }
     let re;
+    if (!portableRegex(m.props[key])) {
+      state = "maybe";
+      continue;
+    }
     try {
       re = new RegExp(m.props[key]);
     } catch (e) {
@@ -1098,6 +1189,105 @@ function hidesFromCapture(config, namespaces) {
     if (!hidden) return { ok: false, why: `no active hide rule for ${ns}` };
   }
   return { ok: true, why: `hide rule covers ${namespaces.length} glass namespaces` };
+}
+
+/**
+ * a config ConfigLoaded can't be pinned to: niri's `load-config-file --path`
+ * loads (and from then on watches) another file without changing its argv,
+ * and its IPC doesn't say which file or report layer rules. the probe stamps
+ * the file it reads (device:inode size mtime); a reload that leaves that
+ * stamp unchanged loaded something else (or nothing new), so the glass stays
+ * frozen (`foreign`) until a probe reads a changed stamp, or the shell
+ * restarts. the replay niri sends on (re)connect is not a reload and doesn't
+ * clear the latch. a `--path` load while the event stream was down goes
+ * unnoticed: the replay can't say which file was loaded.
+ */
+
+function glassVerdict(s, probe) {
+  if (probe.stamp === null) return { stamp: s.stamp, foreign: s.foreign, live: false, why: probe.why };
+  let foreign = s.foreign;
+  // only a reload re-points niri at a file; a replay just repeats the last one.
+  if (probe.trigger === "reload" && s.stamp !== null) foreign = probe.stamp === s.stamp;
+  if (!s.streamUp) return { stamp: probe.stamp, foreign, live: false, why: "niri event stream down" };
+  if (foreign) return { stamp: probe.stamp, foreign, live: false, why: "niri reloaded a config other than the unchanged one probed" };
+  return { stamp: probe.stamp, foreign, live: probe.ok, why: probe.why };
+}
+
+/** coalesces triggers for one rerun: a reload outranks a replay outranks start. */
+function strongerTrigger(a, b) {
+  const rank = { start: 0, replay: 1, reload: 2 };
+  return a !== null && rank[a] >= rank[b] ? a : b;
+}
+
+/** event-stream reconnect delay after `prev` ms (0: first try): 0.5s doubling to 30s. */
+function reconnectDelay(prev) {
+  return prev <= 0 ? 500 : Math.min(prev * 2, 30000);
+}
+
+/**
+ * per-output fullscreen from niri's event stream. niri's IPC has no
+ * fullscreen flag, so a window counts when it is the active window of the
+ * active workspace on an output and its tile covers that output's current
+ * logical size (fullscreen tiles drop gaps and borders).
+ */
+
+function emptyNiriModel() {
+  return { workspaces: {}, windows: {} };
+}
+
+/** applies one event-stream message; true if it can change what covers an output. */
+function applyNiriEvent(m, ev) {
+  if (ev["WorkspacesChanged"]) {
+    m.workspaces = {};
+    for (const ws of ev["WorkspacesChanged"].workspaces) m.workspaces[ws.id] = ws;
+  } else if (ev["WorkspaceActivated"]) {
+    const { id } = ev["WorkspaceActivated"];
+    const ws = m.workspaces[id];
+    if (!ws) return false;
+    for (const k of Object.keys(m.workspaces)) {
+      const o = m.workspaces[k];
+      if (o.output === ws.output) o.is_active = false;
+    }
+    ws.is_active = true;
+  } else if (ev["WorkspaceActiveWindowChanged"]) {
+    const { workspace_id, active_window_id } = ev["WorkspaceActiveWindowChanged"];
+    const ws = m.workspaces[workspace_id];
+    if (!ws) return false;
+    ws.active_window_id = active_window_id;
+  } else if (ev["WindowsChanged"]) {
+    m.windows = {};
+    for (const w of ev["WindowsChanged"].windows) m.windows[w.id] = w;
+  } else if (ev["WindowOpenedOrChanged"]) {
+    const w = ev["WindowOpenedOrChanged"].window;
+    m.windows[w.id] = w;
+  } else if (ev["WindowClosed"]) {
+    delete m.windows[ev["WindowClosed"].id];
+  } else if (ev["WindowLayoutsChanged"]) {
+    for (const [id, layout] of ev["WindowLayoutsChanged"].changes) {
+      const w = m.windows[id];
+      if (w) w.layout = layout;
+    }
+  } else return false;
+  return true;
+}
+
+/** output name -> tile size of the active window on its active workspace. */
+function activeTiles(m) {
+  const out = {};
+  for (const k of Object.keys(m.workspaces)) {
+    const ws = m.workspaces[k];
+    if (!ws.is_active || !ws.output || ws.active_window_id === null || ws.active_window_id === undefined) continue;
+    const w = m.windows[ws.active_window_id];
+    const tile = w && w.layout ? w.layout.tile_size : undefined;
+    if (tile) out[ws.output] = tile;
+  }
+  return out;
+}
+
+/** does a tile cover an output of this logical size (2px tolerance for rounding)? */
+function coversOutput(tile, width, height) {
+  if (!tile || !(width > 0) || !(height > 0)) return false;
+  return tile[0] >= width - 2 && tile[1] >= height - 2;
 }
 
 /** the layer namespaces that draw glass; keep in step with each window's WlrLayershell.namespace. */

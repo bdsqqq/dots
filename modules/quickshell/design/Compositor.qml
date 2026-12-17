@@ -24,10 +24,23 @@ pragma Singleton
 //    namespaces and later overriding rules don't count, an `include` fails.
 //
 // niri recomputes layer rules on every reload, so the probe reruns on each
-// ConfigLoaded from niri's event stream (also sent once on connect): removing
-// the rule turns `liveCapture` off while glass is mapped, which stops its
-// capture requests. anything else (no niri, probe error, a timeout) is frozen:
-// one frame per showing.
+// ConfigLoaded from niri's event stream (also replayed once on connect):
+// removing the rule turns `liveCapture` off while glass is mapped, which stops
+// its capture requests. what ConfigLoaded can't tell apart (niri.ts
+// glassVerdict):
+//
+// - `niri msg action load-config-file --path <other>` loads and from then on
+//   watches another file without changing argv. the probe stamps the file it
+//   reads; a reload that leaves the stamp unchanged loaded something else, so
+//   the glass freezes until a reload comes with a changed stamp (niri watching
+//   the main config again and it changing) or the shell restarts.
+// - niri drops slow event-stream readers: while the stream is down nothing
+//   tells us about reloads, so the glass freezes, reconnects with backoff
+//   (0.5s doubling to 30s, no timer while connected) and reprobes on the
+//   replay before going live.
+//
+// anything else (no niri, probe error, a timeout) is frozen too: one frame per
+// showing.
 //
 // @readonly probed - a first answer is in (or timed out)
 // @readonly liveCapture - Tokens.liveBackdrop and the compositor hides glass
@@ -50,36 +63,49 @@ Item {
     property string reason: "probing"
     readonly property bool liveCapture: probed && supported && Tokens.liveBackdrop
 
-    function settle(ok: bool, why: string): void {
+    // niri.ts GlassState, minus streamUp (events.connected).
+    property var stamp: null
+    property bool foreign: false
+
+    function settle(stampNow: var, ok: bool, why: string): void {
         probeTimer.stop()
-        const changed = !probed || ok !== supported
-        supported = ok
-        reason = why
+        const v = Logic.glassVerdict({ streamUp: events.connected, stamp: root.stamp, foreign: root.foreign },
+                                     { trigger: inflight ?? "start", stamp: stampNow, ok: ok, why: why })
+        inflight = null
+        stamp = v.stamp
+        foreign = v.foreign
+        const changed = !probed || v.live !== supported
+        supported = v.live
+        reason = v.why
         probed = true
-        if (changed) console.info("glass: " + (liveCapture ? "live" : "frozen") + " backdrop (" + why + ")")
-        if (rerun) {
-            rerun = false
-            reprobe()
+        if (changed) console.info("glass: " + (liveCapture ? "live" : "frozen") + " backdrop (" + v.why + ")")
+        if (pending !== null) {
+            const t = pending
+            pending = null
+            reprobe(t)
         }
     }
 
-    // a reload while a probe runs reprobes once that one settles.
-    property bool rerun: false
-    function reprobe(): void {
+    // the trigger of the probe in flight; a ConfigLoaded during it reprobes
+    // once that one settles, keeping the strongest trigger.
+    property var inflight: null
+    property var pending: null
+    function reprobe(trigger: string): void {
         if (probe.running) {
-            rerun = true
+            pending = Logic.strongerTrigger(pending, trigger)
             return
         }
+        inflight = trigger
         probe.running = true
         probeTimer.restart()
     }
 
-    Component.onCompleted: reprobe()
+    Component.onCompleted: reprobe("start")
 
     Process {
         id: probe
-        // prints "ok <what>" then the config, or "frozen <why>"; pure bash
-        // apart from niri itself.
+        // prints "ok <stamp>|<what>" then the config, or "frozen <why>"; pure
+        // bash apart from niri and stat.
         command: ["bash", "-c", `
             sock=$NIRI_SOCKET
             [[ -n $sock ]] || { echo "frozen no NIRI_SOCKET"; exit; }
@@ -99,49 +125,79 @@ Item {
             fi
             [[ -n $cfg ]] || cfg=\${XDG_CONFIG_HOME:-$HOME/.config}/niri/config.kdl
             [[ -r $cfg ]] || { echo "frozen unreadable $cfg"; exit; }
+            stamp=$(stat -L -c '%d:%i %s %.9Y' -- "$cfg") || { echo "frozen can't stat $cfg"; exit; }
             /proc/$pid/exe validate -c "$cfg" >/dev/null 2>&1 || { echo "frozen niri $pid rejects $cfg"; exit; }
-            echo "ok niri $pid ($cfg)"
+            echo "ok $stamp|niri $pid ($cfg)"
             cat -- "$cfg"
         `]
         stdout: StdioCollector {
             onStreamFinished: {
                 const nl = text.indexOf("\n")
                 const head = (nl < 0 ? text : text.slice(0, nl)).trim()
-                if (!head.startsWith("ok ")) {
-                    root.settle(false, head.replace(/^frozen ?/, "") || "probe printed nothing")
+                const bar = head.indexOf("|")
+                if (!head.startsWith("ok ") || bar < 0) {
+                    root.settle(null, false, head.replace(/^frozen ?/, "") || "probe printed nothing")
                     return
                 }
                 const check = Logic.hidesFromCapture(text.slice(nl + 1), Logic.glassNamespaces)
-                root.settle(check.ok, head.slice(3) + ": " + check.why)
+                root.settle(head.slice(3, bar), check.ok, head.slice(bar + 1) + ": " + check.why)
             }
         }
         onExited: (code, status) => {
-            if (code !== 0) root.settle(false, "probe exited " + code)
+            if (code !== 0) root.settle(null, false, "probe exited " + code)
         }
     }
 
     Timer {
         id: probeTimer
         interval: root.probeTimeoutMs
-        onTriggered: root.settle(false, "probe timed out")
+        onTriggered: root.settle(null, false, "probe timed out")
     }
 
     // niri replays ConfigLoaded on connect and sends it on every reload.
+    property bool replayed: false
+    property int retryMs: 0
     Socket {
         id: events
         path: Quickshell.env("NIRI_SOCKET") ?? ""
         connected: path.length > 0
         onConnectedChanged: {
-            if (!connected) return
+            if (!connected) {
+                // quickshell's Socket doesn't reconnect on its own.
+                root.supported = false
+                root.reason = "niri event stream down"
+                console.info("glass: frozen backdrop (niri event stream down)")
+                root.retry()
+                return
+            }
+            reconnect.stop()
+            root.retryMs = 0
+            root.replayed = false
             write(JSON.stringify("EventStream") + "\n")
             flush()
         }
+        // a failed connect attempt emits no connectedChanged.
+        onError: if (!connected) root.retry()
         parser: SplitParser {
             onRead: line => {
                 if (line.indexOf("\"ConfigLoaded\"") < 0) return
-                console.info("glass: niri config loaded, reprobing")
-                root.reprobe()
+                const trigger = root.replayed ? "reload" : "replay"
+                root.replayed = true
+                console.info("glass: niri config " + (trigger === "reload" ? "reloaded" : "replayed") + ", reprobing")
+                root.reprobe(trigger)
             }
         }
+    }
+
+    function retry(): void {
+        if (events.path.length === 0 || reconnect.running) return
+        retryMs = Logic.reconnectDelay(retryMs)
+        reconnect.interval = retryMs
+        reconnect.start()
+    }
+
+    Timer {
+        id: reconnect
+        onTriggered: events.connected = true
     }
 }
