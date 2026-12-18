@@ -1774,3 +1774,12 @@ function holdStable(
   for (const k of b.order) displaced[k] = changed(k) && a.m[k] !== undefined && place(b.order, k) !== place(a.order, k);
   return before.map((r, i) => r.id in shownAfter && !displaced[r.key] && shownBefore[i] && shownAfter[r.id]);
 }
+
+/**
+ * two bands in one pass (./shaders/edgeblur.frag): the right band and the
+ * bar's top band; the larger radius and the larger darkening win, so where
+ * the center covers the bar it redraws the bar's own blur, no double tint.
+ */
+function edgeMix(a, b) {
+  return { strength: Math.max(a.strength, b.strength), radius: Math.max(a.radius, b.radius), veil: Math.max(a.veil, b.veil) };
+}

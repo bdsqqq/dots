@@ -42,6 +42,8 @@ PanelWindow {
     property bool isOpen: false
     required property QtObject history
     property real topInset: 0
+    // the bar shows above this output (its blur is redrawn under the column).
+    readonly property bool barShown: topInset > 0
 
     signal closeRequested()
     // the exit has played and the window left: the shell settles after this.
@@ -228,8 +230,12 @@ PanelWindow {
             readonly property real blurMax: Logic.edgeBlurMax
             readonly property real veilMax: Logic.edgeVeilMax
             readonly property real texelScale: snapshot.pixelRatio
-            // the right bezel (edgeblur.frag; the bar uses the top, 1).
-            readonly property real edge: 0
+            // the bar's top band too while it shows (Bar.qml): the center
+            // covers the bar's strip, which niri hides from its capture, so it
+            // redraws the bar's blur there instead of the raw window.
+            readonly property real topBand: center.barShown ? Logic.barBand(Design.Theme.t.barHeight) : 0
+            readonly property real topBlurMax: Logic.barBlurMax
+            readonly property real topVeilMax: Logic.barVeilMax
             readonly property Item source: texture
             fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
         }

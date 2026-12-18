@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
+import { edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
 
@@ -57,6 +57,19 @@ test("the bar: darkest at the top bezel, readable mid-bar, gone a little below i
     const d = edgeAt(y - 1, band, 1, barBlurMax, barVeilMax).strength - edgeAt(y, band, 1, barBlurMax, barVeilMax).strength;
     assert.ok(d >= 0 && d < 2 / band, "row " + y);
   }
+});
+
+test("the center over the bar: the larger band wins, never a double tint", () => {
+  const band = barBand(32);
+  for (let y = 0; y <= band; y += 4) {
+    const top = edgeAt(y, band, 1, barBlurMax, barVeilMax);
+    const right = edgeAt(100, 500, 1);
+    const m = edgeMix(right, top);
+    assert.equal(m.veil, Math.max(top.veil, right.veil));
+    assert.ok(m.veil <= Math.max(barVeilMax, edgeVeilMax));
+  }
+  // below the bar's band the center is unchanged.
+  assert.deepEqual(edgeMix(edgeAt(100, 500, 1), edgeAt(band, band, 1, barBlurMax, barVeilMax)), edgeAt(100, 500, 1));
 });
 
 test("barBand never goes negative", () => {

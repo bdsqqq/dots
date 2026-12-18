@@ -64,7 +64,7 @@ PanelWindow {
     }
 
     // the notification center's progressive edge blur, turned to the top
-    // bezel (primitives/shaders/edgeblur.frag, edge 1; center.ts edgeAt):
+    // bezel (primitives/shaders/edgeblur.frag top band; center.ts edgeAt):
     // blurred and darkened most at the top edge, untouched `band` px down.
     // one pass over the backdrop; it redraws only when the capture does.
     // light ink reads on it (../docs/MATERIAL.md, bezel bleed).
@@ -76,12 +76,14 @@ PanelWindow {
         readonly property size size: Qt.size(width, height)
         readonly property point origin: Qt.point(0, 0)
         readonly property size backdropSize: Qt.size(wallpaper.width, wallpaper.height)
-        readonly property real band: bar.band
-        readonly property real progress: 1
-        readonly property real blurMax: Logic.barBlurMax
-        readonly property real veilMax: Logic.barVeilMax
+        readonly property real band: 0
+        readonly property real progress: 0
+        readonly property real blurMax: 0
+        readonly property real veilMax: 0
         readonly property real texelScale: wallpaper.pixelRatio
-        readonly property real edge: 1
+        readonly property real topBand: bar.band
+        readonly property real topBlurMax: Logic.barBlurMax
+        readonly property real topVeilMax: Logic.barVeilMax
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
     }
     // the black fallback (no capture or wallpaper yet): the veil alone.
