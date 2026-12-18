@@ -28,7 +28,7 @@ ShellRoot {
     property string launcherQuery: ""
     // the latest `controls detail <id>` request; a navigation, not a write.
     // ControlCenter shows it; superseded by the next request.
-    property var controlsDetail: ({ id: "", seq: 0 })
+    property var controlsDetail: ({ id: "", output: "", seq: 0 })
 
     function occupancy(): var {
         const anyVisible = list => {
@@ -48,6 +48,10 @@ ShellRoot {
         }
         surfaces = next
         if (next.settling) settleTimer.restart()
+        // a detail request not yet shown is cancelled with the panel it
+        // asked for: it never surfaces on a later open.
+        if (next.wanted !== "controls" && controlsDetail.id !== "")
+            controlsDetail = { id: "", output: "", seq: controlsDetail.seq + 1 }
     }
 
     function toggle(which: string): void {
@@ -245,7 +249,12 @@ ShellRoot {
         function detail(id: string): string {
             if (!verticals.has(id)) return JSON.stringify({ error: "unknown" })
             root.request("controls", true)
-            root.controlsDetail = { id: id, seq: root.controlsDetail.seq + 1 }
+            // one output answers: niri's focused one (any, while unknown:
+            // the first screen). the others never take keyboard focus.
+            const names = Quickshell.screens.map(s => s.name)
+            const focus = root.niriState.focusedOutput
+            const output = names.indexOf(focus) >= 0 ? focus : (names[0] ?? "")
+            root.controlsDetail = { id: id, output: output, seq: root.controlsDetail.seq + 1 }
             return JSON.stringify({ shown: id })
         }
     }

@@ -11,6 +11,7 @@ import {
   applyNiriEvent,
   coversOutput,
   emptyNiriModel,
+  focusedOutput,
   glassNamespaces,
   glassVerdict,
   hidesFromCapture,
@@ -176,4 +177,20 @@ test("fullscreen is per output, against the output's current size", () => {
   assert.equal(activeTiles(m)["DP-1"], undefined);
   assert.equal(applyNiriEvent(m, { KeyboardLayoutSwitched: { idx: 0 } }), false);
   assert.equal(coversOutput(undefined, 1920, 1200), false);
+});
+
+test("focusedOutput follows niri's focused workspace (details S12)", () => {
+  const m = emptyNiriModel();
+  assert.equal(focusedOutput(m), "");
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [
+    { id: 1, output: "DP-1", is_active: true, is_focused: false },
+    { id: 2, output: "eDP-1", is_active: true, is_focused: true },
+    { id: 3, output: "eDP-1", is_active: false, is_focused: false },
+  ] } });
+  assert.equal(focusedOutput(m), "eDP-1");
+  applyNiriEvent(m, { WorkspaceActivated: { id: 1, focused: true } });
+  assert.equal(focusedOutput(m), "DP-1");
+  // activating without focus (another output's switch) keeps focus where it is.
+  applyNiriEvent(m, { WorkspaceActivated: { id: 3, focused: false } });
+  assert.equal(focusedOutput(m), "DP-1");
 });

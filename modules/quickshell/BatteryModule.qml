@@ -2,6 +2,7 @@ import Quickshell
 import Quickshell.Io
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 
 import "controls" as Controls
 import "design" as Design
@@ -24,6 +25,18 @@ Item {
     property string currentPowerProfile: "custom"
     // input: ControlCenter's expansion shows this pill's modes.
     property bool expanded: false
+    // driver: false (a control center with supplied providers) reads no
+    // sysfs, runs no profile process or poll.
+    // supplied: the battery vertical's state (verticals/battery.ts), shared
+    // by every screen. while it's ready the pill renders it, not this
+    // module's own reads: only the first attached module is written to and
+    // refreshed (verticals/Registry.qml), so another screen's own fields
+    // would lag a mode change. the fields above stay the provider's readback.
+    property bool driver: true
+    property var supplied: null
+    readonly property int shownPercent: supplied ? supplied.percent : batteryPercent
+    readonly property string shownStatus: supplied ? supplied.status : batteryStatus
+    readonly property string shownProfile: supplied ? (supplied.profile ?? "custom") : currentPowerProfile
     signal toggled(bool next)
 
     // the modes the expansion lists, and the setter it calls.
@@ -33,67 +46,77 @@ Item {
         { id: "performance", symbol: "bolt.fill" }
     ]
     function setProfile(id) {
-        if (currentPowerProfile === id) return
+        if (!driver || currentPowerProfile === id) return
         powerProfileSetter.targetProfile = id
         powerProfileSetter.running = true
     }
 
     implicitHeight: modes.implicitHeight
 
-    Process {
-        id: batteryReader
-        command: ["cat", "/sys/class/power_supply/BAT0/capacity", "/sys/class/power_supply/BAT0/status", "/sys/class/power_supply/BAT0/power_now"]
+    // reads run only while the control center is mapped: nothing shows the
+    // battery anywhere else, and sysfs power_supply files don't notify
+    // (upower isn't running here). FileView reads in-process, no children.
+    // reload() is asynchronous once a file has loaded, so values are adopted
+    // in onLoaded, never right after reload(). on open the read is waited for
+    // (waitForJob emits loaded synchronously), so the first frame shows this
+    // read, not the sample from the last time the panel was open.
+    readonly property bool shown: Window.window !== null && Window.window.visible
+    onShownChanged: if (shown && driver) { readBattery(true); powerProfileReader.running = true }
 
-        property string buffer: ""
+    FileView { id: capacityFile; path: !batteryModule.driver ? "" : "/sys/class/power_supply/BAT0/capacity"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
+    FileView { id: statusFile; path: !batteryModule.driver ? "" : "/sys/class/power_supply/BAT0/status"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
+    FileView { id: powerFile; path: !batteryModule.driver ? "" : "/sys/class/power_supply/BAT0/power_now"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
 
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(data) {
-                batteryReader.buffer += data;
-            }
+    // files still loading since the last readBattery(): the three values are
+    // adopted together, once all of them landed.
+    property int loading: 0
+    function readBattery(wait) {
+        if (!driver) return;
+        loading = 3;
+        const files = [capacityFile, statusFile, powerFile];
+        for (let i = 0; i < files.length; i++) {
+            files[i].reload();
+            if (wait) files[i].waitForJob();
         }
+    }
+    // assignments are skipped when a value holds, so an unchanged poll
+    // touches no binding and draws no frame.
+    function adopt() {
+        if (loading > 0 && --loading > 0) return;
+        const percent = parseInt(capacityFile.text()) || 0;
+        const status = (statusFile.text() || "unknown").trim().toLowerCase();
+        const draw = Math.round((parseInt(powerFile.text()) || 0) / 100000) / 10;
+        if (percent !== batteryPercent) batteryPercent = percent;
+        if (status !== batteryStatus) batteryStatus = status;
+        if (draw !== powerDraw) powerDraw = draw;
+        if (Quickshell.env("QS_TEST_LOG")) console.log("battery adopt", percent, status, draw, Date.now());
+    }
 
-        onExited: function(code, status) {
-            if (code === 0) {
-                let lines = batteryReader.buffer.trim().split("\n");
-                if (lines.length >= 2) {
-                    batteryPercent = parseInt(lines[0]) || 0;
-                    batteryStatus = lines[1].toLowerCase();
-                    if (lines.length >= 3) {
-                        let powerMicrowatts = parseInt(lines[2]) || 0;
-                        powerDraw = powerMicrowatts / 1000000.0;
-                    }
-                }
-            }
-            batteryReader.buffer = "";
-        }
+    Timer {
+        interval: 5000
+        running: batteryModule.shown && batteryModule.driver
+        repeat: true
+        onTriggered: batteryModule.readBattery()
     }
 
     Process {
         id: powerProfileReader
         command: ["bash", "-c", "set -e; cat /sys/firmware/acpi/platform_profile; cat /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference | sort -u; cat /sys/devices/system/cpu/cpufreq/boost /sys/devices/system/cpu/cpufreq/policy*/boost | sort -u; cat /sys/class/drm/card*/device/power_dpm_force_performance_level"]
 
-        property string buffer: ""
-
-        stdout: SplitParser {
-            splitMarker: ""
-            onRead: function(data) {
-                powerProfileReader.buffer += data;
-            }
-        }
+        stdout: StdioCollector { id: profileOut }
 
         onExited: function(code, status) {
-            let lines = powerProfileReader.buffer.trim().split("\n");
-            currentPowerProfile = "custom";
+            const lines = profileOut.text.trim().split("\n");
+            let next = "custom";
             if (code === 0 && lines.length === 4 && lines[2] === "1" && lines[3] === "auto") {
                 if (lines[0] === "balanced" && lines[1] === "balance_power")
-                    currentPowerProfile = "balanced";
+                    next = "balanced";
                 else if (lines[0] === "performance" && lines[1] === "performance")
-                    currentPowerProfile = "performance";
+                    next = "performance";
                 else if (lines[0] === "low-power" && lines[1] === "power")
-                    currentPowerProfile = "power-saver";
+                    next = "power-saver";
             }
-            powerProfileReader.buffer = "";
+            if (next !== currentPowerProfile) currentPowerProfile = next;
         }
     }
 
@@ -103,17 +126,6 @@ Item {
         command: ["systemctl", "start", "legion-power-profile@" + targetProfile + ".service"]
 
         onExited: function(code, status) {
-            powerProfileReader.running = true;
-        }
-    }
-
-    Timer {
-        interval: 5000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: {
-            batteryReader.running = true;
             powerProfileReader.running = true;
         }
     }
@@ -162,9 +174,9 @@ Item {
             stacked: true
             // the whole pill is the trigger while closed.
             rowHeight: 88
-            symbol: batterySymbol(batteryPercent, batteryStatus)
-            title: batteryPercent + "%"
-            detail: profileLabel(currentPowerProfile) + (batteryStatus === "charging" ? " · charging" : "")
+            symbol: batterySymbol(shownPercent, shownStatus)
+            title: shownPercent + "%"
+            detail: profileLabel(shownProfile) + (shownStatus === "charging" ? " · charging" : "")
             // the modes open in ControlCenter's expansion layer, over the grid.
             expanded: batteryModule.expanded
             onToggled: function(next) { batteryModule.toggled(next) }

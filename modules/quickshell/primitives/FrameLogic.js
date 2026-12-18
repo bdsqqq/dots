@@ -539,6 +539,18 @@ function sliderCommits(axis, canceled) {
   return !canceled && axis !== "y";
 }
 
+/** a control's long press (CONTROLS.md "hold any vertical"): this long, stationary. */
+const holdMs = 450;
+
+/**
+ * whether a press still counts toward a hold after moving (dx, dy) px: it
+ * does until it passes the control's axis slop, where a drag (or the
+ * Flickable) takes over and the hold is cancelled for good.
+ */
+function holdSurvives(dx, dy, slop) {
+  return Math.hypot(dx, dy) < slop;
+}
+
 // --- surfaces.ts
 
 /**
@@ -1478,14 +1490,16 @@ function applyNiriEvent(m, ev) {
     m.workspaces = {};
     for (const ws of ev["WorkspacesChanged"].workspaces) m.workspaces[ws.id] = ws;
   } else if (ev["WorkspaceActivated"]) {
-    const { id } = ev["WorkspaceActivated"];
+    const { id, focused } = ev["WorkspaceActivated"];
     const ws = m.workspaces[id];
     if (!ws) return false;
     for (const k of Object.keys(m.workspaces)) {
       const o = m.workspaces[k];
       if (o.output === ws.output) o.is_active = false;
+      if (focused) o.is_focused = false;
     }
     ws.is_active = true;
+    if (focused) ws.is_focused = true;
   } else if (ev["WorkspaceActiveWindowChanged"]) {
     const { workspace_id, active_window_id } = ev["WorkspaceActiveWindowChanged"];
     const ws = m.workspaces[workspace_id];
@@ -1519,6 +1533,15 @@ function activeTiles(m) {
     if (tile) out[ws.output] = tile;
   }
   return out;
+}
+
+/** the output holding niri's focused workspace, or "" before the stream says. */
+function focusedOutput(m) {
+  for (const k of Object.keys(m.workspaces)) {
+    const ws = m.workspaces[k];
+    if (ws.is_focused && ws.output) return ws.output;
+  }
+  return "";
 }
 
 /** does a tile cover an output of this logical size (2px tolerance for rounding)? */

@@ -11,10 +11,15 @@
 // @prop label - accessible name; not drawn (the status row says it)
 // @prop ink - the tile's Frame.ink
 // @signal toggled(next)
+// @prop holdEnabled - opt-in long press: 450ms stationary emits `held()`
+//   instead of toggling (the release is swallowed); moving past `holdSlop`
+//   cancels the hold and the press stays a tap. off by default.
+// @signal held()
 
 import QtQuick
 import "../design" as Design
 import "../symbols" as Symbols
+import "../primitives/FrameLogic.js" as Logic
 
 Item {
     id: root
@@ -31,6 +36,24 @@ Item {
     property bool pressed: false
 
     signal toggled(bool next)
+    signal held()
+
+    property bool holdEnabled: false
+    readonly property int holdSlop: 6
+    // the press's origin, and whether its hold fired (then no click).
+    property real pressX: 0
+    property real pressY: 0
+    property bool holdFired: false
+    // runs only during a press: nothing ticks at rest.
+    Timer {
+        id: holdTimer
+        interval: Logic.holdMs
+        onTriggered: {
+            root.holdFired = true
+            root.pressed = false
+            root.held()
+        }
+    }
 
     implicitWidth: 64
     implicitHeight: 64
@@ -82,9 +105,18 @@ Item {
         cursorShape: Qt.PointingHandCursor
         onEntered: root.hovered = true
         onExited: root.hovered = false
-        onPressed: root.pressed = true
-        onReleased: root.pressed = false
-        onCanceled: root.pressed = false
-        onClicked: root.toggled(!root.checked)
+        onPressed: function(mouse) {
+            root.pressed = true
+            root.holdFired = false
+            root.pressX = mouse.x
+            root.pressY = mouse.y
+            if (root.holdEnabled) holdTimer.restart()
+        }
+        onPositionChanged: function(mouse) {
+            if (holdTimer.running && !Logic.holdSurvives(mouse.x - root.pressX, mouse.y - root.pressY, root.holdSlop)) holdTimer.stop()
+        }
+        onReleased: { holdTimer.stop(); root.pressed = false }
+        onCanceled: { holdTimer.stop(); root.pressed = false }
+        onClicked: if (!root.holdFired) root.toggled(!root.checked)
     }
 }

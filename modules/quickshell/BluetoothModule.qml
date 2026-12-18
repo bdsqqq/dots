@@ -1,4 +1,5 @@
 import Quickshell
+import Quickshell.Bluetooth
 import Quickshell.Io
 import QtQuick
 
@@ -7,238 +8,176 @@ Item {
 
     // bluetooth state and actions, no paint: ControlCenter's connectivity
     // tile shows the radio, its status and the paired devices.
+    //
+    // event-driven: Quickshell.Bluetooth mirrors bluez over dbus, so nothing
+    // runs between changes (the old busctl poll spawned ~20 processes every
+    // 5s, open or not).
     readonly property alias devices: pairedDevicesModel
-    property alias bluetoothOn: bluez.powered
-    property alias togglePending: bluez.togglePending
-    property alias connectedDevice: bluez.connectedDevice
-    property alias connectedName: bluez.connectedName
-    property alias scanning: bluez.scanning
+    readonly property var adapter: Bluetooth.defaultAdapter
+    // the radio as bluez reports it. Quickshell's `enabled` setter caches the
+    // new value before the D-Bus write and only logs a refusal, so the power
+    // toggle goes through busctl (`powerScript`) and this holds the read-back
+    // value while that request runs.
+    readonly property bool bluetoothOn: adapter !== null && (powerRun !== null ? powerReadback : adapter.enabled)
+    readonly property bool togglePending: powerRun !== null && powerReadback !== powerTarget
+    property var powerRun: null
+    property bool powerTarget: false
+    property bool powerReadback: false
+    readonly property bool scanning: adapter !== null && adapter.discovering
     property bool expanded: false
+
+    // paired devices, newest bluez order; re-evaluates on add/remove and on
+    // each device's paired/name/connected change.
+    readonly property var paired: {
+        const out = [];
+        const all = Bluetooth.devices.values;
+        for (let i = 0; i < all.length; i++) {
+            const d = all[i];
+            if (d.paired) out.push(d);
+        }
+        return out;
+    }
+    readonly property var connected: {
+        for (let i = 0; i < paired.length; i++) {
+            if (paired[i].connected) return paired[i];
+        }
+        return null;
+    }
+    readonly property string connectedDevice: connected ? connected.address : ""
+    readonly property string connectedName: connected ? connected.name : ""
+
+    // the tile's Repeater reads model.mac / model.name; the ListModel only
+    // changes when the paired set or a name does.
+    // battery: 0..100, or -1 when the device doesn't report one (ListModel
+    // roles keep one type).
+    readonly property var pairedRows: paired.map(d => ({ mac: d.address, name: d.name, connected: d.connected, battery: d.batteryAvailable ? Math.round(d.battery * 100) : -1 }))
+    onPairedRowsChanged: syncRows()
+    Component.onCompleted: syncRows()
+
+    function syncRows() {
+        const rows = pairedRows;
+        let same = rows.length === pairedDevicesModel.count;
+        for (let i = 0; same && i < rows.length; i++) {
+            const r = pairedDevicesModel.get(i);
+            same = r.mac === rows[i].mac && r.name === rows[i].name && r.connected === rows[i].connected && r.battery === rows[i].battery;
+        }
+        if (same) return;
+        pairedDevicesModel.clear();
+        for (let j = 0; j < rows.length; j++) pairedDevicesModel.append(rows[j]);
+    }
 
     ListModel {
         id: pairedDevicesModel
     }
 
-
-    Item {
-        id: bluez
-
-        readonly property string service: "org.bluez"
-        readonly property string adapterPath: "/org/bluez/hci0"
-        readonly property string adapterInterface: "org.bluez.Adapter1"
-        property bool powered: false
-        property bool togglePending: false
-        property string connectedDevice: ""
-        property string connectedName: ""
-        property bool scanning: false
-        property int connectionCheckIndex: 0
-
-        function devicePath(mac) {
-            return adapterPath + "/dev_" + mac.replace(/:/g, "_");
+    function deviceFor(mac) {
+        for (let i = 0; i < paired.length; i++) {
+            if (paired[i].address === mac) return paired[i];
         }
-
-        function refresh() {
-            adapterPowered.running = true;
-            pairedDevices.running = true;
-        }
-
-        function togglePower() {
-            togglePending = true;
-            setPower.running = true;
-        }
-
-        function connect(mac) {
-            connectDevice.targetMac = mac;
-            connectDevice.running = true;
-        }
-
-        function disconnect(mac) {
-            disconnectDevice.targetMac = mac;
-            disconnectDevice.running = true;
-        }
-
-        function startScan() {
-            startDiscovery.running = true;
-        }
-
-        function stopScan() {
-            scanTimer.running = false;
-            stopDiscovery.running = true;
-        }
-
-        // a refresh collects the connected device here and publishes it once
-        // every check has answered, so the tile keeps the old name meanwhile.
-        property string checkedDevice: ""
-        property string checkedName: ""
-
-        function checkNextConnection() {
-            if (connectionCheckIndex < pairedDevicesModel.count) {
-                connectedState.targetMac = pairedDevicesModel.get(connectionCheckIndex).mac;
-                connectedState.running = true;
-            } else {
-                connectedDevice = checkedDevice;
-                connectedName = checkedName;
-            }
-        }
-
-        Process {
-            id: adapterPowered
-            command: ["busctl", "get-property", bluez.service, bluez.adapterPath, bluez.adapterInterface, "Powered"]
-
-            property string buffer: ""
-
-            stdout: SplitParser {
-                splitMarker: ""
-                onRead: function(data) {
-                    adapterPowered.buffer += data;
-                }
-            }
-
-            onExited: function(code, status) {
-                bluez.powered = code === 0 && adapterPowered.buffer.indexOf("true") !== -1;
-                adapterPowered.buffer = "";
-            }
-        }
-
-        Process {
-            id: pairedDevices
-            command: ["bash", "-lc", "for path in $(busctl tree org.bluez | sed -n 's/.*\\(\\/org\\/bluez\\/hci[0-9]\\/dev_[0-9A-Fa-f_]*\\).*/\\1/p' | sort -u); do paired=$(busctl get-property org.bluez \"$path\" org.bluez.Device1 Paired 2>/dev/null | awk '{print $2}'); [ \"$paired\" = true ] || continue; alias=$(busctl get-property org.bluez \"$path\" org.bluez.Device1 Alias 2>/dev/null | sed 's/^s \"//; s/\"$//'); mac=${path##*/dev_}; mac=${mac//_/:}; printf 'Device %s %s\\n' \"$mac\" \"$alias\"; done"]
-
-            property string buffer: ""
-
-            stdout: SplitParser {
-                splitMarker: ""
-                onRead: function(data) {
-                    pairedDevices.buffer += data;
-                }
-            }
-
-            onExited: function(code, status) {
-                if (code === 0) {
-                    let lines = pairedDevices.buffer.trim().split("\n");
-                    let devices = [];
-                    for (let i = 0; i < lines.length; i++) {
-                        let match = lines[i].trim().match(/^Device\s+([0-9A-Fa-f:]+)\s+(.+)$/);
-                        if (match) {
-                            devices.push({ mac: match[1], name: match[2] });
-                        }
-                    }
-
-                    pairedDevicesModel.clear();
-                    bluez.checkedDevice = "";
-                    bluez.checkedName = "";
-                    for (let j = 0; j < devices.length; j++) {
-                        pairedDevicesModel.append(devices[j]);
-                    }
-
-                    // with no devices this publishes "" right away.
-                    bluez.connectionCheckIndex = 0;
-                    bluez.checkNextConnection();
-                }
-                pairedDevices.buffer = "";
-            }
-        }
-
-        Process {
-            id: connectedState
-            property string targetMac: ""
-            command: ["bash", "-lc", "path=/org/bluez/hci0/dev_${0//:/_}; busctl get-property org.bluez \"$path\" org.bluez.Device1 Connected", targetMac]
-
-            property string buffer: ""
-
-            stdout: SplitParser {
-                splitMarker: ""
-                onRead: function(data) {
-                    connectedState.buffer += data;
-                }
-            }
-
-            onExited: function(code, status) {
-                if (code === 0 && connectedState.buffer.indexOf("true") !== -1) {
-                    bluez.checkedDevice = connectedState.targetMac;
-                    bluez.checkedName = pairedDevicesModel.get(bluez.connectionCheckIndex)?.name ?? "";
-                }
-                connectedState.buffer = "";
-                bluez.connectionCheckIndex++;
-                bluez.checkNextConnection();
-            }
-        }
-
-        Process {
-            id: setPower
-            command: ["busctl", "set-property", bluez.service, bluez.adapterPath, bluez.adapterInterface, "Powered", "b", bluez.powered ? "false" : "true"]
-            onExited: function(code, status) {
-                bluez.togglePending = false;
-                bluez.refresh();
-            }
-        }
-
-        Process {
-            id: connectDevice
-            property string targetMac: ""
-            command: ["bash", "-lc", "path=/org/bluez/hci0/dev_${0//:/_}; busctl call org.bluez \"$path\" org.bluez.Device1 Connect", targetMac]
-            onExited: function(code, status) {
-                bluez.refresh();
-            }
-        }
-
-        Process {
-            id: disconnectDevice
-            property string targetMac: ""
-            command: ["bash", "-lc", "path=/org/bluez/hci0/dev_${0//:/_}; busctl call org.bluez \"$path\" org.bluez.Device1 Disconnect", targetMac]
-            onExited: function(code, status) {
-                bluez.connectedDevice = "";
-                bluez.connectedName = "";
-                bluez.refresh();
-            }
-        }
-
-        Process {
-            id: startDiscovery
-            command: ["busctl", "call", bluez.service, bluez.adapterPath, bluez.adapterInterface, "StartDiscovery"]
-            onExited: function(code, status) {
-                if (code === 0) {
-                    bluez.scanning = true;
-                    scanTimer.running = true;
-                }
-            }
-        }
-
-        Process {
-            id: stopDiscovery
-            command: ["busctl", "call", bluez.service, bluez.adapterPath, bluez.adapterInterface, "StopDiscovery"]
-            onExited: function(code, status) {
-                bluez.scanning = false;
-                bluez.refresh();
-            }
-        }
-
-        Timer {
-            id: scanTimer
-            interval: 10000
-            repeat: false
-            onTriggered: bluez.stopScan()
-        }
+        return null;
     }
 
+    // ---- power: one busctl run per request. Set Powered, then Get until it
+    // matches or ~3s pass; each line is "<request> read|final|error <value>".
+    // a refusal or a never-confirmed write reads back the old state.
+    // $1 request id, $2 adapter object path, $3 true|false, $4 the value before.
+    readonly property string powerScript: [
+        "a=\"org.bluez $2 org.bluez.Adapter1 Powered\"",
+        "if ! out=$(busctl set-property $a b \"$3\" 2>&1); then v=$(busctl get-property $a | cut -d' ' -f2); echo \"$1 error ${v:-$4}\"; exit 0; fi",
+        "i=0; while :; do v=$(busctl get-property $a | cut -d' ' -f2) || { echo \"$1 error $4\"; exit 0; }",
+        "  [ \"$v\" = \"$3\" ] && { echo \"$1 final $v\"; exit 0; }",
+        "  i=$((i+1)); [ $i -ge 12 ] && { echo \"$1 final $v\"; exit 0; }",
+        "  echo \"$1 read $v\"; sleep 0.25; done"
+    ].join("\n")
+    property int powerRequests: 0
+    property Component powerRunner: Process {
+        id: run
+        property string request: ""
+        stdout: SplitParser {
+            onRead: function(line) { bluetoothModule.onPowerLine(run, line) }
+        }
+        onExited: bluetoothModule.endPower(run)
+    }
+    function onPowerLine(run, line) {
+        if (powerRun !== run) return;
+        const parts = line.trim().split(" ");
+        if (parts.length < 3 || parts[0] !== run.request) return;
+        const v = parts[2] === "true";
+        if (v !== powerReadback) powerReadback = v;
+        if (parts[1] === "error") console.warn("bluetooth: power write refused");
+        // a refusal, or a final read that never matched: the request failed.
+        if (parts[1] !== "read" && v !== powerTarget) powerRefused(run.request);
+        // a final line settles the request: hand back to the adapter's own
+        // value once it agrees (bluez's PropertiesChanged may trail the Get).
+        if (parts[1] !== "read") settleTimer.restart();
+    }
+    function endPower(run) {
+        if (powerRun !== run) { Qt.callLater(() => run.destroy()); return; }
+        if (!settleTimer.running) settleTimer.restart();
+    }
+    // after a request settles, the read-back value holds for a moment so a
+    // trailing PropertiesChanged can't flicker the switch; then the run goes.
     Timer {
-        interval: 5000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: bluez.refresh()
+        id: settleTimer
+        interval: 500
+        onTriggered: {
+            const run = bluetoothModule.powerRun;
+            bluetoothModule.powerRun = null;
+            if (run) { run.running = false; run.destroy(); }
+        }
+    }
+    // a busctl that never answers: the request settles on the last read-back.
+    Timer {
+        interval: 4000
+        running: bluetoothModule.powerRun !== null
+        onTriggered: settleTimer.restart()
+    }
+
+    // discovery stops itself after 10s, as before.
+    Timer {
+        id: scanTimer
+        interval: 10000
+        running: bluetoothModule.scanning
+        onTriggered: if (bluetoothModule.adapter) bluetoothModule.adapter.discovering = false
     }
 
     // ControlCenter draws the radio and its list in the connectivity tile.
     function togglePower() {
-        if (!togglePending) bluez.togglePower();
+        if (powerRun !== null || !adapter) return;
+        const next = !adapter.enabled;
+        powerTarget = next;
+        powerReadback = adapter.enabled;
+        const request = "bt" + (++powerRequests);
+        powerRun = powerRunner.createObject(bluetoothModule, {
+            request: request,
+            command: ["sh", "-c", powerScript, "bt-power", request, adapter.dbusPath, next ? "true" : "false", next ? "false" : "true"]
+        });
+        powerRun.running = true;
     }
 
     function toggleScan() {
-        scanning ? bluez.stopScan() : bluez.startScan();
+        if (adapter) adapter.discovering = !adapter.discovering;
+    }
+
+    // absolute writes, for verticals/BluetoothProvider.qml. setPower returns
+    // the power run's request id ("" when none started: no adapter, or a run
+    // in flight); powerRefused names it when bluez refuses or never matches.
+    signal powerRefused(string request)
+    function setPower(on) {
+        if (powerRun !== null || !adapter || adapter.enabled === on) return "";
+        togglePower();
+        return powerRun ? powerRun.request : "";
+    }
+    function setDeviceConnected(mac, on) {
+        const d = deviceFor(mac);
+        if (!d) return false;
+        if (d.connected !== on) on ? d.connect() : d.disconnect();
+        return true;
     }
 
     function toggleDevice(mac) {
-        connectedDevice === mac ? bluez.disconnect(mac) : bluez.connect(mac);
+        const d = deviceFor(mac);
+        if (!d) return;
+        d.connected ? d.disconnect() : d.connect();
     }
 }

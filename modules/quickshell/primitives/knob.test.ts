@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
-import { decay, dragAxis, pressSpring, releaseVelocity, sliderCommits, snapToTicks, springSettled, springStep, stretch, switchDecision, switchSpring, type Spring } from "./knob.ts";
+import { decay, dragAxis, holdMs, holdSurvives, pressSpring, releaseVelocity, sliderCommits, snapToTicks, springSettled, springStep, stretch, switchDecision, switchSpring, type Spring } from "./knob.ts";
 
 function run(target: number, omega: number, zeta: number, seconds: number, from: Spring = { x: 0, v: 0 }): { end: Spring; peak: number } {
   let s = from;
@@ -130,10 +130,20 @@ test("a slider commits on a tap or horizontal release; a cancel or vertical swip
   assert.equal(sliderCommits("none", true), false);
 });
 
+test("a hold survives until the press passes the axis slop (details S1)", () => {
+  assert.equal(holdMs, 450);
+  assert.equal(holdSurvives(0, 0, 6), true);
+  assert.equal(holdSurvives(4, 4, 6), true);
+  assert.equal(holdSurvives(6, 0, 6), false);
+  assert.equal(holdSurvives(0, -7, 6), false);
+});
+
 test("FrameLogic.js exposes the knob functions to qml", () => {
   const ctx: Record<string, unknown> = {};
-  vm.runInNewContext(renderLogic().replace(".pragma library", "") + "\nthis.out = { springStep, stretch, releaseVelocity, dragAxis, sliderCommits, switchDecision, snapToTicks, pressSpring, switchSpring, springSettled, decay };", ctx);
+  vm.runInNewContext(renderLogic().replace(".pragma library", "") + "\nthis.out = { springStep, stretch, releaseVelocity, dragAxis, sliderCommits, switchDecision, snapToTicks, pressSpring, switchSpring, springSettled, decay, holdMs, holdSurvives };", ctx);
   const out = ctx.out as Record<string, (...a: unknown[]) => unknown>;
   assert.equal(JSON.stringify(out.stretch!(0)), JSON.stringify({ x: 1, y: 1 }));
   assert.equal(out.switchDecision!(0.9, 0), true);
+  assert.equal(out.holdSurvives!(1, 1, 6), true);
+  assert.equal(out.holdMs, 450);
 });
