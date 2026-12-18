@@ -5,8 +5,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
+import { cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
 import type { ModelOp } from "./center.ts";
+import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
 
 test("the edge effect is strongest at the bezel and gone at the band's inner edge", () => {
   const bezel = edgeAt(0, 500, 1);
@@ -109,4 +110,57 @@ test("history rows change by ListModel ops, never a new model (review S3)", () =
     [[5, 1, 2, 3, 4], [7, 1, 5, 4, 8]],
   ];
   for (const [before, after] of cases) assert.deepEqual(apply(before, modelOps(before, after)), after);
+});
+
+// rows as the center shows them: history newest first, in centerOrder.
+function shown(history: { id: number; key: string }[]): { id: number; key: string }[] {
+  return centerOrder(history.map((e) => e.key)).map((i) => history[i]!);
+}
+// each row's y (88px a shown card, 0 a hidden group member), in list order.
+function layout(rows: { key: string }[]): { y: number; h: number }[] {
+  let y = 0;
+  return groupSlots(rows.map((r) => r.key), {}).map((s) => {
+    const r = { y, h: s.shown ? 80 : 0 };
+    y += s.shown ? 88 : 0;
+    return r;
+  });
+}
+
+test("round 2 S2: an arrival for the anchored app hands the hold to the next row that stays", () => {
+  // five apps, app 4 two notices deep; scrolled so app 4's front is the anchor.
+  const history = [
+    { id: 1, key: "a1" }, { id: 2, key: "a2" }, { id: 3, key: "a3" },
+    { id: 4, key: "a4" }, { id: 5, key: "a5" }, { id: 6, key: "a4" },
+  ];
+  const before = shown(history);
+  assert.deepEqual(before.map((r) => r.id), [1, 2, 3, 4, 6, 5]);
+  const rowsBefore = layout(before);
+  const contentY = 270; // 6px into app 4's front (y 264)
+  const after = shown([{ id: 7, key: "a4" }, ...history]);
+  const stable = holdStable(before, after, {});
+  assert.deepEqual(stable, [true, true, true, false, false, true], "app 4 moves to the top and collapses");
+  // the old rule (any row that stays) kept app 4; the new one hands off to app 5.
+  const a = scrollAnchor(rowsBefore, contentY, 0, (i) => !stable[i])!;
+  assert.equal(before[a.index]!.id, 5);
+  const rowsAfter = layout(after);
+  const y5Before = rowsBefore[5]!.y - contentY;
+  const newContentY = rowsAfter[after.findIndex((r) => r.id === 5)]!.y + a.offset;
+  assert.equal(rowsAfter[after.findIndex((r) => r.id === 5)]!.y - newContentY, y5Before, "app 5 keeps its place on screen");
+});
+
+test("holdStable agrees with stableAfterArrival for arrivals, and handles leaves", () => {
+  const cases: string[][] = [["a", "b", "c", "d"], ["a", "c", "c", "x"], ["c", "c", "x"], ["p", "a", "a", "c", "b"]];
+  for (const keys of cases) {
+    for (const key of ["c", "a", "z"]) {
+      const before = keys.map((k, i) => ({ id: i + 1, key: k }));
+      const after = shown([{ id: 99, key }, ...before]);
+      // stableAfterArrival assumes groups already contiguous, as centerOrder keeps them.
+      const contiguous = shown(before);
+      assert.deepEqual(holdStable(contiguous, after, {}), stableAfterArrival(contiguous.map((r) => r.key), {}, key), `${keys} + ${key}`);
+    }
+  }
+  // a dismissal: the leaver can't hold, the rest can; a group collapsing to one shows its last.
+  const before = [{ id: 1, key: "a" }, { id: 2, key: "b" }, { id: 3, key: "b" }, { id: 4, key: "c" }];
+  assert.deepEqual(holdStable(before, [before[0]!, before[2]!, before[3]!], {}), [true, false, false, true]);
+  assert.deepEqual(holdStable(before, [before[0]!, before[1]!, before[2]!], { b: true }), [true, true, true, false]);
 });

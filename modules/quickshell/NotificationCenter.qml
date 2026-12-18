@@ -24,6 +24,7 @@
 // @prop history - the shell's NotificationHistory
 // @prop topInset - px to keep clear at the top (the bar), 0 for none
 // @signal closeRequested - Escape, a tap outside, or a swipe back
+// @signal unmapped - the window left the screen (the shell's settle waits for it)
 
 import QtQuick
 import Quickshell
@@ -42,6 +43,8 @@ PanelWindow {
     property real topInset: 0
 
     signal closeRequested()
+    // the exit has played and the window left: the shell settles after this.
+    signal unmapped()
 
     readonly property int popupWidth: 320
     readonly property int sideGap: Design.Theme.t.space4
@@ -61,6 +64,8 @@ PanelWindow {
             dragDx = 0
             // each opening starts at the newest, like macOS.
             list.positionViewAtBeginning()
+            // positionViewAtBeginning lands at 0, not past the top margin.
+            list.contentY = list.start
             materialize()
         } else {
             motion.shown = false
@@ -89,6 +94,7 @@ PanelWindow {
     function unmap(): void {
         mapped = false
         expanded = Object.create(null)
+        center.unmapped()
     }
 
     anchors {
@@ -138,13 +144,21 @@ PanelWindow {
     ListModel { id: rowModel }
     onRowsChanged: syncModel()
     Component.onCompleted: syncModel()
+    // each row's group key as last synced (id → key), for hold(): an
+    // entry that left history still needs its key to judge the change.
+    property var syncedKeys: Object.create(null)
     function syncModel(): void {
         const before = []
         for (let i = 0; i < rowModel.count; i++) before.push(rowModel.get(i).eid)
         const after = rows.map(e => e.id)
         const ops = Logic.modelOps(before, after)
+        const next = rows.map(e => ({ id: e.id, key: e.key }))
+        const keys = Object.create(null)
+        for (const r of next) keys[r.id] = r.key
+        const prior = before.map(id => ({ id: id, key: syncedKeys[id] ?? "" }))
+        syncedKeys = keys
         if (ops.length === 0) return
-        list.hold(after)
+        list.hold(Logic.holdStable(prior, next, expanded))
         for (const o of ops) {
             if (o.op === "remove") rowModel.remove(o.at)
             else if (o.op === "insert") rowModel.insert(o.at, { eid: o.id })
@@ -356,13 +370,13 @@ PanelWindow {
                     anchoredAt = contentY
                 }
                 // before the model changes: re-take the anchor among the
-                // rows that stay (`ids`, the rows after).
-                function hold(ids): void {
+                // rows that hold still (`stable`, per row now: center.ts
+                // holdStable). a group pulled to the top or collapsing
+                // can't hold: the next row that stays does.
+                function hold(stable): void {
                     if (pinning || userMoving) return
-                    const stays = Object.create(null)
-                    for (const id of ids) stays[id] = true
                     const items = rowItems()
-                    const a = Logic.scrollAnchor(measured(items), contentY, start, i => !items[i] || !stays[items[i].eid] || items[i].height <= 0)
+                    const a = Logic.scrollAnchor(measured(items), contentY, start, i => !items[i] || !stable[i] || items[i].height <= 0)
                     anchorId = a ? items[a.index].eid : 0
                     anchorOffset = a ? a.offset : 0
                     anchoredAt = contentY

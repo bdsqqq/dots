@@ -1695,3 +1695,32 @@ function modelOps(before, after) {
   }
   return ops;
 }
+
+/**
+ * which rows (`before`, in list order) may hold the scroll through a change
+ * to `after`: rows that stay, shown before and after (a group that collapses
+ * hides all but its front), and that modelOps doesn't move (a group pulled to
+ * the top by an arrival). the center's stableAfterArrival (stack.ts), for any
+ * change, not only an arrival at the top.
+ */
+function holdStable(
+  before,
+  after,
+  expanded,
+) {
+  const shownBefore = groupSlots(before.map((r) => r.key), expanded).map((s) => s.shown);
+  const shownAfter = Object.create(null);
+  groupSlots(after.map((r) => r.key), expanded).forEach((s, i) => {
+    shownAfter[after[i] .id] = s.shown;
+  });
+  const ids = before.map((r) => r.id);
+  const moved = Object.create(null);
+  const cur = ids.filter((id) => id in shownAfter);
+  for (const o of modelOps(ids, after.map((r) => r.id))) {
+    if (o.op === "move") moved[cur[o.from] ] = true;
+    // replay on the survivors so `from` reads the right id.
+    if (o.op === "insert") cur.splice(o.at, 0, o.id);
+    else if (o.op === "move") cur.splice(o.to, 0, cur.splice(o.from, 1)[0]);
+  }
+  return before.map((r, i) => r.id in shownAfter && !moved[r.id] && shownBefore[i] && shownAfter[r.id]);
+}

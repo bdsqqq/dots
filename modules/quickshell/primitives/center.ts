@@ -11,6 +11,8 @@
  * the band's inner edge untouched. ./shaders/edgeblur.frag mirrors edgeAt.
  */
 
+import { groupSlots } from "./stack.ts";
+
 /** blur radius at the bezel, logical px. */
 export const edgeBlurMax = 28;
 /** darkening at the bezel: rgb × (1 − this). light ink reads on it. */
@@ -143,4 +145,33 @@ export function modelOps(before: readonly number[], after: readonly number[]): M
     }
   }
   return ops;
+}
+
+/**
+ * which rows (`before`, in list order) may hold the scroll through a change
+ * to `after`: rows that stay, shown before and after (a group that collapses
+ * hides all but its front), and that modelOps doesn't move (a group pulled to
+ * the top by an arrival). the center's stableAfterArrival (stack.ts), for any
+ * change, not only an arrival at the top.
+ */
+export function holdStable(
+  before: readonly { readonly id: number; readonly key: string }[],
+  after: readonly { readonly id: number; readonly key: string }[],
+  expanded: Readonly<Record<string, boolean>>,
+): boolean[] {
+  const shownBefore = groupSlots(before.map((r) => r.key), expanded).map((s) => s.shown);
+  const shownAfter: Record<string, boolean> = Object.create(null);
+  groupSlots(after.map((r) => r.key), expanded).forEach((s, i) => {
+    shownAfter[after[i]!.id] = s.shown;
+  });
+  const ids = before.map((r) => r.id);
+  const moved: Record<string, true> = Object.create(null);
+  const cur = ids.filter((id) => id in shownAfter);
+  for (const o of modelOps(ids, after.map((r) => r.id))) {
+    if (o.op === "move") moved[cur[o.from]!] = true;
+    // replay on the survivors so `from` reads the right id.
+    if (o.op === "insert") cur.splice(o.at, 0, o.id);
+    else if (o.op === "move") cur.splice(o.to, 0, cur.splice(o.from, 1)[0]!);
+  }
+  return before.map((r, i) => r.id in shownAfter && !moved[r.id] && shownBefore[i]! && shownAfter[r.id]!);
 }

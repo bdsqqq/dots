@@ -59,6 +59,12 @@ ShellRoot {
         request(which, surfaces.wanted !== which)
     }
 
+    function centerMapped(): bool {
+        const list = centerHosts.instances
+        for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) return true
+        return false
+    }
+
     // the control center's width on `screen`, for the left slot's fit.
     function controlsWidthOn(screen): real {
         const list = controlCenters.instances
@@ -83,6 +89,10 @@ ShellRoot {
         id: settleTimer
         interval: 200
         onTriggered: {
+            // the center plays its exit mapped (~450ms): wait for its
+            // unmapped(), which restarts this timer, or the next owner
+            // would capture the exit.
+            if (root.centerMapped()) return
             root.surfaces = Logic.settle(root.surfaces)
             if (root.osdPending) {
                 root.osdPending = false
@@ -228,6 +238,7 @@ ShellRoot {
     }
 
     Variants {
+        id: centerHosts
         model: Quickshell.screens
 
         NotificationCenter {
@@ -237,6 +248,7 @@ ShellRoot {
             history: notificationHistory
             topInset: root.barVisible ? Design.Theme.t.barHeight : 0
             onCloseRequested: root.request("center", false)
+            onUnmapped: if (root.surfaces.settling) settleTimer.restart()
         }
     }
 
