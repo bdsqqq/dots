@@ -43,7 +43,10 @@ void main() {
     float s = smoothUnit(1.0 - t) * clamp(progress, 0.0, 1.0);
     vec2 q = p + origin;
     if (s < 0.002) {
-        fragColor = texture(source, q / backdropSize) * qt_Opacity;
+        // an explicit level: implicit derivatives are undefined in this
+        // branch, and a 2×2 quad straddling the band's end read the top mip
+        // (the screen's average) as a one-row line.
+        fragColor = textureLod(source, q / backdropSize, 0.0) * qt_Opacity;
         return;
     }
     float r = blurMax * s;
