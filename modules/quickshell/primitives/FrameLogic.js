@@ -1620,12 +1620,55 @@ const historyLimit = 100;
 
 /**
  * a history entry's place after a record: the index of the entry it replaces
- * (same live notification, or same server id), or −1 for a new one.
+ * (the same live notification, or the same server id), or −1 for a new one.
+ * entries keep the live notification as `live` (null once detached).
  */
-function historyMatch(entries, source, id) {
+function historyMatch(entries, live, id) {
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
-    if (e.source === source || (id > 0 && e.id === id)) return i;
+    if ((live && e.live === live) || (id > 0 && e.id === id)) return i;
   }
   return -1;
+}
+
+/**
+ * the swipe's displacement after a DragHandler update: `translation` while
+ * `active`, else the last tracked value. qt zeroes the axes (and emits
+ * translationChanged) with `active` already false, before activeChanged, so
+ * the release must read what was tracked, never translation.
+ */
+function swipeTrack(active, translation, previous) {
+  return active ? Math.max(0, translation) : previous;
+}
+
+/**
+ * the ListModel ops (remove, then insert/move, applied in order) that turn
+ * the rows `before` into `after` (unique ids each), so the list keeps its
+ * delegates and its scroll: a dismissal is one remove, an arrival one insert,
+ * a replacement one move.
+ */
+function modelOps(before, after) {
+  const ops = [];
+  const keep = Object.create(null);
+  for (const id of after) keep[id] = true;
+  const cur = before.slice();
+  for (let i = cur.length - 1; i >= 0; i--) {
+    if (keep[cur[i] ]) continue;
+    ops.push({ op: "remove", at: i });
+    cur.splice(i, 1);
+  }
+  for (let i = 0; i < after.length; i++) {
+    const id = after[i];
+    if (cur[i] === id) continue;
+    const j = cur.indexOf(id, i + 1);
+    if (j < 0) {
+      ops.push({ op: "insert", at: i, id: id });
+      cur.splice(i, 0, id);
+    } else {
+      ops.push({ op: "move", from: j, to: i });
+      cur.splice(j, 1);
+      cur.splice(i, 0, id);
+    }
+  }
+  return ops;
 }

@@ -87,12 +87,60 @@ export const historyLimit = 100;
 
 /**
  * a history entry's place after a record: the index of the entry it replaces
- * (same live notification, or same server id), or −1 for a new one.
+ * (the same live notification, or the same server id), or −1 for a new one.
+ * entries keep the live notification as `live` (null once detached).
  */
-export function historyMatch(entries: readonly { readonly source: unknown; readonly id: number }[], source: unknown, id: number): number {
+export function historyMatch(entries: readonly { readonly live: unknown; readonly id: number }[], live: unknown, id: number): number {
   for (let i = 0; i < entries.length; i++) {
-    const e = entries[i] as { readonly source: unknown; readonly id: number };
-    if (e.source === source || (id > 0 && e.id === id)) return i;
+    const e = entries[i] as { readonly live: unknown; readonly id: number };
+    if ((live && e.live === live) || (id > 0 && e.id === id)) return i;
   }
   return -1;
+}
+
+/**
+ * the swipe's displacement after a DragHandler update: `translation` while
+ * `active`, else the last tracked value. qt zeroes the axes (and emits
+ * translationChanged) with `active` already false, before activeChanged, so
+ * the release must read what was tracked, never translation.
+ */
+export function swipeTrack(active: boolean, translation: number, previous: number): number {
+  return active ? Math.max(0, translation) : previous;
+}
+
+export type ModelOp =
+  | { readonly op: "remove"; readonly at: number }
+  | { readonly op: "insert"; readonly at: number; readonly id: number }
+  | { readonly op: "move"; readonly from: number; readonly to: number };
+
+/**
+ * the ListModel ops (remove, then insert/move, applied in order) that turn
+ * the rows `before` into `after` (unique ids each), so the list keeps its
+ * delegates and its scroll: a dismissal is one remove, an arrival one insert,
+ * a replacement one move.
+ */
+export function modelOps(before: readonly number[], after: readonly number[]): ModelOp[] {
+  const ops: ModelOp[] = [];
+  const keep: Record<string, true> = Object.create(null);
+  for (const id of after) keep[id] = true;
+  const cur = before.slice();
+  for (let i = cur.length - 1; i >= 0; i--) {
+    if (keep[cur[i] as number]) continue;
+    ops.push({ op: "remove", at: i });
+    cur.splice(i, 1);
+  }
+  for (let i = 0; i < after.length; i++) {
+    const id = after[i] as number;
+    if (cur[i] === id) continue;
+    const j = cur.indexOf(id, i + 1);
+    if (j < 0) {
+      ops.push({ op: "insert", at: i, id: id });
+      cur.splice(i, 0, id);
+    } else {
+      ops.push({ op: "move", from: j, to: i });
+      cur.splice(j, 1);
+      cur.splice(i, 0, id);
+    }
+  }
+  return ops;
 }

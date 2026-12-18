@@ -5,7 +5,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, slideOffset, swipeCloses } from "./center.ts";
+import { cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
+import type { ModelOp } from "./center.ts";
 
 test("the edge effect is strongest at the bezel and gone at the band's inner edge", () => {
   const bezel = edgeAt(0, 500, 1);
@@ -63,9 +64,49 @@ test("history groups stay contiguous at their newest member", () => {
 
 test("a replacement updates its history entry instead of adding one", () => {
   const live = {};
-  const entries = [{ source: {}, id: 3 }, { source: live, id: 7 }];
-  assert.equal(historyMatch(entries, live, 0), 1);
-  assert.equal(historyMatch(entries, {}, 3), 0);
+  const entries = [{ live: {}, id: -1 }, { live: live, id: -2 }, { live: null, id: 3 }];
+  assert.equal(historyMatch(entries, live, 0), 1, "an id-less replacement matches its live notification (review S4)");
+  assert.equal(historyMatch(entries, {}, 3), 2);
+  assert.equal(historyMatch(entries, null, 0), -1, "a detached entry never matches by its null live");
   assert.equal(historyMatch(entries, {}, 9), -1);
   assert.equal(historyMatch(entries, {}, 0), -1, "id 0 never matches");
+});
+
+test("a swipe's release reads the tracked drag, not qt's zeroed translation (review S1)", () => {
+  // qt's order on release: translationChanged(0) with active false, then activeChanged.
+  let dx = 0;
+  for (const t of [10, 80, 160]) dx = swipeTrack(true, t, dx);
+  dx = swipeTrack(false, 0, dx);
+  assert.equal(dx, 160);
+  assert.equal(swipeCloses(dx, 0, 352), true, "past a third closes");
+  assert.equal(swipeTrack(true, -40, dx), 0, "toward the centre clamps to 0");
+  let short = 0;
+  for (const t of [10, 60]) short = swipeTrack(true, t, short);
+  assert.equal(swipeCloses(swipeTrack(false, 0, short), 0, 352), false, "a short drag springs back");
+});
+
+function apply(before: number[], ops: ModelOp[]): number[] {
+  const cur = before.slice();
+  for (const o of ops) {
+    if (o.op === "remove") cur.splice(o.at, 1);
+    else if (o.op === "insert") cur.splice(o.at, 0, o.id);
+    else cur.splice(o.to, 0, cur.splice(o.from, 1)[0]!);
+  }
+  return cur;
+}
+
+test("history rows change by ListModel ops, never a new model (review S3)", () => {
+  assert.deepEqual(modelOps([1, 2, 3, 4], [1, 2, 4]), [{ op: "remove", at: 2 }], "a dismissal is one remove");
+  assert.deepEqual(modelOps([1, 2, 3], [9, 1, 2, 3]), [{ op: "insert", at: 0, id: 9 }], "an arrival is one insert");
+  assert.deepEqual(modelOps([1, 2, 3], [3, 1, 2]), [{ op: "move", from: 2, to: 0 }], "a replacement is one move");
+  assert.deepEqual(modelOps([1, 2, 3], [1, 2, 3]), []);
+  assert.deepEqual(modelOps([], []), []);
+  const cases: [number[], number[]][] = [
+    [[1, 2, 3, 4, 5], [6, 3, 1, 5]],
+    [[1, 2, 3], []],
+    [[], [4, 5]],
+    [[1, 2, 3, 4], [4, 3, 2, 1]],
+    [[5, 1, 2, 3, 4], [7, 1, 5, 4, 8]],
+  ];
+  for (const [before, after] of cases) assert.deepEqual(apply(before, modelOps(before, after)), after);
 });

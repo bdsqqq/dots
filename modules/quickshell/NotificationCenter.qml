@@ -64,8 +64,12 @@ PanelWindow {
             materialize()
         } else {
             motion.shown = false
-            // never revealed: nothing to play out.
-            if (!snapshot.revealed) motion.snap(0)
+            // never revealed: nothing to play out. snap(0) from rest at 0
+            // emits no hidden(), so unmap here (or the capture stays on).
+            if (!snapshot.revealed) {
+                motion.snap(0)
+                unmap()
+            }
         }
     }
     function materialize(): void {
@@ -79,12 +83,13 @@ PanelWindow {
     }
     Primitives.GlassMotion {
         id: motion
-        onHidden: {
-            center.mapped = false
-            center.expanded = Object.create(null)
-        }
+        onHidden: center.unmap()
     }
     readonly property real progress: motion.progress
+    function unmap(): void {
+        mapped = false
+        expanded = Object.create(null)
+    }
 
     anchors {
         top: true
@@ -120,6 +125,34 @@ PanelWindow {
         return order.map(i => entries[i])
     }
     readonly property var slots: Logic.groupSlots(rows.map(e => e.key), expanded)
+    // rows by id, for the delegates (an entry's detach updates in place).
+    readonly property var byId: {
+        const out = Object.create(null)
+        for (const e of rows) out[e.id] = e
+        return out
+    }
+
+    // the list's model: one { eid } per row, mutated in place (center.ts
+    // modelOps) so a dismissal or an arrival never resets the delegates or
+    // the scroll; the rows that stay hold their viewport place (list.hold).
+    ListModel { id: rowModel }
+    onRowsChanged: syncModel()
+    Component.onCompleted: syncModel()
+    function syncModel(): void {
+        const before = []
+        for (let i = 0; i < rowModel.count; i++) before.push(rowModel.get(i).eid)
+        const after = rows.map(e => e.id)
+        const ops = Logic.modelOps(before, after)
+        if (ops.length === 0) return
+        list.hold(after)
+        for (const o of ops) {
+            if (o.op === "remove") rowModel.remove(o.at)
+            else if (o.op === "insert") rowModel.insert(o.at, { eid: o.id })
+            else rowModel.move(o.from, o.to, 1)
+        }
+        list.forceLayout()
+        list.repin()
+    }
     readonly property int lastShown: {
         for (let i = slots.length - 1; i >= 0; i--) if (slots[i].shown) return i
         return -1
@@ -218,10 +251,16 @@ PanelWindow {
                 target: null
                 xAxis.enabled: true
                 yAxis.enabled: false
-                onTranslationChanged: center.dragDx = Math.max(0, translation.x)
+                // qt zeroes translation (and centroid) with active already
+                // false, before activeChanged: the release reads what was
+                // tracked (center.ts swipeTrack).
+                property real flick: 0
+                onTranslationChanged: center.dragDx = Logic.swipeTrack(active, translation.x, center.dragDx)
+                onCentroidChanged: if (active) flick = centroid.velocity.x
                 onActiveChanged: if (!active) {
-                    if (Logic.swipeCloses(translation.x, centroid.velocity.x, center.columnWidth)) center.closeRequested()
+                    if (Logic.swipeCloses(center.dragDx, flick, center.columnWidth)) center.closeRequested()
                     else center.dragDx = 0
+                    flick = 0
                 }
             }
 
@@ -267,7 +306,7 @@ PanelWindow {
                 width: center.popupWidth + inset
                 height: Math.min(contentHeight + topMargin, column.height - y - Design.Theme.t.space4)
                 topMargin: inset
-                model: center.rows
+                model: rowModel
                 spacing: 0
                 interactive: contentHeight + topMargin > height + 0.5
                 boundsBehavior: Flickable.StopAtBounds
@@ -284,10 +323,81 @@ PanelWindow {
                     return out.sort((a, b) => b.radius - a.radius).slice(0, 2)
                 }
 
+                // keep what's visible still while rows arrive and leave
+                // (stack.ts scrollAnchor, as NotificationPopups.qml): pin
+                // the first row that stays at its offset under contentY. at
+                // the top nothing is pinned, so arrivals show at the top. a
+                // finger or a flick owns contentY while it moves.
+                readonly property real start: originY - topMargin
+                readonly property real end: originY + contentHeight + bottomMargin - height
+                property int anchorId: 0
+                property real anchorOffset: 0
+                property bool pinning: false
+                // contentY when the anchor was last taken or applied. qt
+                // refills delegates inside contentY's setter, so a scroll's
+                // contentHeightChanged reaches repin before contentYChanged
+                // reaches capture: a contentY repin didn't set is a scroll.
+                property real anchoredAt: 0
+                readonly property bool userMoving: moving || dragging || flicking
+                function rowItems(): var {
+                    const out = []
+                    for (let i = 0; i < count; i++) out.push(itemAtIndex(i))
+                    return out
+                }
+                function measured(items): var {
+                    return items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
+                }
+                function capture(): void {
+                    if (pinning || !center.mapped) return
+                    const items = rowItems()
+                    const a = Logic.scrollAnchor(measured(items), contentY, start, i => !items[i] || !items[i].modelData || items[i].height <= 0)
+                    anchorId = a ? items[a.index].eid : 0
+                    anchorOffset = a ? a.offset : 0
+                    anchoredAt = contentY
+                }
+                // before the model changes: re-take the anchor among the
+                // rows that stay (`ids`, the rows after).
+                function hold(ids): void {
+                    if (pinning || userMoving) return
+                    const stays = Object.create(null)
+                    for (const id of ids) stays[id] = true
+                    const items = rowItems()
+                    const a = Logic.scrollAnchor(measured(items), contentY, start, i => !items[i] || !stays[items[i].eid] || items[i].height <= 0)
+                    anchorId = a ? items[a.index].eid : 0
+                    anchorOffset = a ? a.offset : 0
+                    anchoredAt = contentY
+                }
+                function repin(): void {
+                    if (pinning || userMoving) return
+                    if (Math.abs(contentY - anchoredAt) > 0.01) {
+                        capture()
+                        return
+                    }
+                    let y = start
+                    if (anchorId !== 0) {
+                        const item = rowItems().find(it => it && it.eid === anchorId)
+                        y = item ? Logic.anchoredY(item.y, anchorOffset, start, end)
+                            : Math.max(start, Math.min(contentY, Math.max(start, end)))
+                    }
+                    if (Math.abs(y - contentY) < 0.01) return
+                    pinning = true
+                    contentY = y
+                    anchoredAt = y
+                    pinning = false
+                }
+                onContentYChanged: capture()
+                onMovementEnded: capture()
+                onFlickEnded: capture()
+                onContentHeightChanged: repin()
+                onOriginYChanged: repin()
+                onHeightChanged: repin()
+
                 delegate: Item {
                     id: row
-                    required property var modelData
+                    required property int eid
                     required property int index
+                    readonly property var modelData: center.byId[eid] ?? null
+                    onYChanged: if (eid === list.anchorId) list.repin()
                     readonly property var slot: center.slots[index] ?? { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }
                     readonly property bool shown: slot.shown
                     readonly property bool fronting: slot.collapsed && slot.pos === 0
