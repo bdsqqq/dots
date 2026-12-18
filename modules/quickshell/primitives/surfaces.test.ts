@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, stackMaxHeight,
+  expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, settleAction, settleWatchdog, stackMaxHeight,
   type Occupancy, type Owner, type Surfaces,
 } from "./surfaces.ts";
 
@@ -14,8 +14,8 @@ const empty: Occupancy = { noticesMapped: false, osdMapped: false };
 const notices: Occupancy = { noticesMapped: true, osdMapped: false };
 const osd: Occupancy = { noticesMapped: false, osdMapped: true };
 
-function open(s: Surfaces, which: "launcher" | "controls", occ = empty): Surfaces { return requestOwner(s, which, true, occ); }
-function close(s: Surfaces, which: "launcher" | "controls", occ = empty): Surfaces { return requestOwner(s, which, false, occ); }
+function open(s: Surfaces, which: "launcher" | "controls" | "center", occ = empty): Surfaces { return requestOwner(s, which, true, occ); }
+function close(s: Surfaces, which: "launcher" | "controls" | "center", occ = empty): Surfaces { return requestOwner(s, which, false, occ); }
 function at(owner: Owner, slot: Surfaces["slot"]): Surfaces { return { wanted: owner, granted: owner, slot, moving: false, settling: false }; }
 
 test("controls with nothing on screen map at once; notices then float left", () => {
@@ -202,4 +202,44 @@ test("expiry belongs to the notice, not its row view (review S3)", () => {
   assert.equal(expiryDue(resumed, 5000), 380);
   assert.equal(expiryDue(resumed, 5380), 0);
   assert.deepEqual(resumeExpiry(resumed, 6000), resumed, "resuming a running clock keeps it");
+});
+
+test("the notification center owns the right: popups park while it is open", () => {
+  assert.deepEqual(open(initialSurfaces, "center"), at("center", "parked"));
+  assert.equal(noticeMode(at("center", "parked"), true), "parked");
+  // a hanging stack leaves before the center captures over its spot.
+  const s = open(initialSurfaces, "center", notices);
+  assert.equal(s.granted, "none");
+  assert.ok(s.settling && s.moving);
+  assert.deepEqual(settle(s), at("center", "parked"));
+  // closing it brings popups back to the right.
+  const c = close(at("center", "parked"), "center");
+  assert.ok(c.settling);
+  assert.deepEqual(settle(c), at("none", "right"));
+});
+
+test("center vs launcher and controls: latest open wins, the old owner unmaps first", () => {
+  const a = open(at("center", "parked"), "controls");
+  assert.equal(a.granted, "none", "the center leaves before the controls capture");
+  assert.deepEqual(settle(a), at("controls", "left"));
+  const b = open(at("controls", "left"), "center", notices);
+  assert.equal(b.granted, "none");
+  assert.deepEqual(settle(b), at("center", "parked"));
+  const c = open(at("launcher", "parked"), "center");
+  assert.equal(c.granted, "none");
+  assert.deepEqual(settle(c), at("center", "parked"));
+  // closing the center while the launcher is the latest request changes nothing.
+  const d = open(at("center", "parked"), "launcher");
+  assert.deepEqual(close(d, "center"), d);
+  // an osd change is dropped while the center is wanted.
+  assert.equal(osdAction(at("center", "parked")), "drop");
+});
+
+test("final S2: a settle grants once no closing center is mapped, waits on one, and forces past the watchdog", () => {
+  assert.equal(settleAction(false, 0), "grant");
+  assert.equal(settleAction(true, 200), "wait");
+  assert.equal(settleAction(true, settleWatchdog - 1), "wait");
+  // the exiting center's screen left before its unmapped(): the watchdog still lets the next owner in.
+  assert.equal(settleAction(true, settleWatchdog), "force");
+  assert.ok(settleWatchdog >= 450 + 200, "longer than the center's exit plus a settle tick");
 });

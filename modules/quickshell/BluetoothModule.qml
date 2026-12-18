@@ -48,7 +48,9 @@ Item {
 
     // the tile's Repeater reads model.mac / model.name; the ListModel only
     // changes when the paired set or a name does.
-    readonly property var pairedRows: paired.map(d => ({ mac: d.address, name: d.name, connected: d.connected }))
+    // battery: 0..100, or -1 when the device doesn't report one (ListModel
+    // roles keep one type).
+    readonly property var pairedRows: paired.map(d => ({ mac: d.address, name: d.name, connected: d.connected, battery: d.batteryAvailable ? Math.round(d.battery * 100) : -1 }))
     onPairedRowsChanged: syncRows()
     Component.onCompleted: syncRows()
 
@@ -57,7 +59,7 @@ Item {
         let same = rows.length === pairedDevicesModel.count;
         for (let i = 0; same && i < rows.length; i++) {
             const r = pairedDevicesModel.get(i);
-            same = r.mac === rows[i].mac && r.name === rows[i].name && r.connected === rows[i].connected;
+            same = r.mac === rows[i].mac && r.name === rows[i].name && r.connected === rows[i].connected && r.battery === rows[i].battery;
         }
         if (same) return;
         pairedDevicesModel.clear();
@@ -103,6 +105,8 @@ Item {
         const v = parts[2] === "true";
         if (v !== powerReadback) powerReadback = v;
         if (parts[1] === "error") console.warn("bluetooth: power write refused");
+        // a refusal, or a final read that never matched: the request failed.
+        if (parts[1] !== "read" && v !== powerTarget) powerRefused(run.request);
         if (parts[1] !== "read") settlePower();
     }
     function endPower(run) {
@@ -174,6 +178,22 @@ Item {
 
     function toggleScan() {
         if (adapter) adapter.discovering = !adapter.discovering;
+    }
+
+    // absolute writes, for verticals/BluetoothProvider.qml. setPower returns
+    // the power run's request id ("" when none started: no adapter, or a run
+    // in flight); powerRefused names it when bluez refuses or never matches.
+    signal powerRefused(string request)
+    function setPower(on) {
+        if (powerRun !== null || !adapter || adapter.enabled === on) return "";
+        togglePower();
+        return powerRun ? powerRun.request : "";
+    }
+    function setDeviceConnected(mac, on) {
+        const d = deviceFor(mac);
+        if (!d) return false;
+        if (d.connected !== on) on ? d.connect() : d.disconnect();
+        return true;
     }
 
     function toggleDevice(mac) {

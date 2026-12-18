@@ -236,6 +236,21 @@ in
     shell = pkgs.zsh;
   };
 
+  # agents deploy this handheld with `sudo nixos-rebuild switch`; the owner
+  # approved running it without a password. this is effectively root for
+  # anything running as bdsqqq. only nixos-rebuild, nothing else.
+  security.sudo.extraRules = [
+    {
+      users = [ "bdsqqq" ];
+      commands = [
+        {
+          command = "/run/current-system/sw/bin/nixos-rebuild";
+          options = [ "NOPASSWD" ];
+        }
+      ];
+    }
+  ];
+
   programs.zsh.enable = true;
 
   # steam with handheld-appropriate scaling

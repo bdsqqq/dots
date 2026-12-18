@@ -15,6 +15,9 @@ Item {
     // the card's frame, for ControlCenter's merged glass: its geometry is this
     // item's, its metrics the card's resolved radii.
     property alias frame: card
+    // the pill's actual tap target (not its transparent corners): the
+    // expansion's catcher maps disclosures against it.
+    property alias trigger: modes
 
     property int batteryPercent: 0
     property string batteryStatus: "unknown"
@@ -22,6 +25,18 @@ Item {
     property string currentPowerProfile: "custom"
     // input: ControlCenter's expansion shows this pill's modes.
     property bool expanded: false
+    // driver: false (a control center with supplied providers) reads no
+    // sysfs, runs no profile process or poll.
+    // supplied: the battery vertical's state (verticals/battery.ts), shared
+    // by every screen. while it's ready the pill renders it, not this
+    // module's own reads: only the first attached module is written to and
+    // refreshed (verticals/Registry.qml), so another screen's own fields
+    // would lag a mode change. the fields above stay the provider's readback.
+    property bool driver: true
+    property var supplied: null
+    readonly property int shownPercent: supplied ? supplied.percent : batteryPercent
+    readonly property string shownStatus: supplied ? supplied.status : batteryStatus
+    readonly property string shownProfile: supplied ? (supplied.profile ?? "custom") : currentPowerProfile
     signal toggled(bool next)
 
     // the modes the expansion lists, and the setter it calls.
@@ -31,7 +46,7 @@ Item {
         { id: "performance", symbol: "bolt.fill" }
     ]
     function setProfile(id) {
-        if (currentPowerProfile === id) return
+        if (!driver || currentPowerProfile === id) return
         powerProfileSetter.targetProfile = id
         powerProfileSetter.running = true
     }
@@ -49,20 +64,23 @@ Item {
     // reads start together and are waited for once, so the first frame shows
     // them, not the values from the last time the panel was open.
     readonly property bool shown: Window.window !== null && Window.window.visible
-    readonly property bool drawShown: shown && expanded
-    onShownChanged: if (shown) { read([capacityFile, statusFile]); powerProfileReader.running = true }
+    // driver: false gates every read, process and monitor below.
+    readonly property bool live: driver && shown
+    readonly property bool drawShown: driver && shown && expanded
+    onLiveChanged: if (live) { read([capacityFile, statusFile]); powerProfileReader.running = true }
     onDrawShownChanged: {
         powerFile.path = drawShown ? "/sys/class/power_supply/BAT0/power_now" : "";
         if (drawShown) powerFile.waitForJob();
     }
 
-    FileView { id: capacityFile; path: "/sys/class/power_supply/BAT0/capacity"; printErrors: false; onLoaded: batteryModule.adopt(capacityFile) }
-    FileView { id: statusFile; path: "/sys/class/power_supply/BAT0/status"; printErrors: false; onLoaded: batteryModule.adopt(statusFile) }
+    FileView { id: capacityFile; path: batteryModule.driver ? "/sys/class/power_supply/BAT0/capacity" : ""; printErrors: false; onLoaded: batteryModule.adopt(capacityFile) }
+    FileView { id: statusFile; path: batteryModule.driver ? "/sys/class/power_supply/BAT0/status" : ""; printErrors: false; onLoaded: batteryModule.adopt(statusFile) }
     // reload() only rereads a file that's loaded, so power_now's path is set
     // only while it shows (onDrawShownChanged): setting it loads the file.
     FileView { id: powerFile; printErrors: false; onLoaded: batteryModule.adopt(powerFile) }
 
     function read(files) {
+        if (!driver) return;
         for (let i = 0; i < files.length; i++) files[i].reload();
         for (let j = 0; j < files.length; j++) files[j].waitForJob();
     }
@@ -85,7 +103,7 @@ Item {
 
     Process {
         id: supplyEvents
-        running: batteryModule.shown
+        running: batteryModule.live
         command: ["udevadm", "monitor", "--kernel", "--subsystem-match=power_supply"]
         stdout: SplitParser {
             onRead: function(line) {
@@ -100,7 +118,7 @@ Item {
         interval: 5000
         running: batteryModule.drawShown
         repeat: true
-        onTriggered: powerFile.reload()
+        onTriggered: if (batteryModule.driver) powerFile.reload()
     }
 
     Process {
@@ -178,9 +196,9 @@ Item {
             stacked: true
             // the whole pill is the trigger while closed.
             rowHeight: 88
-            symbol: batterySymbol(batteryPercent, batteryStatus)
-            title: batteryPercent + "%"
-            detail: profileLabel(currentPowerProfile) + (batteryStatus === "charging" ? " · charging" : "")
+            symbol: batterySymbol(shownPercent, shownStatus)
+            title: shownPercent + "%"
+            detail: profileLabel(shownProfile) + (shownStatus === "charging" ? " · charging" : "")
             // the modes open in ControlCenter's expansion layer, over the grid.
             expanded: batteryModule.expanded
             onToggled: function(next) { batteryModule.toggled(next) }

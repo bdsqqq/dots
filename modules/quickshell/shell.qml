@@ -22,16 +22,14 @@ ShellRoot {
     property var surfaces: Logic.initialSurfaces
     readonly property bool controlCenterOpen: surfaces.granted === "controls"
     readonly property bool launcherOpen: surfaces.granted === "launcher"
+    readonly property bool centerOpen: surfaces.granted === "center"
     // a volume change while surfaces settle back to none; shown after, never
     // once an owner is requested again.
     property bool osdPending: false
     property string launcherQuery: ""
-    // each output's notification stack width at the bar's seam (0: none),
-    // so its bar carries the black through it. keyed by output name.
-    property var hangingSpans: ({})
     // the latest `controls detail <id>` request; a navigation, not a write.
     // ControlCenter shows it; superseded by the next request.
-    property var controlsDetail: ({ id: "", seq: 0 })
+    property var controlsDetail: ({ id: "", output: "", seq: 0 })
 
     function occupancy(): var {
         const anyVisible = list => {
@@ -49,12 +47,28 @@ ShellRoot {
             osdPending = false
             hideVolumeOsd()
         }
+        if (next.settling && !surfaces.settling) settleStarted = Date.now()
         surfaces = next
         if (next.settling) settleTimer.restart()
+        // a detail request not yet shown is cancelled with the panel it
+        // asked for: it never surfaces on a later open.
+        if (next.wanted !== "controls" && controlsDetail.id !== "")
+            controlsDetail = { id: "", output: "", seq: controlsDetail.seq + 1 }
     }
 
     function toggle(which: string): void {
         request(which, surfaces.wanted !== which)
+    }
+
+    function unmapCenters(): void {
+        const list = centerHosts.instances
+        for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) list[i].forceUnmap()
+    }
+
+    function centerMapped(): bool {
+        const list = centerHosts.instances
+        for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) return true
+        return false
     }
 
     // the control center's width on `screen`, for the left slot's fit.
@@ -77,10 +91,22 @@ ShellRoot {
 
     // unmapped surfaces need a few frames to leave the output before anything
     // captures into their space.
+    // when the current settle began, for its watchdog (Logic.settleAction).
+    property real settleStarted: 0
     Timer {
         id: settleTimer
         interval: 200
         onTriggered: {
+            // the center plays its exit mapped (~450ms): keep ticking until
+            // it unmaps (its unmapped() or its host's removal also restart
+            // this), or the next owner would capture the exit. past the
+            // watchdog, unmap it and grant anyway.
+            const action = Logic.settleAction(root.centerMapped(), Date.now() - root.settleStarted)
+            if (action === "wait") {
+                restart()
+                return
+            }
+            if (action === "force") root.unmapCenters()
             root.surfaces = Logic.settle(root.surfaces)
             if (root.osdPending) {
                 root.osdPending = false
@@ -203,6 +229,45 @@ ShellRoot {
         }
     }
 
+    // the notification center (NotificationCenter.qml): the history every
+    // screen's popups record into, and `qs ipc call notifications
+    // toggleCenter` (lisgd's right-edge swipe, ../niri/home.nix).
+    NotificationHistory {
+        id: notificationHistory
+    }
+    IpcHandler {
+        target: "notifications"
+
+        function toggleCenter(): void {
+            root.toggle("center")
+        }
+
+        function open(): void {
+            root.request("center", true)
+        }
+
+        function close(): void {
+            root.request("center", false)
+        }
+    }
+
+    Variants {
+        id: centerHosts
+        model: Quickshell.screens
+
+        NotificationCenter {
+            required property var modelData
+            screen: modelData
+            isOpen: root.centerOpen
+            history: notificationHistory
+            topInset: root.barVisible ? Design.Theme.t.barHeight : 0
+            onCloseRequested: root.request("center", false)
+            onUnmapped: if (root.surfaces.settling) settleTimer.restart()
+            // its screen left mid-exit: unmapped() never comes; re-check.
+            Component.onDestruction: if (root.surfaces.settling) settleTimer.restart()
+        }
+    }
+
     IpcHandler {
         target: "control-center"
 
@@ -248,7 +313,12 @@ ShellRoot {
         function detail(id: string): string {
             if (!verticals.has(id)) return JSON.stringify({ error: "unknown" })
             root.request("controls", true)
-            root.controlsDetail = { id: id, seq: root.controlsDetail.seq + 1 }
+            // one output answers: niri's focused one (any, while unknown:
+            // the first screen). the others never take keyboard focus.
+            const names = Quickshell.screens.map(s => s.name)
+            const focus = root.niriState.focusedOutput
+            const output = names.indexOf(focus) >= 0 ? focus : (names[0] ?? "")
+            root.controlsDetail = { id: id, output: output, seq: root.controlsDetail.seq + 1 }
             return JSON.stringify({ shown: id })
         }
     }
@@ -314,7 +384,6 @@ ShellRoot {
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
             barVisible: root.barVisible
-            hangingSpan: root.barVisible ? (root.hangingSpans[modelData.name] ?? 0) : 0
             onControlCenterToggled: root.toggle("controls")
         }
     }
@@ -372,20 +441,10 @@ ShellRoot {
                 ? "parked"
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
+            history: notificationHistory
             // the bar reserves its zone, which the stack already keeps below;
             // over fullscreen it floats, so hang from its height instead.
             topInset: root.barVisible && root.niriState.fullscreenOn(modelData) ? Design.Theme.t.barHeight : 0
-            function publishSpan(span) {
-                const next = Object.assign({}, root.hangingSpans)
-                if (span > 0) next[modelData.name] = span
-                else delete next[modelData.name]
-                root.hangingSpans = next
-            }
-            onContactSpanChanged: publishSpan(contactSpan)
-            // an output that goes away mid-notification takes its span with
-            // it; a replacement popup on the same name starts from its own.
-            Component.onCompleted: publishSpan(contactSpan)
-            Component.onDestruction: publishSpan(0)
         }
     }
 

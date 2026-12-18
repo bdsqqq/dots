@@ -9,6 +9,8 @@
 // mid-close turns around smoothly. `progress` is clamped to 0..1.
 //
 // @prop shown - where it's headed: true → 1, false → 0
+// @prop omega, zeta - the spring, default 22 / 1; an underdamped morph sets
+//   its own and reads `position`, which overshoots
 // @prop progress - read-only, 0..1
 // @prop settled - read-only: at its target and still
 // @signal hidden - settled at 0 after `shown` went false; unload then
@@ -23,8 +25,9 @@ Item {
     property bool shown: false
     readonly property real progress: Math.min(Math.max(position, 0), 1)
     readonly property bool settled: !anim.running
-    readonly property real omega: 22
-    readonly property real zeta: 1
+    // the materialize spring; a morph overrides both (controlcenter/goo.ts gooSpring)
+    property real omega: 22
+    property real zeta: 1
 
     property real position: 0
     property real velocity: 0

@@ -361,7 +361,7 @@ export function reconnectDelay(prev: number): number {
  * active workspace on an output and its tile covers that output's current
  * logical size (fullscreen tiles drop gaps and borders).
  */
-export type NiriWorkspace = { id: number; output?: string | null; is_active?: boolean; active_window_id?: number | null };
+export type NiriWorkspace = { id: number; output?: string | null; is_active?: boolean; is_focused?: boolean; active_window_id?: number | null };
 export type NiriLayout = { tile_size?: [number, number] };
 export type NiriWindow = { id: number; workspace_id?: number | null; is_focused?: boolean; layout?: NiriLayout | null | undefined };
 export type NiriModel = { workspaces: Record<string, NiriWorkspace>; windows: Record<string, NiriWindow> };
@@ -376,14 +376,16 @@ export function applyNiriEvent(m: NiriModel, ev: Record<string, any>): boolean {
     m.workspaces = {};
     for (const ws of ev["WorkspacesChanged"].workspaces as NiriWorkspace[]) m.workspaces[ws.id] = ws;
   } else if (ev["WorkspaceActivated"]) {
-    const { id } = ev["WorkspaceActivated"];
+    const { id, focused } = ev["WorkspaceActivated"];
     const ws = m.workspaces[id];
     if (!ws) return false;
     for (const k of Object.keys(m.workspaces)) {
       const o = m.workspaces[k] as NiriWorkspace;
       if (o.output === ws.output) o.is_active = false;
+      if (focused) o.is_focused = false;
     }
     ws.is_active = true;
+    if (focused) ws.is_focused = true;
   } else if (ev["WorkspaceActiveWindowChanged"]) {
     const { workspace_id, active_window_id } = ev["WorkspaceActiveWindowChanged"];
     const ws = m.workspaces[workspace_id];
@@ -419,6 +421,15 @@ export function activeTiles(m: NiriModel): Record<string, [number, number]> {
   return out;
 }
 
+/** the output holding niri's focused workspace, or "" before the stream says. */
+export function focusedOutput(m: NiriModel): string {
+  for (const k of Object.keys(m.workspaces)) {
+    const ws = m.workspaces[k] as NiriWorkspace;
+    if (ws.is_focused && ws.output) return ws.output;
+  }
+  return "";
+}
+
 /** does a tile cover an output of this logical size (2px tolerance for rounding)? */
 export function coversOutput(tile: readonly [number, number] | undefined, width: number, height: number): boolean {
   if (!tile || !(width > 0) || !(height > 0)) return false;
@@ -429,6 +440,7 @@ export function coversOutput(tile: readonly [number, number] | undefined, width:
 export const glassNamespaces = [
   "quickshell-bar",
   "quickshell-notifications",
+  "quickshell-notification-center",
   "quickshell-overlay-host",
   "quickshell-control-center",
   "quickshell-launcher",

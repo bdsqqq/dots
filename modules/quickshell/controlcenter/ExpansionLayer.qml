@@ -1,45 +1,69 @@
 // ExpansionLayer.qml
 // one expansion over the control center's grid (../docs/CONTROLS.md, "place
-// it"): the source slot keeps its rect, nothing reflows. a glass card lifts
-// into this layer, above the grid, and grows from the source rect to
-// expandRect(source, preferred, panel) on the GlassMotion spring (ω 22, ζ 1),
-// x/y/w/h and radii interpolated (grid.ts morphRect), the source's face and
-// the card's content crossfading about fixed anchors (grid.ts crossfade).
-// collapse runs the same spring back into the slot.
+// it"): the source slot keeps its rect, nothing reflows. a level-3 glass card
+// (../docs/MATERIAL.md, "surfaces and stacks") lifts into this layer, above
+// the grid, and grows from the source rect to expandRect(source, preferred,
+// panel) as liquid: one distance field, the slot's rounded rect smooth-min'd
+// with the moving card's (goo.ts gooFrame), on an underdamped spring
+// (gooSpring, ω 2π/.46, ζ .68). the tile stretches into the card, the neck
+// thins as it opens and the card settles with a few px of overshoot; collapse
+// runs the same spring back. one rim follows the whole field.
 //
-// nothing here exists while collapsed: the loader, the card's glass and the
-// face's ShaderEffectSource load when `shown` turns on and unload once the
-// spring settles at 0. settled open, nothing ticks (the face's texture goes
-// static once its ink has faded out).
+// glass on glass: the card refracts a blurred, live capture of `grid` (the
+// tiles and their glass, levels 1-2, without this layer: no recursion) over
+// the frozen backdrop, and darkens only what's under the lens (the shader's
+// `dim`), with its own soft shadow. no panel-wide fill.
 //
-// glass on glass is approximate for now: the card refracts the same frozen
-// backdrop as the tiles, not the tiles under it (the live grid layer is a
-// later slice), and a flat dim over the grid behind it, ramped with the
-// spring, keeps its content legible.
+// ink: the source's face and the card's content are separate sprites at
+// fixed anchors (grid.ts crossfade), clipped to the field's outline by
+// goomask.frag while the spring runs; settled, by nothing.
 //
-// place it as a sibling above the grid, filling the window's content.
+// nothing here exists while collapsed: the loader, the glass, the grid
+// capture and the face's ShaderEffectSource load when `shown` turns on and
+// unload once the spring settles at 0. settled open, nothing ticks: the face
+// goes static, the ink's clip layer turns off, and the grid capture, live,
+// re-renders only when the grid's scene changes (a static desktop: never).
+//
+// input: the rows wait until the card has arrived (goo.ts
+// contentInteractive) and sit in a clip the size of the live card rect, so
+// a partly open card never takes a tap outside its outline.
+//
+// place it as a sibling above the grid's item (not inside it), filling the
+// window's content.
 //
 // @prop shown - open; false runs the collapse
 // @prop source - the source slot's rect, in this item's coordinates
-// @prop sourceRadius, radius - the outline's radius at rest and open; Frame
-//   caps each at half the short side
+// @prop sourceRadius, radius - the outline's radius at rest and open, capped at
+//   half the short side
 // @prop sourceItem - the slot's face, drawn into the card while it morphs and
 //   hidden in the grid meanwhile (its glass outline is the caller's to drop)
+// @prop grid - the item holding levels 1-2 (tiles and their glass), sharing
+//   this item's coordinates; captured live while the card moves
 // @prop panel - the rect the card stays inside, this item's coordinates
 // @prop preferredWidth - the card's width open; its height is the content's
-// @prop content - a Component, laid out once at the open width
+// @prop content - a Component: the card's body, laid out once at the open
+//   width; its implicitHeight sizes the card (scrolls past the panel). the
+//   detail cards load through this, nothing else
 // @prop backdrop - the window's GlassBackdrop texture
-// @prop dimRect - the grid's extent (unused while there is no dim; kept for local dimming)
 // @prop active - read-only: the layer exists (shown or still collapsing)
 // @prop progress - read-only: the spring, clamped to 0..1
 // @prop cardRect - read-only: the card's current rect, or null
-// @prop metrics - read-only: the card's resolved radii (Frame.metrics), the
+// @prop metrics - read-only: the card's open radii as Frame metrics, the
 //   `outer` for rows inside the content, or null
 // @fn snapClosed() - drop the layer now, no collapse (the panel hid)
-// @signal dismissed - tap outside the card, Esc or back: the caller closes
+// @prop wanted - the caller's requested key ("" none), for routing taps
+// @prop sourceKey - the lifted key: a tap on a collapsing card over its own
+//   slot asks for it again (reverse)
+// @prop disclosures - [{ key, item }]: every disclosure a tap outside the card
+//   may land on, the source's own included; a tap there goes through
+//   `requested` like a tap on the disclosure itself (goo.ts catcherTap)
+// @signal requested(key) - a tap on an exposed disclosure, or "" for a tap
+//   elsewhere: the caller sets its wanted key to it (queue, reverse, close)
+// @signal dismissed - Esc or back: the caller closes
 // @signal closed - settled back in the slot; the caller may drop the source
 
 import QtQuick
+import QtQuick.Window
 import "../design" as Design
 import "../primitives" as Primitives
 import "GridLogic.js" as Grid
@@ -52,15 +76,18 @@ Item {
     property real sourceRadius: 32
     property real radius: 32
     property Item sourceItem: null
+    property Item grid: null
     property var panel: null
     property real preferredWidth: 0
     property Component content: null
     property Item backdrop: null
-    property var dimRect: null
+    property string wanted: ""
+    property string sourceKey: ""
+    property var disclosures: []
 
     readonly property bool active: loader.active
     readonly property real progress: motion.progress
-    readonly property var cardRect: loader.item ? loader.item.rect : null
+    readonly property var cardRect: loader.item ? loader.item.frame.card : null
     readonly property var metrics: loader.item ? loader.item.metrics : null
     readonly property var ink: Design.Theme.t.glassInk
 
@@ -69,122 +96,247 @@ Item {
     }
 
     signal dismissed()
+    signal requested(string key)
+
+    // a tap on the catcher at (px, py), this item's coordinates.
+    function route(px: real, py: real, card: var): void {
+        const ds = []
+        for (let i = 0; i < root.disclosures.length; i++) {
+            const d = root.disclosures[i]
+            if (!d.item || !d.item.visible) continue
+            const r = d.item.mapToItem(root, 0, 0, d.item.width, d.item.height)
+            ds.push({ key: d.key, rect: { x: r.x, y: r.y, width: r.width, height: r.height } })
+        }
+        const next = Grid.catcherTap(px, py, ds, card, root.wanted)
+        if (next !== null) root.requested(next)
+    }
     signal closed()
 
     Primitives.GlassMotion {
         id: motion
         shown: root.shown
+        omega: Grid.gooSpring.omega
+        zeta: Grid.gooSpring.zeta
         onHidden: root.closed()
     }
 
     Loader {
         id: loader
         anchors.fill: parent
-        active: root.source !== null && root.panel !== null && (root.shown || motion.position > 0 || !motion.settled)
+        active: root.source !== null && root.panel !== null && (root.shown || motion.position !== 0 || !motion.settled)
 
         sourceComponent: Item {
-            id: layer
+            id: xp
 
+            readonly property var spec: Design.Theme.t.liquidGlass
             readonly property real m: motion.position
-            readonly property var ink: Grid.crossfade(m)
+            readonly property bool moving: !motion.settled
+            readonly property var fade: Grid.crossfade(Math.min(Math.max(m, 0), 1))
             readonly property var target: Grid.expandRect(root.source, {
                 width: root.preferredWidth,
                 height: list.contentHeight
             }, root.panel)
-            readonly property var rect: Grid.morphRect(root.source, target, m)
-            readonly property var metrics: card.metrics
+            readonly property var frame: Grid.gooFrame(root.source, target, root.sourceRadius, root.radius, m)
+            readonly property real openRadius: Math.min(root.radius, target.width / 2, target.height / 2)
+            readonly property var metrics: ({ topLeft: openRadius, topRight: openRadius, bottomRight: openRadius, bottomLeft: openRadius, padding: 0, border: 0 })
+            // everything this expansion can touch, fixed while it lasts: both
+            // endpoints, the overshoot and smooth-min reach, the shadow and the
+            // blur's taps. the glass, the grid capture and the ink's clip all
+            // size to it, so nothing reallocates per frame.
+            readonly property var area: {
+                const r = Grid.growRect(Grid.unionRect(root.source, target), spec.spill + Grid.gooOvershoot + Grid.gooMerge / 4)
+                return { x: Math.floor(r.x), y: Math.floor(r.y), width: Math.ceil(r.width), height: Math.ceil(r.height) }
+            }
+            readonly property real pixelRatio: Window.window ? Window.window.devicePixelRatio : 1
+            function local(r) { return Qt.vector4d(r.x - area.x, r.y - area.y, r.width, r.height) }
 
-            // the grid behind the card: dimmed (one flat fill, no extra pass)
-            // and the tap-outside catcher. the window's mask bounds it.
+            // the tap-outside catcher; it and the grid's scroll lock hold
+            // through the collapse. the window's mask bounds it. a tap on an
+            // exposed disclosure requests it (queue, reverse); elsewhere it
+            // closes; hidden tiles' actions never see it.
             MouseArea {
                 anchors.fill: parent
-                enabled: root.shown
-                onClicked: root.dismissed()
-
-                // no fill behind the card: a panel-wide dim joins the gaps
-                // into one slab (MATERIAL.md: no enclosing slab). the card's
-                // own shadow separates it; local dimming comes with the
-                // glass-on-glass card.
+                onClicked: function(mouse) { root.route(mouse.x, mouse.y, xp.frame.card) }
             }
 
-            Primitives.Frame {
-                id: card
-                x: layer.rect.x
-                y: layer.rect.y
-                width: layer.rect.width
-                height: layer.rect.height
-                material: "glass"
-                tint: "clear"
-                backdrop: root.backdrop
-                padding: 0
-                radius: Grid.mix(root.sourceRadius, root.radius, Math.min(Math.max(layer.m, 0), 1))
+            // levels 1-2 under the card, half-res. live: it re-renders only
+            // when the grid's scene is dirty (the shared backdrop caps that at
+            // its own ≤30Hz capture; a static desktop: nothing), so tiles under
+            // a settled card keep up with what's behind them.
+            ShaderEffectSource {
+                id: capture
+                visible: false
+                sourceItem: root.grid
+                hideSource: false
+                live: true
+                // a new crop or size must not remap the old texture.
+                onSourceRectChanged: scheduleUpdate()
+                onTextureSizeChanged: scheduleUpdate()
+                recursive: false
+                sourceRect: Qt.rect(xp.area.x, xp.area.y, xp.area.width, xp.area.height)
+                textureSize: Qt.size(Math.ceil(xp.area.width * xp.pixelRatio / 2), Math.ceil(xp.area.height * xp.pixelRatio / 2))
+                mipmap: false
+                smooth: true
+            }
 
+            ShaderEffectSource {
+                id: blank
+                width: 1
+                height: 1
+                visible: false
+                hideSource: true
+                sourceItem: Rectangle { width: 1; height: 1; color: "black" }
+            }
+
+            // the glass: one field, one rim, shadow and local dim
+            // (googlass.frag; uniforms named as there).
+            ShaderEffect {
+                x: xp.area.x
+                y: xp.area.y
+                width: xp.area.width
+                height: xp.area.height
+
+                readonly property size size: Qt.size(width, height)
+                readonly property vector4d tail: xp.local(xp.frame.source)
+                readonly property vector4d card: xp.local(xp.frame.card)
+                readonly property point radii: Qt.point(xp.frame.sourceRadius, xp.frame.cardRadius)
+                readonly property real merge: xp.frame.merge
+                readonly property real optical: xp.frame.optical
+                readonly property point origin: {
+                    if (!root.backdrop) return Qt.point(0, 0)
+                    const o = root.mapToItem(root.backdrop, 0, 0)
+                    return Qt.point(o.x + xp.area.x, o.y + xp.area.y)
+                }
+                readonly property size backdropSize: root.backdrop ? Qt.size(root.backdrop.width, root.backdrop.height) : Qt.size(1, 1)
+                readonly property real hasBackdrop: root.backdrop ? 1 : 0
+                readonly property Item backdropSource: root.backdrop ?? blank
+                readonly property point gridOrigin: Qt.point(0, 0)
+                readonly property size gridSize: Qt.size(width, height)
+                readonly property real hasGrid: root.grid ? 1 : 0
+                readonly property Item gridSource: root.grid ? capture : blank
+                readonly property real blur: 10
+                readonly property real dim: 0.3
+                readonly property vector4d veil: Qt.vector4d(xp.spec.clearVeil, xp.spec.clearLift, 0, 0)
+                readonly property vector4d bevel: Qt.vector4d(xp.spec.bevelMax, xp.spec.bevelShare, xp.spec.bevelDepth, 0)
+                readonly property real refraction: xp.spec.refraction
+                readonly property real ior: xp.spec.ior
+                readonly property vector4d rim: Qt.vector4d(xp.spec.rimLit, xp.spec.rimBottom, xp.spec.rimQuiet, xp.spec.rimDamp)
+                readonly property real fresnel: xp.spec.fresnel
+                readonly property real contact: xp.spec.contact
+                readonly property real glare: xp.spec.glare
+                readonly property real glareRadius: xp.spec.glareRadius
+                readonly property point light: Qt.point(-Math.SQRT1_2, -Math.SQRT1_2)
+                readonly property real shadow: xp.spec.shadow
+                readonly property real shadowRadius: xp.spec.shadowRadius
+                readonly property point shadowOffset: Qt.point(0, xp.spec.shadowOffsetY)
+
+                fragmentShader: Qt.resolvedUrl("../primitives/shaders/googlass.frag.qsb")
+            }
+
+            // taps on the card's own empty space stay on the card (a
+            // collapsing card answers its source's disclosure: reverse).
+            MouseArea {
+                x: xp.frame.card.x
+                y: xp.frame.card.y
+                width: xp.frame.card.width
+                height: xp.frame.card.height
+                onClicked: function(mouse) {
+                    const s = root.source
+                    const px = mouse.x + x, py = mouse.y + y
+                    if (!root.shown && root.sourceKey !== "" && s !== null
+                        && px >= s.x && px < s.x + s.width && py >= s.y && py < s.y + s.height)
+                        root.requested(root.sourceKey)
+                }
+            }
+
+            // the ink: each endpoint laid out once at its own rect, clipped to
+            // the field while it moves; settled, drawn straight.
+            Item {
+                id: inkArea
+                x: xp.area.x
+                y: xp.area.y
+                width: xp.area.width
+                height: xp.area.height
+                layer.enabled: xp.moving
+                layer.effect: ShaderEffect {
+                    readonly property size size: Qt.size(inkArea.width, inkArea.height)
+                    readonly property vector4d tail: xp.local(xp.frame.source)
+                    readonly property vector4d card: xp.local(xp.frame.card)
+                    readonly property point radii: Qt.point(xp.frame.sourceRadius, xp.frame.cardRadius)
+                    readonly property real merge: xp.frame.merge
+                    fragmentShader: Qt.resolvedUrl("../primitives/shaders/goomask.frag.qsb")
+                }
+
+                // the slot's face, leaving: hidden in the grid while the card
+                // carries it; static once it's faded.
+                ShaderEffectSource {
+                    x: root.source.x - xp.area.x
+                    y: root.source.y - xp.area.y + xp.fade.from.y
+                    width: root.source.width
+                    height: root.source.height
+                    sourceItem: root.sourceItem
+                    hideSource: true
+                    live: xp.fade.from.opacity > 0
+                    visible: xp.fade.from.opacity > 0
+                    opacity: xp.fade.from.opacity
+                    scale: xp.fade.from.scale
+                    transformOrigin: Item.Top
+                }
+
+                // input never reaches past the card's live outline: the goo
+                // shader masks pixels, not hits, so the content sits in a
+                // clip the size of the current card rect.
                 Item {
-                    anchors.fill: parent
-                    // taps on the card's own empty space stay on the card.
-                    MouseArea { anchors.fill: parent }
+                    id: inputClip
+                    x: xp.frame.card.x - xp.area.x
+                    y: xp.frame.card.y - xp.area.y
+                    width: xp.frame.card.width
+                    height: xp.frame.card.height
+                    clip: true
 
-                    // each endpoint laid out once at its own rect; this box
-                    // (the card's moving outline) clips them.
-                    Item {
-                        anchors.fill: parent
-                        clip: true
+                // the card's content, arriving, at the open rect.
+                FocusScope {
+                    id: open
+                    x: xp.target.x - xp.frame.card.x
+                    y: xp.target.y - xp.frame.card.y + xp.fade.to.y
+                    width: xp.target.width
+                    height: xp.target.height
+                    opacity: xp.fade.to.opacity
+                    scale: xp.fade.to.scale
+                    transformOrigin: Item.Top
+                    focus: true
+                    // the scope stays enabled so Esc/back work mid-morph; only
+                    // the rows below are gated (goo.ts contentInteractive).
+                    readonly property bool interactive: Grid.contentInteractive(root.shown, xp.frame.card, xp.target, xp.fade.to.opacity)
 
-                        // the slot's face, leaving: hidden in the grid while
-                        // the card carries it; static once it's faded.
-                        ShaderEffectSource {
-                            x: root.source.x - layer.rect.x
-                            y: root.source.y - layer.rect.y + layer.ink.from.y
-                            width: root.source.width
-                            height: root.source.height
-                            sourceItem: root.sourceItem
-                            hideSource: true
-                            live: layer.ink.from.opacity > 0
-                            opacity: layer.ink.from.opacity
-                            scale: layer.ink.from.scale
-                            transformOrigin: Item.Top
-                        }
-
-                        // the card's content, arriving, at the open rect.
-                        FocusScope {
-                            id: open
-                            x: layer.target.x - layer.rect.x
-                            y: layer.target.y - layer.rect.y + layer.ink.to.y
-                            width: layer.target.width
-                            height: layer.target.height
-                            opacity: layer.ink.to.opacity
-                            scale: layer.ink.to.scale
-                            transformOrigin: Item.Top
-                            focus: true
-                            // opacity doesn't stop input: while collapsing (or
-                            // not yet fully in), the rows can't be tapped.
-                            enabled: root.shown && layer.ink.to.opacity >= 0.999
-
-                            Keys.onPressed: function(event) {
-                                if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back) {
-                                    root.dismissed()
-                                    event.accepted = true
-                                }
-                            }
-
-                            // a list taller than the panel scrolls inside the card.
-                            Flickable {
-                                id: list
-                                anchors.fill: parent
-                                contentWidth: width
-                                contentHeight: body.item ? body.item.implicitHeight : root.source.height
-                                interactive: contentHeight > height
-                                boundsBehavior: Flickable.StopAtBounds
-                                clip: interactive
-
-                                Loader {
-                                    id: body
-                                    width: list.width
-                                    sourceComponent: root.content
-                                }
-                            }
+                    Keys.onPressed: function(event) {
+                        if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back) {
+                            root.dismissed()
+                            event.accepted = true
                         }
                     }
+
+                    // a list taller than the panel scrolls inside the card.
+                    Flickable {
+                        id: list
+                        anchors.fill: parent
+                        // opacity doesn't stop input: until the card has arrived
+                        // (within a px of the open rect) and faded in, and while
+                        // collapsing, the rows can't be tapped.
+                        enabled: parent.interactive
+                        contentWidth: width
+                        contentHeight: body.item ? body.item.implicitHeight : root.source.height
+                        interactive: contentHeight > height
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: interactive
+
+                        Loader {
+                            id: body
+                            width: list.width
+                            sourceComponent: root.content
+                        }
+                    }
+                }
                 }
             }
 

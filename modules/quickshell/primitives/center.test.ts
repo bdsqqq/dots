@@ -1,0 +1,199 @@
+/**
+ * the notification center's pure math (center.ts).
+ *
+ *   node --experimental-strip-types --test modules/quickshell/primitives/center.test.ts
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
+import type { ModelOp } from "./center.ts";
+import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
+
+test("the edge effect is strongest at the bezel and gone at the band's inner edge", () => {
+  const bezel = edgeAt(0, 500, 1);
+  assert.equal(bezel.radius, edgeBlurMax);
+  assert.equal(bezel.veil, edgeVeilMax);
+  assert.equal(edgeAt(500, 500, 1).strength, 0);
+  assert.equal(edgeAt(900, 500, 1).strength, 0);
+  // monotonic falloff toward the centre.
+  let prev = Infinity;
+  for (let d = 0; d <= 500; d += 25) {
+    const s = edgeAt(d, 500, 1).strength;
+    assert.ok(s <= prev);
+    prev = s;
+  }
+});
+
+test("closed or bandless: no effect; progress scales it", () => {
+  assert.equal(edgeAt(0, 500, 0).strength, 0);
+  assert.equal(edgeAt(0, 0, 1).strength, 0);
+  assert.equal(edgeAt(0, 500, 0.5).radius, edgeBlurMax / 2);
+  assert.equal(edgeAt(0, 500, 2).radius, edgeBlurMax, "overshoot clamps");
+});
+
+test("the band never exceeds the output", () => {
+  assert.equal(edgeBand(1280, 352), 512);
+  assert.equal(edgeBand(400, 352), 400);
+});
+
+test("the column slides in from the bezel and a drag only pushes it back out", () => {
+  assert.equal(slideOffset(0, 352, 0), 352);
+  assert.equal(slideOffset(1, 352, 0), 0);
+  assert.equal(slideOffset(1, 352, 40), 40);
+  assert.equal(slideOffset(1, 352, -40), 0, "dragging toward the centre doesn't pull it past home");
+});
+
+test("cards materialize only once the column is half in", () => {
+  assert.equal(cardProgress(0.3), 0);
+  assert.equal(cardProgress(0.5), 0);
+  assert.equal(cardProgress(1), 1);
+  assert.ok(cardProgress(0.75) > 0 && cardProgress(0.75) < 1);
+});
+
+test("a swipe back closes past a third or on a flick", () => {
+  assert.equal(swipeCloses(130, 0, 352), true);
+  assert.equal(swipeCloses(100, 0, 352), false);
+  assert.equal(swipeCloses(30, 900, 352), true);
+  assert.equal(swipeCloses(8, 900, 352), false, "a tap's jitter is not a flick");
+});
+
+test("history groups stay contiguous at their newest member", () => {
+  assert.deepEqual(centerOrder(["a", "b", "a", "c", "b"]), [0, 2, 1, 4, 3]);
+  assert.deepEqual(centerOrder([]), []);
+  assert.deepEqual(centerOrder(["constructor", "x", "constructor"]), [0, 2, 1]);
+});
+
+test("a replacement updates its history entry instead of adding one", () => {
+  const live = {};
+  const entries = [{ live: {}, id: -1 }, { live: live, id: -2 }, { live: null, id: 3 }];
+  assert.equal(historyMatch(entries, live, 0), 1, "an id-less replacement matches its live notification (review S4)");
+  assert.equal(historyMatch(entries, {}, 3), 2);
+  assert.equal(historyMatch(entries, null, 0), -1, "a detached entry never matches by its null live");
+  assert.equal(historyMatch(entries, {}, 9), -1);
+  assert.equal(historyMatch(entries, {}, 0), -1, "id 0 never matches");
+});
+
+test("a swipe's release reads the tracked drag, not qt's zeroed translation (review S1)", () => {
+  // qt's order on release: translationChanged(0) with active false, then activeChanged.
+  let dx = 0;
+  for (const t of [10, 80, 160]) dx = swipeTrack(true, t, dx);
+  dx = swipeTrack(false, 0, dx);
+  assert.equal(dx, 160);
+  assert.equal(swipeCloses(dx, 0, 352), true, "past a third closes");
+  assert.equal(swipeTrack(true, -40, dx), 0, "toward the centre clamps to 0");
+  let short = 0;
+  for (const t of [10, 60]) short = swipeTrack(true, t, short);
+  assert.equal(swipeCloses(swipeTrack(false, 0, short), 0, 352), false, "a short drag springs back");
+});
+
+function apply(before: number[], ops: ModelOp[]): number[] {
+  const cur = before.slice();
+  for (const o of ops) {
+    if (o.op === "remove") cur.splice(o.at, 1);
+    else if (o.op === "insert") cur.splice(o.at, 0, o.id);
+    else cur.splice(o.to, 0, cur.splice(o.from, 1)[0]!);
+  }
+  return cur;
+}
+
+test("history rows change by ListModel ops, never a new model (review S3)", () => {
+  assert.deepEqual(modelOps([1, 2, 3, 4], [1, 2, 4]), [{ op: "remove", at: 2 }], "a dismissal is one remove");
+  assert.deepEqual(modelOps([1, 2, 3], [9, 1, 2, 3]), [{ op: "insert", at: 0, id: 9 }], "an arrival is one insert");
+  assert.deepEqual(modelOps([1, 2, 3], [3, 1, 2]), [{ op: "move", from: 2, to: 0 }], "a replacement is one move");
+  assert.deepEqual(modelOps([1, 2, 3], [1, 2, 3]), []);
+  assert.deepEqual(modelOps([], []), []);
+  const cases: [number[], number[]][] = [
+    [[1, 2, 3, 4, 5], [6, 3, 1, 5]],
+    [[1, 2, 3], []],
+    [[], [4, 5]],
+    [[1, 2, 3, 4], [4, 3, 2, 1]],
+    [[5, 1, 2, 3, 4], [7, 1, 5, 4, 8]],
+  ];
+  for (const [before, after] of cases) assert.deepEqual(apply(before, modelOps(before, after)), after);
+});
+
+// rows as the center shows them: history newest first, in centerOrder.
+function shown(history: { id: number; key: string }[]): { id: number; key: string }[] {
+  return centerOrder(history.map((e) => e.key)).map((i) => history[i]!);
+}
+// each row's y (88px a shown card, 0 a hidden group member), in list order.
+function layout(rows: { key: string }[]): { y: number; h: number }[] {
+  let y = 0;
+  return groupSlots(rows.map((r) => r.key), {}).map((s) => {
+    const r = { y, h: s.shown ? 80 : 0 };
+    y += s.shown ? 88 : 0;
+    return r;
+  });
+}
+
+test("round 2 S2: an arrival for the anchored app hands the hold to the next row that stays", () => {
+  // five apps, app 4 two notices deep; scrolled so app 4's front is the anchor.
+  const history = [
+    { id: 1, key: "a1" }, { id: 2, key: "a2" }, { id: 3, key: "a3" },
+    { id: 4, key: "a4" }, { id: 5, key: "a5" }, { id: 6, key: "a4" },
+  ];
+  const before = shown(history);
+  assert.deepEqual(before.map((r) => r.id), [1, 2, 3, 4, 6, 5]);
+  const rowsBefore = layout(before);
+  const contentY = 270; // 6px into app 4's front (y 264)
+  const after = shown([{ id: 7, key: "a4" }, ...history]);
+  const stable = holdStable(before, after, {});
+  assert.deepEqual(stable, [true, true, true, false, false, true], "app 4 moves to the top and collapses");
+  // the old rule (any row that stays) kept app 4; the new one hands off to app 5.
+  const a = scrollAnchor(rowsBefore, contentY, 0, (i) => !stable[i])!;
+  assert.equal(before[a.index]!.id, 5);
+  const rowsAfter = layout(after);
+  const y5Before = rowsBefore[5]!.y - contentY;
+  const newContentY = rowsAfter[after.findIndex((r) => r.id === 5)]!.y + a.offset;
+  assert.equal(rowsAfter[after.findIndex((r) => r.id === 5)]!.y - newContentY, y5Before, "app 5 keeps its place on screen");
+});
+
+test("holdStable agrees with stableAfterArrival for arrivals, and handles leaves", () => {
+  const cases: string[][] = [["a", "b", "c", "d"], ["a", "c", "c", "x"], ["c", "c", "x"], ["p", "a", "a", "c", "b"]];
+  for (const keys of cases) {
+    for (const key of ["c", "a", "z"]) {
+      const before = keys.map((k, i) => ({ id: i + 1, key: k }));
+      const after = shown([{ id: 99, key }, ...before]);
+      // stableAfterArrival assumes groups already contiguous, as centerOrder keeps them.
+      const contiguous = shown(before);
+      assert.deepEqual(holdStable(contiguous, after, {}), stableAfterArrival(contiguous.map((r) => r.key), {}, key), `${keys} + ${key}`);
+    }
+  }
+  // a dismissal: the leaver can't hold, the rest can; a group collapsing to one shows its last.
+  const before = [{ id: 1, key: "a" }, { id: 2, key: "b" }, { id: 3, key: "b" }, { id: 4, key: "c" }];
+  assert.deepEqual(holdStable(before, [before[0]!, before[2]!, before[3]!], {}), [true, false, false, true]);
+  assert.deepEqual(holdStable(before, [before[0]!, before[1]!, before[2]!], { b: true }), [true, true, true, false]);
+});
+
+test("final S1: dismissing the newest of an interleaved group holds the rows it passes", () => {
+  // history newest first: A, B … M, A. A's front (id 1) is the newest; dismissing it sends A to the bottom.
+  const keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "A"];
+  const history = keys.map((key, i) => ({ id: i + 1, key }));
+  const before = shown(history);
+  assert.deepEqual(before.map((r) => r.id), [1, 14, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  const after = shown(history.filter((e) => e.id !== 1));
+  assert.deepEqual(after.map((r) => r.id), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  const stable = holdStable(before, after, {});
+  // A is displaced; B–M only shift up by A's card, so each still holds.
+  assert.deepEqual(stable, [false, false, true, true, true, true, true, true, true, true, true, true, true, true]);
+  const rowsBefore = layout(before);
+  const contentY = 270; // 6px into the fourth card (D, y 264)
+  const anchor = scrollAnchor(rowsBefore, contentY, 0, (i) => !stable[i])!;
+  assert.ok(anchor, "a visible survivor anchors");
+  const id = before[anchor.index]!.id;
+  assert.equal(id, 4);
+  const rowsAfter = layout(after);
+  const at = after.findIndex((r) => r.id === id);
+  const newContentY = rowsAfter[at]!.y + anchor.offset;
+  assert.equal(rowsAfter[at]!.y - newContentY, rowsBefore[anchor.index]!.y - contentY, "the anchor keeps its place on screen");
+  // withdrawing the older A (id 14) only shrinks A in place: everyone surviving holds.
+  assert.deepEqual(holdStable(before, shown(history.filter((e) => e.id !== 14)), {}), [true, false, true, true, true, true, true, true, true, true, true, true, true, true]);
+});
+
+test("final S1: a dismissal inside a group that keeps its place holds its neighbours", () => {
+  const history = [{ id: 1, key: "a" }, { id: 2, key: "b" }, { id: 3, key: "c" }, { id: 4, key: "b" }];
+  const before = shown(history);
+  // b's newest leaves but b still sits between a and c: not displaced, so c
+  // holds (id 4 was hidden behind b's front, so it can't).
+  assert.deepEqual(holdStable(before, shown(history.filter((e) => e.id !== 2)), {}), [true, false, false, true]);
+});

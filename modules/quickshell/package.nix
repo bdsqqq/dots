@@ -36,6 +36,7 @@ inputs: final: prev: {
       systemd # busctl, udevadm (NetworkModule, BluetoothModule, Bar, BatteryModule)
       bash # sh (NetworkModule.qml runs its busctl scripts through sh -c)
       coreutils # cut, sleep, tr, stdbuf (NetworkModule, Bar)
+      wireplumber # wpctl (verticals/SoundProvider.qml)
     ];
   in final.symlinkJoin {
     name = "quickshell-wrapped";
