@@ -175,20 +175,18 @@ PanelWindow {
             // Qt timers run on the monotonic clock, which stops during
             // suspend: after resume the minute timer would fire up to a
             // minute late. logind's PrepareForSleep(false) ticks and realigns
-            // at once. one blocked busctl per signal while the bar is mapped
-            // (no wakeups); a bus without logind retries once a minute. started
-            // and stopped imperatively: onExited restarts it.
+            // at once. one continuous busctl subscription while the bar is
+            // mapped (blocked, no wakeups) that never rearms, so a freeze
+            // between signals can't drop a `false`. busctl block-buffers a
+            // pipe; stdbuf makes it flush per signal. a bus without
+            // logind retries once a minute; started and stopped imperatively.
             Process {
                 id: sleepWatch
-                command: ["busctl", "--system", "wait", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep"]
+                command: ["stdbuf", "-oL", "busctl", "--system", "--limit-messages=infinity", "wait", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep"]
                 stdout: SplitParser {
-                    onRead: function(line) { if (line.indexOf("false") >= 0) clock.tick() }
+                    onRead: function(line) { if (line.trim() === "b false") clock.tick() }
                 }
-                onExited: function(code) {
-                    if (!clock.shown) return
-                    if (code === 0) Qt.callLater(() => { if (clock.shown) sleepWatch.running = true })
-                    else sleepRetry.restart()
-                }
+                onExited: if (clock.shown) sleepRetry.restart()
             }
             Timer {
                 id: sleepRetry
