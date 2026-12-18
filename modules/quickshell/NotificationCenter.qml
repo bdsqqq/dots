@@ -25,6 +25,7 @@
 // @prop topInset - px to keep clear at the top (the bar), 0 for none
 // @signal closeRequested - Escape, a tap outside, or a swipe back
 // @signal unmapped - the window left the screen (the shell's settle waits for it)
+// @fn forceUnmap() - unmap a closing center now (the shell's settle watchdog)
 
 import QtQuick
 import Quickshell
@@ -91,6 +92,12 @@ PanelWindow {
         onHidden: center.unmap()
     }
     readonly property real progress: motion.progress
+    // the shell's settle watchdog: drop a close that never finished.
+    function forceUnmap(): void {
+        if (!mapped || isOpen) return
+        motion.snap(0)
+        if (mapped) unmap()
+    }
     function unmap(): void {
         mapped = false
         expanded = Object.create(null)

@@ -164,3 +164,36 @@ test("holdStable agrees with stableAfterArrival for arrivals, and handles leaves
   assert.deepEqual(holdStable(before, [before[0]!, before[2]!, before[3]!], {}), [true, false, false, true]);
   assert.deepEqual(holdStable(before, [before[0]!, before[1]!, before[2]!], { b: true }), [true, true, true, false]);
 });
+
+test("final S1: dismissing the newest of an interleaved group holds the rows it passes", () => {
+  // history newest first: A, B … M, A. A's front (id 1) is the newest; dismissing it sends A to the bottom.
+  const keys = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "A"];
+  const history = keys.map((key, i) => ({ id: i + 1, key }));
+  const before = shown(history);
+  assert.deepEqual(before.map((r) => r.id), [1, 14, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+  const after = shown(history.filter((e) => e.id !== 1));
+  assert.deepEqual(after.map((r) => r.id), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  const stable = holdStable(before, after, {});
+  // A is displaced; B–M only shift up by A's card, so each still holds.
+  assert.deepEqual(stable, [false, false, true, true, true, true, true, true, true, true, true, true, true, true]);
+  const rowsBefore = layout(before);
+  const contentY = 270; // 6px into the fourth card (D, y 264)
+  const anchor = scrollAnchor(rowsBefore, contentY, 0, (i) => !stable[i])!;
+  assert.ok(anchor, "a visible survivor anchors");
+  const id = before[anchor.index]!.id;
+  assert.equal(id, 4);
+  const rowsAfter = layout(after);
+  const at = after.findIndex((r) => r.id === id);
+  const newContentY = rowsAfter[at]!.y + anchor.offset;
+  assert.equal(rowsAfter[at]!.y - newContentY, rowsBefore[anchor.index]!.y - contentY, "the anchor keeps its place on screen");
+  // withdrawing the older A (id 14) only shrinks A in place: everyone surviving holds.
+  assert.deepEqual(holdStable(before, shown(history.filter((e) => e.id !== 14)), {}), [true, false, true, true, true, true, true, true, true, true, true, true, true, true]);
+});
+
+test("final S1: a dismissal inside a group that keeps its place holds its neighbours", () => {
+  const history = [{ id: 1, key: "a" }, { id: 2, key: "b" }, { id: 3, key: "c" }, { id: 4, key: "b" }];
+  const before = shown(history);
+  // b's newest leaves but b still sits between a and c: not displaced, so c
+  // holds (id 4 was hidden behind b's front, so it can't).
+  assert.deepEqual(holdStable(before, shown(history.filter((e) => e.id !== 2)), {}), [true, false, false, true]);
+});

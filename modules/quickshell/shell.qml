@@ -47,6 +47,7 @@ ShellRoot {
             osdPending = false
             hideVolumeOsd()
         }
+        if (next.settling && !surfaces.settling) settleStarted = Date.now()
         surfaces = next
         if (next.settling) settleTimer.restart()
         // a detail request not yet shown is cancelled with the panel it
@@ -57,6 +58,11 @@ ShellRoot {
 
     function toggle(which: string): void {
         request(which, surfaces.wanted !== which)
+    }
+
+    function unmapCenters(): void {
+        const list = centerHosts.instances
+        for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) list[i].forceUnmap()
     }
 
     function centerMapped(): bool {
@@ -85,14 +91,22 @@ ShellRoot {
 
     // unmapped surfaces need a few frames to leave the output before anything
     // captures into their space.
+    // when the current settle began, for its watchdog (Logic.settleAction).
+    property real settleStarted: 0
     Timer {
         id: settleTimer
         interval: 200
         onTriggered: {
-            // the center plays its exit mapped (~450ms): wait for its
-            // unmapped(), which restarts this timer, or the next owner
-            // would capture the exit.
-            if (root.centerMapped()) return
+            // the center plays its exit mapped (~450ms): keep ticking until
+            // it unmaps (its unmapped() or its host's removal also restart
+            // this), or the next owner would capture the exit. past the
+            // watchdog, unmap it and grant anyway.
+            const action = Logic.settleAction(root.centerMapped(), Date.now() - root.settleStarted)
+            if (action === "wait") {
+                restart()
+                return
+            }
+            if (action === "force") root.unmapCenters()
             root.surfaces = Logic.settle(root.surfaces)
             if (root.osdPending) {
                 root.osdPending = false
@@ -249,6 +263,8 @@ ShellRoot {
             topInset: root.barVisible ? Design.Theme.t.barHeight : 0
             onCloseRequested: root.request("center", false)
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
+            // its screen left mid-exit: unmapped() never comes; re-check.
+            Component.onDestruction: if (root.surfaces.settling) settleTimer.restart()
         }
     }
 

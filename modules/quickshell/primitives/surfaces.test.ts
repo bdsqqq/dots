@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, stackMaxHeight,
+  expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, settleAction, settleWatchdog, stackMaxHeight,
   type Occupancy, type Owner, type Surfaces,
 } from "./surfaces.ts";
 
@@ -233,4 +233,13 @@ test("center vs launcher and controls: latest open wins, the old owner unmaps fi
   assert.deepEqual(close(d, "center"), d);
   // an osd change is dropped while the center is wanted.
   assert.equal(osdAction(at("center", "parked")), "drop");
+});
+
+test("final S2: a settle grants once no closing center is mapped, waits on one, and forces past the watchdog", () => {
+  assert.equal(settleAction(false, 0), "grant");
+  assert.equal(settleAction(true, 200), "wait");
+  assert.equal(settleAction(true, settleWatchdog - 1), "wait");
+  // the exiting center's screen left before its unmapped(): the watchdog still lets the next owner in.
+  assert.equal(settleAction(true, settleWatchdog), "force");
+  assert.ok(settleWatchdog >= 450 + 200, "longer than the center's exit plus a settle tick");
 });

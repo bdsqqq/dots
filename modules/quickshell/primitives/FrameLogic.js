@@ -620,6 +620,21 @@ function settle(s) {
   return { wanted: s.wanted, granted: s.wanted, slot: noticeSlotFor(s.wanted), moving: false, settling: false };
 }
 
+/** the longest a settle waits for a closing center to play its exit, ms. */
+const settleWatchdog = 1000;
+
+/**
+ * a settle tick, `waited` ms after the settle began: `grant` once no closing
+ * center is mapped, `wait` (tick again) while one still plays its exit, and
+ * `force` past `settleWatchdog`: unmap the closing centers, then grant. so a
+ * center whose unmapped() never comes (its screen left mid-exit) can't hold
+ * the next owner off the screen.
+ */
+function settleAction(closingCenterMapped, waited) {
+  if (!closingCenterMapped) return "grant";
+  return waited >= settleWatchdog ? "force" : "wait";
+}
+
 /**
  * what a volume change does now: `show`, `defer` (retry after the settle; a
  * fresh change, not a replay) or `drop` (an owner holds the screen; never
@@ -1699,9 +1714,12 @@ function modelOps(before, after) {
 /**
  * which rows (`before`, in list order) may hold the scroll through a change
  * to `after`: rows that stay, shown before and after (a group that collapses
- * hides all but its front), and that modelOps doesn't move (a group pulled to
- * the top by an arrival). the center's stableAfterArrival (stack.ts), for any
- * change, not only an arrival at the top.
+ * hides all but its front), outside a displaced group. a group is displaced
+ * when its membership changed (an arrival or a dismissal moves its newest
+ * member, so its place) and its place among the unchanged groups changed with
+ * it: an arrival pulls it to the top, dismissing its newest sends it down.
+ * every other row only shifts by what the displaced group took or left, so it
+ * holds. the center's stableAfterArrival (stack.ts), for any change.
  */
 function holdStable(
   before,
@@ -1713,14 +1731,25 @@ function holdStable(
   groupSlots(after.map((r) => r.key), expanded).forEach((s, i) => {
     shownAfter[after[i] .id] = s.shown;
   });
-  const ids = before.map((r) => r.id);
-  const moved = Object.create(null);
-  const cur = ids.filter((id) => id in shownAfter);
-  for (const o of modelOps(ids, after.map((r) => r.id))) {
-    if (o.op === "move") moved[cur[o.from] ] = true;
-    // replay on the survivors so `from` reads the right id.
-    if (o.op === "insert") cur.splice(o.at, 0, o.id);
-    else if (o.op === "move") cur.splice(o.to, 0, cur.splice(o.from, 1)[0]);
-  }
-  return before.map((r, i) => r.id in shownAfter && !moved[r.id] && shownBefore[i] && shownAfter[r.id]);
+  // each group's members as an id list, and the groups in list order.
+  const members = (rows) => {
+    const m = Object.create(null);
+    const order = [];
+    for (const r of rows) {
+      if (m[r.key] === undefined) {
+        m[r.key] = "";
+        order.push(r.key);
+      }
+      m[r.key] += r.id + ",";
+    }
+    return { m: m, order: order };
+  };
+  const b = members(before);
+  const a = members(after);
+  const changed = (k) => b.m[k] !== a.m[k];
+  // k's index among the unchanged groups plus k itself.
+  const place = (order, k) => order.filter((g) => g === k || (!changed(g) && a.m[g] !== undefined)).indexOf(k);
+  const displaced = Object.create(null);
+  for (const k of b.order) displaced[k] = changed(k) && a.m[k] !== undefined && place(b.order, k) !== place(a.order, k);
+  return before.map((r, i) => r.id in shownAfter && !displaced[r.key] && shownBefore[i] && shownAfter[r.id]);
 }

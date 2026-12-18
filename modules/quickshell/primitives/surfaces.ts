@@ -84,6 +84,21 @@ export function settle(s: Surfaces): Surfaces {
   return { wanted: s.wanted, granted: s.wanted, slot: noticeSlotFor(s.wanted), moving: false, settling: false };
 }
 
+/** the longest a settle waits for a closing center to play its exit, ms. */
+export const settleWatchdog = 1000;
+
+/**
+ * a settle tick, `waited` ms after the settle began: `grant` once no closing
+ * center is mapped, `wait` (tick again) while one still plays its exit, and
+ * `force` past `settleWatchdog`: unmap the closing centers, then grant. so a
+ * center whose unmapped() never comes (its screen left mid-exit) can't hold
+ * the next owner off the screen.
+ */
+export function settleAction(closingCenterMapped: boolean, waited: number): "grant" | "wait" | "force" {
+  if (!closingCenterMapped) return "grant";
+  return waited >= settleWatchdog ? "force" : "wait";
+}
+
 /**
  * what a volume change does now: `show`, `defer` (retry after the settle; a
  * fresh change, not a replay) or `drop` (an owner holds the screen; never
