@@ -16,6 +16,12 @@
 //
 // @prop supplied - optional { id: provider } replacing the real providers, for
 //   fixtures and stubs. while set, the real providers aren't created: no I/O.
+//
+// bluetooth, display and battery read modules that still poll on their own
+// (BluetoothModule, BrightnessModule, BatteryModule live in each control
+// center); a control center hands its instances over with `attach(id, module)`
+// and the first one attached is read; when it detaches, the next remaining
+// one takes over. sound reads Pipewire directly.
 
 import QtQuick
 import Quickshell
@@ -27,7 +33,13 @@ Scope {
     id: registry
 
     property var supplied: null
-    readonly property var providers: supplied ?? ({ wifi: wifiLoader.item })
+    readonly property var providers: supplied ?? ({
+        wifi: wifiLoader.item,
+        bluetooth: bluetoothProvider,
+        sound: soundLoader.item,
+        display: displayProvider,
+        battery: batteryProvider
+    })
     property var avail: ({})
     property var book: Logic.emptyBook
     // the only writer of `book` after start: releases settled requests' watchers.
@@ -47,6 +59,42 @@ Scope {
         id: wifiLoader
         active: registry.supplied === null
         Shell.NetworkModule {}
+    }
+
+    BluetoothProvider { id: bluetoothProvider }
+    DisplayProvider { id: displayProvider }
+    BatteryProvider { id: batteryProvider }
+    LazyLoader {
+        id: soundLoader
+        active: registry.supplied === null
+        SoundProvider {}
+    }
+
+    // control centers' module instances, per id, in attach order: the first
+    // one is read; detaching it promotes the next.
+    property var attached: ({ bluetooth: [], display: [], battery: [] })
+    function providerFor(id: string): var {
+        return id === "bluetooth" ? bluetoothProvider : id === "display" ? displayProvider : id === "battery" ? batteryProvider : null
+    }
+    function attach(id: string, module: var): void {
+        const p = providerFor(id)
+        if (!p || !module) return
+        const list = attached[id].filter(m => m !== module)
+        list.push(module)
+        setAttached(id, list)
+    }
+    function detach(id: string, module: var): void {
+        const p = providerFor(id)
+        if (!p) return
+        setAttached(id, attached[id].filter(m => m !== module && m !== null))
+    }
+    function setAttached(id: string, list: var): void {
+        const next = Object.assign({}, attached)
+        next[id] = list
+        attached = next
+        const head = list.length > 0 ? list[0] : null
+        const p = providerFor(id)
+        if (p.source !== head) p.source = head
     }
 
     function adoptAll(): void {
@@ -148,7 +196,40 @@ Scope {
         return Logic.wifiText(op, reason, hardware)
     }
 
+    function detailRun(prev: var, action: var, choice: bool, result: var, prior: var): var {
+        return Logic.detailRun(prev, action, choice, result, prior)
+    }
+
+    function detailSettled(phase: string, live: bool): var {
+        return Logic.detailSettled(phase, live)
+    }
+
+    // a grid header's line: its refusal note, else its own request's failure.
+    function gridText(id: string, mine: string, note: string): string {
+        return Logic.gridText(book, id, mine, note, stateOf(id))
+    }
+
+    // what a view says about a refused or failed request of `id`.
+    function failText(id: string, op: string, reason: string): string {
+        return Logic.failText(id, op, reason, stateOf(id))
+    }
+
     function needsCredentials(row: var): bool {
         return Logic.wifiNeedsCredentials(row)
+    }
+
+    // ---- detail cards (controls/DetailCard.qml): plain view models.
+    function detail(id: string, note: var, seen: string): var {
+        return Logic.detailOf(book, id, avail[id], note, seen)
+    }
+    function rangeCall(id: string, key: string, fraction: real): var {
+        return Logic.rangeCall(id, key, avail[id], fraction)
+    }
+    function face(id: string): var {
+        return Logic.faceOf(id, avail[id])
+    }
+    function titleOf(id: string): string {
+        const v = Logic.verticalOf(id)
+        return v ? v.title : id
     }
 }

@@ -1,0 +1,83 @@
+/**
+ * the battery vertical: level, charging, measured draw and the power mode.
+ * BatteryProvider.qml reads BatteryModule's public state and calls its
+ * `setProfile`; this file never does I/O. a mode the readback calls
+ * "custom" (something else set the knobs) is shown as no mode checked.
+ */
+import { isRecord } from "./ids.ts";
+import type { Call, Face, Op, Section, Settle, StartError, Vertical } from "./vertical.ts";
+import type { SymbolName } from "../symbols/names.ts";
+
+export const profiles = ["power-saver", "balanced", "performance"] as const;
+export type Profile = (typeof profiles)[number];
+export type BatteryReadback = { backend: boolean; percent: number; status: string; watts: number; profile: string };
+export type Battery = { percent: number; charging: boolean; full: boolean; status: string; watts: number; profile: Profile | null };
+export type BatteryOps = { setMode: Profile };
+
+const profileLabels: Record<Profile, string> = { "power-saver": "Low Power", balanced: "Balanced", performance: "Performance" };
+const profileSymbols: Record<Profile, SymbolName> = { "power-saver": "leaf.fill", balanced: "gauge.with.dots.needle.50percent", performance: "bolt.fill" };
+export const isProfile = (raw: unknown): raw is Profile => typeof raw === "string" && (profiles as readonly string[]).indexOf(raw) >= 0;
+
+export function adoptBattery(raw: unknown): { state: Battery } | { unavailable: string } | undefined {
+  if (!isRecord(raw)) return undefined;
+  const r = raw as BatteryReadback;
+  if (!r.backend) return { unavailable: "no battery" };
+  const status = String(r.status ?? "unknown").toLowerCase();
+  // the module starts at "unknown" before its first read: nothing to show yet.
+  if (status === "unknown" && !(Number(r.percent) > 0)) return undefined;
+  const watts = Number(r.watts);
+  return {
+    state: {
+      percent: Math.max(0, Math.min(100, Math.round(Number(r.percent) || 0))),
+      charging: status === "charging",
+      full: status === "full",
+      status,
+      watts: Number.isFinite(watts) && watts > 0 ? Math.round(watts * 10) / 10 : 0,
+      profile: isProfile(r.profile) ? r.profile : null,
+    },
+  };
+}
+
+const setMode: Op<Profile, Battery> = {
+  parse: (raw) => (isProfile(raw) ? raw : undefined),
+  noop: (p, s) => s.profile === p,
+  settle: (p, s): Settle => (s.profile === p ? "applied" : "pending"),
+  timeoutMs: 15000,
+};
+
+export function batterySymbol(s: Battery): SymbolName {
+  if (s.charging) return "battery.100percent.bolt";
+  if (s.percent >= 88) return "battery.100percent";
+  if (s.percent >= 63) return "battery.75percent";
+  if (s.percent >= 38) return "battery.50percent";
+  if (s.percent >= 13) return "battery.25percent";
+  return "battery.0percent";
+}
+
+const batteryCall = (p: Profile): Call<BatteryOps> => ({ op: "setMode", input: p });
+
+function batteryStatusText(s: Battery): string {
+  const parts = [s.charging ? "charging" : s.full ? "full" : s.status === "discharging" ? "on battery" : s.status];
+  if (s.watts > 0) parts.push(`${s.watts.toFixed(1)} W`);
+  return parts.join(" · ");
+}
+
+export const battery = {
+  id: "battery",
+  title: "Battery",
+  keywords: ["battery", "power", "mode", "profile", "performance", "low power", "charging"],
+  supports: ["disc", "pill", "member", "card"],
+  ops: { setMode },
+  adopt: adoptBattery,
+  publish: (s: Battery) => ({ percent: s.percent, charging: s.charging, status: s.status, watts: s.watts, mode: s.profile, modes: profiles.slice() }),
+  face: (s: Battery): Face => ({ symbol: batterySymbol(s), value: s.percent / 100, summary: s.profile ? profileLabels[s.profile] : `${s.percent}%` }),
+  sections: (s: Battery): readonly Section<BatteryOps>[] => [
+    { title: "Battery", rows: [{ key: "level", kind: "status", label: `${s.percent}%`, detail: batteryStatusText(s) }] },
+    { title: "Power Mode", rows: profiles.map((p) => ({ key: p, kind: "choice" as const, label: profileLabels[p], checked: s.profile === p, action: batteryCall(p) })) },
+  ],
+} satisfies Vertical<Battery, BatteryOps>;
+
+/** views: the symbol of a mode row (sections carry no symbols). */
+export function modeSymbol(p: string): SymbolName | "" {
+  return isProfile(p) ? profileSymbols[p] : "";
+}

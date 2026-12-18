@@ -11,6 +11,7 @@ import {
   applyNiriEvent,
   coversOutput,
   emptyNiriModel,
+  focusedOutput,
   glassNamespaces,
   glassVerdict,
   hidesFromCapture,
@@ -183,4 +184,20 @@ test("the notification center is a glass namespace the rule must cover", () => {
   assert.equal(glassNamespaces.length, 6);
   // the five-namespace rule from before the center no longer hides every glass layer.
   assert.equal(check(rule.replace("notifications|notification-center|", "notifications|")).ok, false);
+});
+
+test("focusedOutput follows niri's focused workspace (details S12)", () => {
+  const m = emptyNiriModel();
+  assert.equal(focusedOutput(m), "");
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [
+    { id: 1, output: "DP-1", is_active: true, is_focused: false },
+    { id: 2, output: "eDP-1", is_active: true, is_focused: true },
+    { id: 3, output: "eDP-1", is_active: false, is_focused: false },
+  ] } });
+  assert.equal(focusedOutput(m), "eDP-1");
+  applyNiriEvent(m, { WorkspaceActivated: { id: 1, focused: true } });
+  assert.equal(focusedOutput(m), "DP-1");
+  // activating without focus (another output's switch) keeps focus where it is.
+  applyNiriEvent(m, { WorkspaceActivated: { id: 3, focused: false } });
+  assert.equal(focusedOutput(m), "DP-1");
 });

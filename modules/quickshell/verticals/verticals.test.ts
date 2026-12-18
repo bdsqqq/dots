@@ -27,7 +27,7 @@ let generation = 0;
 const ready = (over: Partial<WifiReadback> = {}): Availability<unknown> => adoptIn("wifi", readback(over), ++generation);
 
 test("registry lists literal ids", () => {
-  assert.deepEqual(verticalIds(), ["wifi"]);
+  assert.deepEqual(verticalIds(), ["wifi", "bluetooth", "sound", "display", "battery"]);
 });
 
 test("adopt: loading, unavailable, current first then by signal, opaque ids", () => {

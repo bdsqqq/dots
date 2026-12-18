@@ -131,3 +131,15 @@ export function dragAxis(dx: number, dy: number, slop: number, locked: DragAxis 
 export function sliderCommits(axis: DragAxis, canceled: boolean): boolean {
   return !canceled && axis !== "y";
 }
+
+/** a control's long press (CONTROLS.md "hold any vertical"): this long, stationary. */
+export const holdMs = 450;
+
+/**
+ * whether a press still counts toward a hold after moving (dx, dy) px: it
+ * does until it passes the control's axis slop, where a drag (or the
+ * Flickable) takes over and the hold is cancelled for good.
+ */
+export function holdSurvives(dx: number, dy: number, slop: number): boolean {
+  return Math.hypot(dx, dy) < slop;
+}
