@@ -1,24 +1,24 @@
 {
   "schemaVersion": 1,
   "app": "helium",
-  "version": "0.23.1.1",
-  "build": "0.23.1.1",
+  "version": "0.23.3.1",
+  "build": "0.23.3.1",
   "darwin": {
     "arm64": {
-      "url": "https://github.com/imputnet/helium-macos/releases/download/0.23.1.1/helium_0.23.1.1_arm64-macos.dmg",
-      "sha256": "acc5985fa2d15dc6f9605aa994259c58f63f844dbee126b3fdbb1f459c847255",
+      "url": "https://github.com/imputnet/helium-macos/releases/download/0.23.3.1/helium_0.23.3.1_arm64-macos.dmg",
+      "sha256": "25379b7dbb9165b1a64bfb14387316b8562af947b1b7fea3413bbaf7b42e43a9",
       "format": "dmg"
     }
   },
   "linux": {
-    "version": "0.23.1.1",
+    "version": "0.23.3.1",
     "x64": {
-      "url": "https://github.com/imputnet/helium-linux/releases/download/0.23.1.1/helium-0.23.1.1-x86_64.AppImage",
-      "sha256": "c278b105f170841402546022cd4c135d7cb17ec6df2e12bda2570771fc0cb0b6"
+      "url": "https://github.com/imputnet/helium-linux/releases/download/0.23.3.1/helium-0.23.3.1-x86_64.AppImage",
+      "sha256": "d97c5f731d35ef1ec5d52ef0d5c12bc7c14590c82f59c2997591bc10a64eb7b4"
     },
     "arm64": {
-      "url": "https://github.com/imputnet/helium-linux/releases/download/0.23.1.1/helium-0.23.1.1-arm64.AppImage",
-      "sha256": "d1b9987e355ebf7d6b4593907282feb50e04dd21096f9235911d338b5a7edf58"
+      "url": "https://github.com/imputnet/helium-linux/releases/download/0.23.3.1/helium-0.23.3.1-arm64.AppImage",
+      "sha256": "9e6fe2bc6bd844d45e23f85534132ccfea6150d64e92a939fa6cda5be04f26a3"
     }
   }
 }
