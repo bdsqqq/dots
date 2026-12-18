@@ -32,6 +32,9 @@
 //   (over fullscreen), else 0
 // @prop mode - "right", "left" or "parked"; change it only through "parked",
 //   never between two mapped slots
+// @prop history - the shell's NotificationHistory (NotificationCenter.qml
+//   lists it): every arrival is recorded there; an expiry keeps it, a
+//   dismissal or the sender's close forgets it. null: no history
 // @prop reserve - another surface's bounds on the output (the volume OSD with
 //   its shadow) or null: the stack stops short of it where they share columns
 
@@ -52,6 +55,7 @@ PanelWindow {
     property real topInset: 0
     property string mode: "right"
     property var reserve: null
+    property QtObject history: null
     readonly property bool floating: mode === "left"
     readonly property bool parked: mode === "parked"
     property int popupWidth: 320
@@ -191,6 +195,8 @@ PanelWindow {
         // its row's group slot when it left: an exit keeps its last look
         // while the list has already moved on (index −1).
         property var lastSlot: null
+        // its entry in the center's history (0: none).
+        property int historyId: 0
         // the server object stays alive until this wrapper is released: an
         // exit still reads its text and actions after the close, and a
         // qsimage icon borrows its bytes (Quickshell Retainable). a test
@@ -255,6 +261,7 @@ PanelWindow {
             if (removing || !notification) return
             clock = null
             syncExpiry()
+            if (popup.history) historyId = popup.history.record(notification)
             const next = Logic.groupKey(notification.desktopEntry, notification.appName, uid)
             if (next !== key) popup.rekey(this, next)
         }
@@ -272,6 +279,12 @@ PanelWindow {
             notificationList.leaving(this)
             exitAnimated = notificationList.exitShows(this)
             lastSlot = notificationList.slotOf(this)
+            // an expired notice stays in the center (as a snapshot: the
+            // server is done with it); a dismissed or withdrawn one is gone.
+            if (popup.history && historyId !== 0) {
+                if (reason === "expired") popup.history.detach(historyId)
+                else popup.history.forget(historyId)
+            }
             const call = Logic.leaveCall(reason, serverClosed)
             // re-enters onClosed, which sees `removing` and returns.
             if (call && notification) {
@@ -297,6 +310,7 @@ PanelWindow {
         function release(): void {
             if (released) return
             released = true
+            if (popup.history && historyId !== 0) popup.history.detach(historyId)
             delete popup.wrappers[uid]
             popup.wrapperCount = Object.keys(popup.wrappers).length
             destroy()
@@ -316,7 +330,8 @@ PanelWindow {
         notification.tracked = true
         const uid = nextUid++
         const key = Logic.groupKey(notification.desktopEntry, notification.appName, uid)
-        const wrapper = wrapperComponent.createObject(popup, { notification: notification, uid: uid, key: key })
+        const historyId = popup.history ? popup.history.record(notification) : 0
+        const wrapper = wrapperComponent.createObject(popup, { notification: notification, uid: uid, key: key, historyId: historyId })
         wrappers[uid] = wrapper
         wrapperCount = Object.keys(wrappers).length
         popup.notifications = [wrapper, ...popup.notifications]

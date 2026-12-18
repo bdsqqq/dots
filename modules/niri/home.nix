@@ -59,7 +59,7 @@ let
     // own screenshots, so keep the match to glass surfaces only. needs niri
     // after 689c1e91 (niri-wm/niri#4800); niri-flake's schema lacks `kind`.
     layer-rule {
-        match namespace="^quickshell-(bar|notifications|overlay-host|control-center|launcher)$"
+        match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher)$"
 
         block-out-from "screen-capture" kind="hide"
     }
@@ -245,12 +245,16 @@ let
     # 1-finger edge swipes mirror phone navigation muscle memory
     # 1-finger top-right edge swipe down for control center
     # 1-finger top edge swipe down for bar toggle
+    # 1-finger right edge swipe toward the centre for the notification center
     exec ${pkgs.lisgd}/bin/lisgd -d "$TOUCH_DEV" \
       -t 50 \
       -m 1500 \
       -g '1,UD,TR,*,R,${
         inputs.quickshell.packages.${hostSystem}.default
       }/bin/qs ipc call control-center toggleControlCenter' \
+      -g '1,RL,R,*,R,${
+        inputs.quickshell.packages.${hostSystem}.default
+      }/bin/qs ipc call notifications toggleCenter' \
       -g '1,UD,T,*,R,${
         inputs.quickshell.packages.${hostSystem}.default
       }/bin/qs ipc call bar toggle' \

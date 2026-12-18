@@ -1,8 +1,9 @@
 /**
  * who owns which part of an output (../docs/MATERIAL.md, "own space, not just
- * z"). the launcher and the control center are exclusive, latest open wins;
- * notices hang on the right, float top left while the control center owns the
- * right, and park while the launcher owns focus. the volume OSD sits bottom
+ * z"). the launcher, the control center and the notification center are
+ * exclusive, latest open wins; notices hang on the right, float top left while
+ * the control center owns the right, and park while the launcher owns focus or
+ * the notification center owns the right (they are in it anyway). the volume OSD sits bottom
  * centre and only shows while neither owns the screen.
  *
  * every surface freezes one capture as it maps (GlassBackdrop.qml), so a
@@ -16,7 +17,7 @@
  * file into FrameLogic.js, so keep to syntax qml's engine runs.
  */
 
-export type Owner = "none" | "launcher" | "controls";
+export type Owner = "none" | "launcher" | "controls" | "center";
 /** where notices may map; `parked` keeps them alive but unmapped. */
 export type NoticeSlot = "right" | "left" | "parked";
 
@@ -42,7 +43,7 @@ export type Occupancy = {
 export const initialSurfaces: Surfaces = { wanted: "none", granted: "none", slot: "right", moving: false, settling: false };
 
 export function noticeSlotFor(owner: Owner): NoticeSlot {
-  if (owner === "launcher") return "parked";
+  if (owner === "launcher" || owner === "center") return "parked";
   if (owner === "controls") return "left";
   return "right";
 }
@@ -81,6 +82,21 @@ export function plan(s: Surfaces, wanted: Owner, occ: Occupancy): Surfaces {
 export function settle(s: Surfaces): Surfaces {
   if (!s.settling) return s;
   return { wanted: s.wanted, granted: s.wanted, slot: noticeSlotFor(s.wanted), moving: false, settling: false };
+}
+
+/** the longest a settle waits for a closing center to play its exit, ms. */
+export const settleWatchdog = 1000;
+
+/**
+ * a settle tick, `waited` ms after the settle began: `grant` once no closing
+ * center is mapped, `wait` (tick again) while one still plays its exit, and
+ * `force` past `settleWatchdog`: unmap the closing centers, then grant. so a
+ * center whose unmapped() never comes (its screen left mid-exit) can't hold
+ * the next owner off the screen.
+ */
+export function settleAction(closingCenterMapped: boolean, waited: number): "grant" | "wait" | "force" {
+  if (!closingCenterMapped) return "grant";
+  return waited >= settleWatchdog ? "force" : "wait";
 }
 
 /**

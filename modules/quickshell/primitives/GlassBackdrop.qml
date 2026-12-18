@@ -51,6 +51,8 @@
 //   until or unless the image loads). cropped like swaybg's `-m fill`
 //   (glass.ts fillCrop), so it lines up with the wallpaper swaybg draws on
 //   this output. capture-only windows leave it empty
+// @prop mipmap - give the texture mip levels, for a pass that blurs it by
+//   reading coarser levels (the notification center's edge). default false
 // @prop texture - read-only texture provider, or null for the black face
 // @prop ready, timedOut, revealed - read-only; reveal the glass on `revealed`
 
@@ -70,6 +72,7 @@ Item {
     property bool live: Design.Compositor.liveCapture
     property bool active: true
     property url wallpaper: ""
+    property bool mipmap: false
 
     readonly property bool hasWallpaper: wallpaper.toString().length > 0
     // capture at all: always when live, else only without a wallpaper.
@@ -143,6 +146,7 @@ Item {
         visible: false
         sourceItem: root.showWallpaper ? image : capture
         hideSource: true
+        mipmap: root.mipmap
         sourceRect: root.crop ? Qt.rect(root.crop.x, root.crop.y, root.crop.width, root.crop.height) : Qt.rect(0, 0, 0, 0)
         // a wallpaper texture at the output's physical px: left at 0, Qt sizes
         // it as the crop (image px) × the device scale, ~4× the memory. the
