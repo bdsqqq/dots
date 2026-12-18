@@ -1,8 +1,9 @@
 #version 440
 // edgeblur.frag
-// the notification center's backdrop (../../NotificationCenter.qml): one
-// pass over the live capture, blurring and darkening it progressively from
-// the right bezel. t = distance from the right edge / band; s = S(1 − t) ×
+// the progressive edge blur behind the notification center
+// (../../NotificationCenter.qml, right bezel) and the bar (../../Bar.qml, top
+// bezel): one pass over the live capture, blurring and darkening it
+// progressively from one bezel. t = distance from that edge / band; s = S(1 − t) ×
 // progress; blur radius blurMax × s, rgb × (1 − veilMax × s). at the band's
 // inner edge s = 0 and the pass reads the backdrop unchanged, so it meets the
 // desktop without a seam. ../center.ts edgeAt is the reference for this
@@ -15,7 +16,7 @@ layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
-    vec2 size;          // this item's size; its right edge is the bezel
+    vec2 size;          // this item's size; `edge` names which side is the bezel
     vec2 origin;        // this item's top-left in the backdrop
     vec2 backdropSize;  // the backdrop (the whole output)
     float band;         // the effect fades to nothing this far in
@@ -23,6 +24,7 @@ layout(std140, binding = 0) uniform buf {
     float blurMax;      // radius at the bezel
     float veilMax;      // darkening at the bezel
     float texelScale;   // physical px per logical px, for the mip level
+    float edge;         // the bezel side: 0 right, 1 top
 };
 layout(binding = 1) uniform sampler2D source;   // the backdrop, mipmapped
 
@@ -36,7 +38,8 @@ float smoothUnit(float t) {
 
 void main() {
     vec2 p = qt_TexCoord0 * size;
-    float t = max(0.0, size.x - p.x) / max(band, 1.0);
+    float distance = edge > 0.5 ? p.y : size.x - p.x;
+    float t = max(0.0, distance) / max(band, 1.0);
     float s = smoothUnit(1.0 - t) * clamp(progress, 0.0, 1.0);
     vec2 q = p + origin;
     if (s < 0.002) {

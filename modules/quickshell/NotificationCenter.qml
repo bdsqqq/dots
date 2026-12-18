@@ -228,6 +228,8 @@ PanelWindow {
             readonly property real blurMax: Logic.edgeBlurMax
             readonly property real veilMax: Logic.edgeVeilMax
             readonly property real texelScale: snapshot.pixelRatio
+            // the right bezel (edgeblur.frag; the bar uses the top, 1).
+            readonly property real edge: 0
             readonly property Item source: texture
             fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
         }

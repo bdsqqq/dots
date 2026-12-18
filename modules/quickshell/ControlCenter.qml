@@ -36,6 +36,8 @@ PanelWindow {
     // window's own, so the snapshot could sample another output.
     required screen
     property bool isOpen: false
+    // px to keep clear at the top: the bar's height while it shows, else 0.
+    property real topInset: 0
     // verticals/Registry.qml, shared by every screen. wi-fi reads and writes
     // through it; the other tiles still use their modules until D2b.
     required property var registry
@@ -310,6 +312,8 @@ PanelWindow {
         bottom: true
         right: true
     }
+    // the bar reserves nothing (Bar.qml): keep clear of it explicitly.
+    margins.top: topInset
 
     implicitWidth: Grid.panelWidth(screen.width)
 
@@ -345,8 +349,8 @@ PanelWindow {
         onActivated: controlCenter.goBack()
     }
 
-    // anchored right, below any reserved strip at the top: its origin on the
-    // output is what it lost on each side.
+    // anchored right, below the bar (topInset) and any reserved strip: its
+    // origin on the output is what it lost on each side.
     Primitives.GlassBackdrop {
         id: snapshot
         screen: controlCenter.screen

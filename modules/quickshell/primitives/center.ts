@@ -9,6 +9,7 @@
  * s = S(1 − t) × progress; blur radius = edgeBlurMax × s and the rgb is
  * darkened by edgeVeilMax × s. at the bezel the backdrop is soft and dim, at
  * the band's inner edge untouched. ./shaders/edgeblur.frag mirrors edgeAt.
+ * the bar uses the same pass from the top bezel (barBand, barVeilMax).
  */
 
 import { groupSlots } from "./stack.ts";
@@ -35,17 +36,37 @@ export interface EdgeSample {
   readonly veil: number;
 }
 
-/** the edge effect `distance` px in from the right bezel, in a band `band` wide, at `progress` (0 closed, 1 open). */
-export function edgeAt(distance: number, band: number, progress: number): EdgeSample {
+/**
+ * the edge effect `distance` px in from the bezel, in a band `band` wide, at
+ * `progress` (0 closed, 1 open). `blurMax` and `veilMax` default to the
+ * center's; the bar passes its own (barBlurMax, barVeilMax).
+ */
+export function edgeAt(distance: number, band: number, progress: number, blurMax: number = edgeBlurMax, veilMax: number = edgeVeilMax): EdgeSample {
   if (!(band > 0) || !(progress > 0)) return { strength: 0, radius: 0, veil: 0 };
   const t = Math.max(0, distance) / band;
   const s = centerSmooth(1 - t) * Math.min(1, progress);
-  return { strength: s, radius: edgeBlurMax * s, veil: edgeVeilMax * s };
+  return { strength: s, radius: blurMax * s, veil: veilMax * s };
 }
 
 /** the band for an output `outputWidth` wide and a column `columnWidth` wide (its margins included): never wider than the output. */
 export function edgeBand(outputWidth: number, columnWidth: number): number {
   return Math.max(0, Math.min(outputWidth, columnWidth + edgeFadePast));
+}
+
+/**
+ * the bar (../Bar.qml) floats over windows on the same pass, turned to the top
+ * bezel (edgeblur.frag `edge` 1): strongest at the top edge, gone barFadePast
+ * px below the bar's bottom so the fade has no band edge. the bar's band is
+ * short, so its veil is deeper than the center's: light ink at mid-bar keeps
+ * ≈ 5:1 over a white window (S(2/3) ≈ .74 of barVeilMax there).
+ */
+export const barBlurMax = 24;
+export const barVeilMax = 0.8;
+export const barFadePast = 16;
+
+/** the bar's band, from the top bezel: its height plus the fade past it. */
+export function barBand(barHeight: number): number {
+  return Math.max(0, barHeight) + barFadePast;
 }
 
 /** the column's x offset while sliding in from the right: `travel` px out at 0, home at 1; a drag `dx` (≥ 0, toward the bezel) adds to it. */

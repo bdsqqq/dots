@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
+import { barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
 
@@ -34,6 +34,33 @@ test("closed or bandless: no effect; progress scales it", () => {
 test("the band never exceeds the output", () => {
   assert.equal(edgeBand(1280, 352), 512);
   assert.equal(edgeBand(400, 352), 400);
+});
+
+test("the bar: darkest at the top bezel, readable mid-bar, gone a little below it", () => {
+  const barHeight = 32;
+  const band = barBand(barHeight);
+  assert.equal(band, barHeight + barFadePast);
+  const top = edgeAt(0, band, 1, barBlurMax, barVeilMax);
+  assert.equal(top.radius, barBlurMax);
+  assert.equal(top.veil, barVeilMax);
+  // light ink (#F5F5F5) over a white window at mid-bar: ≥ 4.5:1.
+  const mid = edgeAt(barHeight / 2, band, 1, barBlurMax, barVeilMax);
+  const lum = (c: number) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const bg = lum(255 * (1 - mid.veil));
+  assert.ok((lum(0xf5) + 0.05) / (bg + 0.05) >= 4.5, "mid-bar contrast " + mid.veil);
+  // the bar's bottom keeps a little, the band's end none: no hard edge.
+  const bottom = edgeAt(barHeight, band, 1, barBlurMax, barVeilMax).strength;
+  assert.ok(bottom > 0 && bottom < 0.3, "bottom " + bottom);
+  assert.equal(edgeAt(band, band, 1, barBlurMax, barVeilMax).strength, 0);
+  // continuous: no row-to-row step bigger than a smooth ramp's.
+  for (let y = 1; y <= band; y++) {
+    const d = edgeAt(y - 1, band, 1, barBlurMax, barVeilMax).strength - edgeAt(y, band, 1, barBlurMax, barVeilMax).strength;
+    assert.ok(d >= 0 && d < 2 / band, "row " + y);
+  }
+});
+
+test("barBand never goes negative", () => {
+  assert.equal(barBand(-5), barFadePast);
 });
 
 test("the column slides in from the bezel and a drag only pushes it back out", () => {
