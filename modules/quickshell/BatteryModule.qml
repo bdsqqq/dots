@@ -64,9 +64,16 @@ Item {
     // reads start together and are waited for once, so the first frame shows
     // them, not the values from the last time the panel was open.
     readonly property bool shown: Window.window !== null && Window.window.visible
-    // driver: false gates every read, process and monitor below.
-    readonly property bool live: driver && shown
-    readonly property bool drawShown: driver && shown && expanded
+    // watched / drawWatched: set by the battery vertical's provider on the
+    // module it reads, while any screen's battery card shows (watched) or
+    // any battery detail card does (both). the registry reads only the first
+    // attached module, so another output's card or detail relies on these,
+    // not on that output's own reads. driver: false gates every read,
+    // process and monitor below.
+    property bool watched: false
+    property bool drawWatched: false
+    readonly property bool live: driver && (shown || watched || drawWatched)
+    readonly property bool drawShown: driver && ((shown && expanded) || drawWatched)
     onLiveChanged: if (live) { read([capacityFile, statusFile]); powerProfileReader.running = true }
     onDrawShownChanged: {
         powerFile.path = drawShown ? "/sys/class/power_supply/BAT0/power_now" : "";

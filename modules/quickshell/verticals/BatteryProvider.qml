@@ -18,6 +18,32 @@ Scope {
     } : null
     signal failed(string request, string reason)
 
+    // holds (Registry.hold): a detail card holds under its screen's key, a
+    // shown battery card under "card:" + that key. the read module follows
+    // them whichever screen they're on: any hold keeps its percent/status
+    // live, a detail hold also samples watts. a new source takes them over.
+    property var holds: ({})
+    readonly property bool watched: Object.keys(holds).length > 0
+    readonly property bool drawWatched: Object.keys(holds).some(k => k.indexOf("card:") !== 0)
+    function hold(key: string, on: bool): void {
+        if (!!holds[key] === on) return
+        const next = Object.assign({}, holds)
+        if (on) next[key] = true
+        else delete next[key]
+        holds = next
+    }
+    property var driven: null
+    function drive(): void {
+        if (driven && driven !== source) { driven.watched = false; driven.drawWatched = false }
+        driven = source
+        if (!source) return
+        if (source.watched !== watched) source.watched = watched
+        if (source.drawWatched !== drawWatched) source.drawWatched = drawWatched
+    }
+    onSourceChanged: drive()
+    onWatchedChanged: drive()
+    onDrawWatchedChanged: drive()
+
     function dispatch(request: string, op: string, target: var): void {
         if (!source) { failed(request, "disappeared"); return }
         if (op === "setMode") source.setProfile(target)

@@ -181,11 +181,14 @@ Item {
     }
 
     // absolute writes, for verticals/BluetoothProvider.qml. setPower returns
-    // the power run's request id ("" when none started: no adapter, or a run
-    // in flight); powerRefused names it when bluez refuses or never matches.
+    // the power run's request id ("" when none started: no adapter, an
+    // unconfirmed run in flight, or the shown state already is `on`);
+    // powerRefused names it when bluez refuses or never matches. a confirmed
+    // run whose adapter value still trails is no longer in flight: the shown
+    // state (`bluetoothOn`) is the read-back, and a new request starts from it.
     signal powerRefused(string request)
     function setPower(on) {
-        if (powerRun !== null || !adapter || adapter.enabled === on) return "";
+        if (!adapter || togglePending || bluetoothOn === on) return "";
         togglePower();
         return powerRun ? powerRun.request : "";
     }
