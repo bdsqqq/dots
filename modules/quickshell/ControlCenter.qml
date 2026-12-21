@@ -213,6 +213,7 @@ PanelWindow {
             case "sound": return expanded === "sound" ? "sound" : "output"
             case "battery": return "battery"
             case "display": return "display"
+            case "displays": return displaysShown ? "displays" : ""
             default: return ""
         }
     }
@@ -239,6 +240,7 @@ PanelWindow {
         else if (key === lifted && route.length > 0) navigate(key, route)
         else if (key === "connectivity") openGroup()
         else if (key === "output") openDetail("sound", "output")
+        else if (key === "displays") openDetail("displays", "displays")
         else openDetail(key, key)
     }
     function push(view) {
@@ -304,8 +306,12 @@ PanelWindow {
         output: 0,
         battery: 0,
         display: 0,
-        sound: 0
+        sound: 0,
+        displays: displaysShown
     })
+    // the displays card: only with ≥2 outputs connected (verticals/displays.ts
+    // tileShown). it's the grid's last row, so it never moves the tiles above.
+    readonly property bool displaysShown: registry.displaysTile
 
     anchors {
         top: true
@@ -602,6 +608,63 @@ PanelWindow {
                 Hold { vertical: "display" }
             }
 
+            // ── displays · 4×1 card, only with ≥2 outputs: symbol, title,
+            // summary ("2 displays · built-in off"), a swap button. the grid
+            // painter batches five shapes, so this card draws its own glass.
+            // tap the title: detail; tap swap: move to the other side (the
+            // last-output guard and the revert prompt apply); hold: detail.
+            Tile {
+                id: displaysCard
+                visible: controlCenter.displaysShown && controlCenter.grid.displays !== null
+                rect: controlCenter.grid.displays ?? ({ x: 0, y: 0, width: 0, height: 0 })
+                radius: 28
+                grouped: false
+                Hold { vertical: "displays"; slot: "displays" }
+
+                readonly property var face: controlCenter.registry.face("displays")
+                readonly property var pend: controlCenter.registry.pendingFor("displays")
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: controlCenter.tileInset
+                    anchors.rightMargin: controlCenter.tileInset
+                    spacing: Design.Theme.t.space2
+
+                    Controls.CardHeader {
+                        id: displaysHeader
+                        Layout.fillWidth: true
+                        ink: displaysCard.ink
+                        rowHeight: 44
+                        symbol: displaysCard.face ? displaysCard.face.symbol : "display.2"
+                        title: "displays"
+                        readonly property string fault: controlCenter.gridText("displays")
+                        detail: fault !== "" ? fault
+                            : displaysCard.pend !== null ? "…"
+                            : displaysCard.face ? displaysCard.face.summary : ""
+                    }
+
+                    Controls.RoundToggle {
+                        id: displaysSwap
+                        Layout.preferredWidth: 56
+                        Layout.preferredHeight: 56
+                        ink: displaysCard.ink
+                        label: "swap displays"
+                        symbol: "arrow.left.arrow.right"
+                        checked: false
+                        pending: displaysCard.pend !== null && displaysCard.pend.op === "swap"
+                        onToggled: function(next) { controlCenter.gridInvoke("displays", "swap", null) }
+                        holdEnabled: true
+                        onHeld: controlCenter.holdOpen("displays", "displays")
+                    }
+                }
+                MouseArea {
+                    z: -1
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: controlCenter.openDetail("displays", "displays")
+                }
+            }
+
             // ── sound · 4×1 slider card: % and on/off switch in a 44px
             // header, a 44px track below.
             Tile {
@@ -749,7 +812,8 @@ PanelWindow {
             { key: "battery", item: battery.trigger },
             { key: "display", item: brightness.header },
             { key: "sound", item: soundDisclosure },
-            { key: "sound", item: soundChevron }
+            { key: "sound", item: soundChevron },
+            { key: "displays", item: controlCenter.displaysShown ? displaysHeader : null }
         ]
         onRequested: function(key) { controlCenter.request(key) }
         onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
@@ -765,6 +829,7 @@ PanelWindow {
             case "battery": return { rect: grid.battery, item: battery, radius: 44 }
             case "display": return { rect: grid.display, item: brightness, radius: 28 }
             case "sound": return { rect: grid.sound, item: soundCard, radius: 28 }
+            case "displays": return grid.displays ? { rect: grid.displays, item: displaysCard, radius: 28 } : null
             default: return null
         }
     }

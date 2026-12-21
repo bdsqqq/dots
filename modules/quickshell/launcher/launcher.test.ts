@@ -223,3 +223,29 @@ test("switch options never look alike: off is the slashed symbol", () => {
   const profiles = run("", { kind: "command", commandId: "power-profile" }).map((row) => row.icon);
   assert.equal(new Set(profiles.map((icon) => JSON.stringify(icon))).size, 3);
 });
+
+test("display entries go through the displays vertical over ipc, with its checks", async () => {
+  const { invokeJson } = await import("../verticals/registry.ts");
+  const { adoptIn } = await import("../verticals/registry.ts");
+  const { emptyBook } = await import("../verticals/vertical.ts");
+  const out = (name: string, logical: object | null) => ({ name, make: "M", model: name, modes: [{ width: 1920, height: 1080, refresh_rate: 60000, is_preferred: true }], current_mode: 0, logical });
+  const two = adoptIn("displays", { backend: true, outputs: { "eDP-1": out("eDP-1", { x: 0, y: 0, width: 1280, height: 800, scale: 1.5, transform: "Normal" }), "DP-1": out("DP-1", { x: 1280, y: 0, width: 1920, height: 1080, scale: 1, transform: "Normal" }) } }, 1);
+  const lone = adoptIn("displays", { backend: true, outputs: { "eDP-1": out("eDP-1", { x: 0, y: 0, width: 1280, height: 800, scale: 1.5, transform: "Normal" }) } }, 1);
+  const ipc = (row: Result | undefined) => {
+    assert.ok(row && row.action.kind === "exec");
+    const argv = row.action.steps[0]!;
+    assert.deepEqual(argv.slice(0, 6), ["qs", "ipc", "call", "controls", "invoke", "displays"]);
+    return { op: argv[6]!, input: argv[7]! };
+  };
+  const off = run("", { kind: "command", commandId: "builtin-display" }).find((r) => r.title === "off");
+  const offCall = ipc(off);
+  assert.deepEqual(JSON.parse(offCall.input), { output: "builtin", on: false });
+  assert.deepEqual(invokeJson(emptyBook, "displays", offCall.op, offCall.input, two, 0).start, { accepted: "displays-1" });
+  // the last output: refused, same as a tap.
+  assert.deepEqual(invokeJson(emptyBook, "displays", offCall.op, offCall.input, lone, 0).start, { error: "denied" });
+  const rot = ipc(run("", { kind: "command", commandId: "rotate-display" }).find((r) => r.title === "portrait (90°)"));
+  assert.deepEqual(invokeJson(emptyBook, "displays", rot.op, rot.input, two, 0).dispatch?.target, [{ output: "DP-1", action: "transform", value: "90" }]);
+  const swap = ipc(run("swap displays")[0]);
+  assert.deepEqual(invokeJson(emptyBook, "displays", swap.op, swap.input, two, 0).start, { accepted: "displays-1" });
+  assert.deepEqual(invokeJson(emptyBook, "displays", swap.op, swap.input, lone, 0).start, { error: "unavailable" });
+});

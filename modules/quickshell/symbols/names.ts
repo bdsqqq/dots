@@ -7,6 +7,7 @@
  */
 export const symbolNames = [
   "airplay.audio",
+  "arrow.left.arrow.right",
   "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
   "asterisk",
   "battery.0percent",
@@ -20,6 +21,9 @@ export const symbolNames = [
   "bolt.fill",
   "chevron.left",
   "chevron.right",
+  "display",
+  "display.2",
+  "gamecontroller.fill",
   "gauge.with.dots.needle.50percent",
   "gearshape.fill",
   "globe.americas.fill",
@@ -28,6 +32,7 @@ export const symbolNames = [
   "moon.fill",
   "paintpalette.fill",
   "power.circle.fill",
+  "rotate.right.fill",
   "speaker.slash.fill",
   "speaker.wave.3.fill",
   "sun.max.fill",

@@ -53,6 +53,10 @@ export type Row<A> = { key: string; label: string; detail?: string } & (
   | { kind: "choice"; checked: boolean; action: Call<A> }
   | { kind: "button"; action: Call<A> }
   | { kind: "range"; control: RangeControl<A> }
+  /** an on/off row drawn with a switch; `action` sets the other state. */
+  | { kind: "toggle"; checked: boolean; action: Call<A> }
+  /** a short single choice drawn as a segmented control: orientation, scale. */
+  | { kind: "segments"; options: readonly { key: string; label: string; checked: boolean; action: Call<A> }[] }
 );
 export type Section<A> = { title: string; rows: readonly Row<A>[] };
 export type Face = { symbol: SymbolName | { mark: string }; value?: number; summary: string };

@@ -36,6 +36,17 @@ test("at rest: 2×2 tile left, two 2×1 pills right, two 4×1 cards below", () =
   assert.equal(l.height, 308 + 88 + padding);
   // the right column's two pills end level with the 2×2 tile.
   assert.equal(l.battery.y + l.battery.height, l.connectivity.y + l.connectivity.height);
+  assert.equal(l.displays, null);
+});
+
+test("the displays card appears as its own last row: nothing above it moves", () => {
+  for (const width of [420, 360]) {
+    const without = layoutGrid({ ...rest, width });
+    const withIt = layoutGrid({ ...rest, width, displays: true });
+    for (const k of ["connectivity", "output", "battery", "display", "sound"] as const) assert.deepEqual(withIt[k], without[k], `${width} ${k}`);
+    assert.deepEqual(withIt.displays, { x: 16, y: without.sound.y + without.sound.height + gap, width: width - 32, height: 88 });
+    assert.equal(withIt.height, withIt.displays!.y + 88 + padding);
+  }
 });
 
 test("every gap stays open and every tile fits inside the padding", () => {

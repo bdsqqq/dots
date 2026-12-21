@@ -9,8 +9,9 @@ import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
 import { display } from "./display.ts";
 import { battery, modeSymbol } from "./battery.ts";
+import { displays, followRules, gameWindows, hotplugSteps, revertFor, revertForSwap, revertLeft, revertStep, rulesText, stepArgv, positionSteps, tileShown, type Displays, type Revert, type RevertEvent, type Step, type Transform } from "./displays.ts";
 
-export const verticals = { wifi, bluetooth, sound, display, battery } satisfies Record<string, AnyVertical>;
+export const verticals = { wifi, bluetooth, sound, display, battery, displays } satisfies Record<string, AnyVertical>;
 export type VerticalId = keyof typeof verticals;
 
 export function verticalIds(): string[] {
@@ -107,7 +108,7 @@ const sameCall = (a: { op: unknown; input: unknown } | undefined, op: string, in
 
 export type DetailRow = {
   key: string;
-  kind: "status" | "choice" | "button" | "range";
+  kind: "status" | "choice" | "button" | "range" | "toggle" | "segments";
   label: string;
   detail: string;
   checked: boolean;
@@ -120,6 +121,8 @@ export type DetailRow = {
   action: { op: string; input: unknown } | null;
   /** a range row's value and the op its changes send (busy/failure match on it). */
   range: { percent: number; min: number; max: number; op: string } | null;
+  /** a segments row's options; busy/error per option. */
+  options: { key: string; label: string; checked: boolean; busy: boolean; action: { op: string; input: unknown } }[] | null;
 };
 export type DetailSection = { title: string; rows: DetailRow[] };
 export type Detail = {
@@ -180,11 +183,21 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
   for (const sec of v.sections(s, "detail")) {
     const rows: DetailRow[] = [];
     for (const r of sec.rows as readonly Row<any>[]) {
-      const action = r.kind === "choice" || r.kind === "button" ? { op: String(r.action.op), input: r.action.input } : null;
+      const action = r.kind === "choice" || r.kind === "button" || r.kind === "toggle" ? { op: String(r.action.op), input: r.action.input } : null;
+      const options =
+        r.kind === "segments"
+          ? r.options.map((o) => {
+              const a = { op: String(o.action.op), input: o.action.input };
+              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a };
+            })
+          : null;
+      const segErr = options ? options.map((o) => errorFor(o.action.op, o.action.input)).filter((e) => e !== "")[0] ?? "" : "";
       // a range row stands for every value of its op: any pending or failed one is its.
       const rangeOp = r.kind === "range" ? String((r.control.change(r.control.percent) as { op: unknown }).op) : "";
-      const busy = action !== null ? pending !== undefined && sameCall(action, pending.op, pending.input) : rangeOp !== "" && pending !== undefined && pending.op === rangeOp;
-      const err = action ? errorFor(action.op, action.input) : rangeOp ? rangeError(rangeOp) : "";
+      const busy = action !== null ? pending !== undefined && sameCall(action, pending.op, pending.input)
+        : options !== null ? options.some((o) => o.busy)
+        : rangeOp !== "" && pending !== undefined && pending.op === rangeOp;
+      const err = action ? errorFor(action.op, action.input) : options ? segErr : rangeOp ? rangeError(rangeOp) : "";
       if (err) claimed = true;
       const deco = rowSymbol(id, r.key, s);
       rows.push({
@@ -192,13 +205,14 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
         kind: r.kind,
         label: r.label,
         detail: err || (busy ? "…" : (r.detail ?? (id === "wifi" && r.kind === "choice" && r.key !== "power" && needsCredentials((s as { networks: readonly { id: string; known: boolean; security: string }[] }).networks.find((n) => n.id === r.key) ?? { known: true, security: "" }) ? "password" : ""))),
-        checked: r.kind === "choice" ? r.checked : false,
+        checked: r.kind === "choice" || r.kind === "toggle" ? r.checked : false,
         busy,
         error: err !== "",
         symbol: deco.symbol,
         value: deco.value,
         action,
         range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max, op: rangeOp } : null,
+        options,
       });
     }
     sections.push({ title: sec.title, rows });
@@ -294,4 +308,49 @@ export function gridText(book: Book, id: string, mine: string, note: string, s: 
   if (note !== "") return note;
   const f = failureOf(book, id);
   return mine !== "" && f !== undefined && f.id === mine ? failText(id, f.op, f.reason ?? "driver", s) : "";
+}
+
+// ---- displays: the provider's and the control center's entry points.
+
+const displaysState = (avail: Availability<unknown> | undefined): Displays | null => (avail && avail.status === "ready" ? (avail.state as Displays) : null);
+
+/** for the displays provider: argv for one step. */
+export function displaysArgv(step: Step): string[] {
+  return stepArgv(step);
+}
+/** for the displays provider: what a fresh readback calls for on its own (hotplug, failsafe), then the side-by-side positions. */
+export function displaysAuto(prev: Availability<unknown> | undefined, next: Availability<unknown> | undefined, builtinTransform: Transform): Step[] {
+  const n = displaysState(next);
+  if (!n) return [];
+  return hotplugSteps(displaysState(prev), n, builtinTransform);
+}
+export function displaysPositions(avail: Availability<unknown> | undefined): Step[] {
+  const s = displaysState(avail);
+  return s ? positionSteps(s) : [];
+}
+/** for the displays provider: the rules file text after kept changes, or "" for none. */
+export function displaysFollow(prev: Availability<unknown> | undefined, next: Availability<unknown> | undefined): string {
+  const n = displaysState(next);
+  if (!n) return "";
+  const r = followRules(displaysState(prev), n);
+  return r ? rulesText(r) : "";
+}
+export function displaysGameWindows(raw: unknown): number[] {
+  return gameWindows(raw);
+}
+/** the revert prompt an accepted displays request opens, or null. */
+export function displaysRevert(op: string, input: unknown, before: Availability<unknown> | undefined, request: string, now: number): Revert | null {
+  const s = displaysState(before);
+  if (!s) return null;
+  return op === "swap" ? revertForSwap(s, request, now) : revertFor(op, input, s, request, now);
+}
+export function displaysRevertStep(r: Revert | null, e: RevertEvent): unknown {
+  return revertStep(r, e);
+}
+export function displaysRevertLeft(r: Revert, now: number): number {
+  return revertLeft(r, now);
+}
+/** the control center tile: shown with ≥2 outputs connected. */
+export function displaysTileShown(avail: Availability<unknown> | undefined): boolean {
+  return tileShown(displaysState(avail));
 }

@@ -45,7 +45,7 @@ test("a group's members are distinct and number 2–7", () => {
 
 test("unknown ids name the offending value and the path", () => {
   assert.deepEqual(errorsOf({ slots: [{ key: "a", size: "1x1", id: "wifi" }, { key: "b", size: "1x1", id: "bluetooth" }, { key: "c", size: "1x1", id: "wfi" }] }), [
-    `slots[2].id: unknown "wfi" (known: network, bluetooth, wifi, tailscale, syncthing, sound, battery, display)`,
+    `slots[2].id: unknown "wfi" (known: network, bluetooth, wifi, tailscale, syncthing, sound, battery, display, displays)`,
   ]);
 });
 

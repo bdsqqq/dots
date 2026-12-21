@@ -20,7 +20,7 @@
  */
 
 /** the vertical ids a slot may name. D2's registry replaces this list. */
-const verticalIds = ["network", "bluetooth", "wifi", "tailscale", "syncthing", "sound", "battery", "display"];
+const verticalIds = ["network", "bluetooth", "wifi", "tailscale", "syncthing", "sound", "battery", "display", "displays"];
 
 /** width × height in grid cells. */
 const slotSizes = ["1x1", "2x1", "2x2", "4x1"];
@@ -43,6 +43,7 @@ const supports = {
   sound: ["disc", "pill", "member", "card"],
   battery: ["disc", "pill", "member", "card"],
   display: ["disc", "pill", "member", "card"],
+  displays: ["disc", "pill", "member", "card"],
 };
 
 /** used when the file has never parsed: one Wi-Fi disc. */
@@ -263,7 +264,9 @@ function layoutGrid(input) {
     const below = Math.max(connectivity.y + conn, battery.y + batt) + gap;
     const display = rect(padding, below, inner, disp);
     const soundRect = rect(padding, below + disp + gap, inner, sound);
-    return { columns, connectivity, output, battery, display, sound: soundRect, height: soundRect.y + sound + padding };
+    const displays = input.displays ? rect(padding, soundRect.y + sound + gap, inner, spanHeight(1)) : null;
+    const last = displays ?? soundRect;
+    return { columns, connectivity, output, battery, display, sound: soundRect, displays, height: last.y + last.height + padding };
   }
 
   // two columns: every tile is at least two wide, so each takes a full row.
@@ -278,7 +281,9 @@ function layoutGrid(input) {
   const battery = stack(batt);
   const display = stack(disp);
   const soundRect = stack(sound);
-  return { columns, connectivity, output, battery, display, sound: soundRect, height: soundRect.y + sound + padding };
+  const displays = input.displays ? stack(spanHeight(1)) : null;
+  const last = displays ?? soundRect;
+  return { columns, connectivity, output, battery, display, sound: soundRect, displays, height: last.y + last.height + padding };
 }
 
 // --- slots: the layout.json packer (../docs/CONTROLS.md, "place it").

@@ -423,6 +423,22 @@ ShellRoot {
         }
     }
 
+    // "keep this display setting?": on the output a display change touched
+    // and the focused one (verticals/DisplaysProvider.qml owns the clock).
+    Variants {
+        model: Quickshell.screens
+
+        Overlays.DisplayRevert {
+            required property var modelData
+            screen: modelData
+            prompt: verticals.displaysPrompt
+            left: verticals.displaysPromptLeft
+            focusedOutput: root.niriState.focusedOutput
+            onKeep: verticals.displaysKeep()
+            onRevert: verticals.displaysRevert()
+        }
+    }
+
     // one launcher per screen, all driven by the same open state.
     Variants {
         model: Quickshell.screens
