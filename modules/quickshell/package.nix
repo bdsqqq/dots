@@ -10,8 +10,9 @@
 # match the running compositor's IPC, so it's `quickshellNiri`, which
 # ./default.nix sets to the host's programs.niri.package (modules/niri:
 # built from niri-unstable); without it, nixpkgs's niri.
-# qs: the launcher's commands run `qs ipc call …`; the wrapper's own bin
-# goes last on PATH so it resolves to this quickshell, not an inherited one.
+# qs: the launcher's commands run `qs ipc call …`. the wrapper's own bin and
+# the deps are prepended, so this qs and the compositor-matched niri win over
+# whatever PATH the session inherited.
 #
 # quickshell-screencopy-output.patch, quickshell-icc-buffer-constraints.patch,
 # quickshell-screencopy-frame-interval.patch and
@@ -56,7 +57,7 @@ inputs: final: prev: {
     postBuild = ''
       wrapProgram $out/bin/quickshell \
         --prefix PATH : ${final.lib.makeBinPath runtimeDeps} \
-        --suffix PATH : $out/bin
+        --prefix PATH : $out/bin
     '';
   };
 }

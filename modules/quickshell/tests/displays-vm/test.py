@@ -1,8 +1,10 @@
 # the displays vertical end to end (./test.nix). connectors: Virtual-1 is the
 # "built-in" (always connected), Virtual-2/Virtual-3 externals (vkms
 # configfs status 1 connected / 2 disconnected; each write is a drm hotplug
-# uevent). displays.json carries a builtinOff rule for make/model
-# "Unknown"/"Unknown", which every vkms connector reports (no EDID).
+# uevent). displays.json names Virtual-1 the built-in and carries a
+# builtinOff rule for make/model "Unknown"/"Unknown", which every vkms
+# connector reports (no EDID). the rule turning the panel off opens the
+# "keep this display setting?" prompt; unanswered, the panel comes back.
 #
 # each scenario records PASS / FAIL / XFAIL (expected to fail until a fix
 # lands) / XPASS. STRICT (set by test.nix) fails the build on a FAIL;
@@ -19,11 +21,7 @@ VKMS = "/sys/kernel/config/vkms/qs/connectors"
 B, E1, E2 = "Virtual-1", "Virtual-2", "Virtual-3"
 SETTLE = 6  # seconds the shell gets to react to a hotplug
 # scenarios that depend on review findings still being fixed.
-XFAIL = {
-    4: "S1: an enabled-external-gone with a disabled external left keeps the panel off",
-    7: "S4: an unconfirmed change isn't rolled back after a shell restart",
-    8: "S7: config reload reconcile",
-}
+XFAIL: dict[int, str] = {}
 results: list[tuple[int, str, str, str]] = []
 
 
@@ -92,16 +90,23 @@ def qs_pid() -> int:
     return int(sh("systemctl --user -M tester@ show -p MainPID --value quickshell.service").strip())
 
 
-def safe(rule: bool = True) -> str | None:
-    """'' if the layout is safe, else what's wrong. with the builtinOff rule,
-    the panel is on iff no external is enabled."""
+def safe() -> str | None:
+    """'' if the layout is safe, else what's wrong: something on, and the
+    panel on whenever no external is (both on is fine)."""
     on = enabled()
     if not on:
         return "no output enabled"
-    ext_on = on - {B}
-    if rule and (B in on) == bool(ext_on):
-        return f"panel {'on' if B in on else 'off'} with enabled externals {sorted(ext_on)}"
+    if B not in on and not (on - {B}):
+        return f"panel off with no external on: {sorted(on)}"
     return ""
+
+
+def keep_rule(want: set[str]) -> None:
+    """the rule's panel-off prompt is up on the external: Enter keeps it."""
+    until(lambda: enabled() == want, 15, f"panel off by rule: {sorted(want)}")
+    time.sleep(1.5)
+    machine.send_key("ret")
+    time.sleep(1)
 
 
 def reset() -> None:
@@ -198,7 +203,7 @@ def s1():
     return "1 output, builtin, tile hidden"
 
 
-@scenario(2, "hotplug external with a builtinOff rule: panel off only after the external is on")
+@scenario(2, "hotplug external with a builtinOff rule: panel off only after the external is on; unkept, it comes back")
 def s2():
     with Poll("s2") as p:
         t0 = time.time()
@@ -207,19 +212,23 @@ def s2():
         until(lambda: len(read_displays()["state"]["outputs"]) == 2, 10, "shell sees 2 outputs")
         until(lambda: enabled() == {E1}, SETTLE + 4, "panel off by rule")
         took = time.time() - t0
+        # nobody keeps the prompt: the panel comes back on its own.
+        until(lambda: B in enabled(), 25, "panel back on after the unkept prompt")
+        back = time.time() - t0 - took
         time.sleep(1)
     samples = p.samples()
     for s in samples:
         assert s["on"], f"a moment with no output enabled: {s}"
         if B not in s["on"]:
             assert E1 in s["on"], f"panel off before the external was on: {s}"
-    return f"panel off {took:.1f}s after plug; {len(samples)} samples, never dark"
+    assert 12 <= back <= 22, f"panel back {back:.1f}s after going off, want ~15"
+    return f"panel off {took:.1f}s after plug, back {back:.1f}s later; {len(samples)} samples, never dark"
 
 
 @scenario(3, "unplug the external: panel back on")
 def s3():
     plug(E1, True)
-    until(lambda: enabled() == {E1}, 15, "setup: panel off by rule")
+    keep_rule({E1})
     t0 = time.time()
     plug(E1, False)
     until(lambda: enabled() == {B}, 10, "panel back on")
@@ -230,8 +239,8 @@ def s3():
 def s4():
     plug(E1, True)
     plug(E2, True)
-    until(lambda: enabled() == {E1, E2}, 15, "both externals on, panel off")
-    time.sleep(2)
+    keep_rule({E1, E2})
+    time.sleep(1)
     r = invoke("setEnabled", {"output": E2, "on": False})
     assert "accepted" in r, r
     until(lambda: enabled() == {E1}, 10, f"{E2} off")
@@ -244,8 +253,8 @@ def s4():
 @scenario(5, "rotate external via IPC: auto-revert after 15 s; Enter keeps it")
 def s5():
     plug(E1, True)
-    until(lambda: enabled() == {E1}, 15, "setup: external on, panel off")
-    time.sleep(2)
+    keep_rule({E1})
+    time.sleep(1)
     r = invoke("setTransform", {"output": E1, "transform": "90"})
     assert "accepted" in r, r
     t0 = time.time()
@@ -278,8 +287,8 @@ def s6():
 @scenario(7, "kill the shell mid-revert: the unconfirmed change rolls back after restart")
 def s7():
     plug(E1, True)
-    until(lambda: enabled() == {E1}, 15, "setup: external on, panel off")
-    time.sleep(2)
+    keep_rule({E1})
+    time.sleep(1)
     r = invoke("setTransform", {"output": E1, "transform": "90"})
     assert "accepted" in r, r
     until(lambda: transform(E1) == "90", 10, "transform 90")
@@ -294,8 +303,8 @@ def s7():
 @scenario(8, "niri config reload changing the panel's block: still a safe state")
 def s8():
     plug(E1, True)
-    until(lambda: enabled() == {E1}, 15, "setup: external on, panel off")
-    time.sleep(2)
+    keep_rule({E1})
+    time.sleep(1)
     cfg = "/home/tester/.config/niri/config.kdl"
     sh(f"cp {cfg} /tmp/config.kdl.bak")
     sh(f"sed -i 's|^    mode \"1920x1200\"|    mode \"1920x1200\"\\n    transform \"normal\"|' {cfg}")
@@ -379,7 +388,7 @@ try:
 
     def r2():
         plug(E1, True)
-        until(lambda: enabled() == {E1}, 15, "panel off")
+        keep_rule({E1})
         ipc("detail", "displays")
         time.sleep(3)
 
@@ -397,8 +406,8 @@ try:
     recorded.append("s3-unplug")
 
     plug(E1, True)
-    until(lambda: enabled() == {E1}, 15, "panel off")
-    time.sleep(2)
+    keep_rule({E1})
+    time.sleep(1)
 
     def r5():
         invoke("setTransform", {"output": E1, "transform": "90"})

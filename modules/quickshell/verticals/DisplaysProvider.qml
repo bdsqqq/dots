@@ -14,15 +14,20 @@
 // saving, accepted requests (Registry.qml begin), keep/revert, the prompt's
 // clock.
 //
-// effects out: one read or one step at a time, three single-shot timers
-// (reads, the failsafe's backoff, the watcher's restart) that run only while
-// something is settling, unsafe or unconfirmed, the rules write
+// effects out: one read or one step at a time, the failsafe's own `on`
+// (separate from the job's runner: safety never waits on the queue),
+// single-shot timers (reads, the failsafe's backoff, a rollback's retry, the
+// watcher's restart) that run only while something is settling, unsafe or
+// unconfirmed, and are cancelled once it isn't, the rules write
 // (controlcenter/displays.json; a request settles on the readback of the
 // saved file), the pending-change file, failures, a notification when the
 // failsafe keeps failing.
 //
 // the pending change lives in $XDG_RUNTIME_DIR (tmpfs, per boot), never the
-// synced checkout: a shell restart with a change still unconfirmed undoes it.
+// synced checkout, bound to this niri session ($NIRI_SOCKET names its pid)
+// and to each output's make/model/serial hash: a shell restart with a change
+// still unconfirmed undoes it. it's written by a process and the change runs
+// only once that exits 0.
 //
 // provider contract (Registry.qml):
 //   readback: null | { backend: false, error } | { backend: true, outputs, rules, confirming }
@@ -50,6 +55,7 @@ Scope {
         return dir ? dir + "/quickshell-displays-pending.json" : ""
     }
 
+    readonly property string session: Quickshell.env("NIRI_SOCKET") ?? ""
     property var ctl: Logic.displaysInit()
     // replaced only when what it says changes: each new one is a registry readback.
     property var readback: null
@@ -73,22 +79,32 @@ Scope {
 
     function run(fx: var): void {
         switch (fx.kind) {
-        case "read": reader.running = true; break
+        case "read":
+            readGen = fx.gen
+            reader.running = true
+            break
+        case "rescue":
+            rescuer.command = fx.argv
+            rescuer.running = true
+            break
         case "run":
             runner.command = fx.argv
             runner.running = true
             break
         case "timer": {
-            const t = fx.name === "panel" ? panelTimer : fx.name === "watcher" ? watcherTimer : readTimer
+            const t = timerFor(fx.name)
             t.interval = Math.max(1, fx.ms)
             t.restart()
             break
         }
+        case "cancel": timerFor(fx.name).stop(); break
         case "watch": udev.running = true; break
         case "writeRules": rulesFile.setText(fx.text); break
-        case "reloadRules": rulesFile.reload(); break
+        // after onSaved returns: FileView isn't reentrant from its own signal.
+        case "reloadRules": Qt.callLater(() => rulesFile.reload()); break
         case "persist":
-            if (provider.pendingPath !== "") pendingFile.setText(fx.revert ? JSON.stringify(fx.revert) + "\n" : "null\n")
+            writes.push({ token: fx.token, text: fx.pending ? JSON.stringify(fx.pending) + "\n" : "null\n" })
+            nextWrite()
             break
         case "failed": provider.failed(fx.request, fx.reason); break
         case "notify":
@@ -103,7 +119,12 @@ Scope {
         }
     }
 
-    // ---- reads
+    function timerFor(name: string): var {
+        return name === "safety" ? safetyTimer : name === "rollback" ? rollbackTimer : name === "watcher" ? watcherTimer : readTimer
+    }
+
+    // ---- reads: each tagged with the generation it started under.
+    property int readGen: 0
     Process {
         id: reader
         command: ["niri", "msg", "--json", "outputs"]
@@ -113,11 +134,18 @@ Scope {
             if (code === 0) {
                 try { raw = JSON.parse(readerOut.text) } catch (e) { raw = null }
             }
-            provider.feed(raw !== null ? { kind: "read", ok: true, outputs: raw } : { kind: "read", ok: false })
+            provider.feed(raw !== null ? { kind: "read", ok: true, outputs: raw, gen: provider.readGen } : { kind: "read", ok: false, gen: provider.readGen })
         }
     }
     Timer { id: readTimer; onTriggered: provider.feed({ kind: "timer", name: "read" }) }
-    Timer { id: panelTimer; onTriggered: provider.feed({ kind: "timer", name: "panel" }) }
+    Timer { id: safetyTimer; onTriggered: provider.feed({ kind: "timer", name: "safety" }) }
+    Timer { id: rollbackTimer; onTriggered: provider.feed({ kind: "timer", name: "rollback" }) }
+
+    // ---- the failsafe's `on`: its own process, never behind a job.
+    Process {
+        id: rescuer
+        onExited: function(code) { provider.feed({ kind: "rescued", ok: code === 0 }) }
+    }
     Timer { id: watcherTimer; onTriggered: provider.feed({ kind: "timer", name: "watcher" }) }
 
     // ---- steps: one niri call at a time; the reconciler reads after each.
@@ -169,13 +197,34 @@ Scope {
     // editors save in bursts (truncate, write, rename): read once it settles.
     Timer { id: rulesDebounce; interval: 150; onTriggered: rulesFile.reload() }
 
-    // ---- the change awaiting keep/revert, for a restart to find.
+    // ---- the change awaiting keep/revert, for a restart to find. read once
+    // at start; written in order by a process (tmp + rename), each write
+    // confirmed back by its token before the change it guards runs.
     FileView {
         id: pendingFile
         path: provider.driver ? provider.pendingPath : ""
         blockLoading: true
         printErrors: false
-        atomicWrites: true
+    }
+    property var writes: []
+    property int writing: 0
+    function nextWrite(): void {
+        if (writer.running || writes.length === 0) return
+        const w = writes.shift()
+        if (pendingPath === "") {
+            Qt.callLater(() => provider.feed({ kind: "persisted", token: w.token, ok: false }))
+            return
+        }
+        writing = w.token
+        writer.command = ["sh", "-c", "printf '%s' \"$1\" > \"$2.tmp\" && mv -f \"$2.tmp\" \"$2\"", "sh", w.text, pendingPath]
+        writer.running = true
+    }
+    Process {
+        id: writer
+        onExited: function(code) {
+            provider.feed({ kind: "persisted", token: provider.writing, ok: code === 0 })
+            provider.nextWrite()
+        }
     }
 
     // ---- games to an output: find their windows, move each.
@@ -221,6 +270,6 @@ Scope {
         if (pendingPath !== "") {
             try { persisted = JSON.parse(pendingFile.text()) } catch (e) { persisted = null }
         }
-        feed({ kind: "start", persisted: persisted })
+        feed({ kind: "start", persisted: persisted, session: session })
     }
 }

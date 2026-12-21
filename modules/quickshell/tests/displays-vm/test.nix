@@ -4,12 +4,11 @@
 # lgo-z2e's niri on the tty backend, and the shell from this tree
 # (modules/quickshell) under lgo-z2e's quickshell build. ./test.py drives it.
 #
-# two VM-only patches, both failing the build if the code they patch moves:
+# one VM-only patch, failing the build if the code it patches moves:
 # - niri skips software EGL devices (src/backend/tty.rs, "software EGL
 #   renderers are skipped"); vkms has no GPU, so mesa's kms_swrast is all
 #   there is.
-# - the shell decides "built-in" by connector name (verticals/displays.ts
-#   isBuiltinName: eDP/LVDS/DSI); Virtual-1 stands in for the panel.
+# the seeded displays.json names Virtual-1 the built-in (`"builtin"`).
 #
 # run: nix build -L .#checks.x86_64-linux.quickshell-displays-vm
 # $out: results.txt, quickshell.log, niri.log, rec-*.{mp4,gif}.
@@ -29,9 +28,6 @@ let
   shellTree = pkgs.runCommand "quickshell-tree-vm" { } ''
     cp -r ${self + "/modules/quickshell"} $out
     chmod -R u+w $out
-    substituteInPlace $out/verticals/Logic.js \
-      --replace-fail 'const isBuiltinName = (name) => /^(eDP|LVDS|DSI)-/.test(name);' \
-                     'const isBuiltinName = (name) => /^(eDP-|LVDS-|DSI-|Virtual-1$)/.test(name);'
   '';
 
   niriConfig = pkgs.replaceVars ./config.kdl { qs = "${quickshell}/bin/qs"; };
