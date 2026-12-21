@@ -1,0 +1,38 @@
+quickshell: ipc call/wait/listen/prop get keep their positional words.
+
+CLI11 subcommands fall through to their parent's subcommands by default, so
+`qs ipc call bar show` parsed `show` as `ipc show` and printed the target
+listing instead of calling bar.show(). the same held for any function,
+signal or property named show, call, wait, listen or prop. turning
+subcommand fallthrough off on those leaves makes every later word positional.
+
+diff --git a/src/launch/parsecommand.cpp b/src/launch/parsecommand.cpp
+index fc43b6b..6b42816 100644
+--- a/src/launch/parsecommand.cpp
++++ b/src/launch/parsecommand.cpp
+@@ -216,6 +216,9 @@ int parseCommand(int argc, char** argv, CommandState& state) {
+ 		{
+ 			auto* call = sub->add_subcommand("call", "Call an IpcHandler function.");
+ 			state.ipc.call = call;
++			// a function named like an `ipc` subcommand (`show`, `call`, ...) is
++			// the function, not that subcommand: CLI11 falls through by default.
++			call->subcommand_fallthrough(false);
+ 
+ 			call->add_option("target", state.ipc.target, "The target to message.");
+ 
+@@ -231,6 +234,7 @@ int parseCommand(int argc, char** argv, CommandState& state) {
+ 			auto* scmd = sub->add_subcommand(std::move(cmd), std::move(desc));
+ 			scmd->add_option("target", state.ipc.target, "The target to listen on.");
+ 			scmd->add_option("signal", state.ipc.name, "The signal to listen for.");
++			scmd->subcommand_fallthrough(false);
+ 			return scmd;
+ 		};
+ 
+@@ -244,6 +248,7 @@ int parseCommand(int argc, char** argv, CommandState& state) {
+ 			{
+ 				auto* get = prop->add_subcommand("get", "Read the value of a property.");
+ 				state.ipc.getprop = get;
++				get->subcommand_fallthrough(false);
+ 				get->add_option("target", state.ipc.target, "The target to read the property of.");
+ 				get->add_option("property", state.ipc.name)->description("The property to read.");
+ 			}

@@ -6,8 +6,9 @@
 #
 # contract: if a QML file calls a binary via Process, add it here.
 #
-# quickshell-screencopy-output.patch, quickshell-icc-buffer-constraints.patch
-# and quickshell-screencopy-frame-interval.patch apply everywhere; hosts can add more
+# quickshell-screencopy-output.patch, quickshell-icc-buffer-constraints.patch,
+# quickshell-screencopy-frame-interval.patch and
+# quickshell-ipc-subcommand-fallthrough.patch apply everywhere; hosts can add more
 # through inputs.quickshellPatches (modules/headless-desktop does).
 inputs: final: prev: {
   quickshellWrapped = let
@@ -19,6 +20,7 @@ inputs: final: prev: {
           ./quickshell-screencopy-output.patch
           ./quickshell-icc-buffer-constraints.patch
           ./quickshell-screencopy-frame-interval.patch
+          ./quickshell-ipc-subcommand-fallthrough.patch
         ]
         ++ (inputs.quickshellPatches or [ ]);
     });
