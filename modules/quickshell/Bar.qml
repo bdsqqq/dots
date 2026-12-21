@@ -96,6 +96,7 @@ PanelWindow {
         readonly property real topBlurMax: Logic.barBlurMax
         readonly property real topVeilMax: Logic.barVeilMax
         readonly property real veilOnly: bar.isFullscreen ? 1 : 0
+        readonly property real seamFade: 0
         readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
     }

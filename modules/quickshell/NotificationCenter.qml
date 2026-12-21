@@ -45,6 +45,10 @@ PanelWindow {
     // the bar shows above this output: the center leaves its strip to it (no
     // paint, no input there) and carries the bar's fade below it.
     readonly property bool barShown: topInset > 0
+    // the bar is a veil over a live fullscreen window on this output (Bar.qml
+    // veilOnly): the center's blur fades in below its strip (center.ts
+    // seamWeight) instead of stepping from live pixels to captured blur.
+    property bool barVeiled: false
     // the right band's strength, for the bar's strip: the center neither
     // paints nor takes input there (the bar's clock and taps stay live), so
     // the bar draws this band under its own content (Bar.qml centerBand).
@@ -252,6 +256,7 @@ PanelWindow {
             readonly property real topBlurMax: Logic.barBlurMax
             readonly property real topVeilMax: Logic.barVeilMax
             readonly property real veilOnly: 0
+            readonly property real seamFade: center.barShown && center.barVeiled ? Logic.barFadePast : 0
             // the right-hand corner cutouts stay black over it.
             readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
             readonly property Item source: texture

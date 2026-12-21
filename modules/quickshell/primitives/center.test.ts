@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cornerCover, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
+import { cornerCover, seamComposite, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
 
@@ -273,4 +273,39 @@ test("final S1: a dismissal inside a group that keeps its place holds its neighb
   // b's newest leaves but b still sits between a and c: not displaced, so c
   // holds (id 4 was hidden behind b's front, so it can't).
   assert.deepEqual(holdStable(before, shown(history.filter((e) => e.id !== 2)), {}), [true, false, false, true]);
+});
+
+test("under a veiled bar the center's blur fades in below the strip, no step", () => {
+  const barHeight = 32;
+  const band = barBand(barHeight);
+  const fade = barFadePast;
+  // nothing at the strip's edge, all of it by the bar's band end, monotone.
+  assert.equal(seamWeight(0, fade), 0);
+  assert.equal(seamWeight(fade, fade), 1);
+  assert.equal(seamWeight(fade * 4, fade), 1);
+  assert.equal(seamWeight(5, 0), 1);
+  let prev = -1;
+  for (let y = 0; y <= fade; y += 0.5) {
+    const k = seamWeight(y, fade);
+    assert.ok(k >= prev);
+    prev = k;
+  }
+  // the blur radius ramps from 0 too (the shader scales it by k).
+  assert.equal(edgeAt(0, 500, 1).radius * seamWeight(0, fade), 0);
+  // a bright window, a dark blurred capture: at the strip edge the pixel is
+  // the bar's veil over the window (what shows just above the strip), then
+  // it moves to the center's blur with no jump between rows.
+  const window = 1, blurred = 0.2;
+  const veilAt = (y: number) => edgeMix(edgeAt(200, 500, 1), edgeAt(barHeight + y, band, 1, barBlurMax, barVeilMax)).veil;
+  const barVeil = (y: number) => veilAlpha(barHeight + y, band);
+  const at = (y: number) => seamComposite(window, blurred, veilAt(y), barVeil(y), seamWeight(y, fade));
+  assert.equal(at(0), (1 - barVeil(0)) * window);
+  assert.ok(Math.abs(at(fade) - blurred * (1 - veilAt(fade))) < 1e-12);
+  for (let y = 0; y < fade; y += 1) {
+    // one logical row moves at most a fifth of the full span.
+    assert.ok(Math.abs(at(y + 1) - at(y)) < 0.2 * Math.abs(at(0) - at(fade)) + 1e-9, "row " + y);
+  }
+  // the layer is premultiplied: never brighter than its alpha.
+  const l = seamLayer(blurred, 0.3, 0.5);
+  assert.ok(l.rgb <= l.alpha);
 });

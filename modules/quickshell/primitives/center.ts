@@ -232,6 +232,38 @@ export function veilAlpha(distance: number, band: number, veilMax: number = barV
 }
 
 /**
+ * the center below the bar's strip while the bar is a veil (a fullscreen
+ * window, veilAlpha): above the strip the bar shows the live window under its
+ * veil, below it the center's captured blur, so a hard step there would read
+ * as a seam. the center fades its pass in over the bar's fade (`fade`, the
+ * barFadePast px between the strip and the bar's band end): weight 0 at the
+ * strip, 1 at the band's end, on S(t). ./shaders/edgeblur.frag `seamFade`.
+ */
+export function seamWeight(distance: number, fade: number): number {
+  if (!(fade > 0)) return 1;
+  return centerSmooth(distance / fade);
+}
+
+/**
+ * the center's premultiplied pixel at seam weight `k`: its blurred, darkened
+ * capture (`blurred` × (1 − veil)) scaled by k, alpha k. seamComposite shows
+ * it over the bar's veil; which overlay surface niri stacks on top is not
+ * pinned, but either order is continuous in k and ends at the center's blur.
+ */
+export function seamLayer(blurred: number, veil: number, k: number): { readonly rgb: number; readonly alpha: number } {
+  return { rgb: blurred * (1 - veil) * k, alpha: k };
+}
+
+/**
+ * what shows at one channel: the center's layer (seamLayer) over the bar's
+ * veil `barVeil` (translucent black) over the live window `window`.
+ */
+export function seamComposite(window: number, blurred: number, veil: number, barVeil: number, k: number): number {
+  const top = seamLayer(blurred, veil, k);
+  return top.rgb + (1 - top.alpha) * (1 - barVeil) * window;
+}
+
+/**
  * how much of the bezel covers the point (x, y) on an output w × h with
  * corners of `radius` (../ScreenCorners.qml): 0 inside the rounded rect, 1
  * past a corner's arc, a one-physical-px ramp across it (`scale` px per

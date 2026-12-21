@@ -274,6 +274,7 @@ ShellRoot {
             isOpen: root.centerOpen
             history: notificationHistory
             topInset: root.barInset
+            barVeiled: root.niriState.fullscreenOn(modelData)
             onCloseRequested: root.request("center", false)
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
             // its screen left mid-exit: unmapped() never comes; re-check.
