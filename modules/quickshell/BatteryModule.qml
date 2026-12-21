@@ -54,49 +54,78 @@ Item {
     implicitHeight: modes.implicitHeight
 
     // reads run only while the control center is mapped: nothing shows the
-    // battery anywhere else, and sysfs power_supply files don't notify
-    // (upower isn't running here). FileView reads in-process, no children.
-    // reload() is asynchronous once a file has loaded, so values are adopted
-    // in onLoaded, never right after reload(). on open the read is waited for
-    // (waitForJob emits loaded synchronously), so the first frame shows this
-    // read, not the sample from the last time the panel was open.
+    // battery anywhere else. FileView reads in-process; reload() is
+    // asynchronous once a file has loaded, so values are adopted in onLoaded.
+    // percent and status follow the kernel's power_supply change uevents
+    // (one per capacity step and on plug/unplug) through one udevadm monitor
+    // while open, so an idle open panel reads nothing. power_now doesn't
+    // notify: it's sampled every 5s, only while the battery expansion (the
+    // one place it shows) is open. on open, or when the expansion opens, the
+    // reads start together and are waited for once, so the first frame shows
+    // them, not the values from the last time the panel was open.
     readonly property bool shown: Window.window !== null && Window.window.visible
-    onShownChanged: if (shown && driver) { readBattery(true); powerProfileReader.running = true }
-
-    FileView { id: capacityFile; path: !batteryModule.driver ? "" : "/sys/class/power_supply/BAT0/capacity"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
-    FileView { id: statusFile; path: !batteryModule.driver ? "" : "/sys/class/power_supply/BAT0/status"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
-    FileView { id: powerFile; path: !batteryModule.driver ? "" : "/sys/class/power_supply/BAT0/power_now"; printErrors: false; onLoaded: batteryModule.adopt(); onLoadFailed: batteryModule.adopt() }
-
-    // files still loading since the last readBattery(): the three values are
-    // adopted together, once all of them landed.
-    property int loading: 0
-    function readBattery(wait) {
-        if (!driver) return;
-        loading = 3;
-        const files = [capacityFile, statusFile, powerFile];
-        for (let i = 0; i < files.length; i++) {
-            files[i].reload();
-            if (wait) files[i].waitForJob();
-        }
+    // watched / drawWatched: set by the battery vertical's provider on the
+    // module it reads, while any screen's battery card shows (watched) or
+    // any battery detail card does (both). the registry reads only the first
+    // attached module, so another output's card or detail relies on these,
+    // not on that output's own reads. driver: false gates every read,
+    // process and monitor below.
+    property bool watched: false
+    property bool drawWatched: false
+    readonly property bool live: driver && (shown || watched || drawWatched)
+    readonly property bool drawShown: driver && ((shown && expanded) || drawWatched)
+    onLiveChanged: if (live) { read([capacityFile, statusFile]); powerProfileReader.running = true }
+    onDrawShownChanged: {
+        powerFile.path = drawShown ? "/sys/class/power_supply/BAT0/power_now" : "";
+        if (drawShown) powerFile.waitForJob();
     }
-    // assignments are skipped when a value holds, so an unchanged poll
+
+    FileView { id: capacityFile; path: batteryModule.driver ? "/sys/class/power_supply/BAT0/capacity" : ""; printErrors: false; onLoaded: batteryModule.adopt(capacityFile) }
+    FileView { id: statusFile; path: batteryModule.driver ? "/sys/class/power_supply/BAT0/status" : ""; printErrors: false; onLoaded: batteryModule.adopt(statusFile) }
+    // reload() only rereads a file that's loaded, so power_now's path is set
+    // only while it shows (onDrawShownChanged): setting it loads the file.
+    FileView { id: powerFile; printErrors: false; onLoaded: batteryModule.adopt(powerFile) }
+
+    function read(files) {
+        if (!driver) return;
+        for (let i = 0; i < files.length; i++) files[i].reload();
+        for (let j = 0; j < files.length; j++) files[j].waitForJob();
+    }
+    // assignments are skipped when a value holds, so an unchanged read
     // touches no binding and draws no frame.
-    function adopt() {
-        if (loading > 0 && --loading > 0) return;
-        const percent = parseInt(capacityFile.text()) || 0;
-        const status = (statusFile.text() || "unknown").trim().toLowerCase();
-        const draw = Math.round((parseInt(powerFile.text()) || 0) / 100000) / 10;
-        if (percent !== batteryPercent) batteryPercent = percent;
-        if (status !== batteryStatus) batteryStatus = status;
-        if (draw !== powerDraw) powerDraw = draw;
-        if (Quickshell.env("QS_TEST_LOG")) console.log("battery adopt", percent, status, draw, Date.now());
+    function adopt(file) {
+        const text = file.text();
+        if (file === capacityFile) {
+            const percent = parseInt(text) || 0;
+            if (percent !== batteryPercent) batteryPercent = percent;
+        } else if (file === statusFile) {
+            const status = (text || "unknown").trim().toLowerCase();
+            if (status !== batteryStatus) batteryStatus = status;
+        } else {
+            const draw = Math.round((parseInt(text) || 0) / 100000) / 10;
+            if (draw !== powerDraw) powerDraw = draw;
+        }
+        if (Quickshell.env("QS_TEST_LOG")) console.log("battery read", file.path, text.trim(), Date.now());
+    }
+
+    Process {
+        id: supplyEvents
+        running: batteryModule.live
+        command: ["udevadm", "monitor", "--kernel", "--subsystem-match=power_supply"]
+        stdout: SplitParser {
+            onRead: function(line) {
+                if (line.indexOf(" change ") < 0) return;
+                capacityFile.reload();
+                statusFile.reload();
+            }
+        }
     }
 
     Timer {
         interval: 5000
-        running: batteryModule.shown && batteryModule.driver
+        running: batteryModule.drawShown
         repeat: true
-        onTriggered: batteryModule.readBattery()
+        onTriggered: if (batteryModule.driver) powerFile.reload()
     }
 
     Process {

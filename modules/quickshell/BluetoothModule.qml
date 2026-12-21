@@ -107,30 +107,46 @@ Item {
         if (parts[1] === "error") console.warn("bluetooth: power write refused");
         // a refusal, or a final read that never matched: the request failed.
         if (parts[1] !== "read" && v !== powerTarget) powerRefused(run.request);
-        // a final line settles the request: hand back to the adapter's own
-        // value once it agrees (bluez's PropertiesChanged may trail the Get).
-        if (parts[1] !== "read") settleTimer.restart();
+        if (parts[1] !== "read") settlePower();
     }
     function endPower(run) {
-        if (powerRun !== run) { Qt.callLater(() => run.destroy()); return; }
-        if (!settleTimer.running) settleTimer.restart();
+        // a run that's no longer current was already let go by finishPower.
+        if (powerRun === run) settlePower();
     }
-    // after a request settles, the read-back value holds for a moment so a
-    // trailing PropertiesChanged can't flicker the switch; then the run goes.
+    // a final line settles the request: the read-back value holds until the
+    // adapter's own value agrees (bluez's PropertiesChanged may trail the
+    // Get), then the run goes at once. `settleTimer` caps that wait.
+    property bool powerSettled: false
+    function settlePower() {
+        if (powerRun === null) return;
+        powerSettled = true;
+        if (adapter && adapter.enabled === powerReadback) finishPower();
+        else if (!settleTimer.running) settleTimer.restart();
+    }
+    function finishPower() {
+        settleTimer.stop();
+        const run = powerRun;
+        powerRun = null;
+        powerSettled = false;
+        if (run) { run.running = false; Qt.callLater(() => run.destroy()); }
+    }
+    Connections {
+        target: bluetoothModule.adapter
+        function onEnabledChanged() {
+            if (bluetoothModule.powerSettled && bluetoothModule.adapter.enabled === bluetoothModule.powerReadback)
+                bluetoothModule.finishPower();
+        }
+    }
     Timer {
         id: settleTimer
         interval: 500
-        onTriggered: {
-            const run = bluetoothModule.powerRun;
-            bluetoothModule.powerRun = null;
-            if (run) { run.running = false; run.destroy(); }
-        }
+        onTriggered: bluetoothModule.finishPower()
     }
     // a busctl that never answers: the request settles on the last read-back.
     Timer {
         interval: 4000
         running: bluetoothModule.powerRun !== null
-        onTriggered: settleTimer.restart()
+        onTriggered: bluetoothModule.settlePower()
     }
 
     // discovery stops itself after 10s, as before.
@@ -142,11 +158,16 @@ Item {
     }
 
     // ControlCenter draws the radio and its list in the connectivity tile.
+    // a tap while a request is still unconfirmed is dropped; once the
+    // read-back agrees with the target (even while the adapter's own value
+    // trails), the next tap starts from the shown state at once.
     function togglePower() {
-        if (powerRun !== null || !adapter) return;
-        const next = !adapter.enabled;
+        if (!adapter || togglePending) return;
+        const current = bluetoothOn;
+        if (powerRun !== null) finishPower();
+        const next = !current;
         powerTarget = next;
-        powerReadback = adapter.enabled;
+        powerReadback = current;
         const request = "bt" + (++powerRequests);
         powerRun = powerRunner.createObject(bluetoothModule, {
             request: request,
@@ -160,11 +181,14 @@ Item {
     }
 
     // absolute writes, for verticals/BluetoothProvider.qml. setPower returns
-    // the power run's request id ("" when none started: no adapter, or a run
-    // in flight); powerRefused names it when bluez refuses or never matches.
+    // the power run's request id ("" when none started: no adapter, an
+    // unconfirmed run in flight, or the shown state already is `on`);
+    // powerRefused names it when bluez refuses or never matches. a confirmed
+    // run whose adapter value still trails is no longer in flight: the shown
+    // state (`bluetoothOn`) is the read-back, and a new request starts from it.
     signal powerRefused(string request)
     function setPower(on) {
-        if (powerRun !== null || !adapter || adapter.enabled === on) return "";
+        if (!adapter || togglePending || bluetoothOn === on) return "";
         togglePower();
         return powerRun ? powerRun.request : "";
     }

@@ -33,9 +33,9 @@ inputs: final: prev: {
       bluez # bluetoothctl (BluetoothModule.qml)
       networkmanager # nmcli (NetworkModule.qml)
       brightnessctl # brightnessctl (BrightnessModule.qml)
-      systemd # busctl (NetworkModule.qml)
+      systemd # busctl, udevadm (NetworkModule, BluetoothModule, Bar, BatteryModule)
       bash # sh (NetworkModule.qml runs its busctl scripts through sh -c)
-      coreutils # cut, sleep, tr (NetworkModule.qml)
+      coreutils # cut, sleep, tr, stdbuf (NetworkModule, Bar)
       wireplumber # wpctl (verticals/SoundProvider.qml)
     ];
   in final.symlinkJoin {

@@ -92,8 +92,9 @@ Scope {
         const m = source
         if (!m || !m.adapter) { failed(request, "disappeared"); return }
         if (op === "setEnabled") {
-            // bluez already there: the next readback applies it.
-            if (m.powerRun === null && m.adapter.enabled === !!target) { Qt.callLater(provider.sample); return }
+            // already shown there (bluez, or a confirmed run whose adapter
+            // value still trails): the next readback applies it.
+            if (!m.togglePending && m.bluetoothOn === !!target) { Qt.callLater(provider.sample); return }
             const run = m.setPower(!!target)
             // no run: one is already in flight (the module serializes power).
             if (run === "") { failed(request, "driver"); return }

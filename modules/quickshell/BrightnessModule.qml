@@ -104,22 +104,29 @@ Item {
     readonly property bool shown: Window.window !== null && Window.window.visible
     onShownChanged: if (shown && levelFile.path.length > 0) levelFile.reload()
 
+    // the floor in the device's own steps: 3% of a coarse range isn't a whole
+    // step, and a percent rounded back from raw can sit under 3% at a level
+    // that already is the floor (max 48: raw 1 reads 2%). so the floor is
+    // raw ceil(max * 3%), compared and set in raw steps; a level at or above
+    // it is never re-set.
+    readonly property int minimumRaw: Math.ceil(maxBrightness * minimumBrightnessPercent / 100)
     function adopt(raw) {
         if (!(maxBrightness > 0) || isNaN(raw)) return;
         const percent = Math.round(raw * 100 / maxBrightness);
         readPercent = percent;
         const next = Math.max(minimumBrightnessPercent, percent) / 100;
         if (next !== brightness) brightness = next;
-        if (percent < minimumBrightnessPercent && driver) {
-            brightnessSetter.targetPercent = minimumBrightnessPercent;
+        if (driver && raw < minimumRaw && !brightnessSetter.running) {
+            brightnessSetter.target = String(minimumRaw);
             brightnessSetter.running = true;
         }
     }
 
     Process {
         id: brightnessSetter
-        property int targetPercent: 50
-        command: ["brightnessctl", "set", Math.max(brightnessModule.minimumBrightnessPercent, targetPercent) + "%"]
+        // a raw step ("2") or a percent ("40%").
+        property string target: "50%"
+        command: ["brightnessctl", "set", target]
     }
 
     // a 4×1 slider card (docs/refs/12): a 44px header with the percentage,
@@ -192,7 +199,7 @@ Item {
                     }
                     let clampedValue = Math.max(brightnessModule.minimumBrightnessPercent / 100, val);
                     brightnessModule.brightness = clampedValue;
-                    brightnessSetter.targetPercent = Math.max(brightnessModule.minimumBrightnessPercent, Math.round(clampedValue * 100));
+                    brightnessSetter.target = Math.max(brightnessModule.minimumBrightnessPercent, Math.round(clampedValue * 100)) + "%";
                     brightnessSetter.running = true;
                 }
             }

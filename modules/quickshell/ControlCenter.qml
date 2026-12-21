@@ -575,6 +575,9 @@ PanelWindow {
                 supplied: controlCenter.registry.stateOf("battery")
                 onToggled: function(next) { if (next) controlCenter.openDetail("battery", "battery"); else controlCenter.closeExpansion() }
                 Hold { vertical: "battery" }
+                // the registry reads one screen's module: a card shown here
+                // keeps that one's reads live (verticals/BatteryProvider.qml).
+                onShownChanged: if (controlCenter.realDrivers) controlCenter.registry.hold("battery", "card:" + controlCenter.holdKey, shown)
             }
 
             // ── display · 4×1 slider card
@@ -948,5 +951,6 @@ PanelWindow {
         if (bluetoothLoader.item) registry.detach("bluetooth", bluetoothLoader.item)
         registry.detach("display", brightness)
         registry.detach("battery", battery)
+        registry.hold("battery", "card:" + holdKey, false)
     }
 }
