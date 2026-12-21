@@ -1,0 +1,6 @@
+// same rule as modules/niri/home.nix: glass surfaces never reach a capture.
+layer-rule {
+    match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher)$"
+
+    block-out-from "screen-capture" kind="hide"
+}
