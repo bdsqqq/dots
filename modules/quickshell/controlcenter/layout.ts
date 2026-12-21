@@ -14,7 +14,7 @@
  */
 
 /** the vertical ids a slot may name. D2's registry replaces this list. */
-export const verticalIds = ["network", "bluetooth", "wifi", "tailscale", "syncthing", "sound", "battery", "display"] as const;
+export const verticalIds = ["network", "bluetooth", "wifi", "tailscale", "syncthing", "sound", "battery", "display", "displays"] as const;
 export type VerticalId = (typeof verticalIds)[number];
 
 /** width × height in grid cells. */
@@ -40,6 +40,7 @@ export const supports: { readonly [V in VerticalId]: readonly Family[] } = {
   sound: ["disc", "pill", "member", "card"],
   battery: ["disc", "pill", "member", "card"],
   display: ["disc", "pill", "member", "card"],
+  displays: ["disc", "pill", "member", "card"],
 };
 
 export type SingleSlot = { readonly key: string; readonly size: "1x1" | "2x1" | "4x1"; readonly id: VerticalId };

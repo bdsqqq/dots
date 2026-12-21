@@ -420,6 +420,43 @@ ShellRoot {
             registry: verticals
             detailRequest: root.controlsDetail
             topInset: root.barInset
+            // the revert prompt owns the keyboard while it's up.
+            keyboardYield: root.displaysPromptOwner !== ""
+        }
+    }
+
+    // the one screen whose revert prompt takes the keyboard: the output the
+    // change touched, else niri's focused one, else the first screen (the
+    // same screen DisplayRevert's `fallback` shows on). "" with no prompt.
+    readonly property string displaysPromptOwner: {
+        const p = verticals.displaysPrompt
+        if (p === null) return ""
+        const names = Quickshell.screens.map(s => s.name)
+        if (names.indexOf(p.output) >= 0) return p.output
+        const focus = root.niriState.focusedOutput
+        if (names.indexOf(focus) >= 0) return focus
+        return names[0] ?? ""
+    }
+
+    // "keep this display setting?": on the output a display change touched
+    // and the focused one (verticals/DisplaysProvider.qml owns the clock).
+    Variants {
+        model: Quickshell.screens
+
+        Overlays.DisplayRevert {
+            required property var modelData
+            screen: modelData
+            prompt: verticals.displaysPrompt
+            left: verticals.displaysPromptLeft
+            focusedOutput: root.niriState.focusedOutput
+            owner: root.displaysPromptOwner === modelData.name
+            fallback: {
+                const p = verticals.displaysPrompt
+                const names = Quickshell.screens.map(s => s.name)
+                return p !== null && names.indexOf(p.output) < 0 && names.indexOf(focusedOutput) < 0 && names[0] === modelData.name
+            }
+            onKeep: verticals.displaysKeep()
+            onRevert: verticals.displaysRevert()
         }
     }
 

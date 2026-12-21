@@ -97,7 +97,9 @@ ColumnLayout {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 44
                     sourceComponent: modelData.kind === "range" ? rangeRow
-                        : modelData.kind === "status" ? statusRow : pickRow
+                        : modelData.kind === "status" ? statusRow
+                        : modelData.kind === "toggle" ? toggleRow
+                        : modelData.kind === "segments" ? segmentsRow : pickRow
 
                     Component {
                         id: pickRow
@@ -130,6 +132,104 @@ ColumnLayout {
                             }
                         }
                     }
+
+                    // label (and its note) left, a switch right; the switch
+                        // asks for the other state, the vertical checks it.
+                        Component {
+                            id: toggleRow
+                            RowLayout {
+                                spacing: Design.Theme.t.space2
+                                opacity: rowLoader.modelData.busy ? 0.6 : 1
+                                Primitives.T {
+                                    ink: root.ink
+                                    text: rowLoader.modelData.label
+                                    size: "body"
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Primitives.T {
+                                    visible: text !== ""
+                                    ink: root.ink
+                                    text: rowLoader.modelData.detail
+                                    size: "footnote"
+                                    tone: "muted"
+                                }
+                                Switch {
+                                    ink: root.ink
+                                    checked: rowLoader.modelData.checked
+                                    disabled: rowLoader.modelData.busy
+                                    onToggled: function(next) {
+                                        if (next !== rowLoader.modelData.checked) root.activated(rowLoader.modelData.action)
+                                    }
+                                }
+                            }
+                        }
+
+                        // a short single choice: label left, one segment per
+                        // option, the current one filled.
+                        Component {
+                            id: segmentsRow
+                            RowLayout {
+                                id: seg
+                                spacing: Design.Theme.t.space2
+                                readonly property var options: rowLoader.modelData.options ?? []
+                                Primitives.T {
+                                    ink: root.ink
+                                    text: rowLoader.modelData.detail !== "" ? rowLoader.modelData.detail : rowLoader.modelData.label
+                                    size: "body"
+                                    tone: rowLoader.modelData.error ? "muted" : "fg"
+                                    elide: Text.ElideRight
+                                    Layout.preferredWidth: 92
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 32
+                                    radius: 16
+                                    color: root.ink.well
+                                    border.width: 1
+                                    border.color: root.ink.line
+                                    Row {
+                                        anchors.fill: parent
+                                        anchors.margins: 2
+                                        Repeater {
+                                            model: seg.options.length
+                                            Item {
+                                                id: option
+                                                required property int index
+                                                readonly property var o: seg.options[index] ?? { label: "", checked: false, busy: false, action: null }
+                                                width: parent.width / Math.max(1, seg.options.length)
+                                                height: parent.height
+                                                Accessible.role: Accessible.RadioButton
+                                                Accessible.name: rowLoader.modelData.label + " " + o.label
+                                                Accessible.checked: o.checked
+                                                Rectangle {
+                                                    anchors.fill: parent
+                                                    radius: 14
+                                                    color: option.o.checked ? root.ink.fill : optionArea.pressed ? root.ink.pressed : "transparent"
+                                                    opacity: option.o.busy ? 0.6 : 1
+                                                }
+                                                Primitives.T {
+                                                    anchors.centerIn: parent
+                                                    ink: root.ink
+                                                    text: option.o.label
+                                                    size: "footnote"
+                                                    tabular: true
+                                                }
+                                                MouseArea {
+                                                    id: optionArea
+                                                    anchors.fill: parent
+                                                    // 44 tall: the row, not just the pill.
+                                                    anchors.topMargin: -6
+                                                    anchors.bottomMargin: -6
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: if (!option.o.checked && !option.o.busy && option.o.action) root.activated(option.o.action)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                     Component {
                         id: statusRow

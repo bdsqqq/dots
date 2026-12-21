@@ -423,6 +423,61 @@ const commands = [
     presets: levels,
     steps: [["brightnessctl", "set", "{percent}%"]],
   },
+  // displays go through the displays vertical (verticals/displays.ts) over
+  // ipc, so the launcher gets the same checks as the control center: the
+  // last enabled output is never turned off, and a rotation or the panel
+  // going off opens the 15 s "keep this setting?" prompt.
+  {
+    id: "builtin-display",
+    kind: "choose",
+    title: "built-in display",
+    icon: "display",
+    tags: ["display"],
+    keywords: ["screen", "panel", "monitor", "turn off screen"],
+    source: {
+      options: [
+        { id: "true", title: "on", icon: "display" },
+        { id: "false", title: "off", icon: "display.2" },
+      ],
+    },
+    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setEnabled", '{"output":"builtin","on":{id}}']],
+  },
+  {
+    id: "swap-displays",
+    kind: "run",
+    title: "swap displays",
+    icon: "arrow.left.arrow.right",
+    tags: ["display"],
+    keywords: ["external monitor", "switch screen", "monitor only", "tv"],
+    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "swap", ""]],
+  },
+  {
+    id: "rotate-display",
+    kind: "choose",
+    title: "rotate display",
+    icon: "rotate.right.fill",
+    tags: ["display"],
+    keywords: ["orientation", "portrait", "landscape", "monitor"],
+    source: {
+      options: [
+        { id: "normal", title: "landscape (0°)" },
+        { id: "90", title: "portrait (90°)" },
+        { id: "180", title: "flipped (180°)" },
+        { id: "270", title: "portrait (270°)" },
+      ],
+    },
+    // "main": the external in use, else the panel.
+    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setTransform", '{"output":"main","transform":"{id}"}']],
+  },
+  {
+    id: "display-settings",
+    kind: "run",
+    title: "displays",
+    icon: "display.2",
+    tags: ["display"],
+    keywords: ["monitors", "external", "resolution", "scale", "refresh rate"],
+    steps: [["qs", "ipc", "call", "controls", "detail", "displays"]],
+  },
   {
     id: "power-profile",
     kind: "choose",

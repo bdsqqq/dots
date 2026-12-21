@@ -10,6 +10,9 @@
 //   (Frame.ink) so text on glass stays light in both modes
 // @prop numeric - set for numbers (percents, clocks): fixed-width Berkeley Mono
 //   instead of SF Pro, so changing values don't shift the layout
+// @prop tabular - SF Pro with tabular figures (OpenType tnum): equal-width
+//   digits in the text face, for numbers inside prose and labels ("90°",
+//   "reverting in 12 s") where mono would read as code
 
 import QtQuick
 import "../design" as Design
@@ -20,11 +23,13 @@ Text {
     property string tone: "fg"
     property string size: "body"
     property bool numeric: false
+    property bool tabular: false
     property var ink: Design.Theme.t.ink
 
     readonly property bool emphasized: size === "headline" || size === "title"
 
     font.family: numeric ? Design.Theme.t.fontNumeric : Design.Theme.t.fontSans
+    font.features: tabular && !numeric ? ({ "tnum": 1 }) : ({})
     font.weight: emphasized ? Design.Theme.t.weightEmphasis : Design.Theme.t.weightRegular
     // freetype draws the glyphs (hinted, at the real pixel size) instead of Qt's
     // distance-field text, which renders soft at fractional scale.

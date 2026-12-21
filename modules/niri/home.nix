@@ -447,6 +447,15 @@ else {
         "Mod+Period".action =
           spawn "${inputs.quickshell.packages.${hostSystem}.default}/bin/qs"
           "ipc" "call" "bar" "toggle";
+        # the control center without touch: with the panel off (an external
+        # display only) the edge swipes have no screen to land on.
+        "Mod+C".action =
+          spawn "${inputs.quickshell.packages.${hostSystem}.default}/bin/qs"
+          "ipc" "call" "control-center" "toggleControlCenter";
+        # straight to the displays card: turn the panel back on from a keyboard.
+        "Mod+Shift+C".action =
+          spawn "${inputs.quickshell.packages.${hostSystem}.default}/bin/qs"
+          "ipc" "call" "controls" "detail" "displays";
 
         # Window state
         "Mod+V".action = toggle-window-floating;

@@ -38,7 +38,8 @@ Scope {
         bluetooth: bluetoothProvider,
         sound: soundLoader.item,
         display: displayProvider,
-        battery: batteryProvider
+        battery: batteryProvider,
+        displays: displaysProvider
     })
     property var avail: ({})
     property var book: Logic.emptyBook
@@ -64,6 +65,12 @@ Scope {
     BluetoothProvider { id: bluetoothProvider }
     DisplayProvider { id: displayProvider }
     BatteryProvider { id: batteryProvider }
+    // niri outputs + the rules file; runs nothing with supplied providers.
+    DisplaysProvider {
+        id: displaysProvider
+        driver: registry.supplied === null
+        registry: registry
+    }
     LazyLoader {
         id: soundLoader
         active: registry.supplied === null
@@ -145,9 +152,13 @@ Scope {
     }
 
     function finish(begun: var): var {
+        const before = begun.dispatch ? avail[begun.dispatch.vertical] : null
         book = begun.book // only adds a request; nothing settles here
         const d = begun.dispatch
-        if (d) providers[d.vertical].dispatch(d.request, d.op, d.target)
+        // a provider with `begin` also gets the input and the state it was
+        // checked against (displays: what a revert goes back to).
+        if (d && providers[d.vertical].begin) providers[d.vertical].begin(d.request, d.op, d.input, d.target, before)
+        else if (d) providers[d.vertical].dispatch(d.request, d.op, d.target)
         return begun.start
     }
 
@@ -228,6 +239,13 @@ Scope {
     function face(id: string): var {
         return Logic.faceOf(id, avail[id])
     }
+    // ---- displays: the tile and the revert prompt (verticals/displays.ts).
+    readonly property var displaysPrompt: providers.displays ? (providers.displays.revert ?? null) : null
+    readonly property int displaysPromptLeft: providers.displays ? (providers.displays.revertLeft ?? 0) : 0
+    readonly property bool displaysTile: Logic.displaysTileShown(avail["displays"])
+    function displaysKeep(): void { if (providers.displays) providers.displays.keep() }
+    function displaysRevert(): void { if (providers.displays) providers.displays.revertNow() }
+
     function titleOf(id: string): string {
         const v = Logic.verticalOf(id)
         return v ? v.title : id
