@@ -22,8 +22,12 @@
 // the bar's strip while the bar is a veil): the pass fades in over the item's
 // top seamFade px, radius and premultiplied colour × S(y / seamFade), so the
 // live window under the bar's veil meets the blur without a step (center.ts
-// seamWeight, seamLayer). compiled to edgeblur.frag.qsb by
-// ../build-shaders.ts.
+// seamWeight, seamLayer); the bar darkens there by its top band alone, so
+// the rest of the pass is translucent black adding only what that leaves
+// (center.ts seamHandoff), and with veilOnly the same remainder. `rightStop`
+// > 0 (the bar as a veil): no right band from this y down, the center's from
+// there on, so either surface on top darkens the window once. compiled to
+// edgeblur.frag.qsb by ../build-shaders.ts.
 
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
@@ -46,6 +50,7 @@ layout(std140, binding = 0) uniform buf {
     float veilOnly;     // 1: the darkening alone, no captured pixels
     float cornerRadius; // the output's corner cutouts, logical px, 0 = off
     float seamFade;     // fade the pass in over its top this many px, 0 = off
+    float rightStop;    // no right band at or below this backdrop y, 0 = off
 };
 layout(binding = 1) uniform sampler2D source;   // the backdrop, mipmapped
 
@@ -72,20 +77,25 @@ void main() {
     vec2 p = qt_TexCoord0 * size;
     vec2 q = p + origin;
     float sr = band > 0.0 ? smoothUnit(1.0 - max(0.0, size.x - p.x) / band) * clamp(progress, 0.0, 1.0) : 0.0;
+    if (rightStop > 0.0 && q.y >= rightStop) sr = 0.0;
     float st = topBand > 0.0 ? smoothUnit(1.0 - max(0.0, q.y) / topBand) : 0.0;
     float k = seamFade > 0.0 ? smoothUnit(p.y / seamFade) : 1.0;
     float r = max(blurMax * sr, topBlurMax * st) * k;
     float veil = max(veilMax * sr, topVeilMax * st);
+    // the black this pass adds over a veiled bar's top band: its remainder.
+    float tv = topVeilMax * st;
+    float rest = seamFade > 0.0 ? max(0.0, (veil - tv) / max(1.0 - tv, 1e-4)) : veil;
     if (veilOnly > 0.5) {
-        fragColor = bezel(vec4(0.0, 0.0, 0.0, veil), q);
+        fragColor = bezel(vec4(0.0, 0.0, 0.0, rest), q);
         return;
     }
+    vec4 under = vec4(0.0, 0.0, 0.0, (1.0 - k) * rest);
     if (r < 0.05 && veil < 0.002) {
         // an explicit level: implicit derivatives are undefined in this
         // branch, and a 2×2 quad straddling the band's end read the top mip
         // (the screen's average) as a one-row line.
         vec4 c = textureLod(source, q / backdropSize, 0.0);
-        fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a) * k, q);
+        fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a) * k + under, q);
         return;
     }
     // a vogel disk of r: read a mip as wide as the taps' spacing.
@@ -100,5 +110,5 @@ void main() {
         sum += textureLod(source, at / backdropSize, lod);
     }
     vec4 c = sum / float(taps);
-    fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a) * k, q);
+    fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a) * k + under, q);
 }

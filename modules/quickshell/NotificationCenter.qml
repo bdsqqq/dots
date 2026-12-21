@@ -257,6 +257,7 @@ PanelWindow {
             readonly property real topVeilMax: Logic.barVeilMax
             readonly property real veilOnly: 0
             readonly property real seamFade: center.barShown && center.barVeiled ? Logic.barFadePast : 0
+            readonly property real rightStop: 0
             // the right-hand corner cutouts stay black over it.
             readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
             readonly property Item source: texture
@@ -276,19 +277,35 @@ PanelWindow {
         }
         // what the cards refract: the softened band, or the black face.
         readonly property Item cardBackdrop: snapshot.texture ? blurred : null
-        // the black fallback (no capture by the deadline): the veil alone.
-        Rectangle {
-            x: center.width - width
-            y: center.topInset
-            width: center.band
-            height: center.height - center.topInset
-            visible: snapshot.texture === null
-            opacity: center.progress
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: "transparent" }
-                GradientStop { position: 1; color: Qt.rgba(0, 0, 0, Logic.edgeVeilMax) }
-            }
+        // the black fallback (no capture by the deadline): the veil alone,
+        // the same pass with veilOnly (no source; qt binds a transparent
+        // dummy), so under a veiled bar it adds only what the bar's top band
+        // leaves of the right band (center.ts seamFallback), not the band
+        // again.
+        ShaderEffect {
+            x: edgeBlur.x
+            y: edgeBlur.y
+            width: edgeBlur.width
+            height: edgeBlur.height
+            visible: snapshot.texture === null && center.progress > 0.001
+            readonly property size size: edgeBlur.size
+            readonly property point origin: edgeBlur.origin
+            readonly property size backdropSize: Qt.size(center.width, center.height)
+            readonly property real band: width
+            readonly property real progress: edgeBlur.progress
+            readonly property real blurMax: 0
+            readonly property real veilMax: Logic.edgeVeilMax
+            readonly property real texelScale: 1
+            // the bar's band only matters for the handoff under its veil.
+            readonly property real topBand: edgeBlur.seamFade > 0 ? edgeBlur.topBand : 0
+            readonly property real topBlurMax: 0
+            readonly property real topVeilMax: Logic.barVeilMax
+            readonly property real veilOnly: 1
+            readonly property real seamFade: edgeBlur.seamFade
+            readonly property real rightStop: 0
+            readonly property real cornerRadius: 0
+            readonly property Item source: null
+            fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
         }
 
         // the column: title row, then the cards. slides from the bezel.

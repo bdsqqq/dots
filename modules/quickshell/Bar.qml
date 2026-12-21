@@ -97,6 +97,10 @@ PanelWindow {
         readonly property real topVeilMax: Logic.barVeilMax
         readonly property real veilOnly: bar.isFullscreen ? 1 : 0
         readonly property real seamFade: 0
+        // as a veil, the center's right band stops at the strip: below it
+        // the center draws it (NotificationCenter.qml seamFade), so either
+        // surface on top darkens once (center.ts seamHandoff).
+        readonly property real rightStop: bar.isFullscreen ? bar.barHeight : 0
         readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
     }

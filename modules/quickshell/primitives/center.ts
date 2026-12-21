@@ -245,22 +245,47 @@ export function seamWeight(distance: number, fade: number): number {
 }
 
 /**
- * the center's premultiplied pixel at seam weight `k`: its blurred, darkened
- * capture (`blurred` × (1 − veil)) scaled by k, alpha k. seamComposite shows
- * it over the bar's veil; which overlay surface niri stacks on top is not
- * pinned, but either order is continuous in k and ends at the center's blur.
+ * the darkening the center adds over the bar's own veil `barVeil` so the two
+ * together darken by `veil`: 1 − (1 − veil) / (1 − barVeil). below its strip
+ * the veiled bar draws only its top band (./shaders/edgeblur.frag
+ * `rightStop`), so the center's right band is this alone there.
  */
-export function seamLayer(blurred: number, veil: number, k: number): { readonly rgb: number; readonly alpha: number } {
-  return { rgb: blurred * (1 - veil) * k, alpha: k };
+export function seamHandoff(veil: number, barVeil: number): number {
+  if (!(barVeil < 1)) return 0;
+  return Math.max(0, (veil - barVeil) / (1 - barVeil));
 }
 
 /**
- * what shows at one channel: the center's layer (seamLayer) over the bar's
- * veil `barVeil` (translucent black) over the live window `window`.
+ * the center's premultiplied pixel at seam weight `k`: its blurred, darkened
+ * capture (`blurred` × (1 − veil)) scaled by k, and, as translucent black
+ * over the rest, the darkening the bar's veil `barVeil` leaves to it
+ * (seamHandoff), so at k 0 it and the bar darken the window by `veil` once.
  */
-export function seamComposite(window: number, blurred: number, veil: number, barVeil: number, k: number): number {
-  const top = seamLayer(blurred, veil, k);
-  return top.rgb + (1 - top.alpha) * (1 - barVeil) * window;
+export function seamLayer(blurred: number, veil: number, barVeil: number, k: number): { readonly rgb: number; readonly alpha: number } {
+  return { rgb: blurred * (1 - veil) * k, alpha: k + (1 - k) * seamHandoff(veil, barVeil) };
+}
+
+/**
+ * what shows at one channel over the live window `window`: the center's layer
+ * (seamLayer) and the bar's veil `barVeil` (translucent black). niri stacks
+ * overlay surfaces by map order, so either may be on top (`centerOnTop`).
+ * with the bar's right band stopped at its strip, the two orders differ only
+ * where the bar's top band darkens the center's blur too (bar on top).
+ */
+export function seamComposite(window: number, blurred: number, veil: number, barVeil: number, k: number, centerOnTop: boolean = true): number {
+  const layer = seamLayer(blurred, veil, barVeil, k);
+  if (centerOnTop) return layer.rgb + (1 - layer.alpha) * (1 - barVeil) * window;
+  return (1 - barVeil) * (layer.rgb + (1 - layer.alpha) * window);
+}
+
+/**
+ * the same over the center's black fallback (no capture by the deadline):
+ * its right veil `veil` as translucent black, at full strength in the seam
+ * since the bar no longer draws that band there. two black layers: the order
+ * doesn't matter.
+ */
+export function seamFallback(window: number, veil: number, barVeil: number): number {
+  return (1 - barVeil) * (1 - veil) * window;
 }
 
 /**
