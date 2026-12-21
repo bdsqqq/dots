@@ -1,0 +1,36 @@
+// niri config for the displays VM test (./check.nix). it keeps the parts of
+// modules/niri/home.nix the displays feature touches: the glass block-out
+// rule (glass.kdl, empty in the recording variant), and Mod+C / Mod+Shift+C.
+// Virtual-1 stands in for the built-in panel (the shell under test is patched
+// to treat it as one, see ./check.nix); vkms has no EDID, so make/model read
+// "Unknown" and modes are the DMT list at 60 Hz.
+
+output "Virtual-1" {
+    mode "1920x1200"
+    scale 1
+}
+
+output "Virtual-2" {
+    mode "1280x1024"
+    scale 1
+}
+
+output "Virtual-3" {
+    mode "1024x768"
+    scale 1
+}
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+animations {
+    off
+}
+
+binds {
+    Mod+C { spawn "@qs@" "ipc" "call" "control-center" "toggleControlCenter"; }
+    Mod+Shift+C { spawn "@qs@" "ipc" "call" "controls" "detail" "displays"; }
+}
+
+include "glass.kdl"

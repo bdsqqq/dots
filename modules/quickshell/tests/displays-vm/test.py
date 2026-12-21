@@ -1,0 +1,428 @@
+# the displays vertical end to end (./test.nix). connectors: Virtual-1 is the
+# "built-in" (always connected), Virtual-2/Virtual-3 externals (vkms
+# configfs status 1 connected / 2 disconnected; each write is a drm hotplug
+# uevent). displays.json carries a builtinOff rule for make/model
+# "Unknown"/"Unknown", which every vkms connector reports (no EDID).
+#
+# each scenario records PASS / FAIL / XFAIL (expected to fail until a fix
+# lands) / XPASS. STRICT (set by test.nix) fails the build on a FAIL;
+# otherwise it always finishes and writes results.txt.
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+OUT = Path(os.environ.get("out", "."))
+OUT.mkdir(parents=True, exist_ok=True)
+VKMS = "/sys/kernel/config/vkms/qs/connectors"
+B, E1, E2 = "Virtual-1", "Virtual-2", "Virtual-3"
+SETTLE = 6  # seconds the shell gets to react to a hotplug
+# scenarios that depend on review findings still being fixed.
+XFAIL = {
+    4: "S1: an enabled-external-gone with a disabled external left keeps the panel off",
+    7: "S4: an unconfirmed change isn't rolled back after a shell restart",
+    8: "S7: config reload reconcile",
+}
+results: list[tuple[int, str, str, str]] = []
+
+
+def sh(cmd: str) -> str:
+    return machine.succeed(cmd)
+
+
+def user(cmd: str) -> str:
+    return machine.succeed(f"as-user {cmd}")
+
+
+def outputs() -> dict:
+    return json.loads(user("niri msg --json outputs"))
+
+
+def enabled() -> set[str]:
+    return {k for k, v in outputs().items() if v.get("logical") is not None}
+
+
+def connected() -> set[str]:
+    return set(outputs().keys())
+
+
+def transform(name: str) -> str:
+    o = outputs().get(name)
+    return (o or {}).get("logical", {}).get("transform", "?") if o and o.get("logical") else "off"
+
+
+def plug(conn: str, on: bool) -> None:
+    n = conn.split("-")[1]
+    sh(f"echo {1 if on else 2} > {VKMS}/c{n}/status")
+
+
+def ipc(*args: str) -> str:
+    quoted = " ".join("'" + a.replace("'", "'\\''") + "'" for a in args)
+    return user(f"qs ipc call controls {quoted}").strip()
+
+
+def read_displays() -> dict:
+    return json.loads(ipc("read", "displays"))
+
+
+def invoke(op: str, inp: dict | None) -> dict:
+    return json.loads(ipc("invoke", "displays", op, "" if inp is None else json.dumps(inp)))
+
+
+def until(pred, timeout: float, what: str, every: float = 0.25):
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        try:
+            last = pred()
+            if last:
+                return last
+        except Exception as e:  # noqa: BLE001
+            last = e
+        time.sleep(every)
+    raise AssertionError(f"timed out after {timeout}s waiting for {what} (last: {last!r})")
+
+
+def qs_log() -> str:
+    return sh("journalctl -q --no-pager -o short-monotonic _SYSTEMD_USER_UNIT=quickshell.service || true")
+
+
+def qs_pid() -> int:
+    return int(sh("systemctl --user -M tester@ show -p MainPID --value quickshell.service").strip())
+
+
+def safe(rule: bool = True) -> str | None:
+    """'' if the layout is safe, else what's wrong. with the builtinOff rule,
+    the panel is on iff no external is enabled."""
+    on = enabled()
+    if not on:
+        return "no output enabled"
+    ext_on = on - {B}
+    if rule and (B in on) == bool(ext_on):
+        return f"panel {'on' if B in on else 'off'} with enabled externals {sorted(ext_on)}"
+    return ""
+
+
+def reset() -> None:
+    """externals unplugged, their runtime overrides cleared, panel on."""
+    for c in (E1, E2):
+        plug(c, False)
+    for c in (E1, E2):
+        machine.execute(f"as-user niri msg output {c} on")
+        machine.execute(f"as-user niri msg output {c} transform normal")
+    until(lambda: enabled() == {B}, 15, "reset: only the panel on")
+    time.sleep(1)
+
+
+def scenario(n: int, title: str):
+    def wrap(fn):
+        machine.log(f"=== scenario {n}: {title}")
+        start = time.time()
+        try:
+            note = fn() or ""
+            status = "XPASS" if n in XFAIL else "PASS"
+        except Exception as e:  # noqa: BLE001
+            note = f"{type(e).__name__}: {e}"
+            status = "XFAIL" if n in XFAIL else "FAIL"
+            if n in XFAIL:
+                note += f" [expected: {XFAIL[n]}]"
+        note = f"{note} ({time.time() - start:.1f}s)"
+        machine.log(f"=== scenario {n}: {status} {note}")
+        results.append((n, status, title, note))
+        try:
+            reset()
+        except Exception as e:  # noqa: BLE001
+            machine.log(f"reset after {n} failed: {e}")
+        return fn
+
+    return wrap
+
+
+class Poll:
+    """samples niri's outputs every 100 ms in the VM while open."""
+
+    def __init__(self, name: str):
+        self.dir = f"/tmp/poll-{name}"
+
+    def __enter__(self):
+        sh(f"install -d -o tester {self.dir}")
+        machine.execute(f"as-user poll {self.dir} >/dev/null 2>&1 &")
+        time.sleep(0.5)
+        return self
+
+    def __exit__(self, *a):
+        sh(f"touch {self.dir}/stop-poll")
+        time.sleep(0.4)
+
+    def samples(self) -> list[dict]:
+        text = sh(f"cat {self.dir}/poll.jsonl || true")
+        return [json.loads(l) for l in text.splitlines() if l.strip()]
+
+
+# ---- boot
+
+start_all()
+machine.wait_for_unit("qs-displays-setup.service")
+machine.succeed("test -e /dev/dri/card0")
+machine.wait_until_succeeds("ls /run/user/1000/niri.wayland-*.sock", timeout=120)
+machine.wait_until_succeeds("as-user niri msg --json outputs | jq -e 'has(\"Virtual-1\")'", timeout=60)
+machine.wait_for_unit("quickshell.service", "tester", timeout=120)
+until(lambda: read_displays().get("status") == "ready", 60, "displays vertical ready")
+machine.log(sh("udevadm info -q path /dev/dri/card0; uname -r; as-user niri msg outputs"))
+
+# does flipping a vkms connector emit a real udev event?
+mon = "/tmp/udev-probe.txt"
+machine.execute(f"timeout 4 udevadm monitor --udev --subsystem-match=drm > {mon} 2>&1 &")
+time.sleep(1)
+plug(E1, True)
+time.sleep(1.5)
+plug(E1, False)
+time.sleep(2)
+probe = sh(f"cat {mon}")
+machine.log(f"udev probe:\n{probe}")
+assert re.search(r"UDEV.*change.*card0 \(drm\)", probe), "no udev change event from vkms status writes"
+reset()
+
+
+@scenario(1, "boot: panel on, external unplugged, tile hidden, clean log")
+def s1():
+    r = read_displays()
+    outs = r["state"]["outputs"]
+    assert [o["name"] for o in outs] == [B], f"outputs {outs}"
+    assert outs[0]["builtin"] and outs[0]["enabled"], outs[0]
+    # displaysTileShown is outputs.length >= 2
+    assert len(outs) < 2
+    bad = [l for l in qs_log().splitlines() if re.search(r"(?i)(displays|DisplaysProvider|Registry\.qml|Logic\.js).*(error|warn)|(TypeError|ReferenceError).*(displays|Logic)", l)]
+    assert not bad, "\n".join(bad[:10])
+    return "1 output, builtin, tile hidden"
+
+
+@scenario(2, "hotplug external with a builtinOff rule: panel off only after the external is on")
+def s2():
+    with Poll("s2") as p:
+        t0 = time.time()
+        plug(E1, True)
+        until(lambda: E1 in enabled(), 10, "external enabled")
+        until(lambda: len(read_displays()["state"]["outputs"]) == 2, 10, "shell sees 2 outputs")
+        until(lambda: enabled() == {E1}, SETTLE + 4, "panel off by rule")
+        took = time.time() - t0
+        time.sleep(1)
+    samples = p.samples()
+    for s in samples:
+        assert s["on"], f"a moment with no output enabled: {s}"
+        if B not in s["on"]:
+            assert E1 in s["on"], f"panel off before the external was on: {s}"
+    return f"panel off {took:.1f}s after plug; {len(samples)} samples, never dark"
+
+
+@scenario(3, "unplug the external: panel back on")
+def s3():
+    plug(E1, True)
+    until(lambda: enabled() == {E1}, 15, "setup: panel off by rule")
+    t0 = time.time()
+    plug(E1, False)
+    until(lambda: enabled() == {B}, 10, "panel back on")
+    return f"panel on {time.time() - t0:.1f}s after unplug"
+
+
+@scenario(4, "two externals, one disabled; unplug the enabled one: panel on")
+def s4():
+    plug(E1, True)
+    plug(E2, True)
+    until(lambda: enabled() == {E1, E2}, 15, "both externals on, panel off")
+    time.sleep(2)
+    r = invoke("setEnabled", {"output": E2, "on": False})
+    assert "accepted" in r, r
+    until(lambda: enabled() == {E1}, 10, f"{E2} off")
+    time.sleep(2)
+    plug(E1, False)
+    until(lambda: B in enabled(), 10, "panel back on")
+    return "panel on"
+
+
+@scenario(5, "rotate external via IPC: auto-revert after 15 s; Enter keeps it")
+def s5():
+    plug(E1, True)
+    until(lambda: enabled() == {E1}, 15, "setup: external on, panel off")
+    time.sleep(2)
+    r = invoke("setTransform", {"output": E1, "transform": "90"})
+    assert "accepted" in r, r
+    t0 = time.time()
+    until(lambda: transform(E1) == "90", 10, "transform 90 in niri")
+    until(lambda: transform(E1) == "Normal", 25, "auto-revert to Normal")
+    took = time.time() - t0
+    assert 13 <= took <= 22, f"reverted after {took:.1f}s, want ~15"
+    time.sleep(2)
+    # keep: the prompt takes on-demand keyboard focus when it maps; Enter keeps.
+    r = invoke("setTransform", {"output": E1, "transform": "90"})
+    assert "accepted" in r, r
+    until(lambda: transform(E1) == "90", 10, "transform 90 again")
+    time.sleep(1.5)
+    machine.send_key("ret")
+    time.sleep(20)
+    assert transform(E1) == "90", f"kept change reverted: {transform(E1)}"
+    return f"reverted after {took:.1f}s; Enter kept it"
+
+
+@scenario(6, "guard: turning off the last enabled output is refused")
+def s6():
+    assert enabled() == {B}
+    r = invoke("setEnabled", {"output": B, "on": False})
+    time.sleep(3)
+    assert enabled() == {B}, f"panel went off: {enabled()}"
+    assert "error" in r, f"not refused: {r}"
+    return f"refused: {r}"
+
+
+@scenario(7, "kill the shell mid-revert: the unconfirmed change rolls back after restart")
+def s7():
+    plug(E1, True)
+    until(lambda: enabled() == {E1}, 15, "setup: external on, panel off")
+    time.sleep(2)
+    r = invoke("setTransform", {"output": E1, "transform": "90"})
+    assert "accepted" in r, r
+    until(lambda: transform(E1) == "90", 10, "transform 90")
+    pid = qs_pid()
+    sh(f"kill -9 {pid}")
+    until(lambda: qs_pid() not in (0, pid), 20, "quickshell restarted")
+    until(lambda: read_displays().get("status") == "ready", 30, "restarted shell ready")
+    until(lambda: transform(E1) == "Normal", 30, "rolled back after restart")
+    return "rolled back"
+
+
+@scenario(8, "niri config reload changing the panel's block: still a safe state")
+def s8():
+    plug(E1, True)
+    until(lambda: enabled() == {E1}, 15, "setup: external on, panel off")
+    time.sleep(2)
+    cfg = "/home/tester/.config/niri/config.kdl"
+    sh(f"cp {cfg} /tmp/config.kdl.bak")
+    sh(f"sed -i 's|^    mode \"1920x1200\"|    mode \"1920x1200\"\\n    transform \"normal\"|' {cfg}")
+    try:
+        time.sleep(SETTLE + 2)
+        why = safe()
+        assert why == "", why
+    finally:
+        sh(f"cp /tmp/config.kdl.bak {cfg}")
+        time.sleep(2)
+    return "safe after reload"
+
+
+@scenario(9, "burst: flip the external 10/11 times fast, end safe")
+def s9():
+    notes = []
+    for flips in (10, 11):
+        for i in range(flips):
+            plug(E1, i % 2 == 0)
+            time.sleep(0.05)
+        want_ext = flips % 2 == 1
+        until(lambda: (E1 in connected()) == want_ext, 10, "connector state settled")
+        time.sleep(SETTLE)
+        why = safe()
+        assert why == "", f"after {flips} flips: {why}"
+        notes.append(f"{flips}: {sorted(enabled())}")
+        reset()
+    return "; ".join(notes)
+
+
+@scenario(10, "idle: quickshell CPU and no repeated spawns")
+def s10():
+    time.sleep(5)
+    pid = qs_pid()
+
+    def ticks() -> int:
+        f = sh(f"cat /proc/{pid}/stat").split(")")[1].split()
+        return int(f[11]) + int(f[12])
+
+    def last_pid() -> int:
+        return int(sh("cat /proc/sys/kernel/ns_last_pid").strip())
+
+    t0, p0 = ticks(), last_pid()
+    spawned = 0
+    for _ in range(20):
+        time.sleep(0.5)
+        spawned += int(sh("pgrep -fc 'niri msg' || true").strip() or 0)
+    t1, p1 = ticks(), last_pid()
+    udevadm = int(sh(f"pgrep -P {pid} -c udevadm || true").strip() or 0)
+    note = f"{t1 - t0} ticks/10s (CLK_TCK 100), {p1 - p0} pids, niri-msg seen {spawned}x, udevadm children {udevadm}"
+    assert t1 - t0 <= 30, note
+    assert spawned == 0, note
+    assert udevadm == 1, note
+    assert p1 - p0 <= 15, note
+    return note
+
+
+# ---- recordings: glass block-out off (glass surfaces then show in captures
+# and refract a frozen copy of themselves: fine for a recording).
+
+def record(name: str, body) -> None:
+    d = f"/tmp/rec-{name}"
+    sh(f"install -d -o tester {d}")
+    machine.execute(f"as-user record {d} >/dev/null 2>&1 &")
+    time.sleep(1.5)
+    try:
+        body()
+    finally:
+        sh(f"touch {d}/stop")
+        time.sleep(1)
+    sh(f"cd {d} && encode {d} rec-{name}")
+    machine.copy_from_machine(f"{d}/rec-{name}.mp4")
+    machine.copy_from_machine(f"{d}/rec-{name}.gif")
+
+
+recorded = []
+try:
+    sh(": > /home/tester/.config/niri/glass.kdl")
+    time.sleep(2)
+    reset()
+    ipc("detail", "displays")
+    time.sleep(1)
+
+    def r2():
+        plug(E1, True)
+        until(lambda: enabled() == {E1}, 15, "panel off")
+        ipc("detail", "displays")
+        time.sleep(3)
+
+    record("s2-hotplug", r2)
+    recorded.append("s2-hotplug")
+
+    def r3():
+        time.sleep(1)
+        plug(E1, False)
+        until(lambda: enabled() == {B}, 10, "panel on")
+        ipc("detail", "displays")
+        time.sleep(3)
+
+    record("s3-unplug", r3)
+    recorded.append("s3-unplug")
+
+    plug(E1, True)
+    until(lambda: enabled() == {E1}, 15, "panel off")
+    time.sleep(2)
+
+    def r5():
+        invoke("setTransform", {"output": E1, "transform": "90"})
+        until(lambda: transform(E1) == "90", 10, "rotated")
+        until(lambda: transform(E1) == "Normal", 25, "reverted")
+        time.sleep(2)
+
+    record("s5-rotate-revert", r5)
+    recorded.append("s5-rotate-revert")
+except Exception as e:  # noqa: BLE001
+    machine.log(f"recording failed: {e}")
+    recorded.append(f"failed: {e}")
+
+# ---- report
+
+(OUT / "quickshell.log").write_text(qs_log())
+(OUT / "niri.log").write_text(sh("journalctl -q --no-pager -o short-monotonic _SYSTEMD_USER_UNIT=niri.service || true"))
+lines = [f"{n:>2} {status:<5} {title} — {note}" for n, status, title, note in results]
+lines.append(f"recordings: {', '.join(recorded)}")
+report = "\n".join(lines) + "\n"
+(OUT / "results.txt").write_text(report)
+print(report)
+failed = [r for r in results if r[1] == "FAIL"]
+if STRICT and failed:
+    raise AssertionError(f"{len(failed)} scenario(s) failed:\n{report}")
