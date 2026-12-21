@@ -155,6 +155,8 @@ Item {
     }
 
     // niri replays ConfigLoaded on connect and sends it on every reload.
+    // others reuse this stream (verticals/DisplaysProvider.qml rereads outputs).
+    signal configLoaded()
     property bool replayed: false
     property int retryMs: 0
     Socket {
@@ -183,6 +185,7 @@ Item {
                 if (line.indexOf("\"ConfigLoaded\"") < 0) return
                 const trigger = root.replayed ? "reload" : "replay"
                 root.replayed = true
+                root.configLoaded()
                 console.info("glass: niri config " + (trigger === "reload" ? "reloaded" : "replayed") + ", reprobing")
                 root.reprobe(trigger)
             }

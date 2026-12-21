@@ -6,6 +6,13 @@
 #
 # contract: if a QML file calls a binary via Process, add it here.
 #
+# niri: `niri msg` (DisplaysProvider, NiriState, NiriWorkspacesLoader) must
+# match the running compositor's IPC, so it's `quickshellNiri`, which
+# ./default.nix sets to the host's programs.niri.package (modules/niri:
+# built from niri-unstable); without it, nixpkgs's niri.
+# qs: the launcher's commands run `qs ipc call …`; the wrapper's own bin
+# goes last on PATH so it resolves to this quickshell, not an inherited one.
+#
 # quickshell-screencopy-output.patch, quickshell-icc-buffer-constraints.patch,
 # quickshell-screencopy-frame-interval.patch and
 # quickshell-ipc-subcommand-fallthrough.patch apply everywhere; hosts can add more
@@ -39,6 +46,8 @@ inputs: final: prev: {
       bash # sh (NetworkModule.qml runs its busctl scripts through sh -c)
       coreutils # cut, sleep, tr, stdbuf (NetworkModule, Bar)
       wireplumber # wpctl (verticals/SoundProvider.qml)
+      (final.quickshellNiri or niri) # niri msg (DisplaysProvider, NiriState)
+      libnotify # notify-send (DisplaysProvider: the failsafe keeps failing)
     ];
   in final.symlinkJoin {
     name = "quickshell-wrapped";
@@ -46,7 +55,8 @@ inputs: final: prev: {
     buildInputs = [ final.makeWrapper ];
     postBuild = ''
       wrapProgram $out/bin/quickshell \
-        --prefix PATH : ${final.lib.makeBinPath runtimeDeps}
+        --prefix PATH : ${final.lib.makeBinPath runtimeDeps} \
+        --suffix PATH : $out/bin
     '';
   };
 }

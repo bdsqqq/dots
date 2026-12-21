@@ -44,6 +44,10 @@ PanelWindow {
     // { id, seq } from `controls detail`: opens that vertical's detail card,
     // lifted out of the slot that shows it.
     property var detailRequest: ({ id: "", seq: 0 })
+    // another surface owns the keyboard (the display revert prompt,
+    // shell.qml): an open card drops to on-demand focus so the prompt's
+    // exclusive grab wins, and takes it back once the prompt goes.
+    property bool keyboardYield: false
     // only the output the request names (niri's focused one, shell.qml);
     // a request for no particular output ("") is anyone's, like before.
     // computed here, not as a binding: a binding read inside this handler
@@ -213,7 +217,10 @@ PanelWindow {
             case "sound": return expanded === "sound" ? "sound" : "output"
             case "battery": return "battery"
             case "display": return "display"
-            case "displays": return displaysShown ? "displays" : ""
+            // one output: no displays tile, so the brightness tile lifts
+            // the card (built-in rotation and scale stay reachable from
+            // `controls detail displays` and Mod+Shift+C).
+            case "displays": return displaysShown ? "displays" : "display"
             default: return ""
         }
     }
@@ -312,6 +319,13 @@ PanelWindow {
     // the displays card: only with ≥2 outputs connected (verticals/displays.ts
     // tileShown). it's the grid's last row, so it never moves the tiles above.
     readonly property bool displaysShown: registry.displaysTile
+    // the tile left (an output unplugged) with its card out: the slot is
+    // gone, so the card moves to the brightness slot, same route.
+    // a queued request for another slot stays queued.
+    onDisplaysShownChanged: if (!displaysShown && lifted === "displays") {
+        if (expanded === "displays") expanded = "display"
+        expansion.snapClosed()
+    }
 
     anchors {
         top: true
@@ -339,7 +353,8 @@ PanelWindow {
         item: !snapshot.revealed ? nothing : expansion.active ? expansion : cardsHit
     }
     // keys only while a card is open (Esc/back closes it).
-    WlrLayershell.keyboardFocus: expansion.shown ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: !expansion.shown ? WlrKeyboardFocus.None
+        : keyboardYield ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
     Item {
         id: nothing
@@ -618,7 +633,10 @@ PanelWindow {
                 visible: controlCenter.displaysShown && controlCenter.grid.displays !== null
                 rect: controlCenter.grid.displays ?? ({ x: 0, y: 0, width: 0, height: 0 })
                 radius: 28
-                grouped: false
+                // its own glass (the painter batches five shapes), dropped
+                // while its card is out, as glassShapes drops a lifted
+                // tile's: no second lens under the card or in its sprite.
+                grouped: expansion.active && controlCenter.lifted === "displays"
                 Hold { vertical: "displays"; slot: "displays" }
 
                 readonly property var face: controlCenter.registry.face("displays")

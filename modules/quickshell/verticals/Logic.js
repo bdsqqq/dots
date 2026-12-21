@@ -942,7 +942,15 @@ const rotationLabels = { normal: "0°", "90": "90°", "180": "180°", "270": "27
 
 /** one remembered monitor, keyed by make + model (never a serial). */
 
+/**
+ * `builtin`: the connector that is the built-in panel, overriding the name
+ * guess (eDP/LVDS/DSI): for hardware (or a vkms test VM) whose panel is named
+ * otherwise.
+ */
+
 const emptyRules = { monitors: [] };
+
+/** `confirming`: a change awaits keep/revert (or a restart's rollback): changes that would open another prompt are busy. */
 
 const num = (v, d = 0) => (typeof v === "number" && Number.isFinite(v) ? v : d);
 const str = (v) => (typeof v === "string" ? v.trim() : "");
@@ -960,7 +968,7 @@ function modeArg(key) {
 }
 
 /** one output of `niri msg --json outputs`, or undefined if it's not shaped like one. */
-function parseOutput(raw) {
+function parseOutput(raw, builtinName) {
   if (!isRecord(raw)) return undefined;
   const name = str(raw["name"]);
   if (!/^[A-Za-z0-9-]{1,32}$/.test(name)) return undefined;
@@ -978,7 +986,7 @@ function parseOutput(raw) {
     make: str(raw["make"]),
     model: str(raw["model"]),
     serial: serial === "" ? null : serial,
-    builtin: isBuiltinName(name),
+    builtin: builtinName !== undefined ? name === builtinName : isBuiltinName(name),
     enabled: logical !== null,
     modes,
     current: typeof cm === "number" && cm >= 0 && cm < modes.length ? cm : -1,
@@ -993,11 +1001,11 @@ function parseOutput(raw) {
 }
 
 /** niri's outputs object (keyed by name) → outputs, built-in first, then by name. */
-function parseOutputs(raw) {
+function parseOutputs(raw, builtinName) {
   const list = [];
   const values = Array.isArray(raw) ? raw : isRecord(raw) ? Object.keys(raw).map((k) => (raw)[k]) : [];
   for (const v of values) {
-    const o = parseOutput(v);
+    const o = parseOutput(v, builtinName);
     if (o) list.push(o);
   }
   return list.sort((a, b) => (a.builtin === b.builtin ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.builtin ? -1 : 1));
@@ -1006,8 +1014,10 @@ function parseOutputs(raw) {
 const validScale = (s) => Number.isFinite(s) && s >= 0.5 && s <= 4;
 
 function parseRules(raw) {
-  if (!isRecord(raw) || !Array.isArray(raw["monitors"])) return emptyRules;
+  if (!isRecord(raw)) return emptyRules;
+  const builtin = typeof raw["builtin"] === "string" && /^[A-Za-z0-9-]{1,32}$/.test(raw["builtin"]) ? raw["builtin"] : undefined;
   const monitors = [];
+  if (!Array.isArray(raw["monitors"])) return builtin ? { monitors, builtin } : emptyRules;
   for (const m of raw["monitors"]) {
     if (!isRecord(m)) continue;
     const make = str(m["make"]), model = str(m["model"]);
@@ -1018,12 +1028,12 @@ function parseRules(raw) {
     if (typeof m["mode"] === "string" && modeArg(m["mode"])) r.mode = m["mode"];
     monitors.push(r);
   }
-  return { monitors };
+  return builtin ? { monitors, builtin } : { monitors };
 }
 
 /** the rules file's text: stable key order, one monitor per entry. */
 function rulesText(rules) {
-  return JSON.stringify({ monitors: rules.monitors }, null, 2) + "\n";
+  return JSON.stringify(rules.builtin ? { builtin: rules.builtin, monitors: rules.monitors } : { monitors: rules.monitors }, null, 2) + "\n";
 }
 
 function adoptDisplays(raw) {
@@ -1031,7 +1041,8 @@ function adoptDisplays(raw) {
   const r = raw;
   if (!r.backend) return { unavailable: r.error ? r.error : "no niri" };
   if (r.outputs === undefined || r.outputs === null) return undefined;
-  return { state: { outputs: parseOutputs(r.outputs), rules: parseRules(r.rules) } };
+  const rules = parseRules(r.rules);
+  return { state: { outputs: parseOutputs(r.outputs, rules.builtin), rules, confirming: r.confirming === true } };
 }
 
 const scalePresets = [1, 1.25, 1.5, 1.75, 2];
@@ -1096,6 +1107,9 @@ const settleOn = (s, t, matches) => {
   if (!o || !o.enabled) return { failed: "disappeared" };
   return matches(o) ? "applied" : "pending";
 };
+/** a change that would open a prompt while one is open: busy (the open one keeps its rollback). */
+const promptBusy = (op, input, s) => (s.confirming === true && revertFor(op, input, s, "", 0) !== null ? "busy" : undefined);
+
 const dispSetEnabled = {
   parse: (raw) => {
     if (!isRecord(raw)) return undefined;
@@ -1106,7 +1120,7 @@ const dispSetEnabled = {
     const o = resolve(i.output, s);
     if (!o) return "stale";
     if (!i.on && o.enabled && isLastEnabled(s, o.name)) return "denied";
-    return undefined;
+    return promptBusy("setEnabled", i, s);
   },
   target: (i, s) => [{ output: targetName(i.output, s), action: i.on ? "on" : "off" }],
   noop: (i, s) => resolve(i.output, s)?.enabled === i.on,
@@ -1134,7 +1148,7 @@ const dispSetTransform = {
     const output = parseRef(raw["output"]);
     return output && isTransform(raw["transform"]) ? { output, transform: raw["transform"] } : undefined;
   },
-  check: (i, s) => offRefused(i.output, s),
+  check: (i, s) => offRefused(i.output, s) ?? promptBusy("setTransform", i, s),
   target: (i, s) => [{ output: targetName(i.output, s), action: "transform", value: i.transform }],
   noop: (i, s) => enabledMatches(i.output, s, (o) => o.transform === i.transform),
   settle: (i, s, r) => settleOn(s, r.target, (o) => o.transform === i.transform),
@@ -1149,7 +1163,7 @@ const dispSetScale = {
     const scale = raw["scale"];
     return output && typeof scale === "number" && validScale(scale) ? { output, scale: Math.round(scale * 100) / 100 } : undefined;
   },
-  check: (i, s) => offRefused(i.output, s),
+  check: (i, s) => offRefused(i.output, s) ?? promptBusy("setScale", i, s),
   target: (i, s) => [{ output: targetName(i.output, s), action: "scale", value: String(i.scale) }],
   noop: (i, s) => enabledMatches(i.output, s, (o) => sameScale(o.scale, i.scale)),
   settle: (i, s, r) => settleOn(s, r.target, (o) => sameScale(o.scale, i.scale)),
@@ -1165,7 +1179,7 @@ const dispSetMode = {
   check: (i, s) => {
     const refused = offRefused(i.output, s);
     if (refused) return refused;
-    return resolve(i.output, s) .modes.some((m) => modeKey(m) === i.mode) ? undefined : "stale";
+    return resolve(i.output, s) .modes.some((m) => modeKey(m) === i.mode) ? promptBusy("setMode", i, s) : "stale";
   },
   target: (i, s) => [{ output: targetName(i.output, s), action: "mode", value: modeArg(i.mode) }],
   noop: (i, s) => enabledMatches(i.output, s, (o) => currentMode(o) === i.mode),
@@ -1190,7 +1204,7 @@ function swapPlan(s) {
 }
 const dispSwap = {
   parse: (raw) => (raw === null ? null : undefined),
-  check: (_i, s) => (swapPlan(s) ? undefined : "unavailable"),
+  check: (_i, s) => (swapPlan(s) ? promptBusy("swap", null, s) : "unavailable"),
   target: (_i, s) => swapPlan(s) .steps,
   settle: (_i, s, r) => {
     for (const step of r.target) {
@@ -1221,7 +1235,8 @@ function withRule(rules, o, key, on) {
   const prev = ruleFor(rules, o) ?? { make: o.make, model: o.model, builtinOff: false, remember: false };
   const next = snapshot(Object.assign({}, prev, key === "builtinOff" ? { builtinOff: on } : { remember: on }), o);
   const rest = rules.monitors.filter((r) => !sameMonitor(r, o));
-  return { monitors: next.builtinOff || next.remember ? rest.concat([next]) : rest };
+  const monitors = next.builtinOff || next.remember ? rest.concat([next]) : rest;
+  return rules.builtin ? { monitors, builtin: rules.builtin } : { monitors };
 }
 
 const dispSetRule = {
@@ -1271,105 +1286,575 @@ function gameWindows(raw) {
   return ids;
 }
 
-// ---- what happens on its own: connect, disconnect, start.
+// ---- the revert prompt: a change you can't see to undo undoes itself.
+
+const revertMs = 15000;
+/** `undo` runs through the reconciler's queue: its offs are guarded like any other. */
+
+/** the panel back on, at the orientation it had. */
+const panelBack = (b) => (b.transform !== "normal" ? [{ output: b.name, action: "on" }, { output: b.name, action: "transform", value: b.transform }] : [{ output: b.name, action: "on" }]);
 
 /**
- * the steps a readback calls for, given the previous one (null at start) and
- * the panel's last transform while it showed.
- *
- * - a monitor that just appeared with a rule: its remembered mode, scale and
- * transform; then the panel off if the rule says so (only with the monitor on).
- * - no external connected and the panel off (the last one left, or a start
- * in that state): the panel on, at its last transform.
+ * the prompt an accepted change opens, or null. transform, scale and mode
+ * changes revert to what was; turning the panel off (alone or by the swap)
+ * reverts by turning it back on.
  */
-function hotplugSteps(prev, next, builtinTransform) {
-  const steps = [];
-  const b = builtinOf(next);
-  const ext = externalsOf(next);
-  if (b && ext.length === 0) {
-    if (!b.enabled) {
-      steps.push({ output: b.name, action: "on" });
-      if (builtinTransform !== "normal") steps.push({ output: b.name, action: "transform", value: builtinTransform });
-    }
-    return steps;
+function revertFor(op, input, before, request, now) {
+  if (op === "swap") return revertForSwap(before, request, now);
+  if (!isRecord(input) || typeof input["output"] !== "string") return null;
+  const o = resolve(input["output"], before);
+  if (!o) return null;
+  const make = (undo, label) => ({ request, output: o.name, label, undo, deadline: now + revertMs });
+  if (op === "setTransform" && o.enabled) return make([{ output: o.name, action: "transform", value: o.transform }], "orientation");
+  if (op === "setScale" && o.enabled) return make([{ output: o.name, action: "scale", value: String(o.scale) }], "scale");
+  if (op === "setMode" && o.enabled && o.current >= 0) return make([{ output: o.name, action: "mode", value: modeArg(modeKey(o.modes[o.current])) }], "resolution");
+  if (op === "setEnabled" && o.builtin && o.enabled && input["on"] === false) return make(panelBack(o), "built-in display off");
+  return null;
+}
+/** the swap turning the panel off: the panel back on, then the externals it turned on off again. */
+function revertForSwap(before, request, now) {
+  const plan = swapPlan(before);
+  const b = builtinOf(before);
+  if (!plan || plan.builtinOn || !b) return null;
+  const undo = panelBack(b);
+  for (const s of plan.steps) if (s.action === "on") undo.push({ output: s.output, action: "off" });
+  return { request, output: b.name, label: "built-in display off", undo, deadline: now + revertMs };
+}
+const revertLeft = (r, now) => Math.max(0, Math.ceil((r.deadline - now) / 1000));
+
+// ---- the reconciler: one state machine for everything that changes outputs.
+//
+// DisplaysProvider.qml is a thin executor: it feeds events in (reads, step
+// exits, udev, screens, ConfigLoaded, the rules file, ops, the prompt) and
+// runs the effects that come out (one niri step, one read, single-shot
+// timers, the rules write, the pending-change file). every mutation (a tap,
+// ipc, the launcher, a monitor's rule, the failsafe, an undo) is a job in one
+// queue: one step at a time, each followed by a read.
+//
+// the invariant: `off` is only sent when the read right before it (after the
+// last step finished) shows another output enabled; and whenever no external
+// is enabled the built-in is turned back on (retried with backoff while it
+// stays off). timers only run while something is unsafe, unconfirmed or
+// settling after an event: nothing polls while nothing changes.
+
+/** reads after a drm event or a screen change: the first is the debounce. */
+const settleReadsMs = [400, 1200, 3000];
+/** off waits this long (doubling) for a read that shows another output on. */
+const offWaitMs = 250;
+const offTries = 4;
+/** the failsafe's fast retries; then one notice and one try a minute while it stays unsafe. */
+const panelFastTries = 5;
+const panelSlowMs = 60000;
+const readRetryMaxMs = 30000;
+const readTriesCold = 5;
+const watcherRetryMaxMs = 60000;
+
+function ctlInit() {
+  return {
+    outputs: null,
+    state: null,
+    fresh: false,
+    reading: false,
+    readWanted: false,
+    readFails: 0,
+    followups: 0,
+    error: "",
+    rules: emptyRules,
+    rulesLoaded: false,
+    saving: null,
+    known: [],
+    queue: [],
+    job: null,
+    running: false,
+    revert: null,
+    rollback: null,
+    panelTries: 0,
+    panelWait: false,
+    panelDue: false,
+    notified: false,
+    watcherDelay: 0,
+    watcherSince: 0,
+    builtinTransform: "normal",
+    lastPlaced: "",
+  };
+}
+
+/** an undo queued or running: still not a settled state to build on. */
+const undoing = (c) => (c.job !== null && c.job.kind === "undo") || c.queue.some((j) => j.kind === "undo");
+
+/** what the registry reads: outputs + last-good rules, and whether a change awaits confirmation. */
+function ctlReadback(c) {
+  if (c.outputs === null) return c.error !== "" ? { backend: false, outputs: null, error: c.error } : null;
+  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || undoing(c) };
+}
+
+const stepPattern = /^[A-Za-z0-9-]{1,32}$/;
+const stepActions = ["on", "off", "transform", "scale", "mode", "position"];
+function parseStep(raw) {
+  if (!isRecord(raw)) return undefined;
+  const output = raw["output"], action = raw["action"], value = raw["value"];
+  if (typeof output !== "string" || !stepPattern.test(output) || typeof action !== "string" || stepActions.indexOf(action) < 0) return undefined;
+  const step = { output, action: action };
+  if (value !== undefined) {
+    if (typeof value !== "string" || !/^[A-Za-z0-9 .@x-]{1,32}$/.test(value)) return undefined;
+    step.value = value;
   }
-  const seen = (o) => prev !== null && prev.outputs.some((p) => p.name === o.name && sameMonitor(p, o));
+  return step;
+}
+/** the pending-change file's content, or null if it isn't one. */
+function parseRevert(raw) {
+  if (!isRecord(raw) || !Array.isArray(raw["undo"])) return null;
+  const undo = [];
+  for (const s of raw["undo"]) {
+    const step = parseStep(s);
+    if (!step) return null;
+    undo.push(step);
+  }
+  if (undo.length === 0) return null;
+  return { request: str(raw["request"]), output: str(raw["output"]), label: str(raw["label"]), undo, deadline: num(raw["deadline"]) };
+}
+
+/** no external on and the panel off (or, without a panel, nothing on): the failsafe's trigger. */
+function isDark(s) {
+  const b = builtinOf(s);
+  if (b) return !b.enabled && !externalsOf(s).some((o) => o.enabled);
+  return s.outputs.length > 0 && !s.outputs.some((o) => o.enabled);
+}
+
+const monitorKey = (o) => `${o.name}|${o.make}|${o.model}`;
+const otherEnabled = (s, name) => s.outputs.some((o) => o.enabled && o.name !== name);
+
+/**
+ * the steps a newly connected monitor's rule calls for: its remembered mode,
+ * scale and transform, then the panel off if asked (only with it on; the off
+ * step is still guarded when it runs).
+ */
+function ruleSteps(s, fresh) {
+  const steps = [];
+  const b = builtinOf(s);
   let panelOff = false;
-  for (const o of ext) {
-    if (seen(o)) continue;
-    const r = ruleFor(next.rules, o);
-    if (!r) continue;
-    if (r.remember && o.enabled) {
+  for (const o of fresh) {
+    const r = ruleFor(s.rules, o);
+    if (!r || !o.enabled) continue;
+    if (r.remember) {
       if (r.mode && (o.current < 0 || modeKey(o.modes[o.current]) !== r.mode) && o.modes.some((m) => modeKey(m) === r.mode))
         steps.push({ output: o.name, action: "mode", value: modeArg(r.mode) });
       if (r.scale !== undefined && !sameScale(o.scale, r.scale)) steps.push({ output: o.name, action: "scale", value: String(r.scale) });
       if (r.transform && o.transform !== r.transform) steps.push({ output: o.name, action: "transform", value: r.transform });
     }
-    if (r.builtinOff && o.enabled) panelOff = true;
+    if (r.builtinOff) panelOff = true;
   }
   if (panelOff && b && b.enabled) steps.push({ output: b.name, action: "off" });
   return steps;
 }
 
 /**
- * rules that follow kept changes: a remembered monitor seen in both readbacks
- * whose transform/scale/mode moved gets its snapshot updated. the caller
- * skips this while a revert prompt is open or its own steps run. null: no change.
+ * rules that follow a confirmed change: every remembered, enabled monitor
+ * whose rules already applied gets its snapshot updated. null: no change.
  */
-function followRules(prev, next) {
-  if (prev === null) return null;
+function followRules(s, known) {
   let changed = false;
-  const monitors = next.rules.monitors.map((r) => {
+  const monitors = s.rules.monitors.map((r) => {
     if (!r.remember) return r;
-    const o = next.outputs.find((x) => !x.builtin && x.enabled && sameMonitor(r, x));
-    if (!o || !prev.outputs.some((p) => p.name === o.name && p.enabled && sameMonitor(p, o))) return r;
+    const o = s.outputs.find((x) => !x.builtin && x.enabled && sameMonitor(r, x));
+    if (!o || known.indexOf(monitorKey(o)) < 0) return r;
     const snap = snapshot(r, o);
     if (JSON.stringify(snap) === JSON.stringify(r)) return r;
     changed = true;
     return snap;
   });
-  return changed ? { monitors } : null;
+  return changed ? (s.rules.builtin ? { monitors, builtin: s.rules.builtin } : { monitors }) : null;
 }
 
-// ---- the revert prompt: a change you can't see to undo undoes itself.
+/** one event in, the next state and what to do out. never throws on odd input. */
+function ctlStep(prev, e) {
+  const c = Object.assign({}, prev);
+  c.queue = prev.queue.slice();
+  c.known = prev.known.slice();
+  if (prev.job) c.job = Object.assign({}, prev.job);
+  const fx = [];
+  const log = (text) => {
+    fx.push({ kind: "log", text });
+  };
 
-const revertMs = 15000;
+  const requestRead = () => {
+    if (c.reading || c.running) {
+      c.readWanted = true;
+      return;
+    }
+    c.reading = true;
+    c.readWanted = false;
+    fx.push({ kind: "read" });
+  };
 
-/**
- * the prompt an accepted change opens, or null. transform, scale and mode
- * changes revert to what was; turning the panel off reverts by turning it on.
- */
-function revertFor(op, input, before, request, now) {
-  if (!isRecord(input) || typeof input["output"] !== "string") return null;
-  const o = resolve(input["output"], before);
-  if (!o) return null;
-  const make = (undo, label) => ({ request, output: o.name, label, undo, deadline: now + revertMs });
-  if (op === "setTransform" && o.enabled) return make({ op, input: { output: o.name, transform: o.transform } }, "orientation");
-  if (op === "setScale" && o.enabled) return make({ op, input: { output: o.name, scale: o.scale } }, "scale");
-  if (op === "setMode" && o.enabled && o.current >= 0) return make({ op, input: { output: o.name, mode: modeKey(o.modes[o.current]) } }, "resolution");
-  if (op === "setEnabled" && o.builtin && o.enabled && input["on"] === false) return make({ op, input: { output: o.name, on: true } }, "built-in display off");
-  return null;
-}
-/** the swap turning the panel off reverts like turning it off. */
-function revertForSwap(before, request, now) {
-  const plan = swapPlan(before);
-  const b = builtinOf(before);
-  if (!plan || plan.builtinOn || !b) return null;
-  return { request, output: b.name, label: "built-in display off", undo: { op: "setEnabled", input: { output: b.name, on: true } }, deadline: now + revertMs };
-}
+  const persist = (r) => {
+    fx.push({ kind: "persist", revert: r });
+  };
 
-/**
- * the prompt's state machine. keep closes it; revert (or the deadline) closes
- * it and returns the undo to run; a failed change closes it with nothing to undo.
- */
-function revertStep(r, e) {
-  if (r === null) return { revert: null, undo: null };
-  if (e.kind === "keep") return { revert: null, undo: null };
-  if (e.kind === "failed") return e.request === r.request ? { revert: null, undo: null } : { revert: r, undo: null };
-  if (e.kind === "revert" || e.now >= r.deadline) return { revert: null, undo: r.undo };
-  return { revert: r, undo: null };
+  const startUndo = (undo) => {
+    c.queue.unshift({ request: "", kind: "undo", steps: undo, i: 0, tries: 0, checked: -1 });
+  };
+
+  const follow = () => {
+    if (!c.state || !c.rulesLoaded || c.saving) return;
+    const next = followRules(Object.assign({}, c.state, { rules: c.rules }), c.known);
+    if (next) {
+      const text = rulesText(next);
+      c.saving = { request: "", text, saved: false };
+      fx.push({ kind: "writeRules", text });
+    }
+  };
+
+  const finishJob = (ok) => {
+    const job = c.job;
+    c.job = null;
+    if (!job) return;
+    if (job.kind === "undo") persist(null);
+    if (c.revert !== null && job.request !== "" && job.request === c.revert.request && !ok) {
+      // the change didn't go through as asked: go back to what was.
+      log(`displays: ${c.revert.label} didn't apply, reverting`);
+      const undo = c.revert.undo;
+      c.revert = null;
+      startUndo(undo);
+    } else if (ok && job.kind === "user" && (c.revert === null || c.revert.request !== job.request)) follow();
+  };
+
+  /** the next safe step of the current job, or a read/wait before it. */
+  const advance = () => {
+    const job = c.job;
+    const s = c.state;
+    while (job.i < job.steps.length) {
+      const step = job.steps[job.i];
+      const o = s.outputs.find((x) => x.name === step.output);
+      if (!o) {
+        if (job.request !== "") fx.push({ kind: "failed", request: job.request, reason: "disappeared" });
+        if (job.kind === "user") {
+          finishJob(false);
+          return;
+        }
+        job.i += 1;
+        continue;
+      }
+      if (step.action === "off") {
+        if (!o.enabled) {
+          job.i += 1;
+          continue;
+        }
+        if (job.checked !== job.i || !c.fresh) {
+          job.checked = job.i;
+          c.fresh = false;
+          requestRead();
+          return;
+        }
+        if (!otherEnabled(s, o.name)) {
+          if (job.tries < offTries) {
+            job.tries += 1;
+            c.fresh = false;
+            fx.push({ kind: "timer", name: "read", ms: offWaitMs * Math.pow(2, job.tries - 1) });
+            return;
+          }
+          log(`displays: not turning ${o.name} off: nothing else is on`);
+          if (job.request !== "") fx.push({ kind: "failed", request: job.request, reason: "denied" });
+          finishJob(false);
+          return;
+        }
+      }
+      if (step.action === "on" && o.enabled) {
+        job.i += 1;
+        continue;
+      }
+      if (step.action !== "on" && step.action !== "off" && !o.enabled) {
+        // a property of an output that's off now: nothing to set.
+        if (job.kind === "user") {
+          if (job.request !== "") fx.push({ kind: "failed", request: job.request, reason: "disappeared" });
+          finishJob(false);
+          return;
+        }
+        job.i += 1;
+        continue;
+      }
+      c.running = true;
+      job.tries = 0;
+      fx.push({ kind: "run", argv: stepArgv(step), step });
+      return;
+    }
+    finishJob(true);
+  };
+
+  /** what the readback calls for on its own; jobs it adds go to the queue. */
+  const reconcile = () => {
+    const s = c.state;
+    const b = builtinOf(s);
+    const connected = externalsOf(s);
+    // a monitor that left forgets its applied rules: plugging it back applies them again.
+    c.known = c.known.filter((k) => connected.some((o) => monitorKey(o) === k));
+    // 1. the failsafe: no external on → the panel on. no panel: something on.
+    if (!isDark(s)) {
+      c.panelTries = 0;
+      c.panelWait = false;
+      c.panelDue = false;
+      c.notified = false;
+    } else if (!c.queue.some((j) => j.kind === "safety")) {
+      if (c.panelWait) return;
+      if (c.panelTries > 0 && !c.panelDue) {
+        if (c.panelTries >= panelFastTries && !c.notified) {
+          c.notified = true;
+          fx.push({ kind: "notify", text: "The built-in display won't turn on. Plug in a monitor or restart niri." });
+          log("displays: the failsafe keeps failing, retrying once a minute");
+        }
+        c.panelWait = true;
+        fx.push({ kind: "timer", name: "panel", ms: c.panelTries >= panelFastTries ? panelSlowMs : 500 * Math.pow(2, c.panelTries - 1) });
+        return;
+      }
+      c.panelDue = false;
+      c.panelTries += 1;
+      const target = b ?? s.outputs[0];
+      const steps = [{ output: target.name, action: "on" }];
+      if (b && c.builtinTransform !== "normal") steps.push({ output: b.name, action: "transform", value: c.builtinTransform });
+      log(`displays: nothing else on, turning ${target.name} on (try ${c.panelTries})`);
+      c.queue.unshift({ request: "", kind: "safety", steps, i: 0, tries: 0, checked: -1 });
+      return;
+    }
+    if (c.queue.length > 0) return;
+    // 2. a change that was never confirmed before a restart: undo it.
+    if (c.rollback !== null) {
+      log("displays: undoing a change that was never kept");
+      startUndo(c.rollback);
+      c.rollback = null;
+      return;
+    }
+    // a change awaiting keep/revert: nothing automatic on top of it.
+    if (c.revert !== null) return;
+    // 3. monitors connected since their rules last applied (needs the rules).
+    if (!c.rulesLoaded) return;
+    const fresh = connected.filter((o) => c.known.indexOf(monitorKey(o)) < 0);
+    if (fresh.length > 0) {
+      for (const o of fresh) c.known.push(monitorKey(o));
+      const steps = ruleSteps(Object.assign({}, s, { rules: c.rules }), fresh);
+      if (steps.length > 0) {
+        log("displays: applying " + steps.map((x) => x.output + " " + x.action + (x.value ? " " + x.value : "")).join(", "));
+        c.queue.push({ request: "", kind: "rule", steps, i: 0, tries: 0, checked: -1 });
+        return;
+      }
+    }
+    // 4. side by side, once per layout: a compositor placing differently can't loop us.
+    const place = positionSteps(s);
+    const key = JSON.stringify(place);
+    if (place.length > 0 && key !== c.lastPlaced) {
+      c.lastPlaced = key;
+      c.queue.push({ request: "", kind: "place", steps: place, i: 0, tries: 0, checked: -1 });
+    }
+  };
+
+  const pump = () => {
+    if (c.running || c.reading || c.state === null) return;
+    // dark mid-job (an unplug): drop the job, the failsafe goes first.
+    if (c.job !== null && c.job.kind !== "safety" && isDark(c.state)) {
+      log("displays: no display on, dropping the change in progress");
+      if (c.job.request !== "") fx.push({ kind: "failed", request: c.job.request, reason: "disappeared" });
+      finishJob(false);
+    }
+    if (c.job === null) {
+      reconcile();
+      const next = c.queue.shift();
+      if (!next) return;
+      c.job = Object.assign({}, next);
+    }
+    advance();
+    // a job that finished without running anything: look again.
+    if (c.job === null && !c.running && !c.reading && c.queue.length > 0) pump();
+  };
+
+  const settleReads = () => {
+    c.followups = settleReadsMs.length - 1;
+    fx.push({ kind: "timer", name: "read", ms: settleReadsMs[0] });
+  };
+
+  switch (e.kind) {
+    case "start": {
+      const r = parseRevert(e.persisted);
+      if (r) c.rollback = r.undo;
+      c.watcherSince = e.now;
+      fx.push({ kind: "watch" });
+      requestRead();
+      break;
+    }
+    case "read": {
+      c.reading = false;
+      if (!e.ok) {
+        c.readFails += 1;
+        if (c.outputs === null) c.error = "no niri";
+        // never read anything: no niri here; stop after a few tries (a udev event or a screen change tries again).
+        if (c.outputs === null && c.readFails > readTriesCold) break;
+        fx.push({ kind: "timer", name: "read", ms: Math.min(readRetryMaxMs, 500 * Math.pow(2, c.readFails - 1)) });
+        break;
+      }
+      const adopted = adoptDisplays({ backend: true, outputs: e.outputs, rules: c.rules });
+      if (!adopted || !("state" in adopted)) {
+        c.readFails += 1;
+        fx.push({ kind: "timer", name: "read", ms: Math.min(readRetryMaxMs, 500 * Math.pow(2, c.readFails - 1)) });
+        break;
+      }
+      c.readFails = 0;
+      c.error = "";
+      c.outputs = e.outputs;
+      c.state = adopted.state;
+      c.fresh = true;
+      const b = builtinOf(c.state);
+      if (b && b.enabled) c.builtinTransform = b.transform;
+      if (c.followups > 0) {
+        const delay = settleReadsMs[settleReadsMs.length - c.followups];
+        c.followups -= 1;
+        fx.push({ kind: "timer", name: "read", ms: delay });
+      }
+      if (c.readWanted) {
+        requestRead();
+        break;
+      }
+      pump();
+      break;
+    }
+    case "ran": {
+      c.running = false;
+      c.fresh = false;
+      const job = c.job;
+      if (!e.ok) {
+        log("displays: step failed" + (e.detail ? ": " + e.detail : ""));
+        if (job && job.request !== "") fx.push({ kind: "failed", request: job.request, reason: "driver" });
+        finishJob(false);
+      } else if (job) job.i += 1;
+      requestRead();
+      break;
+    }
+    case "udev":
+    case "screens":
+      settleReads();
+      break;
+    case "configLoaded":
+      // a reload resets transient output settings: apply rules again.
+      c.known = [];
+      c.lastPlaced = "";
+      settleReads();
+      break;
+    case "watcherExited": {
+      c.watcherDelay = e.now - c.watcherSince > 30000 || c.watcherDelay === 0 ? 1000 : Math.min(watcherRetryMaxMs, c.watcherDelay * 2);
+      log(`displays: udev watcher exited, restarting in ${c.watcherDelay} ms`);
+      fx.push({ kind: "timer", name: "watcher", ms: c.watcherDelay });
+      requestRead();
+      break;
+    }
+    case "timer":
+      if (e.name === "watcher") {
+        c.watcherSince = e.now;
+        fx.push({ kind: "watch" });
+        requestRead();
+      } else if (e.name === "panel") {
+        c.panelWait = false;
+        c.panelDue = true;
+        requestRead();
+      } else requestRead();
+      break;
+    case "rulesLoaded": {
+      let raw = undefined;
+      if (e.ok && typeof e.text === "string") {
+        try {
+          raw = JSON.parse(e.text);
+        } catch (_) {
+          raw = undefined;
+        }
+      }
+      if (raw !== undefined && isRecord(raw)) {
+        c.rules = parseRules(raw);
+        if (c.saving && rulesText(c.rules) === c.saving.text) c.saving = null;
+        else if (c.saving && c.saving.saved) {
+          // our write landed but the file says something else: it didn't stick.
+          if (c.saving.request !== "") fx.push({ kind: "failed", request: c.saving.request, reason: "driver" });
+          c.saving = null;
+        }
+      } else if (e.ok) log("displays: the rules file isn't JSON, keeping the last good rules");
+      else if (c.saving && c.saving.saved) {
+        if (c.saving.request !== "") fx.push({ kind: "failed", request: c.saving.request, reason: "driver" });
+        c.saving = null;
+      }
+      c.rulesLoaded = true;
+      if (c.state) c.state = Object.assign({}, c.state, { rules: c.rules });
+      pump();
+      break;
+    }
+    case "rulesSaved":
+      if (!c.saving) break;
+      if (e.ok) {
+        c.saving = Object.assign({}, c.saving, { saved: true });
+        fx.push({ kind: "reloadRules" });
+      }
+      else {
+        log("displays: couldn't write the rules file, keeping the last good rules");
+        if (c.saving.request !== "") fx.push({ kind: "failed", request: c.saving.request, reason: "driver" });
+        c.saving = null;
+      }
+      break;
+    case "op": {
+      if (e.op === "setRule") {
+        const text = isRecord(e.target) && typeof e.target["text"] === "string" ? e.target["text"] : "";
+        if (text === "" || c.saving) {
+          fx.push({ kind: "failed", request: e.request, reason: "driver" });
+          break;
+        }
+        c.saving = { request: e.request, text, saved: false };
+        fx.push({ kind: "writeRules", text });
+        break;
+      }
+      if (e.op === "sendGames") {
+        const output = isRecord(e.target) && typeof e.target["output"] === "string" ? e.target["output"] : "";
+        fx.push({ kind: "games", request: e.request, output });
+        break;
+      }
+      const steps = [];
+      for (const raw of Array.isArray(e.target) ? e.target : []) {
+        const st = parseStep(raw);
+        if (st) steps.push(st);
+      }
+      if (steps.length === 0 || c.state === null) {
+        fx.push({ kind: "failed", request: e.request, reason: "driver" });
+        break;
+      }
+      const r = revertFor(e.op, e.input, c.state, e.request, e.now);
+      if (r) {
+        if (c.revert !== null || c.rollback !== null) {
+          fx.push({ kind: "failed", request: e.request, reason: "denied" });
+          break;
+        }
+        // written before the change runs: a restart mid-change undoes it.
+        c.revert = r;
+        persist(r);
+      }
+      c.queue.push({ request: e.request, kind: "user", steps, i: 0, tries: 0, checked: -1 });
+      pump();
+      break;
+    }
+    case "keep":
+      if (c.revert === null) break;
+      c.revert = null;
+      persist(null);
+      follow();
+      pump();
+      break;
+    case "revert":
+    case "tick": {
+      if (c.revert === null) break;
+      if (e.kind === "tick" && e.now < c.revert.deadline) break;
+      const undo = c.revert.undo;
+      log(`displays: reverting ${c.revert.label}`);
+      // the change itself stops at the step it's on.
+      if (c.job && c.job.request === c.revert.request) c.job.steps = c.job.steps.slice(0, c.running ? c.job.i + 1 : c.job.i);
+      c.revert = null;
+      startUndo(undo);
+      pump();
+      break;
+    }
+  }
+  return { ctl: c, effects: fx };
 }
-const revertLeft = (r, now) => Math.max(0, Math.ceil((r.deadline - now) / 1000));
 
 // ---- presentation.
 
@@ -1762,38 +2247,18 @@ function gridText(book, id, mine, note, s) {
 
 const displaysState = (avail) => (avail && avail.status === "ready" ? (avail.state) : null);
 
-/** for the displays provider: argv for one step. */
-function displaysArgv(step) {
-  return stepArgv(step);
+/** for the displays provider: the reconciler (displays.ts ctlStep), with plain data in and out. */
+function displaysInit() {
+  return ctlInit();
 }
-/** for the displays provider: what a fresh readback calls for on its own (hotplug, failsafe), then the side-by-side positions. */
-function displaysAuto(prev, next, builtinTransform) {
-  const n = displaysState(next);
-  if (!n) return [];
-  return hotplugSteps(displaysState(prev), n, builtinTransform);
+function displaysStep(c, e) {
+  return ctlStep(c, e);
 }
-function displaysPositions(avail) {
-  const s = displaysState(avail);
-  return s ? positionSteps(s) : [];
-}
-/** for the displays provider: the rules file text after kept changes, or "" for none. */
-function displaysFollow(prev, next) {
-  const n = displaysState(next);
-  if (!n) return "";
-  const r = followRules(displaysState(prev), n);
-  return r ? rulesText(r) : "";
+function displaysReadback(c) {
+  return ctlReadback(c);
 }
 function displaysGameWindows(raw) {
   return gameWindows(raw);
-}
-/** the revert prompt an accepted displays request opens, or null. */
-function displaysRevert(op, input, before, request, now) {
-  const s = displaysState(before);
-  if (!s) return null;
-  return op === "swap" ? revertForSwap(s, request, now) : revertFor(op, input, s, request, now);
-}
-function displaysRevertStep(r, e) {
-  return revertStep(r, e);
 }
 function displaysRevertLeft(r, now) {
   return revertLeft(r, now);

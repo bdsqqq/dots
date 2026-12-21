@@ -9,7 +9,7 @@ import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
 import { display } from "./display.ts";
 import { battery, modeSymbol } from "./battery.ts";
-import { displays, followRules, gameWindows, hotplugSteps, revertFor, revertForSwap, revertLeft, revertStep, rulesText, stepArgv, positionSteps, tileShown, type Displays, type Revert, type RevertEvent, type Step, type Transform } from "./displays.ts";
+import { ctlInit, ctlReadback, ctlStep, displays, gameWindows, revertLeft, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
 
 export const verticals = { wifi, bluetooth, sound, display, battery, displays } satisfies Record<string, AnyVertical>;
 export type VerticalId = keyof typeof verticals;
@@ -328,38 +328,18 @@ export function gridText(book: Book, id: string, mine: string, note: string, s: 
 
 const displaysState = (avail: Availability<unknown> | undefined): Displays | null => (avail && avail.status === "ready" ? (avail.state as Displays) : null);
 
-/** for the displays provider: argv for one step. */
-export function displaysArgv(step: Step): string[] {
-  return stepArgv(step);
+/** for the displays provider: the reconciler (displays.ts ctlStep), with plain data in and out. */
+export function displaysInit(): Ctl {
+  return ctlInit();
 }
-/** for the displays provider: what a fresh readback calls for on its own (hotplug, failsafe), then the side-by-side positions. */
-export function displaysAuto(prev: Availability<unknown> | undefined, next: Availability<unknown> | undefined, builtinTransform: Transform): Step[] {
-  const n = displaysState(next);
-  if (!n) return [];
-  return hotplugSteps(displaysState(prev), n, builtinTransform);
+export function displaysStep(c: Ctl, e: CtlEvent): unknown {
+  return ctlStep(c, e);
 }
-export function displaysPositions(avail: Availability<unknown> | undefined): Step[] {
-  const s = displaysState(avail);
-  return s ? positionSteps(s) : [];
-}
-/** for the displays provider: the rules file text after kept changes, or "" for none. */
-export function displaysFollow(prev: Availability<unknown> | undefined, next: Availability<unknown> | undefined): string {
-  const n = displaysState(next);
-  if (!n) return "";
-  const r = followRules(displaysState(prev), n);
-  return r ? rulesText(r) : "";
+export function displaysReadback(c: Ctl): unknown {
+  return ctlReadback(c);
 }
 export function displaysGameWindows(raw: unknown): number[] {
   return gameWindows(raw);
-}
-/** the revert prompt an accepted displays request opens, or null. */
-export function displaysRevert(op: string, input: unknown, before: Availability<unknown> | undefined, request: string, now: number): Revert | null {
-  const s = displaysState(before);
-  if (!s) return null;
-  return op === "swap" ? revertForSwap(s, request, now) : revertFor(op, input, s, request, now);
-}
-export function displaysRevertStep(r: Revert | null, e: RevertEvent): unknown {
-  return revertStep(r, e);
 }
 export function displaysRevertLeft(r: Revert, now: number): number {
   return revertLeft(r, now);

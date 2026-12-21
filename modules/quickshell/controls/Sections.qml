@@ -213,7 +213,7 @@ ColumnLayout {
                                                     ink: root.ink
                                                     text: option.o.label
                                                     size: "footnote"
-                                                    numeric: true
+                                                    tabular: true
                                                 }
                                                 MouseArea {
                                                     id: optionArea

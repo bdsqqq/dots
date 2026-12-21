@@ -1,4 +1,4 @@
-{ lib, pkgs, inputs, hostSystem ? null, ... }:
+{ lib, pkgs, config, inputs, hostSystem ? null, ... }:
 
 let
   isLinux = lib.hasInfix "linux" hostSystem;
@@ -6,6 +6,11 @@ let
 in if !isLinux then
   { }
 else {
+  # the wrapper's `niri msg` is the compositor's own build (package.nix).
+  nixpkgs.overlays = [
+    (final: prev: { quickshellNiri = config.programs.niri.package or prev.niri; })
+  ];
+
   home-manager.users.bdsqqq = { config, lib, ... }: {
     home.packages = [ pkgs.quickshellWrapped ];
 

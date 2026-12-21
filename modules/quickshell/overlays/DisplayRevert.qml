@@ -6,12 +6,23 @@
 // countdown and the undo live in the provider (DisplaysProvider.qml): this
 // only draws and forwards the two buttons. Enter keeps, Esc reverts.
 //
-// a frozen glass face would capture an output mid-mode-change, so this is
-// solid: legible no matter what the output shows.
+// floating, off the bezel: clear glass with light ink, like the volume osd
+// (OsdVolume.qml). the backdrop is captured live, so an output that changes
+// mode or rotates under it refracts the new picture on the next frame; it
+// shares the osd host's layer namespace, which niri already hides from
+// capture (../../niri/home.nix, primitives/niri.ts glassNamespaces), so
+// the glass never refracts itself. frozen (no hide rule) it's one frame per
+// showing, black if none lands, as every glass surface.
+//
+// keyboard: exactly one prompt owns it (`owner`, chosen in shell.qml: the
+// affected output's, else the focused one's, else the fallback) and grabs
+// it exclusively; the control center drops to on-demand meanwhile, so
+// Enter/Esc always reach this. the others draw, pointer only.
 //
 // @prop prompt - registry.displaysPrompt: { output, label, … } or null
 // @prop left - seconds until it reverts
 // @prop focusedOutput - niri's focused output name
+// @prop owner - this screen's prompt takes the keyboard
 // @signal keep(), @signal revert()
 
 import Quickshell
@@ -34,9 +45,10 @@ PanelWindow {
     // no screen is the affected or focused one (niri unknown, or the output
     // just went away): the first screen shows it, so it's never invisible.
     property bool fallback: false
+    property bool owner: false
     signal keep()
     signal revert()
-    readonly property var ink: Design.Theme.t.glassInk
+    readonly property var ink: card.ink
 
     readonly property bool mine: prompt !== null && screen !== null
         && (screen.name === prompt.output || screen.name === focusedOutput || fallback)
@@ -44,27 +56,49 @@ PanelWindow {
     visible: mine
     color: "transparent"
     anchors.top: true
-    implicitWidth: card.width + 32
-    implicitHeight: card.height + 48
+    implicitWidth: card.width + spill * 2
+    implicitHeight: card.y + card.height + spill
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.namespace: "quickshell-display-revert"
-    WlrLayershell.keyboardFocus: mine ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    // the osd host's namespace: niri's hide-from-capture rule covers it.
+    WlrLayershell.namespace: "quickshell-overlay-host"
+    WlrLayershell.keyboardFocus: mine && owner ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+    readonly property real spill: Design.Theme.t.liquidGlass.spill
+
+    // taps only on the card, and none until its glass shows.
+    mask: Region { item: backdrop.revealed ? card : nothing }
+    Item {
+        id: nothing
+        width: 0
+        height: 0
+    }
+
+    // anchored top, centred: its origin on the output.
+    Primitives.GlassBackdrop {
+        id: backdrop
+        screen: root.screen
+        mapped: root.visible
+        outputOrigin: Qt.point(root.screen ? (root.screen.width - root.width) / 2 : 0, 0)
+    }
 
     Primitives.Frame {
         id: card
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: 24
+        x: root.spill
+        y: Design.Theme.t.space6
         width: 360
-        height: column.implicitHeight + 32
-        material: "solid"
+        height: column.implicitHeight + inset * 2
+        material: "glass"
+        tint: "clear"
+        backdrop: backdrop.texture
         radius: 24
         padding: 16
-        fill: "#E61C1C1E"
-        stroke: Qt.rgba(1, 1, 1, 0.12)
+        // hidden, not invisible, until the backdrop lands.
+        opacity: backdrop.revealed ? 1 : 0
 
-        focus: root.mine
+        focus: root.mine && root.owner
         Keys.onReturnPressed: root.keep()
+        Keys.onEnterPressed: root.keep()
         Keys.onEscapePressed: root.revert()
 
         ColumnLayout {
@@ -72,7 +106,6 @@ PanelWindow {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 16
             spacing: Design.Theme.t.space2
 
             RowLayout {
@@ -96,7 +129,7 @@ PanelWindow {
                 text: (root.prompt ? root.prompt.label + " · " : "") + "reverting in " + root.left + " s"
                 size: "footnote"
                 tone: "muted"
-                numeric: true
+                tabular: true
                 Layout.fillWidth: true
             }
             RowLayout {
