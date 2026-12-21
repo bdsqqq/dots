@@ -181,7 +181,12 @@ PanelWindow {
                 report("missing", row)
                 return
             }
-            entry.execute()
+            // in its own transient scope, not quickshell.service's cgroup: a
+            // shell restart (rebuild, crash, `systemctl --user restart`) would
+            // otherwise take Steam and its game down with it.
+            const command = ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--"]
+            for (let i = 0; i < entry.command.length; i++) command.push(entry.command[i])
+            Quickshell.execDetached({ command: command, workingDirectory: entry.workingDirectory })
             report("launched", row)
             closeRequested()
             return
