@@ -128,6 +128,9 @@ Item {
     // black in both modes, so they read as the edge of the display.
     readonly property color bezel: "#000000"
     readonly property color bezelForeground: "#F5F5F5"
+    // the screen's rounded corners (ScreenCorners.qml); the edge blur paints
+    // them black too (primitives/shaders/edgeblur.frag cornerRadius).
+    readonly property int screenCornerRadius: 8
     readonly property color bezelMuted: "#737373"
     readonly property color bezelHover: Qt.rgba(1, 1, 1, 0.08)
     readonly property color bezelPressed: Qt.rgba(1, 1, 1, 0.14)

@@ -10,8 +10,16 @@
 // s), rgb × (1 − veil). at a band's inner edge s = 0 and the pass reads the
 // backdrop unchanged, so it meets the desktop without a seam, and the center
 // reproduces the bar's top band exactly where it covers the bar. ../center.ts
-// edgeAt/edgeMix are the reference for this math. compiled to
-// edgeblur.frag.qsb by ../build-shaders.ts.
+// edgeAt/edgeMix are the reference for this math.
+//
+// `veilOnly` 1: no captured pixels, only the darkening as translucent black
+// (premultiplied: rgb 0, alpha veil), so whatever is under the surface shows
+// through live. the bar uses it over a fullscreen window, where its capture
+// is frozen (center.ts veilAlpha). `cornerRadius` > 0: outside the output's
+// rounded corners the pass paints the bezel, opaque black, antialiased like
+// ../../ScreenCorners.qml (center.ts cornerCover), so the blur never tints
+// the cutouts whichever layer is on top. compiled to edgeblur.frag.qsb by
+// ../build-shaders.ts.
 
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
@@ -31,6 +39,8 @@ layout(std140, binding = 0) uniform buf {
     float topBand;      // the top band, from the backdrop's top edge, 0 = off
     float topBlurMax;   // its radius at the top bezel
     float topVeilMax;   // its darkening at the top bezel
+    float veilOnly;     // 1: the darkening alone, no captured pixels
+    float cornerRadius; // the output's corner cutouts, logical px, 0 = off
 };
 layout(binding = 1) uniform sampler2D source;   // the backdrop, mipmapped
 
@@ -42,6 +52,17 @@ float smoothUnit(float t) {
     return u * u * (3.0 - 2.0 * u);
 }
 
+// 0 inside the output's rounded rect, 1 outside a corner's arc (the bezel).
+float cornerCover(vec2 q) {
+    if (cornerRadius <= 0.0) return 0.0;
+    vec2 c = clamp(q, vec2(cornerRadius), backdropSize - vec2(cornerRadius));
+    return clamp((length(q - c) - cornerRadius) * texelScale + 0.5, 0.0, 1.0);
+}
+
+vec4 bezel(vec4 c, vec2 q) {
+    return mix(c, vec4(0.0, 0.0, 0.0, 1.0), cornerCover(q)) * qt_Opacity;
+}
+
 void main() {
     vec2 p = qt_TexCoord0 * size;
     vec2 q = p + origin;
@@ -49,11 +70,15 @@ void main() {
     float st = topBand > 0.0 ? smoothUnit(1.0 - max(0.0, q.y) / topBand) : 0.0;
     float r = max(blurMax * sr, topBlurMax * st);
     float veil = max(veilMax * sr, topVeilMax * st);
+    if (veilOnly > 0.5) {
+        fragColor = bezel(vec4(0.0, 0.0, 0.0, veil), q);
+        return;
+    }
     if (r < 0.05 && veil < 0.002) {
         // an explicit level: implicit derivatives are undefined in this
         // branch, and a 2×2 quad straddling the band's end read the top mip
         // (the screen's average) as a one-row line.
-        fragColor = textureLod(source, q / backdropSize, 0.0) * qt_Opacity;
+        fragColor = bezel(textureLod(source, q / backdropSize, 0.0), q);
         return;
     }
     // a vogel disk of r: read a mip as wide as the taps' spacing.
@@ -68,5 +93,5 @@ void main() {
         sum += textureLod(source, at / backdropSize, lod);
     }
     vec4 c = sum / float(taps);
-    fragColor = vec4(c.rgb * (1.0 - veil), c.a) * qt_Opacity;
+    fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a), q);
 }

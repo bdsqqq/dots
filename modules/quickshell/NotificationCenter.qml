@@ -42,8 +42,13 @@ PanelWindow {
     property bool isOpen: false
     required property QtObject history
     property real topInset: 0
-    // the bar shows above this output (its blur is redrawn under the column).
+    // the bar shows above this output: the center leaves its strip to it (no
+    // paint, no input there) and carries the bar's fade below it.
     readonly property bool barShown: topInset > 0
+    // the right band's strength, for the bar's strip: the center neither
+    // paints nor takes input there (the bar's clock and taps stay live), so
+    // the bar draws this band under its own content (Bar.qml centerBand).
+    readonly property real edgeProgress: progress * (1 - Math.min(1, dragDx / columnWidth))
 
     signal closeRequested()
     // the exit has played and the window left: the shell settles after this.
@@ -121,7 +126,15 @@ PanelWindow {
     WlrLayershell.keyboardFocus: isOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     // closing: input drops at once, the exit plays under it.
-    mask: Region { item: center.isOpen ? stage : emptyMask }
+    // the bar's strip stays the bar's: taps there reach it.
+    mask: Region {
+        item: center.isOpen ? stage : emptyMask
+        Region {
+            width: center.width
+            height: center.topInset
+            intersection: Intersection.Subtract
+        }
+    }
     Item { id: emptyMask; width: 0; height: 0 }
 
     Primitives.GlassBackdrop {
@@ -211,37 +224,43 @@ PanelWindow {
             }
         }
 
-        // the edge blur and veil, right `band` px only. drawn once into
+        // the edge blur and veil, right `band` px only, below the bar's
+        // strip (the bar draws this band there itself). drawn once into
         // `blurred`, which paints it and is what the cards refract, so they
         // sit on the softened backdrop as macOS's do (one pass, one blit).
         ShaderEffect {
             id: edgeBlur
             readonly property Item texture: snapshot.texture
             x: center.width - width
+            y: center.topInset
             width: center.band
-            height: center.height
+            height: center.height - center.topInset
             visible: texture !== null && center.progress > 0.001
             readonly property size size: Qt.size(width, height)
-            readonly property point origin: Qt.point(x, 0)
+            readonly property point origin: Qt.point(x, y)
             readonly property size backdropSize: Qt.size(snapshot.width, snapshot.height)
             readonly property real band: width
             // a drag back fades the backdrop with the column.
-            readonly property real progress: center.progress * (1 - Math.min(1, center.dragDx / center.columnWidth))
+            readonly property real progress: center.edgeProgress
             readonly property real blurMax: Logic.edgeBlurMax
             readonly property real veilMax: Logic.edgeVeilMax
             readonly property real texelScale: snapshot.pixelRatio
             // the bar's top band too while it shows (Bar.qml): the center
-            // covers the bar's strip, which niri hides from its capture, so it
-            // redraws the bar's blur there instead of the raw window.
+            // covers the fade below the bar's strip, which niri hides from its
+            // capture, so it redraws the bar's blur there, not the raw window.
             readonly property real topBand: center.barShown ? Logic.barBand(Design.Theme.t.barHeight) : 0
             readonly property real topBlurMax: Logic.barBlurMax
             readonly property real topVeilMax: Logic.barVeilMax
+            readonly property real veilOnly: 0
+            // the right-hand corner cutouts stay black over it.
+            readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
             readonly property Item source: texture
             fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
         }
         ShaderEffectSource {
             id: blurred
             x: edgeBlur.x
+            y: edgeBlur.y
             width: edgeBlur.width
             height: edgeBlur.height
             visible: edgeBlur.visible
@@ -255,8 +274,9 @@ PanelWindow {
         // the black fallback (no capture by the deadline): the veil alone.
         Rectangle {
             x: center.width - width
+            y: center.topInset
             width: center.band
-            height: center.height
+            height: center.height - center.topInset
             visible: snapshot.texture === null
             opacity: center.progress
             gradient: Gradient {

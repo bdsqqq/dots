@@ -219,3 +219,29 @@ export function holdStable(
 export function edgeMix(a: EdgeSample, b: EdgeSample): EdgeSample {
   return { strength: Math.max(a.strength, b.strength), radius: Math.max(a.radius, b.radius), veil: Math.max(a.veil, b.veil) };
 }
+
+/**
+ * the bar's top band over a fullscreen window (../Bar.qml): its capture is
+ * frozen there, so the pass draws no captured pixels, only the darkening as
+ * translucent black, and the window shows through live. premultiplied rgba,
+ * one channel since rgb is 0: the alpha at `distance` px below the top bezel.
+ * live, the pass's alpha is the capture's (opaque).
+ */
+export function veilAlpha(distance: number, band: number, veilMax: number = barVeilMax): number {
+  return edgeAt(distance, band, 1, 0, veilMax).veil;
+}
+
+/**
+ * how much of the bezel covers the point (x, y) on an output w × h with
+ * corners of `radius` (../ScreenCorners.qml): 0 inside the rounded rect, 1
+ * past a corner's arc, a one-physical-px ramp across it (`scale` px per
+ * logical px). ./shaders/edgeblur.frag cornerCover mirrors this, so the blur
+ * leaves the cutouts pure black.
+ */
+export function cornerCover(x: number, y: number, w: number, h: number, radius: number, scale: number = 1): number {
+  if (!(radius > 0)) return 0;
+  const cx = Math.min(Math.max(x, radius), w - radius);
+  const cy = Math.min(Math.max(y, radius), h - radius);
+  const d = Math.hypot(x - cx, y - cy);
+  return Math.min(1, Math.max(0, (d - radius) * scale + 0.5));
+}

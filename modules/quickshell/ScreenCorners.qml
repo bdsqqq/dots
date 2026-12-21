@@ -8,7 +8,7 @@ PanelWindow {
 
     required property var screen
 
-    property int cornerRadius: 8
+    property int cornerRadius: Design.Theme.t.screenCornerRadius
     property color cornerColor: Design.Theme.t.bezel
 
     anchors {

@@ -76,6 +76,15 @@ ShellRoot {
     }
 
     // the control center's width on `screen`, for the left slot's fit.
+    // the notification center on `screen`, or null.
+    function centerOn(screen): var {
+        const list = centerHosts.instances
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].screen === screen) return list[i]
+        }
+        return null
+    }
+
     function controlsWidthOn(screen): real {
         const list = controlCenters.instances
         for (let i = 0; i < list.length; i++) {
@@ -388,6 +397,10 @@ ShellRoot {
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
             barVisible: root.barVisible
+            // the center leaves the strip to the bar, which draws its band there.
+            readonly property var center: root.centerOn(modelData)
+            centerBand: center && center.visible ? center.band : 0
+            centerProgress: center && center.visible ? center.edgeProgress : 0
             onControlCenterToggled: root.toggle("controls")
         }
     }

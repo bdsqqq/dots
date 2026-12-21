@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
+import { cornerCover, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
 
@@ -70,6 +70,43 @@ test("the center over the bar: the larger band wins, never a double tint", () =>
   }
   // below the bar's band the center is unchanged.
   assert.deepEqual(edgeMix(edgeAt(100, 500, 1), edgeAt(band, band, 1, barBlurMax, barVeilMax)), edgeAt(100, 500, 1));
+});
+
+test("over a fullscreen window the bar is a translucent veil, no frozen pixels", () => {
+  const barHeight = 32;
+  const band = barBand(barHeight);
+  // the darkening alone: the same ramp as the live pass's veil.
+  for (let y = 0; y <= band; y++) {
+    assert.equal(veilAlpha(y, band), edgeAt(y, band, 1, barBlurMax, barVeilMax).veil, "row " + y);
+  }
+  // never opaque, so the window shows through even at the bezel.
+  assert.ok(veilAlpha(0, band) < 1);
+  // the fade under the strip is mostly clear and gone at the band's end.
+  assert.ok(veilAlpha(barHeight, band) < 0.3 * barVeilMax);
+  assert.equal(veilAlpha(band, band), 0);
+});
+
+test("the edge blur leaves the screen's corner cutouts pure black", () => {
+  const w = 1920, h = 1200, r = 8;
+  // each corner's pixel is the bezel, fully.
+  for (const [x, y] of [[0.5, 0.5], [w - 0.5, 0.5], [0.5, h - 0.5], [w - 0.5, h - 0.5]] as const) {
+    assert.equal(cornerCover(x, y, w, h, r), 1, x + "," + y);
+  }
+  // inside the rounded rect, untouched: along the edges and the arc's inside.
+  assert.equal(cornerCover(w / 2, 0.5, w, h, r), 0);
+  assert.equal(cornerCover(0.5, h / 2, w, h, r), 0);
+  assert.equal(cornerCover(r, r, w, h, r), 0);
+  assert.equal(cornerCover(r - (r - 1) / Math.SQRT2, r - (r - 1) / Math.SQRT2, w, h, r), 0);
+  // a one-px antialiased ramp across the arc, monotone outward.
+  let prev = 0;
+  for (let d = 0; d <= r * Math.SQRT2; d += 0.25) {
+    const c = cornerCover(r - d / Math.SQRT2, r - d / Math.SQRT2, w, h, r);
+    assert.ok(c >= prev, "d " + d);
+    prev = c;
+  }
+  assert.equal(cornerCover(r - (r + 1) / Math.SQRT2, r - (r + 1) / Math.SQRT2, w, h, r), 1);
+  // off: no corners.
+  assert.equal(cornerCover(0, 0, w, h, 0), 0);
 });
 
 test("barBand never goes negative", () => {

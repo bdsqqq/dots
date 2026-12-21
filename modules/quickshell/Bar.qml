@@ -19,6 +19,11 @@ PanelWindow {
     // a fullscreen window on this bar's output, not just the focused one.
     property bool isFullscreen: niriState ? niriState.fullscreenOn(screen) : false
     property bool controlCenterOpen: false
+    // the notification center on this output (NotificationCenter.qml): it
+    // leaves the strip to the bar, which draws the center's right band there
+    // so the two meet without a seam. its band width and 0..1 progress.
+    property real centerBand: 0
+    property real centerProgress: 0
     property bool barVisible: false
     signal controlCenterToggled()
 
@@ -58,7 +63,8 @@ PanelWindow {
         mapped: bar.visible
         mipmap: true
         // over a fullscreen game the bar keeps its last frame rather than
-        // capturing each game frame.
+        // capturing each game frame; the pass then draws its veil alone
+        // (veilOnly), never that stale frame.
         active: !bar.isFullscreen
         wallpaper: "file:///etc/wallpaper.jpg"
     }
@@ -67,7 +73,12 @@ PanelWindow {
     // bezel (primitives/shaders/edgeblur.frag top band; center.ts edgeAt):
     // blurred and darkened most at the top edge, untouched `band` px down.
     // one pass over the backdrop; it redraws only when the capture does.
-    // light ink reads on it (../docs/MATERIAL.md, bezel bleed).
+    // light ink reads on it (../docs/MATERIAL.md, bezel bleed). with the
+    // notification center open it adds the center's right band, which the
+    // center leaves to it under the strip. over a fullscreen window the
+    // capture is frozen, so it draws only the darkening, translucent, and the
+    // window shows through live (center.ts veilAlpha). the screen's corner
+    // cutouts stay black over it (cornerRadius).
     ShaderEffect {
         readonly property Item source: wallpaper.texture
         width: bar.width
@@ -76,14 +87,16 @@ PanelWindow {
         readonly property size size: Qt.size(width, height)
         readonly property point origin: Qt.point(0, 0)
         readonly property size backdropSize: Qt.size(wallpaper.width, wallpaper.height)
-        readonly property real band: 0
-        readonly property real progress: 0
-        readonly property real blurMax: 0
-        readonly property real veilMax: 0
+        readonly property real band: bar.centerBand
+        readonly property real progress: bar.centerProgress
+        readonly property real blurMax: Logic.edgeBlurMax
+        readonly property real veilMax: Logic.edgeVeilMax
         readonly property real texelScale: wallpaper.pixelRatio
         readonly property real topBand: bar.band
         readonly property real topBlurMax: Logic.barBlurMax
         readonly property real topVeilMax: Logic.barVeilMax
+        readonly property real veilOnly: bar.isFullscreen ? 1 : 0
+        readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
     }
     // the black fallback (no capture or wallpaper yet): the veil alone.
