@@ -119,6 +119,12 @@ Item {
         readonly property bool wanted: root.mapped && root.probed && (root.capturing || held)
         onWantedChanged: if (wanted) held = true
         captureSource: wanted ? root.screen : null
+        // never paints in the scene: as the provider's source, hideSource
+        // hides it; with the wallpaper standing in, a capture held after
+        // `live` turned off still has its frame, so this hides it. only
+        // then: a capture still waiting for its first frame keeps painting
+        // as before (nothing to show) so its delivery is untouched.
+        opacity: root.showWallpaper && capture.hasContent ? 0 : 1
         // frozen until revealed: the first frame comes with the source.
         live: root.live && root.active && root.revealed
         // ~30 Hz cap; only patched quickshell has it, and QML reloads from the
@@ -127,9 +133,14 @@ Item {
         Component.onCompleted: if ("frameInterval" in capture) capture.frameInterval = Design.Tokens.liveBackdropIntervalMs
     }
 
-    // at its own size; the provider crops it. not loaded for capture-only windows.
+    // at its own size; the provider crops it. not loaded for capture-only
+    // windows. never painted in the scene, only into the provider (Qt renders
+    // an invisible sourceItem into its ShaderEffectSource): hideSource hides
+    // only the current source, so as a visible item it painted behind a
+    // fullscreen window's veil whenever the capture was the source.
     Image {
         id: image
+        visible: false
         source: root.wallpaper
         asynchronous: true
     }

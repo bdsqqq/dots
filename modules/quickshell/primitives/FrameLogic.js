@@ -1589,6 +1589,7 @@ const glassNamespaces = [
  * s = S(1 − t) × progress; blur radius = edgeBlurMax × s and the rgb is
  * darkened by edgeVeilMax × s. at the bezel the backdrop is soft and dim, at
  * the band's inner edge untouched. ./shaders/edgeblur.frag mirrors edgeAt.
+ * the bar uses the same pass from the top bezel (barBand, barVeilMax).
  */
 
 /** blur radius at the bezel, logical px. */
@@ -1604,17 +1605,37 @@ function centerSmooth(t) {
   return u * u * (3 - 2 * u);
 }
 
-/** the edge effect `distance` px in from the right bezel, in a band `band` wide, at `progress` (0 closed, 1 open). */
-function edgeAt(distance, band, progress) {
+/**
+ * the edge effect `distance` px in from the bezel, in a band `band` wide, at
+ * `progress` (0 closed, 1 open). `blurMax` and `veilMax` default to the
+ * center's; the bar passes its own (barBlurMax, barVeilMax).
+ */
+function edgeAt(distance, band, progress, blurMax = edgeBlurMax, veilMax = edgeVeilMax) {
   if (!(band > 0) || !(progress > 0)) return { strength: 0, radius: 0, veil: 0 };
   const t = Math.max(0, distance) / band;
   const s = centerSmooth(1 - t) * Math.min(1, progress);
-  return { strength: s, radius: edgeBlurMax * s, veil: edgeVeilMax * s };
+  return { strength: s, radius: blurMax * s, veil: veilMax * s };
 }
 
 /** the band for an output `outputWidth` wide and a column `columnWidth` wide (its margins included): never wider than the output. */
 function edgeBand(outputWidth, columnWidth) {
   return Math.max(0, Math.min(outputWidth, columnWidth + edgeFadePast));
+}
+
+/**
+ * the bar (../Bar.qml) floats over windows on the same pass, turned to the top
+ * bezel (edgeblur.frag `edge` 1): strongest at the top edge, gone barFadePast
+ * px below the bar's bottom so the fade has no band edge. the bar's band is
+ * short, so its veil is deeper than the center's: light ink at mid-bar keeps
+ * ≈ 5:1 over a white window (S(2/3) ≈ .74 of barVeilMax there).
+ */
+const barBlurMax = 24;
+const barVeilMax = 0.8;
+const barFadePast = 16;
+
+/** the bar's band, from the top bezel: its height plus the fade past it. */
+function barBand(barHeight) {
+  return Math.max(0, barHeight) + barFadePast;
 }
 
 /** the column's x offset while sliding in from the right: `travel` px out at 0, home at 1; a drag `dx` (≥ 0, toward the bezel) adds to it. */
@@ -1752,4 +1773,96 @@ function holdStable(
   const displaced = Object.create(null);
   for (const k of b.order) displaced[k] = changed(k) && a.m[k] !== undefined && place(b.order, k) !== place(a.order, k);
   return before.map((r, i) => r.id in shownAfter && !displaced[r.key] && shownBefore[i] && shownAfter[r.id]);
+}
+
+/**
+ * two bands in one pass (./shaders/edgeblur.frag): the right band and the
+ * bar's top band; the larger radius and the larger darkening win, so where
+ * the center covers the bar it redraws the bar's own blur, no double tint.
+ */
+function edgeMix(a, b) {
+  return { strength: Math.max(a.strength, b.strength), radius: Math.max(a.radius, b.radius), veil: Math.max(a.veil, b.veil) };
+}
+
+/**
+ * the bar's top band over a fullscreen window (../Bar.qml): its capture is
+ * frozen there, so the pass draws no captured pixels, only the darkening as
+ * translucent black, and the window shows through live. premultiplied rgba,
+ * one channel since rgb is 0: the alpha at `distance` px below the top bezel.
+ * live, the pass's alpha is the capture's (opaque).
+ */
+function veilAlpha(distance, band, veilMax = barVeilMax) {
+  return edgeAt(distance, band, 1, 0, veilMax).veil;
+}
+
+/**
+ * the center below the bar's strip while the bar is a veil (a fullscreen
+ * window, veilAlpha): above the strip the bar shows the live window under its
+ * veil, below it the center's captured blur, so a hard step there would read
+ * as a seam. the center fades its pass in over the bar's fade (`fade`, the
+ * barFadePast px between the strip and the bar's band end): weight 0 at the
+ * strip, 1 at the band's end, on S(t). ./shaders/edgeblur.frag `seamFade`.
+ */
+function seamWeight(distance, fade) {
+  if (!(fade > 0)) return 1;
+  return centerSmooth(distance / fade);
+}
+
+/**
+ * the darkening the center adds over the bar's own veil `barVeil` so the two
+ * together darken by `veil`: 1 − (1 − veil) / (1 − barVeil). below its strip
+ * the veiled bar draws only its top band (./shaders/edgeblur.frag
+ * `rightStop`), so the center's right band is this alone there.
+ */
+function seamHandoff(veil, barVeil) {
+  if (!(barVeil < 1)) return 0;
+  return Math.max(0, (veil - barVeil) / (1 - barVeil));
+}
+
+/**
+ * the center's premultiplied pixel at seam weight `k`: its blurred, darkened
+ * capture (`blurred` × (1 − veil)) scaled by k, and, as translucent black
+ * over the rest, the darkening the bar's veil `barVeil` leaves to it
+ * (seamHandoff), so at k 0 it and the bar darken the window by `veil` once.
+ */
+function seamLayer(blurred, veil, barVeil, k) {
+  return { rgb: blurred * (1 - veil) * k, alpha: k + (1 - k) * seamHandoff(veil, barVeil) };
+}
+
+/**
+ * what shows at one channel over the live window `window`: the center's layer
+ * (seamLayer) and the bar's veil `barVeil` (translucent black). niri stacks
+ * overlay surfaces by map order, so either may be on top (`centerOnTop`).
+ * with the bar's right band stopped at its strip, the two orders differ only
+ * where the bar's top band darkens the center's blur too (bar on top).
+ */
+function seamComposite(window, blurred, veil, barVeil, k, centerOnTop = true) {
+  const layer = seamLayer(blurred, veil, barVeil, k);
+  if (centerOnTop) return layer.rgb + (1 - layer.alpha) * (1 - barVeil) * window;
+  return (1 - barVeil) * (layer.rgb + (1 - layer.alpha) * window);
+}
+
+/**
+ * the same over the center's black fallback (no capture by the deadline):
+ * its right veil `veil` as translucent black, at full strength in the seam
+ * since the bar no longer draws that band there. two black layers: the order
+ * doesn't matter.
+ */
+function seamFallback(window, veil, barVeil) {
+  return (1 - barVeil) * (1 - veil) * window;
+}
+
+/**
+ * how much of the bezel covers the point (x, y) on an output w × h with
+ * corners of `radius` (../ScreenCorners.qml): 0 inside the rounded rect, 1
+ * past a corner's arc, a one-physical-px ramp across it (`scale` px per
+ * logical px). ./shaders/edgeblur.frag cornerCover mirrors this, so the blur
+ * leaves the cutouts pure black.
+ */
+function cornerCover(x, y, w, h, radius, scale = 1) {
+  if (!(radius > 0)) return 0;
+  const cx = Math.min(Math.max(x, radius), w - radius);
+  const cy = Math.min(Math.max(y, radius), h - radius);
+  const d = Math.hypot(x - cx, y - cy);
+  return Math.min(1, Math.max(0, (d - radius) * scale + 0.5));
 }

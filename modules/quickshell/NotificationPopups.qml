@@ -28,8 +28,8 @@
 // has left; the backdrop is captured live while mapped
 // (primitives/GlassBackdrop.qml), so the stack can change height over it.
 //
-// @prop topInset - the bar's height while it shows without reserving space
-//   (over fullscreen), else 0
+// @prop topInset - the bar's height while it shows (it reserves no space),
+//   else 0
 // @prop mode - "right", "left" or "parked"; change it only through "parked",
 //   never between two mapped slots
 // @prop history - the shell's NotificationHistory (NotificationCenter.qml
@@ -120,9 +120,8 @@ PanelWindow {
         right: !floating
         left: floating
     }
-    // below exclusive zones (exclusiveZone 0: respect, reserve nothing), so
-    // it follows the bar wherever it is placed; over fullscreen the bar
-    // floats instead (Bar.qml), hence topInset.
+    // the bar floats and reserves nothing (Bar.qml), so clear it by
+    // topInset; still below any other exclusive zone (exclusiveZone 0).
     margins.top: topInset
 
     // room for the cards' shadows on the open side(s).

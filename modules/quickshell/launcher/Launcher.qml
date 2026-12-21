@@ -297,8 +297,8 @@ PanelWindow {
         height: 0
     }
 
-    // the window sits below the bar's reserved strip (top edge only), so its
-    // origin on the output is whatever height it lost.
+    // the window sits below any reserved strip (top edge only; the bar
+    // reserves none), so its origin on the output is whatever height it lost.
     Primitives.GlassBackdrop {
         id: snapshot
         screen: root.screen

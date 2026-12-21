@@ -15,6 +15,10 @@ ShellRoot {
 
     property alias niriState: _niriState
     property bool barVisible: false
+    // the bar floats over windows and reserves nothing (Bar.qml), so shell
+    // surfaces that sit below it offset by this themselves: its height while
+    // shown (over a fullscreen window too, where it still draws), else 0.
+    readonly property real barInset: barVisible ? Design.Theme.t.barHeight : 0
     // who owns the screen (primitives/surfaces.ts): the launcher and the
     // control center are exclusive, latest open wins. a new owner maps only
     // after what it replaces has left, so its capture never photographs that
@@ -72,6 +76,15 @@ ShellRoot {
     }
 
     // the control center's width on `screen`, for the left slot's fit.
+    // the notification center on `screen`, or null.
+    function centerOn(screen): var {
+        const list = centerHosts.instances
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].screen === screen) return list[i]
+        }
+        return null
+    }
+
     function controlsWidthOn(screen): real {
         const list = controlCenters.instances
         for (let i = 0; i < list.length; i++) {
@@ -260,7 +273,8 @@ ShellRoot {
             screen: modelData
             isOpen: root.centerOpen
             history: notificationHistory
-            topInset: root.barVisible ? Design.Theme.t.barHeight : 0
+            topInset: root.barInset
+            barVeiled: root.niriState.fullscreenOn(modelData)
             onCloseRequested: root.request("center", false)
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
             // its screen left mid-exit: unmapped() never comes; re-check.
@@ -384,6 +398,10 @@ ShellRoot {
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
             barVisible: root.barVisible
+            // the center leaves the strip to the bar, which draws its band there.
+            readonly property var center: root.centerOn(modelData)
+            centerBand: center && center.visible ? center.band : 0
+            centerProgress: center && center.visible ? center.edgeProgress : 0
             onControlCenterToggled: root.toggle("controls")
         }
     }
@@ -400,6 +418,7 @@ ShellRoot {
             isOpen: root.controlCenterOpen
             registry: verticals
             detailRequest: root.controlsDetail
+            topInset: root.barInset
         }
     }
 
@@ -442,9 +461,7 @@ ShellRoot {
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
             history: notificationHistory
-            // the bar reserves its zone, which the stack already keeps below;
-            // over fullscreen it floats, so hang from its height instead.
-            topInset: root.barVisible && root.niriState.fullscreenOn(modelData) ? Design.Theme.t.barHeight : 0
+            topInset: root.barInset
         }
     }
 

@@ -5,6 +5,7 @@ import Quickshell.Hyprland
 import QtQuick
 import "design" as Design
 import "primitives" as Primitives
+import "primitives/FrameLogic.js" as Logic
 import "symbols" as Symbols
 import QtQuick.Layouts
 
@@ -18,13 +19,17 @@ PanelWindow {
     // a fullscreen window on this bar's output, not just the focused one.
     property bool isFullscreen: niriState ? niriState.fullscreenOn(screen) : false
     property bool controlCenterOpen: false
+    // the notification center on this output (NotificationCenter.qml): it
+    // leaves the strip to the bar, which draws the center's right band there
+    // so the two meet without a seam. its band width and 0..1 progress.
+    property real centerBand: 0
+    property real centerProgress: 0
     property bool barVisible: false
-    // a panel hanging from the bar's bottom right (the notification stack):
-    // its width at the seam, arcs included, or 0. the bar stays black through
-    // it, tapers back to its fade over one bar height and drops its bottom
-    // rim there (docs/MATERIAL.md, bezel bleed).
-    property real hangingSpan: 0
     signal controlCenterToggled()
+
+    // the band the edge blur covers from the top bezel: the bar plus a short
+    // fade below it (primitives/center.ts barBand), so it ends without a seam.
+    readonly property real band: Logic.barBand(barHeight)
 
     anchors {
         top: true
@@ -32,62 +37,93 @@ PanelWindow {
         right: true
     }
 
-    implicitHeight: barVisible ? barHeight : 0
+    // the bar floats over windows instead of reserving space: programs keep
+    // the whole output and show through it. shell surfaces that sit below the
+    // bar offset by its height themselves (shell.qml barInset). on overlay so
+    // it stays reachable over fullscreen games (niri covers the top layer).
+    exclusionMode: ExclusionMode.Ignore
+    implicitHeight: band
     visible: barVisible
-    color: Design.Theme.t.bezel
+    color: "transparent"
 
-    // niri covers the top layer with focused fullscreen windows, so the bar
-    // lives on overlay to stay reachable over games. over fullscreen it floats
-    // instead of reserving space, so the game is not resized.
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-bar"
 
-    exclusiveZone: barVisible && !isFullscreen ? barHeight : 0
+    // taps land only on the bar's strip; the fade below it passes through.
+    mask: Region { item: strip }
 
-    // liquid glass over the live output (niri hides the bar from capture),
-    // so windows passing under it show through. the wallpaper stands in when
-    // no capture lands, and always with liveBackdrop off (a frozen capture of
-    // an always-mapped bar would keep whatever was on screen at login). keep
-    // the path in step with ../niri/home.nix (swaybg -m fill).
+    // the live output (niri hides the bar from capture), mipmapped for the
+    // blur. the wallpaper stands in when no capture lands, and always with
+    // liveBackdrop off (a frozen capture of an always-mapped bar would keep
+    // whatever was on screen at login). keep the path in step with
+    // ../niri/home.nix (swaybg -m fill).
     Primitives.GlassBackdrop {
         id: wallpaper
         screen: bar.screen
         mapped: bar.visible
+        mipmap: true
         // over a fullscreen game the bar keeps its last frame rather than
-        // capturing each game frame.
+        // capturing each game frame; the pass then draws its veil alone
+        // (veilOnly), never that stale frame.
         active: !bar.isFullscreen
         wallpaper: "file:///etc/wallpaper.jpg"
     }
 
-    // one square shape grown past the top and sides by the spill (overscan),
-    // so only its bottom edge, bevel and rim fall inside the window: the top
-    // and flush ends are attached to the bezel, the bottom is the only
-    // exposed side. bezel bleed (../docs/MATERIAL.md): opaque bezel black at
-    // the top edge and both flush ends, the same #000 as ScreenCorners,
-    // opening by t^2.5 over one bar height from each, the smaller t winning.
-    // the clear end is clearVeil's faint grey, like all clear glass: it keeps
-    // a visible bottom edge over whatever is behind (docs/refs/4).
-    Primitives.LiquidGlass {
-        readonly property real spill: Design.Theme.t.liquidGlass.spill
-        // the shape, minus spill: overscan above, then the visible strip.
-        readonly property real shapeHeight: bar.barHeight + spill
-        x: -spill * 2
-        y: -spill * 2
-        width: bar.width + spill * 4
-        height: shapeHeight + spill * 2
-        metrics: ({ topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0, padding: 0, border: 0 })
-        backdrop: wallpaper.texture
-        spec: Design.Theme.t.liquidGlass
-        // the bridge is in px from the window's left edge.
-        tint: ({
-            attached: { left: bar.barHeight, top: bar.barHeight, right: bar.barHeight },
-            overscan: spill,
-            bridge: bar.hangingSpan > 0 ? { from: bar.width - bar.hangingSpan, to: bar.width + spill, taper: bar.barHeight } : null
-        })
+    // the notification center's progressive edge blur, turned to the top
+    // bezel (primitives/shaders/edgeblur.frag top band; center.ts edgeAt):
+    // blurred and darkened most at the top edge, untouched `band` px down.
+    // one pass over the backdrop; it redraws only when the capture does.
+    // light ink reads on it (../docs/MATERIAL.md, bezel bleed). with the
+    // notification center open it adds the center's right band, which the
+    // center leaves to it under the strip. over a fullscreen window the
+    // capture is frozen, so it draws only the darkening, translucent, and the
+    // window shows through live (center.ts veilAlpha). the screen's corner
+    // cutouts stay black over it (cornerRadius).
+    ShaderEffect {
+        readonly property Item source: wallpaper.texture
+        width: bar.width
+        height: bar.band
+        visible: source !== null
+        readonly property size size: Qt.size(width, height)
+        readonly property point origin: Qt.point(0, 0)
+        readonly property size backdropSize: Qt.size(wallpaper.width, wallpaper.height)
+        readonly property real band: bar.centerBand
+        readonly property real progress: bar.centerProgress
+        readonly property real blurMax: Logic.edgeBlurMax
+        readonly property real veilMax: Logic.edgeVeilMax
+        readonly property real texelScale: wallpaper.pixelRatio
+        readonly property real topBand: bar.band
+        readonly property real topBlurMax: Logic.barBlurMax
+        readonly property real topVeilMax: Logic.barVeilMax
+        readonly property real veilOnly: bar.isFullscreen ? 1 : 0
+        readonly property real seamFade: 0
+        // as a veil, the center's right band stops at the strip: below it
+        // the center draws it (NotificationCenter.qml seamFade), so either
+        // surface on top darkens once (center.ts seamHandoff).
+        readonly property real rightStop: bar.isFullscreen ? bar.barHeight : 0
+        readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
+        fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
+    }
+    // the black fallback (no capture or wallpaper yet): the veil alone.
+    Rectangle {
+        width: bar.width
+        height: bar.band
+        visible: wallpaper.texture === null
+        gradient: Gradient {
+            GradientStop { position: 0; color: Qt.rgba(0, 0, 0, Logic.barVeilMax) }
+            GradientStop { position: 1; color: "transparent" }
+        }
+    }
+
+    // the strip the bar's content and taps occupy; the fade hangs below it.
+    Item {
+        id: strip
+        width: bar.width
+        height: bar.barHeight
     }
 
     RowLayout {
-        anchors.fill: parent
+        anchors.fill: strip
         anchors.leftMargin: Design.Theme.t.space2
         anchors.rightMargin: Design.Theme.t.space3
         spacing: Design.Theme.t.space2
