@@ -24,6 +24,9 @@ PanelWindow {
     // so the two meet without a seam. its band width and 0..1 progress.
     property real centerBand: 0
     property real centerProgress: 0
+    // the center draws its band below the strip itself (NotificationCenter.qml
+    // seamShown): the veil leaves it to it.
+    property bool centerSeam: false
     property bool barVisible: false
     signal controlCenterToggled()
 
@@ -64,7 +67,7 @@ PanelWindow {
         mipmap: true
         // over a fullscreen game the bar keeps its last frame rather than
         // capturing each game frame; the pass then draws its veil alone
-        // (veilOnly), never that stale frame.
+        // (edgeveil.frag, no sampler), never that stale frame.
         active: !bar.isFullscreen
         wallpaper: "file:///etc/wallpaper.jpg"
     }
@@ -75,15 +78,13 @@ PanelWindow {
     // one pass over the backdrop; it redraws only when the capture does.
     // light ink reads on it (../docs/MATERIAL.md, bezel bleed). with the
     // notification center open it adds the center's right band, which the
-    // center leaves to it under the strip. over a fullscreen window the
-    // capture is frozen, so it draws only the darkening, translucent, and the
-    // window shows through live (center.ts veilAlpha). the screen's corner
-    // cutouts stay black over it (cornerRadius).
+    // center leaves to it under the strip. the screen's corner cutouts stay
+    // black over it (cornerRadius).
     ShaderEffect {
         readonly property Item source: wallpaper.texture
         width: bar.width
         height: bar.band
-        visible: source !== null
+        visible: source !== null && !bar.isFullscreen
         readonly property size size: Qt.size(width, height)
         readonly property point origin: Qt.point(0, 0)
         readonly property size backdropSize: Qt.size(wallpaper.width, wallpaper.height)
@@ -95,20 +96,41 @@ PanelWindow {
         readonly property real topBand: bar.band
         readonly property real topBlurMax: Logic.barBlurMax
         readonly property real topVeilMax: Logic.barVeilMax
-        readonly property real veilOnly: bar.isFullscreen ? 1 : 0
         readonly property real seamFade: 0
-        // as a veil, the center's right band stops at the strip: below it
-        // the center draws it (NotificationCenter.qml seamFade), so either
-        // surface on top darkens once (center.ts seamHandoff).
-        readonly property real rightStop: bar.isFullscreen ? bar.barHeight : 0
         readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
+    }
+    // over a fullscreen window the capture is frozen, so the bar draws only
+    // the darkening, translucent, and the window shows through live
+    // (center.ts veilAlpha): the same bands without a sampler (primitives/shaders/edgeveil.frag), so
+    // no capture is bound while fullscreen. with the center open over the
+    // fullscreen window, the center's band below the strip is the center's
+    // (NotificationCenter.qml seamFade): the bar draws nothing there, so
+    // either surface on top composites the same (center.ts seamComposite).
+    ShaderEffect {
+        width: bar.width
+        height: bar.band
+        visible: bar.isFullscreen
+        readonly property size size: Qt.size(width, height)
+        readonly property point origin: Qt.point(0, 0)
+        readonly property size backdropSize: Qt.size(wallpaper.width, wallpaper.height)
+        readonly property real band: bar.centerBand
+        readonly property real progress: bar.centerProgress
+        readonly property real veilMax: Logic.edgeVeilMax
+        readonly property real texelScale: wallpaper.pixelRatio
+        readonly property real topBand: bar.band
+        readonly property real topVeilMax: Logic.barVeilMax
+        readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
+        readonly property real seamFade: 0
+        readonly property real handoffBelow: bar.centerSeam ? bar.barHeight : 0
+        readonly property real handoffBand: bar.centerBand
+        fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
     }
     // the black fallback (no capture or wallpaper yet): the veil alone.
     Rectangle {
         width: bar.width
         height: bar.band
-        visible: wallpaper.texture === null
+        visible: wallpaper.texture === null && !bar.isFullscreen
         gradient: Gradient {
             GradientStop { position: 0; color: Qt.rgba(0, 0, 0, Logic.barVeilMax) }
             GradientStop { position: 1; color: "transparent" }

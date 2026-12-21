@@ -402,6 +402,7 @@ ShellRoot {
             readonly property var center: root.centerOn(modelData)
             centerBand: center && center.visible ? center.band : 0
             centerProgress: center && center.visible ? center.edgeProgress : 0
+            centerSeam: center ? center.seamShown : false
             onControlCenterToggled: root.toggle("controls")
         }
     }

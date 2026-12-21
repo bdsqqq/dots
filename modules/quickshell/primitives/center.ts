@@ -235,57 +235,54 @@ export function veilAlpha(distance: number, band: number, veilMax: number = barV
  * the center below the bar's strip while the bar is a veil (a fullscreen
  * window, veilAlpha): above the strip the bar shows the live window under its
  * veil, below it the center's captured blur, so a hard step there would read
- * as a seam. the center fades its pass in over the bar's fade (`fade`, the
- * barFadePast px between the strip and the bar's band end): weight 0 at the
- * strip, 1 at the band's end, on S(t). ./shaders/edgeblur.frag `seamFade`.
+ * as a seam. inside the center's band the bar hands that seam to the center
+ * (it draws nothing there, ./shaders/edgeveil.frag `handoffBelow`), so the
+ * stacking order no longer matters, and the center fades from the live window
+ * to its blur over the bar's fade (the barFadePast px between the strip and
+ * the bar's band end) along the bar's own ramp: the weight is how much of the
+ * bar's veil at the strip (`stripVeil`) has faded by this row (`barVeil`),
+ * 0 at the strip, 1 at the band's end. ./shaders/edgeblur.frag `seamFade`.
  */
-export function seamWeight(distance: number, fade: number): number {
-  if (!(fade > 0)) return 1;
-  return centerSmooth(distance / fade);
+export function seamWeight(barVeil: number, stripVeil: number): number {
+  if (!(stripVeil > 0)) return 1;
+  return Math.min(1, Math.max(0, 1 - barVeil / stripVeil));
 }
 
 /**
- * the darkening the center adds over the bar's own veil `barVeil` so the two
- * together darken by `veil`: 1 − (1 − veil) / (1 − barVeil). below its strip
- * the veiled bar draws only its top band (./shaders/edgeblur.frag
- * `rightStop`), so the center's right band is this alone there.
+ * the center's premultiplied pixel in the seam: one lerp at weight k
+ * (seamWeight) from the live window darkened as at the strip, by the larger
+ * of the right band's `rightVeil` and the bar's `stripVeil`, to its blurred
+ * capture darkened by the right band alone (the bar's band ends with the
+ * fade). the captured part is rgb; the window's part is what the alpha lets
+ * through. at the band's inner edge (rightVeil 0, nothing blurred) it is the
+ * bar's veil beside it, 1 − barVeil, row for row.
  */
-export function seamHandoff(veil: number, barVeil: number): number {
-  if (!(barVeil < 1)) return 0;
-  return Math.max(0, (veil - barVeil) / (1 - barVeil));
-}
-
-/**
- * the center's premultiplied pixel at seam weight `k`: its blurred, darkened
- * capture (`blurred` × (1 − veil)) scaled by k, and, as translucent black
- * over the rest, the darkening the bar's veil `barVeil` leaves to it
- * (seamHandoff), so at k 0 it and the bar darken the window by `veil` once.
- */
-export function seamLayer(blurred: number, veil: number, barVeil: number, k: number): { readonly rgb: number; readonly alpha: number } {
-  return { rgb: blurred * (1 - veil) * k, alpha: k + (1 - k) * seamHandoff(veil, barVeil) };
+export function seamLayer(blurred: number, rightVeil: number, barVeil: number, stripVeil: number): { readonly rgb: number; readonly alpha: number } {
+  const k = seamWeight(barVeil, stripVeil);
+  const v0 = Math.max(rightVeil, stripVeil);
+  return { rgb: k * (1 - rightVeil) * blurred, alpha: 1 - (1 - k) * (1 - v0) };
 }
 
 /**
  * what shows at one channel over the live window `window`: the center's layer
- * (seamLayer) and the bar's veil `barVeil` (translucent black). niri stacks
+ * (seamLayer) and the bar's, translucent black of `barAlpha` (0: handed off,
+ * what the bar draws in the center's band below its strip). niri stacks
  * overlay surfaces by map order, so either may be on top (`centerOnTop`).
- * with the bar's right band stopped at its strip, the two orders differ only
- * where the bar's top band darkens the center's blur too (bar on top).
  */
-export function seamComposite(window: number, blurred: number, veil: number, barVeil: number, k: number, centerOnTop: boolean = true): number {
-  const layer = seamLayer(blurred, veil, barVeil, k);
-  if (centerOnTop) return layer.rgb + (1 - layer.alpha) * (1 - barVeil) * window;
-  return (1 - barVeil) * (layer.rgb + (1 - layer.alpha) * window);
+export function seamComposite(window: number, blurred: number, rightVeil: number, barVeil: number, stripVeil: number, centerOnTop: boolean = true, barAlpha: number = 0): number {
+  const layer = seamLayer(blurred, rightVeil, barVeil, stripVeil);
+  if (centerOnTop) return layer.rgb + (1 - layer.alpha) * (1 - barAlpha) * window;
+  return (1 - barAlpha) * (layer.rgb + (1 - layer.alpha) * window);
 }
 
 /**
- * the same over the center's black fallback (no capture by the deadline):
- * its right veil `veil` as translucent black, at full strength in the seam
- * since the bar no longer draws that band there. two black layers: the order
- * doesn't matter.
+ * the center's black fallback (no capture by the deadline,
+ * ./shaders/edgeveil.frag): the same lerp with the window in place of the
+ * blur, as translucent black of this alpha.
  */
-export function seamFallback(window: number, veil: number, barVeil: number): number {
-  return (1 - barVeil) * (1 - veil) * window;
+export function seamFallback(rightVeil: number, barVeil: number, stripVeil: number): number {
+  const k = seamWeight(barVeil, stripVeil);
+  return 1 - (1 - k) * (1 - Math.max(rightVeil, stripVeil)) - k * (1 - rightVeil);
 }
 
 /**

@@ -46,9 +46,12 @@ PanelWindow {
     // paint, no input there) and carries the bar's fade below it.
     readonly property bool barShown: topInset > 0
     // the bar is a veil over a live fullscreen window on this output (Bar.qml
-    // veilOnly): the center's blur fades in below its strip (center.ts
+    // edgeveil.frag): the center's blur fades in below its strip (center.ts
     // seamWeight) instead of stepping from live pixels to captured blur.
     property bool barVeiled: false
+    // this center draws that seam now: the bar leaves its band below the
+    // strip to it (Bar.qml centerSeam), so neither darkens it twice.
+    readonly property bool seamShown: barShown && barVeiled && snapshot.revealed && progress > 0.001
     // the right band's strength, for the bar's strip: the center neither
     // paints nor takes input there (the bar's clock and taps stay live), so
     // the bar draws this band under its own content (Bar.qml centerBand).
@@ -255,9 +258,7 @@ PanelWindow {
             readonly property real topBand: center.barShown ? Logic.barBand(Design.Theme.t.barHeight) : 0
             readonly property real topBlurMax: Logic.barBlurMax
             readonly property real topVeilMax: Logic.barVeilMax
-            readonly property real veilOnly: 0
             readonly property real seamFade: center.barShown && center.barVeiled ? Logic.barFadePast : 0
-            readonly property real rightStop: 0
             // the right-hand corner cutouts stay black over it.
             readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
             readonly property Item source: texture
@@ -278,10 +279,9 @@ PanelWindow {
         // what the cards refract: the softened band, or the black face.
         readonly property Item cardBackdrop: snapshot.texture ? blurred : null
         // the black fallback (no capture by the deadline): the veil alone,
-        // the same pass with veilOnly (no source; qt binds a transparent
-        // dummy), so under a veiled bar it adds only what the bar's top band
-        // leaves of the right band (center.ts seamFallback), not the band
-        // again.
+        // without a sampler (primitives/shaders/edgeveil.frag), and under a
+        // veiled bar the same seam as edgeBlur with the window for the blur
+        // (center.ts seamFallback).
         ShaderEffect {
             x: edgeBlur.x
             y: edgeBlur.y
@@ -293,19 +293,16 @@ PanelWindow {
             readonly property size backdropSize: Qt.size(center.width, center.height)
             readonly property real band: width
             readonly property real progress: edgeBlur.progress
-            readonly property real blurMax: 0
             readonly property real veilMax: Logic.edgeVeilMax
             readonly property real texelScale: 1
-            // the bar's band only matters for the handoff under its veil.
+            // the bar's band only matters for the seam under its veil.
             readonly property real topBand: edgeBlur.seamFade > 0 ? edgeBlur.topBand : 0
-            readonly property real topBlurMax: 0
             readonly property real topVeilMax: Logic.barVeilMax
-            readonly property real veilOnly: 1
-            readonly property real seamFade: edgeBlur.seamFade
-            readonly property real rightStop: 0
             readonly property real cornerRadius: 0
-            readonly property Item source: null
-            fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
+            readonly property real seamFade: edgeBlur.seamFade
+            readonly property real handoffBelow: 0
+            readonly property real handoffBand: 0
+            fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
         }
 
         // the column: title row, then the cards. slides from the bezel.

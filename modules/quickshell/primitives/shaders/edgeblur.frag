@@ -12,22 +12,18 @@
 // reproduces the bar's top band exactly where it covers the bar. ../center.ts
 // edgeAt/edgeMix are the reference for this math.
 //
-// `veilOnly` 1: no captured pixels, only the darkening as translucent black
-// (premultiplied: rgb 0, alpha veil), so whatever is under the surface shows
-// through live. the bar uses it over a fullscreen window, where its capture
-// is frozen (center.ts veilAlpha). `cornerRadius` > 0: outside the output's
-// rounded corners the pass paints the bezel, opaque black, antialiased like
-// ../../ScreenCorners.qml (center.ts cornerCover), so the blur never tints
-// the cutouts whichever layer is on top. `seamFade` > 0 (the center below
-// the bar's strip while the bar is a veil): the pass fades in over the item's
-// top seamFade px, radius and premultiplied colour × S(y / seamFade), so the
-// live window under the bar's veil meets the blur without a step (center.ts
-// seamWeight, seamLayer); the bar darkens there by its top band alone, so
-// the rest of the pass is translucent black adding only what that leaves
-// (center.ts seamHandoff), and with veilOnly the same remainder. `rightStop`
-// > 0 (the bar as a veil): no right band from this y down, the center's from
-// there on, so either surface on top darkens the window once. compiled to
-// edgeblur.frag.qsb by ../build-shaders.ts.
+// `cornerRadius` > 0: outside the output's rounded corners the pass paints
+// the bezel, opaque black, antialiased like ../../ScreenCorners.qml
+// (center.ts cornerCover), so the blur never tints the cutouts whichever
+// layer is on top. `seamFade` > 0 (the center below the bar's strip while the
+// bar is a veil over a fullscreen window, ./edgeveil.frag): the bar draws
+// nothing in the center's band below its strip, and this pass lerps from the
+// live window, darkened as at the strip, to its blur, at the weight the bar's
+// own veil has faded by that row (center.ts seamWeight, seamLayer): the
+// window's part is what the alpha lets through. the item's top row is the
+// strip's edge. the translucent veil alone (no captured pixels) is
+// ./edgeveil.frag, which binds no sampler. compiled to edgeblur.frag.qsb by
+// ../build-shaders.ts.
 
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
@@ -47,10 +43,8 @@ layout(std140, binding = 0) uniform buf {
     float topBand;      // the top band, from the backdrop's top edge, 0 = off
     float topBlurMax;   // its radius at the top bezel
     float topVeilMax;   // its darkening at the top bezel
-    float veilOnly;     // 1: the darkening alone, no captured pixels
     float cornerRadius; // the output's corner cutouts, logical px, 0 = off
-    float seamFade;     // fade the pass in over its top this many px, 0 = off
-    float rightStop;    // no right band at or below this backdrop y, 0 = off
+    float seamFade;     // > 0: the seam under a veiled bar, from the top row
 };
 layout(binding = 1) uniform sampler2D source;   // the backdrop, mipmapped
 
@@ -77,19 +71,18 @@ void main() {
     vec2 p = qt_TexCoord0 * size;
     vec2 q = p + origin;
     float sr = band > 0.0 ? smoothUnit(1.0 - max(0.0, size.x - p.x) / band) * clamp(progress, 0.0, 1.0) : 0.0;
-    if (rightStop > 0.0 && q.y >= rightStop) sr = 0.0;
     float st = topBand > 0.0 ? smoothUnit(1.0 - max(0.0, q.y) / topBand) : 0.0;
-    float k = seamFade > 0.0 ? smoothUnit(p.y / seamFade) : 1.0;
-    float r = max(blurMax * sr, topBlurMax * st) * k;
-    float veil = max(veilMax * sr, topVeilMax * st);
-    // the black this pass adds over a veiled bar's top band: its remainder.
+    float rv = veilMax * sr;
     float tv = topVeilMax * st;
-    float rest = seamFade > 0.0 ? max(0.0, (veil - tv) / max(1.0 - tv, 1e-4)) : veil;
-    if (veilOnly > 0.5) {
-        fragColor = bezel(vec4(0.0, 0.0, 0.0, rest), q);
-        return;
-    }
-    vec4 under = vec4(0.0, 0.0, 0.0, (1.0 - k) * rest);
+    // the bar's veil at its strip's edge (this item's top row), and how far
+    // it has faded by this row: 0 at the strip, 1 at the band's end.
+    float sv = topBand > 0.0 ? topVeilMax * smoothUnit(1.0 - max(0.0, origin.y) / topBand) : 0.0;
+    float k = seamFade > 0.0 && sv > 0.0 ? clamp(1.0 - tv / sv, 0.0, 1.0) : 1.0;
+    float r = max(blurMax * sr, topBlurMax * st) * k;
+    // in the seam the blur is darkened by the right band alone, and the
+    // window under (1 − k) of the pass by the larger of it and the strip's.
+    float veil = seamFade > 0.0 ? rv : max(rv, tv);
+    vec4 under = vec4(0.0, 0.0, 0.0, (1.0 - k) * max(rv, sv));
     if (r < 0.05 && veil < 0.002) {
         // an explicit level: implicit derivatives are undefined in this
         // branch, and a 2×2 quad straddling the band's end read the top mip

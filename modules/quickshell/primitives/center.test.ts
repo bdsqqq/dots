@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cornerCover, seamComposite, seamFallback, seamHandoff, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
+import { cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
 
@@ -278,58 +278,71 @@ test("final S1: a dismissal inside a group that keeps its place holds its neighb
 test("under a veiled bar the center's blur fades in below the strip, no step, either surface on top", () => {
   const barHeight = 32;
   const band = barBand(barHeight);
+  const barVeil = (y: number) => veilAlpha(barHeight + y, band);
+  const strip = barVeil(0);
   const fade = barFadePast;
   // nothing at the strip's edge, all of it by the bar's band end, monotone.
-  assert.equal(seamWeight(0, fade), 0);
-  assert.equal(seamWeight(fade, fade), 1);
-  assert.equal(seamWeight(fade * 4, fade), 1);
-  assert.equal(seamWeight(5, 0), 1);
+  assert.equal(seamWeight(strip, strip), 0);
+  assert.equal(seamWeight(0, strip), 1);
+  assert.equal(seamWeight(0.1, 0), 1);
   let prev = -1;
-  for (let y = 0; y <= fade; y += 0.5) {
-    const k = seamWeight(y, fade);
-    assert.ok(k >= prev);
+  for (let y = 0; y <= fade; y += 0.25) {
+    const k = seamWeight(barVeil(y), strip);
+    assert.ok(k >= prev, "weight " + y);
     prev = k;
   }
   // the blur radius ramps from 0 too (the shader scales it by k).
-  assert.equal(edgeAt(0, 500, 1).radius * seamWeight(0, fade), 0);
-  // below the strip the veiled bar draws its top band alone (rightStop); the
-  // center adds the rest, so bar + center darken by the larger veil once.
-  assert.equal(seamHandoff(0.38, 0), 0.38);
-  assert.equal(seamHandoff(0.2, 0.5), 0);
-  assert.ok(Math.abs(1 - (1 - 0.5) * (1 - seamHandoff(0.6, 0.5)) - 0.6) < 1e-12);
+  assert.equal(edgeAt(0, 500, 1).radius * seamWeight(strip, strip), 0);
+  // the layer is premultiplied: never brighter than its alpha.
+  for (let y = 0; y <= fade; y += 2) {
+    const l = seamLayer(1, 0.3, barVeil(y), strip);
+    assert.ok(l.rgb <= l.alpha + 1e-12);
+  }
   // niri stacks overlay surfaces by map order: the bar shown after the
-  // center opened sits on top. at the strip's edge either order is what
-  // shows just above it (the bar with the center's band over the window),
-  // then it moves to the center's blur, monotone, no doubled veil, no jump.
-  const veilAt = (y: number, s: number) => edgeMix(edgeAt(500 * (1 - s), 500, 1), edgeAt(barHeight + y, band, 1, barBlurMax, barVeilMax)).veil;
-  const barVeil = (y: number) => veilAlpha(barHeight + y, band);
-  for (const s of [1, 0.8])
-    for (const [window, blurred] of [[1, 0.2], [1, 1], [0.5, 0.5], [0.2, 1], [1, 0.05]] as const)
-      for (const centerOnTop of [true, false]) {
-        const at = (y: number) => seamComposite(window, blurred, veilAt(y, s), barVeil(y), seamWeight(y, fade), centerOnTop);
-        const above = (1 - veilAt(0, s)) * window;
-        assert.ok(Math.abs(at(0) - above) < 1e-12, `edge, top ${centerOnTop}`);
-        assert.ok(Math.abs(at(fade) - blurred * (1 - veilAt(fade, s))) < 1e-12);
-        const dir = Math.sign(at(fade) - at(0));
-        for (let y = 0; y < fade; y += 0.25) {
-          const step = at(y + 0.25) - at(y);
-          assert.ok(step * dir >= -1e-12, `monotone at y=${y}, s ${s}, ${window}/${blurred}, top ${centerOnTop}`);
-          // a quarter row moves at most a tenth of the full span (or 0.005).
-          assert.ok(Math.abs(step) < Math.max(0.1 * Math.abs(at(0) - at(fade)), 0.005), "row " + y);
+  // center opened sits on top. below the strip the bar hands the center's
+  // band to the center (draws nothing there), so either order composites
+  // the same. across the whole band (x, in from its inner edge) at every
+  // strength: at the strip it is the window under the strip's veil and the
+  // right band's, at the bar's band end the center's blur; between, every
+  // row lies between the two and moves one way.
+  const centerBand = 500;
+  for (let x = 0; x <= centerBand; x += 10)
+    for (let s = 0; s <= 1.0001; s += 0.05) {
+      const right = edgeAt(centerBand - x, centerBand, s).veil;
+      for (const [window, blurred] of [[1, 0.2], [1, 1], [0.5, 0.5], [0.2, 1], [1, 0.05], [0, 1], [1, 0]] as const) {
+        const rows: number[] = [];
+        for (let y = 0; y <= fade; y += 0.25) {
+          const a = seamComposite(window, blurred, right, barVeil(y), strip, true);
+          const b = seamComposite(window, blurred, right, barVeil(y), strip, false);
+          assert.ok(Math.abs(a - b) < 1e-12, `order x=${x} s=${s}`);
+          rows.push(a);
+        }
+        const first = rows[0]!, last = rows[rows.length - 1]!;
+        assert.ok(Math.abs(first - (1 - Math.max(right, strip)) * window) < 1e-12, `strip x=${x} s=${s}`);
+        assert.ok(Math.abs(last - (1 - right) * blurred) < 1e-12, `end x=${x} s=${s}`);
+        const lo = Math.min(first, last), hi = Math.max(first, last), dir = Math.sign(last - first);
+        for (let i = 0; i < rows.length; i++) {
+          const v = rows[i]!;
+          assert.ok(v <= hi + 1e-3 && v >= lo - 1e-3, `overshoot ${v} x=${x} s=${s} ${window}/${blurred}`);
+          if (i > 0) assert.ok((v - rows[i - 1]!) * dir >= -1e-12, `monotone x=${x} s=${s} ${window}/${blurred}`);
         }
       }
-  // round 3's case: white window, dark blur, the bar on top used to darken by
-  // both right bands (0.38 under the bar's, ~0.62 → 0.3844).
-  const doubled = seamComposite(1, 0.2, veilAt(0, 1), barVeil(0), 0, false);
-  assert.ok(Math.abs(doubled - (1 - edgeVeilMax)) < 1e-12);
-  // the black fallback (no capture): the window under the bar's top band
-  // and the center's handoff darkens by the larger veil, the same at every
-  // row of the seam, whichever is on top.
-  for (let y = 0; y <= fade; y += 1) {
-    const v = veilAt(y, 1);
-    assert.ok(Math.abs(seamFallback(1, seamHandoff(v, barVeil(y)), barVeil(y)) - (1 - v)) < 1e-12, "fallback row " + y);
+    }
+  // at the band's inner edge (no right band, nothing blurred yet: the
+  // capture is the window) the center matches the bar's veil beside it,
+  // row for row, so the band's edge shows no column either.
+  for (let y = 0; y <= fade; y += 0.25)
+    assert.ok(Math.abs(seamComposite(0.7, 0.7, 0, barVeil(y), strip) - (1 - barVeil(y)) * 0.7) < 1e-12, "inner edge " + y);
+  // the black fallback (no capture): the same lerp with the window for the
+  // blur, monotone and within its ends.
+  for (const right of [0, 0.1, 0.38]) {
+    let last = -1;
+    for (let y = 0; y <= fade; y += 0.25) {
+      const a = seamFallback(right, barVeil(y), strip);
+      assert.ok(a <= Math.max(right, strip) + 1e-12 && a >= right - 1e-12, "fallback " + y);
+      assert.ok(1 - a >= last - 1e-12);
+      last = 1 - a;
+      assert.ok(Math.abs((1 - a) * 0.6 - seamComposite(0.6, 0.6, right, barVeil(y), strip)) < 1e-12);
+    }
   }
-  // the layer is premultiplied: never brighter than its alpha.
-  const l = seamLayer(0.2, 0.3, 0.1, 0.5);
-  assert.ok(l.rgb <= l.alpha);
 });
