@@ -83,7 +83,7 @@ pkgs.testers.runNixOSTest {
       wantedBy = [ "multi-user.target" ];
       before = [ "greetd.service" ];
       requiredBy = [ "greetd.service" ];
-      path = [ pkgs.kmod pkgs.util-linux pkgs.coreutils config.systemd.package ];
+      path = [ pkgs.bash pkgs.kmod pkgs.util-linux pkgs.coreutils config.systemd.package ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;

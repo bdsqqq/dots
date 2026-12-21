@@ -300,13 +300,15 @@ def s8():
     sh(f"cp {cfg} /tmp/config.kdl.bak")
     sh(f"sed -i 's|^    mode \"1920x1200\"|    mode \"1920x1200\"\\n    transform \"normal\"|' {cfg}")
     try:
-        time.sleep(SETTLE + 2)
+        time.sleep(1)
+        early = sorted(enabled())
+        time.sleep(SETTLE + 1)
         why = safe()
-        assert why == "", why
+        assert why == "", f"{why} (1 s after reload: {early})"
     finally:
         sh(f"cp /tmp/config.kdl.bak {cfg}")
         time.sleep(2)
-    return "safe after reload"
+    return f"safe after reload (1 s after: {early})"
 
 
 @scenario(9, "burst: flip the external 10/11 times fast, end safe")
@@ -330,26 +332,22 @@ def s9():
 def s10():
     time.sleep(5)
     pid = qs_pid()
-
-    def ticks() -> int:
-        f = sh(f"cat /proc/{pid}/stat").split(")")[1].split()
-        return int(f[11]) + int(f[12])
-
-    def last_pid() -> int:
-        return int(sh("cat /proc/sys/kernel/ns_last_pid").strip())
-
-    t0, p0 = ticks(), last_pid()
-    spawned = 0
-    for _ in range(20):
-        time.sleep(0.5)
-        spawned += int(sh("pgrep -fc 'niri msg' || true").strip() or 0)
-    t1, p1 = ticks(), last_pid()
-    udevadm = int(sh(f"pgrep -P {pid} -c udevadm || true").strip() or 0)
-    note = f"{t1 - t0} ticks/10s (CLK_TCK 100), {p1 - p0} pids, niri-msg seen {spawned}x, udevadm children {udevadm}"
-    assert t1 - t0 <= 30, note
-    assert spawned == 0, note
-    assert udevadm == 1, note
-    assert p1 - p0 <= 15, note
+    # one in-VM command over 10 s: new pids (the loop's own 4 per sample
+    # included), quickshell's utime+stime ticks, and its children per 100 ms
+    # sample (the udevadm monitor is always 1; a spawn loop shows as more).
+    out = sh(
+        f"p={pid}; t() {{ awk '{{print $14+$15}}' /proc/$p/stat; }}; "
+        "a=$(cat /proc/sys/kernel/ns_last_pid); ta=$(t); kids=0; "
+        "for i in $(seq 100); do sleep 0.1; n=$(pgrep -P $p | wc -l); kids=$((kids + n)); done; "
+        "b=$(cat /proc/sys/kernel/ns_last_pid); tb=$(t); "
+        "echo $((b - a)) $((tb - ta)) $kids"
+    ).split()
+    pids, ticks, kids = int(out[0]), int(out[1]), int(out[2])
+    note = f"{ticks} ticks/10s (CLK_TCK 100), {pids} new pids, quickshell child-samples {kids}/100 (udevadm is 1 per sample)"
+    assert ticks <= 30, note
+    assert kids <= 100, note
+    # the loop itself costs 4 pids per sample (subshell, sleep, pgrep, wc).
+    assert pids - 400 <= 10, note
     return note
 
 
