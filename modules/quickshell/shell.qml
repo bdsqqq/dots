@@ -434,6 +434,11 @@ ShellRoot {
             prompt: verticals.displaysPrompt
             left: verticals.displaysPromptLeft
             focusedOutput: root.niriState.focusedOutput
+            fallback: {
+                const p = verticals.displaysPrompt
+                const names = Quickshell.screens.map(s => s.name)
+                return p !== null && names.indexOf(p.output) < 0 && names.indexOf(focusedOutput) < 0 && names[0] === modelData.name
+            }
             onKeep: verticals.displaysKeep()
             onRevert: verticals.displaysRevert()
         }

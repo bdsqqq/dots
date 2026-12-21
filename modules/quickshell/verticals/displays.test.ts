@@ -270,7 +270,11 @@ test("detail: one section per output, toggles, segments, modes, rule toggles", (
   const busy = detailOf(b.book, "displays", a, null, "");
   assert.equal(busy.sections[1]!.rows[1]!.busy, true);
   const refused = detailOf(emptyBook, "displays", at(fixture(edp())), { op: "setEnabled", input: { output: "eDP-1", on: false }, reason: "denied" }, "");
-  assert.equal(refused.sections[0]!.rows[0]!.detail, "not allowed");
+  assert.equal(refused.sections[0]!.rows[0]!.detail, "last display on");
+  // the same refusal after a trip through QML (keys sorted) still lands on its row.
+  const sorted = detailOf(emptyBook, "displays", at(fixture(edp())), { op: "setEnabled", input: { on: false, output: "eDP-1" }, reason: "denied" }, "");
+  assert.equal(sorted.sections[0]!.rows[0]!.detail, "last display on");
+  assert.equal(sorted.note, "");
   // an off output lists only its switch.
   assert.deepEqual(detailOf(emptyBook, "displays", at(fixture(edp(off), dp())), null, "").sections[0]!.rows.map((r) => r.kind), ["toggle"]);
 });

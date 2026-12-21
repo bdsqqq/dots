@@ -94,6 +94,7 @@ export const soundConfirmTries = confirmTries;
 /** what a view says about a refused or failed request of any vertical. */
 export function failText(id: string, op: string, reason: string, s: unknown): string {
   if (id === "wifi") return wifiMessage(op, reason, !(typeof s === "object" && s !== null && (s as { hardware?: boolean }).hardware === false));
+  if (id === "displays" && reason === "denied") return "last display on";
   if (reason === "busy") return "busy";
   if (reason === "stale") return "gone · refreshing";
   if (reason === "disappeared") return "gone";
@@ -103,8 +104,21 @@ export function failText(id: string, op: string, reason: string, s: unknown): st
   return "didn't apply · tap to retry";
 }
 
+/**
+ * JSON with sorted keys: an input that crossed into QML comes back as a
+ * QVariantMap, whose keys are sorted, so plain stringify can't compare it.
+ */
+export function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return "[" + v.map(stableJson).join(",") + "]";
+  if (typeof v === "object" && v !== null) {
+    const o = v as Record<string, unknown>;
+    return "{" + Object.keys(o).sort().map((k) => JSON.stringify(k) + ":" + stableJson(o[k])).join(",") + "}";
+  }
+  return JSON.stringify(v) ?? "null";
+}
+
 const sameCall = (a: { op: unknown; input: unknown } | undefined, op: string, input: unknown): boolean =>
-  a !== undefined && a.op === op && JSON.stringify(a.input) === JSON.stringify(input);
+  a !== undefined && a.op === op && stableJson(a.input) === stableJson(input);
 
 export type DetailRow = {
   key: string;
@@ -169,8 +183,8 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
   const f0 = failureOf(book, id);
   const failed = f0 && f0.id !== seen ? f0 : undefined;
   const errorFor = (op: string, input: unknown): string => {
-    if (note && note.op === op && JSON.stringify(note.input) === JSON.stringify(input)) return failText(id, op, note.reason, s);
-    if (failed && failed.op === op && JSON.stringify(failed.input) === JSON.stringify(input)) return failText(id, op, failed.reason ?? "driver", s);
+    if (note && note.op === op && stableJson(note.input) === stableJson(input)) return failText(id, op, note.reason, s);
+    if (failed && failed.op === op && stableJson(failed.input) === stableJson(input)) return failText(id, op, failed.reason ?? "driver", s);
     return "";
   };
   const rangeError = (op: string): string => {

@@ -31,12 +31,15 @@ PanelWindow {
     property var prompt: null
     property int left: 0
     property string focusedOutput: ""
+    // no screen is the affected or focused one (niri unknown, or the output
+    // just went away): the first screen shows it, so it's never invisible.
+    property bool fallback: false
     signal keep()
     signal revert()
     readonly property var ink: Design.Theme.t.glassInk
 
     readonly property bool mine: prompt !== null && screen !== null
-        && (screen.name === prompt.output || screen.name === focusedOutput)
+        && (screen.name === prompt.output || screen.name === focusedOutput || fallback)
 
     visible: mine
     color: "transparent"
