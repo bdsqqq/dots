@@ -33,6 +33,8 @@ layout(std140, binding = 0) uniform buf {
     vec2 gridSize;      // the grid capture's extent, logical px
     float hasGrid;
     float blur;         // composite blur radius at optical 1, logical px
+    float gridLod;      // the grid capture's mip level at optical 1: tile ink
+                        // smears into colour, no legible ghost under the rows
     float dim;          // extra veil under the open card at optical 1
     vec4 veil;          // clear veil, lift, unused, unused
     vec4 bevel;         // width = min(x, y × shortest side); thickness = z × width
@@ -92,10 +94,12 @@ vec3 backAt(vec2 p) {
 }
 
 // levels 1-2 under the card (premultiplied, transparent in the gaps)
+// at a mip level scaled by optical (the capture is mipmapped), so the tiles'
+// labels and glyphs read as soft colour, not a doubled label beside the rows
 vec4 gridAt(vec2 p) {
     vec2 uv = (gridOrigin + p) / gridSize;
     if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return vec4(0.0);
-    return texture(gridSource, uv);
+    return textureLod(gridSource, uv, gridLod * optical);
 }
 
 // the composite the lens refracts: the grid over the backdrop, both blurred
