@@ -39,6 +39,9 @@ inputs: final: prev: {
         cp -r ${unwrapped}/* $out
       '';
     };
+    niriPkg = final.quickshellNiri or final.niri;
+    # the same script the keybinds run (../niri/home.nix).
+    cleanshot-niri = final.callPackage ../niri/cleanshot-niri.nix { niri = niriPkg; };
     runtimeDeps = with final; [
       bluez # bluetoothctl (BluetoothModule.qml)
       networkmanager # nmcli (NetworkModule.qml)
@@ -47,13 +50,20 @@ inputs: final: prev: {
       bash # sh (NetworkModule.qml runs its busctl scripts through sh -c)
       coreutils # cut, sleep, tr, stdbuf (NetworkModule, Bar)
       wireplumber # wpctl (verticals/SoundProvider.qml)
-      (final.quickshellNiri or niri) # niri msg (DisplaysProvider, NiriState)
+      niriPkg # niri msg (DisplaysProvider, NiriState)
       libnotify # notify-send (DisplaysProvider: the failsafe keeps failing)
       evtest # evtest --grab (verticals/wake-touch.sh: tap-to-wake the built-in)
       gnugrep # grep (wake-touch.sh)
       gnused # sed (wake-touch.sh)
       ddcutil # ddcutil detect/getvcp/setvcp (DisplaysProvider: external brightness)
       wl-mirror # wl-mirror (DisplaysProvider: "mirror built-in" connect mode)
+      # the ten controls of docs/CONTROLS-2.md:
+      iio-sensor-proxy # monitor-sensor (auto-rotate, auto-brightness)
+      wl-gammarelay-rs # wl-gammarelay-rs (night shift)
+      tailscale # tailscale up/down (tailscale)
+      curl # the tailscaled socket's event stream (tailscale)
+      wf-recorder # screen recording's encoder (record)
+      cleanshot-niri # cleanshot-niri record-output/record-stop (record)
     ];
   in final.symlinkJoin {
     name = "quickshell-wrapped";
