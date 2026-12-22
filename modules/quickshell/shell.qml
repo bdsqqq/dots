@@ -462,6 +462,7 @@ ShellRoot {
         Overlays.DisplayRevert {
             required property var modelData
             screen: modelData
+            outputName: modelData.name
             prompt: verticals.displaysPrompt
             left: verticals.displaysPromptLeft
             focusedOutput: root.niriState.focusedOutput

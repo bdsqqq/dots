@@ -21,6 +21,7 @@
 //
 // @prop prompt - registry.displaysPrompt: { output, label, … } or null
 // @prop left - seconds until it reverts
+// @prop outputName - this screen's output name (shell.qml's modelData.name)
 // @prop focusedOutput - niri's focused output name
 // @prop owner - this screen's prompt takes the keyboard
 // @signal keep(), @signal revert()
@@ -39,6 +40,10 @@ PanelWindow {
     id: root
 
     required screen
+    // read from the Variants model, not `screen.name`: `visible` follows
+    // `mine`, and mapping the window re-assigns `screen`, which re-entered
+    // `mine` mid-evaluation (a binding loop on every prompt).
+    required property string outputName
     property var prompt: null
     property int left: 0
     property string focusedOutput: ""
@@ -50,8 +55,8 @@ PanelWindow {
     signal revert()
     readonly property var ink: card.ink
 
-    readonly property bool mine: prompt !== null && screen !== null
-        && (screen.name === prompt.output || screen.name === focusedOutput || fallback)
+    readonly property bool mine: prompt !== null
+        && (outputName === prompt.output || outputName === focusedOutput || fallback)
 
     visible: mine
     color: "transparent"
