@@ -182,6 +182,9 @@ in
   services.tailscale = {
     authKeyFile = lib.mkIf (config.sops.secrets ? tailscale_auth_key)
       config.sops.secrets.tailscale_auth_key.path;
+    # the control center's tailscale switch runs `tailscale up/down` as the
+    # desktop user (modules/quickshell/docs/CONTROLS-2.md).
+    extraSetFlags = [ "--operator=bdsqqq" ];
   };
   my.tailscale.credential.required = true;
 
@@ -261,6 +264,9 @@ in
   };
 
   hardware.steam-hardware.enable = true;
+  # iio-sensor-proxy: accelerometer and ambient light for the control center's
+  # auto-rotate and auto-brightness. it reads a sensor only while claimed.
+  hardware.sensor.iio.enable = true;
 
   # Activation installs live mise/pnpm tools. Wait for networking to recover
   # during a switch and allow cold downloads beyond Home Manager’s five minutes.
