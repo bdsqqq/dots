@@ -29,7 +29,7 @@ each row is one vertical: one definition, one provider, the same checked op from
 | --- | --- | --- | --- | --- | --- | --- |
 | `media` · Now Playing | `Quickshell.Services.Mpris`; I THINK(?) `Mpris.players`, `isPlaying`, `canGoNext`, `trackTitle`, `trackArtUrl` | the service's dbus `PropertiesChanged`. position is read once on open and on seek, never ticked | `setPlaying(bool)`, `next`, `previous`, `selectPlayer(id)` | the player's playback state or track changes | none | no player: `unavailable("Not playing")`, the slot stays. `canPause` false: the op is `denied`. a player that never answers: `timeout` |
 | `mic` · Microphone | `wpctl set-mute <source node id> 0\|1`, as [sound does for sinks](../verticals/SoundProvider.qml:10) | `Pipewire.defaultAudioSource` + a `PwObjectTracker` on it: `audio.muted` | `setMuted(bool)`, `selectInput(id)` | tracked `muted` matches on the node the request named | none (`audio` group, already held) | no source: `unavailable`. default source changed mid-request: `stale` |
-| `dnd` · Do Not Disturb | shell state, gating popups at the [notification server](../NotificationPopups.qml:404) | the property itself | `setEnabled(bool)` | synchronously | none | can't |
+| `dnd` · Do Not Disturb | shell state, gating popups in [NotificationPopups](../NotificationPopups.qml) | the property itself | `setEnabled(bool)` | synchronously | none | can't |
 | `rotate` · Auto-Rotate | `monitor-sensor --accel` (iio-sensor-proxy) started only while on; each orientation becomes an `auto` job on the [displays queue](../verticals/displays.ts:675) | the process's stdout, one line per change, I THINK(?) `Accelerometer orientation changed: left-up`; iio-sensor-proxy debounces | `setEnabled(bool)` | on: the process is running and printed its first orientation. each turn: the displays readback shows the transform | `hardware.sensor.iio.enable` | no sensor / daemon: `unavailable`. process exits: off, with the reason. displays refuses the job: stays on, row says why |
 | `display` (existing) + auto | `monitor-sensor --light` only while auto is on → lux → percent → the [one brightness writer](../verticals/DisplayProvider.qml:4) | stdout lux lines; the backlight `FileView` the provider already has | adds `setAuto(bool)` | process running and one lux read | same as rotate | no `als`: the switch is absent, the slider works as today |
 | `night` · Night Shift | `wl-gammarelay-rs` started only while on; I THINK(?) `busctl --user set-property rs.wl-gammarelay / rs.wl.gammarelay Temperature q <K>` | its dbus `PropertiesChanged`; process exit | `setEnabled(bool)`, `setWarmth(percent)` | property reads back the kelvin asked for | none | compositor refuses gamma, or another client holds it: process exits → `driver` |
@@ -116,11 +116,12 @@ auto-rotate is a rule **on the displays ctl**, not a second writer. `rotate`'s p
 
 ### do not disturb and notifications
 
-one gate where a notification would become a popup: `dnd.on && urgency < critical` → it goes to history only. no change to the server, the center, grouping or expiry. the shell's own notices (recording saved, displays failsafe) go through the same gate.
+one gate where a notification would become a popup: `dnd.on && urgency < critical` → it goes to history only. no change to the center, grouping or expiry. the shell's own notices (recording saved, displays failsafe) go through the same gate.
 
-- turning it on sends the popups on screen to the center, critical ones aside. turning it off pops nothing that came in meanwhile.
-- an update from the sender asks the gate again, so one that becomes critical pops.
-- until the saved switch has been read, an arrival is recorded but held; it pops only if the switch turns out to be off. critical never waits.
+- it decides what shows, never what closes: a muted notice keeps its expiry, actions and image, and its entry in the center works until it expires.
+- turning it on takes the popups on screen away, critical ones aside. turning it off pops nothing it muted, also not after a shell reload or on an output added later.
+- an update from the sender asks the gate again: one that becomes critical pops, one that stops being critical goes.
+- until the saved switch has been read, an arrival is recorded but held; it pops only if the switch turns out to be off. critical never waits. held ones take their place in arrival order.
 
 ### state that survives a restart
 

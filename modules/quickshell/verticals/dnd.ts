@@ -41,12 +41,13 @@ export const dnd = {
   ops: { setEnabled: setDnd },
   adopt: adoptDnd,
   publish: (s: Dnd) => ({ on: s.on }),
-  face: (s: Dnd): Face => ({ symbol: s.on ? "moon.fill" : "moon", summary: s.on ? "on" : "off" }),
+  // the full name wraps in a pill; the detail card and the launcher have it.
+  face: (s: Dnd): Face => ({ title: "Quiet", symbol: s.on ? "moon.fill" : "moon", summary: s.on ? "on" : "off" }),
   toggle: (s: Dnd) => ({ on: s.on, change: dndSet }),
   sections: (): readonly Section<DndOps>[] => [
     {
-      title: "When on",
-      rows: [{ key: "critical", kind: "status", label: "", detail: "Only critical alerts pop up" }],
+      title: "",
+      rows: [{ key: "critical", kind: "status", label: "", detail: "When on, only critical alerts pop up" }],
     },
   ],
   commands: [

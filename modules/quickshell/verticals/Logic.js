@@ -2810,12 +2810,13 @@ const dnd = {
   ops: { setEnabled: setDnd },
   adopt: adoptDnd,
   publish: (s) => ({ on: s.on }),
-  face: (s) => ({ symbol: s.on ? "moon.fill" : "moon", summary: s.on ? "on" : "off" }),
+  // the full name wraps in a pill; the detail card and the launcher have it.
+  face: (s) => ({ title: "Quiet", symbol: s.on ? "moon.fill" : "moon", summary: s.on ? "on" : "off" }),
   toggle: (s) => ({ on: s.on, change: dndSet }),
   sections: () => [
     {
-      title: "When on",
-      rows: [{ key: "critical", kind: "status", label: "", detail: "Only critical alerts pop up" }],
+      title: "",
+      rows: [{ key: "critical", kind: "status", label: "", detail: "When on, only critical alerts pop up" }],
     },
   ],
   commands: [

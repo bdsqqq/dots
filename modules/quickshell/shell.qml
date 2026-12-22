@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import Quickshell.Services.Notifications
 import Quickshell.Services.Pipewire
 import QtQuick
 
@@ -248,6 +249,28 @@ ShellRoot {
     // toggleCenter` (lisgd's right-edge swipe, ../niri/home.nix).
     NotificationHistory {
         id: notificationHistory
+        kept: noticesKept
+    }
+    // carried over a shell reload, as text: the new engine takes no JS values.
+    // directly under ShellRoot: quickshell 2b4501a never reaches one nested in
+    // a plain object (its ReloadPropagator::onReload).
+    PersistentProperties {
+        id: noticesKept
+        property string muted: "[]"
+    }
+    // the session's notification daemon: one for every screen. each server
+    // object that registers makes quickshell announce everything live again,
+    // so one per screen replayed popups on a hot-plug and doubled them on a
+    // reload. recorded here too: with no screen, nobody else would.
+    NotificationServer {
+        id: notificationServer
+        bodySupported: true
+        actionsSupported: true
+        imageSupported: true
+        onNotification: notification => {
+            notification.tracked = true
+            notificationHistory.record(notification)
+        }
     }
     IpcHandler {
         target: "notifications"
@@ -531,6 +554,7 @@ ShellRoot {
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
             history: notificationHistory
+            server: notificationServer
             quiet: root.quiet
             topInset: root.barInset
         }

@@ -40,11 +40,11 @@ test("setEnabled takes a boolean, applies on the readback, and is a no-op when a
 
 test("the tile asks for the other state, and its detail says what still shows", () => {
   const off = slotOf(emptyBook, "dnd", at(false))!;
-  assert.deepEqual([off.title, off.summary, off.symbol, off.toggle!.on, off.toggle!.action], ["Do Not Disturb", "off", "moon", false, { op: "setEnabled", input: true }]);
+  assert.deepEqual([off.title, off.summary, off.symbol, off.toggle!.on, off.toggle!.action], ["Quiet", "off", "moon", false, { op: "setEnabled", input: true }]);
   const on = slotOf(emptyBook, "dnd", at(true))!;
   assert.deepEqual([on.summary, on.symbol, on.toggle!.on, on.toggle!.action], ["on", "moon.fill", true, { op: "setEnabled", input: false }]);
   const detail = detailOf(emptyBook, "dnd", at(true), null, "");
-  assert.equal(detail.empty, "");
+  assert.deepEqual([detail.title, detail.empty], ["Do Not Disturb", ""]);
   assert.deepEqual(detail.sections[0]!.rows.map((r) => r.key), ["critical"]);
 });
 

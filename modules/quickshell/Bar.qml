@@ -197,14 +197,17 @@ PanelWindow {
         Item { Layout.fillWidth: true }
 
         // before the clock, which is pinned right: it never moves.
-        Symbols.Symbol {
+        Loader {
             Layout.alignment: Qt.AlignVCenter
-            visible: bar.quiet
-            name: "moon.fill"
-            pointSize: 13
-            color: Design.Theme.t.bezelForeground
-            Accessible.role: Accessible.StaticText
-            Accessible.name: "Do Not Disturb is on"
+            active: bar.quiet
+            visible: active
+            sourceComponent: Symbols.Symbol {
+                name: "moon.fill"
+                pointSize: 13
+                color: Design.Theme.t.bezelForeground
+                Accessible.role: Accessible.StaticText
+                Accessible.name: "Do Not Disturb is on"
+            }
         }
 
         Primitives.T {
