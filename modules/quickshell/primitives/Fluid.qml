@@ -35,38 +35,38 @@ Item {
     property real velocity: 0
     property var tuning: Design.Theme.t.fluidSurface
     readonly property real progress: Math.min(Math.max(position, 0), 1)
-    readonly property alias target: state.target
-    readonly property alias held: state.held
-    readonly property bool active: anim.running || state.held
+    readonly property alias target: core.target
+    readonly property alias held: core.held
+    readonly property bool active: anim.running || core.held
     readonly property bool settled: !active
 
     signal rested(real at)
 
     function to(target: real, how: var): void {
         // taken from the finger (an IPC close mid-drag): keep its speed.
-        if (state.held) velocity = Logic.flick(state.samples, Date.now())
-        state.held = false
-        state.target = target
-        state.how = how ?? null
+        if (core.held) velocity = Logic.flick(core.samples, Date.now())
+        core.held = false
+        core.target = target
+        core.how = how ?? null
         anim.running = true
     }
 
     function grab(): void {
         anim.running = false
         velocity = 0
-        state.samples = [{ t: Date.now(), x: position }]
-        state.held = true
+        core.samples = [{ t: Date.now(), x: position }]
+        core.held = true
     }
 
     function drag(position: real): void {
-        if (!state.held) return
+        if (!core.held) return
         root.position = position
-        state.samples = Logic.trackSample(state.samples, { t: Date.now(), x: position })
+        core.samples = Logic.trackSample(core.samples, { t: Date.now(), x: position })
     }
 
     function release(how: var): real {
-        if (!state.held) return state.target
-        const next = Logic.snapTarget(position, Logic.flick(state.samples, Date.now()))
+        if (!core.held) return core.target
+        const next = Logic.snapTarget(position, Logic.flick(core.samples, Date.now()))
         to(next, next === 1 ? how : null)
         return next
     }
@@ -74,8 +74,8 @@ Item {
     function snap(value: real): void {
         const there = !active && position === value
         anim.running = false
-        state.held = false
-        state.target = value
+        core.held = false
+        core.target = value
         position = value
         velocity = 0
         if (!there) rested(value)
@@ -96,13 +96,13 @@ Item {
         id: anim
         running: false
         onTriggered: {
-            const k = state.how ?? root.tuning
-            const s = Logic.springStep({ x: root.position, v: root.velocity }, state.target, k.omega, k.zeta, frameTime)
-            if (Logic.springSettled(s, state.target, 0.002)) {
-                root.position = state.target
+            const k = core.how ?? root.tuning
+            const s = Logic.springStep({ x: root.position, v: root.velocity }, core.target, k.omega, k.zeta, frameTime)
+            if (Logic.springSettled(s, core.target, 0.002)) {
+                root.position = core.target
                 root.velocity = 0
                 running = false
-                root.rested(state.target)
+                root.rested(core.target)
             } else {
                 root.position = s.x
                 root.velocity = s.v
