@@ -8,7 +8,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createEventLogger, safeErrorCode, type Outcome } from "../../service-events/events.ts";
 
@@ -171,10 +171,32 @@ export async function align(repo: string, options: Options = {}): Promise<Result
     // if this branch was ever at the tip, it moved away here: an amend, reword or local merge.
     if (run(["merge-base", "--is-ancestor", tip, head]).status === 0) return true;
     if (reflog(branch).includes(tip)) return true;
-    // otherwise the remote was rewritten, and the same patch there means the commit was published.
-    // `git cherry` leaves merges out, so a merge only counts as published through the reflog.
-    const matched = new Set(git(["cherry", tip, head]).split("\n").filter(line => line.startsWith("- ")).map(line => line.slice(2)));
-    return [...local].some(sha => !matched.has(sha));
+    // otherwise the remote was rewritten, and a commit there that makes the same change means this one was published.
+    // not `git cherry`: it ignores whitespace. merges and empty commits have no change to compare, so they never match.
+    const changesOf = (commits: string) => {
+      const changes = new Map<string, string>();
+      for (const { commit, before, after, path } of treeChanges([], commits))
+        changes.set(commit, `${changes.get(commit) ?? ""}${before} ${after} ${path}\0`);
+      return changes;
+    };
+    const published = new Set(changesOf(git(["rev-list", "--no-merges", tip, `^${head}`])).values());
+    const mine = changesOf([...local].join("\n") + "\n");
+    return [...local].some(sha => !mine.has(sha) || !published.has(mine.get(sha)!));
+  }
+
+  /** What each commit on stdin changed. Submodule pointers are included, as versions with mode 160000. */
+  function treeChanges(args: string[], commits: string): { commit: string; before: string; after: string; path: string }[] {
+    if (!commits.trim()) return [];
+    const tokens = git(["diff-tree", "--stdin", "-r", "--root", "-z", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", ...args], commits).split("\0");
+    const changes = [];
+    let commit = "";
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]!.trim();
+      if (!token.startsWith(":")) { commit = token || commit; continue; }
+      const [oldMode, mode, oldHash, hash] = token.slice(1).split(" ") as [string, string, string, string];
+      changes.push({ commit, before: version(oldMode, oldHash), after: version(mode, hash), path: tokens[++i]! });
+    }
+    return changes;
   }
 
   function reflog(ref: string): string[] {
@@ -195,17 +217,11 @@ export async function align(repo: string, options: Options = {}): Promise<Result
     const position = new Map(chain.map((sha, i) => [sha, i + 1]));
     // "<commit> <parent>" compares against the parent given here instead of the commit's own.
     const pairs = chain.map((sha, i) => `${sha} ${i ? chain[i - 1] : head}`).join("\n") + "\n";
-    let at = 0;
-    const tokens = git(["diff-tree", "--stdin", "-r", "-z", "--raw", "--no-abbrev", "--no-renames"], pairs).split("\0");
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i]!.trim();
-      if (!token.startsWith(":")) { if (token) at = position.get(token) ?? at; continue; }
-      const [oldMode, mode, oldHash, hash] = token.slice(1).split(" ") as [string, string, string, string];
-      const path = tokens[++i]!;
+    for (const { commit, before, after, path } of treeChanges([], pairs)) {
       // syncthing doesn't carry submodule pointers.
-      if (mode === "160000" || oldMode === "160000") continue;
-      const versions = history.get(path) ?? [{ at: 0, version: version(oldMode, oldHash) }];
-      versions.push({ at, version: version(mode, hash) });
+      if (before.startsWith("160000") || after.startsWith("160000")) continue;
+      const versions = history.get(path) ?? [{ at: 0, version: before }];
+      versions.push({ at: position.get(commit)!, version: after });
       history.set(path, versions);
     }
     const present = contents([...history.keys()]);
@@ -235,14 +251,10 @@ export async function align(repo: string, options: Options = {}): Promise<Result
   function versionsElsewhere(base: string, tip: string): Set<string> {
     const found = new Set<string>();
     const commits = git(["rev-list", "--ignore-missing", "--stdin"], [tip, ...reflog(upstream), ...(base ? [`^${base}`] : [])].join("\n") + "\n");
-    if (!commits.trim()) return found;
-    const tokens = git(["diff-tree", "--stdin", "-r", "-m", "--root", "-z", "--raw", "--no-abbrev", "--no-renames"], commits).split("\0");
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i]!.trim();
-      if (!token.startsWith(":")) continue;
-      const [oldMode, mode, oldHash, hash] = token.slice(1).split(" ") as [string, string, string, string];
-      const path = tokens[++i]!;
-      found.add(`${version(oldMode, oldHash)} ${path}`).add(`${version(mode, hash)} ${path}`);
+    for (const { before, after, path } of treeChanges(["-m"], commits)) {
+      // absent before means added since, or not yet on that branch. only absent after is a published deletion.
+      if (before !== ABSENT) found.add(`${before} ${path}`);
+      found.add(`${after} ${path}`);
     }
     return found;
   }
@@ -335,15 +347,6 @@ const advice: Record<string, string> = {
   git_operation_active: "finish or abort the merge, rebase or cherry-pick",
 };
 
-/** The checkout a path is in. Not asked of git, which obeys GIT_DIR and walks past a broken `.git`. */
-export function checkoutAt(path: string): string {
-  const start = realpathSync(path);
-  for (let directory = start; ; directory = dirname(directory)) {
-    if (lstatSync(join(directory, ".git"), { throwIfNoEntry: false })) return directory;
-    if (directory === dirname(directory)) throw new Error(`not in a git checkout: ${start}`);
-  }
-}
-
 function describe(repo: string, result: Result): string {
   const lines = [`${result.status.padEnd(8)} ${repo}  ${result.reason}${result.revision ? ` ${result.revision.slice(0, 9)}` : ""}`];
   const waiting = result.waitingFor ?? [];
@@ -357,8 +360,10 @@ async function main(args: string[]): Promise<number> {
   const unknown = args.find(arg => arg.startsWith("-") && !["--background", "--dry-run"].includes(arg));
   if (unknown) { console.error("usage: git-align [--dry-run] [--background] [REPO...]"); return 2; }
   const events = createEventLogger("git-align");
-  let repos = args.filter(arg => !arg.startsWith("-"))
-    .map(checkoutAt);
+  // roots only, resolved by the system: guessing which checkout a path belongs to can pick the wrong one.
+  let repos = args.filter(arg => !arg.startsWith("-")).map(path => realpathSync.native(path));
+  const outside = repos.find(path => !lstatSync(join(path, ".git"), { throwIfNoEntry: false }));
+  if (outside) { console.error(`not the root of a git checkout: ${outside}`); return 2; }
   if (!repos.length) {
     const event = events.begin("repo.discover");
     try { repos = await discover(syncthingApi()); } catch (error) {

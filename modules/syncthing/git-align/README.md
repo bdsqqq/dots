@@ -10,7 +10,8 @@ origin/main`, when it is safe. it moves the branch and index only. it never
 writes, deletes or restores a working file, and never commits or pushes.
 
 run `git-align` to do every synced repository now, `git-align --dry-run` to see
-what it would do, or `git-align PATH` for one repository.
+what it would do, or `git-align PATH` for the repository
+whose root is PATH.
 
 ## what it decides
 
@@ -31,8 +32,8 @@ command or merge is in progress, or HEAD has commits that were never published.
 
 **rewritten history.** commits count as published if `origin/main` ever pointed
 at them, which git's reflog for that ref remembers. failing that, a commit counts
-if the same patch is on `origin/main` now and this branch was never at its
-current tip. a merge has no patch, so without the reflog it blocks. a force-push
+if a commit on `origin/main` now makes exactly the same change and this branch was
+never at its current tip. a merge has no such change, so without the reflog it blocks. a force-push
 is then followed like any other change, and the old HEAD stays reachable at
 `refs/git-align/<commit>`.
 

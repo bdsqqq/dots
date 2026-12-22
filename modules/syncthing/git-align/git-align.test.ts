@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { align as alignWith, checkoutAt, discover } from "./git-align.ts";
+import { align as alignWith, discover } from "./git-align.ts";
 
 let ignores = "";
 const align = (repo: string, options = {}) => alignWith(repo, { ignores, ...options });
@@ -480,7 +480,7 @@ test("staging made while it runs survives, even when the branch ends up where it
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
   // a commit just before the second check, undone just before the branch would move.
-  const bin = join(f.root, "racing"), count = join(f.root, "count");
+  const bin = join(f.root, "racing"), once = join(f.root, "once");
   mkdirSync(bin);
   const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   writeFileSync(join(f.root, "private.txt"), "private\n");
@@ -488,8 +488,9 @@ test("staging made while it runs survives, even when the branch ends up where it
 g() { env -u GIT_INDEX_FILE '${real}' -C '${f.lap}' "$@"; }
 case " $* " in
   *" merge-base --is-ancestor "*) :;;
-  *" diff --cached "*) echo x >> '${count}'
-    if [ "$(wc -l < '${count}')" -eq 3 ]; then
+  *" diff --cached "*)
+    if [ -e '${f.lap}/.git/index.lock' ] && [ ! -e '${once}' ]; then
+      touch '${once}'
       blob=$(g hash-object -w '${join(f.root, "private.txt")}')
       cp '${f.lap}/.git/index' '${f.root}/i'
       GIT_INDEX_FILE='${f.root}/i' '${real}' -C '${f.lap}' update-index --cacheinfo 100644,$blob,b.txt
@@ -520,20 +521,51 @@ test("intent-to-add doesn't hide a staged deletion", async t => {
   assert.equal((await align(f.lap)).reason, "staged_changes");
 });
 
-test("a path means the nearest .git, whatever the environment says", t => {
+test("the command takes checkout roots only, as the system resolves them", async t => {
   const f = fleet(t);
-  mkdirSync(join(f.lap, "nested/.git"), { recursive: true });
-  mkdirSync(join(f.lap, "nested/child"));
-  mkdirSync(join(f.lap, "plain/child"), { recursive: true });
-  const saved = process.env.GIT_DIR;
-  process.env.GIT_DIR = join(f.desk, ".git");
-  try {
-    assert.equal(checkoutAt(join(f.lap, "plain/child")), f.lap);
-    assert.equal(checkoutAt(join(f.lap, "nested/child")), join(f.lap, "nested"));
-  } finally { if (saved === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved; }
-  const spaced = `${f.lap} `;
-  mkdirSync(join(spaced, ".git"), { recursive: true });
-  assert.equal(checkoutAt(spaced), spaced);
+  const before = f.head();
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  mkdirSync(join(f.lap, "sub"));
+  execFileSync("git", ["init", "-q", "--bare", join(f.lap, "bare")]);
+  mkdirSync(join(f.root, "other/deep"), { recursive: true });
+  symlinkSync(join(f.root, "other/deep"), join(f.lap, "link"));
+  // `link/..` is other/, though tidying the text of the path would make it the checkout.
+  for (const path of ["/sub", "/bare", "/link/.."]) {
+    const result = f.cli("", `${f.lap}${path}`);
+    assert.equal(result.status, 2, path);
+    assert.match(result.stderr, /not the root/);
+  }
+  assert.equal(f.head(), before);
+  assert.match(f.cli().stdout, /^aligned/);
+});
+
+test("a rewrite that differs only in whitespace doesn't publish a commit", async t => {
+  const f = fleet(t);
+  const local = f.commit(f.lap, { "flag.txt": "a b\n" });
+  f.commit(f.desk, { "flag.txt": "ab\n" });
+  f.push();
+  f.write(f.lap, { "flag.txt": "ab\n" });
+  assert.equal((await align(f.lap)).reason, "local_commits");
+  assert.equal(f.head(), local);
+});
+
+test("deleting a file isn't mistaken for a branch that never had it", async t => {
+  const f = fleet(t);
+  f.git(f.desk, "switch", "-q", "-c", "side");
+  f.commit(f.desk, { "h.txt": "h\n" });
+  f.git(f.desk, "switch", "-q", "main");
+  f.commit(f.desk, { "g.txt": "g1\n" });
+  f.push();
+  f.git(f.lap, "pull", "-q");
+  f.commit(f.desk, { "g.txt": "g2\n" });
+  f.git(f.desk, "merge", "-q", "--no-ff", "-m", "merge", "side");
+  f.push();
+  f.write(f.lap, { "h.txt": "h\n", "g.txt": "g2\n" });
+  unlinkSync(join(f.lap, "g.txt"));
+  assert.equal((await align(f.lap)).status, "aligned");
+  assert.equal(f.status(), "D g.txt");
 });
 
 test("a cut run is still recognized after a force-push drops its commit", async t => {
