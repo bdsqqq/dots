@@ -706,6 +706,7 @@ PanelWindow {
                         Controls.Switch {
                             id: soundSwitch
                             ink: soundCard.ink
+                            target: soundHeader.st === null ? "" : JSON.stringify([soundHeader.st.current, soundHeader.muted])
                             checked: soundHeader.bound && !soundHeader.muted
                             disabled: !soundHeader.bound || (soundHeader.pend !== null && soundHeader.pend.op === "setMuted")
                             holdEnabled: true
