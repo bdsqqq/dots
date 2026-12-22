@@ -1,6 +1,6 @@
 # the right edge strip under a real touchscreen (./test.nix). a touch is
 # `slot:x,y@ms` waypoints in the panel's native 0..1 frame (./touchd.py). the
-# shell logs one `edge {…}` line per gesture and per toggle from lisgd.
+# shell logs one `edge {…}` line per gesture and per open from lisgd.
 import json
 import time
 
@@ -77,8 +77,8 @@ machine.wait_until_succeeds("test -p /run/touch", timeout=20)
 time.sleep(5)
 start_lisgd("normal")
 
-STRIP_OPEN = [("strip", "open"), ("fallback", "duplicate")]
-STRIP_CLOSED = [("strip", "closed"), ("fallback", "duplicate")]
+STRIP_OPEN = [("strip", "open"), ("fallback", "already")]
+STRIP_CLOSED = [("strip", "closed"), ("fallback", "ignored")]
 
 expect("a pull across the screen", touch(f"0:{EDGE},0.5@50 0:0.8,0.5@400 0:0.7,0.52@200 0:up@50"), STRIP_OPEN)
 assert is_open()
@@ -88,6 +88,21 @@ expect("reversed", touch(f"0:{EDGE},0.5@50 0:0.72,0.5@300 0:0.95,0.5@250 0:up@10
 assert not is_open()
 expect("a flick", touch(f"0:{EDGE},0.5@50 0:0.88,0.5@70 0:up@5"), STRIP_OPEN)
 close()
+assert not is_open()
+expect("a pull lisgd calls too short, then a swipe beside the strip 630ms later", touch(
+    f"0:{EDGE},0.5@50 0:0.98,0.5@80 0:up@120 0:0.985,0.5@380 0:0.7,0.5@240 0:up@10"
+), [("strip", "closed"), ("fallback", "open")])
+assert is_open()
+expect("a swipe left on the open center", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "already")])
+assert is_open()
+expect("the manual toggle right after a gesture", touch("0:0.985,0.5@50 0:0.8,0.5@200 0:up@10"), [("fallback", "already")])
+ipc("notifications", "toggleCenter")
+time.sleep(1.2)
+assert not is_open()
+expect("a second finger mid-pull", touch(
+    f"0:{EDGE},0.4@50 0:0.8,0.4@300 1:{EDGE},0.7@20 0:0.7,0.4@100 0:up@10 1:up@50"
+), [("strip", "cancelled")])
+assert not is_open()
 expect("landed beside the strip", touch("0:0.985,0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
 assert is_open()
 close()
@@ -104,12 +119,39 @@ expect("a pull that turns down", touch(f"0:{EDGE},0.1@50 0:0.98,0.1@30 0:0.95,0.
 expect("workspace", workspace(), 1)
 assert not is_open()
 
+# three fingers: lisgd moves the column.
+open_window()
+column = lambda: next(w["layout"]["pos_in_scrolling_layout"][0] for w in json.loads(user("niri msg --json windows")) if w["is_focused"])
+expect("column", column(), 2)
+down = " ".join(f"{i}:{EDGE},{0.3 + i * 0.2:.1f}@10" for i in range(3))
+move = " ".join(f"{i}:0.7,{0.3 + i * 0.2:.1f}@150" for i in range(3))
+expect("three fingers", touch(f"{down} {move} 0:up@10 1:up@5 2:up@5"), [])
+expect("column", column(), 1)
+assert not is_open()
+
 user("niri msg action fullscreen-window")
 time.sleep(1.5)
 assert "quickshell-edge" not in layers(), "no strip over a fullscreen window"
 expect("over fullscreen", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
 close()
+
+# a shell started over it: WAYLAND_DEBUG names every layer surface it makes.
+def surfaces(namespace: str) -> int:
+    return int(machine.succeed(f"journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service --since @{started} | grep 'get_layer_surface' | grep -c '\"{namespace}\"' || true"))
+
+
+user("systemctl --user set-environment WAYLAND_DEBUG=1")
+started = int(machine.succeed("sleep 1; date +%s"))
+user("systemctl --user restart quickshell")
+time.sleep(10)
+expect("the strip over a fullscreen window, ever", surfaces("quickshell-edge"), 0)
+assert surfaces("quickshell-bar") + surfaces("quickshell-corners") + surfaces("quickshell-overlay-host") > 0, "the log does name surfaces"
 user("niri msg action fullscreen-window")
+time.sleep(1.5)
+expect("the strip once it is windowed", surfaces("quickshell-edge"), 1)
+user("systemctl --user unset-environment WAYLAND_DEBUG")
+user("systemctl --user restart quickshell")
+time.sleep(8)
 time.sleep(1.5)
 assert "quickshell-edge" in layers()
 
@@ -119,7 +161,7 @@ ipc("launcher", "close")
 time.sleep(1)
 seen = len(lines())
 machine.succeed(f"echo '0:{EDGE},0.5@50 0:0.8,0.5@250 0:0.75,0.5@900 0:up@10' > /run/touch; sleep .45; as-user qs ipc call launcher open; sleep 2.5")
-expect("the launcher takes it mid-pull", [(e["by"], e["to"]) for e in lines()[seen:]], [("strip", "taken"), ("fallback", "duplicate")])
+expect("the launcher takes it mid-pull", [(e["by"], e["to"]) for e in lines()[seen:]], [("strip", "taken"), ("fallback", "ignored")])
 assert "quickshell-launcher" in layers() and not is_open()
 ipc("launcher", "close")
 time.sleep(1.5)
