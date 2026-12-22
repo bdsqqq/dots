@@ -314,32 +314,17 @@ PanelWindow {
             fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
         }
 
-        // counts stage.swipe's fingers, one PointHandler each: the drag and
-        // tap handlers see one point, and after a second touch qt hands them
-        // the finger that is left as if it were new, with a press position of
-        // 0. on top, as a card or the list may accept a touch before it
-        // reaches what is under them; it only watches, so they still get it.
-        // remade on each showing, so none outlives its touch.
-        Item {
-            id: fingers
+        // counts stage.swipe's fingers.
+        Primitives.Fingers {
             anchors.fill: parent
             z: 1
-            Instantiator {
-                model: 10
-                active: center.mapped
-                onActiveChanged: stage.swipe = Logic.noSwipe
-                delegate: PointHandler {
-                    parent: fingers
-                    onActiveChanged: {
-                        if (!active) {
-                            stage.swipe = Logic.swipeUp(stage.swipe)
-                            return
-                        }
-                        stage.swipe = Logic.swipeDown(stage.swipe, point.scenePosition.x, Date.now())
-                        // a second finger off the column leaves the drag its grab.
-                        if (stage.swipe.phase === "cancelled" && motion.held) motion.to(1, Design.Theme.t.fluidRelease)
-                    }
-                }
+            showing: center.mapped
+            onReset: stage.swipe = Logic.noSwipe
+            onLifted: stage.swipe = Logic.swipeUp(stage.swipe)
+            onLanded: (x) => {
+                stage.swipe = Logic.swipeDown(stage.swipe, x, Date.now())
+                // a second finger off the column leaves the drag its grab.
+                if (stage.swipe.phase === "cancelled" && motion.held) motion.to(1, Design.Theme.t.fluidRelease)
             }
         }
 

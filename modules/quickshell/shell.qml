@@ -496,6 +496,7 @@ ShellRoot {
             screen: modelData
             isOpen: root.launcherOpen && root.popupOn(modelData)
             requestedQuery: root.launcherQuery
+            registry: verticals
             onCloseRequested: {
                 root.request("launcher", false)
                 root.launcherQuery = ""

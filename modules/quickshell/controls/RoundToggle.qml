@@ -8,6 +8,8 @@
 // @prop checked - on
 // @prop pending - a toggle is in flight: no taps, pulsing glyph
 // @prop symbol - glyph while on; offSymbol while off (defaults to symbol)
+// @prop target - what a tap acts on, as text: if it changes during a press,
+//   the release does nothing. optional.
 // @prop label - accessible name; not drawn (the status row says it)
 // @prop ink - the tile's Frame.ink
 // @signal toggled(next)
@@ -17,6 +19,7 @@
 // @signal held()
 
 import QtQuick
+import QtQuick.Window
 import "../design" as Design
 import "../primitives" as Primitives
 import "../symbols" as Symbols
@@ -44,6 +47,10 @@ Item {
     // the press's origin, and whether its hold fired (then no click).
     property real pressX: 0
     property real pressY: 0
+    property string target: ""
+    property string pressTarget: ""
+    // nothing pulses in a window that is closed.
+    readonly property bool shown: Window.window !== null && Window.window.visible
     property bool holdFired: false
     // runs only during a press: nothing ticks at rest.
     Timer {
@@ -63,6 +70,9 @@ Item {
     Accessible.name: label
     Accessible.checkable: true
     Accessible.checked: checked
+    // wired, or qt writes `checked` over its binding.
+    Accessible.onToggleAction: if (!pending) toggled(!checked)
+    Accessible.onPressAction: if (!pending) toggled(!checked)
 
     Primitives.Press { id: press; pressed: root.pressed; w: disc.width; h: disc.height }
 
@@ -79,7 +89,7 @@ Item {
         border.color: root.ink.line
 
         Behavior on color { ColorAnimation { duration: Design.Theme.t.durationMed } }
-        Behavior on opacity { NumberAnimation { duration: Design.Theme.t.durationMed } }
+        Behavior on opacity { enabled: root.shown; NumberAnimation { duration: Design.Theme.t.durationMed } }
 
         Symbols.Symbol {
             id: glyph
@@ -91,12 +101,15 @@ Item {
             color: root.ink.fg
 
             SequentialAnimation on opacity {
-                running: root.pending
+                id: pulse
+                running: root.pending && root.shown
                 loops: Animation.Infinite
-                alwaysRunToEnd: true
+                // a stopped pulse eases back from wherever it was.
+                onRunningChanged: if (running) calm.stop(); else if (root.shown) calm.start(); else glyph.opacity = 1
                 NumberAnimation { to: 0.35; duration: 420; easing.type: Easing.InOutQuad }
                 NumberAnimation { to: 1; duration: 420; easing.type: Easing.InOutQuad }
             }
+            NumberAnimation { id: calm; target: glyph; property: "opacity"; to: 1; duration: Design.Theme.t.durationMed }
         }
     }
 
@@ -110,6 +123,7 @@ Item {
         onPressed: function(mouse) {
             root.pressed = true
             root.holdFired = false
+            root.pressTarget = root.target
             root.pressX = mouse.x
             root.pressY = mouse.y
             if (root.holdEnabled) holdTimer.restart()
@@ -119,6 +133,6 @@ Item {
         }
         onReleased: { holdTimer.stop(); root.pressed = false }
         onCanceled: { holdTimer.stop(); root.pressed = false }
-        onClicked: if (!root.holdFired) root.toggled(!root.checked)
+        onClicked: if (!root.holdFired && root.target === root.pressTarget) root.toggled(!root.checked)
     }
 }

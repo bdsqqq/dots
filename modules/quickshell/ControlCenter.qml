@@ -1,15 +1,17 @@
 // ControlCenter.qml
-// the control center: a right-aligned grid of five clear glass tiles over a
+// the control center: a right-aligned grid of clear glass tiles over a
 // snapshot of the output taken as the window maps (primitives/GlassBackdrop.qml).
-// four 88px columns, 12px gaps, 16px padding (420); a 2×2 connectivity tile
-// (wi-fi and bluetooth radios, status), two 2×1 pills (output, battery), then
-// 4×1 display and sound slider cards. narrow screens get two columns, every
-// tile spanning both (controlcenter/grid.ts). see docs/MATERIAL.md,
-// "control center · 1280×800 landscape".
+// four 88px columns, 12px gaps, 16px padding (420). controlcenter/layout.json
+// says what sits where (controlcenter/grid.ts layoutPanel packs it): a 2×2
+// connectivity tile (wi-fi and bluetooth radios, status), two 2×1 pills
+// (output, battery) and 4×1 display and sound slider cards have their own qml
+// here; any other slot draws through controlcenter/Slot.qml, and one whose
+// vertical isn't built isn't drawn. narrow screens get two columns. see
+// docs/MATERIAL.md, "control center · 1280×800 landscape".
 //
 // the tiles stay separate lenses: merge 0 is a plain minimum, so each 12px gap
 // stays open (shadow, no face or rim; primitives/glass.ts), and no slab joins
-// them. one painter draws all five outlines behind the scrolling grid; the
+// them. one painter per five outlines draws behind the scrolling grid; the
 // window takes taps only over the tiles. tiles rest at their span and never
 // grow: a disclosure (connectivity's list, the output and battery pills)
 // opens one expansion above the grid (controlcenter/ExpansionLayer.qml,
@@ -27,6 +29,7 @@ import "controlcenter" as Controlcenter
 import "controlcenter/GridLogic.js" as Grid
 import "design" as Design
 import "primitives" as Primitives
+import "primitives/FrameLogic.js" as Logic
 import "symbols" as Symbols
 
 PanelWindow {
@@ -63,12 +66,14 @@ PanelWindow {
     property int consumedSeq: 0
     function consumeDetail() {
         const r = detailRequest
-        if (!isOpen || r.seq <= consumedSeq) return
+        // nor before layout.json's first read says where tiles are.
+        if (!isOpen || layoutFile.revision === 0 || r.seq <= consumedSeq) return
         consumedSeq = r.seq
         if (ownsDetail(r)) openDetail(r.id)
         else closeExpansion()
     }
     onDetailRequestChanged: consumeDetail()
+    onPanelGridChanged: consumeDetail()
     readonly property var wifi: registry.stateOf("wifi")
     readonly property bool wifiOn: wifi !== null && wifi.enabled
     readonly property var wifiPending: registry.pendingFor("wifi")
@@ -193,9 +198,10 @@ PanelWindow {
     // scanner) under this key while it exists.
     readonly property string holdKey: "controlcenter-" + (screen ? screen.name : "")
 
-    // the one open expansion, by slot: "" | "connectivity" | "output" |
-    // "battery" | "display" | "sound". a tap outside the card, Esc or the
-    // panel closing clears it; back pops `route`.
+    // the one open expansion, by tile (grid.ts PanelTile.key): "" |
+    // "connectivity" | "output" | "battery" | "display" | "sound" |
+    // "slot:<layout key>" | "unplaced" (a detail no tile shows). a tap
+    // outside the card, Esc or the panel closing clears it; back pops `route`.
     property string expanded: ""
     // where the card is headed, a stack: ["group"], ["group", "wifi"],
     // ["sound"]… and what it shows now (`route`). they differ while another
@@ -212,19 +218,10 @@ PanelWindow {
     onLiftedChanged: if (lifted === "") route = []; else syncRoute()
     // which slot lifts for a vertical's detail.
     function slotFor(id) {
-        switch (id) {
-            case "wifi": case "bluetooth": return "connectivity"
-            case "sound": return expanded === "sound" ? "sound" : "output"
-            case "battery": return "battery"
-            // the brightness tile is the only entry: it lifts the displays list.
-            case "display": case "displays": return "display"
-            default: return ""
-        }
+        return Grid.detailTile(panelGrid, id, expanded)
     }
     function openDetail(id, slot) {
-        const key = slot || slotFor(id)
-        if (key === "") return
-        navigate(key, [id])
+        navigate(slot || slotFor(id) || Grid.unplacedKey, [id])
     }
     function openGroup() { navigate("connectivity", ["group"]) }
     function navigate(key, next) {
@@ -245,7 +242,10 @@ PanelWindow {
         else if (key === "connectivity") openGroup()
         else if (key === "output") openDetail("sound", "output")
         else if (key === "display") openDetail("displays", "display")
-        else openDetail(key, key)
+        else {
+            const tile = Grid.tileOfKey(panelGrid, key)
+            if (tile) openDetail(tile.id, key)
+        }
     }
     function push(view) {
         if (expanded === "") return
@@ -262,33 +262,10 @@ PanelWindow {
     // a detail opened alone collapses. Esc/back do this; a tap outside
     // dismisses the whole expansion.
 
-
-    // the long-press gate (CONTROLS.md "hold any vertical"): a TapHandler on
-    // the presentation that only watches (DragThreshold takes a passive
-    // grab, so the switch / track / disc inside still gets the press).
-    // 450ms stationary opens the detail and consumes the release: the grid
-    // goes disabled for a moment, which cancels the press below (Switch and
-    // Slider cancel without a write, MouseArea clicks never fire). movement
-    // past the drag threshold cancels the hold: sliders and flicks win.
-    // controls that grab the press themselves (RoundToggle discs, Switch,
-    // Slider tracks) run their own hold (`holdEnabled`, `held()`): it cancels
-    // their preview, swallows the release and calls `holdOpen` here.
-    // `vertical: "group"` is the cluster chrome: holding it expands the group.
-    property bool holdConsumed: false
-    function holdOpen(vertical, slot) {
-        holdConsumed = true
-        if (vertical === "group") openGroup()
-        else openDetail(vertical, slot)
-        Qt.callLater(() => { controlCenter.holdConsumed = false })
-    }
-    component Hold: TapHandler {
-        id: hold
-        required property string vertical
-        property string slot: ""
-        gesturePolicy: TapHandler.DragThreshold
-        longPressThreshold: 0.45
-        onLongPressed: controlCenter.holdOpen(hold.vertical, hold.slot)
-    }
+    // holding (CONTROLS.md "hold any vertical"): 450ms stationary opens the
+    // detail and the release does nothing. every control times its own hold
+    // (`holdEnabled`, `held()`; controls/HoldArea.qml says why); `gridArea`
+    // under them all takes the rest.
     readonly property alias expansionLayer: expansion
     // the key whose card is out (open or collapsing), drawn from its slot
     // until it has collapsed back in. another disclosure waits for that
@@ -303,15 +280,47 @@ PanelWindow {
     readonly property int tileInset: Design.Theme.t.space4
     // every tile rests at its span: expansion lifts out of the grid instead of
     // growing a tile, so nothing here depends on what's open.
-    readonly property var grid: Grid.layoutGrid({
+    readonly property var panelGrid: Grid.layoutPanel({
         width: width,
         top: panelTopGap,
-        connectivity: 0,
-        output: 0,
-        battery: 0,
-        display: 0,
-        sound: 0
+        // nothing until the first read: its stand-in would flash.
+        slots: layoutFile.revision > 0 ? layoutFile.layout.slots : [],
+        built: registry.ids
     })
+    // the rects of the tiles with their own qml; an unplaced one is hidden.
+    readonly property var grid: ({
+        connectivity: ownRect("connectivity"),
+        output: ownRect("output"),
+        battery: ownRect("battery"),
+        display: ownRect("display"),
+        sound: ownRect("sound"),
+        height: panelGrid.height
+    })
+    function ownRect(key) {
+        const tile = panelGrid.own[key]
+        return tile ? tile.rect : { x: 0, y: 0, width: 0, height: 0 }
+    }
+    Controlcenter.LayoutFile {
+        id: layoutFile
+        // an edit waits for the card to collapse, the flick to end and every
+        // finger to lift: a swap rebinds the tile a drag is on. closed, there
+        // is nothing to wait for.
+        holding: controlCenter.isOpen && (expansion.active || flickable.moving || controlCenter.touch.fingers > 0)
+    }
+    // the fingers on the panel (fluid.ts Swipe), wherever they are.
+    property var touch: Logic.noSwipe
+
+    // providers read (a status stream, a sensor) only while something here
+    // shows them: held by id, whichever tiles they're on.
+    readonly property var shownIds: Grid.shownVerticals(panelGrid, isOpen, shownView)
+    property var heldIds: []
+    onShownIdsChanged: holdShown(shownIds)
+    function holdShown(ids) {
+        const key = "card:" + holdKey
+        for (const id of heldIds) if (ids.indexOf(id) < 0) registry.hold(id, key, false)
+        for (const id of ids) if (heldIds.indexOf(id) < 0) registry.hold(id, key, true)
+        heldIds = ids
+    }
 
     anchors {
         top: true
@@ -365,28 +374,34 @@ PanelWindow {
         outputOrigin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.screen.height - controlCenter.height)
     }
 
-    // the five tiles: each one's rect in the grid and the frame whose
-    // resolved radii it wears.
-    readonly property var tiles: [
-        { key: "connectivity", rect: grid.connectivity, frame: connectivityCard },
-        { key: "output", rect: grid.output, frame: outputCard },
-        { key: "battery", rect: grid.battery, frame: battery.frame },
-        { key: "display", rect: grid.display, frame: brightness.frame },
-        { key: "sound", rect: grid.sound, frame: soundCard }
-    ]
+    // the resolved radii a tile's outline wears.
+    function metricsOf(tile) {
+        switch (tile.key) {
+            case "connectivity": return connectivityCard.metrics
+            case "output": return outputCard.metrics
+            case "battery": return battery.frame.metrics
+            case "display": return brightness.frame.metrics
+            case "sound": return soundCard.metrics
+        }
+        const r = Math.min(tile.radius, tile.rect.width / 2, tile.rect.height / 2)
+        return { topLeft: r, topRight: r, bottomRight: r, bottomLeft: r, padding: 0, border: 0 }
+    }
     // the grid's span in the viewport: scrolling and expansion move it (and
     // the glass with it) over the frozen snapshot; the pixels stay put.
-    readonly property real glassTop: grid.connectivity.y - flickable.contentY
-    readonly property real glassBottom: glassTop + grid.height - Grid.padding - grid.connectivity.y
-    // relative to glassTop and the window's left edge. a lifted slot's glass
-    // is the expansion card's while it's out: the hole stays.
-    readonly property var glassShapes: tiles.filter(tile => !(expansion.active && tile.key === lifted)).map(tile => ({
-        x: tile.rect.x,
-        y: tile.rect.y - grid.connectivity.y,
-        width: tile.rect.width,
-        height: tile.rect.height,
-        metrics: tile.frame.metrics
-    }))
+    readonly property real glassTop: panelTopGap - flickable.contentY
+    readonly property real glassBottom: glassTop + grid.height - Grid.padding - panelTopGap
+    // one painter's outlines, relative to its strip's top and the window's
+    // left edge. a lifted slot's glass is the expansion card's while it's
+    // out: the hole stays.
+    function glassShapes(draw) {
+        return panelGrid.tiles.filter(tile => draw.keys.includes(tile.key) && !(expansion.active && tile.key === lifted)).map(tile => ({
+            x: tile.rect.x,
+            y: tile.rect.y - draw.y,
+            width: tile.rect.width,
+            height: tile.rect.height,
+            metrics: metricsOf(tile)
+        }))
+    }
 
     // the content inside a tile: side insets, then the tile's own rows.
     component Tile: Primitives.Frame {
@@ -409,19 +424,26 @@ PanelWindow {
         // hidden, not invisible, while the snapshot is taken.
         opacity: snapshot.revealed ? 1 : 0
 
-        // one painter for the five outlines, sized to their union plus spill;
-        // the window's edge clips whatever has scrolled past it.
-        Primitives.LiquidGlass {
-            x: -spec.spill
-            y: controlCenter.glassTop - spec.spill
-            width: parent.width + spec.spill * 2
-            height: controlCenter.glassBottom - controlCenter.glassTop + spec.spill * 2
-            spec: Design.Theme.t.liquidGlass
-            // five separate clear tiles: never join them (docs/MATERIAL.md).
-            // merge stays at its default, 0.
-            tint: "clear"
-            backdrop: snapshot.texture
-            shapes: controlCenter.glassShapes
+        // one painter per five outlines (grid.ts batchShapes), sized to the
+        // strip they span plus spill; the window's edge clips whatever has
+        // scrolled past it.
+        Repeater {
+            model: controlCenter.panelGrid.draws.length
+            Primitives.LiquidGlass {
+                required property int index
+                readonly property var draw: controlCenter.panelGrid.draws[index] ?? { y: 0, height: 0, keys: [] }
+                x: -spec.spill
+                y: draw.y - flickable.contentY - spec.spill
+                width: stack.width + spec.spill * 2
+                height: draw.height + spec.spill * 2
+                visible: shapes.length > 0
+                spec: Design.Theme.t.liquidGlass
+                // separate clear tiles: never join them (docs/MATERIAL.md).
+                // merge stays at its default, 0.
+                tint: "clear"
+                backdrop: snapshot.texture
+                shapes: controlCenter.glassShapes(draw)
+            }
         }
 
         // the tiles' extent within the viewport: the input region. the gaps
@@ -442,13 +464,26 @@ PanelWindow {
             contentHeight: controlCenter.grid.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            // the grid holds still under a card, collapsing too.
-            interactive: !expansion.active
-            enabled: !controlCenter.holdConsumed
+            // the grid holds still under a card, collapsing too; closing ends
+            // a flick or drag, which would never report its own end.
+            interactive: controlCenter.isOpen && !expansion.active
+
+            // under every tile: a hold on what no control takes.
+            Controls.HoldArea {
+                id: gridArea
+                cursorShape: Qt.ArrowCursor
+                width: flickable.contentWidth
+                height: flickable.contentHeight
+                onHeld: {
+                    const tile = Grid.tileAt(controlCenter.panelGrid, pressX, pressY)
+                    if (tile) controlCenter.request(tile.key)
+                }
+            }
 
             // ── connectivity · 2×2: two round radios, then status + disclosure
             Tile {
                 id: connectivityCard
+                visible: controlCenter.panelGrid.own.connectivity !== null
                 rect: controlCenter.grid.connectivity
                 radius: 32
 
@@ -469,6 +504,12 @@ PanelWindow {
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            // beside the disc: still this radio's hold.
+                            Controls.HoldArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.ArrowCursor
+                                onHeld: controlCenter.openDetail("wifi", "connectivity")
+                            }
                             Controls.RoundToggle {
                                 anchors.centerIn: parent
                                 ink: connectivityCard.ink
@@ -476,17 +517,23 @@ PanelWindow {
                                 symbol: "wifi"
                                 offSymbol: "wifi.slash"
                                 checked: controlCenter.wifiOn
+                                target: String(checked)
                                 pending: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.wifiInvoke("power", "setEnabled", next) }
                                 holdEnabled: true
-                                onHeld: controlCenter.holdOpen("wifi", "")
+                                onHeld: controlCenter.openDetail("wifi", "connectivity")
                             }
-                            Hold { vertical: "wifi" }
                         }
 
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            // beside the disc: still this radio's hold.
+                            Controls.HoldArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.ArrowCursor
+                                onHeld: controlCenter.openDetail("bluetooth", "connectivity")
+                            }
                             Controls.RoundToggle {
                                 anchors.centerIn: parent
                                 ink: connectivityCard.ink
@@ -496,12 +543,12 @@ PanelWindow {
                                 readonly property var face: controlCenter.registry.face("bluetooth")
                                 readonly property var pend: controlCenter.registry.pendingFor("bluetooth")
                                 checked: face !== null && face.on === true
+                                target: String(checked)
                                 pending: pend !== null && pend.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.registry.invoke("bluetooth", "setEnabled", next) }
                                 holdEnabled: true
-                                onHeld: controlCenter.holdOpen("bluetooth", "")
+                                onHeld: controlCenter.openDetail("bluetooth", "connectivity")
                             }
-                            Hold { vertical: "bluetooth" }
                         }
                     }
 
@@ -523,22 +570,17 @@ PanelWindow {
                         // the cluster discloses all members, even with radios off.
                         expanded: controlCenter.expanded === "connectivity"
                         onToggled: function(next) { if (next) controlCenter.openGroup(); else controlCenter.closeExpansion() }
+                        // group chrome: a hold expands the group too.
+                        holdEnabled: true
+                        onHeld: controlCenter.openGroup()
                     }
-                }
-                // the cluster's status strip is group chrome: hold expands the group.
-                // (group chrome: the strip's own hold, inside its bounds.)
-                Item {
-                    x: connectivityContent.x + connectivityDetail.x
-                    y: connectivityContent.y + connectivityDetail.y
-                    width: connectivityDetail.width
-                    height: connectivityDetail.height
-                    Hold { vertical: "group" }
                 }
             }
 
             // ── output · 2×1 pill: current sink; opens the sink list over the grid
             Tile {
                 id: outputCard
+                visible: controlCenter.panelGrid.own.output !== null
                 rect: controlCenter.grid.output
                 radius: 44
 
@@ -567,14 +609,16 @@ PanelWindow {
                         }
                         expanded: controlCenter.expanded === "output"
                         onToggled: function(next) { if (next) controlCenter.openDetail("sound", "output"); else controlCenter.closeExpansion() }
+                        holdEnabled: true
+                        onHeld: controlCenter.openDetail("sound", "output")
                     }
                 }
-                Hold { vertical: "sound"; slot: "output" }
             }
 
             // ── battery · 2×1 pill: % and power mode; opens the modes over the grid
             BatteryModule {
                 id: battery
+                visible: controlCenter.panelGrid.own.battery !== null
                 x: controlCenter.grid.battery.x
                 y: controlCenter.grid.battery.y
                 width: controlCenter.grid.battery.width
@@ -585,15 +629,14 @@ PanelWindow {
                 driver: controlCenter.realDrivers
                 supplied: controlCenter.registry.stateOf("battery")
                 onToggled: function(next) { if (next) controlCenter.openDetail("battery", "battery"); else controlCenter.closeExpansion() }
-                Hold { vertical: "battery" }
-                // the registry reads one screen's module: a card shown here
-                // keeps that one's reads live (verticals/BatteryProvider.qml).
-                onShownChanged: if (controlCenter.realDrivers) controlCenter.registry.hold("battery", "card:" + controlCenter.holdKey, shown)
+                holdEnabled: true
+                onHeld: controlCenter.openDetail("battery", "battery")
             }
 
             // ── display · 4×1 slider card
             BrightnessModule {
                 id: brightness
+                visible: controlCenter.panelGrid.own.display !== null
                 x: controlCenter.grid.display.x
                 y: controlCenter.grid.display.y
                 width: controlCenter.grid.display.width
@@ -605,19 +648,28 @@ PanelWindow {
                 driver: controlCenter.registry.supplied === null
                 holdEnabled: true
                 // tap or hold: the displays list (every display's brightness, then its page).
-                onHeld: controlCenter.holdOpen("displays", "display")
+                onHeld: controlCenter.openDetail("displays", "display")
                 onDisclosed: controlCenter.openDetail("displays", "display")
-                Hold { vertical: "displays"; slot: "display" }
             }
 
             // ── sound · 4×1 slider card: % and on/off switch in a 44px
             // header, a 44px track below.
             Tile {
                 id: soundCard
+                visible: controlCenter.panelGrid.own.sound !== null
                 rect: controlCenter.grid.sound
                 // a rounded card like display's, not a pill (refs/12).
                 radius: 28
-                Hold { vertical: "sound"; slot: "sound" }
+
+                // the header's non-switch area: a short tap opens the detail.
+                // under the header's children, so the switch keeps its taps.
+                Controls.HoldArea {
+                    x: controlCenter.tileInset
+                    width: parent.width - controlCenter.tileInset * 2
+                    height: 44
+                    onClicked: controlCenter.openDetail("sound", "sound")
+                    onHeld: controlCenter.openDetail("sound", "sound")
+                }
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -654,10 +706,11 @@ PanelWindow {
                         Controls.Switch {
                             id: soundSwitch
                             ink: soundCard.ink
+                            target: soundHeader.st === null ? "" : JSON.stringify([soundHeader.st.current, soundHeader.muted])
                             checked: soundHeader.bound && !soundHeader.muted
                             disabled: !soundHeader.bound || (soundHeader.pend !== null && soundHeader.pend.op === "setMuted")
                             holdEnabled: true
-                            onHeld: controlCenter.holdOpen("sound", "sound")
+                            onHeld: controlCenter.openDetail("sound", "sound")
                             onToggled: function(next) { controlCenter.gridInvoke("sound", "setMuted", !next) }
                         }
 
@@ -683,23 +736,14 @@ PanelWindow {
                         Layout.preferredHeight: 44
                         value: soundHeader.level
                         enabled: soundHeader.bound
+                        target: soundHeader.st !== null ? soundHeader.st.current ?? "" : ""
                         holdEnabled: true
-                        onHeld: controlCenter.holdOpen("sound", "sound")
+                        onHeld: controlCenter.openDetail("sound", "sound")
                         onChangeEnd: function(val) {
                             const c = controlCenter.registry.rangeCall("sound", "volume", val)
                             if (c) controlCenter.setVolume(c)
                         }
                     }
-                }
-                // the header's non-switch area: a short tap opens the detail.
-                // under the header's children, so the switch keeps its taps.
-                MouseArea {
-                    z: -1
-                    x: controlCenter.tileInset
-                    width: parent.width - controlCenter.tileInset * 2
-                    height: 44
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: controlCenter.openDetail("sound", "sound")
                 }
                 // the header's disclosure span for the expansion's catcher:
                 // title and percent, up to the switch (never the switch).
@@ -710,8 +754,43 @@ PanelWindow {
                     height: 44
                 }
             }
+
+            // ── every other slot layout.json places.
+            Repeater {
+                id: slotTiles
+                model: controlCenter.panelGrid.slots.length
+                Controlcenter.Slot {
+                    required property int index
+                    readonly property var tile: controlCenter.panelGrid.slots[index] ?? { key: "", id: "", family: "disc", radius: 0, rect: { x: 0, y: 0, width: 0, height: 0 } }
+                    x: tile.rect.x
+                    y: tile.rect.y
+                    width: tile.rect.width
+                    height: tile.rect.height
+                    radius: tile.radius
+                    backdrop: snapshot.texture
+                    registry: controlCenter.registry
+                    vertical: tile.id
+                    family: tile.family
+                    live: controlCenter.isOpen
+                    fault: live ? controlCenter.gridText(tile.id) : ""
+                    onCalled: function(action) { controlCenter.gridInvoke(tile.id, action.op, action.input) }
+                    onRanged: function(fraction) {
+                        const c = controlCenter.registry.slotRangeCall(tile.id, fraction)
+                        if (c) controlCenter.gridInvoke(tile.id, c.op, c.input)
+                    }
+                    onOpened: controlCenter.openDetail(tile.id, tile.key)
+                    onHeld: controlCenter.openDetail(tile.id, tile.key)
+                }
+            }
         }
 
+        Primitives.Fingers {
+            anchors.fill: parent
+            showing: controlCenter.isOpen
+            onReset: controlCenter.touch = Logic.noSwipe
+            onLanded: (x) => { controlCenter.touch = Logic.swipeDown(controlCenter.touch, x, Date.now()) }
+            onLifted: controlCenter.touch = Logic.swipeUp(controlCenter.touch)
+        }
     }
 
     // ── the one expansion: lifts out of its slot, over the grid.
@@ -758,7 +837,7 @@ PanelWindow {
             { key: "display", item: brightness.header },
             { key: "sound", item: soundDisclosure },
             { key: "sound", item: soundChevron }
-        ]
+        ].concat(controlCenter.slotDisclosures(slotTiles.count))
         onRequested: function(key) { controlCenter.request(key) }
         onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
     }
@@ -773,14 +852,28 @@ PanelWindow {
             case "battery": return { rect: grid.battery, item: battery, radius: 44 }
             case "display": return { rect: grid.display, item: brightness, radius: 28 }
             case "sound": return { rect: grid.sound, item: soundCard, radius: 28 }
-            default: return null
         }
+        // in the viewport's top right, wherever the grid is scrolled.
+        if (key === Grid.unplacedKey) return { rect: Grid.unplacedRect(width, panelTopGap + flickable.contentY), item: null, radius: 6 }
+        for (let i = 0; i < slotTiles.count; i++) {
+            const item = slotTiles.itemAt(i)
+            if (item && item.tile.key === key) return { rect: item.tile.rect, item: item, radius: item.tile.radius }
+        }
+        return null
+    }
+    function slotDisclosures(count) {
+        const out = []
+        for (let i = 0; i < count; i++) {
+            const item = slotTiles.itemAt(i)
+            if (item) out.push({ key: item.tile.key, item: item.disclosure })
+        }
+        return out
     }
 
     // ── expansion contents (ExpansionLayer's `content`): the group card or
     // the route's detail card, laid out once at the card's open width. back
     // pops the route; popping the last collapses into the slot.
-    readonly property var groupMembers: ["wifi", "bluetooth"]
+    readonly property var groupMembers: panelGrid.own.connectivity ? panelGrid.own.connectivity.ids : []
     Component {
         id: expansionContent
         Item {
@@ -849,6 +942,7 @@ PanelWindow {
                     Layout.leftMargin: -Design.Theme.t.space2
                     Accessible.role: Accessible.Button
                     Accessible.name: "back"
+                    Accessible.onPressAction: controlCenter.goBack()
                     Rectangle {
                         anchors.centerIn: parent
                         width: 36; height: 36; radius: 18
@@ -889,12 +983,13 @@ PanelWindow {
                         id: cell
                         required property string modelData
                         readonly property var face: controlCenter.registry.face(modelData)
-                        readonly property var pend: controlCenter.registry.pendingFor(modelData)
+                        readonly property var view: controlCenter.registry.slot(modelData)
                         readonly property var avail: controlCenter.registry.avail[modelData] ?? { status: "loading" }
                         Layout.fillWidth: true
                         Layout.preferredHeight: 156
                         Accessible.role: Accessible.Button
                         Accessible.name: controlCenter.registry.titleOf(modelData)
+                        Accessible.onPressAction: controlCenter.push(modelData)
 
                         Rectangle {
                             anchors.fill: parent
@@ -915,12 +1010,16 @@ PanelWindow {
                             width: 56; height: 56
                             ink: expansion.ink
                             label: controlCenter.registry.titleOf(cell.modelData)
-                            symbol: cell.modelData
-                            offSymbol: cell.modelData + ".slash"
-                            checked: cell.face !== null && cell.face.on === true
-                            pending: cell.pend !== null && cell.pend.op === "setEnabled"
-                            enabled: cell.face !== null
-                            onToggled: function(next) { controlCenter.registry.invoke(cell.modelData, "setEnabled", next) }
+                            symbol: cell.view.symbol
+                            checked: cell.view.toggle !== null && cell.view.toggle.on
+                            pending: cell.view.toggle !== null && cell.view.toggle.busy
+                            enabled: cell.view.ready
+                            target: JSON.stringify(cell.view.toggle)
+                            onToggled: {
+                                const t = cell.view.toggle
+                                if (t === null || t.asks) controlCenter.push(cell.modelData)
+                                else controlCenter.registry.invoke(cell.modelData, t.action.op, t.action.input)
+                            }
                             // the disc grabs its own press: hold drills in, no toggle.
                             holdEnabled: true
                             onHeld: controlCenter.push(cell.modelData)
@@ -982,6 +1081,6 @@ PanelWindow {
         if (bluetoothLoader.item) registry.detach("bluetooth", bluetoothLoader.item)
         registry.detach("display", brightness)
         registry.detach("battery", battery)
-        registry.hold("battery", "card:" + holdKey, false)
+        holdShown([])
     }
 }

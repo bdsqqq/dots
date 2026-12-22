@@ -360,6 +360,7 @@ ColumnLayout {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 44
                                 value: parent.r.max > parent.r.min ? (parent.r.percent - parent.r.min) / (parent.r.max - parent.r.min) : 0
+                                target: parent.r.target
                                 onChangeEnd: function(v) { root.ranged(rowLoader.modelData.key, v) }
                             }
                             Primitives.T {

@@ -28,7 +28,7 @@ Item {
     property bool driver: true
     property var registry: null
     readonly property var vertical: registry ? registry.stateOf("display") : null
-    // a hold on the track (Slider.holdEnabled) and a tap on the header:
+    // a hold on the track (Slider.holdEnabled) or the header, and a tap on it:
     // ControlCenter opens the display detail for both.
     signal held()
     signal disclosed()
@@ -198,6 +198,7 @@ Item {
                 minimumValue: brightnessModule.external ? 0 : brightnessModule.minimumBrightnessPercent / 100
                 value: brightnessModule.shownLevel
                 enabled: brightnessModule.external ? brightnessModule.externalLevel : !brightnessModule.registry || brightnessModule.vertical !== null
+                target: brightnessModule.external ? brightnessModule.tile.output : ""
                 onChangeEnd: function (val) {
                     if (brightnessModule.external) {
                         const r = brightnessModule.registry.invoke("displays", "setBrightness", { output: brightnessModule.tile.output, percent: Math.round(val * 100) });
@@ -220,14 +221,15 @@ Item {
             }
         }
         // the header row (no switch on this card) is the short-tap disclosure.
-        MouseArea {
+        Controls.HoldArea {
             x: content.x
             y: content.y + header.y
             width: content.width
             height: header.height
             enabled: brightnessModule.registry !== null
-            cursorShape: Qt.PointingHandCursor
             onClicked: brightnessModule.disclosed()
+            holdEnabled: brightnessModule.holdEnabled
+            onHeld: brightnessModule.held()
         }
     }
 }
