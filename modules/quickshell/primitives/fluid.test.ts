@@ -160,6 +160,7 @@ test("a second finger cancels until every finger is up (S8, S9)", () => {
   assert.equal(swipeDown(swipeDrag(s, 320, 1, 10), 0, 30).phase, "cancelled", "mid-drag too");
   assert.equal(swipeUp(swipeDrag(s, 320, 1, 10)).phase, "dragging", "a release reported after the up still commits");
   assert.equal(swipeUp(noSwipe).fingers, 0);
+  assert.equal(swipeDrag(swipeUp(s), 320, 1, 10).phase, "pressed", "a move delivered after the touch ended starts no drag");
   assert.equal(swipeDrag(swipeCancel(s), 320, 1, 10).phase, "cancelled");
 });
 

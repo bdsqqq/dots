@@ -1729,14 +1729,15 @@ function swipeCancel(s) {
 
 /**
  * recognised as a drag with the finger at `x` and the surface at `from`; only
- * a pressed swipe can be. the recogniser's `threshold` px were spent telling a
+ * a pressed swipe with its finger still down can be: qt may deliver a move it
+ * held back after the touch was cancelled, and no release would follow. the recogniser's `threshold` px were spent telling a
  * drag from a tap, so they are absorbed: the surface starts from where it is
  * and stays 1:1, that far behind the finger (803,
  * https://developer.apple.com/videos/play/wwdc2018/803/?time=3136). only the
  * threshold: what a fast first update moved past it shows at once.
  */
 function swipeDrag(s, x, from, threshold) {
-  if (s.phase !== "pressed") return s;
+  if (s.phase !== "pressed" || s.fingers !== 1) return s;
   const dx = x - s.x;
   return { phase: "dragging", fingers: s.fingers, x: s.x, t: s.t, from, slop: Math.sign(dx) * Math.min(Math.abs(dx), threshold) };
 }

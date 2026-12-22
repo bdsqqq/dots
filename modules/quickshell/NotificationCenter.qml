@@ -365,6 +365,7 @@ PanelWindow {
                     if (active) {
                         if (stage.swipe.phase !== "pressed") return
                         stage.swipe = Logic.swipeDrag(stage.swipe, centroid.scenePosition.x, motion.position, dragThreshold)
+                        if (stage.swipe.phase !== "dragging") return
                         motion.grab(stage.swipe.t)
                         follow()
                     } else {
