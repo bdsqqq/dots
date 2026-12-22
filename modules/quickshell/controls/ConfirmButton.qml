@@ -1,0 +1,42 @@
+// ConfirmButton.qml
+// a 36px pill for inline confirmations (Sections.qml): Cancel on the well,
+// the destructive one in system red.
+//
+// @prop ink - the card's glass ink
+// @prop label - button text
+// @prop destructive - system red with white text
+// @signal picked - tapped
+
+import QtQuick
+import QtQuick.Layouts
+import "../design" as Design
+import "../primitives" as Primitives
+
+Rectangle {
+    id: cb
+    property var ink: Design.Theme.t.glassInk
+    property string label: ""
+    property bool destructive: false
+    signal picked()
+    Layout.fillWidth: true
+    Layout.preferredHeight: 36
+    radius: 18
+    color: destructive ? (cbArea.pressed ? "#D70015" : "#FF453A") : cbArea.pressed ? cb.ink.pressed : cb.ink.well
+    border.width: destructive ? 0 : 1
+    border.color: cb.ink.line
+    Accessible.role: Accessible.Button
+    Accessible.name: label
+    Primitives.T {
+        anchors.centerIn: parent
+        ink: cb.ink
+        text: cb.label
+        size: "body"
+        color: cb.destructive ? "#FFFFFF" : cb.ink.fg
+    }
+    MouseArea {
+        id: cbArea
+        anchors.fill: parent
+        cursorShape: Qt.PointingHandCursor
+        onClicked: cb.picked()
+    }
+}

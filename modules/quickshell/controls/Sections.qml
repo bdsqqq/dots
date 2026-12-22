@@ -47,35 +47,6 @@ ColumnLayout {
         verticalAlignment: Text.AlignVCenter
     }
 
-    // a 36px pill: Cancel on the well, the destructive one in system red.
-    component ConfirmButton: Rectangle {
-        id: cb
-        property string label: ""
-        property bool destructive: false
-        signal picked()
-        Layout.fillWidth: true
-        Layout.preferredHeight: 36
-        radius: 18
-        color: destructive ? (cbArea.pressed ? "#D70015" : "#FF453A") : cbArea.pressed ? root.ink.pressed : root.ink.well
-        border.width: destructive ? 0 : 1
-        border.color: root.ink.line
-        Accessible.role: Accessible.Button
-        Accessible.name: label
-        Primitives.T {
-            anchors.centerIn: parent
-            ink: root.ink
-            text: cb.label
-            size: "body"
-            color: cb.destructive ? "#FFFFFF" : root.ink.fg
-        }
-        MouseArea {
-            id: cbArea
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: cb.picked()
-        }
-    }
-
     Line {
         visible: root.status === "loading"
         text: "loading…"
@@ -231,10 +202,12 @@ ColumnLayout {
                                     Layout.topMargin: 6
                                     spacing: Design.Theme.t.space2
                                     ConfirmButton {
+                                        ink: root.ink
                                         label: "Cancel"
                                         onPicked: root.asking = ""
                                     }
                                     ConfirmButton {
+                                        ink: root.ink
                                         label: rowLoader.modelData.confirm ? rowLoader.modelData.confirm.action : ""
                                         destructive: true
                                         onPicked: {
