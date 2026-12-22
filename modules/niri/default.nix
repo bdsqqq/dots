@@ -15,6 +15,10 @@
         cargoDeps = pkgs.rustPlatform.importCargoLock {
           lockFile = "${src}/Cargo.lock";
           allowBuiltinFetchGit = true;
+          # upstream dropped this commit from main, and builtin fetchGit only finds
+          # commits reachable from a ref. fetchgit can still get it by sha. niri uses
+          # the crates.io release since 533214c03; drop this when the pin passes it.
+          outputHashes."libdisplay-info-0.3.0" = "sha256-aP/ZTATArRJDxAf8vXTVBh+UFQTVungUYXk5ifr70rI=";
         };
         env = old.env // { NIRI_BUILD_COMMIT = src.shortRev; };
         # `niri --version` prints "26.04 (<rev>)", not the nix version.
