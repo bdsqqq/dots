@@ -33,7 +33,7 @@ def lines() -> list[dict]:
 
 
 def touched() -> int:
-    return int(machine.succeed("cat /run/touch.done 2>/dev/null | wc -l"))
+    return int(machine.succeed("touch /run/touch.done; wc -l < /run/touch.done"))
 
 
 def touch(path: str) -> list[tuple[str, str]]:
