@@ -379,8 +379,11 @@ def s11():
 
 @scenario(12, "off asks first in the UI; ipc (already explicit) turns off straight, and the keep prompt still follows")
 def s12():
+    # extend, so the panel is still on when we turn it off: the seeded rule
+    # (replace) would already have turned it off, making the off a no-op.
+    set_rules(connect="extend")
     plug(E1, True)
-    keep_rule({E1})
+    until(lambda: enabled() == {B, E1}, 15, "both on (extend)")
     time.sleep(1)
     # the confirm is a view step (Sections.qml / the swap tile); ipc and the
     # launcher's confirm entry reach the same checked op afterwards.
@@ -388,6 +391,7 @@ def s12():
     assert "accepted" in r, r
     until(lambda: enabled() == {E1}, 10, "panel off")
     until(lambda: B in enabled(), 25, "panel back after the unkept prompt")
+    restore_rules()
     return "off, then the 15 s keep prompt reverted it"
 
 
