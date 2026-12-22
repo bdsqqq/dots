@@ -162,7 +162,11 @@ export async function align(repo: string, options: Options = {}): Promise<Result
     } catch (error) {
       going = false;
       throw error;
-    } finally { child.stdin.end(going ? "commit\n" : "abort\n"); }
+    } finally {
+      child.stdin.end(going ? "commit\n" : "abort\n");
+      // also when throwing: git holds the branch's lock until it exits.
+      await exit;
+    }
     const code = await exit;
     if (going && code !== 0) throw new Error("git update-ref failed after the index was installed; the next run retries");
     return going;
@@ -292,11 +296,11 @@ export async function align(repo: string, options: Options = {}): Promise<Result
         continue;
       }
       const mode = stat.mode & 0o100 ? "100755" : "100644";
-      if (stat.isSymbolicLink()) found.set(path, version("120000", git(["hash-object", "--stdin"], readlinkSync(absolute)).trim()));
+      if (stat.isSymbolicLink()) found.set(path, version("120000", git(["hash-object", "--stdin"], readlinkSync(absolute, { encoding: "buffer" })).trim()));
       // a directory where a file was published: the file isn't here.
       else if (!stat.isFile()) found.set(path, ABSENT);
-      // --stdin-paths takes one path per line, and unquotes one that starts with a quote.
-      else if (path.includes("\n") || path.startsWith('"')) found.set(path, version(mode, git(["hash-object", "--", path]).trim()));
+      // --stdin-paths takes one path per line, drops a carriage return at its end, and unquotes one that starts with a quote.
+      else if (path.includes("\n") || path.endsWith("\r") || path.startsWith('"')) found.set(path, version(mode, git(["hash-object", "--", path]).trim()));
       else files.push({ path, mode });
     }
     if (files.length) {

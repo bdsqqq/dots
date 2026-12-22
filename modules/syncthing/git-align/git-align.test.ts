@@ -464,7 +464,7 @@ test("a version withdrawn by a force-push counts as undelivered, not as an edit"
 
 test("reads names that git would unquote or take for a pathspec", async t => {
   const f = fleet(t);
-  const names = ['"a.txt"', ":odd", ":(top)x"];
+  const names = ['"a.txt"', ":odd", ":(top)x", "return\r"];
   f.commit(f.desk, Object.fromEntries(names.map(name => [name, "1\n"])));
   f.push();
   f.git(f.lap, "pull", "-q");
@@ -650,4 +650,20 @@ test("names that aren't valid UTF-8 stop it, instead of comparing equal", async 
   await assert.rejects(align(f.lap), /UTF-8/);
   assert.equal(f.head(), local);
   assert.ok(!existsSync(join(f.lap, ".git/index.lock")));
+});
+
+test("compares link targets byte for byte", async t => {
+  const f = fleet(t);
+  const link = (repo: string, byte: number) => {
+    rmSync(join(repo, "link"), { force: true });
+    symlinkSync(Buffer.from([0x78, byte]), join(repo, "link"));
+  };
+  link(f.desk, 0xff);
+  f.commit(f.desk, {});
+  f.push();
+  f.git(f.lap, "pull", "-q");
+  link(f.desk, 0xfe);
+  f.commit(f.desk, {});
+  f.push();
+  assert.deepEqual((await align(f.lap)).waitingFor, ["link"]);
 });
