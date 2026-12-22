@@ -39,8 +39,19 @@ Scope {
         sound: soundLoader.item,
         display: displayProvider,
         battery: batteryProvider,
-        displays: displaysProvider
+        displays: displaysProvider,
+        media: mediaLoader.item,
+        mic: micLoader.item,
+        dnd: dndLoader.item,
+        rotate: rotateLoader.item,
+        night: nightLoader.item,
+        awake: awakeLoader.item,
+        record: recordLoader.item,
+        tailscale: tailscaleLoader.item,
+        syncthing: syncthingLoader.item
     })
+    // the verticals that exist: a slot naming any other isn't drawn.
+    readonly property var ids: Logic.verticalIds()
     property var avail: ({})
     property var book: Logic.emptyBook
     // the only writer of `book` after start: releases settled requests' watchers.
@@ -76,6 +87,21 @@ Scope {
         active: registry.supplied === null
         SoundProvider {}
     }
+
+    // docs/CONTROLS-2.md's verticals: a stub's provider is never created, a
+    // built one only without supplied providers.
+    function creates(id: string): bool {
+        return supplied === null && Logic.verticalOf(id) !== undefined
+    }
+    LazyLoader { id: mediaLoader; active: registry.creates("media"); MediaProvider { registry: registry } }
+    LazyLoader { id: micLoader; active: registry.creates("mic"); MicProvider { registry: registry } }
+    LazyLoader { id: dndLoader; active: registry.creates("dnd"); DndProvider { registry: registry } }
+    LazyLoader { id: rotateLoader; active: registry.creates("rotate"); RotateProvider { registry: registry } }
+    LazyLoader { id: nightLoader; active: registry.creates("night"); NightProvider { registry: registry } }
+    LazyLoader { id: awakeLoader; active: registry.creates("awake"); AwakeProvider { registry: registry } }
+    LazyLoader { id: recordLoader; active: registry.creates("record"); RecordProvider { registry: registry } }
+    LazyLoader { id: tailscaleLoader; active: registry.creates("tailscale"); TailscaleProvider { registry: registry } }
+    LazyLoader { id: syncthingLoader; active: registry.creates("syncthing"); SyncthingProvider { registry: registry } }
 
     // control centers' module instances, per id, in attach order: the first
     // one is read; detaching it promotes the next.
@@ -239,6 +265,14 @@ Scope {
     }
     function face(id: string): var {
         return Logic.faceOf(id, avail[id])
+    }
+    // a tile's view model (controlcenter/Slot.qml), null for an unknown id;
+    // and its slider let go at `fraction` of the range, as a call.
+    function slot(id: string): var {
+        return Logic.slotOf(book, id, avail[id])
+    }
+    function slotRangeCall(id: string, fraction: real): var {
+        return Logic.slotRangeCall(id, avail[id], fraction)
     }
     // ---- displays: the tile and the revert prompt (verticals/displays.ts).
     readonly property var displaysPrompt: providers.displays ? (providers.displays.revert ?? null) : null

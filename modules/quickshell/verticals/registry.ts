@@ -3,23 +3,45 @@
  * Registry.qml calls with plain data. every caller (views, ipc, launcher)
  * goes through `invoke` here, so they share one parser and one set of checks.
  */
-import { adoptWith, type Row, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book } from "./vertical.ts";
+import { adoptWith, type Row, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book, type Request } from "./vertical.ts";
 import { driverLine, holdMs, needsCredentials, prune, radioGraceMs, rescanHoldMs, wifi, wifiMessage } from "./wifi.ts";
 import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
 import { display } from "./display.ts";
 import { battery, modeSymbol } from "./battery.ts";
 import { adoptDisplays, builtinOf, ctlInit, ctlReadback, ctlStep, displays, gameWindows, listRows, outputLabel, revertLeft, swapConfirm, tileOf, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
+import { media } from "./media.ts";
+import { mic } from "./mic.ts";
+import { dnd } from "./dnd.ts";
+import { rotate } from "./rotate.ts";
+import { night } from "./night.ts";
+import { awake } from "./awake.ts";
+import { record } from "./record.ts";
+import { tailscale } from "./tailscale.ts";
+import { syncthing } from "./syncthing.ts";
 
-export const verticals = { wifi, bluetooth, sound, display, battery, displays } satisfies Record<string, AnyVertical>;
-export type VerticalId = keyof typeof verticals;
+/** every definition, stubs included. */
+const definitions = {
+  wifi, bluetooth, sound, display, battery, displays,
+  media, mic, dnd, rotate, night, awake, record, tailscale, syncthing,
+} satisfies Record<string, AnyVertical>;
+export type VerticalId = keyof typeof definitions;
+export const allVerticals: readonly AnyVertical[] = Object.values(definitions);
+
+/** the ones that exist: a stub is unknown to every caller, not present and broken. */
+export function builtOnly(list: readonly AnyVertical[]): Record<string, AnyVertical> {
+  const out: Record<string, AnyVertical> = {};
+  for (const v of list) if (v.built !== false) out[v.id] = v;
+  return out;
+}
+export const verticals: { readonly [id: string]: AnyVertical } = builtOnly(allVerticals);
 
 export function verticalIds(): string[] {
   return Object.keys(verticals);
 }
 
 export function verticalOf(id: unknown): AnyVertical | undefined {
-  return typeof id === "string" && Object.prototype.hasOwnProperty.call(verticals, id) ? (verticals as Record<string, AnyVertical>)[id] : undefined;
+  return typeof id === "string" && Object.prototype.hasOwnProperty.call(verticals, id) ? verticals[id] : undefined;
 }
 
 export function adoptIn(id: string, raw: unknown, generation: number): Availability<unknown> {
@@ -93,6 +115,8 @@ export const soundConfirmTries = confirmTries;
 
 /** what a view says about a refused or failed request of any vertical. */
 export function failText(id: string, op: string, reason: string, s: unknown): string {
+  const own = verticalOf(id)?.explain?.(op, reason, s ?? undefined);
+  if (own !== undefined) return own;
   if (id === "wifi") return wifiMessage(op, reason, !(typeof s === "object" && s !== null && (s as { hardware?: boolean }).hardware === false));
   if (id === "displays" && reason === "denied") return "last display on";
   if (reason === "busy") return "busy";
@@ -239,9 +263,10 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
     sections.push({ title: sec.title, rows, fold, summary: fold ? (picked ? picked.label : "") : "" });
   }
   // the toggle lives in the header: drop the section that only repeats it.
+  // one that asks first stays a row, which can ask (vertical.ts `confirm`).
   let toggle: Detail["toggle"] = null;
-  if (v.toggle) {
-    const t = v.toggle(s);
+  const t = v.toggle ? v.toggle(s) : null;
+  if (t && !t.confirm) {
     const c = t.change(!t.on) as { op: unknown; input: unknown };
     const action = { op: String(c.op), input: c.input };
     toggle = { on: t.on, busy: pending !== undefined && pending.op === action.op, action };
@@ -282,8 +307,62 @@ export function faceOf(id: string, avail: Availability<unknown> | undefined): un
   return { symbol: typeof f.symbol === "string" ? f.symbol : "", value: f.value ?? -1, summary: f.summary, on: t ? t.on : null };
 }
 
+export type SlotAction = { key: string; label: string; symbol: string; enabled: boolean; busy: boolean; action: { op: string; input: unknown } };
+/** what a tile (controlcenter/Slot.qml, the group's cells) draws and sends, as plain data. */
+export type SlotModel = {
+  title: string;
+  /** the state in words; the reason while unavailable, "…" while loading. */
+  summary: string;
+  symbol: string;
+  value: number;
+  ready: boolean;
+  /** null: no toggle (or no state yet); a tap opens the detail. */
+  toggle: { on: boolean; busy: boolean; asks: boolean; action: { op: string; input: unknown } } | null;
+  range: { percent: number; min: number; max: number } | null;
+  actions: SlotAction[];
+};
+
+const plainCall = (c: { op: unknown; input: unknown }): { op: string; input: unknown } => ({ op: String(c.op), input: c.input });
+
+export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefined, pending: Request | undefined): SlotModel {
+  const model: SlotModel = { title: v.title, summary: "…", symbol: v.symbol ?? "", value: -1, ready: false, toggle: null, range: null, actions: [] };
+  if (!avail || avail.status === "loading") return model;
+  if (avail.status === "unavailable") return Object.assign(model, { summary: avail.reason });
+  const s = avail.state;
+  const f = v.face(s);
+  const t = v.toggle ? v.toggle(s) : null;
+  const change = t ? plainCall(t.change(!t.on)) : null;
+  const r = v.range ? v.range(s) : null;
+  return {
+    title: f.title ?? v.title,
+    summary: f.summary,
+    symbol: typeof f.symbol === "string" ? f.symbol : model.symbol,
+    value: f.value ?? -1,
+    ready: true,
+    toggle: t && change ? { on: t.on, busy: pending !== undefined && pending.op === change.op, asks: t.confirm !== undefined, action: change } : null,
+    range: r ? { percent: r.percent, min: r.min, max: r.max } : null,
+    actions: (v.actions ? v.actions(s) : []).slice(0, 3).map((a) => {
+      const action = plainCall(a.action);
+      return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: pending !== undefined && sameCall(action, pending.op, pending.input), action };
+    }),
+  };
+}
+
+export function slotOf(book: Book, id: string, avail: Availability<unknown> | undefined): SlotModel | null {
+  const v = verticalOf(id);
+  return v ? slotModel(v, avail, pendingOf(book, id)) : null;
+}
+
+/** a tile's slider let go at `fraction` (0..1): the vertical's own range, as a call. */
+export function slotRangeCall(id: string, avail: Availability<unknown> | undefined, fraction: number): { op: string; input: unknown } | null {
+  const v = verticalOf(id);
+  if (!v || !v.range || !avail || avail.status !== "ready") return null;
+  const r = v.range(avail.state);
+  return plainCall(r.change(r.min + (r.max - r.min) * Math.max(0, Math.min(1, fraction))));
+}
+
 /** a detail card's single-choice ops: they return to the previous level once applied. */
-export const singleChoiceOps = ["selectOutput", "setMode", "connect"] as const;
+export const singleChoiceOps = ["selectOutput", "selectInput", "setMode", "connect"] as const;
 export type DetailRunState = { submitted: string; seen: string };
 export type DetailRunOutcome = DetailRunState & { note: { op: string; input: unknown; reason: string } | null };
 

@@ -13,8 +13,14 @@
  * packs the result.
  */
 
-/** the vertical ids a slot may name. D2's registry replaces this list. */
-export const verticalIds = ["network", "bluetooth", "wifi", "tailscale", "syncthing", "sound", "battery", "display", "displays"] as const;
+/**
+ * the vertical ids a slot may name, built or not: a slot naming one the
+ * registry doesn't have yet is valid and simply isn't drawn (visibleSlots).
+ */
+export const verticalIds = [
+  "network", "bluetooth", "wifi", "tailscale", "syncthing", "sound", "battery", "display", "displays",
+  "media", "mic", "dnd", "rotate", "night", "awake", "record",
+] as const;
 export type VerticalId = (typeof verticalIds)[number];
 
 /** width × height in grid cells. */
@@ -41,6 +47,13 @@ export const supports: { readonly [V in VerticalId]: readonly Family[] } = {
   battery: ["disc", "pill", "member", "card"],
   display: ["disc", "pill", "member", "card"],
   displays: ["disc", "pill", "member", "card"],
+  media: ["disc", "pill", "member", "card"],
+  mic: ["disc", "pill", "member", "card"],
+  dnd: ["disc", "pill", "member", "card"],
+  rotate: ["disc", "pill", "member", "card"],
+  night: ["disc", "pill", "member", "card"],
+  awake: ["disc", "pill", "member", "card"],
+  record: ["disc", "pill", "member", "card"],
 };
 
 export type SingleSlot = { readonly key: string; readonly size: "1x1" | "2x1" | "4x1"; readonly id: VerticalId };
@@ -197,6 +210,24 @@ export function readLayout(text: string, lastGood: Layout | null): LayoutRead {
   const result = parseLayoutText(text);
   if (result.ok) return { layout: result.layout, error: "", source: "file" };
   return { layout: lastGood ?? fallbackLayout, error: result.errors.join("\n"), source: lastGood ? "last-good" : "fallback" };
+}
+
+/**
+ * the slots worth packing: `built` is the registry's ids. a slot whose
+ * vertical isn't there is dropped before packing, so it leaves no hole; a
+ * group keeps the members that are, and goes with its last one.
+ */
+export function visibleSlots(slots: readonly Slot[], built: readonly string[]): Slot[] {
+  const out: Slot[] = [];
+  for (const slot of slots) {
+    if (slot.size !== "2x2") {
+      if (built.includes(slot.id)) out.push(slot);
+      continue;
+    }
+    const ids = slot.ids.filter((id) => built.includes(id));
+    if (ids.length > 0) out.push({ key: slot.key, size: slot.size, group: slot.group, ids });
+  }
+  return out;
 }
 
 /** a slot's target, for keeping expansion across a reload: its id, or its group's ids. */

@@ -19,8 +19,14 @@
  * packs the result.
  */
 
-/** the vertical ids a slot may name. D2's registry replaces this list. */
-const verticalIds = ["network", "bluetooth", "wifi", "tailscale", "syncthing", "sound", "battery", "display", "displays"];
+/**
+ * the vertical ids a slot may name, built or not: a slot naming one the
+ * registry doesn't have yet is valid and simply isn't drawn (visibleSlots).
+ */
+const verticalIds = [
+  "network", "bluetooth", "wifi", "tailscale", "syncthing", "sound", "battery", "display", "displays",
+  "media", "mic", "dnd", "rotate", "night", "awake", "record",
+];
 
 /** width × height in grid cells. */
 const slotSizes = ["1x1", "2x1", "2x2", "4x1"];
@@ -44,6 +50,13 @@ const supports = {
   battery: ["disc", "pill", "member", "card"],
   display: ["disc", "pill", "member", "card"],
   displays: ["disc", "pill", "member", "card"],
+  media: ["disc", "pill", "member", "card"],
+  mic: ["disc", "pill", "member", "card"],
+  dnd: ["disc", "pill", "member", "card"],
+  rotate: ["disc", "pill", "member", "card"],
+  night: ["disc", "pill", "member", "card"],
+  awake: ["disc", "pill", "member", "card"],
+  record: ["disc", "pill", "member", "card"],
 };
 
 /** used when the file has never parsed: one Wi-Fi disc. */
@@ -187,6 +200,24 @@ function readLayout(text, lastGood) {
   return { layout: lastGood ?? fallbackLayout, error: result.errors.join("\n"), source: lastGood ? "last-good" : "fallback" };
 }
 
+/**
+ * the slots worth packing: `built` is the registry's ids. a slot whose
+ * vertical isn't there is dropped before packing, so it leaves no hole; a
+ * group keeps the members that are, and goes with its last one.
+ */
+function visibleSlots(slots, built) {
+  const out = [];
+  for (const slot of slots) {
+    if (slot.size !== "2x2") {
+      if (built.includes(slot.id)) out.push(slot);
+      continue;
+    }
+    const ids = slot.ids.filter((id) => built.includes(id));
+    if (ids.length > 0) out.push({ key: slot.key, size: slot.size, group: slot.group, ids });
+  }
+  return out;
+}
+
 /** a slot's target, for keeping expansion across a reload: its id, or its group's ids. */
 function slotTarget(slot) {
   return slot.size === "2x2" ? slot.ids.join(",") : slot.id;
@@ -203,19 +234,14 @@ function keepExpansion(previous, next, expanded) {
 // --- grid.ts
 
 /**
- * the control center's grid: where its five tiles sit, from the panel's width
- * and each tile's content height. see ../docs/MATERIAL.md, "control center ·
- * 1280×800 landscape".
+ * the control center's grid: layout.json's slots packed into rects
+ * (../docs/CONTROLS.md, "place it"; ../docs/MATERIAL.md, "control center ·
+ * 1280×800 landscape").
  *
  * four 88px columns, 12px gaps, 16px outer padding: 420 wide, right-aligned
- * by the window. top left a 2×2 connectivity tile; top right two 2×1 pills
- * (output, battery) stacked; below, 4×1 display and sound slider cards. a
- * screen narrower than 420 gets two columns of whatever width fits, and every
- * tile spans both (all five are at least two columns wide).
- *
- * a tile is at least its span in rows; inline detail (an open accordion)
- * grows it downward, and whatever sits below moves down with it. the gaps
- * stay open: no slab joins the tiles.
+ * by the window. a narrower screen gets two flexible columns, then one. the
+ * gaps stay open: no slab joins the tiles. nothing here depends on what's
+ * open: an expansion lifts over the grid (expandRect), it never reflows it.
  */
 
 const column = 88;
@@ -225,16 +251,9 @@ const padding = 16;
 /** four columns and their gaps, plus the padding on both sides: 420. */
 const fullWidth = column * 4 + gap * 3 + padding * 2;
 
-/** content heights; 0 (or anything under the span) rests at the span. */
-
 /** the panel's width on a screen: 420, or all of a narrower one. */
 function panelWidth(screenWidth) {
   return Math.max(0, Math.min(screenWidth, fullWidth));
-}
-
-/** four columns when the full grid fits, otherwise two. */
-function columnsFor(width) {
-  return width >= fullWidth ? 4 : 2;
 }
 
 /** a tile spanning `rows` rows: rows × row + the gaps between them. */
@@ -246,44 +265,7 @@ function rect(x, y, width, height) {
   return { x, y, width, height };
 }
 
-function layoutGrid(input) {
-  const columns = columnsFor(input.width);
-  const inner = Math.max(0, input.width - padding * 2);
-  const conn = Math.max(spanHeight(2), input.connectivity);
-  const out = Math.max(spanHeight(1), input.output);
-  const batt = Math.max(spanHeight(1), input.battery);
-  const disp = Math.max(spanHeight(1), input.display);
-  const sound = Math.max(spanHeight(1), input.sound);
-
-  if (columns === 4) {
-    const half = column * 2 + gap;
-    const right = padding + half + gap;
-    const connectivity = rect(padding, input.top, half, conn);
-    const output = rect(right, input.top, half, out);
-    const battery = rect(right, output.y + out + gap, half, batt);
-    const below = Math.max(connectivity.y + conn, battery.y + batt) + gap;
-    const display = rect(padding, below, inner, disp);
-    const soundRect = rect(padding, below + disp + gap, inner, sound);
-    return { columns, connectivity, output, battery, display, sound: soundRect, height: soundRect.y + sound + padding };
-  }
-
-  // two columns: every tile is at least two wide, so each takes a full row.
-  let y = input.top;
-  const stack = (height) => {
-    const r = rect(padding, y, inner, height);
-    y += height + gap;
-    return r;
-  };
-  const connectivity = stack(conn);
-  const output = stack(out);
-  const battery = stack(batt);
-  const display = stack(disp);
-  const soundRect = stack(sound);
-  return { columns, connectivity, output, battery, display, sound: soundRect, height: soundRect.y + sound + padding };
-}
-
-// --- slots: the layout.json packer (../docs/CONTROLS.md, "place it").
-// layoutGrid above keeps drawing the current ControlCenter.qml until cutover.
+// --- slots: the layout.json packer.
 
 /** below this a two-column grid's columns would fall under 88: one column. */
 const singleColumnWidth = column * 2 + gap + padding * 2;
@@ -387,6 +369,79 @@ function batchShapes(grid, limit = shapesPerDraw) {
   }
   if (current.length > 0) draws.push(current);
   return draws;
+}
+
+// --- the panel: what ControlCenter.qml draws.
+
+/** the tiles with their own qml; every other slot draws through Slot.qml. */
+
+/** one LiquidGlass pass: at most five tiles and the strip they span. */
+
+/** the outline's radius at rest: discs and pills are round, cards 28, the group 32. */
+const familyRadius = { disc: 44, pill: 44, card: 28, member: 32 };
+
+/**
+ * the slot's own tile, by placement, size and target together: "output" made
+ * a disc, or pointed at another vertical, is an ordinary slot.
+ */
+function ownTileOf(slot) {
+  if (slot.size === "2x2") return slot.key === "links" ? "connectivity" : null;
+  const target = slot.key + " " + slot.size + " " + slot.id;
+  if (target === "output 2x1 sound") return "output";
+  if (target === "power 2x1 battery") return "battery";
+  if (target === "screen 4x1 display") return "display";
+  if (target === "volume 4x1 sound") return "sound";
+  return null;
+}
+
+/**
+ * every tile the panel shows. slots without a built vertical are dropped
+ * before packing. so is a 2x2 other than "links": only that one has a drawing.
+ */
+function layoutPanel(input) {
+  const slots = visibleSlots(input.slots, input.built).filter((s) => s.size !== "2x2" || ownTileOf(s) !== null);
+  const packed = packSlots({ width: input.width, top: input.top, slots: slots.map((s) => ({ key: s.key, size: s.size })) });
+  const own = { connectivity: null, output: null, battery: null, display: null, sound: null };
+  const generic = [];
+  const tiles = [];
+  const keyOf = Object.create(null);
+  slots.forEach((slot, i) => {
+    const name = ownTileOf(slot);
+    const family = familyOf[slot.size];
+    const ids = slot.size === "2x2" ? slot.ids : name === "display" ? ["display", "displays"] : [slot.id];
+    const tile = {
+      key: name ?? "slot:" + slot.key,
+      id: slot.size === "2x2" ? "" : slot.id,
+      ids,
+      family,
+      rect: packed.placements[i] .shape,
+      radius: familyRadius[family],
+    };
+    if (name) own[name] = tile;
+    else generic.push(tile);
+    tiles.push(tile);
+    keyOf[slot.key] = tile.key;
+  });
+  const draws = batchShapes(packed).map((keys) => {
+    const rects = keys.map((key) => packed.byKey[key] .rect);
+    const y = Math.min(...rects.map((r) => r.y));
+    return { y, height: Math.max(...rects.map((r) => r.y + r.height)) - y, keys: keys.map((key) => keyOf[key]) };
+  });
+  return { own, slots: generic, tiles, draws, height: packed.height };
+}
+
+function tileOfKey(grid, key) {
+  return grid.tiles.find((t) => t.key === key) ?? null;
+}
+
+/**
+ * which tile lifts for a vertical's detail: the one already out if it shows
+ * this vertical, else the first placed; "" when nothing placed does.
+ */
+function detailTile(grid, id, expanded) {
+  const all = grid.tiles.filter((t) => t.ids.includes(id));
+  const out = all.find((t) => t.key === expanded) ?? all[0];
+  return out ? out.key : "";
 }
 
 /**

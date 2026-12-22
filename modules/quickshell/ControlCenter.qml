@@ -1,15 +1,17 @@
 // ControlCenter.qml
-// the control center: a right-aligned grid of five clear glass tiles over a
+// the control center: a right-aligned grid of clear glass tiles over a
 // snapshot of the output taken as the window maps (primitives/GlassBackdrop.qml).
-// four 88px columns, 12px gaps, 16px padding (420); a 2×2 connectivity tile
-// (wi-fi and bluetooth radios, status), two 2×1 pills (output, battery), then
-// 4×1 display and sound slider cards. narrow screens get two columns, every
-// tile spanning both (controlcenter/grid.ts). see docs/MATERIAL.md,
-// "control center · 1280×800 landscape".
+// four 88px columns, 12px gaps, 16px padding (420). controlcenter/layout.json
+// says what sits where (controlcenter/grid.ts layoutPanel packs it): a 2×2
+// connectivity tile (wi-fi and bluetooth radios, status), two 2×1 pills
+// (output, battery) and 4×1 display and sound slider cards have their own qml
+// here; any other slot draws through controlcenter/Slot.qml, and one whose
+// vertical isn't built isn't drawn. narrow screens get two columns. see
+// docs/MATERIAL.md, "control center · 1280×800 landscape".
 //
 // the tiles stay separate lenses: merge 0 is a plain minimum, so each 12px gap
 // stays open (shadow, no face or rim; primitives/glass.ts), and no slab joins
-// them. one painter draws all five outlines behind the scrolling grid; the
+// them. one painter per five outlines draws behind the scrolling grid; the
 // window takes taps only over the tiles. tiles rest at their span and never
 // grow: a disclosure (connectivity's list, the output and battery pills)
 // opens one expansion above the grid (controlcenter/ExpansionLayer.qml,
@@ -193,8 +195,9 @@ PanelWindow {
     // scanner) under this key while it exists.
     readonly property string holdKey: "controlcenter-" + (screen ? screen.name : "")
 
-    // the one open expansion, by slot: "" | "connectivity" | "output" |
-    // "battery" | "display" | "sound". a tap outside the card, Esc or the
+    // the one open expansion, by tile (grid.ts PanelTile.key): "" |
+    // "connectivity" | "output" | "battery" | "display" | "sound" |
+    // "slot:<layout key>". a tap outside the card, Esc or the
     // panel closing clears it; back pops `route`.
     property string expanded: ""
     // where the card is headed, a stack: ["group"], ["group", "wifi"],
@@ -212,14 +215,7 @@ PanelWindow {
     onLiftedChanged: if (lifted === "") route = []; else syncRoute()
     // which slot lifts for a vertical's detail.
     function slotFor(id) {
-        switch (id) {
-            case "wifi": case "bluetooth": return "connectivity"
-            case "sound": return expanded === "sound" ? "sound" : "output"
-            case "battery": return "battery"
-            // the brightness tile is the only entry: it lifts the displays list.
-            case "display": case "displays": return "display"
-            default: return ""
-        }
+        return Grid.detailTile(panelGrid, id, expanded)
     }
     function openDetail(id, slot) {
         const key = slot || slotFor(id)
@@ -245,7 +241,10 @@ PanelWindow {
         else if (key === "connectivity") openGroup()
         else if (key === "output") openDetail("sound", "output")
         else if (key === "display") openDetail("displays", "display")
-        else openDetail(key, key)
+        else {
+            const tile = Grid.tileOfKey(panelGrid, key)
+            if (tile) openDetail(tile.id, key)
+        }
     }
     function push(view) {
         if (expanded === "") return
@@ -303,15 +302,31 @@ PanelWindow {
     readonly property int tileInset: Design.Theme.t.space4
     // every tile rests at its span: expansion lifts out of the grid instead of
     // growing a tile, so nothing here depends on what's open.
-    readonly property var grid: Grid.layoutGrid({
+    readonly property var panelGrid: Grid.layoutPanel({
         width: width,
         top: panelTopGap,
-        connectivity: 0,
-        output: 0,
-        battery: 0,
-        display: 0,
-        sound: 0
+        // nothing until the first read: its stand-in would flash.
+        slots: layoutFile.revision > 0 ? layoutFile.layout.slots : [],
+        built: registry.ids
     })
+    // the rects of the tiles with their own qml; an unplaced one is hidden.
+    readonly property var grid: ({
+        connectivity: ownRect("connectivity"),
+        output: ownRect("output"),
+        battery: ownRect("battery"),
+        display: ownRect("display"),
+        sound: ownRect("sound"),
+        height: panelGrid.height
+    })
+    function ownRect(key) {
+        const tile = panelGrid.own[key]
+        return tile ? tile.rect : { x: 0, y: 0, width: 0, height: 0 }
+    }
+    Controlcenter.LayoutFile {
+        id: layoutFile
+        // an edit waits for the card to collapse and the flick to end.
+        holding: expansion.active || flickable.moving
+    }
 
     anchors {
         top: true
@@ -365,28 +380,34 @@ PanelWindow {
         outputOrigin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.screen.height - controlCenter.height)
     }
 
-    // the five tiles: each one's rect in the grid and the frame whose
-    // resolved radii it wears.
-    readonly property var tiles: [
-        { key: "connectivity", rect: grid.connectivity, frame: connectivityCard },
-        { key: "output", rect: grid.output, frame: outputCard },
-        { key: "battery", rect: grid.battery, frame: battery.frame },
-        { key: "display", rect: grid.display, frame: brightness.frame },
-        { key: "sound", rect: grid.sound, frame: soundCard }
-    ]
+    // the resolved radii a tile's outline wears.
+    function metricsOf(tile) {
+        switch (tile.key) {
+            case "connectivity": return connectivityCard.metrics
+            case "output": return outputCard.metrics
+            case "battery": return battery.frame.metrics
+            case "display": return brightness.frame.metrics
+            case "sound": return soundCard.metrics
+        }
+        const r = Math.min(tile.radius, tile.rect.width / 2, tile.rect.height / 2)
+        return { topLeft: r, topRight: r, bottomRight: r, bottomLeft: r, padding: 0, border: 0 }
+    }
     // the grid's span in the viewport: scrolling and expansion move it (and
     // the glass with it) over the frozen snapshot; the pixels stay put.
-    readonly property real glassTop: grid.connectivity.y - flickable.contentY
-    readonly property real glassBottom: glassTop + grid.height - Grid.padding - grid.connectivity.y
-    // relative to glassTop and the window's left edge. a lifted slot's glass
-    // is the expansion card's while it's out: the hole stays.
-    readonly property var glassShapes: tiles.filter(tile => !(expansion.active && tile.key === lifted)).map(tile => ({
-        x: tile.rect.x,
-        y: tile.rect.y - grid.connectivity.y,
-        width: tile.rect.width,
-        height: tile.rect.height,
-        metrics: tile.frame.metrics
-    }))
+    readonly property real glassTop: panelTopGap - flickable.contentY
+    readonly property real glassBottom: glassTop + grid.height - Grid.padding - panelTopGap
+    // one painter's outlines, relative to its strip's top and the window's
+    // left edge. a lifted slot's glass is the expansion card's while it's
+    // out: the hole stays.
+    function glassShapes(draw) {
+        return panelGrid.tiles.filter(tile => draw.keys.includes(tile.key) && !(expansion.active && tile.key === lifted)).map(tile => ({
+            x: tile.rect.x,
+            y: tile.rect.y - draw.y,
+            width: tile.rect.width,
+            height: tile.rect.height,
+            metrics: metricsOf(tile)
+        }))
+    }
 
     // the content inside a tile: side insets, then the tile's own rows.
     component Tile: Primitives.Frame {
@@ -409,19 +430,26 @@ PanelWindow {
         // hidden, not invisible, while the snapshot is taken.
         opacity: snapshot.revealed ? 1 : 0
 
-        // one painter for the five outlines, sized to their union plus spill;
-        // the window's edge clips whatever has scrolled past it.
-        Primitives.LiquidGlass {
-            x: -spec.spill
-            y: controlCenter.glassTop - spec.spill
-            width: parent.width + spec.spill * 2
-            height: controlCenter.glassBottom - controlCenter.glassTop + spec.spill * 2
-            spec: Design.Theme.t.liquidGlass
-            // five separate clear tiles: never join them (docs/MATERIAL.md).
-            // merge stays at its default, 0.
-            tint: "clear"
-            backdrop: snapshot.texture
-            shapes: controlCenter.glassShapes
+        // one painter per five outlines (grid.ts batchShapes), sized to the
+        // strip they span plus spill; the window's edge clips whatever has
+        // scrolled past it.
+        Repeater {
+            model: controlCenter.panelGrid.draws.length
+            Primitives.LiquidGlass {
+                required property int index
+                readonly property var draw: controlCenter.panelGrid.draws[index] ?? { y: 0, height: 0, keys: [] }
+                x: -spec.spill
+                y: draw.y - flickable.contentY - spec.spill
+                width: stack.width + spec.spill * 2
+                height: draw.height + spec.spill * 2
+                visible: shapes.length > 0
+                spec: Design.Theme.t.liquidGlass
+                // separate clear tiles: never join them (docs/MATERIAL.md).
+                // merge stays at its default, 0.
+                tint: "clear"
+                backdrop: snapshot.texture
+                shapes: controlCenter.glassShapes(draw)
+            }
         }
 
         // the tiles' extent within the viewport: the input region. the gaps
@@ -449,6 +477,7 @@ PanelWindow {
             // ── connectivity · 2×2: two round radios, then status + disclosure
             Tile {
                 id: connectivityCard
+                visible: controlCenter.panelGrid.own.connectivity !== null
                 rect: controlCenter.grid.connectivity
                 radius: 32
 
@@ -539,6 +568,7 @@ PanelWindow {
             // ── output · 2×1 pill: current sink; opens the sink list over the grid
             Tile {
                 id: outputCard
+                visible: controlCenter.panelGrid.own.output !== null
                 rect: controlCenter.grid.output
                 radius: 44
 
@@ -575,6 +605,7 @@ PanelWindow {
             // ── battery · 2×1 pill: % and power mode; opens the modes over the grid
             BatteryModule {
                 id: battery
+                visible: controlCenter.panelGrid.own.battery !== null
                 x: controlCenter.grid.battery.x
                 y: controlCenter.grid.battery.y
                 width: controlCenter.grid.battery.width
@@ -594,6 +625,7 @@ PanelWindow {
             // ── display · 4×1 slider card
             BrightnessModule {
                 id: brightness
+                visible: controlCenter.panelGrid.own.display !== null
                 x: controlCenter.grid.display.x
                 y: controlCenter.grid.display.y
                 width: controlCenter.grid.display.width
@@ -614,6 +646,7 @@ PanelWindow {
             // header, a 44px track below.
             Tile {
                 id: soundCard
+                visible: controlCenter.panelGrid.own.sound !== null
                 rect: controlCenter.grid.sound
                 // a rounded card like display's, not a pill (refs/12).
                 radius: 28
@@ -710,6 +743,33 @@ PanelWindow {
                     height: 44
                 }
             }
+
+            // ── every other slot layout.json places.
+            Repeater {
+                id: slotTiles
+                model: controlCenter.panelGrid.slots.length
+                Controlcenter.Slot {
+                    required property int index
+                    readonly property var tile: controlCenter.panelGrid.slots[index] ?? { key: "", id: "", family: "disc", radius: 0, rect: { x: 0, y: 0, width: 0, height: 0 } }
+                    x: tile.rect.x
+                    y: tile.rect.y
+                    width: tile.rect.width
+                    height: tile.rect.height
+                    radius: tile.radius
+                    backdrop: snapshot.texture
+                    registry: controlCenter.registry
+                    vertical: tile.id
+                    family: tile.family
+                    fault: controlCenter.gridText(tile.id)
+                    onCalled: function(action) { controlCenter.gridInvoke(tile.id, action.op, action.input) }
+                    onRanged: function(fraction) {
+                        const c = controlCenter.registry.slotRangeCall(tile.id, fraction)
+                        if (c) controlCenter.gridInvoke(tile.id, c.op, c.input)
+                    }
+                    onOpened: controlCenter.openDetail(tile.id, tile.key)
+                    onHeld: controlCenter.holdOpen(tile.id, tile.key)
+                }
+            }
         }
 
     }
@@ -758,7 +818,7 @@ PanelWindow {
             { key: "display", item: brightness.header },
             { key: "sound", item: soundDisclosure },
             { key: "sound", item: soundChevron }
-        ]
+        ].concat(controlCenter.slotDisclosures(slotTiles.count))
         onRequested: function(key) { controlCenter.request(key) }
         onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
     }
@@ -773,14 +833,26 @@ PanelWindow {
             case "battery": return { rect: grid.battery, item: battery, radius: 44 }
             case "display": return { rect: grid.display, item: brightness, radius: 28 }
             case "sound": return { rect: grid.sound, item: soundCard, radius: 28 }
-            default: return null
         }
+        for (let i = 0; i < slotTiles.count; i++) {
+            const item = slotTiles.itemAt(i)
+            if (item && item.tile.key === key) return { rect: item.tile.rect, item: item, radius: item.tile.radius }
+        }
+        return null
+    }
+    function slotDisclosures(count) {
+        const out = []
+        for (let i = 0; i < count; i++) {
+            const item = slotTiles.itemAt(i)
+            if (item) out.push({ key: item.tile.key, item: item.disclosure })
+        }
+        return out
     }
 
     // ── expansion contents (ExpansionLayer's `content`): the group card or
     // the route's detail card, laid out once at the card's open width. back
     // pops the route; popping the last collapses into the slot.
-    readonly property var groupMembers: ["wifi", "bluetooth"]
+    readonly property var groupMembers: panelGrid.own.connectivity ? panelGrid.own.connectivity.ids : []
     Component {
         id: expansionContent
         Item {
@@ -889,7 +961,7 @@ PanelWindow {
                         id: cell
                         required property string modelData
                         readonly property var face: controlCenter.registry.face(modelData)
-                        readonly property var pend: controlCenter.registry.pendingFor(modelData)
+                        readonly property var view: controlCenter.registry.slot(modelData)
                         readonly property var avail: controlCenter.registry.avail[modelData] ?? { status: "loading" }
                         Layout.fillWidth: true
                         Layout.preferredHeight: 156
@@ -915,12 +987,15 @@ PanelWindow {
                             width: 56; height: 56
                             ink: expansion.ink
                             label: controlCenter.registry.titleOf(cell.modelData)
-                            symbol: cell.modelData
-                            offSymbol: cell.modelData + ".slash"
-                            checked: cell.face !== null && cell.face.on === true
-                            pending: cell.pend !== null && cell.pend.op === "setEnabled"
-                            enabled: cell.face !== null
-                            onToggled: function(next) { controlCenter.registry.invoke(cell.modelData, "setEnabled", next) }
+                            symbol: cell.view.symbol
+                            checked: cell.view.toggle !== null && cell.view.toggle.on
+                            pending: cell.view.toggle !== null && cell.view.toggle.busy
+                            enabled: cell.view.ready
+                            onToggled: {
+                                const t = cell.view.toggle
+                                if (t === null || t.asks) controlCenter.push(cell.modelData)
+                                else controlCenter.registry.invoke(cell.modelData, t.action.op, t.action.input)
+                            }
                             // the disc grabs its own press: hold drills in, no toggle.
                             holdEnabled: true
                             onHeld: controlCenter.push(cell.modelData)

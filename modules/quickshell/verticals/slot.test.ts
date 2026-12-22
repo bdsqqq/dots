@@ -1,0 +1,118 @@
+/**
+ * the plug points a new vertical uses: stubs stay out of the registry and the
+ * launcher, and one definition gives a tile everything it draws and sends.
+ *
+ *   node --experimental-strip-types --test modules/quickshell/verticals/slot.test.ts
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { commandsOf, verticalCommands } from "./commands.ts";
+import { allVerticals, builtOnly, detailOf, invokeIn, readOut, slotModel, slotOf, slotRangeCall, verticalIds, verticalOf } from "./registry.ts";
+import { adoptWith, begin, emptyBook, observe, pendingOf, stub, type AnyVertical, type Call, type Vertical } from "./vertical.ts";
+import { verticalIds as layoutIds } from "../controlcenter/layout.ts";
+
+type Lamp = { on: boolean; level: number };
+type LampOps = { setOn: boolean; setLevel: number; blink: null };
+const set = (input: boolean): Call<LampOps> => ({ op: "setOn", input });
+const level = (p: number): Call<LampOps> => ({ op: "setLevel", input: Math.round(p) });
+const lamp = {
+  id: "lamp",
+  title: "Lamp",
+  keywords: [],
+  supports: ["disc", "pill", "card"],
+  symbol: "moon",
+  ops: {
+    setOn: { parse: (raw) => (typeof raw === "boolean" ? raw : undefined), settle: (next, s) => (s.on === next ? "applied" : "pending"), timeoutMs: 1000 },
+    setLevel: { parse: (raw) => (typeof raw === "number" ? raw : undefined), settle: (p, s) => (s.level === p ? "applied" : "pending"), timeoutMs: 1000 },
+    blink: { parse: (raw) => (raw === null ? null : undefined), settle: () => "applied", timeoutMs: 1000 },
+  },
+  adopt: (raw) => (raw === undefined ? undefined : raw === null ? { unavailable: "no lamp" } : { state: raw as Lamp }),
+  publish: (s) => s,
+  face: (s) => ({ symbol: s.on ? "sun.max.fill" : "moon", summary: s.on ? `${s.level}%` : "off", title: s.on ? "Desk" : "Lamp" }),
+  toggle: (s) => ({ on: s.on, change: set }),
+  range: (s) => ({ percent: s.level, min: 20, max: 100, change: level }),
+  actions: (s) => [
+    { key: "blink", label: "Blink", symbol: "bolt.fill", disabled: !s.on, action: { op: "blink", input: null } },
+    ...["a", "b", "c"].map((key) => ({ key, label: key, symbol: "xmark" as const, action: set(true) })),
+  ],
+  sections: (s) => [{ title: "Lamp", rows: [{ key: "power", kind: "toggle", label: "Lamp", checked: s.on, action: set(!s.on) }] }],
+  commands: [{ id: "lamp-on", kind: "run", title: "lamp on", icon: "moon", tags: ["shell"], steps: [["qs", "ipc", "call", "controls", "invoke", "lamp", "setOn", "true"]] }],
+} satisfies Vertical<Lamp, LampOps>;
+const ready = (s: Lamp, generation = 1) => adoptWith(lamp, s, generation);
+
+test("a stub is in no public map: not listed, read, invoked or drawn", () => {
+  const out = allVerticals.filter((v) => v.built === false);
+  for (const v of out) {
+    assert.ok(!verticalIds().includes(v.id), v.id);
+    assert.equal(verticalOf(v.id), undefined);
+    assert.equal(slotOf(emptyBook, v.id, undefined), null);
+    assert.deepEqual(readOut(emptyBook, v.id, { status: "loading" }), { error: "unknown" });
+    assert.deepEqual(invokeIn(emptyBook, v.id, "setEnabled", true, { status: "loading" }, 0).start, { error: "invalid" });
+  }
+  assert.deepEqual(Object.keys(builtOnly([stub("nope", "Nope", "moon"), lamp])), ["lamp"]);
+});
+
+test("every definition has a place in layout.ts and a provider in Registry.qml", () => {
+  const qml = readFileSync(new URL("Registry.qml", import.meta.url), "utf8");
+  for (const v of allVerticals) {
+    assert.ok((layoutIds as readonly string[]).includes(v.id), v.id);
+    assert.match(qml, new RegExp(`^        ${v.id}: `, "m"));
+  }
+});
+
+test("commands reach the launcher only from a built vertical", () => {
+  const hidden: AnyVertical = Object.assign({}, lamp, { built: false });
+  assert.deepEqual(commandsOf([lamp]).map((c) => c.id), ["lamp-on"]);
+  assert.deepEqual(commandsOf([hidden, stub("nope", "Nope", "moon")]), []);
+  assert.deepEqual(verticalCommands, commandsOf(allVerticals));
+});
+
+test("slotModel: face, toggle, range and at most three actions, as plain data", () => {
+  const m = slotModel(lamp, ready({ on: true, level: 60 }), undefined);
+  assert.deepEqual([m.title, m.summary, m.symbol, m.ready], ["Desk", "60%", "sun.max.fill", true]);
+  assert.deepEqual(m.toggle, { on: true, busy: false, asks: false, action: { op: "setOn", input: false } });
+  assert.deepEqual(m.range, { percent: 60, min: 20, max: 100 });
+  assert.deepEqual(m.actions.map((a) => a.key), ["blink", "a", "b"]);
+  assert.deepEqual(m.actions[0], { key: "blink", label: "Blink", symbol: "bolt.fill", enabled: true, busy: false, action: { op: "blink", input: null } });
+  assert.equal(slotModel(lamp, ready({ on: false, level: 60 }), undefined).actions[0]!.enabled, false);
+});
+
+test("slotModel: without state, the resting glyph and the reason; nothing to tap but the detail", () => {
+  const loading = slotModel(lamp, undefined, undefined);
+  assert.deepEqual([loading.symbol, loading.summary, loading.toggle, loading.range, loading.actions], ["moon", "…", null, null, []]);
+  assert.equal(slotModel(lamp, adoptWith(lamp, null, 1), undefined).summary, "no lamp");
+});
+
+test("a tile's tap is a checked request: busy until a readback shows it", () => {
+  const off = ready({ on: false, level: 60 });
+  const tap = slotModel(lamp, off, undefined).toggle!.action;
+  const begun = begin(emptyBook, lamp, tap.op, tap.input, off, 0);
+  assert.ok("accepted" in begun.start);
+  const waiting = slotModel(lamp, off, pendingOf(begun.book, "lamp")).toggle!;
+  assert.deepEqual([waiting.on, waiting.busy], [false, true]);
+  const now = ready({ on: true, level: 60 }, 2);
+  const settled = slotModel(lamp, now, pendingOf(observe(begun.book, lamp, now), "lamp")).toggle!;
+  assert.deepEqual([settled.on, settled.busy], [true, false]);
+});
+
+test("slotRangeCall: the vertical's own bounds; nothing without a range or state", () => {
+  const display = { status: "ready", state: { percent: 50 }, generation: 1 } as const;
+  assert.deepEqual(slotRangeCall("display", display, 0), { op: "setBrightness", input: 3 });
+  assert.deepEqual(slotRangeCall("display", display, 2), { op: "setBrightness", input: 100 });
+  assert.equal(slotRangeCall("display", { status: "loading" }, 0.5), null);
+  assert.equal(slotRangeCall("bluetooth", { status: "ready", state: { enabled: true, scanning: false, devices: [] }, generation: 1 }, 0.5), null);
+});
+
+test("a toggle that asks first opens the detail, whose row does the asking", () => {
+  const confirm = { title: "Turn off Lamp?", detail: "it gets dark", action: "Turn off" };
+  const asks: AnyVertical = Object.assign({}, lamp, { toggle: (s: Lamp) => (s.on ? { on: true, change: set, confirm } : { on: false, change: set }) });
+  assert.equal(slotModel(asks, ready({ on: true, level: 60 }), undefined).toggle!.asks, true);
+  assert.equal(slotModel(asks, ready({ on: false, level: 60 }), undefined).toggle!.asks, false);
+});
+
+test("wi-fi keeps its header switch in the detail card", () => {
+  const s = { enabled: false, hardware: true, current: null, scanning: false, networks: [] };
+  const d = detailOf(emptyBook, "wifi", { status: "ready", state: s, generation: 1 }, null, "");
+  assert.deepEqual(d.toggle, { on: false, busy: false, action: { op: "setEnabled", input: true } });
+});

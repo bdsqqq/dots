@@ -1,0 +1,364 @@
+// Slot.qml
+// a control center tile drawn from its vertical alone (docs/CONTROLS.md,
+// "what a tap does"): whatever layout.json places that has no tile of its own
+// in ControlCenter.qml. a disc, a pill or a card, all from one view model
+// (verticals/registry.ts slotModel); no vertical is named here.
+//
+// - disc (1×1): the glyph; a tap toggles, or opens the detail without a toggle.
+// - pill (2×1): glyph, title over summary. the body does what the glyph does,
+//   unless there's also a range: then it opens the detail. trailing, the first
+//   action, else a chevron to the detail.
+// - card (4×1): title and summary open the detail; trailing, the vertical's
+//   actions, else a switch and a chevron. with a range, the same as a 44px
+//   header over a 44px track.
+// holding anywhere opens the detail. a toggle that asks first
+// (vertical.ts `confirm`) opens it too: a tile has no room to ask.
+//
+// it sends nothing itself: the caller runs what it emits. the glass outline is
+// the caller's to paint too (grouped).
+//
+// @prop registry - verticals/Registry.qml
+// @prop vertical - the vertical's id; @prop family - "disc" | "pill" | "card"
+// @prop fault - a refusal or failure to show in place of the summary
+// @readonly disclosure - the exposed item that opens the detail on a tap, or null
+// @signal called(action) - { op, input } to run
+// @signal ranged(fraction) - the slider let go
+// @signal opened - open the detail; @signal held - the same, from a long press
+
+import QtQuick
+import QtQuick.Layouts
+import "../controls" as Controls
+import "../design" as Design
+import "../primitives" as Primitives
+import "../symbols" as Symbols
+
+Primitives.Frame {
+    id: root
+
+    required property var registry
+    required property string vertical
+    required property string family
+    property string fault: ""
+
+    readonly property var view: registry.slot(vertical) ?? ({ title: vertical, summary: "", symbol: "", value: -1, ready: false, toggle: null, range: null, actions: [] })
+    readonly property bool on: view.toggle !== null && view.toggle.on
+    readonly property bool busy: view.toggle !== null && view.toggle.busy
+    readonly property string line: fault !== "" ? fault : view.summary
+    readonly property Item disclosure: body.item ? body.item.disclosure : null
+
+    signal called(var action)
+    signal ranged(real fraction)
+    signal opened()
+    signal held()
+
+    function press(): void {
+        const t = view.toggle
+        if (t === null || t.asks) opened()
+        else if (!t.busy) called(t.action)
+    }
+
+    material: "glass"
+    grouped: true
+    tint: "clear"
+    padding: 0
+
+    Accessible.role: Accessible.Grouping
+    Accessible.name: view.title + (line !== "" ? ", " + line : "")
+
+    Item {
+        anchors.fill: parent
+
+        // the discs, switches and tracks grab their press and time their own
+        // hold; this one covers the rest (ControlCenter.qml Hold).
+        TapHandler {
+            gesturePolicy: TapHandler.DragThreshold
+            longPressThreshold: 0.45
+            onLongPressed: root.held()
+        }
+
+        Loader {
+            id: body
+            anchors.fill: parent
+            sourceComponent: root.family === "disc" ? disc
+                : root.family === "pill" ? pill
+                : root.view.range !== null ? rangeCard : card
+        }
+    }
+
+    Component {
+        id: disc
+        Controls.RoundToggle {
+            readonly property Item disclosure: null
+            ink: root.ink
+            label: root.view.title
+            symbol: root.view.symbol
+            checked: root.on
+            pending: root.busy
+            holdEnabled: true
+            onHeld: root.held()
+            onToggled: root.press()
+        }
+    }
+
+    // glyph: a disc that toggles, or a bare symbol when nothing does.
+    Component {
+        id: glyph
+        Item {
+            implicitWidth: root.view.toggle !== null ? 52 : 24
+            implicitHeight: 52
+            Controls.RoundToggle {
+                visible: root.view.toggle !== null
+                anchors.fill: parent
+                ink: root.ink
+                label: root.view.title
+                symbol: root.view.symbol
+                checked: root.on
+                pending: root.busy
+                holdEnabled: true
+                onHeld: root.held()
+                onToggled: root.press()
+            }
+            Symbols.Symbol {
+                visible: root.view.toggle === null
+                anchors.centerIn: parent
+                width: 24; height: 24
+                name: root.view.symbol
+                value: root.view.value
+                pointSize: 17
+                color: root.ink.fg
+            }
+        }
+    }
+
+    // title over summary; a pill's title may take two lines.
+    Component {
+        id: words
+        Column {
+            Primitives.T {
+                ink: root.ink
+                text: root.view.title
+                size: "headline"
+                width: parent.width
+                wrapMode: root.family === "pill" ? Text.WordWrap : Text.NoWrap
+                maximumLineCount: root.family === "pill" ? 2 : 1
+                elide: Text.ElideRight
+            }
+            Primitives.T {
+                visible: root.line !== ""
+                ink: root.ink
+                text: root.line
+                size: "footnote"
+                tone: "muted"
+                width: parent.width
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    // one 44px action; its Loader sets `index`.
+    Component {
+        id: action
+        Item {
+            id: button
+            readonly property var act: root.view.actions[parent ? parent.index : 0] ?? null
+            readonly property bool usable: act !== null && act.enabled && !act.busy
+            implicitWidth: 44
+            implicitHeight: 44
+            opacity: usable ? 1 : 0.4
+            Accessible.role: Accessible.Button
+            Accessible.name: act !== null ? act.label : ""
+            Rectangle {
+                anchors.centerIn: parent
+                width: 40; height: 40; radius: 20
+                color: area.pressed ? root.ink.pressed : area.containsMouse ? root.ink.hover : "transparent"
+            }
+            Symbols.Symbol {
+                anchors.centerIn: parent
+                width: 24; height: 24
+                name: button.act !== null ? button.act.symbol : ""
+                pointSize: 17
+                color: root.ink.fg
+            }
+            MouseArea {
+                id: area
+                anchors.fill: parent
+                enabled: button.usable
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.called(button.act.action)
+            }
+        }
+    }
+
+    Component {
+        id: chevron
+        Item {
+            implicitWidth: 44
+            implicitHeight: 44
+            Accessible.role: Accessible.Button
+            Accessible.name: root.view.title + " details"
+            Symbols.Symbol {
+                anchors.centerIn: parent
+                width: 14; height: 14
+                name: "chevron.right"
+                pointSize: 11
+                color: root.ink.muted
+            }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.opened()
+            }
+        }
+    }
+
+    Component {
+        id: pill
+        Item {
+            readonly property Item disclosure: pillChevron.visible ? pillChevron : null
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (root.view.toggle !== null && root.view.range !== null) root.opened(); else root.press()
+            }
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: root.view.toggle !== null ? 14 : Design.Theme.t.space4
+                spacing: Design.Theme.t.space2
+                Loader { sourceComponent: glyph }
+                Loader { sourceComponent: words; Layout.fillWidth: true }
+                Loader {
+                    readonly property int index: 0
+                    visible: active
+                    active: root.view.actions.length > 0
+                    sourceComponent: action
+                }
+                Loader {
+                    id: pillChevron
+                    visible: root.view.actions.length === 0
+                    sourceComponent: chevron
+                }
+            }
+        }
+    }
+
+    Component {
+        id: card
+        Item {
+            readonly property Item disclosure: cardWords
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Design.Theme.t.space4
+                anchors.rightMargin: Design.Theme.t.space2
+                spacing: Design.Theme.t.space2
+                // with actions the switch has no room: the glyph toggles.
+                Loader {
+                    visible: active
+                    active: root.view.actions.length > 0 || root.view.toggle === null
+                    sourceComponent: glyph
+                }
+                Symbols.Symbol {
+                    visible: root.view.actions.length === 0 && root.view.toggle !== null
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
+                    name: root.view.symbol
+                    value: root.view.value
+                    pointSize: 17
+                    color: root.ink.fg
+                }
+                Item {
+                    id: cardWords
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Loader {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        sourceComponent: words
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.opened()
+                    }
+                }
+                Repeater {
+                    model: root.view.actions.length
+                    Loader {
+                        required property int index
+                        sourceComponent: action
+                    }
+                }
+                Controls.Switch {
+                    visible: root.view.actions.length === 0 && root.view.toggle !== null
+                    ink: root.ink
+                    checked: root.on
+                    disabled: root.busy
+                    holdEnabled: true
+                    onHeld: root.held()
+                    onToggled: root.press()
+                }
+                Loader {
+                    visible: root.view.actions.length === 0
+                    sourceComponent: chevron
+                }
+            }
+        }
+    }
+
+    Component {
+        id: rangeCard
+        Item {
+            readonly property Item disclosure: headerArea
+            // under the header's children, so its switch and actions keep theirs.
+            MouseArea {
+                id: headerArea
+                width: parent.width
+                height: 44
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.opened()
+            }
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Design.Theme.t.space4
+                anchors.rightMargin: Design.Theme.t.space4
+                spacing: 0
+                Controls.CardHeader {
+                    ink: root.ink
+                    rowHeight: 44
+                    symbol: root.view.symbol
+                    symbolValue: root.view.value
+                    title: root.view.title
+                    detail: root.line
+                    Repeater {
+                        model: root.view.actions.length
+                        Loader {
+                            required property int index
+                            sourceComponent: action
+                        }
+                    }
+                    Controls.Switch {
+                        visible: root.view.actions.length === 0 && root.view.toggle !== null
+                        ink: root.ink
+                        checked: root.on
+                        disabled: root.busy
+                        holdEnabled: true
+                        onHeld: root.held()
+                        onToggled: root.press()
+                    }
+                    Loader { sourceComponent: chevron }
+                }
+                Controls.Slider {
+                    readonly property var range: root.view.range ?? ({ percent: 0, min: 0, max: 100 })
+                    ink: root.ink
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 44
+                    value: (range.percent - range.min) / Math.max(1, range.max - range.min)
+                    holdEnabled: true
+                    onHeld: root.held()
+                    onChangeEnd: function(val) { root.ranged(val) }
+                }
+            }
+        }
+    }
+}

@@ -283,6 +283,7 @@ export const wifi = {
   title: "Wi-Fi",
   keywords: ["wifi", "wi-fi", "wireless", "network", "wlan", "ssid"],
   supports: ["disc", "pill", "member", "card"],
+  symbol: "wifi.slash",
   ops: { setEnabled, connect, rescan },
   adopt: adoptWifi,
   publish: (s: Wifi) => ({

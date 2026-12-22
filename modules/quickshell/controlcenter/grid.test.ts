@@ -7,86 +7,22 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { batchShapes, crossfade, expandRect, mix, morphRect, columnsFor, fullWidth, gap, layoutGrid, packSlots, padding, panelWidth, shapesPerDraw, slotBands, spanHeight, type GridLayout, type PackSlot, type Rect, type SlotGrid } from "./grid.ts";
+import { batchShapes, crossfade, expandRect, mix, morphRect, detailTile, fullWidth, layoutPanel, packSlots, padding, panelWidth, shapesPerDraw, slotBands, tileOfKey, type PackSlot, type PanelGrid, type Rect, type SlotGrid } from "./grid.ts";
 import { renderLogic } from "./build.ts";
-
-const rest = { top: 8, connectivity: 0, output: 0, battery: 0, display: 0, sound: 0 };
-const tiles = (l: GridLayout): Rect[] => [l.connectivity, l.output, l.battery, l.display, l.sound];
+import { parseLayoutText, verticalIds, type Slot } from "./layout.ts";
 
 function overlaps(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
-test("four 88px columns, 12px gaps, 16px padding: 420", () => {
+test("the panel is 420 wide, or all of a narrower screen", () => {
   assert.equal(fullWidth, 420);
   assert.equal(panelWidth(1280), 420);
   assert.equal(panelWidth(360), 360);
-  assert.equal(columnsFor(420), 4);
-  assert.equal(columnsFor(419), 2);
 });
 
-test("at rest: 2×2 tile left, two 2×1 pills right, two 4×1 cards below", () => {
-  const l = layoutGrid({ ...rest, width: 420 });
-  assert.equal(l.columns, 4);
-  assert.deepEqual(l.connectivity, { x: 16, y: 8, width: 188, height: 188 });
-  assert.deepEqual(l.output, { x: 216, y: 8, width: 188, height: 88 });
-  assert.deepEqual(l.battery, { x: 216, y: 108, width: 188, height: 88 });
-  assert.deepEqual(l.display, { x: 16, y: 208, width: 388, height: 88 });
-  assert.deepEqual(l.sound, { x: 16, y: 308, width: 388, height: 88 });
-  assert.equal(l.height, 308 + 88 + padding);
-  // the right column's two pills end level with the 2×2 tile.
-  assert.equal(l.battery.y + l.battery.height, l.connectivity.y + l.connectivity.height);
-  // no displays row: the display tile is the only entry (its card lists every display).
-  assert.deepEqual(Object.keys(l).sort(), ["battery", "columns", "connectivity", "display", "height", "output", "sound"]);
-});
-
-test("every gap stays open and every tile fits inside the padding", () => {
-  for (const width of [420, 360, 300]) {
-    for (const grow of [0, 300]) {
-      const l = layoutGrid({ ...rest, width, connectivity: grow, output: grow / 2 });
-      const all = tiles(l);
-      for (const t of all) {
-        assert.ok(t.x >= padding && t.x + t.width <= width - padding + 1e-9, `${width}: ${JSON.stringify(t)}`);
-      }
-      for (let i = 0; i < all.length; i++) {
-        for (let j = i + 1; j < all.length; j++) {
-          assert.ok(!overlaps(all[i]!, all[j]!), `${width}/${grow}: ${i} overlaps ${j}`);
-        }
-      }
-    }
-  }
-});
-
-test("inline detail grows a tile down and pushes only what's below it", () => {
-  const base = layoutGrid({ ...rest, width: 420 });
-  const conn = layoutGrid({ ...rest, width: 420, connectivity: 400 });
-  assert.equal(conn.connectivity.height, 400);
-  assert.deepEqual(conn.output, base.output);
-  assert.deepEqual(conn.battery, base.battery);
-  assert.equal(conn.display.y, 8 + 400 + gap);
-
-  const out = layoutGrid({ ...rest, width: 420, output: 220 });
-  assert.equal(out.battery.y, 8 + 220 + gap);
-  assert.equal(out.display.y, out.battery.y + 88 + gap);
-  assert.deepEqual(out.connectivity, base.connectivity);
-});
-
-test("narrow: two columns, every tile spans both, stacked in order", () => {
-  const l = layoutGrid({ ...rest, width: 360 });
-  assert.equal(l.columns, 2);
-  const all = tiles(l);
-  for (const t of all) assert.equal(t.width, 360 - padding * 2);
-  for (let i = 1; i < all.length; i++) assert.equal(all[i]!.y, all[i - 1]!.y + all[i - 1]!.height + gap);
-  assert.equal(l.connectivity.height, spanHeight(2));
-});
-
-test("GridLogic.js is the current bundle and loads as qml would", () => {
-  const committed = readFileSync(new URL("GridLogic.js", import.meta.url), "utf8");
-  assert.equal(committed, renderLogic());
-  const context: Record<string, unknown> = {};
-  vm.runInNewContext(committed.replace(/^\.pragma library$/m, ""), context);
-  const qml = context["layoutGrid"] as typeof layoutGrid;
-  assert.deepEqual(JSON.parse(JSON.stringify(qml({ ...rest, width: 420 }))), JSON.parse(JSON.stringify(layoutGrid({ ...rest, width: 420 }))));
+test("GridLogic.js is the current bundle", () => {
+  assert.equal(readFileSync(new URL("GridLogic.js", import.meta.url), "utf8"), renderLogic());
 });
 
 // --- packSlots: layout.json's ordered packing.
@@ -107,12 +43,20 @@ function assertClear(g: SlotGrid, width: number): void {
     for (let j = i + 1; j < all.length; j++) assert.ok(!overlaps(all[i]!.rect, all[j]!.rect), `${width}: ${all[i]!.key} overlaps ${all[j]!.key}`);
 }
 
+/** where the five tiles sat before layout.json placed them, at top 8. */
+const before = {
+  links: { x: 16, y: 8, width: 188, height: 188 },
+  output: { x: 216, y: 8, width: 188, height: 88 },
+  power: { x: 216, y: 108, width: 188, height: 88 },
+  screen: { x: 16, y: 208, width: 388, height: 88 },
+  volume: { x: 16, y: 308, width: 388, height: 88 },
+};
+
 test("packSlots: the default layout lands where the old grid put it", () => {
   const g = packSlots({ width: 420, top: 8, slots: defaults });
-  const old = layoutGrid({ ...rest, width: 420 });
   assert.equal(g.columns, 4);
-  assert.deepEqual(rects(g), { links: old.connectivity, output: old.output, power: old.battery, screen: old.display, volume: old.sound });
-  assert.equal(g.height, old.height);
+  assert.deepEqual(rects(g), before);
+  assert.equal(g.height, 412);
 });
 
 test("packSlots: ordered, first free footprint after the previous origin, no backfill", () => {
@@ -253,4 +197,90 @@ test("crossfade: ink swaps between m .25 and .75 on the smoothstep", () => {
     assert.ok(a >= last);
     last = a;
   }
+});
+
+// --- layoutPanel: layout.json + the registry's ids → tiles.
+
+const trackedLayout = parseLayoutText(readFileSync(new URL("layout.json", import.meta.url), "utf8"));
+assert.ok(trackedLayout.ok);
+const tracked: readonly Slot[] = trackedLayout.layout.slots;
+/** the registry before any of docs/CONTROLS-2.md's verticals is built. */
+const first = ["wifi", "bluetooth", "sound", "display", "battery", "displays"];
+const panel = (built: readonly string[], slots: readonly Slot[] = tracked, width = 420): PanelGrid => layoutPanel({ width, top: 8, slots, built });
+
+test("layoutPanel: with only the first verticals built, today's five tiles and nothing else", () => {
+  const p = panel(first);
+  assert.deepEqual(p.tiles.map((t) => t.key), ["connectivity", "output", "battery", "display", "sound"]);
+  assert.deepEqual(p.slots, []);
+  assert.deepEqual(p.tiles.map((t) => t.rect), Object.values(before));
+  assert.deepEqual(p.tiles.map((t) => t.radius), [32, 44, 44, 28, 28]);
+  assert.equal(p.height, 412);
+  // wi-fi first, as the group card has always listed them; the rest join behind.
+  assert.deepEqual(p.own.connectivity!.ids, ["wifi", "bluetooth"]);
+  // one glass pass over the same strip as before.
+  assert.deepEqual(p.draws, [{ y: 8, height: 388, keys: ["connectivity", "output", "battery", "display", "sound"] }]);
+});
+
+test("layoutPanel: narrow stacks the five, each across both columns", () => {
+  const all = panel(first, tracked, 360).tiles.map((t) => t.rect);
+  assert.deepEqual(all.map((r) => [r.y, r.width, r.height]), [[8, 328, 188], [208, 328, 88], [308, 328, 88], [408, 328, 88], [508, 328, 88]]);
+});
+
+test("layoutPanel: each vertical appears once built; none moves the five", () => {
+  for (const id of verticalIds.filter((v) => !first.includes(v))) {
+    const p = panel([...first, id]);
+    assert.deepEqual(p.tiles.slice(0, 5).map((t) => t.rect), Object.values(before), id);
+    assert.ok(p.tiles.some((t) => t.ids.includes(id)), `${id} is placed`);
+  }
+  const all = panel(verticalIds);
+  assert.deepEqual(
+    all.slots.map((t) => [t.key, t.id, t.family, t.rect.x, t.rect.y, t.rect.width]),
+    [
+      ["slot:playing", "media", "card", 16, 408, 388],
+      ["slot:rotate", "rotate", "disc", 16, 508, 88],
+      ["slot:mic", "mic", "disc", 116, 508, 88],
+      ["slot:awake", "awake", "disc", 216, 508, 88],
+      ["slot:night", "night", "disc", 316, 508, 88],
+      ["slot:focus", "dnd", "pill", 16, 608, 188],
+      ["slot:record", "record", "pill", 216, 608, 188],
+    ],
+  );
+  assert.deepEqual(all.own.connectivity!.ids, ["wifi", "bluetooth", "network", "tailscale", "syncthing"]);
+  // every tile is painted once, five at most per pass, inside its strip.
+  assert.deepEqual(all.draws.reduce<string[]>((a, d) => a.concat(d.keys), []), all.tiles.map((t) => t.key));
+  for (const d of all.draws) {
+    assert.ok(d.keys.length <= shapesPerDraw);
+    for (const key of d.keys) {
+      const r = tileOfKey(all, key)!.rect;
+      assert.ok(r.y >= d.y && r.y + r.height <= d.y + d.height, key);
+    }
+  }
+});
+
+test("layoutPanel: a slot the registry doesn't know is dropped, leaving no hole", () => {
+  const slots: Slot[] = [{ key: "a", size: "1x1", id: "mic" }, { key: "b", size: "1x1", id: "wifi" }];
+  assert.deepEqual(panel(["wifi"], slots).tiles.map((t) => [t.key, t.rect.x]), [["slot:b", 16]]);
+  assert.deepEqual(panel([], slots).tiles, []);
+  // a group goes with its last member; a second group has no drawing.
+  const group = (key: string): Slot => ({ key, size: "2x2", group: "x", ids: ["tailscale", "syncthing"] });
+  assert.equal(panel(first, [group("links")]).own.connectivity, null);
+  assert.deepEqual(panel(["tailscale"], [group("links")]).own.connectivity!.ids, ["tailscale"]);
+  assert.deepEqual(panel(["tailscale"], [group("other")]).tiles, []);
+});
+
+test("layoutPanel: the five keep their own qml only at their own size and target", () => {
+  const p = panel(first, [{ key: "output", size: "1x1", id: "sound" }, { key: "sound", size: "2x1", id: "sound" }, { key: "power", size: "2x1", id: "wifi" }]);
+  assert.deepEqual(Object.values(p.own), [null, null, null, null, null]);
+  assert.deepEqual(p.slots.map((t) => t.key), ["slot:output", "slot:sound", "slot:power"]);
+});
+
+test("detailTile: the tile already out, else the first placed, else none", () => {
+  const p = panel(verticalIds);
+  assert.equal(detailTile(p, "wifi", ""), "connectivity");
+  assert.equal(detailTile(p, "tailscale", ""), "connectivity");
+  assert.equal(detailTile(p, "sound", ""), "output");
+  assert.equal(detailTile(p, "sound", "sound"), "sound");
+  assert.equal(detailTile(p, "displays", ""), "display");
+  assert.equal(detailTile(p, "mic", ""), "slot:mic");
+  assert.equal(detailTile(panel(first), "mic", ""), "");
 });

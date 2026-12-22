@@ -9,6 +9,7 @@
  * a request only becomes `applied` once a readback newer than the request
  * matches it.
  */
+import type { Command } from "../launcher/results.ts";
 import type { SymbolName } from "../symbols/names.ts";
 
 export type Family = "disc" | "pill" | "member" | "card";
@@ -72,7 +73,10 @@ export type Confirm = { title: string; detail: string; action: string };
  * row, its title and the checked choice's label; tapping opens the list.
  */
 export type Section<A> = { title: string; rows: readonly Row<A>[]; fold?: boolean };
-export type Face = { symbol: SymbolName | { mark: string }; value?: number; summary: string };
+/** `title` replaces the vertical's own where a tile has room for one (a track). */
+export type Face = { symbol: SymbolName | { mark: string }; value?: number; summary: string; title?: string };
+/** a glyph button a card draws trailing: media's transport. */
+export type GlyphAction<A> = { key: string; label: string; symbol: SymbolName; disabled?: boolean; action: Call<A> };
 
 export type Vertical<S, A> = {
   id: string;
@@ -85,14 +89,46 @@ export type Vertical<S, A> = {
   /** state as `controls read` returns it: public choices, opaque ids. */
   publish(s: S): unknown;
   face(s: S): Face;
-  toggle?: (s: S) => { on: boolean; change(next: boolean): Call<A> };
+  /**
+   * `confirm`: this change asks first. a tile has no room to ask, so its tap
+   * opens the detail card instead; give that a "toggle" row with the same
+   * confirm (the card's header then draws no switch of its own).
+   */
+  toggle?: (s: S) => { on: boolean; change(next: boolean): Call<A>; confirm?: Confirm };
   range?: (s: S) => RangeControl<A>;
+  /** up to three, in drawing order; a card draws them instead of its switch, a pill only the first. */
+  actions?: (s: S) => readonly GlyphAction<A>[];
+  /** the glyph while there's no state to draw a face from (loading, unavailable). */
+  symbol?: SymbolName;
+  /** what to say about a refused or failed request; undefined: the shared wording. */
+  explain?(op: string, reason: string, s: S | undefined): string | undefined;
+  /** launcher entries; they reach the launcher only once the vertical is built (commands.ts). */
+  commands?: readonly Command[];
+  /** false: a stub holding the id's place. absent from the registry, so from every slot and ipc call. */
+  built?: boolean;
   /** `scope`: a sub-page (displays: one connector); verticals without pages ignore it. */
   sections(s: S, view: "detail" | "settings", scope?: string): readonly Section<A>[];
 };
 
 // the registry erases A: ops are looked up by name at runtime; the literal registry keeps the types.
 export type AnyVertical = Vertical<any, any>;
+
+/** the placeholder a planned vertical's file exports until its slice lands. */
+export function stub(id: string, title: string, symbol: SymbolName): AnyVertical {
+  return {
+    id,
+    title,
+    symbol,
+    keywords: [],
+    supports: ["disc", "pill", "member", "card"],
+    ops: {},
+    adopt: () => undefined,
+    publish: () => null,
+    face: () => ({ symbol, summary: "" }),
+    sections: () => [],
+    built: false,
+  };
+}
 
 export type Availability<S> =
   | { status: "loading" }
