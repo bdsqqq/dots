@@ -218,7 +218,6 @@ in
       launchd.agents = {
         backup-health.domain = "user";
         files-browser.domain = "user";
-        git-align.domain = "user";
         html-stuff.domain = "user";
         media-feed-import-modulo.domain = "user";
         media-feed-poller.domain = "user";

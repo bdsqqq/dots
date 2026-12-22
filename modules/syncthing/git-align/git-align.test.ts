@@ -47,33 +47,33 @@ function fleet(t: TestContext) {
   const head = (repo = lap) => git(repo, "rev-parse", "HEAD");
   const status = () => git(lap, "status", "--porcelain");
   /** run the command with a `git` that does something extra when it is about to move the branch. */
-  const cli = (onUpdate = "") => {
+  const cli = (onUpdate = "", repo = lap) => {
     const bin = mkdtempSync(join(root, "bin-"));
     const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
     writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" update-ref -m "*) ${onUpdate || ":"};; esac\nexec '${real}' "$@"\n`.replaceAll("REAL", `'${real}'`), { mode: 0o755 });
-    return spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", fileURLToPath(new URL("./git-align.ts", import.meta.url)), lap],
+    return spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", fileURLToPath(new URL("./git-align.ts", import.meta.url)), repo],
       { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   };
   return { root, origin, desk, lap, git, write, commit, push, head, status, cli };
 }
 
-test("moves the branch once the published files are here", t => {
+test("moves the branch once the published files are here", async t => {
   const f = fleet(t);
   const published = f.commit(f.desk, { "a.txt": "a2\n", "new/c.txt": "c1\n", "b.txt": null });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n", "new/c.txt": "c1\n", "b.txt": null });
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.equal(f.head(), published);
   assert.equal(f.status(), "");
-  assert.equal(align(f.lap).status, "current");
+  assert.equal((await align(f.lap)).status, "current");
 });
 
-test("waits for files that still have an older published version", t => {
+test("waits for files that still have an older published version", async t => {
   const f = fleet(t);
   const before = f.head();
   f.commit(f.desk, { "a.txt": "a2\n", "new.txt": "n\n", "b.txt": null });
   f.push();
-  const result = align(f.lap);
+  const result = (await align(f.lap));
   assert.equal(result.status, "waiting");
   assert.deepEqual(result.waitingFor, ["a.txt", "b.txt", "new.txt"]);
   assert.equal(f.head(), before);
@@ -81,40 +81,40 @@ test("waits for files that still have an older published version", t => {
   assert.ok(existsSync(join(f.lap, "b.txt")));
 });
 
-test("a version published between HEAD and the tip is also still on its way", t => {
+test("a version published between HEAD and the tip is also still on its way", async t => {
   const f = fleet(t);
   const middle = f.commit(f.desk, { "a.txt": "a2\n" });
   f.commit(f.desk, { "a.txt": "a3\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
-  assert.deepEqual(align(f.lap).waitingFor, ["a.txt"]);
+  assert.deepEqual((await align(f.lap)).waitingFor, ["a.txt"]);
   assert.equal(f.head(), middle);
   assert.equal(f.status(), "");
 });
 
-test("a change published only on the remote doesn't hold back the ones that arrived", t => {
+test("a change published only on the remote doesn't hold back the ones that arrived", async t => {
   const f = fleet(t);
   const arrived = f.commit(f.desk, { "a.txt": "a2\n" });
   f.commit(f.desk, { "b.txt": "b2\n" }, "bump");
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
-  const result = align(f.lap);
+  const result = (await align(f.lap));
   assert.deepEqual([result.status, result.reason, result.waitingFor], ["aligned", "partly_arrived", ["b.txt"]]);
   assert.equal(f.head(), arrived);
 });
 
-test("unpublished edits don't block, and stay as edits", t => {
+test("unpublished edits don't block, and stay as edits", async t => {
   const f = fleet(t);
   const published = f.commit(f.desk, { "a.txt": "a2\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\nunpublished\n", "b.txt": "also unpublished\n", "scratch.txt": "s\n" });
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.equal(f.head(), published);
   assert.equal(readFileSync(join(f.lap, "a.txt"), "utf8"), "a2\nunpublished\n");
   assert.deepEqual(f.status().split("\n").map(line => line.trim()), ["M a.txt", "M b.txt", "?? scratch.txt"]);
 });
 
-test("a rewritten history is followed, and the old commits stay reachable", t => {
+test("a rewritten history is followed, and the old commits stay reachable", async t => {
   const f = fleet(t);
   f.commit(f.desk, { "big.bin": "binary\n" }, "dropped by the rewrite");
   f.commit(f.desk, { "a.txt": "a2\n" }, "kept");
@@ -124,15 +124,15 @@ test("a rewritten history is followed, and the old commits stay reachable", t =>
   // drop the middle commit, as a purge does: it has no counterpart on the new history.
   f.git(f.desk, "rebase", "-q", "--onto", "HEAD~2", "HEAD~1", "main");
   f.push("--force");
-  assert.deepEqual(align(f.lap).waitingFor, ["big.bin"]);
+  assert.deepEqual((await align(f.lap)).waitingFor, ["big.bin"]);
   f.write(f.lap, { "big.bin": null });
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.equal(f.head(), f.head(f.desk));
   assert.equal(f.git(f.lap, "rev-parse", `refs/git-align/${old}`), old);
   assert.equal(f.status(), "");
 });
 
-test("without the upstream's reflog, rewritten commits are recognized by patch", t => {
+test("without the upstream's reflog, rewritten commits are recognized by patch", async t => {
   const f = fleet(t);
   f.commit(f.desk, { "a.txt": "a2\n" }, "same change");
   f.push();
@@ -140,71 +140,71 @@ test("without the upstream's reflog, rewritten commits are recognized by patch",
   f.git(f.desk, "commit", "-q", "--amend", "-m", "same change, new hash");
   f.push("--force");
   f.git(f.lap, "reflog", "expire", "--expire=all", "refs/remotes/origin/main");
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.equal(f.head(), f.head(f.desk));
 });
 
-test("commits that were never published block, also after a rewrite", t => {
+test("commits that were never published block, also after a rewrite", async t => {
   const f = fleet(t);
   const local = f.commit(f.lap, { "mine.txt": "m\n" }, "local");
   f.commit(f.desk, { "a.txt": "a2\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
-  assert.equal(align(f.lap).reason, "local_commits");
+  assert.equal((await align(f.lap)).reason, "local_commits");
   f.git(f.desk, "commit", "-q", "--amend", "-m", "rewritten");
   f.push("--force");
-  assert.equal(align(f.lap).reason, "local_commits");
+  assert.equal((await align(f.lap)).reason, "local_commits");
   assert.equal(f.head(), local);
 });
 
-test("a local reword, empty commit or merge is unpublished, though its patch isn't new", t => {
+test("a local reword, empty commit or merge is unpublished, though its patch isn't new", async t => {
   const f = fleet(t);
   f.commit(f.desk, { "a.txt": "a2\n" });
   f.push();
   f.git(f.lap, "pull", "-q");
   f.git(f.lap, "commit", "-q", "--amend", "-m", "better message");
-  assert.equal(align(f.lap).reason, "local_commits");
+  assert.equal((await align(f.lap)).reason, "local_commits");
   f.git(f.lap, "reset", "-q", "origin/main");
   f.git(f.lap, "commit", "-q", "--allow-empty", "-m", "empty");
   const empty = f.head();
-  assert.equal(align(f.lap).reason, "local_commits");
+  assert.equal((await align(f.lap)).reason, "local_commits");
   assert.equal(f.head(), empty);
 });
 
-test("staging, a running git command and an unfinished merge block", t => {
+test("staging, a running git command and an unfinished merge block", async t => {
   const f = fleet(t);
   const before = f.head();
   f.commit(f.desk, { "a.txt": "a2\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n", "b.txt": "staged\n" });
   f.git(f.lap, "add", "b.txt");
-  assert.equal(align(f.lap).reason, "staged_changes");
+  assert.equal((await align(f.lap)).reason, "staged_changes");
   assert.equal(f.git(f.lap, "diff", "--cached", "--name-only"), "b.txt");
   f.git(f.lap, "reset", "-q");
   writeFileSync(join(f.lap, ".git/index.lock"), "");
-  assert.equal(align(f.lap).reason, "index_locked");
+  assert.equal((await align(f.lap)).reason, "index_locked");
   assert.ok(existsSync(join(f.lap, ".git/index.lock")), "someone else's lock is left alone");
   unlinkSync(join(f.lap, ".git/index.lock"));
   writeFileSync(join(f.lap, ".git/MERGE_HEAD"), `${before}\n`);
-  assert.equal(align(f.lap).reason, "git_operation_active");
+  assert.equal((await align(f.lap)).reason, "git_operation_active");
   unlinkSync(join(f.lap, ".git/MERGE_HEAD"));
   assert.equal(f.head(), before);
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.ok(!existsSync(join(f.lap, ".git/index.lock")));
 });
 
-test("paths syncthing ignores are not waited for", t => {
+test("paths syncthing ignores are not waited for", async t => {
   const f = fleet(t);
   // the repository has its own rule for the same path, which must not hide the shared one.
   writeFileSync(join(f.lap, ".git/info/exclude"), "build/\n");
   const published = f.commit(f.desk, { "build/out.txt": "o\n", "a.txt": "a2\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.equal(f.head(), published);
 });
 
-test("compares modes, links and unusual names", t => {
+test("compares modes, links and unusual names", async t => {
   const f = fleet(t);
   const odd = "sp ace/ünï\nline.txt";
   f.write(f.desk, { [odd]: "x\n" });
@@ -213,15 +213,15 @@ test("compares modes, links and unusual names", t => {
   const published = f.commit(f.desk, {});
   f.push();
   f.write(f.lap, { [odd]: "x\n" });
-  assert.deepEqual(align(f.lap).waitingFor, ["b.txt", "link"]);
+  assert.deepEqual((await align(f.lap)).waitingFor, ["b.txt", "link"]);
   symlinkSync("a.txt", join(f.lap, "link"));
   chmodSync(join(f.lap, "b.txt"), 0o755);
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.equal(f.head(), published);
   assert.equal(f.status(), "");
 });
 
-test("a merged branch counts through its merge, wherever HEAD was on it", t => {
+test("a merged branch counts through its merge, wherever HEAD was on it", async t => {
   const f = fleet(t);
   f.git(f.desk, "switch", "-q", "-c", "side");
   f.commit(f.desk, { "side.txt": "s1\n" }, "side");
@@ -232,33 +232,33 @@ test("a merged branch counts through its merge, wherever HEAD was on it", t => {
   f.push();
   f.git(f.lap, "fetch", "-q");
   f.git(f.lap, "reset", "-q", "--hard", side);
-  assert.deepEqual(align(f.lap).waitingFor, ["a.txt"]);
+  assert.deepEqual((await align(f.lap)).waitingFor, ["a.txt"]);
   f.write(f.lap, { "a.txt": "a2\n" });
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.equal(f.head(), f.head(f.desk));
 });
 
-test("a dry run changes nothing", t => {
+test("a dry run changes nothing", async t => {
   const f = fleet(t);
   const before = f.head();
   const published = f.commit(f.desk, { "a.txt": "a2\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
-  const result = align(f.lap, { dryRun: true });
+  const result = (await align(f.lap, { dryRun: true }));
   assert.deepEqual([result.status, result.revision, f.head()], ["aligned", published, before]);
 });
 
-test("skips checkouts without a branch to follow", t => {
+test("skips checkouts without a branch to follow", async t => {
   const f = fleet(t);
   f.git(f.lap, "worktree", "add", "-q", "-b", "other", "../linked");
-  assert.equal(align(join(f.lap, "../linked")).reason, "linked_checkout");
+  assert.equal((await align(join(f.lap, "../linked"))).reason, "linked_checkout");
   f.git(f.lap, "switch", "-q", "-c", "local-only");
-  assert.equal(align(f.lap).reason, "no_upstream");
+  assert.equal((await align(f.lap)).reason, "no_upstream");
   f.git(f.lap, "switch", "-q", "--detach");
-  assert.equal(align(f.lap).reason, "detached_head");
+  assert.equal((await align(f.lap)).reason, "detached_head");
   f.git(f.lap, "switch", "-q", "main");
   f.git(f.lap, "remote", "set-url", "origin", join(f.lap, "../gone.git"));
-  assert.equal(align(f.lap).reason, "fetch_failed");
+  assert.equal((await align(f.lap)).reason, "fetch_failed");
 });
 
 test("finds checkouts in what syncthing says is synced", async t => {
@@ -273,7 +273,7 @@ test("finds checkouts in what syncthing says is synced", async t => {
   assert.deepEqual(await discover(async path => { assert.ok(path in answers, path); return answers[path]; }), [f.lap]);
 });
 
-test("a local merge is unpublished, even when everything it merged was published", t => {
+test("a local merge is unpublished, even when everything it merged was published", async t => {
   const f = fleet(t);
   f.git(f.desk, "switch", "-q", "-c", "side");
   f.commit(f.desk, { "side.txt": "s\n" });
@@ -286,11 +286,11 @@ test("a local merge is unpublished, even when everything it merged was published
   f.commit(f.desk, { "a.txt": "a2\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
-  assert.equal(align(f.lap).reason, "local_commits");
+  assert.equal((await align(f.lap)).reason, "local_commits");
   assert.equal(f.head(), merge);
 });
 
-test("a branch switched or moved while it runs is left alone", t => {
+test("a branch switched or moved while it runs is left alone", async t => {
   const f = fleet(t);
   const first = f.head();
   f.commit(f.desk, { "a.txt": "a2\n" });
@@ -305,44 +305,54 @@ test("a branch switched or moved while it runs is left alone", t => {
   assert.match(f.cli(`REAL -C '${f.lap}' reset -q --soft ${first}`).stdout, /branch_changed/);
   assert.equal(f.head(), first);
   f.git(f.lap, "reset", "-q", "--soft", before);
+  // neither does this, and it leaves the branch where it was.
+  assert.match(f.cli(`REAL -C '${f.lap}' symbolic-ref HEAD refs/heads/dev`).stdout, /branch_changed/);
+  assert.deepEqual([f.git(f.lap, "rev-parse", "main"), f.head()], [before, first]);
+  f.git(f.lap, "symbolic-ref", "HEAD", "refs/heads/main");
   // the switch happens during the fetch.
   const pack = join(f.root, "upload-pack");
   writeFileSync(pack, `#!/bin/sh\n(unset GIT_DIR; git -C '${f.lap}' symbolic-ref HEAD refs/heads/dev)\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
   f.git(f.lap, "config", "remote.origin.uploadpack", pack);
-  assert.equal(align(f.lap).reason, "branch_changed");
+  assert.equal((await align(f.lap)).reason, "branch_changed");
   assert.equal(f.git(f.lap, "rev-parse", "dev"), first);
   assert.equal(f.git(f.lap, "rev-parse", "main"), before);
 });
 
-test("an interrupted run is finished or undone by the next one", t => {
+test("a run that is cut short is completed by the next one", async t => {
   const f = fleet(t);
-  const lock = join(f.lap, ".git/index.lock");
-  for (const [text, kill] of [["a2\n", "kill -9 $PPID; exit 1"], ["a3\n", `REAL "$@"; kill -9 $PPID; exit 0`]] as const) {
+  // killed after the index is installed and before the branch moves; git then drops its transaction.
+  const cut = `while read -r line; do [ "$line" = commit ] && kill -9 $PPID && exit; echo "$line"; done | REAL "$@"; exit`;
+  for (const text of ["a2\n", "a3\n"]) {
+    const before = f.head();
     const published = f.commit(f.desk, { "a.txt": text });
     f.push();
     f.write(f.lap, { "a.txt": text });
-    assert.equal(f.cli(kill).signal, "SIGKILL");
-    assert.ok(existsSync(lock), "nothing else can touch the index until then");
-    assert.equal(align(f.lap, { dryRun: true }).reason, "unfinished_run");
-    assert.ok(existsSync(lock));
-    assert.ok(["aligned", "current"].includes(align(f.lap).status));
-    assert.equal(f.head(), published);
+    assert.equal(f.cli(cut).signal, "SIGKILL");
+    assert.equal(f.head(), before);
+    assert.equal(f.status(), "M  a.txt");
+    // more may be published in between.
+    const later = f.commit(f.desk, { "b.txt": text });
+    f.push();
+    assert.equal((await align(f.lap)).revision, published);
+    f.write(f.lap, { "b.txt": text });
+    assert.equal((await align(f.lap)).revision, later);
     assert.equal(f.status(), "");
-    assert.ok(!existsSync(lock) && !existsSync(join(f.lap, ".git/git-align.json")));
   }
-  f.commit(f.desk, { "a.txt": "a4\n" });
-  f.push();
-  f.write(f.lap, { "a.txt": "a4\n" });
-  f.cli(`REAL "$@"; kill -9 $PPID; exit 0`);
-  unlinkSync(lock);
-  assert.equal(align(f.lap).reason, "interrupted");
-  assert.equal(align(f.lap).reason, "interrupted", "it keeps saying so");
-  f.git(f.lap, "reset", "-q");
-  assert.equal(align(f.lap).status, "current");
-  assert.ok(!existsSync(join(f.lap, ".git/git-align.json")));
 });
 
-test("fetches only the upstream, whatever the remote is configured to write", t => {
+test("staging that differs from every published commit still blocks after a cut", async t => {
+  const f = fleet(t);
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n", "new.txt": "n\n" });
+  f.git(f.lap, "add", "a.txt");
+  f.git(f.lap, "add", "--intent-to-add", "new.txt");
+  assert.equal((await align(f.lap)).reason, "staged_changes");
+  f.git(f.lap, "rm", "-q", "--cached", "new.txt");
+  assert.equal((await align(f.lap)).status, "aligned");
+});
+
+test("fetches only the upstream, whatever the remote is configured to write", async t => {
   const f = fleet(t);
   f.git(f.lap, "switch", "-q", "-c", "spare");
   const spare = f.commit(f.lap, { "mine.txt": "m\n" });
@@ -351,34 +361,35 @@ test("fetches only the upstream, whatever the remote is configured to write", t 
   f.commit(f.desk, { "a.txt": "a2\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.equal(f.git(f.lap, "rev-parse", "spare"), spare);
   f.git(f.lap, "config", "--add", "branch.main.merge", "refs/heads/other");
-  assert.equal(align(f.lap).reason, "several_upstreams");
+  assert.equal((await align(f.lap)).reason, "several_upstreams");
 });
 
-test("a staged submodule change blocks, also when diffs hide submodules", t => {
+test("a staged submodule change blocks, also when diffs hide submodules", async t => {
   const f = fleet(t);
   f.git(f.lap, "config", "diff.ignoreSubmodules", "all");
   f.commit(f.desk, { "a.txt": "a2\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
   f.git(f.lap, "update-index", "--add", "--cacheinfo", `160000,${f.head()},sub`);
-  assert.equal(align(f.lap).reason, "staged_changes");
+  assert.equal((await align(f.lap)).reason, "staged_changes");
 });
 
-test("an empty .git doesn't lead to the repository around it", t => {
+test("an empty .git doesn't lead to the repository around it", async t => {
   const f = fleet(t);
   const before = f.head();
   f.commit(f.desk, { "a.txt": "a2\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
   mkdirSync(join(f.lap, "nested/.git"), { recursive: true });
-  assert.equal(align(join(f.lap, "nested")).reason, "not_a_checkout");
+  assert.equal((await align(join(f.lap, "nested"))).reason, "not_a_checkout");
+  assert.match(f.cli("", join(f.lap, "nested")).stdout, /not_a_checkout/);
   assert.equal(f.head(), before);
 });
 
-test("a remote that went back waits for the files to go back too", t => {
+test("a remote that went back waits for the files to go back too", async t => {
   const f = fleet(t);
   const first = f.head();
   f.commit(f.desk, { "a.txt": "a2\n" });
@@ -386,27 +397,27 @@ test("a remote that went back waits for the files to go back too", t => {
   f.git(f.lap, "pull", "-q");
   f.git(f.desk, "reset", "-q", "--hard", first);
   f.push("--force");
-  assert.deepEqual(align(f.lap).waitingFor, ["a.txt"]);
+  assert.deepEqual((await align(f.lap)).waitingFor, ["a.txt"]);
   f.write(f.lap, { "a.txt": "a1\n" });
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.equal(f.head(), first);
 });
 
-test("a published revert doesn't make an undelivered commit look delivered", t => {
+test("a published revert doesn't make an undelivered commit look delivered", async t => {
   const f = fleet(t);
   const before = f.head();
   f.commit(f.desk, { "a.txt": "a2\n" });
   f.commit(f.desk, { "b.txt": "b2\n" });
   f.commit(f.desk, { "a.txt": "a1\n" });
   f.push();
-  assert.equal(align(f.lap).status, "waiting");
+  assert.equal((await align(f.lap)).status, "waiting");
   assert.equal(f.head(), before);
   f.write(f.lap, { "b.txt": "b2\n" });
-  assert.equal(align(f.lap).status, "aligned");
+  assert.equal((await align(f.lap)).status, "aligned");
   assert.equal(f.head(), f.head(f.desk));
 });
 
-test("follows a rewrite as far as its files have arrived", t => {
+test("follows a rewrite as far as its files have arrived", async t => {
   const f = fleet(t);
   f.commit(f.desk, { "a.txt": "a2\n" });
   f.push();
@@ -416,8 +427,48 @@ test("follows a rewrite as far as its files have arrived", t => {
   const rewritten = f.head(f.desk);
   f.commit(f.desk, { "b.txt": "b2\n" });
   f.push("--force");
-  assert.deepEqual(align(f.lap).waitingFor, ["b.txt"]);
+  assert.deepEqual((await align(f.lap)).waitingFor, ["b.txt"]);
   assert.equal(f.head(), rewritten);
   assert.equal(f.git(f.lap, "rev-parse", `refs/git-align/${old}`), old);
   assert.equal(f.status(), "");
+});
+
+test("a replaced commit doesn't pass for a published one", async t => {
+  const f = fleet(t);
+  const local = f.commit(f.lap, { "mine.txt": "m\n" });
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.git(f.lap, "fetch", "-q");
+  f.git(f.lap, "replace", "--graft", "origin/main", local);
+  f.write(f.lap, { "a.txt": "a2\n" });
+  assert.equal((await align(f.lap)).reason, "local_commits");
+  assert.equal(f.head(), local);
+});
+
+test("a version withdrawn by a force-push counts as undelivered, not as an edit", async t => {
+  const f = fleet(t);
+  const first = f.head();
+  f.commit(f.desk, { "a.txt": "a2\n", "b.txt": "b2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  assert.deepEqual((await align(f.lap)).waitingFor, ["b.txt"]);
+  f.git(f.desk, "reset", "-q", "--hard", first);
+  f.commit(f.desk, { "a.txt": "a3\n", "b.txt": "b3\n" });
+  f.push("--force");
+  f.write(f.lap, { "b.txt": "b3\n" });
+  assert.deepEqual((await align(f.lap)).waitingFor, ["a.txt"]);
+  assert.equal(f.head(), first);
+  f.write(f.lap, { "a.txt": "a3\n" });
+  assert.equal((await align(f.lap)).status, "aligned");
+});
+
+test("reads names that git would unquote or take for a pathspec", async t => {
+  const f = fleet(t);
+  const names = ['"a.txt"', ":odd", ":(top)x"];
+  f.commit(f.desk, Object.fromEntries(names.map(name => [name, "1\n"])));
+  f.push();
+  f.git(f.lap, "pull", "-q");
+  f.commit(f.desk, Object.fromEntries(names.map(name => [name, "2\n"])));
+  f.push();
+  assert.deepEqual((await align(f.lap)).waitingFor, [...names].sort());
 });

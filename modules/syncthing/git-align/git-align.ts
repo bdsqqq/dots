@@ -5,10 +5,10 @@
  * published changes show up there as local edits. This moves only the branch and index.
  * It never writes, deletes or restores a working file, and never commits or pushes.
  */
-import { execFileSync, spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createEventLogger, safeErrorCode, type Outcome } from "../../service-events/events.ts";
 
@@ -22,19 +22,18 @@ export type Result = {
 };
 export type Options = { dryRun?: boolean; ignores?: string };
 
-/** Left beside git's index lock, so the next run can tell its own interrupted move from another git command. */
-type Claim = { pid: number; inode: number; branch: string; head?: string; target?: string };
-
 /** The list syncthing's ignore file is generated from. */
 const sharedIgnores = fileURLToPath(new URL("../../shell/ignore-common", import.meta.url));
 
 const operations = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"];
 const ABSENT = "absent";
 
-export function align(repo: string, options: Options = {}): Result {
+export async function align(repo: string, options: Options = {}): Promise<Result> {
   // an inherited GIT_DIR or GIT_INDEX_FILE would point these commands at another repository.
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  Object.assign(env, { GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oConnectTimeout=15", LC_ALL: "C" });
+  Object.assign(env, { GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oConnectTimeout=15", LC_ALL: "C",
+    // replacements and grafts can make an unpublished commit look like part of the published history.
+    GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" });
   const run = (args: string[], input?: string | Buffer, extra: NodeJS.ProcessEnv = {}) =>
     spawnSync("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", ...args],
       { env: { ...env, ...extra }, input: input ?? "", maxBuffer: 1024 ** 3, timeout: 180_000, encoding: "utf8" });
@@ -58,8 +57,9 @@ export function align(repo: string, options: Options = {}): Result {
   if (read(["config", "--type=bool", "core.sparseCheckout"]) === "true") return { status: "skipped", reason: "sparse_checkout" };
   const branch = read(["symbolic-ref", "-q", "HEAD"]);
   if (!branch) return { status: "skipped", reason: "detached_head" };
-  const upstream = read(["rev-parse", "--symbolic-full-name", "@{upstream}"]);
   const name = branch.replace("refs/heads/", "");
+  // named, because a bare @{upstream} would follow a branch switch made since.
+  const upstream = read(["rev-parse", "--symbolic-full-name", `${name}@{upstream}`]);
   const remote = read(["config", `branch.${name}.remote`]);
   const sources = read(["config", "--get-all", `branch.${name}.merge`]).split("\n").filter(Boolean);
   if (!upstream.startsWith("refs/remotes/") || !remote || remote === ".") return { status: "skipped", reason: "no_upstream" };
@@ -70,81 +70,90 @@ export function align(repo: string, options: Options = {}): Result {
     "--refmap=", remote, `+${sources[0]}:${upstream}`]);
   if (fetched.status !== 0) return { status: "skipped", reason: "fetch_failed" };
 
-  const index = join(gitDir, "index"), lock = join(gitDir, "index.lock"), claimFile = join(gitDir, "git-align.json");
-  const nextIndex = join(gitDir, `index.git-align-${process.pid}`);
-  const claim = (value: Omit<Claim, "pid" | "branch">) => {
-    writeFileSync(`${claimFile}.new`, JSON.stringify({ pid: process.pid, branch, ...value }), { flush: true });
-    renameSync(`${claimFile}.new`, claimFile);
-  };
-  // recovery changes the index, which a dry run must not.
-  if (options.dryRun && existsSync(claimFile)) return { status: "blocked", reason: "unfinished_run" };
-  let interrupted = recover();
+  const active = () => operations.some(marker => existsSync(join(gitDir, marker)));
+  if (active()) return { status: "blocked", reason: "git_operation_active" };
+  const head = read(["rev-parse", "--verify", "-q", branch]), tip = git(["rev-parse", "--verify", upstream]).trim();
+  if (!head) return { status: "skipped", reason: "no_commits" };
+  if (head === tip) return { status: "current", reason: "at_upstream", revision: head };
+  if (staged()) return { status: "blocked", reason: "staged_changes" };
+  if (unpublished(head, tip)) return { status: "blocked", reason: "local_commits" };
 
-  // git's own protocol: commands that change the index or switch branches need this lock.
+  const { target, waitingFor } = newestArrived(head, tip);
+  if (target === head) return { status: "waiting", reason: "files_not_arrived", revision: head, waitingFor };
+  const result: Result = { status: "aligned", reason: waitingFor.length ? "partly_arrived" : "files_arrived", revision: target, waitingFor };
+  if (options.dryRun) return result;
+
+  // git's own protocol: commands that change the index need this lock. it is held only for the move.
+  const index = join(gitDir, "index"), lock = join(gitDir, "index.lock"), nextIndex = join(gitDir, `index.git-align-${process.pid}`);
   let fd: number;
   try { fd = openSync(lock, "wx"); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") return { status: "blocked", reason: "index_locked" };
     throw error;
   }
-  const inode = fstatSync(fd).ino;
-  let moved = false;
+  let installed = false;
   try {
-    const staged = () => run(["diff", "--cached", "--quiet", "--ita-visible-in-index", "--ignore-submodules=none"]).status !== 0;
-    // someone removed the lock of an interrupted move, so the index may still be the old one.
-    if (interrupted && staged()) return { status: "blocked", reason: "interrupted" };
-    interrupted = false;
-    claim({ inode });
-    if (operations.some(marker => existsSync(join(gitDir, marker)))) return { status: "blocked", reason: "git_operation_active" };
-    // fetching took a while, and the branch may have been switched meanwhile.
-    if (read(["symbolic-ref", "-q", "HEAD"]) !== branch) return { status: "blocked", reason: "branch_changed" };
-    const head = read(["rev-parse", "--verify", "-q", branch]), tip = git(["rev-parse", "--verify", upstream]).trim();
-    if (!head) return { status: "skipped", reason: "no_commits" };
-    if (head === tip) return { status: "current", reason: "at_upstream", revision: head };
+    // everything above ran without the lock.
+    if (active()) return { status: "blocked", reason: "git_operation_active" };
     if (staged()) return { status: "blocked", reason: "staged_changes" };
-    if (unpublished(head, tip)) return { status: "blocked", reason: "local_commits" };
-
-    const { target, waitingFor } = newestArrived(head, tip);
-    if (target === head) return { status: "waiting", reason: "files_not_arrived", revision: head, waitingFor };
-    const result: Result = { status: "aligned", reason: waitingFor.length ? "partly_arrived" : "files_arrived", revision: target, waitingFor };
-    if (options.dryRun) return result;
-
     // after a rewrite nothing else names the old commits, so keep them reachable.
     if (run(["merge-base", "--is-ancestor", head, target]).status !== 0) git(["update-ref", `refs/git-align/${head}`, head]);
     if (existsSync(index)) copyFileSync(index, nextIndex);
     git(["read-tree", ...(existsSync(nextIndex) ? ["-m", "-i"] : []), target], undefined, { GIT_INDEX_FILE: nextIndex });
-    // the new index goes into the lock, so that once the branch moves only a rename is left.
     writeFileSync(fd, readFileSync(nextIndex));
     fsyncSync(fd);
-    claim({ inode, head, target });
-    // the old value is checked: `git reset --soft` and `git commit` can move a branch without the index lock.
-    if (run(["update-ref", "-m", "git-align", branch, target, head]).status !== 0) return { status: "blocked", reason: "branch_changed" };
-    moved = true;
-    renameSync(lock, index);
-    rmSync(claimFile, { force: true });
-    return result;
+    // the index goes first: cut short here, it holds exactly a published commit, which `staged` recognizes.
+    const moved = await moveBranch(head, target, () => { renameSync(lock, index); installed = true; });
+    return moved ? result : { status: "blocked", reason: "branch_changed" };
   } finally {
     closeSync(fd);
     rmSync(nextIndex, { force: true });
-    // once the branch has moved, the lock is the only copy of its index: leave both for the next run.
-    if (!moved) { rmSync(lock, { force: true }); if (!interrupted) rmSync(claimFile, { force: true }); }
+    // once installed, a lock at that path belongs to someone else.
+    if (!installed) rmSync(lock, { force: true });
   }
 
-  /** Finish or undo a move that was interrupted. Returns whether its lock is gone but its claim isn't. */
-  function recover(): boolean {
-    let previous: Claim;
-    try { previous = JSON.parse(readFileSync(claimFile, "utf8")) as Claim; } catch { return false; }
-    // a pid can be reused after a reboot, and no run takes an hour.
-    if (alive(previous.pid) && Date.now() - statSync(claimFile).mtimeMs < 3_600_000) return false;
-    const held = statSync(lock, { throwIfNoEntry: false });
-    // the inode tells our lock from one another command took since.
-    if (held && held.ino !== previous.inode) return false;
-    if (held) {
-      const now = read(["rev-parse", "--verify", "-q", previous.branch]);
-      if (previous.target && now === previous.target) renameSync(lock, index);
-      else rmSync(lock);
-    } else if (previous.target && statSync(index, { throwIfNoEntry: false })?.ino !== previous.inode) return true;
-    rmSync(claimFile, { force: true });
-    return false;
+  /** Whether the index holds anything that isn't published. */
+  function staged(): boolean {
+    const differs = (commit: string) =>
+      run(["diff", "--cached", "--quiet", "--ita-visible-in-index", "--ignore-submodules=none", commit, "--"]).status !== 0;
+    if (!differs(branch)) return false;
+    // an interrupted run, or `git add` on files that arrived, leaves the index at a published commit.
+    // from a copy: write-tree takes the index lock, which this may be holding.
+    const copy = join(gitDir, `index.git-align-tree-${process.pid}`);
+    let tree = "";
+    try {
+      copyFileSync(join(gitDir, "index"), copy);
+      const written = run(["write-tree"], undefined, { GIT_INDEX_FILE: copy });
+      if (written.status === 0) tree = written.stdout.trim();
+    } finally { rmSync(copy, { force: true }); }
+    const match = tree && read(["log", "--format=%T %H", upstream, "--"]).split("\n").find(line => line.startsWith(`${tree} `));
+    return !match || differs(match.split(" ")[1]!);
+  }
+
+  /** Move the branch if it is still checked out and still at `from`, calling `install` once nothing can change that. */
+  async function moveBranch(from: string, to: string, install: () => void): Promise<boolean> {
+    const child = spawn("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", "update-ref", "-m", "git-align", "--stdin"],
+      { env, stdio: ["pipe", "pipe", "ignore"], timeout: 60_000 });
+    child.stdin.on("error", () => { /* it exited early; the exit code says so. */ });
+    const exit = new Promise<number | null>((done, fail) => { child.once("error", fail); child.once("close", done); });
+    // a prepared transaction has checked the old value, and holds the locks on the branch and on a HEAD that points to it.
+    const prepared = new Promise<boolean>(done => {
+      let output = "";
+      child.stdout.on("data", chunk => { output += chunk; if (output.includes("prepare: ok")) done(true); });
+      child.once("error", () => done(false));
+      child.once("close", () => done(false));
+    });
+    child.stdin.write(`start\nupdate ${branch} ${to} ${from}\nprepare\n`);
+    let going = false;
+    try {
+      going = await prepared && read(["symbolic-ref", "-q", "HEAD"]) === branch;
+      if (going) install();
+    } catch (error) {
+      going = false;
+      throw error;
+    } finally { child.stdin.end(going ? "commit\n" : "abort\n"); }
+    const code = await exit;
+    if (going && code !== 0) throw new Error("git update-ref failed after the index was installed; the next run retries");
+    return going;
   }
 
   /** Whether HEAD has commits that were never on the upstream branch, under this hash or another. */
@@ -195,10 +204,13 @@ export function align(repo: string, options: Options = {}): Result {
       history.set(path, versions);
     }
     const present = contents([...history.keys()]);
+    const withdrawn = withdrawnVersions(tip);
     // for each path, the ranges of chain positions at which it is still on its way.
     const late = new Map<string, { from: number; to: number }[]>();
     for (const [path, versions] of history) {
-      const first = versions.findIndex(entry => entry.version === present.get(path));
+      let first = versions.findIndex(entry => entry.version === present.get(path));
+      // a version from before a force-push is older than anything published since.
+      if (first < 0 && withdrawn.has(`${present.get(path)} ${path}`)) first = 0;
       if (first < 0) continue;
       const ranges = versions.map((entry, i) => ({ entry, from: entry.at, to: (versions[i + 1]?.at ?? chain.length + 1) - 1 }))
         .filter(({ entry }, i) => i > first && entry.version !== present.get(path));
@@ -212,6 +224,22 @@ export function align(repo: string, options: Options = {}): Result {
     return { target: newest ? chain[newest - 1]! : head, waitingFor };
   }
 
+  /** File versions the upstream had before a force-push took them away, as "<version> <path>". */
+  function withdrawnVersions(tip: string): Set<string> {
+    const found = new Set<string>();
+    const commits = git(["rev-list", "--ignore-missing", "--stdin"], [...reflog(upstream), `^${tip}`].join("\n") + "\n");
+    if (!commits.trim()) return found;
+    const tokens = git(["diff-tree", "--stdin", "-r", "-m", "--root", "-z", "--raw", "--no-abbrev", "--no-renames"], commits).split("\0");
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]!.trim();
+      if (!token.startsWith(":")) continue;
+      const [oldMode, mode, oldHash, hash] = token.slice(1).split(" ") as [string, string, string, string];
+      const path = tokens[++i]!;
+      found.add(`${version(oldMode, oldHash)} ${path}`).add(`${version(mode, hash)} ${path}`);
+    }
+    return found;
+  }
+
   /** Paths syncthing doesn't carry, so there is no point waiting for them. */
   function neverSynced(paths: string[]): string[] {
     if (!paths.length) return [];
@@ -220,9 +248,9 @@ export function align(repo: string, options: Options = {}): Result {
     try {
       git(["init", "--quiet", "--template=", scratch]);
       const result = run(["-C", scratch, "-c", `core.excludesFile=${options.ignores ?? sharedIgnores}`, "-c", "core.ignoreCase=true",
-        "check-ignore", "--no-index", "--stdin", "-z"], paths.join("\0") + "\0");
+        "check-ignore", "--no-index", "--stdin", "-z"], paths.map(path => `./${path}\0`).join("")); // "./", or a name like ":x" is pathspec syntax
       if (result.status !== 0 && result.status !== 1) throw new Error(`git check-ignore failed: ${result.stderr.trim()}`);
-      return result.stdout.split("\0").filter(Boolean);
+      return result.stdout.split("\0").filter(Boolean).map(path => path.slice(2));
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   }
 
@@ -241,7 +269,8 @@ export function align(repo: string, options: Options = {}): Result {
       if (stat.isSymbolicLink()) found.set(path, version("120000", git(["hash-object", "--stdin"], readlinkSync(absolute)).trim()));
       // a directory where a file was published: the file isn't here.
       else if (!stat.isFile()) found.set(path, ABSENT);
-      else if (path.includes("\n")) found.set(path, version(mode, git(["hash-object", "--stdin"], readFileSync(absolute)).trim()));
+      // --stdin-paths takes one path per line, and unquotes one that starts with a quote.
+      else if (path.includes("\n") || path.startsWith('"')) found.set(path, version(mode, git(["hash-object", "--", path]).trim()));
       else files.push({ path, mode });
     }
     if (files.length) {
@@ -250,10 +279,6 @@ export function align(repo: string, options: Options = {}): Result {
     }
     return found;
   }
-}
-
-function alive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
 const version = (mode: string, hash: string) => mode === "000000" ? ABSENT : `${mode} ${hash}`;
@@ -299,8 +324,6 @@ const advice: Record<string, string> = {
   staged_changes: "commit or unstage them",
   local_commits: "push them, or move them to another branch",
   index_locked: "another git command is running, or one crashed and left .git/index.lock",
-  unfinished_run: "another run is active, or the next one will finish or undo it",
-  interrupted: "an earlier run was cut short and its index.lock removed; check git status, then run git reset",
   git_operation_active: "finish or abort the merge, rebase or cherry-pick",
 };
 
@@ -318,7 +341,7 @@ async function main(args: string[]): Promise<number> {
   if (unknown) { console.error("usage: git-align [--dry-run] [--background] [REPO...]"); return 2; }
   const events = createEventLogger("git-align");
   let repos = args.filter(arg => !arg.startsWith("-"))
-    .map(path => execFileSync("git", ["-C", path, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim());
+    .map(path => existsSync(join(path, ".git")) ? resolve(path) : execFileSync("git", ["-C", path, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim());
   if (!repos.length) {
     const event = events.begin("repo.discover");
     try { repos = await discover(syncthingApi()); } catch (error) {
@@ -332,7 +355,7 @@ async function main(args: string[]): Promise<number> {
   for (const repo of repos) {
     const event = events.begin("repo.align");
     try {
-      const result = align(repo, { dryRun });
+      const result = await align(repo, { dryRun });
       // events carry no paths; run `git-align` on the host to see which repository it was.
       if (background) event.finish(outcomes[result.status], { action: result.status, reasonCode: result.reason, changed: result.status === "aligned", revision: result.revision, pendingCount: result.waitingFor?.length ?? 0 });
       else console.log(describe(repo, result));

@@ -36,9 +36,11 @@ current tip. a merge has no patch, so without the reflog it blocks. a force-push
 is then followed like any other change, and the old HEAD stays reachable at
 `refs/git-align/<commit>`.
 
-**if it is interrupted.** it holds git's index lock while it works, so other git
-commands wait or refuse. a run that is killed leaves the lock and a note in
-`.git/git-align.json`, and the next run finishes or undoes the move.
+**if it is interrupted.** the index is replaced before the branch moves. a run
+killed in between leaves published changes staged, which the next run recognizes
+and completes. a crash in the moment it holds git's `index.lock` leaves that
+file behind, as it would for any git command: the run then reports
+`index_locked` until you delete it.
 
 ## which repositories
 
