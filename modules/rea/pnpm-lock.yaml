@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       rea-agents:
-        specifier: 7.1.0
-        version: 7.1.0
+        specifier: 7.2.0
+        version: 7.2.0
 
 packages:
 
@@ -217,8 +217,8 @@ packages:
   file-uri-to-path@1.0.0:
     resolution: {integrity: sha512-0Zt+s3L7Vf1biwWZ29aARiVYLx7iMGnEUl9x33fbB/j3jR81u/O2LbqK+Bm1CDSNDKVtJ/YjwY7TUd5SkeLQLw==}
 
-  frida@17.23.2:
-    resolution: {integrity: sha512-gRCmmTUFdEILyHRN1b66erRoXafwsfWTqXyoBBqkSCFX0Ue7Jhvs/KhA3JO0XrgITNlPd91QAGsFvWzh0mhVgg==}
+  frida@17.31.1:
+    resolution: {integrity: sha512-qEo7Jj3U/AW17hlbOR8H3ek9n4rhFgFebu0X/ETD9KBruwF1IrTY33ALOa+bKE+2dqNSj2jdkTq9wrOrefonHQ==}
     engines: {node: '>=16'}
 
   fs-constants@1.0.0:
@@ -273,8 +273,8 @@ packages:
     resolution: {integrity: sha512-y3bGgqKj3QBdxLbLkomlohkvsA8gdAiUQlSBJnBhfn+BPxg4bc62d8TcBW15wavDfgexCgccckhcZvywyQYPOw==}
     hasBin: true
 
-  rea-agents@7.1.0:
-    resolution: {integrity: sha512-hUVnKHWF5V2E6S8qFzNsCb80Zy4agVynuv1+4ZzHV0Wt8vVZx2M3OESjrOKORLi5fPYysCnWhAoz4mh+obBkFg==}
+  rea-agents@7.2.0:
+    resolution: {integrity: sha512-cI5q3PhNHIhvpKtY3tqkIDcdfo79S2gcM3xtzzkkz1YYqEyfk7uvu20niLCqvMqyS4Eel03cEfxzg3xj8Ku4pg==}
     engines: {node: ^22.23.4 || ^24.22.1 || >=26.12.1}
     hasBin: true
     bundledDependencies:
@@ -420,7 +420,7 @@ snapshots:
   file-uri-to-path@1.0.0:
     optional: true
 
-  frida@17.23.2:
+  frida@17.31.1:
     dependencies:
       bindings: 1.5.0
       minimatch: 10.2.6
@@ -499,9 +499,9 @@ snapshots:
       strip-json-comments: 2.0.1
     optional: true
 
-  rea-agents@7.1.0:
+  rea-agents@7.2.0:
     optionalDependencies:
-      frida: 17.23.2
+      frida: 17.31.1
 
   readable-stream@3.6.2:
     dependencies:
