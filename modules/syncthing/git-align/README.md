@@ -30,11 +30,15 @@ it leaves the repository alone and says why when something is staged, a git
 command or merge is in progress, or HEAD has commits that were never published.
 
 **rewritten history.** commits count as published if `origin/main` ever pointed
-at them, which git's reflog for that ref remembers. failing that, they count if
-the same patch is on it now and this branch was never at its current tip, so a
-local reword still counts as unpublished. a force-push is followed like any
-other change, and the old HEAD
-stays reachable at `refs/git-align/<commit>`.
+at them, which git's reflog for that ref remembers. failing that, a commit counts
+if the same patch is on `origin/main` now and this branch was never at its
+current tip. a merge has no patch, so without the reflog it blocks. a force-push
+is then followed like any other change, and the old HEAD stays reachable at
+`refs/git-align/<commit>`.
+
+**if it is interrupted.** it holds git's index lock while it works, so other git
+commands wait or refuse. a run that is killed leaves the lock and a note in
+`.git/git-align.json`, and the next run finishes or undoes the move.
 
 ## which repositories
 
@@ -42,7 +46,7 @@ any checkout inside a synced folder, on whatever branch it is on, using that
 branch's own upstream. there is nothing to register: syncthing's index says
 which directories are synced. a repository whose files arrive on a host that
 has no `.git` for it still needs a clone there, because files alone don't say
-where they came from.
+where they came from. shallow and sparse checkouts are skipped.
 
 ## limits
 

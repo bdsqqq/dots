@@ -3,9 +3,10 @@ let
   isDarwin = lib.hasInfix "darwin" hostSystem;
   # a store copy, unlike most helpers here: this fixes the checkout, so it can't depend on it.
   source = pkgs.runCommand "git-align-source" { } ''
-    mkdir -p "$out/syncthing/git-align" "$out/service-events"
+    mkdir -p "$out/syncthing/git-align" "$out/service-events" "$out/shell"
     cp ${./git-align.ts} "$out/syncthing/git-align/git-align.ts"
     cp ${../../service-events/events.ts} "$out/service-events/events.ts"
+    cp ${../../shell/ignore-common} "$out/shell/ignore-common"
   '';
   package = pkgs.writeShellApplication {
     name = "git-align";

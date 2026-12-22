@@ -1,21 +1,25 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { align, discover } from "./git-align.ts";
+import { fileURLToPath } from "node:url";
+import { align as alignWith, discover } from "./git-align.ts";
+
+let ignores = "";
+const align = (repo: string, options = {}) => alignWith(repo, { ignores, ...options });
 
 /** real repositories: `desk` publishes to `origin`; `lap` gets desk's files the way syncthing delivers them. */
 function fleet(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "git-align-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const origin = join(root, "origin.git"), desk = join(root, "desk"), lap = join(root, "lap");
-  const excludes = join(root, "ignore-common");
-  writeFileSync(excludes, "build\n");
+  ignores = join(root, "ignore-common");
+  writeFileSync(ignores, "**/build\n");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const configure = (repo: string) => {
-    for (const [key, value] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"], ["core.excludesFile", excludes]])
+    for (const [key, value] of [["user.name", "t"], ["user.email", "t@example.com"], ["commit.gpgsign", "false"]])
       git(repo, "config", key!, value!);
   };
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
@@ -42,7 +46,15 @@ function fleet(t: TestContext) {
   configure(lap);
   const head = (repo = lap) => git(repo, "rev-parse", "HEAD");
   const status = () => git(lap, "status", "--porcelain");
-  return { desk, lap, git, write, commit, push, head, status };
+  /** run the command with a `git` that does something extra when it is about to move the branch. */
+  const cli = (onUpdate = "") => {
+    const bin = mkdtempSync(join(root, "bin-"));
+    const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" update-ref -m "*) ${onUpdate || ":"};; esac\nexec '${real}' "$@"\n`.replaceAll("REAL", `'${real}'`), { mode: 0o755 });
+    return spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", fileURLToPath(new URL("./git-align.ts", import.meta.url)), lap],
+      { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  };
+  return { root, origin, desk, lap, git, write, commit, push, head, status, cli };
 }
 
 test("moves the branch once the published files are here", t => {
@@ -183,6 +195,8 @@ test("staging, a running git command and an unfinished merge block", t => {
 
 test("paths syncthing ignores are not waited for", t => {
   const f = fleet(t);
+  // the repository has its own rule for the same path, which must not hide the shared one.
+  writeFileSync(join(f.lap, ".git/info/exclude"), "build/\n");
   const published = f.commit(f.desk, { "build/out.txt": "o\n", "a.txt": "a2\n" });
   f.push();
   f.write(f.lap, { "a.txt": "a2\n" });
@@ -253,7 +267,157 @@ test("finds checkouts in what syncthing says is synced", async t => {
   const answers: Record<string, unknown> = {
     "config/folders": [{ id: "x y", path: root }, { id: "off", path: root, paused: true }],
     // desk is on disk but not in the index, as an ignored directory would be.
-    "db/browse?folder=x%20y&dirsonly=true": [dir("lap", [dir("new")]), dir("deleted-since")],
+    "db/browse?folder=x%20y&dirsonly=true": [dir("lap", [dir("new")]), dir("deleted-since"), dir("now-a-link")],
   };
+  symlinkSync(f.desk, join(root, "now-a-link"));
   assert.deepEqual(await discover(async path => { assert.ok(path in answers, path); return answers[path]; }), [f.lap]);
+});
+
+test("a local merge is unpublished, even when everything it merged was published", t => {
+  const f = fleet(t);
+  f.git(f.desk, "switch", "-q", "-c", "side");
+  f.commit(f.desk, { "side.txt": "s\n" });
+  f.git(f.desk, "push", "-q", "origin", "side");
+  f.git(f.desk, "switch", "-q", "main");
+  f.git(f.lap, "fetch", "-q");
+  f.git(f.lap, "merge", "-q", "--no-ff", "-m", "local merge", "origin/side");
+  const merge = f.head();
+  f.git(f.desk, "merge", "-q", "--ff-only", "side");
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  assert.equal(align(f.lap).reason, "local_commits");
+  assert.equal(f.head(), merge);
+});
+
+test("a branch switched or moved while it runs is left alone", t => {
+  const f = fleet(t);
+  const first = f.head();
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.git(f.lap, "pull", "-q");
+  f.git(f.lap, "branch", "dev", first);
+  f.commit(f.desk, { "b.txt": "b2\n" });
+  f.push();
+  f.write(f.lap, { "b.txt": "b2\n" });
+  const before = f.head();
+  // `git reset --soft` doesn't take the index lock.
+  assert.match(f.cli(`REAL -C '${f.lap}' reset -q --soft ${first}`).stdout, /branch_changed/);
+  assert.equal(f.head(), first);
+  f.git(f.lap, "reset", "-q", "--soft", before);
+  // the switch happens during the fetch.
+  const pack = join(f.root, "upload-pack");
+  writeFileSync(pack, `#!/bin/sh\n(unset GIT_DIR; git -C '${f.lap}' symbolic-ref HEAD refs/heads/dev)\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+  f.git(f.lap, "config", "remote.origin.uploadpack", pack);
+  assert.equal(align(f.lap).reason, "branch_changed");
+  assert.equal(f.git(f.lap, "rev-parse", "dev"), first);
+  assert.equal(f.git(f.lap, "rev-parse", "main"), before);
+});
+
+test("an interrupted run is finished or undone by the next one", t => {
+  const f = fleet(t);
+  const lock = join(f.lap, ".git/index.lock");
+  for (const [text, kill] of [["a2\n", "kill -9 $PPID; exit 1"], ["a3\n", `REAL "$@"; kill -9 $PPID; exit 0`]] as const) {
+    const published = f.commit(f.desk, { "a.txt": text });
+    f.push();
+    f.write(f.lap, { "a.txt": text });
+    assert.equal(f.cli(kill).signal, "SIGKILL");
+    assert.ok(existsSync(lock), "nothing else can touch the index until then");
+    assert.equal(align(f.lap, { dryRun: true }).reason, "unfinished_run");
+    assert.ok(existsSync(lock));
+    assert.ok(["aligned", "current"].includes(align(f.lap).status));
+    assert.equal(f.head(), published);
+    assert.equal(f.status(), "");
+    assert.ok(!existsSync(lock) && !existsSync(join(f.lap, ".git/git-align.json")));
+  }
+  f.commit(f.desk, { "a.txt": "a4\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a4\n" });
+  f.cli(`REAL "$@"; kill -9 $PPID; exit 0`);
+  unlinkSync(lock);
+  assert.equal(align(f.lap).reason, "interrupted");
+  assert.equal(align(f.lap).reason, "interrupted", "it keeps saying so");
+  f.git(f.lap, "reset", "-q");
+  assert.equal(align(f.lap).status, "current");
+  assert.ok(!existsSync(join(f.lap, ".git/git-align.json")));
+});
+
+test("fetches only the upstream, whatever the remote is configured to write", t => {
+  const f = fleet(t);
+  f.git(f.lap, "switch", "-q", "-c", "spare");
+  const spare = f.commit(f.lap, { "mine.txt": "m\n" });
+  f.git(f.lap, "switch", "-q", "main");
+  f.git(f.lap, "config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/heads/spare");
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  assert.equal(align(f.lap).status, "aligned");
+  assert.equal(f.git(f.lap, "rev-parse", "spare"), spare);
+  f.git(f.lap, "config", "--add", "branch.main.merge", "refs/heads/other");
+  assert.equal(align(f.lap).reason, "several_upstreams");
+});
+
+test("a staged submodule change blocks, also when diffs hide submodules", t => {
+  const f = fleet(t);
+  f.git(f.lap, "config", "diff.ignoreSubmodules", "all");
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  f.git(f.lap, "update-index", "--add", "--cacheinfo", `160000,${f.head()},sub`);
+  assert.equal(align(f.lap).reason, "staged_changes");
+});
+
+test("an empty .git doesn't lead to the repository around it", t => {
+  const f = fleet(t);
+  const before = f.head();
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  mkdirSync(join(f.lap, "nested/.git"), { recursive: true });
+  assert.equal(align(join(f.lap, "nested")).reason, "not_a_checkout");
+  assert.equal(f.head(), before);
+});
+
+test("a remote that went back waits for the files to go back too", t => {
+  const f = fleet(t);
+  const first = f.head();
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.git(f.lap, "pull", "-q");
+  f.git(f.desk, "reset", "-q", "--hard", first);
+  f.push("--force");
+  assert.deepEqual(align(f.lap).waitingFor, ["a.txt"]);
+  f.write(f.lap, { "a.txt": "a1\n" });
+  assert.equal(align(f.lap).status, "aligned");
+  assert.equal(f.head(), first);
+});
+
+test("a published revert doesn't make an undelivered commit look delivered", t => {
+  const f = fleet(t);
+  const before = f.head();
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.commit(f.desk, { "b.txt": "b2\n" });
+  f.commit(f.desk, { "a.txt": "a1\n" });
+  f.push();
+  assert.equal(align(f.lap).status, "waiting");
+  assert.equal(f.head(), before);
+  f.write(f.lap, { "b.txt": "b2\n" });
+  assert.equal(align(f.lap).status, "aligned");
+  assert.equal(f.head(), f.head(f.desk));
+});
+
+test("follows a rewrite as far as its files have arrived", t => {
+  const f = fleet(t);
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.git(f.lap, "pull", "-q");
+  const old = f.head();
+  f.git(f.desk, "commit", "-q", "--amend", "-m", "rewritten");
+  const rewritten = f.head(f.desk);
+  f.commit(f.desk, { "b.txt": "b2\n" });
+  f.push("--force");
+  assert.deepEqual(align(f.lap).waitingFor, ["b.txt"]);
+  assert.equal(f.head(), rewritten);
+  assert.equal(f.git(f.lap, "rev-parse", `refs/git-align/${old}`), old);
+  assert.equal(f.status(), "");
 });
