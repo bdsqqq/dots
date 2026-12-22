@@ -25,9 +25,21 @@ let
     doCheck = false;
   });
 
+  # VM-only, for the stills (fails the build if the patched code moves):
+  # - `qs ipc call controls detail displays:<output>` opens that display's
+  #   page (the list card's chevron, which needs a pointer, does the same);
+  # - QS_TEST_ASK (a row key) opens that row's inline confirm.
   shellTree = pkgs.runCommand "quickshell-tree-vm" { } ''
     cp -r ${self + "/modules/quickshell"} $out
     chmod -R u+w $out
+    substituteInPlace $out/shell.qml \
+      --replace-fail 'if (!verticals.has(id)) return' 'if (!verticals.has(id.split(":")[0])) return'
+    substituteInPlace $out/ControlCenter.qml \
+      --replace-fail 'if (ownsDetail(r)) openDetail(r.id)' 'if (ownsDetail(r)) { if (r.id.indexOf("displays:") === 0) navigate("display", ["displays", r.id]); else openDetail(r.id) }'
+    substituteInPlace $out/controls/Sections.qml \
+      --replace-fail 'property string asking: ""' 'property string asking: Quickshell.env("QS_TEST_ASK") ?? ""'
+    sed -i 's|^import QtQuick.Layouts$|import QtQuick.Layouts\nimport Quickshell|' $out/controls/Sections.qml
+    grep -q '^import Quickshell$' $out/controls/Sections.qml
   '';
 
   niriConfig = pkgs.replaceVars ./config.kdl { qs = "${quickshell}/bin/qs"; };
@@ -98,6 +110,8 @@ pkgs.testers.runNixOSTest {
         ExecStart = "${quickshell}/bin/quickshell";
         Restart = "on-failure";
         RestartSec = 2;
+        # the turn-off confirm still (see shellTree).
+        Environment = [ "QS_TEST_ASK=Virtual-3:on" ];
       };
     };
 
