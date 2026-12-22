@@ -5,7 +5,8 @@
 // progressive edge blur that grows from the right bezel and fades to nothing
 // toward the centre (center.ts edgeAt, shaders/edgeblur.frag).
 //
-// opens from a right-edge swipe (lisgd, ../niri/home.nix) or `qs ipc call
+// opens from a right-edge pull, following the finger (EdgeStrips.qml; lisgd's
+// swipe, ../niri/home.nix, where no strip is), or `qs ipc call
 // notifications toggleCenter`; closes on Escape, a tap outside the cards, or
 // a swipe back toward the bezel. it owns the right while open
 // (primitives/surfaces.ts "center"): popups park, the launcher and control
@@ -26,7 +27,18 @@
 // @prop history - the shell's NotificationHistory
 // @prop topInset - px to keep clear at the top (the bar), 0 for none
 // @signal closeRequested - Escape, a tap outside, or a swipe back
+// @prop following - read-only: a finger is down that swiped inward from the edge
+//   lisgd watches. nothing comes of it here, but lisgd reports it too
+// @signal ended() - that finger lifted, or the window went away under it
 // @signal unmapped - the window left the screen (the shell's settle waits for it)
+// @fn pullTo(pull) - the edge strip's finger (primitives/edge.ts EdgePull) has
+//   the column at `pull.at`. may come before the shell opens it:
+//   nothing is drawn until the first capture (GlassBackdrop `revealed`), then
+//   the column catches up with the finger. input and focus wait for the end
+// @fn pullEnd(pull, open) - it let go; not drawn yet, the column leaves with its
+//   velocity once it is. `open` false: nothing comes of it, or of one still
+//   waiting to be drawn. to close, the shell drops isOpen first
+// @prop position - read-only: the column's, 0 out past the bezel, 1 home
 // @fn forceUnmap() - unmap a closing center now (the shell's settle watchdog)
 
 import QtQuick
@@ -62,6 +74,7 @@ PanelWindow {
     signal closeRequested()
     // the exit has played and the window left: the shell settles after this.
     signal unmapped()
+    signal ended()
 
     readonly property int popupWidth: 320
     readonly property int sideGap: Design.Theme.t.space4
@@ -75,7 +88,40 @@ PanelWindow {
 
     // mapped from open until the close has played out.
     property bool mapped: false
+    // the edge strip's pull, or null: under a finger, or let go (`thrown`)
+    // before the reveal and waiting for it.
+    property var pull: null
+    // takes input and focus: not under a finger, nor while nothing is drawn.
+    readonly property bool usable: isOpen && pull === null && snapshot.revealed
+    readonly property alias position: motion.position
+    // the open center covers the strip: this watches for its swipes, as a
+    // pull that moves nothing (primitives/edge.ts EdgePull).
+    property var edge: Logic.noPull
+    property bool following: false
+    function edgeMoved(x: real, y: real): void {
+        if (following || edge.swipe.fingers === 0 || edge.swipe.phase !== "pressed") return
+        edge = Logic.edgeMove(edge, x - width, y, Date.now(), 1, columnWidth)
+        following = edge.swipe.phase === "dragging"
+    }
+    function edgeEnded(): void {
+        if (!following) return
+        following = false
+        console.info("edge", JSON.stringify({ zone: "right", by: "center", to: "already", ms: Date.now() - edge.swipe.t }))
+        ended()
+    }
+    function pullTo(next: var): void {
+        pull = next
+        materialize()
+    }
+    function pullEnd(last: var, open: bool): void {
+        if (pull === null) return
+        pull = open ? last : null
+        if (open) materialize()
+    }
     onIsOpenChanged: {
+        // the speed is the finger's own: the column may still be catching up.
+        const thrown = pull !== null && motion.holder === "strip" ? Logic.edgeVelocity(pull, Date.now()) : undefined
+        if (!isOpen) pull = null
         if (isOpen) {
             // reopened mid-exit it turns around as it was, scroll and all.
             if (!mapped) {
@@ -91,7 +137,7 @@ PanelWindow {
         // a finger still down doesn't carry over into a reopening.
         stage.swipe = Logic.swipeCancel(stage.swipe)
         if (snapshot.revealed) {
-            motion.to(0)
+            motion.to(0, null, thrown)
         } else {
             // never revealed: nothing to play out. snap(0) from rest at 0
             // emits no rested(), so unmap here (or the capture stays on).
@@ -101,7 +147,19 @@ PanelWindow {
     }
     function materialize(): void {
         if (!isOpen || !snapshot.revealed) return
-        motion.to(1)
+        if (pull === null) {
+            motion.to(1)
+            return
+        }
+        if (pull.thrown === null) {
+            if (motion.holder !== "strip") motion.grab("strip", pull.swipe.t, pull.at)
+            motion.drag("strip", pull.at)
+            return
+        }
+        // out past the bezel there is nothing to throw back.
+        const thrown = motion.holder === "strip" ? pull.thrown : Math.max(0, pull.thrown)
+        pull = null
+        motion.to(1, Design.Theme.t.fluidRelease, thrown)
     }
     Connections {
         target: snapshot
@@ -109,10 +167,11 @@ PanelWindow {
         // here: a reopening mid-exit turns around, capture or not.
         function onRevealedChanged(): void {
             center.materialize()
-            if (center.isOpen && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
+            if (center.isOpen && center.pull === null && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
         }
     }
     // 0 out past the bezel, 1 home: open, close and the swipe all move this.
+    // held by the edge "strip"'s finger or the column's own "drag".
     Primitives.Fluid {
         id: motion
         onRested: (at) => { if (at <= 0 && !center.isOpen && center.mapped) center.unmap() }
@@ -142,12 +201,12 @@ PanelWindow {
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-notification-center"
-    WlrLayershell.keyboardFocus: isOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: usable ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     // closing: input drops at once, the exit plays under it.
     // the bar's strip stays the bar's: taps there reach it.
     mask: Region {
-        item: center.isOpen ? stage : emptyMask
+        item: center.usable ? stage : emptyMask
         Region {
             width: center.width
             height: center.topInset
@@ -324,12 +383,22 @@ PanelWindow {
             anchors.fill: parent
             z: 1
             showing: center.mapped
-            onReset: stage.swipe = Logic.noSwipe
-            onLifted: stage.swipe = Logic.swipeUp(stage.swipe)
-            onLanded: (x) => {
+            onReset: {
+                stage.swipe = Logic.noSwipe
+                center.edgeEnded()
+                center.edge = Logic.noPull
+            }
+            onLifted: {
+                stage.swipe = Logic.swipeUp(stage.swipe)
+                center.edge = Logic.edgeUp(center.edge, Date.now())
+                if (center.edge.swipe.fingers === 0) center.edgeEnded()
+            }
+            onMoved: (x, y) => center.edgeMoved(x, y)
+            onLanded: (x, y) => {
+                center.edge = Logic.edgeDownWithin(center.edge, x - center.width, y, Date.now(), Logic.lisgdEdge / snapshot.pixelRatio)
                 stage.swipe = Logic.swipeDown(stage.swipe, x, Date.now())
                 // a second finger off the column leaves the drag its grab.
-                if (stage.swipe.phase === "cancelled" && motion.held) motion.to(1, Design.Theme.t.fluidRelease)
+                if (stage.swipe.phase === "cancelled") motion.drop("drag", 1, Design.Theme.t.fluidRelease)
             }
         }
 
@@ -349,14 +418,14 @@ PanelWindow {
                 target: null
                 xAxis.enabled: true
                 yAxis.enabled: false
-                enabled: center.isOpen
+                enabled: center.usable
                 onCentroidChanged: if (active) follow()
                 onActiveChanged: {
                     if (active) {
                         if (stage.swipe.phase !== "pressed") return
                         stage.swipe = Logic.swipeDrag(stage.swipe, centroid.scenePosition.x, motion.position, dragThreshold)
                         if (stage.swipe.phase !== "dragging") return
-                        motion.grab(stage.swipe.t)
+                        motion.grab("drag", stage.swipe.t)
                         follow()
                     } else {
                         // a release reports its ungrab next, in this same
@@ -371,19 +440,21 @@ PanelWindow {
                         else abandon()
                     }
                 }
-                // held is false once an IPC close took it from the finger.
-                readonly property bool dragging: stage.swipe.phase === "dragging" && motion.held
+                // not once a close, or the strip, took it from the finger.
+                readonly property bool dragging: stage.swipe.phase === "dragging" && motion.holder === "drag"
                 function follow(): void {
                     if (!dragging) return
                     const x = centroid.scenePosition.x
                     const at = (dx) => Logic.dragPosition(stage.swipe.from, dx, center.columnWidth)
-                    motion.drag(at(Logic.swipeShown(stage.swipe, x)), at(x - stage.swipe.x))
+                    motion.drag("drag", at(Logic.swipeShown(stage.swipe, x)), at(x - stage.swipe.x))
                 }
+                // taken on its way in, it may be below the threshold already:
+                // then only a move toward the bezel from there closes.
                 function commit(): void {
-                    if (dragging && motion.release(Design.Theme.t.fluidRelease, 1 - Logic.centerDismiss) === 0) center.closeRequested()
+                    if (dragging && motion.release("drag", Design.Theme.t.fluidRelease, Math.min(stage.swipe.from, 1 - Logic.centerDismiss)) === 0) center.closeRequested()
                 }
                 function abandon(): void {
-                    if (motion.held && !active) motion.to(1, Design.Theme.t.fluidRelease)
+                    if (!active) motion.drop("drag", 1, Design.Theme.t.fluidRelease)
                 }
             }
 

@@ -53,6 +53,8 @@ ShellRoot {
         }
         if (next.settling && !surfaces.settling) settleStarted = Date.now()
         surfaces = next
+        // whoever takes the center ends its pull, also one still settling.
+        if (next.wanted !== "center") takePulls()
         if (next.settling) settleTimer.restart()
         else settleTimer.stop()
         // a detail request not yet shown is cancelled with the panel it
@@ -245,7 +247,7 @@ ShellRoot {
 
     // the notification center (NotificationCenter.qml): the history every
     // screen's popups record into, and `qs ipc call notifications
-    // toggleCenter` (lisgd's right-edge swipe, ../niri/home.nix).
+    // toggleCenter`, the manual toggle.
     NotificationHistory {
         id: notificationHistory
     }
@@ -278,8 +280,57 @@ ShellRoot {
             barVeiled: root.niriState.fullscreenOn(modelData)
             onCloseRequested: root.request("center", false)
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
+            onEnded: root.edgeEndedAt = Date.now()
             // its screen left mid-exit: unmapped() never comes; re-check.
             Component.onDestruction: if (root.surfaces.settling) settleTimer.restart()
+        }
+    }
+
+    // the right edge: a strip per output that follows the finger
+    // (EdgeStrips.qml), and lisgd's open on release wherever no strip caught
+    // it: over a fullscreen window, or a first sample past 8px. both only open.
+    // an open center covers its strip and tells of the same fingers.
+    property real edgeEndedAt: -Infinity
+    function takePulls(): void {
+        const list = edgeHosts.instances
+        for (let i = 0; i < list.length; i++) if (list[i]) list[i].take()
+    }
+    function edgeFollowing(): bool {
+        const down = list => {
+            for (let i = 0; i < list.length; i++) if (list[i] && list[i].following) return true
+            return false
+        }
+        return down(edgeHosts.instances) || down(centerHosts.instances)
+    }
+    function edgeFallback(zone: string): void {
+        if (zone !== "right") {
+            console.warn("edge: no such zone", zone)
+            return
+        }
+        const to = Logic.edgeFallback(edgeFollowing(), edgeEndedAt, surfaces.wanted === "center", Date.now())
+        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: to }))
+        if (to === "open") request("center", true)
+    }
+    Variants {
+        id: edgeHosts
+        model: Quickshell.screens
+
+        EdgeStrips {
+            required property var modelData
+            screen: modelData
+            shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
+            center: root.centerOn(modelData)
+            opened: root.surfaces.wanted === "center"
+            onRequested: (open) => root.request("center", open)
+            onEnded: root.edgeEndedAt = Date.now()
+        }
+    }
+    IpcHandler {
+        target: "edge"
+
+        // lisgd, ../niri/home.nix.
+        function fallback(zone: string): void {
+            root.edgeFallback(zone)
         }
     }
 
