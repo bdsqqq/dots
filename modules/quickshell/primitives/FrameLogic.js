@@ -1840,11 +1840,6 @@ function dragPosition(from, dx, travel) {
   return resist(unresist(from, -Infinity, 1, 0.3) - dx / travel, -Infinity, 1, 0.3);
 }
 
-/** the cards materialize as the column lands: 0 until half way, then up to 1. */
-function cardProgress(progress) {
-  return centerSmooth((progress - 0.5) / 0.5);
-}
-
 /**
  * history order: newest first, each group contiguous at its newest member's
  * place. `keys` are the entries' group keys, newest first; returns their
