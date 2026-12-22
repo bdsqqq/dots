@@ -35,6 +35,14 @@
 // still unconfirmed undoes it. it's written by a process and the change runs
 // only once that exits 0.
 //
+// the primary display, the mirror and DDC/CI brightness are effects too:
+// `focus` runs `niri msg action focus-monitor`; `mirrorStart` runs wl-mirror
+// in its own user scope (systemd-run --scope), `mirrorStop` kills that
+// process (on unplug, a connect-mode change, the built-in going off, or the
+// shell going away); `ddc` runs one ddcutil at a time (detect once per
+// connect, getvcp once, debounced setvcp). nothing polls: `refreshDdc` (the
+// list card opening) reads again.
+//
 // provider contract (Registry.qml):
 //   readback: null | { backend: false, error } | { backend: true, outputs, rules, confirming }
 //   begin(request, op, input, target, before)
@@ -125,11 +133,21 @@ Scope {
             windows.running = true
             break
         case "log": console.info(fx.text); break
+        case "focus": Quickshell.execDetached(fx.argv); break
+        case "mirrorStart":
+            mirror.command = fx.argv
+            mirror.running = true
+            break
+        case "mirrorStop": mirrorStopping = true; mirror.running = false; break
+        case "ddc":
+            ddc.command = fx.argv
+            ddc.running = true
+            break
         }
     }
 
     function timerFor(name: string): var {
-        return name === "safety" ? safetyTimer : name === "rollback" ? rollbackTimer : name === "watcher" ? watcherTimer : name === "wake" ? wakeTimer : readTimer
+        return name === "safety" ? safetyTimer : name === "rollback" ? rollbackTimer : name === "watcher" ? watcherTimer : name === "wake" ? wakeTimer : name === "ddc" ? ddcTimer : readTimer
     }
 
     // ---- reads: each tagged with the generation it started under.
@@ -263,6 +281,27 @@ Scope {
             provider.nextWrite()
         }
     }
+
+    // ---- the mirror: wl-mirror in its own scope; a stop we asked for isn't news.
+    property bool mirrorStopping: false
+    Process {
+        id: mirror
+        onExited: {
+            const asked = provider.mirrorStopping
+            provider.mirrorStopping = false
+            if (!asked) provider.feed({ kind: "mirrorExited" })
+        }
+    }
+    Component.onDestruction: if (mirror.running) mirror.running = false
+
+    // ---- DDC/CI: one ddcutil at a time, its stdout back to the reconciler.
+    Process {
+        id: ddc
+        stdout: StdioCollector { id: ddcOut }
+        onExited: function(code) { provider.feed({ kind: "ddcDone", ok: code === 0, text: ddcOut.text }) }
+    }
+    Timer { id: ddcTimer; onTriggered: provider.feed({ kind: "timer", name: "ddc" }) }
+    function refreshDdc(): void { feed({ kind: "ddcRefresh" }) }
 
     // ---- games to an output: find their windows, move each.
     property string gamesOutput: ""

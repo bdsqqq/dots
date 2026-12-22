@@ -944,6 +944,15 @@ const rotationDegrees = { normal: 0, "90": -90, "180": 180, "270": 90 };
 
 /** refresh in mHz, like niri. */
 
+/**
+ * what connecting an external does: extend (both on, side by side), replace
+ * (the built-in turns off, with the keep prompt on the external), mirror
+ * (both on, wl-mirror shows the built-in fullscreen on the external).
+ */
+const connectModes = ["extend", "replace", "mirror"];
+
+const isConnectMode = (raw) => typeof raw === "string" && (connectModes).indexOf(raw) >= 0;
+
 /** one remembered monitor, keyed by make + model (never a serial). */
 
 /**
@@ -953,6 +962,8 @@ const rotationDegrees = { normal: 0, "90": -90, "180": 180, "270": 90 };
  */
 
 const emptyRules = { monitors: [] };
+
+/** an external's DDC/CI brightness, by connector: percent, or null while unread. */
 
 /** `confirming`: a change awaits keep/revert (or a restart's rollback): changes that would open another prompt are busy. */
 
@@ -1021,24 +1032,39 @@ const validScale = (s) => Number.isFinite(s) && s >= 0.5 && s <= 4;
 function parseRules(raw) {
   if (!isRecord(raw)) return emptyRules;
   const builtin = typeof raw["builtin"] === "string" && /^[A-Za-z0-9-]{1,32}$/.test(raw["builtin"]) ? raw["builtin"] : undefined;
+  const primary = typeof raw["primary"] === "string" && /^[0-9a-f]{1,16}$/.test(raw["primary"]) ? raw["primary"] : undefined;
   const monitors = [];
-  if (!Array.isArray(raw["monitors"])) return builtin ? { monitors, builtin } : emptyRules;
+  if (!Array.isArray(raw["monitors"])) return withMeta({ monitors }, builtin, primary);
   for (const m of raw["monitors"]) {
     if (!isRecord(m)) continue;
     const make = str(m["make"]), model = str(m["model"]);
     if (make === "" && model === "") continue;
-    const r = { make, model, builtinOff: m["builtinOff"] === true, remember: m["remember"] === true };
+    // migration: `builtinOff: true` (before connect modes) is "replace".
+    const connect = isConnectMode(m["connect"]) ? m["connect"] : m["builtinOff"] === true ? "replace" : "extend";
+    const r = { make, model, connect, remember: m["remember"] === true };
     if (isTransform(m["transform"])) r.transform = m["transform"];
     if (typeof m["scale"] === "number" && validScale(m["scale"])) r.scale = m["scale"];
     if (typeof m["mode"] === "string" && modeArg(m["mode"])) r.mode = m["mode"];
     monitors.push(r);
   }
-  return builtin ? { monitors, builtin } : { monitors };
+  return withMeta({ monitors }, builtin, primary);
 }
+function withMeta(r, builtin, primary) {
+  const out = { monitors: r.monitors };
+  if (builtin) out.builtin = builtin;
+  if (primary) out.primary = primary;
+  return out;
+}
+/** the same rules with other monitors. */
+const keepMeta = (rules, monitors) => withMeta({ monitors }, rules.builtin, rules.primary);
 
 /** the rules file's text: stable key order, one monitor per entry. */
 function rulesText(rules) {
-  return JSON.stringify(rules.builtin ? { builtin: rules.builtin, monitors: rules.monitors } : { monitors: rules.monitors }, null, 2) + "\n";
+  const o = {};
+  if (rules.builtin) o["builtin"] = rules.builtin;
+  if (rules.primary) o["primary"] = rules.primary;
+  o["monitors"] = rules.monitors;
+  return JSON.stringify(o, null, 2) + "\n";
 }
 
 function adoptDisplays(raw) {
@@ -1047,7 +1073,7 @@ function adoptDisplays(raw) {
   if (!r.backend) return { unavailable: r.error ? r.error : "no niri" };
   if (r.outputs === undefined || r.outputs === null) return undefined;
   const rules = parseRules(r.rules);
-  return { state: { outputs: parseOutputs(r.outputs, rules.builtin), rules, confirming: r.confirming === true } };
+  return { state: { outputs: parseOutputs(r.outputs, rules.builtin), rules, confirming: r.confirming === true, ddc: parseDdcState(r.ddc) } };
 }
 
 const scalePresets = [1, 1.25, 1.5, 1.75, 2];
@@ -1064,6 +1090,7 @@ function resolve(ref, s) {
   if (ref === "builtin") return builtinOf(s);
   if (ref === "external") return externalsOf(s)[0];
   if (ref === "main") return externalsOf(s).filter((o) => o.enabled)[0] ?? builtinOf(s);
+  if (ref === "primary") return primaryOf(s);
   return s.outputs.find((o) => o.name === ref);
 }
 
@@ -1085,13 +1112,15 @@ function stepArgv(step) {
 }
 
 /**
- * side by side, top-aligned: the panel at 0,0, enabled externals to its right
- * in name order. returns the position steps for outputs that aren't there yet.
+ * side by side, top-aligned: the primary display at 0,0, the other enabled
+ * outputs to its right (built-in first, then by name). returns the position steps for outputs that aren't there yet.
  */
 function positionSteps(s) {
   const steps = [];
   let x = 0;
-  for (const o of s.outputs) {
+  const p = primaryOf(s);
+  const order = p ? [p].concat(s.outputs.filter((o) => o.name !== p.name)) : s.outputs.slice();
+  for (const o of order) {
     if (!o.enabled) continue;
     if (o.x !== x || o.y !== 0) steps.push({ output: o.name, action: "position", value: `${x} 0` });
     x += o.width;
@@ -1249,7 +1278,7 @@ const ruleFor = (rules, o) => rules.monitors.find((r) => sameMonitor(r, o));
 
 /** a rule snapshotting the output's current transform/scale/mode. */
 function snapshot(base, o) {
-  const r = { make: base.make, model: base.model, builtinOff: base.builtinOff, remember: base.remember };
+  const r = { make: base.make, model: base.model, connect: base.connect, remember: base.remember };
   if (!r.remember) return r;
   r.transform = o.transform;
   r.scale = o.scale;
@@ -1259,19 +1288,48 @@ function snapshot(base, o) {
 
 /** the rules with one monitor's flag changed; a monitor with nothing left to remember is dropped. */
 function withRule(rules, o, key, on) {
-  const prev = ruleFor(rules, o) ?? { make: o.make, model: o.model, builtinOff: false, remember: false };
-  const next = snapshot(Object.assign({}, prev, key === "builtinOff" ? { builtinOff: on } : { remember: on }), o);
-  const rest = rules.monitors.filter((r) => !sameMonitor(r, o));
-  const monitors = next.builtinOff || next.remember ? rest.concat([next]) : rest;
-  return rules.builtin ? { monitors, builtin: rules.builtin } : { monitors };
+  return withRuleChange(rules, o, { remember: on });
 }
+/** the rules with one monitor's connect mode changed. */
+function withConnect(rules, o, mode) {
+  return withRuleChange(rules, o, { connect: mode });
+}
+function withRuleChange(rules, o, change) {
+  const prev = ruleFor(rules, o) ?? { make: o.make, model: o.model, connect: "extend", remember: false };
+  const next = snapshot(Object.assign({}, prev, change), o);
+  const rest = rules.monitors.filter((r) => !sameMonitor(r, o));
+  return keepMeta(rules, next.connect !== "extend" || next.remember ? rest.concat([next]) : rest);
+}
+/** a monitor's identity in the rules file: make + model, hashed. never the serial. */
+function monitorId(o) {
+  const text = `${o.make}|${o.model}`;
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(16);
+}
+/** the rules with `o` as the primary display; the built-in (the default) clears the key. */
+function withPrimary(rules, o) {
+  return withMeta({ monitors: rules.monitors }, rules.builtin, o.builtin ? undefined : monitorId(o));
+}
+/**
+ * the shell's primary display (niri has none): the remembered monitor if it's
+ * on, else the built-in if on, else the first enabled output. popups open
+ * there, it sits at 0,0, games move there.
+ */
+function primaryOf(s) {
+  const on = s.outputs.filter((o) => o.enabled);
+  const id = s.rules.primary;
+  const p = id ? on.find((o) => !o.builtin && monitorId(o) === id) : undefined;
+  return p ?? on.find((o) => o.builtin) ?? on[0];
+}
+const isPrimary = (s, o) => primaryOf(s)?.name === o.name;
 
 const dispSetRule = {
   parse: (raw) => {
     if (!isRecord(raw)) return undefined;
     const output = parseRef(raw["output"]);
     const key = raw["key"];
-    return output && (key === "builtinOff" || key === "remember") && typeof raw["on"] === "boolean" ? { output, key, on: raw["on"] } : undefined;
+    return output && key === "remember" && typeof raw["on"] === "boolean" ? { output, key, on: raw["on"] } : undefined;
   },
   check: (i, s) => {
     const o = resolve(i.output, s);
@@ -1284,9 +1342,88 @@ const dispSetRule = {
     const r = ruleFor(s.rules, resolve(i.output, s));
     return (r ? r[i.key] : false) === i.on;
   },
-  settle: (_i, s, r) => (rulesText(s.rules) === (r.target).text ? "applied" : "pending"),
+  settle: (_i, s, r) => settleRulesText(s, r.target),
   timeoutMs: 5000,
 };
+const settleRulesText = (s, target) => (rulesText(s.rules) === (target).text ? "applied" : "pending");
+
+/** what connecting this external does: a rules write, like setRule. */
+const dispSetConnect = {
+  parse: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    const output = parseRef(raw["output"]);
+    return output && isConnectMode(raw["mode"]) ? { output, mode: raw["mode"] } : undefined;
+  },
+  check: (i, s) => {
+    const o = resolve(i.output, s);
+    return !o ? "stale" : o.builtin ? "invalid" : undefined;
+  },
+  target: (i, s) => ({ text: rulesText(withConnect(s.rules, resolve(i.output, s), i.mode)) }),
+  noop: (i, s) => connectOf(s.rules, resolve(i.output, s)) === i.mode,
+  settle: (_i, s, r) => settleRulesText(s, r.target),
+  timeoutMs: 5000,
+};
+const connectOf = (rules, o) => ruleFor(rules, o)?.connect ?? "extend";
+
+/** the primary display: a rules write; the reconciler then places and focuses it. */
+const dispSetPrimary = {
+  parse: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    const output = parseRef(raw["output"]);
+    return output ? { output } : undefined;
+  },
+  check: (i, s) => offRefused(i.output, s),
+  target: (i, s) => ({ text: rulesText(withPrimary(s.rules, resolve(i.output, s))) }),
+  noop: (i, s) => isPrimary(s, resolve(i.output, s)),
+  settle: (_i, s, r) => settleRulesText(s, r.target),
+  timeoutMs: 5000,
+};
+
+/**
+ * an external's brightness over DDC/CI (VCP 0x10). the provider debounces and
+ * serializes the writes (ddcutil takes 100-300 ms each); settles once the
+ * reconciler records the written level.
+ */
+const dispSetBrightness = {
+  parse: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    const output = parseRef(raw["output"]);
+    const p = raw["percent"];
+    return output && typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 100 ? { output, percent: Math.round(p) } : undefined;
+  },
+  check: (i, s) => {
+    const o = resolve(i.output, s);
+    if (!o) return "stale";
+    if (!o.enabled) return "unavailable";
+    return ddcOf(s, o) !== null ? undefined : "unavailable";
+  },
+  target: (i, s) => ({ output: targetName(i.output, s), percent: i.percent }),
+  noop: (i, s) => ddcOf(s, resolve(i.output, s)) === i.percent,
+  settle: (i, s, r) => {
+    const t = r.target;
+    const d = s.ddc ? s.ddc[t.output] : undefined;
+    if (!d) return { failed: "disappeared" };
+    return d.percent === i.percent ? "applied" : "pending";
+  },
+  timeoutMs: 8000,
+};
+/** an output's DDC brightness: a percent, -1 while unread, null with no DDC. */
+function ddcOf(s, o) {
+  if (o.builtin || !s.ddc) return null;
+  const d = s.ddc[o.name];
+  return d ? (d.percent === null ? -1 : d.percent) : null;
+}
+function parseDdcState(raw) {
+  const out = {};
+  if (!isRecord(raw)) return out;
+  for (const k of Object.keys(raw)) {
+    const v = raw[k];
+    if (!refPattern.test(k) || !isRecord(v)) continue;
+    const p = v["percent"];
+    out[k] = { percent: typeof p === "number" && Number.isFinite(p) ? Math.max(0, Math.min(100, Math.round(p))) : null };
+  }
+  return out;
+}
 
 /** games (gamescope, Steam's big picture) to one output: the driver finds the windows. */
 const dispSendGames = {
@@ -1296,6 +1433,7 @@ const dispSendGames = {
     return output ? { output } : undefined;
   },
   check: (i, s) => offRefused(i.output, s),
+  // "primary": the shell's primary display (primaryOf).
   target: (i, s) => ({ output: targetName(i.output, s) }),
   // a move has no readback in outputs: the next readback (the driver rereads after) settles it.
   settle: () => "applied",
@@ -1425,7 +1563,58 @@ function ctlInit() {
     touch: "unknown",
     wakeFails: 0,
     wakeHold: false,
+    focused: "",
+    mirror: null,
+    mirrorHold: "",
+    ddc: {},
+    ddcQueue: [],
+    ddcBusy: null,
+    ddcWant: {},
+    ddcSeen: [],
   };
+}
+
+/** writes wait this long for the slider to settle: ddcutil takes 100-300 ms a call. */
+const ddcDebounceMs = 250;
+
+/**
+ * `ddcutil detect --terse`: each "Display N" block's i2c bus and DRM
+ * connector ("card1-DP-1" → niri's "DP-1"). invalid displays (no DDC) are
+ * skipped. serials in the output are never kept.
+ */
+function parseDdcDetect(text) {
+  const out = [];
+  const blocks = String(text).split(/\n\s*\n/);
+  for (const b of blocks) {
+    if (!/^\s*Display \d+/m.test(b)) continue;
+    const bus = /I2C bus:\s*\/dev\/i2c-(\d+)/.exec(b);
+    const conn = /DRM connector:\s*card\d+-([A-Za-z0-9-]{1,32})/.exec(b);
+    if (bus && conn) out.push({ output: conn[1], bus: Number(bus[1]) });
+  }
+  return out;
+}
+/** `ddcutil getvcp 10 --brief`: "VCP 10 C <current> <max>" → percent, or null. */
+function parseDdcBrightness(text) {
+  const m = /VCP 10 C (\d+) (\d+)/.exec(String(text));
+  if (!m) return null;
+  const cur = Number(m[1]), max = Number(m[2]);
+  return max > 0 ? Math.max(0, Math.min(100, Math.round((cur * 100) / max))) : null;
+}
+function ddcArgv(j) {
+  if (j.what === "detect") return ["ddcutil", "detect", "--terse"];
+  if (j.what === "get") return ["ddcutil", "--bus", String(j.bus), "getvcp", "10", "--brief"];
+  return ["ddcutil", "--bus", String(j.bus), "--noverify", "setvcp", "10", String(j.percent)];
+}
+/** wl-mirror of the built-in, fullscreen on the external, in its own scope. */
+function mirrorArgv(output, source) {
+  return ["systemd-run", "--user", "--scope", "--collect", "--quiet", "wl-mirror", "--fullscreen-output", output, source];
+}
+/** the mirror the rules want: the first enabled external set to mirror, with the built-in on. */
+function mirrorWanted(s) {
+  const b = builtinOf(s);
+  if (!b || !b.enabled) return null;
+  const e = externalsOf(s).find((o) => o.enabled && connectOf(s.rules, o) === "mirror");
+  return e ? { output: e.name, source: b.name } : null;
 }
 
 /** exit code of the wake watcher when there's no touchscreen. */
@@ -1447,7 +1636,9 @@ function wakeWanted(s, touch) {
 /** what the registry reads: outputs + last-good rules, and whether a change awaits confirmation. */
 function ctlReadback(c) {
   if (c.outputs === null) return c.error !== "" ? { backend: false, outputs: null, error: c.error } : null;
-  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0 };
+  const ddc = {};
+  for (const k of Object.keys(c.ddc)) ddc[k] = { percent: c.ddc[k] .percent };
+  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0, ddc };
 }
 
 const stepPattern = /^[A-Za-z0-9-]{1,32}$/;
@@ -1584,7 +1775,7 @@ function ruleSteps(s, fresh) {
 function ruleOffFor(s, fresh) {
   const b = builtinOf(s);
   if (!b || !b.enabled) return undefined;
-  return fresh.find((o) => o.enabled && (ruleFor(s.rules, o)?.builtinOff ?? false));
+  return fresh.find((o) => o.enabled && connectOf(s.rules, o) === "replace");
 }
 
 /** rules that follow a kept change: remembered, enabled monitors get their snapshot updated. null: no change. */
@@ -1599,10 +1790,54 @@ function followRules(s, known) {
     changed = true;
     return snap;
   });
-  return changed ? (s.rules.builtin ? { monitors, builtin: s.rules.builtin } : { monitors }) : null;
+  return changed ? keepMeta(s.rules, monitors) : null;
 }
 
 const newJob = (kind, steps, request = "", op = "", input = null, promptOn = "") => ({ request, kind, op, input, steps, i: 0, tries: 0, promptOn, prompting: false });
+
+/**
+ * what follows the last readback besides outputs on/off: the primary
+ * display's focus, the mirror process, DDC reads and writes. none of these
+ * turns an output on or off: the safety layer never depends on them.
+ */
+function sideEffects(c, fx, log) {
+  const s = c.state;
+  if (s === null || !c.rulesLoaded) return;
+  // primary: focus it when it changes (a connect, a setPrimary), never on the first look.
+  const p = primaryOf(Object.assign({}, s, { rules: c.rules }));
+  const pname = p ? p.name : "";
+  if (c.focused === "") c.focused = pname === "" ? "" : pname;
+  else if (pname !== "" && pname !== c.focused) {
+    c.focused = pname;
+    fx.push({ kind: "focus", argv: ["niri", "msg", "action", "focus-monitor", pname] });
+  }
+  // mirror: one at a time; stop before another starts; a crashed one waits for a drm event.
+  const want = mirrorWanted(Object.assign({}, s, { rules: c.rules }));
+  const same = c.mirror !== null && want !== null && c.mirror.output === want.output && c.mirror.source === want.source;
+  if (c.mirror !== null && !same) {
+    log(`displays: stopping the mirror on ${c.mirror.output}`);
+    fx.push({ kind: "mirrorStop" });
+    c.mirror = null;
+  } else if (c.mirror === null && want !== null && want.output !== c.mirrorHold) {
+    log(`displays: mirroring ${want.source} on ${want.output}`);
+    c.mirror = want;
+    fx.push({ kind: "mirrorStart", argv: mirrorArgv(want.output, want.source) });
+  }
+  // DDC: forget unplugged outputs; detect once per new external (or card open).
+  const ext = externalsOf(s).filter((o) => o.enabled);
+  const keys = ext.map((o) => `${o.name}|${o.make}|${o.model}`);
+  for (const k of Object.keys(c.ddc)) if (!ext.some((o) => o.name === k)) delete c.ddc[k];
+  const fresh = keys.some((k) => c.ddcSeen.indexOf(k) < 0);
+  c.ddcSeen = keys;
+  if (fresh && !c.ddcQueue.some((j) => j.what === "detect") && !(c.ddcBusy && c.ddcBusy.what === "detect")) c.ddcQueue.push({ what: "detect" });
+  if (c.ddcBusy === null) {
+    const j = c.ddcQueue.shift();
+    if (j) {
+      c.ddcBusy = j;
+      fx.push({ kind: "ddc", argv: ddcArgv(j) });
+    }
+  }
+}
 
 /** one event in, the next state and what to do out. never throws on odd input. */
 function ctlStep(prev, e) {
@@ -1611,6 +1846,10 @@ function ctlStep(prev, e) {
   c.known = prev.known.slice();
   if (prev.job) c.job = Object.assign({}, prev.job);
   if (prev.rollback) c.rollback = Object.assign({}, prev.rollback);
+  c.ddc = Object.assign({}, prev.ddc);
+  c.ddcQueue = prev.ddcQueue.slice();
+  c.ddcWant = Object.assign({}, prev.ddcWant);
+  c.ddcSeen = prev.ddcSeen.slice();
   const fx = [];
   const log = (text) => {
     fx.push({ kind: "log", text });
@@ -1935,6 +2174,7 @@ function ctlStep(prev, e) {
     case "udev":
     case "screens":
       c.touch = "unknown";
+      c.mirrorHold = "";
       settleReads();
       break;
     case "configLoaded":
@@ -1951,6 +2191,18 @@ function ctlStep(prev, e) {
       break;
     }
     case "timer":
+      if (e.name === "ddc") {
+        // the debounce settled: queue the latest level per output (one queued set each).
+        for (const k of Object.keys(c.ddcWant)) {
+          const w = c.ddcWant[k];
+          const d = c.ddc[k];
+          c.ddcQueue = c.ddcQueue.filter((j) => !(j.what === "set" && j.output === k));
+          if (d) c.ddcQueue.push({ what: "set", output: k, bus: d.bus, percent: w.percent, request: w.request });
+          else fail(w.request, "disappeared");
+        }
+        c.ddcWant = {};
+        break;
+      }
       if (e.name === "watcher") {
         c.watcherSince = e.now;
         fx.push({ kind: "watch" });
@@ -2008,7 +2260,8 @@ function ctlStep(prev, e) {
       }
       break;
     case "op": {
-      if (e.op === "setRule") {
+      // rules writes: a monitor's flags, its connect mode, the primary display.
+      if (e.op === "setRule" || e.op === "setConnect" || e.op === "setPrimary") {
         const text = isRecord(e.target) && typeof e.target["text"] === "string" ? e.target["text"] : "";
         const snaps = isRecord(e.input) && e.input["key"] === "remember" && e.input["on"] === true;
         if (text === "" || c.saving || (snaps && (c.revert !== null || c.rollback !== null || c.persisting !== 0))) {
@@ -2017,6 +2270,19 @@ function ctlStep(prev, e) {
         }
         c.saving = { request: e.request, text, saved: false };
         fx.push({ kind: "writeRules", text });
+        break;
+      }
+      if (e.op === "setBrightness") {
+        const t = isRecord(e.target) ? e.target : {};
+        const output = typeof t["output"] === "string" ? t["output"] : "";
+        const p = t["percent"];
+        if (!c.ddc[output] || typeof p !== "number") {
+          fail(e.request, "driver");
+          break;
+        }
+        // the slider's latest value wins; the one it replaces is superseded, not failed.
+        c.ddcWant[output] = { percent: p, request: e.request };
+        fx.push({ kind: "timer", name: "ddc", ms: ddcDebounceMs });
         break;
       }
       if (e.op === "sendGames") {
@@ -2103,6 +2369,42 @@ function ctlStep(prev, e) {
       pump(e.now);
       break;
     }
+    case "mirrorExited":
+      if (c.mirror !== null) {
+        log(`displays: mirror on ${c.mirror.output} exited`);
+        c.mirrorHold = c.mirror.output;
+        c.mirror = null;
+      }
+      break;
+    case "ddcDone": {
+      const j = c.ddcBusy;
+      c.ddcBusy = null;
+      if (!j) break;
+      if (j.what === "detect") {
+        const found = e.ok ? parseDdcDetect(e.text ?? "") : [];
+        const names = c.state ? externalsOf(c.state).map((o) => o.name) : [];
+        const next = {};
+        for (const f of found) {
+          if (names.indexOf(f.output) < 0) continue;
+          const prior = c.ddc[f.output];
+          next[f.output] = { bus: f.bus, percent: prior && prior.bus === f.bus ? prior.percent : null };
+          c.ddcQueue.push({ what: "get", output: f.output, bus: f.bus });
+        }
+        c.ddc = next;
+      } else if (j.what === "get") {
+        const d = c.ddc[j.output];
+        const p = e.ok ? parseDdcBrightness(e.text ?? "") : null;
+        if (d && d.bus === j.bus && p !== null) c.ddc[j.output] = { bus: d.bus, percent: p };
+      } else {
+        const d = c.ddc[j.output];
+        if (e.ok && d && d.bus === j.bus) c.ddc[j.output] = { bus: d.bus, percent: j.percent };
+        else fail(j.request, d ? "driver" : "disappeared");
+      }
+      break;
+    }
+    case "ddcRefresh":
+      c.ddcSeen = [];
+      break;
     case "wakeExited":
       if (e.code === wakeNoTouch) {
         if (c.touch !== "none") log("displays: no touchscreen, no tap-to-wake");
@@ -2130,14 +2432,17 @@ function ctlStep(prev, e) {
     fx.push({ kind: "cancel", name: "wake" });
   }
   if (!wanted) c.wakeFails = 0;
+  sideEffects(c, fx, log);
   return { ctl: c, effects: fx };
 }
 
 // ---- presentation.
 
+/** a display's name: make + model, or "Built-in display". */
 function outputLabel(o) {
-  if (o.builtin) return "Built-in";
-  return o.model !== "" ? o.model : o.make !== "" ? o.make : o.name;
+  if (o.builtin) return "Built-in display";
+  const name = [o.make, o.model].filter((x) => x !== "" && x !== "Unknown").join(" ");
+  return name !== "" ? name : o.name;
 }
 /**
  * a mode's rate as it behaves: with variable refresh rate on, the mode's rate
@@ -2168,6 +2473,38 @@ function modeChoices(o, limit) {
   }
   return picked;
 }
+/**
+ * the resolution picker: one entry per resolution, largest first; choosing one
+ * keeps the current rate if that resolution has it, else its fastest.
+ */
+function resolutionChoices(o) {
+  const cur = o.current >= 0 ? o.modes[o.current] : null;
+  const out = [];
+  for (const m of modeChoices(o, 64)) {
+    if (out.some((r) => r.width === m.width && r.height === m.height)) continue;
+    const same = o.modes.filter((x) => x.width === m.width && x.height === m.height);
+    const keep = cur ? same.find((x) => x.refresh === cur.refresh) : undefined;
+    const fastest = same.slice().sort((a, b) => b.refresh - a.refresh)[0];
+    out.push({ width: m.width, height: m.height, mode: modeKey(keep ?? fastest), checked: cur !== null && cur.width === m.width && cur.height === m.height });
+  }
+  return out;
+}
+/** the refresh picker: the rates of the current resolution, fastest first, labelled "up to N Hz" with vrr on. */
+function refreshChoices(o) {
+  const cur = o.current >= 0 ? o.modes[o.current] : null;
+  if (!cur) return [];
+  const seen = {};
+  return o.modes
+    .filter((m) => m.width === cur.width && m.height === cur.height)
+    .sort((a, b) => b.refresh - a.refresh)
+    .filter((m) => {
+      const k = modeKey(m);
+      if (seen[k]) return false;
+      seen[k] = true;
+      return true;
+    })
+    .map((m) => ({ label: rateLabel(m, o.vrr), mode: modeKey(m), checked: m.refresh === cur.refresh }));
+}
 
 /**
  * the inline question before a display goes off. the built-in adds how to get
@@ -2176,7 +2513,7 @@ function modeChoices(o, limit) {
 function offConfirm(o) {
   return { title: `Turn off ${outputLabel(o)}?`, detail: o.builtin ? "touch the screen to turn it back on" : "", action: "Turn off" };
 }
-/** the swap tile asks first when its tap would turn the built-in off; null: it just swaps. */
+/** the swap row asks first when it would turn the built-in off; null: it just swaps. */
 function swapConfirm(s) {
   if (s === null) return null;
   const plan = swapPlan(s);
@@ -2184,7 +2521,7 @@ function swapConfirm(s) {
   return plan && !plan.builtinOn && b ? offConfirm(b) : null;
 }
 
-/** the tile shows only with more than one output connected. */
+/** the swap row shows only with more than one output connected. */
 const tileShown = (s) => s !== null && s.outputs.length >= 2;
 
 function displaysSummary(s) {
@@ -2196,49 +2533,110 @@ function displaysSummary(s) {
   return parts.join(" · ");
 }
 
+/** connect modes, as the page offers them; mirror says what it costs. */
+const connectLabels = {
+  extend: { label: "Extend", detail: "both on, side by side" },
+  replace: { label: "Replace built-in", detail: "the built-in turns off while it's connected" },
+  mirror: { label: "Mirror built-in", detail: "shows the built-in here · laggy, not for games" },
+};
+
+/**
+ * one row of the displays list: its name, its brightness (the built-in's
+ * backlight, an external's DDC/CI, or none), off with a quick "Turn on".
+ */
+
+function listRows(s) {
+  return s.outputs.map((o) => {
+    const d = ddcOf(s, o);
+    const brightness = o.builtin ? "backlight" : d !== null ? "ddc" : "none";
+    const primary = o.enabled && isPrimary(s, o);
+    const detail = !o.enabled ? "off" : brightness === "none" ? "no brightness control" : primary && s.outputs.length > 1 ? "primary" : "";
+    return { output: o.name, label: outputLabel(o), builtin: o.builtin, enabled: o.enabled, primary, brightness, percent: d === null ? -1 : d, detail };
+  });
+}
+/** the tile: the primary display, and how many there are. */
+function tileOf(s) {
+  if (s === null) return null;
+  const p = primaryOf(s);
+  if (!p) return null;
+  const row = listRows(s).find((r) => r.output === p.name);
+  return { output: p.name, builtin: p.builtin, brightness: row.brightness, percent: row.percent, count: s.outputs.length };
+}
+
 const dispCall = (op, input) => ({ op, input });
 
-function outputSection(s, o) {
-  const rows = [];
-  const on = { key: `${o.name}:on`, kind: "toggle", label: "On", checked: o.enabled, action: dispCall("setEnabled", { output: o.name, on: !o.enabled }) };
-  // off is destructive (the screen goes dark): ask first. on never asks.
-  rows.push(o.enabled ? Object.assign(on, { confirm: offConfirm(o) }) : on);
+/** one display's page: brightness, resolution, refresh, vrr, orientation, scale, primary, connect, off. */
+function outputSections(s, o) {
+  const out = [];
+  const d = ddcOf(s, o);
+  if (o.enabled && d !== null && d >= 0)
+    out.push({
+      title: "",
+      rows: [{ key: `${o.name}:brightness`, kind: "range", label: "Brightness", detail: `${d}%`, control: { percent: d, min: 0, max: 100, change: (p) => dispCall("setBrightness", { output: o.name, percent: Math.round(p) }) } }],
+    });
   if (o.enabled) {
-    rows.push({
-      key: `${o.name}:rotate`,
-      kind: "segments",
-      label: "Orientation",
-      options: rotations.map((t) => ({
-        key: t,
-        label: rotationLabels[t],
-        checked: o.transform === t,
-        action: dispCall("setTransform", { output: o.name, transform: t }),
-        symbol: "display",
-        symbolRotation: rotationDegrees[t],
-      })),
+    const res = resolutionChoices(o);
+    out.push({
+      title: "Resolution",
+      rows: res.map((r) => ({ key: `${o.name}:res:${r.width}x${r.height}`, kind: "choice", label: `${r.width}×${r.height}`, checked: r.checked, action: dispCall("setMode", { output: o.name, mode: r.mode }) })),
     });
-    const presets = scalePresets.some((p) => sameScale(p, o.scale)) ? scalePresets : scalePresets.concat([o.scale]).sort((a, b) => a - b);
-    rows.push({
-      key: `${o.name}:scale`,
-      kind: "segments",
-      label: "Scale",
-      options: presets.map((p) => ({ key: String(p), label: `${p}×`, checked: sameScale(p, o.scale), action: dispCall("setScale", { output: o.name, scale: p }) })),
-    });
-    const cur = o.current >= 0 ? modeKey(o.modes[o.current]) : "";
-    for (const m of modeChoices(o, 5)) {
-      const k = modeKey(m);
-      rows.push({ key: `${o.name}:mode:${k}`, kind: "choice", label: modeLabel(m, o.vrr), checked: k === cur, action: dispCall("setMode", { output: o.name, mode: k }) });
-    }
+    const rates = refreshChoices(o);
+    const rows = rates.map((r) => ({ key: `${o.name}:rate:${r.mode}`, kind: "choice", label: r.label, checked: r.checked, action: dispCall("setMode", { output: o.name, mode: r.mode }) }));
     if (o.vrrSupported)
       rows.push({ key: `${o.name}:vrr`, kind: "toggle", label: "Variable refresh rate", checked: o.vrr, action: dispCall("setVrr", { output: o.name, on: !o.vrr }) });
+    out.push({ title: "Refresh rate", rows });
+    const presets = scalePresets.some((p) => sameScale(p, o.scale)) ? scalePresets : scalePresets.concat([o.scale]).sort((a, b) => a - b);
+    out.push({
+      title: "Arrangement",
+      rows: [
+        {
+          key: `${o.name}:rotate`,
+          kind: "segments",
+          label: "Orientation",
+          options: rotations.map((t) => ({
+            key: t,
+            label: rotationLabels[t],
+            checked: o.transform === t,
+            action: dispCall("setTransform", { output: o.name, transform: t }),
+            symbol: "display",
+            symbolRotation: rotationDegrees[t],
+          })),
+        },
+        {
+          key: `${o.name}:scale`,
+          kind: "segments",
+          label: "Scale",
+          options: presets.map((p) => ({ key: String(p), label: `${p}×`, checked: sameScale(p, o.scale), action: dispCall("setScale", { output: o.name, scale: p }) })),
+        },
+        // off again: the built-in becomes primary (the default).
+        { key: `${o.name}:primary`, kind: "toggle", label: "Use as primary display", checked: isPrimary(s, o), action: dispCall("setPrimary", { output: isPrimary(s, o) && !o.builtin ? "builtin" : o.name }) },
+      ],
+    });
   }
   if (!o.builtin) {
+    const mode = connectOf(s.rules, o);
     const r = ruleFor(s.rules, o);
-    rows.push({ key: `${o.name}:builtinOff`, kind: "toggle", label: "Turn off built-in while connected", checked: !!r && r.builtinOff, action: dispCall("setRule", { output: o.name, key: "builtinOff", on: !(r && r.builtinOff) }) });
-    rows.push({ key: `${o.name}:remember`, kind: "toggle", label: "Remember orientation and scale", checked: !!r && r.remember, action: dispCall("setRule", { output: o.name, key: "remember", on: !(r && r.remember) }) });
-    if (o.enabled) rows.push({ key: `${o.name}:games`, kind: "button", label: "Move games here", action: dispCall("sendGames", { output: o.name }) });
+    out.push({
+      title: "When connected",
+      rows: [
+        {
+          key: `${o.name}:connect`,
+          kind: "segments",
+          label: "Connect",
+          options: connectModes.map((m) => ({ key: m, label: connectLabels[m].label.split(" ")[0], checked: m === mode, action: dispCall("setConnect", { output: o.name, mode: m }) })),
+        },
+        { key: `${o.name}:connect:why`, kind: "status", label: "", detail: connectLabels[mode].detail },
+        { key: `${o.name}:remember`, kind: "toggle", label: "Remember orientation and scale", checked: !!r && r.remember, action: dispCall("setRule", { output: o.name, key: "remember", on: !(r && r.remember) }) },
+      ],
+    });
   }
-  return { title: `${outputLabel(o)} · ${o.name}`, rows };
+  const tail = [];
+  if (o.enabled && !o.builtin && !isPrimary(s, o)) tail.push({ key: `${o.name}:games`, kind: "button", label: "Move games here", action: dispCall("sendGames", { output: o.name }) });
+  const on = { key: `${o.name}:on`, kind: "toggle", label: o.enabled ? "On" : "Off", checked: o.enabled, action: dispCall("setEnabled", { output: o.name, on: !o.enabled }) };
+  // off is destructive (the screen goes dark): ask first. on never asks.
+  tail.push(o.enabled ? Object.assign(on, { confirm: offConfirm(o) }) : on);
+  out.push({ title: "", rows: tail });
+  return out;
 }
 
 const displays = {
@@ -2246,7 +2644,19 @@ const displays = {
   title: "Displays",
   keywords: ["displays", "monitor", "screen", "external", "rotate", "orientation", "resolution", "scale", "built-in", "refresh rate", "vrr"],
   supports: ["disc", "pill", "member", "card"],
-  ops: { setEnabled: dispSetEnabled, setTransform: dispSetTransform, setScale: dispSetScale, setMode: dispSetMode, swap: dispSwap, setRule: dispSetRule, sendGames: dispSendGames, setVrr: dispSetVrr },
+  ops: {
+    setEnabled: dispSetEnabled,
+    setTransform: dispSetTransform,
+    setScale: dispSetScale,
+    setMode: dispSetMode,
+    swap: dispSwap,
+    setRule: dispSetRule,
+    sendGames: dispSendGames,
+    setVrr: dispSetVrr,
+    setConnect: dispSetConnect,
+    setPrimary: dispSetPrimary,
+    setBrightness: dispSetBrightness,
+  },
   adopt: adoptDisplays,
   publish: (s) => ({
     outputs: s.outputs.map((o) => ({
@@ -2264,9 +2674,23 @@ const displays = {
       vrrSupported: o.vrrSupported,
     })),
     rules: s.rules.monitors,
+    primary: primaryOf(s)?.name ?? null,
+    brightness: listRows(s).map((r) => ({ output: r.output, kind: r.brightness, percent: r.percent })),
   }),
   face: (s) => ({ symbol: s.outputs.length > 1 ? "display.2" : "display", summary: displaysSummary(s) }),
-  sections: (s) => s.outputs.map((o) => outputSection(s, o)),
+  /** `scope`: one display's page (a connector name); without it, every display's page, titled. */
+  sections: (s, _view, scope) => {
+    const one = scope ? s.outputs.find((o) => o.name === scope) : undefined;
+    if (scope) return one ? outputSections(s, one) : [];
+    const all = [];
+    for (const o of s.outputs) {
+      const secs = outputSections(s, o);
+      const head = `${outputLabel(o)} · ${o.name}`;
+      secs[0] = Object.assign({}, secs[0], { title: secs[0] .title ? `${head} · ${secs[0] .title}` : head });
+      for (const x of secs) all.push(x);
+    }
+    return all;
+  },
 };
 
 // --- registry.ts
@@ -2404,9 +2828,10 @@ function rowSymbol(id, key, s) {
  * from `invoke` the caller keeps ({ op, input, reason }), or null; `seen`
  * is the id of a failure the view already dismissed.
  */
-function detailOf(book, id, avail, note, seen) {
+function detailOf(book, id, avail, note, seen, scope = "") {
   const v = verticalOf(id);
-  const base = { id, title: v ? v.title : id, status: "loading", reason: "", note: "", toggle: null, sections: [], empty: "" };
+  const scoped = id === "displays" && scope !== "" && avail && avail.status === "ready" ? (avail.state).outputs.find((o) => o.name === scope) : undefined;
+  const base = { id, title: scoped ? outputLabel(scoped) : v ? v.title : id, status: "loading", reason: "", note: "", toggle: null, sections: [], empty: "" };
   if (!v || !avail) return Object.assign(base, { status: "unavailable", reason: "unknown" });
   if (avail.status === "loading") return base;
   if (avail.status === "unavailable") return Object.assign(base, { status: "unavailable", reason: avail.reason });
@@ -2426,7 +2851,7 @@ function detailOf(book, id, avail, note, seen) {
   };
   let claimed = false;
   const sections = [];
-  for (const sec of v.sections(s, "detail")) {
+  for (const sec of v.sections(s, "detail", scope || undefined)) {
     const rows = [];
     for (const r of sec.rows) {
       const action = r.kind === "choice" || r.kind === "button" || r.kind === "toggle" ? { op: String(r.action.op), input: r.action.input } : null;
@@ -2487,10 +2912,10 @@ function detailOf(book, id, avail, note, seen) {
 }
 
 /** a range row's change, as a call: the view converts its 0..1 slider here. */
-function rangeCall(id, key, avail, fraction) {
+function rangeCall(id, key, avail, fraction, scope = "") {
   const v = verticalOf(id);
   if (!v || !avail || avail.status !== "ready") return null;
-  for (const sec of v.sections(avail.state, "detail"))
+  for (const sec of v.sections(avail.state, "detail", scope || undefined))
     for (const r of sec.rows)
       if (r.key === key && r.kind === "range") {
         const c = r.control.change(r.control.min + (r.control.max - r.control.min) * Math.max(0, Math.min(1, fraction)));
@@ -2579,7 +3004,16 @@ function displaysRevertLeft(r, now) {
 function displaysSwapConfirm(avail) {
   return swapConfirm(displaysState(avail));
 }
-/** the control center tile: shown with ≥2 outputs connected. */
+/** the swap row: shown with ≥2 outputs connected. */
 function displaysTileShown(avail) {
   return tileShown(displaysState(avail));
+}
+/** the displays list card's rows (displays.ts listRows), [] while not ready. */
+function displaysList(avail) {
+  const s = displaysState(avail);
+  return s ? listRows(s) : [];
+}
+/** the brightness tile: the primary display and the count, or null. */
+function displaysTile(avail) {
+  return tileOf(displaysState(avail));
 }

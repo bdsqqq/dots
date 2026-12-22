@@ -478,6 +478,16 @@ const commands = [
     steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setTransform", '{"output":"main","transform":"{id}"}']],
   },
   {
+    // games (gamescope, steam) to the primary display (verticals/displays.ts primaryOf).
+    id: "games-to-primary",
+    kind: "run",
+    title: "move games to primary display",
+    icon: "display",
+    tags: ["display"],
+    keywords: ["game", "steam", "gamescope", "monitor", "primary"],
+    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "sendGames", '{"output":"primary"}']],
+  },
+  {
     id: "display-settings",
     kind: "run",
     title: "displays",

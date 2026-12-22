@@ -33,7 +33,14 @@ Item {
     signal held()
     signal disclosed()
     property bool holdEnabled: false
-    readonly property real shownLevel: registry ? (vertical ? vertical.percent / 100 : 0) : brightness
+    // the tile shows the PRIMARY display (verticals/displays.ts tileOf): the
+    // built-in's backlight, or an external primary's DDC/CI level. with two
+    // or more displays its title says how many.
+    readonly property var tile: registry ? (registry.displaysTileInfo ?? null) : null
+    readonly property bool external: tile !== null && !tile.builtin
+    readonly property bool externalLevel: external && tile.brightness === "ddc" && tile.percent >= 0
+    readonly property real shownLevel: external ? (externalLevel ? tile.percent / 100 : 0)
+        : registry ? (vertical ? vertical.percent / 100 : 0) : brightness
 
     implicitHeight: card.implicitHeight
 
@@ -153,13 +160,15 @@ Item {
                 ink: card.ink
                 rowHeight: 44
                 symbol: brightnessModule.shownLevel < 0.5 ? "sun.min.fill" : "sun.max.fill"
-                title: "display"
+                title: brightnessModule.tile && brightnessModule.tile.count >= 2 ? "display · " + brightnessModule.tile.count + " displays" : "display"
                 // a refused write says so here for a few seconds.
-                detail: brightnessModule.headerText
+                detail: brightnessModule.headerText !== "" ? brightnessModule.headerText
+                    : brightnessModule.external && !brightnessModule.externalLevel ? "no brightness control" : ""
 
                 Primitives.T {
                     ink: card.ink
-                    text: brightnessModule.registry && !brightnessModule.vertical ? "…" : Math.round(brightnessModule.shownLevel * 100) + "%"
+                    visible: !brightnessModule.external || brightnessModule.externalLevel
+                    text: brightnessModule.registry && !brightnessModule.external && !brightnessModule.vertical ? "…" : Math.round(brightnessModule.shownLevel * 100) + "%"
                     numeric: true
                     size: "footnote"
                     tone: "muted"
@@ -186,10 +195,16 @@ Item {
                 onHeld: brightnessModule.held()
                 Layout.fillWidth: true
                 Layout.preferredHeight: 44
-                minimumValue: brightnessModule.minimumBrightnessPercent / 100
+                minimumValue: brightnessModule.external ? 0 : brightnessModule.minimumBrightnessPercent / 100
                 value: brightnessModule.shownLevel
-                enabled: !brightnessModule.registry || brightnessModule.vertical !== null
+                enabled: brightnessModule.external ? brightnessModule.externalLevel : !brightnessModule.registry || brightnessModule.vertical !== null
                 onChangeEnd: function (val) {
+                    if (brightnessModule.external) {
+                        const r = brightnessModule.registry.invoke("displays", "setBrightness", { output: brightnessModule.tile.output, percent: Math.round(val * 100) });
+                        brightnessModule.note = r && r.error ? brightnessModule.registry.failText("displays", "setBrightness", r.error) : "";
+                        if (brightnessModule.note !== "") noteClear.restart();
+                        return;
+                    }
                     if (brightnessModule.registry) {
                         const r = brightnessModule.registry.invoke("display", "setBrightness", Math.max(brightnessModule.minimumBrightnessPercent, Math.round(val * 100)));
                         brightnessModule.note = r && r.error ? brightnessModule.registry.failText("display", "setBrightness", r.error) : "";

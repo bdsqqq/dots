@@ -52,6 +52,8 @@ inputs: final: prev: {
       evtest # evtest --grab (verticals/wake-touch.sh: tap-to-wake the built-in)
       gnugrep # grep (wake-touch.sh)
       gnused # sed (wake-touch.sh)
+      ddcutil # ddcutil detect/getvcp/setvcp (DisplaysProvider: external brightness)
+      wl-mirror # wl-mirror (DisplaysProvider: "mirror built-in" connect mode)
     ];
   in final.symlinkJoin {
     name = "quickshell-wrapped";

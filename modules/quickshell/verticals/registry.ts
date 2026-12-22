@@ -9,7 +9,7 @@ import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
 import { display } from "./display.ts";
 import { battery, modeSymbol } from "./battery.ts";
-import { ctlInit, ctlReadback, ctlStep, displays, gameWindows, revertLeft, swapConfirm, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
+import { ctlInit, ctlReadback, ctlStep, displays, gameWindows, listRows, outputLabel, revertLeft, swapConfirm, tileOf, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
 
 export const verticals = { wifi, bluetooth, sound, display, battery, displays } satisfies Record<string, AnyVertical>;
 export type VerticalId = keyof typeof verticals;
@@ -174,9 +174,10 @@ function rowSymbol(id: string, key: string, s: unknown): { symbol: string; value
  * from `invoke` the caller keeps ({ op, input, reason }), or null; `seen`
  * is the id of a failure the view already dismissed.
  */
-export function detailOf(book: Book, id: string, avail: Availability<unknown> | undefined, note: { op: string; input: unknown; reason: string } | null, seen: string): Detail {
+export function detailOf(book: Book, id: string, avail: Availability<unknown> | undefined, note: { op: string; input: unknown; reason: string } | null, seen: string, scope = ""): Detail {
   const v = verticalOf(id);
-  const base: Detail = { id, title: v ? v.title : id, status: "loading", reason: "", note: "", toggle: null, sections: [], empty: "" };
+  const scoped = id === "displays" && scope !== "" && avail && avail.status === "ready" ? (avail.state as Displays).outputs.find((o) => o.name === scope) : undefined;
+  const base: Detail = { id, title: scoped ? outputLabel(scoped) : v ? v.title : id, status: "loading", reason: "", note: "", toggle: null, sections: [], empty: "" };
   if (!v || !avail) return Object.assign(base, { status: "unavailable", reason: "unknown" });
   if (avail.status === "loading") return base;
   if (avail.status === "unavailable") return Object.assign(base, { status: "unavailable", reason: avail.reason });
@@ -196,7 +197,7 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
   };
   let claimed = false;
   const sections: DetailSection[] = [];
-  for (const sec of v.sections(s, "detail")) {
+  for (const sec of v.sections(s, "detail", scope || undefined)) {
     const rows: DetailRow[] = [];
     for (const r of sec.rows as readonly Row<any>[]) {
       const action = r.kind === "choice" || r.kind === "button" || r.kind === "toggle" ? { op: String(r.action.op), input: r.action.input } : null;
@@ -257,10 +258,10 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
 }
 
 /** a range row's change, as a call: the view converts its 0..1 slider here. */
-export function rangeCall(id: string, key: string, avail: Availability<unknown> | undefined, fraction: number): { op: string; input: unknown } | null {
+export function rangeCall(id: string, key: string, avail: Availability<unknown> | undefined, fraction: number, scope = ""): { op: string; input: unknown } | null {
   const v = verticalOf(id);
   if (!v || !avail || avail.status !== "ready") return null;
-  for (const sec of v.sections(avail.state, "detail"))
+  for (const sec of v.sections(avail.state, "detail", scope || undefined))
     for (const r of sec.rows as readonly Row<any>[])
       if (r.key === key && r.kind === "range") {
         const c = r.control.change(r.control.min + (r.control.max - r.control.min) * Math.max(0, Math.min(1, fraction))) as { op: unknown; input: unknown };
@@ -351,7 +352,16 @@ export function displaysRevertLeft(r: Revert, now: number): number {
 export function displaysSwapConfirm(avail: Availability<unknown> | undefined): { title: string; detail: string; action: string } | null {
   return swapConfirm(displaysState(avail));
 }
-/** the control center tile: shown with ≥2 outputs connected. */
+/** the swap row: shown with ≥2 outputs connected. */
 export function displaysTileShown(avail: Availability<unknown> | undefined): boolean {
   return tileShown(displaysState(avail));
+}
+/** the displays list card's rows (displays.ts listRows), [] while not ready. */
+export function displaysList(avail: Availability<unknown> | undefined): unknown[] {
+  const s = displaysState(avail);
+  return s ? listRows(s) : [];
+}
+/** the brightness tile: the primary display and the count, or null. */
+export function displaysTile(avail: Availability<unknown> | undefined): unknown {
+  return tileOf(displaysState(avail));
 }

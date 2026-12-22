@@ -34,12 +34,6 @@ export type GridInput = {
   readonly battery: number;
   readonly display: number;
   readonly sound: number;
-  /**
-   * the displays card (4×1), only while ≥2 outputs are connected: a row
-   * after everything else, so showing it never moves a tile above it.
-   * absent or false: no row.
-   */
-  readonly displays?: boolean;
 };
 
 export type GridLayout = {
@@ -49,8 +43,6 @@ export type GridLayout = {
   readonly battery: Rect;
   readonly display: Rect;
   readonly sound: Rect;
-  /** the displays card's rect, or null while it's hidden. */
-  readonly displays: Rect | null;
   /** bottom edge of the last tile plus the bottom padding. */
   readonly height: number;
 };
@@ -92,9 +84,7 @@ export function layoutGrid(input: GridInput): GridLayout {
     const below = Math.max(connectivity.y + conn, battery.y + batt) + gap;
     const display = rect(padding, below, inner, disp);
     const soundRect = rect(padding, below + disp + gap, inner, sound);
-    const displays = input.displays ? rect(padding, soundRect.y + sound + gap, inner, spanHeight(1)) : null;
-    const last = displays ?? soundRect;
-    return { columns, connectivity, output, battery, display, sound: soundRect, displays, height: last.y + last.height + padding };
+    return { columns, connectivity, output, battery, display, sound: soundRect, height: soundRect.y + sound + padding };
   }
 
   // two columns: every tile is at least two wide, so each takes a full row.
@@ -109,9 +99,7 @@ export function layoutGrid(input: GridInput): GridLayout {
   const battery = stack(batt);
   const display = stack(disp);
   const soundRect = stack(sound);
-  const displays = input.displays ? stack(spanHeight(1)) : null;
-  const last = displays ?? soundRect;
-  return { columns, connectivity, output, battery, display, sound: soundRect, displays, height: last.y + last.height + padding };
+  return { columns, connectivity, output, battery, display, sound: soundRect, height: soundRect.y + sound + padding };
 }
 
 // --- slots: the layout.json packer (../docs/CONTROLS.md, "place it").

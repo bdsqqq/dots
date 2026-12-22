@@ -44,6 +44,20 @@ import {
   stepArgv,
   swapPlan,
   withRule,
+  withConnect,
+  withPrimary,
+  primaryOf,
+  monitorId,
+  listRows,
+  tileOf,
+  resolutionChoices,
+  refreshChoices,
+  parseDdcDetect,
+  parseDdcBrightness,
+  ddcArgv,
+  ddcDebounceMs,
+  mirrorArgv,
+  mirrorWanted,
   type Displays,
   type Rules,
 } from "./displays.ts";
@@ -201,18 +215,18 @@ test("rule steps: a newly seen monitor's remembered settings (the panel off is i
 test("rules: keyed by make+model, no serials written, follow kept changes", () => {
   const s = st(at(fixture(edp(), dp({ logical: { x: 1280, y: 0, width: 1440, height: 2560, scale: 1, transform: "90" } }))));
   const g5 = s.outputs[1]!;
-  let r = withRule(s.rules, g5, "builtinOff", true);
-  assert.deepEqual(r.monitors, [{ make: "Samsung Electric Company", model: "Odyssey G5", builtinOff: true, remember: false }]);
+  let r = withConnect(s.rules, g5, "replace");
+  assert.deepEqual(r.monitors, [{ make: "Samsung Electric Company", model: "Odyssey G5", connect: "replace", remember: false }]);
   r = withRule(r, g5, "remember", true);
-  assert.deepEqual(r.monitors[0], { make: "Samsung Electric Company", model: "Odyssey G5", builtinOff: true, remember: true, transform: "90", scale: 1, mode: "2560x1440@143998" });
+  assert.deepEqual(r.monitors[0], { make: "Samsung Electric Company", model: "Odyssey G5", connect: "replace", remember: true, transform: "90", scale: 1, mode: "2560x1440@143998" });
   assert.ok(!rulesText(r).includes("FAKE"));
-  r = withRule(withRule(r, g5, "remember", false), g5, "builtinOff", false);
+  r = withConnect(withRule(r, g5, "remember", false), g5, "extend");
   assert.deepEqual(r.monitors, []);
   // setRule writes exactly the text it settles against.
   const a = at(fixture(edp(), dp()));
-  const b = invokeIn(emptyBook, "displays", "setRule", { output: "DP-1", key: "builtinOff", on: true }, a, 0);
+  const b = invokeIn(emptyBook, "displays", "setConnect", { output: "DP-1", mode: "replace" }, a, 0);
   const text = (b.dispatch!.target as { text: string }).text;
-  assert.deepEqual(JSON.parse(text), { monitors: [{ make: "Samsung Electric Company", model: "Odyssey G5", builtinOff: true, remember: false }] });
+  assert.deepEqual(JSON.parse(text), { monitors: [{ make: "Samsung Electric Company", model: "Odyssey G5", connect: "replace", remember: false }] });
   const book = observeIn(b.book, "displays", at(fixture(edp(), dp()), JSON.parse(text)));
   assert.equal((statusIn(book, "displays-1") as { phase: string }).phase, "applied");
   assert.deepEqual(invokeIn(emptyBook, "displays", "setRule", { output: "eDP-1", key: "remember", on: true }, a, 0).start, { error: "invalid" });
@@ -226,7 +240,7 @@ test("rules: keyed by make+model, no serials written, follow kept changes", () =
   assert.equal(followRules(st(at(fixture(edp(), dp()), remembered)), key), null);
   assert.equal(followRules(st(at(fixture(edp(), dp({ logical: { x: 1280, y: 0, width: 1440, height: 2560, scale: 1, transform: "90" } })), ruleG5())), key), null);
   // garbage rules are dropped, not trusted.
-  assert.deepEqual(parseRules({ monitors: [{ make: "", model: "" }, { make: "A", model: "B", transform: "sideways", scale: 99, mode: "x" }] }).monitors, [{ make: "A", model: "B", builtinOff: false, remember: false }]);
+  assert.deepEqual(parseRules({ monitors: [{ make: "", model: "" }, { make: "A", model: "B", transform: "sideways", scale: 99, mode: "x" }] }).monitors, [{ make: "A", model: "B", connect: "extend", remember: false }]);
 });
 
 test("revert prompt: transform/scale/mode and panel-off undo as guarded steps", () => {
@@ -256,33 +270,6 @@ test("tile: shown with ≥2 outputs, subtitle says what's off", () => {
   assert.equal(displaysSummary(st(at(fixture(edp(), dp(off))))), "2 displays · external off");
 });
 
-test("detail: one section per output, toggles, segments, modes, rule toggles", () => {
-  const a = at(fixture(edp(), dp()), ruleG5());
-  const d = detailOf(emptyBook, "displays", a, null, "");
-  assert.equal(d.status, "ready");
-  assert.deepEqual(d.sections.map((x) => x.title), ["Built-in · eDP-1", "Odyssey G5 · DP-1"]);
-  const ext = d.sections[1]!.rows;
-  assert.deepEqual(ext.map((r) => r.kind), ["toggle", "segments", "segments", "choice", "choice", "choice", "toggle", "toggle", "button"]);
-  assert.deepEqual(ext[1]!.options!.map((o) => [o.label, o.checked]), [["0°", true], ["90°", false], ["180°", false], ["270°", false]]);
-  assert.deepEqual(ext[2]!.options!.filter((o) => o.checked).map((o) => o.label), ["1×"]);
-  assert.equal(ext[6]!.label, "Turn off built-in while connected");
-  assert.equal(ext[6]!.checked, true);
-  // the built-in's 1.5 is one of the presets; an odd scale gets added.
-  const odd = detailOf(emptyBook, "displays", at(fixture(edp({ logical: { x: 0, y: 0, width: 1067, height: 667, scale: 1.8, transform: "Normal" } }))), null, "");
-  assert.ok(odd.sections[0]!.rows[2]!.options!.some((o) => o.label === "1.8×" && o.checked));
-  // a pending rotation marks its option busy; a refusal shows on the row.
-  const b = invokeIn(emptyBook, "displays", "setTransform", { output: "DP-1", transform: "90" }, a, 0);
-  const busy = detailOf(b.book, "displays", a, null, "");
-  assert.equal(busy.sections[1]!.rows[1]!.busy, true);
-  const refused = detailOf(emptyBook, "displays", at(fixture(edp())), { op: "setEnabled", input: { output: "eDP-1", on: false }, reason: "denied" }, "");
-  assert.equal(refused.sections[0]!.rows[0]!.detail, "last display on");
-  // the same refusal after a trip through QML (keys sorted) still lands on its row.
-  const sorted = detailOf(emptyBook, "displays", at(fixture(edp())), { op: "setEnabled", input: { on: false, output: "eDP-1" }, reason: "denied" }, "");
-  assert.equal(sorted.sections[0]!.rows[0]!.detail, "last display on");
-  assert.equal(sorted.note, "");
-  // an off output lists only its switch.
-  assert.deepEqual(detailOf(emptyBook, "displays", at(fixture(edp(off), dp())), null, "").sections[0]!.rows.map((r) => r.kind), ["toggle"]);
-});
 
 test("games: gamescope and steam windows only", () => {
   assert.deepEqual(gameWindows([{ id: 1, app_id: "gamescope" }, { id: 2, app_id: "ghostty" }, { id: 3, app_id: "steam_app_1245620" }, { id: "4", app_id: "steam" }]), [1, 3]);
@@ -341,6 +328,8 @@ type Sim = {
   wakeStarts: number;
   /** the watcher finds no touchscreen. */
   noTouch: boolean;
+  /** wl-mirror processes running. */
+  mirrors: number;
 };
 const simEdp = (): SimOut => ({ name: "eDP-1", make: "Samsung Display Corp.", model: "AMS881KB01-0", serial: "", enabled: true, transform: "Normal", scale: 1.5, mode: 0, x: 0 });
 const simDp = (name = "DP-1", model = "Odyssey G5", enabled = true, serial = "FAKE0001"): SimOut => ({ name, make: "Samsung Electric Company", model, serial, enabled, transform: "Normal", scale: 1, mode: 0, x: 1280 });
@@ -365,7 +354,7 @@ const jsonTransform: Record<string, string> = { normal: "Normal", "90": "90", "1
 function simNew(outs: SimOut[], rules: Rules | null = null): Sim {
   const o: Record<string, SimOut> = {};
   for (const x of outs) o[x.name] = x;
-  return { now: 0, ctl: ctlInit(), outs: o, builtin: "eDP-1", session: "/run/user/1000/niri.wayland-1.100.sock", ignoreOn: new Set(), refuseOn: new Set(), readFails: 0, readDelay: 0, rulesText: rules ? rulesText(rules) : null, saveFails: false, saveReadsBack: null, persistFails: false, holdRules: false, persisted: "null\n", watchStarts: 0, q: [], seq: 0, ran: [], rescues: 0, effects: [], failed: [], notified: [], violations: [], steps: 0, waking: false, wakeStarts: 0, noTouch: false };
+  return { now: 0, ctl: ctlInit(), outs: o, builtin: "eDP-1", session: "/run/user/1000/niri.wayland-1.100.sock", ignoreOn: new Set(), refuseOn: new Set(), readFails: 0, readDelay: 0, rulesText: rules ? rulesText(rules) : null, saveFails: false, saveReadsBack: null, persistFails: false, holdRules: false, persisted: "null\n", watchStarts: 0, q: [], seq: 0, ran: [], rescues: 0, effects: [], failed: [], notified: [], violations: [], steps: 0, waking: false, wakeStarts: 0, noTouch: false, mirrors: 0 };
 }
 const simAll = (sim: Sim): SimOut[] => Object.keys(sim.outs).map((k) => sim.outs[k]!);
 const simBuiltinOn = (sim: Sim): boolean => sim.outs[sim.builtin]?.enabled ?? false;
@@ -411,6 +400,17 @@ function simApply(sim: Sim, st: { output: string; action: string; value?: string
 }
 function simRun(sim: Sim, fx: CtlEffect): void {
   sim.effects.push(fx);
+  const hook = (sim as Sim & { ddcHook?: (fx: CtlEffect) => void }).ddcHook;
+  if (fx.kind === "ddc") {
+    // no ddcutil by default: it finds nothing.
+    if (hook) hook(fx);
+    else simLater(sim, 150, { kind: "ddcDone", now: 0, ok: false });
+    return;
+  }
+  if (fx.kind === "mirrorStart") {
+    if (sim.mirrors > 0) sim.violations.push("a second mirror");
+    sim.mirrors += 1;
+  } else if (fx.kind === "mirrorStop") sim.mirrors -= 1;
   if (fx.kind === "read") {
     if (sim.readFails > 0) {
       sim.readFails -= 1;
@@ -482,6 +482,8 @@ function simStart(sim: Sim): void {
 /** the shell killed and started again: its timers and processes die, the files stay. */
 function simRestart(sim: Sim): void {
   sim.q = [];
+  // the shell's processes die with it (the scope'd mirror is stopped by the provider's onDestruction).
+  sim.mirrors = 0;
   sim.waking = false;
   sim.ctl = ctlInit();
   simStart(sim);
@@ -829,8 +831,8 @@ function mulberry32(seed: number): () => number {
 }
 
 test("S19 property: random events end settled, lit, quiet and with no stale pending file", () => {
-  const kinds = ["plug1", "unplug1", "plug2", "unplug2", "swap", "userOnOff", "userTransform", "keepOrRevert", "ruleToggle", "configLoaded", "readFail", "ackNotApplied", "staleRead", "restart", "watcher", "rulesLoad", "touch", "vrr"] as const;
-  const weights = [6, 5, 4, 4, 5, 5, 5, 4, 3, 3, 3, 3, 3, 3, 1, 1, 4, 2];
+  const kinds = ["plug1", "unplug1", "plug2", "unplug2", "swap", "userOnOff", "userTransform", "keepOrRevert", "ruleToggle", "configLoaded", "readFail", "ackNotApplied", "staleRead", "restart", "watcher", "rulesLoad", "touch", "vrr", "primary", "connect", "mirrorExit", "ddcSet", "ddcRefresh"] as const;
+  const weights = [6, 5, 4, 4, 5, 5, 5, 4, 3, 3, 3, 3, 3, 3, 1, 1, 4, 2, 3, 3, 2, 3, 2];
   const total = weights.reduce((a, b) => a + b, 0);
   const count: Record<string, number> = {};
   for (const k of kinds) count[k] = 0;
@@ -842,6 +844,7 @@ test("S19 property: random events end settled, lit, quiet and with no stale pend
     const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
     const rules = rnd() < 0.6 ? ruleG5({ remember: rnd() < 0.5, transform: "90" }) : null;
     const sim = simNew([Object.assign(simEdp(), { enabled: rnd() < 0.7 })].concat(rnd() < 0.5 ? [simDp("DP-1", "Odyssey G5", rnd() < 0.5)] : []), rules);
+    if (rnd() < 0.5) ddcSim(sim);
     try {
       if (rnd() < 0.2) sim.holdRules = true;
       simStart(sim);
@@ -861,7 +864,7 @@ test("S19 property: random events end settled, lit, quiet and with no stale pend
         else if (kind === "userOnOff") simOp(sim, "setEnabled", { output: pick(["builtin", "DP-1", "DP-2"]), on: rnd() < 0.5 });
         else if (kind === "userTransform") simOp(sim, "setTransform", { output: pick(["main", "DP-1", "builtin"]), transform: pick(["normal", "90", "180"]) });
         else if (kind === "keepOrRevert") simFeed(sim, { kind: rnd() < 0.5 ? "keep" : "revert", now: 0 });
-        else if (kind === "ruleToggle") simOp(sim, "setRule", { output: pick(["DP-1", "DP-2"]), key: pick(["builtinOff", "remember"] as const), on: rnd() < 0.5 });
+        else if (kind === "ruleToggle") simOp(sim, "setRule", { output: pick(["DP-1", "DP-2"]), key: "remember" as const, on: rnd() < 0.5 });
         else if (kind === "configLoaded") simFeed(sim, { kind: "configLoaded", now: 0 });
         else if (kind === "readFail") sim.readFails = 1 + Math.floor(rnd() * 4);
         else if (kind === "ackNotApplied") (rnd() < 0.5 ? sim.ignoreOn : sim.refuseOn).add(pick(["eDP-1", "DP-1", "DP-2"]));
@@ -876,6 +879,15 @@ test("S19 property: random events end settled, lit, quiet and with no stale pend
         else if (kind === "touch") {
           if (sim.waking) simFeed(sim, { kind: "touched", now: 0 });
         } else if (kind === "vrr") simOp(sim, "setVrr", { output: "builtin", on: rnd() < 0.5 });
+        else if (kind === "primary") simOp(sim, "setPrimary", { output: pick(["builtin", "DP-1", "DP-2"]) });
+        else if (kind === "connect") simOp(sim, "setConnect", { output: pick(["DP-1", "DP-2"]), mode: pick(["extend", "replace", "mirror"] as const) });
+        else if (kind === "mirrorExit") {
+          if (sim.mirrors > 0) {
+            sim.mirrors -= 1;
+            simFeed(sim, { kind: "mirrorExited", now: 0 });
+          }
+        } else if (kind === "ddcSet") simOp(sim, "setBrightness", { output: pick(["DP-1", "DP-2"]), percent: Math.floor(rnd() * 101) });
+        else if (kind === "ddcRefresh") simFeed(sim, { kind: "ddcRefresh", now: 0 });
         else if (kind === "rulesLoad" && sim.holdRules) {
           sim.holdRules = false;
           simLater(sim, 1, simRulesEvent(sim));
@@ -905,6 +917,10 @@ test("S19 property: random events end settled, lit, quiet and with no stale pend
       assert.ok(sim.ctl.revert !== null || sim.persisted === "null\n", "(d) no pending file without a prompt");
       assert.equal(sim.waking, !simBuiltinOn(sim) && sim.outs["eDP-1"] !== undefined, "(e) the wake watcher runs iff the built-in is off");
       assert.equal(sim.ctl.revert, null, "settled: the prompt timed out");
+      assert.ok(sim.mirrors === 0 || sim.mirrors === 1, "(f) never two mirrors");
+      assert.equal(sim.mirrors, sim.ctl.mirror === null ? 0 : 1, "(g) the mirror process matches the state");
+      assert.ok(sim.ctl.mirror === null || simBuiltinOn(sim), "(h) a mirror only with the built-in on");
+      assert.equal(sim.ctl.ddcBusy, null, "(i) ddcutil idle once settled");
     } catch (err) {
       throw new Error(`seed ${seed} (DISPLAYS_SEED=${seed} reruns it from here): ${(err as Error).message}\nouts ${JSON.stringify(sim.outs)}\nran ${sim.ran.slice(-10).join(", ")}`);
     }
@@ -915,33 +931,7 @@ test("S19 property: random events end settled, lit, quiet and with no stale pend
 
 // ---- 1-4: orientation icons, refresh rate and vrr, off confirms, tap-to-wake.
 
-test("orientation segments draw the display symbol, turned; their names stay degrees", () => {
-  const d = detailOf(emptyBook, "displays", at(fixture(edp(), dp())), null, "");
-  const o = d.sections[1]!.rows[1]!.options!;
-  assert.deepEqual(o.map((x) => [x.label, x.symbol, x.symbolRotation]), [["0°", "display", 0], ["90°", "display", -90], ["180°", "display", 180], ["270°", "display", 90]]);
-  // scale keeps its text.
-  assert.ok(d.sections[1]!.rows[2]!.options!.every((x) => x.symbol === ""));
-});
 
-test("refresh: 'up to' with vrr on, fixed without; the vrr row only where supported", () => {
-  const m = { width: 1920, height: 1200, refresh: 144000, preferred: true };
-  assert.equal(rateLabel(m, true), "up to 144 Hz");
-  assert.equal(rateLabel(m, false), "144 Hz");
-  const s = st(at(fixture(edp(), dp())));
-  assert.equal(s.outputs[0]!.vrrSupported, true);
-  assert.equal(s.outputs[1]!.vrrSupported, false);
-  const d = detailOf(emptyBook, "displays", at(fixture(edp(), dp())), null, "");
-  const b = d.sections[0]!.rows;
-  assert.ok(b.some((r) => r.kind === "choice" && r.label === "1920×1200 · up to 144 Hz" && r.checked));
-  const vrr = b.find((r) => r.key === "eDP-1:vrr")!;
-  assert.equal(vrr.kind, "toggle");
-  assert.equal(vrr.checked, true);
-  assert.deepEqual(vrr.action, { op: "setVrr", input: { output: "eDP-1", on: false } });
-  assert.ok(d.sections[1]!.rows.every((r) => r.key !== "DP-1:vrr"));
-  assert.ok(d.sections[1]!.rows.some((r) => r.label === "2560×1440 · 144 Hz"));
-  const fixed = detailOf(emptyBook, "displays", at(fixture(edp({ vrr_enabled: false }))), null, "");
-  assert.ok(fixed.sections[0]!.rows.some((r) => r.label === "1920×1200 · 144 Hz"));
-});
 
 test("setVrr: argv, unsupported refused, settles on readback, no prompt", () => {
   const a = at(fixture(edp(), dp()));
@@ -965,18 +955,6 @@ test("setVrr: argv, unsupported refused, settles on readback, no prompt", () => 
   assert.equal(sim.ctl.revert, null);
 });
 
-test("off asks first; on never does; the built-in says how to get it back", () => {
-  const d = detailOf(emptyBook, "displays", at(fixture(edp(), dp())), null, "");
-  assert.deepEqual(d.sections[0]!.rows[0]!.confirm, { title: "Turn off Built-in?", detail: "touch the screen to turn it back on", action: "Turn off" });
-  assert.deepEqual(d.sections[1]!.rows[0]!.confirm, { title: "Turn off Odyssey G5?", detail: "", action: "Turn off" });
-  const offd = detailOf(emptyBook, "displays", at(fixture(edp(off), dp())), null, "");
-  assert.equal(offd.sections[0]!.rows[0]!.confirm, null);
-  // the swap asks only when it turns the panel off.
-  assert.deepEqual(swapConfirm(st(at(fixture(edp(), dp())))), offConfirm(st(at(fixture(edp(), dp()))).outputs[0]!));
-  assert.equal(swapConfirm(st(at(fixture(edp(off), dp())))), null);
-  assert.equal(swapConfirm(st(at(fixture(edp())))), null);
-  assert.equal(swapConfirm(null), null);
-});
 
 test("tap-to-wake: wanted iff the built-in is off and a touchscreen may exist", () => {
   assert.equal(wakeWanted(st(at(fixture(edp(), dp()))), "unknown"), false);
@@ -1031,4 +1009,277 @@ test("tap-to-wake: no touchscreen → no watcher until a drm event; a crash rest
   simFor(sim, 1100);
   assert.equal(sim.waking, true);
   assert.equal(sim.wakeStarts, 3);
+});
+
+// ---- the redesign: list, page, primary, connect behavior, ddc, mirror.
+
+const page = (a: Availability<unknown>, out: string, book = emptyBook) => detailOf(book, "displays", a, null, "", out);
+const rowsOf = (d: ReturnType<typeof page>) => d.sections.flatMap((x) => x.rows);
+
+test("list: one row per display, names, brightness kind, off rows say so", () => {
+  const s = st(adoptIn("displays", { backend: true, outputs: fixture(edp(), dp(), dp({ name: "HDMI-A-1", make: "Unknown", model: "Unknown", serial: "FAKE0003", logical: null, current_mode: null })), rules: { monitors: [] }, ddc: { "DP-1": { percent: 40 } } }, ++gen));
+  const rows = listRows(s);
+  assert.deepEqual(rows.map((r) => [r.output, r.label, r.brightness, r.percent, r.detail]), [
+    ["eDP-1", "Built-in display", "backlight", -1, "primary"],
+    ["DP-1", "Samsung Electric Company Odyssey G5", "ddc", 40, ""],
+    ["HDMI-A-1", "HDMI-A-1", "none", -1, "off"],
+  ]);
+  // no DDC: muted "no brightness control".
+  assert.equal(listRows(st(at(fixture(edp(), dp()))))[1]!.detail, "no brightness control");
+  // the tile follows the primary display, and counts.
+  assert.deepEqual(tileOf(s), { output: "eDP-1", builtin: true, brightness: "backlight", percent: -1, count: 3 });
+  assert.equal(tileOf(null), null);
+});
+
+test("page: brightness, resolution, refresh, vrr, orientation, scale, primary, connect, off", () => {
+  const a = adoptIn("displays", { backend: true, outputs: fixture(edp(), dp()), rules: ruleG5(), ddc: { "DP-1": { percent: 55 } } }, ++gen);
+  const d = page(a, "DP-1");
+  assert.equal(d.title, "Samsung Electric Company Odyssey G5");
+  assert.deepEqual(d.sections.map((x) => x.title), ["", "Resolution", "Refresh rate", "Arrangement", "When connected", ""]);
+  const rows = rowsOf(d);
+  assert.deepEqual(rows[0]!.range, { percent: 55, min: 0, max: 100, op: "setBrightness" });
+  assert.deepEqual(rows.filter((r) => r.key.indexOf(":res:") > 0).map((r) => [r.label, r.checked]), [["2560×1440", true], ["1920×1080", false]]);
+  const orient = rows.find((r) => r.key === "DP-1:rotate")!;
+  assert.deepEqual(orient.options!.map((x) => [x.label, x.symbol, x.symbolRotation]), [["0°", "display", 0], ["90°", "display", -90], ["180°", "display", 180], ["270°", "display", 90]]);
+  assert.ok(rows.find((r) => r.key === "DP-1:scale")!.options!.every((x) => x.symbol === ""));
+  const primary = rows.find((r) => r.key === "DP-1:primary")!;
+  assert.equal(primary.label, "Use as primary display");
+  assert.equal(primary.checked, false);
+  assert.deepEqual(primary.action, { op: "setPrimary", input: { output: "DP-1" } });
+  const connect = rows.find((r) => r.key === "DP-1:connect")!;
+  assert.deepEqual(connect.options!.map((x) => [x.key, x.label, x.checked]), [["extend", "Extend", false], ["replace", "Replace", true], ["mirror", "Mirror", false]]);
+  assert.equal(rows.find((r) => r.key === "DP-1:connect:why")!.detail, "the built-in turns off while it's connected");
+  const mirror = page(adoptIn("displays", { backend: true, outputs: fixture(edp(), dp()), rules: ruleG5({ connect: "mirror" }) }, ++gen), "DP-1");
+  assert.match(rowsOf(mirror).find((r) => r.key === "DP-1:connect:why")!.detail, /laggy, not for games/);
+  // the built-in: no connect section, no DDC slider; vrr shows where supported.
+  const b = page(a, "eDP-1");
+  assert.equal(b.title, "Built-in display");
+  assert.ok(b.sections.every((x) => x.title !== "When connected"));
+  assert.ok(rowsOf(b).every((r) => r.kind !== "range"));
+  assert.equal(rowsOf(b).find((r) => r.key === "eDP-1:vrr")!.checked, true);
+  assert.ok(rowsOf(d).every((r) => r.key !== "DP-1:vrr"));
+  // off asks first; on never does.
+  assert.deepEqual(rowsOf(b).find((r) => r.key === "eDP-1:on")!.confirm, { title: "Turn off Built-in display?", detail: "touch the screen to turn it back on", action: "Turn off" });
+  const offd = page(at(fixture(edp(off), dp())), "eDP-1");
+  assert.deepEqual(rowsOf(offd).map((r) => [r.key, r.confirm]), [["eDP-1:on", null]]);
+  // an odd scale joins the presets.
+  const odd = page(at(fixture(edp({ logical: { x: 0, y: 0, width: 1067, height: 667, scale: 1.8, transform: "Normal" } }))), "eDP-1");
+  assert.ok(rowsOf(odd).find((r) => r.key === "eDP-1:scale")!.options!.some((o) => o.label === "1.8×" && o.checked));
+  // a refusal lands on its row.
+  const refused = detailOf(emptyBook, "displays", at(fixture(edp())), { op: "setEnabled", input: { on: false, output: "eDP-1" }, reason: "denied" }, "", "eDP-1");
+  assert.equal(rowsOf(refused).find((r) => r.key === "eDP-1:on")!.detail, "last display on");
+  // no scope: every page, titled by display.
+  assert.equal(detailOf(emptyBook, "displays", a, null, "").sections[0]!.title, "Built-in display · eDP-1 · Resolution");
+});
+
+test("resolution and refresh: unique resolutions, rates filtered to the current one, 'up to' with vrr", () => {
+  const o = st(at(fixture(dp()))).outputs[0]!;
+  assert.deepEqual(resolutionChoices(o).map((r) => [r.width, r.height, r.mode, r.checked]), [[2560, 1440, "2560x1440@143998", true], [1920, 1080, "1920x1080@60000", false]]);
+  assert.deepEqual(refreshChoices(o).map((r) => [r.label, r.mode, r.checked]), [["144 Hz", "2560x1440@143998", true], ["60 Hz", "2560x1440@59951", false]]);
+  const e = st(at(fixture(edp()))).outputs[0]!;
+  // duplicates collapse; vrr on: the rate is a ceiling.
+  assert.deepEqual(refreshChoices(e).map((r) => r.label), ["up to 144 Hz", "up to 60 Hz"]);
+  assert.deepEqual(resolutionChoices(e).length, 1);
+  assert.deepEqual(refreshChoices(st(at(fixture(edp({ vrr_enabled: false })))).outputs[0]!).map((r) => r.label), ["144 Hz", "60 Hz"]);
+  // a resolution switch keeps the current rate where it exists.
+  const sixty = st(at(fixture(dp({ current_mode: 1, modes: [{ width: 2560, height: 1440, refresh_rate: 143998 }, { width: 2560, height: 1440, refresh_rate: 60000 }, { width: 1920, height: 1080, refresh_rate: 60000 }, { width: 1920, height: 1080, refresh_rate: 120000 }] })))).outputs[0]!;
+  assert.equal(resolutionChoices(sixty)[1]!.mode, "1920x1080@60000");
+  assert.equal(rateLabel({ refresh: 143998 }, true), "up to 144 Hz");
+});
+
+test("primary: by make/model hash, never a serial; placed at 0,0, others to its right", () => {
+  const s = st(at(fixture(edp(), dp())));
+  assert.equal(primaryOf(s)!.name, "eDP-1", "the default is the built-in");
+  const r = withPrimary(s.rules, s.outputs[1]!);
+  assert.equal(r.primary, monitorId(s.outputs[1]!));
+  assert.ok(!rulesText(r).includes("FAKE0001"));
+  const p = st(at(fixture(edp(), dp()), r));
+  assert.equal(primaryOf(p)!.name, "DP-1");
+  assert.deepEqual(positionSteps(p), [{ output: "DP-1", action: "position", value: "0 0" }, { output: "eDP-1", action: "position", value: "2560 0" }]);
+  assert.deepEqual(positionSteps(s), [], "the built-in primary: today's layout");
+  // the primary off: the built-in leads again.
+  assert.equal(primaryOf(st(at(fixture(edp(), dp(off)), r)))!.name, "eDP-1");
+  // the built-in clears the key.
+  assert.equal(withPrimary(r, s.outputs[0]!).primary, undefined);
+  // the op writes rules; "primary" resolves for the launcher and games.
+  const b = invokeIn(emptyBook, "displays", "setPrimary", { output: "DP-1" }, at(fixture(edp(), dp())), 0);
+  assert.equal(JSON.parse((b.dispatch!.target as { text: string }).text).primary, monitorId(s.outputs[1]!));
+  const g = invokeIn(emptyBook, "displays", "sendGames", { output: "primary" }, at(fixture(edp(), dp()), r), 0);
+  assert.deepEqual(g.dispatch!.target, { output: "DP-1" });
+  assert.deepEqual(invokeIn(emptyBook, "displays", "setPrimary", { output: "DP-1" }, at(fixture(edp(), dp(off))), 0).start, { error: "unavailable" });
+});
+
+test("primary through the reconciler: placed at 0,0 and focused once on change", () => {
+  const sim = simNew([simEdp()], ruleG5({ connect: "extend" }));
+  simStart(sim);
+  simSettle(sim);
+  assert.ok(!sim.effects.some((f) => f.kind === "focus"), "nothing to focus at start");
+  simOp(sim, "setPrimary", { output: "eDP-1" });
+  plug(sim, simDp());
+  simSettle(sim);
+  assert.equal(sim.outs["DP-1"]!.x, 1280);
+  assert.equal(simOp(sim, "setPrimary", { output: "DP-1" }), "accepted");
+  simSettle(sim);
+  assert.equal(sim.outs["DP-1"]!.x, 0);
+  assert.equal(sim.outs["eDP-1"]!.x, 2560);
+  const focus = sim.effects.filter((f) => f.kind === "focus");
+  assert.deepEqual(focus, [{ kind: "focus", argv: ["niri", "msg", "action", "focus-monitor", "DP-1"] }]);
+  // replugging the primary focuses it again.
+  unplug(sim, "DP-1");
+  simSettle(sim);
+  plug(sim, simDp());
+  simSettle(sim);
+  assert.equal(sim.effects.filter((f) => f.kind === "focus").length, 3);
+  assert.equal(sim.outs["DP-1"]!.x, 0);
+});
+
+test("connect behavior: builtinOff migrates to replace; extend, replace and mirror plans", () => {
+  assert.equal(parseRules({ monitors: [{ make: "A", model: "B", builtinOff: true }] }).monitors[0]!.connect, "replace");
+  assert.equal(parseRules({ monitors: [{ make: "A", model: "B", builtinOff: false, remember: true }] }).monitors[0]!.connect, "extend");
+  assert.equal(parseRules({ monitors: [{ make: "A", model: "B", connect: "mirror", builtinOff: true }] }).monitors[0]!.connect, "mirror");
+  assert.ok(!rulesText(parseRules({ monitors: [{ make: "A", model: "B", builtinOff: true }] })).includes("builtinOff"));
+  // extend: both stay on.
+  const ext = simNew([simEdp()], ruleG5({ builtinOff: false, connect: "extend" }));
+  simStart(ext);
+  simSettle(ext);
+  plug(ext, simDp());
+  simSettle(ext);
+  assert.equal(simBuiltinOn(ext), true);
+  assert.equal(ext.ctl.mirror, null);
+  // replace: the built-in off behind the keep prompt on the external (S4 covers unkept).
+  const rep = simNew([simEdp()], parseRules({ monitors: [{ make: "Samsung Electric Company", model: "Odyssey G5", builtinOff: true }] }));
+  simStart(rep);
+  simSettle(rep);
+  plug(rep, simDp());
+  untilPrompt(rep);
+  assert.equal(rep.ctl.revert!.output, "DP-1");
+  keep(rep);
+  simSettle(rep);
+  assert.equal(simBuiltinOn(rep), false);
+  // mirror: both on, wl-mirror in its own scope; stopped on unplug.
+  const mir = simNew([simEdp()], ruleG5({ connect: "mirror" }));
+  simStart(mir);
+  simSettle(mir);
+  plug(mir, simDp());
+  simSettle(mir);
+  assert.equal(simBuiltinOn(mir), true);
+  assert.equal(mir.outs["DP-1"]!.enabled, true);
+  assert.deepEqual(mir.ctl.mirror, { output: "DP-1", source: "eDP-1" });
+  assert.deepEqual(mir.effects.filter((f) => f.kind === "mirrorStart"), [{ kind: "mirrorStart", argv: ["systemd-run", "--user", "--scope", "--collect", "--quiet", "wl-mirror", "--fullscreen-output", "DP-1", "eDP-1"] }]);
+  unplug(mir, "DP-1");
+  simSettle(mir);
+  assert.equal(mir.ctl.mirror, null);
+  assert.equal(mir.effects.filter((f) => f.kind === "mirrorStop").length, 1);
+});
+
+test("mirror: wanted only with the built-in on; a mode change stops it; a crash waits for a drm event", () => {
+  const on = st(at(fixture(edp(), dp()), ruleG5({ connect: "mirror" })));
+  assert.deepEqual(mirrorWanted(on), { output: "DP-1", source: "eDP-1" });
+  assert.equal(mirrorWanted(st(at(fixture(edp(off), dp()), ruleG5({ connect: "mirror" })))), null);
+  assert.equal(mirrorWanted(st(at(fixture(edp(), dp()), ruleG5({ connect: "extend" })))), null);
+  assert.deepEqual(mirrorArgv("DP-1", "eDP-1").slice(0, 4), ["systemd-run", "--user", "--scope", "--collect"]);
+  const sim = simNew([simEdp(), simDp()], ruleG5({ connect: "mirror" }));
+  simStart(sim);
+  simSettle(sim);
+  assert.notEqual(sim.ctl.mirror, null);
+  simFeed(sim, { kind: "mirrorExited", now: 0 });
+  simSettle(sim);
+  assert.equal(sim.ctl.mirror, null, "not restarted in a loop");
+  simFeed(sim, { kind: "udev", now: 0 });
+  simSettle(sim);
+  assert.notEqual(sim.ctl.mirror, null, "a drm event tries again");
+  assert.equal(simOp(sim, "setConnect", { output: "DP-1", mode: "extend" }), "accepted");
+  simSettle(sim);
+  assert.equal(sim.ctl.mirror, null);
+  assert.ok(sim.effects.some((f) => f.kind === "mirrorStop"));
+});
+
+const detectFixture = `Display 1
+   I2C bus:  /dev/i2c-7
+   DRM connector:           card1-DP-1
+   Monitor:                 SAM:Odyssey G5:FAKE0001
+
+Invalid display
+   I2C bus:  /dev/i2c-4
+   DRM connector:           card1-eDP-1
+   Monitor:                 SDC::
+
+Display 2
+   I2C bus:  /dev/i2c-9
+   DRM connector:           card1-HDMI-A-1
+   Monitor:                 GSM:LG TV:FAKE0002
+`;
+
+test("ddc: detect parsing maps DRM connectors to niri's, brightness parsing, argv", () => {
+  assert.deepEqual(parseDdcDetect(detectFixture), [{ output: "DP-1", bus: 7 }, { output: "HDMI-A-1", bus: 9 }]);
+  assert.deepEqual(parseDdcDetect("No displays found."), []);
+  assert.ok(!JSON.stringify(parseDdcDetect(detectFixture)).includes("FAKE"));
+  assert.equal(parseDdcBrightness("VCP 10 C 50 100\n"), 50);
+  assert.equal(parseDdcBrightness("VCP 10 C 30 60"), 50);
+  assert.equal(parseDdcBrightness("VCP 10 ERR"), null);
+  assert.deepEqual(ddcArgv({ what: "set", output: "DP-1", bus: 7, percent: 40, request: "r" }), ["ddcutil", "--bus", "7", "--noverify", "setvcp", "10", "40"]);
+  assert.deepEqual(ddcArgv({ what: "get", output: "DP-1", bus: 7 }), ["ddcutil", "--bus", "7", "getvcp", "10", "--brief"]);
+});
+
+/** a ddcutil stand-in: detect answers with the fixture, get with `level`, set records. */
+function ddcSim(sim: Sim, level = 70): string[] {
+  const ran: string[] = [];
+  const orig = sim.effects.length;
+  void orig;
+  const run = (fx: CtlEffect): void => {
+    if (fx.kind !== "ddc") return;
+    ran.push(fx.argv.slice(1).join(" "));
+    const text = fx.argv[1] === "detect" ? detectFixture : fx.argv.indexOf("getvcp") >= 0 ? `VCP 10 C ${level} 100` : "";
+    simLater(sim, 150, { kind: "ddcDone", now: 0, ok: true, text });
+  };
+  (sim as Sim & { ddcHook?: (fx: CtlEffect) => void }).ddcHook = run;
+  return ran;
+}
+
+test("ddc: detect once per connect, read once, debounced serialized writes, no polling", () => {
+  const sim = simNew([simEdp()]);
+  const ran = ddcSim(sim);
+  simStart(sim);
+  simSettle(sim);
+  assert.deepEqual(ran, [], "no externals: ddcutil never runs");
+  plug(sim, simDp());
+  simSettle(sim);
+  assert.deepEqual(ran, ["detect --terse", "--bus 7 getvcp 10 --brief"]);
+  assert.deepEqual(ctlReadback(sim.ctl)!.ddc, { "DP-1": { percent: 70 } });
+  // a drag: many values, one write of the last, after the debounce.
+  for (const p of [10, 20, 30, 40]) {
+    simOp(sim, "setBrightness", { output: "DP-1", percent: p });
+    simFor(sim, ddcDebounceMs / 3);
+  }
+  simSettle(sim);
+  assert.deepEqual(ran.slice(2), ["--bus 7 --noverify setvcp 10 40"]);
+  assert.deepEqual(ctlReadback(sim.ctl)!.ddc, { "DP-1": { percent: 40 } });
+  // two writes far apart run one after the other, never together.
+  simOp(sim, "setBrightness", { output: "DP-1", percent: 50 });
+  simFor(sim, ddcDebounceMs + 10);
+  simOp(sim, "setBrightness", { output: "DP-1", percent: 60 });
+  simFor(sim, ddcDebounceMs + 10);
+  assert.notEqual(sim.ctl.ddcBusy, null);
+  simSettle(sim);
+  assert.deepEqual(ran.slice(3), ["--bus 7 --noverify setvcp 10 50", "--bus 7 --noverify setvcp 10 60"]);
+  // a readback of anything else doesn't re-run ddcutil; the card opening re-reads.
+  simFeed(sim, { kind: "configLoaded", now: 0 });
+  simSettle(sim);
+  assert.equal(ran.length, 5);
+  simFeed(sim, { kind: "ddcRefresh", now: 0 });
+  simSettle(sim);
+  assert.deepEqual(ran.slice(5), ["detect --terse", "--bus 7 getvcp 10 --brief"]);
+  // unplugged: forgotten; a write for it is refused.
+  unplug(sim, "DP-1");
+  simSettle(sim);
+  assert.deepEqual(ctlReadback(sim.ctl)!.ddc, {});
+  assert.equal(simOp(sim, "setBrightness", { output: "DP-1", percent: 10 }), "stale");
+  assert.deepEqual(timersArmed(sim), []);
+});
+
+test("ddc: the built-in and displays without DDC refuse brightness", () => {
+  const a = at(fixture(edp(), dp()));
+  assert.deepEqual(invokeIn(emptyBook, "displays", "setBrightness", { output: "DP-1", percent: 10 }, a, 0).start, { error: "unavailable" });
+  assert.deepEqual(invokeIn(emptyBook, "displays", "setBrightness", { output: "eDP-1", percent: 10 }, a, 0).start, { error: "unavailable" });
+  assert.deepEqual(invokeIn(emptyBook, "displays", "setBrightness", { output: "DP-1", percent: 101 }, a, 0).start, { error: "invalid" });
 });

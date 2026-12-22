@@ -141,7 +141,7 @@ ShellRoot {
         const hosts = overlayHosts.instances
         for (let i = 0; i < hosts.length; i++) {
             const host = hosts[i]
-            if (host && host.show) {
+            if (host && host.show && root.popupOn(host.screen)) {
                 host.show(volumeOsdComponent, { availableWidth: host.screen?.width ?? 0 }, { timeoutMs: 2000 })
             }
         }
@@ -271,7 +271,7 @@ ShellRoot {
         NotificationCenter {
             required property var modelData
             screen: modelData
-            isOpen: root.centerOpen
+            isOpen: root.centerOpen && root.popupOn(modelData)
             history: notificationHistory
             topInset: root.barInset
             barVeiled: root.niriState.fullscreenOn(modelData)
@@ -296,6 +296,24 @@ ShellRoot {
         function close(): void {
             root.request("controls", false)
         }
+    }
+
+    // the screen shell popups (launcher, control center, notification center
+    // and popups, the volume osd) open on: the primary display
+    // (verticals/displays.ts primaryOf; niri has no primary, the shell
+    // defines it), else niri's focused output, else the first screen. the bar
+    // stays on every output. the smallest change: each per-screen Variants
+    // still makes one instance per screen; only this one's opens.
+    readonly property string popupScreen: {
+        const names = Quickshell.screens.map(s => s.name)
+        const p = verticals.displaysPrimary
+        if (names.indexOf(p) >= 0) return p
+        const focus = root.niriState.focusedOutput
+        if (names.indexOf(focus) >= 0) return focus
+        return names[0] ?? ""
+    }
+    function popupOn(screen): bool {
+        return !!screen && (root.popupScreen === "" || screen.name === root.popupScreen)
     }
 
     // one registry for every screen: one provider per vertical, so nothing
@@ -327,11 +345,9 @@ ShellRoot {
         function detail(id: string): string {
             if (!verticals.has(id)) return JSON.stringify({ error: "unknown" })
             root.request("controls", true)
-            // one output answers: niri's focused one (any, while unknown:
-            // the first screen). the others never take keyboard focus.
-            const names = Quickshell.screens.map(s => s.name)
-            const focus = root.niriState.focusedOutput
-            const output = names.indexOf(focus) >= 0 ? focus : (names[0] ?? "")
+            // one output answers: the popup screen (the primary display). the
+            // others never take keyboard focus.
+            const output = root.popupScreen
             root.controlsDetail = { id: id, output: output, seq: root.controlsDetail.seq + 1 }
             return JSON.stringify({ shown: id })
         }
@@ -416,7 +432,7 @@ ShellRoot {
         ControlCenter {
             required property var modelData
             screen: modelData
-            isOpen: root.controlCenterOpen
+            isOpen: root.controlCenterOpen && root.popupOn(modelData)
             registry: verticals
             detailRequest: root.controlsDetail
             topInset: root.barInset
@@ -467,7 +483,7 @@ ShellRoot {
         Launcher.Launcher {
             required property var modelData
             screen: modelData
-            isOpen: root.launcherOpen
+            isOpen: root.launcherOpen && root.popupOn(modelData)
             requestedQuery: root.launcherQuery
             onCloseRequested: {
                 root.request("launcher", false)
@@ -494,7 +510,7 @@ ShellRoot {
             screen: modelData
             // held unmapped while moving between slots; parked under the
             // launcher, or where the left slot can't fit beside the controls.
-            mode: root.surfaces.moving
+            mode: root.surfaces.moving || !root.popupOn(modelData)
                 ? "parked"
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)

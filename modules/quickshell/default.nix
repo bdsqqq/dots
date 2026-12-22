@@ -11,6 +11,11 @@ else {
     (final: prev: { quickshellNiri = config.programs.niri.package or prev.niri; })
   ];
 
+  # external monitors' brightness over DDC/CI (verticals/DisplaysProvider.qml
+  # runs ddcutil): /dev/i2c-* through i2c-dev, readable by the i2c group.
+  hardware.i2c.enable = true;
+  users.users.bdsqqq.extraGroups = [ "i2c" ];
+
   home-manager.users.bdsqqq = { config, lib, ... }: {
     home.packages = [ pkgs.quickshellWrapped ];
 

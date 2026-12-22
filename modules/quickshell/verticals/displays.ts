@@ -61,12 +61,21 @@ export type Output = {
   vrrSupported: boolean;
 };
 
+/**
+ * what connecting an external does: extend (both on, side by side), replace
+ * (the built-in turns off, with the keep prompt on the external), mirror
+ * (both on, wl-mirror shows the built-in fullscreen on the external).
+ */
+export const connectModes = ["extend", "replace", "mirror"] as const;
+export type ConnectMode = (typeof connectModes)[number];
+export const isConnectMode = (raw: unknown): raw is ConnectMode => typeof raw === "string" && (connectModes as readonly string[]).indexOf(raw) >= 0;
+
 /** one remembered monitor, keyed by make + model (never a serial). */
 export type Rule = {
   make: string;
   model: string;
-  /** turn the built-in panel off while this monitor is connected. */
-  builtinOff: boolean;
+  /** what connecting it does; the old `builtinOff: true` reads as "replace". */
+  connect: ConnectMode;
   /** reapply transform/scale/mode on connect, and follow kept changes. */
   remember: boolean;
   transform?: Transform;
@@ -79,12 +88,14 @@ export type Rule = {
  * guess (eDP/LVDS/DSI): for hardware (or a vkms test VM) whose panel is named
  * otherwise.
  */
-export type Rules = { monitors: readonly Rule[]; builtin?: string };
+export type Rules = { monitors: readonly Rule[]; builtin?: string; primary?: string };
 export const emptyRules: Rules = { monitors: [] };
 
-export type DisplaysReadback = { backend: boolean; outputs: unknown; rules?: unknown; error?: string; confirming?: boolean };
+/** an external's DDC/CI brightness, by connector: percent, or null while unread. */
+export type Ddc = Record<string, { percent: number | null }>;
+export type DisplaysReadback = { backend: boolean; outputs: unknown; rules?: unknown; error?: string; confirming?: boolean; ddc?: unknown };
 /** `confirming`: a change awaits keep/revert (or a restart's rollback): changes that would open another prompt are busy. */
-export type Displays = { outputs: readonly Output[]; rules: Rules; confirming?: boolean };
+export type Displays = { outputs: readonly Output[]; rules: Rules; confirming?: boolean; ddc?: Ddc };
 
 export type OutputRef = string;
 export type DisplaysOps = {
@@ -93,7 +104,10 @@ export type DisplaysOps = {
   setScale: { output: OutputRef; scale: number };
   setMode: { output: OutputRef; mode: string };
   swap: null;
-  setRule: { output: OutputRef; key: "builtinOff" | "remember"; on: boolean };
+  setRule: { output: OutputRef; key: "remember"; on: boolean };
+  setConnect: { output: OutputRef; mode: ConnectMode };
+  setPrimary: { output: OutputRef };
+  setBrightness: { output: OutputRef; percent: number };
   sendGames: { output: OutputRef };
   setVrr: { output: OutputRef; on: boolean };
 };
@@ -163,24 +177,39 @@ export const validScale = (s: number): boolean => Number.isFinite(s) && s >= 0.5
 export function parseRules(raw: unknown): Rules {
   if (!isRecord(raw)) return emptyRules;
   const builtin = typeof raw["builtin"] === "string" && /^[A-Za-z0-9-]{1,32}$/.test(raw["builtin"]) ? raw["builtin"] : undefined;
+  const primary = typeof raw["primary"] === "string" && /^[0-9a-f]{1,16}$/.test(raw["primary"]) ? raw["primary"] : undefined;
   const monitors: Rule[] = [];
-  if (!Array.isArray(raw["monitors"])) return builtin ? { monitors, builtin } : emptyRules;
+  if (!Array.isArray(raw["monitors"])) return withMeta({ monitors }, builtin, primary);
   for (const m of raw["monitors"]) {
     if (!isRecord(m)) continue;
     const make = str(m["make"]), model = str(m["model"]);
     if (make === "" && model === "") continue;
-    const r: Rule = { make, model, builtinOff: m["builtinOff"] === true, remember: m["remember"] === true };
+    // migration: `builtinOff: true` (before connect modes) is "replace".
+    const connect: ConnectMode = isConnectMode(m["connect"]) ? m["connect"] : m["builtinOff"] === true ? "replace" : "extend";
+    const r: Rule = { make, model, connect, remember: m["remember"] === true };
     if (isTransform(m["transform"])) r.transform = m["transform"];
     if (typeof m["scale"] === "number" && validScale(m["scale"])) r.scale = m["scale"];
     if (typeof m["mode"] === "string" && modeArg(m["mode"])) r.mode = m["mode"];
     monitors.push(r);
   }
-  return builtin ? { monitors, builtin } : { monitors };
+  return withMeta({ monitors }, builtin, primary);
 }
+function withMeta(r: Rules, builtin: string | undefined, primary: string | undefined): Rules {
+  const out: Rules = { monitors: r.monitors };
+  if (builtin) out.builtin = builtin;
+  if (primary) out.primary = primary;
+  return out;
+}
+/** the same rules with other monitors. */
+const keepMeta = (rules: Rules, monitors: readonly Rule[]): Rules => withMeta({ monitors }, rules.builtin, rules.primary);
 
 /** the rules file's text: stable key order, one monitor per entry. */
 export function rulesText(rules: Rules): string {
-  return JSON.stringify(rules.builtin ? { builtin: rules.builtin, monitors: rules.monitors } : { monitors: rules.monitors }, null, 2) + "\n";
+  const o: Record<string, unknown> = {};
+  if (rules.builtin) o["builtin"] = rules.builtin;
+  if (rules.primary) o["primary"] = rules.primary;
+  o["monitors"] = rules.monitors;
+  return JSON.stringify(o, null, 2) + "\n";
 }
 
 export function adoptDisplays(raw: unknown): { state: Displays } | { unavailable: string } | undefined {
@@ -189,7 +218,7 @@ export function adoptDisplays(raw: unknown): { state: Displays } | { unavailable
   if (!r.backend) return { unavailable: r.error ? r.error : "no niri" };
   if (r.outputs === undefined || r.outputs === null) return undefined;
   const rules = parseRules(r.rules);
-  return { state: { outputs: parseOutputs(r.outputs, rules.builtin), rules, confirming: r.confirming === true } };
+  return { state: { outputs: parseOutputs(r.outputs, rules.builtin), rules, confirming: r.confirming === true, ddc: parseDdcState(r.ddc) } };
 }
 
 export const scalePresets: readonly number[] = [1, 1.25, 1.5, 1.75, 2];
@@ -206,6 +235,7 @@ export function resolve(ref: OutputRef, s: Displays): Output | undefined {
   if (ref === "builtin") return builtinOf(s);
   if (ref === "external") return externalsOf(s)[0];
   if (ref === "main") return externalsOf(s).filter((o) => o.enabled)[0] ?? builtinOf(s);
+  if (ref === "primary") return primaryOf(s);
   return s.outputs.find((o) => o.name === ref);
 }
 
@@ -229,13 +259,15 @@ export function stepArgv(step: Step): string[] {
 }
 
 /**
- * side by side, top-aligned: the panel at 0,0, enabled externals to its right
- * in name order. returns the position steps for outputs that aren't there yet.
+ * side by side, top-aligned: the primary display at 0,0, the other enabled
+ * outputs to its right (built-in first, then by name). returns the position steps for outputs that aren't there yet.
  */
 export function positionSteps(s: Displays): Step[] {
   const steps: Step[] = [];
   let x = 0;
-  for (const o of s.outputs) {
+  const p = primaryOf(s);
+  const order = p ? [p].concat(s.outputs.filter((o) => o.name !== p.name)) : s.outputs.slice();
+  for (const o of order) {
     if (!o.enabled) continue;
     if (o.x !== x || o.y !== 0) steps.push({ output: o.name, action: "position", value: `${x} 0` });
     x += o.width;
@@ -393,7 +425,7 @@ export const ruleFor = (rules: Rules, o: Output): Rule | undefined => rules.moni
 
 /** a rule snapshotting the output's current transform/scale/mode. */
 function snapshot(base: Rule, o: Output): Rule {
-  const r: Rule = { make: base.make, model: base.model, builtinOff: base.builtinOff, remember: base.remember };
+  const r: Rule = { make: base.make, model: base.model, connect: base.connect, remember: base.remember };
   if (!r.remember) return r;
   r.transform = o.transform;
   r.scale = o.scale;
@@ -402,20 +434,49 @@ function snapshot(base: Rule, o: Output): Rule {
 }
 
 /** the rules with one monitor's flag changed; a monitor with nothing left to remember is dropped. */
-export function withRule(rules: Rules, o: Output, key: "builtinOff" | "remember", on: boolean): Rules {
-  const prev = ruleFor(rules, o) ?? { make: o.make, model: o.model, builtinOff: false, remember: false };
-  const next = snapshot(Object.assign({}, prev, key === "builtinOff" ? { builtinOff: on } : { remember: on }), o);
-  const rest = rules.monitors.filter((r) => !sameMonitor(r, o));
-  const monitors = next.builtinOff || next.remember ? rest.concat([next]) : rest;
-  return rules.builtin ? { monitors, builtin: rules.builtin } : { monitors };
+export function withRule(rules: Rules, o: Output, key: "remember", on: boolean): Rules {
+  return withRuleChange(rules, o, { remember: on });
 }
+/** the rules with one monitor's connect mode changed. */
+export function withConnect(rules: Rules, o: Output, mode: ConnectMode): Rules {
+  return withRuleChange(rules, o, { connect: mode });
+}
+function withRuleChange(rules: Rules, o: Output, change: { remember?: boolean; connect?: ConnectMode }): Rules {
+  const prev: Rule = ruleFor(rules, o) ?? { make: o.make, model: o.model, connect: "extend", remember: false };
+  const next = snapshot(Object.assign({}, prev, change), o);
+  const rest = rules.monitors.filter((r) => !sameMonitor(r, o));
+  return keepMeta(rules, next.connect !== "extend" || next.remember ? rest.concat([next]) : rest);
+}
+/** a monitor's identity in the rules file: make + model, hashed. never the serial. */
+export function monitorId(o: { make: string; model: string }): string {
+  const text = `${o.make}|${o.model}`;
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(16);
+}
+/** the rules with `o` as the primary display; the built-in (the default) clears the key. */
+export function withPrimary(rules: Rules, o: Output): Rules {
+  return withMeta({ monitors: rules.monitors }, rules.builtin, o.builtin ? undefined : monitorId(o));
+}
+/**
+ * the shell's primary display (niri has none): the remembered monitor if it's
+ * on, else the built-in if on, else the first enabled output. popups open
+ * there, it sits at 0,0, games move there.
+ */
+export function primaryOf(s: Displays): Output | undefined {
+  const on = s.outputs.filter((o) => o.enabled);
+  const id = s.rules.primary;
+  const p = id ? on.find((o) => !o.builtin && monitorId(o) === id) : undefined;
+  return p ?? on.find((o) => o.builtin) ?? on[0];
+}
+export const isPrimary = (s: Displays, o: Output): boolean => primaryOf(s)?.name === o.name;
 
 const dispSetRule: Op<DisplaysOps["setRule"], Displays> = {
   parse: (raw) => {
     if (!isRecord(raw)) return undefined;
     const output = parseRef(raw["output"]);
     const key = raw["key"];
-    return output && (key === "builtinOff" || key === "remember") && typeof raw["on"] === "boolean" ? { output, key, on: raw["on"] } : undefined;
+    return output && key === "remember" && typeof raw["on"] === "boolean" ? { output, key, on: raw["on"] } : undefined;
   },
   check: (i, s) => {
     const o = resolve(i.output, s);
@@ -428,9 +489,88 @@ const dispSetRule: Op<DisplaysOps["setRule"], Displays> = {
     const r = ruleFor(s.rules, resolve(i.output, s)!);
     return (r ? r[i.key] : false) === i.on;
   },
-  settle: (_i, s, r): Settle => (rulesText(s.rules) === (r.target as { text: string }).text ? "applied" : "pending"),
+  settle: (_i, s, r): Settle => settleRulesText(s, r.target),
   timeoutMs: 5000,
 };
+const settleRulesText = (s: Displays, target: unknown): Settle => (rulesText(s.rules) === (target as { text: string }).text ? "applied" : "pending");
+
+/** what connecting this external does: a rules write, like setRule. */
+const dispSetConnect: Op<DisplaysOps["setConnect"], Displays> = {
+  parse: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    const output = parseRef(raw["output"]);
+    return output && isConnectMode(raw["mode"]) ? { output, mode: raw["mode"] } : undefined;
+  },
+  check: (i, s) => {
+    const o = resolve(i.output, s);
+    return !o ? "stale" : o.builtin ? "invalid" : undefined;
+  },
+  target: (i, s) => ({ text: rulesText(withConnect(s.rules, resolve(i.output, s)!, i.mode)) }),
+  noop: (i, s) => connectOf(s.rules, resolve(i.output, s)!) === i.mode,
+  settle: (_i, s, r) => settleRulesText(s, r.target),
+  timeoutMs: 5000,
+};
+export const connectOf = (rules: Rules, o: Output): ConnectMode => ruleFor(rules, o)?.connect ?? "extend";
+
+/** the primary display: a rules write; the reconciler then places and focuses it. */
+const dispSetPrimary: Op<DisplaysOps["setPrimary"], Displays> = {
+  parse: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    const output = parseRef(raw["output"]);
+    return output ? { output } : undefined;
+  },
+  check: (i, s) => offRefused(i.output, s),
+  target: (i, s) => ({ text: rulesText(withPrimary(s.rules, resolve(i.output, s)!)) }),
+  noop: (i, s) => isPrimary(s, resolve(i.output, s)!),
+  settle: (_i, s, r) => settleRulesText(s, r.target),
+  timeoutMs: 5000,
+};
+
+/**
+ * an external's brightness over DDC/CI (VCP 0x10). the provider debounces and
+ * serializes the writes (ddcutil takes 100-300 ms each); settles once the
+ * reconciler records the written level.
+ */
+const dispSetBrightness: Op<DisplaysOps["setBrightness"], Displays> = {
+  parse: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    const output = parseRef(raw["output"]);
+    const p = raw["percent"];
+    return output && typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 100 ? { output, percent: Math.round(p) } : undefined;
+  },
+  check: (i, s) => {
+    const o = resolve(i.output, s);
+    if (!o) return "stale";
+    if (!o.enabled) return "unavailable";
+    return ddcOf(s, o) !== null ? undefined : "unavailable";
+  },
+  target: (i, s) => ({ output: targetName(i.output, s)!, percent: i.percent }),
+  noop: (i, s) => ddcOf(s, resolve(i.output, s)!) === i.percent,
+  settle: (i, s, r) => {
+    const t = r.target as { output: string };
+    const d = s.ddc ? s.ddc[t.output] : undefined;
+    if (!d) return { failed: "disappeared" };
+    return d.percent === i.percent ? "applied" : "pending";
+  },
+  timeoutMs: 8000,
+};
+/** an output's DDC brightness: a percent, -1 while unread, null with no DDC. */
+export function ddcOf(s: Displays, o: Output): number | null {
+  if (o.builtin || !s.ddc) return null;
+  const d = s.ddc[o.name];
+  return d ? (d.percent === null ? -1 : d.percent) : null;
+}
+function parseDdcState(raw: unknown): Ddc {
+  const out: Ddc = {};
+  if (!isRecord(raw)) return out;
+  for (const k of Object.keys(raw)) {
+    const v = raw[k];
+    if (!refPattern.test(k) || !isRecord(v)) continue;
+    const p = v["percent"];
+    out[k] = { percent: typeof p === "number" && Number.isFinite(p) ? Math.max(0, Math.min(100, Math.round(p))) : null };
+  }
+  return out;
+}
 
 /** games (gamescope, Steam's big picture) to one output: the driver finds the windows. */
 const dispSendGames: Op<DisplaysOps["sendGames"], Displays> = {
@@ -440,6 +580,7 @@ const dispSendGames: Op<DisplaysOps["sendGames"], Displays> = {
     return output ? { output } : undefined;
   },
   check: (i, s) => offRefused(i.output, s),
+  // "primary": the shell's primary display (primaryOf).
   target: (i, s) => ({ output: targetName(i.output, s)! }),
   // a move has no readback in outputs: the next readback (the driver rereads after) settles it.
   settle: (): Settle => "applied",
@@ -579,7 +720,23 @@ export type Ctl = {
   wakeFails: number;
   /** a crashed watcher's restart backoff is running. */
   wakeHold: boolean;
+  /** the primary display last focused ("" before the first readback). */
+  focused: string;
+  /** the running mirror (wl-mirror of `source` fullscreen on `output`), or null. */
+  mirror: { output: string; source: string } | null;
+  /** a mirror that exited on its own: not restarted until a drm/config event. */
+  mirrorHold: string;
+  /** DDC/CI: connector → i2c bus and level (null: unread). */
+  ddc: Record<string, { bus: number; percent: number | null }>;
+  /** ddcutil runs one at a time: queued jobs, and whether one runs. */
+  ddcQueue: DdcJob[];
+  ddcBusy: DdcJob | null;
+  /** debounced brightness writes, by connector, with the request that wants each. */
+  ddcWant: Record<string, { percent: number; request: string }>;
+  /** externals detect has looked for (connector|make|model): detect again only for new ones. */
+  ddcSeen: string[];
 };
+export type DdcJob = { what: "detect" } | { what: "get"; output: string; bus: number } | { what: "set"; output: string; bus: number; percent: number; request: string };
 
 export type CtlEvent =
   | { kind: "start"; now: number; persisted: unknown; session?: string }
@@ -601,9 +758,15 @@ export type CtlEvent =
   /** the tap-to-wake watcher saw a finger go down on the built-in's touchscreen. */
   | { kind: "touched"; now: number }
   /** the watcher exited; code 3: no touchscreen. */
-  | { kind: "wakeExited"; now: number; code: number };
+  | { kind: "wakeExited"; now: number; code: number }
+  /** the mirror process exited (stopped or crashed). */
+  | { kind: "mirrorExited"; now: number }
+  /** a ddcutil run ended: its stdout. */
+  | { kind: "ddcDone"; now: number; ok: boolean; text?: string }
+  /** the displays card opened: re-read DDC levels. */
+  | { kind: "ddcRefresh"; now: number };
 
-export type TimerName = "read" | "safety" | "rollback" | "watcher" | "wake";
+export type TimerName = "read" | "safety" | "rollback" | "watcher" | "wake" | "ddc";
 export type CtlEffect =
   | { kind: "read"; gen: number }
   | { kind: "run"; argv: string[]; step: Step }
@@ -619,6 +782,11 @@ export type CtlEffect =
   | { kind: "failed"; request: string; reason: "denied" | "disappeared" | "driver" }
   | { kind: "notify"; text: string }
   | { kind: "games"; request: string; output: string }
+  /** `niri msg action focus-monitor <output>`: the primary display, on connect or change. */
+  | { kind: "focus"; argv: string[] }
+  | { kind: "mirrorStart"; argv: string[] }
+  | { kind: "mirrorStop" }
+  | { kind: "ddc"; argv: string[] }
   | { kind: "log"; text: string };
 
 /** reads after a drm event or a screen change: the first is the debounce. */
@@ -669,7 +837,58 @@ export function ctlInit(): Ctl {
     touch: "unknown",
     wakeFails: 0,
     wakeHold: false,
+    focused: "",
+    mirror: null,
+    mirrorHold: "",
+    ddc: {},
+    ddcQueue: [],
+    ddcBusy: null,
+    ddcWant: {},
+    ddcSeen: [],
   };
+}
+
+/** writes wait this long for the slider to settle: ddcutil takes 100-300 ms a call. */
+export const ddcDebounceMs = 250;
+
+/**
+ * `ddcutil detect --terse`: each "Display N" block's i2c bus and DRM
+ * connector ("card1-DP-1" → niri's "DP-1"). invalid displays (no DDC) are
+ * skipped. serials in the output are never kept.
+ */
+export function parseDdcDetect(text: string): { output: string; bus: number }[] {
+  const out: { output: string; bus: number }[] = [];
+  const blocks = String(text).split(/\n\s*\n/);
+  for (const b of blocks) {
+    if (!/^\s*Display \d+/m.test(b)) continue;
+    const bus = /I2C bus:\s*\/dev\/i2c-(\d+)/.exec(b);
+    const conn = /DRM connector:\s*card\d+-([A-Za-z0-9-]{1,32})/.exec(b);
+    if (bus && conn) out.push({ output: conn[1]!, bus: Number(bus[1]) });
+  }
+  return out;
+}
+/** `ddcutil getvcp 10 --brief`: "VCP 10 C <current> <max>" → percent, or null. */
+export function parseDdcBrightness(text: string): number | null {
+  const m = /VCP 10 C (\d+) (\d+)/.exec(String(text));
+  if (!m) return null;
+  const cur = Number(m[1]), max = Number(m[2]);
+  return max > 0 ? Math.max(0, Math.min(100, Math.round((cur * 100) / max))) : null;
+}
+export function ddcArgv(j: DdcJob): string[] {
+  if (j.what === "detect") return ["ddcutil", "detect", "--terse"];
+  if (j.what === "get") return ["ddcutil", "--bus", String(j.bus), "getvcp", "10", "--brief"];
+  return ["ddcutil", "--bus", String(j.bus), "--noverify", "setvcp", "10", String(j.percent)];
+}
+/** wl-mirror of the built-in, fullscreen on the external, in its own scope. */
+export function mirrorArgv(output: string, source: string): string[] {
+  return ["systemd-run", "--user", "--scope", "--collect", "--quiet", "wl-mirror", "--fullscreen-output", output, source];
+}
+/** the mirror the rules want: the first enabled external set to mirror, with the built-in on. */
+export function mirrorWanted(s: Displays): { output: string; source: string } | null {
+  const b = builtinOf(s);
+  if (!b || !b.enabled) return null;
+  const e = externalsOf(s).find((o) => o.enabled && connectOf(s.rules, o) === "mirror");
+  return e ? { output: e.name, source: b.name } : null;
 }
 
 /** exit code of the wake watcher when there's no touchscreen. */
@@ -691,7 +910,9 @@ export function wakeWanted(s: Displays | null, touch: Ctl["touch"]): boolean {
 /** what the registry reads: outputs + last-good rules, and whether a change awaits confirmation. */
 export function ctlReadback(c: Ctl): DisplaysReadback | null {
   if (c.outputs === null) return c.error !== "" ? { backend: false, outputs: null, error: c.error } : null;
-  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0 };
+  const ddc: Record<string, { percent: number | null }> = {};
+  for (const k of Object.keys(c.ddc)) ddc[k] = { percent: c.ddc[k]!.percent };
+  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0, ddc };
 }
 
 const stepPattern = /^[A-Za-z0-9-]{1,32}$/;
@@ -828,7 +1049,7 @@ export function ruleSteps(s: Displays, fresh: readonly Output[]): Step[] {
 export function ruleOffFor(s: Displays, fresh: readonly Output[]): Output | undefined {
   const b = builtinOf(s);
   if (!b || !b.enabled) return undefined;
-  return fresh.find((o) => o.enabled && (ruleFor(s.rules, o)?.builtinOff ?? false));
+  return fresh.find((o) => o.enabled && connectOf(s.rules, o) === "replace");
 }
 
 /** rules that follow a kept change: remembered, enabled monitors get their snapshot updated. null: no change. */
@@ -843,10 +1064,54 @@ export function followRules(s: Displays, known: readonly string[]): Rules | null
     changed = true;
     return snap;
   });
-  return changed ? (s.rules.builtin ? { monitors, builtin: s.rules.builtin } : { monitors }) : null;
+  return changed ? keepMeta(s.rules, monitors) : null;
 }
 
 const newJob = (kind: CtlJob["kind"], steps: Step[], request = "", op = "", input: unknown = null, promptOn = ""): CtlJob => ({ request, kind, op, input, steps, i: 0, tries: 0, promptOn, prompting: false });
+
+/**
+ * what follows the last readback besides outputs on/off: the primary
+ * display's focus, the mirror process, DDC reads and writes. none of these
+ * turns an output on or off: the safety layer never depends on them.
+ */
+function sideEffects(c: Ctl, fx: CtlEffect[], log: (t: string) => void): void {
+  const s = c.state;
+  if (s === null || !c.rulesLoaded) return;
+  // primary: focus it when it changes (a connect, a setPrimary), never on the first look.
+  const p = primaryOf(Object.assign({}, s, { rules: c.rules }));
+  const pname = p ? p.name : "";
+  if (c.focused === "") c.focused = pname === "" ? "" : pname;
+  else if (pname !== "" && pname !== c.focused) {
+    c.focused = pname;
+    fx.push({ kind: "focus", argv: ["niri", "msg", "action", "focus-monitor", pname] });
+  }
+  // mirror: one at a time; stop before another starts; a crashed one waits for a drm event.
+  const want = mirrorWanted(Object.assign({}, s, { rules: c.rules }));
+  const same = c.mirror !== null && want !== null && c.mirror.output === want.output && c.mirror.source === want.source;
+  if (c.mirror !== null && !same) {
+    log(`displays: stopping the mirror on ${c.mirror.output}`);
+    fx.push({ kind: "mirrorStop" });
+    c.mirror = null;
+  } else if (c.mirror === null && want !== null && want.output !== c.mirrorHold) {
+    log(`displays: mirroring ${want.source} on ${want.output}`);
+    c.mirror = want;
+    fx.push({ kind: "mirrorStart", argv: mirrorArgv(want.output, want.source) });
+  }
+  // DDC: forget unplugged outputs; detect once per new external (or card open).
+  const ext = externalsOf(s).filter((o) => o.enabled);
+  const keys = ext.map((o) => `${o.name}|${o.make}|${o.model}`);
+  for (const k of Object.keys(c.ddc)) if (!ext.some((o) => o.name === k)) delete c.ddc[k];
+  const fresh = keys.some((k) => c.ddcSeen.indexOf(k) < 0);
+  c.ddcSeen = keys;
+  if (fresh && !c.ddcQueue.some((j) => j.what === "detect") && !(c.ddcBusy && c.ddcBusy.what === "detect")) c.ddcQueue.push({ what: "detect" });
+  if (c.ddcBusy === null) {
+    const j = c.ddcQueue.shift();
+    if (j) {
+      c.ddcBusy = j;
+      fx.push({ kind: "ddc", argv: ddcArgv(j) });
+    }
+  }
+}
 
 /** one event in, the next state and what to do out. never throws on odd input. */
 export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[] } {
@@ -855,6 +1120,10 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
   c.known = prev.known.slice();
   if (prev.job) c.job = Object.assign({}, prev.job);
   if (prev.rollback) c.rollback = Object.assign({}, prev.rollback);
+  c.ddc = Object.assign({}, prev.ddc);
+  c.ddcQueue = prev.ddcQueue.slice();
+  c.ddcWant = Object.assign({}, prev.ddcWant);
+  c.ddcSeen = prev.ddcSeen.slice();
   const fx: CtlEffect[] = [];
   const log = (text: string): void => {
     fx.push({ kind: "log", text });
@@ -1179,6 +1448,7 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
     case "udev":
     case "screens":
       c.touch = "unknown";
+      c.mirrorHold = "";
       settleReads();
       break;
     case "configLoaded":
@@ -1195,6 +1465,18 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
       break;
     }
     case "timer":
+      if (e.name === "ddc") {
+        // the debounce settled: queue the latest level per output (one queued set each).
+        for (const k of Object.keys(c.ddcWant)) {
+          const w = c.ddcWant[k]!;
+          const d = c.ddc[k];
+          c.ddcQueue = c.ddcQueue.filter((j) => !(j.what === "set" && j.output === k));
+          if (d) c.ddcQueue.push({ what: "set", output: k, bus: d.bus, percent: w.percent, request: w.request });
+          else fail(w.request, "disappeared");
+        }
+        c.ddcWant = {};
+        break;
+      }
       if (e.name === "watcher") {
         c.watcherSince = e.now;
         fx.push({ kind: "watch" });
@@ -1252,7 +1534,8 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
       }
       break;
     case "op": {
-      if (e.op === "setRule") {
+      // rules writes: a monitor's flags, its connect mode, the primary display.
+      if (e.op === "setRule" || e.op === "setConnect" || e.op === "setPrimary") {
         const text = isRecord(e.target) && typeof e.target["text"] === "string" ? e.target["text"] : "";
         const snaps = isRecord(e.input) && e.input["key"] === "remember" && e.input["on"] === true;
         if (text === "" || c.saving || (snaps && (c.revert !== null || c.rollback !== null || c.persisting !== 0))) {
@@ -1261,6 +1544,19 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
         }
         c.saving = { request: e.request, text, saved: false };
         fx.push({ kind: "writeRules", text });
+        break;
+      }
+      if (e.op === "setBrightness") {
+        const t = isRecord(e.target) ? e.target : {};
+        const output = typeof t["output"] === "string" ? t["output"] : "";
+        const p = t["percent"];
+        if (!c.ddc[output] || typeof p !== "number") {
+          fail(e.request, "driver");
+          break;
+        }
+        // the slider's latest value wins; the one it replaces is superseded, not failed.
+        c.ddcWant[output] = { percent: p, request: e.request };
+        fx.push({ kind: "timer", name: "ddc", ms: ddcDebounceMs });
         break;
       }
       if (e.op === "sendGames") {
@@ -1347,6 +1643,42 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
       pump(e.now);
       break;
     }
+    case "mirrorExited":
+      if (c.mirror !== null) {
+        log(`displays: mirror on ${c.mirror.output} exited`);
+        c.mirrorHold = c.mirror.output;
+        c.mirror = null;
+      }
+      break;
+    case "ddcDone": {
+      const j = c.ddcBusy;
+      c.ddcBusy = null;
+      if (!j) break;
+      if (j.what === "detect") {
+        const found = e.ok ? parseDdcDetect(e.text ?? "") : [];
+        const names = c.state ? externalsOf(c.state).map((o) => o.name) : [];
+        const next: Ctl["ddc"] = {};
+        for (const f of found) {
+          if (names.indexOf(f.output) < 0) continue;
+          const prior = c.ddc[f.output];
+          next[f.output] = { bus: f.bus, percent: prior && prior.bus === f.bus ? prior.percent : null };
+          c.ddcQueue.push({ what: "get", output: f.output, bus: f.bus });
+        }
+        c.ddc = next;
+      } else if (j.what === "get") {
+        const d = c.ddc[j.output];
+        const p = e.ok ? parseDdcBrightness(e.text ?? "") : null;
+        if (d && d.bus === j.bus && p !== null) c.ddc[j.output] = { bus: d.bus, percent: p };
+      } else {
+        const d = c.ddc[j.output];
+        if (e.ok && d && d.bus === j.bus) c.ddc[j.output] = { bus: d.bus, percent: j.percent };
+        else fail(j.request, d ? "driver" : "disappeared");
+      }
+      break;
+    }
+    case "ddcRefresh":
+      c.ddcSeen = [];
+      break;
     case "wakeExited":
       if (e.code === wakeNoTouch) {
         if (c.touch !== "none") log("displays: no touchscreen, no tap-to-wake");
@@ -1374,20 +1706,23 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
     fx.push({ kind: "cancel", name: "wake" });
   }
   if (!wanted) c.wakeFails = 0;
+  sideEffects(c, fx, log);
   return { ctl: c, effects: fx };
 }
 
 // ---- presentation.
 
+/** a display's name: make + model, or "Built-in display". */
 export function outputLabel(o: Output): string {
-  if (o.builtin) return "Built-in";
-  return o.model !== "" ? o.model : o.make !== "" ? o.make : o.name;
+  if (o.builtin) return "Built-in display";
+  const name = [o.make, o.model].filter((x) => x !== "" && x !== "Unknown").join(" ");
+  return name !== "" ? name : o.name;
 }
 /**
  * a mode's rate as it behaves: with variable refresh rate on, the mode's rate
  * is the most the panel runs at ("up to 144 Hz"); off, it's fixed ("144 Hz").
  */
-export function rateLabel(m: Mode, vrr: boolean): string {
+export function rateLabel(m: { refresh: number }, vrr: boolean): string {
   return `${vrr ? "up to " : ""}${Math.round(m.refresh / 1000)} Hz`;
 }
 export function modeLabel(m: Mode, vrr = false): string {
@@ -1412,6 +1747,38 @@ export function modeChoices(o: Output, limit: number): Mode[] {
   }
   return picked;
 }
+/**
+ * the resolution picker: one entry per resolution, largest first; choosing one
+ * keeps the current rate if that resolution has it, else its fastest.
+ */
+export function resolutionChoices(o: Output): { width: number; height: number; mode: string; checked: boolean }[] {
+  const cur = o.current >= 0 ? o.modes[o.current]! : null;
+  const out: { width: number; height: number; mode: string; checked: boolean }[] = [];
+  for (const m of modeChoices(o, 64)) {
+    if (out.some((r) => r.width === m.width && r.height === m.height)) continue;
+    const same = o.modes.filter((x) => x.width === m.width && x.height === m.height);
+    const keep = cur ? same.find((x) => x.refresh === cur.refresh) : undefined;
+    const fastest = same.slice().sort((a, b) => b.refresh - a.refresh)[0]!;
+    out.push({ width: m.width, height: m.height, mode: modeKey(keep ?? fastest), checked: cur !== null && cur.width === m.width && cur.height === m.height });
+  }
+  return out;
+}
+/** the refresh picker: the rates of the current resolution, fastest first, labelled "up to N Hz" with vrr on. */
+export function refreshChoices(o: Output): { label: string; mode: string; checked: boolean }[] {
+  const cur = o.current >= 0 ? o.modes[o.current]! : null;
+  if (!cur) return [];
+  const seen: Record<string, boolean> = {};
+  return o.modes
+    .filter((m) => m.width === cur.width && m.height === cur.height)
+    .sort((a, b) => b.refresh - a.refresh)
+    .filter((m) => {
+      const k = modeKey(m);
+      if (seen[k]) return false;
+      seen[k] = true;
+      return true;
+    })
+    .map((m) => ({ label: rateLabel(m, o.vrr), mode: modeKey(m), checked: m.refresh === cur.refresh }));
+}
 
 /**
  * the inline question before a display goes off. the built-in adds how to get
@@ -1420,7 +1787,7 @@ export function modeChoices(o: Output, limit: number): Mode[] {
 export function offConfirm(o: Output): Confirm {
   return { title: `Turn off ${outputLabel(o)}?`, detail: o.builtin ? "touch the screen to turn it back on" : "", action: "Turn off" };
 }
-/** the swap tile asks first when its tap would turn the built-in off; null: it just swaps. */
+/** the swap row asks first when it would turn the built-in off; null: it just swaps. */
 export function swapConfirm(s: Displays | null): Confirm | null {
   if (s === null) return null;
   const plan = swapPlan(s);
@@ -1428,7 +1795,7 @@ export function swapConfirm(s: Displays | null): Confirm | null {
   return plan && !plan.builtinOn && b ? offConfirm(b) : null;
 }
 
-/** the tile shows only with more than one output connected. */
+/** the swap row shows only with more than one output connected. */
 export const tileShown = (s: Displays | null): boolean => s !== null && s.outputs.length >= 2;
 
 export function displaysSummary(s: Displays): string {
@@ -1440,49 +1807,120 @@ export function displaysSummary(s: Displays): string {
   return parts.join(" · ");
 }
 
+/** connect modes, as the page offers them; mirror says what it costs. */
+export const connectLabels: Readonly<Record<ConnectMode, { label: string; detail: string }>> = {
+  extend: { label: "Extend", detail: "both on, side by side" },
+  replace: { label: "Replace built-in", detail: "the built-in turns off while it's connected" },
+  mirror: { label: "Mirror built-in", detail: "shows the built-in here · laggy, not for games" },
+};
+
+/**
+ * one row of the displays list: its name, its brightness (the built-in's
+ * backlight, an external's DDC/CI, or none), off with a quick "Turn on".
+ */
+export type ListRow = {
+  output: string;
+  label: string;
+  builtin: boolean;
+  enabled: boolean;
+  primary: boolean;
+  /** "backlight": the display vertical; "ddc": percent (-1 while unread); "none": "no brightness control". */
+  brightness: "backlight" | "ddc" | "none";
+  percent: number;
+  detail: string;
+};
+export function listRows(s: Displays): ListRow[] {
+  return s.outputs.map((o) => {
+    const d = ddcOf(s, o);
+    const brightness: ListRow["brightness"] = o.builtin ? "backlight" : d !== null ? "ddc" : "none";
+    const primary = o.enabled && isPrimary(s, o);
+    const detail = !o.enabled ? "off" : brightness === "none" ? "no brightness control" : primary && s.outputs.length > 1 ? "primary" : "";
+    return { output: o.name, label: outputLabel(o), builtin: o.builtin, enabled: o.enabled, primary, brightness, percent: d === null ? -1 : d, detail };
+  });
+}
+/** the tile: the primary display, and how many there are. */
+export function tileOf(s: Displays | null): { output: string; builtin: boolean; brightness: ListRow["brightness"]; percent: number; count: number } | null {
+  if (s === null) return null;
+  const p = primaryOf(s);
+  if (!p) return null;
+  const row = listRows(s).find((r) => r.output === p.name)!;
+  return { output: p.name, builtin: p.builtin, brightness: row.brightness, percent: row.percent, count: s.outputs.length };
+}
+
 const dispCall = <K extends keyof DisplaysOps>(op: K, input: DisplaysOps[K]): Call<DisplaysOps> => ({ op, input }) as Call<DisplaysOps>;
 
-function outputSection(s: Displays, o: Output): Section<DisplaysOps> {
-  const rows: Row<DisplaysOps>[] = [];
-  const on: Row<DisplaysOps> = { key: `${o.name}:on`, kind: "toggle", label: "On", checked: o.enabled, action: dispCall("setEnabled", { output: o.name, on: !o.enabled }) };
-  // off is destructive (the screen goes dark): ask first. on never asks.
-  rows.push(o.enabled ? Object.assign(on, { confirm: offConfirm(o) }) : on);
+/** one display's page: brightness, resolution, refresh, vrr, orientation, scale, primary, connect, off. */
+export function outputSections(s: Displays, o: Output): Section<DisplaysOps>[] {
+  const out: Section<DisplaysOps>[] = [];
+  const d = ddcOf(s, o);
+  if (o.enabled && d !== null && d >= 0)
+    out.push({
+      title: "",
+      rows: [{ key: `${o.name}:brightness`, kind: "range", label: "Brightness", detail: `${d}%`, control: { percent: d, min: 0, max: 100, change: (p: number) => dispCall("setBrightness", { output: o.name, percent: Math.round(p) }) } }],
+    });
   if (o.enabled) {
-    rows.push({
-      key: `${o.name}:rotate`,
-      kind: "segments",
-      label: "Orientation",
-      options: rotations.map((t) => ({
-        key: t,
-        label: rotationLabels[t]!,
-        checked: o.transform === t,
-        action: dispCall("setTransform", { output: o.name, transform: t }),
-        symbol: "display" as const,
-        symbolRotation: rotationDegrees[t]!,
-      })),
+    const res = resolutionChoices(o);
+    out.push({
+      title: "Resolution",
+      rows: res.map((r) => ({ key: `${o.name}:res:${r.width}x${r.height}`, kind: "choice" as const, label: `${r.width}×${r.height}`, checked: r.checked, action: dispCall("setMode", { output: o.name, mode: r.mode }) })),
     });
-    const presets = scalePresets.some((p) => sameScale(p, o.scale)) ? scalePresets : scalePresets.concat([o.scale]).sort((a, b) => a - b);
-    rows.push({
-      key: `${o.name}:scale`,
-      kind: "segments",
-      label: "Scale",
-      options: presets.map((p) => ({ key: String(p), label: `${p}×`, checked: sameScale(p, o.scale), action: dispCall("setScale", { output: o.name, scale: p }) })),
-    });
-    const cur = o.current >= 0 ? modeKey(o.modes[o.current]!) : "";
-    for (const m of modeChoices(o, 5)) {
-      const k = modeKey(m);
-      rows.push({ key: `${o.name}:mode:${k}`, kind: "choice", label: modeLabel(m, o.vrr), checked: k === cur, action: dispCall("setMode", { output: o.name, mode: k }) });
-    }
+    const rates = refreshChoices(o);
+    const rows: Row<DisplaysOps>[] = rates.map((r) => ({ key: `${o.name}:rate:${r.mode}`, kind: "choice" as const, label: r.label, checked: r.checked, action: dispCall("setMode", { output: o.name, mode: r.mode }) }));
     if (o.vrrSupported)
       rows.push({ key: `${o.name}:vrr`, kind: "toggle", label: "Variable refresh rate", checked: o.vrr, action: dispCall("setVrr", { output: o.name, on: !o.vrr }) });
+    out.push({ title: "Refresh rate", rows });
+    const presets = scalePresets.some((p) => sameScale(p, o.scale)) ? scalePresets : scalePresets.concat([o.scale]).sort((a, b) => a - b);
+    out.push({
+      title: "Arrangement",
+      rows: [
+        {
+          key: `${o.name}:rotate`,
+          kind: "segments",
+          label: "Orientation",
+          options: rotations.map((t) => ({
+            key: t,
+            label: rotationLabels[t]!,
+            checked: o.transform === t,
+            action: dispCall("setTransform", { output: o.name, transform: t }),
+            symbol: "display" as const,
+            symbolRotation: rotationDegrees[t]!,
+          })),
+        },
+        {
+          key: `${o.name}:scale`,
+          kind: "segments",
+          label: "Scale",
+          options: presets.map((p) => ({ key: String(p), label: `${p}×`, checked: sameScale(p, o.scale), action: dispCall("setScale", { output: o.name, scale: p }) })),
+        },
+        // off again: the built-in becomes primary (the default).
+        { key: `${o.name}:primary`, kind: "toggle", label: "Use as primary display", checked: isPrimary(s, o), action: dispCall("setPrimary", { output: isPrimary(s, o) && !o.builtin ? "builtin" : o.name }) },
+      ],
+    });
   }
   if (!o.builtin) {
+    const mode = connectOf(s.rules, o);
     const r = ruleFor(s.rules, o);
-    rows.push({ key: `${o.name}:builtinOff`, kind: "toggle", label: "Turn off built-in while connected", checked: !!r && r.builtinOff, action: dispCall("setRule", { output: o.name, key: "builtinOff", on: !(r && r.builtinOff) }) });
-    rows.push({ key: `${o.name}:remember`, kind: "toggle", label: "Remember orientation and scale", checked: !!r && r.remember, action: dispCall("setRule", { output: o.name, key: "remember", on: !(r && r.remember) }) });
-    if (o.enabled) rows.push({ key: `${o.name}:games`, kind: "button", label: "Move games here", action: dispCall("sendGames", { output: o.name }) });
+    out.push({
+      title: "When connected",
+      rows: [
+        {
+          key: `${o.name}:connect`,
+          kind: "segments",
+          label: "Connect",
+          options: connectModes.map((m) => ({ key: m, label: connectLabels[m].label.split(" ")[0]!, checked: m === mode, action: dispCall("setConnect", { output: o.name, mode: m }) })),
+        },
+        { key: `${o.name}:connect:why`, kind: "status", label: "", detail: connectLabels[mode].detail },
+        { key: `${o.name}:remember`, kind: "toggle", label: "Remember orientation and scale", checked: !!r && r.remember, action: dispCall("setRule", { output: o.name, key: "remember", on: !(r && r.remember) }) },
+      ],
+    });
   }
-  return { title: `${outputLabel(o)} · ${o.name}`, rows };
+  const tail: Row<DisplaysOps>[] = [];
+  if (o.enabled && !o.builtin && !isPrimary(s, o)) tail.push({ key: `${o.name}:games`, kind: "button", label: "Move games here", action: dispCall("sendGames", { output: o.name }) });
+  const on: Row<DisplaysOps> = { key: `${o.name}:on`, kind: "toggle", label: o.enabled ? "On" : "Off", checked: o.enabled, action: dispCall("setEnabled", { output: o.name, on: !o.enabled }) };
+  // off is destructive (the screen goes dark): ask first. on never asks.
+  tail.push(o.enabled ? Object.assign(on, { confirm: offConfirm(o) }) : on);
+  out.push({ title: "", rows: tail });
+  return out;
 }
 
 export const displays = {
@@ -1490,7 +1928,19 @@ export const displays = {
   title: "Displays",
   keywords: ["displays", "monitor", "screen", "external", "rotate", "orientation", "resolution", "scale", "built-in", "refresh rate", "vrr"],
   supports: ["disc", "pill", "member", "card"],
-  ops: { setEnabled: dispSetEnabled, setTransform: dispSetTransform, setScale: dispSetScale, setMode: dispSetMode, swap: dispSwap, setRule: dispSetRule, sendGames: dispSendGames, setVrr: dispSetVrr },
+  ops: {
+    setEnabled: dispSetEnabled,
+    setTransform: dispSetTransform,
+    setScale: dispSetScale,
+    setMode: dispSetMode,
+    swap: dispSwap,
+    setRule: dispSetRule,
+    sendGames: dispSendGames,
+    setVrr: dispSetVrr,
+    setConnect: dispSetConnect,
+    setPrimary: dispSetPrimary,
+    setBrightness: dispSetBrightness,
+  },
   adopt: adoptDisplays,
   publish: (s: Displays) => ({
     outputs: s.outputs.map((o) => ({
@@ -1508,7 +1958,21 @@ export const displays = {
       vrrSupported: o.vrrSupported,
     })),
     rules: s.rules.monitors,
+    primary: primaryOf(s)?.name ?? null,
+    brightness: listRows(s).map((r) => ({ output: r.output, kind: r.brightness, percent: r.percent })),
   }),
   face: (s: Displays): Face => ({ symbol: s.outputs.length > 1 ? "display.2" : "display", summary: displaysSummary(s) }),
-  sections: (s: Displays): readonly Section<DisplaysOps>[] => s.outputs.map((o) => outputSection(s, o)),
+  /** `scope`: one display's page (a connector name); without it, every display's page, titled. */
+  sections: (s: Displays, _view: "detail" | "settings", scope?: string): readonly Section<DisplaysOps>[] => {
+    const one = scope ? s.outputs.find((o) => o.name === scope) : undefined;
+    if (scope) return one ? outputSections(s, one) : [];
+    const all: Section<DisplaysOps>[] = [];
+    for (const o of s.outputs) {
+      const secs = outputSections(s, o);
+      const head = `${outputLabel(o)} · ${o.name}`;
+      secs[0] = Object.assign({}, secs[0]!, { title: secs[0]!.title ? `${head} · ${secs[0]!.title}` : head });
+      for (const x of secs) all.push(x);
+    }
+    return all;
+  },
 } satisfies Vertical<Displays, DisplaysOps>;

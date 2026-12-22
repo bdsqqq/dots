@@ -1,0 +1,177 @@
+// DisplaysList.qml
+// the "Displays" card the brightness tile opens (verticals/displays.ts
+// listRows): one row per connected display, its name and a brightness slider
+// right there (the built-in's backlight through the display vertical, an
+// external's DDC/CI through displays.setBrightness), or "no brightness
+// control" muted. a chevron pushes that display's page. a display that's off
+// shows "off" and a quick "Turn on" (never asks). with two or more, a
+// "Swap displays" row; it asks first when it would turn the built-in off.
+//
+// @prop registry - verticals/Registry.qml
+// @prop ink - the card's glass ink; @prop outer - its resolved metrics
+// @signal back - the back chevron
+// @signal opened(output) - a row's chevron: that display's page
+
+import QtQuick
+import QtQuick.Layouts
+import "../design" as Design
+import "../primitives" as Primitives
+import "../symbols" as Symbols
+
+ColumnLayout {
+    id: root
+
+    required property var registry
+    property var ink: Design.Theme.t.glassInk
+    property var outer: null
+
+    signal back()
+    signal opened(string output)
+
+    readonly property var rows: registry.displaysList
+    readonly property var display: registry.stateOf("display")
+    // the swap's question, open while non-null.
+    property var asking: null
+    property string note: ""
+    Timer { id: noteClear; interval: 4000; onTriggered: root.note = "" }
+
+    function invoke(id: string, op: string, input: var): void {
+        const r = registry.invoke(id, op, input)
+        note = r && r.error ? registry.failText(id, op, r.error) : ""
+        if (note !== "") noteClear.restart()
+    }
+
+    spacing: 0
+    Component.onCompleted: registry.displaysRefreshDdc()
+
+    // ── back row
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 56
+        spacing: Design.Theme.t.space2
+        Item {
+            Layout.preferredWidth: 44
+            Layout.preferredHeight: 44
+            Layout.leftMargin: -Design.Theme.t.space2
+            Accessible.role: Accessible.Button
+            Accessible.name: "back"
+            Rectangle {
+                anchors.centerIn: parent
+                width: 36; height: 36; radius: 18
+                color: backArea.pressed ? root.ink.pressed : backArea.containsMouse ? root.ink.hover : "transparent"
+            }
+            Symbols.Symbol {
+                anchors.centerIn: parent
+                width: 20; height: 20
+                name: "chevron.left"
+                pointSize: 15
+                color: root.ink.fg
+            }
+            MouseArea {
+                id: backArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.back()
+            }
+        }
+        Primitives.T {
+            ink: root.ink
+            text: "Displays"
+            size: "title"
+            Layout.fillWidth: true
+        }
+    }
+
+    Primitives.T {
+        visible: root.rows.length === 0
+        ink: root.ink
+        text: "loading…"
+        size: "footnote"
+        tone: "muted"
+        Layout.preferredHeight: 44
+        verticalAlignment: Text.AlignVCenter
+    }
+
+    // ── one row per display
+    Repeater {
+        model: root.rows.length
+        DisplayRow {
+            required property int index
+            Layout.fillWidth: true
+            ink: root.ink
+            registry: root.registry
+            row: root.rows[index] ?? null
+            onOpened: function(output) { root.opened(output) }
+            onInvoked: function(id, op, input) { root.invoke(id, op, input) }
+        }
+    }
+
+    // ── swap
+    MenuItem {
+        visible: root.rows.length >= 2 && root.asking === null
+        Layout.fillWidth: true
+        implicitHeight: 44
+        ink: root.ink
+        outer: root.outer
+        label: "Swap displays"
+        symbol: "arrow.left.arrow.right"
+        onSelected: {
+            const q = root.registry.displaysSwapConfirm
+            if (q) root.asking = q
+            else root.invoke("displays", "swap", null)
+        }
+    }
+    ColumnLayout {
+        visible: root.asking !== null
+        Layout.fillWidth: true
+        spacing: 2
+        Primitives.T {
+            ink: root.ink
+            text: root.asking ? root.asking.title : ""
+            size: "headline"
+            Layout.fillWidth: true
+            elide: Text.ElideRight
+        }
+        Primitives.T {
+            visible: text !== ""
+            ink: root.ink
+            text: root.asking ? root.asking.detail : ""
+            size: "footnote"
+            tone: "muted"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            spacing: Design.Theme.t.space2
+            ConfirmButton {
+                ink: root.ink
+                label: "Cancel"
+                onPicked: root.asking = null
+            }
+            ConfirmButton {
+                ink: root.ink
+                label: root.asking ? root.asking.action : ""
+                destructive: true
+                onPicked: {
+                    root.asking = null
+                    root.invoke("displays", "swap", null)
+                }
+            }
+        }
+    }
+
+    Primitives.T {
+        visible: root.note !== ""
+        ink: root.ink
+        text: root.note
+        size: "footnote"
+        tone: "muted"
+        Layout.fillWidth: true
+        Layout.preferredHeight: 28
+        verticalAlignment: Text.AlignVCenter
+    }
+    Item { Layout.preferredHeight: Design.Theme.t.space2 }
+}

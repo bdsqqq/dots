@@ -83,7 +83,8 @@ export type Vertical<S, A> = {
   face(s: S): Face;
   toggle?: (s: S) => { on: boolean; change(next: boolean): Call<A> };
   range?: (s: S) => RangeControl<A>;
-  sections(s: S, view: "detail" | "settings"): readonly Section<A>[];
+  /** `scope`: a sub-page (displays: one connector); verticals without pages ignore it. */
+  sections(s: S, view: "detail" | "settings", scope?: string): readonly Section<A>[];
 };
 
 // the registry erases A: ops are looked up by name at runtime; the literal registry keeps the types.

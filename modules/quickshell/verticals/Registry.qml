@@ -230,11 +230,12 @@ Scope {
     }
 
     // ---- detail cards (controls/DetailCard.qml): plain view models.
-    function detail(id: string, note: var, seen: string): var {
-        return Logic.detailOf(book, id, avail[id], note, seen)
+    // `scope`: a sub-page (displays: one connector's page), "" for none.
+    function detail(id: string, note: var, seen: string, scope: var): var {
+        return Logic.detailOf(book, id, avail[id], note, seen, typeof scope === "string" ? scope : "")
     }
-    function rangeCall(id: string, key: string, fraction: real): var {
-        return Logic.rangeCall(id, key, avail[id], fraction)
+    function rangeCall(id: string, key: string, fraction: real, scope: var): var {
+        return Logic.rangeCall(id, key, avail[id], fraction, typeof scope === "string" ? scope : "")
     }
     function face(id: string): var {
         return Logic.faceOf(id, avail[id])
@@ -243,6 +244,13 @@ Scope {
     readonly property var displaysPrompt: providers.displays ? (providers.displays.revert ?? null) : null
     readonly property int displaysPromptLeft: providers.displays ? (providers.displays.revertLeft ?? 0) : 0
     readonly property bool displaysTile: Logic.displaysTileShown(avail["displays"])
+    // the displays list card's rows and the brightness tile's display (the primary).
+    readonly property var displaysList: Logic.displaysList(avail["displays"])
+    readonly property var displaysTileInfo: Logic.displaysTile(avail["displays"])
+    // the primary display's connector, "" while unknown: shell popups open there.
+    readonly property string displaysPrimary: displaysTileInfo ? displaysTileInfo.output : ""
+    // the list card opened: re-read external brightness once (no polling).
+    function displaysRefreshDdc(): void { if (providers.displays && providers.displays.refreshDdc) providers.displays.refreshDdc() }
     // the swap tile's question when its tap would turn the built-in off; null: swap at once.
     readonly property var displaysSwapConfirm: Logic.displaysSwapConfirm(avail["displays"])
     function displaysKeep(): void { if (providers.displays) providers.displays.keep() }

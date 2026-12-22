@@ -216,11 +216,8 @@ PanelWindow {
             case "wifi": case "bluetooth": return "connectivity"
             case "sound": return expanded === "sound" ? "sound" : "output"
             case "battery": return "battery"
-            case "display": return "display"
-            // one output: no displays tile, so the brightness tile lifts
-            // the card (built-in rotation and scale stay reachable from
-            // `controls detail displays` and Mod+Shift+C).
-            case "displays": return displaysShown ? "displays" : "display"
+            // the brightness tile is the only entry: it lifts the displays list.
+            case "display": case "displays": return "display"
             default: return ""
         }
     }
@@ -247,7 +244,7 @@ PanelWindow {
         else if (key === lifted && route.length > 0) navigate(key, route)
         else if (key === "connectivity") openGroup()
         else if (key === "output") openDetail("sound", "output")
-        else if (key === "displays") openDetail("displays", "displays")
+        else if (key === "display") openDetail("displays", "display")
         else openDetail(key, key)
     }
     function push(view) {
@@ -313,19 +310,8 @@ PanelWindow {
         output: 0,
         battery: 0,
         display: 0,
-        sound: 0,
-        displays: displaysShown
+        sound: 0
     })
-    // the displays card: only with ≥2 outputs connected (verticals/displays.ts
-    // tileShown). it's the grid's last row, so it never moves the tiles above.
-    readonly property bool displaysShown: registry.displaysTile
-    // the tile left (an output unplugged) with its card out: the slot is
-    // gone, so the card moves to the brightness slot, same route.
-    // a queued request for another slot stays queued.
-    onDisplaysShownChanged: if (!displaysShown && lifted === "displays") {
-        if (expanded === "displays") expanded = "display"
-        expansion.snapClosed()
-    }
 
     anchors {
         top: true
@@ -618,143 +604,10 @@ PanelWindow {
                 open: controlCenter.isOpen
                 driver: controlCenter.registry.supplied === null
                 holdEnabled: true
-                onHeld: controlCenter.holdOpen("display", "display")
-                onDisclosed: controlCenter.openDetail("display", "display")
-                Hold { vertical: "display" }
-            }
-
-            // ── displays · 4×1 card, only with ≥2 outputs: symbol, title,
-            // summary ("2 displays · built-in off"), a swap button. the grid
-            // painter batches five shapes, so this card draws its own glass.
-            // tap the title: detail; tap swap: move to the other side (the
-            // last-output guard and the revert prompt apply); hold: detail.
-            Tile {
-                id: displaysCard
-                visible: controlCenter.displaysShown && controlCenter.grid.displays !== null
-                rect: controlCenter.grid.displays ?? ({ x: 0, y: 0, width: 0, height: 0 })
-                radius: 28
-                // its own glass (the painter batches five shapes), dropped
-                // while its card is out, as glassShapes drops a lifted
-                // tile's: no second lens under the card or in its sprite.
-                grouped: expansion.active && controlCenter.lifted === "displays"
-                Hold { vertical: "displays"; slot: "displays" }
-
-                readonly property var face: controlCenter.registry.face("displays")
-                readonly property var pend: controlCenter.registry.pendingFor("displays")
-                // a swap that turns the built-in off asks first (the same
-                // question as the detail card's switch); one back on doesn't.
-                property var asking: null
-                onVisibleChanged: if (!visible) asking = null
-                Connections {
-                    target: controlCenter
-                    function onIsOpenChanged() { if (!controlCenter.isOpen) displaysCard.asking = null }
-                }
-
-                RowLayout {
-                    visible: displaysCard.asking === null
-                    anchors.fill: parent
-                    anchors.leftMargin: controlCenter.tileInset
-                    anchors.rightMargin: controlCenter.tileInset
-                    spacing: Design.Theme.t.space2
-
-                    Controls.CardHeader {
-                        id: displaysHeader
-                        Layout.fillWidth: true
-                        ink: displaysCard.ink
-                        rowHeight: 44
-                        symbol: displaysCard.face ? displaysCard.face.symbol : "display.2"
-                        title: "displays"
-                        readonly property string fault: controlCenter.gridText("displays")
-                        detail: fault !== "" ? fault
-                            : displaysCard.pend !== null ? "…"
-                            : displaysCard.face ? displaysCard.face.summary : ""
-                    }
-
-                    Controls.RoundToggle {
-                        id: displaysSwap
-                        Layout.preferredWidth: 56
-                        Layout.preferredHeight: 56
-                        ink: displaysCard.ink
-                        label: "swap displays"
-                        symbol: "arrow.left.arrow.right"
-                        checked: false
-                        pending: displaysCard.pend !== null && displaysCard.pend.op === "swap"
-                        onToggled: function(next) {
-                            const q = controlCenter.registry.displaysSwapConfirm
-                            if (q) displaysCard.asking = q
-                            else controlCenter.gridInvoke("displays", "swap", null)
-                        }
-                        holdEnabled: true
-                        onHeld: controlCenter.holdOpen("displays", "displays")
-                    }
-                }
-                // the question: title (and how to undo) left, Cancel and a
-                // red "Turn off" right; above the tap-to-detail area.
-                RowLayout {
-                    visible: displaysCard.asking !== null
-                    z: 1
-                    anchors.fill: parent
-                    anchors.leftMargin: controlCenter.tileInset
-                    anchors.rightMargin: controlCenter.tileInset
-                    spacing: Design.Theme.t.space2
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 0
-                        Primitives.T {
-                            ink: displaysCard.ink
-                            text: displaysCard.asking ? displaysCard.asking.title : ""
-                            size: "headline"
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                        Primitives.T {
-                            visible: text !== ""
-                            ink: displaysCard.ink
-                            text: displaysCard.asking ? displaysCard.asking.detail : ""
-                            size: "footnote"
-                            tone: "muted"
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                    }
-                    Repeater {
-                        model: [{ label: "Cancel", red: false }, { label: displaysCard.asking ? displaysCard.asking.action : "", red: true }]
-                        Rectangle {
-                            id: askButton
-                            required property var modelData
-                            Layout.preferredWidth: 84
-                            Layout.preferredHeight: 36
-                            radius: 18
-                            color: modelData.red ? (askArea.pressed ? "#D70015" : "#FF453A") : askArea.pressed ? displaysCard.ink.pressed : displaysCard.ink.well
-                            border.width: modelData.red ? 0 : 1
-                            border.color: displaysCard.ink.line
-                            Accessible.role: Accessible.Button
-                            Accessible.name: modelData.label
-                            Primitives.T {
-                                anchors.centerIn: parent
-                                ink: displaysCard.ink
-                                text: askButton.modelData.label
-                                size: "body"
-                                color: askButton.modelData.red ? "#FFFFFF" : displaysCard.ink.fg
-                            }
-                            MouseArea {
-                                id: askArea
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    displaysCard.asking = null
-                                    if (askButton.modelData.red) controlCenter.gridInvoke("displays", "swap", null)
-                                }
-                            }
-                        }
-                    }
-                }
-                MouseArea {
-                    z: -1
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: controlCenter.openDetail("displays", "displays")
-                }
+                // tap or hold: the displays list (every display's brightness, then its page).
+                onHeld: controlCenter.holdOpen("displays", "display")
+                onDisclosed: controlCenter.openDetail("displays", "display")
+                Hold { vertical: "displays"; slot: "display" }
             }
 
             // ── sound · 4×1 slider card: % and on/off switch in a 44px
@@ -904,8 +757,7 @@ PanelWindow {
             { key: "battery", item: battery.trigger },
             { key: "display", item: brightness.header },
             { key: "sound", item: soundDisclosure },
-            { key: "sound", item: soundChevron },
-            { key: "displays", item: controlCenter.displaysShown ? displaysHeader : null }
+            { key: "sound", item: soundChevron }
         ]
         onRequested: function(key) { controlCenter.request(key) }
         onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
@@ -921,7 +773,6 @@ PanelWindow {
             case "battery": return { rect: grid.battery, item: battery, radius: 44 }
             case "display": return { rect: grid.display, item: brightness, radius: 28 }
             case "sound": return { rect: grid.sound, item: soundCard, radius: 28 }
-            case "displays": return grid.displays ? { rect: grid.displays, item: displaysCard, radius: 28 } : null
             default: return null
         }
     }
@@ -939,7 +790,10 @@ PanelWindow {
                 id: page
                 x: controlCenter.tileInset
                 width: parent.width - controlCenter.tileInset * 2
-                sourceComponent: controlCenter.shownView === "group" ? groupCard : controlCenter.shownView !== "" ? detailCard : null
+                // "displays": the list; "displays:<connector>": one display's page.
+                sourceComponent: controlCenter.shownView === "group" ? groupCard
+                    : controlCenter.shownView === "displays" ? displaysCard
+                    : controlCenter.shownView !== "" ? detailCard : null
             }
         }
     }
@@ -948,7 +802,9 @@ PanelWindow {
         id: detailCard
         Controls.DetailCard {
             registry: controlCenter.registry
-            vertical: controlCenter.shownView
+            readonly property bool page: controlCenter.shownView.indexOf("displays:") === 0
+            vertical: page ? "displays" : controlCenter.shownView
+            scope: page ? controlCenter.shownView.slice(9) : ""
             holdKey: controlCenter.holdKey
             // discovery only while it's the card shown, not collapsing or
             // waiting for another slot's card.
@@ -957,10 +813,20 @@ PanelWindow {
             outer: controlCenter.rowOuter
             // the settings window is a later slice: no footer yet.
             openSettings: null
-            // the brightness card leads on to every output's orientation,
-            // scale and mode, the same card the displays tile opens.
-            more: vertical === "display" ? { label: "Displays", symbol: "chevron.right" } : null
-            onMoreSelected: controlCenter.push("displays")
+            more: null
+            onBack: controlCenter.goBack()
+        }
+    }
+
+    // the displays list (controls/DisplaysList.qml): a row per display with
+    // its brightness, a chevron to its page.
+    Component {
+        id: displaysCard
+        Controls.DisplaysList {
+            registry: controlCenter.registry
+            ink: expansion.ink
+            outer: controlCenter.rowOuter
+            onOpened: function(output) { controlCenter.push("displays:" + output) }
             onBack: controlCenter.goBack()
         }
     }

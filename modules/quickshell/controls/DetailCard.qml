@@ -35,6 +35,8 @@ ColumnLayout {
     property string holdKey: "detail"
     property var openSettings: null
     property var more: null
+    // a sub-page: displays' one-display page (a connector), "" for the whole vertical.
+    property string scope: ""
 
     signal back()
     signal moreSelected()
@@ -42,7 +44,7 @@ ColumnLayout {
     // { op, input, reason } of an immediate refusal, or null.
     property var note: null
     property string seen: ""
-    readonly property var model: registry.detail(vertical, note, seen)
+    readonly property var model: registry.detail(vertical, note, seen, scope)
 
     spacing: 0
 
@@ -182,7 +184,7 @@ ColumnLayout {
         outer: root.outer
         model: root.model
         onActivated: function(action) { root.run(action, true) }
-        onRanged: function(key, fraction) { root.run(root.registry.rangeCall(root.vertical, key, fraction), false) }
+        onRanged: function(key, fraction) { root.run(root.registry.rangeCall(root.vertical, key, fraction, root.scope), false) }
     }
 
     MenuItem {
