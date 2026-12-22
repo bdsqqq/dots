@@ -40,7 +40,7 @@ ShellRoot {
             for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) return true
             return false
         }
-        return { noticesMapped: anyVisible(noticeHosts.instances), osdMapped: anyVisible(overlayHosts.instances) }
+        return { noticesMapped: anyVisible(noticeHosts.instances), osdMapped: anyVisible(overlayHosts.instances), centerMapped: centerMapped() }
     }
 
     function request(which: string, open: bool): void {
@@ -54,6 +54,7 @@ ShellRoot {
         if (next.settling && !surfaces.settling) settleStarted = Date.now()
         surfaces = next
         if (next.settling) settleTimer.restart()
+        else settleTimer.stop()
         // a detail request not yet shown is cancelled with the panel it
         // asked for: it never surfaces on a later open.
         if (next.wanted !== "controls" && controlsDetail.id !== "")

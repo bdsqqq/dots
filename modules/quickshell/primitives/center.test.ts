@@ -5,7 +5,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition } from "./center.ts";
+import { cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition, centerDismiss } from "./center.ts";
+import { snapTarget } from "./fluid.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
 
@@ -125,6 +126,17 @@ test("a drag moves the column 1:1 out and rubber-bands inward", () => {
   assert.equal(dragPosition(0.6, 0, 352), 0.6, "taken mid-flight, it doesn't jump");
   const inward = dragPosition(1, -352, 352);
   assert.ok(inward > 1 && inward < 1.3);
+});
+
+test("taken past home, the column doesn't jump", () => {
+  for (const from of [1.01, 1.068, 1.16, 1.25]) assert.ok(Math.abs(dragPosition(from, 0, 352) - from) < 1e-9, `${from}`);
+  assert.ok(dragPosition(1.16, 20, 352) < 1.16);
+});
+
+test("a slow drag closes past a third of the column", () => {
+  const release = (dx: number) => snapTarget(dragPosition(1, dx, 352), 0, 1 - centerDismiss);
+  assert.equal(release(352 / 3 - 2), 1);
+  assert.equal(release(352 / 3 + 2), 0);
 });
 
 test("cards materialize only once the column is half in", () => {

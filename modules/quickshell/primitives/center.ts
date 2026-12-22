@@ -11,7 +11,7 @@
  * the band's inner edge untouched. ./shaders/edgeblur.frag mirrors edgeAt.
  * the bar uses the same pass from the top bezel (barBand, barVeilMax).
  */
-import { resist } from "./fluid.ts";
+import { resist, unresist } from "./fluid.ts";
 
 import { groupSlots } from "./stack.ts";
 
@@ -75,13 +75,17 @@ export function slideOffset(position: number, travel: number): number {
   return (1 - position) * travel;
 }
 
+/** the column's travel, as a fraction, that a slow drag out must cover to close it. */
+export const centerDismiss = 1 / 3;
+
 /**
  * the column's position under a drag of `dx` px (> 0 toward the bezel) that
  * took it at `from`: 1:1 on the way out, rubber-banded left of home, at most
- * .3 of the column.
+ * .3 of the column. `from` is where it was seen, so one taken past home is
+ * already resisted: at dx 0 it stays put.
  */
 export function dragPosition(from: number, dx: number, travel: number): number {
-  return resist(from - dx / travel, -Infinity, 1, 0.3);
+  return resist(unresist(from, -Infinity, 1, 0.3) - dx / travel, -Infinity, 1, 0.3);
 }
 
 /** the cards materialize as the column lands: 0 until half way, then up to 1. */

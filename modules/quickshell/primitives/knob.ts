@@ -36,8 +36,9 @@ export function springStep(s: Spring, target: number, omega: number, zeta: numbe
   return { x, v };
 }
 
-/** close enough to stop animating: within `eps` of target and nearly still. */
+/** time to stop animating: within `eps` of target and nearly still, or no longer finite (it would never settle). */
 export function springSettled(s: Spring, target: number, eps: number): boolean {
+  if (!isFinite(s.x) || !isFinite(s.v)) return true;
   return Math.abs(s.x - target) < eps && Math.abs(s.v) < eps * 10;
 }
 

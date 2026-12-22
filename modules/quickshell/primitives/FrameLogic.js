@@ -445,8 +445,9 @@ function springStep(s, target, omega, zeta, dt) {
   return { x, v };
 }
 
-/** close enough to stop animating: within `eps` of target and nearly still. */
+/** time to stop animating: within `eps` of target and nearly still, or no longer finite (it would never settle). */
 function springSettled(s, target, eps) {
+  if (!isFinite(s.x) || !isFinite(s.v)) return true;
   return Math.abs(s.x - target) < eps && Math.abs(s.v) < eps * 10;
 }
 
@@ -586,10 +587,16 @@ function noticeSlotFor(owner) {
 
 /**
  * open (`open`) or close one owner. opening replaces the other owner; closing
- * an owner that isn't the latest request changes nothing.
+ * an owner that isn't the latest request changes nothing. a center asked for
+ * again while it plays its exit is granted at once: nobody else has mapped (a
+ * settle waits for its unmap), its capture is still its own and notices are
+ * still parked, so it turns around with the velocity it had.
  */
 function requestOwner(s, which, open, occ) {
   const wanted = open ? which : s.wanted === which ? "none" : s.wanted;
+  if (wanted === "center" && s.granted === "none" && s.slot === noticeSlotFor("center") && occ.centerMapped && !occ.noticesMapped && !occ.osdMapped) {
+    return { wanted, granted: wanted, slot: s.slot, moving: false, settling: false };
+  }
   return plan(s, wanted, occ);
 }
 
@@ -1588,23 +1595,28 @@ const glassNamespaces = [
  * - "Designing Fluid Interfaces", WWDC18 803
  * (https://developer.apple.com/videos/play/wwdc2018/803/): springs by damping
  * ratio and response (?time=2114), redirection (?time=426), projection
- * (code at ?time=2770, on the slides), rubber-banding (?time=1021).
+ * (https://developer.apple.com/videos/play/wwdc2018/803/?time=2724),
+ * rubber-banding (?time=1021).
  * - "Animate with springs", WWDC23 10158
  * (https://developer.apple.com/videos/play/wwdc2023/10158/?time=1166):
  * mass 1, stiffness (2π / duration)², damping 4π(1 − bounce) / duration.
- * the page's snippet prints that last one without its parentheses; SwiftUI's
- * own Spring(duration: .5, bounce: .2) gives damping 20.106, as here.
+ * the page's code snippet is wrong: it reads 1 − 4π · bounce / duration,
+ * -4.03 at (.5, .2). SwiftUI's own Spring(duration: .5, bounce: .2) gives
+ * damping 20.106, as here.
  */
 
 /** a spring's angular frequency (rad/s) and damping ratio. */
 
+/** the shortest response, s: springStep's 1/240s substeps diverge near .03. */
+const minResponse = 0.05;
+
 /**
- * Apple's two parameters to ω/ζ: ω = 2π / response, ζ = 1 − bounce. bounce is
- * clamped to 0..0.99: SwiftUI's negative ("flattened") springs also change the
- * stiffness, and nothing here wants one.
+ * Apple's two parameters to ω/ζ: ω = 2π / response, ζ = 1 − bounce. response
+ * is at least `minResponse`; bounce is clamped to 0..0.99: SwiftUI's negative
+ * ("flattened") springs also change the stiffness, and nothing here wants one.
  */
 function spring(response, bounce = 0) {
-  const omega = (2 * Math.PI) / Math.max(response, 1e-3);
+  const omega = (2 * Math.PI) / Math.max(response, minResponse);
   return { omega, zeta: 1 - Math.min(Math.max(bounce, 0), 0.99) };
 }
 
@@ -1638,9 +1650,21 @@ function resist(x, lo, hi, dim) {
   return x;
 }
 
-/** open (1) or closed (0) from a 0..1 position and its velocity in 1/s: the projected rest past half. */
-function snapTarget(position, velocity) {
-  return position + project(velocity) >= 0.5 ? 1 : 0;
+/** displayed position → raw: undoes `resist`, up to 99.9% of `dim` (at `dim` the finger would be infinitely far). */
+function unresist(x, lo, hi, dim, c = 0.55) {
+  const raw = (y) => {
+    const d = Math.min(y, dim * 0.999);
+    return (d * dim) / (c * (dim - d));
+  };
+  if (dim <= 0) return x;
+  if (x < lo) return lo - raw(lo - x);
+  if (x > hi) return hi + raw(x - hi);
+  return x;
+}
+
+/** open (1) or closed (0) from a 0..1 position and its velocity in 1/s: open when the projected rest reaches `openFrom`. */
+function snapTarget(position, velocity, openFrom = 0.5) {
+  return position + project(velocity) >= openFrom ? 1 : 0;
 }
 
 /** release velocity in units/s over the last 80ms of samples (knob.ts releaseVelocity is per ms). */
@@ -1737,13 +1761,17 @@ function slideOffset(position, travel) {
   return (1 - position) * travel;
 }
 
+/** the column's travel, as a fraction, that a slow drag out must cover to close it. */
+const centerDismiss = 1 / 3;
+
 /**
  * the column's position under a drag of `dx` px (> 0 toward the bezel) that
  * took it at `from`: 1:1 on the way out, rubber-banded left of home, at most
- * .3 of the column.
+ * .3 of the column. `from` is where it was seen, so one taken past home is
+ * already resisted: at dx 0 it stays put.
  */
 function dragPosition(from, dx, travel) {
-  return resist(from - dx / travel, -Infinity, 1, 0.3);
+  return resist(unresist(from, -Infinity, 1, 0.3) - dx / travel, -Infinity, 1, 0.3);
 }
 
 /** the cards materialize as the column lands: 0 until half way, then up to 1. */

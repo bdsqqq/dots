@@ -19,9 +19,10 @@
 // @prop held, settled - read-only: under a finger; at the target and still
 // @signal rested(at) - settled at `at`, or snapped there from elsewhere
 // @fn to(target, how) - spring there; `how` overrides `tuning` for this move
-// @fn grab(), drag(position), release(how) - a finger takes it where it is,
-//   moves it 1:1, and lets go: it springs to fluid.ts snapTarget (returned)
-//   with the finger's velocity; `how` applies only when that is 1
+// @fn grab(since), drag(position), release(how, openFrom) - a finger takes it
+//   where it is, moves it 1:1, and lets go: it springs to fluid.ts snapTarget
+//   (returned) with the finger's velocity; `how` applies only when that is 1.
+//   `since` (ms) is when the finger landed, if it moved before the grab
 // @fn snap(value) - jump there with no velocity
 
 import QtQuick
@@ -51,10 +52,10 @@ Item {
         anim.running = true
     }
 
-    function grab(): void {
+    function grab(since: var): void {
         anim.running = false
         velocity = 0
-        core.samples = [{ t: Date.now(), x: position }]
+        core.samples = [{ t: since ?? Date.now(), x: position }]
         core.held = true
     }
 
@@ -64,9 +65,9 @@ Item {
         core.samples = Logic.trackSample(core.samples, { t: Date.now(), x: position })
     }
 
-    function release(how: var): real {
+    function release(how: var, openFrom: var): real {
         if (!core.held) return core.target
-        const next = Logic.snapTarget(position, Logic.flick(core.samples, Date.now()))
+        const next = Logic.snapTarget(position, Logic.flick(core.samples, Date.now()), openFrom ?? 0.5)
         to(next, next === 1 ? how : null)
         return next
     }

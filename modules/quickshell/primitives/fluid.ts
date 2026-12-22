@@ -8,12 +8,14 @@
  * - "Designing Fluid Interfaces", WWDC18 803
  *   (https://developer.apple.com/videos/play/wwdc2018/803/): springs by damping
  *   ratio and response (?time=2114), redirection (?time=426), projection
- *   (code at ?time=2770, on the slides), rubber-banding (?time=1021).
+ *   (https://developer.apple.com/videos/play/wwdc2018/803/?time=2724),
+ *   rubber-banding (?time=1021).
  * - "Animate with springs", WWDC23 10158
  *   (https://developer.apple.com/videos/play/wwdc2023/10158/?time=1166):
  *   mass 1, stiffness (2π / duration)², damping 4π(1 − bounce) / duration.
- *   the page's snippet prints that last one without its parentheses; SwiftUI's
- *   own Spring(duration: .5, bounce: .2) gives damping 20.106, as here.
+ *   the page's code snippet is wrong: it reads 1 − 4π · bounce / duration,
+ *   -4.03 at (.5, .2). SwiftUI's own Spring(duration: .5, bounce: .2) gives
+ *   damping 20.106, as here.
  */
 import type { Sample } from "./knob.ts";
 import { flickWindowMs, releaseVelocity } from "./knob.ts";
@@ -21,13 +23,16 @@ import { flickWindowMs, releaseVelocity } from "./knob.ts";
 /** a spring's angular frequency (rad/s) and damping ratio. */
 export type Tuning = { readonly omega: number; readonly zeta: number };
 
+/** the shortest response, s: springStep's 1/240s substeps diverge near .03. */
+export const minResponse = 0.05;
+
 /**
- * Apple's two parameters to ω/ζ: ω = 2π / response, ζ = 1 − bounce. bounce is
- * clamped to 0..0.99: SwiftUI's negative ("flattened") springs also change the
- * stiffness, and nothing here wants one.
+ * Apple's two parameters to ω/ζ: ω = 2π / response, ζ = 1 − bounce. response
+ * is at least `minResponse`; bounce is clamped to 0..0.99: SwiftUI's negative
+ * ("flattened") springs also change the stiffness, and nothing here wants one.
  */
 export function spring(response: number, bounce: number = 0): Tuning {
-  const omega = (2 * Math.PI) / Math.max(response, 1e-3);
+  const omega = (2 * Math.PI) / Math.max(response, minResponse);
   return { omega, zeta: 1 - Math.min(Math.max(bounce, 0), 0.99) };
 }
 
@@ -61,9 +66,21 @@ export function resist(x: number, lo: number, hi: number, dim: number): number {
   return x;
 }
 
-/** open (1) or closed (0) from a 0..1 position and its velocity in 1/s: the projected rest past half. */
-export function snapTarget(position: number, velocity: number): 0 | 1 {
-  return position + project(velocity) >= 0.5 ? 1 : 0;
+/** displayed position → raw: undoes `resist`, up to 99.9% of `dim` (at `dim` the finger would be infinitely far). */
+export function unresist(x: number, lo: number, hi: number, dim: number, c: number = 0.55): number {
+  const raw = (y: number) => {
+    const d = Math.min(y, dim * 0.999);
+    return (d * dim) / (c * (dim - d));
+  };
+  if (dim <= 0) return x;
+  if (x < lo) return lo - raw(lo - x);
+  if (x > hi) return hi + raw(x - hi);
+  return x;
+}
+
+/** open (1) or closed (0) from a 0..1 position and its velocity in 1/s: open when the projected rest reaches `openFrom`. */
+export function snapTarget(position: number, velocity: number, openFrom: number = 0.5): 0 | 1 {
+  return position + project(velocity) >= openFrom ? 1 : 0;
 }
 
 /** release velocity in units/s over the last 80ms of samples (knob.ts releaseVelocity is per ms). */

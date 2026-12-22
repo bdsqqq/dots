@@ -47,8 +47,8 @@ function project(velocity: number, deceleration?: number): number
 function rubberband(over: number, dim: number, c?: number): number
 /** raw position → displayed: identity inside [lo, hi], rubberband outside. */
 function resist(x: number, lo: number, hi: number, dim: number): number
-/** open or closed, from position 0..1 and velocity in 1/s: project(...) ≥ 0.5. */
-function snapTarget(position: number, velocity: number): 0 | 1
+/** open or closed, from position 0..1 and velocity in 1/s: position + project(velocity) ≥ openFrom, .5 by default. */
+function snapTarget(position: number, velocity: number, openFrom?: number): 0 | 1
 /** velocity over the last 80ms of samples; knob.ts releaseVelocity, in units/s. */
 function flick(samples: readonly Sample[], releaseT: number): number
 ```
@@ -91,7 +91,7 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 
 | surface | finger | travel | release | at the bounds |
 | --- | --- | --- | --- | --- |
-| notification center | right strip in; drag the column out ([existing handler](../NotificationCenter.qml:317)) | column width | `snapTarget`, replaces [`swipeCloses`](../primitives/center.ts:83) | rubber-bands left of open |
+| notification center | right strip in; drag the column out ([existing handler](../NotificationCenter.qml:317)) | column width | `snapTarget`, closing past a third (`centerDismiss` in [center.ts](../primitives/center.ts)) | rubber-bands left of open |
 | control center | top-right zone down; drag up on the panel outside controls | min(panel height, 320) from above | `snapTarget` | rubber-bands below open; cards materialize over the last half like the [center's](../primitives/center.ts:78) |
 | launcher | droplet, below; drag the field up to close | 96 to detach | detach test, below | field rubber-bands around rest |
 | bar | top-left zone down; drag up on the bar | 32 | `snapTarget` | none |

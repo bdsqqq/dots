@@ -76,11 +76,14 @@ PanelWindow {
     property bool mapped: false
     onIsOpenChanged: {
         if (isOpen) {
-            mapped = true
-            // each opening starts at the newest, like macOS.
-            list.positionViewAtBeginning()
-            // positionViewAtBeginning lands at 0, not past the top margin.
-            list.contentY = list.start
+            // reopened mid-exit it turns around as it was, scroll and all.
+            if (!mapped) {
+                mapped = true
+                // each opening starts at the newest, like macOS.
+                list.positionViewAtBeginning()
+                // positionViewAtBeginning lands at 0, not past the top margin.
+                list.contentY = list.start
+            }
             materialize()
         } else if (snapshot.revealed) {
             motion.to(0)
@@ -313,25 +316,43 @@ PanelWindow {
                 xAxis.enabled: true
                 yAxis.enabled: false
                 enabled: center.isOpen
-                // where the column was when the finger took it, and the
-                // translation by then (the drag threshold): no jump.
+                // where the column was when the finger took it, and when the
+                // finger landed. the column follows the whole move since the
+                // press: qt's translation is 0 on the activating event, so one
+                // fast touch update would leave no move and no velocity.
                 property real from: 1
-                property real slop: 0
-                // qt zeroes translation with active already false, before
-                // activeChanged: only an active handler moves the column.
-                onTranslationChanged: if (active) follow()
+                property var pressedAt: null
+                onCentroidChanged: if (active) follow()
                 onActiveChanged: {
-                    if (active) follow()
-                    // held is false if an IPC close took it from the finger.
-                    else if (motion.held && motion.release(Design.Theme.t.fluidRelease) === 0) center.closeRequested()
-                }
-                function follow(): void {
-                    if (!motion.held) {
+                    if (active) {
                         from = motion.position
-                        slop = translation.x
-                        motion.grab()
+                        motion.grab(pressedAt)
+                        follow()
+                    } else {
+                        // a release reports its ungrab next, in this same
+                        // event. a second touch reports none until the first
+                        // finger lifts, so what is still held after the event
+                        // was not let go.
+                        Qt.callLater(swipe.abandon)
                     }
-                    motion.drag(Logic.dragPosition(from, translation.x - slop, center.columnWidth))
+                }
+                onGrabChanged: (transition, point) => {
+                    if (transition === PointerDevice.GrabPassive) pressedAt = Date.now()
+                    else if (transition === PointerDevice.CancelGrabExclusive) abandon()
+                    else if (transition === PointerDevice.UngrabExclusive) {
+                        if (point.state === EventPoint.Released) commit()
+                        else abandon()
+                    }
+                }
+                // held is false once an IPC close took it from the finger.
+                function follow(): void {
+                    if (motion.held) motion.drag(Logic.dragPosition(from, centroid.scenePosition.x - centroid.scenePressPosition.x, center.columnWidth))
+                }
+                function commit(): void {
+                    if (motion.held && motion.release(Design.Theme.t.fluidRelease, 1 - Logic.centerDismiss) === 0) center.closeRequested()
+                }
+                function abandon(): void {
+                    if (motion.held && !active) motion.to(1, Design.Theme.t.fluidRelease)
                 }
             }
 

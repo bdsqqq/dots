@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
-import { flick, pressScale, project, resist, rubberband, snapTarget, spring, trackSample, type Tuning } from "./fluid.ts";
+import { flick, minResponse, pressScale, project, resist, rubberband, snapTarget, spring, trackSample, unresist, type Tuning } from "./fluid.ts";
 import { springSettled, springStep, type Sample, type Spring } from "./knob.ts";
 
 // Tokens.qml's three, plus GlassMotion's.
@@ -46,6 +46,14 @@ test("every tuning settles from anywhere, either way, within 2s", () => {
     for (const x of [-0.3, 0, 0.4, 1, 1.3])
       for (const v of [-20, -3, 0, 3, 20])
         for (const target of [0, 1]) assert.ok(settle({ x, v }, target, k).t < 2, `${name} from ${x} at ${v} to ${target}`);
+});
+
+test("any response settles, and a diverged spring stops", () => {
+  for (const response of [0, 0.001, 0.02, minResponse, 0.1])
+    for (const bounce of [0, 0.3, 0.6]) assert.ok(settle({ x: 0, v: 0 }, 1, spring(response, bounce)).t < 2, `${response}, ${bounce}`);
+  for (const s of [{ x: NaN, v: 0 }, { x: 1, v: NaN }, { x: Infinity, v: 0 }, { x: 1, v: -Infinity }]) assert.ok(springSettled(s, 1, 0.002), `${s.x}, ${s.v}`);
+  // tuned past the substeps by hand (GlassMotion takes a raw omega): it still ends.
+  assert.ok(settle({ x: 0, v: 0 }, 1, { omega: 2000, zeta: 1 }).t < Infinity);
 });
 
 test("bounce 0 never overshoots from rest; the press does, a little", () => {
@@ -88,12 +96,18 @@ test("the rubber band is monotone, softer than the finger and bounded", () => {
   assert.equal(resist(-3, -Infinity, 1, 1), -3);
 });
 
+test("unresist undoes resist", () => {
+  for (const x of [-2, -0.1, 0, 0.5, 1, 1.05, 1.4, 3]) assert.ok(Math.abs(unresist(resist(x, 0, 1, 0.3), 0, 1, 0.3) - x) < 1e-9, `${x}`);
+  assert.ok(isFinite(unresist(5, 0, 1, 0.3)), "past what a finger can reach");
+});
+
 test("a release goes where it was headed, not where it is", () => {
   assert.equal(snapTarget(0.6, 0), 1);
   assert.equal(snapTarget(0.4, 0), 0);
   assert.equal(snapTarget(0.9, -2), 0, "a flick shuts from under a third out");
   assert.equal(snapTarget(0.3, 2), 1, "reversed on the way out, it reopens");
   assert.equal(snapTarget(0.98, -0.2), 1, "a tap's jitter doesn't shut it");
+  assert.equal(snapTarget(0.6, 0, 2 / 3), 0, "from its own threshold");
 });
 
 test("the release velocity: moving is fast, moving then holding is slow", () => {
@@ -103,6 +117,8 @@ test("the release velocity: moving is fast, moving then holding is slow", () => 
   assert.ok(s.length <= 10, "old samples are dropped");
   assert.equal(flick(s, 400), 0);
   assert.equal(flick([], 0), 0);
+  // one touch update, 92px of 352 in 30ms, counted from the press.
+  assert.ok(flick(trackSample([{ t: 0, x: 1 }], { t: 30, x: 1 - 92 / 352 }), 30) < -8);
 });
 
 test("the press swells small controls, barely moves wide ones, and flips by sign", () => {
