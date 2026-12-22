@@ -391,6 +391,171 @@ def s12():
     return "off, then the 15 s keep prompt reverted it"
 
 
+# ---- connect modes, primary, sleep (the displays redesign). every vkms
+# connector reads make/model "Unknown"/"Unknown", so a rule applies to both
+# externals alike. rules are switched by rewriting the seeded displays.json
+# in place (the provider watches it); each scenario puts the seeded rules back.
+
+RULES = "/home/tester/.config/quickshell/controlcenter/displays.json"
+SEEDED = sh(f"cat {RULES}")
+
+
+def set_rules(connect: str | None = None, primary: str | None = None, raw: str | None = None) -> None:
+    if raw is None:
+        o: dict = {"builtin": B}
+        if primary:
+            o["primary"] = primary
+        o["monitors"] = [{"make": "Unknown", "model": "Unknown", "connect": connect, "remember": False}] if connect else []
+        raw = json.dumps(o, indent=2) + "\n"
+    sh(f"cat > {RULES} <<'RULES_EOF'\n{raw}RULES_EOF")
+    want = [] if connect is None else [connect]
+    if raw == SEEDED:
+        want = ["replace"]
+    until(lambda: [m.get("connect") for m in read_displays()["state"]["rules"]] == want, 10, f"rules reloaded: {want}")
+
+
+def restore_rules() -> None:
+    set_rules(raw=SEEDED)
+
+
+def logical(name: str) -> dict | None:
+    return (outputs().get(name) or {}).get("logical")
+
+
+def overlaps(a: dict, b: dict) -> bool:
+    return a["x"] < b["x"] + b["width"] and b["x"] < a["x"] + a["width"] and a["y"] < b["y"] + b["height"] and b["y"] < a["y"] + a["height"]
+
+
+def layers() -> list[dict]:
+    raw = json.loads(user("niri msg --json layers"))
+    return raw if isinstance(raw, list) else []
+
+
+def layer_outputs(ns: str) -> list[str]:
+    return sorted(str(l.get("output")) for l in layers() if l.get("namespace") == ns)
+
+
+def focused() -> str:
+    return (json.loads(user("niri msg --json focused-output")) or {}).get("name", "")
+
+
+def mirror_pids() -> list[int]:
+    out = machine.execute("pgrep -f '^[^ ]*wl-mirror[^ ]* .*--fullscreen-output'")[1]
+    return [int(x) for x in out.split()]
+
+
+def dpms(name: str) -> str:
+    """"On"/"Off": the crtc's atomic `active` (debugfs), which niri's
+    power-off-monitors clears; sysfs dpms as a fallback."""
+    machine.execute("mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug")
+    st = machine.execute("cat /sys/kernel/debug/dri/0/state")[1]
+    act = re.findall(r"crtc\[\d+\]: \S+\n\s+enable=1\n\s+active=(\d)", st)
+    if act:
+        return "On" if "1" in act else "Off"
+    return sh(f"cat /sys/class/drm/card0-{name}/dpms").strip()
+
+
+@scenario(13, "extend: both on, side by side, no overlap")
+def s13():
+    set_rules("extend")
+    try:
+        plug(E1, True)
+        until(lambda: enabled() == {B, E1}, 10, "both enabled")
+
+        def placed():
+            a, b = logical(B), logical(E1)
+            return a and b and not overlaps(a, b) and a["y"] == b["y"] == 0 and (a, b)
+
+        a, b = until(placed, 10, "side by side, no overlap")
+        time.sleep(SETTLE)
+        assert enabled() == {B, E1}, f"after settle: {sorted(enabled())}"
+        return f"{B} {a['x']},{a['y']} {a['width']}w; {E1} {b['x']},{b['y']} {b['width']}w"
+    finally:
+        restore_rules()
+
+
+@scenario(14, "replace: the keep prompt shows; Enter keeps the panel off; unplug brings it back")
+def s14():
+    set_rules("replace")
+    try:
+        plug(E1, True)
+        until(lambda: enabled() == {E1}, 15, "panel off by rule")
+        prompt = until(lambda: layer_outputs("quickshell-overlay-host"), 5, "keep prompt layer mapped")
+        time.sleep(1.5)
+        machine.send_key("ret")
+        time.sleep(20)
+        assert enabled() == {E1}, f"kept panel-off reverted: {sorted(enabled())}"
+        t0 = time.time()
+        plug(E1, False)
+        until(lambda: enabled() == {B}, 10, "panel back on")
+        return f"prompt on {prompt}; kept 20 s; panel on {time.time() - t0:.1f}s after unplug"
+    finally:
+        restore_rules()
+
+
+@scenario(15, "mirror: wl-mirror in its own scope while plugged, gone on unplug; panel stays on")
+def s15():
+    set_rules("mirror")
+    try:
+        plug(E1, True)
+        until(lambda: enabled() == {B, E1}, 10, "both enabled")
+        pids = until(mirror_pids, 15, "wl-mirror running")
+        cmd = sh(f"tr '\\0' ' ' < /proc/{pids[0]}/cmdline")
+        cg = sh(f"cat /proc/{pids[0]}/cgroup").strip()
+        assert f"--fullscreen-output {E1} {B}" in cmd, cmd
+        assert re.search(r"/run-[^/]+\.scope$", cg), f"not in its own scope: {cg}"
+        assert "quickshell.service" not in cg, cg
+        time.sleep(3)
+        assert enabled() == {B, E1}, f"panel went off: {sorted(enabled())}"
+        plug(E1, False)
+        until(lambda: not mirror_pids(), 10, "wl-mirror stopped")
+        assert B in enabled()
+        return f"pid {pids[0]} {cg.split('/')[-1]}; stopped on unplug"
+    finally:
+        restore_rules()
+
+
+@scenario(16, "primary: setPrimary on the external puts it at 0,0, focuses it, popups open there")
+def s16():
+    set_rules("extend")
+    try:
+        plug(E1, True)
+        until(lambda: enabled() == {B, E1}, 10, "both enabled")
+        until(lambda: (logical(B) or {}).get("x") == 0, 10, "panel at 0,0 first")
+        sh(f"as-user niri msg action focus-monitor {B}")
+        r = invoke("setPrimary", {"output": E1})
+        assert "accepted" in r, r
+        until(lambda: read_displays()["state"].get("primary") == E1, 10, "published primary")
+        until(lambda: (logical(E1) or {}).get("x") == 0 and logical(E1)["y"] == 0, 10, f"{E1} at 0,0")
+        a = logical(B)
+        assert a and a["x"] >= logical(E1)["width"], f"panel not right of it: {a}"
+        f = until(lambda: focused() == E1 and E1, 10, f"niri focus on {E1}")
+        user("qs ipc call launcher open")
+        try:
+            on = until(lambda: layer_outputs("quickshell-launcher"), 10, "launcher mapped")
+        finally:
+            user("qs ipc call launcher close")
+        assert on == [E1], f"launcher on {on}"
+        return f"{E1} 0,0, panel x={a['x']}; focused {f}; launcher on {on}"
+    finally:
+        restore_rules()
+
+
+@scenario(17, "only screen's off = sleep: monitors power down, output stays enabled, a key wakes it")
+def s17():
+    assert enabled() == {B}
+    before = dpms(B)
+    r = invoke("sleep", None)
+    assert "accepted" in r, r
+    until(lambda: dpms(B) == "Off", 10, f"{B} dpms Off")
+    assert enabled() == {B}, f"output disabled: {sorted(enabled())}"
+    time.sleep(2)
+    assert dpms(B) == "Off", "woke by itself"
+    machine.send_key("shift")
+    until(lambda: dpms(B) == "On", 10, "woken by a key")
+    return f"crtc {before} → Off (output still enabled) → On after a key"
+
+
 # ---- stills: the detail card (orientation icons, modes + vrr, the on switch).
 
 stills = []
@@ -467,6 +632,53 @@ try:
 except Exception as e:  # noqa: BLE001
     machine.log(f"recording failed: {e}")
     recorded.append(f"failed: {e}")
+
+
+# ---- stills (grim per output, glass block-out already off above):
+# the display tile, the list with two displays, a display page (folded
+# resolution/refresh, orientation icons, "When connected"), the turn-off
+# confirm (QS_TEST_ASK=Virtual-3:on, test.nix).
+
+def grab(name: str) -> list[str]:
+    got = []
+    for o in sorted(enabled()):
+        p = f"/tmp/stills/{name}-{o}.png"
+        user(f"grim -o {o} {p}")
+        machine.copy_from_machine(p)
+        got.append(p.split("/")[-1])
+    return got
+
+
+try:
+    sh(": > /home/tester/.config/niri/glass.kdl")
+    sh("install -d -o tester /tmp/stills")
+    reset()
+    set_rules("extend")
+    plug(E1, True)
+    until(lambda: enabled() == {B, E1}, 10, "both on")
+    time.sleep(2)
+    user("qs ipc call control-center open")
+    time.sleep(2)
+    stills += grab("still-tile")
+    ipc("detail", "displays")
+    time.sleep(2)
+    stills += grab("still-list")
+    ipc("detail", f"displays:{E1}")
+    time.sleep(2)
+    stills += grab("still-page")
+    plug(E2, True)
+    until(lambda: enabled() == {B, E1, E2}, 10, "three on")
+    time.sleep(1)
+    ipc("detail", f"displays:{E2}")
+    time.sleep(2)
+    stills += grab("still-confirm")
+    user("qs ipc call control-center close")
+except Exception as e:  # noqa: BLE001
+    machine.log(f"stills failed: {e}")
+    stills.append(f"failed: {e}")
+finally:
+    restore_rules()
+    reset()
 
 # ---- report
 
