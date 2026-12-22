@@ -118,6 +118,15 @@ export type NightEvent =
   | { kind: "timer" };
 /** bus "": who owns rs.wl-gammarelay, and its pid. else: set this temperature there and read it back. */
 export type NightCall = { ask: number; bus: string; kelvin: number };
+export function nightCommand(c: NightCall): string[] {
+  const bus = "busctl --user --timeout=2";
+  const ask = `${bus} call org.freedesktop.DBus / org.freedesktop.DBus`;
+  const temperature = '"$1" / rs.wl.gammarelay Temperature';
+  return c.bus === ""
+    ? ["sh", "-c", `own=$(${ask} GetNameOwner s rs.wl-gammarelay | cut -d'"' -f2) && [ -n "$own" ] && echo "$own" && ${ask} GetConnectionUnixProcessID s "$own"`]
+    // set, then read: the relay signals a new temperature even when no display took it.
+    : ["sh", "-c", `${bus} set-property ${temperature} q "$2" && ${bus} get-property ${temperature}`, "sh", c.bus, String(c.kelvin)];
+}
 export type NightDo = {
   state: NightState;
   /** the relay should be running; false: ask it to end. */
@@ -257,7 +266,7 @@ export function nightStep(before: NightState, e: NightEvent): NightDo {
     if (e.ask === s.ask && s.ask !== 0) {
       s.ask = 0;
       if (s.bus === "") {
-        const m = /^s "(:[^"]+)"\s+u (\d+)\s*$/.exec(e.text);
+        const m = /^(:\S+)\s+u (\d+)\s*$/.exec(e.text);
         if (m === null) attemptFailed("Night Shift couldn't start");
         else if (Number(m[2]) !== e.child) attemptFailed("Another app is tinting the screen");
         else { s.bus = m[1]!; apply(); }

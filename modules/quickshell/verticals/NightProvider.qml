@@ -97,13 +97,7 @@ Scope {
             if (what === null || what.ask !== provider.machine.ask) return
             ask = what.ask
             said = ""
-            command = what.bus === ""
-                ? ["sh", "-c", "own=$(busctl --user --timeout=2 call org.freedesktop.DBus / org.freedesktop.DBus GetNameOwner s rs.wl-gammarelay) && "
-                    + "id=${own#*\"} && echo \"$own\" && "
-                    + "busctl --user --timeout=2 call org.freedesktop.DBus / org.freedesktop.DBus GetConnectionUnixProcessID s \"${id%\\\"}\""]
-                // set, then read: the relay signals a new temperature even when no display took it.
-                : ["sh", "-c", "busctl --user --timeout=2 set-property \"$1\" / rs.wl.gammarelay Temperature q \"$2\" && "
-                    + "busctl --user --timeout=2 get-property \"$1\" / rs.wl.gammarelay Temperature", "sh", what.bus, String(what.kelvin)]
+            command = Logic.nightCommand(what)
             running = true
         }
         stdout: StdioCollector { id: reply }

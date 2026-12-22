@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { night, nightInit, nightKelvin, nightReadback, nightStep, nightTries, type NightCall, type NightDo, type NightEvent, type NightState } from "./night.ts";
+import { night, nightCommand, nightInit, nightKelvin, nightReadback, nightStep, nightTries, type NightCall, type NightDo, type NightEvent, type NightState } from "./night.ts";
 import { adoptIn, detailOf, failText, invokeIn, observeIn, rangeCall } from "./registry.ts";
 import { emptyBook } from "./vertical.ts";
 
@@ -33,7 +37,7 @@ const line = (text: string): Said => ({ kind: "line", line: text });
 const appears = (id: number, name: string): Said[] => [line(`New output: ${id}`), line(`Output ${id}: name = "${name}"`), line(`Output ${id}: ramp_size = 256`)];
 const refuses = (id: number): Said[] => [line(`New output: ${id}`), line(`Output ${id}: gamma_control::Event::Failed`), line(`Output ${id} removed`)];
 const reads = (kelvin: number): Said => ({ kind: "reply", text: kelvin ? `q ${kelvin}\n` : "" });
-const owned = (pid = ourPid, bus = ":1.9"): Said => ({ kind: "reply", text: `s "${bus}"\nu ${pid}\n` });
+const owned = (pid = ourPid, bus = ":1.9"): Said => ({ kind: "reply", text: `${bus}\nu ${pid}\n` });
 const enable = (on: boolean, request = "night-1"): NightEvent => ({ kind: "enable", request, on });
 const screens = (...names: string[]): NightEvent => ({ kind: "screens", names });
 const timer: NightEvent = { kind: "timer" };
@@ -254,6 +258,33 @@ test("ops, slider and wording", () => {
   assert.equal(failText("night", "setEnabled", "driver", Object.assign({}, d.read, { note: "Night Shift stopped" })), "Night Shift stopped");
 });
 
+test("the commands, run by a real sh against a busctl that answers like systemd's", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "night-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const bin = join(dir, "busctl");
+  writeFileSync(bin, `#!/bin/sh
+case "$*" in
+  *"GetNameOwner s rs.wl-gammarelay") [ -n "$OWNER" ] && echo "s \\"$OWNER\\"" || exit 1;;
+  *"GetConnectionUnixProcessID s :1.9") echo "u 700";;
+  *"set-property :1.9 / rs.wl.gammarelay Temperature q 4600") ;;
+  *"get-property :1.9 / rs.wl.gammarelay Temperature") echo "q 4600";;
+  *) echo "unexpected: $*" >&2; exit 1;;
+esac
+`);
+  chmodSync(bin, 0o755);
+  const run = (call: NightCall, owner: string): string => {
+    const [cmd, ...args] = nightCommand(call);
+    try { return execFileSync(cmd!, args, { env: { PATH: `${dir}:${process.env["PATH"]}`, OWNER: owner }, encoding: "utf8" }); } catch { return ""; }
+  };
+  const d = drive();
+  d.go(screens("eDP-1"), restore({ on: true }), ...appears(4, "eDP-1"));
+  d.go({ kind: "reply", text: run(d.seen.calls[0]!, ":1.9") });
+  assert.equal(d.state.bus, ":1.9");
+  d.go({ kind: "reply", text: run(d.seen.calls[1]!, ":1.9") });
+  assert.equal(d.read.on, true);
+  assert.equal(run({ ask: 1, bus: "", kelvin: 0 }, ""), "");
+});
+
 // ---- the order things arrive in.
 
 test("nothing is written before the bus says the relay is ours, and then only to its own name", () => {
@@ -279,7 +310,7 @@ test("answers, lines and exits of an earlier relay change nothing", () => {
   assert.equal(d.state.gen, 2);
   const before = d.state;
   d.go({ kind: "line", gen: 1, line: "Output 4: ramp_size = 256" }, { kind: "exit", gen: 1 },
-    { kind: "reply", ask, text: 's ":1.9"\nu 700', child: ourPid });
+    { kind: "reply", ask, text: ":1.9\nu 700", child: ourPid });
   assert.deepEqual(d.state, before);
 });
 
@@ -427,7 +458,7 @@ function world(seed: number) {
     const c = call!;
     const to = [child, foreign, owner, ...old].find((r) => r && !r.dead && r.bus === c.bus);
     if (c.at++ === 0) {
-      if (c.bus === "") { if (owner) c.text = `s "${owner.bus}"\nu ${owner.pid}\n`; }
+      if (c.bus === "") { if (owner) c.text = `${owner.bus}\nu ${owner.pid}\n`; }
       else if (to) { assert.ok(to.ours, "a write to a relay we didn't start"); stat.writes++; set(to, c.kelvin); }
     } else if (c.at === 2) {
       if (c.bus !== "" && to) c.text = `q ${temp(to)}\n`;
