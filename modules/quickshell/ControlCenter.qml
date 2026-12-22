@@ -517,6 +517,7 @@ PanelWindow {
                                 symbol: "wifi"
                                 offSymbol: "wifi.slash"
                                 checked: controlCenter.wifiOn
+                                target: String(checked)
                                 pending: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.wifiInvoke("power", "setEnabled", next) }
                                 holdEnabled: true
@@ -542,6 +543,7 @@ PanelWindow {
                                 readonly property var face: controlCenter.registry.face("bluetooth")
                                 readonly property var pend: controlCenter.registry.pendingFor("bluetooth")
                                 checked: face !== null && face.on === true
+                                target: String(checked)
                                 pending: pend !== null && pend.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.registry.invoke("bluetooth", "setEnabled", next) }
                                 holdEnabled: true
@@ -733,6 +735,7 @@ PanelWindow {
                         Layout.preferredHeight: 44
                         value: soundHeader.level
                         enabled: soundHeader.bound
+                        target: soundHeader.st !== null ? soundHeader.st.current ?? "" : ""
                         holdEnabled: true
                         onHeld: controlCenter.openDetail("sound", "sound")
                         onChangeEnd: function(val) {
@@ -1010,6 +1013,7 @@ PanelWindow {
                             checked: cell.view.toggle !== null && cell.view.toggle.on
                             pending: cell.view.toggle !== null && cell.view.toggle.busy
                             enabled: cell.view.ready
+                            target: JSON.stringify(cell.view.toggle)
                             onToggled: {
                                 const t = cell.view.toggle
                                 if (t === null || t.asks) controlCenter.push(cell.modelData)

@@ -174,7 +174,7 @@ Scope {
 
     onProvidersChanged: adoptAll()
     Component.onCompleted: {
-        if (supplied !== null) keepSaved(Logic.savedRead(savedNow.book, null))
+        if (supplied !== null) readSaved({})
         adoptAll()
     }
 
@@ -232,11 +232,10 @@ Scope {
         return Logic.failureOf(book, id) ?? null
     }
 
-    // ---- what verticals keep across a restart (store.ts): one file, this
-    // the only reader and writer. a provider binds to `saved(id)` ({} until
+    // ---- what verticals keep across a restart (store.ts): one file only the
+    // shell writes, read once. a provider binds to `saved(id)` ({} until
     // something is saved) and patches its own part with `save`; act on it
-    // once `savedReady`. a hand edit shows up in `saved` too. with supplied
-    // providers it stays in memory.
+    // once `savedReady`. with supplied providers it stays in memory.
     // the book, where changing it notifies nobody: a provider may save from
     // its own binding or change handler. showSaved tells them, later.
     readonly property var savedNow: ({ book: Logic.savedEmpty })
@@ -247,57 +246,83 @@ Scope {
         return savedNow.book.all[id] ?? {}
     }
     function save(id: string, patch: var): void {
-        keepSaved(Logic.savedPatch(savedNow.book, id, patch))
-    }
-    function keepSaved(next: var): void {
-        if (next.broken !== "" && next.broken !== savedNow.book.broken)
-            console.warn("controls: can't use " + savedFile.path + ", not writing over it: " + next.broken)
-        savedNow.book = next
+        savedNow.book = Logic.savedPatch(savedNow.book, id, patch)
         Qt.callLater(registry.showSaved)
-        // later, too: FileView drops what is started from inside its signals.
-        Qt.callLater(registry.stepSaved)
+        writeSaved()
     }
     function showSaved(): void {
         if (savedAll !== savedNow.book.all) savedAll = savedNow.book.all
-        if (savedNow.book.ready) savedReady = true
     }
-    function stepSaved(): void {
-        if (supplied !== null || savedSettle.running) return
+    function readSaved(disk: var): void {
+        savedNow.book = Logic.savedRead(savedNow.book, disk)
+        Qt.callLater(registry.savedDone)
+    }
+    // later: FileView drops what is started from inside its signals.
+    function savedDone(): void {
+        showSaved()
+        savedReady = true
+        writeSaved()
+    }
+    function writeSaved(): void {
+        if (supplied !== null) return
         const next = Logic.savedNext(savedNow.book)
         savedNow.book = next.book
-        if (next.read) savedFile.reload()
-        else if (next.text !== "") savedFile.setText(next.text)
+        if (next.text !== "") savedFile.setText(next.text)
     }
-    // editors save in bursts (truncate, write, rename): read once it settles.
+    // a reload builds this registry before it deletes the last one, whose
+    // flush (below) comes first only if the read waits for the event loop.
     Timer {
-        id: savedSettle
-        interval: 100
-        onTriggered: registry.stepSaved()
+        interval: 1
+        running: registry.supplied === null
+        onTriggered: savedFile.path = (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/quickshell/controls.json"
     }
     FileView {
         id: savedFile
-        path: registry.supplied !== null ? "" : (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/quickshell/controls.json"
-        blockLoading: false
         blockWrites: false
         atomicWrites: true
-        watchChanges: true
         printErrors: false
-        onFileChanged: {
-            savedSettle.restart()
-            registry.keepSaved(Logic.savedTouched(registry.savedNow.book))
+        onLoaded: {
+            const got = Logic.savedParse(text())
+            if ("error" in got) savedAside.move(got.error)
+            else registry.readSaved(got.all)
         }
-        onLoaded: registry.keepSaved(Logic.savedRead(registry.savedNow.book, text()))
-        onLoadFailed: error => registry.keepSaved(error === FileViewError.FileNotFound
-            ? Logic.savedRead(registry.savedNow.book, null)
-            : Logic.savedUnread(registry.savedNow.book, FileViewError.toString(error)))
+        onLoadFailed: error => {
+            if (error === FileViewError.FileNotFound) registry.readSaved({})
+            else savedAside.move(FileViewError.toString(error))
+        }
+        // "saved" isn't proof: FileView also says it when the final rename
+        // failed (it only logs that), so the file may still hold the last text.
         onSaved: {
-            savedSettle.restart()
-            registry.keepSaved(Logic.savedWritten(registry.savedNow.book, true))
+            registry.savedNow.book = Logic.savedWritten(registry.savedNow.book, true)
+            Qt.callLater(registry.writeSaved)
         }
         onSaveFailed: error => {
-            console.warn("controls: can't write " + path + ": " + FileViewError.toString(error))
-            registry.keepSaved(Logic.savedWritten(registry.savedNow.book, false))
+            console.warn("controls: can't write " + path + ", the next save tries again: " + FileViewError.toString(error))
+            registry.savedNow.book = Logic.savedWritten(registry.savedNow.book, false)
         }
+    }
+    // a file we can't use moves to controls.json.broken (an older one is kept,
+    // numbered) and the shell starts from nothing. until it has moved, or if
+    // it can't, saves stay in memory: nothing writes over it.
+    Process {
+        id: savedAside
+        function move(why: string): void {
+            console.warn("controls: can't use " + savedFile.path + ", moving it to .broken: " + why)
+            command = ["mv", "-T", "--backup=numbered", savedFile.path, savedFile.path + ".broken"]
+            running = true
+            Qt.callLater(registry.savedDone)
+        }
+        onExited: code => {
+            if (code === 0) registry.readSaved({})
+            else console.warn("controls: can't move " + savedFile.path + ", saves won't outlive the shell")
+        }
+    }
+    // the shell reloads or quits: finish the running write, then what's left.
+    // SIGTERM (systemctl stop) never gets here: a write still running is lost.
+    Component.onDestruction: {
+        savedFile.waitForJob()
+        savedFile.blockWrites = true
+        writeSaved()
     }
 
     // keep a vertical's reads on while `key` (a view) needs them. a plain

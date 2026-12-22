@@ -1037,7 +1037,9 @@ test("page: brightness, resolution, refresh, vrr, orientation, scale, primary, c
   assert.equal(d.title, "Samsung Electric Company Odyssey G5");
   assert.deepEqual(d.sections.map((x) => x.title), ["", "Resolution", "Refresh rate", "Arrangement", "When connected", ""]);
   const rows = rowsOf(d);
-  assert.deepEqual(rows[0]!.range, { percent: 55, min: 0, max: 100, op: "setBrightness" });
+  const { target, ...range } = rows[0]!.range!;
+  assert.deepEqual(range, { percent: 55, min: 0, max: 100, op: "setBrightness" });
+  assert.match(target, /DP-1/, "a drag is for this display only");
   assert.deepEqual(rows.filter((r) => r.key.indexOf(":res:") > 0).map((r) => [r.label, r.checked]), [["2560×1440", true], ["1920×1080", false]]);
   const orient = rows.find((r) => r.key === "DP-1:rotate")!;
   assert.deepEqual(orient.options!.map((x) => [x.label, x.symbol, x.symbolRotation]), [["0°", "display", 0], ["90°", "display", -90], ["180°", "display", 180], ["270°", "display", 90]]);

@@ -110,6 +110,7 @@ ColumnLayout {
         minimumValue: dr.backlight ? 0.03 : 0
         value: Math.max(0, dr.level)
         enabled: dr.level >= 0
+        target: dr.row ? JSON.stringify([dr.row.output, dr.backlight]) : ""
         onChangeEnd: function(v) {
             if (!dr.row) return
             if (dr.backlight) dr.invoked("display", "setBrightness", Math.max(3, Math.round(v * 100)))

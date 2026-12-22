@@ -11,6 +11,7 @@ import { commandsOf, verticalCommands } from "./commands.ts";
 import { results } from "../launcher/results.ts";
 import { allVerticals, builtOnly, choicesIn, choicesOf, detailOf, invokeIn, readOut, slotModel, slotOf, slotRangeCall, verticalIds, verticalOf } from "./registry.ts";
 import { adoptWith, begin, emptyBook, observe, pendingOf, stub, type AnyVertical, type Call, type Vertical } from "./vertical.ts";
+import { sound } from "./sound.ts";
 import { verticalIds as layoutIds } from "../controlcenter/layout.ts";
 
 type Lamp = { on: boolean; level: number };
@@ -96,7 +97,7 @@ test("slotModel: face, toggle, range and at most three actions, as plain data", 
   const m = slotModel(lamp, ready({ on: true, level: 60 }), undefined);
   assert.deepEqual([m.title, m.summary, m.symbol, m.ready], ["Desk", "60%", "sun.max.fill", true]);
   assert.deepEqual(m.toggle, { on: true, busy: false, asks: false, action: { op: "setOn", input: false } });
-  assert.deepEqual(m.range, { percent: 60, min: 20, max: 100 });
+  assert.deepEqual([m.range?.percent, m.range?.min, m.range?.max], [60, 20, 100]);
   assert.deepEqual(m.actions.map((a) => a.key), ["blink", "a", "b"]);
   assert.deepEqual(m.actions[0], { key: "blink", label: "Blink", symbol: "bolt.fill", enabled: true, busy: false, action: { op: "blink", input: null } });
   assert.equal(slotModel(lamp, ready({ on: false, level: 60 }), undefined).actions[0]!.enabled, false);
@@ -167,3 +168,10 @@ function objectSpreads(source: string): string[] {
   }
   return found;
 }
+
+test("a range's target names what it changes, not the value: a drag survives a readback, not another sink", () => {
+  const at = (current: string, volume: number) =>
+    slotModel(sound as unknown as AnyVertical, { status: "ready", generation: 1, state: { bound: true, current, sinks: [], volume, muted: false } } as never, undefined).range!.target;
+  assert.equal(at("a#1", 20), at("a#1", 60));
+  assert.notEqual(at("a#1", 20), at("b#2", 20));
+});

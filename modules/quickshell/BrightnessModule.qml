@@ -198,6 +198,7 @@ Item {
                 minimumValue: brightnessModule.external ? 0 : brightnessModule.minimumBrightnessPercent / 100
                 value: brightnessModule.shownLevel
                 enabled: brightnessModule.external ? brightnessModule.externalLevel : !brightnessModule.registry || brightnessModule.vertical !== null
+                target: brightnessModule.external ? brightnessModule.tile.output : ""
                 onChangeEnd: function (val) {
                     if (brightnessModule.external) {
                         const r = brightnessModule.registry.invoke("displays", "setBrightness", { output: brightnessModule.tile.output, percent: Math.round(val * 100) });

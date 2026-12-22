@@ -4,7 +4,7 @@
  * goes through `invoke` here, so they share one parser and one set of checks.
  */
 import type { Choice } from "../launcher/results.ts";
-import { adoptWith, type Row, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book, type Request } from "./vertical.ts";
+import { adoptWith, type RangeControl, type Row, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book, type Request } from "./vertical.ts";
 import { driverLine, holdMs, needsCredentials, prune, radioGraceMs, rescanHoldMs, wifi, wifiMessage } from "./wifi.ts";
 import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
@@ -154,6 +154,9 @@ export function stableJson(v: unknown): string {
 const sameCall = (a: { op: unknown; input: unknown } | undefined, op: string, input: unknown): boolean =>
   a !== undefined && a.op === op && stableJson(a.input) === stableJson(input);
 
+/** what a range's change acts on, whatever the value: its call at `min`, as text. */
+const rangeTarget = (r: RangeControl<any>): string => stableJson(r.change(r.min));
+
 export type DetailRow = {
   key: string;
   kind: "status" | "choice" | "button" | "range" | "toggle" | "segments";
@@ -168,7 +171,8 @@ export type DetailRow = {
   value: number;
   action: { op: string; input: unknown } | null;
   /** a range row's value and the op its changes send (busy/failure match on it). */
-  range: { percent: number; min: number; max: number; op: string } | null;
+  /** `target`: Slider.qml's. */
+  range: { percent: number; min: number; max: number; op: string; target: string } | null;
   /** a segments row's options; busy/error per option; `symbol` ("" for none) draws instead of the label. */
   options: { key: string; label: string; checked: boolean; busy: boolean; action: { op: string; input: unknown }; symbol: string; symbolRotation: number }[] | null;
   /** a toggle that asks first; null: it doesn't. */
@@ -263,7 +267,7 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
         symbol: deco.symbol,
         value: deco.value,
         action,
-        range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max, op: rangeOp } : null,
+        range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max, op: rangeOp, target: rangeTarget(r.control) } : null,
         options,
         confirm: r.kind === "toggle" && r.confirm ? { title: r.confirm.title, detail: r.confirm.detail, action: r.confirm.action } : null,
       });
@@ -328,7 +332,7 @@ export type SlotModel = {
   ready: boolean;
   /** null: no toggle (or no state yet); a tap opens the detail. */
   toggle: { on: boolean; busy: boolean; asks: boolean; action: { op: string; input: unknown } } | null;
-  range: { percent: number; min: number; max: number } | null;
+  range: { percent: number; min: number; max: number; target: string } | null;
   actions: SlotAction[];
 };
 
@@ -350,7 +354,7 @@ export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefin
     value: f.value ?? -1,
     ready: true,
     toggle: t && change ? { on: t.on, busy: pending !== undefined && pending.op === change.op, asks: t.confirm !== undefined, action: change } : null,
-    range: r ? { percent: r.percent, min: r.min, max: r.max } : null,
+    range: r ? { percent: r.percent, min: r.min, max: r.max, target: rangeTarget(r) } : null,
     actions: (v.actions ? v.actions(s) : []).slice(0, 3).map((a) => {
       const action = plainCall(a.action);
       return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: pending !== undefined && sameCall(action, pending.op, pending.input), action };

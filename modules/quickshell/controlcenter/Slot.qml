@@ -53,7 +53,7 @@ Primitives.Frame {
     // live: the kept view of a toggle in flight never sees it settle.
     readonly property bool busy: live && view.toggle !== null && view.toggle.busy
     // what the toggle does, as text: a press that started on another does
-    // nothing (HoldArea, RoundToggle and Switch `target`).
+    // nothing (HoldArea, RoundToggle and Switch `target`; Slider has one too).
     readonly property string aim: JSON.stringify(view.toggle)
     readonly property string line: fault !== "" ? fault : view.summary
     readonly property Item disclosure: body.item ? body.item.disclosure : null
@@ -361,11 +361,12 @@ Primitives.Frame {
                     Loader { sourceComponent: chevron }
                 }
                 Controls.Slider {
-                    readonly property var range: root.view.range ?? ({ percent: 0, min: 0, max: 100 })
+                    readonly property var range: root.view.range ?? ({ percent: 0, min: 0, max: 100, target: "" })
                     ink: root.ink
                     Layout.fillWidth: true
                     Layout.preferredHeight: 44
                     value: (range.percent - range.min) / Math.max(1, range.max - range.min)
+                    target: range.target
                     holdEnabled: true
                     onHeld: root.held()
                     onChangeEnd: function(val) { root.ranged(val) }

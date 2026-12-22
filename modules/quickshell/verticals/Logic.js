@@ -2988,6 +2988,9 @@ function stableJson(v) {
 const sameCall = (a, op, input) =>
   a !== undefined && a.op === op && stableJson(a.input) === stableJson(input);
 
+/** what a range's change acts on, whatever the value: its call at `min`, as text. */
+const rangeTarget = (r) => stableJson(r.change(r.min));
+
 /** `fold`: draw collapsed to `summary` (the checked row) until opened. */
 
 /** a decoration views draw beside a row: wifi bars by signal, a mode glyph. */
@@ -3063,7 +3066,7 @@ function detailOf(book, id, avail, note, seen, scope = "") {
         symbol: deco.symbol,
         value: deco.value,
         action,
-        range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max, op: rangeOp } : null,
+        range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max, op: rangeOp, target: rangeTarget(r.control) } : null,
         options,
         confirm: r.kind === "toggle" && r.confirm ? { title: r.confirm.title, detail: r.confirm.detail, action: r.confirm.action } : null,
       });
@@ -3137,7 +3140,7 @@ function slotModel(v, avail, pending) {
     value: f.value ?? -1,
     ready: true,
     toggle: t && change ? { on: t.on, busy: pending !== undefined && pending.op === change.op, asks: t.confirm !== undefined, action: change } : null,
-    range: r ? { percent: r.percent, min: r.min, max: r.max } : null,
+    range: r ? { percent: r.percent, min: r.min, max: r.max, target: rangeTarget(r) } : null,
     actions: (v.actions ? v.actions(s) : []).slice(0, 3).map((a) => {
       const action = plainCall(a.action);
       return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: pending !== undefined && sameCall(action, pending.op, pending.input), action };
@@ -3262,17 +3265,14 @@ function displaysTile(avail) {
  * own part with `registry.save(id, patch)`, so two verticals saving at once
  * can't undo each other.
  *
- * a person may edit the file too. an edit that parses is adopted, with only
- * the patches not yet on disk over it; one that doesn't is never written
- * over, and the last good values stay until it parses again.
+ * program-owned state: read once at startup, never watched, reread or merged
+ * with what's on disk; an edit made while the shell runs is overwritten.
+ * patches made before the read go over what it finds.
  *
- * pure: the qml does what `savedNext` says, one read or write at a time.
- * after every write, and every change on disk, the next step is a read: a
- * patch goes over what the file holds, not over what it held.
+ * pure: the qml writes what `savedNext` returns, one write at a time.
  */
 
-/** the first read is already running: Registry.qml's FileView starts it. */
-const savedEmpty = { ready: false, all: {}, disk: {}, mine: {}, sent: null, reading: true, stale: false, held: false, broken: "" };
+const savedEmpty = { all: {}, disk: null, sent: null, end: "\n" };
 
 function savedWith(book, change) {
   return Object.assign({}, book, change);
@@ -3282,19 +3282,9 @@ function savedObject(raw) {
   return typeof raw === "object" && raw !== null && !Array.isArray(raw);
 }
 
-function savedSame(a, b) {
-  return stableJson(a) === stableJson(b);
-}
-
-/** `under` with `over`'s keys over its own, per vertical. */
-function savedOver(under, over) {
-  const out = Object.assign({}, under);
-  for (const id of Object.keys(over)) out[id] = Object.assign({}, under[id], over[id]);
-  return out;
-}
-
-/** the file's text. an entry that isn't an object fails it all: writing the rest back would drop that entry. */
+/** the file's text, blank for none. an entry that isn't an object fails it all: writing the rest back would drop that entry. */
 function savedParse(text) {
+  if (text.trim() === "") return { all: {} };
   let raw;
   try {
     raw = JSON.parse(text);
@@ -3307,59 +3297,23 @@ function savedParse(text) {
 }
 
 function savedPatch(book, id, patch) {
-  const one = { [id]: patch };
-  const all = savedOver(book.all, one);
-  // the same again after a failed write still asks for another try.
-  if (!book.held && book.all[id] !== undefined && savedSame(all, book.all)) return book;
-  return savedWith(book, { all, mine: savedOver(book.mine, one), held: false });
+  return savedWith(book, { all: Object.assign({}, book.all, { [id]: Object.assign({}, book.all[id], patch) }) });
 }
 
-/** the file changed on disk, maybe by our own write. */
-function savedTouched(book) {
-  return savedWith(book, { stale: true, held: false });
+/** the file holds `disk` and is ours to write from here on. */
+function savedRead(book, disk) {
+  let next = savedWith(book, { all: disk, disk });
+  for (const id of Object.keys(book.all)) next = savedPatch(next, id, book.all[id]);
+  return next;
 }
 
-/** a read ended; null: no such file. */
-function savedRead(book, text) {
-  // nothing in it to lose: values stay, and the next patch writes them all.
-  if (text === null || text.trim() === "")
-    return savedWith(book, { ready: true, disk: {}, reading: false, broken: "" });
-  const got = savedParse(text);
-  if ("error" in got) return savedUnread(book, got.error);
-  const kept = book.ready && book.broken === "" && savedSame(got.all, book.disk);
-  return savedWith(book, {
-    ready: true,
-    all: kept ? book.all : savedOver(got.all, book.mine),
-    disk: got.all,
-    reading: false,
-    broken: "",
-  });
-}
-
-/** the file is there but can't be used: patches stay in memory. */
-function savedUnread(book, reason) {
-  return savedWith(book, { ready: true, reading: false, broken: reason });
-}
-
-/** a write ended. a failed one keeps its patches for the next. */
+/** a write ended. a failed one leaves `all` ahead of `disk`, for the next save to retry. */
 function savedWritten(book, ok) {
-  const sent = book.sent ?? { mine: {}, all: book.disk };
-  return ok
-    ? savedWith(book, { disk: sent.all, sent: null, stale: true })
-    : savedWith(book, { mine: savedOver(sent.mine, book.mine), sent: null, stale: true, held: true });
+  return savedWith(book, ok ? { disk: book.sent, sent: null } : { sent: null, end: book.end === "" ? "\n" : "" });
 }
 
-/** what to do now: read the file, write `text`, or (false, "") nothing. */
+/** the text to write now, "" for nothing: unread, writing already, or no change. */
 function savedNext(book) {
-  const nothing = { read: false, text: "" };
-  if (book.reading || book.sent !== null || book.held) return Object.assign({ book }, nothing);
-  if (book.stale) return { book: savedWith(book, { reading: true, stale: false }), read: true, text: "" };
-  if (!book.ready || book.broken !== "" || Object.keys(book.mine).length === 0) return Object.assign({ book }, nothing);
-  // patched back to what's there already.
-  if (savedSame(book.all, book.disk)) return Object.assign({ book: savedWith(book, { mine: {} }) }, nothing);
-  return {
-    book: savedWith(book, { mine: {}, sent: { mine: book.mine, all: book.all } }),
-    read: false,
-    text: JSON.stringify(book.all, null, 2) + "\n",
-  };
+  if (book.disk === null || book.sent !== null || stableJson(book.all) === stableJson(book.disk)) return { book, text: "" };
+  return { book: savedWith(book, { sent: book.all }), text: JSON.stringify(book.all, null, 2) + book.end };
 }

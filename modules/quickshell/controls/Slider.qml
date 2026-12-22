@@ -13,6 +13,8 @@
 // @prop step - value increment for snapping while dragging
 // @prop showTicks, tickValues - ticks; with ticks, a release near one snaps to it
 // @signal changeEnd(value) - emitted when interaction completes
+// @prop target - what a change acts on, as text: if it changes during a press,
+//   the release emits nothing and the knob returns to `value`. optional.
 // a press commits only as a tap or a horizontal drag: it locks to an axis
 // after `axisSlop` px; horizontal then holds the gesture against the control
 // center's Flickable, vertical (or a cancel, when the Flickable takes it)
@@ -72,6 +74,8 @@ Item {
     property real pressX: 0
     property real pressY: 0
     property string axis: "none"
+    property string target: ""
+    property string pressTarget: ""
     // under Flickable's drag threshold, so a horizontal drag locks first.
     readonly property int axisSlop: 6
 
@@ -145,6 +149,7 @@ Item {
         pressed = true
         pressX = x
         pressY = y === undefined ? 0 : y
+        pressTarget = target
         axis = "none"
         velocity = 0
         lastMoveX = x
@@ -181,7 +186,7 @@ Item {
 
     function finishPress(canceled) {
         if (!pressed) return
-        if (!Logic.sliderCommits(axis, canceled)) {
+        if (!Logic.sliderCommits(axis, canceled || target !== pressTarget)) {
             // no snap, no changeEnd: the knob springs back to `value`.
             pressed = false
             axis = "none"
