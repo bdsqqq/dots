@@ -1,7 +1,7 @@
 // Button.qml
 // Fluid Functionalism button port.
 // why: upstream button makes state changes legible with fast color transitions,
-//      a pressed scale, variant-specific backgrounds, and size contracts.
+//      a press spring, variant-specific backgrounds, and size contracts.
 //
 // @prop variant - "primary" | "secondary" | "tertiary" | "ghost"
 // @prop size - "sm" | "md" | "lg" | "icon-sm" | "icon" | "icon-lg"
@@ -16,7 +16,7 @@ import QtQuick.Shapes
 import "../design" as Design
 import "../primitives" as Primitives
 
-Primitives.Surface {
+Item {
     id: root
 
     property string variant: "primary"
@@ -32,17 +32,9 @@ Primitives.Surface {
     signal clicked
 
     enabled: !loading
-    substrateLevel: 1
-    surfaceOffset: 2
-    shadowLevel: 1
-    radiusToken: "md"
-    showShadow: false
-    showBorder: variant === "tertiary" || variant === "outline"
-    clipContent: true
 
     implicitWidth: iconOnly ? buttonHeight : Math.max(content.implicitWidth + horizontalPadding * 2, 64)
     implicitHeight: buttonHeight
-    scale: pressed ? 0.98 : 1
 
     readonly property int buttonHeight: {
         switch (size) {
@@ -71,17 +63,9 @@ Primitives.Surface {
         }
     }
 
-    surfaceColor: {
-        if (!enabled) return backgroundForVariant(variant, false, false, false)
-        return backgroundForVariant(variant, hovered, pressed, active)
-    }
-
     opacity: enabled ? 1 : 0.5
 
-    transformOrigin: Item.Center
-    Behavior on scale {
-        NumberAnimation { duration: Design.Theme.t.durationFast; easing.type: Easing.OutQuad }
-    }
+    Primitives.Press { id: press; pressed: root.pressed; w: root.width; h: root.height }
 
     function backgroundForVariant(name, isHovered, isPressed, isActive) {
         if (isActive) {
@@ -127,52 +111,67 @@ Primitives.Surface {
         }
     }
 
-    RowLayout {
-        id: content
-        anchors.centerIn: parent
-        spacing: size === "sm" ? 4 : 6
-        visible: !root.loading
+    // only the paint swells: the input area stays the button's own bounds.
+    Primitives.Surface {
+        anchors.fill: parent
+        scale: press.scaling
+        substrateLevel: 1
+        surfaceOffset: 2
+        shadowLevel: 1
+        radiusToken: "md"
+        showShadow: false
+        showBorder: root.variant === "tertiary" || root.variant === "outline"
+        clipContent: true
+        surfaceColor: root.enabled ? root.backgroundForVariant(root.variant, root.hovered, root.pressed, root.active)
+            : root.backgroundForVariant(root.variant, false, false, false)
 
-        Primitives.T {
-            text: root.text
-            tone: "fg"
-            font.pixelSize: root.labelSize
-            color: root.textColorForVariant(root.variant)
-            visible: !root.iconOnly && root.text.length > 0
-            Layout.alignment: Qt.AlignVCenter
+        RowLayout {
+            id: content
+            anchors.centerIn: parent
+            spacing: root.size === "sm" ? 4 : 6
+            visible: !root.loading
 
-            Behavior on color {
-                ColorAnimation { duration: Design.Theme.t.durationFast }
+            Primitives.T {
+                text: root.text
+                tone: "fg"
+                font.pixelSize: root.labelSize
+                color: root.textColorForVariant(root.variant)
+                visible: !root.iconOnly && root.text.length > 0
+                Layout.alignment: Qt.AlignVCenter
+
+                Behavior on color {
+                    ColorAnimation { duration: Design.Theme.t.durationFast }
+                }
             }
         }
-    }
 
-    Shape {
-        id: spinner
-        anchors.centerIn: parent
-        width: 24
-        height: 24
-        visible: root.loading
+        Shape {
+            id: spinner
+            anchors.centerIn: parent
+            width: 24
+            height: 24
+            visible: root.loading
 
-        ShapePath {
-            strokeColor: root.textColorForVariant(root.variant)
-            strokeWidth: 1.125
-            fillColor: "transparent"
-            capStyle: ShapePath.RoundCap
-            startX: 12
-            startY: 12
-            PathCubic { x: 19; y: 12; control1X: 14; control1Y: 8.5; control2X: 19; control2Y: 8.5 }
-            PathCubic { x: 12; y: 12; control1X: 19; control1Y: 15.5; control2X: 14; control2Y: 15.5 }
-            PathCubic { x: 5; y: 12; control1X: 10; control1Y: 8.5; control2X: 5; control2Y: 8.5 }
-            PathCubic { x: 12; y: 12; control1X: 5; control1Y: 15.5; control2X: 10; control2Y: 15.5 }
-        }
+            ShapePath {
+                strokeColor: root.textColorForVariant(root.variant)
+                strokeWidth: 1.125
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                startX: 12
+                startY: 12
+                PathCubic { x: 19; y: 12; control1X: 14; control1Y: 8.5; control2X: 19; control2Y: 8.5 }
+                PathCubic { x: 12; y: 12; control1X: 19; control1Y: 15.5; control2X: 14; control2Y: 15.5 }
+                PathCubic { x: 5; y: 12; control1X: 10; control1Y: 8.5; control2X: 5; control2Y: 8.5 }
+                PathCubic { x: 12; y: 12; control1X: 5; control1Y: 15.5; control2X: 10; control2Y: 15.5 }
+            }
 
-        RotationAnimator on rotation {
-            running: root.loading
-            from: 0
-            to: 360
-            duration: 1200
-            loops: Animation.Infinite
+            RotationAnimator on rotation {
+                running: root.loading
+                from: 0
+                to: 360
+                duration: 1200
+                loops: Animation.Infinite
+            }
         }
     }
 

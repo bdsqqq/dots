@@ -13,13 +13,13 @@ const SECRET_EXCEPTIONS = new Set([
  * normalizes the path shorthands our local tools already accept.
  *
  * this keeps the path contract in one place so file-aware tools do not drift on
- * `@` prefix stripping or `~` expansion.
+ * `~` expansion. a leading `@` is part of the name, as in pi's native file tools;
+ * stripping it would make tool policy check a different path than the tool opens.
  */
 export function expandPath(filePath: string): string {
-  const stripped = filePath.startsWith("@") ? filePath.slice(1) : filePath;
-  if (stripped === "~") return os.homedir();
-  if (stripped.startsWith("~/")) return os.homedir() + stripped.slice(1);
-  return stripped;
+  if (filePath === "~") return os.homedir();
+  if (filePath.startsWith("~/")) return os.homedir() + filePath.slice(1);
+  return filePath;
 }
 
 export function resolveToAbsolute(filePath: string, cwd: string): string {
@@ -173,8 +173,8 @@ if (import.meta.vitest) {
   });
 
   describe("expandPath", () => {
-    it("strips @ prefix", () => {
-      expect(expandPath("@/foo/bar")).toBe("/foo/bar");
+    it("keeps a leading @ as part of the name", () => {
+      expect(expandPath("@types/global.d.ts")).toBe("@types/global.d.ts");
     });
 
     it("expands ~ to homedir", () => {

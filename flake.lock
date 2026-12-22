@@ -704,11 +704,11 @@
     "private-assets": {
       "flake": false,
       "locked": {
-        "lastModified": 1797875383,
-        "narHash": "sha256-rlCO6ufNLS6vSliZExSImr1AFh52lP08OrsIHZgoROc=",
+        "lastModified": 1797970135,
+        "narHash": "sha256-cAhbLvVsoxQ7ysAwj07QKQs4PQkNvipuj7+2dDE1+P8=",
         "owner": "bdsqqq",
         "repo": "private-assets",
-        "rev": "bf15654a1b0e85300edd5e87df8cab09ae30a3da",
+        "rev": "d3c9885a984a8efb1e60249a7e93d2b53ef23d75",
         "type": "github"
       },
       "original": {

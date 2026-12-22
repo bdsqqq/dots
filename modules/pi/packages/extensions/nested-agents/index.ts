@@ -452,11 +452,10 @@ if (import.meta.vitest) {
       },
     );
 
-    it("handles relative, home-prefixed and @-prefixed targets", () => {
+    it("handles relative and home-prefixed targets", () => {
       const { root, file } = fixture();
       for (const target of [
         path.relative(root, file),
-        `@${file}`,
         `~/${path.relative(homedir(), file)}`,
       ])
         expect(
