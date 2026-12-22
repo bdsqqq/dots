@@ -37,8 +37,11 @@ Scope {
             if (next.timer > 0) { wait.interval = next.timer; wait.restart() }
             else if (next.timer === 0) wait.stop()
             if (next.save !== null) registry.save("night", next.save)
+            if (next.run && !relay.running) relay.gen = machine.gen
             if (relay.running !== next.run) relay.running = next.run
-            if (next.apply > 0) setter.set(next.apply)
+            // only ever our own child: `signal` goes to the pid this Process started.
+            if (next.kill && relay.running) relay.signal(9)
+            if (next.call !== null) call.make(next.call)
         }
         stepping = false
     }
@@ -70,42 +73,45 @@ Scope {
     // both streams in one, so what it says stays in order.
     Process {
         id: relay
+        property int gen: 0
         command: ["sh", "-c", "exec setpriv --pdeathsig TERM wl-gammarelay-rs watch 'T{t}' 2>&1"]
-        stdout: SplitParser { onRead: line => provider.step({ kind: "line", line: line }) }
-        onExited: provider.step({ kind: "exit" })
+        stdout: SplitParser { onRead: line => provider.step({ kind: "line", gen: relay.gen, line: line }) }
+        // not `exited`: one that couldn't be started never exits.
+        onRunningChanged: if (!running) provider.step({ kind: "exit", gen: relay.gen })
     }
 
-    // set, then read: the relay signals a new temperature even when no display took it.
+    // one bus call at a time; a newer one replaces the one waiting, and one the
+    // machine no longer waits for is never made.
     Process {
-        id: setter
-        property int kelvin: 0
-        property int queued: 0
-        property bool heard: false
-        function set(k: int): void {
-            queued = k
-            if (!running) next()
+        id: call
+        property int ask: 0
+        property var next: null
+        property string said: ""
+        function make(what: var): void {
+            next = what
+            if (!running) launch()
         }
-        function next(): void {
-            kelvin = queued
-            queued = 0
-            heard = false
+        function launch(): void {
+            const what = next
+            next = null
+            if (what === null || what.ask !== provider.machine.ask) return
+            ask = what.ask
+            said = ""
+            command = what.bus === ""
+                ? ["sh", "-c", "own=$(busctl --user --timeout=2 call org.freedesktop.DBus / org.freedesktop.DBus GetNameOwner s rs.wl-gammarelay) && "
+                    + "id=${own#*\"} && echo \"$own\" && "
+                    + "busctl --user --timeout=2 call org.freedesktop.DBus / org.freedesktop.DBus GetConnectionUnixProcessID s \"${id%\\\"}\""]
+                // set, then read: the relay signals a new temperature even when no display took it.
+                : ["sh", "-c", "busctl --user --timeout=2 set-property \"$1\" / rs.wl.gammarelay Temperature q \"$2\" && "
+                    + "busctl --user --timeout=2 get-property \"$1\" / rs.wl.gammarelay Temperature", "sh", what.bus, String(what.kelvin)]
             running = true
         }
-        // the output's end and the process's come in either order.
-        function done(): void {
-            if (running || !heard) return
-            heard = false
-            const got = /^q (\d+)\s*$/.exec(reply.text)
-            if (queued > 0) next()
-            else provider.step({ kind: "read", kelvin: got ? Number(got[1]) : 0 })
+        stdout: StdioCollector { id: reply }
+        onExited: said = reply.text
+        onRunningChanged: {
+            if (running) return
+            provider.step({ kind: "reply", ask: ask, text: said, child: relay.processId || 0 })
+            if (!running) launch()
         }
-        command: ["sh", "-c",
-            "busctl --user --timeout=2 set-property rs.wl-gammarelay / rs.wl.gammarelay Temperature q \"$1\" && "
-            + "busctl --user --timeout=2 get-property rs.wl-gammarelay / rs.wl.gammarelay Temperature", "sh", String(kelvin)]
-        stdout: StdioCollector {
-            id: reply
-            onStreamFinished: { setter.heard = true; setter.done() }
-        }
-        onRunningChanged: done()
     }
 }

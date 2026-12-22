@@ -89,6 +89,18 @@ def tinted() -> int:
     return sum(1 for r, g, b in ramps() if r > g + 2000 and g > b + 2000)
 
 
+def lit() -> list[str]:
+    outputs = json.loads(sh("as-user niri msg --json outputs"))
+    return [name for name, o in outputs.items() if o["current_mode"] is not None]
+
+
+BUS = "rs.wl-gammarelay / rs.wl.gammarelay Temperature"
+
+
+def relay_says() -> int:
+    return int(sh(f"as-user busctl --user get-property {BUS}").split()[1])
+
+
 def relays() -> list[int]:
     return [int(x) for x in machine.execute("pgrep -x wl-gammarelay-r")[1].split()]
 
@@ -199,10 +211,14 @@ def _():
 
 @scenario("the only display going off and on again stays tinted")
 def _():
-    machine.execute(f"as-user niri msg output {B} off")
+    assert len(ramps()) == 1, ramps()
+    sh(f"as-user niri msg output {B} off")
+    # nothing lit, by the kernel and by niri.
+    until(lambda: ramps() == [] and lit() == [], 10, "no display lit")
     time.sleep(2)
-    machine.execute(f"as-user niri msg output {B} on")
-    until(lambda: tinted() >= 1, 10, "tinted again")
+    assert ramps() == [] and lit() == [], (ramps(), lit())
+    sh(f"as-user niri msg output {B} on")
+    until(lambda: lit() == [B] and tinted() == 1, 10, "tinted again")
     time.sleep(5)
     assert state()["on"] and tinted() >= 1, (state(), ramps())
     return f"{ramps()}"
@@ -265,15 +281,46 @@ def _():
     return note
 
 
+@scenario("another program writing to our relay is put right")
+def _():
+    set_to("setEnabled", True)
+    want = ramps()
+    for k in (6500, 3000):
+        sh(f"as-user busctl --user set-property {BUS} q {k}")
+        until(lambda: relay_says() == state()["kelvin"] and ramps() == want, 5, f"back from {k} K")
+    assert state()["on"], state()
+    set_to("setEnabled", False)
+
+
+@scenario("a relay that hangs is killed: off is off")
+def _():
+    set_to("setEnabled", True)
+    sh(f"kill -STOP {relays()[0]}")
+    t0 = time.time()
+    set_to("setEnabled", False)
+    took = time.time() - t0
+    all_off()
+    set_to("setEnabled", True)
+    assert len(relays()) == 1 and tinted() == 1, (relays(), ramps())
+    set_to("setEnabled", False)
+    all_off()
+    return f"after {took:.1f}s"
+
+
 @scenario("someone else's relay: a failure, and theirs is left alone")
 def _():
     machine.execute("as-user systemd-run --user --unit=other wl-gammarelay-rs run")
     until(relays, 5, "the other relay")
     other = relays()
+    until(lambda: relay_says() == 6500, 5, "the other relay on the bus")
+    sh(f"as-user busctl --user set-property {BUS} q 3000")
+    until(lambda: tinted() == 1, 5, "the other relay's tint")
+    theirs = ramps()
     s = settled(invoke("setEnabled", True))
     assert s["phase"] == "failed" and s["reason"] == "driver", s
     assert state()["on"] is False, state()
-    assert relays() == other, (relays(), other)
+    until(lambda: relays() == other, 5, "only theirs left")
+    assert relay_says() == 3000 and ramps() == theirs, (relay_says(), ramps(), theirs)
     sh("as-user systemctl --user stop other")
     return state()["note"]
 
