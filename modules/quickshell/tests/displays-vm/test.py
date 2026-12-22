@@ -525,7 +525,7 @@ def s16():
         sh(f"as-user niri msg action focus-monitor {B}")
         # the shell's readback lags niri's: setPrimary on an output it hasn't read is "stale".
         until(lambda: [o["name"] for o in read_displays()["state"]["outputs"] if o["enabled"]] == [B, E1], 10, "shell sees both on")
-        r = until(lambda: (lambda x: "accepted" in x and x)(invoke("setPrimary", {"output": E1})), 10, "setPrimary accepted")
+        until(lambda: (lambda x: "accepted" in x and x)(invoke("setPrimary", {"output": E1})), 10, "setPrimary accepted")
         until(lambda: read_displays()["state"].get("primary") == E1, 10, "published primary")
         until(lambda: (logical(E1) or {}).get("x") == 0 and logical(E1)["y"] == 0, 10, f"{E1} at 0,0")
         a = logical(B)
