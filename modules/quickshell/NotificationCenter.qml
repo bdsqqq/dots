@@ -31,7 +31,8 @@
 //   the finger down since `since` ms). may come before the shell opens it:
 //   nothing is drawn until the first capture (GlassBackdrop `revealed`), then
 //   the column catches up with the finger. input and focus wait for the end
-// @fn pullEnd(open) - it let go; to close, the shell also drops isOpen
+// @fn pullEnd(open, velocity) - it let go, at `velocity` (positions/s) if it
+//   opens; to close, the shell drops isOpen first
 // @prop position - read-only: the column's, 0 out past the bezel, 1 home
 // @fn forceUnmap() - unmap a closing center now (the shell's settle watchdog)
 
@@ -83,19 +84,27 @@ PanelWindow {
     property bool mapped: false
     // the edge strip's finger, or null.
     property var pull: null
-    readonly property bool usable: isOpen && pull === null
+    // the velocity (positions/s) of a pull let go before the reveal, for then.
+    property real flung: 0
+    // takes input and focus: not under a finger, nor while nothing is drawn.
+    readonly property bool usable: isOpen && pull === null && snapshot.revealed
     readonly property alias position: motion.position
     function pullTo(at: real, since: real): void {
         pull = { at: at, since: since }
         if (isOpen) materialize()
     }
-    function pullEnd(open: bool): void {
+    function pullEnd(open: bool, velocity: real): void {
         if (pull === null) return
         pull = null
-        if (open && motion.held) motion.to(1, Design.Theme.t.fluidRelease)
+        if (!open) return
+        if (motion.held) motion.to(1, Design.Theme.t.fluidRelease)
+        else flung = Math.max(0, velocity)
     }
     onIsOpenChanged: {
-        if (!isOpen) pull = null
+        if (!isOpen) {
+            pull = null
+            flung = 0
+        }
         if (isOpen) {
             // reopened mid-exit it turns around as it was, scroll and all.
             if (!mapped) {
@@ -126,6 +135,12 @@ PanelWindow {
             motion.drag(pull.at)
             return
         }
+        if (flung > 0) {
+            motion.velocity = flung
+            flung = 0
+            motion.to(1, Design.Theme.t.fluidRelease)
+            return
+        }
         motion.to(1)
     }
     Connections {
@@ -134,7 +149,7 @@ PanelWindow {
         // here: a reopening mid-exit turns around, capture or not.
         function onRevealedChanged(): void {
             center.materialize()
-            if (center.usable && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
+            if (center.isOpen && center.pull === null && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
         }
     }
     // 0 out past the bezel, 1 home: open, close and the swipe all move this.

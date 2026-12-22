@@ -364,16 +364,23 @@ export function reconnectDelay(prev: number): number {
 export type NiriWorkspace = { id: number; output?: string | null; is_active?: boolean; is_focused?: boolean; active_window_id?: number | null };
 export type NiriLayout = { tile_size?: [number, number] };
 export type NiriWindow = { id: number; workspace_id?: number | null; is_focused?: boolean; layout?: NiriLayout | null | undefined };
-export type NiriModel = { workspaces: Record<string, NiriWorkspace>; windows: Record<string, NiriWindow> };
+/** `hasWorkspaces`, `hasWindows`: the full list came; niri replays both on connect, one after the other. */
+export type NiriModel = { workspaces: Record<string, NiriWorkspace>; windows: Record<string, NiriWindow>; hasWorkspaces: boolean; hasWindows: boolean };
 
 export function emptyNiriModel(): NiriModel {
-  return { workspaces: {}, windows: {} };
+  return { workspaces: {}, windows: {}, hasWorkspaces: false, hasWindows: false };
+}
+
+/** whether the replay is in, so an output without a fullscreen tile really has none. */
+export function niriReplayed(m: NiriModel): boolean {
+  return m.hasWorkspaces && m.hasWindows;
 }
 
 /** applies one event-stream message; true if it can change what covers an output. */
 export function applyNiriEvent(m: NiriModel, ev: Record<string, any>): boolean {
   if (ev["WorkspacesChanged"]) {
     m.workspaces = {};
+    m.hasWorkspaces = true;
     for (const ws of ev["WorkspacesChanged"].workspaces as NiriWorkspace[]) m.workspaces[ws.id] = ws;
   } else if (ev["WorkspaceActivated"]) {
     const { id, focused } = ev["WorkspaceActivated"];
@@ -393,6 +400,7 @@ export function applyNiriEvent(m: NiriModel, ev: Record<string, any>): boolean {
     ws.active_window_id = active_window_id;
   } else if (ev["WindowsChanged"]) {
     m.windows = {};
+    m.hasWindows = true;
     for (const w of ev["WindowsChanged"].windows as NiriWindow[]) m.windows[w.id] = w;
   } else if (ev["WindowOpenedOrChanged"]) {
     const w = ev["WindowOpenedOrChanged"].window as NiriWindow;

@@ -45,8 +45,6 @@ ShellRoot {
 
     function request(which: string, open: bool): void {
         const next = Logic.requestOwner(surfaces, which, open, occupancy())
-        // whoever takes the center from a finger on its strip ends that pull.
-        if (next.wanted !== "center") takePulls()
         if (next.wanted !== "none") {
             // an owner takes the screen: cancel the osd, never replay it.
             volumeOsdDebounce.stop()
@@ -55,6 +53,8 @@ ShellRoot {
         }
         if (next.settling && !surfaces.settling) settleStarted = Date.now()
         surfaces = next
+        // whoever takes the center from a finger on its strip ends that pull.
+        if (next.wanted !== "center") takePulls()
         if (next.settling) settleTimer.restart()
         else settleTimer.stop()
         // a detail request not yet shown is cancelled with the panel it
@@ -247,17 +247,15 @@ ShellRoot {
 
     // the notification center (NotificationCenter.qml): the history every
     // screen's popups record into, and `qs ipc call notifications
-    // toggleCenter` (lisgd's right-edge swipe, ../niri/home.nix).
+    // toggleCenter`, the manual toggle.
     NotificationHistory {
         id: notificationHistory
     }
     IpcHandler {
         target: "notifications"
 
-        // deduped too: a lisgd started before `edge fallback` existed still
-        // calls this until the next activation.
         function toggleCenter(): void {
-            root.edgeFallback("right")
+            root.toggle("center")
         }
 
         function open(): void {
@@ -288,10 +286,9 @@ ShellRoot {
     }
 
     // the right edge: a strip per output that follows the finger
-    // (EdgeStrips.qml), and lisgd's toggle on release wherever no strip
-    // caught it: over a fullscreen window, or a first sample past 8px.
-    property real edgeEndedAt: -Infinity
-    property bool edgeOwed: false
+    // (EdgeStrips.qml), and lisgd's open on release wherever no strip caught
+    // it: over a fullscreen window, or a first sample past 8px. both only open.
+    property real edgeClosedAt: -Infinity
     function takePulls(): void {
         const list = edgeHosts.instances
         for (let i = 0; i < list.length; i++) if (list[i]) list[i].take()
@@ -306,11 +303,9 @@ ShellRoot {
             console.warn("edge: no such zone", zone)
             return
         }
-        const duplicate = Logic.edgeDuplicate(edgeFollowing(), edgeEndedAt, edgeOwed, Date.now())
-        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: duplicate ? "duplicate" : surfaces.wanted === "center" ? "closed" : "open" }))
-        // one per pull: the next is another finger's.
-        edgeEndedAt = -Infinity
-        if (!duplicate) toggle("center")
+        const ignored = Logic.edgeIgnores(edgeFollowing(), edgeClosedAt, Date.now())
+        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: ignored ? "ignored" : surfaces.wanted === "center" ? "already" : "open" }))
+        if (!ignored) request("center", true)
     }
     Variants {
         id: edgeHosts
@@ -319,13 +314,11 @@ ShellRoot {
         EdgeStrips {
             required property var modelData
             screen: modelData
-            shown: root.popupOn(modelData) && !root.niriState.fullscreenOn(modelData)
+            shown: root.popupOn(modelData) && root.niriState.ready && !root.niriState.fullscreenOn(modelData)
             center: root.centerOn(modelData)
+            opened: root.surfaces.wanted === "center"
             onRequested: (open) => root.request("center", open)
-            onEnded: (owed) => {
-                root.edgeEndedAt = Date.now()
-                root.edgeOwed = owed
-            }
+            onMissed: root.edgeClosedAt = Date.now()
         }
     }
     IpcHandler {

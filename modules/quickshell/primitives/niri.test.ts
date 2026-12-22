@@ -15,6 +15,7 @@ import {
   glassNamespaces,
   glassVerdict,
   hidesFromCapture,
+  niriReplayed,
   parseKdl,
   portableRegex,
   reconnectDelay,
@@ -200,4 +201,24 @@ test("focusedOutput follows niri's focused workspace (details S12)", () => {
   // activating without focus (another output's switch) keeps focus where it is.
   applyNiriEvent(m, { WorkspaceActivated: { id: 3, focused: false } });
   assert.equal(focusedOutput(m), "DP-1");
+});
+
+test("nothing is known to be fullscreen or not until workspaces and windows both came", () => {
+  const game = { id: 7, workspace_id: 1, layout: { tile_size: [1280, 800] } };
+  const m = emptyNiriModel();
+  assert.equal(niriReplayed(m), false);
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [{ id: 1, output: "eDP-1", is_active: true, active_window_id: 7 }] } });
+  assert.equal(coversOutput(activeTiles(m)["eDP-1"], 1280, 800), false, "the wrong answer the gate is for");
+  assert.equal(niriReplayed(m), false);
+  // one window's event is not the list.
+  applyNiriEvent(m, { WindowOpenedOrChanged: { window: { id: 9, workspace_id: 1 } } });
+  assert.equal(niriReplayed(m), false);
+  applyNiriEvent(m, { WindowsChanged: { windows: [game] } });
+  assert.equal(niriReplayed(m), true);
+  assert.equal(coversOutput(activeTiles(m)["eDP-1"], 1280, 800), true);
+  const empty = emptyNiriModel();
+  applyNiriEvent(empty, { WindowsChanged: { windows: [] } });
+  assert.equal(niriReplayed(empty), false, "either order");
+  applyNiriEvent(empty, { WorkspacesChanged: { workspaces: [] } });
+  assert.equal(niriReplayed(empty), true, "a session with no windows");
 });

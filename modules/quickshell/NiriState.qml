@@ -12,6 +12,8 @@ import Quickshell.Io
 // fullscreenOn(screen) - binds per output; reevaluates on niri events and on
 //   the screen's size. keeps its last answer while the event stream is down
 //   (it reconnects with backoff)
+// @prop ready - read-only: connected and the replay is in. before, a false
+//   from fullscreenOn only means nothing is known
 
 QtObject {
     id: root
@@ -23,6 +25,7 @@ QtObject {
     property var tiles: ({})
     // the output of niri's focused workspace ("" until the stream says).
     property string focusedOutput: ""
+    property bool ready: false
 
     function fullscreenOn(screen): bool {
         if (!screen) return false
@@ -38,6 +41,7 @@ QtObject {
         // retry with backoff (no timer while connected). the stream replays
         // workspaces and windows on connect, so the model starts over.
         onConnectedChanged: {
+            root.ready = false
             if (!connected) {
                 root.retry()
                 return
@@ -64,6 +68,7 @@ QtObject {
                 if (focus !== root.focusedOutput) root.focusedOutput = focus
                 const next = Logic.activeTiles(root._model)
                 if (JSON.stringify(next) !== JSON.stringify(root.tiles)) root.tiles = next
+                root.ready = Logic.niriReplayed(root._model)
             }
         }
     }

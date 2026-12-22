@@ -125,8 +125,9 @@ let
     # 1-finger top-right edge swipe down for control center
     # 1-finger top edge swipe down for bar toggle
     # 1-finger right edge swipe toward the centre for the notification center:
-    # the shell's edge strip follows that finger itself, and drops this toggle
-    # when it did (quickshell EdgeStrips.qml)
+    # only opens it. the shell's edge strip follows that finger itself; this is
+    # for where no strip is (quickshell EdgeStrips.qml). `||`: a shell from
+    # before the `edge` target
     exec ${pkgs.lisgd}/bin/lisgd -d "$TOUCH_DEV" "''${GEOM[@]}" \
       -t 50 \
       -m 1500 \
@@ -135,7 +136,9 @@ let
       }/bin/qs ipc call control-center toggleControlCenter' \
       -g '1,RL,R,*,R,${
         inputs.quickshell.packages.${hostSystem}.default
-      }/bin/qs ipc call edge fallback right' \
+      }/bin/qs ipc call edge fallback right || ${
+        inputs.quickshell.packages.${hostSystem}.default
+      }/bin/qs ipc call notifications open' \
       -g '1,UD,T,*,R,${
         inputs.quickshell.packages.${hostSystem}.default
       }/bin/qs ipc call bar toggle' \

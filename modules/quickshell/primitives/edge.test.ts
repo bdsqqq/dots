@@ -1,5 +1,5 @@
 /**
- * the right strip's axis lock, release and dedupe (edge.ts), and that
+ * the right strip's axis lock, release and which of lisgd's opens it ignores (edge.ts), and that
  * FrameLogic.js carries them to qml.
  */
 import assert from "node:assert/strict";
@@ -7,15 +7,14 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
 import type { EdgePull } from "./edge.ts";
-import { edgeAxis, edgeCancel, edgeDown, edgeDuplicate, edgeMove, edgeOpens, edgeOwes, edgeUp, edgeVelocity, edgeVertical } from "./edge.ts";
-import { noSwipe } from "./fluid.ts";
+import { edgeAxis, edgeCancel, edgeDown, edgeIgnores, edgeMove, edgeOpens, edgeUp, edgeVelocity, edgeVertical, noPull } from "./edge.ts";
 
 const travel = 352;
 type Step = readonly [x: number, y: number, t: number];
 /** a finger through `steps`, the surface resting at `position`. */
 function pull(steps: readonly Step[], position = 0): EdgePull {
   const [x, y, t] = steps[0]!;
-  let p = edgeDown(noSwipe, x, y, t);
+  let p = edgeDown(noPull, x, y, t);
   for (const [mx, my, mt] of steps.slice(1)) p = edgeMove(p, mx, my, mt, position, travel);
   return p;
 }
@@ -87,32 +86,30 @@ test("a move lisgd calls vertical switches workspace and never opens", () => {
   assert.equal(edgeOpens(p, 100), false);
 });
 
-test("lisgd's toggle is dropped during a pull and 300ms past it, and only then", () => {
-  assert.equal(edgeDuplicate(true, -Infinity, false, 5000), true);
-  assert.equal(edgeDuplicate(false, 1000, false, 1000), true);
-  assert.equal(edgeDuplicate(false, 1000, false, 1299), true);
-  assert.equal(edgeDuplicate(false, 1000, false, 1300), false);
-  assert.equal(edgeDuplicate(false, 1000, false, 900), false, "the clock was set back");
-  assert.equal(edgeDuplicate(false, -Infinity, true, 5000), false, "no pull yet, or its toggle came");
-});
-
-test("a toggle lisgd is sure to send is still dropped when a stalled shell reads it late", () => {
-  assert.equal(edgeOwes(pull(line(-200, 0, 400)), 400), true);
-  assert.equal(edgeOwes(pull(line(-200, 50, 400)), 400), true, "14 degrees off");
-  assert.equal(edgeOwes(pull(line(-200, 60, 400)), 400), false, "17: lisgd sees nothing");
-  assert.equal(edgeOwes(pull(line(-200, 0, 1600)), 1600), false, "too slow for lisgd");
-  assert.equal(edgeDuplicate(false, 1000, true, 1500), true);
-  assert.equal(edgeDuplicate(false, 1000, true, 3000), false);
+test("lisgd's open is ignored during a pull and 300ms past one that closed, and only then", () => {
+  assert.equal(edgeIgnores(true, -Infinity, 5000), true);
+  assert.equal(edgeIgnores(false, 1000, 1000), true);
+  assert.equal(edgeIgnores(false, 1000, 1299), true);
+  assert.equal(edgeIgnores(false, 1000, 1300), false);
+  assert.equal(edgeIgnores(false, 1000, 1630), false, "a genuine swipe after a pull lisgd was silent about");
+  assert.equal(edgeIgnores(false, 1000, 900), false, "the clock was set back");
+  assert.equal(edgeIgnores(false, -Infinity, 5000), false, "no pull yet, or the last one opened");
 });
 
 test("a second touch after the first lifted starts over; one landing meanwhile doesn't", () => {
   const first = pull(line(-200, 0, 400));
-  assert.equal(edgeDown(first.swipe, -4, 400, 900).swipe.phase, "cancelled");
-  assert.equal(edgeDown(edgeUp(first).swipe, -4, 400, 900).swipe.phase, "pressed");
+  assert.equal(edgeDown(edgeUp(first), -4, 400, 900).swipe.phase, "pressed");
+  const second = edgeDown(first, -4, 600, 408);
+  assert.equal(second.swipe.phase, "cancelled");
+  assert.equal(second.at, first.at, "where the pull was");
+  assert.equal(edgeOpens(second, 408), false);
+  const left = edgeMove(edgeUp(second), -300, 600, 450, 0, travel);
+  assert.equal(left.swipe.phase, "cancelled", "the finger that is left doesn't take over");
+  assert.equal(edgeDown(edgeUp(left), -4, 400, 900).swipe.phase, "pressed");
 });
 
 test("FrameLogic.js carries it to qml", () => {
   const ctx: Record<string, unknown> = {};
   vm.runInNewContext(renderLogic().replace(/^\.pragma library$/m, ""), ctx);
-  for (const f of ["edgeDown", "edgeMove", "edgeUp", "edgeCancel", "edgeVelocity", "edgeOpens", "edgeOwes", "edgeDuplicate"]) assert.equal(typeof ctx[f], "function", f);
+  for (const f of ["edgeDown", "edgeMove", "edgeUp", "edgeCancel", "edgeVelocity", "edgeOpens", "edgeIgnores"]) assert.equal(typeof ctx[f], "function", f);
 });

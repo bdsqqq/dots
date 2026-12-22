@@ -12,17 +12,21 @@
 //
 // the anchors are logical, so it is the right edge as seen in any rotation.
 //
+// it only opens: a pull on a center that is already open does nothing.
+//
 // @prop shown - map it. false over a fullscreen window: a game keeps its edge,
-//   and lisgd's toggle on release is the way in (`qs ipc call edge fallback`)
+//   and lisgd's open on release is the way in (`qs ipc call edge fallback`)
 // @prop center - this output's NotificationCenter, or null
+// @prop opened - the center is open or asked for
 // @prop pulling - read-only: a finger is dragging the center out
-// @signal requested(open) - ask the shell for the center, or give it back
 // @prop following - read-only: the finger that pulled is still down, also
-//   after something else took the center from it
-// @signal ended(owed) - that finger lifted; `owed`: lisgd will report it too
+//   after a second finger or another surface ended the pull
+// @signal requested(open) - ask the shell for the center, or give it back
+// @signal missed() - that finger lifted and the center didn't open
 // @fn take() - something else took the center: the finger lets go
 
 import QtQuick
+import QtQml
 import Quickshell
 import Quickshell.Wayland
 import "primitives/FrameLogic.js" as Logic
@@ -34,13 +38,14 @@ PanelWindow {
     required screen
     property bool shown: true
     property var center: null
+    property bool opened: false
     readonly property bool pulling: pull.swipe.phase === "dragging" && pull.swipe.fingers > 0
     property bool following: false
     // primitives/edge.ts EdgePull.
-    property var pull: Logic.edgeUp(Logic.edgeDown(Logic.noSwipe, 0, 0, 0))
+    property var pull: Logic.noPull
 
     signal requested(bool open)
-    signal ended(bool owed)
+    signal missed()
 
     anchors {
         top: true
@@ -60,30 +65,36 @@ PanelWindow {
     WlrLayershell.namespace: "quickshell-edge"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
+    Component.onDestruction: reset()
+
     // unmapped or its output gone (the panel turned off) under a finger: no
     // release will come.
-    onVisibleChanged: if (!visible) lift(false)
-    Component.onDestruction: lift(false)
-
-    function move(x: real, y: real): void {
+    function reset(): void {
+        while (pull.swipe.fingers > 0) lifted(false)
+    }
+    function landed(x: real, y: real): void {
+        const was = pulling
+        pull = Logic.edgeDown(pull, x - width, y, Date.now())
+        if (was) finish("cancelled")
+    }
+    function moved(x: real, y: real): void {
         if (pull.swipe.fingers === 0 || !center) return
         const began = !pulling
-        pull = Logic.edgeMove(pull, x - width, y, Date.now(), center.visible ? center.position : 0, center.columnWidth)
+        pull = began && opened ? Logic.edgeCancel(pull) : Logic.edgeMove(pull, x - width, y, Date.now(), center.visible ? center.position : 0, center.columnWidth)
         if (!pulling) return
         following = true
         center.pullTo(pull.at, pull.swipe.t)
         if (began) requested(true)
     }
-    function lift(released: bool): void {
+    function lifted(released: bool): void {
         if (pull.swipe.fingers === 0) return
         const was = pulling
         pull = Logic.edgeUp(released ? pull : Logic.edgeCancel(pull))
-        if (following) {
-            following = false
-            ended(Logic.edgeOwes(pull, Date.now() - pull.swipe.t))
-        }
-        if (!was) return
-        finish(Logic.edgeOpens(pull, Date.now()) ? "open" : "closed")
+        const opens = was && Logic.edgeOpens(pull, Date.now())
+        if (was) finish(opens ? "open" : "closed")
+        if (!following || pull.swipe.fingers > 0) return
+        following = false
+        if (!opens) missed()
     }
     function take(): void {
         if (!pulling) return
@@ -91,28 +102,50 @@ PanelWindow {
         finish("taken")
     }
     function finish(to: string): void {
-        if (center) center.pullEnd(to === "open")
-        if (to === "closed") requested(false)
+        // closed before the pull ends, or the center would take input between.
+        if (to === "closed" || to === "cancelled") requested(false)
+        if (center) center.pullEnd(to === "open", Logic.edgeVelocity(pull, Date.now()))
         console.info("edge", JSON.stringify({ zone: "right", by: "strip", to: to, at: Math.round(pull.at * 100) / 100, dx: Math.round(pull.dx), dy: Math.round(pull.dy), ms: Date.now() - pull.swipe.t }))
     }
 
+    // one handler per finger, and only a lone finger pulls. remade on each
+    // mapping: one whose window goes away under the finger stays active for
+    // good. TODO: primitives/Fingers.qml (feat/quickshell-controls-slots) is
+    // this with fewer signals; once merged, add `y`, `moved` and `released`
+    // there and use it here.
     Item {
+        id: fingers
         anchors.fill: parent
 
-        PointHandler {
-            id: finger
-            onActiveChanged: {
-                if (active) strip.pull = Logic.edgeDown(strip.pull.swipe, point.scenePosition.x - strip.width, point.scenePosition.y, Date.now())
-                // a release reports its ungrab next, in this same event.
-                else Qt.callLater(finger.gone)
-            }
-            onPointChanged: if (active) strip.move(point.scenePosition.x, point.scenePosition.y)
-            onGrabChanged: (transition, point) => {
-                if (transition === PointerDevice.UngrabPassive || transition === PointerDevice.UngrabExclusive) strip.lift(point.state === EventPoint.Released)
-                else if (transition === PointerDevice.CancelGrabPassive || transition === PointerDevice.CancelGrabExclusive) strip.lift(false)
-            }
-            function gone(): void {
-                if (!active) strip.lift(false)
+        Instantiator {
+            model: 10
+            active: strip.visible
+            onActiveChanged: strip.reset()
+            delegate: PointHandler {
+                id: finger
+                property bool down: false
+                parent: fingers
+                onActiveChanged: {
+                    if (active) {
+                        down = true
+                        strip.landed(point.scenePosition.x, point.scenePosition.y)
+                    }
+                    // a release reports its ungrab next, in this same event.
+                    else Qt.callLater(finger.gone)
+                }
+                onPointChanged: if (active && down) strip.moved(point.scenePosition.x, point.scenePosition.y)
+                onGrabChanged: (transition, point) => {
+                    if (transition === PointerDevice.UngrabPassive || transition === PointerDevice.UngrabExclusive) up(point.state === EventPoint.Released)
+                    else if (transition === PointerDevice.CancelGrabPassive || transition === PointerDevice.CancelGrabExclusive) up(false)
+                }
+                function up(released: bool): void {
+                    if (!down) return
+                    down = false
+                    strip.lifted(released)
+                }
+                function gone(): void {
+                    if (!active) up(false)
+                }
             }
         }
     }

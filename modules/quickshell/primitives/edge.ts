@@ -1,22 +1,22 @@
 /**
  * pulls that start on a touch strip at a screen edge (../EdgeStrips.qml): the
- * axis lock, what a release does, and which of lisgd's fallback toggles to
+ * axis lock, what a release does, and which of lisgd's fallback opens to
  * ignore. all pure; the finger itself is fluid.ts Swipe. see ../docs/FLUID.md
  * "edge input".
  *
  * lisgd reads the same touchscreen beside niri and fires on release, so one
- * finger can reach the shell twice: as a strip pull, and as lisgd's toggle.
+ * finger can reach the shell twice: as a strip pull, and as lisgd's open.
  */
 import type { Sample } from "./knob.ts";
 import type { Swipe } from "./fluid.ts";
-import { flick, snapTarget, swipeCancel, swipeDown, swipeDrag, swipeUp, trackSample } from "./fluid.ts";
+import { flick, noSwipe, snapTarget, swipeCancel, swipeDown, swipeDrag, swipeUp, trackSample } from "./fluid.ts";
 import { dragPosition } from "./center.ts";
 
 /** a strip's thickness, px: niri's outer gap (../../niri/home.nix `gaps`), so it covers no tiled window. */
 export const edgeWidth = 8;
 /** px the finger moves before the pull has an axis. */
 export const edgeSlop = 12;
-/** ms after a pull ends during which lisgd's toggle is the same finger's. */
+/** ms after a pull ends closed during which lisgd's open is the same finger's. */
 export const edgeDedupe = 300;
 /** lisgd's degree leniency (its -r default): a swipe this close to vertical switches workspace. */
 export const lisgdLeniency = 15;
@@ -34,8 +34,8 @@ export function edgeVertical(dx: number, dy: number, leniency: number = lisgdLen
 
 /**
  * one finger on the right strip. `swipe` is its phase: pressed inside the
- * slop, dragging once it pulls, cancelled when it went another way or the
- * surface was taken. `at` is where the finger's whole move puts the surface
+ * slop, dragging once it pulls, cancelled when it went another way, a second
+ * finger landed or the surface was taken. `at` is where the finger's whole move puts the surface
  * (0 gone, 1 open, unclamped), from the bezel rather than from the landing
  * point, so the surface's edge sits under the finger.
  */
@@ -48,9 +48,13 @@ export type EdgePull = {
   readonly samples: readonly Sample[];
 };
 
-/** landed at (x, y): x from the bezel, so ≤ 0 on the screen. `idle` is the last pull's swipe or fluid.ts noSwipe. */
-export function edgeDown(idle: Swipe, x: number, y: number, t: number): EdgePull {
-  return { swipe: swipeDown(idle, x, t), y, dx: 0, dy: 0, at: 0, samples: [] };
+export const noPull: EdgePull = { swipe: noSwipe, y: 0, dx: 0, dy: 0, at: 0, samples: [] };
+
+/** a finger landed at (x, y): x from the bezel, so ≤ 0 on the screen. the first starts over from the last pull `p`, another cancels it. */
+export function edgeDown(p: EdgePull, x: number, y: number, t: number): EdgePull {
+  const swipe = swipeDown(p.swipe, x, t);
+  if (swipe.fingers > 1) return { swipe, y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples };
+  return { swipe, y, dx: 0, dy: 0, at: 0, samples: [] };
 }
 
 /** the surface's position with the finger `x` px from the bezel, on a surface found at `from`. */
@@ -76,7 +80,7 @@ export function edgeMove(p: EdgePull, x: number, y: number, t: number, position:
   return { swipe, y: p.y, dx, dy, at, samples: trackSample(samples, { t, x: at }) };
 }
 
-/** the finger lifted; the phase stays for edgeOpens. */
+/** a finger lifted; the phase stays for edgeOpens. */
 export function edgeUp(p: EdgePull): EdgePull {
   return { swipe: swipeUp(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples };
 }
@@ -97,23 +101,11 @@ export function edgeOpens(p: EdgePull, t: number): boolean {
   return snapTarget(p.at, edgeVelocity(p, t)) === 1;
 }
 
-/** ms lisgd allows a swipe (its -m, ../../niri/home.nix). */
-export const lisgdTimeout = 1500;
-/** ms a toggle lisgd is sure to send may take to arrive: `qs` starting beside a stalled shell. */
-export const edgeOwedFor = 2000;
-
-/** whether lisgd reads a finished pull, `ms` long, as its own swipe left from the edge, and so sends a toggle for it. */
-export function edgeOwes(p: EdgePull, ms: number): boolean {
-  return ms < lisgdTimeout && p.dx < 0 && Math.abs(p.dy) <= -p.dx * Math.tan((lisgdLeniency * Math.PI) / 180);
-}
-
 /**
- * whether a toggle from lisgd is the finger a strip already followed: that
- * finger is still down (`following`), or it lifted at `endedAt` (ms) inside
- * the window. a stalled shell reads the toggle late, so while one is `owed`
- * (edgeOwes) the window is longer; the caller drops one per pull. a touch
- * that never pulled doesn't count, so lisgd still handles it.
+ * whether to ignore an open from lisgd: it is the finger a strip already
+ * followed, still down (`following`) or lifted at `closedAt` (ms) without
+ * opening. after a pull that opened, the open changes nothing anyway.
  */
-export function edgeDuplicate(following: boolean, endedAt: number, owed: boolean, now: number): boolean {
-  return following || (now >= endedAt && now - endedAt < (owed ? edgeOwedFor : edgeDedupe));
+export function edgeIgnores(following: boolean, closedAt: number, now: number): boolean {
+  return following || (now >= closedAt && now - closedAt < edgeDedupe);
 }
