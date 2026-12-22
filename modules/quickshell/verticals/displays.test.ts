@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { adoptIn, detailOf, displaysTileShown, invokeIn, invokeJson, observeIn, readOut, statusIn } from "./registry.ts";
+import { adoptIn, detailOf, displaysPanelTransform, displaysTileShown, invokeIn, invokeJson, observeIn, readOut, statusIn } from "./registry.ts";
 import { emptyBook, type Availability } from "./vertical.ts";
 import {
   displaysSummary,
@@ -1294,4 +1294,11 @@ test("resolution and refresh rate fold to their current choice", () => {
   assert.equal(rate.summary, "144 Hz");
   // other sections never fold.
   assert.ok(d.sections.filter((x) => x.title !== "Resolution" && x.title !== "Refresh rate").every((x) => !x.fold && x.summary === ""));
+});
+
+test("panel transform for the edge gestures: the built-in's, only while on", () => {
+  assert.equal(displaysPanelTransform({ backend: true, outputs: fixture(edp()) }), "normal");
+  assert.equal(displaysPanelTransform({ backend: true, outputs: fixture(edp({ logical: { x: 0, y: 0, width: 800, height: 1280, scale: 1.5, transform: "90" } })) }), "90");
+  assert.equal(displaysPanelTransform({ backend: true, outputs: fixture(dp()) }), "");
+  assert.equal(displaysPanelTransform({ backend: false }), "");
 });

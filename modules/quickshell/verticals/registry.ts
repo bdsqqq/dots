@@ -9,7 +9,7 @@ import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
 import { display } from "./display.ts";
 import { battery, modeSymbol } from "./battery.ts";
-import { ctlInit, ctlReadback, ctlStep, displays, gameWindows, listRows, outputLabel, revertLeft, swapConfirm, tileOf, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
+import { adoptDisplays, builtinOf, ctlInit, ctlReadback, ctlStep, displays, gameWindows, listRows, outputLabel, revertLeft, swapConfirm, tileOf, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
 
 export const verticals = { wifi, bluetooth, sound, display, battery, displays } satisfies Record<string, AnyVertical>;
 export type VerticalId = keyof typeof verticals;
@@ -344,6 +344,16 @@ export function displaysStep(c: Ctl, e: CtlEvent): unknown {
 }
 export function displaysReadback(c: Ctl): unknown {
   return ctlReadback(c);
+}
+/**
+ * the built-in panel's transform in a readback, "" without one: lisgd turns
+ * its edge gestures by it (modules/niri/home.nix lisgd-niri).
+ */
+export function displaysPanelTransform(rb: unknown): string {
+  const a = adoptDisplays(rb);
+  if (!a || !("state" in a)) return "";
+  const b = builtinOf(a.state);
+  return b && b.enabled ? b.transform : "";
 }
 export function displaysGameWindows(raw: unknown): number[] {
   return gameWindows(raw);

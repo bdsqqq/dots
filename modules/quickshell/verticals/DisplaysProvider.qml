@@ -77,6 +77,18 @@ Scope {
     property int revertLeft: 0
     signal failed(string request, string reason)
 
+    // the panel's edge gestures (lisgd, modules/niri/home.nix) read its
+    // rotation once at start: restart them when it turns. "" (no panel, or
+    // off) changes nothing; the first value is what lisgd already started on.
+    property string panelTransform: ""
+    property string gesturesFor: ""
+    onPanelTransformChanged: {
+        if (panelTransform === "") return
+        if (gesturesFor !== "" && gesturesFor !== panelTransform)
+            Quickshell.execDetached(["systemctl", "--user", "try-restart", "lisgd-niri.service"])
+        gesturesFor = panelTransform
+    }
+
     // one event in, its effects out. effects can't re-enter: processes and
     // timers report back on a later turn of the event loop.
     function feed(e: var): void {
@@ -86,7 +98,10 @@ Scope {
         ctl = out.ctl
         const rb = Logic.displaysReadback(ctl)
         // every good read is news (requests settle on a newer one), else only a change.
-        if ((e.kind === "read" && e.ok) || JSON.stringify(rb) !== JSON.stringify(readback)) readback = rb
+        if ((e.kind === "read" && e.ok) || JSON.stringify(rb) !== JSON.stringify(readback)) {
+            readback = rb
+            panelTransform = Logic.displaysPanelTransform(rb)
+        }
         revertLeft = ctl.revert ? Logic.displaysRevertLeft(ctl.revert, e.now) : 0
         for (const fx of out.effects) run(fx)
     }

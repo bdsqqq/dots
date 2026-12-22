@@ -3005,6 +3005,16 @@ function displaysStep(c, e) {
 function displaysReadback(c) {
   return ctlReadback(c);
 }
+/**
+ * the built-in panel's transform in a readback, "" without one: lisgd turns
+ * its edge gestures by it (modules/niri/home.nix lisgd-niri).
+ */
+function displaysPanelTransform(rb) {
+  const a = adoptDisplays(rb);
+  if (!a || !("state" in a)) return "";
+  const b = builtinOf(a.state);
+  return b && b.enabled ? b.transform : "";
+}
 function displaysGameWindows(raw) {
   return gameWindows(raw);
 }

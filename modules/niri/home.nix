@@ -238,15 +238,36 @@ let
     fi
 
     # find niri socket
-    NIRI_SOCK=$(ls /run/user/$(id -u)/niri.*.sock 2>/dev/null | head -1)
+    NIRI_SOCK=$(ls -t /run/user/$(id -u)/niri.*.sock 2>/dev/null | head -1)
     export NIRI_SOCKET="$NIRI_SOCK"
+
+    # lisgd turns its gestures by the panel's rotation, but reads it once, from
+    # whichever wl_output it binds first (an external, when one is connected).
+    # pass the built-in's rotation and native size instead; quickshell's
+    # displays provider restarts this service when that rotation changes.
+    # niri's transforms turn counter-clockwise, lisgd's clockwise.
+    GEOM=()
+    PANEL=$(${niri}/bin/niri msg --json outputs 2>/dev/null | ${pkgs.jq}/bin/jq -r '
+      [to_entries[] | select(.key | test("^(eDP|LVDS|DSI)-")) | .value][0]
+      | select(. != null and .current_mode != null)
+      | [.modes[.current_mode].width, .modes[.current_mode].height, (.logical.transform // "Normal")] | @tsv')
+    if [ -n "$PANEL" ]; then
+      read -r PW PH PT <<<"$PANEL"
+      case "$PT" in
+        *270) PO=1 ;;
+        *180) PO=2 ;;
+        *90) PO=3 ;;
+        *) PO=0 ;;
+      esac
+      GEOM=(-w "$PW" -h "$PH" -o "$PO")
+    fi
 
     # 3-finger swipes anywhere on screen (natural scrolling style)
     # 1-finger edge swipes mirror phone navigation muscle memory
     # 1-finger top-right edge swipe down for control center
     # 1-finger top edge swipe down for bar toggle
     # 1-finger right edge swipe toward the centre for the notification center
-    exec ${pkgs.lisgd}/bin/lisgd -d "$TOUCH_DEV" \
+    exec ${pkgs.lisgd}/bin/lisgd -d "$TOUCH_DEV" "''${GEOM[@]}" \
       -t 50 \
       -m 1500 \
       -g '1,UD,TR,*,R,${
