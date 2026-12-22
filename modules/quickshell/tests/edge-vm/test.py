@@ -28,8 +28,14 @@ def workspace() -> int:
 
 
 def lines() -> list[dict]:
-    log = machine.succeed("journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service | grep -o 'edge {.*}' || true")
-    return [json.loads(line[5:]) for line in log.splitlines()]
+    """what the shell logged, each with `t`, the journal's time in seconds."""
+    log = machine.succeed("journalctl -q --no-pager -o short-unix _SYSTEMD_USER_UNIT=quickshell.service | grep 'edge {' || true")
+    out = []
+    for line in log.splitlines():
+        entry = json.JSONDecoder().raw_decode(line[line.index("edge {") + 5:])[0]
+        entry["t"] = float(line.split()[0])
+        out.append(entry)
+    return out
 
 
 def touched() -> int:
@@ -45,6 +51,26 @@ def touch(path: str) -> list[tuple[str, str]]:
         time.sleep(0.1)
     time.sleep(2)
     return [(e["by"], e["to"]) for e in lines()[seen:]]
+
+
+def lateness(seen: int) -> float:
+    """seconds from the first strip line past `seen` to the last fallback after it."""
+    new = lines()[seen:]
+    return max([e["t"] for e in new if e["by"] == "fallback"], default=0) - next(e["t"] for e in new if e["by"] == "strip")
+
+
+def in_time(what: str, play, tries: int = 5):
+    """play() until lisgd's report comes inside the shell's 300ms (edge.ts
+    edgeDedupe): a stalled machine may be later, and then the shell opens."""
+    for _ in range(tries):
+        seen = len(lines())
+        got = play()
+        late = lateness(seen)
+        machine.log(f"=== {what}: the report came {late * 1000:.0f}ms after the lift")
+        if late < 0.29:
+            return got
+        close()
+    raise AssertionError(f"{what}: no report came in time")
 
 
 def expect(what: str, got, want) -> None:
@@ -83,8 +109,8 @@ STRIP_CLOSED = [("strip", "closed"), ("fallback", "ignored")]
 expect("a pull across the screen", touch(f"0:{EDGE},0.5@50 0:0.8,0.5@400 0:0.7,0.52@200 0:up@50"), STRIP_OPEN)
 assert is_open()
 close()
-expect("short of half", touch(f"0:{EDGE},0.5@50 0:0.92,0.5@300 0:up@250"), STRIP_CLOSED)
-expect("reversed", touch(f"0:{EDGE},0.5@50 0:0.72,0.5@300 0:0.95,0.5@250 0:up@10"), STRIP_CLOSED)
+expect("short of half", in_time("short of half", lambda: touch(f"0:{EDGE},0.5@50 0:0.92,0.5@300 0:up@250")), STRIP_CLOSED)
+expect("reversed", in_time("reversed", lambda: touch(f"0:{EDGE},0.5@50 0:0.72,0.5@300 0:0.95,0.5@250 0:up@10")), STRIP_CLOSED)
 assert not is_open()
 expect("a flick", touch(f"0:{EDGE},0.5@50 0:0.88,0.5@70 0:up@5"), STRIP_OPEN)
 close()
@@ -114,9 +140,17 @@ expect("and settles", ipc("fluid", "active"), "0")
 close()
 # closed by hand right after a pull, then a second, late report of it: lisgd's
 # own usually beats the close.
-seen = len(lines())
-machine.succeed(f"echo '0:{EDGE},0.5@50 0:0.7,0.5@300 0:up@10' > /run/touch; until journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service | grep -o 'edge {{.*}}' | tail -n +{seen + 1} | grep -q strip; do :; done; as-user bash -c 'qs ipc call notifications toggleCenter; qs ipc call edge fallback right'; sleep 2")
-expect("closed right after a pull", [(e["by"], e["to"]) for e in lines()[seen:]], STRIP_OPEN + [("fallback", "ignored")])
+def close_then_report() -> list[tuple[str, str]]:
+    seen = len(lines())
+    machine.succeed(
+        f"(sleep .3; echo '0:{EDGE},0.5@50 0:0.7,0.5@300 0:up@10' > /run/touch) & "
+        "grep -m1 -q strip < <(journalctl -f -n0 -q -o cat _SYSTEMD_USER_UNIT=quickshell.service); "
+        "as-user bash -c 'qs ipc call notifications toggleCenter & sleep .05; qs ipc call edge fallback right; wait'; sleep 2"
+    )
+    return [(e["by"], e["to"]) for e in lines()[seen:]]
+
+
+expect("closed right after a pull", in_time("closed right after a pull", close_then_report), STRIP_OPEN + [("fallback", "ignored")])
 assert not is_open(), "a late report doesn't reopen it"
 expect("landed beside the strip", touch("0:0.985,0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
 assert is_open()
