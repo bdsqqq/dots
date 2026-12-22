@@ -28,6 +28,8 @@ PanelWindow {
     // seamShown): the veil leaves it to it.
     property bool centerSeam: false
     property bool barVisible: false
+    // do not disturb is on: a moon beside the clock.
+    property bool quiet: false
     signal controlCenterToggled()
 
     // the band the edge blur covers from the top bezel: the bar plus a short
@@ -193,6 +195,17 @@ PanelWindow {
         }
 
         Item { Layout.fillWidth: true }
+
+        // before the clock, which is pinned right: it never moves.
+        Symbols.Symbol {
+            Layout.alignment: Qt.AlignVCenter
+            visible: bar.quiet
+            name: "moon.fill"
+            pointSize: 13
+            color: Design.Theme.t.bezelForeground
+            Accessible.role: Accessible.StaticText
+            Accessible.name: "Do Not Disturb is on"
+        }
 
         Primitives.T {
             id: clock

@@ -326,6 +326,9 @@ ShellRoot {
         return !!screen && (root.popupScreen === "" || screen.name === root.popupScreen)
     }
 
+    // do not disturb (verticals/dnd.ts): null until its saved state is read.
+    readonly property var quiet: verticals.stateOf("dnd")?.on ?? null
+
     // one registry for every screen: one provider per vertical, so nothing
     // polls twice (docs/CONTROLS.md, "the vertical owns behavior").
     Verticals.Registry {
@@ -424,6 +427,7 @@ ShellRoot {
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
             barVisible: root.barVisible
+            quiet: root.quiet === true
             // the center leaves the strip to the bar, which draws its band there.
             readonly property var center: root.centerOn(modelData)
             centerBand: center && center.visible ? center.band : 0
@@ -527,6 +531,7 @@ ShellRoot {
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
             history: notificationHistory
+            quiet: root.quiet
             topInset: root.barInset
         }
     }

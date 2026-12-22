@@ -37,6 +37,12 @@
 //   dismissal or the sender's close forgets it. null: no history
 // @prop reserve - another surface's bounds on the output (the volume OSD with
 //   its shadow) or null: the stack stops short of it where they share columns
+// @prop quiet - do not disturb: true, false, or null while its saved state is
+//   still being read (verticals/dnd.ts dndGate). every arrival is recorded and
+//   lives its usual life; a quiet one just has no row here. asked again when
+//   the sender updates it, so an update to critical pops. turning it on sends
+//   what shows to the center, critical ones aside; turning it off pops
+//   nothing that came in meanwhile
 
 import QtQuick
 import Quickshell
@@ -47,6 +53,7 @@ import "primitives" as Primitives
 import "symbols" as Symbols
 import "primitives/FrameLogic.js" as Logic
 import "primitives/ScrollEdgeLogic.js" as EdgeLogic
+import "verticals/Logic.js" as Verticals
 
 PanelWindow {
     id: popup
@@ -56,6 +63,12 @@ PanelWindow {
     property string mode: "right"
     property var reserve: null
     property QtObject history: null
+    property var quiet: false
+    onQuietChanged: {
+        if (quiet === true) for (const n of notifications.filter(n => !n.critical)) n.leave("expired")
+        // only the first answer finds any held, oldest first.
+        for (const uid of Object.keys(wrappers)) if (wrappers[uid].held) wrappers[uid].ask()
+    }
     readonly property bool floating: mode === "left"
     readonly property bool parked: mode === "parked"
     property int popupWidth: 320
@@ -194,6 +207,16 @@ PanelWindow {
         // its row's group slot when it left: an exit keeps its last look
         // while the list has already moved on (index −1).
         property var lastSlot: null
+        // it has a row; without one it's only in the center.
+        property bool listed: false
+        // it came before `quiet` was known.
+        property bool held: false
+        readonly property bool critical: !!notification && notification.urgency === NotificationUrgency.Critical
+        function ask(): void {
+            const gate = Verticals.dndGate(popup.quiet, critical)
+            held = gate === "hold"
+            if (gate === "pop" && !listed && !removing) popup.pop(this)
+        }
         // its entry in the center's history (0: none).
         property int historyId: 0
         // the server object stays alive until this wrapper is released: an
@@ -210,7 +233,7 @@ PanelWindow {
         // parked, it holds and resumes with what was left (surfaces.ts
         // ExpiryClock), so handoffs never extend a notice.
         readonly property int expireMs: notification && notification.expireTimeout > 0 ? notification.expireTimeout : 5000
-        readonly property bool paused: popup.parked
+        readonly property bool paused: popup.parked && listed
         property var clock: null
         function syncExpiry(): void {
             const now = Date.now()
@@ -234,9 +257,10 @@ PanelWindow {
         readonly property Connections closedWatch: Connections {
             target: wrapper.notification
             ignoreUnknownSignals: true
-            function onClosed() {
+            // expired by another screen's popups: the center keeps it.
+            function onClosed(reason) {
                 wrapper.serverClosed = true
-                wrapper.leave("closed")
+                wrapper.leave(reason === NotificationCloseReason.Expired ? "expired" : "closed")
             }
             // a replacement (same id, updated in place; no new arrival):
             // fresh clock, and a new key if the sender changed.
@@ -247,6 +271,7 @@ PanelWindow {
             function onAppNameChanged() { wrapper.resync.restart() }
             function onActionsChanged() { wrapper.resync.restart() }
             function onHintsChanged() { wrapper.resync.restart() }
+            function onUrgencyChanged() { wrapper.resync.restart() }
             // the server sets the image (and appIcon) apart from the rest.
             function onImageChanged() { wrapper.resync.restart() }
             function onAppIconChanged() { wrapper.resync.restart() }
@@ -263,6 +288,7 @@ PanelWindow {
             if (popup.history) historyId = popup.history.record(notification)
             const next = Logic.groupKey(notification.desktopEntry, notification.appName, uid)
             if (next !== key) popup.rekey(this, next)
+            ask()
         }
 
         // leaving the stack: `reason` is "dismissed" (the user), "expired"
@@ -275,9 +301,11 @@ PanelWindow {
             // the rows that stay hold still through the collapse, and an exit
             // nobody can see (a hidden group member, a parked stack) doesn't
             // hold the wrapper (stack.ts anchorHandoff, exitPlays).
-            notificationList.leaving(this)
-            exitAnimated = notificationList.exitShows(this)
-            lastSlot = notificationList.slotOf(this)
+            if (listed) {
+                notificationList.leaving(this)
+                exitAnimated = notificationList.exitShows(this)
+                lastSlot = notificationList.slotOf(this)
+            }
             // an expired notice stays in the center (as a snapshot: the
             // server is done with it); a dismissed or withdrawn one is gone.
             if (popup.history && historyId !== 0) {
@@ -320,11 +348,11 @@ PanelWindow {
     // or a removal never resets the delegates or the scroll position.
     ListModel { id: rowModel }
     property var wrappers: Object.create(null)
-    // live wrappers, for a test harness: equals notificationCount at rest.
+    // live wrappers, for a test harness: equals notificationCount at rest,
+    // plus the quiet ones not yet expired.
     property int wrapperCount: 0
     property int nextUid: 0
 
-    // newest first.
     function add(notification): void {
         notification.tracked = true
         const uid = nextUid++
@@ -333,8 +361,14 @@ PanelWindow {
         const wrapper = wrapperComponent.createObject(popup, { notification: notification, uid: uid, key: key, historyId: historyId })
         wrappers[uid] = wrapper
         wrapperCount = Object.keys(wrappers).length
+        wrapper.ask()
+    }
+
+    // a wrapper gets its row, newest first.
+    function pop(wrapper): void {
+        wrapper.listed = true
         popup.notifications = [wrapper, ...popup.notifications]
-        place(uid, key, -1)
+        place(wrapper.uid, wrapper.key, -1)
     }
 
     // rows for `uid` at the top (inserted, or moved from `from`), with its

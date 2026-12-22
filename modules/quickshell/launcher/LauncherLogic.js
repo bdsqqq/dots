@@ -354,7 +354,52 @@ function providersFor(scope, commands) {
 
 // --- ../verticals/commands.ts
 
-const verticalCommands = [];
+const verticalCommands = [
+  {
+    "id": "do-not-disturb",
+    "kind": "choose",
+    "title": "do not disturb",
+    "icon": "moon.fill",
+    "tags": [
+      "shell",
+      "system"
+    ],
+    "keywords": [
+      "dnd",
+      "focus",
+      "quiet",
+      "silence",
+      "notifications",
+      "mute notifications"
+    ],
+    "source": {
+      "options": [
+        {
+          "id": "true",
+          "title": "on",
+          "icon": "moon.fill"
+        },
+        {
+          "id": "false",
+          "title": "off",
+          "icon": "moon"
+        }
+      ]
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "dnd",
+        "setEnabled",
+        "{id}"
+      ]
+    ]
+  }
+];
 
 // --- commands.ts
 

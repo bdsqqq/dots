@@ -118,6 +118,10 @@ auto-rotate is a rule **on the displays ctl**, not a second writer. `rotate`'s p
 
 one gate where a notification would become a popup: `dnd.on && urgency < critical` → it goes to history only. no change to the server, the center, grouping or expiry. the shell's own notices (recording saved, displays failsafe) go through the same gate.
 
+- turning it on sends the popups on screen to the center, critical ones aside. turning it off pops nothing that came in meanwhile.
+- an update from the sender asks the gate again, so one that becomes critical pops.
+- until the saved switch has been read, an arrival is recorded but held; it pops only if the switch turns out to be off. critical never waits.
+
 ### state that survives a restart
 
 toggles (`dnd`, auto-rotate, auto-brightness + bias, night) live in `$XDG_STATE_HOME/quickshell/controls.json`, written only by the registry ([how](#plugging-one-in)), untracked: a tracked file that changes on every tap is noise in the repo. tunables a person edits (`ambient.json`, night's kelvin) are tracked next to `layout.json`.
