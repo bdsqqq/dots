@@ -471,6 +471,9 @@ export function primaryOf(s: Displays): Output | undefined {
 }
 export const isPrimary = (s: Displays, o: Output): boolean => primaryOf(s)?.name === o.name;
 
+const settleRulesText = (s: Displays, target: unknown): Settle => (rulesText(s.rules) === (target as { text: string }).text ? "applied" : "pending");
+export const connectOf = (rules: Rules, o: Output): ConnectMode => ruleFor(rules, o)?.connect ?? "extend";
+
 const dispSetRule: Op<DisplaysOps["setRule"], Displays> = {
   parse: (raw) => {
     if (!isRecord(raw)) return undefined;
@@ -492,7 +495,6 @@ const dispSetRule: Op<DisplaysOps["setRule"], Displays> = {
   settle: (_i, s, r): Settle => settleRulesText(s, r.target),
   timeoutMs: 5000,
 };
-const settleRulesText = (s: Displays, target: unknown): Settle => (rulesText(s.rules) === (target as { text: string }).text ? "applied" : "pending");
 
 /** what connecting this external does: a rules write, like setRule. */
 const dispSetConnect: Op<DisplaysOps["setConnect"], Displays> = {
@@ -510,7 +512,6 @@ const dispSetConnect: Op<DisplaysOps["setConnect"], Displays> = {
   settle: (_i, s, r) => settleRulesText(s, r.target),
   timeoutMs: 5000,
 };
-export const connectOf = (rules: Rules, o: Output): ConnectMode => ruleFor(rules, o)?.connect ?? "extend";
 
 /** the primary display: a rules write; the reconciler then places and focuses it. */
 const dispSetPrimary: Op<DisplaysOps["setPrimary"], Displays> = {

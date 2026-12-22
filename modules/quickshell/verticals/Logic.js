@@ -1324,6 +1324,9 @@ function primaryOf(s) {
 }
 const isPrimary = (s, o) => primaryOf(s)?.name === o.name;
 
+const settleRulesText = (s, target) => (rulesText(s.rules) === (target).text ? "applied" : "pending");
+const connectOf = (rules, o) => ruleFor(rules, o)?.connect ?? "extend";
+
 const dispSetRule = {
   parse: (raw) => {
     if (!isRecord(raw)) return undefined;
@@ -1345,7 +1348,6 @@ const dispSetRule = {
   settle: (_i, s, r) => settleRulesText(s, r.target),
   timeoutMs: 5000,
 };
-const settleRulesText = (s, target) => (rulesText(s.rules) === (target).text ? "applied" : "pending");
 
 /** what connecting this external does: a rules write, like setRule. */
 const dispSetConnect = {
@@ -1363,7 +1365,6 @@ const dispSetConnect = {
   settle: (_i, s, r) => settleRulesText(s, r.target),
   timeoutMs: 5000,
 };
-const connectOf = (rules, o) => ruleFor(rules, o)?.connect ?? "extend";
 
 /** the primary display: a rules write; the reconciler then places and focuses it. */
 const dispSetPrimary = {
