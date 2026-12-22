@@ -1,8 +1,8 @@
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index 38d0081..2264ee8 100644
+index 71fa089..0c287d3 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -1229,15 +1229,15 @@ export class AgentSession {
+@@ -1259,15 +1259,15 @@ export class AgentSession {
          this._rebuildSystemPrompt(tools.map((tool) => tool.name));
      }
      /**
@@ -263,7 +263,7 @@ index 819bc9d..b1cd94c 100644
 \ No newline at end of file
 +//# sourceMappingURL=tool-renderer.js.map
 diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
-index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d559669a2f 100644
+index 0e6d559..cefe64a 100644
 --- a/dist/core/session-manager.js
 +++ b/dist/core/session-manager.js
 @@ -1,12 +1,13 @@
@@ -356,7 +356,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d5
  function readSessionHeaderForDiscovery(filePath) {
      try {
          return readSessionHeader(filePath);
-@@ -662,13 +716,9 @@ export class SessionManager {
+@@ -664,13 +718,9 @@ export class SessionManager {
       */
      constructor(cwd, customSessionDir, sessionFile, persist, newSessionOptions, preloadedFileEntries) {
          this.cwd = resolvePath(cwd);
@@ -373,7 +373,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d5
          this.persist = persist;
          if (sessionFile) {
              this._setSessionFile(sessionFile, preloadedFileEntries);
-@@ -794,16 +844,35 @@ export class SessionManager {
+@@ -796,16 +846,35 @@ export class SessionManager {
          return this.cwd;
      }
      /** Directory where /new, /fork and /clone create session files: the custom directory or the cwd's default. */
@@ -412,7 +412,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d5
      }
      getSessionId() {
          return this.sessionId;
-@@ -839,7 +908,21 @@ export class SessionManager {
+@@ -841,7 +910,21 @@ export class SessionManager {
              this.flushed = true;
          }
          else {
@@ -435,7 +435,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d5
          }
      }
      _appendEntry(entry) {
-@@ -1365,7 +1448,7 @@ export class SessionManager {
+@@ -1376,7 +1459,7 @@ export class SessionManager {
       * @param cwdOverride Optional cwd override instead of the session header cwd.
       */
      static open(path, sessionDir, cwdOverride) {
@@ -444,7 +444,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d5
          let header = null;
          let preloadedFileEntries;
          if (cwdOverride === undefined && existsSync(resolvedPath)) {
-@@ -1392,7 +1475,7 @@ export class SessionManager {
+@@ -1403,7 +1486,7 @@ export class SessionManager {
       */
      static continueRecent(cwd, sessionDir) {
          const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
@@ -453,7 +453,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d5
          const mostRecent = findMostRecentSession(dir, filterCwd ? cwd : undefined);
          if (mostRecent) {
              return new SessionManager(cwd, sessionDir, mostRecent, true);
-@@ -1465,8 +1548,8 @@ export class SessionManager {
+@@ -1476,8 +1559,8 @@ export class SessionManager {
       * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
       */
      static findById(cwd, id, sessionDir) {
@@ -464,7 +464,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d5
          const resolvedCwd = resolvePath(cwd);
          try {
              for (const file of readdirSync(dir)) {
-@@ -1493,8 +1576,8 @@ export class SessionManager {
+@@ -1504,8 +1587,8 @@ export class SessionManager {
       * @param onProgress Optional callback for progress updates (loaded, total)
       */
      static async list(cwd, sessionDir, onProgress, signal) {
@@ -475,7 +475,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d5
          const resolvedCwd = resolvePath(cwd);
          const includeSession = (session) => !filterCwd || sessionCwdMatches(session.cwd, resolvedCwd);
          const progress = onProgress
-@@ -1514,8 +1597,9 @@ export class SessionManager {
+@@ -1525,8 +1608,9 @@ export class SessionManager {
              ? signal
              : (onProgressOrSignal ?? signal);
          abortSignal?.throwIfAborted();
@@ -488,7 +488,7 @@ index af9485d5f5c231c3e685695e58bfbef852b8bb66..655643b019fed6b693f524ff428ca8d5
          const sessionsDir = getSessionsDir();
          try {
 diff --git a/dist/core/tools/edit.js b/dist/core/tools/edit.js
-index 45337c1..00cd713 100644
+index 63428d8..c8fda45 100644
 --- a/dist/core/tools/edit.js
 +++ b/dist/core/tools/edit.js
 @@ -85,7 +85,6 @@ export function createEditToolDefinition(cwd, options) {
@@ -1844,7 +1844,7 @@ index 1c120bd..f5772a5 100644
 \ No newline at end of file
 +//# sourceMappingURL=custom-message.js.map
 diff --git a/dist/modes/interactive/components/tool-execution.d.ts b/dist/modes/interactive/components/tool-execution.d.ts
-index 0c69a2e..3f8ad51 100644
+index cd83e6a..01acb81 100644
 --- a/dist/modes/interactive/components/tool-execution.d.ts
 +++ b/dist/modes/interactive/components/tool-execution.d.ts
 @@ -1,16 +1,22 @@
@@ -1871,8 +1871,8 @@ index 0c69a2e..3f8ad51 100644
 +    private theme;
      private selfRenderContainer;
      private selfRenderHeight;
-     private callRendererComponent?;
-@@ -70,10 +76,10 @@ export declare class ToolExecutionComponent extends Container {
+     private selfLines?;
+@@ -71,10 +77,10 @@ export declare class ToolExecutionComponent extends Container {
      setShowImages(show: boolean): void;
      setImageWidthCells(width: number): void;
      invalidate(): void;
@@ -1887,7 +1887,7 @@ index 0c69a2e..3f8ad51 100644
  //# sourceMappingURL=tool-execution.d.ts.map
 \ No newline at end of file
 diff --git a/dist/modes/interactive/components/tool-execution.js b/dist/modes/interactive/components/tool-execution.js
-index ec6a2f6..19ff269 100644
+index 78d2e54..dbb2d56 100644
 --- a/dist/modes/interactive/components/tool-execution.js
 +++ b/dist/modes/interactive/components/tool-execution.js
 @@ -1,13 +1,17 @@
@@ -1910,8 +1910,8 @@ index ec6a2f6..19ff269 100644
 +    theme;
      selfRenderContainer;
      selfRenderHeight = 0;
-     callRendererComponent;
-@@ -36,6 +40,7 @@ export class ToolExecutionComponent extends Container {
+     // Self-rendered output for the content lines it was built from, so an unchanged tool returns the same array.
+@@ -38,6 +42,7 @@ export class ToolExecutionComponent extends Container {
      hideComponent = false;
      constructor(toolName, toolCallId, args, options = {}, toolDefinition, ui, cwd) {
          super();
@@ -1919,7 +1919,7 @@ index ec6a2f6..19ff269 100644
          this.toolName = toolName;
          this.toolCallId = toolCallId;
          this.args = args;
-@@ -46,19 +51,17 @@ export class ToolExecutionComponent extends Container {
+@@ -48,19 +53,17 @@ export class ToolExecutionComponent extends Container {
          this.ui = ui;
          this.cwd = cwd;
          this.addChild(new Spacer(1));
@@ -1949,7 +1949,7 @@ index ec6a2f6..19ff269 100644
          this.updateDisplay();
      }
      getCallRenderer() {
-@@ -97,21 +100,19 @@ export class ToolExecutionComponent extends Container {
+@@ -99,21 +102,19 @@ export class ToolExecutionComponent extends Container {
          };
      }
      createCallFallback() {
@@ -1979,7 +1979,7 @@ index ec6a2f6..19ff269 100644
      }
      createResultRegion(component) {
          return new MouseRegion(component, (event) => {
-@@ -165,10 +166,10 @@ export class ToolExecutionComponent extends Container {
+@@ -167,10 +168,10 @@ export class ToolExecutionComponent extends Container {
          super.invalidate();
          this.updateDisplay();
      }
@@ -1989,11 +1989,11 @@ index ec6a2f6..19ff269 100644
              this.updateDisplay();
 -        if (this.hideComponent) {
 +        if (width <= 0 || this.hideComponent) {
+             this.selfLines = undefined;
              return [];
          }
-         if (this.hasRendererDefinition() && this.getRenderShell() === "self") {
-@@ -196,7 +197,18 @@ export class ToolExecutionComponent extends Container {
-             }
+@@ -204,7 +205,18 @@ export class ToolExecutionComponent extends Container {
+             this.selfLines = this.imageComponents.length === 0 ? { source: contentLines, lines } : undefined;
              return lines;
          }
 -        return super.render(width);
@@ -2012,7 +2012,7 @@ index ec6a2f6..19ff269 100644
      }
      handleMouse(event) {
          if (!this.hasRendererDefinition() || this.getRenderShell() !== "self")
-@@ -211,19 +223,24 @@ export class ToolExecutionComponent extends Container {
+@@ -219,19 +231,24 @@ export class ToolExecutionComponent extends Container {
      }
      updateDisplay() {
          this.argsPending = false;
@@ -2048,7 +2048,7 @@ index ec6a2f6..19ff269 100644
              renderContainer.clear();
              const callRenderer = this.getCallRenderer();
              if (!callRenderer) {
-@@ -232,7 +249,7 @@ export class ToolExecutionComponent extends Container {
+@@ -240,7 +257,7 @@ export class ToolExecutionComponent extends Container {
              }
              else {
                  try {
@@ -2057,7 +2057,7 @@ index ec6a2f6..19ff269 100644
                      this.callRendererComponent = component;
                      renderContainer.addChild(this.createResultRegion(component));
                      hasContent = true;
-@@ -254,7 +271,7 @@ export class ToolExecutionComponent extends Container {
+@@ -262,7 +279,7 @@ export class ToolExecutionComponent extends Container {
                  }
                  else {
                      try {
@@ -2066,7 +2066,7 @@ index ec6a2f6..19ff269 100644
                          this.resultRendererComponent = component;
                          renderContainer.addChild(this.createResultRegion(component));
                          hasContent = true;
-@@ -270,12 +287,6 @@ export class ToolExecutionComponent extends Container {
+@@ -278,12 +295,6 @@ export class ToolExecutionComponent extends Container {
                  }
              }
          }
@@ -2079,7 +2079,7 @@ index ec6a2f6..19ff269 100644
          const previousImages = this.imageComponents;
          const previousSources = this.imageSources;
          for (const img of this.imageComponents) {
-@@ -293,7 +304,7 @@ export class ToolExecutionComponent extends Container {
+@@ -301,7 +312,7 @@ export class ToolExecutionComponent extends Container {
              for (const img of imageBlocks) {
                  if (caps.images && this.showImages && img.data && img.mimeType) {
                      const spacer = new Spacer(1);
@@ -2088,7 +2088,7 @@ index ec6a2f6..19ff269 100644
                      this.imageSpacers.push(spacer);
                      const source = { data: img.data, mimeType: img.mimeType, widthCells: this.imageWidthCells };
                      const index = this.imageComponents.length;
-@@ -302,7 +313,7 @@ export class ToolExecutionComponent extends Container {
+@@ -310,7 +321,7 @@ export class ToolExecutionComponent extends Container {
                          previous.mimeType === source.mimeType &&
                          previous.widthCells === source.widthCells
                          ? previousImages[index]
@@ -2097,7 +2097,7 @@ index ec6a2f6..19ff269 100644
                      if (source.mimeType !== "image/png") {
                          ensurePngTranscoder(() => {
                              this.invalidate();
-@@ -311,7 +322,8 @@ export class ToolExecutionComponent extends Container {
+@@ -319,7 +330,8 @@ export class ToolExecutionComponent extends Container {
                      }
                      this.imageComponents.push(imageComponent);
                      this.imageSources.push(source);
@@ -2107,7 +2107,7 @@ index ec6a2f6..19ff269 100644
                  }
              }
          }
-@@ -322,17 +334,5 @@ export class ToolExecutionComponent extends Container {
+@@ -330,17 +342,5 @@ export class ToolExecutionComponent extends Container {
      getTextOutput() {
          return getRenderedTextOutput(this.result, this.showImages);
      }
@@ -2289,10 +2289,10 @@ index c5212e7..7324270 100644
              else {
                  this.cachedLines = lines;
 diff --git a/dist/modes/interactive/interactive-mode.js b/dist/modes/interactive/interactive-mode.js
-index 8136a0d..bc109e8 100644
+index 6ceab4a..c2d08ff 100644
 --- a/dist/modes/interactive/interactive-mode.js
 +++ b/dist/modes/interactive/interactive-mode.js
-@@ -3723,8 +3723,16 @@ export class InteractiveMode {
+@@ -3748,8 +3748,16 @@ export class InteractiveMode {
          await this.runtimeHost.dispose();
          const resumeCommand = formatResumeCommand(this.sessionManager);
          if (resumeCommand) {
@@ -2333,7 +2333,7 @@ index 81f9059..56d09a7 100644
              }
              // =================================================================
 diff --git a/package.json b/package.json
-index cf95437..c0ca5f7 100644
+index 50c58b9..96209a5 100644
 --- a/package.json
 +++ b/package.json
 @@ -7,7 +7,7 @@

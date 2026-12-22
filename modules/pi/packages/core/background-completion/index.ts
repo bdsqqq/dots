@@ -229,8 +229,10 @@ if (import.meta.vitest) {
         apiKey: {
           name: "Test",
           resolve: async ({ signal }) => {
-            expect(signal).toBe(controller.signal);
+            // the runtime combines the caller's signal with its own lifetime.
+            expect(signal.aborted).toBe(false);
             controller.abort();
+            expect(signal.aborted).toBe(true);
             signal.throwIfAborted();
             return undefined;
           },

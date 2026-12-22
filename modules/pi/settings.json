@@ -48,7 +48,7 @@
   "tuiMode": "regular",
   "fullscreenExitOutput": "resume-hint",
   "packages": [
-    "git:github.com/bdsqqq/pi-claude-code@5e92d901eb866c4a4cd6bc074eecbf1244e27637",
+    "git:github.com/earendil-works/pi-claude-code@53f46bb5f05ac97c01f077b5bc7b6bb765ce415f",
     "~/commonplace/01_files/nix/modules/rea"
   ],
   "@bds_pi/session-recap": {
