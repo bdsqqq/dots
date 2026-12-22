@@ -54,7 +54,7 @@ import {
 const CROSS_LAB = "cross-lab";
 const CODE_REVIEW_DEFAULT_MODEL = CROSS_LAB;
 const GPT_REVIEWER = "openai-codex/gpt-6.3-astra:high";
-const CLAUDE_REVIEWER = "claude-code/claude-opus-5-5:high";
+const CLAUDE_REVIEWER = "claude-code/claude-opus-5-6:high";
 
 type CallerModel = { provider?: string; id?: string } | undefined;
 
@@ -709,7 +709,7 @@ if (import.meta.vitest) {
       expect(
         resolveReviewerModel(CROSS_LAB, {
           provider: "claude-code",
-          id: "claude-opus-5-5",
+          id: "claude-opus-5-6",
         }),
       ).toBe(GPT_REVIEWER);
       expect(
@@ -737,7 +737,7 @@ if (import.meta.vitest) {
       expect(
         resolveReviewerModel("provider/model:high", {
           provider: "claude-code",
-          id: "claude-opus-5-5",
+          id: "claude-opus-5-6",
         }),
       ).toBe("provider/model:high");
     });
