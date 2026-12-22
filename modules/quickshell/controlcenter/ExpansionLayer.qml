@@ -220,7 +220,7 @@ Item {
                 readonly property real hasGrid: root.grid ? 1 : 0
                 readonly property Item gridSource: root.grid ? capture : blank
                 readonly property real blur: 10
-                readonly property real gridLod: 3
+                readonly property real gridLod: 4
                 readonly property real dim: 0.3
                 readonly property vector4d veil: Qt.vector4d(xp.spec.clearVeil, xp.spec.clearLift, 0, 0)
                 readonly property vector4d bevel: Qt.vector4d(xp.spec.bevelMax, xp.spec.bevelShare, xp.spec.bevelDepth, 0)
