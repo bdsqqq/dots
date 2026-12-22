@@ -4,11 +4,13 @@
  * under sound, system and bluetooth). keywords match like the title but rank
  * below it; tags rank below keywords.
  *
- * add an action here, not in qml. every binary used must be on quickshell's
+ * add an action here, not in qml; a control center vertical's own actions
+ * live in its definition instead (../verticals/commands.ts). every binary used must be on quickshell's
  * PATH (see ../package.nix).
  */
 import type { Choice, Command } from "./results.ts";
 import type { SymbolName } from "../symbols/names.ts";
+import { verticalCommands } from "../verticals/commands.ts";
 
 const defaultSink = "@DEFAULT_AUDIO_SINK@";
 /** an on/off switch; "off" gets the slashed symbol, so the two never look alike. */
@@ -248,4 +250,5 @@ export const commands: readonly Command[] = [
     confirm: "shut down now",
     steps: [["systemctl", "poweroff"]],
   },
+  ...verticalCommands,
 ];

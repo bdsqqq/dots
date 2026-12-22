@@ -104,6 +104,7 @@ export const bluetooth = {
   title: "Bluetooth",
   keywords: ["bluetooth", "bt", "headphones", "pair", "devices"],
   supports: ["disc", "pill", "member", "card"],
+  symbol: "bluetooth.slash",
   ops: { setEnabled: btSetEnabled, setScanning: btSetScanning, setConnected: btSetConnected },
   adopt: adoptBluetooth,
   publish: (s: Bluetooth) => ({

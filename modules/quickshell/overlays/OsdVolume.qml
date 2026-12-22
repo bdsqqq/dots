@@ -69,6 +69,8 @@ Primitives.Frame {
             Layout.fillWidth: true
             value: root.visualVolume
             ink: root.ink
+            // the output dragged for: one that connects mid-drag keeps its own volume.
+            target: String(Pipewire.defaultAudioSink?.id ?? "")
             enabled: Pipewire.defaultAudioSink?.audio !== null && !Pipewire.defaultAudioSink?.audio.muted
             onChangeEnd: function(val) {
                 if (Pipewire.defaultAudioSink?.audio) {
