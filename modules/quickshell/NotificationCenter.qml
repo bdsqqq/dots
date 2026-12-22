@@ -14,9 +14,10 @@
 // the window covers the output (its coordinates are the capture's) and maps
 // only while open or animating: closed, nothing captures, paints or ticks.
 // the column slides on one Fluid, which a drag takes over and releases with
-// its velocity; the cards materialize as it
-// lands. the backdrop is one ShaderEffect over the live capture's mipmapped
-// texture, only as wide as the band.
+// its velocity, and its cards ride it whole: a fade on top of the slide ran
+// out before the backdrop did and read as a flash. the backdrop is one
+// ShaderEffect over the live capture's mipmapped texture, only as wide as the
+// band.
 //
 // TODO: widgets below the notifications (calendar, batteries, reminders in
 // the refs) are out of scope for now.
@@ -247,10 +248,14 @@ PanelWindow {
         ShaderEffect {
             id: edgeBlur
             readonly property Item texture: snapshot.texture
-            x: center.width - width
-            y: center.topInset
-            width: center.band
-            height: center.height - center.topInset
+            // on whole physical px, past the window's edges by a part of one
+            // if need be, so `blurred` is drawn 1:1: a blit between two
+            // pixels would smear the dither.
+            readonly property real grid: snapshot.pixelRatio
+            x: Math.floor((center.width - center.band) * grid) / grid
+            y: Math.floor(center.topInset * grid) / grid
+            width: Math.ceil((center.width - x) * grid) / grid
+            height: Math.ceil((center.height - y) * grid) / grid
             visible: texture !== null && center.progress > 0.001
             readonly property size size: Qt.size(width, height)
             readonly property point origin: Qt.point(x, y)
@@ -283,7 +288,7 @@ PanelWindow {
             sourceItem: edgeBlur.visible ? edgeBlur : null
             hideSource: true
             live: true
-            textureSize: Qt.size(Math.ceil(width * snapshot.pixelRatio), Math.ceil(height * snapshot.pixelRatio))
+            textureSize: Qt.size(Math.round(width * edgeBlur.grid), Math.round(height * edgeBlur.grid))
         }
         // what the cards refract: the softened band, or the black face.
         readonly property Item cardBackdrop: snapshot.texture ? blurred : null
@@ -303,7 +308,7 @@ PanelWindow {
             readonly property real band: width
             readonly property real progress: edgeBlur.progress
             readonly property real veilMax: Logic.edgeVeilMax
-            readonly property real texelScale: 1
+            readonly property real texelScale: snapshot.pixelRatio
             // the bar's band only matters for the seam under its veil.
             readonly property real topBand: edgeBlur.seamFade > 0 ? edgeBlur.topBand : 0
             readonly property real topVeilMax: Logic.barVeilMax
@@ -388,7 +393,6 @@ PanelWindow {
                 y: Design.Theme.t.space2
                 width: center.popupWidth
                 height: center.titleHeight
-                opacity: Logic.cardProgress(center.progress)
 
                 Primitives.T {
                     anchors.left: parent.left
@@ -410,7 +414,6 @@ PanelWindow {
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: titleRow.y + titleRow.height + 48
                 visible: center.rows.length === 0
-                opacity: Logic.cardProgress(center.progress)
                 text: "no notifications"
                 tone: "muted"
                 ink: Design.Theme.t.glassInk
@@ -536,7 +539,6 @@ PanelWindow {
                     readonly property real viewY: y - list.contentY
                     readonly property var recession: Logic.recede(viewY, contentH, gap, list.headerBottom)
                     readonly property var span: Logic.visibleSpan(recession, viewY, contentH, gap)
-                    readonly property real materialize: Logic.cardProgress(center.progress)
                     z: index
 
                     Repeater {
@@ -550,7 +552,6 @@ PanelWindow {
                             height: r.height + center.spill * 2
                             visible: !row.recession.retired
                             opacity: modelData.opacity * row.recession.opacity
-                            progress: row.materialize
                             spec: center.spec
                             backdrop: stage.cardBackdrop
                             tint: "clear"
@@ -565,7 +566,6 @@ PanelWindow {
                         height: Math.max(0, Math.min(r.height, row.span.bottom - row.viewY - r.y)) + center.spill * 2
                         visible: row.shown && !row.recession.retired && height > center.spill * 2 + 1
                         opacity: row.recession.opacity
-                        progress: row.materialize
                         spec: center.spec
                         backdrop: stage.cardBackdrop
                         tint: "clear"
@@ -578,7 +578,7 @@ PanelWindow {
                         height: row.recession.resting ? row.height : (row.span.bottom - row.span.top) / row.recession.scale
                         clip: !row.recession.resting
                         visible: row.shown && !row.recession.retired
-                        opacity: row.recession.opacity * row.materialize
+                        opacity: row.recession.opacity
                         transform: [
                             Scale {
                                 origin.x: face.width / 2
