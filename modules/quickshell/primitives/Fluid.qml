@@ -18,7 +18,8 @@
 // @prop tuning - { omega, zeta }, default Tokens fluidSurface
 // @prop held, settled - read-only: under a finger; at the target and still
 // @signal rested(at) - settled at `at`, or snapped there from elsewhere
-// @fn to(target, how) - spring there; `how` overrides `tuning` for this move
+// @fn to(target, how, thrown) - spring there; `how` overrides `tuning` for this
+//   move, `thrown` the velocity it has, or the finger's as measured here
 // @fn grab(since, at), drag(position, raw), release(how, openFrom) - a finger
 //   takes it where it is, moves it 1:1, and lets go: it springs to fluid.ts
 //   snapTarget (returned) with the finger's velocity; `how` applies only when
@@ -46,9 +47,11 @@ Item {
 
     signal rested(real at)
 
-    function to(target: real, how: var): void {
-        // taken from the finger (an IPC close mid-drag): keep its speed.
-        if (core.held) velocity = Logic.flick(core.samples, Date.now()) - core.lagVelocity
+    function to(target: real, how: var, thrown: var): void {
+        // taken from the finger (an IPC close mid-drag): keep its speed, not
+        // the catching up's.
+        if (thrown !== undefined) velocity = thrown
+        else if (core.held) velocity = Logic.flick(core.samples, Date.now())
         core.held = false
         core.lag = 0
         core.lagVelocity = 0
@@ -59,8 +62,8 @@ Item {
 
     function grab(since: var, at: var): void {
         velocity = 0
-        core.samples = [{ t: since ?? Date.now(), x: position }]
         core.finger = at ?? position
+        core.samples = [{ t: since ?? Date.now(), x: core.finger }]
         core.lag = core.finger - position
         core.lagVelocity = 0
         core.held = true

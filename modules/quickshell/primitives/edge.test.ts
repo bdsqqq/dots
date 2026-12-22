@@ -7,7 +7,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
 import type { EdgePull } from "./edge.ts";
-import { edgeAxis, edgeCancel, edgeDown, edgeIgnores, edgeMove, edgeOpens, edgeUp, edgeVelocity, edgeVertical, noPull } from "./edge.ts";
+import { edgeAxis, edgeCancel, edgeDown, edgeFallback, edgeMove, edgeOpens, edgeUp, edgeVelocity, edgeVertical, noPull } from "./edge.ts";
 
 const travel = 352;
 type Step = readonly [x: number, y: number, t: number];
@@ -59,7 +59,7 @@ test("a vertical start stays cancelled however far it then goes", () => {
   const p = pull([[-4, 400, 0], [-6, 420, 8], [-300, 420, 60]]);
   assert.equal(p.swipe.phase, "cancelled");
   assert.equal(p.at, 0);
-  assert.equal(edgeOpens(edgeUp(p), 68), false);
+  assert.equal(edgeOpens(edgeUp(p, 68), 68), false);
 });
 
 test("release: half way, a short flick, a reversal, a held finger", () => {
@@ -72,7 +72,7 @@ test("release: half way, a short flick, a reversal, a held finger", () => {
   const p = pull([...out, ...back]);
   assert.ok(p.at > 0.5 && edgeVelocity(p, 480) < 0);
   assert.equal(edgeOpens(p, 480), false, "past half but thrown back");
-  assert.equal(edgeOpens(edgeUp(pull(line(-200, 0, 400))), 400), true, "the up may be reported first");
+  assert.equal(edgeOpens(edgeUp(pull(line(-200, 0, 400)), 400), 400), true, "the up may be reported first");
   assert.equal(edgeOpens(edgeCancel(pull(line(-200, 0, 400))), 400), false);
 });
 
@@ -86,30 +86,48 @@ test("a move lisgd calls vertical switches workspace and never opens", () => {
   assert.equal(edgeOpens(p, 100), false);
 });
 
-test("lisgd's open is ignored during a pull and 300ms past one that closed, and only then", () => {
-  assert.equal(edgeIgnores(true, -Infinity, 5000), true);
-  assert.equal(edgeIgnores(false, 1000, 1000), true);
-  assert.equal(edgeIgnores(false, 1000, 1299), true);
-  assert.equal(edgeIgnores(false, 1000, 1300), false);
-  assert.equal(edgeIgnores(false, 1000, 1630), false, "a genuine swipe after a pull lisgd was silent about");
-  assert.equal(edgeIgnores(false, 1000, 900), false, "the clock was set back");
-  assert.equal(edgeIgnores(false, -Infinity, 5000), false, "no pull yet, or the last one opened");
+test("lisgd's open is ignored while the finger that pulled is down and 300ms past its lift", () => {
+  assert.equal(edgeFallback(true, -Infinity, false, 5000), "ignored");
+  assert.equal(edgeFallback(true, -Infinity, true, 5000), "ignored");
+  assert.equal(edgeFallback(false, 1000, false, 1000), "ignored");
+  assert.equal(edgeFallback(false, 1000, false, 1035), "ignored", "opened, then closed by hand or given to the launcher before the report");
+  assert.equal(edgeFallback(false, 1000, false, 1299), "ignored");
+  assert.equal(edgeFallback(false, 1000, false, 1300), "open");
+  assert.equal(edgeFallback(false, 1000, false, 1630), "open", "a genuine swipe after a pull lisgd was silent about");
+  assert.equal(edgeFallback(false, 1000, false, 900), "open", "the clock was set back");
+  assert.equal(edgeFallback(false, -Infinity, false, 5000), "open", "no pull yet");
+});
+
+test("an open for a center already wanted asks for nothing, so it can't restart the settling", () => {
+  assert.equal(edgeFallback(false, -Infinity, true, 5000), "already");
+  assert.equal(edgeFallback(false, 1000, true, 1300), "already");
+});
+
+test("a pull keeps the velocity it was let go at", () => {
+  const held = pull(line(-100, 0, 100));
+  assert.equal(held.thrown, null);
+  const up = edgeUp(held, 100);
+  assert.ok(edgeVelocity(held, 100) > 1);
+  assert.equal(edgeVelocity(up, 100), edgeVelocity(held, 100));
+  assert.equal(edgeVelocity(up, 5000), edgeVelocity(up, 100), "a capture that lands late changes nothing");
+  assert.equal(edgeVelocity(edgeUp(held, 1000), 1000), 0, "held still");
+  assert.equal(edgeDown(up, -4, 400, 900).thrown, null);
 });
 
 test("a second touch after the first lifted starts over; one landing meanwhile doesn't", () => {
   const first = pull(line(-200, 0, 400));
-  assert.equal(edgeDown(edgeUp(first), -4, 400, 900).swipe.phase, "pressed");
+  assert.equal(edgeDown(edgeUp(first, 400), -4, 400, 900).swipe.phase, "pressed");
   const second = edgeDown(first, -4, 600, 408);
   assert.equal(second.swipe.phase, "cancelled");
   assert.equal(second.at, first.at, "where the pull was");
   assert.equal(edgeOpens(second, 408), false);
-  const left = edgeMove(edgeUp(second), -300, 600, 450, 0, travel);
+  const left = edgeMove(edgeUp(second, 410), -300, 600, 450, 0, travel);
   assert.equal(left.swipe.phase, "cancelled", "the finger that is left doesn't take over");
-  assert.equal(edgeDown(edgeUp(left), -4, 400, 900).swipe.phase, "pressed");
+  assert.equal(edgeDown(edgeUp(left, 460), -4, 400, 900).swipe.phase, "pressed");
 });
 
 test("FrameLogic.js carries it to qml", () => {
   const ctx: Record<string, unknown> = {};
   vm.runInNewContext(renderLogic().replace(/^\.pragma library$/m, ""), ctx);
-  for (const f of ["edgeDown", "edgeMove", "edgeUp", "edgeCancel", "edgeVelocity", "edgeOpens", "edgeIgnores"]) assert.equal(typeof ctx[f], "function", f);
+  for (const f of ["edgeDown", "edgeMove", "edgeUp", "edgeCancel", "edgeVelocity", "edgeOpens", "edgeFallback"]) assert.equal(typeof ctx[f], "function", f);
 });

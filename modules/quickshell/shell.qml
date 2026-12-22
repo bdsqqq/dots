@@ -53,7 +53,7 @@ ShellRoot {
         }
         if (next.settling && !surfaces.settling) settleStarted = Date.now()
         surfaces = next
-        // whoever takes the center from a finger on its strip ends that pull.
+        // whoever takes the center ends its pull, also one still settling.
         if (next.wanted !== "center") takePulls()
         if (next.settling) settleTimer.restart()
         else settleTimer.stop()
@@ -288,7 +288,7 @@ ShellRoot {
     // the right edge: a strip per output that follows the finger
     // (EdgeStrips.qml), and lisgd's open on release wherever no strip caught
     // it: over a fullscreen window, or a first sample past 8px. both only open.
-    property real edgeClosedAt: -Infinity
+    property real edgeEndedAt: -Infinity
     function takePulls(): void {
         const list = edgeHosts.instances
         for (let i = 0; i < list.length; i++) if (list[i]) list[i].take()
@@ -303,9 +303,9 @@ ShellRoot {
             console.warn("edge: no such zone", zone)
             return
         }
-        const ignored = Logic.edgeIgnores(edgeFollowing(), edgeClosedAt, Date.now())
-        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: ignored ? "ignored" : surfaces.wanted === "center" ? "already" : "open" }))
-        if (!ignored) request("center", true)
+        const to = Logic.edgeFallback(edgeFollowing(), edgeEndedAt, surfaces.wanted === "center", Date.now())
+        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: to }))
+        if (to === "open") request("center", true)
     }
     Variants {
         id: edgeHosts
@@ -314,11 +314,11 @@ ShellRoot {
         EdgeStrips {
             required property var modelData
             screen: modelData
-            shown: root.popupOn(modelData) && root.niriState.ready && !root.niriState.fullscreenOn(modelData)
+            shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
             center: root.centerOn(modelData)
             opened: root.surfaces.wanted === "center"
             onRequested: (open) => root.request("center", open)
-            onMissed: root.edgeClosedAt = Date.now()
+            onEnded: root.edgeEndedAt = Date.now()
         }
     }
     IpcHandler {

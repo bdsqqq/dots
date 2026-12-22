@@ -22,15 +22,19 @@ TestCase {
     Component { id: niriType; NiriState {} }
     QtObject { id: log; property var entries: [] }
 
-    // the shell, without its settling.
+    // the shell, without its settling, or with `settling` until grant().
+    property bool settling: false
     function set(open) {
         wanted = open
         if ("opened" in strip) strip.opened = open
-        center.isOpen = open
+        if (!open || !settling) center.isOpen = open
+        if (!open) strip.take()
     }
+    function grant() { center.isOpen = wanted }
     function init() {
         const screen = Qt.application.screens[0]
         wanted = false
+        settling = false
         center = centerType.createObject(null, { screen: screen, history: log })
         strip = stripType.createObject(null, { screen: screen, center: center })
         strip.requested.connect(set)
@@ -195,7 +199,7 @@ TestCase {
         verify(niri._socket.connected)
         // what the strip maps on (shell.qml).
         let mapped = false
-        const look = () => { mapped = mapped || (niri.ready && !niri.fullscreenOn(screen)) }
+        const look = () => { mapped = mapped || niri.clearOn(screen) }
         niri.readyChanged.connect(look)
         niri.tilesChanged.connect(look)
         verify(!niri.ready)
@@ -213,6 +217,156 @@ TestCase {
         say(windows)
         verify(niri.ready)
         verify(!mapped, "never over the fullscreen window")
+        niri.destroy()
+    }
+    // the center's Fluid.
+    function motion() { return child("velocity") }
+    // a drag on the center's own window, x px from the bezel.
+    function dragCenter(t, id, from, to, steps) {
+        for (let i = 1; i <= steps; i++) {
+            wait(8)
+            t.move(id, center.contentItem, center.width + from + (to - from) * i / steps, 300).commit()
+        }
+    }
+    function test_inward_swipe_during_the_entry() {
+        set(true)
+        backdrop().landed = true
+        wait(35)
+        const t = touchEvent(center.contentItem)
+        t.press(0, center.contentItem, center.width - 4, 300).commit()
+        let last = center.position
+        verify(last < 0.6, "still entering: " + last)
+        for (let x = -10; x >= -69; x -= 6) {
+            wait(8)
+            t.move(0, center.contentItem, center.width + x, 300).commit()
+            verify(center.position >= last - 0.001, "never lower: " + last + " to " + center.position)
+            last = center.position
+        }
+        wait(150)
+        t.release(0, center.contentItem, center.width - 69, 300).commit()
+        verify(wanted, "it never moved toward the bezel")
+        tryVerify(() => center.position === 1)
+    }
+    function test_outward_drag_during_the_entry_closes() {
+        set(true)
+        backdrop().landed = true
+        tryVerify(() => center.position > 0.25, 1000, "the column is under the finger")
+        verify(center.position < 1)
+        const t = touchEvent(center.contentItem)
+        t.press(0, center.contentItem, center.width - 50, 300).commit()
+        dragCenter(t, 0, -50, -4, 5)
+        t.release(0, center.contentItem, center.width - 4, 300).commit()
+        verify(!wanted)
+        tryVerify(() => !center.visible)
+    }
+    function test_drag_home_closes_past_a_third() {
+        set(true)
+        backdrop().landed = true
+        tryVerify(() => center.position === 1)
+        let t = touchEvent(center.contentItem)
+        t.press(0, center.contentItem, center.width - 300, 300).commit()
+        dragCenter(t, 0, -300, -240, 8)
+        wait(150)
+        t.release(0, center.contentItem, center.width - 240, 300).commit()
+        verify(wanted, "short of a third")
+        tryVerify(() => center.position === 1)
+        t = touchEvent(center.contentItem)
+        t.press(1, center.contentItem, center.width - 300, 300).commit()
+        dragCenter(t, 1, -300, -100, 8)
+        wait(150)
+        t.release(1, center.contentItem, center.width - 100, 300).commit()
+        verify(!wanted)
+    }
+    function test_still_finger_released_as_the_capture_lands() {
+        const t = touchEvent(strip.contentItem)
+        down(t, 0, 300)
+        drag(t, 0, 300, -4, -250, 10)
+        wait(150)
+        backdrop().landed = true
+        t.move(0, strip.contentItem, 8 - 250.5, 300).commit()
+        up(t, 0, -250.5, 300)
+        verify(wanted)
+        const v = motion().velocity
+        verify(Math.abs(v) < 0.5, "a still finger throws nothing, in widths/s: " + v)
+        let most = 0
+        const watch = () => { most = Math.max(most, center.position) }
+        center.positionChanged.connect(watch)
+        tryVerify(() => center.position === 1)
+        verify(most < 1.05, "no bounce: " + most)
+    }
+    function test_reversal_released_as_the_capture_lands() {
+        const t = touchEvent(strip.contentItem)
+        down(t, 0, 300)
+        drag(t, 0, 300, -4, -340, 10)
+        drag(t, 0, 300, -340, -300, 4)
+        backdrop().landed = true
+        t.move(0, strip.contentItem, 8 - 299, 300).commit()
+        up(t, 0, -299, 300)
+        const v = motion().velocity
+        verify(v < 0, "leaves the way the finger went, in widths/s: " + v)
+    }
+    function test_taken_as_the_capture_lands() {
+        const t = touchEvent(strip.contentItem)
+        down(t, 0, 300)
+        drag(t, 0, 300, -4, -250, 10)
+        wait(150)
+        backdrop().landed = true
+        t.move(0, strip.contentItem, 8 - 250.5, 300).commit()
+        set(false)
+        const v = motion().velocity
+        verify(Math.abs(v) < 0.5, "in widths/s: " + v)
+        tryVerify(() => !center.visible)
+    }
+    function test_superseded_before_the_grant() {
+        settling = true
+        const t = touchEvent(strip.contentItem)
+        down(t, 0, 300)
+        drag(t, 0, 300, -4, -120, 4)
+        up(t, 0, -120, 300)
+        verify(wanted)
+        verify(!center.visible)
+        // the launcher, then a toggle.
+        set(false)
+        set(true)
+        grant()
+        backdrop().landed = true
+        const v = motion().velocity
+        verify(Math.abs(v) < 0.01, "the manual open starts from rest, in widths/s: " + v)
+        tryVerify(() => center.position === 1)
+    }
+    function test_followed_until_it_lifts() {
+        let ended = 0
+        strip.ended.connect(() => ended++)
+        let t = touchEvent(strip.contentItem)
+        down(t, 0, 300)
+        drag(t, 0, 300, -4, -250, 10)
+        verify(strip.following)
+        up(t, 0, -250, 300)
+        verify(!strip.following)
+        compare(ended, 1, "also after a pull that opened")
+        wait(20)
+        t = touchEvent(strip.contentItem)
+        down(t, 1, 300)
+        drag(t, 1, 300, -4, -200, 5)
+        verify(strip.following, "and on an open center: lisgd reports it too")
+        up(t, 1, -200, 300)
+        compare(ended, 2)
+    }
+    function test_dialog_over_fullscreen() {
+        const niri = niriType.createObject(test)
+        const screen = { name: "eDP-1", width: 1280, height: 800 }
+        const say = (event) => niri._socket.parser.read(JSON.stringify(event))
+        say({ WorkspacesChanged: { workspaces: [{ id: 1, output: "eDP-1", is_active: true, active_window_id: 7 }] } })
+        say({ WindowsChanged: { windows: [
+            { id: 7, workspace_id: 1, is_floating: false, layout: { tile_size: [1280, 800], tile_pos_in_workspace_view: [0, 0] } },
+            { id: 8, workspace_id: 1, is_floating: true, layout: { tile_size: [400, 300], tile_pos_in_workspace_view: [440, 250] } }
+        ] } })
+        verify(niri.fullscreenOn(screen))
+        say({ WorkspaceActiveWindowChanged: { workspace_id: 1, active_window_id: 8 } })
+        verify(niri.fullscreenOn(screen), "the game is still under the dialog")
+        verify(!niri.clearOn(screen))
+        say({ WindowLayoutsChanged: { changes: [[7, { tile_size: [900, 784], tile_pos_in_workspace_view: [8, 8] }]] } })
+        verify(niri.clearOn(screen))
         niri.destroy()
     }
 }

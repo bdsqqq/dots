@@ -1498,10 +1498,13 @@ function reconnectDelay(prev) {
 
 /**
  * per-output fullscreen from niri's event stream. niri's IPC has no
- * fullscreen flag, so a window counts when it is the active window of the
- * active workspace on an output and its tile covers that output's current
- * logical size (fullscreen tiles drop gaps and borders).
+ * fullscreen flag, so a window counts when it is on the active workspace of an
+ * output and its tile covers that output's current logical size (fullscreen
+ * tiles drop gaps and borders). not only the active window: a floating dialog
+ * takes the focus and leaves the game under it fullscreen.
  */
+
+/** `tile_pos_in_workspace_view`: null for a tile scrolled out of view; an older niri says null for every tiled one. */
 
 /** `hasWorkspaces`, `hasWindows`: the full list came; niri replays both on connect, one after the other. */
 
@@ -1554,15 +1557,31 @@ function applyNiriEvent(m, ev) {
   return true;
 }
 
-/** output name -> tile size of the active window on its active workspace. */
-function activeTiles(m) {
+/** a tile on an output's active workspace: its size and place, null where niri didn't say; `active` for that workspace's active window. */
+
+/** output name -> the tiles in view on its active workspace; no entry for an output whose active workspace isn't known. */
+function tilesInView(m) {
   const out = {};
   for (const k of Object.keys(m.workspaces)) {
     const ws = m.workspaces[k];
-    if (!ws.is_active || !ws.output || ws.active_window_id === null || ws.active_window_id === undefined) continue;
-    const w = m.windows[ws.active_window_id];
-    const tile = w && w.layout ? w.layout.tile_size : undefined;
-    if (tile) out[ws.output] = tile;
+    if (!ws.is_active || !ws.output) continue;
+    const layouts = [];
+    // whether this niri gives tiled windows a place: then one without is out of view.
+    let placed = false;
+    for (const id of Object.keys(m.windows)) {
+      const w = m.windows[id];
+      if (w.workspace_id !== ws.id) continue;
+      const layout = w.layout || {};
+      if (layout.pos_in_scrolling_layout && layout.tile_pos_in_workspace_view) placed = true;
+      layouts.push({ id: w.id, layout });
+    }
+    const tiles = [];
+    for (const l of layouts) {
+      const pos = l.layout.tile_pos_in_workspace_view || null;
+      if (placed && pos === null && l.layout.pos_in_scrolling_layout) continue;
+      tiles.push({ size: l.layout.tile_size || null, pos, active: l.id === ws.active_window_id });
+    }
+    out[ws.output] = tiles;
   }
   return out;
 }
@@ -1576,10 +1595,34 @@ function focusedOutput(m) {
   return "";
 }
 
-/** does a tile cover an output of this logical size (2px tolerance for rounding)? */
-function coversOutput(tile, width, height) {
-  if (!tile || !(width > 0) || !(height > 0)) return false;
-  return tile[0] >= width - 2 && tile[1] >= height - 2;
+/** is this at least an output's logical size (2px tolerance for rounding)? */
+function fills(size, width, height) {
+  return size[0] >= width - 2 && size[1] >= height - 2;
+}
+
+/** does one of the tiles cover an output of this logical size? without a place only the active window's can. */
+function coversOutput(tiles, width, height) {
+  if (!tiles || !(width > 0) || !(height > 0)) return false;
+  return tiles.some((t) => {
+    if (t.size === null || !fills(t.size, width, height)) return false;
+    if (t.pos === null) return t.active;
+    return t.pos[0] <= 2 && t.pos[1] <= 2 && t.pos[0] + t.size[0] >= width - 2 && t.pos[1] + t.size[1] >= height - 2;
+  });
+}
+
+/**
+ * is the output surely free of a fullscreen window? not the inverse of
+ * coversOutput: false too while that can't be told (no workspace or size
+ * known, a tile without a size, a fullscreen-sized one without a place) and
+ * while a fullscreen-sized tile is partly in view.
+ */
+function clearOutput(tiles, width, height) {
+  if (!tiles || !(width > 0) || !(height > 0)) return false;
+  return !tiles.some((t) => {
+    if (t.size === null) return true;
+    if (!fills(t.size, width, height)) return false;
+    return t.pos === null || (t.pos[0] < width && t.pos[1] < height && t.pos[0] + t.size[0] > 0 && t.pos[1] + t.size[1] > 0);
+  });
 }
 
 /** the layer namespaces that draw glass; keep in step with each window's WlrLayershell.namespace. */
@@ -2070,7 +2113,7 @@ function cornerCover(x, y, w, h, radius, scale = 1) {
 const edgeWidth = 8;
 /** px the finger moves before the pull has an axis. */
 const edgeSlop = 12;
-/** ms after a pull ends closed during which lisgd's open is the same finger's. */
+/** ms after a pulling finger lifts during which lisgd's open is that same finger's. */
 const edgeDedupe = 300;
 /** lisgd's degree leniency (its -r default): a swipe this close to vertical switches workspace. */
 const lisgdLeniency = 15;
@@ -2091,16 +2134,18 @@ function edgeVertical(dx, dy, leniency = lisgdLeniency) {
  * slop, dragging once it pulls, cancelled when it went another way, a second
  * finger landed or the surface was taken. `at` is where the finger's whole move puts the surface
  * (0 gone, 1 open, unclamped), from the bezel rather than from the landing
- * point, so the surface's edge sits under the finger.
+ * point, so the surface's edge sits under the finger. `thrown` is the
+ * velocity it was let go at, null while it is held: a surface that isn't
+ * drawn yet takes it later.
  */
 
-const noPull = { swipe: noSwipe, y: 0, dx: 0, dy: 0, at: 0, samples: [] };
+const noPull = { swipe: noSwipe, y: 0, dx: 0, dy: 0, at: 0, samples: [], thrown: null };
 
 /** a finger landed at (x, y): x from the bezel, so ≤ 0 on the screen. the first starts over from the last pull `p`, another cancels it. */
 function edgeDown(p, x, y, t) {
   const swipe = swipeDown(p.swipe, x, t);
-  if (swipe.fingers > 1) return { swipe, y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples };
-  return { swipe, y, dx: 0, dy: 0, at: 0, samples: [] };
+  if (swipe.fingers > 1) return { swipe, y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown: p.thrown };
+  return { swipe, y, dx: 0, dy: 0, at: 0, samples: [], thrown: null };
 }
 
 /** the surface's position with the finger `x` px from the bezel, on a surface found at `from`. */
@@ -2121,23 +2166,24 @@ function edgeMove(p, x, y, t, position, travel) {
     else if (axis === "other") swipe = swipeCancel(swipe);
     if (swipe.phase === "dragging") samples = [{ t: swipe.t, x: edgePosition(swipe.from, swipe.x, travel) }];
   }
-  if (swipe.phase !== "dragging") return { swipe, y: p.y, dx, dy, at: p.at, samples: p.samples };
+  if (swipe.phase !== "dragging") return { swipe, y: p.y, dx, dy, at: p.at, samples: p.samples, thrown: p.thrown };
   const at = edgePosition(swipe.from, x, travel);
-  return { swipe, y: p.y, dx, dy, at, samples: trackSample(samples, { t, x: at }) };
+  return { swipe, y: p.y, dx, dy, at, samples: trackSample(samples, { t, x: at }), thrown: p.thrown };
 }
 
-/** a finger lifted; the phase stays for edgeOpens. */
-function edgeUp(p) {
-  return { swipe: swipeUp(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples };
+/** a finger lifted at `t`; the phase stays for edgeOpens. */
+function edgeUp(p, t) {
+  return { swipe: swipeUp(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown: edgeVelocity(p, t) };
 }
 
 /** nothing more comes of this touch. */
 function edgeCancel(p) {
-  return { swipe: swipeCancel(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples };
+  return { swipe: swipeCancel(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown: p.thrown };
 }
 
-/** a released pull's velocity, in positions per second. */
+/** the finger's velocity at `t`, or the one it let go at, in positions per second. */
 function edgeVelocity(p, t) {
+  if (p.thrown !== null) return p.thrown;
   return p.samples.length === 0 ? 0 : flick(p.samples, t);
 }
 
@@ -2148,10 +2194,13 @@ function edgeOpens(p, t) {
 }
 
 /**
- * whether to ignore an open from lisgd: it is the finger a strip already
- * followed, still down (`following`) or lifted at `closedAt` (ms) without
- * opening. after a pull that opened, the open changes nothing anyway.
+ * what lisgd's open does. `ignored`: it is the finger a strip already followed,
+ * still down (`following`) or lifted at `endedAt` (ms). also after a pull that
+ * opened: the report may come after the user closed the center again, or gave
+ * the screen to the launcher. `already`: the center is open or asked for, and
+ * asking again would restart the shell's settling.
  */
-function edgeIgnores(following, closedAt, now) {
-  return following || (now >= closedAt && now - closedAt < edgeDedupe);
+function edgeFallback(following, endedAt, wanted, now) {
+  if (following || (now >= endedAt && now - endedAt < edgeDedupe)) return "ignored";
+  return wanted ? "already" : "open";
 }

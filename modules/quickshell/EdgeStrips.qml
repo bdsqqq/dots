@@ -19,11 +19,12 @@
 // @prop center - this output's NotificationCenter, or null
 // @prop opened - the center is open or asked for
 // @prop pulling - read-only: a finger is dragging the center out
-// @prop following - read-only: the finger that pulled is still down, also
-//   after a second finger or another surface ended the pull
+// @prop following - read-only: a finger that pulled is still down, also on an
+//   open center, or after a second finger or another surface ended the pull
 // @signal requested(open) - ask the shell for the center, or give it back
-// @signal missed() - that finger lifted and the center didn't open
-// @fn take() - something else took the center: the finger lets go
+// @signal ended() - that finger lifted, or the strip went away under it
+// @fn take() - the center isn't wanted any more: the finger lets go, and a pull
+//   let go before the center was drawn is forgotten
 
 import QtQuick
 import QtQml
@@ -45,7 +46,7 @@ PanelWindow {
     property var pull: Logic.noPull
 
     signal requested(bool open)
-    signal missed()
+    signal ended()
 
     anchors {
         top: true
@@ -80,39 +81,44 @@ PanelWindow {
     function moved(x: real, y: real): void {
         if (pull.swipe.fingers === 0 || !center) return
         const began = !pulling
-        pull = began && opened ? Logic.edgeCancel(pull) : Logic.edgeMove(pull, x - width, y, Date.now(), center.visible ? center.position : 0, center.columnWidth)
+        pull = Logic.edgeMove(pull, x - width, y, Date.now(), center.visible ? center.position : 0, center.columnWidth)
         if (!pulling) return
         following = true
-        center.pullTo(pull.at, pull.swipe.t)
+        if (began && opened) {
+            pull = Logic.edgeCancel(pull)
+            return
+        }
+        center.pullTo(pull)
         if (began) requested(true)
     }
     function lifted(released: bool): void {
         if (pull.swipe.fingers === 0) return
         const was = pulling
-        pull = Logic.edgeUp(released ? pull : Logic.edgeCancel(pull))
+        pull = Logic.edgeUp(released ? pull : Logic.edgeCancel(pull), Date.now())
         const opens = was && Logic.edgeOpens(pull, Date.now())
         if (was) finish(opens ? "open" : "closed")
         if (!following || pull.swipe.fingers > 0) return
         following = false
-        if (!opens) missed()
+        ended()
     }
     function take(): void {
-        if (!pulling) return
-        pull = Logic.edgeCancel(pull)
-        finish("taken")
+        if (pulling) {
+            pull = Logic.edgeCancel(pull)
+            finish("taken")
+        }
+        else if (center) center.pullEnd(pull, false)
     }
     function finish(to: string): void {
         // closed before the pull ends, or the center would take input between.
         if (to === "closed" || to === "cancelled") requested(false)
-        if (center) center.pullEnd(to === "open", Logic.edgeVelocity(pull, Date.now()))
+        if (center) center.pullEnd(pull, to === "open")
         console.info("edge", JSON.stringify({ zone: "right", by: "strip", to: to, at: Math.round(pull.at * 100) / 100, dx: Math.round(pull.dx), dy: Math.round(pull.dy), ms: Date.now() - pull.swipe.t }))
     }
 
     // one handler per finger, and only a lone finger pulls. remade on each
     // mapping: one whose window goes away under the finger stays active for
-    // good. TODO: primitives/Fingers.qml (feat/quickshell-controls-slots) is
-    // this with fewer signals; once merged, add `y`, `moved` and `released`
-    // there and use it here.
+    // good. TODO: primitives/Fingers.qml is this with fewer signals: add
+    // `y`, `moved` and `released` there and use it here.
     Item {
         id: fingers
         anchors.fill: parent

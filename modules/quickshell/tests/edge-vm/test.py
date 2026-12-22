@@ -65,8 +65,8 @@ def start_lisgd(name: str) -> None:
     time.sleep(2)
 
 
-def open_window() -> None:
-    machine.succeed("as-user bash -c 'nohup quickshell -p /etc/edge-window.qml >/dev/null 2>&1 &' >/dev/null 2>&1")
+def open_window(name: str = "window") -> None:
+    machine.succeed(f"as-user bash -c 'EDGE_TITLE={name} nohup quickshell -p /etc/edge-window.qml >/dev/null 2>&1 &' >/dev/null 2>&1")
     time.sleep(3)
 
 
@@ -77,7 +77,7 @@ machine.wait_until_succeeds("test -p /run/touch", timeout=20)
 time.sleep(5)
 start_lisgd("normal")
 
-STRIP_OPEN = [("strip", "open"), ("fallback", "already")]
+STRIP_OPEN = [("strip", "open"), ("fallback", "ignored")]
 STRIP_CLOSED = [("strip", "closed"), ("fallback", "ignored")]
 
 expect("a pull across the screen", touch(f"0:{EDGE},0.5@50 0:0.8,0.5@400 0:0.7,0.52@200 0:up@50"), STRIP_OPEN)
@@ -93,6 +93,7 @@ expect("a pull lisgd calls too short, then a swipe beside the strip 630ms later"
     f"0:{EDGE},0.5@50 0:0.98,0.5@80 0:up@120 0:0.985,0.5@380 0:0.7,0.5@240 0:up@10"
 ), [("strip", "closed"), ("fallback", "open")])
 assert is_open()
+# the center's window covers the strip by now: only lisgd sees this one.
 expect("a swipe left on the open center", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "already")])
 assert is_open()
 expect("the manual toggle right after a gesture", touch("0:0.985,0.5@50 0:0.8,0.5@200 0:up@10"), [("fallback", "already")])
@@ -105,6 +106,18 @@ expect("a second finger mid-pull", touch(
     f"0:{EDGE},0.4@50 0:0.8,0.4@300 1:{EDGE},0.7@20 0:0.7,0.4@100 0:up@10 1:{EDGE},0.71@30 1:up@20"
 ), [("strip", "cancelled")])
 assert not is_open()
+# a second swipe while the first one's entry still plays: the center has the
+# touch, and it never moves toward the bezel.
+machine.log("=== inward during the entry: %s" % touch(f"0:{EDGE},0.5@50 0:0.88,0.5@70 0:up@5 1:{EDGE},0.5@60 1:0.95,0.5@80 1:up@300"))
+assert is_open(), "an inward swipe during the entry"
+expect("and settles", ipc("fluid", "active"), "0")
+close()
+# closed by hand right after a pull, then a second, late report of it: lisgd's
+# own usually beats the close.
+seen = len(lines())
+machine.succeed(f"echo '0:{EDGE},0.5@50 0:0.7,0.5@300 0:up@10' > /run/touch; until journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service | grep -o 'edge {{.*}}' | tail -n +{seen + 1} | grep -q strip; do :; done; as-user bash -c 'qs ipc call notifications toggleCenter; qs ipc call edge fallback right'; sleep 2")
+expect("closed right after a pull", [(e["by"], e["to"]) for e in lines()[seen:]], STRIP_OPEN + [("fallback", "ignored")])
+assert not is_open(), "a late report doesn't reopen it"
 expect("landed beside the strip", touch("0:0.985,0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
 assert is_open()
 close()
@@ -136,6 +149,15 @@ time.sleep(1.5)
 assert "quickshell-edge" not in layers(), "no strip over a fullscreen window"
 expect("over fullscreen", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
 close()
+# a floating dialog takes the focus; the game stays fullscreen under it.
+open_window("dialog")
+focused = json.loads(user("niri msg --json focused-window"))
+expect("the dialog floats and has the focus", (focused["title"], focused["is_floating"]), ("dialog", True))
+machine.log(f"=== tiles: {[(w['title'], w['is_floating'], w['layout']) for w in json.loads(user('niri msg --json windows'))]}")
+assert "quickshell-edge" not in layers(), "no strip over a fullscreen window under a dialog"
+user("niri msg action close-window")
+time.sleep(1.5)
+assert "quickshell-edge" not in layers()
 
 # a shell started over it: WAYLAND_DEBUG names every layer surface it makes.
 def surfaces(namespace: str) -> int:

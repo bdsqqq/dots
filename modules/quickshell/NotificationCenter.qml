@@ -28,12 +28,13 @@
 // @prop topInset - px to keep clear at the top (the bar), 0 for none
 // @signal closeRequested - Escape, a tap outside, or a swipe back
 // @signal unmapped - the window left the screen (the shell's settle waits for it)
-// @fn pullTo(at, since) - the edge strip's finger has the column at `at` (0..1,
-//   the finger down since `since` ms). may come before the shell opens it:
+// @fn pullTo(pull) - the edge strip's finger (primitives/edge.ts EdgePull) has
+//   the column at `pull.at`. may come before the shell opens it:
 //   nothing is drawn until the first capture (GlassBackdrop `revealed`), then
 //   the column catches up with the finger. input and focus wait for the end
-// @fn pullEnd(open, velocity) - it let go, at `velocity` (positions/s) if it
-//   opens; to close, the shell drops isOpen first
+// @fn pullEnd(pull, open) - it let go; not drawn yet, the column leaves with its
+//   velocity once it is. `open` false: nothing comes of it, or of one still
+//   waiting to be drawn. to close, the shell drops isOpen first
 // @prop position - read-only: the column's, 0 out past the bezel, 1 home
 // @fn forceUnmap() - unmap a closing center now (the shell's settle watchdog)
 
@@ -83,29 +84,25 @@ PanelWindow {
 
     // mapped from open until the close has played out.
     property bool mapped: false
-    // the edge strip's finger, or null.
+    // the edge strip's pull, or null: under a finger, or let go (`thrown`)
+    // before the reveal and waiting for it.
     property var pull: null
-    // the velocity (positions/s) of a pull let go before the reveal, for then.
-    property real flung: 0
     // takes input and focus: not under a finger, nor while nothing is drawn.
     readonly property bool usable: isOpen && pull === null && snapshot.revealed
     readonly property alias position: motion.position
-    function pullTo(at: real, since: real): void {
-        pull = { at: at, since: since }
-        if (isOpen) materialize()
+    function pullTo(next: var): void {
+        pull = next
+        materialize()
     }
-    function pullEnd(open: bool, velocity: real): void {
+    function pullEnd(last: var, open: bool): void {
         if (pull === null) return
-        pull = null
-        if (!open) return
-        if (motion.held) motion.to(1, Design.Theme.t.fluidRelease)
-        else flung = Math.max(0, velocity)
+        pull = open ? last : null
+        if (open) materialize()
     }
     onIsOpenChanged: {
-        if (!isOpen) {
-            pull = null
-            flung = 0
-        }
+        // the speed is the finger's own: the column may still be catching up.
+        const thrown = pull !== null && motion.held ? Logic.edgeVelocity(pull, Date.now()) : undefined
+        if (!isOpen) pull = null
         if (isOpen) {
             // reopened mid-exit it turns around as it was, scroll and all.
             if (!mapped) {
@@ -121,7 +118,7 @@ PanelWindow {
         // a finger still down doesn't carry over into a reopening.
         stage.swipe = Logic.swipeCancel(stage.swipe)
         if (snapshot.revealed) {
-            motion.to(0)
+            motion.to(0, null, thrown)
         } else {
             // never revealed: nothing to play out. snap(0) from rest at 0
             // emits no rested(), so unmap here (or the capture stays on).
@@ -131,18 +128,19 @@ PanelWindow {
     }
     function materialize(): void {
         if (!isOpen || !snapshot.revealed) return
-        if (pull !== null) {
-            if (!motion.held) motion.grab(pull.since, pull.at)
+        if (pull === null) {
+            motion.to(1)
+            return
+        }
+        if (pull.thrown === null) {
+            if (!motion.held) motion.grab(pull.swipe.t, pull.at)
             motion.drag(pull.at)
             return
         }
-        if (flung > 0) {
-            motion.velocity = flung
-            flung = 0
-            motion.to(1, Design.Theme.t.fluidRelease)
-            return
-        }
-        motion.to(1)
+        // out past the bezel there is nothing to throw back.
+        const thrown = motion.held ? pull.thrown : Math.max(0, pull.thrown)
+        pull = null
+        motion.to(1, Design.Theme.t.fluidRelease, thrown)
     }
     Connections {
         target: snapshot
@@ -420,8 +418,10 @@ PanelWindow {
                     const at = (dx) => Logic.dragPosition(stage.swipe.from, dx, center.columnWidth)
                     motion.drag(at(Logic.swipeShown(stage.swipe, x)), at(x - stage.swipe.x))
                 }
+                // taken on its way in, it may be below the threshold already:
+                // then only a move toward the bezel from there closes.
                 function commit(): void {
-                    if (dragging && motion.release(Design.Theme.t.fluidRelease, 1 - Logic.centerDismiss) === 0) center.closeRequested()
+                    if (dragging && motion.release(Design.Theme.t.fluidRelease, Math.min(stage.swipe.from, 1 - Logic.centerDismiss)) === 0) center.closeRequested()
                 }
                 function abandon(): void {
                     if (motion.held && !active) motion.to(1, Design.Theme.t.fluidRelease)

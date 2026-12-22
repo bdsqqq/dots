@@ -16,7 +16,7 @@ import { dragPosition } from "./center.ts";
 export const edgeWidth = 8;
 /** px the finger moves before the pull has an axis. */
 export const edgeSlop = 12;
-/** ms after a pull ends closed during which lisgd's open is the same finger's. */
+/** ms after a pulling finger lifts during which lisgd's open is that same finger's. */
 export const edgeDedupe = 300;
 /** lisgd's degree leniency (its -r default): a swipe this close to vertical switches workspace. */
 export const lisgdLeniency = 15;
@@ -37,7 +37,9 @@ export function edgeVertical(dx: number, dy: number, leniency: number = lisgdLen
  * slop, dragging once it pulls, cancelled when it went another way, a second
  * finger landed or the surface was taken. `at` is where the finger's whole move puts the surface
  * (0 gone, 1 open, unclamped), from the bezel rather than from the landing
- * point, so the surface's edge sits under the finger.
+ * point, so the surface's edge sits under the finger. `thrown` is the
+ * velocity it was let go at, null while it is held: a surface that isn't
+ * drawn yet takes it later.
  */
 export type EdgePull = {
   readonly swipe: Swipe;
@@ -46,15 +48,16 @@ export type EdgePull = {
   readonly dy: number;
   readonly at: number;
   readonly samples: readonly Sample[];
+  readonly thrown: number | null;
 };
 
-export const noPull: EdgePull = { swipe: noSwipe, y: 0, dx: 0, dy: 0, at: 0, samples: [] };
+export const noPull: EdgePull = { swipe: noSwipe, y: 0, dx: 0, dy: 0, at: 0, samples: [], thrown: null };
 
 /** a finger landed at (x, y): x from the bezel, so ≤ 0 on the screen. the first starts over from the last pull `p`, another cancels it. */
 export function edgeDown(p: EdgePull, x: number, y: number, t: number): EdgePull {
   const swipe = swipeDown(p.swipe, x, t);
-  if (swipe.fingers > 1) return { swipe, y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples };
-  return { swipe, y, dx: 0, dy: 0, at: 0, samples: [] };
+  if (swipe.fingers > 1) return { swipe, y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown: p.thrown };
+  return { swipe, y, dx: 0, dy: 0, at: 0, samples: [], thrown: null };
 }
 
 /** the surface's position with the finger `x` px from the bezel, on a surface found at `from`. */
@@ -75,23 +78,24 @@ export function edgeMove(p: EdgePull, x: number, y: number, t: number, position:
     else if (axis === "other") swipe = swipeCancel(swipe);
     if (swipe.phase === "dragging") samples = [{ t: swipe.t, x: edgePosition(swipe.from, swipe.x, travel) }];
   }
-  if (swipe.phase !== "dragging") return { swipe, y: p.y, dx, dy, at: p.at, samples: p.samples };
+  if (swipe.phase !== "dragging") return { swipe, y: p.y, dx, dy, at: p.at, samples: p.samples, thrown: p.thrown };
   const at = edgePosition(swipe.from, x, travel);
-  return { swipe, y: p.y, dx, dy, at, samples: trackSample(samples, { t, x: at }) };
+  return { swipe, y: p.y, dx, dy, at, samples: trackSample(samples, { t, x: at }), thrown: p.thrown };
 }
 
-/** a finger lifted; the phase stays for edgeOpens. */
-export function edgeUp(p: EdgePull): EdgePull {
-  return { swipe: swipeUp(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples };
+/** a finger lifted at `t`; the phase stays for edgeOpens. */
+export function edgeUp(p: EdgePull, t: number): EdgePull {
+  return { swipe: swipeUp(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown: edgeVelocity(p, t) };
 }
 
 /** nothing more comes of this touch. */
 export function edgeCancel(p: EdgePull): EdgePull {
-  return { swipe: swipeCancel(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples };
+  return { swipe: swipeCancel(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown: p.thrown };
 }
 
-/** a released pull's velocity, in positions per second. */
+/** the finger's velocity at `t`, or the one it let go at, in positions per second. */
 export function edgeVelocity(p: EdgePull, t: number): number {
+  if (p.thrown !== null) return p.thrown;
   return p.samples.length === 0 ? 0 : flick(p.samples, t);
 }
 
@@ -102,10 +106,13 @@ export function edgeOpens(p: EdgePull, t: number): boolean {
 }
 
 /**
- * whether to ignore an open from lisgd: it is the finger a strip already
- * followed, still down (`following`) or lifted at `closedAt` (ms) without
- * opening. after a pull that opened, the open changes nothing anyway.
+ * what lisgd's open does. `ignored`: it is the finger a strip already followed,
+ * still down (`following`) or lifted at `endedAt` (ms). also after a pull that
+ * opened: the report may come after the user closed the center again, or gave
+ * the screen to the launcher. `already`: the center is open or asked for, and
+ * asking again would restart the shell's settling.
  */
-export function edgeIgnores(following: boolean, closedAt: number, now: number): boolean {
-  return following || (now >= closedAt && now - closedAt < edgeDedupe);
+export function edgeFallback(following: boolean, endedAt: number, wanted: boolean, now: number): "ignored" | "already" | "open" {
+  if (following || (now >= endedAt && now - endedAt < edgeDedupe)) return "ignored";
+  return wanted ? "already" : "open";
 }

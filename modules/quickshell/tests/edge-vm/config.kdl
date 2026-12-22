@@ -17,4 +17,11 @@ layout {
     gaps 8
 }
 
+window-rule {
+    match title="^dialog$"
+    open-floating true
+    default-column-width { fixed 400; }
+    default-window-height { fixed 300; }
+}
+
 include "glass.kdl"
