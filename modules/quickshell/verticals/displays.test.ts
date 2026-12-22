@@ -1283,3 +1283,15 @@ test("ddc: the built-in and displays without DDC refuse brightness", () => {
   assert.deepEqual(invokeIn(emptyBook, "displays", "setBrightness", { output: "eDP-1", percent: 10 }, a, 0).start, { error: "unavailable" });
   assert.deepEqual(invokeIn(emptyBook, "displays", "setBrightness", { output: "DP-1", percent: 101 }, a, 0).start, { error: "invalid" });
 });
+
+test("resolution and refresh rate fold to their current choice", () => {
+  const d = detailOf(emptyBook, "displays", at(fixture(dp())), null, "", "DP-1");
+  const res = d.sections.find((x) => x.title === "Resolution")!;
+  const rate = d.sections.find((x) => x.title === "Refresh rate")!;
+  assert.equal(res.fold, true);
+  assert.equal(res.summary, "2560×1440");
+  assert.equal(rate.fold, true);
+  assert.equal(rate.summary, "144 Hz");
+  // other sections never fold.
+  assert.ok(d.sections.filter((x) => x.title !== "Resolution" && x.title !== "Refresh rate").every((x) => !x.fold && x.summary === ""));
+});

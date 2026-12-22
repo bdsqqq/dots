@@ -67,7 +67,11 @@ export type Row<A> = { key: string; label: string; detail?: string } & (
 );
 /** an inline confirmation: "Turn off Built-in?", a note under it, the destructive button's label. */
 export type Confirm = { title: string; detail: string; action: string };
-export type Section<A> = { title: string; rows: readonly Row<A>[] };
+/**
+ * `fold`: a long single choice (resolution, refresh rate) collapses to one
+ * row, its title and the checked choice's label; tapping opens the list.
+ */
+export type Section<A> = { title: string; rows: readonly Row<A>[]; fold?: boolean };
 export type Face = { symbol: SymbolName | { mark: string }; value?: number; summary: string };
 
 export type Vertical<S, A> = {

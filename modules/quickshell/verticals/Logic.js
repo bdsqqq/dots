@@ -36,6 +36,11 @@
 
 /** an inline confirmation: "Turn off Built-in?", a note under it, the destructive button's label. */
 
+/**
+ * `fold`: a long single choice (resolution, refresh rate) collapses to one
+ * row, its title and the checked choice's label; tapping opens the list.
+ */
+
 // the registry erases A: ops are looked up by name at runtime; the literal registry keeps the types.
 
 const emptyBook = { seq: 0, requests: [] };
@@ -2579,13 +2584,14 @@ function outputSections(s, o) {
     const res = resolutionChoices(o);
     out.push({
       title: "Resolution",
+      fold: true,
       rows: res.map((r) => ({ key: `${o.name}:res:${r.width}x${r.height}`, kind: "choice", label: `${r.width}×${r.height}`, checked: r.checked, action: dispCall("setMode", { output: o.name, mode: r.mode }) })),
     });
     const rates = refreshChoices(o);
     const rows = rates.map((r) => ({ key: `${o.name}:rate:${r.mode}`, kind: "choice", label: r.label, checked: r.checked, action: dispCall("setMode", { output: o.name, mode: r.mode }) }));
+    out.push({ title: "Refresh rate", fold: true, rows });
     if (o.vrrSupported)
-      rows.push({ key: `${o.name}:vrr`, kind: "toggle", label: "Variable refresh rate", checked: o.vrr, action: dispCall("setVrr", { output: o.name, on: !o.vrr }) });
-    out.push({ title: "Refresh rate", rows });
+      out.push({ title: "", rows: [{ key: `${o.name}:vrr`, kind: "toggle", label: "Variable refresh rate", checked: o.vrr, action: dispCall("setVrr", { output: o.name, on: !o.vrr }) }] });
     const presets = scalePresets.some((p) => sameScale(p, o.scale)) ? scalePresets : scalePresets.concat([o.scale]).sort((a, b) => a - b);
     out.push({
       title: "Arrangement",
@@ -2810,6 +2816,8 @@ function stableJson(v) {
 const sameCall = (a, op, input) =>
   a !== undefined && a.op === op && stableJson(a.input) === stableJson(input);
 
+/** `fold`: draw collapsed to `summary` (the checked row) until opened. */
+
 /** a decoration views draw beside a row: wifi bars by signal, a mode glyph. */
 function rowSymbol(id, key, s) {
   if (id === "wifi") {
@@ -2888,7 +2896,9 @@ function detailOf(book, id, avail, note, seen, scope = "") {
         confirm: r.kind === "toggle" && r.confirm ? { title: r.confirm.title, detail: r.confirm.detail, action: r.confirm.action } : null,
       });
     }
-    sections.push({ title: sec.title, rows });
+    const fold = sec.fold === true && rows.length > 1;
+    const picked = rows.find((r) => r.kind === "choice" && r.checked);
+    sections.push({ title: sec.title, rows, fold, summary: fold ? (picked ? picked.label : "") : "" });
   }
   // the toggle lives in the header: drop the section that only repeats it.
   let toggle = null;

@@ -34,6 +34,15 @@ ColumnLayout {
     readonly property string status: model ? model.status : "loading"
     // the row key whose inline confirmation is open; "" none. one at a time.
     property string asking: ""
+    // folded sections opened by the user, by their first row's key; a pick
+    // inside one folds it again.
+    property var unfolded: ({})
+    function setFold(key: string, open: bool): void {
+        const next = Object.assign({}, unfolded)
+        if (open) next[key] = true
+        else delete next[key]
+        unfolded = next
+    }
     spacing: 0
 
     // one muted line for every non-list state; same height as a row.
@@ -76,11 +85,28 @@ ColumnLayout {
             id: section
             required property int index
             readonly property var modelData: root.sectionList[index] ?? { title: "", rows: [] }
+            // a folded section (resolution, refresh rate) draws one row,
+            // "Title   current ›", until tapped open.
+            readonly property string foldKey: modelData.rows.length > 0 ? modelData.rows[0].key : ""
+            readonly property bool folded: !!modelData.fold && !root.unfolded[foldKey]
             Layout.fillWidth: true
             spacing: 0
 
+            MenuItem {
+                visible: !!section.modelData.fold
+                Layout.fillWidth: true
+                Layout.preferredHeight: 44
+                ink: root.ink
+                outer: root.outer
+                label: section.modelData.title
+                detail: section.folded ? (section.modelData.summary ?? "") : ""
+                symbol: section.folded ? "chevron.right" : ""
+                Accessible.name: section.modelData.title + (section.folded ? ", " + (section.modelData.summary ?? "") + ", collapsed" : ", expanded")
+                onSelected: root.setFold(section.foldKey, section.folded)
+            }
+
             Primitives.T {
-                visible: section.modelData.title.length > 0
+                visible: section.modelData.title.length > 0 && !section.modelData.fold
                 ink: root.ink
                 text: section.modelData.title
                 size: "footnote"
@@ -98,8 +124,9 @@ ColumnLayout {
                     required property int index
                     readonly property var modelData: section.modelData.rows[index] ?? { kind: "status", key: "", label: "", detail: "" }
                     Layout.fillWidth: true
+                    visible: !section.folded
                     readonly property bool askingHere: root.asking !== "" && root.asking === modelData.key && !!modelData.confirm
-                    Layout.preferredHeight: askingHere ? 44 + (modelData.confirm.detail !== "" ? 92 : 72) : 44
+                    Layout.preferredHeight: section.folded ? 0 : askingHere ? 44 + (modelData.confirm.detail !== "" ? 92 : 72) : 44
                     sourceComponent: modelData.kind === "range" ? rangeRow
                         : modelData.kind === "status" ? statusRow
                         : modelData.kind === "toggle" ? toggleRow
@@ -124,7 +151,11 @@ ColumnLayout {
                                 symbolValue: rowLoader.modelData.value
                                 opacity: rowLoader.modelData.busy ? 0.6 : 1
                                 anchors.leftMargin: rowLoader.modelData.kind === "choice" ? 24 : 0
-                                onSelected: if (!rowLoader.modelData.busy) root.activated(rowLoader.modelData.action)
+                                onSelected: {
+                                    if (rowLoader.modelData.busy) return
+                                    if (section.modelData.fold) root.setFold(section.foldKey, false)
+                                    root.activated(rowLoader.modelData.action)
+                                }
                             }
                             Primitives.T {
                                 visible: rowLoader.modelData.kind === "choice" && rowLoader.modelData.checked

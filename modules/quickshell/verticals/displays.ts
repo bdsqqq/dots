@@ -1863,13 +1863,14 @@ export function outputSections(s: Displays, o: Output): Section<DisplaysOps>[] {
     const res = resolutionChoices(o);
     out.push({
       title: "Resolution",
+      fold: true,
       rows: res.map((r) => ({ key: `${o.name}:res:${r.width}x${r.height}`, kind: "choice" as const, label: `${r.width}×${r.height}`, checked: r.checked, action: dispCall("setMode", { output: o.name, mode: r.mode }) })),
     });
     const rates = refreshChoices(o);
     const rows: Row<DisplaysOps>[] = rates.map((r) => ({ key: `${o.name}:rate:${r.mode}`, kind: "choice" as const, label: r.label, checked: r.checked, action: dispCall("setMode", { output: o.name, mode: r.mode }) }));
+    out.push({ title: "Refresh rate", fold: true, rows });
     if (o.vrrSupported)
-      rows.push({ key: `${o.name}:vrr`, kind: "toggle", label: "Variable refresh rate", checked: o.vrr, action: dispCall("setVrr", { output: o.name, on: !o.vrr }) });
-    out.push({ title: "Refresh rate", rows });
+      out.push({ title: "", rows: [{ key: `${o.name}:vrr`, kind: "toggle", label: "Variable refresh rate", checked: o.vrr, action: dispCall("setVrr", { output: o.name, on: !o.vrr }) }] });
     const presets = scalePresets.some((p) => sameScale(p, o.scale)) ? scalePresets : scalePresets.concat([o.scale]).sort((a, b) => a - b);
     out.push({
       title: "Arrangement",

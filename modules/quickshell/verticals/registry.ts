@@ -140,7 +140,8 @@ export type DetailRow = {
   /** a toggle that asks first; null: it doesn't. */
   confirm: { title: string; detail: string; action: string } | null;
 };
-export type DetailSection = { title: string; rows: DetailRow[] };
+/** `fold`: draw collapsed to `summary` (the checked row) until opened. */
+export type DetailSection = { title: string; rows: DetailRow[]; fold: boolean; summary: string };
 export type Detail = {
   id: string;
   title: string;
@@ -233,7 +234,9 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
         confirm: r.kind === "toggle" && r.confirm ? { title: r.confirm.title, detail: r.confirm.detail, action: r.confirm.action } : null,
       });
     }
-    sections.push({ title: sec.title, rows });
+    const fold = sec.fold === true && rows.length > 1;
+    const picked = rows.find((r) => r.kind === "choice" && r.checked);
+    sections.push({ title: sec.title, rows, fold, summary: fold ? (picked ? picked.label : "") : "" });
   }
   // the toggle lives in the header: drop the section that only repeats it.
   let toggle: Detail["toggle"] = null;
