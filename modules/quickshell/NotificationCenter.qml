@@ -13,7 +13,8 @@
 //
 // the window covers the output (its coordinates are the capture's) and maps
 // only while open or animating: closed, nothing captures, paints or ticks.
-// the column slides in on GlassMotion's spring; the cards materialize as it
+// the column slides on one Fluid, which a drag takes over and releases with
+// its velocity; the cards materialize as it
 // lands. the backdrop is one ShaderEffect over the live capture's mipmapped
 // texture, only as wide as the band.
 //
@@ -55,7 +56,7 @@ PanelWindow {
     // the right band's strength, for the bar's strip: the center neither
     // paints nor takes input there (the bar's clock and taps stay live), so
     // the bar draws this band under its own content (Bar.qml centerBand).
-    readonly property real edgeProgress: progress * (1 - Math.min(1, dragDx / columnWidth))
+    readonly property real edgeProgress: progress
 
     signal closeRequested()
     // the exit has played and the window left: the shell settles after this.
@@ -76,34 +77,33 @@ PanelWindow {
     onIsOpenChanged: {
         if (isOpen) {
             mapped = true
-            dragDx = 0
             // each opening starts at the newest, like macOS.
             list.positionViewAtBeginning()
             // positionViewAtBeginning lands at 0, not past the top margin.
             list.contentY = list.start
             materialize()
+        } else if (snapshot.revealed) {
+            motion.to(0)
         } else {
-            motion.shown = false
             // never revealed: nothing to play out. snap(0) from rest at 0
-            // emits no hidden(), so unmap here (or the capture stays on).
-            if (!snapshot.revealed) {
-                motion.snap(0)
-                unmap()
-            }
+            // emits no rested(), so unmap here (or the capture stays on).
+            motion.snap(0)
+            if (mapped) unmap()
         }
     }
     function materialize(): void {
         if (!isOpen || !snapshot.revealed) return
-        motion.shown = true
+        motion.to(1)
         if (snapshot.timedOut && !snapshot.texture) motion.snap(1)
     }
     Connections {
         target: snapshot
         function onRevealedChanged(): void { center.materialize() }
     }
-    Primitives.GlassMotion {
+    // 0 out past the bezel, 1 home: open, close and the swipe all move this.
+    Primitives.Fluid {
         id: motion
-        onHidden: center.unmap()
+        onRested: (at) => { if (at <= 0 && !center.isOpen && center.mapped) center.unmap() }
     }
     readonly property real progress: motion.progress
     // the shell's settle watchdog: drop a close that never finished.
@@ -209,13 +209,6 @@ PanelWindow {
         expanded = next
     }
 
-    // a drag toward the bezel, px (≥ 0); springs back unless it closes.
-    property real dragDx: 0
-    Behavior on dragDx {
-        enabled: !swipe.active
-        NumberAnimation { duration: 180; easing.type: Easing.OutQuint }
-    }
-
     Item {
         id: stage
         anchors.fill: parent
@@ -308,7 +301,7 @@ PanelWindow {
         // the column: title row, then the cards. slides from the bezel.
         Item {
             id: column
-            x: center.width - center.columnWidth + Logic.slideOffset(center.progress, center.columnWidth, center.dragDx)
+            x: center.width - center.columnWidth + Logic.slideOffset(motion.position, center.columnWidth)
             y: center.topInset
             width: center.columnWidth
             height: center.height - center.topInset
@@ -319,16 +312,26 @@ PanelWindow {
                 target: null
                 xAxis.enabled: true
                 yAxis.enabled: false
-                // qt zeroes translation (and centroid) with active already
-                // false, before activeChanged: the release reads what was
-                // tracked (center.ts swipeTrack).
-                property real flick: 0
-                onTranslationChanged: center.dragDx = Logic.swipeTrack(active, translation.x, center.dragDx)
-                onCentroidChanged: if (active) flick = centroid.velocity.x
-                onActiveChanged: if (!active) {
-                    if (Logic.swipeCloses(center.dragDx, flick, center.columnWidth)) center.closeRequested()
-                    else center.dragDx = 0
-                    flick = 0
+                enabled: center.isOpen
+                // where the column was when the finger took it, and the
+                // translation by then (the drag threshold): no jump.
+                property real from: 1
+                property real slop: 0
+                // qt zeroes translation with active already false, before
+                // activeChanged: only an active handler moves the column.
+                onTranslationChanged: if (active) follow()
+                onActiveChanged: {
+                    if (active) follow()
+                    // held is false if an IPC close took it from the finger.
+                    else if (motion.held && motion.release(Design.Theme.t.fluidRelease) === 0) center.closeRequested()
+                }
+                function follow(): void {
+                    if (!motion.held) {
+                        from = motion.position
+                        slop = translation.x
+                        motion.grab()
+                    }
+                    motion.drag(Logic.dragPosition(from, translation.x - slop, center.columnWidth))
                 }
             }
 

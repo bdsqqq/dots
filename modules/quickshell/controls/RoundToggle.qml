@@ -18,6 +18,7 @@
 
 import QtQuick
 import "../design" as Design
+import "../primitives" as Primitives
 import "../symbols" as Symbols
 import "../primitives/FrameLogic.js" as Logic
 
@@ -63,6 +64,8 @@ Item {
     Accessible.checkable: true
     Accessible.checked: checked
 
+    Primitives.Press { id: press; pressed: root.pressed; w: disc.width; h: disc.height }
+
     Rectangle {
         id: disc
         anchors.centerIn: parent
@@ -71,12 +74,11 @@ Item {
         radius: width / 2
         color: root.checked ? root.activeFill : Qt.rgba(1, 1, 1, root.hovered ? 0.18 : 0.12)
         opacity: root.pending ? 0.6 : 1
-        scale: root.pressed ? 0.94 : 1
+        scale: press.scaling
         border.width: root.checked ? 0 : 1
         border.color: root.ink.line
 
         Behavior on color { ColorAnimation { duration: Design.Theme.t.durationMed } }
-        Behavior on scale { NumberAnimation { duration: Design.Theme.t.durationFast; easing.type: Easing.OutQuad } }
         Behavior on opacity { NumberAnimation { duration: Design.Theme.t.durationMed } }
 
         Symbols.Symbol {

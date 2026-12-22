@@ -24,6 +24,8 @@ Rectangle {
     color: destructive ? (cbArea.pressed ? "#D70015" : "#FF453A") : cbArea.pressed ? cb.ink.pressed : cb.ink.well
     border.width: destructive ? 0 : 1
     border.color: cb.ink.line
+    scale: press.scaling
+    Primitives.Press { id: press; pressed: cbArea.pressed; w: cb.width; h: cb.height }
     Accessible.role: Accessible.Button
     Accessible.name: label
     Primitives.T {

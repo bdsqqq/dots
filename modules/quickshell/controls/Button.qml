@@ -1,7 +1,7 @@
 // Button.qml
 // Fluid Functionalism button port.
 // why: upstream button makes state changes legible with fast color transitions,
-//      a pressed scale, variant-specific backgrounds, and size contracts.
+//      a press spring, variant-specific backgrounds, and size contracts.
 //
 // @prop variant - "primary" | "secondary" | "tertiary" | "ghost"
 // @prop size - "sm" | "md" | "lg" | "icon-sm" | "icon" | "icon-lg"
@@ -42,7 +42,7 @@ Primitives.Surface {
 
     implicitWidth: iconOnly ? buttonHeight : Math.max(content.implicitWidth + horizontalPadding * 2, 64)
     implicitHeight: buttonHeight
-    scale: pressed ? 0.98 : 1
+    scale: press.scaling
 
     readonly property int buttonHeight: {
         switch (size) {
@@ -79,9 +79,7 @@ Primitives.Surface {
     opacity: enabled ? 1 : 0.5
 
     transformOrigin: Item.Center
-    Behavior on scale {
-        NumberAnimation { duration: Design.Theme.t.durationFast; easing.type: Easing.OutQuad }
-    }
+    Primitives.Press { id: press; pressed: root.pressed; w: root.width; h: root.height }
 
     function backgroundForVariant(name, isHovered, isPressed, isActive) {
         if (isActive) {

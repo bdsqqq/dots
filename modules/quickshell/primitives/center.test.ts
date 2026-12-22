@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, swipeCloses, swipeTrack } from "./center.ts";
+import { cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition } from "./center.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
 
@@ -113,11 +113,18 @@ test("barBand never goes negative", () => {
   assert.equal(barBand(-5), barFadePast);
 });
 
-test("the column slides in from the bezel and a drag only pushes it back out", () => {
-  assert.equal(slideOffset(0, 352, 0), 352);
-  assert.equal(slideOffset(1, 352, 0), 0);
-  assert.equal(slideOffset(1, 352, 40), 40);
-  assert.equal(slideOffset(1, 352, -40), 0, "dragging toward the centre doesn't pull it past home");
+test("the column slides in from the bezel", () => {
+  assert.equal(slideOffset(0, 352), 352);
+  assert.equal(slideOffset(1, 352), 0);
+  assert.equal(slideOffset(0.5, 352), 176);
+  assert.ok(slideOffset(1.05, 352) < 0, "an overshoot carries it past home");
+});
+
+test("a drag moves the column 1:1 out and rubber-bands inward", () => {
+  assert.equal(dragPosition(1, 176, 352), 0.5);
+  assert.equal(dragPosition(0.6, 0, 352), 0.6, "taken mid-flight, it doesn't jump");
+  const inward = dragPosition(1, -352, 352);
+  assert.ok(inward > 1 && inward < 1.3);
 });
 
 test("cards materialize only once the column is half in", () => {
@@ -125,13 +132,6 @@ test("cards materialize only once the column is half in", () => {
   assert.equal(cardProgress(0.5), 0);
   assert.equal(cardProgress(1), 1);
   assert.ok(cardProgress(0.75) > 0 && cardProgress(0.75) < 1);
-});
-
-test("a swipe back closes past a third or on a flick", () => {
-  assert.equal(swipeCloses(130, 0, 352), true);
-  assert.equal(swipeCloses(100, 0, 352), false);
-  assert.equal(swipeCloses(30, 900, 352), true);
-  assert.equal(swipeCloses(8, 900, 352), false, "a tap's jitter is not a flick");
 });
 
 test("history groups stay contiguous at their newest member", () => {
@@ -148,19 +148,6 @@ test("a replacement updates its history entry instead of adding one", () => {
   assert.equal(historyMatch(entries, null, 0), -1, "a detached entry never matches by its null live");
   assert.equal(historyMatch(entries, {}, 9), -1);
   assert.equal(historyMatch(entries, {}, 0), -1, "id 0 never matches");
-});
-
-test("a swipe's release reads the tracked drag, not qt's zeroed translation (review S1)", () => {
-  // qt's order on release: translationChanged(0) with active false, then activeChanged.
-  let dx = 0;
-  for (const t of [10, 80, 160]) dx = swipeTrack(true, t, dx);
-  dx = swipeTrack(false, 0, dx);
-  assert.equal(dx, 160);
-  assert.equal(swipeCloses(dx, 0, 352), true, "past a third closes");
-  assert.equal(swipeTrack(true, -40, dx), 0, "toward the centre clamps to 0");
-  let short = 0;
-  for (const t of [10, 60]) short = swipeTrack(true, t, short);
-  assert.equal(swipeCloses(swipeTrack(false, 0, short), 0, 352), false, "a short drag springs back");
 });
 
 function apply(before: number[], ops: ModelOp[]): number[] {

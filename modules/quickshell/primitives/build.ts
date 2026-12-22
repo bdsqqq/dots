@@ -1,5 +1,5 @@
 /**
- * writes FrameLogic.js, the qml-loadable bundle of frame.ts, glass.ts, knob.ts, surfaces.ts, stack.ts, niri.ts and center.ts, the same way
+ * writes FrameLogic.js, the qml-loadable bundle of frame.ts, glass.ts, knob.ts, surfaces.ts, stack.ts, niri.ts, fluid.ts and center.ts, the same way
  * ../launcher/build.ts bundles the launcher.
  *
  *   node --experimental-strip-types modules/quickshell/primitives/build.ts [--check]
@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { render } from "../launcher/build.ts";
 
 const here = new URL(".", import.meta.url);
-export const sources = ["frame.ts", "glass.ts", "knob.ts", "surfaces.ts", "stack.ts", "niri.ts", "center.ts"] as const;
+export const sources = ["frame.ts", "glass.ts", "knob.ts", "surfaces.ts", "stack.ts", "niri.ts", "fluid.ts", "center.ts"] as const;
 const outputPath = new URL("FrameLogic.js", here);
 
 export function readSource(name: string): string {

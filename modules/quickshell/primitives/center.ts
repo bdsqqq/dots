@@ -11,6 +11,7 @@
  * the band's inner edge untouched. ./shaders/edgeblur.frag mirrors edgeAt.
  * the bar uses the same pass from the top bezel (barBand, barVeilMax).
  */
+import { resist } from "./fluid.ts";
 
 import { groupSlots } from "./stack.ts";
 
@@ -69,19 +70,23 @@ export function barBand(barHeight: number): number {
   return Math.max(0, barHeight) + barFadePast;
 }
 
-/** the column's x offset while sliding in from the right: `travel` px out at 0, home at 1; a drag `dx` (≥ 0, toward the bezel) adds to it. */
-export function slideOffset(progress: number, travel: number, dx: number): number {
-  return (1 - Math.min(1, Math.max(0, progress))) * travel + Math.max(0, dx);
+/** the column's x offset: `travel` px out at 0, home at 1, and a little inward past it while the position overshoots or rubber-bands. */
+export function slideOffset(position: number, travel: number): number {
+  return (1 - position) * travel;
+}
+
+/**
+ * the column's position under a drag of `dx` px (> 0 toward the bezel) that
+ * took it at `from`: 1:1 on the way out, rubber-banded left of home, at most
+ * .3 of the column.
+ */
+export function dragPosition(from: number, dx: number, travel: number): number {
+  return resist(from - dx / travel, -Infinity, 1, 0.3);
 }
 
 /** the cards materialize as the column lands: 0 until half way, then up to 1. */
 export function cardProgress(progress: number): number {
   return centerSmooth((progress - 0.5) / 0.5);
-}
-
-/** a drag toward the bezel closes past a third of the column or on a flick (px/s); anything else springs back. */
-export function swipeCloses(dx: number, velocity: number, width: number): boolean {
-  return dx > width / 3 || (velocity > 600 && dx > 16);
 }
 
 /**
@@ -119,16 +124,6 @@ export function historyMatch(entries: readonly { readonly live: unknown; readonl
     if ((live && e.live === live) || (id > 0 && e.id === id)) return i;
   }
   return -1;
-}
-
-/**
- * the swipe's displacement after a DragHandler update: `translation` while
- * `active`, else the last tracked value. qt zeroes the axes (and emits
- * translationChanged) with `active` already false, before activeChanged, so
- * the release must read what was tracked, never translation.
- */
-export function swipeTrack(active: boolean, translation: number, previous: number): number {
-  return active ? Math.max(0, translation) : previous;
 }
 
 export type ModelOp =

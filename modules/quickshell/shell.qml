@@ -282,6 +282,15 @@ ShellRoot {
         }
     }
 
+    // springs moving or held (primitives/Fluid.qml): 0 when idle.
+    IpcHandler {
+        target: "fluid"
+
+        function active(): int {
+            return Design.Motion.active
+        }
+    }
+
     IpcHandler {
         target: "control-center"
 

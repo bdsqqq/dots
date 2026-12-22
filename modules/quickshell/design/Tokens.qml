@@ -8,6 +8,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "../primitives/FrameLogic.js" as Logic
 
 Item {
     id: root
@@ -234,6 +235,16 @@ Item {
     property int durationFast: 80
     property int durationMed: 160
     property int durationSlow: 240
+
+    // springs for anything a finger moves (primitives/Fluid.qml), as Apple's
+    // (response s, bounce); see docs/FLUID.md.
+    // surface: open and close. release: a drag let go toward open.
+    property var fluidSurface: Logic.spring(0.35, 0)
+    property var fluidRelease: Logic.spring(0.40, 0.15)
+    property var fluidPress: Logic.spring(0.25, 0.30)
+    // px a pressed control grows on its short side: it swells under the
+    // finger. negative (-4) shrinks it instead; this is the only switch.
+    property real pressSwell: 4
 
     function overlayColor(alpha) {
         return isLight ? Qt.rgba(0, 0, 0, alpha) : Qt.rgba(1, 1, 1, alpha)

@@ -36,12 +36,15 @@ Item {
 
     implicitHeight: Design.Theme.t.rowHeight
 
+    Primitives.Press { id: press; pressed: area.pressed; w: root.width; h: root.height }
+
     // the background bleeds rowBleed past the text, so the label lines up with
     // the card's other text while the highlight still has room to breathe.
     Primitives.Frame {
         anchors.fill: parent
         anchors.leftMargin: margin
         anchors.rightMargin: margin
+        scale: press.scaling
         role: "field"
         outer: root.outer
         margin: -Design.Theme.t.rowBleed
@@ -51,6 +54,7 @@ Item {
 
     RowLayout {
         anchors.fill: parent
+        scale: press.scaling
         spacing: Design.Theme.t.space2
 
         Primitives.T {
@@ -87,6 +91,7 @@ Item {
     }
 
     MouseArea {
+        id: area
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
