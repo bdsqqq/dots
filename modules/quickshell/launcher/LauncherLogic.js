@@ -354,7 +354,81 @@ function providersFor(scope, commands) {
 
 // --- ../verticals/commands.ts
 
-const verticalCommands = [];
+const verticalCommands = [
+  {
+    "id": "mic-mute",
+    "kind": "choose",
+    "title": "mute microphone",
+    "icon": "microphone.slash.fill",
+    "tags": [
+      "sound",
+      "system"
+    ],
+    "keywords": [
+      "mic",
+      "unmute",
+      "input",
+      "silence"
+    ],
+    "source": {
+      "options": [
+        {
+          "id": "true",
+          "title": "mute",
+          "icon": "microphone.slash.fill"
+        },
+        {
+          "id": "false",
+          "title": "unmute",
+          "icon": "microphone.fill"
+        }
+      ]
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "mic",
+        "setMuted",
+        "{id}"
+      ]
+    ]
+  },
+  {
+    "id": "mic-input",
+    "kind": "choose",
+    "title": "input device",
+    "icon": "microphone.fill",
+    "tags": [
+      "sound",
+      "system"
+    ],
+    "keywords": [
+      "mic",
+      "microphone",
+      "audio",
+      "recording"
+    ],
+    "source": {
+      "provider": "vertical:mic"
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "mic",
+        "selectInput",
+        "\"{id}\""
+      ]
+    ]
+  }
+];
 
 // --- commands.ts
 

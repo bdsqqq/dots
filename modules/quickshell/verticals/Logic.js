@@ -2762,13 +2762,141 @@ const media = stub("media", "Now Playing", "music.note");
 // --- mic.ts
 
 /**
- * Microphone: not built yet. its slice replaces this file with the definition
- * (../docs/CONTROLS-2.md, "contracts"), keeping the export's name; dropping
- * `built: false` is what puts it in the registry, the grid and the launcher.
- * top-level names are shared across Logic.js, so prefix the private ones.
+ * the microphone vertical: mute and choice of the default input.
+ * MicProvider.qml reads Quickshell.Services.Pipewire into a `MicReadback` and
+ * writes mute through wpctl; this file never does I/O. a source's handle
+ * hashes its node id, its name and the provider's per-appearance `gen`, as
+ * sound.ts does for sinks, so an old handle is stale, never another microphone.
+ *
+ * on (blue) means live: apps can hear it. off means muted, and only wpctl's
+ * own reading says so: until the default input has been read the vertical is
+ * loading, and one that can't be read is unavailable.
  */
 
-const mic = stub("mic", "Microphone", "microphone.fill");
+/**
+ * a view names the input its press was on, so a default that changes under
+ * the finger is stale. a bare boolean (ipc, launcher) means the input that is
+ * the default when it arrives.
+ */
+
+const sourceId = (node, name, gen) => opaqueId("m", [String(node), name, String(gen)]);
+const sourcePattern = handlePattern("m");
+
+function adoptMic(raw) {
+  if (!isRecord(raw)) return undefined;
+  if (raw["backend"] !== true) return { unavailable: "Sound isn't running" };
+  const sources = [];
+  for (const k of Array.isArray(raw["sources"]) ? raw["sources"] : []) {
+    if (!isRecord(k)) continue;
+    const node = k["node"], name = k["name"], gen = k["gen"], label = k["label"];
+    if (typeof node !== "number" || !Number.isInteger(node) || typeof name !== "string" || typeof gen !== "number" || !Number.isInteger(gen)) continue;
+    sources.push({ id: sourceId(node, name, gen), label: typeof label === "string" && label ? label : name || "Unknown", node });
+  }
+  const current = sources.find((x) => x.node === raw["current"]);
+  if (!current) return { unavailable: "No microphone" };
+  const h = raw["heard"];
+  if (!isRecord(h) || h["node"] !== current.node || typeof h["muted"] !== "boolean") return raw["unread"] === true ? { unavailable: "Can't read the microphone" } : undefined;
+  const confirmed = {};
+  const c = raw["confirmed"];
+  if (isRecord(c))
+    for (const k of Object.keys(c)) {
+      const x = c[k];
+      if (isRecord(x) && typeof x["node"] === "number" && typeof x["muted"] === "boolean") confirmed[k] = { node: x["node"], muted: x["muted"], final: x["final"] === true };
+    }
+  return { state: { sources, current, muted: h["muted"], confirmed } };
+}
+
+const micMuted = (input) => (typeof input === "boolean" ? input : input.muted);
+
+// no noop: "already muted" would be a claim from before the press. the write
+// changes nothing then, and its own readback still confirms it.
+const micSetMuted = {
+  parse: (raw) => {
+    if (typeof raw === "boolean") return raw;
+    return isRecord(raw) && typeof raw["id"] === "string" && sourcePattern.test(raw["id"]) && typeof raw["muted"] === "boolean" ? { id: raw["id"], muted: raw["muted"] } : undefined;
+  },
+  check: (input, s) => (typeof input === "boolean" || input.id === s.current.id ? undefined : "stale"),
+  target: (input, s) => ({ id: s.current.id, node: s.current.node, muted: micMuted(input) }),
+  settle: (_input, s, r) => {
+    const t = r.target;
+    // the default moved on: what's shown is no longer what was asked about.
+    if (s.current.id !== t.id) return { failed: "disappeared" };
+    const c = s.confirmed[r.id];
+    if (!c || c.node !== t.node) return "pending";
+    if (c.muted === t.muted) return "applied";
+    return c.final ? { failed: "driver" } : "pending";
+  },
+  timeoutMs: 4000,
+};
+
+const micSelectInput = {
+  parse: (raw) => (typeof raw === "string" && sourcePattern.test(raw) ? raw : undefined),
+  check: (id, s) => (s.sources.some((x) => x.id === id) ? undefined : "stale"),
+  target: (id, s) => ({ id, node: s.sources.find((x) => x.id === id)?.node }),
+  noop: (id, s) => s.current.id === id,
+  settle: (id, s) => (s.current.id === id ? "applied" : s.sources.some((x) => x.id === id) ? "pending" : { failed: "disappeared" }),
+  timeoutMs: 5000,
+};
+
+const micCall = (op, input) => ({ op, input });
+const micWord = (s) => (s.muted ? "Muted" : "On");
+
+const mic = {
+  id: "mic",
+  title: "Microphone",
+  symbol: "microphone.fill",
+  keywords: ["microphone", "mic", "input", "mute", "audio", "recording"],
+  supports: ["disc", "pill", "member", "card"],
+  ops: { setMuted: micSetMuted, selectInput: micSelectInput },
+  adopt: adoptMic,
+  publish: (s) => ({ muted: s.muted, current: s.current.id, inputs: s.sources.map(({ id, label }) => ({ id, label })) }),
+  face: (s) => ({ symbol: s.muted ? "microphone.slash.fill" : "microphone.fill", summary: micWord(s) }),
+  // the toggle is "microphone on": checked while live, like sound's.
+  toggle: (s) => ({ on: !s.muted, change: (next) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
+  explain(op, reason) {
+    if (reason === "stale" || reason === "disappeared") return op === "selectInput" ? "That microphone is gone" : "The microphone changed, try again";
+    if (reason === "timeout" || reason === "driver") return op === "selectInput" ? "Didn't switch, try again" : "Didn't change, try again";
+    return undefined;
+  },
+  choices: (s) => s.sources.map((k) => ({ id: k.id, title: k.label, current: k.id === s.current.id })),
+  commands: [
+    {
+      id: "mic-mute",
+      kind: "choose",
+      title: "mute microphone",
+      icon: "microphone.slash.fill",
+      tags: ["sound", "system"],
+      keywords: ["mic", "unmute", "input", "silence"],
+      source: {
+        options: [
+          { id: "true", title: "mute", icon: "microphone.slash.fill" },
+          { id: "false", title: "unmute", icon: "microphone.fill" },
+        ],
+      },
+      steps: [["qs", "ipc", "call", "controls", "invoke", "mic", "setMuted", "{id}"]],
+    },
+    {
+      id: "mic-input",
+      kind: "choose",
+      title: "input device",
+      icon: "microphone.fill",
+      tags: ["sound", "system"],
+      keywords: ["mic", "microphone", "audio", "recording"],
+      source: { provider: "vertical:mic" },
+      // the op's input is JSON: a quoted handle.
+      steps: [["qs", "ipc", "call", "controls", "invoke", "mic", "selectInput", '"{id}"']],
+    },
+  ],
+  sections: (s) => [
+    {
+      title: "Input",
+      rows: s.sources.map((k) => {
+        const checked = k.id === s.current.id;
+        return Object.assign({ key: k.id, kind: "choice", label: k.label, checked, action: micCall("selectInput", k.id) }, checked ? { detail: micWord(s) } : {});
+      }),
+    },
+  ],
+};
 
 // --- dnd.ts
 
