@@ -1,0 +1,165 @@
+# surfaces that follow the finger
+
+**proposal.** builds on [DESIGN](./DESIGN.md), [MATERIAL](./MATERIAL.md) and [CONTROLS](./CONTROLS.md); numbers are starting values in logical px unless attributed.
+
+## bluf
+
+- one spring integrator for everything that moves: the existing [springStep](../primitives/knob.ts:26) behind a new `Fluid.qml`, described by Apple's **response + damping**, never a duration. it carries velocity through every retarget and stops its frame callback when settled.
+- every surface exposes one `position` that is either **held by a finger** or **sprung to a target**. open, close, IPC, keys and gestures all go through it.
+- the finger reaches the shell through 8px touch strips that sit in niri's [8px outer gap](../../niri/home.nix:360), so they cover no window pixel. lisgd stays as the fallback and as the only path over fullscreen games.
+- the top-centre pull is a black droplet bleeding from the bezel; past 96px it detaches, clears into glass and becomes the launcher's search field.
+- first slice is no new input at all: springs, press squish and momentum on what already exists.
+
+## today
+
+- lisgd fires every gesture [on release](../../niri/home.nix:273) (`,R,`); the shell only hears "toggle".
+- the launcher and control center map with [`visible: isOpen`](../launcher/Launcher.qml:280) ([same](../ControlCenter.qml:326)) and no progress at all. the notification center has [a spring progress](../NotificationCenter.qml:104) plus a separate [`dragDx` with a 180ms Behavior](../NotificationCenter.qml:214), so a release loses its velocity.
+- one spring exists: [GlassMotion](../primitives/GlassMotion.qml) (ω 22, ζ 1, bool target) and the [goo morph](../controlcenter/goo.ts:19). presses are [fixed-duration scale Behaviors](../controls/Button.qml:82) ([toggle](../controls/RoundToggle.qml:79)). all three lists [stop at bounds](../ControlCenter.qml:444).
+
+## what we take from Apple
+
+| principle | source | here |
+| --- | --- | --- |
+| respond instantly to every touch, taps included | [803 5:33](https://developer.apple.com/videos/play/wwdc2018/803/?time=333) | press reacts on touch-down, not on release; a surface maps on the first strip sample |
+| any motion can be redirected mid-flight | [803 7:06](https://developer.apple.com/videos/play/wwdc2018/803/?time=426) | no animation locks input; grabbing a moving surface takes it over where it is |
+| the release target is the projected position, not the current one | [803 15:30](https://developer.apple.com/videos/play/wwdc2018/803/?time=930) | `project`, below. a short fast flick opens; a long slow drag that reverses closes |
+| boundaries resist softly instead of stopping | [803 17:01](https://developer.apple.com/videos/play/wwdc2018/803/?time=1021) | `rubberband`, below, past every rest position and list end |
+| two parameters, duration (response) and bounce; a retarget keeps the velocity it had | [10158](https://developer.apple.com/videos/play/wwdc2023/10158/) | `spring(response, bounce)`; bounce 0 for surfaces, a little for release and press |
+| interactive glass reacts "by scaling, bouncing, and shimmering" | [323 19:31](https://developer.apple.com/videos/play/wwdc2025/323/?time=1171) | press squish, release overshoot, a glare that follows the touch point |
+| shapes in one container blend and morph; a toggled shape is "re-absorbed" | [323 19:51](https://developer.apple.com/videos/play/wwdc2025/323/?time=1191), [20:35](https://developer.apple.com/videos/play/wwdc2025/323/?time=1235) | droplet ↔ bezel and droplet → field are one smooth-min field, like the [expansion](../controlcenter/goo.ts:79) |
+| "a black droplet oozed down and followed my finger" | [engadget](https://www.engadget.com/2190638/siri-ai-first-look-how-apples-rebuilt-ai-powered-assistant-behaves-across-iphone-ipad-and-mac) | the droplet spec |
+| motion is optional | [HIG motion](https://developer.apple.com/design/human-interface-guidelines/motion#Best-practices) | reduced motion: springs snap, tracking stays 1:1, no squish or droplet neck |
+
+the formulas below are I THINK(?) the ones Apple shows (803's `project` slide, 10158's conversion slide) and UIScrollView's rubber band; I did not re-read the slides. the tests pin our numbers either way.
+
+## contracts
+
+### `primitives/fluid.ts` (pure, bundled into FrameLogic.js, `fluid.test.ts`)
+
+```ts
+type Spring = { readonly x: number; readonly v: number }            // knob.ts, unchanged
+type Tuning = { readonly omega: number; readonly zeta: number }
+/** Apple's two parameters: omega = 2π / response, zeta = 1 − bounce. */
+function spring(response: number, bounce?: number): Tuning
+/** where a release at `velocity` (units/s) comes to rest: v · d / (1000 · (1 − d)), d = 0.998 → 0.499 · v. */
+function project(velocity: number, deceleration?: number): number
+/** displayed overshoot for a raw one of `over` past a bound: (1 − 1 / (over · c / dim + 1)) · dim, c = 0.55. */
+function rubberband(over: number, dim: number, c?: number): number
+/** raw position → displayed: identity inside [lo, hi], rubberband outside. */
+function resist(x: number, lo: number, hi: number, dim: number): number
+/** open or closed, from position 0..1 and velocity in 1/s: project(...) ≥ 0.5. */
+function snapTarget(position: number, velocity: number): 0 | 1
+/** velocity over the last 80ms of samples; knob.ts releaseVelocity, in units/s. */
+function flick(samples: readonly Sample[], releaseT: number): number
+```
+
+named tunings, in [Tokens.qml](../design/Tokens.qml) so they're tuned live: `surface` (.35, 0), `release` (.40, .15), `press` (.25, .30), `droplet` (.45, .30), `track` (.10, 0). the existing `gooSpring` (.46, .32) and materialize (ω 22) stay.
+
+### `primitives/Fluid.qml` (the only FrameAnimation owner for motion)
+
+- `position` (unclamped), `velocity`, `progress` (clamped 0..1), `target`, `tuning`, `held`, `settled`.
+- `to(target)` springs from the current position **and velocity**. `grab()` holds it where it is; `drag(position)` sets it 1:1 and feeds the velocity estimate; `release(velocity?)` picks the target (caller-supplied or `snapTarget`) and springs. `snap(value)` as [today](../primitives/GlassMotion.qml:37).
+- signals `rested(at)`. `GlassMotion` becomes `Fluid` with `shown` → `to(1|0)`, so its three callers don't change.
+- **not Qt's SpringAnimation**: it is I THINK(?) [unable to take an initial velocity](https://doc.qt.io/qt-6/qml-qtquick-springanimation.html) (its `velocity` is a speed limit), can't be held by a finger, and can't be tested in node. a `Behavior { SpringAnimation }` is fine only for cosmetic values no finger touches.
+
+### surface progress
+
+each of launcher, control center, notification center and bar owns one `Fluid`:
+
+- 0 = gone, 1 = open. geometry reads `position` (it overshoots and rubber-bands); optics (veil, lens, ink) read `progress`.
+- `isOpen` stays the shell's input and now means `to(1)` / `to(0)`. the window is mapped while `isOpen || held || !settled`; `rested(0)` is the existing [`hidden`](../primitives/GlassMotion.qml:35) → unmap.
+- a gesture calls `shell.request(which, true)` on its first sample ([ownership](../primitives/surfaces.ts:55) unchanged), then `grab/drag/release`. a release that snaps to 0 calls `request(which, false)` on `rested(0)`.
+- a surface granted late (the previous owner is still leaving) starts at 0 and chases the finger on the `track` tuning instead of jumping. keyboard focus and the input mask switch on at the snap to 1, not during the drag.
+
+### edge input
+
+one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, `ExclusionMode.Ignore`, transparent, namespace `quickshell-edge`, no keyboard focus, no shader, no animation:
+
+| strip | size | zones → gesture |
+| --- | --- | --- |
+| top | full width × 8 | left 25% → bar; centre 50% → launcher droplet; right 25% → control center. pull down |
+| right | 8 × (height − 2 × corner radius) | notification center, pull left. a vertical move past slop is ignored (lisgd's workspace swipe still sees it) |
+
+- a wayland touch that starts on a surface stays with it, so an 8px strip tracks the finger across the whole screen. I THINK(?) niri and Qt's `PointHandler` both honour that outside the window; slice 2 proves it first.
+- **taps on a strip are swallowed; niri can't forward them.** so the strip is exactly niri's 8px outer gap: nothing tappable is under it while windows tile. while the bar shows, the bar hosts the top handlers itself (a `DragHandler` tells a pull from a tap) and the top strip unmaps.
+- **fullscreen on that output ([NiriState](../NiriState.qml:27)) unmaps its strips.** games keep every edge pixel and direct scanout; the shell behaves as it does today there.
+- axis lock at 12px; the wrong axis cancels and the surface (if it mapped) springs to 0.
+- **lisgd keeps three fallback gestures**, retargeted to `qs ipc call edge fallback <top|topRight|right>`. the shell ignores a fallback when a strip gesture on that edge ended in the last 300ms, else it runs `to(1|0)` as a toggle. that covers games, a fast swipe whose first sample lands past 8px, and a shell that isn't running the strips. lisgd's left, bottom, right-vertical and three-finger gestures are untouched.
+- `edge` logs one context event per gesture (zone, caught | fallback, snapped to). widen the strip only if the catch rate says so; every px past 8 is over windows.
+
+## per surface
+
+| surface | finger | travel | release | at the bounds |
+| --- | --- | --- | --- | --- |
+| notification center | right strip in; drag the column out ([existing handler](../NotificationCenter.qml:317)) | column width | `snapTarget`, replaces [`swipeCloses`](../primitives/center.ts:83) | rubber-bands left of open |
+| control center | top-right zone down; drag up on the panel outside controls | min(panel height, 320) from above | `snapTarget` | rubber-bands below open; cards materialize over the last half like the [center's](../primitives/center.ts:78) |
+| launcher | droplet, below; drag the field up to close | 96 to detach | detach test, below | field rubber-bands around rest |
+| bar | top-left zone down; drag up on the bar | 32 | `snapTarget` | none |
+| expansion card | none (tap/hold) | — | [goo spring](../controlcenter/goo.ts:19), now retargetable mid-morph | — |
+| toasts | horizontal swipe on a card | card width | projected past half → dismiss with its velocity | rubber-band toward the screen centre |
+| lists (center, grid, picker) | Flickable | — | Flickable's own | overshoot drawn through `rubberband`, layout extent unchanged |
+| buttons, discs, tiles, rows | press | — | `press` spring | — |
+| slider, switch | [as today](../primitives/knob.ts) | — | — | slider knob rubber-bands 0–8px past either end |
+
+**press (interactive glass).** on touch-down the glass springs to scale `1 + min(4 / shortSide, .06)` (small controls swell, cards barely move) and a glare centred on the touch point ramps in (one extra uniform on the existing draw, no new pass). held and dragged, a control that doesn't drag leans toward the finger by `rubberband(distance, 24)` and stretches along the move with [`stretch`](../primitives/knob.ts:48). release springs back on `press` and overshoots once. expansions still never reflow: scale and lean are paint transforms, hits and layout stay put.
+
+## the droplet
+
+attached, it is **bezel black**: "black belongs to the device" ([MATERIAL](./MATERIAL.md#bezel-bleed)), and a black shape needs no backdrop, so it draws on the first frame while the launcher's capture is still arriving.
+
+`d` = finger y below the top edge, `x` = finger x, `D = 96`, `S` = smoothstep.
+
+1. **bead (d < 12).** nothing yet; at 12 the axis locks, the launcher window maps (empty mask, no keyboard) and a 6px bead swells from the edge under the finger.
+2. **attached (12 ≤ d < D).** one field, `droplet.ts` → `droplet.frag`, no samplers:
+   - bezel: the half-plane above y = 0.
+   - blob: a circle at `(x, d)`, radius `10 + 12 · S(d / D)`.
+   - neck: a segment from a root on the edge to the blob, half-width `14 · (1 − S(d / D)) + 1.5`. the root follows `x` on a slower spring (`surface`), so a sideways pull slants the neck.
+   - joined with [`gooMin`](../controlcenter/goo.ts:124), `k = 28` at the root and `k = 16` at the blob: a wide foot on the bezel, a waist that thins as it stretches.
+   - `x` is free inside the centre zone and rubber-bands outside it. a 1px light rim on the lower outline only; no shadow.
+3. **detach (d ≥ D while held, or `d + project(vy) ≥ D` on release).** the neck's half-width springs to 0 from both ends: the foot recoils into the bezel, the blob takes the rest and wobbles once (`droplet` tuning on its y-scale). the blob's rect is the `source` of a [`gooFrame`](../controlcenter/goo.ts:79) whose target is the search field's rect; the glass draw takes over the same outline and the veil runs black → clear over the morph ([ref 2, stained → clear](./MATERIAL.md#one-stain-across-the-glass); `fade` tint). field ink and the results lobe materialize once the outline is within 8px of rest.
+4. **still held after detach.** the field follows the finger's y through `resist` around its rest position, x fixed. pulled back above `D − 24` it re-absorbs: step 3 in reverse (hysteresis, so it doesn't flicker at the threshold). release → rest on `release` with the finger's velocity; keyboard focus then.
+5. **released early.** blob and neck spring back on `droplet`; the bead sinks into the edge; `rested(0)` unmaps.
+
+keyboard and IPC opens skip to the end of step 3 from a bead at top centre: same morph, no finger. reduced motion: no neck, the field materializes in place.
+
+## idle and cost rules
+
+- **nothing runs when settled.** `Fluid`'s FrameAnimation is off unless `held || !settled`; settling snaps to the target and zeroes velocity ([as GlassMotion does](../primitives/GlassMotion.qml:53)). a held finger that stops moving produces no property change and no frame.
+- strips are transparent windows with handlers only. `droplet.frag` exists only while the launcher window is mapped with `position < 1`; the press glare is a uniform, zero when not pressed.
+- no new captures, no new ShaderEffectSource. tracking a surface moves an item over the capture its window already owns.
+- shell.qml counts unsettled `Fluid`s; `qs ipc call fluid active` returns the count.
+
+**how to check:** `fluid.test.ts`: every tuning settles from any `(x, v)` in range within 2s of simulated frames, and `springStep` after settle returns the same state. on the scratch shell: `fluid active` is 0 two seconds after each interaction; with `QT_LOGGING_RULES=qt.scenegraph.time.renderloop=true` an idle 5s window logs no frame (I THINK(?) that's the category name; any per-frame log works); shell CPU over 10 idle seconds matches the commit before.
+
+## risks
+
+- **touch grab unproven.** if niri or Qt stops delivering once the finger leaves an 8px surface, the strips need the full-output window instead, which costs direct scanout and needs a mask. slice 2 starts with that probe.
+- **can't inject touch in a nested niri.** recordings drive the handlers with a virtual pointer drag; real touch needs the owner's finger on the device after merge.
+- **catch rate at 8px.** a fast swipe's first sample can land past the strip; it then falls back to today's release toggle. measured by the `edge` events before widening.
+- **first-frame latency.** [~25–45ms](./RESEARCH.md:111) to the first capture; the droplet hides it (black), the two side panels can't. they slide in on the black fallback face for those frames or start a frame late; pick by eye.
+- **double fire.** a strip gesture and lisgd's fallback both end on the same release; the 300ms dedupe must hold under load.
+- **projection constants** are iOS scroll physics in points; I THINK(?) they'll want retuning for an 8.8in panel at 1.5×.
+
+## slices
+
+every slice: `timeout 120 node --experimental-strip-types --test` on the touched packages, bundle freshness ([build.ts](../primitives/build.ts)), `build-shaders.ts --check` if a shader changed, qmllint on changed files, a full scratch-shell load on lgo-z2e in a [nested niri](./DEV.md#nested-niri-on-lgo-z2e) with no QML warnings (skip while a game runs), and a recording by the coordinator's headless sway → nested niri → wf-recorder method. never the live shell.
+
+1. **springs and squish** (no new input) — `primitives/{fluid.ts,fluid.test.ts,Fluid.qml,GlassMotion.qml,build.ts,FrameLogic.js}`, `design/Tokens.qml`, `controls/{Button,RoundToggle,MenuItem}.qml`, `NotificationCenter.qml`, `primitives/center.ts`.
+   - press springs replace the scale Behaviors; notification center's `dragDx` folds into its `Fluid`, released with its velocity and `snapTarget`.
+   - done: a tile swells and bounces under a press and can be re-pressed mid-bounce; a flick closes the center from under a third of its width; a drag out and back reopens without a jump. tests: conversion, projection, rubberband monotonic and bounded by `dim`, retarget keeps velocity, settle. idle checks above pass.
+2. **right edge follows** (1) — `EdgeStrips.qml`, `shell.qml` (`edge` IPC, dedupe, fullscreen unmap), `NotificationCenter.qml`, `../niri/home.nix` (three lisgd lines).
+   - first: the touch-grab probe in the scratch shell (pointer), then the strip.
+   - done: the column sits under the finger from the edge, reverses mid-pull, snaps by projection; a vertical edge swipe still changes workspace; no strip is mapped over a fullscreen window (`niri msg layers` in the scratch niri); fallback toggles when the strip is disabled. evaluate lgo-z2e's home activation for the nix change.
+3. **top-right and top-left** (2) — `ControlCenter.qml`, `Bar.qml`, `EdgeStrips.qml`, `shell.qml`.
+   - control center and bar gain a `Fluid`; the bar hosts the top handlers while shown.
+   - done: both follow, reverse and snap; taps on bar items still land; an open expansion closes first, then the panel; launcher ↔ controls handoff mid-drag never shows two owners.
+4. **droplet** (3) — `launcher/{droplet.ts,droplet.test.ts,Launcher.qml}`, `primitives/shaders/droplet.frag{,.qsb}`, `primitives/build-shaders.ts`, `shell.qml`.
+   - done: frames at d = 12, 48, 95, 97 and settled match the spec; early release springs back and unmaps; re-absorb at `D − 24`; first character typed after an IPC open lands in the field. tests: field sign at the waist for each d, neck width monotonic, hysteresis, detach by projection.
+5. **the rest** (1; parallel with 2–4) — toasts' swipe and [their fixed-duration animations](../NotificationPopups.qml), list rubber-banding, slider end stretch, the touch-point glare, reduced-motion token. done: no `NumberAnimation` left on a value a finger can move; `rg` inventory in the PR.
+
+## decisions for the owner
+
+1. **top edge:** centre pull becomes the launcher and the bar moves to the top-left quarter. today the whole top edge toggles the bar.
+2. **over games:** strips off, release-only toggles as today (proposed), or 4px strips that track but take edge touches from the game.
+3. **strip width:** 8px (no window pixel covered, some fast swipes fall back) or wider (better catch, swallows taps in a maximized window's outer rows).
+4. **press direction:** glass swells under the finger (proposed, I THINK(?) iOS 26's behaviour) or shrinks as the buttons do now.
