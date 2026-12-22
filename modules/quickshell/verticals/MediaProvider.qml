@@ -1,22 +1,133 @@
 // MediaProvider.qml
-// the media vertical's provider (media.ts): a stub until its slice lands.
-// Registry.qml creates it once media.ts is built, never with supplied
-// providers, so it may start I/O. `dispatch` runs a checked op; `readback`
-// is what media.ts adopts; `failed` names the request it ends.
+// the media vertical's provider (media.ts), from Quickshell.Services.Mpris
+// (names checked against 0.3.2, src/services/mpris/player.hpp).
+//
+// events only: players come and go in `Mpris.players`, the rest is their
+// PropertiesChanged. `position` never enters the readback; it is read once
+// when a skip is sent and again on its change signals until that skip
+// settles, to tell a restarted track. `play()`, `pause()`, `next()` and
+// `previous()` only send: every property here is what the player reported.
+//
+// a player that doesn't answer its first property read is never listed.
+//
+// provider contract (what Registry.qml uses; a stub implements the same):
+//   readback: media.ts MediaReadback
+//   dispatch(request, op, target)          target: { id, gen, playing?, … }, media.ts Sent
+//   settled(request)                       that request no longer waits
+//   failed(request, reason)                "disappeared"
 //
 // @prop registry - Registry.qml: other verticals' state and `invoke`
 
 import QtQuick
 import Quickshell
+import Quickshell.Services.Mpris
 
 Scope {
     id: provider
 
     property var registry: null
-    readonly property var readback: null
     signal failed(string request, string reason)
 
+    // one clock for "which came last" across players, and for `gen`. a plain
+    // object: reading it in a binding waits on nothing.
+    readonly property var clock: ({ now: 0 })
+    function tick(): int { return ++clock.now }
+
+    property var entries: []
+    property var chosen: null // { gen, at }
+    property var waits: ({}) // request id → gen
+    property int asked: 0 // gen of the last request's player
+
+    Instantiator {
+        model: Mpris.players
+        delegate: QtObject {
+            id: entry
+            required property var modelData
+            property int gen: 0
+            property int started: 0
+            property int changed: 0
+            property int restarts: 0
+            // where the track was when a skip was sent; -1: none waits.
+            property real skippedAt: -1
+            Component.onCompleted: {
+                gen = provider.tick()
+                changed = gen
+                if (modelData.isPlaying) started = gen
+            }
+            readonly property Connections heard: Connections {
+                target: entry.modelData
+                function onPlaybackStateChanged() {
+                    entry.changed = provider.tick()
+                    if (entry.modelData.playbackState === MprisPlaybackState.Playing) entry.started = entry.changed
+                }
+                function onPostTrackChanged() { entry.changed = provider.tick() }
+            }
+            readonly property Connections moved: Connections {
+                target: entry.skippedAt >= 0 ? entry.modelData : null
+                function onPositionChanged() {
+                    const at = entry.modelData.position
+                    if (at >= 2 || at > entry.skippedAt - 0.5) return
+                    entry.skippedAt = -1
+                    entry.restarts += 1
+                }
+            }
+        }
+        onObjectAdded: (index, object) => provider.entries = provider.entries.concat([object])
+        onObjectRemoved: (index, object) => {
+            const gen = object.gen
+            // first: with no player left there is no state to settle against.
+            for (const request of Object.keys(provider.waits))
+                if (provider.waits[request] === gen) provider.failed(request, "disappeared")
+            provider.entries = provider.entries.filter(e => e !== object)
+        }
+    }
+
+    readonly property var readback: {
+        const players = []
+        for (const e of entries) {
+            const p = e ? e.modelData : null
+            if (!p) continue
+            players.push({
+                gen: e.gen,
+                name: p.dbusName,
+                identity: p.identity,
+                title: p.trackTitle,
+                artist: p.trackArtist,
+                status: p.playbackState === MprisPlaybackState.Playing ? "playing" : p.playbackState === MprisPlaybackState.Paused ? "paused" : "stopped",
+                canPlay: p.canPlay,
+                canPause: p.canPause,
+                canGoNext: p.canGoNext,
+                canGoPrevious: p.canGoPrevious,
+                track: p.uniqueId,
+                restarts: e.restarts,
+                started: e.started,
+                changed: e.changed
+            })
+        }
+        return { players: players, chosen: chosen, asked: asked }
+    }
+
     function dispatch(request: string, op: string, target: var): void {
-        failed(request, "driver")
+        const e = target ? entries.find(x => x.gen === target.gen) : undefined
+        if (!e || !e.modelData) { failed(request, "disappeared"); return }
+        asked = e.gen
+        if (op === "selectPlayer") { chosen = { gen: e.gen, at: tick() }; return }
+        waits[request] = e.gen
+        const p = e.modelData
+        if (op === "setPlaying") {
+            if (target.playing) p.play()
+            else p.pause()
+            return
+        }
+        e.skippedAt = p.position
+        if (op === "next") p.next()
+        else p.previous()
+    }
+
+    // writes are one at a time (vertical.ts begin): no other skip waits.
+    function settled(request: string): void {
+        const e = entries.find(x => x.gen === waits[request])
+        if (e) e.skippedAt = -1
+        delete waits[request]
     }
 }
