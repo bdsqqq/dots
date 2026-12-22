@@ -15,6 +15,9 @@
 //   the clip box in between doesn't change their radius
 // @prop ink - colours for labels, chevron and highlight (the card's Frame.ink)
 // @signal toggled(expanded) - emitted when trigger is clicked
+// @prop holdEnabled - opt-in long press: 450ms stationary emits `held()`
+//   instead of toggling; off by default.
+// @signal held()
 
 import QtQuick
 import QtQuick.Layouts
@@ -40,6 +43,8 @@ Item {
     property int rowHeight: Design.Theme.t.rowHeight
 
     signal toggled(bool expanded)
+    signal held()
+    property bool holdEnabled: false
 
     implicitWidth: Math.max(trigger.implicitWidth, contentFrame.implicitWidth)
     implicitHeight: trigger.height + contentFrame.height
@@ -155,14 +160,15 @@ Item {
         }
     }
 
-    MouseArea {
+    HoldArea {
         anchors.fill: trigger
         enabled: !root.disabled
         hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
 
         onEntered: root.hovered = true
         onExited: root.hovered = false
         onClicked: root.toggled(!root.expanded)
+        holdEnabled: root.holdEnabled
+        onHeld: root.held()
     }
 }

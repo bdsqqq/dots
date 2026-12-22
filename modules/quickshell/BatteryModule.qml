@@ -38,6 +38,9 @@ Item {
     readonly property string shownStatus: supplied ? supplied.status : batteryStatus
     readonly property string shownProfile: supplied ? (supplied.profile ?? "custom") : currentPowerProfile
     signal toggled(bool next)
+    // a long press on the pill (Accordion.holdEnabled).
+    signal held()
+    property bool holdEnabled: false
 
     // the modes the expansion lists, and the setter it calls.
     readonly property var profiles: [
@@ -209,6 +212,8 @@ Item {
             // the modes open in ControlCenter's expansion layer, over the grid.
             expanded: batteryModule.expanded
             onToggled: function(next) { batteryModule.toggled(next) }
+            holdEnabled: batteryModule.holdEnabled
+            onHeld: batteryModule.held()
         }
     }
 }

@@ -66,6 +66,10 @@ export type LayoutResult = { readonly ok: true; readonly layout: Layout } | { re
 /** used when the file has never parsed: one Wi-Fi disc. */
 export const fallbackLayout: Layout = { slots: [{ key: "wifi", size: "1x1", id: "wifi" }] };
 
+/** the 2x2 with its own tile (grid.ts connectivity), and the radios that tile switches. */
+export const radioGroupKey = "links";
+export const radioIds: readonly VerticalId[] = ["wifi", "bluetooth"];
+
 export const groupMin = 2;
 export const groupMax = 7;
 
@@ -156,6 +160,8 @@ function parseSlot(raw: unknown, at: string, errors: string[]): Slot | undefined
       if (first !== undefined) errors.push(`${at}.ids[${i}]: repeats ${quote(id)} from ids[${first}]; group members are distinct`);
       else seen.set(id, i);
     });
+    // the one group drawn today shows both radios, so it has to hold both.
+    if (key === radioGroupKey) for (const id of radioIds) if (!ids.includes(id)) errors.push(`${at}.ids: "${key}" draws the ${id} radio; add ${quote(id)}`);
   }
   return errors.length === before ? { key: key as string, size, group: group as string, ids: ids as VerticalId[] } : undefined;
 }

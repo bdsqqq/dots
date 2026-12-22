@@ -7,9 +7,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { batchShapes, crossfade, expandRect, mix, morphRect, detailTile, fullWidth, layoutPanel, packSlots, padding, panelWidth, shapesPerDraw, slotBands, tileOfKey, type PackSlot, type PanelGrid, type Rect, type SlotGrid } from "./grid.ts";
+import { batchShapes, crossfade, expandRect, mix, morphRect, detailTile, fullWidth, layoutPanel, packSlots, padding, panelWidth, shapesPerDraw, shownVerticals, slotBands, tileAt, tileOfKey, unplacedRect, type PackSlot, type PanelGrid, type Rect, type SlotGrid } from "./grid.ts";
 import { renderLogic } from "./build.ts";
-import { parseLayoutText, verticalIds, type Slot } from "./layout.ts";
+import { parseLayoutText, verticalIds, type Slot, type VerticalId } from "./layout.ts";
 
 function overlaps(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
@@ -261,11 +261,45 @@ test("layoutPanel: a slot the registry doesn't know is dropped, leaving no hole"
   const slots: Slot[] = [{ key: "a", size: "1x1", id: "mic" }, { key: "b", size: "1x1", id: "wifi" }];
   assert.deepEqual(panel(["wifi"], slots).tiles.map((t) => [t.key, t.rect.x]), [["slot:b", 16]]);
   assert.deepEqual(panel([], slots).tiles, []);
-  // a group goes with its last member; a second group has no drawing.
-  const group = (key: string): Slot => ({ key, size: "2x2", group: "x", ids: ["tailscale", "syncthing"] });
-  assert.equal(panel(first, [group("links")]).own.connectivity, null);
-  assert.deepEqual(panel(["tailscale"], [group("links")]).own.connectivity!.ids, ["tailscale"]);
-  assert.deepEqual(panel(["tailscale"], [group("other")]).tiles, []);
+  // a group keeps the members that are built; a second group has no drawing.
+  const group = (key: string): Slot => ({ key, size: "2x2", group: "x", ids: ["wifi", "bluetooth", "tailscale"] });
+  assert.deepEqual(panel(["wifi", "bluetooth"], [group("links")]).own.connectivity!.ids, ["wifi", "bluetooth"]);
+  assert.deepEqual(panel(["wifi", "bluetooth"], [group("other")]).tiles, []);
+});
+
+test("layoutPanel: the group's tile switches wi-fi and bluetooth, so it needs both", () => {
+  const links = (...ids: VerticalId[]): Slot => ({ key: "links", size: "2x2", group: "x", ids });
+  assert.equal(panel(verticalIds, [links("sound", "battery")]).own.connectivity, null);
+  assert.equal(panel(["wifi"], [links("wifi", "bluetooth")]).own.connectivity, null);
+  assert.ok(panel(verticalIds, [links("battery", "bluetooth", "wifi")]).own.connectivity);
+});
+
+test("tileAt: the tile under a point; a gap is none", () => {
+  const p = panel(first);
+  assert.equal(tileAt(p, 16, 8)!.key, "connectivity");
+  assert.equal(tileAt(p, 210, 20), null);
+  assert.equal(tileAt(p, 216, 20)!.key, "output");
+});
+
+test("a detail no tile shows grows from inside the panel, on any width", () => {
+  for (const width of [420, 300, 200]) {
+    const inner = { x: padding, y: 8, width: width - padding * 2, height: 700 };
+    const drop = unplacedRect(width, 8);
+    assert.ok(drop.x >= inner.x && drop.x + drop.width <= inner.x + inner.width);
+    const card = expandRect(drop, { width: inner.width, height: 300 }, inner);
+    assert.deepEqual(card, { x: padding, y: 8, width: inner.width, height: 300 });
+    // clear of the card's rounded corners, so nothing sticks out of it.
+    assert.ok(drop.x >= card.x + 32 && drop.x + drop.width <= card.x + card.width - 32);
+  }
+});
+
+test("shownVerticals: each once, group members only while its card lists them, none closed", () => {
+  const p = panel(verticalIds);
+  const rest = shownVerticals(p, true, "");
+  assert.deepEqual(rest, ["sound", "battery", "display", "displays", "media", "rotate", "mic", "awake", "night", "dnd", "record"]);
+  assert.deepEqual(shownVerticals(p, true, "group").slice(0, 5), ["wifi", "bluetooth", "network", "tailscale", "syncthing"]);
+  assert.deepEqual(shownVerticals(p, true, "wifi"), rest);
+  assert.deepEqual(shownVerticals(p, false, "group"), []);
 });
 
 test("layoutPanel: the five keep their own qml only at their own size and target", () => {

@@ -44,6 +44,15 @@ test("a group's members are distinct and number 2–7", () => {
   assert.ok(parseLayout(group(["wifi", "bluetooth"])).ok);
 });
 
+test("the links group must hold the radios its tile switches", () => {
+  const links = (...ids: string[]) => one({ key: "links", size: "2x2", group: "x", ids });
+  assert.deepEqual(errorsOf(links("sound", "battery")), [
+    `slots[0].ids: "links" draws the wifi radio; add "wifi"`,
+    `slots[0].ids: "links" draws the bluetooth radio; add "bluetooth"`,
+  ]);
+  assert.ok(parseLayout(links("tailscale", "bluetooth", "wifi")).ok);
+});
+
 test("unknown ids name the offending value and the path", () => {
   assert.deepEqual(errorsOf({ slots: [{ key: "a", size: "1x1", id: "wifi" }, { key: "b", size: "1x1", id: "bluetooth" }, { key: "c", size: "1x1", id: "wfi" }] }), [
     `slots[2].id: unknown "wfi" (known: network, bluetooth, wifi, tailscale, syncthing, sound, battery, display, displays, media, mic, dnd, rotate, night, awake, record)`,

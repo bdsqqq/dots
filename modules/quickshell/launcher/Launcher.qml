@@ -23,6 +23,7 @@
 //
 // @prop isOpen - controlled by the shell; the launcher never opens itself
 // @prop requestedQuery - prefilled search text (ipc `launcher search`)
+// @prop registry - verticals/Registry.qml, for the choices verticals supply
 // @signal closeRequested - escape at the root, backdrop tap, or after an action ran
 
 import QtQuick
@@ -42,6 +43,8 @@ PanelWindow {
     property bool isOpen: false
     // text to start with when opened (or changed while open), from ipc.
     property string requestedQuery: ""
+    // ../verticals/Registry.qml: verticals' choices for their own commands.
+    property var registry: null
 
     signal closeRequested
 
@@ -69,7 +72,11 @@ PanelWindow {
     readonly property var providers: {
         const names = Logic.providersFor(current.scope, Logic.commands)
         const out = {}
-        if (names.indexOf("audio-sinks") >= 0) out["audio-sinks"] = audioSinks()
+        for (const name of names) {
+            if (name === "audio-sinks") out[name] = audioSinks()
+            // a vertical's own live options (../verticals/vertical.ts `choices`).
+            else if (name.indexOf("vertical:") === 0 && registry !== null) out[name] = registry.choices(name.slice(9))
+        }
         return out
     }
     readonly property var rows: Logic.results({

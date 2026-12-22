@@ -3,6 +3,7 @@
  * Registry.qml calls with plain data. every caller (views, ipc, launcher)
  * goes through `invoke` here, so they share one parser and one set of checks.
  */
+import type { Choice } from "../launcher/results.ts";
 import { adoptWith, type Row, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book, type Request } from "./vertical.ts";
 import { driverLine, holdMs, needsCredentials, prune, radioGraceMs, rescanHoldMs, wifi, wifiMessage } from "./wifi.ts";
 import { bluetooth } from "./bluetooth.ts";
@@ -79,6 +80,15 @@ export function readOut(book: Book, id: string, avail: Availability<unknown> | u
 
 export function statusIn(book: Book, request: string): unknown {
   return statusOf(book, request);
+}
+
+/** the launcher's rows for a "vertical:<id>" source; none until the vertical is ready. */
+export function choicesOf(id: string, avail: Availability<unknown> | undefined): readonly Choice[] {
+  const v = verticalOf(id);
+  return v ? choicesIn(v, avail) : [];
+}
+export function choicesIn(v: AnyVertical, avail: Availability<unknown> | undefined): readonly Choice[] {
+  return v.choices && avail && avail.status === "ready" ? v.choices(avail.state) : [];
 }
 
 /** for views: whether a published wi-fi row can't be joined without credentials. */

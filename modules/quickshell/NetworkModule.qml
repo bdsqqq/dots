@@ -244,6 +244,8 @@ QtObject {
     }
 
     function hold(key: string, on: bool): void {
+        // a tile showing the state lists no networks: no scanner.
+        if (key.indexOf("card:") === 0) return
         if (on) { holdFor(key, Logic.wifiHoldMs); return }
         const next = Object.assign({}, holds)
         delete next[key]

@@ -34,7 +34,7 @@ each row is one vertical: one definition, one provider, the same checked op from
 | `display` (existing) + auto | `monitor-sensor --light` only while auto is on → lux → percent → the [one brightness writer](../verticals/DisplayProvider.qml:4) | stdout lux lines; the backlight `FileView` the provider already has | adds `setAuto(bool)` | process running and one lux read | same as rotate | no `als`: the switch is absent, the slider works as today |
 | `night` · Night Shift | `wl-gammarelay-rs` started only while on; I THINK(?) `busctl --user set-property rs.wl-gammarelay / rs.wl.gammarelay Temperature q <K>` | its dbus `PropertiesChanged`; process exit | `setEnabled(bool)`, `setWarmth(percent)` | property reads back the kelvin asked for | none | compositor refuses gamma, or another client holds it: process exits → `driver` |
 | `awake` · Keep Awake | `IdleInhibitor` (Quickshell.Wayland) on an always-mapped shell surface, plus `systemd-inhibit --what=idle:sleep … sleep infinity` | inhibitor `enabled`; process running | `setEnabled(bool)`, `setFor(minutes)` | both hold | none | process exits: off |
-| `record` · Screen Recording | `cleanshot-niri record-output <name>` / `record-stop`, new subcommands beside [`record`](../../niri/home.nix:187) | `FileView` on `~/.local/state/cleanshot-niri/recording.pid`; one `kill -0` per change | `setRecording(bool)` | pid file appears with a live pid; on stop it is gone and the mp4 is nonempty | none | encoder dies: file cleared, `driver`. a recording started from Super+Shift+5 reads as on |
+| `record` · Record | `cleanshot-niri record-output <name>` / `record-stop`, new subcommands beside [`record`](../../niri/home.nix:187) | `FileView` on `~/.local/state/cleanshot-niri/recording.pid`; one `kill -0` per change | `setRecording(bool)` | pid file appears with a live pid; on stop it is gone and the mp4 is nonempty | none | encoder dies: file cleared, `driver`. a recording started from Super+Shift+5 reads as on |
 | `tailscale` · Tailscale | `tailscale up` / `tailscale down` | one held `curl -sN --unix-socket /var/run/tailscale/tailscaled.sock …/localapi/v0/watch-ipn-bus` while a consumer [holds](../verticals/Registry.qml:227) | `setConnected(bool)` | bus `State` is `Running` / `Stopped` | `--operator=bdsqqq`; reading needs none | no operator: `denied`, row says how to grant it. `NeedsLogin`: `unavailable`, no login flow in the shell |
 | `syncthing` · Syncthing | REST on `127.0.0.1:8384`; I THINK(?) `POST /rest/system/pause` and `/rest/system/resume` (all devices) | long-poll `GET /rest/events?events=DevicePaused,DeviceResumed,StateChanged,FolderSummary&since=N&timeout=…` while held: the server blocks, the shell waits | `setPaused(bool)` | every device's `paused` in `GET /rest/config/devices` matches | read `config.xml` (already ours) | service down: `unavailable("not running")`. 403: key changed, reread once. no start/stop: the unit is the system's |
 
@@ -90,7 +90,7 @@ focus  2x1 (dnd)       record 2x1
 | auto-brightness | no tile: the `screen` header's switch | toggle | a row in the display detail |
 | tailscale, syncthing | members behind the group's "more" | expanded cell: switch | tailscale: state, addresses, peers online (read-only). syncthing: per-folder state, pause all |
 
-7 rows: 7 × 88 + 6 × 12 + 32 = 720 of the 768 logical px under the bar; the [displays card](./CONTROLS.md#displays) still appends below and the panel already scrolls.
+7 rows: 7 × 88 + 6 × 12 + 32 = 720 of the 768 logical px under the bar; displays add no row (they open from the [brightness tile](./CONTROLS.md#displays)), and the panel already scrolls.
 
 ## interactions
 
@@ -120,7 +120,7 @@ one gate where a notification would become a popup: `dnd.on && urgency < critica
 
 ### state that survives a restart
 
-toggles (`dnd`, auto-rotate, auto-brightness + bias, night) live in `$XDG_STATE_HOME/quickshell/controls.json`, written by the shell, untracked: a tracked file that changes on every tap is noise in the repo. tunables a person edits (`ambient.json`, night's kelvin) are tracked next to `layout.json`.
+toggles (`dnd`, auto-rotate, auto-brightness + bias, night) live in `$XDG_STATE_HOME/quickshell/controls.json`, written only by the registry ([how](#plugging-one-in)), untracked: a tracked file that changes on every tap is noise in the repo. tunables a person edits (`ambient.json`, night's kelvin) are tracked next to `layout.json`.
 
 ## plugging one in
 
@@ -132,10 +132,14 @@ what a [definition](../verticals/vertical.ts) may add beyond the first six verti
 - `actions(s)`: up to three glyph buttons. a card draws them instead of its switch and chevron, and its glyph toggles; a pill has room for the first only.
 - `toggle(s).confirm`: this change asks first. a tile's tap opens the detail card; give that a `toggle` row with the same `confirm`.
 - `explain(op, reason, s)`: its own words for a refusal ("no operator…"). `commands`: launcher entries.
+- `choices(s)`: live options for its own "choose" command, whose source is `{ provider: "vertical:<id>" }` (mic's inputs, media's players). read only while that launcher step is open.
+
+what its provider gets from [`registry`](../verticals/Registry.qml):
+
+- `saved(id)` / `save(id, patch)`: what survives a restart, in the one shared `controls.json` ([store.ts](../verticals/store.ts)). wait for `savedReady` before acting on it. `save` merges into the vertical's own object; writes are atomic, one at a time, and never before the first read. never open the file yourself.
+- `hold(key, on)`, if the provider defines it: a `card:…` key while a tile or the group's card shows the vertical, a plain key while its detail lists rows. a held stream (tailscale, syncthing) runs on either; a scan only on a plain one.
 
 two traps. Logic.js is one scope: prefix private top-level names with the id. and Qt's engine rejects object spread, bare `catch`, `flat`, `flatMap`, `findLast` and `at`; one of them takes the whole shell down, so [slot.test.ts](../verticals/slot.test.ts) fails on them.
-
-**open:** `controls.json` ([above](#state-that-survives-a-restart)) has several writers (B, D, E, F) and no owner. whichever lands first should add one shared reader/writer, not a private one.
 
 ## launcher and symbols
 

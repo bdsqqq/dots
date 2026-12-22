@@ -11,7 +11,8 @@
 // - card (4×1): title and summary open the detail; trailing, the vertical's
 //   actions, else a switch and a chevron. with a range, the same as a 44px
 //   header over a 44px track.
-// holding anywhere opens the detail. a toggle that asks first
+// holding any of them opens the detail and swallows the release (the areas
+// between are the caller's: ControlCenter.qml). a toggle that asks first
 // (vertical.ts `confirm`) opens it too: a tile has no room to ask.
 //
 // it sends nothing itself: the caller runs what it emits. the glass outline is
@@ -19,6 +20,9 @@
 //
 // @prop registry - verticals/Registry.qml
 // @prop vertical - the vertical's id; @prop family - "disc" | "pill" | "card"
+// @prop live - the panel shows; hidden, the tile keeps its last view and
+//   reads nothing
+// @readonly pressed - a finger or the button is down on the tile
 // @prop fault - a refusal or failure to show in place of the summary
 // @readonly disclosure - the exposed item that opens the detail on a tap, or null
 // @signal called(action) - { op, input } to run
@@ -39,12 +43,18 @@ Primitives.Frame {
     required property string vertical
     required property string family
     property string fault: ""
+    property bool live: true
 
-    readonly property var view: registry.slot(vertical) ?? ({ title: vertical, summary: "", symbol: "", value: -1, ready: false, toggle: null, range: null, actions: [] })
+    readonly property var fresh: live ? registry.slot(vertical) : null
+    // the last view drawn, for while the panel is hidden.
+    property var kept: null
+    onFreshChanged: if (fresh !== null) kept = fresh
+    readonly property var view: fresh ?? kept ?? ({ title: vertical, summary: "", symbol: "", value: -1, ready: false, toggle: null, range: null, actions: [] })
     readonly property bool on: view.toggle !== null && view.toggle.on
     readonly property bool busy: view.toggle !== null && view.toggle.busy
     readonly property string line: fault !== "" ? fault : view.summary
     readonly property Item disclosure: body.item ? body.item.disclosure : null
+    readonly property bool pressed: point.active
 
     signal called(var action)
     signal ranged(real fraction)
@@ -68,20 +78,19 @@ Primitives.Frame {
     Item {
         anchors.fill: parent
 
-        // the discs, switches and tracks grab their press and time their own
-        // hold; this one covers the rest (ControlCenter.qml Hold).
-        TapHandler {
-            gesturePolicy: TapHandler.DragThreshold
-            longPressThreshold: 0.45
-            onLongPressed: root.held()
-        }
-
         Loader {
             id: body
             anchors.fill: parent
             sourceComponent: root.family === "disc" ? disc
                 : root.family === "pill" ? pill
                 : root.view.range !== null ? rangeCard : card
+        }
+
+        // on top, but only watches: whatever is pressed under it keeps its
+        // press. (a handler below them never sees one they take.)
+        Item {
+            anchors.fill: parent
+            PointHandler { id: point }
         }
     }
 
@@ -171,7 +180,7 @@ Primitives.Frame {
             Rectangle {
                 anchors.centerIn: parent
                 width: 40; height: 40; radius: 20
-                color: area.pressed ? root.ink.pressed : area.containsMouse ? root.ink.hover : "transparent"
+                color: area.pressed && button.usable ? root.ink.pressed : area.containsMouse ? root.ink.hover : "transparent"
             }
             Symbols.Symbol {
                 anchors.centerIn: parent
@@ -180,13 +189,15 @@ Primitives.Frame {
                 pointSize: 17
                 color: root.ink.fg
             }
-            MouseArea {
+            // takes the tap even when it can't run it: what's under it (a
+            // pill's toggle) isn't what was tapped.
+            Controls.HoldArea {
                 id: area
                 anchors.fill: parent
-                enabled: button.usable
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.called(button.act.action)
+                hoverEnabled: button.usable
+                cursorShape: button.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: if (button.usable) root.called(button.act.action)
+                onHeld: root.held()
             }
         }
     }
@@ -205,10 +216,10 @@ Primitives.Frame {
                 pointSize: 11
                 color: root.ink.muted
             }
-            MouseArea {
+            Controls.HoldArea {
                 anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
                 onClicked: root.opened()
+                onHeld: root.held()
             }
         }
     }
@@ -217,10 +228,10 @@ Primitives.Frame {
         id: pill
         Item {
             readonly property Item disclosure: pillChevron.visible ? pillChevron : null
-            MouseArea {
+            Controls.HoldArea {
                 anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
                 onClicked: if (root.view.toggle !== null && root.view.range !== null) root.opened(); else root.press()
+                onHeld: root.held()
             }
             RowLayout {
                 anchors.fill: parent
@@ -277,10 +288,10 @@ Primitives.Frame {
                         anchors.verticalCenter: parent.verticalCenter
                         sourceComponent: words
                     }
-                    MouseArea {
+                    Controls.HoldArea {
                         anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
                         onClicked: root.opened()
+                        onHeld: root.held()
                     }
                 }
                 Repeater {
@@ -312,12 +323,12 @@ Primitives.Frame {
         Item {
             readonly property Item disclosure: headerArea
             // under the header's children, so its switch and actions keep theirs.
-            MouseArea {
+            Controls.HoldArea {
                 id: headerArea
                 width: parent.width
                 height: 44
-                cursorShape: Qt.PointingHandCursor
                 onClicked: root.opened()
+                onHeld: root.held()
             }
             ColumnLayout {
                 anchors.fill: parent

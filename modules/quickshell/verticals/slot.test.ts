@@ -8,7 +8,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { commandsOf, verticalCommands } from "./commands.ts";
-import { allVerticals, builtOnly, detailOf, invokeIn, readOut, slotModel, slotOf, slotRangeCall, verticalIds, verticalOf } from "./registry.ts";
+import { results } from "../launcher/results.ts";
+import { allVerticals, builtOnly, choicesIn, choicesOf, detailOf, invokeIn, readOut, slotModel, slotOf, slotRangeCall, verticalIds, verticalOf } from "./registry.ts";
 import { adoptWith, begin, emptyBook, observe, pendingOf, stub, type AnyVertical, type Call, type Vertical } from "./vertical.ts";
 import { verticalIds as layoutIds } from "../controlcenter/layout.ts";
 
@@ -59,6 +60,29 @@ test("every definition has a place in layout.ts and a provider in Registry.qml",
     assert.ok((layoutIds as readonly string[]).includes(v.id), v.id);
     assert.match(qml, new RegExp(`^        ${v.id}: `, "m"));
   }
+});
+
+test("a provider made in a LazyLoader gets the registry, not its own null property", () => {
+  const qml = readFileSync(new URL("Registry.qml", import.meta.url), "utf8");
+  const lazy = qml.split("\n").filter((l) => l.includes("LazyLoader {") && l.includes("registry:"));
+  assert.equal(lazy.length, 9);
+  for (const l of lazy) assert.match(l, /Provider \{ registry: shared \}/);
+});
+
+test("a vertical supplies its own launcher choices, live", () => {
+  const picks: AnyVertical = Object.assign({}, lamp, {
+    choices: (s: Lamp) => [20, 60].map((n) => ({ id: String(n), title: `${n}%`, current: s.level === n })),
+    commands: [{ id: "lamp-level", kind: "choose", title: "lamp level", icon: "moon", tags: ["shell"], source: { provider: "vertical:lamp" }, steps: [["qs", "ipc", "call", "controls", "invoke", "lamp", "setLevel", "{id}"]] }],
+  });
+  const list = choicesIn(picks, ready({ on: true, level: 60 }));
+  const rows = results({ query: "", scope: { kind: "command", commandId: "lamp-level" }, apps: [], commands: commandsOf([picks]), providers: { "vertical:lamp": list } });
+  assert.deepEqual(rows.map((r) => [r.title, r.subtitle]), [["20%", ""], ["60%", "current"]]);
+  assert.deepEqual(rows[0]!.action, { kind: "exec", commandId: "lamp-level", steps: [["qs", "ipc", "call", "controls", "invoke", "lamp", "setLevel", "20"]] });
+  assert.deepEqual(choicesIn(picks, { status: "loading" }), []);
+  assert.deepEqual(choicesOf("mic", { status: "loading" }), []);
+  // a command naming a vertical's choices needs that vertical to have some.
+  for (const c of verticalCommands)
+    if (c.kind === "choose" && "provider" in c.source && c.source.provider.startsWith("vertical:")) assert.ok(verticalOf(c.source.provider.slice(9))?.choices, c.id);
 });
 
 test("commands reach the launcher only from a built vertical", () => {

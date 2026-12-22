@@ -16,7 +16,7 @@ export const padding = 16;
 /** four columns and their gaps, plus the padding on both sides: 420. */
 export const fullWidth = column * 4 + gap * 3 + padding * 2;
 
-import { familyOf, spanOf, visibleSlots, type Family, type Slot, type SlotSize } from "./layout.ts";
+import { familyOf, radioGroupKey, radioIds, spanOf, visibleSlots, type Family, type Slot, type SlotSize } from "./layout.ts";
 
 export type Rect = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 
@@ -221,10 +221,11 @@ export const familyRadius: { readonly [F in Family]: number } = { disc: 44, pill
 
 /**
  * the slot's own tile, by placement, size and target together: "output" made
- * a disc, or pointed at another vertical, is an ordinary slot.
+ * a disc, or pointed at another vertical, is an ordinary slot. the group
+ * tile switches wi-fi and bluetooth, so it stands only for a group with both.
  */
 export function ownTileOf(slot: Slot): OwnTile | null {
-  if (slot.size === "2x2") return slot.key === "links" ? "connectivity" : null;
+  if (slot.size === "2x2") return slot.key === radioGroupKey && radioIds.every((id) => slot.ids.includes(id)) ? "connectivity" : null;
   const target = slot.key + " " + slot.size + " " + slot.id;
   if (target === "output 2x1 sound") return "output";
   if (target === "power 2x1 battery") return "battery";
@@ -281,6 +282,35 @@ export function detailTile(grid: PanelGrid, id: string, expanded: string): strin
   const all = grid.tiles.filter((t) => t.ids.includes(id));
   const out = all.find((t) => t.key === expanded) ?? all[0];
   return out ? out.key : "";
+}
+
+/** the tile under a point of the grid, or null for a gap. */
+export function tileAt(grid: PanelGrid, x: number, y: number): PanelTile | null {
+  return grid.tiles.find((t) => x >= t.rect.x && x < t.rect.x + t.rect.width && y >= t.rect.y && y < t.rect.y + t.rect.height) ?? null;
+}
+
+/** the expansion key of a detail no tile shows: ipc and the launcher open those too. */
+export const unplacedKey = "unplaced";
+/**
+ * where such a card grows from: a drop at the panel's top right, in past the
+ * open card's corner (32), or it would show outside the curve.
+ */
+export function unplacedRect(width: number, top: number): Rect {
+  const drop = 12;
+  return rect(width - padding - 32 - drop, top, drop, drop);
+}
+
+/**
+ * the verticals on screen, each once: every tile's own, and a group's
+ * members only while its card (`view` "group") lists them. each one's
+ * provider is held for as long as it's in here (ControlCenter.qml).
+ */
+export function shownVerticals(grid: PanelGrid, open: boolean, view: string): string[] {
+  const out: string[] = [];
+  if (open)
+    for (const t of grid.tiles)
+      if (t.id !== "" || view === "group") for (const id of t.ids) if (!out.includes(id)) out.push(id);
+  return out;
 }
 
 export type Size = { readonly width: number; readonly height: number };

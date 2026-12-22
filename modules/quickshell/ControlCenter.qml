@@ -65,12 +65,14 @@ PanelWindow {
     property int consumedSeq: 0
     function consumeDetail() {
         const r = detailRequest
-        if (!isOpen || r.seq <= consumedSeq) return
+        // nor before layout.json's first read says where tiles are.
+        if (!isOpen || layoutFile.revision === 0 || r.seq <= consumedSeq) return
         consumedSeq = r.seq
         if (ownsDetail(r)) openDetail(r.id)
         else closeExpansion()
     }
     onDetailRequestChanged: consumeDetail()
+    onPanelGridChanged: consumeDetail()
     readonly property var wifi: registry.stateOf("wifi")
     readonly property bool wifiOn: wifi !== null && wifi.enabled
     readonly property var wifiPending: registry.pendingFor("wifi")
@@ -197,8 +199,8 @@ PanelWindow {
 
     // the one open expansion, by tile (grid.ts PanelTile.key): "" |
     // "connectivity" | "output" | "battery" | "display" | "sound" |
-    // "slot:<layout key>". a tap outside the card, Esc or the
-    // panel closing clears it; back pops `route`.
+    // "slot:<layout key>" | "unplaced" (a detail no tile shows). a tap
+    // outside the card, Esc or the panel closing clears it; back pops `route`.
     property string expanded: ""
     // where the card is headed, a stack: ["group"], ["group", "wifi"],
     // ["sound"]… and what it shows now (`route`). they differ while another
@@ -218,9 +220,7 @@ PanelWindow {
         return Grid.detailTile(panelGrid, id, expanded)
     }
     function openDetail(id, slot) {
-        const key = slot || slotFor(id)
-        if (key === "") return
-        navigate(key, [id])
+        navigate(slot || slotFor(id) || Grid.unplacedKey, [id])
     }
     function openGroup() { navigate("connectivity", ["group"]) }
     function navigate(key, next) {
@@ -261,33 +261,10 @@ PanelWindow {
     // a detail opened alone collapses. Esc/back do this; a tap outside
     // dismisses the whole expansion.
 
-
-    // the long-press gate (CONTROLS.md "hold any vertical"): a TapHandler on
-    // the presentation that only watches (DragThreshold takes a passive
-    // grab, so the switch / track / disc inside still gets the press).
-    // 450ms stationary opens the detail and consumes the release: the grid
-    // goes disabled for a moment, which cancels the press below (Switch and
-    // Slider cancel without a write, MouseArea clicks never fire). movement
-    // past the drag threshold cancels the hold: sliders and flicks win.
-    // controls that grab the press themselves (RoundToggle discs, Switch,
-    // Slider tracks) run their own hold (`holdEnabled`, `held()`): it cancels
-    // their preview, swallows the release and calls `holdOpen` here.
-    // `vertical: "group"` is the cluster chrome: holding it expands the group.
-    property bool holdConsumed: false
-    function holdOpen(vertical, slot) {
-        holdConsumed = true
-        if (vertical === "group") openGroup()
-        else openDetail(vertical, slot)
-        Qt.callLater(() => { controlCenter.holdConsumed = false })
-    }
-    component Hold: TapHandler {
-        id: hold
-        required property string vertical
-        property string slot: ""
-        gesturePolicy: TapHandler.DragThreshold
-        longPressThreshold: 0.45
-        onLongPressed: controlCenter.holdOpen(hold.vertical, hold.slot)
-    }
+    // holding (CONTROLS.md "hold any vertical"): 450ms stationary opens the
+    // detail and the release does nothing. every control times its own hold
+    // (`holdEnabled`, `held()`; controls/HoldArea.qml says why); `gridArea`
+    // under them all takes the rest.
     readonly property alias expansionLayer: expansion
     // the key whose card is out (open or collapsing), drawn from its slot
     // until it has collapsed back in. another disclosure waits for that
@@ -324,8 +301,29 @@ PanelWindow {
     }
     Controlcenter.LayoutFile {
         id: layoutFile
-        // an edit waits for the card to collapse and the flick to end.
-        holding: expansion.active || flickable.moving
+        // an edit waits for the card to collapse, the flick to end and every
+        // finger to lift: a swap rebinds the tile a drag is on.
+        holding: expansion.active || flickable.moving || press.active || controlCenter.slotPressed(slotTiles.count)
+    }
+    // `press` follows one finger; the tiles see theirs each.
+    function slotPressed(count) {
+        for (let i = 0; i < count; i++) {
+            const item = slotTiles.itemAt(i)
+            if (item && item.pressed) return true
+        }
+        return false
+    }
+
+    // providers read (a status stream, a sensor) only while something here
+    // shows them: held by id, whichever tiles they're on.
+    readonly property var shownIds: Grid.shownVerticals(panelGrid, isOpen, shownView)
+    property var heldIds: []
+    onShownIdsChanged: holdShown(shownIds)
+    function holdShown(ids) {
+        const key = "card:" + holdKey
+        for (const id of heldIds) if (ids.indexOf(id) < 0) registry.hold(id, key, false)
+        for (const id of ids) if (heldIds.indexOf(id) < 0) registry.hold(id, key, true)
+        heldIds = ids
     }
 
     anchors {
@@ -472,7 +470,18 @@ PanelWindow {
             boundsBehavior: Flickable.StopAtBounds
             // the grid holds still under a card, collapsing too.
             interactive: !expansion.active
-            enabled: !controlCenter.holdConsumed
+
+            // under every tile: a hold on what no control takes.
+            Controls.HoldArea {
+                id: gridArea
+                cursorShape: Qt.ArrowCursor
+                width: flickable.contentWidth
+                height: flickable.contentHeight
+                onHeld: {
+                    const tile = Grid.tileAt(controlCenter.panelGrid, pressX, pressY)
+                    if (tile) controlCenter.request(tile.key)
+                }
+            }
 
             // ── connectivity · 2×2: two round radios, then status + disclosure
             Tile {
@@ -498,6 +507,12 @@ PanelWindow {
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            // beside the disc: still this radio's hold.
+                            Controls.HoldArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.ArrowCursor
+                                onHeld: controlCenter.openDetail("wifi", "connectivity")
+                            }
                             Controls.RoundToggle {
                                 anchors.centerIn: parent
                                 ink: connectivityCard.ink
@@ -508,14 +523,19 @@ PanelWindow {
                                 pending: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.wifiInvoke("power", "setEnabled", next) }
                                 holdEnabled: true
-                                onHeld: controlCenter.holdOpen("wifi", "")
+                                onHeld: controlCenter.openDetail("wifi", "connectivity")
                             }
-                            Hold { vertical: "wifi" }
                         }
 
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            // beside the disc: still this radio's hold.
+                            Controls.HoldArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.ArrowCursor
+                                onHeld: controlCenter.openDetail("bluetooth", "connectivity")
+                            }
                             Controls.RoundToggle {
                                 anchors.centerIn: parent
                                 ink: connectivityCard.ink
@@ -528,9 +548,8 @@ PanelWindow {
                                 pending: pend !== null && pend.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.registry.invoke("bluetooth", "setEnabled", next) }
                                 holdEnabled: true
-                                onHeld: controlCenter.holdOpen("bluetooth", "")
+                                onHeld: controlCenter.openDetail("bluetooth", "connectivity")
                             }
-                            Hold { vertical: "bluetooth" }
                         }
                     }
 
@@ -552,16 +571,10 @@ PanelWindow {
                         // the cluster discloses all members, even with radios off.
                         expanded: controlCenter.expanded === "connectivity"
                         onToggled: function(next) { if (next) controlCenter.openGroup(); else controlCenter.closeExpansion() }
+                        // group chrome: a hold expands the group too.
+                        holdEnabled: true
+                        onHeld: controlCenter.openGroup()
                     }
-                }
-                // the cluster's status strip is group chrome: hold expands the group.
-                // (group chrome: the strip's own hold, inside its bounds.)
-                Item {
-                    x: connectivityContent.x + connectivityDetail.x
-                    y: connectivityContent.y + connectivityDetail.y
-                    width: connectivityDetail.width
-                    height: connectivityDetail.height
-                    Hold { vertical: "group" }
                 }
             }
 
@@ -597,9 +610,10 @@ PanelWindow {
                         }
                         expanded: controlCenter.expanded === "output"
                         onToggled: function(next) { if (next) controlCenter.openDetail("sound", "output"); else controlCenter.closeExpansion() }
+                        holdEnabled: true
+                        onHeld: controlCenter.openDetail("sound", "output")
                     }
                 }
-                Hold { vertical: "sound"; slot: "output" }
             }
 
             // ── battery · 2×1 pill: % and power mode; opens the modes over the grid
@@ -616,10 +630,8 @@ PanelWindow {
                 driver: controlCenter.realDrivers
                 supplied: controlCenter.registry.stateOf("battery")
                 onToggled: function(next) { if (next) controlCenter.openDetail("battery", "battery"); else controlCenter.closeExpansion() }
-                Hold { vertical: "battery" }
-                // the registry reads one screen's module: a card shown here
-                // keeps that one's reads live (verticals/BatteryProvider.qml).
-                onShownChanged: if (controlCenter.realDrivers) controlCenter.registry.hold("battery", "card:" + controlCenter.holdKey, shown)
+                holdEnabled: true
+                onHeld: controlCenter.openDetail("battery", "battery")
             }
 
             // ── display · 4×1 slider card
@@ -637,9 +649,8 @@ PanelWindow {
                 driver: controlCenter.registry.supplied === null
                 holdEnabled: true
                 // tap or hold: the displays list (every display's brightness, then its page).
-                onHeld: controlCenter.holdOpen("displays", "display")
+                onHeld: controlCenter.openDetail("displays", "display")
                 onDisclosed: controlCenter.openDetail("displays", "display")
-                Hold { vertical: "displays"; slot: "display" }
             }
 
             // ── sound · 4×1 slider card: % and on/off switch in a 44px
@@ -650,7 +661,16 @@ PanelWindow {
                 rect: controlCenter.grid.sound
                 // a rounded card like display's, not a pill (refs/12).
                 radius: 28
-                Hold { vertical: "sound"; slot: "sound" }
+
+                // the header's non-switch area: a short tap opens the detail.
+                // under the header's children, so the switch keeps its taps.
+                Controls.HoldArea {
+                    x: controlCenter.tileInset
+                    width: parent.width - controlCenter.tileInset * 2
+                    height: 44
+                    onClicked: controlCenter.openDetail("sound", "sound")
+                    onHeld: controlCenter.openDetail("sound", "sound")
+                }
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -690,7 +710,7 @@ PanelWindow {
                             checked: soundHeader.bound && !soundHeader.muted
                             disabled: !soundHeader.bound || (soundHeader.pend !== null && soundHeader.pend.op === "setMuted")
                             holdEnabled: true
-                            onHeld: controlCenter.holdOpen("sound", "sound")
+                            onHeld: controlCenter.openDetail("sound", "sound")
                             onToggled: function(next) { controlCenter.gridInvoke("sound", "setMuted", !next) }
                         }
 
@@ -717,22 +737,12 @@ PanelWindow {
                         value: soundHeader.level
                         enabled: soundHeader.bound
                         holdEnabled: true
-                        onHeld: controlCenter.holdOpen("sound", "sound")
+                        onHeld: controlCenter.openDetail("sound", "sound")
                         onChangeEnd: function(val) {
                             const c = controlCenter.registry.rangeCall("sound", "volume", val)
                             if (c) controlCenter.setVolume(c)
                         }
                     }
-                }
-                // the header's non-switch area: a short tap opens the detail.
-                // under the header's children, so the switch keeps its taps.
-                MouseArea {
-                    z: -1
-                    x: controlCenter.tileInset
-                    width: parent.width - controlCenter.tileInset * 2
-                    height: 44
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: controlCenter.openDetail("sound", "sound")
                 }
                 // the header's disclosure span for the expansion's catcher:
                 // title and percent, up to the switch (never the switch).
@@ -760,18 +770,25 @@ PanelWindow {
                     registry: controlCenter.registry
                     vertical: tile.id
                     family: tile.family
-                    fault: controlCenter.gridText(tile.id)
+                    live: controlCenter.isOpen
+                    fault: live ? controlCenter.gridText(tile.id) : ""
                     onCalled: function(action) { controlCenter.gridInvoke(tile.id, action.op, action.input) }
                     onRanged: function(fraction) {
                         const c = controlCenter.registry.slotRangeCall(tile.id, fraction)
                         if (c) controlCenter.gridInvoke(tile.id, c.op, c.input)
                     }
                     onOpened: controlCenter.openDetail(tile.id, tile.key)
-                    onHeld: controlCenter.holdOpen(tile.id, tile.key)
+                    onHeld: controlCenter.openDetail(tile.id, tile.key)
                 }
             }
         }
 
+        // on top, but only watches: whatever is pressed under it keeps its
+        // press, and a flick keeps it down.
+        Item {
+            anchors.fill: parent
+            PointHandler { id: press }
+        }
     }
 
     // ── the one expansion: lifts out of its slot, over the grid.
@@ -834,6 +851,8 @@ PanelWindow {
             case "display": return { rect: grid.display, item: brightness, radius: 28 }
             case "sound": return { rect: grid.sound, item: soundCard, radius: 28 }
         }
+        // in the viewport's top right, wherever the grid is scrolled.
+        if (key === Grid.unplacedKey) return { rect: Grid.unplacedRect(width, panelTopGap + flickable.contentY), item: null, radius: 6 }
         for (let i = 0; i < slotTiles.count; i++) {
             const item = slotTiles.itemAt(i)
             if (item && item.tile.key === key) return { rect: item.tile.rect, item: item, radius: item.tile.radius }
@@ -1057,6 +1076,6 @@ PanelWindow {
         if (bluetoothLoader.item) registry.detach("bluetooth", bluetoothLoader.item)
         registry.detach("display", brightness)
         registry.detach("battery", battery)
-        registry.hold("battery", "card:" + holdKey, false)
+        holdShown([])
     }
 }

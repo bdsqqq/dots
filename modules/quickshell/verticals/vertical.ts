@@ -9,7 +9,7 @@
  * a request only becomes `applied` once a readback newer than the request
  * matches it.
  */
-import type { Command } from "../launcher/results.ts";
+import type { Choice, Command } from "../launcher/results.ts";
 import type { SymbolName } from "../symbols/names.ts";
 
 export type Family = "disc" | "pill" | "member" | "card";
@@ -104,6 +104,8 @@ export type Vertical<S, A> = {
   explain?(op: string, reason: string, s: S | undefined): string | undefined;
   /** launcher entries; they reach the launcher only once the vertical is built (commands.ts). */
   commands?: readonly Command[];
+  /** live options for its own "choose" command, whose source is `{ provider: "vertical:<id>" }` (inputs, players). */
+  choices?: (s: S) => readonly Choice[];
   /** false: a stub holding the id's place. absent from the registry, so from every slot and ipc call. */
   built?: boolean;
   /** `scope`: a sub-page (displays: one connector); verticals without pages ignore it. */

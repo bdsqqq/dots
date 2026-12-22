@@ -9,6 +9,7 @@
 // `pendingFor(id)` / `failureFor(id)`. a view listing a vertical's rows
 // calls `hold(id, key, true)` while visible and `false` when it goes, so the
 // provider keeps discovery (wi-fi's scanner) on only while someone looks.
+// providers keep state across restarts through `saved(id)` / `save(id, patch)`.
 //
 // every book change goes through `commit`, which tells providers which
 // requests settled so they drop per-request watchers; driver failures name
@@ -25,6 +26,7 @@
 
 import QtQuick
 import Quickshell
+import Quickshell.Io
 
 import ".." as Shell
 import "Logic.js" as Logic
@@ -88,20 +90,24 @@ Scope {
         SoundProvider {}
     }
 
+    // this registry, for the providers below: each LazyLoader's content is its
+    // own component, where `registry: registry` reads the provider's own
+    // (null) property instead of this id.
+    readonly property var shared: registry
     // docs/CONTROLS-2.md's verticals: a stub's provider is never created, a
     // built one only without supplied providers.
     function creates(id: string): bool {
         return supplied === null && Logic.verticalOf(id) !== undefined
     }
-    LazyLoader { id: mediaLoader; active: registry.creates("media"); MediaProvider { registry: registry } }
-    LazyLoader { id: micLoader; active: registry.creates("mic"); MicProvider { registry: registry } }
-    LazyLoader { id: dndLoader; active: registry.creates("dnd"); DndProvider { registry: registry } }
-    LazyLoader { id: rotateLoader; active: registry.creates("rotate"); RotateProvider { registry: registry } }
-    LazyLoader { id: nightLoader; active: registry.creates("night"); NightProvider { registry: registry } }
-    LazyLoader { id: awakeLoader; active: registry.creates("awake"); AwakeProvider { registry: registry } }
-    LazyLoader { id: recordLoader; active: registry.creates("record"); RecordProvider { registry: registry } }
-    LazyLoader { id: tailscaleLoader; active: registry.creates("tailscale"); TailscaleProvider { registry: registry } }
-    LazyLoader { id: syncthingLoader; active: registry.creates("syncthing"); SyncthingProvider { registry: registry } }
+    LazyLoader { id: mediaLoader; active: registry.creates("media"); MediaProvider { registry: shared } }
+    LazyLoader { id: micLoader; active: registry.creates("mic"); MicProvider { registry: shared } }
+    LazyLoader { id: dndLoader; active: registry.creates("dnd"); DndProvider { registry: shared } }
+    LazyLoader { id: rotateLoader; active: registry.creates("rotate"); RotateProvider { registry: shared } }
+    LazyLoader { id: nightLoader; active: registry.creates("night"); NightProvider { registry: shared } }
+    LazyLoader { id: awakeLoader; active: registry.creates("awake"); AwakeProvider { registry: shared } }
+    LazyLoader { id: recordLoader; active: registry.creates("record"); RecordProvider { registry: shared } }
+    LazyLoader { id: tailscaleLoader; active: registry.creates("tailscale"); TailscaleProvider { registry: shared } }
+    LazyLoader { id: syncthingLoader; active: registry.creates("syncthing"); SyncthingProvider { registry: shared } }
 
     // control centers' module instances, per id, in attach order: the first
     // one is read; detaching it promotes the next.
@@ -167,7 +173,10 @@ Scope {
     }
 
     onProvidersChanged: adoptAll()
-    Component.onCompleted: adoptAll()
+    Component.onCompleted: {
+        if (supplied !== null) savedBook = Logic.savedLoaded(savedBook, "")
+        adoptAll()
+    }
 
     // only runs while something is pending.
     Timer {
@@ -223,7 +232,59 @@ Scope {
         return Logic.failureOf(book, id) ?? null
     }
 
-    // keep a vertical's discovery on while `key` (a view) shows its rows.
+    // ---- what verticals keep across a restart (store.ts): one file, this
+    // the only reader and writer. a provider binds to `saved(id)` ({} until
+    // something is saved) and patches its own part with `save`; act on it
+    // once `savedReady`. with supplied providers it stays in memory.
+    property var savedBook: Logic.savedEmpty
+    readonly property bool savedReady: savedBook.ready
+    function saved(id: string): var {
+        return savedBook.all[id] ?? {}
+    }
+    function save(id: string, patch: var): void {
+        savedBook = Logic.savedPatch(savedBook, id, patch)
+        writeSaved()
+    }
+    function writeSaved(): void {
+        if (supplied !== null) return
+        const w = Logic.savedWrite(savedBook)
+        savedBook = w.book
+        if (w.text !== "") savedFile.setText(w.text)
+    }
+    function savedEnded(ok: bool): void {
+        const more = savedBook.dirty
+        savedBook = Logic.savedWritten(savedBook, ok)
+        if (!ok) console.warn("controls: can't write " + savedFile.path)
+        // after the signal returns: FileView isn't reentrant from its own.
+        if (more) Qt.callLater(registry.writeSaved)
+    }
+    FileView {
+        id: savedFile
+        path: registry.supplied !== null ? "" : (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/quickshell/controls.json"
+        blockLoading: false
+        blockWrites: false
+        atomicWrites: true
+        printErrors: false
+        onLoaded: {
+            registry.savedBook = Logic.savedLoaded(registry.savedBook, text())
+            Qt.callLater(registry.writeSaved)
+        }
+        // none yet is an empty one. any other failure: never write over it.
+        onLoadFailed: error => {
+            if (error !== FileViewError.FileNotFound) {
+                console.warn("controls: can't read " + path + " (" + FileViewError.toString(error) + "), nothing will be saved")
+                return
+            }
+            registry.savedBook = Logic.savedLoaded(registry.savedBook, "")
+            Qt.callLater(registry.writeSaved)
+        }
+        onSaved: registry.savedEnded(true)
+        onSaveFailed: registry.savedEnded(false)
+    }
+
+    // keep a vertical's reads on while `key` (a view) needs them. a plain
+    // key lists its rows (discovery: wi-fi's scanner); a "card:" one only
+    // shows its state, on a tile or in the group's card.
     function hold(id: string, key: string, on: bool): void {
         const p = providers[id]
         if (p && p.hold) p.hold(key, on)
@@ -262,6 +323,10 @@ Scope {
     }
     function rangeCall(id: string, key: string, fraction: real, scope: var): var {
         return Logic.rangeCall(id, key, avail[id], fraction, typeof scope === "string" ? scope : "")
+    }
+    // the launcher's live options for a vertical's "choose" command.
+    function choices(id: string): var {
+        return Logic.choicesOf(id, avail[id])
     }
     function face(id: string): var {
         return Logic.faceOf(id, avail[id])

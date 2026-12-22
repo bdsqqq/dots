@@ -62,6 +62,10 @@ const supports = {
 /** used when the file has never parsed: one Wi-Fi disc. */
 const fallbackLayout = { slots: [{ key: "wifi", size: "1x1", id: "wifi" }] };
 
+/** the 2x2 with its own tile (grid.ts connectivity), and the radios that tile switches. */
+const radioGroupKey = "links";
+const radioIds = ["wifi", "bluetooth"];
+
 const groupMin = 2;
 const groupMax = 7;
 
@@ -152,6 +156,8 @@ function parseSlot(raw, at, errors) {
       if (first !== undefined) errors.push(`${at}.ids[${i}]: repeats ${quote(id)} from ids[${first}]; group members are distinct`);
       else seen.set(id, i);
     });
+    // the one group drawn today shows both radios, so it has to hold both.
+    if (key === radioGroupKey) for (const id of radioIds) if (!ids.includes(id)) errors.push(`${at}.ids: "${key}" draws the ${id} radio; add ${quote(id)}`);
   }
   return errors.length === before ? { key: key, size, group: group, ids: ids } : undefined;
 }
@@ -382,10 +388,11 @@ const familyRadius = { disc: 44, pill: 44, card: 28, member: 32 };
 
 /**
  * the slot's own tile, by placement, size and target together: "output" made
- * a disc, or pointed at another vertical, is an ordinary slot.
+ * a disc, or pointed at another vertical, is an ordinary slot. the group
+ * tile switches wi-fi and bluetooth, so it stands only for a group with both.
  */
 function ownTileOf(slot) {
-  if (slot.size === "2x2") return slot.key === "links" ? "connectivity" : null;
+  if (slot.size === "2x2") return slot.key === radioGroupKey && radioIds.every((id) => slot.ids.includes(id)) ? "connectivity" : null;
   const target = slot.key + " " + slot.size + " " + slot.id;
   if (target === "output 2x1 sound") return "output";
   if (target === "power 2x1 battery") return "battery";
@@ -442,6 +449,35 @@ function detailTile(grid, id, expanded) {
   const all = grid.tiles.filter((t) => t.ids.includes(id));
   const out = all.find((t) => t.key === expanded) ?? all[0];
   return out ? out.key : "";
+}
+
+/** the tile under a point of the grid, or null for a gap. */
+function tileAt(grid, x, y) {
+  return grid.tiles.find((t) => x >= t.rect.x && x < t.rect.x + t.rect.width && y >= t.rect.y && y < t.rect.y + t.rect.height) ?? null;
+}
+
+/** the expansion key of a detail no tile shows: ipc and the launcher open those too. */
+const unplacedKey = "unplaced";
+/**
+ * where such a card grows from: a drop at the panel's top right, in past the
+ * open card's corner (32), or it would show outside the curve.
+ */
+function unplacedRect(width, top) {
+  const drop = 12;
+  return rect(width - padding - 32 - drop, top, drop, drop);
+}
+
+/**
+ * the verticals on screen, each once: every tile's own, and a group's
+ * members only while its card (`view` "group") lists them. each one's
+ * provider is held for as long as it's in here (ControlCenter.qml).
+ */
+function shownVerticals(grid, open, view) {
+  const out = [];
+  if (open)
+    for (const t of grid.tiles)
+      if (t.id !== "" || view === "group") for (const id of t.ids) if (!out.includes(id)) out.push(id);
+  return out;
 }
 
 /**
