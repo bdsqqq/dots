@@ -247,10 +247,14 @@ PanelWindow {
         ShaderEffect {
             id: edgeBlur
             readonly property Item texture: snapshot.texture
-            x: center.width - width
-            y: center.topInset
-            width: center.band
-            height: center.height - center.topInset
+            // on whole physical px, past the window's edges by a part of one
+            // if need be, so `blurred` is drawn 1:1: a blit between two
+            // pixels would smear the dither.
+            readonly property real grid: snapshot.pixelRatio
+            x: Math.floor((center.width - center.band) * grid) / grid
+            y: Math.floor(center.topInset * grid) / grid
+            width: Math.ceil((center.width - x) * grid) / grid
+            height: Math.ceil((center.height - y) * grid) / grid
             visible: texture !== null && center.progress > 0.001
             readonly property size size: Qt.size(width, height)
             readonly property point origin: Qt.point(x, y)
@@ -283,7 +287,7 @@ PanelWindow {
             sourceItem: edgeBlur.visible ? edgeBlur : null
             hideSource: true
             live: true
-            textureSize: Qt.size(Math.ceil(width * snapshot.pixelRatio), Math.ceil(height * snapshot.pixelRatio))
+            textureSize: Qt.size(Math.round(width * edgeBlur.grid), Math.round(height * edgeBlur.grid))
         }
         // what the cards refract: the softened band, or the black face.
         readonly property Item cardBackdrop: snapshot.texture ? blurred : null
@@ -303,7 +307,7 @@ PanelWindow {
             readonly property real band: width
             readonly property real progress: edgeBlur.progress
             readonly property real veilMax: Logic.edgeVeilMax
-            readonly property real texelScale: 1
+            readonly property real texelScale: snapshot.pixelRatio
             // the bar's band only matters for the seam under its veil.
             readonly property real topBand: edgeBlur.seamFade > 0 ? edgeBlur.topBand : 0
             readonly property real topVeilMax: Logic.barVeilMax

@@ -108,6 +108,8 @@ test("the edge blur leaves the screen's corner cutouts pure black", () => {
   assert.equal(cornerCover(r - (r + 1) / Math.SQRT2, r - (r + 1) / Math.SQRT2, w, h, r), 1);
   // off: no corners.
   assert.equal(cornerCover(0, 0, w, h, 0), 0);
+  // 853 logical px at 1.5 are 1279.5: the last pixel's centre is on the edge.
+  assert.equal(cornerCover(1279.5 / 1.5, 300, 853, 533, r, 1.5), 0);
 });
 
 test("barBand never goes negative", () => {

@@ -13,6 +13,9 @@
 // edgeblur.frag `seamFade`), so the bar draws nothing there and the stacking
 // order doesn't matter. compiled to edgeveil.frag.qsb by ../build-shaders.ts.
 
+#extension GL_GOOGLE_include_directive : require
+#include "dither.glsl"
+
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 
@@ -26,7 +29,7 @@ layout(std140, binding = 0) uniform buf {
     float band;         // the right band: fades to nothing this far in, 0 = off
     float progress;     // the right band's 0 closed .. 1 open
     float veilMax;      // the right band's darkening at the bezel
-    float texelScale;   // physical px per logical px, for the corners' ramp
+    float texelScale;   // physical px per logical px, for the corners' ramp and the dither
     float topBand;      // the top band, from the output's top edge, 0 = off
     float topVeilMax;   // its darkening at the top bezel
     float cornerRadius; // the output's corner cutouts, logical px, 0 = off
@@ -43,6 +46,9 @@ float smoothUnit(float t) {
 // 0 inside the output's rounded rect, 1 outside a corner's arc (the bezel).
 float cornerCover(vec2 q) {
     if (cornerRadius <= 0.0) return 0.0;
+    // a fractional scale can leave the output's last pixel centred past its
+    // logical edge: that pixel is not the bezel.
+    q = min(q, backdropSize - vec2(0.5 / texelScale));
     vec2 c = clamp(q, vec2(cornerRadius), backdropSize - vec2(cornerRadius));
     return clamp((length(q - c) - cornerRadius) * texelScale + 0.5, 0.0, 1.0);
 }
@@ -64,5 +70,5 @@ void main() {
     }
     if (handoffBelow > 0.0 && q.y >= handoffBelow && size.x - p.x < handoffBand) a = 0.0;
     vec4 c = vec4(0.0, 0.0, 0.0, a);
-    fragColor = mix(c, vec4(0.0, 0.0, 0.0, 1.0), cornerCover(q)) * qt_Opacity;
+    fragColor = dithered(mix(c, vec4(0.0, 0.0, 0.0, 1.0), cornerCover(q)) * qt_Opacity, q * texelScale);
 }
