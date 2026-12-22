@@ -25,6 +25,9 @@
 // ./edgeveil.frag, which binds no sampler. compiled to edgeblur.frag.qsb by
 // ../build-shaders.ts.
 
+#extension GL_GOOGLE_include_directive : require
+#include "dither.glsl"
+
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 
@@ -59,12 +62,17 @@ float smoothUnit(float t) {
 // 0 inside the output's rounded rect, 1 outside a corner's arc (the bezel).
 float cornerCover(vec2 q) {
     if (cornerRadius <= 0.0) return 0.0;
+    // a fractional scale can leave the output's last pixel centred past its
+    // logical edge: that pixel is not the bezel.
+    q = min(q, backdropSize - vec2(0.5 / texelScale));
     vec2 c = clamp(q, vec2(cornerRadius), backdropSize - vec2(cornerRadius));
     return clamp((length(q - c) - cornerRadius) * texelScale + 0.5, 0.0, 1.0);
 }
 
+// the last step: the corners, then the dither on the output's own pixels, so
+// the bar's strip and the center below it share one pattern.
 vec4 bezel(vec4 c, vec2 q) {
-    return mix(c, vec4(0.0, 0.0, 0.0, 1.0), cornerCover(q)) * qt_Opacity;
+    return dithered(mix(c, vec4(0.0, 0.0, 0.0, 1.0), cornerCover(q)) * qt_Opacity, q * texelScale);
 }
 
 void main() {

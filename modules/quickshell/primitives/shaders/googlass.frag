@@ -14,6 +14,9 @@
 // compiled to googlass.frag.qsb by ../build-shaders.ts; ExpansionLayer.qml
 // binds the uniforms.
 
+#extension GL_GOOGLE_include_directive : require
+#include "dither.glsl"
+
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 
@@ -202,5 +205,5 @@ void main() {
         float v = 1.0 - (1.0 - veil.x) * (1.0 - dim * optical);
         col = mix(col, vec4(shade(p, dU, v), 1.0), cov);
     }
-    fragColor = col * qt_Opacity;
+    fragColor = dithered(col * qt_Opacity, gl_FragCoord.xy);
 }

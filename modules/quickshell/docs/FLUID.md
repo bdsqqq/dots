@@ -92,7 +92,7 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 | surface | finger | travel | release | at the bounds |
 | --- | --- | --- | --- | --- |
 | notification center | right strip in; drag the column out ([existing handler](../NotificationCenter.qml:317)) | column width | `snapTarget`, closing past a third (`centerDismiss` in [center.ts](../primitives/center.ts)) | rubber-bands left of open |
-| control center | top-right zone down; drag up on the panel outside controls | min(panel height, 320) from above | `snapTarget` | rubber-bands below open; cards materialize over the last half like the [center's](../primitives/center.ts:78) |
+| control center | top-right zone down; drag up on the panel outside controls | min(panel height, 320) from above | `snapTarget` | rubber-bands below open; cards ride the panel whole, no fade, like the [center's](../NotificationCenter.qml) |
 | launcher | droplet, below; drag the field up to close | 96 to detach | detach test, below | field rubber-bands around rest |
 | bar | top-left zone down; drag up on the bar | 32 | `snapTarget` | none |
 | expansion card | none (tap/hold) | — | [goo spring](../controlcenter/goo.ts:19), now retargetable mid-morph | — |
