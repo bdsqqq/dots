@@ -40,6 +40,9 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#extension GL_GOOGLE_include_directive : require
+#include "dither.glsl"
+
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
 
@@ -308,5 +311,5 @@ void main() {
         float cov = clamp(0.5 - dU, 0.0, 1.0);
         col = mix(col, vec4(shade(p, dU, materialVeil(p, m), m), 1.0), cov);
     }
-    fragColor = col * qt_Opacity;
+    fragColor = dithered(col * qt_Opacity, gl_FragCoord.xy);
 }

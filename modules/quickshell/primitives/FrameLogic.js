@@ -1840,11 +1840,6 @@ function dragPosition(from, dx, travel) {
   return resist(unresist(from, -Infinity, 1, 0.3) - dx / travel, -Infinity, 1, 0.3);
 }
 
-/** the cards materialize as the column lands: 0 until half way, then up to 1. */
-function cardProgress(progress) {
-  return centerSmooth((progress - 0.5) / 0.5);
-}
-
 /**
  * history order: newest first, each group contiguous at its newest member's
  * place. `keys` are the entries' group keys, newest first; returns their
@@ -2040,8 +2035,12 @@ function seamFallback(rightVeil, barVeil, stripVeil) {
  */
 function cornerCover(x, y, w, h, radius, scale = 1) {
   if (!(radius > 0)) return 0;
-  const cx = Math.min(Math.max(x, radius), w - radius);
-  const cy = Math.min(Math.max(y, radius), h - radius);
-  const d = Math.hypot(x - cx, y - cy);
+  // a fractional scale can leave the output's last pixel centred past its
+  // logical edge: that pixel is not the bezel.
+  const px = Math.min(x, w - 0.5 / scale);
+  const py = Math.min(y, h - 0.5 / scale);
+  const cx = Math.min(Math.max(px, radius), w - radius);
+  const cy = Math.min(Math.max(py, radius), h - radius);
+  const d = Math.hypot(px - cx, py - cy);
   return Math.min(1, Math.max(0, (d - radius) * scale + 0.5));
 }
