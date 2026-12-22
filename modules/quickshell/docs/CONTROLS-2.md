@@ -136,7 +136,7 @@ what a [definition](../verticals/vertical.ts) may add beyond the first six verti
 
 what its provider gets from [`registry`](../verticals/Registry.qml):
 
-- `saved(id)` / `save(id, patch)`: what survives a restart, in the one shared `controls.json` ([store.ts](../verticals/store.ts)). wait for `savedReady` before acting on it. `save` merges into the vertical's own object; writes are atomic, one at a time, and never before the first read. never open the file yourself.
+- `saved(id)` / `save(id, patch)`: what survives a restart, in the one shared `controls.json` ([store.ts](../verticals/store.ts)). wait for `savedReady` before acting on it. `save` merges into the vertical's own object; writes are atomic, one at a time, and never before the first read. a `save` from inside a change handler is fine: bindings on `saved` hear of any save once the handlers are done. a hand edit is adopted live, with only the patches not yet on disk over it. a file that doesn't parse (or whose entries aren't all objects) is logged once and never written over; saves stay in memory until it parses. never open the file yourself.
 - `hold(key, on)`, if the provider defines it: a `card:…` key while a tile or the group's card shows the vertical, a plain key while its detail lists rows. a held stream (tailscale, syncthing) runs on either; a scan only on a plain one.
 
 two traps. Logic.js is one scope: prefix private top-level names with the id. and Qt's engine rejects object spread, bare `catch`, `flat`, `flatMap`, `findLast` and `at`; one of them takes the whole shell down, so [slot.test.ts](../verticals/slot.test.ts) fails on them.

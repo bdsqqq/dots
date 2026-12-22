@@ -29,6 +29,7 @@ import "controlcenter" as Controlcenter
 import "controlcenter/GridLogic.js" as Grid
 import "design" as Design
 import "primitives" as Primitives
+import "primitives/FrameLogic.js" as Logic
 import "symbols" as Symbols
 
 PanelWindow {
@@ -302,17 +303,12 @@ PanelWindow {
     Controlcenter.LayoutFile {
         id: layoutFile
         // an edit waits for the card to collapse, the flick to end and every
-        // finger to lift: a swap rebinds the tile a drag is on.
-        holding: expansion.active || flickable.moving || press.active || controlCenter.slotPressed(slotTiles.count)
+        // finger to lift: a swap rebinds the tile a drag is on. closed, there
+        // is nothing to wait for.
+        holding: controlCenter.isOpen && (expansion.active || flickable.moving || controlCenter.touch.fingers > 0)
     }
-    // `press` follows one finger; the tiles see theirs each.
-    function slotPressed(count) {
-        for (let i = 0; i < count; i++) {
-            const item = slotTiles.itemAt(i)
-            if (item && item.pressed) return true
-        }
-        return false
-    }
+    // the fingers on the panel (fluid.ts Swipe), wherever they are.
+    property var touch: Logic.noSwipe
 
     // providers read (a status stream, a sensor) only while something here
     // shows them: held by id, whichever tiles they're on.
@@ -468,8 +464,9 @@ PanelWindow {
             contentHeight: controlCenter.grid.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            // the grid holds still under a card, collapsing too.
-            interactive: !expansion.active
+            // the grid holds still under a card, collapsing too; closing ends
+            // a flick or drag, which would never report its own end.
+            interactive: controlCenter.isOpen && !expansion.active
 
             // under every tile: a hold on what no control takes.
             Controls.HoldArea {
@@ -783,11 +780,12 @@ PanelWindow {
             }
         }
 
-        // on top, but only watches: whatever is pressed under it keeps its
-        // press, and a flick keeps it down.
-        Item {
+        Primitives.Fingers {
             anchors.fill: parent
-            PointHandler { id: press }
+            showing: controlCenter.isOpen
+            onReset: controlCenter.touch = Logic.noSwipe
+            onLanded: (x) => { controlCenter.touch = Logic.swipeDown(controlCenter.touch, x, Date.now()) }
+            onLifted: controlCenter.touch = Logic.swipeUp(controlCenter.touch)
         }
     }
 
@@ -940,6 +938,7 @@ PanelWindow {
                     Layout.leftMargin: -Design.Theme.t.space2
                     Accessible.role: Accessible.Button
                     Accessible.name: "back"
+                    Accessible.onPressAction: controlCenter.goBack()
                     Rectangle {
                         anchors.centerIn: parent
                         width: 36; height: 36; radius: 18
@@ -986,6 +985,7 @@ PanelWindow {
                         Layout.preferredHeight: 156
                         Accessible.role: Accessible.Button
                         Accessible.name: controlCenter.registry.titleOf(modelData)
+                        Accessible.onPressAction: controlCenter.push(modelData)
 
                         Rectangle {
                             anchors.fill: parent

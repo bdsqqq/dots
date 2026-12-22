@@ -11,6 +11,8 @@
 //   own (Frame.ink) so the switch stays legible on glass in both modes
 // test hooks: beginPress(x), movePress(x, ms), endPress(ms) drive a drag
 //   without a pointer (x in the switch's px).
+// @prop target - what a toggle acts on, as text: if it changes during a
+//   press, the release does nothing. optional.
 // @prop holdEnabled - opt-in long press: 450ms without passing `holdSlop`
 //   cancels the press (no toggle) and emits `held()`; off by default.
 // @signal held()
@@ -62,6 +64,8 @@ Item {
     signal toggled(bool checked)
     signal held()
     property bool holdEnabled: false
+    property string target: ""
+    property string pressTarget: ""
     readonly property int holdSlop: 6
     property real holdX: 0
     property real holdY: 0
@@ -87,6 +91,7 @@ Item {
 
     function beginPress(x) {
         pressed = true
+        pressTarget = target
         dragging = false
         pressStartX = x
         pressOrigin = checked ? 1 : 0
@@ -118,7 +123,7 @@ Item {
         position = dragPosition
         dragging = false
         const next = wasDragging ? Logic.switchDecision(dragPosition, v) : !checked
-        if (next !== checked) toggled(next)
+        if (next !== checked && target === pressTarget) toggled(next)
     }
 
     function cancelPress() {

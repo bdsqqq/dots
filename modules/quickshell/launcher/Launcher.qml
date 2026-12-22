@@ -68,8 +68,9 @@ PanelWindow {
 
     // dynamic choices for "choose" commands, keyed by provider name. only the
     // current step's providers are read, so pipewire churn elsewhere doesn't
-    // recompute the rows.
+    // recompute the rows. closed, none are.
     readonly property var providers: {
+        if (!isOpen) return {}
         const names = Logic.providersFor(current.scope, Logic.commands)
         const out = {}
         for (const name of names) {

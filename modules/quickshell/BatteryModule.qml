@@ -2,7 +2,6 @@ import Quickshell
 import Quickshell.Io
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Window
 
 import "controls" as Controls
 import "design" as Design
@@ -56,17 +55,15 @@ Item {
 
     implicitHeight: modes.implicitHeight
 
-    // reads run only while the control center is mapped: nothing shows the
-    // battery anywhere else. FileView reads in-process; reload() is
-    // asynchronous once a file has loaded, so values are adopted in onLoaded.
-    // percent and status follow the kernel's power_supply change uevents
-    // (one per capacity step and on plug/unplug) through one udevadm monitor
-    // while open, so an idle open panel reads nothing. power_now doesn't
-    // notify: it's sampled every 5s, only while the battery expansion (the
-    // one place it shows) is open. on open, or when the expansion opens, the
-    // reads start together and are waited for once, so the first frame shows
-    // them, not the values from the last time the panel was open.
-    readonly property bool shown: Window.window !== null && Window.window.visible
+    // reads run only while a battery card shows somewhere (the holds below).
+    // FileView reads in-process; reload() is asynchronous once a file has
+    // loaded, so values are adopted in onLoaded. percent and status follow
+    // the kernel's power_supply change uevents (one per capacity step and on
+    // plug/unplug) through one udevadm monitor meanwhile, so an idle open
+    // panel reads nothing. power_now doesn't notify: it's sampled every 5s,
+    // only while a battery detail (the one place it shows) is open. the reads
+    // start together and are waited for once, so the first frame shows them,
+    // not the values from the last time.
     // watched / drawWatched: set by the battery vertical's provider on the
     // module it reads, while any screen's battery card shows (watched) or
     // any battery detail card does (both). the registry reads only the first
@@ -75,8 +72,8 @@ Item {
     // process and monitor below.
     property bool watched: false
     property bool drawWatched: false
-    readonly property bool live: driver && (shown || watched || drawWatched)
-    readonly property bool drawShown: driver && ((shown && expanded) || drawWatched)
+    readonly property bool live: driver && (watched || drawWatched)
+    readonly property bool drawShown: driver && drawWatched
     onLiveChanged: if (live) { read([capacityFile, statusFile]); powerProfileReader.running = true }
     onDrawShownChanged: {
         powerFile.path = drawShown ? "/sys/class/power_supply/BAT0/power_now" : "";

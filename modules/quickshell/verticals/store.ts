@@ -5,64 +5,126 @@
  * own part with `registry.save(id, patch)`, so two verticals saving at once
  * can't undo each other.
  *
- * pure: the qml does the reading and writing. nothing is written before the
- * file was read once (an early patch goes over what the file held), and one
- * write runs at a time; patches made meanwhile go out together in the next.
+ * a person may edit the file too. an edit that parses is adopted, with only
+ * the patches not yet on disk over it; one that doesn't is never written
+ * over, and the last good values stay until it parses again.
+ *
+ * pure: the qml does what `savedNext` says, one read or write at a time.
+ * after every write, and every change on disk, the next step is a read: a
+ * patch goes over what the file holds, not over what it held.
  */
 import { stableJson } from "./registry.ts";
 
 export type Saved = { readonly [id: string]: { readonly [key: string]: unknown } };
 export type SavedBook = {
-  /** the file was read, or there is none. */
+  /** the first read is over, whatever it found. */
   readonly ready: boolean;
+  /** what verticals see: the file's last good values under `mine`. */
   readonly all: Saved;
-  readonly writing: boolean;
-  /** `all` holds something no finished or running write carries. */
-  readonly dirty: boolean;
+  /** what the file held when it last parsed, or was last written. */
+  readonly disk: Saved;
+  /** patches no finished or running write carries. */
+  readonly mine: Saved;
+  /** the running write: its patches and all it writes. */
+  readonly sent: { readonly mine: Saved; readonly all: Saved } | null;
+  readonly reading: boolean;
+  /** the file may have changed since it was read. */
+  readonly stale: boolean;
+  /** a write failed: nothing until the next patch or change on disk. */
+  readonly held: boolean;
+  /** why the file can't be used, "" if it can. */
+  readonly broken: string;
 };
 
-export const savedEmpty: SavedBook = { ready: false, all: {}, writing: false, dirty: false };
+/** the first read is already running: Registry.qml's FileView starts it. */
+export const savedEmpty: SavedBook = { ready: false, all: {}, disk: {}, mine: {}, sent: null, reading: true, stale: false, held: false, broken: "" };
+
+function savedWith(book: SavedBook, change: Partial<SavedBook>): SavedBook {
+  return Object.assign({}, book, change);
+}
 
 function savedObject(raw: unknown): raw is Record<string, unknown> {
   return typeof raw === "object" && raw !== null && !Array.isArray(raw);
 }
 
-/** the file's text, "" for none. unreadable text or entries count as absent. */
-export function savedParse(text: string): Saved {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch (_) {
-    return {};
-  }
-  const out: Record<string, Record<string, unknown>> = {};
-  if (savedObject(raw)) for (const id of Object.keys(raw)) { const v = raw[id]; if (savedObject(v)) out[id] = v; }
+function savedSame(a: Saved, b: Saved): boolean {
+  return stableJson(a) === stableJson(b);
+}
+
+/** `under` with `over`'s keys over its own, per vertical. */
+function savedOver(under: Saved, over: Saved): Saved {
+  const out: Record<string, Saved[string]> = Object.assign({}, under);
+  for (const id of Object.keys(over)) out[id] = Object.assign({}, under[id], over[id]);
   return out;
 }
 
+/** the file's text. an entry that isn't an object fails it all: writing the rest back would drop that entry. */
+export function savedParse(text: string): { readonly all: Saved } | { readonly error: string } {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "not JSON" };
+  }
+  if (!savedObject(raw)) return { error: "not an object" };
+  for (const id of Object.keys(raw)) if (!savedObject(raw[id])) return { error: `"${id}" isn't an object` };
+  return { all: raw as Saved };
+}
+
 export function savedPatch(book: SavedBook, id: string, patch: Record<string, unknown>): SavedBook {
-  const before = book.all[id];
-  const next = Object.assign({}, before, patch);
-  if (before !== undefined && stableJson(before) === stableJson(next)) return book;
-  const all = Object.assign({}, book.all, { [id]: next });
-  return { ready: book.ready, all, writing: book.writing, dirty: true };
+  const one = { [id]: patch };
+  const all = savedOver(book.all, one);
+  // the same again after a failed write still asks for another try.
+  if (!book.held && book.all[id] !== undefined && savedSame(all, book.all)) return book;
+  return savedWith(book, { all, mine: savedOver(book.mine, one), held: false });
 }
 
-/** the first read: patches made before it win over what the file held. */
-export function savedLoaded(book: SavedBook, text: string): SavedBook {
-  if (book.ready) return book;
-  let next: SavedBook = { ready: true, all: savedParse(text), writing: false, dirty: false };
-  for (const id of Object.keys(book.all)) next = savedPatch(next, id, book.all[id]!);
-  return next;
+/** the file changed on disk, maybe by our own write. */
+export function savedTouched(book: SavedBook): SavedBook {
+  return savedWith(book, { stale: true, held: false });
 }
 
-/** what to write now, "" for nothing: not read yet, already writing, or unchanged. */
-export function savedWrite(book: SavedBook): { readonly book: SavedBook; readonly text: string } {
-  if (!book.ready || book.writing || !book.dirty) return { book, text: "" };
-  return { book: { ready: true, all: book.all, writing: true, dirty: false }, text: JSON.stringify(book.all, null, 2) + "\n" };
+/** a read ended; null: no such file. */
+export function savedRead(book: SavedBook, text: string | null): SavedBook {
+  // nothing in it to lose: values stay, and the next patch writes them all.
+  if (text === null || text.trim() === "")
+    return savedWith(book, { ready: true, disk: {}, reading: false, broken: "" });
+  const got = savedParse(text);
+  if ("error" in got) return savedUnread(book, got.error);
+  const kept = book.ready && book.broken === "" && savedSame(got.all, book.disk);
+  return savedWith(book, {
+    ready: true,
+    all: kept ? book.all : savedOver(got.all, book.mine),
+    disk: got.all,
+    reading: false,
+    broken: "",
+  });
 }
 
-/** a write ended. a failed one leaves its values to the next patch's write. */
+/** the file is there but can't be used: patches stay in memory. */
+export function savedUnread(book: SavedBook, reason: string): SavedBook {
+  return savedWith(book, { ready: true, reading: false, broken: reason });
+}
+
+/** a write ended. a failed one keeps its patches for the next. */
 export function savedWritten(book: SavedBook, ok: boolean): SavedBook {
-  return { ready: book.ready, all: book.all, writing: false, dirty: book.dirty || !ok };
+  const sent = book.sent ?? { mine: {}, all: book.disk };
+  return ok
+    ? savedWith(book, { disk: sent.all, sent: null, stale: true })
+    : savedWith(book, { mine: savedOver(sent.mine, book.mine), sent: null, stale: true, held: true });
+}
+
+/** what to do now: read the file, write `text`, or (false, "") nothing. */
+export function savedNext(book: SavedBook): { readonly book: SavedBook; readonly read: boolean; readonly text: string } {
+  const nothing = { read: false, text: "" };
+  if (book.reading || book.sent !== null || book.held) return Object.assign({ book }, nothing);
+  if (book.stale) return { book: savedWith(book, { reading: true, stale: false }), read: true, text: "" };
+  if (!book.ready || book.broken !== "" || Object.keys(book.mine).length === 0) return Object.assign({ book }, nothing);
+  // patched back to what's there already.
+  if (savedSame(book.all, book.disk)) return Object.assign({ book: savedWith(book, { mine: {} }) }, nothing);
+  return {
+    book: savedWith(book, { mine: {}, sent: { mine: book.mine, all: book.all } }),
+    read: false,
+    text: JSON.stringify(book.all, null, 2) + "\n",
+  };
 }

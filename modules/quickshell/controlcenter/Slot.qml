@@ -22,7 +22,6 @@
 // @prop vertical - the vertical's id; @prop family - "disc" | "pill" | "card"
 // @prop live - the panel shows; hidden, the tile keeps its last view and
 //   reads nothing
-// @readonly pressed - a finger or the button is down on the tile
 // @prop fault - a refusal or failure to show in place of the summary
 // @readonly disclosure - the exposed item that opens the detail on a tap, or null
 // @signal called(action) - { op, input } to run
@@ -51,10 +50,13 @@ Primitives.Frame {
     onFreshChanged: if (fresh !== null) kept = fresh
     readonly property var view: fresh ?? kept ?? ({ title: vertical, summary: "", symbol: "", value: -1, ready: false, toggle: null, range: null, actions: [] })
     readonly property bool on: view.toggle !== null && view.toggle.on
-    readonly property bool busy: view.toggle !== null && view.toggle.busy
+    // live: the kept view of a toggle in flight never sees it settle.
+    readonly property bool busy: live && view.toggle !== null && view.toggle.busy
+    // what the toggle does, as text: a press that started on another does
+    // nothing (HoldArea, RoundToggle and Switch `target`).
+    readonly property string aim: JSON.stringify(view.toggle)
     readonly property string line: fault !== "" ? fault : view.summary
     readonly property Item disclosure: body.item ? body.item.disclosure : null
-    readonly property bool pressed: point.active
 
     signal called(var action)
     signal ranged(real fraction)
@@ -75,23 +77,12 @@ Primitives.Frame {
     Accessible.role: Accessible.Grouping
     Accessible.name: view.title + (line !== "" ? ", " + line : "")
 
-    Item {
+    Loader {
+        id: body
         anchors.fill: parent
-
-        Loader {
-            id: body
-            anchors.fill: parent
-            sourceComponent: root.family === "disc" ? disc
-                : root.family === "pill" ? pill
-                : root.view.range !== null ? rangeCard : card
-        }
-
-        // on top, but only watches: whatever is pressed under it keeps its
-        // press. (a handler below them never sees one they take.)
-        Item {
-            anchors.fill: parent
-            PointHandler { id: point }
-        }
+        sourceComponent: root.family === "disc" ? disc
+            : root.family === "pill" ? pill
+            : root.view.range !== null ? rangeCard : card
     }
 
     Component {
@@ -105,6 +96,7 @@ Primitives.Frame {
             pending: root.busy
             holdEnabled: true
             onHeld: root.held()
+            target: root.aim
             onToggled: root.press()
         }
     }
@@ -126,6 +118,7 @@ Primitives.Frame {
                 pending: root.busy
                 holdEnabled: true
                 onHeld: root.held()
+                target: root.aim
                 onToggled: root.press()
             }
             Symbols.Symbol {
@@ -177,6 +170,8 @@ Primitives.Frame {
             opacity: usable ? 1 : 0.4
             Accessible.role: Accessible.Button
             Accessible.name: act !== null ? act.label : ""
+            Accessible.onPressAction: run()
+            function run(): void { if (usable) root.called(act.action) }
             Rectangle {
                 anchors.centerIn: parent
                 width: 40; height: 40; radius: 20
@@ -196,7 +191,8 @@ Primitives.Frame {
                 anchors.fill: parent
                 hoverEnabled: button.usable
                 cursorShape: button.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
-                onClicked: if (button.usable) root.called(button.act.action)
+                target: JSON.stringify([button.usable, button.act])
+                onClicked: if (aimed) button.run()
                 onHeld: root.held()
             }
         }
@@ -209,6 +205,7 @@ Primitives.Frame {
             implicitHeight: 44
             Accessible.role: Accessible.Button
             Accessible.name: root.view.title + " details"
+            Accessible.onPressAction: root.opened()
             Symbols.Symbol {
                 anchors.centerIn: parent
                 width: 14; height: 14
@@ -230,7 +227,8 @@ Primitives.Frame {
             readonly property Item disclosure: pillChevron.visible ? pillChevron : null
             Controls.HoldArea {
                 anchors.fill: parent
-                onClicked: if (root.view.toggle !== null && root.view.range !== null) root.opened(); else root.press()
+                target: root.aim
+                onClicked: if (!aimed) return; else if (root.view.toggle !== null && root.view.range !== null) root.opened(); else root.press()
                 onHeld: root.held()
             }
             RowLayout {
@@ -308,6 +306,7 @@ Primitives.Frame {
                     disabled: root.busy
                     holdEnabled: true
                     onHeld: root.held()
+                    target: root.aim
                     onToggled: root.press()
                 }
                 Loader {
@@ -356,6 +355,7 @@ Primitives.Frame {
                         disabled: root.busy
                         holdEnabled: true
                         onHeld: root.held()
+                        target: root.aim
                         onToggled: root.press()
                     }
                     Loader { sourceComponent: chevron }

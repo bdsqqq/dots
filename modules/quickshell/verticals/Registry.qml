@@ -174,7 +174,7 @@ Scope {
 
     onProvidersChanged: adoptAll()
     Component.onCompleted: {
-        if (supplied !== null) savedBook = Logic.savedLoaded(savedBook, "")
+        if (supplied !== null) keepSaved(Logic.savedRead(savedNow.book, null))
         adoptAll()
     }
 
@@ -235,28 +235,44 @@ Scope {
     // ---- what verticals keep across a restart (store.ts): one file, this
     // the only reader and writer. a provider binds to `saved(id)` ({} until
     // something is saved) and patches its own part with `save`; act on it
-    // once `savedReady`. with supplied providers it stays in memory.
-    property var savedBook: Logic.savedEmpty
-    readonly property bool savedReady: savedBook.ready
+    // once `savedReady`. a hand edit shows up in `saved` too. with supplied
+    // providers it stays in memory.
+    // the book, where changing it notifies nobody: a provider may save from
+    // its own binding or change handler. showSaved tells them, later.
+    readonly property var savedNow: ({ book: Logic.savedEmpty })
+    property var savedAll: ({})
+    property bool savedReady: false
     function saved(id: string): var {
-        return savedBook.all[id] ?? {}
+        void savedAll // what a binding waits on
+        return savedNow.book.all[id] ?? {}
     }
     function save(id: string, patch: var): void {
-        savedBook = Logic.savedPatch(savedBook, id, patch)
-        writeSaved()
+        keepSaved(Logic.savedPatch(savedNow.book, id, patch))
     }
-    function writeSaved(): void {
-        if (supplied !== null) return
-        const w = Logic.savedWrite(savedBook)
-        savedBook = w.book
-        if (w.text !== "") savedFile.setText(w.text)
+    function keepSaved(next: var): void {
+        if (next.broken !== "" && next.broken !== savedNow.book.broken)
+            console.warn("controls: can't use " + savedFile.path + ", not writing over it: " + next.broken)
+        savedNow.book = next
+        Qt.callLater(registry.showSaved)
+        // later, too: FileView drops what is started from inside its signals.
+        Qt.callLater(registry.stepSaved)
     }
-    function savedEnded(ok: bool): void {
-        const more = savedBook.dirty
-        savedBook = Logic.savedWritten(savedBook, ok)
-        if (!ok) console.warn("controls: can't write " + savedFile.path)
-        // after the signal returns: FileView isn't reentrant from its own.
-        if (more) Qt.callLater(registry.writeSaved)
+    function showSaved(): void {
+        if (savedAll !== savedNow.book.all) savedAll = savedNow.book.all
+        if (savedNow.book.ready) savedReady = true
+    }
+    function stepSaved(): void {
+        if (supplied !== null || savedSettle.running) return
+        const next = Logic.savedNext(savedNow.book)
+        savedNow.book = next.book
+        if (next.read) savedFile.reload()
+        else if (next.text !== "") savedFile.setText(next.text)
+    }
+    // editors save in bursts (truncate, write, rename): read once it settles.
+    Timer {
+        id: savedSettle
+        interval: 100
+        onTriggered: registry.stepSaved()
     }
     FileView {
         id: savedFile
@@ -264,22 +280,24 @@ Scope {
         blockLoading: false
         blockWrites: false
         atomicWrites: true
+        watchChanges: true
         printErrors: false
-        onLoaded: {
-            registry.savedBook = Logic.savedLoaded(registry.savedBook, text())
-            Qt.callLater(registry.writeSaved)
+        onFileChanged: {
+            savedSettle.restart()
+            registry.keepSaved(Logic.savedTouched(registry.savedNow.book))
         }
-        // none yet is an empty one. any other failure: never write over it.
-        onLoadFailed: error => {
-            if (error !== FileViewError.FileNotFound) {
-                console.warn("controls: can't read " + path + " (" + FileViewError.toString(error) + "), nothing will be saved")
-                return
-            }
-            registry.savedBook = Logic.savedLoaded(registry.savedBook, "")
-            Qt.callLater(registry.writeSaved)
+        onLoaded: registry.keepSaved(Logic.savedRead(registry.savedNow.book, text()))
+        onLoadFailed: error => registry.keepSaved(error === FileViewError.FileNotFound
+            ? Logic.savedRead(registry.savedNow.book, null)
+            : Logic.savedUnread(registry.savedNow.book, FileViewError.toString(error)))
+        onSaved: {
+            savedSettle.restart()
+            registry.keepSaved(Logic.savedWritten(registry.savedNow.book, true))
         }
-        onSaved: registry.savedEnded(true)
-        onSaveFailed: registry.savedEnded(false)
+        onSaveFailed: error => {
+            console.warn("controls: can't write " + path + ": " + FileViewError.toString(error))
+            registry.keepSaved(Logic.savedWritten(registry.savedNow.book, false))
+        }
     }
 
     // keep a vertical's reads on while `key` (a view) needs them. a plain
