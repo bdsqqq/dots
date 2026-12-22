@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { align as alignWith, discover } from "./git-align.ts";
+import { align as alignWith, checkoutAt, discover } from "./git-align.ts";
 
 let ignores = "";
 const align = (repo: string, options = {}) => alignWith(repo, { ignores, ...options });
@@ -471,4 +471,116 @@ test("reads names that git would unquote or take for a pathspec", async t => {
   f.commit(f.desk, Object.fromEntries(names.map(name => [name, "2\n"])));
   f.push();
   assert.deepEqual((await align(f.lap)).waitingFor, [...names].sort());
+});
+
+test("staging made while it runs survives, even when the branch ends up where it was", async t => {
+  const f = fleet(t);
+  const before = f.head();
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  // a commit just before the second check, undone just before the branch would move.
+  const bin = join(f.root, "racing"), count = join(f.root, "count");
+  mkdirSync(bin);
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(f.root, "private.txt"), "private\n");
+  writeFileSync(join(bin, "git"), `#!/bin/sh
+g() { env -u GIT_INDEX_FILE '${real}' -C '${f.lap}' "$@"; }
+case " $* " in
+  *" merge-base --is-ancestor "*) :;;
+  *" diff --cached "*) echo x >> '${count}'
+    if [ "$(wc -l < '${count}')" -eq 3 ]; then
+      blob=$(g hash-object -w '${join(f.root, "private.txt")}')
+      cp '${f.lap}/.git/index' '${f.root}/i'
+      GIT_INDEX_FILE='${f.root}/i' '${real}' -C '${f.lap}' update-index --cacheinfo 100644,$blob,b.txt
+      cp '${f.root}/i' '${f.lap}/.git/index'
+      tree=$(GIT_INDEX_FILE='${f.root}/i' '${real}' -C '${f.lap}' write-tree)
+      g update-ref refs/heads/main "$(g commit-tree -p ${before} -m private "$tree")"
+    fi;;
+  *" update-ref -m "*) g update-ref refs/heads/main ${before};;
+esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", fileURLToPath(new URL("./git-align.ts", import.meta.url)), f.lap],
+    { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.match(result.stdout, /staged_changes/);
+  assert.equal(f.git(f.lap, "show", ":b.txt"), "private");
+});
+
+test("intent-to-add doesn't hide a staged deletion", async t => {
+  const f = fleet(t);
+  f.commit(f.desk, { "empty": "" });
+  f.push();
+  f.git(f.lap, "pull", "-q");
+  f.git(f.lap, "rm", "-q", "--cached", "empty");
+  f.git(f.lap, "add", "--intent-to-add", "empty");
+  f.commit(f.desk, { "empty": "no longer\n" });
+  f.push();
+  f.write(f.lap, { "empty": "no longer\n" });
+  assert.equal((await align(f.lap)).reason, "staged_changes");
+});
+
+test("a path means the nearest .git, whatever the environment says", t => {
+  const f = fleet(t);
+  mkdirSync(join(f.lap, "nested/.git"), { recursive: true });
+  mkdirSync(join(f.lap, "nested/child"));
+  mkdirSync(join(f.lap, "plain/child"), { recursive: true });
+  const saved = process.env.GIT_DIR;
+  process.env.GIT_DIR = join(f.desk, ".git");
+  try {
+    assert.equal(checkoutAt(join(f.lap, "plain/child")), f.lap);
+    assert.equal(checkoutAt(join(f.lap, "nested/child")), join(f.lap, "nested"));
+  } finally { if (saved === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved; }
+  const spaced = `${f.lap} `;
+  mkdirSync(join(spaced, ".git"), { recursive: true });
+  assert.equal(checkoutAt(spaced), spaced);
+});
+
+test("a cut run is still recognized after a force-push drops its commit", async t => {
+  const f = fleet(t);
+  const first = f.head();
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  f.git(f.lap, "fetch", "-q");
+  f.git(f.lap, "add", "a.txt");
+  f.git(f.desk, "reset", "-q", "--hard", first);
+  const published = f.commit(f.desk, { "a.txt": "a3\n" });
+  f.push("--force");
+  f.write(f.lap, { "a.txt": "a3\n" });
+  assert.equal((await align(f.lap)).status, "aligned");
+  assert.equal(f.head(), published);
+  assert.equal(f.status(), "");
+});
+
+test("a version from a merged side branch counts as undelivered", async t => {
+  const f = fleet(t);
+  const first = f.head();
+  // published, then merged as the second parent of what came next.
+  const side = f.commit(f.desk, { "a.txt": "side\n" });
+  f.push();
+  f.git(f.lap, "fetch", "-q");
+  f.write(f.lap, { "a.txt": "side\n" });
+  f.git(f.desk, "reset", "-q", "--hard", first);
+  f.commit(f.desk, { "a.txt": "main\n" });
+  f.git(f.desk, "merge", "-q", "-s", "ours", "-m", "merge", side);
+  f.push();
+  assert.deepEqual((await align(f.lap)).waitingFor, ["a.txt"]);
+  assert.equal(f.head(), first);
+  f.write(f.lap, { "a.txt": "main\n" });
+  assert.equal((await align(f.lap)).status, "aligned");
+});
+
+test("a leftover ref lock is reported and left alone", async t => {
+  const f = fleet(t);
+  const before = f.head();
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  const lock = join(f.lap, ".git/refs/heads/main.lock");
+  writeFileSync(lock, "");
+  assert.equal((await align(f.lap)).reason, "ref_locked");
+  assert.ok(existsSync(lock) && !existsSync(join(f.lap, ".git/index.lock")));
+  assert.equal(f.head(), before);
+  assert.equal(f.status(), "M a.txt");
 });

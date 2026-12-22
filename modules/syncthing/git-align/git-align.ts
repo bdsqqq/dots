@@ -5,10 +5,10 @@
  * published changes show up there as local edits. This moves only the branch and index.
  * It never writes, deletes or restores a working file, and never commits or pushes.
  */
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createEventLogger, safeErrorCode, type Outcome } from "../../service-events/events.ts";
 
@@ -75,7 +75,7 @@ export async function align(repo: string, options: Options = {}): Promise<Result
   const head = read(["rev-parse", "--verify", "-q", branch]), tip = git(["rev-parse", "--verify", upstream]).trim();
   if (!head) return { status: "skipped", reason: "no_commits" };
   if (head === tip) return { status: "current", reason: "at_upstream", revision: head };
-  if (staged()) return { status: "blocked", reason: "staged_changes" };
+  if (staged(head)) return { status: "blocked", reason: "staged_changes" };
   if (unpublished(head, tip)) return { status: "blocked", reason: "local_commits" };
 
   const { target, waitingFor } = newestArrived(head, tip);
@@ -94,7 +94,7 @@ export async function align(repo: string, options: Options = {}): Promise<Result
   try {
     // everything above ran without the lock.
     if (active()) return { status: "blocked", reason: "git_operation_active" };
-    if (staged()) return { status: "blocked", reason: "staged_changes" };
+    if (staged(head)) return { status: "blocked", reason: "staged_changes" };
     // after a rewrite nothing else names the old commits, so keep them reachable.
     if (run(["merge-base", "--is-ancestor", head, target]).status !== 0) git(["update-ref", `refs/git-align/${head}`, head]);
     if (existsSync(index)) copyFileSync(index, nextIndex);
@@ -103,7 +103,9 @@ export async function align(repo: string, options: Options = {}): Promise<Result
     fsyncSync(fd);
     // the index goes first: cut short here, it holds exactly a published commit, which `staged` recognizes.
     const moved = await moveBranch(head, target, () => { renameSync(lock, index); installed = true; });
-    return moved ? result : { status: "blocked", reason: "branch_changed" };
+    if (moved) return result;
+    const unchanged = read(["symbolic-ref", "-q", "HEAD"]) === branch && read(["rev-parse", "--verify", "-q", branch]) === head;
+    return { status: "blocked", reason: unchanged ? "ref_locked" : "branch_changed" };
   } finally {
     closeSync(fd);
     rmSync(nextIndex, { force: true });
@@ -112,10 +114,12 @@ export async function align(repo: string, options: Options = {}): Promise<Result
   }
 
   /** Whether the index holds anything that isn't published. */
-  function staged(): boolean {
-    const differs = (commit: string) =>
-      run(["diff", "--cached", "--quiet", "--ita-visible-in-index", "--ignore-submodules=none", commit, "--"]).status !== 0;
-    if (!differs(branch)) return false;
+  function staged(head: string): boolean {
+    // git shows an intent-to-add entry either as an empty file or as nothing; either view alone can hide a change.
+    const differs = (commit: string) => ["--ita-visible-in-index", "--ita-invisible-in-index"].some(view =>
+      run(["diff", "--cached", "--quiet", view, "--ignore-submodules=none", commit, "--"]).status !== 0);
+    // the commit, not the branch: the branch can move between two checks, and back again.
+    if (!differs(head)) return false;
     // an interrupted run, or `git add` on files that arrived, leaves the index at a published commit.
     // from a copy: write-tree takes the index lock, which this may be holding.
     const copy = join(gitDir, `index.git-align-tree-${process.pid}`);
@@ -125,7 +129,8 @@ export async function align(repo: string, options: Options = {}): Promise<Result
       const written = run(["write-tree"], undefined, { GIT_INDEX_FILE: copy });
       if (written.status === 0) tree = written.stdout.trim();
     } finally { rmSync(copy, { force: true }); }
-    const match = tree && read(["log", "--format=%T %H", upstream, "--"]).split("\n").find(line => line.startsWith(`${tree} `));
+    const match = tree && git(["log", "--ignore-missing", "--format=%T %H", "--stdin"], [upstream, ...reflog(upstream)].join("\n") + "\n")
+      .split("\n").find(line => line.startsWith(`${tree} `));
     return !match || differs(match.split(" ")[1]!);
   }
 
@@ -204,13 +209,12 @@ export async function align(repo: string, options: Options = {}): Promise<Result
       history.set(path, versions);
     }
     const present = contents([...history.keys()]);
-    const withdrawn = withdrawnVersions(tip);
+    const elsewhere = versionsElsewhere(base, tip);
     // for each path, the ranges of chain positions at which it is still on its way.
     const late = new Map<string, { from: number; to: number }[]>();
     for (const [path, versions] of history) {
       let first = versions.findIndex(entry => entry.version === present.get(path));
-      // a version from before a force-push is older than anything published since.
-      if (first < 0 && withdrawn.has(`${present.get(path)} ${path}`)) first = 0;
+      if (first < 0 && elsewhere.has(`${present.get(path)} ${path}`)) first = 0;
       if (first < 0) continue;
       const ranges = versions.map((entry, i) => ({ entry, from: entry.at, to: (versions[i + 1]?.at ?? chain.length + 1) - 1 }))
         .filter(({ entry }, i) => i > first && entry.version !== present.get(path));
@@ -224,10 +228,13 @@ export async function align(repo: string, options: Options = {}): Promise<Result
     return { target: newest ? chain[newest - 1]! : head, waitingFor };
   }
 
-  /** File versions the upstream had before a force-push took them away, as "<version> <path>". */
-  function withdrawnVersions(tip: string): Set<string> {
+  /**
+   * File versions that were published outside the chain: on a branch that was merged into it, or before
+   * a force-push. They count as older than anything on the chain. As "<version> <path>".
+   */
+  function versionsElsewhere(base: string, tip: string): Set<string> {
     const found = new Set<string>();
-    const commits = git(["rev-list", "--ignore-missing", "--stdin"], [...reflog(upstream), `^${tip}`].join("\n") + "\n");
+    const commits = git(["rev-list", "--ignore-missing", "--stdin"], [tip, ...reflog(upstream), ...(base ? [`^${base}`] : [])].join("\n") + "\n");
     if (!commits.trim()) return found;
     const tokens = git(["diff-tree", "--stdin", "-r", "-m", "--root", "-z", "--raw", "--no-abbrev", "--no-renames"], commits).split("\0");
     for (let i = 0; i < tokens.length; i++) {
@@ -324,8 +331,18 @@ const advice: Record<string, string> = {
   staged_changes: "commit or unstage them",
   local_commits: "push them, or move them to another branch",
   index_locked: "another git command is running, or one crashed and left .git/index.lock",
+  ref_locked: "git could not lock the branch; if no git command is running, look for a leftover .lock file under .git",
   git_operation_active: "finish or abort the merge, rebase or cherry-pick",
 };
+
+/** The checkout a path is in. Not asked of git, which obeys GIT_DIR and walks past a broken `.git`. */
+export function checkoutAt(path: string): string {
+  const start = realpathSync(path);
+  for (let directory = start; ; directory = dirname(directory)) {
+    if (lstatSync(join(directory, ".git"), { throwIfNoEntry: false })) return directory;
+    if (directory === dirname(directory)) throw new Error(`not in a git checkout: ${start}`);
+  }
+}
 
 function describe(repo: string, result: Result): string {
   const lines = [`${result.status.padEnd(8)} ${repo}  ${result.reason}${result.revision ? ` ${result.revision.slice(0, 9)}` : ""}`];
@@ -341,7 +358,7 @@ async function main(args: string[]): Promise<number> {
   if (unknown) { console.error("usage: git-align [--dry-run] [--background] [REPO...]"); return 2; }
   const events = createEventLogger("git-align");
   let repos = args.filter(arg => !arg.startsWith("-"))
-    .map(path => existsSync(join(path, ".git")) ? resolve(path) : execFileSync("git", ["-C", path, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim());
+    .map(checkoutAt);
   if (!repos.length) {
     const event = events.begin("repo.discover");
     try { repos = await discover(syncthingApi()); } catch (error) {

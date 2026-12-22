@@ -40,7 +40,8 @@ is then followed like any other change, and the old HEAD stays reachable at
 killed in between leaves published changes staged, which the next run recognizes
 and completes. a crash in the moment it holds git's `index.lock` leaves that
 file behind, as it would for any git command: the run then reports
-`index_locked` until you delete it.
+`index_locked` until you delete it. `ref_locked` is the same for a lock left on
+the branch. it never removes a lock it didn't take.
 
 ## which repositories
 
