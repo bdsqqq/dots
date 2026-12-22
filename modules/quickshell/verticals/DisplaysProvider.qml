@@ -143,6 +143,7 @@ Scope {
             console.warn(fx.text)
             Quickshell.execDetached(["notify-send", "--urgency=critical", "--app-name=Displays", "Displays", fx.text])
             break
+        case "sleep": Quickshell.execDetached(["niri", "msg", "action", "power-off-monitors"]); break
         case "games":
             gamesOutput = fx.output
             windows.running = true

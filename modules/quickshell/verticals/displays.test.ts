@@ -1065,8 +1065,8 @@ test("page: brightness, resolution, refresh, vrr, orientation, scale, primary, c
   // an odd scale joins the presets.
   const odd = page(at(fixture(edp({ logical: { x: 0, y: 0, width: 1067, height: 667, scale: 1.8, transform: "Normal" } }))), "eDP-1");
   assert.ok(rowsOf(odd).find((r) => r.key === "eDP-1:scale")!.options!.some((o) => o.label === "1.8×" && o.checked));
-  // a refusal lands on its row.
-  const refused = detailOf(emptyBook, "displays", at(fixture(edp())), { op: "setEnabled", input: { on: false, output: "eDP-1" }, reason: "denied" }, "", "eDP-1");
+  // a refusal lands on its row (two screens: this one's off is a real off).
+  const refused = detailOf(emptyBook, "displays", at(fixture(edp(), dp())), { op: "setEnabled", input: { on: false, output: "eDP-1" }, reason: "denied" }, "", "eDP-1");
   assert.equal(rowsOf(refused).find((r) => r.key === "eDP-1:on")!.detail, "last display on");
   // no scope: every page, titled by display.
   assert.equal(detailOf(emptyBook, "displays", a, null, "").sections[0]!.title, "Built-in display · eDP-1 · Resolution");
@@ -1301,4 +1301,18 @@ test("panel transform for the edge gestures: the built-in's, only while on", () 
   assert.equal(displaysPanelTransform({ backend: true, outputs: fixture(edp({ logical: { x: 0, y: 0, width: 800, height: 1280, scale: 1.5, transform: "90" } })) }), "90");
   assert.equal(displaysPanelTransform({ backend: true, outputs: fixture(dp()) }), "");
   assert.equal(displaysPanelTransform({ backend: false }), "");
+});
+
+test("the only screen's off switch sleeps instead of being refused", () => {
+  const one = detailOf(emptyBook, "displays", at(fixture(edp())), null, "", "eDP-1");
+  const row = one.sections.flatMap((x) => x.rows).find((r) => r.key === "eDP-1:on")!;
+  assert.deepEqual(row.action, { op: "sleep", input: null });
+  assert.equal(row.confirm!.title, "Turn off the screen?");
+  // with another screen on, it turns this one off (and the safety rule applies).
+  const two = detailOf(emptyBook, "displays", at(fixture(edp(), dp())), null, "", "eDP-1");
+  const r2 = two.sections.flatMap((x) => x.rows).find((r) => r.key === "eDP-1:on")!;
+  assert.equal(r2.action!.op, "setEnabled");
+  // the op itself: one effect, nothing queued.
+  const c = ctlStep(ctlStep(ctlInit(), { kind: "read", ok: true, gen: 0, outputs: fixture(edp()), now: 0 } as CtlEvent).ctl, { kind: "op", request: "r1", op: "sleep", input: null, target: null, now: 1 } as CtlEvent);
+  assert.deepEqual(c.effects.filter((f) => f.kind === "sleep"), [{ kind: "sleep" }]);
 });

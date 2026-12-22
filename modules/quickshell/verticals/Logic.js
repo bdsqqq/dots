@@ -1445,6 +1445,16 @@ const dispSendGames = {
   settle: () => "applied",
   timeoutMs: 5000,
 };
+/**
+ * the only screen's "turn off": niri powers the monitors down and wakes them
+ * on any input (niri src/input/mod.rs should_activate_monitors), so the
+ * output stays enabled and the safety rule has nothing to undo.
+ */
+const dispSleep = {
+  parse: (raw) => (raw === null || raw === undefined || isRecord(raw) ? null : undefined),
+  settle: () => "applied",
+  timeoutMs: 3000,
+};
 /** app ids "send games here" moves. */
 const gameAppIds = ["gamescope", "steam"];
 /** window ids to move, from `niri msg --json windows`. */
@@ -2291,6 +2301,10 @@ function ctlStep(prev, e) {
         fx.push({ kind: "timer", name: "ddc", ms: ddcDebounceMs });
         break;
       }
+      if (e.op === "sleep") {
+        fx.push({ kind: "sleep" });
+        break;
+      }
       if (e.op === "sendGames") {
         const output = isRecord(e.target) && typeof e.target["output"] === "string" ? e.target["output"] : "";
         fx.push({ kind: "games", request: e.request, output });
@@ -2516,6 +2530,7 @@ function refreshChoices(o) {
  * the inline question before a display goes off. the built-in adds how to get
  * it back: its touchscreen wakes it (DisplaysProvider's tap-to-wake).
  */
+const sleepConfirm = { title: "Turn off the screen?", detail: "touch it or press any key to wake it", action: "Turn off" };
 function offConfirm(o) {
   return { title: `Turn off ${outputLabel(o)}?`, detail: o.builtin ? "touch the screen to turn it back on" : "", action: "Turn off" };
 }
@@ -2639,9 +2654,18 @@ function outputSections(s, o) {
   }
   const tail = [];
   if (o.enabled && !o.builtin && !isPrimary(s, o)) tail.push({ key: `${o.name}:games`, kind: "button", label: "Move games here", action: dispCall("sendGames", { output: o.name }) });
-  const on = { key: `${o.name}:on`, kind: "toggle", label: o.enabled ? "On" : "Off", checked: o.enabled, action: dispCall("setEnabled", { output: o.name, on: !o.enabled }) };
+  // the only screen on can't be turned off (the safety rule): its switch
+  // puts every screen to sleep instead, woken by any touch or key.
+  const only = o.enabled && isLastEnabled(s, o.name);
+  const on = {
+    key: `${o.name}:on`,
+    kind: "toggle",
+    label: o.enabled ? "On" : "Off",
+    checked: o.enabled,
+    action: only ? dispCall("sleep", null) : dispCall("setEnabled", { output: o.name, on: !o.enabled }),
+  };
   // off is destructive (the screen goes dark): ask first. on never asks.
-  tail.push(o.enabled ? Object.assign(on, { confirm: offConfirm(o) }) : on);
+  tail.push(o.enabled ? Object.assign(on, { confirm: only ? sleepConfirm : offConfirm(o) }) : on);
   out.push({ title: "", rows: tail });
   return out;
 }
@@ -2660,6 +2684,7 @@ const displays = {
     setRule: dispSetRule,
     sendGames: dispSendGames,
     setVrr: dispSetVrr,
+    sleep: dispSleep,
     setConnect: dispSetConnect,
     setPrimary: dispSetPrimary,
     setBrightness: dispSetBrightness,
