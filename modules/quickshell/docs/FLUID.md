@@ -58,7 +58,7 @@ named tunings, in [Tokens.qml](../design/Tokens.qml) so they're tuned live: `sur
 ### `primitives/Fluid.qml` (the only FrameAnimation owner for motion)
 
 - `position` (unclamped), `velocity`, `progress` (clamped 0..1), `target`, `tuning`, `held`, `settled`.
-- `to(target)` springs from the current position **and velocity**. `grab()` holds it where it is; `drag(position)` sets it 1:1 and feeds the velocity estimate; `release(velocity?)` picks the target (caller-supplied or `snapTarget`) and springs. `snap(value)` as [today](../primitives/GlassMotion.qml:37).
+- `to(target)` springs from the current position **and velocity**. `grab()` holds it where it is; `drag(position, raw)` sets it 1:1 and feeds the velocity estimate, from `raw` when the display leaves out the recogniser's threshold; `release(velocity?)` picks the target (caller-supplied or `snapTarget`) and springs. `snap(value)` as [today](../primitives/GlassMotion.qml:37).
 - signals `rested(at)`. `GlassMotion` becomes `Fluid` with `shown` → `to(1|0)`, so its three callers don't change.
 - **not Qt's SpringAnimation**: it is I THINK(?) [unable to take an initial velocity](https://doc.qt.io/qt-6/qml-qtquick-springanimation.html) (its `velocity` is a speed limit), can't be held by a finger, and can't be tested in node. a `Behavior { SpringAnimation }` is fine only for cosmetic values no finger touches.
 

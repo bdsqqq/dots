@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
-import { flick, minResponse, pressScale, project, resist, rubberband, snapTarget, spring, trackSample, unresist, type Tuning } from "./fluid.ts";
+import { flick, maxResponse, minResponse, noSwipe, pressScale, project, resist, rubberband, snapTarget, spring, springRests, swipeCancel, swipeDown, swipeDrag, swipeShown, swipeUp, trackSample, unresist, type Tuning } from "./fluid.ts";
 import { springSettled, springStep, type Sample, type Spring } from "./knob.ts";
 
 // Tokens.qml's three, plus GlassMotion's.
@@ -121,6 +121,48 @@ test("the release velocity: moving is fast, moving then holding is slow", () => 
   assert.ok(flick(trackSample([{ t: 0, x: 1 }], { t: 30, x: 1 - 92 / 352 }), 30) < -8);
 });
 
+test("a tuning that can't come to rest is never built, and is caught if hand-written (S11)", () => {
+  for (const r of [Infinity, -Infinity, NaN, 0, -1, 1e300]) {
+    const k = spring(r, 0);
+    assert.ok(springRests(k), `response ${r}`);
+    assert.ok(k.omega >= (2 * Math.PI) / maxResponse && k.omega <= (2 * Math.PI) / minResponse, `response ${r}`);
+  }
+  for (const b of [NaN, Infinity, -5, 5]) assert.ok(springRests(spring(0.4, b)), `bounce ${b}`);
+  for (const omega of [0, -1, NaN, Infinity]) assert.equal(springRests({ omega, zeta: 1 }), false);
+  assert.equal(springRests({ omega: 10, zeta: 0 }), false);
+});
+
+test("a recognised drag starts where the surface is, then stays 1:1 (S12)", () => {
+  for (const dir of [1, -1]) {
+    const s = swipeDrag(swipeDown(noSwipe, 500, 0), 500 + 11 * dir, 1, 10);
+    assert.equal(s.phase, "dragging");
+    assert.equal(swipeShown(s, 500 + 11 * dir), dir, "11px in, past a 10px threshold: 1px");
+    assert.equal(swipeShown(s, 500 + 60 * dir) - swipeShown(s, 500 + 11 * dir), 49 * dir);
+    assert.equal(swipeShown(s, 500), -10 * dir, "1:1 back past the press too");
+  }
+  const fast = swipeDrag(swipeDown(noSwipe, 500, 0), 592, 1, 10);
+  assert.equal(swipeShown(fast, 592), 82, "only the threshold is absorbed");
+  assert.equal(swipeShown(swipeDrag(swipeDown(noSwipe, 500, 0), 504, 1, 10), 504), 0, "recognised early, it absorbs what there was");
+});
+
+test("a second finger cancels until every finger is up (S8, S9)", () => {
+  let s = swipeDown(swipeDown(noSwipe, 500, 0), 600, 5);
+  assert.equal(s.phase, "cancelled");
+  s = swipeUp(s);
+  assert.equal(swipeDrag(s, 470, 1, 10).phase, "cancelled", "the finger that is left can't drag");
+  s = swipeDown(s, 700, 9);
+  assert.equal(s.phase, "cancelled", "nor one that joins it");
+  s = swipeUp(swipeUp(s));
+  assert.equal(s.fingers, 0);
+  assert.equal(s.phase, "cancelled", "a tap reported after the last up is still refused");
+  s = swipeDown(s, 300, 20);
+  assert.deepEqual([s.phase, s.x, s.t], ["pressed", 300, 20]);
+  assert.equal(swipeDown(swipeDrag(s, 320, 1, 10), 0, 30).phase, "cancelled", "mid-drag too");
+  assert.equal(swipeUp(swipeDrag(s, 320, 1, 10)).phase, "dragging", "a release reported after the up still commits");
+  assert.equal(swipeUp(noSwipe).fingers, 0);
+  assert.equal(swipeDrag(swipeCancel(s), 320, 1, 10).phase, "cancelled");
+});
+
 test("the press swells small controls, barely moves wide ones, and flips by sign", () => {
   assert.equal(pressScale(64, 64, 4), 1.06);
   assert.equal(pressScale(64, 64, -4), 0.94);
@@ -133,7 +175,7 @@ test("the press swells small controls, barely moves wide ones, and flips by sign
 test("FrameLogic.js carries it to qml", () => {
   const ctx: Record<string, unknown> = {};
   vm.runInNewContext(renderLogic().replace(/^\.pragma library$/m, ""), ctx);
-  for (const f of ["spring", "project", "rubberband", "resist", "snapTarget", "flick", "trackSample", "pressScale", "dragPosition"]) assert.equal(typeof ctx[f], "function", f);
+  for (const f of ["spring", "project", "rubberband", "resist", "snapTarget", "flick", "trackSample", "pressScale", "dragPosition", "springRests", "swipeDown", "swipeUp", "swipeCancel", "swipeDrag", "swipeShown"]) assert.equal(typeof ctx[f], "function", f);
 });
 
 test("FrameLogic.js avoids what Qt 6.12's QML engine lacks", () => {

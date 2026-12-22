@@ -25,15 +25,24 @@ export type Tuning = { readonly omega: number; readonly zeta: number };
 
 /** the shortest response, s: springStep's 1/240s substeps diverge near .03. */
 export const minResponse = 0.05;
+/** the longest, s: past it a spring barely moves and holds the frame callback on for minutes. */
+export const maxResponse = 10;
 
 /**
  * Apple's two parameters to ω/ζ: ω = 2π / response, ζ = 1 − bounce. response
- * is at least `minResponse`; bounce is clamped to 0..0.99: SwiftUI's negative
- * ("flattened") springs also change the stiffness, and nothing here wants one.
+ * is clamped to minResponse..maxResponse, or `minResponse` if it isn't finite;
+ * bounce to 0..0.99, or 0: SwiftUI's negative ("flattened") springs also
+ * change the stiffness, and nothing here wants one.
  */
 export function spring(response: number, bounce: number = 0): Tuning {
-  const omega = (2 * Math.PI) / Math.max(response, minResponse);
-  return { omega, zeta: 1 - Math.min(Math.max(bounce, 0), 0.99) };
+  const r = isFinite(response) ? Math.min(Math.max(response, minResponse), maxResponse) : minResponse;
+  const b = isFinite(bounce) ? Math.min(Math.max(bounce, 0), 0.99) : 0;
+  return { omega: (2 * Math.PI) / r, zeta: 1 - b };
+}
+
+/** whether a hand-written tuning ever comes to rest: at ω or ζ ≤ 0, or not finite, it doesn't. */
+export function springRests(k: Tuning): boolean {
+  return k.omega > 0 && k.zeta > 0 && isFinite(k.omega) && isFinite(k.zeta);
 }
 
 /** UIScrollView.DecelerationRate.normal, the rate 803 uses. */
@@ -95,6 +104,71 @@ export function trackSample(samples: readonly Sample[], next: Sample): Sample[] 
   const kept = samples.slice(from);
   kept.push(next);
   return kept;
+}
+
+/**
+ * one swipe, from its first finger down to the next first finger down:
+ * - idle: nothing yet
+ * - pressed: one finger, not recognised as a drag. a tap is still possible
+ * - dragging: it moves the surface
+ * - cancelled: a second finger landed, or the surface closed under it. no
+ *   drag and no tap until every finger lifts and one lands anew
+ *
+ * the last finger's up leaves the phase as it was: qt may report it before or
+ * after the tap or the drag's release in that same event, and those must still
+ * see what the sequence was.
+ */
+export type SwipePhase = "idle" | "pressed" | "dragging" | "cancelled";
+
+/** a swipe: `x`, `t` where (px) and when (ms) its finger landed; `from` the surface's position when recognised, `slop` the px absorbed then. */
+export type Swipe = {
+  readonly phase: SwipePhase;
+  readonly fingers: number;
+  readonly x: number;
+  readonly t: number;
+  readonly from: number;
+  readonly slop: number;
+};
+
+export const noSwipe: Swipe = { phase: "idle", fingers: 0, x: 0, t: 0, from: 0, slop: 0 };
+
+function swipeAs(s: Swipe, phase: SwipePhase, fingers: number): Swipe {
+  return { phase, fingers, x: s.x, t: s.t, from: s.from, slop: s.slop };
+}
+
+/** a finger landed at `x`, `t`: the first starts a swipe, another cancels it. */
+export function swipeDown(s: Swipe, x: number, t: number): Swipe {
+  if (s.fingers > 0) return swipeAs(s, "cancelled", s.fingers + 1);
+  return { phase: "pressed", fingers: 1, x, t, from: 0, slop: 0 };
+}
+
+/** a finger lifted. */
+export function swipeUp(s: Swipe): Swipe {
+  return swipeAs(s, s.phase, Math.max(s.fingers - 1, 0));
+}
+
+/** nothing more comes of this swipe. */
+export function swipeCancel(s: Swipe): Swipe {
+  return swipeAs(s, "cancelled", s.fingers);
+}
+
+/**
+ * recognised as a drag with the finger at `x` and the surface at `from`; only
+ * a pressed swipe can be. the recogniser's `threshold` px were spent telling a
+ * drag from a tap, so they are absorbed: the surface starts from where it is
+ * and stays 1:1, that far behind the finger (803,
+ * https://developer.apple.com/videos/play/wwdc2018/803/?time=3136). only the
+ * threshold: what a fast first update moved past it shows at once.
+ */
+export function swipeDrag(s: Swipe, x: number, from: number, threshold: number): Swipe {
+  if (s.phase !== "pressed") return s;
+  const dx = x - s.x;
+  return { phase: "dragging", fingers: s.fingers, x: s.x, t: s.t, from, slop: Math.sign(dx) * Math.min(Math.abs(dx), threshold) };
+}
+
+/** px the surface moves under a drag with the finger at `x`; the finger's own move, which velocity and projection use, is `x - s.x`. */
+export function swipeShown(s: Swipe, x: number): number {
+  return x - s.x - s.slop;
 }
 
 /**

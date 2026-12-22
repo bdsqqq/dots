@@ -85,7 +85,11 @@ PanelWindow {
                 list.contentY = list.start
             }
             materialize()
-        } else if (snapshot.revealed) {
+            return
+        }
+        // a finger still down doesn't carry over into a reopening.
+        stage.swipe = Logic.swipeCancel(stage.swipe)
+        if (snapshot.revealed) {
             motion.to(0)
         } else {
             // never revealed: nothing to play out. snap(0) from rest at 0
@@ -97,11 +101,15 @@ PanelWindow {
     function materialize(): void {
         if (!isOpen || !snapshot.revealed) return
         motion.to(1)
-        if (snapshot.timedOut && !snapshot.texture) motion.snap(1)
     }
     Connections {
         target: snapshot
-        function onRevealedChanged(): void { center.materialize() }
+        // revealed without a capture, the first showing doesn't animate. only
+        // here: a reopening mid-exit turns around, capture or not.
+        function onRevealedChanged(): void {
+            center.materialize()
+            if (center.isOpen && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
+        }
     }
     // 0 out past the bezel, 1 home: open, close and the swipe all move this.
     Primitives.Fluid {
@@ -219,9 +227,14 @@ PanelWindow {
         focus: true
         Keys.onEscapePressed: center.closeRequested()
 
+        // the finger sequence on this window (fluid.ts SwipePhase): the
+        // column's drag and the tap outside both ask it.
+        property var swipe: Logic.noSwipe
+
         // a tap outside the cards closes: left of the column, or below its list.
         TapHandler {
             onTapped: (point) => {
+                if (stage.swipe.phase === "cancelled") return
                 const p = point.position
                 if (p.x < column.x || p.y > column.y + list.y + list.height + Design.Theme.t.space2) center.closeRequested()
             }
@@ -301,6 +314,35 @@ PanelWindow {
             fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
         }
 
+        // counts stage.swipe's fingers, one PointHandler each: the drag and
+        // tap handlers see one point, and after a second touch qt hands them
+        // the finger that is left as if it were new, with a press position of
+        // 0. on top, as a card or the list may accept a touch before it
+        // reaches what is under them; it only watches, so they still get it.
+        // remade on each showing, so none outlives its touch.
+        Item {
+            id: fingers
+            anchors.fill: parent
+            z: 1
+            Instantiator {
+                model: 10
+                active: center.mapped
+                onActiveChanged: stage.swipe = Logic.noSwipe
+                delegate: PointHandler {
+                    parent: fingers
+                    onActiveChanged: {
+                        if (!active) {
+                            stage.swipe = Logic.swipeUp(stage.swipe)
+                            return
+                        }
+                        stage.swipe = Logic.swipeDown(stage.swipe, point.scenePosition.x, Date.now())
+                        // a second finger off the column leaves the drag its grab.
+                        if (stage.swipe.phase === "cancelled" && motion.held) motion.to(1, Design.Theme.t.fluidRelease)
+                    }
+                }
+            }
+        }
+
         // the column: title row, then the cards. slides from the bezel.
         Item {
             id: column
@@ -309,47 +351,45 @@ PanelWindow {
             width: center.columnWidth
             height: center.height - center.topInset
 
-            // a swipe back toward the bezel closes; the list keeps vertical drags.
+            // a swipe back toward the bezel closes; the list keeps vertical
+            // drags. this only recognises the drag and holds the grab: whether
+            // it counts, and from where, is stage.swipe's.
             DragHandler {
-                id: swipe
+                id: swiper
                 target: null
                 xAxis.enabled: true
                 yAxis.enabled: false
                 enabled: center.isOpen
-                // where the column was when the finger took it, and when the
-                // finger landed. the column follows the whole move since the
-                // press: qt's translation is 0 on the activating event, so one
-                // fast touch update would leave no move and no velocity.
-                property real from: 1
-                property var pressedAt: null
                 onCentroidChanged: if (active) follow()
                 onActiveChanged: {
                     if (active) {
-                        from = motion.position
-                        motion.grab(pressedAt)
+                        if (stage.swipe.phase !== "pressed") return
+                        stage.swipe = Logic.swipeDrag(stage.swipe, centroid.scenePosition.x, motion.position, dragThreshold)
+                        motion.grab(stage.swipe.t)
                         follow()
                     } else {
                         // a release reports its ungrab next, in this same
-                        // event. a second touch reports none until the first
-                        // finger lifts, so what is still held after the event
-                        // was not let go.
-                        Qt.callLater(swipe.abandon)
+                        // event; what is still held after it was not let go.
+                        Qt.callLater(swiper.abandon)
                     }
                 }
                 onGrabChanged: (transition, point) => {
-                    if (transition === PointerDevice.GrabPassive) pressedAt = Date.now()
-                    else if (transition === PointerDevice.CancelGrabExclusive) abandon()
+                    if (transition === PointerDevice.CancelGrabExclusive) abandon()
                     else if (transition === PointerDevice.UngrabExclusive) {
                         if (point.state === EventPoint.Released) commit()
                         else abandon()
                     }
                 }
                 // held is false once an IPC close took it from the finger.
+                readonly property bool dragging: stage.swipe.phase === "dragging" && motion.held
                 function follow(): void {
-                    if (motion.held) motion.drag(Logic.dragPosition(from, centroid.scenePosition.x - centroid.scenePressPosition.x, center.columnWidth))
+                    if (!dragging) return
+                    const x = centroid.scenePosition.x
+                    const at = (dx) => Logic.dragPosition(stage.swipe.from, dx, center.columnWidth)
+                    motion.drag(at(Logic.swipeShown(stage.swipe, x)), at(x - stage.swipe.x))
                 }
                 function commit(): void {
-                    if (motion.held && motion.release(Design.Theme.t.fluidRelease, 1 - Logic.centerDismiss) === 0) center.closeRequested()
+                    if (dragging && motion.release(Design.Theme.t.fluidRelease, 1 - Logic.centerDismiss) === 0) center.closeRequested()
                 }
                 function abandon(): void {
                     if (motion.held && !active) motion.to(1, Design.Theme.t.fluidRelease)

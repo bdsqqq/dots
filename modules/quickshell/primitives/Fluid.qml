@@ -19,10 +19,12 @@
 // @prop held, settled - read-only: under a finger; at the target and still
 // @signal rested(at) - settled at `at`, or snapped there from elsewhere
 // @fn to(target, how) - spring there; `how` overrides `tuning` for this move
-// @fn grab(since), drag(position), release(how, openFrom) - a finger takes it
-//   where it is, moves it 1:1, and lets go: it springs to fluid.ts snapTarget
-//   (returned) with the finger's velocity; `how` applies only when that is 1.
-//   `since` (ms) is when the finger landed, if it moved before the grab
+// @fn grab(since), drag(position, raw), release(how, openFrom) - a finger
+//   takes it where it is, moves it 1:1, and lets go: it springs to fluid.ts
+//   snapTarget (returned) with the finger's velocity; `how` applies only when
+//   that is 1. `since` (ms) is when the finger landed, if it moved before the
+//   grab. `raw` is where the finger's whole move would put it, if `position`
+//   leaves some out (fluid.ts swipeDrag): velocity and target come from it
 // @fn snap(value) - jump there with no velocity
 
 import QtQuick
@@ -59,15 +61,15 @@ Item {
         core.held = true
     }
 
-    function drag(position: real): void {
+    function drag(position: real, raw: var): void {
         if (!core.held) return
         root.position = position
-        core.samples = Logic.trackSample(core.samples, { t: Date.now(), x: position })
+        core.samples = Logic.trackSample(core.samples, { t: Date.now(), x: raw ?? position })
     }
 
     function release(how: var, openFrom: var): real {
         if (!core.held) return core.target
-        const next = Logic.snapTarget(position, Logic.flick(core.samples, Date.now()), openFrom ?? 0.5)
+        const next = Logic.snapTarget(core.samples[core.samples.length - 1].x, Logic.flick(core.samples, Date.now()), openFrom ?? 0.5)
         to(next, next === 1 ? how : null)
         return next
     }
@@ -99,7 +101,7 @@ Item {
         onTriggered: {
             const k = core.how ?? root.tuning
             const s = Logic.springStep({ x: root.position, v: root.velocity }, core.target, k.omega, k.zeta, frameTime)
-            if (Logic.springSettled(s, core.target, 0.002)) {
+            if (!Logic.springRests(k) || Logic.springSettled(s, core.target, 0.002)) {
                 root.position = core.target
                 root.velocity = 0
                 running = false
