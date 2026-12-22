@@ -99,8 +99,10 @@ expect("the manual toggle right after a gesture", touch("0:0.985,0.5@50 0:0.8,0.
 ipc("notifications", "toggleCenter")
 time.sleep(1.2)
 assert not is_open()
+# the second moves a little: lisgd forgets to start over after a last finger
+# that didn't, and misses the next swipe.
 expect("a second finger mid-pull", touch(
-    f"0:{EDGE},0.4@50 0:0.8,0.4@300 1:{EDGE},0.7@20 0:0.7,0.4@100 0:up@10 1:up@50"
+    f"0:{EDGE},0.4@50 0:0.8,0.4@300 1:{EDGE},0.7@20 0:0.7,0.4@100 0:up@10 1:{EDGE},0.71@30 1:up@20"
 ), [("strip", "cancelled")])
 assert not is_open()
 expect("landed beside the strip", touch("0:0.985,0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
