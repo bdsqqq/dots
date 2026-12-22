@@ -34,16 +34,23 @@ export async function align(repo: string, options: Options = {}): Promise<Result
   Object.assign(env, { GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oConnectTimeout=15", LC_ALL: "C",
     // replacements and grafts can make an unpublished commit look like part of the published history.
     GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" });
-  const run = (args: string[], input?: string | Buffer, extra: NodeJS.ProcessEnv = {}) =>
-    spawnSync("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", ...args],
-      { env: { ...env, ...extra }, input: input ?? "", maxBuffer: 1024 ** 3, timeout: 180_000, encoding: "utf8" });
+  const run = (args: string[], input?: string | Buffer, extra: NodeJS.ProcessEnv = {}) => {
+    const result = spawnSync("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", ...args],
+      { env: { ...env, ...extra }, input: input ?? "", maxBuffer: 1024 ** 3, timeout: 180_000 });
+    // strict: a lenient decode turns different invalid names into the same text, and they would compare equal.
+    let stdout = "";
+    try { stdout = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.stdout ?? undefined); }
+    catch { throw new Error(`git ${args[0]} printed a name that isn't valid UTF-8`); }
+    return { status: result.status, error: result.error, stdout, stderr: String(result.stderr ?? "") };
+  };
   const git = (args: string[], input?: string | Buffer, extra?: NodeJS.ProcessEnv) => {
     const result = run(args, input, extra);
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr.trim()}`);
     return result.stdout;
   };
-  const read = (args: string[]) => { const result = run(args); return result.status === 0 ? result.stdout.trim() : ""; };
+  // only git's own newline goes: trim() would also eat characters that are legal at the end of a branch name.
+  const read = (args: string[]) => { const result = run(args); return result.status === 0 ? result.stdout.replace(/\n$/, "") : ""; };
 
   const gitDir = join(repo, ".git");
   // a `.git` file is a linked worktree or submodule; its owner decides where it points.

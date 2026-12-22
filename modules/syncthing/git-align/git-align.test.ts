@@ -616,3 +616,38 @@ test("a leftover ref lock is reported and left alone", async t => {
   assert.equal(f.head(), before);
   assert.equal(f.status(), "M a.txt");
 });
+
+test("a branch name ending in a no-break space isn't mistaken for the one without", async t => {
+  const f = fleet(t);
+  const before = f.head();
+  f.git(f.lap, "switch", "-q", "-c", "main\u00a0", "--track", "origin/main");
+  const published = f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  assert.equal((await align(f.lap)).status, "aligned");
+  assert.deepEqual([f.git(f.lap, "rev-parse", "main"), f.head()], [before, published]);
+  assert.equal(f.status(), "");
+});
+
+test("names that aren't valid UTF-8 stop it, instead of comparing equal", async t => {
+  const f = fleet(t);
+  const first = f.head();
+  // built from a tree listing, because macOS refuses to create such files.
+  const commitWith = (repo: string, byte: number) => {
+    const blob = execFileSync("git", ["-C", repo, "hash-object", "-w", "--stdin"], { input: "same\n", encoding: "utf8" }).trim();
+    const entries = Buffer.concat([
+      execFileSync("git", ["-C", repo, "ls-tree", "-z", first]),
+      Buffer.from(`100644 blob ${blob}\tname`), Buffer.from([byte, 0]),
+    ]);
+    const tree = execFileSync("git", ["-C", repo, "mktree", "-z"], { input: entries, encoding: "utf8" }).trim();
+    const commit = f.git(repo, "commit-tree", "-p", first, "-m", "same", tree);
+    f.git(repo, "reset", "-q", commit);
+    return commit;
+  };
+  const local = commitWith(f.lap, 0xff);
+  commitWith(f.desk, 0xfe);
+  f.push();
+  await assert.rejects(align(f.lap), /UTF-8/);
+  assert.equal(f.head(), local);
+  assert.ok(!existsSync(join(f.lap, ".git/index.lock")));
+});
