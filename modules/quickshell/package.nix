@@ -49,6 +49,9 @@ inputs: final: prev: {
       wireplumber # wpctl (verticals/SoundProvider.qml)
       (final.quickshellNiri or niri) # niri msg (DisplaysProvider, NiriState)
       libnotify # notify-send (DisplaysProvider: the failsafe keeps failing)
+      evtest # evtest --grab (verticals/wake-touch.sh: tap-to-wake the built-in)
+      gnugrep # grep (wake-touch.sh)
+      gnused # sed (wake-touch.sh)
     ];
   in final.symlinkJoin {
     name = "quickshell-wrapped";

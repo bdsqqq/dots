@@ -2,7 +2,8 @@
 // a vertical's detail sections, rendered from the plain view model
 // verticals/registry.ts `detailOf` builds: status rows, choice rows (checkmark
 // on the current one), button rows and range rows (the shared Slider). every
-// row is 44px. it never invokes anything itself: rows emit intents and the
+// row is 44px; a toggle asking first ("Turn off Built-in?") grows to show
+// its question, a destructive button and Cancel. it never invokes anything itself: rows emit intents and the
 // caller (DetailCard) runs them through the registry.
 //
 // loading, unavailable, empty and a note (a refusal or failure with no row
@@ -31,6 +32,8 @@ ColumnLayout {
     signal ranged(string key, real fraction)
 
     readonly property string status: model ? model.status : "loading"
+    // the row key whose inline confirmation is open; "" none. one at a time.
+    property string asking: ""
     spacing: 0
 
     // one muted line for every non-list state; same height as a row.
@@ -42,6 +45,35 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.preferredHeight: 44
         verticalAlignment: Text.AlignVCenter
+    }
+
+    // a 36px pill: Cancel on the well, the destructive one in system red.
+    component ConfirmButton: Rectangle {
+        id: cb
+        property string label: ""
+        property bool destructive: false
+        signal picked()
+        Layout.fillWidth: true
+        Layout.preferredHeight: 36
+        radius: 18
+        color: destructive ? (cbArea.pressed ? "#D70015" : "#FF453A") : cbArea.pressed ? root.ink.pressed : root.ink.well
+        border.width: destructive ? 0 : 1
+        border.color: root.ink.line
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Primitives.T {
+            anchors.centerIn: parent
+            ink: root.ink
+            text: cb.label
+            size: "body"
+            color: cb.destructive ? "#FFFFFF" : root.ink.fg
+        }
+        MouseArea {
+            id: cbArea
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: cb.picked()
+        }
     }
 
     Line {
@@ -95,7 +127,8 @@ ColumnLayout {
                     required property int index
                     readonly property var modelData: section.modelData.rows[index] ?? { kind: "status", key: "", label: "", detail: "" }
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 44
+                    readonly property bool askingHere: root.asking !== "" && root.asking === modelData.key && !!modelData.confirm
+                    Layout.preferredHeight: askingHere ? 44 + (modelData.confirm.detail !== "" ? 92 : 72) : 44
                     sourceComponent: modelData.kind === "range" ? rangeRow
                         : modelData.kind === "status" ? statusRow
                         : modelData.kind === "toggle" ? toggleRow
@@ -137,7 +170,11 @@ ColumnLayout {
                         // asks for the other state, the vertical checks it.
                         Component {
                             id: toggleRow
+                            ColumnLayout {
+                            spacing: 0
                             RowLayout {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 44
                                 spacing: Design.Theme.t.space2
                                 opacity: rowLoader.modelData.busy ? 0.6 : 1
                                 Primitives.T {
@@ -156,12 +193,57 @@ ColumnLayout {
                                 }
                                 Switch {
                                     ink: root.ink
+                                    // held on while its question is open: nothing changed yet.
                                     checked: rowLoader.modelData.checked
                                     disabled: rowLoader.modelData.busy
                                     onToggled: function(next) {
-                                        if (next !== rowLoader.modelData.checked) root.activated(rowLoader.modelData.action)
+                                        if (next === rowLoader.modelData.checked) return
+                                        if (rowLoader.modelData.confirm) root.asking = rowLoader.askingHere ? "" : rowLoader.modelData.key
+                                        else root.activated(rowLoader.modelData.action)
                                     }
                                 }
+                            }
+                            // the question, like the launcher's confirm step:
+                            // what happens, how to undo it, a destructive
+                            // button and a way out.
+                            ColumnLayout {
+                                visible: rowLoader.askingHere
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Primitives.T {
+                                    ink: root.ink
+                                    text: rowLoader.modelData.confirm ? rowLoader.modelData.confirm.title : ""
+                                    size: "headline"
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+                                Primitives.T {
+                                    visible: text !== ""
+                                    ink: root.ink
+                                    text: rowLoader.modelData.confirm ? rowLoader.modelData.confirm.detail : ""
+                                    size: "footnote"
+                                    tone: "muted"
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 6
+                                    spacing: Design.Theme.t.space2
+                                    ConfirmButton {
+                                        label: "Cancel"
+                                        onPicked: root.asking = ""
+                                    }
+                                    ConfirmButton {
+                                        label: rowLoader.modelData.confirm ? rowLoader.modelData.confirm.action : ""
+                                        destructive: true
+                                        onPicked: {
+                                            root.asking = ""
+                                            root.activated(rowLoader.modelData.action)
+                                        }
+                                    }
+                                }
+                            }
                             }
                         }
 
@@ -209,11 +291,22 @@ ColumnLayout {
                                                     opacity: option.o.busy ? 0.6 : 1
                                                 }
                                                 Primitives.T {
+                                                    visible: !option.o.symbol
                                                     anchors.centerIn: parent
                                                     ink: root.ink
                                                     text: option.o.label
                                                     size: "footnote"
                                                     tabular: true
+                                                }
+                                                // a glyph instead of the label (orientation: the
+                                                // display turned the way it would be).
+                                                Symbols.Symbol {
+                                                    visible: !!option.o.symbol
+                                                    anchors.centerIn: parent
+                                                    name: option.o.symbol ?? ""
+                                                    pointSize: 15
+                                                    color: root.ink.fg
+                                                    rotation: option.o.symbolRotation ?? 0
                                                 }
                                                 MouseArea {
                                                     id: optionArea

@@ -21,6 +21,11 @@ import {
   pendingFor,
   safetyPlan,
   safetyIdle,
+  offConfirm,
+  rateLabel,
+  swapConfirm,
+  wakeNoTouch,
+  wakeWanted,
   type Pending,
   type Ctl,
   type CtlEffect,
@@ -298,7 +303,7 @@ test("Logic.js avoids what Qt 6.12's QML engine lacks", () => {
 // at once, named timers restart and cancel like Qt's, pending writes confirm
 // by token, the countdown ticks while a prompt is open.
 
-type SimOut = { name: string; make: string; model: string; serial: string; enabled: boolean; transform: string; scale: number; mode: number; x: number };
+type SimOut = { name: string; make: string; model: string; serial: string; enabled: boolean; transform: string; scale: number; mode: number; x: number; vrr?: boolean };
 type SimEv = { at: number; seq: number; e: CtlEvent; name: string };
 type Sim = {
   now: number;
@@ -331,6 +336,11 @@ type Sim = {
   notified: string[];
   violations: string[];
   steps: number;
+  /** the tap-to-wake watcher is running; how many times it started. */
+  waking: boolean;
+  wakeStarts: number;
+  /** the watcher finds no touchscreen. */
+  noTouch: boolean;
 };
 const simEdp = (): SimOut => ({ name: "eDP-1", make: "Samsung Display Corp.", model: "AMS881KB01-0", serial: "", enabled: true, transform: "Normal", scale: 1.5, mode: 0, x: 0 });
 const simDp = (name = "DP-1", model = "Odyssey G5", enabled = true, serial = "FAKE0001"): SimOut => ({ name, make: "Samsung Electric Company", model, serial, enabled, transform: "Normal", scale: 1, mode: 0, x: 1280 });
@@ -345,6 +355,7 @@ const simJson = (sim: Sim): unknown => {
       model: x.model,
       serial: x.serial === "" ? null : x.serial,
       current_mode: x.enabled ? x.mode : null,
+      ...(x.vrr !== undefined ? { vrr_enabled: x.vrr } : {}),
       logical: x.enabled ? { x: x.x, y: 0, width: k === sim.builtin ? 1280 : 2560, height: 800, scale: x.scale, transform: x.transform } : null,
     });
   }
@@ -354,7 +365,7 @@ const jsonTransform: Record<string, string> = { normal: "Normal", "90": "90", "1
 function simNew(outs: SimOut[], rules: Rules | null = null): Sim {
   const o: Record<string, SimOut> = {};
   for (const x of outs) o[x.name] = x;
-  return { now: 0, ctl: ctlInit(), outs: o, builtin: "eDP-1", session: "/run/user/1000/niri.wayland-1.100.sock", ignoreOn: new Set(), refuseOn: new Set(), readFails: 0, readDelay: 0, rulesText: rules ? rulesText(rules) : null, saveFails: false, saveReadsBack: null, persistFails: false, holdRules: false, persisted: "null\n", watchStarts: 0, q: [], seq: 0, ran: [], rescues: 0, effects: [], failed: [], notified: [], violations: [], steps: 0 };
+  return { now: 0, ctl: ctlInit(), outs: o, builtin: "eDP-1", session: "/run/user/1000/niri.wayland-1.100.sock", ignoreOn: new Set(), refuseOn: new Set(), readFails: 0, readDelay: 0, rulesText: rules ? rulesText(rules) : null, saveFails: false, saveReadsBack: null, persistFails: false, holdRules: false, persisted: "null\n", watchStarts: 0, q: [], seq: 0, ran: [], rescues: 0, effects: [], failed: [], notified: [], violations: [], steps: 0, waking: false, wakeStarts: 0, noTouch: false };
 }
 const simAll = (sim: Sim): SimOut[] => Object.keys(sim.outs).map((k) => sim.outs[k]!);
 const simBuiltinOn = (sim: Sim): boolean => sim.outs[sim.builtin]?.enabled ?? false;
@@ -395,6 +406,7 @@ function simApply(sim: Sim, st: { output: string; action: string; value?: string
   } else if (st.action === "transform") o.transform = jsonTransform[st.value!] ?? "Normal";
   else if (st.action === "scale") o.scale = Number(st.value);
   else if (st.action === "position") o.x = Number(st.value!.split(" ")[0]);
+  else if (st.action === "vrr") o.vrr = st.value === "on";
   return true;
 }
 function simRun(sim: Sim, fx: CtlEffect): void {
@@ -423,6 +435,15 @@ function simRun(sim: Sim, fx: CtlEffect): void {
     simLater(sim, 5, { kind: "persisted", now: 0, token: fx.token, ok: !sim.persistFails });
   } else if (fx.kind === "failed") sim.failed.push({ request: fx.request, reason: fx.reason });
   else if (fx.kind === "notify") sim.notified.push(fx.text);
+  else if (fx.kind === "wakeWatch") {
+    if (sim.waking) sim.violations.push("a second wake watcher");
+    sim.wakeStarts += 1;
+    if (sim.noTouch) simLater(sim, 5, { kind: "wakeExited", now: 0, code: wakeNoTouch }, "wake-exit");
+    else sim.waking = true;
+  } else if (fx.kind === "wakeStop") {
+    sim.waking = false;
+    sim.q = sim.q.filter((t) => t.name !== "wake-exit");
+  }
 }
 const simRulesEvent = (sim: Sim): CtlEvent => (sim.rulesText === null ? { kind: "rulesLoaded", now: 0, ok: false } : { kind: "rulesLoaded", now: 0, ok: true, text: sim.rulesText });
 function simNext(sim: Sim): void {
@@ -461,6 +482,7 @@ function simStart(sim: Sim): void {
 /** the shell killed and started again: its timers and processes die, the files stay. */
 function simRestart(sim: Sim): void {
   sim.q = [];
+  sim.waking = false;
   sim.ctl = ctlInit();
   simStart(sim);
 }
@@ -807,8 +829,8 @@ function mulberry32(seed: number): () => number {
 }
 
 test("S19 property: random events end settled, lit, quiet and with no stale pending file", () => {
-  const kinds = ["plug1", "unplug1", "plug2", "unplug2", "swap", "userOnOff", "userTransform", "keepOrRevert", "ruleToggle", "configLoaded", "readFail", "ackNotApplied", "staleRead", "restart", "watcher", "rulesLoad"] as const;
-  const weights = [6, 5, 4, 4, 5, 5, 5, 4, 3, 3, 3, 3, 3, 3, 1, 1];
+  const kinds = ["plug1", "unplug1", "plug2", "unplug2", "swap", "userOnOff", "userTransform", "keepOrRevert", "ruleToggle", "configLoaded", "readFail", "ackNotApplied", "staleRead", "restart", "watcher", "rulesLoad", "touch", "vrr"] as const;
+  const weights = [6, 5, 4, 4, 5, 5, 5, 4, 3, 3, 3, 3, 3, 3, 1, 1, 4, 2];
   const total = weights.reduce((a, b) => a + b, 0);
   const count: Record<string, number> = {};
   for (const k of kinds) count[k] = 0;
@@ -851,6 +873,9 @@ test("S19 property: random events end settled, lit, quiet and with no stale pend
           else plug(sim, simDp("DP-1", "Odyssey G5", true));
         } else if (kind === "restart") simRestart(sim);
         else if (kind === "watcher") simFeed(sim, { kind: "watcherExited", now: 0 });
+        else if (kind === "touch") {
+          if (sim.waking) simFeed(sim, { kind: "touched", now: 0 });
+        } else if (kind === "vrr") simOp(sim, "setVrr", { output: "builtin", on: rnd() < 0.5 });
         else if (kind === "rulesLoad" && sim.holdRules) {
           sim.holdRules = false;
           simLater(sim, 1, simRulesEvent(sim));
@@ -878,6 +903,7 @@ test("S19 property: random events end settled, lit, quiet and with no stale pend
       assert.equal(simDark(sim), false, "(b) no external on → the built-in on");
       assert.deepEqual(timersArmed(sim), [], "(c) no timers once safe and confirmed");
       assert.ok(sim.ctl.revert !== null || sim.persisted === "null\n", "(d) no pending file without a prompt");
+      assert.equal(sim.waking, !simBuiltinOn(sim) && sim.outs["eDP-1"] !== undefined, "(e) the wake watcher runs iff the built-in is off");
       assert.equal(sim.ctl.revert, null, "settled: the prompt timed out");
     } catch (err) {
       throw new Error(`seed ${seed} (DISPLAYS_SEED=${seed} reruns it from here): ${(err as Error).message}\nouts ${JSON.stringify(sim.outs)}\nran ${sim.ran.slice(-10).join(", ")}`);
@@ -885,4 +911,124 @@ test("S19 property: random events end settled, lit, quiet and with no stale pend
   }
   for (const k of kinds) assert.ok(count[k]! >= 100, `event ${k} only happened ${count[k]} times`);
   console.log("displays property coverage:", JSON.stringify(count));
+});
+
+// ---- 1-4: orientation icons, refresh rate and vrr, off confirms, tap-to-wake.
+
+test("orientation segments draw the display symbol, turned; their names stay degrees", () => {
+  const d = detailOf(emptyBook, "displays", at(fixture(edp(), dp())), null, "");
+  const o = d.sections[1]!.rows[1]!.options!;
+  assert.deepEqual(o.map((x) => [x.label, x.symbol, x.symbolRotation]), [["0°", "display", 0], ["90°", "display", -90], ["180°", "display", 180], ["270°", "display", 90]]);
+  // scale keeps its text.
+  assert.ok(d.sections[1]!.rows[2]!.options!.every((x) => x.symbol === ""));
+});
+
+test("refresh: 'up to' with vrr on, fixed without; the vrr row only where supported", () => {
+  const m = { width: 1920, height: 1200, refresh: 144000, preferred: true };
+  assert.equal(rateLabel(m, true), "up to 144 Hz");
+  assert.equal(rateLabel(m, false), "144 Hz");
+  const s = st(at(fixture(edp(), dp())));
+  assert.equal(s.outputs[0]!.vrrSupported, true);
+  assert.equal(s.outputs[1]!.vrrSupported, false);
+  const d = detailOf(emptyBook, "displays", at(fixture(edp(), dp())), null, "");
+  const b = d.sections[0]!.rows;
+  assert.ok(b.some((r) => r.kind === "choice" && r.label === "1920×1200 · up to 144 Hz" && r.checked));
+  const vrr = b.find((r) => r.key === "eDP-1:vrr")!;
+  assert.equal(vrr.kind, "toggle");
+  assert.equal(vrr.checked, true);
+  assert.deepEqual(vrr.action, { op: "setVrr", input: { output: "eDP-1", on: false } });
+  assert.ok(d.sections[1]!.rows.every((r) => r.key !== "DP-1:vrr"));
+  assert.ok(d.sections[1]!.rows.some((r) => r.label === "2560×1440 · 144 Hz"));
+  const fixed = detailOf(emptyBook, "displays", at(fixture(edp({ vrr_enabled: false }))), null, "");
+  assert.ok(fixed.sections[0]!.rows.some((r) => r.label === "1920×1200 · 144 Hz"));
+});
+
+test("setVrr: argv, unsupported refused, settles on readback, no prompt", () => {
+  const a = at(fixture(edp(), dp()));
+  const b = invokeIn(emptyBook, "displays", "setVrr", { output: "builtin", on: false }, a, 0);
+  assert.deepEqual(b.start, { accepted: "displays-1" });
+  const step = (b.dispatch!.target as { output: string; action: "vrr"; value: string }[])[0]!;
+  assert.deepEqual(stepArgv(step), ["niri", "msg", "output", "eDP-1", "vrr", "off"]);
+  assert.deepEqual(invokeIn(emptyBook, "displays", "setVrr", { output: "DP-1", on: true }, a, 0).start, { error: "unavailable" });
+  assert.equal(revertFor("setVrr", { output: "eDP-1", on: false }, st(a), "r", 0), null);
+  const book = observeIn(b.book, "displays", at(fixture(edp({ vrr_enabled: false }), dp())));
+  assert.equal((statusIn(book, "displays-1") as { phase: string }).phase, "applied");
+  // through the reconciler: one step, read back, no pending file.
+  const sim = simNew([Object.assign(simEdp(), { vrr: true }), simDp()]);
+  simStart(sim);
+  simSettle(sim);
+  assert.equal(simOp(sim, "setVrr", { output: "builtin", on: false }), "accepted");
+  simSettle(sim);
+  assert.equal(sim.outs["eDP-1"]!.vrr, false);
+  assert.ok(sim.ran.indexOf("eDP-1 vrr off") >= 0);
+  assert.equal(sim.persisted, "null\n");
+  assert.equal(sim.ctl.revert, null);
+});
+
+test("off asks first; on never does; the built-in says how to get it back", () => {
+  const d = detailOf(emptyBook, "displays", at(fixture(edp(), dp())), null, "");
+  assert.deepEqual(d.sections[0]!.rows[0]!.confirm, { title: "Turn off Built-in?", detail: "touch the screen to turn it back on", action: "Turn off" });
+  assert.deepEqual(d.sections[1]!.rows[0]!.confirm, { title: "Turn off Odyssey G5?", detail: "", action: "Turn off" });
+  const offd = detailOf(emptyBook, "displays", at(fixture(edp(off), dp())), null, "");
+  assert.equal(offd.sections[0]!.rows[0]!.confirm, null);
+  // the swap asks only when it turns the panel off.
+  assert.deepEqual(swapConfirm(st(at(fixture(edp(), dp())))), offConfirm(st(at(fixture(edp(), dp()))).outputs[0]!));
+  assert.equal(swapConfirm(st(at(fixture(edp(off), dp())))), null);
+  assert.equal(swapConfirm(st(at(fixture(edp())))), null);
+  assert.equal(swapConfirm(null), null);
+});
+
+test("tap-to-wake: wanted iff the built-in is off and a touchscreen may exist", () => {
+  assert.equal(wakeWanted(st(at(fixture(edp(), dp()))), "unknown"), false);
+  assert.equal(wakeWanted(st(at(fixture(edp(off), dp()))), "unknown"), true);
+  assert.equal(wakeWanted(st(at(fixture(edp(off), dp()))), "none"), false);
+  assert.equal(wakeWanted(st(at(fixture(dp()))), "unknown"), false);
+  assert.equal(wakeWanted(null, "unknown"), false);
+});
+
+test("tap-to-wake: a touch turns the panel on, no confirm, and the watcher stops", () => {
+  const sim = simNew([Object.assign(simEdp(), { enabled: false }), simDp()]);
+  simStart(sim);
+  simSettle(sim);
+  assert.equal(sim.waking, true, "watcher runs while the panel is off");
+  assert.equal(sim.wakeStarts, 1);
+  simFeed(sim, { kind: "touched", now: 0 });
+  assert.equal(sim.waking, false, "stopped at the first touch");
+  simSettle(sim);
+  assert.equal(simBuiltinOn(sim), true);
+  assert.equal(sim.waking, false);
+  assert.equal(sim.ctl.revert, null, "turning on opens no prompt");
+  assert.deepEqual(timersArmed(sim), []);
+  // panel on: nothing runs. off again by the user: the watcher comes back.
+  assert.equal(simOp(sim, "setEnabled", { output: "builtin", on: false }), "accepted");
+  untilPrompt(sim);
+  simFor(sim, 100);
+  assert.equal(sim.waking, true);
+  // a touch during the keep prompt is its revert, now.
+  simFeed(sim, { kind: "touched", now: 0 });
+  simSettle(sim);
+  assert.equal(simBuiltinOn(sim), true);
+  assert.equal(sim.persisted, "null\n");
+  assert.deepEqual(sim.violations, []);
+});
+
+test("tap-to-wake: no touchscreen → no watcher until a drm event; a crash restarts with backoff", () => {
+  const sim = simNew([Object.assign(simEdp(), { enabled: false }), simDp()]);
+  sim.noTouch = true;
+  simStart(sim);
+  simSettle(sim);
+  assert.equal(sim.wakeStarts, 1);
+  assert.equal(sim.ctl.touch, "none");
+  sim.noTouch = false;
+  simFeed(sim, { kind: "udev", now: 0 });
+  simSettle(sim);
+  assert.equal(sim.waking, true);
+  assert.equal(sim.wakeStarts, 2);
+  // the watcher dies: restarted after a backoff, not at once.
+  sim.waking = false;
+  simFeed(sim, { kind: "wakeExited", now: 0, code: 1 });
+  assert.equal(sim.waking, false);
+  simFor(sim, 1100);
+  assert.equal(sim.waking, true);
+  assert.equal(sim.wakeStarts, 3);
 });

@@ -427,28 +427,36 @@ const commands = [
   // ipc, so the launcher gets the same checks as the control center: the
   // last enabled output is never turned off, and a rotation or the panel
   // going off opens the 15 s "keep this setting?" prompt.
+  // turning the panel on never asks; off (and the swap, which turns it off
+  // when it's on) asks first, like log out: the screen goes dark. touching
+  // the dark panel turns it back on (DisplaysProvider's tap-to-wake).
   {
-    id: "builtin-display",
-    kind: "choose",
-    title: "built-in display",
+    id: "builtin-display-on",
+    kind: "run",
+    title: "turn on built-in display",
     icon: "display",
     tags: ["display"],
-    keywords: ["screen", "panel", "monitor", "turn off screen"],
-    source: {
-      options: [
-        { id: "true", title: "on", icon: "display" },
-        { id: "false", title: "off", icon: "display.2" },
-      ],
-    },
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setEnabled", '{"output":"builtin","on":{id}}']],
+    keywords: ["screen", "panel", "monitor", "turn on screen", "built-in display on"],
+    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setEnabled", '{"output":"builtin","on":true}']],
+  },
+  {
+    id: "builtin-display-off",
+    kind: "confirm",
+    title: "turn off built-in display",
+    icon: "display",
+    tags: ["display"],
+    keywords: ["screen", "panel", "monitor", "turn off screen", "built-in display off"],
+    confirm: "turn off built-in display now · touch it to turn it back on",
+    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setEnabled", '{"output":"builtin","on":false}']],
   },
   {
     id: "swap-displays",
-    kind: "run",
+    kind: "confirm",
     title: "swap displays",
     icon: "arrow.left.arrow.right",
     tags: ["display"],
     keywords: ["external monitor", "switch screen", "monitor only", "tv"],
+    confirm: "swap displays now · may turn the built-in off",
     steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "swap", ""]],
   },
   {

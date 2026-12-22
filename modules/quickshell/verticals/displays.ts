@@ -14,7 +14,7 @@
  * every output off there is nothing to undo it from.
  */
 import { isRecord } from "./ids.ts";
-import type { Call, Face, Op, Row, Section, Settle, StartError, Vertical } from "./vertical.ts";
+import type { Call, Confirm, Face, Op, Row, Section, Settle, StartError, Vertical } from "./vertical.ts";
 
 export const transforms = ["normal", "90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270"] as const;
 export type Transform = (typeof transforms)[number];
@@ -33,6 +33,8 @@ export const isTransform = (raw: unknown): raw is Transform => typeof raw === "s
 /** quarter turns the detail card offers; flips stay reachable through ipc. */
 export const rotations: readonly Transform[] = ["normal", "90", "180", "270"];
 const rotationLabels: Readonly<Record<string, string>> = { normal: "0°", "90": "90°", "180": "180°", "270": "270°" };
+/** niri turns counter-clockwise; Qt's rotation is clockwise. */
+const rotationDegrees: Readonly<Record<string, number>> = { normal: 0, "90": -90, "180": 180, "270": 90 };
 
 /** refresh in mHz, like niri. */
 export type Mode = { width: number; height: number; refresh: number; preferred: boolean };
@@ -55,6 +57,8 @@ export type Output = {
   width: number;
   height: number;
   vrr: boolean;
+  /** whether the output can do variable refresh rate: the mode's rate is then a maximum. */
+  vrrSupported: boolean;
 };
 
 /** one remembered monitor, keyed by make + model (never a serial). */
@@ -91,6 +95,7 @@ export type DisplaysOps = {
   swap: null;
   setRule: { output: OutputRef; key: "builtinOff" | "remember"; on: boolean };
   sendGames: { output: OutputRef };
+  setVrr: { output: OutputRef; on: boolean };
 };
 
 const num = (v: unknown, d = 0): number => (typeof v === "number" && Number.isFinite(v) ? v : d);
@@ -138,6 +143,7 @@ export function parseOutput(raw: unknown, builtinName?: string): Output | undefi
     width: logical ? num(logical["width"]) : 0,
     height: logical ? num(logical["height"]) : 0,
     vrr: raw["vrr_enabled"] === true,
+    vrrSupported: raw["vrr_supported"] === true,
   };
 }
 
@@ -212,7 +218,7 @@ export function isLastEnabled(s: Displays, name: string): boolean {
   return on.length === 1 && on[0]!.name === name;
 }
 
-export type Step = { output: string; action: "on" | "off" | "transform" | "scale" | "mode" | "position"; value?: string };
+export type Step = { output: string; action: "on" | "off" | "transform" | "scale" | "mode" | "position" | "vrr"; value?: string };
 
 /** the argv one step runs. values come from resolved targets, never caller text. */
 export function stepArgv(step: Step): string[] {
@@ -328,6 +334,28 @@ const dispSetMode: Op<DisplaysOps["setMode"], Displays> = {
   noop: (i, s) => enabledMatches(i.output, s, (o) => currentMode(o) === i.mode),
   settle: (i, s, r) => settleOn(s, r.target, (o) => currentMode(o) === i.mode),
   timeoutMs: 10000,
+};
+
+/**
+ * variable refresh rate: `niri msg output <o> vrr on|off` (no --on-demand:
+ * always on, like the config's `variable-refresh-rate`). no keep/revert
+ * prompt: the picture stays, only the rate below the mode's maximum varies.
+ */
+const dispSetVrr: Op<DisplaysOps["setVrr"], Displays> = {
+  parse: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    const output = parseRef(raw["output"]);
+    return output && typeof raw["on"] === "boolean" ? { output, on: raw["on"] } : undefined;
+  },
+  check: (i, s) => {
+    const refused = offRefused(i.output, s);
+    if (refused) return refused;
+    return resolve(i.output, s)!.vrrSupported ? undefined : "unavailable";
+  },
+  target: (i, s): Step[] => [{ output: targetName(i.output, s)!, action: "vrr", value: i.on ? "on" : "off" }],
+  noop: (i, s) => enabledMatches(i.output, s, (o) => o.vrr === i.on),
+  settle: (i, s, r) => settleOn(s, r.target, (o) => o.vrr === i.on),
+  timeoutMs: 8000,
 };
 
 /**
@@ -492,7 +520,7 @@ export const revertLeft = (r: Revert, now: number): number => Math.max(0, Math.c
 
 export type CtlJob = {
   request: string;
-  kind: "user" | "rule" | "undo" | "place";
+  kind: "user" | "rule" | "undo" | "place" | "wake";
   op: string;
   input: unknown;
   steps: Step[];
@@ -544,6 +572,13 @@ export type Ctl = {
   watcherDelay: number;
   watcherSince: number;
   lastPlaced: string;
+  /** the tap-to-wake watcher runs (see wakeWanted). */
+  waking: boolean;
+  /** "none" once the watcher said there's no touchscreen (until a drm/config event). */
+  touch: "unknown" | "none";
+  wakeFails: number;
+  /** a crashed watcher's restart backoff is running. */
+  wakeHold: boolean;
 };
 
 export type CtlEvent =
@@ -562,9 +597,13 @@ export type CtlEvent =
   | { kind: "op"; now: number; request: string; op: string; input: unknown; target: unknown }
   | { kind: "keep"; now: number }
   | { kind: "revert"; now: number }
-  | { kind: "tick"; now: number };
+  | { kind: "tick"; now: number }
+  /** the tap-to-wake watcher saw a finger go down on the built-in's touchscreen. */
+  | { kind: "touched"; now: number }
+  /** the watcher exited; code 3: no touchscreen. */
+  | { kind: "wakeExited"; now: number; code: number };
 
-export type TimerName = "read" | "safety" | "rollback" | "watcher";
+export type TimerName = "read" | "safety" | "rollback" | "watcher" | "wake";
 export type CtlEffect =
   | { kind: "read"; gen: number }
   | { kind: "run"; argv: string[]; step: Step }
@@ -572,6 +611,8 @@ export type CtlEffect =
   | { kind: "timer"; name: TimerName; ms: number }
   | { kind: "cancel"; name: TimerName }
   | { kind: "watch" }
+  | { kind: "wakeWatch" }
+  | { kind: "wakeStop" }
   | { kind: "writeRules"; text: string }
   | { kind: "reloadRules" }
   | { kind: "persist"; pending: Pending | null; token: number }
@@ -624,7 +665,27 @@ export function ctlInit(): Ctl {
     watcherDelay: 0,
     watcherSince: 0,
     lastPlaced: "",
+    waking: false,
+    touch: "unknown",
+    wakeFails: 0,
+    wakeHold: false,
   };
+}
+
+/** exit code of the wake watcher when there's no touchscreen. */
+export const wakeNoTouch = 3;
+/** after a touch, the watcher stays off this long for the panel to come on. */
+export const wakeRetryMs = 5000;
+/**
+ * tap-to-wake: the watcher on the built-in's touchscreen runs iff the
+ * built-in is off and a touchscreen exists (or might: not yet looked). it
+ * grabs the device, so touches on the dark panel go nowhere else; the first
+ * touch turns the panel on. nothing runs while the panel is on.
+ */
+export function wakeWanted(s: Displays | null, touch: Ctl["touch"]): boolean {
+  if (s === null || touch === "none") return false;
+  const b = builtinOf(s);
+  return b !== undefined && !b.enabled;
 }
 
 /** what the registry reads: outputs + last-good rules, and whether a change awaits confirmation. */
@@ -634,7 +695,7 @@ export function ctlReadback(c: Ctl): DisplaysReadback | null {
 }
 
 const stepPattern = /^[A-Za-z0-9-]{1,32}$/;
-const stepActions = ["on", "off", "transform", "scale", "mode", "position"];
+const stepActions = ["on", "off", "transform", "scale", "mode", "position", "vrr"];
 function parseStep(raw: unknown): Step | undefined {
   if (!isRecord(raw)) return undefined;
   const output = raw["output"], action = raw["action"], value = raw["value"];
@@ -743,6 +804,7 @@ export function undoApplied(s: Displays, steps: readonly Step[]): boolean {
     if (st.action === "transform" && o.transform !== st.value) return false;
     if (st.action === "scale" && !sameScale(o.scale, Number(st.value))) return false;
     if (st.action === "mode" && modeArg(currentMode(o)) !== st.value) return false;
+    if (st.action === "vrr" && o.vrr !== (st.value === "on")) return false;
   }
   return true;
 }
@@ -1116,6 +1178,7 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
     }
     case "udev":
     case "screens":
+      c.touch = "unknown";
       settleReads();
       break;
     case "configLoaded":
@@ -1135,7 +1198,8 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
       if (e.name === "watcher") {
         c.watcherSince = e.now;
         fx.push({ kind: "watch" });
-      } else if (e.name === "safety") c.safety = Object.assign({}, c.safety, { armed: false });
+      } else if (e.name === "wake") c.wakeHold = false;
+      else if (e.name === "safety") c.safety = Object.assign({}, c.safety, { armed: false });
       else if (e.name === "rollback" && c.rollback) {
         c.rollback.wait = false;
         c.rollback.ran = false;
@@ -1252,7 +1316,64 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
       pump(e.now);
       break;
     }
+    case "touched": {
+      if (!c.waking) break;
+      c.waking = false;
+      fx.push({ kind: "wakeStop" });
+      // no second watcher while the panel comes on; if it doesn't, look again after this.
+      c.wakeHold = true;
+      fx.push({ kind: "timer", name: "wake", ms: wakeRetryMs });
+      const b = c.state ? builtinOf(c.state) : undefined;
+      if (!b || b.enabled) break;
+      log("displays: touch on the built-in, turning it on");
+      // the panel-off prompt open: this is its revert, now.
+      if (c.revert !== null && c.revert.undo.some((st) => st.output === b.name && st.action === "on")) {
+        const r = c.revert;
+        c.revert = null;
+        if (c.persisting !== 0) {
+          c.persisting = 0;
+          if (c.job) fail(c.job.request, "denied");
+          c.job = null;
+          persist(null);
+        } else {
+          if (c.job && c.job.prompting) {
+            c.job.steps = c.job.steps.slice(0, c.running ? c.job.i + 1 : c.job.i);
+            c.job.prompting = false;
+          }
+          dropQueuedFor(r.undo.map((st) => st.output).concat([r.output]));
+          startRollback(r.undo);
+        }
+      } else if (!c.queue.some((j) => j.kind === "wake")) c.queue.unshift(newJob("wake", [{ output: b.name, action: "on" }]));
+      pump(e.now);
+      break;
+    }
+    case "wakeExited":
+      if (e.code === wakeNoTouch) {
+        if (c.touch !== "none") log("displays: no touchscreen, no tap-to-wake");
+        c.touch = "none";
+      } else if (c.waking) {
+        c.wakeFails += 1;
+        c.wakeHold = true;
+        log(`displays: tap-to-wake watcher exited ${e.code}`);
+        fx.push({ kind: "timer", name: "wake", ms: Math.min(watcherRetryMaxMs, 1000 * Math.pow(2, c.wakeFails - 1)) });
+      }
+      c.waking = false;
+      break;
   }
+  // tap-to-wake follows the last readback.
+  const wanted = wakeWanted(c.state, c.touch);
+  if (wanted && !c.waking && !c.wakeHold) {
+    c.waking = true;
+    fx.push({ kind: "wakeWatch" });
+  } else if (!wanted && c.waking) {
+    c.waking = false;
+    fx.push({ kind: "wakeStop" });
+  }
+  if (!wanted && c.wakeHold) {
+    c.wakeHold = false;
+    fx.push({ kind: "cancel", name: "wake" });
+  }
+  if (!wanted) c.wakeFails = 0;
   return { ctl: c, effects: fx };
 }
 
@@ -1262,8 +1383,15 @@ export function outputLabel(o: Output): string {
   if (o.builtin) return "Built-in";
   return o.model !== "" ? o.model : o.make !== "" ? o.make : o.name;
 }
-export function modeLabel(m: Mode): string {
-  return `${m.width}×${m.height} · ${Math.round(m.refresh / 1000)} Hz`;
+/**
+ * a mode's rate as it behaves: with variable refresh rate on, the mode's rate
+ * is the most the panel runs at ("up to 144 Hz"); off, it's fixed ("144 Hz").
+ */
+export function rateLabel(m: Mode, vrr: boolean): string {
+  return `${vrr ? "up to " : ""}${Math.round(m.refresh / 1000)} Hz`;
+}
+export function modeLabel(m: Mode, vrr = false): string {
+  return `${m.width}×${m.height} · ${rateLabel(m, vrr)}`;
 }
 /** distinct modes, largest first, then fastest; at most `limit`, the current one always in. */
 export function modeChoices(o: Output, limit: number): Mode[] {
@@ -1285,6 +1413,21 @@ export function modeChoices(o: Output, limit: number): Mode[] {
   return picked;
 }
 
+/**
+ * the inline question before a display goes off. the built-in adds how to get
+ * it back: its touchscreen wakes it (DisplaysProvider's tap-to-wake).
+ */
+export function offConfirm(o: Output): Confirm {
+  return { title: `Turn off ${outputLabel(o)}?`, detail: o.builtin ? "touch the screen to turn it back on" : "", action: "Turn off" };
+}
+/** the swap tile asks first when its tap would turn the built-in off; null: it just swaps. */
+export function swapConfirm(s: Displays | null): Confirm | null {
+  if (s === null) return null;
+  const plan = swapPlan(s);
+  const b = builtinOf(s);
+  return plan && !plan.builtinOn && b ? offConfirm(b) : null;
+}
+
 /** the tile shows only with more than one output connected. */
 export const tileShown = (s: Displays | null): boolean => s !== null && s.outputs.length >= 2;
 
@@ -1301,13 +1444,22 @@ const dispCall = <K extends keyof DisplaysOps>(op: K, input: DisplaysOps[K]): Ca
 
 function outputSection(s: Displays, o: Output): Section<DisplaysOps> {
   const rows: Row<DisplaysOps>[] = [];
-  rows.push({ key: `${o.name}:on`, kind: "toggle", label: "On", checked: o.enabled, action: dispCall("setEnabled", { output: o.name, on: !o.enabled }) });
+  const on: Row<DisplaysOps> = { key: `${o.name}:on`, kind: "toggle", label: "On", checked: o.enabled, action: dispCall("setEnabled", { output: o.name, on: !o.enabled }) };
+  // off is destructive (the screen goes dark): ask first. on never asks.
+  rows.push(o.enabled ? Object.assign(on, { confirm: offConfirm(o) }) : on);
   if (o.enabled) {
     rows.push({
       key: `${o.name}:rotate`,
       kind: "segments",
       label: "Orientation",
-      options: rotations.map((t) => ({ key: t, label: rotationLabels[t]!, checked: o.transform === t, action: dispCall("setTransform", { output: o.name, transform: t }) })),
+      options: rotations.map((t) => ({
+        key: t,
+        label: rotationLabels[t]!,
+        checked: o.transform === t,
+        action: dispCall("setTransform", { output: o.name, transform: t }),
+        symbol: "display" as const,
+        symbolRotation: rotationDegrees[t]!,
+      })),
     });
     const presets = scalePresets.some((p) => sameScale(p, o.scale)) ? scalePresets : scalePresets.concat([o.scale]).sort((a, b) => a - b);
     rows.push({
@@ -1319,8 +1471,10 @@ function outputSection(s: Displays, o: Output): Section<DisplaysOps> {
     const cur = o.current >= 0 ? modeKey(o.modes[o.current]!) : "";
     for (const m of modeChoices(o, 5)) {
       const k = modeKey(m);
-      rows.push({ key: `${o.name}:mode:${k}`, kind: "choice", label: modeLabel(m), checked: k === cur, action: dispCall("setMode", { output: o.name, mode: k }) });
+      rows.push({ key: `${o.name}:mode:${k}`, kind: "choice", label: modeLabel(m, o.vrr), checked: k === cur, action: dispCall("setMode", { output: o.name, mode: k }) });
     }
+    if (o.vrrSupported)
+      rows.push({ key: `${o.name}:vrr`, kind: "toggle", label: "Variable refresh rate", checked: o.vrr, action: dispCall("setVrr", { output: o.name, on: !o.vrr }) });
   }
   if (!o.builtin) {
     const r = ruleFor(s.rules, o);
@@ -1334,9 +1488,9 @@ function outputSection(s: Displays, o: Output): Section<DisplaysOps> {
 export const displays = {
   id: "displays",
   title: "Displays",
-  keywords: ["displays", "monitor", "screen", "external", "rotate", "orientation", "resolution", "scale", "built-in"],
+  keywords: ["displays", "monitor", "screen", "external", "rotate", "orientation", "resolution", "scale", "built-in", "refresh rate", "vrr"],
   supports: ["disc", "pill", "member", "card"],
-  ops: { setEnabled: dispSetEnabled, setTransform: dispSetTransform, setScale: dispSetScale, setMode: dispSetMode, swap: dispSwap, setRule: dispSetRule, sendGames: dispSendGames },
+  ops: { setEnabled: dispSetEnabled, setTransform: dispSetTransform, setScale: dispSetScale, setMode: dispSetMode, swap: dispSwap, setRule: dispSetRule, sendGames: dispSendGames, setVrr: dispSetVrr },
   adopt: adoptDisplays,
   publish: (s: Displays) => ({
     outputs: s.outputs.map((o) => ({
@@ -1351,6 +1505,7 @@ export const displays = {
       transform: o.transform,
       logical: o.enabled ? { x: o.x, y: o.y, width: o.width, height: o.height } : null,
       vrr: o.vrr,
+      vrrSupported: o.vrrSupported,
     })),
     rules: s.rules.monitors,
   }),

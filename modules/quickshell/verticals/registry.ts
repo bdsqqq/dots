@@ -9,7 +9,7 @@ import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
 import { display } from "./display.ts";
 import { battery, modeSymbol } from "./battery.ts";
-import { ctlInit, ctlReadback, ctlStep, displays, gameWindows, revertLeft, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
+import { ctlInit, ctlReadback, ctlStep, displays, gameWindows, revertLeft, swapConfirm, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
 
 export const verticals = { wifi, bluetooth, sound, display, battery, displays } satisfies Record<string, AnyVertical>;
 export type VerticalId = keyof typeof verticals;
@@ -135,8 +135,10 @@ export type DetailRow = {
   action: { op: string; input: unknown } | null;
   /** a range row's value and the op its changes send (busy/failure match on it). */
   range: { percent: number; min: number; max: number; op: string } | null;
-  /** a segments row's options; busy/error per option. */
-  options: { key: string; label: string; checked: boolean; busy: boolean; action: { op: string; input: unknown } }[] | null;
+  /** a segments row's options; busy/error per option; `symbol` ("" for none) draws instead of the label. */
+  options: { key: string; label: string; checked: boolean; busy: boolean; action: { op: string; input: unknown }; symbol: string; symbolRotation: number }[] | null;
+  /** a toggle that asks first; null: it doesn't. */
+  confirm: { title: string; detail: string; action: string } | null;
 };
 export type DetailSection = { title: string; rows: DetailRow[] };
 export type Detail = {
@@ -202,7 +204,7 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
         r.kind === "segments"
           ? r.options.map((o) => {
               const a = { op: String(o.action.op), input: o.action.input };
-              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a };
+              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a, symbol: o.symbol ?? "", symbolRotation: o.symbolRotation ?? 0 };
             })
           : null;
       const segErr = options ? options.map((o) => errorFor(o.action.op, o.action.input)).filter((e) => e !== "")[0] ?? "" : "";
@@ -227,6 +229,7 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
         action,
         range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max, op: rangeOp } : null,
         options,
+        confirm: r.kind === "toggle" && r.confirm ? { title: r.confirm.title, detail: r.confirm.detail, action: r.confirm.action } : null,
       });
     }
     sections.push({ title: sec.title, rows });
@@ -343,6 +346,10 @@ export function displaysGameWindows(raw: unknown): number[] {
 }
 export function displaysRevertLeft(r: Revert, now: number): number {
   return revertLeft(r, now);
+}
+/** the swap tile's question before it turns the built-in off, or null to swap at once. */
+export function displaysSwapConfirm(avail: Availability<unknown> | undefined): { title: string; detail: string; action: string } | null {
+  return swapConfirm(displaysState(avail));
 }
 /** the control center tile: shown with ≥2 outputs connected. */
 export function displaysTileShown(avail: Availability<unknown> | undefined): boolean {

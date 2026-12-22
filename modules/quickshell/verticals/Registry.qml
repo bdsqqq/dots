@@ -243,6 +243,8 @@ Scope {
     readonly property var displaysPrompt: providers.displays ? (providers.displays.revert ?? null) : null
     readonly property int displaysPromptLeft: providers.displays ? (providers.displays.revertLeft ?? 0) : 0
     readonly property bool displaysTile: Logic.displaysTileShown(avail["displays"])
+    // the swap tile's question when its tap would turn the built-in off; null: swap at once.
+    readonly property var displaysSwapConfirm: Logic.displaysSwapConfirm(avail["displays"])
     function displaysKeep(): void { if (providers.displays) providers.displays.keep() }
     function displaysRevert(): void { if (providers.displays) providers.displays.revertNow() }
 

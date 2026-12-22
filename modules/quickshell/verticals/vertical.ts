@@ -53,11 +53,20 @@ export type Row<A> = { key: string; label: string; detail?: string } & (
   | { kind: "choice"; checked: boolean; action: Call<A> }
   | { kind: "button"; action: Call<A> }
   | { kind: "range"; control: RangeControl<A> }
-  /** an on/off row drawn with a switch; `action` sets the other state. */
-  | { kind: "toggle"; checked: boolean; action: Call<A> }
-  /** a short single choice drawn as a segmented control: orientation, scale. */
-  | { kind: "segments"; options: readonly { key: string; label: string; checked: boolean; action: Call<A> }[] }
+  /**
+   * an on/off row drawn with a switch; `action` sets the other state.
+   * `confirm`: the switch first asks inline (a destructive "turn off").
+   */
+  | { kind: "toggle"; checked: boolean; action: Call<A>; confirm?: Confirm }
+  /**
+   * a short single choice drawn as a segmented control: orientation, scale.
+   * an option with a `symbol` draws it (turned `symbolRotation` degrees,
+   * clockwise) instead of its label; the label stays its accessible name.
+   */
+  | { kind: "segments"; options: readonly { key: string; label: string; checked: boolean; action: Call<A>; symbol?: SymbolName; symbolRotation?: number }[] }
 );
+/** an inline confirmation: "Turn off Built-in?", a note under it, the destructive button's label. */
+export type Confirm = { title: string; detail: string; action: string };
 export type Section<A> = { title: string; rows: readonly Row<A>[] };
 export type Face = { symbol: SymbolName | { mark: string }; value?: number; summary: string };
 

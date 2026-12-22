@@ -360,6 +360,53 @@ def s10():
     return note
 
 
+@scenario(11, "vrr: readback matches niri; unsupported outputs refuse setVrr and list no row")
+def s11():
+    plug(E1, True)
+    keep_rule({E1})
+    time.sleep(1)
+    o = outputs()
+    pub = {x["name"]: x for x in read_displays()["state"]["outputs"]}
+    for name in (B, E1):
+        assert pub[name]["vrr"] == o[name]["vrr_enabled"], (name, pub[name], o[name]["vrr_enabled"])
+        assert pub[name]["vrrSupported"] == o[name]["vrr_supported"], (name, pub[name], o[name]["vrr_supported"])
+    # vkms has no vrr: the op is refused, never sent to niri.
+    if not o[B]["vrr_supported"]:
+        r = invoke("setVrr", {"output": B, "on": True})
+        assert r.get("error") == "unavailable", r
+    return f"vrr {B}: supported={o[B]['vrr_supported']} enabled={o[B]['vrr_enabled']}"
+
+
+@scenario(12, "off asks first in the UI; ipc (already explicit) turns off straight, and the keep prompt still follows")
+def s12():
+    plug(E1, True)
+    keep_rule({E1})
+    time.sleep(1)
+    # the confirm is a view step (Sections.qml / the swap tile); ipc and the
+    # launcher's confirm entry reach the same checked op afterwards.
+    r = invoke("setEnabled", {"output": B, "on": False})
+    assert "accepted" in r, r
+    until(lambda: enabled() == {E1}, 10, "panel off")
+    until(lambda: B in enabled(), 25, "panel back after the unkept prompt")
+    return "off, then the 15 s keep prompt reverted it"
+
+
+# ---- stills: the detail card (orientation icons, modes + vrr, the on switch).
+
+stills = []
+try:
+    plug(E1, True)
+    keep_rule({E1})
+    ipc("detail", "displays")
+    time.sleep(2)
+    machine.screenshot("still-displays-detail")
+    stills.append("still-displays-detail")
+except Exception as e:  # noqa: BLE001
+    machine.log(f"still failed: {e}")
+    stills.append(f"failed: {e}")
+reset()
+
+
 # ---- recordings: glass block-out off (glass surfaces then show in captures
 # and refract a frozen copy of themselves: fine for a recording).
 
@@ -427,6 +474,7 @@ except Exception as e:  # noqa: BLE001
 (OUT / "niri.log").write_text(sh("journalctl -q --no-pager -o short-monotonic _SYSTEMD_USER_UNIT=niri.service || true"))
 lines = [f"{n:>2} {status:<5} {title} — {note}" for n, status, title, note in results]
 lines.append(f"recordings: {', '.join(recorded)}")
+lines.append(f"stills: {', '.join(stills)}")
 report = "\n".join(lines) + "\n"
 (OUT / "results.txt").write_text(report)
 print(report)

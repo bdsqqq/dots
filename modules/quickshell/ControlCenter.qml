@@ -641,8 +641,17 @@ PanelWindow {
 
                 readonly property var face: controlCenter.registry.face("displays")
                 readonly property var pend: controlCenter.registry.pendingFor("displays")
+                // a swap that turns the built-in off asks first (the same
+                // question as the detail card's switch); one back on doesn't.
+                property var asking: null
+                onVisibleChanged: if (!visible) asking = null
+                Connections {
+                    target: controlCenter
+                    function onIsOpenChanged() { if (!controlCenter.isOpen) displaysCard.asking = null }
+                }
 
                 RowLayout {
+                    visible: displaysCard.asking === null
                     anchors.fill: parent
                     anchors.leftMargin: controlCenter.tileInset
                     anchors.rightMargin: controlCenter.tileInset
@@ -670,9 +679,74 @@ PanelWindow {
                         symbol: "arrow.left.arrow.right"
                         checked: false
                         pending: displaysCard.pend !== null && displaysCard.pend.op === "swap"
-                        onToggled: function(next) { controlCenter.gridInvoke("displays", "swap", null) }
+                        onToggled: function(next) {
+                            const q = controlCenter.registry.displaysSwapConfirm
+                            if (q) displaysCard.asking = q
+                            else controlCenter.gridInvoke("displays", "swap", null)
+                        }
                         holdEnabled: true
                         onHeld: controlCenter.holdOpen("displays", "displays")
+                    }
+                }
+                // the question: title (and how to undo) left, Cancel and a
+                // red "Turn off" right; above the tap-to-detail area.
+                RowLayout {
+                    visible: displaysCard.asking !== null
+                    z: 1
+                    anchors.fill: parent
+                    anchors.leftMargin: controlCenter.tileInset
+                    anchors.rightMargin: controlCenter.tileInset
+                    spacing: Design.Theme.t.space2
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Primitives.T {
+                            ink: displaysCard.ink
+                            text: displaysCard.asking ? displaysCard.asking.title : ""
+                            size: "headline"
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                        Primitives.T {
+                            visible: text !== ""
+                            ink: displaysCard.ink
+                            text: displaysCard.asking ? displaysCard.asking.detail : ""
+                            size: "footnote"
+                            tone: "muted"
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+                    Repeater {
+                        model: [{ label: "Cancel", red: false }, { label: displaysCard.asking ? displaysCard.asking.action : "", red: true }]
+                        Rectangle {
+                            id: askButton
+                            required property var modelData
+                            Layout.preferredWidth: 84
+                            Layout.preferredHeight: 36
+                            radius: 18
+                            color: modelData.red ? (askArea.pressed ? "#D70015" : "#FF453A") : askArea.pressed ? displaysCard.ink.pressed : displaysCard.ink.well
+                            border.width: modelData.red ? 0 : 1
+                            border.color: displaysCard.ink.line
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.label
+                            Primitives.T {
+                                anchors.centerIn: parent
+                                ink: displaysCard.ink
+                                text: askButton.modelData.label
+                                size: "body"
+                                color: askButton.modelData.red ? "#FFFFFF" : displaysCard.ink.fg
+                            }
+                            MouseArea {
+                                id: askArea
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    displaysCard.asking = null
+                                    if (askButton.modelData.red) controlCenter.gridInvoke("displays", "swap", null)
+                                }
+                            }
+                        }
                     }
                 }
                 MouseArea {

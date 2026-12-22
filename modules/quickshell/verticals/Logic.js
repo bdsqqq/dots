@@ -34,6 +34,8 @@
  * `settle` reads a readback against its own request.
  */
 
+/** an inline confirmation: "Turn off Built-in?", a note under it, the destructive button's label. */
+
 // the registry erases A: ops are looked up by name at runtime; the literal registry keeps the types.
 
 const emptyBook = { seq: 0, requests: [] };
@@ -937,6 +939,8 @@ const isTransform = (raw) => typeof raw === "string" && (transforms).indexOf(raw
 /** quarter turns the detail card offers; flips stay reachable through ipc. */
 const rotations = ["normal", "90", "180", "270"];
 const rotationLabels = { normal: "0°", "90": "90°", "180": "180°", "270": "270°" };
+/** niri turns counter-clockwise; Qt's rotation is clockwise. */
+const rotationDegrees = { normal: 0, "90": -90, "180": 180, "270": 90 };
 
 /** refresh in mHz, like niri. */
 
@@ -997,6 +1001,7 @@ function parseOutput(raw, builtinName) {
     width: logical ? num(logical["width"]) : 0,
     height: logical ? num(logical["height"]) : 0,
     vrr: raw["vrr_enabled"] === true,
+    vrrSupported: raw["vrr_supported"] === true,
   };
 }
 
@@ -1185,6 +1190,28 @@ const dispSetMode = {
   noop: (i, s) => enabledMatches(i.output, s, (o) => currentMode(o) === i.mode),
   settle: (i, s, r) => settleOn(s, r.target, (o) => currentMode(o) === i.mode),
   timeoutMs: 10000,
+};
+
+/**
+ * variable refresh rate: `niri msg output <o> vrr on|off` (no --on-demand:
+ * always on, like the config's `variable-refresh-rate`). no keep/revert
+ * prompt: the picture stays, only the rate below the mode's maximum varies.
+ */
+const dispSetVrr = {
+  parse: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    const output = parseRef(raw["output"]);
+    return output && typeof raw["on"] === "boolean" ? { output, on: raw["on"] } : undefined;
+  },
+  check: (i, s) => {
+    const refused = offRefused(i.output, s);
+    if (refused) return refused;
+    return resolve(i.output, s) .vrrSupported ? undefined : "unavailable";
+  },
+  target: (i, s) => [{ output: targetName(i.output, s), action: "vrr", value: i.on ? "on" : "off" }],
+  noop: (i, s) => enabledMatches(i.output, s, (o) => o.vrr === i.on),
+  settle: (i, s, r) => settleOn(s, r.target, (o) => o.vrr === i.on),
+  timeoutMs: 8000,
 };
 
 /**
@@ -1394,7 +1421,27 @@ function ctlInit() {
     watcherDelay: 0,
     watcherSince: 0,
     lastPlaced: "",
+    waking: false,
+    touch: "unknown",
+    wakeFails: 0,
+    wakeHold: false,
   };
+}
+
+/** exit code of the wake watcher when there's no touchscreen. */
+const wakeNoTouch = 3;
+/** after a touch, the watcher stays off this long for the panel to come on. */
+const wakeRetryMs = 5000;
+/**
+ * tap-to-wake: the watcher on the built-in's touchscreen runs iff the
+ * built-in is off and a touchscreen exists (or might: not yet looked). it
+ * grabs the device, so touches on the dark panel go nowhere else; the first
+ * touch turns the panel on. nothing runs while the panel is on.
+ */
+function wakeWanted(s, touch) {
+  if (s === null || touch === "none") return false;
+  const b = builtinOf(s);
+  return b !== undefined && !b.enabled;
 }
 
 /** what the registry reads: outputs + last-good rules, and whether a change awaits confirmation. */
@@ -1404,7 +1451,7 @@ function ctlReadback(c) {
 }
 
 const stepPattern = /^[A-Za-z0-9-]{1,32}$/;
-const stepActions = ["on", "off", "transform", "scale", "mode", "position"];
+const stepActions = ["on", "off", "transform", "scale", "mode", "position", "vrr"];
 function parseStep(raw) {
   if (!isRecord(raw)) return undefined;
   const output = raw["output"], action = raw["action"], value = raw["value"];
@@ -1513,6 +1560,7 @@ function undoApplied(s, steps) {
     if (st.action === "transform" && o.transform !== st.value) return false;
     if (st.action === "scale" && !sameScale(o.scale, Number(st.value))) return false;
     if (st.action === "mode" && modeArg(currentMode(o)) !== st.value) return false;
+    if (st.action === "vrr" && o.vrr !== (st.value === "on")) return false;
   }
   return true;
 }
@@ -1886,6 +1934,7 @@ function ctlStep(prev, e) {
     }
     case "udev":
     case "screens":
+      c.touch = "unknown";
       settleReads();
       break;
     case "configLoaded":
@@ -1905,7 +1954,8 @@ function ctlStep(prev, e) {
       if (e.name === "watcher") {
         c.watcherSince = e.now;
         fx.push({ kind: "watch" });
-      } else if (e.name === "safety") c.safety = Object.assign({}, c.safety, { armed: false });
+      } else if (e.name === "wake") c.wakeHold = false;
+      else if (e.name === "safety") c.safety = Object.assign({}, c.safety, { armed: false });
       else if (e.name === "rollback" && c.rollback) {
         c.rollback.wait = false;
         c.rollback.ran = false;
@@ -2022,7 +2072,64 @@ function ctlStep(prev, e) {
       pump(e.now);
       break;
     }
+    case "touched": {
+      if (!c.waking) break;
+      c.waking = false;
+      fx.push({ kind: "wakeStop" });
+      // no second watcher while the panel comes on; if it doesn't, look again after this.
+      c.wakeHold = true;
+      fx.push({ kind: "timer", name: "wake", ms: wakeRetryMs });
+      const b = c.state ? builtinOf(c.state) : undefined;
+      if (!b || b.enabled) break;
+      log("displays: touch on the built-in, turning it on");
+      // the panel-off prompt open: this is its revert, now.
+      if (c.revert !== null && c.revert.undo.some((st) => st.output === b.name && st.action === "on")) {
+        const r = c.revert;
+        c.revert = null;
+        if (c.persisting !== 0) {
+          c.persisting = 0;
+          if (c.job) fail(c.job.request, "denied");
+          c.job = null;
+          persist(null);
+        } else {
+          if (c.job && c.job.prompting) {
+            c.job.steps = c.job.steps.slice(0, c.running ? c.job.i + 1 : c.job.i);
+            c.job.prompting = false;
+          }
+          dropQueuedFor(r.undo.map((st) => st.output).concat([r.output]));
+          startRollback(r.undo);
+        }
+      } else if (!c.queue.some((j) => j.kind === "wake")) c.queue.unshift(newJob("wake", [{ output: b.name, action: "on" }]));
+      pump(e.now);
+      break;
+    }
+    case "wakeExited":
+      if (e.code === wakeNoTouch) {
+        if (c.touch !== "none") log("displays: no touchscreen, no tap-to-wake");
+        c.touch = "none";
+      } else if (c.waking) {
+        c.wakeFails += 1;
+        c.wakeHold = true;
+        log(`displays: tap-to-wake watcher exited ${e.code}`);
+        fx.push({ kind: "timer", name: "wake", ms: Math.min(watcherRetryMaxMs, 1000 * Math.pow(2, c.wakeFails - 1)) });
+      }
+      c.waking = false;
+      break;
   }
+  // tap-to-wake follows the last readback.
+  const wanted = wakeWanted(c.state, c.touch);
+  if (wanted && !c.waking && !c.wakeHold) {
+    c.waking = true;
+    fx.push({ kind: "wakeWatch" });
+  } else if (!wanted && c.waking) {
+    c.waking = false;
+    fx.push({ kind: "wakeStop" });
+  }
+  if (!wanted && c.wakeHold) {
+    c.wakeHold = false;
+    fx.push({ kind: "cancel", name: "wake" });
+  }
+  if (!wanted) c.wakeFails = 0;
   return { ctl: c, effects: fx };
 }
 
@@ -2032,8 +2139,15 @@ function outputLabel(o) {
   if (o.builtin) return "Built-in";
   return o.model !== "" ? o.model : o.make !== "" ? o.make : o.name;
 }
-function modeLabel(m) {
-  return `${m.width}×${m.height} · ${Math.round(m.refresh / 1000)} Hz`;
+/**
+ * a mode's rate as it behaves: with variable refresh rate on, the mode's rate
+ * is the most the panel runs at ("up to 144 Hz"); off, it's fixed ("144 Hz").
+ */
+function rateLabel(m, vrr) {
+  return `${vrr ? "up to " : ""}${Math.round(m.refresh / 1000)} Hz`;
+}
+function modeLabel(m, vrr = false) {
+  return `${m.width}×${m.height} · ${rateLabel(m, vrr)}`;
 }
 /** distinct modes, largest first, then fastest; at most `limit`, the current one always in. */
 function modeChoices(o, limit) {
@@ -2055,6 +2169,21 @@ function modeChoices(o, limit) {
   return picked;
 }
 
+/**
+ * the inline question before a display goes off. the built-in adds how to get
+ * it back: its touchscreen wakes it (DisplaysProvider's tap-to-wake).
+ */
+function offConfirm(o) {
+  return { title: `Turn off ${outputLabel(o)}?`, detail: o.builtin ? "touch the screen to turn it back on" : "", action: "Turn off" };
+}
+/** the swap tile asks first when its tap would turn the built-in off; null: it just swaps. */
+function swapConfirm(s) {
+  if (s === null) return null;
+  const plan = swapPlan(s);
+  const b = builtinOf(s);
+  return plan && !plan.builtinOn && b ? offConfirm(b) : null;
+}
+
 /** the tile shows only with more than one output connected. */
 const tileShown = (s) => s !== null && s.outputs.length >= 2;
 
@@ -2071,13 +2200,22 @@ const dispCall = (op, input) => ({ op, input });
 
 function outputSection(s, o) {
   const rows = [];
-  rows.push({ key: `${o.name}:on`, kind: "toggle", label: "On", checked: o.enabled, action: dispCall("setEnabled", { output: o.name, on: !o.enabled }) });
+  const on = { key: `${o.name}:on`, kind: "toggle", label: "On", checked: o.enabled, action: dispCall("setEnabled", { output: o.name, on: !o.enabled }) };
+  // off is destructive (the screen goes dark): ask first. on never asks.
+  rows.push(o.enabled ? Object.assign(on, { confirm: offConfirm(o) }) : on);
   if (o.enabled) {
     rows.push({
       key: `${o.name}:rotate`,
       kind: "segments",
       label: "Orientation",
-      options: rotations.map((t) => ({ key: t, label: rotationLabels[t], checked: o.transform === t, action: dispCall("setTransform", { output: o.name, transform: t }) })),
+      options: rotations.map((t) => ({
+        key: t,
+        label: rotationLabels[t],
+        checked: o.transform === t,
+        action: dispCall("setTransform", { output: o.name, transform: t }),
+        symbol: "display",
+        symbolRotation: rotationDegrees[t],
+      })),
     });
     const presets = scalePresets.some((p) => sameScale(p, o.scale)) ? scalePresets : scalePresets.concat([o.scale]).sort((a, b) => a - b);
     rows.push({
@@ -2089,8 +2227,10 @@ function outputSection(s, o) {
     const cur = o.current >= 0 ? modeKey(o.modes[o.current]) : "";
     for (const m of modeChoices(o, 5)) {
       const k = modeKey(m);
-      rows.push({ key: `${o.name}:mode:${k}`, kind: "choice", label: modeLabel(m), checked: k === cur, action: dispCall("setMode", { output: o.name, mode: k }) });
+      rows.push({ key: `${o.name}:mode:${k}`, kind: "choice", label: modeLabel(m, o.vrr), checked: k === cur, action: dispCall("setMode", { output: o.name, mode: k }) });
     }
+    if (o.vrrSupported)
+      rows.push({ key: `${o.name}:vrr`, kind: "toggle", label: "Variable refresh rate", checked: o.vrr, action: dispCall("setVrr", { output: o.name, on: !o.vrr }) });
   }
   if (!o.builtin) {
     const r = ruleFor(s.rules, o);
@@ -2104,9 +2244,9 @@ function outputSection(s, o) {
 const displays = {
   id: "displays",
   title: "Displays",
-  keywords: ["displays", "monitor", "screen", "external", "rotate", "orientation", "resolution", "scale", "built-in"],
+  keywords: ["displays", "monitor", "screen", "external", "rotate", "orientation", "resolution", "scale", "built-in", "refresh rate", "vrr"],
   supports: ["disc", "pill", "member", "card"],
-  ops: { setEnabled: dispSetEnabled, setTransform: dispSetTransform, setScale: dispSetScale, setMode: dispSetMode, swap: dispSwap, setRule: dispSetRule, sendGames: dispSendGames },
+  ops: { setEnabled: dispSetEnabled, setTransform: dispSetTransform, setScale: dispSetScale, setMode: dispSetMode, swap: dispSwap, setRule: dispSetRule, sendGames: dispSendGames, setVrr: dispSetVrr },
   adopt: adoptDisplays,
   publish: (s) => ({
     outputs: s.outputs.map((o) => ({
@@ -2121,6 +2261,7 @@ const displays = {
       transform: o.transform,
       logical: o.enabled ? { x: o.x, y: o.y, width: o.width, height: o.height } : null,
       vrr: o.vrr,
+      vrrSupported: o.vrrSupported,
     })),
     rules: s.rules.monitors,
   }),
@@ -2293,7 +2434,7 @@ function detailOf(book, id, avail, note, seen) {
         r.kind === "segments"
           ? r.options.map((o) => {
               const a = { op: String(o.action.op), input: o.action.input };
-              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a };
+              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a, symbol: o.symbol ?? "", symbolRotation: o.symbolRotation ?? 0 };
             })
           : null;
       const segErr = options ? options.map((o) => errorFor(o.action.op, o.action.input)).filter((e) => e !== "")[0] ?? "" : "";
@@ -2318,6 +2459,7 @@ function detailOf(book, id, avail, note, seen) {
         action,
         range: r.kind === "range" ? { percent: r.control.percent, min: r.control.min, max: r.control.max, op: rangeOp } : null,
         options,
+        confirm: r.kind === "toggle" && r.confirm ? { title: r.confirm.title, detail: r.confirm.detail, action: r.confirm.action } : null,
       });
     }
     sections.push({ title: sec.title, rows });
@@ -2432,6 +2574,10 @@ function displaysGameWindows(raw) {
 }
 function displaysRevertLeft(r, now) {
   return revertLeft(r, now);
+}
+/** the swap tile's question before it turns the built-in off, or null to swap at once. */
+function displaysSwapConfirm(avail) {
+  return swapConfirm(displaysState(avail));
 }
 /** the control center tile: shown with ≥2 outputs connected. */
 function displaysTileShown(avail) {

@@ -14,6 +14,12 @@
 // saving, accepted requests (Registry.qml begin), keep/revert, the prompt's
 // clock.
 //
+// tap-to-wake: while the built-in is off (only then), wake-touch.sh grabs
+// its touchscreen and reports finger downs; the first turns the panel on
+// (no confirm: on is always safe). the grab keeps that touch from landing on
+// the external through niri's touch mapping. the watcher holds the grab
+// until the finger lifts, then it's stopped.
+//
 // effects out: one read or one step at a time, the failsafe's own `on`
 // (separate from the job's runner: safety never waits on the queue),
 // single-shot timers (reads, the failsafe's backoff, a rollback's retry, the
@@ -99,6 +105,9 @@ Scope {
         }
         case "cancel": timerFor(fx.name).stop(); break
         case "watch": udev.running = true; break
+        case "wakeWatch": wakeStopping = false; waker.running = true; break
+        // let the finger lift first: a grab dropped mid-touch hands niri the rest of it.
+        case "wakeStop": if (waker.running) { wakeStopping = true; if (!wakeDown) waker.running = false } break
         case "writeRules": rulesFile.setText(fx.text); break
         // after onSaved returns: FileView isn't reentrant from its own signal.
         case "reloadRules": Qt.callLater(() => rulesFile.reload()); break
@@ -120,7 +129,7 @@ Scope {
     }
 
     function timerFor(name: string): var {
-        return name === "safety" ? safetyTimer : name === "rollback" ? rollbackTimer : name === "watcher" ? watcherTimer : readTimer
+        return name === "safety" ? safetyTimer : name === "rollback" ? rollbackTimer : name === "watcher" ? watcherTimer : name === "wake" ? wakeTimer : readTimer
     }
 
     // ---- reads: each tagged with the generation it started under.
@@ -169,6 +178,34 @@ Scope {
         }
         onExited: provider.feed({ kind: "watcherExited" })
     }
+    // ---- tap-to-wake: a grab on the built-in's touchscreen, only while it's off.
+    property bool wakeDown: false
+    property bool wakeStopping: false
+    Process {
+        id: waker
+        command: ["sh", Qt.resolvedUrl("wake-touch.sh").toString().replace(/^file:\/\//, "")]
+        stdout: SplitParser {
+            onRead: function(line) {
+                if (line.indexOf("(BTN_TOUCH), value 1") >= 0) {
+                    provider.wakeDown = true
+                    provider.feed({ kind: "touched" })
+                } else if (line.indexOf("(BTN_TOUCH), value 0") >= 0) {
+                    provider.wakeDown = false
+                    if (provider.wakeStopping) waker.running = false
+                }
+            }
+        }
+        onExited: function(code) {
+            provider.wakeDown = false
+            const stopping = provider.wakeStopping
+            provider.wakeStopping = false
+            if (!stopping) provider.feed({ kind: "wakeExited", code: code })
+        }
+    }
+    Timer { id: wakeTimer; onTriggered: provider.feed({ kind: "timer", name: "wake" }) }
+    // a finger held past this: let go anyway.
+    Timer { interval: 5000; running: provider.wakeStopping && provider.wakeDown; onTriggered: waker.running = false }
+
     // a screen going away (or coming) is the same news from the other side.
     Connections {
         target: Quickshell
