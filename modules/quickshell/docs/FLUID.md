@@ -80,11 +80,13 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 | top | full width × 8 | left 25% → bar; centre 50% → launcher droplet; right 25% → control center. pull down |
 | right | 8 × (height − 2 × corner radius) | notification center, pull left. a vertical move past slop is ignored (lisgd's workspace swipe still sees it) |
 
-- a wayland touch that starts on a surface stays with it, so an 8px strip tracks the finger across the whole screen. I THINK(?) niri and Qt's `PointHandler` both honour that outside the window; slice 2 proves it first.
+- a wayland touch that starts on a surface stays with it, so an 8px strip tracks the finger across the whole screen, also over the window the pull maps. niri and Qt's `PointHandler` both honour that, in every rotation: [edge-vm](../tests/edge-vm/test.nix) drives a real (uinput) touchscreen through niri.
+- **the first frames of a pull draw nothing.** the center maps when the axis locks and stays hidden until its first capture (at most 250ms, then the black face), as on any opening; then the column catches up with the finger on `track` instead of jumping, 1:1 on top of that. so nothing flashes black, at the cost of a late start.
+- the strip maps only where the center opens (`popupOn`): on any other output lisgd's toggle is the way in.
 - **taps on a strip are swallowed; niri can't forward them.** so the strip is exactly niri's 8px outer gap: nothing tappable is under it while windows tile. while the bar shows, the bar hosts the top handlers itself (a `DragHandler` tells a pull from a tap) and the top strip unmaps.
 - **fullscreen on that output ([NiriState](../NiriState.qml:27)) unmaps its strips.** games keep every edge pixel and direct scanout; the shell behaves as it does today there.
 - axis lock at 12px; the wrong axis cancels and the surface (if it mapped) springs to 0.
-- **lisgd keeps three fallback gestures**, retargeted to `qs ipc call edge fallback <top|topRight|right>`. the shell ignores a fallback when a strip gesture on that edge ended in the last 300ms, else it runs `to(1|0)` as a toggle. that covers games, a fast swipe whose first sample lands past 8px, and a shell that isn't running the strips. lisgd's left, bottom, right-vertical and three-finger gestures are untouched.
+- **lisgd keeps three fallback gestures**, retargeted to `qs ipc call edge fallback <top|topRight|right>`. the shell ignores a fallback when a strip gesture on that edge ended in the last 300ms, or, when that gesture was one lisgd is certain to report, the first one within 2s ([edge.ts](../primitives/edge.ts) `edgeOwes`: a stalled shell read the toggle later than 300ms and closed what the finger had opened); else it runs `to(1|0)` as a toggle. a move lisgd calls vertical never opens, however it started. that covers games, a fast swipe whose first sample lands past 8px, and a shell that isn't running the strips. lisgd's left, bottom, right-vertical and three-finger gestures are untouched.
 - `edge` logs one context event per gesture (zone, caught | fallback, snapped to). widen the strip only if the catch rate says so; every px past 8 is over windows.
 
 ## per surface
@@ -133,8 +135,8 @@ keyboard and IPC opens skip to the end of step 3 from a bead at top centre: same
 
 ## risks
 
-- **touch grab unproven.** if niri or Qt stops delivering once the finger leaves an 8px surface, the strips need the full-output window instead, which costs direct scanout and needs a mask. slice 2 starts with that probe.
-- **can't inject touch in a nested niri.** recordings drive the handlers with a virtual pointer drag; real touch needs the owner's finger on the device after merge.
+- **touch grab: proven** in a VM with a real touchscreen device (slice 2), not yet by a finger on the panel.
+- **can't inject touch in a nested niri.** recordings drive the handlers with a virtual pointer drag; touches run in [edge-vm](../tests/edge-vm/test.nix). how it feels needs the owner's finger on the device after merge.
 - **catch rate at 8px.** a fast swipe's first sample can land past the strip; it then falls back to today's release toggle. measured by the `edge` events before widening.
 - **first-frame latency.** [~25–45ms](./RESEARCH.md:111) to the first capture; the droplet hides it (black), the two side panels can't. they slide in on the black fallback face for those frames or start a frame late; pick by eye.
 - **double fire.** a strip gesture and lisgd's fallback both end on the same release; the 300ms dedupe must hold under load.

@@ -45,6 +45,8 @@ ShellRoot {
 
     function request(which: string, open: bool): void {
         const next = Logic.requestOwner(surfaces, which, open, occupancy())
+        // whoever takes the center from a finger on its strip ends that pull.
+        if (next.wanted !== "center") takePulls()
         if (next.wanted !== "none") {
             // an owner takes the screen: cancel the osd, never replay it.
             volumeOsdDebounce.stop()
@@ -252,8 +254,10 @@ ShellRoot {
     IpcHandler {
         target: "notifications"
 
+        // deduped too: a lisgd started before `edge fallback` existed still
+        // calls this until the next activation.
         function toggleCenter(): void {
-            root.toggle("center")
+            root.edgeFallback("right")
         }
 
         function open(): void {
@@ -280,6 +284,56 @@ ShellRoot {
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
             // its screen left mid-exit: unmapped() never comes; re-check.
             Component.onDestruction: if (root.surfaces.settling) settleTimer.restart()
+        }
+    }
+
+    // the right edge: a strip per output that follows the finger
+    // (EdgeStrips.qml), and lisgd's toggle on release wherever no strip
+    // caught it: over a fullscreen window, or a first sample past 8px.
+    property real edgeEndedAt: -Infinity
+    property bool edgeOwed: false
+    function takePulls(): void {
+        const list = edgeHosts.instances
+        for (let i = 0; i < list.length; i++) if (list[i]) list[i].take()
+    }
+    function edgeFollowing(): bool {
+        const list = edgeHosts.instances
+        for (let i = 0; i < list.length; i++) if (list[i] && list[i].following) return true
+        return false
+    }
+    function edgeFallback(zone: string): void {
+        if (zone !== "right") {
+            console.warn("edge: no such zone", zone)
+            return
+        }
+        const duplicate = Logic.edgeDuplicate(edgeFollowing(), edgeEndedAt, edgeOwed, Date.now())
+        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: duplicate ? "duplicate" : surfaces.wanted === "center" ? "closed" : "open" }))
+        // one per pull: the next is another finger's.
+        edgeEndedAt = -Infinity
+        if (!duplicate) toggle("center")
+    }
+    Variants {
+        id: edgeHosts
+        model: Quickshell.screens
+
+        EdgeStrips {
+            required property var modelData
+            screen: modelData
+            shown: root.popupOn(modelData) && !root.niriState.fullscreenOn(modelData)
+            center: root.centerOn(modelData)
+            onRequested: (open) => root.request("center", open)
+            onEnded: (owed) => {
+                root.edgeEndedAt = Date.now()
+                root.edgeOwed = owed
+            }
+        }
+    }
+    IpcHandler {
+        target: "edge"
+
+        // lisgd, ../niri/home.nix.
+        function fallback(zone: string): void {
+            root.edgeFallback(zone)
         }
     }
 

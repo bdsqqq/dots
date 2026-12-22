@@ -19,11 +19,12 @@
 // @prop held, settled - read-only: under a finger; at the target and still
 // @signal rested(at) - settled at `at`, or snapped there from elsewhere
 // @fn to(target, how) - spring there; `how` overrides `tuning` for this move
-// @fn grab(since), drag(position, raw), release(how, openFrom) - a finger
+// @fn grab(since, at), drag(position, raw), release(how, openFrom) - a finger
 //   takes it where it is, moves it 1:1, and lets go: it springs to fluid.ts
 //   snapTarget (returned) with the finger's velocity; `how` applies only when
 //   that is 1. `since` (ms) is when the finger landed, if it moved before the
-//   grab. `raw` is where the finger's whole move would put it, if `position`
+//   grab; `at` is where the finger already has it, if it starts behind: it
+//   catches up on Tokens fluidTrack instead of jumping, 1:1 on top of that. `raw` is where the finger's whole move would put it, if `position`
 //   leaves some out (fluid.ts swipeDrag): velocity and target come from it
 // @fn snap(value) - jump there with no velocity
 
@@ -47,23 +48,29 @@ Item {
 
     function to(target: real, how: var): void {
         // taken from the finger (an IPC close mid-drag): keep its speed.
-        if (core.held) velocity = Logic.flick(core.samples, Date.now())
+        if (core.held) velocity = Logic.flick(core.samples, Date.now()) - core.lagVelocity
         core.held = false
+        core.lag = 0
+        core.lagVelocity = 0
         core.target = target
         core.how = how ?? null
         anim.running = true
     }
 
-    function grab(since: var): void {
-        anim.running = false
+    function grab(since: var, at: var): void {
         velocity = 0
         core.samples = [{ t: since ?? Date.now(), x: position }]
+        core.finger = at ?? position
+        core.lag = core.finger - position
+        core.lagVelocity = 0
         core.held = true
+        anim.running = core.lag !== 0
     }
 
     function drag(position: real, raw: var): void {
         if (!core.held) return
-        root.position = position
+        core.finger = position
+        root.position = position - core.lag
         core.samples = Logic.trackSample(core.samples, { t: Date.now(), x: raw ?? position })
     }
 
@@ -78,6 +85,8 @@ Item {
         const there = !active && position === value
         anim.running = false
         core.held = false
+        core.lag = 0
+        core.lagVelocity = 0
         core.target = value
         position = value
         velocity = 0
@@ -90,6 +99,10 @@ Item {
         property bool held: false
         property var how: null
         property var samples: []
+        // held: where the finger has it, and how far behind it still is.
+        property real finger: 0
+        property real lag: 0
+        property real lagVelocity: 0
     }
 
     onActiveChanged: Design.Motion.active += active ? 1 : -1
@@ -99,6 +112,16 @@ Item {
         id: anim
         running: false
         onTriggered: {
+            if (core.held) {
+                const t = Design.Theme.t.fluidTrack
+                const lag = Logic.springStep({ x: core.lag, v: core.lagVelocity }, 0, t.omega, t.zeta, frameTime)
+                const there = !Logic.springRests(t) || Logic.springSettled(lag, 0, 0.002)
+                core.lag = there ? 0 : lag.x
+                core.lagVelocity = there ? 0 : lag.v
+                root.position = core.finger - core.lag
+                if (there) running = false
+                return
+            }
             const k = core.how ?? root.tuning
             const s = Logic.springStep({ x: root.position, v: root.velocity }, core.target, k.omega, k.zeta, frameTime)
             if (!Logic.springRests(k) || Logic.springSettled(s, core.target, 0.002)) {

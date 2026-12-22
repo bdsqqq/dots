@@ -5,7 +5,8 @@
 // progressive edge blur that grows from the right bezel and fades to nothing
 // toward the centre (center.ts edgeAt, shaders/edgeblur.frag).
 //
-// opens from a right-edge swipe (lisgd, ../niri/home.nix) or `qs ipc call
+// opens from a right-edge pull, following the finger (EdgeStrips.qml; lisgd's
+// swipe, ../niri/home.nix, where no strip is), or `qs ipc call
 // notifications toggleCenter`; closes on Escape, a tap outside the cards, or
 // a swipe back toward the bezel. it owns the right while open
 // (primitives/surfaces.ts "center"): popups park, the launcher and control
@@ -26,6 +27,12 @@
 // @prop topInset - px to keep clear at the top (the bar), 0 for none
 // @signal closeRequested - Escape, a tap outside, or a swipe back
 // @signal unmapped - the window left the screen (the shell's settle waits for it)
+// @fn pullTo(at, since) - the edge strip's finger has the column at `at` (0..1,
+//   the finger down since `since` ms). may come before the shell opens it:
+//   nothing is drawn until the first capture (GlassBackdrop `revealed`), then
+//   the column catches up with the finger. input and focus wait for the end
+// @fn pullEnd(open) - it let go; to close, the shell also drops isOpen
+// @prop position - read-only: the column's, 0 out past the bezel, 1 home
 // @fn forceUnmap() - unmap a closing center now (the shell's settle watchdog)
 
 import QtQuick
@@ -74,7 +81,21 @@ PanelWindow {
 
     // mapped from open until the close has played out.
     property bool mapped: false
+    // the edge strip's finger, or null.
+    property var pull: null
+    readonly property bool usable: isOpen && pull === null
+    readonly property alias position: motion.position
+    function pullTo(at: real, since: real): void {
+        pull = { at: at, since: since }
+        if (isOpen) materialize()
+    }
+    function pullEnd(open: bool): void {
+        if (pull === null) return
+        pull = null
+        if (open && motion.held) motion.to(1, Design.Theme.t.fluidRelease)
+    }
     onIsOpenChanged: {
+        if (!isOpen) pull = null
         if (isOpen) {
             // reopened mid-exit it turns around as it was, scroll and all.
             if (!mapped) {
@@ -100,6 +121,11 @@ PanelWindow {
     }
     function materialize(): void {
         if (!isOpen || !snapshot.revealed) return
+        if (pull !== null) {
+            if (!motion.held) motion.grab(pull.since, pull.at)
+            motion.drag(pull.at)
+            return
+        }
         motion.to(1)
     }
     Connections {
@@ -108,7 +134,7 @@ PanelWindow {
         // here: a reopening mid-exit turns around, capture or not.
         function onRevealedChanged(): void {
             center.materialize()
-            if (center.isOpen && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
+            if (center.usable && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
         }
     }
     // 0 out past the bezel, 1 home: open, close and the swipe all move this.
@@ -141,12 +167,12 @@ PanelWindow {
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-notification-center"
-    WlrLayershell.keyboardFocus: isOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: usable ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     // closing: input drops at once, the exit plays under it.
     // the bar's strip stays the bar's: taps there reach it.
     mask: Region {
-        item: center.isOpen ? stage : emptyMask
+        item: center.usable ? stage : emptyMask
         Region {
             width: center.width
             height: center.topInset
@@ -359,7 +385,7 @@ PanelWindow {
                 target: null
                 xAxis.enabled: true
                 yAxis.enabled: false
-                enabled: center.isOpen
+                enabled: center.usable
                 onCentroidChanged: if (active) follow()
                 onActiveChanged: {
                     if (active) {
