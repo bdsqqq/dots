@@ -12,7 +12,7 @@ import QtQuick.Layouts
 import "../design" as Design
 import "../primitives" as Primitives
 
-Rectangle {
+Item {
     id: cb
     property var ink: Design.Theme.t.glassInk
     property string label: ""
@@ -20,18 +20,24 @@ Rectangle {
     signal picked()
     Layout.fillWidth: true
     Layout.preferredHeight: 36
-    radius: 18
-    color: destructive ? (cbArea.pressed ? "#D70015" : "#FF453A") : cbArea.pressed ? cb.ink.pressed : cb.ink.well
-    border.width: destructive ? 0 : 1
-    border.color: cb.ink.line
+    Primitives.Press { id: press; pressed: cbArea.pressed; w: cb.width; h: cb.height }
     Accessible.role: Accessible.Button
     Accessible.name: label
-    Primitives.T {
-        anchors.centerIn: parent
-        ink: cb.ink
-        text: cb.label
-        size: "body"
-        color: cb.destructive ? "#FFFFFF" : cb.ink.fg
+    // only the paint swells: the input area stays the button's own bounds.
+    Rectangle {
+        anchors.fill: parent
+        radius: 18
+        color: cb.destructive ? (cbArea.pressed ? "#D70015" : "#FF453A") : cbArea.pressed ? cb.ink.pressed : cb.ink.well
+        border.width: cb.destructive ? 0 : 1
+        border.color: cb.ink.line
+        scale: press.scaling
+        Primitives.T {
+            anchors.centerIn: parent
+            ink: cb.ink
+            text: cb.label
+            size: "body"
+            color: cb.destructive ? "#FFFFFF" : cb.ink.fg
+        }
     }
     MouseArea {
         id: cbArea

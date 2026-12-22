@@ -38,6 +38,8 @@ export type Surfaces = {
 export type Occupancy = {
   readonly noticesMapped: boolean;
   readonly osdMapped: boolean;
+  /** a notification center is mapped: open, or playing its exit. */
+  readonly centerMapped?: boolean;
 };
 
 export const initialSurfaces: Surfaces = { wanted: "none", granted: "none", slot: "right", moving: false, settling: false };
@@ -50,10 +52,16 @@ export function noticeSlotFor(owner: Owner): NoticeSlot {
 
 /**
  * open (`open`) or close one owner. opening replaces the other owner; closing
- * an owner that isn't the latest request changes nothing.
+ * an owner that isn't the latest request changes nothing. a center asked for
+ * again while it plays its exit is granted at once: nobody else has mapped (a
+ * settle waits for its unmap), its capture is still its own and notices are
+ * still parked, so it turns around with the velocity it had.
  */
 export function requestOwner(s: Surfaces, which: Exclude<Owner, "none">, open: boolean, occ: Occupancy): Surfaces {
   const wanted: Owner = open ? which : s.wanted === which ? "none" : s.wanted;
+  if (wanted === "center" && s.granted === "none" && s.slot === noticeSlotFor("center") && occ.centerMapped && !occ.noticesMapped && !occ.osdMapped) {
+    return { wanted, granted: wanted, slot: s.slot, moving: false, settling: false };
+  }
   return plan(s, wanted, occ);
 }
 

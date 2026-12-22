@@ -243,3 +243,30 @@ test("final S2: a settle grants once no closing center is mapped, waits on one, 
   assert.equal(settleAction(true, settleWatchdog), "force");
   assert.ok(settleWatchdog >= 450 + 200, "longer than the center's exit plus a settle tick");
 });
+
+test("a closing center asked for again turns around while still mapped", () => {
+  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, centerMapped: true };
+  const closing = close(open(initialSurfaces, "center"), "center", exiting);
+  assert.equal(closing.granted, "none");
+  assert.ok(closing.settling);
+  const back = open(closing, "center", exiting);
+  assert.deepEqual(back, { wanted: "center", granted: "center", slot: "parked", moving: false, settling: false });
+  assert.equal(settle(back), back, "a late settle tick changes nothing");
+  // unmapped already: a fresh map waits for the settle, so its capture is clean.
+  assert.equal(open(closing, "center").granted, "none");
+});
+
+test("a closing center still holds every other owner off the screen", () => {
+  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, centerMapped: true };
+  for (const other of ["launcher", "controls"] as const) {
+    const waiting = open(open(initialSurfaces, "center"), other, exiting);
+    assert.equal(waiting.granted, "none", `${other} waits for the exit`);
+    assert.ok(waiting.settling);
+    assert.equal(settle(waiting).granted, other);
+    const back = open(waiting, "center", exiting);
+    assert.equal(back.granted, "center", "latest open wins, and the other never mapped");
+    assert.equal(open(back, other, exiting).granted, "none");
+    // the other is up: the center waits for it to leave.
+    assert.equal(open(settle(waiting), "center").granted, "none");
+  }
+});
