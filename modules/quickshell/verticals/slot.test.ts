@@ -116,3 +116,30 @@ test("wi-fi keeps its header switch in the detail card", () => {
   const d = detailOf(emptyBook, "wifi", { status: "ready", state: s, generation: 1 }, null, "");
   assert.deepEqual(d.toggle, { on: false, busy: false, action: { op: "setEnabled", input: true } });
 });
+
+test("no definition uses syntax Qt 6.12's QML engine rejects: one would take the whole shell down", () => {
+  for (const file of ["Logic.js", "../launcher/LauncherLogic.js", "../controlcenter/GridLogic.js"]) {
+    const js = readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    for (const m of [".flat(", ".flatMap(", ".findLast(", ".at("]) assert.ok(!js.includes(m), `${file} uses ${m}`);
+    assert.doesNotMatch(js, /catch\s*\{/, `${file}: a bare catch`);
+    assert.deepEqual(objectSpreads(js), [], `${file}: object spread, use Object.assign`);
+  }
+  assert.deepEqual(objectSpreads("f({ a: 1, ...b }); g([...a, ...b]); h(...c); ({ ...d })").length, 2);
+});
+
+/** every `...` whose innermost open bracket is a brace. strings are blanked first. */
+function objectSpreads(source: string): string[] {
+  const js = source.replace(/"(?:[^"\\\n]|\\.)*"/g, '""');
+  const open: string[] = [];
+  const found: string[] = [];
+  for (let i = 0; i < js.length; i++) {
+    const c = js[i]!;
+    if (c === "{" || c === "[" || c === "(") open.push(c);
+    else if (c === "}" || c === "]" || c === ")") open.pop();
+    else if (c === "." && js.startsWith("...", i)) {
+      if (open[open.length - 1] === "{") found.push(js.slice(i, i + 40));
+      i += 2;
+    }
+  }
+  return found;
+}

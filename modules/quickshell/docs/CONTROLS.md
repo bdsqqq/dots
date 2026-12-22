@@ -44,12 +44,12 @@ bind each definition to its provider once. infer `A` from its parsers; `WifiCont
 
 ## place it
 
-edit tracked `modules/quickshell/controlcenter/layout.json` through the [live directory link](../default.nix:16). the example is the handheld default:
+edit tracked `modules/quickshell/controlcenter/layout.json` through the [live directory link](../default.nix:16). the first five slots of the handheld default:
 
 ```json
 {
   "slots": [
-    { "key": "links", "size": "2x2", "group": "connectivity", "ids": ["network", "bluetooth", "wifi", "tailscale", "syncthing"] },
+    { "key": "links", "size": "2x2", "group": "connectivity", "ids": ["wifi", "bluetooth", "network", "tailscale", "syncthing"] },
     { "key": "output", "size": "2x1", "id": "sound" },
     { "key": "power", "size": "2x1", "id": "battery" },
     { "key": "screen", "size": "4x1", "id": "display" },
@@ -60,7 +60,7 @@ edit tracked `modules/quickshell/controlcenter/layout.json` through the [live di
 
 to get a Wi-Fi title that unfolds, add `{ "key": "nearby", "size": "4x1", "id": "wifi" }`. change just `size` to `1x1` for the disc. both can coexist with the group.
 
-- ordered, nonempty `slots`. unique nonempty string `key` identifies a **placement**, not a provider. one `id` for `1x1`, `2x1`, `4x1`; only `2x2` takes a `group` label and 2–7 distinct `ids`. repeating a vertical across slots is intentional. all verticals below support all four families, detail and settings. reject unknown fields, unsupported pairs and mixed shapes.
+- ordered, nonempty `slots`. unique nonempty string `key` identifies a **placement**, not a provider. one `id` for `1x1`, `2x1`, `4x1`; only `2x2` takes a `group` label and 2–7 distinct `ids`. repeating a vertical across slots is intentional. all verticals below support all four families, detail and settings. reject unknown fields, unsupported pairs and mixed shapes. a known vertical that isn't built yet is valid and isn't drawn ([ten more](./CONTROLS-2.md#layout)).
 - one [FileView](https://quickshell.org/docs/v0.3.2/types/Quickshell.Io/FileView/) at `Quickshell.shellPath("controlcenter/layout.json")`: `watchChanges`, debounce `fileChanged` → `reload()`. validate the latest complete read in TS, then swap atomically after active gestures finish. test rename saves. log path, offending value and rule (`slots[2].id: unknown "wfi"`); keep last good, or start with a safe Wi-Fi disc. never write back. no rebuild for JSON edits.
 - generalize [grid.ts](../controlcenter/grid.ts) from named rectangles to `key → rect`. first free contiguous footprint in row-major order, starting at the previous origin's next cell; no backfill ahead of earlier slots. 4 × 88, gap 12, padding 16 (420); below 420 use two flexible columns, cap spans at two. center discs at ≤88. below 220 use single-column rows. wrap controls before shrinking hits.
 - **expansion never reflows the grid** ([14](./refs/14-expand-rest.jpg) → [15](./refs/15-expand-morph.jpg) → [16](./refs/16-expand-open.jpg)). the source slot keeps its rect and stays reserved (its face hides; the hole stays). the expansion lifts to a level-3 sibling above the grid and grows from the source rect to its preferred size, morphing outline + radii on the F1 spring while content crossfades (ref 15: a round lens mid-flight; 16: the card settled over neighbours). open like a menu: keep the source's outer edge and grow toward the panel's center horizontally, keep its top and open down (16: the tile keeps its top-right corner, the card opens left and down), then clamp inside the panel; neighbours stay put underneath, dimmed and blurred by the lens. collapse reverses into the same slot. on reload keep an expansion only for an unchanged key and target.
@@ -76,7 +76,7 @@ to get a Wi-Fi title that unfolds, add `{ "key": "nearby", "size": "4x1", "id": 
 | 4×1 without range | [header](../controls/CardHeader.qml), summary, optional separate switch | title [unfolds](../controls/Accordion.qml) a preview of the first section in place; repeat collapses. chevron opens detail |
 | 4×1 with range | 44-high header, %, optional switch; 44-high [track](../controls/Slider.qml) like [12](./refs/12-macos-control-center.jpg) | title opens detail; track adjusts on release; switch only toggles |
 
-**connectivity.** match [9](./refs/9-ios-control-center.jpg): at 188 square use radius 36, inset 16, three 68px discs separated by 20. the first three IDs fill top left (network status), top right (Bluetooth) and bottom left (Wi-Fi).
+**connectivity.** match [9](./refs/9-ios-control-center.jpg): at 188 square use radius 36, inset 16, three 68px discs separated by 20. the first three IDs fill top left, top right and bottom left. (today's tile still draws Wi-Fi and Bluetooth over a status strip.)
 
 bottom right is one 68px “more” target. preview remaining IDs in order as up to four 30px mini-discs in a 2×2 lattice. here: Tailscale (VPN mark) and Syncthing ([sync arrows](../symbols/names.ts:10)) above a chevron. no filler or tiny buttons. with no extras keep disclosure alone. never hard-code the group name.
 
@@ -132,7 +132,7 @@ one active host. grid [on-demand](https://quickshell.org/docs/v0.3.2/types/Quick
 
 **shipped on lgo-z2e.** the `displays` vertical ([displays.ts](../verticals/displays.ts), [provider](../verticals/DisplaysProvider.qml)) drives niri's outputs through `niri msg output <name> …`, a temporary change niri keeps until its config changes that output's block. what should survive a replug lives in tracked [controlcenter/displays.json](../controlcenter/displays.json), next to `layout.json` and written by the shell itself: one entry per monitor keyed by `make` + `model`, never a serial (`connect`: extend / replace / mirror, with an old `builtinOff: true` read as replace; `remember`, and with `remember` the last kept `transform`, `scale`, `mode`), and `primary`, a make+model hash (absent: the built-in). edits by hand reload live; garbage entries are dropped.
 
-- **placement.** the card isn't a `layout.json` slot: the grid still draws [fixed tiles](../controlcenter/grid.ts) until the slot cutover. it shows only with ≥2 outputs connected, as the grid's own last row, so appearing never moves a tile above it; the panel grows down. it paints its own glass (the grid painter batches five).
+- **placement.** the card isn't a `layout.json` slot. it shows only with ≥2 outputs connected, as the grid's own last row, so appearing never moves a tile above it; the panel grows down. it paints its own glass (the grid painter batches five).
 - **tap** the swap disc: panel on ↔ external only, on before off. **tap** the title or **hold**: the detail card, one section per output. `qs ipc call controls detail displays` and **Mod+Shift+C** open it from a keyboard; **Mod+C** toggles the control center.
 - **off asks first.** the detail card's "On" switch turning a display off, the swap disc when it would turn the panel off, and the launcher's "turn off built-in display" / "swap displays" (`kind: "confirm"`) ask before acting. turning on never asks; a rule's auto-off on connect doesn't either. the keep prompt still follows: the question guards intent, the prompt guards a black external.
 - **tap-to-wake.** while the panel is off (only then), [wake-touch.sh](../verticals/wake-touch.sh) grabs its touchscreen (the largest one, as `lisgd-niri` picks) with `evtest --grab`; the first touch turns the panel on, no question. the grab keeps that touch, and anything before it, from reaching niri, which otherwise maps the dark panel's touches onto the first output (the external). it holds the grab until that finger lifts. lisgd's edge swipes don't fire while the panel is off.

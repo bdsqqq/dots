@@ -104,8 +104,9 @@ Primitives.Frame {
     Component {
         id: glyph
         Item {
-            implicitWidth: root.view.toggle !== null ? 52 : 24
-            implicitHeight: 52
+            // a pill's words need the room more than its disc does.
+            implicitWidth: root.view.toggle === null ? 24 : root.family === "pill" ? 44 : 52
+            implicitHeight: root.family === "pill" ? 44 : 52
             Controls.RoundToggle {
                 visible: root.view.toggle !== null
                 anchors.fill: parent
@@ -223,9 +224,9 @@ Primitives.Frame {
             }
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: root.view.toggle !== null ? 14 : Design.Theme.t.space4
-                spacing: Design.Theme.t.space2
-                Loader { sourceComponent: glyph }
+                anchors.leftMargin: root.view.toggle !== null ? Design.Theme.t.space3 : Design.Theme.t.space4
+                spacing: 0
+                Loader { sourceComponent: glyph; Layout.rightMargin: Design.Theme.t.space2 }
                 Loader { sourceComponent: words; Layout.fillWidth: true }
                 Loader {
                     readonly property int index: 0
