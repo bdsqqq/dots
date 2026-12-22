@@ -182,7 +182,7 @@ export function createReadTool(
     description:
       `${readDescription}\n\n` +
       "if path is a directory, its entries are listed. when a native continuation notice gives an offset, use it as read_range's start. " +
-      "paths accept absolute or workspace-relative spelling, ~ for the home directory, and @ as an absolute-path prefix. " +
+      "paths accept absolute or workspace-relative spelling and ~ for the home directory. " +
       "secret files and paths rejected by tool policy cannot be read.",
     parameters: readParameters,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
