@@ -142,10 +142,11 @@ close()
 # own usually beats the close.
 def close_then_report() -> list[tuple[str, str]]:
     seen = len(lines())
+    played = touched()
     machine.succeed(
-        f"(sleep .3; echo '0:{EDGE},0.5@50 0:0.7,0.5@300 0:up@10' > /run/touch) & "
-        "grep -m1 -q strip < <(journalctl -f -n0 -q -o cat _SYSTEMD_USER_UNIT=quickshell.service); "
-        "as-user bash -c 'qs ipc call notifications toggleCenter & sleep .05; qs ipc call edge fallback right; wait'; sleep 2"
+        f"(sleep .5; echo '0:{EDGE},0.5@50 0:0.7,0.5@300 0:up@10' > /run/touch) & "
+        f"as-user bash -c 'until [ $(wc -l < /run/touch.done) -gt {played} ]; do sleep .005; done; "
+        "qs ipc call notifications toggleCenter & sleep .03; qs ipc call edge fallback right; wait'; sleep 2"
     )
     return [(e["by"], e["to"]) for e in lines()[seen:]]
 
