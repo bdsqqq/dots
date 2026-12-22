@@ -28,6 +28,11 @@ Text {
 
     readonly property bool emphasized: size === "headline" || size === "title"
 
+    // names and messages here come from other apps, networks and devices. qt's
+    // default guesses: text that looks like markup is rendered as it, and an
+    // <img> in a notification loads its url.
+    textFormat: Text.PlainText
+
     font.family: numeric ? Design.Theme.t.fontNumeric : Design.Theme.t.fontSans
     font.features: tabular && !numeric ? ({ "tnum": 1 }) : ({})
     font.weight: emphasized ? Design.Theme.t.weightEmphasis : Design.Theme.t.weightRegular
