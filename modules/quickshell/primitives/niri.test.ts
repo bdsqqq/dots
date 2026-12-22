@@ -224,7 +224,7 @@ test("nothing is known to be fullscreen or not until workspaces and windows both
   assert.equal(niriReplayed(empty), true, "a session with no windows");
 });
 
-test("a fullscreen window counts wherever the focus is, as long as it is in view", () => {
+test("a dialog over a tile that fills the output keeps the strip off but no veil on: niri tells maximized and fullscreen apart by nothing", () => {
   const tiled = (id: number, column: number, size: [number, number], pos: [number, number] | null) =>
     ({ id, workspace_id: 1, layout: { tile_size: size, pos_in_scrolling_layout: [column, 1] as [number, number], tile_pos_in_workspace_view: pos } });
   const dialog = { id: 9, workspace_id: 1, layout: { tile_size: [400, 300] as [number, number], pos_in_scrolling_layout: null, tile_pos_in_workspace_view: [440, 250] as [number, number] } };
@@ -239,8 +239,10 @@ test("a fullscreen window counts wherever the focus is, as long as it is in view
     return { covered: coversOutput(tiles, 1280, 800), clear: clearOutput(tiles, 1280, 800) };
   };
   assert.deepEqual(look([dialog]), { covered: false, clear: true }, "the fullscreen window of another workspace is out of view");
-  assert.deepEqual(look([tiled(1, 1, [1280, 800], [0, 0]), dialog]), { covered: true, clear: false }, "under a focused dialog");
+  assert.deepEqual(look([tiled(1, 1, [1280, 800], [0, 0]), dialog]), { covered: false, clear: false }, "under a focused dialog");
   assert.deepEqual(look([tiled(1, 1, [1280, 800], null), tiled(2, 2, [900, 784], [8, 8])], 2), { covered: false, clear: true }, "scrolled away");
+  assert.deepEqual(look([tiled(1, 1, [1280, 800], [0, 0]), dialog], 1), { covered: true, clear: false }, "focused");
+  assert.deepEqual(look([tiled(1, 1, [1280, 800], null), tiled(2, 2, [900, 784], [8, 8])], 1), { covered: true, clear: false }, "active, and scrolled away by hand");
   assert.deepEqual(look([tiled(1, 1, [1280, 800], [-1200, 0]), tiled(2, 2, [900, 784], [88, 8])], 2), { covered: false, clear: false }, "partly in view");
   // can't tell: the strip stays off, and only the active window veils the bar.
   assert.deepEqual(look([tiled(1, 1, [1280, 800], null), dialog]), { covered: false, clear: false }, "a niri that places no tiled window");

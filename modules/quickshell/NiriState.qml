@@ -6,14 +6,14 @@ import Quickshell.Io
 
 // niri's workspaces and windows from its event stream, enough to tell which
 // outputs a fullscreen window covers (primitives/niri.ts tilesInView). niri's
-// IPC has no fullscreen flag: a window in view on an output's active
-// workspace counts when its tile covers that output's current logical size.
+// IPC has no fullscreen flag: a window counts when its tile covers the
+// output's current logical size, so one maximized to the edges does too.
 //
-// fullscreenOn(screen) - binds per output; reevaluates on niri events and on
+// fullscreenOn(screen) - the active window covers it. binds per output; reevaluates on niri events and on
 //   the screen's size. keeps its last answer while the event stream is down
 //   (it reconnects with backoff)
-// clearOn(screen) - surely no fullscreen window there: false too when not
-//   `ready`, or when niri's answer is ambiguous
+// clearOn(screen) - surely no fullscreen window there, active or not: false too
+//   when not `ready`, or when niri's answer is ambiguous
 // @prop ready - read-only: connected and the replay is in. before, a false
 //   from fullscreenOn only means nothing is known
 

@@ -280,6 +280,7 @@ ShellRoot {
             barVeiled: root.niriState.fullscreenOn(modelData)
             onCloseRequested: root.request("center", false)
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
+            onEnded: root.edgeEndedAt = Date.now()
             // its screen left mid-exit: unmapped() never comes; re-check.
             Component.onDestruction: if (root.surfaces.settling) settleTimer.restart()
         }
@@ -288,15 +289,18 @@ ShellRoot {
     // the right edge: a strip per output that follows the finger
     // (EdgeStrips.qml), and lisgd's open on release wherever no strip caught
     // it: over a fullscreen window, or a first sample past 8px. both only open.
+    // an open center covers its strip and tells of the same fingers.
     property real edgeEndedAt: -Infinity
     function takePulls(): void {
         const list = edgeHosts.instances
         for (let i = 0; i < list.length; i++) if (list[i]) list[i].take()
     }
     function edgeFollowing(): bool {
-        const list = edgeHosts.instances
-        for (let i = 0; i < list.length; i++) if (list[i] && list[i].following) return true
-        return false
+        const down = list => {
+            for (let i = 0; i < list.length; i++) if (list[i] && list[i].following) return true
+            return false
+        }
+        return down(edgeHosts.instances) || down(centerHosts.instances)
     }
     function edgeFallback(zone: string): void {
         if (zone !== "right") {

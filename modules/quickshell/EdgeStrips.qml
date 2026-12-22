@@ -67,6 +67,13 @@ PanelWindow {
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
     Component.onDestruction: reset()
+    // the center may be another output's now: a throw this one's still waits
+    // to draw must not come out on a later opening.
+    onShownChanged: {
+        if (shown) return
+        reset()
+        if (center) center.pullEnd(pull, false)
+    }
 
     // unmapped or its output gone (the panel turned off) under a finger: no
     // release will come.
@@ -118,7 +125,7 @@ PanelWindow {
     // one handler per finger, and only a lone finger pulls. remade on each
     // mapping: one whose window goes away under the finger stays active for
     // good. TODO: primitives/Fingers.qml is this with fewer signals: add
-    // `y`, `moved` and `released` there and use it here.
+    // `released` there and use it here.
     Item {
         id: fingers
         anchors.fill: parent

@@ -18,6 +18,8 @@ export const edgeWidth = 8;
 export const edgeSlop = 12;
 /** ms after a pulling finger lifts during which lisgd's open is that same finger's. */
 export const edgeDedupe = 300;
+/** px of the panel's mode, not logical: a swipe that lands this close to an edge is an edge swipe to lisgd (its config.def.h edgesizeright). */
+export const lisgdEdge = 50;
 /** lisgd's degree leniency (its -r default): a swipe this close to vertical switches workspace. */
 export const lisgdLeniency = 15;
 
@@ -58,6 +60,12 @@ export function edgeDown(p: EdgePull, x: number, y: number, t: number): EdgePull
   const swipe = swipeDown(p.swipe, x, t);
   if (swipe.fingers > 1) return { swipe, y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown: p.thrown };
   return { swipe, y, dx: 0, dy: 0, at: 0, samples: [], thrown: null };
+}
+
+/** edgeDown for a surface that covers the strip (../NotificationCenter.qml, open), to tell the swipes lisgd reports from the rightmost `reach` px from the rest. */
+export function edgeDownWithin(p: EdgePull, x: number, y: number, t: number, reach: number): EdgePull {
+  const next = edgeDown(p, x, y, t);
+  return x < -reach ? edgeCancel(next) : next;
 }
 
 /** the surface's position with the finger `x` px from the bezel, on a surface found at `from`. */
@@ -106,8 +114,8 @@ export function edgeOpens(p: EdgePull, t: number): boolean {
 }
 
 /**
- * what lisgd's open does. `ignored`: it is the finger a strip already followed,
- * still down (`following`) or lifted at `endedAt` (ms). also after a pull that
+ * what lisgd's open does. `ignored`: it is the finger a strip, or the open
+ * center over it, already followed, still down (`following`) or lifted at `endedAt` (ms). also after a pull that
  * opened: the report may come after the user closed the center again, or gave
  * the screen to the launcher. `already`: the center is open or asked for, and
  * asking again would restart the shell's settling.

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
 import type { EdgePull } from "./edge.ts";
-import { edgeAxis, edgeCancel, edgeDown, edgeFallback, edgeMove, edgeOpens, edgeUp, edgeVelocity, edgeVertical, noPull } from "./edge.ts";
+import { edgeAxis, edgeCancel, edgeDown, edgeDownWithin, edgeFallback, edgeMove, edgeOpens, edgeUp, edgeVelocity, edgeVertical, noPull } from "./edge.ts";
 
 const travel = 352;
 type Step = readonly [x: number, y: number, t: number];
@@ -101,6 +101,14 @@ test("lisgd's open is ignored while the finger that pulled is down and 300ms pas
 test("an open for a center already wanted asks for nothing, so it can't restart the settling", () => {
   assert.equal(edgeFallback(false, -Infinity, true, 5000), "already");
   assert.equal(edgeFallback(false, 1000, true, 1300), "already");
+});
+
+test("an open center follows only what lands where lisgd sees an edge", () => {
+  const swipe = (x: number) => edgeMove(edgeDownWithin(noPull, x, 400, 0, 33), x - 60, 400, 80, 1, travel).swipe;
+  assert.equal(swipe(-4).phase, "dragging");
+  assert.equal(swipe(-33).phase, "dragging");
+  assert.equal(swipe(-34).phase, "cancelled");
+  assert.equal(swipe(-34).fingers, 1, "its lift still counts");
 });
 
 test("a pull keeps the velocity it was let go at", () => {

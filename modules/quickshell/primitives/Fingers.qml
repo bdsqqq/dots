@@ -11,7 +11,8 @@
 //
 // @prop showing - the surface is mapped
 // @signal reset() - none is down: the surface just came or went
-// @signal landed(x) - a finger came down, at this scene x
+// @signal landed(x, y) - a finger came down, at this scene point
+// @signal moved(x, y) - one that is down moved there
 // @signal lifted() - one went up, or its touch was cancelled
 
 import QtQuick
@@ -21,7 +22,8 @@ Item {
 
     property bool showing: false
     signal reset()
-    signal landed(real x)
+    signal landed(real x, real y)
+    signal moved(real x, real y)
     signal lifted()
 
     Instantiator {
@@ -30,7 +32,8 @@ Item {
         onActiveChanged: root.reset()
         delegate: PointHandler {
             parent: root
-            onActiveChanged: if (active) root.landed(point.scenePosition.x); else root.lifted()
+            onActiveChanged: if (active) root.landed(point.scenePosition.x, point.scenePosition.y); else root.lifted()
+            onPointChanged: if (active) root.moved(point.scenePosition.x, point.scenePosition.y)
         }
     }
 }

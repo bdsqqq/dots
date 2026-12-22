@@ -53,24 +53,53 @@ def touch(path: str) -> list[tuple[str, str]]:
     return [(e["by"], e["to"]) for e in lines()[seen:]]
 
 
-def lateness(seen: int) -> float:
-    """seconds from the first strip line past `seen` to the last fallback after it."""
-    new = lines()[seen:]
-    return max([e["t"] for e in new if e["by"] == "fallback"], default=0) - next(e["t"] for e in new if e["by"] == "strip")
+def reports(what: str, new: list[dict], lift: tuple[str, str]) -> list[float]:
+    """how long after the lift each of lisgd's reports came, in seconds. the
+    lift itself must read `lift`, and every report inside the shell's 300ms
+    (edge.ts edgeDedupe) must be ignored, however late another one is."""
+    lifts = [e for e in new if e["by"] != "fallback"]
+    assert [(e["by"], e["to"]) for e in lifts] == [lift], f"{what}: got {new}, want one {lift}"
+    late = []
+    for e in new:
+        if e["by"] != "fallback":
+            continue
+        late.append(e["t"] - lifts[0]["t"])
+        assert late[-1] >= 0.29 or e["to"] == "ignored", f"{what}: {e['to']} {late[-1] * 1000:.0f}ms after the lift: {new}"
+    return late
 
 
-def in_time(what: str, play, tries: int = 5):
-    """play() until lisgd's report comes inside the shell's 300ms (edge.ts
-    edgeDedupe): a stalled machine may be later, and then the shell opens."""
+def in_time(what: str, play, lift: tuple[str, str], tries: int = 5):
+    """play() until every report comes inside those 300ms: a stalled machine
+    may be later, and then the shell opens."""
     for _ in range(tries):
         seen = len(lines())
         got = play()
-        late = lateness(seen)
-        machine.log(f"=== {what}: the report came {late * 1000:.0f}ms after the lift")
-        if late < 0.29:
+        late = reports(what, lines()[seen:], lift)
+        machine.log(f"=== {what}: reports came {[round(s * 1000) for s in late]}ms after the lift")
+        if all(s < 0.29 for s in late):
             return got
         close()
     raise AssertionError(f"{what}: no report came in time")
+
+
+def check_reports() -> None:
+    """a late report must not excuse a wrong strip or an early open."""
+    def log(strip: str, *fallbacks: tuple[float, str]) -> list[dict]:
+        return [{"by": "strip", "to": strip, "t": 10.0}] + [{"by": "fallback", "to": to, "t": 10 + at} for at, to in fallbacks]
+
+    closed = ("strip", "closed")
+    assert max(reports("late", log("closed", (0.05, "ignored"), (0.36, "open")), closed)) > 0.29
+    for planted in (
+        log("closed", (0.05, "open"), (0.36, "ignored")),
+        log("closed", (0.05, "open"), (0.36, "open")),
+        log("closed", (0.05, "already"), (0.36, "open")),
+        log("open", (0.36, "open")),
+    ):
+        try:
+            reports("planted", planted, closed)
+        except AssertionError:
+            continue
+        raise RuntimeError(f"missed {planted}")
 
 
 def expect(what: str, got, want) -> None:
@@ -96,6 +125,7 @@ def open_window(name: str = "window") -> None:
     time.sleep(3)
 
 
+check_reports()
 start_all()
 machine.wait_for_unit("multi-user.target")
 machine.wait_until_succeeds("as-user niri msg layers | grep -q quickshell-edge", timeout=90)
@@ -105,12 +135,13 @@ start_lisgd("normal")
 
 STRIP_OPEN = [("strip", "open"), ("fallback", "ignored")]
 STRIP_CLOSED = [("strip", "closed"), ("fallback", "ignored")]
+ON_CENTER = [("center", "already"), ("fallback", "ignored")]
 
 expect("a pull across the screen", touch(f"0:{EDGE},0.5@50 0:0.8,0.5@400 0:0.7,0.52@200 0:up@50"), STRIP_OPEN)
 assert is_open()
 close()
-expect("short of half", in_time("short of half", lambda: touch(f"0:{EDGE},0.5@50 0:0.92,0.5@300 0:up@250")), STRIP_CLOSED)
-expect("reversed", in_time("reversed", lambda: touch(f"0:{EDGE},0.5@50 0:0.72,0.5@300 0:0.95,0.5@250 0:up@10")), STRIP_CLOSED)
+expect("short of half", in_time("short of half", lambda: touch(f"0:{EDGE},0.5@50 0:0.92,0.5@300 0:up@250"), ("strip", "closed")), STRIP_CLOSED)
+expect("reversed", in_time("reversed", lambda: touch(f"0:{EDGE},0.5@50 0:0.72,0.5@300 0:0.95,0.5@250 0:up@10"), ("strip", "closed")), STRIP_CLOSED)
 assert not is_open()
 expect("a flick", touch(f"0:{EDGE},0.5@50 0:0.88,0.5@70 0:up@5"), STRIP_OPEN)
 close()
@@ -119,10 +150,10 @@ expect("a pull lisgd calls too short, then a swipe beside the strip 630ms later"
     f"0:{EDGE},0.5@50 0:0.98,0.5@80 0:up@120 0:0.985,0.5@380 0:0.7,0.5@240 0:up@10"
 ), [("strip", "closed"), ("fallback", "open")])
 assert is_open()
-# the center's window covers the strip by now: only lisgd sees this one.
-expect("a swipe left on the open center", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "already")])
+# the center's window covers the strip by now, and sees this one itself.
+expect("a swipe left on the open center", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), ON_CENTER)
 assert is_open()
-expect("the manual toggle right after a gesture", touch("0:0.985,0.5@50 0:0.8,0.5@200 0:up@10"), [("fallback", "already")])
+expect("the manual toggle right after a gesture", touch("0:0.985,0.5@50 0:0.8,0.5@200 0:up@10"), ON_CENTER)
 ipc("notifications", "toggleCenter")
 time.sleep(1.2)
 assert not is_open()
@@ -151,8 +182,18 @@ def close_then_report() -> list[tuple[str, str]]:
     return [(e["by"], e["to"]) for e in lines()[seen:]]
 
 
-expect("closed right after a pull", in_time("closed right after a pull", close_then_report), STRIP_OPEN + [("fallback", "ignored")])
+expect("closed right after a pull", in_time("closed right after a pull", close_then_report, ("strip", "open")), STRIP_OPEN + [("fallback", "ignored")])
 assert not is_open(), "a late report doesn't reopen it"
+
+
+def on_the_open_center() -> list[tuple[str, str]]:
+    ipc("notifications", "open")
+    time.sleep(1.5)
+    return close_then_report()
+
+
+expect("closed right after a swipe on the open center", in_time("on the open center", on_the_open_center, ("center", "already")), ON_CENTER + [("fallback", "ignored")])
+assert not is_open(), "nor does that of a swipe the open center took"
 expect("landed beside the strip", touch("0:0.985,0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
 assert is_open()
 close()
@@ -179,8 +220,20 @@ expect("three fingers", touch(f"{down} {move} 0:up@10 1:up@5 2:up@5"), [])
 expect("column", column(), 1)
 assert not is_open()
 
+# niri's IPC says the same of a window maximized to the edges and a fullscreen
+# one (primitives/niri.ts). when this fails, it can tell them apart: use it.
+def layout() -> dict:
+    return json.loads(user("niri msg --json focused-window"))["layout"]
+
+
+user("niri msg action maximize-window-to-edges")
+time.sleep(1.5)
+maximized = layout()
+user("niri msg action maximize-window-to-edges")
+time.sleep(1.5)
 user("niri msg action fullscreen-window")
 time.sleep(1.5)
+expect("a fullscreen window reads as a maximized one", layout(), maximized)
 assert "quickshell-edge" not in layers(), "no strip over a fullscreen window"
 expect("over fullscreen", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
 close()

@@ -357,9 +357,12 @@ export function reconnectDelay(prev: number): number {
 
 /**
  * per-output fullscreen from niri's event stream. niri's IPC has no
- * fullscreen flag, so a window counts when it is on the active workspace of an
- * output and its tile covers that output's current logical size (fullscreen
- * tiles drop gaps and borders). not only the active window: a floating dialog
+ * fullscreen flag, and a window maximized to the edges reads the same as a
+ * fullscreen one (tile and window size, place, offset: 1c42182 tile.rs
+ * tile_size, scrolling.rs tiles_origin). so there are two answers for a tile
+ * that covers its output's logical size: coversOutput, for looks, counts only
+ * the active window, so a dialog over a maximized one is a normal desktop;
+ * clearOutput, for the edge strip, counts any in view, as a floating dialog
  * takes the focus and leaves the game under it fullscreen.
  */
 export type NiriWorkspace = { id: number; output?: string | null; is_active?: boolean; is_focused?: boolean; active_window_id?: number | null };
@@ -421,7 +424,7 @@ export function applyNiriEvent(m: NiriModel, ev: Record<string, any>): boolean {
 /** a tile on an output's active workspace: its size and place, null where niri didn't say; `active` for that workspace's active window. */
 export type NiriTile = { readonly size: readonly [number, number] | null; readonly pos: readonly [number, number] | null; readonly active: boolean };
 
-/** output name -> the tiles in view on its active workspace; no entry for an output whose active workspace isn't known. */
+/** output name -> the tiles in view on its active workspace, and its active window's wherever it is scrolled; no entry for an output whose active workspace isn't known. */
 export function tilesInView(m: NiriModel): Record<string, NiriTile[]> {
   const out: Record<string, NiriTile[]> = {};
   for (const k of Object.keys(m.workspaces)) {
@@ -440,8 +443,9 @@ export function tilesInView(m: NiriModel): Record<string, NiriTile[]> {
     const tiles: NiriTile[] = [];
     for (const l of layouts) {
       const pos = l.layout.tile_pos_in_workspace_view || null;
-      if (placed && pos === null && l.layout.pos_in_scrolling_layout) continue;
-      tiles.push({ size: l.layout.tile_size || null, pos, active: l.id === ws.active_window_id });
+      const active = l.id === ws.active_window_id;
+      if (placed && pos === null && l.layout.pos_in_scrolling_layout && !active) continue;
+      tiles.push({ size: l.layout.tile_size || null, pos, active });
     }
     out[ws.output] = tiles;
   }
@@ -462,19 +466,15 @@ function fills(size: readonly [number, number], width: number, height: number): 
   return size[0] >= width - 2 && size[1] >= height - 2;
 }
 
-/** does one of the tiles cover an output of this logical size? without a place only the active window's can. */
+/** does the active window's tile cover an output of this logical size? */
 export function coversOutput(tiles: readonly NiriTile[] | undefined, width: number, height: number): boolean {
   if (!tiles || !(width > 0) || !(height > 0)) return false;
-  return tiles.some((t) => {
-    if (t.size === null || !fills(t.size, width, height)) return false;
-    if (t.pos === null) return t.active;
-    return t.pos[0] <= 2 && t.pos[1] <= 2 && t.pos[0] + t.size[0] >= width - 2 && t.pos[1] + t.size[1] >= height - 2;
-  });
+  return tiles.some((t) => t.active && t.size !== null && fills(t.size, width, height));
 }
 
 /**
  * is the output surely free of a fullscreen window? not the inverse of
- * coversOutput: false too while that can't be told (no workspace or size
+ * coversOutput: false too under a dialog, over a maximized window, while that can't be told (no workspace or size
  * known, a tile without a size, a fullscreen-sized one without a place) and
  * while a fullscreen-sized tile is partly in view.
  */

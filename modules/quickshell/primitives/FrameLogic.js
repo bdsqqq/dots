@@ -1498,9 +1498,12 @@ function reconnectDelay(prev) {
 
 /**
  * per-output fullscreen from niri's event stream. niri's IPC has no
- * fullscreen flag, so a window counts when it is on the active workspace of an
- * output and its tile covers that output's current logical size (fullscreen
- * tiles drop gaps and borders). not only the active window: a floating dialog
+ * fullscreen flag, and a window maximized to the edges reads the same as a
+ * fullscreen one (tile and window size, place, offset: 1c42182 tile.rs
+ * tile_size, scrolling.rs tiles_origin). so there are two answers for a tile
+ * that covers its output's logical size: coversOutput, for looks, counts only
+ * the active window, so a dialog over a maximized one is a normal desktop;
+ * clearOutput, for the edge strip, counts any in view, as a floating dialog
  * takes the focus and leaves the game under it fullscreen.
  */
 
@@ -1559,7 +1562,7 @@ function applyNiriEvent(m, ev) {
 
 /** a tile on an output's active workspace: its size and place, null where niri didn't say; `active` for that workspace's active window. */
 
-/** output name -> the tiles in view on its active workspace; no entry for an output whose active workspace isn't known. */
+/** output name -> the tiles in view on its active workspace, and its active window's wherever it is scrolled; no entry for an output whose active workspace isn't known. */
 function tilesInView(m) {
   const out = {};
   for (const k of Object.keys(m.workspaces)) {
@@ -1578,8 +1581,9 @@ function tilesInView(m) {
     const tiles = [];
     for (const l of layouts) {
       const pos = l.layout.tile_pos_in_workspace_view || null;
-      if (placed && pos === null && l.layout.pos_in_scrolling_layout) continue;
-      tiles.push({ size: l.layout.tile_size || null, pos, active: l.id === ws.active_window_id });
+      const active = l.id === ws.active_window_id;
+      if (placed && pos === null && l.layout.pos_in_scrolling_layout && !active) continue;
+      tiles.push({ size: l.layout.tile_size || null, pos, active });
     }
     out[ws.output] = tiles;
   }
@@ -1600,19 +1604,15 @@ function fills(size, width, height) {
   return size[0] >= width - 2 && size[1] >= height - 2;
 }
 
-/** does one of the tiles cover an output of this logical size? without a place only the active window's can. */
+/** does the active window's tile cover an output of this logical size? */
 function coversOutput(tiles, width, height) {
   if (!tiles || !(width > 0) || !(height > 0)) return false;
-  return tiles.some((t) => {
-    if (t.size === null || !fills(t.size, width, height)) return false;
-    if (t.pos === null) return t.active;
-    return t.pos[0] <= 2 && t.pos[1] <= 2 && t.pos[0] + t.size[0] >= width - 2 && t.pos[1] + t.size[1] >= height - 2;
-  });
+  return tiles.some((t) => t.active && t.size !== null && fills(t.size, width, height));
 }
 
 /**
  * is the output surely free of a fullscreen window? not the inverse of
- * coversOutput: false too while that can't be told (no workspace or size
+ * coversOutput: false too under a dialog, over a maximized window, while that can't be told (no workspace or size
  * known, a tile without a size, a fullscreen-sized one without a place) and
  * while a fullscreen-sized tile is partly in view.
  */
@@ -2115,6 +2115,8 @@ const edgeWidth = 8;
 const edgeSlop = 12;
 /** ms after a pulling finger lifts during which lisgd's open is that same finger's. */
 const edgeDedupe = 300;
+/** px of the panel's mode, not logical: a swipe that lands this close to an edge is an edge swipe to lisgd (its config.def.h edgesizeright). */
+const lisgdEdge = 50;
 /** lisgd's degree leniency (its -r default): a swipe this close to vertical switches workspace. */
 const lisgdLeniency = 15;
 
@@ -2146,6 +2148,12 @@ function edgeDown(p, x, y, t) {
   const swipe = swipeDown(p.swipe, x, t);
   if (swipe.fingers > 1) return { swipe, y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown: p.thrown };
   return { swipe, y, dx: 0, dy: 0, at: 0, samples: [], thrown: null };
+}
+
+/** edgeDown for a surface that covers the strip (../NotificationCenter.qml, open), to tell the swipes lisgd reports from the rightmost `reach` px from the rest. */
+function edgeDownWithin(p, x, y, t, reach) {
+  const next = edgeDown(p, x, y, t);
+  return x < -reach ? edgeCancel(next) : next;
 }
 
 /** the surface's position with the finger `x` px from the bezel, on a surface found at `from`. */
@@ -2194,8 +2202,8 @@ function edgeOpens(p, t) {
 }
 
 /**
- * what lisgd's open does. `ignored`: it is the finger a strip already followed,
- * still down (`following`) or lifted at `endedAt` (ms). also after a pull that
+ * what lisgd's open does. `ignored`: it is the finger a strip, or the open
+ * center over it, already followed, still down (`following`) or lifted at `endedAt` (ms). also after a pull that
  * opened: the report may come after the user closed the center again, or gave
  * the screen to the launcher. `already`: the center is open or asked for, and
  * asking again would restart the shell's settling.

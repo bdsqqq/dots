@@ -4,6 +4,7 @@ import QtQuick
 import QtTest
 import Quickshell.Wayland
 import "design" as Design
+import "primitives/FrameLogic.js" as Logic
 
 TestCase {
     id: test
@@ -31,13 +32,24 @@ TestCase {
         if (!open) strip.take()
     }
     function grant() { center.isOpen = wanted }
+    property real endedAt: -Infinity
+    function lifted() { endedAt = Date.now() }
+    // lisgd's report, as shell.qml edgeFallback.
+    function report() {
+        const to = Logic.edgeFallback(strip.following || center.following === true, endedAt, wanted, Date.now())
+        if (to === "open") set(true)
+        return to
+    }
     function init() {
         const screen = Qt.application.screens[0]
         wanted = false
         settling = false
         center = centerType.createObject(null, { screen: screen, history: log })
         strip = stripType.createObject(null, { screen: screen, center: center })
+        endedAt = -Infinity
         strip.requested.connect(set)
+        strip.ended.connect(lifted)
+        if (center.ended) center.ended.connect(lifted)
         center.closeRequested.connect(() => set(false))
         waitForRendering(strip.contentItem)
     }
@@ -334,6 +346,91 @@ TestCase {
         verify(Math.abs(v) < 0.01, "the manual open starts from rest, in widths/s: " + v)
         tryVerify(() => center.position === 1)
     }
+    // S14.
+    function test_old_center_drag_lets_the_strip_be() {
+        set(true)
+        backdrop().landed = true
+        tryVerify(() => center.position === 1)
+        const old = touchEvent(center.contentItem)
+        old.press(0, center.contentItem, center.width - 300, 300).commit()
+        dragCenter(old, 0, -300, -200, 8)
+        verify(motion().held)
+        verify(center.position < 0.9)
+        set(false)
+        verify(!motion().held)
+        tryVerify(() => center.position < 0.05)
+        verify(center.visible, "still leaving, the old finger still down")
+        const t = touchEvent(strip.contentItem)
+        down(t, 1, 300)
+        drag(t, 1, 300, -4, -123, 8)
+        verify(wanted)
+        wait(300)
+        const at = center.position
+        verify(at > 0.3 && at < 0.5, "under the strip's finger: " + at)
+        old.release(0, center.contentItem, center.width - 200, 300).commit()
+        verify(motion().held, "still the strip's")
+        wait(100)
+        verify(Math.abs(center.position - at) < 0.001, "left there: " + at + " to " + center.position)
+        drag(t, 1, 300, -123, -250, 5)
+        up(t, 1, -250, 300)
+        verify(wanted)
+        tryVerify(() => center.position === 1)
+        compare(Design.Motion.active, 0)
+    }
+    // S15.
+    function inward(from) {
+        set(true)
+        backdrop().landed = true
+        tryVerify(() => center.position === 1)
+        const t = touchEvent(center.contentItem)
+        t.press(0, center.contentItem, center.width + from, 300).commit()
+        dragCenter(t, 0, from, from - 150, 8)
+        return t
+    }
+    function test_report_of_a_swipe_on_the_open_center() {
+        const t = inward(-4)
+        t.release(0, center.contentItem, center.width - 154, 300).commit()
+        verify(wanted)
+        set(false)
+        wait(45)
+        compare(report(), "ignored")
+        verify(!wanted, "closed by hand stays closed")
+        wait(300)
+        compare(report(), "open", "a later swipe is another finger's")
+    }
+    function test_report_of_a_swipe_still_down_as_it_closes() {
+        const t = inward(-4)
+        set(false)
+        compare(report(), "ignored")
+        t.release(0, center.contentItem, center.width - 154, 300).commit()
+        wait(45)
+        compare(report(), "ignored")
+        verify(!wanted)
+    }
+    function test_swipe_off_the_edge_is_not_lisgds() {
+        const t = inward(-100)
+        t.release(0, center.contentItem, center.width - 250, 300).commit()
+        set(false)
+        compare(report(), "open")
+    }
+    // S18.
+    function test_output_switched_before_the_grant() {
+        settling = true
+        const t = touchEvent(strip.contentItem)
+        down(t, 0, 300)
+        drag(t, 0, 300, -4, -120, 4)
+        up(t, 0, -120, 300)
+        verify(wanted)
+        // the popups move to another output, and back a second later.
+        strip.shown = false
+        wait(1000)
+        strip.shown = true
+        grant()
+        backdrop().landed = true
+        const v = motion().velocity
+        verify(Math.abs(v) < 0.01, "opens from rest, in widths/s: " + v)
+        tryVerify(() => center.position === 1)
+    }
     function test_followed_until_it_lifts() {
         let ended = 0
         strip.ended.connect(() => ended++)
@@ -363,8 +460,8 @@ TestCase {
         ] } })
         verify(niri.fullscreenOn(screen))
         say({ WorkspaceActiveWindowChanged: { workspace_id: 1, active_window_id: 8 } })
-        verify(niri.fullscreenOn(screen), "the game is still under the dialog")
-        verify(!niri.clearOn(screen))
+        verify(!niri.fullscreenOn(screen), "no veil: it may as well be maximized")
+        verify(!niri.clearOn(screen), "no strip: it may be a game")
         say({ WindowLayoutsChanged: { changes: [[7, { tile_size: [900, 784], tile_pos_in_workspace_view: [8, 8] }]] } })
         verify(niri.clearOn(screen))
         niri.destroy()
