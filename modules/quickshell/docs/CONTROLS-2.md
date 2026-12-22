@@ -1,0 +1,193 @@
+# ten more controls
+
+**proposal.** add now playing, mic mute, do not disturb, auto-rotate, auto-brightness, night shift, keep awake, screen record, Tailscale and Syncthing as [verticals](./CONTROLS.md#the-vertical-owns-behavior). land placement-by-data first (slice 0), so that every later slice replaces only its own files and shows up on the device the moment it merges. three things need the user before their slices start: a system activation for the sensor daemon and the Tailscale operator, whether keep awake is worth building while nothing on the device idles, and what auto-rotate does while a game is open ([decisions](#decisions-for-the-user)).
+
+probes ran read-only on lgo-z2e on 2026-12-22; "probed" below means one of those, with the command in [what the device says](#what-the-device-says). everything marked I THINK(?) is unverified and is the owning slice's first check.
+
+## what the device says
+
+| question | probe | result |
+| --- | --- | --- |
+| niri and gamma / idle protocols | `strings $(readlink -f $(command -v niri))` on `niri 26.04 (1c42182)` | the binary carries `zwlr_gamma_control_manager_v1`, `zwp_idle_inhibit_manager_v1`, `ext_idle_notifier_v1`. strings, not an advertised global: `wayland-info` isn't installed. so wlsunset / gammastep / wl-gammarelay I THINK(?) work |
+| sensors | `cat /sys/bus/iio/devices/iio:device*/name` | `als` (device0), `gyro_3d`, `accel_3d` (device2), 12.5 Hz. `/dev/iio:device0` is `crw------- root`; raw sysfs values are world-readable |
+| sensor daemon | `systemctl is-active iio-sensor-proxy`, `command -v monitor-sensor` | not installed. no `hardware.sensor` option anywhere in the repo |
+| sensor values | `cat in_accel_{x,y,z}_raw in_accel_scale`, `in_illuminance_raw` | accel `0 -6 -7` × 0.098 ≈ 0.9 m/s², not 9.8; als `3` × 0.1. I THINK(?) the hub reports stale values until a reader holds the buffer. **unproven sensors**: see [risks](#risks) |
+| who else reads the IMU | `systemctl list-units` | `inputplumber.service` runs. whether it holds the accel buffer: not probed |
+| idle policy | `pgrep swayidle\|hypridle`, `/etc/systemd/logind.conf` | no idle daemon; logind has only `HandlePowerKey=ignore`. nothing dims, blanks or suspends on idle today |
+| Tailscale | `tailscale debug prefs`, `ls -l /var/run/tailscale/tailscaled.sock`, `curl --unix-socket … /localapi/v0/{status,prefs,watch-ipn-bus}` | `OperatorUser: null`, `WantRunning: true`, `BackendState: Running`. socket is `srw-rw-rw-`; status, prefs and the ipn bus stream answer the plain user. writes need the operator |
+| Syncthing | `systemctl show syncthing`, `ls -l ~/.config/syncthing/config.xml`, `curl 127.0.0.1:8384/rest/noauth/health` | system unit as `bdsqqq`, 2.1.7, [config dir and GUI address](../../syncthing/default.nix:76). `config.xml` is `-rw------- bdsqqq`, one `<apikey>`. health 200 without a key, `/rest/events` 403 without one |
+| media | `busctl --user list \| grep mpris`, qmltypes under the running `quickshell-wrapped` | only activatable `playerctld` (inactive). Quickshell 0.3.2 ships `Services/Mpris` and `Wayland/_IdleInhibitor` |
+| mic | `wpctl inspect @DEFAULT_AUDIO_SOURCE@` | node 56, "Digital Microphone", volume 1.30 |
+| backlight | `ls -l /sys/class/backlight/amdgpu_bl1/brightness` | `-rw-rw-rw-`, max 472000 |
+| recorder | `command -v wf-recorder wl-screenrec` | `wf-recorder` in the user profile, not in the [shell's wrapper](../package.nix:42) |
+
+## contracts
+
+each row is one vertical: one definition, one provider, the same checked op from a tap, `qs ipc call controls invoke <id> <op>` and the launcher. every toggle requests an absolute state. `accepted` is confirmed by the readback column, never assumed.
+
+| id · title | backend | events (no polling) | ops | applied when | privileges | fails as |
+| --- | --- | --- | --- | --- | --- | --- |
+| `media` · Now Playing | `Quickshell.Services.Mpris`; I THINK(?) `Mpris.players`, `isPlaying`, `canGoNext`, `trackTitle`, `trackArtUrl` | the service's dbus `PropertiesChanged`. position is read once on open and on seek, never ticked | `setPlaying(bool)`, `next`, `previous`, `selectPlayer(id)` | the player's playback state or track changes | none | no player: `unavailable("Not playing")`, the slot stays. `canPause` false: the op is `denied`. a player that never answers: `timeout` |
+| `mic` · Microphone | `wpctl set-mute <source node id> 0\|1`, as [sound does for sinks](../verticals/SoundProvider.qml:10) | `Pipewire.defaultAudioSource` + a `PwObjectTracker` on it: `audio.muted` | `setMuted(bool)`, `selectInput(id)` | tracked `muted` matches on the node the request named | none (`audio` group, already held) | no source: `unavailable`. default source changed mid-request: `stale` |
+| `dnd` · Do Not Disturb | shell state, gating popups at the [notification server](../NotificationPopups.qml:404) | the property itself | `setEnabled(bool)` | synchronously | none | can't |
+| `rotate` · Auto-Rotate | `monitor-sensor --accel` (iio-sensor-proxy) started only while on; each orientation becomes an `auto` job on the [displays queue](../verticals/displays.ts:675) | the process's stdout, one line per change, I THINK(?) `Accelerometer orientation changed: left-up`; iio-sensor-proxy debounces | `setEnabled(bool)` | on: the process is running and printed its first orientation. each turn: the displays readback shows the transform | `hardware.sensor.iio.enable` | no sensor / daemon: `unavailable`. process exits: off, with the reason. displays refuses the job: stays on, row says why |
+| `display` (existing) + auto | `monitor-sensor --light` only while auto is on → lux → percent → the [one brightness writer](../verticals/DisplayProvider.qml:4) | stdout lux lines; the backlight `FileView` the provider already has | adds `setAuto(bool)` | process running and one lux read | same as rotate | no `als`: the switch is absent, the slider works as today |
+| `night` · Night Shift | `wl-gammarelay-rs` started only while on; I THINK(?) `busctl --user set-property rs.wl-gammarelay / rs.wl.gammarelay Temperature q <K>` | its dbus `PropertiesChanged`; process exit | `setEnabled(bool)`, `setWarmth(percent)` | property reads back the kelvin asked for | none | compositor refuses gamma, or another client holds it: process exits → `driver` |
+| `awake` · Keep Awake | `IdleInhibitor` (Quickshell.Wayland) on an always-mapped shell surface, plus `systemd-inhibit --what=idle:sleep … sleep infinity` | inhibitor `enabled`; process running | `setEnabled(bool)`, `setFor(minutes)` | both hold | none | process exits: off |
+| `record` · Screen Recording | `cleanshot-niri record-output <name>` / `record-stop`, new subcommands beside [`record`](../../niri/home.nix:187) | `FileView` on `~/.local/state/cleanshot-niri/recording.pid`; one `kill -0` per change | `setRecording(bool)` | pid file appears with a live pid; on stop it is gone and the mp4 is nonempty | none | encoder dies: file cleared, `driver`. a recording started from Super+Shift+5 reads as on |
+| `tailscale` · Tailscale | `tailscale up` / `tailscale down` | one held `curl -sN --unix-socket /var/run/tailscale/tailscaled.sock …/localapi/v0/watch-ipn-bus` while a consumer [holds](../verticals/Registry.qml:201) | `setConnected(bool)` | bus `State` is `Running` / `Stopped` | `--operator=bdsqqq`; reading needs none | no operator: `denied`, row says how to grant it. `NeedsLogin`: `unavailable`, no login flow in the shell |
+| `syncthing` · Syncthing | REST on `127.0.0.1:8384`; I THINK(?) `POST /rest/system/pause` and `/rest/system/resume` (all devices) | long-poll `GET /rest/events?events=DevicePaused,DeviceResumed,StateChanged,FolderSummary&since=N&timeout=…` while held: the server blocks, the shell waits | `setPaused(bool)` | every device's `paused` in `GET /rest/config/devices` matches | read `config.xml` (already ours) | service down: `unavailable("not running")`. 403: key changed, reread once. no start/stop: the unit is the system's |
+
+### what each one must get right
+
+- **media.** pick the playing player, else the one that changed last; drop the `playerctld` proxy so a player isn't listed twice. the slot never disappears (a tile that comes and goes reflows the grid). art loads only while the card or detail is visible. `controls read media` returns title and artist; that is local IPC, not a log line.
+- **mic.** a vertical of its own rather than a row in `sound`, so the slice doesn't touch `sound.ts`. same request shape as sound: node id + generation, so a recycled id is `stale`.
+- **dnd.** popups are suppressed; everything still lands in the [center and history](../NotificationCenter.qml). critical urgency passes (the displays [failsafe](../verticals/DisplaysProvider.qml) notifies that way). on survives a shell restart. the bar shows `moon.fill` while on.
+- **rotate.** see [interactions](#auto-rotate-and-the-displays-queue).
+- **auto-brightness.** see [interactions](#auto-brightness-and-the-slider).
+- **night.** one fixed warmth, no schedule in v1 (a schedule is one single-shot timer to the next boundary, later). gamma is applied at the output, so screenshots and recordings stay neutral. off = stop the process; the compositor restores the ramp.
+- **awake.** no timer unless `setFor` asked for one (single-shot). resets to off on shell restart, by intent. see the [decision](#decisions-for-the-user): nothing on the device idles today.
+- **record.** the [hide rule](../../niri/home.nix:64) drops every shell surface from capture, so the panel can stay open and the recording never shows it; the cost is that the shell can't record itself (photograph it from outside, [DEV.md](./DEV.md#screenshots-of-live-glass)). records the focused output, no `slurp` step. the summary is the start time ("since 14:02"), not a ticking counter.
+- **tailscale.** `down` drops ssh-over-tailnet and Syncthing's [relay addresses](../../../hosts/lgo-z2e/default.nix:188): it asks first, like [turning a display off](./CONTROLS.md#displays). `up` never asks.
+- **syncthing.** the key is read by a `FileView`, sent as a header from QML's `XMLHttpRequest` (I THINK(?) it reaches plain-http localhost from Quickshell) and never put in an argv, a log or `controls read`. fallback: `curl -K -` with the header on stdin. pause is stored in Syncthing's config and survives a reboot, so the paused face must be unmistakable.
+
+## layout
+
+**wire `layout.json` first.** today [the grid draws five fixed rectangles](../controlcenter/grid.ts:69) and [`layout.json`](../controlcenter/layout.json) is read by nothing; ten more tiles hand-placed in the 987-line `ControlCenter.qml` means ten slices editing one file. slice 0 cuts placement over to [`packSlots`](../controlcenter/grid.ts:164) and stops there:
+
+- every slot's rect comes from the packer. the five existing tiles keep their own QML, placed at the rect of the slot that names them (`links`, `output`, `power`, `screen`, `volume`). any other slot draws through one generic `Slot.qml` (disc, pill, card) from `registry.face / toggle / range / sections` alone. moving the old five onto `Slot.qml` is the rest of E1b and not this track's.
+- a slot whose vertical isn't in the registry is dropped **before** packing; same for a group member. `layout.json` therefore ships complete in slice 0 and each vertical appears when its slice merges, without an edit to `layout.json` or `ControlCenter.qml`. this is also what makes today's `tailscale` and `syncthing` group members harmless.
+- 14 shapes is past [five per draw](../controlcenter/grid.ts:221): `batchShapes` splits by band, as E1a tested.
+- expansion is unchanged: the slot keeps its rect, the card lifts to the level-3 layer ([`expandRect`](../controlcenter/grid.ts:260)).
+
+the default, four columns (existing five stay where the hand expects them; new rows append; the whole thing is one file to reorder):
+
+```
+links 2x2 (network bluetooth wifi | more: tailscale syncthing)   output 2x1
+                                                                 power  2x1
+screen 4x1   brightness slider, header switch = Auto
+volume 4x1   slider, header switch = mute
+media  4x1   title / artist, previous · play · next
+rotate 1x1   mic 1x1   awake 1x1   night 1x1
+focus  2x1 (dnd)       record 2x1
+```
+
+```json
+{ "key": "playing", "size": "4x1", "id": "media" },
+{ "key": "rotate", "size": "1x1", "id": "rotate" },
+{ "key": "mic", "size": "1x1", "id": "mic" },
+{ "key": "awake", "size": "1x1", "id": "awake" },
+{ "key": "night", "size": "1x1", "id": "night" },
+{ "key": "focus", "size": "2x1", "id": "dnd" },
+{ "key": "record", "size": "2x1", "id": "record" }
+```
+
+| control | in the grid | tap | detail card (hold or chevron) |
+| --- | --- | --- | --- |
+| media | 4×1 card, no range | play/pause on the glyph; title unfolds the player list | players, transport, seek |
+| rotate, mic, awake, night | discs | toggle | rotate: status ("paused: game open"), link to displays. mic: inputs. awake: 15 min / 1 h / until off. night: warmth range |
+| dnd, record | pills | toggle | dnd: nothing more in v1. record: last file, "Record sound" |
+| auto-brightness | no tile: the `screen` header's switch | toggle | a row in the display detail |
+| tailscale, syncthing | members behind the group's "more" | expanded cell: switch | tailscale: state, addresses, peers online (read-only). syncthing: per-folder state, pause all |
+
+7 rows: 7 × 88 + 6 × 12 + 32 = 720 of the 768 logical px under the bar; the [displays card](./CONTROLS.md#displays) still appends below and the panel already scrolls.
+
+## interactions
+
+### auto-rotate and the displays queue
+
+auto-rotate is a rule **on the displays ctl**, not a second writer. `rotate`'s provider only owns the sensor process and the on/off bit; each orientation is a `CtlEvent` that `ctlStep` turns into a `CtlJob` of a new kind `"auto"` with one `transform` step on the built-in. it runs through the same queue, freshness check and readback, and the [lisgd restart](../verticals/DisplaysProvider.qml:88) fires as it does for a manual turn.
+
+- **no keep/revert prompt.** the prompt guards a change the user can't see the result of; turning the device back is the undo, and a prompt per turn would make the feature unusable. so `auto` behaves like `rule`: no `revertFor`, no pending file.
+- **it never queues behind intent.** an `auto` job is dropped, not delayed, while the built-in is off, a user job is running, or a keep/revert prompt is open; only the latest orientation is kept, and it is re-evaluated when the queue drains.
+- **it never persists.** `remember` in [`displays.json`](../controlcenter/displays.json) records kept manual changes only.
+- **a manual orientation pick turns auto-rotate off** (detail card, launcher, IPC), and the row says so. otherwise the next tilt silently undoes the pick.
+- **held while a game window is open** ([`gameWindows`](../verticals/displays.ts:605), from the niri event stream): a tilt in bed shouldn't resize a running game. this is the [decision](#decisions-for-the-user) to confirm.
+- mapping `normal / left-up / right-up / bottom-up` → `normal / 90 / 270 / 180`: niri turns counter-clockwise, so the two sideways values are settled on the device, not here.
+
+### auto-brightness and the slider
+
+`display` stays the only brightness writer. auto adds a source of `setBrightness` calls, tagged so the provider can tell them from the user's.
+
+- curve: lux → percent through a few points in tracked `controlcenter/ambient.json` (hand-editable, watched like `layout.json`), floor at the existing 3%.
+- **the slider rebases, it doesn't pause.** on release, `bias = chosen − curve(lux)` (clamped); auto continues as `curve(lux) + bias`. while the knob is held, auto writes wait. a backlight change the provider didn't make (keys, logind), seen by its `FileView`, rebases the same way.
+- a lux line that moves the target under 2 points writes nothing. a bigger one ramps over ~400 ms, then stops: no timer between lux events.
+- auto off keeps the current level. the slider's `%` and readback behave as today either way.
+
+### do not disturb and notifications
+
+one gate where a notification would become a popup: `dnd.on && urgency < critical` → it goes to history only. no change to the server, the center, grouping or expiry. the shell's own notices (recording saved, displays failsafe) go through the same gate.
+
+### state that survives a restart
+
+toggles (`dnd`, auto-rotate, auto-brightness + bias, night) live in `$XDG_STATE_HOME/quickshell/controls.json`, written by the shell, untracked: a tracked file that changes on every tap is noise in the repo. tunables a person edits (`ambient.json`, night's kelvin) are tracked next to `layout.json`.
+
+## launcher and symbols
+
+each vertical file exports its own launcher commands; slice 0 adds `verticals/commands.ts`, which collects them from built verticals, and makes [`launcher/commands.ts`](../launcher/commands.ts) spread that list, so a slice edits neither. every entry is `qs ipc call controls invoke …`, like the [displays entries](../launcher/commands.ts:86).
+
+| vertical | entries |
+| --- | --- |
+| media | play or pause · next track · previous track |
+| mic | mute microphone (on/off) · input device (choose) |
+| dnd | do not disturb (on/off) |
+| rotate | auto-rotate (on/off) |
+| display | auto-brightness (on/off) |
+| night | night shift (on/off) · warmth (percent) |
+| awake | keep awake (on/off · 15 min · 1 h) |
+| record | start recording · stop recording |
+| tailscale | tailscale (on / off, off confirms) |
+| syncthing | pause syncing · resume syncing |
+
+**new SF Symbol names** (each present in macOS 27.3's `CoreGlyphs.bundle/…/name_availability.plist`; `mic.*` is now an alias of `microphone.*`, and [names.ts](../symbols/names.ts:5) takes current names only): `backward.fill`, `cup.and.saucer`, `cup.and.saucer.fill`, `exclamationmark.arrow.trianglehead.2.clockwise.rotate.90`, `forward.fill`, `lock.rotation`, `lock.rotation.open`, `microphone.fill`, `microphone.slash.fill`, `moon`, `music.note`, `network`, `network.slash`, `pause.circle.fill`, `pause.fill`, `play.fill`, `record.circle`, `stop.circle.fill`, `sun.horizon`, `sun.horizon.fill`.
+
+on / off pairs: dnd `moon.fill` / `moon` · night `sun.horizon.fill` / `sun.horizon` · rotate `lock.rotation.open` / `lock.rotation` · mic `microphone.fill` / `microphone.slash.fill` · awake `cup.and.saucer.fill` / `cup.and.saucer` · record `stop.circle.fill` / `record.circle` · tailscale `network` / `network.slash` · syncthing [existing arrows](../symbols/names.ts:10) / `pause.circle.fill`, error `exclamationmark.arrow…`. media: `music.note` idle, transport glyphs. reused: `moon.fill`, `sun.max.fill`.
+
+## nix changes
+
+all in slice N, so the user activates once.
+
+- [`package.nix`](../package.nix:42) `runtimeDeps`: `iio-sensor-proxy` (monitor-sensor), `wl-gammarelay-rs`, `tailscale`, `curl`, `wf-recorder`, and `cleanshot-niri`. `systemd-inhibit`, `busctl`, `wpctl` are already there through `systemd` and `wireplumber`.
+- `cleanshot-niri` is a `let` binding inside [niri's home module](../../niri/home.nix:71): lift it to a package both modules consume, and add `record-output <name>` / `record-stop` (absolute state, no toggle, no `slurp`).
+- `hosts/lgo-z2e/default.nix`: `hardware.sensor.iio.enable = true;` and `services.tailscale.extraSetFlags = [ "--operator=bdsqqq" ];` (the Tailscale module [keeps its own flag at normal priority](../../tailscale/default.nix:35) so a host flag merges; [its test](../../tailscale/default.test.nix:24) already covers this exact flag).
+- checks: `nix eval` of `nixosConfigurations.lgo-z2e…toplevel.drvPath`, `nix build` of the wrapper and of the home activation package (the niri script changed). not activated by the slice.
+
+## risks
+
+- **the sensors may not behave.** accel reads ~0.9 m/s² at rest and inputplumber may hold the IMU. slice N's first act after activation is `monitor-sensor` for ten seconds; if orientation or lux is absent or wrong, `rotate` and auto-brightness stop there and say why. nothing else depends on them.
+- **gamma on niri 1c42182** is inferred from strings. `night`'s first check is one `wl-gammarelay-rs` run in a scratch nested niri ([DEV.md](./DEV.md#nested-niri-on-lgo-z2e)), not on the live display.
+- **`IdleInhibitor` needs a mapped surface**, and the bar unmaps over fullscreen; I THINK(?) niri honours an inhibitor only on a visible surface. hence the `systemd-inhibit` half.
+- **recording cost.** software x264 at 1920×1200 beside a game will drop frames; I THINK(?) `wf-recorder -c h264_vaapi -d /dev/dri/renderD128` is the fix. measure before making record a default tile.
+- **slice 0 is the only one that can break the panel.** it moves five working tiles onto packed rects. it merges alone, with before/after screenshots of every tile and expansion.
+- **generated bundles** (`verticals/Logic.js`, `controlcenter/GridLogic.js`, `launcher/LauncherLogic.js`) are committed and will conflict on every merge. never hand-merge them: take either side, rerun the three `build.ts`, commit.
+- **main is live on the handheld.** a half-built vertical must be absent from the registry, not present and broken; that is what the stub + filter in slice 0 is for.
+
+## slices
+
+every slice: its own worktree and branch off `main`, merge `origin/main` in (no rebase, no force) before hand-off. checks for all: `timeout 120 node --experimental-strip-types --test` on the touched test files; `timeout 120 node --experimental-strip-types <dir>/build.ts --check` for the three bundles; `qmllint` on changed QML; the coordinator's headless full-shell load of the branch on lgo-z2e (scratch shell from a `/tmp` checkout, its own PID, after `pgrep -f "[s]teamapps/common"` is empty; never the live shell) with no new QML warnings and `qs ipc -p <checkout> call controls read <id>` answering.
+
+**merge order: 0 → N → A · B · C · F · G · H in any order → D → E → I → J.** 0 and N have no files in common and build in parallel. everything after 0 builds in parallel; the order only fixes who merges first where two slices share a file (D and E: none, but both wait on N's activation; I waits on the operator; J last because it is the least certain backend).
+
+| slice | owns | done when |
+| --- | --- | --- |
+| **0 · placement + plug points** | `ControlCenter.qml`, `controlcenter/{Slot.qml,layout.json,layout.ts,grid.ts,*.test.ts}`, `verticals/{registry.ts,Registry.qml,vertical.ts,commands.ts}` (`vertical.ts` gains optional `actions(s)`: up to three glyph buttons a card or pill draws trailing, each a `Call`; media's transport), `launcher/commands.ts`, `symbols/names.ts`, and a stub `verticals/<id>.ts` + `<Id>Provider.qml` for each of the nine new ids (`built: false`, not in the registry's public map) | the panel looks and behaves as before from packed rects; an unknown-to-registry slot is dropped, tested; a fixture vertical placed as disc, pill and card renders and toggles through `Slot.qml` with supplied state and no I/O; all 20 names are in `names.ts`; a vertical's exported commands reach the launcher only when it is built |
+| **N · nix prerequisites** | `package.nix`, `../niri/{home.nix,cleanshot-niri.nix}`, `../../hosts/lgo-z2e/default.nix` | eval + the two builds pass; `cleanshot-niri record-output` / `record-stop` exercised in a scratch niri; after the user activates: `monitor-sensor` output recorded in this doc, `tailscale debug prefs` shows the operator |
+| **A · mic** | `verticals/{mic.ts,MicProvider.qml,mic.test.ts}` | mute from tile, IPC and launcher reach one op; readback confirms; no source is `unavailable`; a swapped default source is `stale` |
+| **B · dnd** | `verticals/{dnd.ts,DndProvider.qml,dnd.test.ts}`, `NotificationPopups.qml`, `shell.qml`, `Bar.qml` | on: `notify-send` shows no popup and lands in the center; `-u critical` still pops; state survives a restart of the scratch shell |
+| **C · media** | `verticals/{media.ts,MediaProvider.qml,media.test.ts}` | with a test player: play/pause, next, player choice, each confirmed by readback; no player keeps the slot; `playerctld` not listed; nothing runs while closed |
+| **F · night** | `verticals/{night.ts,NightProvider.qml,night.test.ts}` | on tints a scratch nested niri and reads back the kelvin; off restores; a refused gamma is `driver`, not a stuck "on" |
+| **G · awake** | `verticals/{awake.ts,AwakeProvider.qml,awake.test.ts}` | `systemd-inhibit --list` shows the lock while on and not after; `setFor` ends on time; off after shell restart |
+| **H · record** (N) | `verticals/{record.ts,RecordProvider.qml,record.test.ts}` | start → pid file → on; stop → playable mp4, off; a recording started by the keybind reads as on; a killed encoder reads as failed; the shell is absent from the video |
+| **D · rotate** (N activated) | `verticals/{rotate.ts,RotateProvider.qml,rotate.test.ts,displays.ts,DisplaysProvider.qml,displays.test.ts}` | `ctlStep` tests: `auto` job runs, is dropped behind a user job / open prompt / built-in off, never opens a prompt, never touches rules, coalesces to the latest; the [displays VM test](../tests/displays-vm/test.py) still passes; a manual pick turns it off; on the device only in a scratch niri |
+| **E · auto-brightness** (N activated) | `verticals/{display.ts,DisplayProvider.qml,ambient.ts,ambient.test.ts}`, `BrightnessModule.qml`, `controlcenter/ambient.json` | curve, bias-on-release, external-write rebase and the 2-point dead band tested in TS; no `als` → no switch and today's slider |
+| **I · tailscale** (operator granted) | `verticals/{tailscale.ts,TailscaleProvider.qml,tailscale.test.ts}` | parses `Running / Stopped / NeedsLogin` from recorded bus lines; without the operator `setConnected` is `denied` with the hint; the stream runs only while held. `down` is tested against recorded output, **not** run on the device over ssh |
+| **J · syncthing** | `verticals/{syncthing.ts,SyncthingProvider.qml,syncthing.test.ts}` | key read from a fixture `config.xml`; pause/resume against a scratch Syncthing on another port with its own `--home` under `/tmp`, never the live one; the key appears in no argv, log or `controls read` |
+
+## decisions for the user
+
+1. **activate once for N**: `hardware.sensor.iio.enable` (a root daemon that sleeps until a control claims a sensor) and `--operator=bdsqqq` (lets the desktop user run `tailscale up/down` without sudo). without the first, D and E don't start; without the second, Tailscale stays read-only.
+2. **keep awake has nothing to hold off today**: no idle daemon runs and logind has no idle action. build it anyway (cheap, slice G), add an idle policy first (blank / suspend on battery; a separate design), or drop it from this track?
+3. **auto-rotate while a game is open**: held (proposed) or allowed?
+4. **a manual orientation pick turns auto-rotate off** (proposed), rather than being overridden at the next tilt.
+5. **record sound by default** (the default sink's monitor), and whether record earns a tile before its frame cost is measured.
+6. **default order**: new rows below the sliders (proposed, nothing existing moves) or above them. either is a `layout.json` edit afterwards.
