@@ -9,7 +9,8 @@
 // never writes the file.
 //
 // @prop path - defaults to the shell's own controlcenter/layout.json
-// @prop holding - true while a gesture is active; a reload waits until false
+// @prop holding - true while a gesture is active; a reload waits until false,
+//   and until the event that ended it is over
 // @readonly layout - { slots: [...] }, always valid
 // @readonly error - "" or one problem per line (`slots[2].id: unknown "wfi" ...`)
 // @readonly source - "file" | "last-good" | "fallback"
@@ -53,15 +54,20 @@ Item {
         if (read.source === "file") root._lastGood = read.layout
         if (root.holding) root._pending = read.source === "file" ? read
             : { layout: root._lastGood || read.layout, error: read.error, source: root._lastGood ? "last-good" : read.source }
-        else root._apply(read)
+        else {
+            root._pending = null
+            root._apply(read)
+        }
     }
 
-    onHoldingChanged: {
-        if (!holding && _pending !== null) {
-            const read = _pending
-            _pending = null
-            _apply(read)
-        }
+    // later, not now: `holding` drops while a release is still being
+    // delivered, and the pressed control must get it on the slot it's on.
+    onHoldingChanged: if (!holding) Qt.callLater(_flush)
+    function _flush() {
+        if (holding || _pending === null) return
+        const read = _pending
+        _pending = null
+        _apply(read)
     }
 
     FileView {

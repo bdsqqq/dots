@@ -11,7 +11,9 @@ import { render } from "../launcher/build.ts";
 
 const here = new URL(".", import.meta.url);
 /** dependency order: a file may only use what an earlier file declares. */
-export const sources = ["vertical.ts", "ids.ts", "wifi.ts", "bluetooth.ts", "sound.ts", "display.ts", "battery.ts", "displays.ts", "registry.ts"] as const;
+export const sources = ["vertical.ts", "ids.ts", "wifi.ts", "bluetooth.ts", "sound.ts", "display.ts", "battery.ts", "displays.ts",
+  "media.ts", "mic.ts", "dnd.ts", "rotate.ts", "night.ts", "awake.ts", "record.ts", "tailscale.ts", "syncthing.ts",
+  "registry.ts", "store.ts"] as const;
 const outputPath = new URL("Logic.js", here);
 
 export function readSource(name: string): string {

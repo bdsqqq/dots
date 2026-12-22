@@ -34,8 +34,8 @@ each row is one vertical: one definition, one provider, the same checked op from
 | `display` (existing) + auto | `monitor-sensor --light` only while auto is on → lux → percent → the [one brightness writer](../verticals/DisplayProvider.qml:4) | stdout lux lines; the backlight `FileView` the provider already has | adds `setAuto(bool)` | process running and one lux read | same as rotate | no `als`: the switch is absent, the slider works as today |
 | `night` · Night Shift | `wl-gammarelay-rs` started only while on; I THINK(?) `busctl --user set-property rs.wl-gammarelay / rs.wl.gammarelay Temperature q <K>` | its dbus `PropertiesChanged`; process exit | `setEnabled(bool)`, `setWarmth(percent)` | property reads back the kelvin asked for | none | compositor refuses gamma, or another client holds it: process exits → `driver` |
 | `awake` · Keep Awake | `IdleInhibitor` (Quickshell.Wayland) on an always-mapped shell surface, plus `systemd-inhibit --what=idle:sleep … sleep infinity` | inhibitor `enabled`; process running | `setEnabled(bool)`, `setFor(minutes)` | both hold | none | process exits: off |
-| `record` · Screen Recording | `cleanshot-niri record-output <name>` / `record-stop`, new subcommands beside [`record`](../../niri/home.nix:187) | `FileView` on `~/.local/state/cleanshot-niri/recording.pid`; one `kill -0` per change | `setRecording(bool)` | pid file appears with a live pid; on stop it is gone and the mp4 is nonempty | none | encoder dies: file cleared, `driver`. a recording started from Super+Shift+5 reads as on |
-| `tailscale` · Tailscale | `tailscale up` / `tailscale down` | one held `curl -sN --unix-socket /var/run/tailscale/tailscaled.sock …/localapi/v0/watch-ipn-bus` while a consumer [holds](../verticals/Registry.qml:201) | `setConnected(bool)` | bus `State` is `Running` / `Stopped` | `--operator=bdsqqq`; reading needs none | no operator: `denied`, row says how to grant it. `NeedsLogin`: `unavailable`, no login flow in the shell |
+| `record` · Record | `cleanshot-niri record-output <name>` / `record-stop`, new subcommands beside [`record`](../../niri/home.nix:187) | `FileView` on `~/.local/state/cleanshot-niri/recording.pid`; one `kill -0` per change | `setRecording(bool)` | pid file appears with a live pid; on stop it is gone and the mp4 is nonempty | none | encoder dies: file cleared, `driver`. a recording started from Super+Shift+5 reads as on |
+| `tailscale` · Tailscale | `tailscale up` / `tailscale down` | one held `curl -sN --unix-socket /var/run/tailscale/tailscaled.sock …/localapi/v0/watch-ipn-bus` while a consumer [holds](../verticals/Registry.qml:227) | `setConnected(bool)` | bus `State` is `Running` / `Stopped` | `--operator=bdsqqq`; reading needs none | no operator: `denied`, row says how to grant it. `NeedsLogin`: `unavailable`, no login flow in the shell |
 | `syncthing` · Syncthing | REST on `127.0.0.1:8384`; I THINK(?) `POST /rest/system/pause` and `/rest/system/resume` (all devices) | long-poll `GET /rest/events?events=DevicePaused,DeviceResumed,StateChanged,FolderSummary&since=N&timeout=…` while held: the server blocks, the shell waits | `setPaused(bool)` | every device's `paused` in `GET /rest/config/devices` matches | read `config.xml` (already ours) | service down: `unavailable("not running")`. 403: key changed, reread once. no start/stop: the unit is the system's |
 
 ### what each one must get right
@@ -53,17 +53,17 @@ each row is one vertical: one definition, one provider, the same checked op from
 
 ## layout
 
-**wire `layout.json` first.** today [the grid draws five fixed rectangles](../controlcenter/grid.ts:69) and [`layout.json`](../controlcenter/layout.json) is read by nothing; ten more tiles hand-placed in the 987-line `ControlCenter.qml` means ten slices editing one file. slice 0 cuts placement over to [`packSlots`](../controlcenter/grid.ts:164) and stops there:
+**`layout.json` places everything (slice 0).** [`layoutPanel`](../controlcenter/grid.ts:240) turns [`layout.json`](../controlcenter/layout.json) and the registry's ids into tiles, through [`packSlots`](../controlcenter/grid.ts:95):
 
-- every slot's rect comes from the packer. the five existing tiles keep their own QML, placed at the rect of the slot that names them (`links`, `output`, `power`, `screen`, `volume`). any other slot draws through one generic `Slot.qml` (disc, pill, card) from `registry.face / toggle / range / sections` alone. moving the old five onto `Slot.qml` is the rest of E1b and not this track's.
+- every slot's rect comes from the packer. the five existing tiles keep their own QML, placed at the rect of the slot that names them (`links`, `output`, `power`, `screen`, `volume`, each at its default size and target; changed, it's an ordinary slot). any other slot draws through one generic [`Slot.qml`](../controlcenter/Slot.qml) (disc, pill, card) from one view model, [`slotModel`](../verticals/registry.ts), alone. a 2×2 other than `links` has no drawing yet and is dropped. moving the old five onto `Slot.qml` is the rest of E1b and not this track's.
 - a slot whose vertical isn't in the registry is dropped **before** packing; same for a group member. `layout.json` therefore ships complete in slice 0 and each vertical appears when its slice merges, without an edit to `layout.json` or `ControlCenter.qml`. this is also what makes today's `tailscale` and `syncthing` group members harmless.
-- 14 shapes is past [five per draw](../controlcenter/grid.ts:221): `batchShapes` splits by band, as E1a tested.
-- expansion is unchanged: the slot keeps its rect, the card lifts to the level-3 layer ([`expandRect`](../controlcenter/grid.ts:260)).
+- 14 shapes is past [five per draw](../controlcenter/grid.ts:152): `batchShapes` splits by band, as E1a tested.
+- expansion is unchanged: the slot keeps its rect, the card lifts to the level-3 layer ([`expandRect`](../controlcenter/grid.ts:298)).
 
 the default, four columns (existing five stay where the hand expects them; new rows append; the whole thing is one file to reorder):
 
 ```
-links 2x2 (network bluetooth wifi | more: tailscale syncthing)   output 2x1
+links 2x2 (wifi bluetooth | more: network tailscale syncthing)   output 2x1
                                                                  power  2x1
 screen 4x1   brightness slider, header switch = Auto
 volume 4x1   slider, header switch = mute
@@ -90,7 +90,7 @@ focus  2x1 (dnd)       record 2x1
 | auto-brightness | no tile: the `screen` header's switch | toggle | a row in the display detail |
 | tailscale, syncthing | members behind the group's "more" | expanded cell: switch | tailscale: state, addresses, peers online (read-only). syncthing: per-folder state, pause all |
 
-7 rows: 7 × 88 + 6 × 12 + 32 = 720 of the 768 logical px under the bar; the [displays card](./CONTROLS.md#displays) still appends below and the panel already scrolls.
+7 rows: 7 × 88 + 6 × 12 + 32 = 720 of the 768 logical px under the bar; displays add no row (they open from the [brightness tile](./CONTROLS.md#displays)), and the panel already scrolls.
 
 ## interactions
 
@@ -120,11 +120,30 @@ one gate where a notification would become a popup: `dnd.on && urgency < critica
 
 ### state that survives a restart
 
-toggles (`dnd`, auto-rotate, auto-brightness + bias, night) live in `$XDG_STATE_HOME/quickshell/controls.json`, written by the shell, untracked: a tracked file that changes on every tap is noise in the repo. tunables a person edits (`ambient.json`, night's kelvin) are tracked next to `layout.json`.
+toggles (`dnd`, auto-rotate, auto-brightness + bias, night) live in `$XDG_STATE_HOME/quickshell/controls.json`, written only by the registry ([how](#plugging-one-in)), untracked: a tracked file that changes on every tap is noise in the repo. tunables a person edits (`ambient.json`, night's kelvin) are tracked next to `layout.json`.
+
+## plugging one in
+
+replace `verticals/<id>.ts` and `verticals/<Id>Provider.qml`, keep both names, add `verticals/<id>.test.ts`, then run `verticals/build.ts` and `launcher/build.ts` and commit both bundles. nothing else changes: the id's place in the registry, `layout.json`, the provider's loader and the launcher are already wired. a definition without `built: false` is live everywhere at once.
+
+what a [definition](../verticals/vertical.ts) may add beyond the first six verticals' shape:
+
+- `symbol`: the glyph while loading or unavailable. `face.title`: replaces the title in a tile (a track).
+- `actions(s)`: up to three glyph buttons. a card draws them instead of its switch and chevron, and its glyph toggles; a pill has room for the first only.
+- `toggle(s).confirm`: this change asks first. a tile's tap opens the detail card; give that a `toggle` row with the same `confirm`.
+- `explain(op, reason, s)`: its own words for a refusal ("no operator…"). `commands`: launcher entries.
+- `choices(s)`: live options for its own "choose" command, whose source is `{ provider: "vertical:<id>" }` (mic's inputs, media's players). read only while that launcher step is open.
+
+what its provider gets from [`registry`](../verticals/Registry.qml):
+
+- `saved(id)` / `save(id, patch)`: what survives a restart, in the one shared `controls.json` ([store.ts](../verticals/store.ts)). wait for `savedReady` before acting on it. `save` merges into the vertical's own object. a `save` from inside a change handler is fine: bindings on `saved` hear of any save once the handlers are done. the file is program-owned state: read once at startup, never watched or reread, so an edit made while the shell runs is overwritten. writes are atomic, one at a time, and start at once; saves made meanwhile share the next one, and a reload or quit flushes what's left (SIGTERM doesn't: it loses a write still running, some 10 ms). a failed write is logged and retried by the next save. a file that doesn't parse (or whose entries aren't all objects) is logged and moved to `controls.json.broken`, and the shell starts from nothing. never open the file yourself.
+- `hold(key, on)`, if the provider defines it: a `card:…` key while a tile or the group's card shows the vertical, a plain key while its detail lists rows. a held stream (tailscale, syncthing) runs on either; a scan only on a plain one.
+
+two traps. Logic.js is one scope: prefix private top-level names with the id. and Qt's engine rejects object spread, bare `catch`, `flat`, `flatMap`, `findLast` and `at`; one of them takes the whole shell down, so [slot.test.ts](../verticals/slot.test.ts) fails on them.
 
 ## launcher and symbols
 
-each vertical file exports its own launcher commands; slice 0 adds `verticals/commands.ts`, which collects them from built verticals, and makes [`launcher/commands.ts`](../launcher/commands.ts) spread that list, so a slice edits neither. every entry is `qs ipc call controls invoke …`, like the [displays entries](../launcher/commands.ts:86).
+each vertical file exports its own launcher commands; [`verticals/commands.ts`](../verticals/commands.ts) collects them from built verticals and [`launcher/commands.ts`](../launcher/commands.ts) spreads that list, so a slice edits neither (it reruns `launcher/build.ts`, which writes them into the bundle as data). every entry is `qs ipc call controls invoke …`, like the [displays entries](../launcher/commands.ts:82).
 
 | vertical | entries |
 | --- | --- |
@@ -139,9 +158,9 @@ each vertical file exports its own launcher commands; slice 0 adds `verticals/co
 | tailscale | tailscale (on / off, off confirms) |
 | syncthing | pause syncing · resume syncing |
 
-**new SF Symbol names** (each present in macOS 27.3's `CoreGlyphs.bundle/…/name_availability.plist`; `mic.*` is now an alias of `microphone.*`, and [names.ts](../symbols/names.ts:5) takes current names only): `backward.fill`, `cup.and.saucer`, `cup.and.saucer.fill`, `exclamationmark.arrow.trianglehead.2.clockwise.rotate.90`, `forward.fill`, `lock.rotation`, `lock.rotation.open`, `microphone.fill`, `microphone.slash.fill`, `moon`, `music.note`, `network`, `network.slash`, `pause.circle.fill`, `pause.fill`, `play.fill`, `record.circle`, `stop.circle.fill`, `sun.horizon`, `sun.horizon.fill`.
+**new SF Symbol names** (each present in macOS 27.3's `CoreGlyphs.bundle/…/name_availability.plist`; `mic.*` is now an alias of `microphone.*`, and [names.ts](../symbols/names.ts:5) takes current names only): `backward.fill`, `cup.and.saucer`, `cup.and.saucer.fill`, `exclamationmark.arrow.trianglehead.2.clockwise.rotate.90`, `forward.fill`, `lock.open.rotation`, `lock.rotation`, `microphone.fill`, `microphone.slash.fill`, `moon`, `music.note`, `network`, `network.slash`, `pause.circle.fill`, `pause.fill`, `play.fill`, `record.circle`, `stop.circle.fill`, `sun.horizon`, `sun.horizon.fill`.
 
-on / off pairs: dnd `moon.fill` / `moon` · night `sun.horizon.fill` / `sun.horizon` · rotate `lock.rotation.open` / `lock.rotation` · mic `microphone.fill` / `microphone.slash.fill` · awake `cup.and.saucer.fill` / `cup.and.saucer` · record `stop.circle.fill` / `record.circle` · tailscale `network` / `network.slash` · syncthing [existing arrows](../symbols/names.ts:10) / `pause.circle.fill`, error `exclamationmark.arrow…`. media: `music.note` idle, transport glyphs. reused: `moon.fill`, `sun.max.fill`.
+on / off pairs: dnd `moon.fill` / `moon` · night `sun.horizon.fill` / `sun.horizon` · rotate `lock.open.rotation` / `lock.rotation` · mic `microphone.fill` / `microphone.slash.fill` · awake `cup.and.saucer.fill` / `cup.and.saucer` · record `stop.circle.fill` / `record.circle` · tailscale `network` / `network.slash` · syncthing [existing arrows](../symbols/names.ts:10) / `pause.circle.fill`, error `exclamationmark.arrow…`. media: `music.note` idle, transport glyphs. reused: `moon.fill`, `sun.max.fill`.
 
 ## nix changes
 
@@ -159,7 +178,7 @@ all in slice N, so the user activates once.
 - **`IdleInhibitor` needs a mapped surface**, and the bar unmaps over fullscreen; I THINK(?) niri honours an inhibitor only on a visible surface. hence the `systemd-inhibit` half.
 - **recording cost.** software x264 at 1920×1200 beside a game will drop frames; I THINK(?) `wf-recorder -c h264_vaapi -d /dev/dri/renderD128` is the fix. measure before making record a default tile.
 - **slice 0 is the only one that can break the panel.** it moves five working tiles onto packed rects. it merges alone, with before/after screenshots of every tile and expansion.
-- **generated bundles** (`verticals/Logic.js`, `controlcenter/GridLogic.js`, `launcher/LauncherLogic.js`) are committed and will conflict on every merge. never hand-merge them: take either side, rerun the three `build.ts`, commit.
+- **generated bundles** (`verticals/Logic.js`, `controlcenter/GridLogic.js`, `launcher/LauncherLogic.js`) are committed and will conflict on every merge. never hand-merge them: take either side, rerun the three `build.ts` (verticals before launcher), commit.
 - **main is live on the handheld.** a half-built vertical must be absent from the registry, not present and broken; that is what the stub + filter in slice 0 is for.
 
 ## slices

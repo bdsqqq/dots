@@ -164,6 +164,15 @@ test("a second finger cancels until every finger is up (S8, S9)", () => {
   assert.equal(swipeDrag(swipeCancel(s), 320, 1, 10).phase, "cancelled");
 });
 
+test("fingers are down until the last of them lifts, whichever that is (S15)", () => {
+  let s = swipeDown(swipeDown(noSwipe, 10, 0), 90, 1);
+  s = swipeUp(s);
+  assert.equal(s.fingers, 1, "the first of two lifted: one still drags");
+  s = swipeUp(swipeDown(s, 40, 2));
+  assert.equal(s.fingers, 1, "another came and went");
+  assert.equal(swipeUp(s).fingers, 0);
+});
+
 test("the press swells small controls, barely moves wide ones, and flips by sign", () => {
   assert.equal(pressScale(64, 64, 4), 1.06);
   assert.equal(pressScale(64, 64, -4), 0.94);

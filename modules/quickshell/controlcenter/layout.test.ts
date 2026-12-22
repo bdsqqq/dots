@@ -21,11 +21,12 @@ test("the tracked layout.json is the handheld default", () => {
   assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
   assert.deepEqual(
     r.layout.slots.map((s) => [s.key, s.size]),
-    [["links", "2x2"], ["output", "2x1"], ["power", "2x1"], ["screen", "4x1"], ["volume", "4x1"]],
+    [["links", "2x2"], ["output", "2x1"], ["power", "2x1"], ["screen", "4x1"], ["volume", "4x1"],
+      ["playing", "4x1"], ["rotate", "1x1"], ["mic", "1x1"], ["awake", "1x1"], ["night", "1x1"], ["focus", "2x1"], ["record", "2x1"]],
   );
   const links = r.layout.slots[0]!;
   assert.ok(links.size === "2x2");
-  assert.deepEqual(links.ids, ["network", "bluetooth", "wifi", "tailscale", "syncthing"]);
+  assert.deepEqual(links.ids, ["wifi", "bluetooth", "network", "tailscale", "syncthing"]);
 });
 
 test("repeating a vertical across slots is allowed; repeating a key isn't", () => {
@@ -43,9 +44,18 @@ test("a group's members are distinct and number 2–7", () => {
   assert.ok(parseLayout(group(["wifi", "bluetooth"])).ok);
 });
 
+test("the links group must hold the radios its tile switches", () => {
+  const links = (...ids: string[]) => one({ key: "links", size: "2x2", group: "x", ids });
+  assert.deepEqual(errorsOf(links("sound", "battery")), [
+    `slots[0].ids: "links" draws the wifi radio; add "wifi"`,
+    `slots[0].ids: "links" draws the bluetooth radio; add "bluetooth"`,
+  ]);
+  assert.ok(parseLayout(links("tailscale", "bluetooth", "wifi")).ok);
+});
+
 test("unknown ids name the offending value and the path", () => {
   assert.deepEqual(errorsOf({ slots: [{ key: "a", size: "1x1", id: "wifi" }, { key: "b", size: "1x1", id: "bluetooth" }, { key: "c", size: "1x1", id: "wfi" }] }), [
-    `slots[2].id: unknown "wfi" (known: network, bluetooth, wifi, tailscale, syncthing, sound, battery, display, displays)`,
+    `slots[2].id: unknown "wfi" (known: network, bluetooth, wifi, tailscale, syncthing, sound, battery, display, displays, media, mic, dnd, rotate, night, awake, record)`,
   ]);
 });
 
