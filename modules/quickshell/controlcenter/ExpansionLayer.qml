@@ -12,9 +12,7 @@
 // glass on glass: the card refracts a blurred, live capture of `grid` (the
 // tiles and their glass, levels 1-2, without this layer: no recursion) over
 // the frozen backdrop, and darkens only what's under the lens (the shader's
-// `dim`), with its own soft shadow. no panel-wide fill. the capture is read
-// at a coarse mip (`gridLod`), so tiles under the card show as colour, not
-// as a ghost of their labels beside the card's rows.
+// `dim`), with its own soft shadow. no panel-wide fill.
 //
 // ink: the source's face and the card's content are separate sprites at
 // fixed anchors (grid.ts crossfade), clipped to the field's outline by
@@ -177,10 +175,7 @@ Item {
                 recursive: false
                 sourceRect: Qt.rect(xp.area.x, xp.area.y, xp.area.width, xp.area.height)
                 textureSize: Qt.size(Math.ceil(xp.area.width * xp.pixelRatio / 2), Math.ceil(xp.area.height * xp.pixelRatio / 2))
-                // mipmapped so the glass can sample it coarse (gridLod):
-                // a 10px tent alone leaves the tiles' labels legible beside
-                // the card's rows. mips rebuild only with the capture.
-                mipmap: true
+                mipmap: false
                 smooth: true
             }
 
@@ -220,7 +215,6 @@ Item {
                 readonly property real hasGrid: root.grid ? 1 : 0
                 readonly property Item gridSource: root.grid ? capture : blank
                 readonly property real blur: 10
-                readonly property real gridLod: 4
                 readonly property real dim: 0.3
                 readonly property vector4d veil: Qt.vector4d(xp.spec.clearVeil, xp.spec.clearLift, 0, 0)
                 readonly property vector4d bevel: Qt.vector4d(xp.spec.bevelMax, xp.spec.bevelShare, xp.spec.bevelDepth, 0)
