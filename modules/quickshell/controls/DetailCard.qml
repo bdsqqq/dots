@@ -14,6 +14,9 @@
 // @prop ink - the card's ink (glass ink), @prop outer - its resolved metrics
 // @prop backLabel - accessible name of the back button
 // @prop openSettings - optional function(id): shows "{Title} settings…" when set
+// @prop more - optional { label, symbol }: a row below the sections that
+//   leads to a related card (the display card's "Displays")
+// @signal moreSelected - that row
 // @signal back - the back chevron (or Esc via the host)
 
 import QtQuick
@@ -31,8 +34,10 @@ ColumnLayout {
     property var outer: null
     property string holdKey: "detail"
     property var openSettings: null
+    property var more: null
 
     signal back()
+    signal moreSelected()
 
     // { op, input, reason } of an immediate refusal, or null.
     property var note: null
@@ -178,6 +183,17 @@ ColumnLayout {
         model: root.model
         onActivated: function(action) { root.run(action, true) }
         onRanged: function(key, fraction) { root.run(root.registry.rangeCall(root.vertical, key, fraction), false) }
+    }
+
+    MenuItem {
+        visible: root.more !== null
+        Layout.fillWidth: true
+        implicitHeight: 44
+        ink: root.ink
+        outer: root.outer
+        symbol: root.more ? (root.more.symbol ?? "") : ""
+        label: root.more ? root.more.label : ""
+        onSelected: root.moreSelected()
     }
 
     // ── footer: "{Title} settings…", only with a settings route.

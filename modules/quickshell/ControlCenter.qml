@@ -883,6 +883,10 @@ PanelWindow {
             outer: controlCenter.rowOuter
             // the settings window is a later slice: no footer yet.
             openSettings: null
+            // the brightness card leads on to every output's orientation,
+            // scale and mode, the same card the displays tile opens.
+            more: vertical === "display" ? { label: "Displays", symbol: "chevron.right" } : null
+            onMoreSelected: controlCenter.push("displays")
             onBack: controlCenter.goBack()
         }
     }
