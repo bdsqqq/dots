@@ -65,10 +65,14 @@ def set_to(op: str, value) -> None:
     assert s["phase"] == "applied", (s, read())
 
 
-def ramps() -> list[tuple[int, int, int]]:
+PLANES = "modetest -M vkms -p 2>/dev/null"
+OUTPUTS = "as-user niri msg --json outputs"
+
+
+def ramps(text: str | None = None) -> list[tuple[int, int, int]]:
     """the brightest r, g, b of each lit crtc's GAMMA_LUT; full white without
     one. an unplugged display's crtc is dark and keeps its last ramp."""
-    text = sh("modetest -M vkms -p 2>/dev/null")
+    text = text or sh(PLANES)
     crtcs = text.split("CRTCs:")[1].split("Planes:")[0]
     out = []
     for crtc in re.split(r"\n(?=\d+\t)", crtcs)[1:]:
@@ -89,9 +93,8 @@ def tinted() -> int:
     return sum(1 for r, g, b in ramps() if r > g + 2000 and g > b + 2000)
 
 
-def lit() -> list[str]:
-    outputs = json.loads(sh("as-user niri msg --json outputs"))
-    return [name for name, o in outputs.items() if o["current_mode"] is not None]
+def lit(text: str | None = None) -> list[str]:
+    return [name for name, o in json.loads(text or sh(OUTPUTS)).items() if o["current_mode"] is not None]
 
 
 BUS = "rs.wl-gammarelay / rs.wl.gammarelay Temperature"
@@ -212,11 +215,10 @@ def _():
 @scenario("the only display going off and on again stays tinted")
 def _():
     assert len(ramps()) == 1, ramps()
-    sh(f"as-user niri msg output {B} off")
-    # nothing lit, by the kernel and by niri.
-    until(lambda: ramps() == [] and lit() == [], 10, "no display lit")
-    time.sleep(2)
-    assert ramps() == [] and lit() == [], (ramps(), lit())
+    # nothing lit, by the kernel and by niri. looked at in the same breath: the
+    # displays control turns the built-in back on by itself, half a second later.
+    planes, outputs = sh(f"as-user niri msg output {B} off && sleep 0.1 && {PLANES} && echo ==== && {OUTPUTS}").split("====")
+    assert ramps(planes) == [] and lit(outputs) == [], (ramps(planes), lit(outputs))
     sh(f"as-user niri msg output {B} on")
     until(lambda: lit() == [B] and tinted() == 1, 10, "tinted again")
     time.sleep(5)
