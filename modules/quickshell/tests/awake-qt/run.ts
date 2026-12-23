@@ -1,20 +1,20 @@
 /**
- * runs tst_awake.qml offscreen against the real AwakeProvider.qml and
- * DetailCard.qml, with stand-ins for Quickshell's types.
+ * runs tst_awake.qml (the real AwakeProvider.qml and DetailCard.qml) and
+ * tst_header.qml (DetailCard.qml's header buttons) offscreen, with stand-ins for Quickshell's types.
  *
  *   QMLTESTRUNNER=<qtdeclarative>/bin/qmltestrunner node --experimental-strip-types run.ts [shell dir]
  */
 import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const shell = resolve(process.argv[2] ?? join(here, "../.."));
 const runner = process.env["QMLTESTRUNNER"] ?? "qmltestrunner";
-/** another suite with the same stand-ins (../sync-qt). */
-const suite = process.env["QMLTESTSUITE"] ?? join(here, "tst_awake.qml");
+/** or another suite with the same stand-ins (../sync-qt). */
+const suites = process.env["QMLTESTSUITE"] ? [process.env["QMLTESTSUITE"]] : ["tst_awake.qml", "tst_header.qml"].map((file) => join(here, file));
 
 const anything = "import QtQuick\nItem {}\n";
 /** the parts of Quickshell the files under test touch. */
@@ -69,8 +69,8 @@ try {
     writeFileSync(join(to, "qmldir"), [`module ${name.replace("/", ".")}`, ...listed, ""].join("\n"));
     for (const [type, body] of Object.entries(types)) writeFileSync(join(to, `${type}.qml`), body);
   }
-  copyFileSync(suite, join(dir, "tst_suite.qml"));
-  const run = spawnSync(runner, ["-input", join(dir, "tst_suite.qml"), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
+  for (const file of suites) copyFileSync(file, join(dir, basename(file)));
+  const run = spawnSync(runner, ["-input", dir, "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
     stdio: "inherit",
     env: Object.assign({}, process.env, { QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }),
     timeout: 100_000,

@@ -134,7 +134,7 @@ replace `verticals/<id>.ts` and `verticals/<Id>Provider.qml`, keep both names, a
 what a [definition](../verticals/vertical.ts) may add beyond the first six verticals' shape:
 
 - `symbol`: the glyph while loading or unavailable. `face.title`: replaces the title in a tile (a track).
-- `actions(s)`: up to three glyph buttons. a card draws them instead of its switch and chevron, and its glyph toggles; a pill has room for the first only.
+- `actions(s)`: up to three glyph buttons. a card draws them instead of its switch and chevron, and its glyph toggles; a pill has room for the first only. the detail card's header draws them instead of its switch too, and none when none can be used.
 - `toggle(s).confirm`: this change asks first. a tile's tap opens the detail card; give that a `toggle` row with the same `confirm`.
 - `explain(op, reason, s)`: its own words for a refusal ("no operator…"). `commands`: launcher entries.
 - `choices(s, list)`: live options for its own "choose" command, whose source is `{ provider: "vertical:<id>" }` (mic's inputs, media's players), or `"vertical:<id>:<list>"` for a second one (mic's mute rows). read only while that launcher step is open.

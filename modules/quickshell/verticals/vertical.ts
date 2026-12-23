@@ -18,7 +18,7 @@ export type StartError = "invalid" | "busy" | "stale" | "denied" | "unavailable"
 export type Start = { accepted: string } | { error: StartError };
 
 /** why a submitted request didn't apply. */
-export type FailReason = "denied" | "disappeared" | "timeout" | "driver" | "credentials";
+export type FailReason = "denied" | "disappeared" | "timeout" | "driver" | "credentials" | "replaced";
 
 /** what a fresh readback says about one request. */
 export type Settle = "pending" | "applied" | { failed: FailReason };
@@ -43,6 +43,8 @@ export type Op<T, S> = {
   target?(input: T, s: S): unknown;
   noop?(input: T, s: S): boolean;
   settle(input: T, s: S, r: Submitted): Settle;
+  /** this request ends the one in flight ("replaced") instead of being refused as busy: a stop during a start. */
+  replaces?(input: T, pending: Request): boolean;
   /** ms after which a still-pending request fails with "timeout". */
   timeoutMs: number;
 };
@@ -75,7 +77,7 @@ export type Confirm = { title: string; detail: string; action: string };
 export type Section<A> = { title: string; rows: readonly Row<A>[]; fold?: boolean };
 /** `title` replaces the vertical's own where a tile has room for one (a track). */
 export type Face = { symbol: SymbolName | { mark: string }; value?: number; summary: string; title?: string };
-/** a glyph button a card draws trailing: media's transport. */
+/** a glyph button a tile or a detail card's header draws trailing: media's transport. */
 export type GlyphAction<A> = { key: string; label: string; symbol: SymbolName; disabled?: boolean; action: Call<A> };
 
 export type Vertical<S, A> = {
@@ -98,7 +100,7 @@ export type Vertical<S, A> = {
    */
   toggle?: (s: S) => { on: boolean; pending?: boolean; change(next: boolean): Call<A>; confirm?: Confirm } | null;
   range?: (s: S) => RangeControl<A>;
-  /** up to three, in drawing order; a card draws them instead of its switch, a pill only the first. */
+  /** up to three, in drawing order; a card and the detail card's header draw them instead of the switch, a pill only the first. */
   actions?: (s: S) => readonly GlyphAction<A>[];
   /** the glyph while there's no state to draw a face from (loading, unavailable). */
   symbol?: SymbolName;
@@ -212,12 +214,14 @@ export function begin(
   const input = def.parse(raw);
   if (input === undefined) return fail("invalid");
   if (avail.status !== "ready") return fail("unavailable");
-  if (pendingOf(book, v.id)) return fail("busy");
+  const pending = pendingOf(book, v.id);
+  if (pending && !(def.replaces && def.replaces(input, pending))) return fail("busy");
   const refused = def.check?.(input, avail.state);
   if (refused) return fail(refused);
   const seq = book.seq + 1;
   const id = `${v.id}-${seq}`;
-  const already = def.noop ? def.noop(input, avail.state) : false;
+  // with a request in flight the state is about to change: never already there.
+  const already = !pending && def.noop ? def.noop(input, avail.state) : false;
   const target = def.target ? def.target(input, avail.state) : input;
   const request: Request = {
     id,
@@ -230,7 +234,8 @@ export function begin(
     deadline: now + def.timeoutMs,
     phase: already ? "applied" : "pending",
   };
-  const begun: Begun = { book: { seq, requests: trim([...book.requests, request]) }, start: { accepted: id } };
+  const rest = pending ? failRequest(book, pending.id, "replaced").requests : book.requests;
+  const begun: Begun = { book: { seq, requests: trim([...rest, request]) }, start: { accepted: id } };
   if (!already) begun.dispatch = { vertical: v.id, request: id, op, input, target };
   return begun;
 }

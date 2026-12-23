@@ -1,8 +1,9 @@
 // DetailCard.qml
 // one vertical's detail card (docs/CONTROLS.md, "hold any vertical → its one
-// detail card"): a back row (≥44 back chevron, title, the vertical's switch
-// when it has one), its detail sections (Sections.qml), then a
-// "{Title} settings…" footer once a settings route exists.
+// detail card"): a back row (≥44 back chevron, title, the vertical's glyph
+// buttons when it has any, as in its tile, else its switch), its detail
+// sections (Sections.qml), then a "{Title} settings…" footer once a settings
+// route exists.
 //
 // every write goes through `registry.invoke`; a refusal (busy, needs a
 // password…) shows on its row for a few seconds, a failed request until the
@@ -121,7 +122,7 @@ ColumnLayout {
         seen = ""
     }
 
-    // ── back row: chevron, title, the switch.
+    // ── back row: chevron, title, the buttons or the switch.
     RowLayout {
         Layout.fillWidth: true
         Layout.preferredHeight: 56
@@ -164,6 +165,21 @@ ColumnLayout {
             size: "title"
             elide: Text.ElideRight
             Layout.fillWidth: true
+        }
+
+        Row {
+            visible: root.model.actions.length > 0
+            Layout.rightMargin: -Design.Theme.t.space2
+            Repeater {
+                model: root.model.actions.length
+                GlyphButton {
+                    required property int index
+                    act: root.model.actions[index] ?? null
+                    ink: root.ink
+                    holdEnabled: false
+                    onCalled: function(action) { root.run(action, false) }
+                }
+            }
         }
 
         Switch {
