@@ -41,7 +41,6 @@ in
     (lib.optionalAttrs isDarwin {
       home-manager.users.${config.my.primaryUser}.launchd.agents.inference-peering = {
         enable = true;
-        domain = "user";
         config = {
           Label = "dev.cli-proxy-api.peering";
           ProgramArguments = [ "${runner}/bin/inference-peering" ];

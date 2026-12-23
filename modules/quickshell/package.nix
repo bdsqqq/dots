@@ -42,6 +42,11 @@ inputs: final: prev: {
     niriPkg = final.quickshellNiri or final.niri;
     # the same script the keybinds run (../niri/home.nix).
     cleanshot-niri = final.callPackage ../niri/cleanshot-niri.nix { niri = niriPkg; };
+    # one process, small: it runs all the time keep awake is on.
+    quickshell-awake = final.runCommandCC "quickshell-awake" { buildInputs = [ final.systemd ]; } ''
+      mkdir -p $out/bin
+      $CC -std=gnu17 -O2 -Wall -Wextra -Werror ${./verticals/awake-hold.c} -lsystemd -o $out/bin/quickshell-awake
+    '';
     runtimeDeps = with final; [
       bluez # bluetoothctl (BluetoothModule.qml)
       networkmanager # nmcli (NetworkModule.qml)
@@ -64,6 +69,7 @@ inputs: final: prev: {
       curl # the tailscaled socket's event stream (tailscale)
       wf-recorder # screen recording's encoder (record)
       cleanshot-niri # cleanshot-niri record-output/record-stop (record)
+      quickshell-awake # quickshell-awake (keep awake)
     ];
   in final.symlinkJoin {
     name = "quickshell-wrapped";
