@@ -24,7 +24,7 @@ Item {
         property bool on: true
         property var sent: []
         function detail(id, note, seen, scope) {
-            return { id: id, title: "Keep Awake", status: "ready", reason: "", note: "", sections: [], empty: "",
+            return { id: id, title: "Keep Awake", status: "ready", reason: "", note: "", actions: [], sections: [], empty: "",
                 toggle: { on: on, busy: false, action: { op: "setEnabled", input: !on } } }
         }
         function hold(id, key, on) {}

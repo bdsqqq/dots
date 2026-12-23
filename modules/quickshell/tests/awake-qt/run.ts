@@ -1,6 +1,6 @@
 /**
- * runs tst_awake.qml offscreen against the real AwakeProvider.qml and
- * DetailCard.qml, with stand-ins for Quickshell's types.
+ * runs tst_awake.qml (the real AwakeProvider.qml and DetailCard.qml) and
+ * tst_header.qml (DetailCard.qml's header buttons) offscreen, with stand-ins for Quickshell's types.
  *
  *   QMLTESTRUNNER=<qtdeclarative>/bin/qmltestrunner node --experimental-strip-types run.ts [shell dir]
  */
@@ -67,8 +67,8 @@ try {
     writeFileSync(join(to, "qmldir"), [`module ${name.replace("/", ".")}`, ...listed, ""].join("\n"));
     for (const [type, body] of Object.entries(types)) writeFileSync(join(to, `${type}.qml`), body);
   }
-  copyFileSync(join(here, "tst_awake.qml"), join(dir, "tst_awake.qml"));
-  const run = spawnSync(runner, ["-input", join(dir, "tst_awake.qml"), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
+  for (const file of ["tst_awake.qml", "tst_header.qml"]) copyFileSync(join(here, file), join(dir, file));
+  const run = spawnSync(runner, ["-input", dir, "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
     stdio: "inherit",
     env: Object.assign({}, process.env, { QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }),
     timeout: 100_000,

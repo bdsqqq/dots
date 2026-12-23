@@ -188,7 +188,10 @@ export type Detail = {
   reason: string;
   /** a refusal or failure not tied to a row still listed. */
   note: string;
+  /** the header's switch; null when `actions` take its place. */
   toggle: { on: boolean; busy: boolean; action: { op: string; input: unknown } } | null;
+  /** the header's glyph buttons, as in the tile; [] when none can be used. */
+  actions: SlotAction[];
   sections: DetailSection[];
   /** "" | "empty": a ready list with nothing to show. */
   empty: string;
@@ -216,7 +219,7 @@ function rowSymbol(id: string, key: string, s: unknown): { symbol: string; value
 export function detailOf(book: Book, id: string, avail: Availability<unknown> | undefined, note: { op: string; input: unknown; reason: string } | null, seen: string, scope = ""): Detail {
   const v = verticalOf(id);
   const scoped = id === "displays" && scope !== "" && avail && avail.status === "ready" ? (avail.state as Displays).outputs.find((o) => o.name === scope) : undefined;
-  const base: Detail = { id, title: scoped ? outputLabel(scoped) : v ? v.title : id, status: "loading", reason: "", note: "", toggle: null, sections: [], empty: "" };
+  const base: Detail = { id, title: scoped ? outputLabel(scoped) : v ? v.title : id, status: "loading", reason: "", note: "", toggle: null, actions: [], sections: [], empty: "" };
   if (!v || !avail) return Object.assign(base, { status: "unavailable", reason: "unknown" });
   if (avail.status === "loading") return base;
   if (avail.status === "unavailable") return Object.assign(base, { status: "unavailable", reason: avail.reason });
@@ -278,9 +281,11 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
   }
   // the toggle lives in the header: drop the section that only repeats it.
   // one that asks first stays a row, which can ask (vertical.ts `confirm`).
+  // a vertical with glyph buttons gets those instead, as in its tile.
+  const actions = actionsOf(v, s, pending);
   let toggle: Detail["toggle"] = null;
   const t = v.toggle ? v.toggle(s) : null;
-  if (t && !t.confirm) {
+  if (t && !t.confirm && actions.length === 0) {
     const c = t.change(!t.on) as { op: unknown; input: unknown };
     const action = { op: String(c.op), input: c.input };
     toggle = { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === action.op), action };
@@ -296,7 +301,7 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
   const listed = sections.some((x) => x.rows.length > 0);
   // a radio switched off lists nothing on purpose; that isn't "empty".
   const radioOff = toggle !== null && !toggle.on && toggle.action.op === "setEnabled";
-  return Object.assign(base, { status: "ready", toggle, sections: sections.filter((x) => x.rows.length > 0), empty: listed || radioOff ? "" : "empty" });
+  return Object.assign(base, { status: "ready", toggle, actions: actions.some((a) => a.enabled) ? actions : [], sections: sections.filter((x) => x.rows.length > 0), empty: listed || radioOff ? "" : "empty" });
 }
 
 /** a range row's change, as a call: the view converts its 0..1 slider here. */
@@ -338,6 +343,14 @@ export type SlotModel = {
 
 const plainCall = (c: { op: unknown; input: unknown }): { op: string; input: unknown } => ({ op: String(c.op), input: c.input });
 
+/** a vertical's glyph buttons, for its tile and its detail card alike. */
+function actionsOf(v: AnyVertical, s: unknown, pending: Request | undefined): SlotAction[] {
+  return (v.actions ? v.actions(s) : []).slice(0, 3).map((a) => {
+    const action = plainCall(a.action);
+    return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: pending !== undefined && sameCall(action, pending.op, pending.input), action };
+  });
+}
+
 export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefined, pending: Request | undefined): SlotModel {
   const model: SlotModel = { title: v.title, summary: "…", symbol: v.symbol ?? "", value: -1, ready: false, toggle: null, range: null, actions: [] };
   if (!avail || avail.status === "loading") return model;
@@ -355,10 +368,7 @@ export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefin
     ready: true,
     toggle: t && change ? { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === change.op), asks: t.confirm !== undefined, action: change } : null,
     range: r ? { percent: r.percent, min: r.min, max: r.max, target: rangeTarget(r) } : null,
-    actions: (v.actions ? v.actions(s) : []).slice(0, 3).map((a) => {
-      const action = plainCall(a.action);
-      return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: pending !== undefined && sameCall(action, pending.op, pending.input), action };
-    }),
+    actions: actionsOf(v, s, pending),
   };
 }
 
