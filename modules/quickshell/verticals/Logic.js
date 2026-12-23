@@ -2811,9 +2811,12 @@ const night = stub("night", "Night Shift", "sun.horizon");
  * `idle` lock, never `sleep`, which would refuse `systemctl suspend` and
  * niri's power key too.
  *
- * `on` is a readback: both of the provider's locks are held. a time limit is a
- * wall-clock deadline, so time spent asleep counts.
+ * `on` is a readback: both locks are held. a time limit is the wall-clock time
+ * the tile shows ("until 15:04"): time spent asleep counts, and it follows a
+ * clock that is set.
  */
+
+/** `setFor`: minutes; 0 for no limit. */
 
 const awakeLimits = [15, 60, 180];
 const awakeMaxMinutes = 24 * 60;
@@ -2850,8 +2853,9 @@ const awakeSetEnabled = {
 };
 
 const awakeSetFor = {
-  parse: (raw) => (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= awakeMaxMinutes ? raw : undefined),
-  // no noop: asking for an hour again starts a new hour.
+  parse: (raw) => (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= awakeMaxMinutes ? raw : undefined),
+  // asking for an hour again starts a new hour.
+  noop: (m, s) => m === 0 && s.on && s.until === 0,
   settle: (_, s, r) => (s.on && s.by === r.id ? "applied" : "pending"),
   timeoutMs: 5000,
 };
@@ -2907,7 +2911,8 @@ const awake = {
     {
       title: "Keep awake",
       rows: [
-        { key: "always", kind: "choice", label: "Until I turn it off", checked: s.on && s.until === 0, action: awakeCall("setEnabled", true) },
+        // not the header switch's own call, or a failure of either shows on both.
+        { key: "always", kind: "choice", label: "Until I turn it off", checked: s.on && s.until === 0, action: awakeCall("setFor", 0) },
         ...awakeLimits.map((m) => {
           const checked = s.on && s.until > 0 && s.minutes === m;
           return { key: `for-${m}`, kind: "choice", label: `For ${awakeSpan(m)}`, checked, detail: checked ? `until ${awakeClock(s.until)}` : "", action: awakeCall("setFor", m) };
@@ -2915,10 +2920,9 @@ const awake = {
       ],
     },
     {
-      title: "What it does",
+      title: "No sleep or dimming when idle",
       rows: [
-        { key: "blocks", kind: "status", label: "Stops", detail: "sleep and dimming when idle" },
-        { key: "allows", kind: "status", label: "Still works", detail: "the power button and Sleep" },
+        { key: "allows", kind: "status", label: "The power button and Sleep still work" },
       ],
     },
   ],

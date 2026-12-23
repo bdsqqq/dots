@@ -12,7 +12,8 @@
 #
 # run: nix build -L .#checks.x86_64-linux.quickshell-displays-vm
 # $out: results.txt, quickshell.log, niri.log, rec-*.{mp4,gif}.
-{ pkgs, lib, self }:
+# ../night-vm runs its own script on the same machine, through the arguments.
+{ pkgs, lib, self, name ? "quickshell-displays-vm", rules ? ./displays.json, script ? "STRICT = False\n" + builtins.readFile ./test.py, extraPackages ? [ ], extraConfig ? { } }:
 let
   z2e = self.nixosConfigurations.lgo-z2e;
   zpkgs = z2e.pkgs;
@@ -44,15 +45,16 @@ let
 
   niriConfig = pkgs.replaceVars ./config.kdl { qs = "${quickshell}/bin/qs"; };
 
-  script = name: pkgs.writeShellScriptBin name (builtins.readFile (./. + "/${name}.sh"));
-  tools = map script [ "as-user" "record" "encode" "poll" ];
-  setup = script "setup";
+  tool = name: pkgs.writeShellScriptBin name (builtins.readFile (./. + "/${name}.sh"));
+  tools = map tool [ "as-user" "record" "encode" "poll" ];
+  setup = tool "setup";
   vkmsSetup = ./vkms-setup.sh;
 in
 pkgs.testers.runNixOSTest {
-  name = "quickshell-displays-vm";
+  inherit name;
 
   nodes.machine = { config, ... }: {
+    imports = [ extraConfig ];
     virtualisation = {
       cores = 6;
       memorySize = 4096;
@@ -95,7 +97,7 @@ pkgs.testers.runNixOSTest {
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${setup}/bin/setup ${vkmsSetup} ${shellTree} ${./displays.json} ${niriConfig} ${./glass.kdl}";
+        ExecStart = "${setup}/bin/setup ${vkmsSetup} ${shellTree} ${rules} ${niriConfig} ${./glass.kdl}";
       };
     };
 
@@ -121,11 +123,11 @@ pkgs.testers.runNixOSTest {
       pkgs.jq
       pkgs.ffmpeg-headless
       pkgs.procps
-    ];
+    ] ++ extraPackages;
   };
 
   # STRICT = False: XFAILs aside, a FAIL is reported in results.txt rather
   # than failing the build, so one run reports every scenario.
   skipTypeCheck = true;
-  testScript = "STRICT = False\n" + builtins.readFile ./test.py;
+  testScript = script;
 }

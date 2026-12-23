@@ -18,9 +18,9 @@ const phase = (book: Book, id: string) => (statusOf(book, id) as { phase: string
 
 test("input is checked: a boolean, or whole minutes up to a day", () => {
   const start = (op: string, input: unknown) => invokeIn(emptyBook, "awake", op, input, ready(off), 0).start;
-  for (const bad of [0, -5, 1.5, 1441, NaN, "15", null, true]) assert.deepEqual(start("setFor", bad), { error: "invalid" }, String(bad));
+  for (const bad of [-1, 1.5, 1441, NaN, "15", null, true]) assert.deepEqual(start("setFor", bad), { error: "invalid" }, String(bad));
   for (const bad of [1, "true", null]) assert.deepEqual(start("setEnabled", bad), { error: "invalid" }, String(bad));
-  assert.ok("accepted" in start("setFor", 1440));
+  for (const good of [0, 1440]) assert.ok("accepted" in start("setFor", good));
 });
 
 test("on is applied only once both locks are held for this request", () => {
@@ -32,7 +32,7 @@ test("on is applied only once both locks are held for this request", () => {
   assert.equal(phase(observeIn(starting, "awake", ready({ ...always, by: "awake-0" }, 3)), "awake-1"), "pending");
 });
 
-test("off is applied only once the lock's process is gone", () => {
+test("off is applied only once the helper is gone", () => {
   const b = invokeIn(emptyBook, "awake", "setEnabled", false, ready(always), 0);
   const ending = observeIn(b.book, "awake", ready({ ...off, holding: true }, 2));
   assert.equal(phase(ending, "awake-1"), "pending");
@@ -43,7 +43,9 @@ test("what already holds isn't sent again, but the same hour restarts", () => {
   const sent = (op: string, input: unknown, s: AwakeReadback) => invokeIn(emptyBook, "awake", op, input, ready(s), 0).dispatch !== undefined;
   assert.equal(sent("setEnabled", true, always), false);
   assert.equal(sent("setEnabled", false, off), false);
+  assert.equal(sent("setFor", 0, always), false);
   assert.equal(sent("setEnabled", true, hour), true);
+  assert.equal(sent("setFor", 0, hour), true);
   assert.equal(sent("setFor", 60, hour), true);
 });
 
@@ -69,7 +71,7 @@ test("the card: a header switch, one checked choice, what it stops", () => {
   assert.deepEqual(checked(off), []);
   assert.deepEqual(checked(always), [["always", ""]]);
   assert.deepEqual(checked(hour), [["for-60", "until 15:04"]]);
-  assert.deepEqual(detailOf(emptyBook, "awake", ready(off), null, "").sections[1]!.rows.map((r) => r.label), ["Stops", "Still works"]);
+  assert.deepEqual(detailOf(emptyBook, "awake", ready(off), null, "").sections[1]!.rows.map((r) => [r.label, r.detail]), [["The power button and Sleep still work", ""]]);
 });
 
 test("a lock that can't be taken says so and stays off", () => {
@@ -92,7 +94,18 @@ test("every launcher choice is input its op takes", () => {
   }
 });
 
-test("the provider holds logind's idle lock only: a sleep lock would refuse an asked-for suspend", () => {
-  const qml = readFileSync(new URL("AwakeProvider.qml", import.meta.url), "utf8");
-  assert.deepEqual(qml.match(/"--what=[^"]*"/g), ['"--what=idle"']);
+test("a failure is said once: at the top for the switch, on its row for a choice", () => {
+  const said = (op: string, input: unknown) => {
+    const { book } = invokeIn(emptyBook, "awake", op, input, ready(off), 0);
+    const d = detailOf(failRequest(book, "awake-1", "driver"), "awake", ready({ ...off, lost: true }, 2), null, "");
+    return [d.note, ...d.sections[0]!.rows.map((r) => (r.error ? r.key : ""))].filter((x) => x !== "");
+  };
+  assert.deepEqual(said("setEnabled", true), ["didn't work · retry"]);
+  assert.deepEqual(said("setFor", 0), ["always"]);
+  assert.deepEqual(said("setFor", 60), ["for-60"]);
+});
+
+test("the helper holds logind's idle lock only: a sleep lock would refuse an asked-for suspend", () => {
+  const c = readFileSync(new URL("awake-hold.c", import.meta.url), "utf8");
+  assert.deepEqual(c.match(/"(idle|sleep|shutdown|handle-)[^"]*"/g), ['"idle"']);
 });
