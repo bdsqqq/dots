@@ -61,7 +61,7 @@ let
   };
 in
 {
-  imports = [ ./credential.nix ];
+  imports = [ ./credential.nix ./git-align ];
 
   config = lib.mkMerge [
     { my.syncthing.credential.required = true; }
