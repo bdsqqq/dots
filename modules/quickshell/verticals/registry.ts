@@ -10,11 +10,11 @@ import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
 import { display } from "./display.ts";
 import { battery, modeSymbol } from "./battery.ts";
-import { adoptDisplays, builtinOf, ctlInit, ctlReadback, ctlStep, displays, gameWindows, listRows, outputLabel, revertLeft, swapConfirm, tileOf, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
+import { adoptDisplays, builtinOf, ctlInit, ctlReadback, ctlStep, displays, gameWindows, isGameApp, listRows, outputLabel, revertLeft, swapConfirm, tileOf, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
 import { media } from "./media.ts";
 import { mic } from "./mic.ts";
 import { dnd } from "./dnd.ts";
-import { rotate } from "./rotate.ts";
+import { rotate, type RotateHold, type RotatePanel } from "./rotate.ts";
 import { night } from "./night.ts";
 import { awake } from "./awake.ts";
 import { record } from "./record.ts";
@@ -470,4 +470,16 @@ export function displaysList(avail: Availability<unknown> | undefined): unknown[
 /** the brightness tile: the primary display and the count, or null. */
 export function displaysTile(avail: Availability<unknown> | undefined): unknown {
   return tileOf(displaysState(avail));
+}
+
+// ---- the sensors, auto-rotate and auto-brightness: their providers' entry points.
+
+/** what is focused, for auto-rotate: the active window's app, whether it covers the output, and whether niri has said. */
+export function rotateHold(ready: boolean, app: string, covers: boolean): RotateHold {
+  return !ready ? "wait" : isGameApp(app) ? "game" : covers ? "fullscreen" : "";
+}
+export function rotatePanel(avail: Availability<unknown> | undefined): RotatePanel {
+  if (!avail || avail.status === "loading") return "";
+  const b = avail.status === "ready" ? builtinOf(avail.state as Displays) : undefined;
+  return !b ? "none" : b.enabled ? "on" : "off";
 }

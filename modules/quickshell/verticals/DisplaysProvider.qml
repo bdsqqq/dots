@@ -154,6 +154,8 @@ Scope {
             mirror.command = fx.argv
             mirror.running = true
             break
+        // later: auto-rotate answers with an event of its own.
+        case "auto": Qt.callLater(provider.autoNews, fx.news); break
         case "mirrorStop": mirrorStopping = true; mirror.running = false; break
         case "ddc":
             ddc.command = fx.argv
@@ -317,6 +319,10 @@ Scope {
         onExited: function(code) { provider.feed({ kind: "ddcDone", ok: code === 0, text: ddcOut.text }) }
     }
     Timer { id: ddcTimer; onTriggered: provider.feed({ kind: "timer", name: "ddc" }) }
+    // auto-rotate (RotateProvider.qml): the way the panel is to be; and what
+    // became of it: "picked" by hand instead, or "stuck".
+    signal autoNews(string news)
+    function autoTurn(on: bool, to: var): void { feed({ kind: "auto", on: on, to: to }) }
     function refreshDdc(): void { feed({ kind: "ddcRefresh" }) }
 
     // ---- games to an output: find their windows, move each.

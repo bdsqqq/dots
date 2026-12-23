@@ -6,6 +6,7 @@
 // control" muted. a chevron pushes that display's page. a display that's off
 // shows "off" and a quick "Turn on" (never asks). with two or more, a
 // "Swap displays" row; it asks first when it would turn the built-in off.
+// an "Auto-brightness" switch with a light sensor (verticals/ambient.ts).
 //
 // @prop registry - verticals/Registry.qml
 // @prop ink - the card's glass ink; @prop outer - its resolved metrics
@@ -42,7 +43,11 @@ ColumnLayout {
     }
 
     spacing: 0
-    Component.onCompleted: registry.displaysRefreshDdc()
+    Component.onCompleted: {
+        registry.displaysRefreshDdc()
+        registry.hold("display", "displays-list", true)
+    }
+    Component.onDestruction: registry.hold("display", "displays-list", false)
 
     // ── back row
     RowLayout {
@@ -104,6 +109,38 @@ ColumnLayout {
             row: root.rows[index] ?? null
             onOpened: function(output) { root.opened(output) }
             onInvoked: function(id, op, input) { root.invoke(id, op, input) }
+        }
+    }
+
+    // ── auto-brightness: the built-in's
+    RowLayout {
+        id: autoRow
+        readonly property var auto: root.display ? root.display.auto : null
+        readonly property bool busy: auto !== null && auto.busy
+        visible: auto !== null
+        Layout.fillWidth: true
+        Layout.preferredHeight: 44
+        spacing: Design.Theme.t.space2
+        opacity: busy ? 0.6 : 1
+        Primitives.T {
+            ink: root.ink
+            text: "Auto-brightness"
+            size: "body"
+        }
+        Primitives.T {
+            ink: root.ink
+            text: autoRow.auto ? root.registry.displayAutoNote(autoRow.auto) : ""
+            size: "footnote"
+            tone: "muted"
+            elide: Text.ElideRight
+            horizontalAlignment: Text.AlignRight
+            Layout.fillWidth: true
+        }
+        Switch {
+            ink: root.ink
+            checked: autoRow.auto !== null && autoRow.auto.on
+            disabled: autoRow.busy
+            onToggled: next => { if (autoRow.auto && next !== autoRow.auto.on) root.invoke("display", "setAuto", next) }
         }
     }
 

@@ -368,7 +368,7 @@ export function reconnectDelay(prev: number): number {
 export type NiriWorkspace = { id: number; output?: string | null; is_active?: boolean; is_focused?: boolean; active_window_id?: number | null };
 /** `tile_pos_in_workspace_view`: null for a tile scrolled out of view; an older niri says null for every tiled one. */
 export type NiriLayout = { tile_size?: [number, number]; tile_pos_in_workspace_view?: [number, number] | null; pos_in_scrolling_layout?: [number, number] | null };
-export type NiriWindow = { id: number; workspace_id?: number | null; is_focused?: boolean; layout?: NiriLayout | null | undefined };
+export type NiriWindow = { id: number; app_id?: string | null; workspace_id?: number | null; is_focused?: boolean; layout?: NiriLayout | null | undefined };
 /** `hasWorkspaces`, `hasWindows`: the full list came; niri replays both on connect, one after the other. */
 export type NiriModel = { workspaces: Record<string, NiriWorkspace>; windows: Record<string, NiriWindow>; hasWorkspaces: boolean; hasWindows: boolean };
 
@@ -457,6 +457,15 @@ export function focusedOutput(m: NiriModel): string {
   for (const k of Object.keys(m.workspaces)) {
     const ws = m.workspaces[k] as NiriWorkspace;
     if (ws.is_focused && ws.output) return ws.output;
+  }
+  return "";
+}
+
+/** the app id of the focused workspace's active window, "" for none. a layer surface taking the keyboard doesn't change it. */
+export function activeApp(m: NiriModel): string {
+  for (const k of Object.keys(m.workspaces)) {
+    const ws = m.workspaces[k] as NiriWorkspace;
+    if (ws.is_focused) return (ws.active_window_id != null && m.windows[ws.active_window_id]?.app_id) || "";
   }
   return "";
 }

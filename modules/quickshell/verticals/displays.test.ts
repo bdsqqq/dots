@@ -1318,3 +1318,184 @@ test("the only screen's off switch sleeps instead of being refused", () => {
   const c = ctlStep(ctlStep(ctlInit(), { kind: "read", ok: true, gen: 0, outputs: fixture(edp()), now: 0 } as CtlEvent).ctl, { kind: "op", request: "r1", op: "sleep", input: null, target: null, now: 1 } as CtlEvent);
   assert.deepEqual(c.effects.filter((f) => f.kind === "sleep"), [{ kind: "sleep" }]);
 });
+
+// ---- auto-rotate's turns: the "auto" job (rotate.ts decides the way).
+
+const autoTurn = (sim: Sim, to: Displays["outputs"][number]["transform"] | null, on = true): void => simFeed(sim, { kind: "auto", now: 0, on, to });
+const autoNews = (sim: Sim): string[] => sim.effects.filter((f) => f.kind === "auto").map((f) => (f as { news: string }).news);
+const turns = (sim: Sim): string[] => sim.ran.filter((r) => r.startsWith("eDP-1 transform"));
+const autoSim = (outs: SimOut[] = [simEdp()], rules: Rules | null = null): Sim => {
+  const sim = simNew(outs, rules);
+  simStart(sim);
+  simSettle(sim);
+  return sim;
+};
+
+test("auto: turns the built-in through the queue, no prompt, no pending file, no rule; a still device runs nothing", () => {
+  const sim = autoSim([simEdp(), simDp()], ruleG5({ builtinOff: false, connect: "extend", remember: true }));
+  const persists = sim.effects.filter((f) => f.kind === "persist").length, rules = sim.rulesText;
+  autoTurn(sim, "90");
+  simSettle(sim);
+  assert.deepEqual(turns(sim), ["eDP-1 transform 90"]);
+  assert.equal(sim.outs["DP-1"]!.transform, "Normal");
+  assert.equal(sim.ctl.revert, null);
+  assert.equal(sim.effects.filter((f) => f.kind === "persist").length, persists);
+  assert.equal(sim.rulesText, rules);
+  const n = sim.effects.length;
+  autoTurn(sim, "90");
+  simFor(sim, 3600_000);
+  assert.equal(sim.effects.length, n);
+  assert.deepEqual(timersArmed(sim), []);
+  assert.deepEqual(autoNews(sim), []);
+});
+
+test("auto: turns during a slow step or read coalesce to the last", () => {
+  const sim = autoSim();
+  sim.readDelay = 200;
+  for (const t of ["90", "180", "270", "normal", "90", "270"] as const) { autoTurn(sim, t); simFor(sim, 30); }
+  simSettle(sim);
+  assert.equal(sim.outs["eDP-1"]!.transform, "270");
+  assert.ok(turns(sim).length <= 3, String(turns(sim)));
+});
+
+test("auto: waits behind a prompt, and never opens or answers one", () => {
+  const sim = autoSim();
+  simOp(sim, "setScale", { output: "builtin", scale: 1.25 });
+  untilPrompt(sim);
+  autoTurn(sim, "90");
+  simFor(sim, 5000);
+  assert.deepEqual(turns(sim), []);
+  assert.ok(sim.ctl.revert);
+  keep(sim);
+  simSettle(sim);
+  assert.deepEqual(turns(sim), ["eDP-1 transform 90"]);
+  assert.equal(sim.outs["eDP-1"]!.scale, 1.25);
+});
+
+test("auto: a prompt left to time out is undone first, then the turn", () => {
+  const sim = autoSim();
+  simOp(sim, "setScale", { output: "builtin", scale: 1.25 });
+  untilPrompt(sim);
+  autoTurn(sim, "90");
+  simFor(sim, revertMs + 5000);
+  assert.equal(sim.outs["eDP-1"]!.scale, 1.5);
+  assert.equal(sim.outs["eDP-1"]!.transform, "90");
+  assert.deepEqual(JSON.parse(sim.persisted), null);
+});
+
+test("auto: an orientation picked by hand stands, whenever it comes, and is told once", () => {
+  for (const wait of [0, 2, 6, 12, 5000]) {
+    const sim = autoSim();
+    autoTurn(sim, "90");
+    simFor(sim, wait);
+    simOp(sim, "setTransform", { output: "builtin", transform: "180" });
+    // what rotate still asked for before it heard.
+    simFor(sim, 1);
+    untilPrompt(sim);
+    keep(sim);
+    simSettle(sim);
+    assert.equal(sim.outs["eDP-1"]!.transform, "180", `picked after ${wait} ms`);
+    assert.deepEqual(autoNews(sim), ["picked"]);
+    const rb = ctlReadback(sim.ctl)!;
+    assert.equal(rb.auto, "picked");
+    autoTurn(sim, null, false);
+    assert.equal(ctlReadback(sim.ctl)!.auto, "picked");
+    autoTurn(sim, null, true);
+    assert.equal(ctlReadback(sim.ctl)!.auto, "on");
+  }
+});
+
+test("auto: picking the way it is now turns it off without a prompt; an external's orientation leaves it on", () => {
+  const sim = autoSim([simEdp(), simDp()]);
+  autoTurn(sim, "90");
+  simSettle(sim);
+  simOp(sim, "setTransform", { output: "DP-1", transform: "90" });
+  untilPrompt(sim);
+  keep(sim);
+  simSettle(sim);
+  assert.deepEqual(autoNews(sim), []);
+  simOp(sim, "setTransform", { output: "eDP-1", transform: "90" });
+  simSettle(sim);
+  assert.equal(sim.ctl.revert, null);
+  assert.deepEqual(autoNews(sim), ["picked"]);
+  assert.deepEqual(sim.failed, []);
+});
+
+test("auto: with the built-in off nothing turns; back on, it turns to the way it is by then", () => {
+  const sim = autoSim([simEdp(), simDp()]);
+  simOp(sim, "setEnabled", { output: "builtin", on: false });
+  untilPrompt(sim);
+  keep(sim);
+  simSettle(sim);
+  autoTurn(sim, "90");
+  autoTurn(sim, "270");
+  simSettle(sim);
+  assert.deepEqual(turns(sim), []);
+  unplug(sim, "DP-1");
+  simSettle(sim);
+  assert.equal(simBuiltinOn(sim), true);
+  assert.deepEqual(turns(sim), ["eDP-1 transform 270"]);
+});
+
+test("auto: a turn that doesn't take is said once and never loops; the next way is tried", () => {
+  const sim = autoSim();
+  const real = jsonTransform["90"]!;
+  jsonTransform["90"] = "Normal";
+  try {
+    autoTurn(sim, "90");
+    simFor(sim, 600_000);
+  } finally { jsonTransform["90"] = real; }
+  assert.equal(turns(sim).length, 1);
+  assert.deepEqual(autoNews(sim), ["stuck"]);
+  autoTurn(sim, "180");
+  simSettle(sim);
+  assert.equal(sim.outs["eDP-1"]!.transform, "180");
+});
+
+test("auto: a config reload that resets the panel is put right; paused or off, it's left alone", () => {
+  const sim = autoSim();
+  const reload = (): void => { sim.outs["eDP-1"]!.transform = "Normal"; simFeed(sim, { kind: "configLoaded", now: 0 }); simSettle(sim); };
+  autoTurn(sim, "90");
+  simSettle(sim);
+  reload();
+  assert.equal(sim.outs["eDP-1"]!.transform, "90");
+  autoTurn(sim, null);
+  reload();
+  assert.equal(sim.outs["eDP-1"]!.transform, "Normal");
+  autoTurn(sim, "90");
+  simSettle(sim);
+  autoTurn(sim, null, false);
+  reload();
+  assert.equal(sim.outs["eDP-1"]!.transform, "Normal");
+});
+
+test("auto, random: tilts among taps, plugs, prompts and reloads: always something on, always settles where it should", () => {
+  let seed = 3;
+  const r = (n: number): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  const ways = ["normal", "90", "180", "270"] as const;
+  for (let run = 0; run < 150; run++) {
+    const sim = autoSim([simEdp(), simDp()], ruleG5({ connect: "extend", builtinOff: false }));
+    sim.readDelay = r(150);
+    let to: (typeof ways)[number] | null = null, on = true, heard = 0;
+    for (let i = 0; i < 40; i++) {
+      const what = r(12);
+      if (what < 5) { to = r(6) === 0 ? null : ways[r(4)]!; on = true; autoTurn(sim, to); }
+      else if (what === 5) simOp(sim, "setTransform", { output: "builtin", transform: ways[r(4)]! });
+      else if (what === 6) simOp(sim, "swap", null);
+      else if (what === 7) keep(sim);
+      else if (what === 8) unplug(sim, "DP-1");
+      else if (what === 9) plug(sim, simDp());
+      else if (what === 10) simFeed(sim, { kind: "configLoaded", now: 0 });
+      else simFeed(sim, { kind: "revert", now: 0 });
+      // the provider: hears of a pick, and stops asking.
+      const picks = autoNews(sim).filter((n) => n === "picked").length;
+      if (picks > heard) { heard = picks; on = false; to = null; autoTurn(sim, null, false); }
+      simFor(sim, r(900));
+    }
+    simFor(sim, 200_000);
+    assert.deepEqual(sim.violations, [], `run ${run}`);
+    assert.equal(simDark(sim), false);
+    assert.equal(sim.ctl.revert, null);
+    if (on && to !== null && simBuiltinOn(sim)) assert.equal(sim.outs["eDP-1"]!.transform, jsonTransform[to], `run ${run}`);
+  }
+});
