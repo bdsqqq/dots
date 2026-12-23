@@ -341,23 +341,30 @@ def s9():
 def s10():
     time.sleep(5)
     pid = qs_pid()
-    # one in-VM command over 10 s: new pids (the loop's own 4 per sample
-    # included), quickshell's utime+stime ticks, and its children per 100 ms
-    # sample (the udevadm monitor and quickshell-wake are always 2; a spawn
-    # loop shows as more).
+    # one in-VM command over 10 s: new pids (the loop's own 2 per sample
+    # included), quickshell's utime+stime ticks, and who its children are: the
+    # same two processes throughout, neither using the cpu nor even waking.
     out = sh(
-        f"p={pid}; t() {{ awk '{{print $14+$15}}' /proc/$p/stat; }}; "
-        "a=$(cat /proc/sys/kernel/ns_last_pid); ta=$(t); kids=0; "
-        "for i in $(seq 100); do sleep 0.1; n=$(pgrep -P $p | wc -l); kids=$((kids + n)); done; "
-        "b=$(cat /proc/sys/kernel/ns_last_pid); tb=$(t); "
-        "echo $((b - a)) $((tb - ta)) $kids"
+        f"p={pid}; t() {{ awk '{{print $14+$15}}' /proc/$1/stat; }}; "
+        "kids() { for k in $(pgrep -P $p); do echo $k $(cat /proc/$k/comm) $(t $k) "
+        "$(awk '/ctxt/ {n += $2} END {print n}' /proc/$k/status); done; }; "
+        "kids > /tmp/kids-a; : > /tmp/kids-seen; "
+        "a=$(cat /proc/sys/kernel/ns_last_pid); ta=$(t $p); "
+        "for i in $(seq 100); do sleep 0.1; pgrep -lP $p >> /tmp/kids-seen; done; "
+        "b=$(cat /proc/sys/kernel/ns_last_pid); tb=$(t $p); "
+        "kids > /tmp/kids-b; echo $((b - a)) $((tb - ta))"
     ).split()
-    pids, ticks, kids = int(out[0]), int(out[1]), int(out[2])
-    note = f"{ticks} ticks/10s (CLK_TCK 100), {pids} new pids, quickshell child-samples {kids}/200 (udevadm and quickshell-wake, each 1 per sample)"
+    pids, ticks = int(out[0]), int(out[1])
+    before, after = ([x.split() for x in sh(f"cat /tmp/kids-{n}").splitlines()] for n in "ab")
+    seen = sorted(sh("sort -u /tmp/kids-seen").splitlines())
+    kids = ", ".join(f"{x[1]} {int(y[2]) - int(x[2])} ticks {int(y[3]) - int(x[3])} switches" for x, y in zip(before, after))
+    note = f"{ticks} ticks/10s (CLK_TCK 100), {pids} new pids, children: {kids}; seen {seen}"
     assert ticks <= 30, note
-    assert kids <= 200, note
-    # the loop itself costs 4 pids per sample (subshell, sleep, pgrep, wc).
-    assert pids - 400 <= 10, note
+    assert sorted(x[1] for x in before) == ["quickshell-wake", "udevadm"], note
+    assert seen == sorted(" ".join(x[:2]) for x in before), note
+    assert before == after, note
+    # the loop itself costs 2 pids per sample (sleep, pgrep).
+    assert pids - 200 <= 10, note
     return note
 
 

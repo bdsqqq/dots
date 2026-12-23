@@ -19,7 +19,8 @@ lib.optionalAttrs (system == "x86_64-linux") {
   quickshell-wake-vm = import ./test.nix {
     inherit pkgs lib self;
     name = "quickshell-wake-vm";
-    script = builtins.readFile ../wake-vm/test.py;
+    # STRICT = False to get the stills and logs of a run that fails.
+    script = "STRICT = True\n" + builtins.readFile ../wake-vm/test.py;
     extraPackages = [ pkgs.python3 ];
     # virtio-fs refuses to suspend, and niri owns the power button as on lgo-z2e.
     extraConfig = {
@@ -29,6 +30,7 @@ lib.optionalAttrs (system == "x86_64-linux") {
       virtualisation.qemu.virtioKeyboard = false;
       services.logind.settings.Login.HandlePowerKey = "ignore";
       environment.etc."touchd.py".source = ../edge-vm/touchd.py;
+      environment.etc."plug.py".source = ../wake-vm/plug.py;
       virtualisation = {
         useNixStoreImage = true;
         sharedDirectories = lib.mkForce { };

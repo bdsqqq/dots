@@ -1,436 +1,408 @@
 /*
- * quickshell-wake: overlays/WakeGate.qml's helper. it holds logind's delay
- * lock so the shell can go black before a suspend, keeps the buttons and the
- * touchscreen to itself while the gate asks, and names what woke the device.
- * awake, it is blocked on the bus with no input device open. its grabs, its
- * lock and its place on the bus all die with the process.
+ * quickshell-wake: an accidental wake gets a black screen asking for one
+ * button three times instead of the desktop. two processes:
  *
- * stdin, a word per line. stdin closing means the shell is gone.
- *   covered  the screen is black: let the suspend go on
- *   release  let go of every device
- *   dark     the screens go off: keep touches, listen to the rest
+ * - the watcher (no argument) lives as long as the shell. it holds logind's
+ *   delay lock, starts a gate before each suspend and decides what the gate
+ *   does after it (wake-rules.h). awake it is blocked, no device open.
+ * - the gate (`quickshell-wake cover|dark`) is the black: wake-screen.c.
+ *
+ * no input device is ever grabbed. the gate is an ordinary wayland client on
+ * top of the others, so its death, however it comes, gives everything back;
+ * and the kernel kills it at a fixed time, set before its surface exists.
+ *
+ * screens off (`dark`) goes through a gate too: a touch asks, a key lights
+ * them. the watcher turns the monitors off, and on again whenever that gate
+ * ends. niri lights them on any input by itself, should both be gone.
+ *
+ * stdin, a line each. stdin closing means the shell is gone.
+ *   critical 1|0   a critical notification is up
+ *   dark           turn the screens off
  * stdout, a line each:
- *   ready               the lock is held
- *   sleep               a suspend is starting, the devices are grabbed
- *   woke <cause> <ac>   power | key | touch | other, and external power 1 | 0
- *   press <code>|touch  a button went down, or a tap in the middle ended
- *   power               the power button went down
- *   touched             dark: the last finger left the panel
- *   lit                 dark: something niri lights the screens for
- * exit 0: the shell went, or stopped answering. 1: the lock or bus was lost.
+ *   ready          the lock is held
+ *   state          answer with `critical` now: silence wakes normally
  */
+#include "wake-gate.h"
+#include "wake-rules.h"
 #include <dirent.h>
-#include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <linux/input.h>
-#include <signal.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/epoll.h>
-#include <sys/inotify.h>
 #include <sys/ioctl.h>
-#include <sys/stat.h>
-#include <systemd/sd-bus.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <systemd/sd-event.h>
-#include <unistd.h>
 
-#define LOGIN "org.freedesktop.login1"
-#define SEC 1000000ULL
 #define COVER_USEC (3 * SEC / 2) /* logind itself waits 5 s */
-#define ASLEEP_USEC (60 * SEC)
-#define ANSWER_USEC (15 * SEC) /* a gate lasts 5 s (wake.ts) */
-#define LIFT_USEC (1 * SEC)
-#define TAP_USEC 800000LL
-#define MAX_DEVICES 64
-#define BITS(n) (((n) + 8 * sizeof(long) - 1) / (8 * sizeof(long)))
-#define HAS(a, b) (((a)[(b) / (8 * sizeof(long))] >> ((b) % (8 * sizeof(long)))) & 1)
+#define ANSWER_USEC (1 * SEC)
+#define LIT_USEC (9 * SEC) /* over a dark gate's own GATE_LIFE */
+#define RETRY_USEC (SEC / 10)
+#define RETRIES 10
+#define MAX_WATCHED 64
 
-enum class { KEYS, POWER, TOUCH, MOUSE };
-struct device {
-  int fd;
-  enum class class;
-  bool grabbed;
-  char wake[PATH_MAX]; /* the nearest parent that can wake the system, or "" */
-  unsigned long long count;
-  sd_event_source *source;
-  struct input_absinfo x, y;
-  int fingers;
-  bool down, one;
-  long long since;
+struct gate {
+  pid_t pid;
+  int in, out;
+  unsigned id;
+  bool dark, covered, lit, asked;
+  sd_event_source *io;
 };
 
-static struct device devices[MAX_DEVICES];
-static int used, lock = -1;
-static enum { AWAKE, ASLEEP, WOKEN, DARK, LIFTING } mode = AWAKE;
-static bool power_seen;
-static long long slept;
-static pid_t shell;
+/* `old` stays up until `now` covers it, so the desktop never shows between. */
+static struct gate *now, *old;
+static int lock = -1, resuspends, retries, watched[MAX_WATCHED], watching;
+static unsigned ids, leaving; /* leaving: the gate a suspend was asked for */
+static bool sleeping, critical, slept;
+static enum { NOTHING, ASK, RESUSPEND } pending;
+static long long suspends;
+static char irq[128];
 static sd_bus *bus;
 static sd_event *event;
-static sd_event_source *cover, *deadline, *hotplug;
+static sd_event_source *cover, *answer, *lit, *retry, *watches[MAX_WATCHED];
 
-static void die(const char *what, int error) {
-  fprintf(stderr, "quickshell-wake: %s: %s\n", what, strerror(abs(error)));
-  exit(1);
-}
-static void must(int result, const char *what) {
-  if (result < 0)
-    die(what, result);
-}
 static void arm(sd_event_source *timer, uint64_t usec) {
-  uint64_t now;
   must(sd_event_source_set_enabled(timer, usec ? SD_EVENT_ONESHOT : SD_EVENT_OFF), "timer");
-  if (!usec)
-    return;
-  must(sd_event_now(event, CLOCK_MONOTONIC, &now), "timer");
-  must(sd_event_source_set_time(timer, now + usec), "timer");
+  if (usec)
+    must(sd_event_source_set_time_relative(timer, usec), "timer");
 }
 
 static bool read_text(const char *path, char *out, size_t size) {
   int fd = open(path, O_RDONLY | O_CLOEXEC);
+  *out = 0;
   if (fd < 0)
     return false;
   ssize_t n = read(fd, out, size - 1);
   close(fd);
-  if (n < 0)
-    return false;
-  out[n] = 0;
+  out[n > 0 ? n : 0] = 0;
   out[strcspn(out, "\n")] = 0;
-  return true;
+  return n > 0;
 }
 static long long read_number(const char *path) {
   char text[64];
   return read_text(path, text, sizeof text) && *text ? strtoll(text, NULL, 10) : -1;
 }
+/* the kernel clears it as each suspend starts, so it is never an older one. */
+static void read_irq(void) {
+  char path[64];
+  long long n = read_number("/sys/power/pm_wakeup_irq");
+  *irq = 0;
+  snprintf(path, sizeof path, "/sys/kernel/irq/%lld/actions", n);
+  if (n >= 0)
+    read_text(path, irq, sizeof irq);
+}
 
-/* how often this device's own wakeup sources have fired. */
-static unsigned long long fired(const char *wake) {
-  unsigned long long sum = 0;
-  char path[PATH_MAX + 300];
-  if (!*wake)
-    return 0;
-  snprintf(path, sizeof path, "%s/wakeup", wake);
-  DIR *dir = opendir(path);
-  for (struct dirent *e; dir && (e = readdir(dir));) {
-    if (e->d_name[0] == '.')
+/* does any entry of a sysfs directory have `file` starting with `want`? */
+static bool any(const char *dir, const char *file, const char *want, bool (*skip)(const char *dir, const char *name)) {
+  bool found = false;
+  char path[PATH_MAX], text[32];
+  DIR *d = opendir(dir);
+  for (struct dirent *e; d && !found && (e = readdir(d));) {
+    if (e->d_name[0] == '.' || skip(dir, e->d_name))
       continue;
-    snprintf(path, sizeof path, "%s/wakeup/%s/event_count", wake, e->d_name);
-    long long n = read_number(path);
-    sum += n > 0 ? (unsigned long long)n : 0;
+    snprintf(path, sizeof path, "%s/%s/%s", dir, e->d_name, file);
+    found = read_text(path, text, sizeof text) && !strcmp(text, want);
+  }
+  if (d)
+    closedir(d);
+  return found;
+}
+static bool not_mains(const char *dir, const char *name) {
+  char path[PATH_MAX], type[32];
+  snprintf(path, sizeof path, "%s/%s/type", dir, name);
+  return !read_text(path, type, sizeof type) || strcmp(type, "Mains") != 0;
+}
+static bool built_in(const char *dir, const char *name) {
+  (void)dir;
+  return strstr(name, "-eDP-") || strstr(name, "-LVDS-") || strstr(name, "-DSI-");
+}
+static bool docked(void) {
+  return any("/sys/class/power_supply", "online", "1", not_mains) && any("/sys/class/drm", "status", "connected", built_in);
+}
+
+/* waits for niri's answer, so an off and an on are never swapped. */
+static void monitors(bool on) {
+  const char *path = getenv("NIRI_SOCKET");
+  struct sockaddr_un to = {.sun_family = AF_UNIX};
+  const struct timeval limit = {.tv_sec = 1};
+  char reply[256];
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (!path || strlen(path) >= sizeof to.sun_path || fd < 0)
+    return;
+  strcpy(to.sun_path, path);
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
+  if (connect(fd, (struct sockaddr *)&to, sizeof to) < 0 ||
+      dprintf(fd, "{\"Action\":{\"%s\":{}}}\n", on ? "PowerOnMonitors" : "PowerOffMonitors") < 0 ||
+      read(fd, reply, sizeof reply) <= 0 || strncmp(reply, "{\"Ok\"", 5) != 0)
+    fprintf(stderr, "quickshell-wake: niri did not turn the monitors %s\n", on ? "on" : "off");
+  close(fd);
+}
+
+/* a dark gate that hangs would stay black once lit: the first input starts a
+ * countdown here too. read only, and only while the screens are off. */
+static void unwatch(void) {
+  while (watching > 0) {
+    sd_event_source_disable_unref(watches[--watching]);
+    close(watched[watching]);
+  }
+}
+static int on_watched(sd_event_source *s, int fd, uint32_t revents, void *data) {
+  (void)data;
+  struct input_event e[64];
+  ssize_t n = read(fd, e, sizeof e);
+  if ((n < 0 && errno != EAGAIN) || (revents & (EPOLLERR | EPOLLHUP)))
+    sd_event_source_set_enabled(s, SD_EVENT_OFF);
+  for (ssize_t i = 0; i < n / (ssize_t)sizeof *e; i++)
+    if (e[i].type == EV_KEY && e[i].value == 1) {
+      unwatch();
+      arm(lit, LIT_USEC);
+      return 0;
+    }
+  return 0;
+}
+static void watch(void) {
+  unwatch();
+  DIR *dir = opendir("/dev/input");
+  for (struct dirent *e; dir && (e = readdir(dir)) && watching < MAX_WATCHED;) {
+    char path[PATH_MAX];
+    unsigned long keys[BITS(KEY_CNT)] = {0};
+    snprintf(path, sizeof path, "/dev/input/%s", e->d_name);
+    int fd = strncmp(e->d_name, "event", 5) ? -1 : open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+      continue;
+    /* a gamepad lights nothing, and its sticks never rest. */
+    ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
+    if ((!HAS(keys, BTN_TOUCH) && !HAS(keys, KEY_VOLUMEUP) && !HAS(keys, KEY_POWER) && !HAS(keys, KEY_ENTER)) ||
+        sd_event_add_io(event, &watches[watching], fd, EPOLLIN, on_watched, NULL) < 0) {
+      close(fd);
+      continue;
+    }
+    watched[watching++] = fd;
   }
   if (dir)
     closedir(dir);
-  return sum;
 }
 
-static void find_wake(struct device *d, const char *name) {
-  char path[PATH_MAX + 300];
-  struct stat st;
-  d->wake[0] = 0;
-  snprintf(path, sizeof path, "/sys/class/input/%s/device", name);
-  if (!realpath(path, d->wake)) {
-    d->wake[0] = 0;
+/* the end of a gate that turned the screens off turns them on. */
+static void ended(struct gate *g) {
+  sd_event_source_disable_unref(g->io);
+  g->io = NULL;
+  if (!g->dark)
     return;
-  }
-  while (strlen(d->wake) > strlen("/sys/devices")) {
-    snprintf(path, sizeof path, "%s/wakeup", d->wake);
-    if (stat(path, &st) == 0)
-      return;
-    *strrchr(d->wake, '/') = 0;
-  }
-  d->wake[0] = 0;
+  unwatch();
+  if (!now || !now->dark || now->covered)
+    arm(lit, 0);
+  monitors(true);
 }
-
-/* a grab taken with a key down would keep its release from niri, which would
- * then ignore the next press of that key: wait until everything is up. */
-static bool held(const struct device *d) {
-  unsigned long keys[BITS(KEY_CNT)] = {0};
-  if (ioctl(d->fd, EVIOCGKEY(sizeof keys), keys) < 0)
-    return false;
-  for (size_t i = 0; i < BITS(KEY_CNT); i++)
-    if (keys[i])
-      return true;
-  return false;
-}
-static void grab(struct device *d) {
-  if (d->grabbed || held(d) || ioctl(d->fd, EVIOCGRAB, 1) < 0)
+static void drop(struct gate **which, const char *why) {
+  struct gate *g = *which;
+  if (!g)
     return;
-  d->grabbed = true;
-  if (held(d)) { /* went down in between */
-    ioctl(d->fd, EVIOCGRAB, 0);
-    d->grabbed = false;
-  }
+  *which = NULL;
+  if (why)
+    fprintf(stderr, "quickshell-wake: waking, %s\n", why);
+  kill(g->pid, SIGKILL);
+  ended(g);
 }
 
-static void close_devices(void) {
-  for (int i = 0; i < used; i++) {
-    sd_event_source_disable_unref(devices[i].source);
-    close(devices[i].fd);
-  }
-  used = 0;
-  hotplug = sd_event_source_disable_unref(hotplug);
-  mode = AWAKE;
-  arm(deadline, 0);
+static void let_sleep(void) {
+  arm(cover, 0);
+  if (lock >= 0)
+    close(lock);
+  lock = -1;
 }
-/* once every finger and button is up, so niri never gets half a press. */
-static void release(void) {
-  mode = LIFTING;
-  for (int i = 0; i < used; i++)
-    if (devices[i].grabbed && held(&devices[i])) {
-      arm(deadline, LIFT_USEC);
-      return;
-    }
-  close_devices();
+static void take_lock(void) {
+  if (lock < 0)
+    lock = inhibit(bus, "delay", "Goes black before sleeping");
+  if (lock < 0)
+    exit(1);
 }
 
-static long long physical(const struct input_absinfo *a, int value) {
-  return (long long)value * 1000 / (a->resolution > 0 ? a->resolution : 1);
-}
-/* the circle WakeGate.qml draws: half the short side across, in the middle,
- * where it is the same place however the panel is turned. */
-static bool in_target(const struct device *d) {
-  long long w = physical(&d->x, d->x.maximum - d->x.minimum);
-  long long h = physical(&d->y, d->y.maximum - d->y.minimum);
-  long long dx = physical(&d->x, d->x.value - d->x.minimum) - w / 2;
-  long long dy = physical(&d->y, d->y.value - d->y.minimum) - h / 2;
-  long long r = (w < h ? w : h) / 4;
-  return dx * dx + dy * dy <= r * r;
-}
-
-static void touch_event(struct device *d, const struct input_event *e) {
-  long long at = (long long)e->input_event_sec * 1000000 + e->input_event_usec;
-  if (e->type == EV_ABS && e->code == ABS_X)
-    d->x.value = e->value;
-  else if (e->type == EV_ABS && e->code == ABS_Y)
-    d->y.value = e->value;
-  else if (e->type == EV_ABS && e->code == ABS_MT_TRACKING_ID && e->value >= 0)
-    d->fingers++;
-  else if (e->type == EV_KEY && e->code == BTN_TOUCH)
-    d->down = e->value;
-  if (e->type != EV_SYN || e->code != SYN_REPORT)
-    return;
-  if (d->down && !d->since) {
-    d->since = at;
-    d->one = in_target(d);
-  } else if (!d->down && d->since) {
-    bool tap = d->one && d->fingers <= 1 && in_target(d) && at - d->since <= TAP_USEC;
-    d->since = 0;
-    d->fingers = 0;
-    if (!d->grabbed)
-      return;
-    /* the press first: the touch that brings up a gate isn't one of its taps. */
-    if (tap)
-      printf("press touch\n");
-    if (mode == DARK) {
-      printf("touched\n");
-      arm(deadline, ANSWER_USEC);
+static int on_exit_of(sd_event_source *s, const siginfo_t *info, void *data) {
+  struct gate *g = data;
+  sd_event_source_unref(s);
+  if (g == now || g == old) {
+    if (info->si_code != CLD_EXITED || info->si_status)
+      fprintf(stderr, "quickshell-wake: a gate ended by itself (%d)\n", info->si_status);
+    ended(g);
+    if (g == old)
+      old = NULL;
+    else {
+      now = NULL;
+      pending = NOTHING;
+      arm(answer, 0);
+      arm(retry, 0);
+      drop(&old, NULL);
+      if (sleeping)
+        let_sleep();
+      if (info->si_code == CLD_EXITED && !info->si_status)
+        resuspends = 0;
     }
   }
+  close(g->in);
+  close(g->out);
+  free(g);
+  return 0;
 }
 
-static void key_event(struct device *d, const struct input_event *e) {
-  bool key = e->type == EV_KEY && e->value == 1;
-  /* the button driver sends KEY_WAKEUP at every resume, whatever woke it. */
-  if (key && e->code == KEY_WAKEUP)
-    return;
-  if (mode == DARK && (key || e->type == EV_REL))
-    printf("lit\n");
-  else if (key && d->grabbed && e->code == KEY_POWER) {
-    power_seen = true;
-    if (mode == WOKEN)
-      printf("power\n");
-  } else if (key && d->grabbed && mode == WOKEN)
-    printf("press %u\n", e->code);
+static int on_gate(sd_event_source *s, int fd, uint32_t revents, void *data);
+static void start(bool dark) {
+  int in[2], out[2];
+  struct gate *g = calloc(1, sizeof *g);
+  pid_t self = getpid();
+  drop(&old, NULL);
+  if (!g || pipe2(in, O_CLOEXEC) < 0 || pipe2(out, O_CLOEXEC) < 0)
+    die("gate", errno);
+  g->id = ++ids;
+  g->dark = dark;
+  g->in = in[1];
+  g->out = out[0];
+  if ((g->pid = fork()) < 0)
+    die("gate", errno);
+  if (!g->pid) {
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+    /* without a watcher nobody would end a dark gate. */
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() != self)
+      _exit(1);
+    dup2(in[0], STDIN_FILENO);
+    dup2(out[1], STDOUT_FILENO);
+    execl("/proc/self/exe", "quickshell-wake", dark ? "dark" : "cover", NULL);
+    _exit(1);
+  }
+  close(in[0]);
+  close(out[1]);
+  sd_event_source *child;
+  must(sd_event_add_child(event, &child, g->pid, WEXITED, on_exit_of, g), "gate");
+  must(sd_event_add_io(event, &g->io, g->out, EPOLLIN, on_gate, g), "gate");
+  old = now;
+  now = g;
+  if (dark)
+    arm(lit, LIT_USEC); /* until it covers */
+}
+static void tell(char word) {
+  if (now && write(now->in, &word, 1) != 1)
+    drop(&now, "its gate is gone");
 }
 
-static int on_device(sd_event_source *s, int fd, uint32_t revents, void *data) {
-  struct device *d = data;
-  struct input_event events[64];
-  ssize_t n = read(fd, events, sizeof events);
-  if (n < 0 && (errno == EAGAIN || errno == EINTR))
+static void ask_shell(int what) {
+  pending = what;
+  printf("state\n");
+  arm(answer, ANSWER_USEC);
+}
+static void decide(bool shell_answers) {
+  struct facts f = {.covered = now && now->covered && !now->dark, .slept = slept, .irq = irq, .docked = docked(),
+                    .shell_answers = shell_answers, .critical = critical, .resuspends = resuspends};
+  int what = pending;
+  pending = NOTHING;
+  arm(answer, 0);
+  if (what == ASK && may_ask(&f)) {
+    now->asked = true;
+    tell('a');
+  } else if (what == RESUSPEND && may_resuspend(&f))
+    tell('g');
+  else if (what != NOTHING) {
+    resuspends = 0;
+    drop(&now, !shell_answers ? "the shell does not answer" : critical ? "a critical notification" : f.docked ? "docked" : "asked enough");
+  }
+}
+
+static int on_suspended(sd_bus_message *m, void *data, sd_bus_error *error) {
+  (void)data, (void)error;
+  if (!sd_bus_message_is_method_error(m, NULL) || sleeping || !now || now->id != leaving)
     return 0;
-  if (n <= 0 || (revents & (EPOLLERR | EPOLLHUP))) { /* unplugged */
+  /* logind may not have seen the gate's block lock go yet. */
+  if (retries++ < RETRIES)
+    arm(retry, RETRY_USEC);
+  else
+    drop(&now, "the suspend was refused");
+  return 0;
+}
+static int on_retry(sd_event_source *s, uint64_t usec, void *data) {
+  (void)s, (void)usec, (void)data;
+  if (!now || now->id != leaving)
+    return 0;
+  if (sd_bus_call_method_async(bus, NULL, LOGIN, LOGIN_PATH, LOGIN ".Manager", "Suspend", on_suspended, NULL, "b", 0) < 0)
+    drop(&now, "the suspend could not be asked for");
+  return 0;
+}
+
+/* what a gate says: wake-gate.h. */
+static int on_gate(sd_event_source *s, int fd, uint32_t revents, void *data) {
+  (void)revents;
+  struct gate *g = data;
+  char word;
+  if (read(fd, &word, 1) != 1) { /* its end follows */
     sd_event_source_set_enabled(s, SD_EVENT_OFF);
     return 0;
   }
-  for (size_t i = 0; i < (size_t)n / sizeof *events; i++)
-    d->class == TOUCH ? touch_event(d, &events[i]) : key_event(d, &events[i]);
-  if (mode == LIFTING)
-    release();
-  else if (!d->grabbed && (mode != DARK || d->class == TOUCH))
-    grab(d);
+  if (g != now)
+    return 0;
+  switch (word) {
+  case 'c':
+    g->covered = true;
+    drop(&old, NULL);
+    if (g->dark) {
+      arm(lit, 0);
+      watch();
+      monitors(false);
+    } else if (sleeping)
+      let_sleep();
+    break;
+  case 'l':
+    g->lit = true;
+    if (critical)
+      drop(&now, "a critical notification");
+    break;
+  case 'u':
+    if (g->dark)
+      start(true); /* a new one, with a time of its own */
+    else
+      ask_shell(RESUSPEND);
+    break;
+  case 'k':
+    /* counted before it is known to work, so a slow one can't start over. */
+    resuspends++;
+    retries = 0;
+    leaving = g->id;
+    on_retry(NULL, 0, NULL);
+    break;
+  }
   return 0;
-}
-
-static int on_hotplug(sd_event_source *s, const struct inotify_event *e, void *data) {
-  (void)s, (void)e, (void)data;
-  /* it may light the screens without us hearing: stop keeping touches. */
-  if (mode == DARK)
-    printf("lit\n");
-  return 0;
-}
-
-static double area(const struct device *d) {
-  return (double)physical(&d->x, d->x.maximum - d->x.minimum) * (double)physical(&d->y, d->y.maximum - d->y.minimum);
-}
-
-static void open_devices(bool dark) {
-  close_devices();
-  power_seen = false;
-  int touch = -1;
-  DIR *dir = opendir("/dev/input");
-  for (struct dirent *e; dir && (e = readdir(dir)) && used < MAX_DEVICES;) {
-    if (strncmp(e->d_name, "event", 5) != 0)
-      continue;
-    char path[PATH_MAX];
-    snprintf(path, sizeof path, "/dev/input/%s", e->d_name);
-    struct device d = {.fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
-    if (d.fd < 0)
-      continue; /* inputplumber hides the devices it stands in for */
-    unsigned long keys[BITS(KEY_CNT)] = {0}, rel[BITS(REL_CNT)] = {0}, props[BITS(INPUT_PROP_CNT)] = {0};
-    ioctl(d.fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
-    ioctl(d.fd, EVIOCGBIT(EV_REL, sizeof rel), rel);
-    ioctl(d.fd, EVIOCGPROP(sizeof props), props);
-    bool any = false;
-    for (int k = 1; k < BTN_MISC; k++)
-      any |= HAS(keys, k);
-    if (HAS(props, INPUT_PROP_DIRECT) && HAS(keys, BTN_TOUCH) && ioctl(d.fd, EVIOCGABS(ABS_X), &d.x) >= 0 &&
-        ioctl(d.fd, EVIOCGABS(ABS_Y), &d.y) >= 0)
-      d.class = TOUCH;
-    else if (HAS(keys, KEY_POWER) && !HAS(keys, KEY_VOLUMEUP) && !HAS(keys, KEY_ENTER))
-      d.class = POWER;
-    else if (any)
-      d.class = KEYS;
-    else if (dark && HAS(rel, REL_X))
-      d.class = MOUSE;
-    else {
-      close(d.fd);
-      continue;
-    }
-    /* the panel is the largest: a controller's touchpad can pose as one. */
-    if (d.class == TOUCH && touch >= 0) {
-      if (area(&d) > area(&devices[touch])) {
-        struct device smaller = devices[touch];
-        devices[touch] = d;
-        close(smaller.fd);
-        find_wake(&devices[touch], e->d_name);
-      } else
-        close(d.fd);
-      continue;
-    }
-    if (d.class == TOUCH)
-      touch = used;
-    find_wake(&d, e->d_name);
-    devices[used++] = d;
-  }
-  if (dir)
-    closedir(dir);
-  for (int i = 0; i < used; i++) {
-    must(sd_event_add_io(event, &devices[i].source, devices[i].fd, EPOLLIN, on_device, &devices[i]), "device");
-    if (!dark || devices[i].class == TOUCH)
-      grab(&devices[i]);
-  }
-  if (dark)
-    must(sd_event_add_inotify(event, &hotplug, "/dev/input", IN_CREATE, on_hotplug, NULL), "hotplug");
-}
-
-static bool grabbed(enum class class) {
-  for (int i = 0; i < used; i++)
-    if (devices[i].class == class && devices[i].grabbed)
-      return true;
-  return false;
-}
-static bool woke(enum class class) {
-  for (int i = 0; i < used; i++)
-    if (devices[i].class == class && *devices[i].wake && fired(devices[i].wake) > devices[i].count)
-      return true;
-  return false;
-}
-/* the interrupt that ended the suspend, by name: "" when the kernel has none. */
-static void wake_irq(char *out, size_t size) {
-  char path[64];
-  long long irq = read_number("/sys/power/pm_wakeup_irq");
-  snprintf(path, sizeof path, "/sys/kernel/irq/%lld/actions", irq);
-  if (irq < 0 || !read_text(path, out, size))
-    *out = 0;
-}
-
-/* only a button or a touch we are sure of, and can hear, is worth a gate. */
-static const char *cause(void) {
-  char irq[128];
-  if (power_seen || woke(POWER) || !grabbed(POWER))
-    return "power";
-  if (read_number("/sys/power/suspend_stats/success") <= slept)
-    return "other"; /* it never slept */
-  wake_irq(irq, sizeof irq);
-  if ((!strcmp(irq, "i8042") || woke(KEYS)) && grabbed(KEYS))
-    return "key";
-  if (woke(TOUCH) && grabbed(TOUCH))
-    return "touch";
-  return "other";
-}
-
-static bool on_ac(void) {
-  bool on = false;
-  char path[PATH_MAX], type[32];
-  DIR *dir = opendir("/sys/class/power_supply");
-  for (struct dirent *e; dir && (e = readdir(dir));) {
-    snprintf(path, sizeof path, "/sys/class/power_supply/%s/type", e->d_name);
-    if (e->d_name[0] == '.' || !read_text(path, type, sizeof type) || strcmp(type, "Mains") != 0)
-      continue;
-    snprintf(path, sizeof path, "/sys/class/power_supply/%s/online", e->d_name);
-    on |= read_number(path) == 1;
-  }
-  if (dir)
-    closedir(dir);
-  return on;
-}
-
-static void take_lock(void) {
-  sd_bus_error error = SD_BUS_ERROR_NULL;
-  sd_bus_message *reply = NULL;
-  int fd;
-  int r = sd_bus_call_method(bus, LOGIN, "/org/freedesktop/login1", LOGIN ".Manager", "Inhibit", &error, &reply, "ssss",
-                             "sleep", "Wake gate", "Goes black before sleeping", "delay");
-  if (r < 0) {
-    fprintf(stderr, "quickshell-wake: %s\n", error.message ? error.message : strerror(-r));
-    exit(1);
-  }
-  must(sd_bus_message_read(reply, "h", &fd), "lock");
-  must(lock = fcntl(fd, F_DUPFD_CLOEXEC, 3), "lock");
-  sd_bus_message_unref(reply);
-}
-/* the counters are read last, so what stirs before the suspend isn't its end. */
-static void let_sleep(void) {
-  arm(cover, 0);
-  if (lock < 0)
-    return;
-  for (int i = 0; i < used; i++)
-    devices[i].count = fired(devices[i].wake);
-  close(lock);
-  lock = -1;
 }
 
 static int on_sleep(sd_bus_message *m, void *data, sd_bus_error *error) {
   (void)data, (void)error;
-  int start;
-  must(sd_bus_message_read(m, "b", &start), "sleep");
-  if (start) {
-    open_devices(false);
-    mode = ASLEEP;
-    slept = read_number("/sys/power/suspend_stats/success");
-    printf("sleep\n");
+  int starts;
+  must(sd_bus_message_read(m, "b", &starts), "sleep");
+  pending = NOTHING;
+  arm(answer, 0);
+  arm(retry, 0);
+  sleeping = starts;
+  if (starts) {
+    suspends = read_number("/sys/power/suspend_stats/success");
+    start(false);
     arm(cover, COVER_USEC);
-    arm(deadline, ASLEEP_USEC);
-  } else if (mode == ASLEEP) {
-    let_sleep();
-    printf("woke %s %d\n", cause(), on_ac());
-    mode = WOKEN;
-    arm(deadline, ANSWER_USEC);
-    take_lock();
+    return 0;
+  }
+  let_sleep();
+  take_lock();
+  drop(&old, NULL);
+  monitors(true);
+  slept = read_number("/sys/power/suspend_stats/success") > suspends;
+  read_irq();
+  /* the only way to learn which interrupt a button uses. */
+  fprintf(stderr, "quickshell-wake: resumed, interrupt \"%s\"%s\n", irq, slept ? "" : ", never slept");
+  struct facts f = {.covered = now && now->covered && !now->dark, .slept = slept, .irq = irq, .docked = docked(),
+                    .shell_answers = true, .critical = critical};
+  if (may_ask(&f))
+    ask_shell(ASK);
+  else {
+    resuspends = 0;
+    drop(&now, "not a button's doing");
   }
   return 0;
 }
@@ -440,46 +412,43 @@ static int on_cover(sd_event_source *s, uint64_t usec, void *data) {
   let_sleep();
   return 0;
 }
-static int on_deadline(sd_event_source *s, uint64_t usec, void *data) {
+static int on_answer(sd_event_source *s, uint64_t usec, void *data) {
   (void)s, (void)usec, (void)data;
-  if (mode == LIFTING) {
-    close_devices();
-    return 0;
-  }
-  /* a shell that hangs leaves its black surface up: only its end removes it.
-   * quickshell.service starts it again. */
-  if (mode != ASLEEP && getppid() == shell) {
-    fprintf(stderr, "quickshell-wake: the shell stopped answering, ending it\n");
-    kill(shell, SIGKILL);
-  }
-  exit(0);
+  decide(false);
+  return 0;
+}
+static int on_lit(sd_event_source *s, uint64_t usec, void *data) {
+  (void)s, (void)usec, (void)data;
+  if (now && now->dark)
+    drop(&now, "a dark gate hangs");
+  return 0;
 }
 
 static void request(const char *line) {
-  if (!strcmp(line, "covered")) {
-    if (mode == ASLEEP)
-      let_sleep();
-  } else if (!strcmp(line, "release")) {
-    release();
+  if (!strcmp(line, "critical 1") || !strcmp(line, "critical 0")) {
+    critical = line[9] == '1';
+    if (pending != NOTHING)
+      decide(true);
+    else if (critical && now && (now->lit || now->asked))
+      drop(&now, "a critical notification");
   } else if (!strcmp(line, "dark")) {
-    if (mode == ASLEEP || mode == WOKEN)
-      return;
-    if (mode != DARK)
-      open_devices(true);
-    mode = DARK;
-    arm(deadline, 0);
+    if (!now)
+      start(true);
   } else
     die("bad request", EINVAL);
 }
-static int on_stdin(sd_event_source *s, int fd, uint32_t events, void *data) {
-  (void)s, (void)events, (void)data;
+static int on_stdin(sd_event_source *s, int fd, uint32_t revents, void *data) {
+  (void)s, (void)revents, (void)data;
   static char line[64];
   static size_t length;
   ssize_t n = read(fd, line + length, sizeof line - 1 - length);
   if (n < 0 && (errno == EINTR || errno == EAGAIN))
     return 0;
-  if (n <= 0)
+  if (n <= 0) {
+    drop(&now, "the shell is gone");
+    drop(&old, NULL);
     exit(0);
+  }
   length += (size_t)n;
   line[length] = 0;
   for (char *nl; (nl = strchr(line, '\n'));) {
@@ -493,18 +462,28 @@ static int on_stdin(sd_event_source *s, int fd, uint32_t events, void *data) {
   return 0;
 }
 
-int main(void) {
-  shell = getppid();
+int main(int argc, char **argv) {
+  if (argc == 2 && (!strcmp(argv[1], "cover") || !strcmp(argv[1], "dark")))
+    return gate_main(!strcmp(argv[1], "dark"));
+  sigset_t child;
+  sigemptyset(&child);
+  sigaddset(&child, SIGCHLD);
+  sigprocmask(SIG_BLOCK, &child, NULL);
+  signal(SIGPIPE, SIG_IGN);
   setvbuf(stdout, NULL, _IOLBF, 0);
   must(sd_event_default(&event), "event loop");
-  must(sd_event_add_time_relative(event, &cover, CLOCK_MONOTONIC, 0, 0, on_cover, NULL), "timer");
-  must(sd_event_add_time_relative(event, &deadline, CLOCK_MONOTONIC, 0, 0, on_deadline, NULL), "timer");
-  must(sd_event_source_set_enabled(cover, SD_EVENT_OFF), "timer");
-  must(sd_event_source_set_enabled(deadline, SD_EVENT_OFF), "timer");
+  const struct {
+    sd_event_source **timer;
+    sd_event_time_handler_t run;
+  } timers[] = {{&cover, on_cover}, {&answer, on_answer}, {&lit, on_lit}, {&retry, on_retry}};
+  for (size_t i = 0; i < sizeof timers / sizeof *timers; i++) {
+    must(sd_event_add_time_relative(event, timers[i].timer, CLOCK_MONOTONIC, 0, 1000, timers[i].run, NULL), "timer");
+    arm(*timers[i].timer, 0);
+  }
   must(sd_bus_open_system(&bus), "system bus");
+  must(sd_bus_set_method_call_timeout(bus, 3 * SEC), "system bus");
   must(sd_bus_set_exit_on_disconnect(bus, 1), "system bus");
-  must(sd_bus_match_signal(bus, NULL, LOGIN, "/org/freedesktop/login1", LOGIN ".Manager", "PrepareForSleep", on_sleep, NULL),
-       "sleep signal");
+  must(sd_bus_match_signal(bus, NULL, LOGIN, LOGIN_PATH, LOGIN ".Manager", "PrepareForSleep", on_sleep, NULL), "sleep signal");
   must(sd_bus_attach_event(bus, event, 0), "system bus");
   take_lock();
   must(sd_event_add_io(event, NULL, STDIN_FILENO, EPOLLIN, on_stdin, NULL), "stdin");

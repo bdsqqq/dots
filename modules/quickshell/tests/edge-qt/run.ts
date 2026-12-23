@@ -33,6 +33,7 @@ try {
   copyFileSync(join(here, "shell/Compositor.qml"), join(dir, "design/Compositor.qml"));
   copyFileSync(join(here, "shell/GlassBackdrop.qml"), join(dir, "primitives/GlassBackdrop.qml"));
   copyFileSync(join(here, "shell/DetailCard.qml"), join(dir, "controls/DetailCard.qml"));
+  copyFileSync(join(here, "shell/WakeGate.qml"), join(dir, "overlays/WakeGate.qml"));
   copyFileSync(join(here, "shell/LayoutFile.qml"), join(dir, "controlcenter/LayoutFile.qml"));
   for (const file of ["NotificationItem.qml", "BatteryModule.qml", "BrightnessModule.qml", "BluetoothModule.qml", "NiriWorkspacesLoader.qml", "Registry.qml"]) copyFileSync(join(here, "shell", file), join(dir, file));
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
