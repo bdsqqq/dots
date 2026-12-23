@@ -29,7 +29,7 @@
 #include <time.h>
 #include <wayland-client.h>
 
-#define COVER_LIFE 12 /* seconds, going to sleep and waking up included */
+#define COVER_LIFE 12 /* seconds */
 #define LIT_LIFE 8
 #define ASK_MS 5000
 #define SHOW_MS 1500  /* for the prompt to reach the screen */
@@ -37,7 +37,6 @@
 #define LINGER_MS 1500
 #define FOCUS_MS 150
 #define TAP_MS 800
-#define MAX_POWER 8
 
 struct screen {
   struct wl_list link;
@@ -84,8 +83,7 @@ static _Noreturn void give_up(const char *why) {
   fprintf(stderr, "quickshell-wake: waking, %s\n", why);
   exit(1);
 }
-/* the kernel's own timer, with the one signal nothing can hold off. the clock
- * stands still in a suspend. */
+/* the kernel's own timer, with the one signal nothing can hold off. */
 static void end_within(int seconds) {
   timer_t timer;
   struct sigevent kill = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGKILL};
@@ -488,9 +486,10 @@ static void global_gone(void *data, struct wl_registry *r, uint32_t name) {
 }
 static const struct wl_registry_listener registry_events = {global, global_gone};
 
-static void open_power(void) {
+int open_power(int fds[MAX_POWER]) {
+  int n = 0;
   DIR *dir = opendir("/dev/input");
-  for (struct dirent *e; dir && (e = readdir(dir)) && powers < MAX_POWER;) {
+  for (struct dirent *e; dir && (e = readdir(dir)) && n < MAX_POWER;) {
     char path[300];
     unsigned long keys[BITS(KEY_CNT)] = {0};
     snprintf(path, sizeof path, "/dev/input/%s", e->d_name);
@@ -498,24 +497,27 @@ static void open_power(void) {
     if (fd < 0)
       continue;
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) >= 0 && HAS(keys, KEY_POWER))
-      power[powers++] = fd;
+      fds[n++] = fd;
     else
       close(fd);
   }
   if (dir)
     closedir(dir);
+  return n;
 }
-static void read_power(int *fd) {
+bool power_pressed(int *fd) {
   struct input_event e[64];
+  bool pressed = false;
   ssize_t n;
   while ((n = read(*fd, e, sizeof e)) > 0)
     for (size_t i = 0; i < n / sizeof *e; i++)
-      if (e[i].type == EV_KEY && e[i].code == KEY_POWER && e[i].value == 1 && state != LEAVING)
-        on_power();
+      pressed |= e[i].type == EV_KEY && e[i].code == KEY_POWER && e[i].value == 1;
   if (n == 0 || errno != EAGAIN) { /* unplugged */
-    close(*fd);
+    if (*fd >= 0)
+      close(*fd);
     *fd = -1;
   }
+  return pressed;
 }
 
 /* everything that has arrived, waiting up to `wait` ms for the first of it. */
@@ -536,8 +538,8 @@ static void turn(int wait, bool commands) {
     wl_display_cancel_read(display);
   /* the power button first: nothing the others say outranks it. */
   for (int i = 0; i < powers && n > 0; i++)
-    if (fds[2 + i].revents)
-      read_power(&power[i]);
+    if (fds[2 + i].revents && power_pressed(&power[i]) && state != LEAVING)
+      on_power();
   if (wl_display_dispatch_pending(display) < 0)
     give_up("the compositor is gone");
   if (n > 0 && fds[1].revents) {
@@ -565,7 +567,7 @@ int gate_main(bool is_dark) {
     end_within(COVER_LIFE);
   signal(SIGPIPE, SIG_IGN);
   wl_list_init(&screens);
-  open_power();
+  powers = open_power(power);
   if (!(display = wl_display_connect(NULL)))
     give_up("there is no compositor");
   wl_registry_add_listener(wl_display_get_registry(display), &registry_events, NULL);

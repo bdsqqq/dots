@@ -5,7 +5,8 @@
  * - the watcher (no argument) lives as long as the shell. it holds logind's
  *   delay lock, starts a gate before each suspend and decides what the gate
  *   does after it (wake-rules.h). awake it is blocked, no device open.
- * - the gate (`quickshell-wake cover|dark`) is the black: wake-screen.c.
+ * - the gate (`quickshell-wake cover|dark`) is the black: wake-screen.c. one
+ *   goes up before the suspend, the next one takes over after it and asks.
  *
  * no input device is ever grabbed. the gate is an ordinary wayland client on
  * top of the others, so its death, however it comes, gives everything back;
@@ -54,7 +55,8 @@ struct gate {
 static struct gate *now, *old;
 static int lock = -1, resuspends, retries, watched[MAX_WATCHED], watching;
 static unsigned ids, leaving; /* leaving: the gate a suspend was asked for */
-static bool sleeping, critical, slept;
+static bool sleeping, critical, slept, was_covered;
+static int power[MAX_POWER], powers;
 static enum { NOTHING, ASK, RESUSPEND } pending;
 static long long suspends;
 static char irq[128];
@@ -207,6 +209,15 @@ static void drop(struct gate **which, const char *why) {
   ended(g);
 }
 
+/* the desktop, now. */
+static void wake(const char *why) {
+  pending = NOTHING;
+  arm(answer, 0);
+  arm(retry, 0);
+  drop(&now, why);
+  drop(&old, NULL);
+}
+
 static void let_sleep(void) {
   arm(cover, 0);
   if (lock >= 0)
@@ -226,20 +237,21 @@ static int on_exit_of(sd_event_source *s, const siginfo_t *info, void *data) {
   if (g == now || g == old) {
     if (info->si_code != CLD_EXITED || info->si_status)
       fprintf(stderr, "quickshell-wake: a gate ended by itself (%d)\n", info->si_status);
-    ended(g);
-    if (g == old)
-      old = NULL;
-    else {
+    bool here = info->si_code == CLD_EXITED && !info->si_status, last = g == now;
+    if (last)
       now = NULL;
-      pending = NOTHING;
-      arm(answer, 0);
-      arm(retry, 0);
-      drop(&old, NULL);
-      if (sleeping)
-        let_sleep();
-      if (info->si_code == CLD_EXITED && !info->si_status)
-        resuspends = 0;
-    }
+    else
+      old = NULL;
+    ended(g);
+    /* only its deadline may take a gate from a sleep that still asks after. */
+    if (info->si_code == CLD_EXITED && (last || !sleeping))
+      was_covered = false;
+    if (here)
+      resuspends = 0;
+    if (last || (here && now && !now->dark))
+      wake(here ? "somebody is there" : NULL);
+    if (last && sleeping)
+      let_sleep();
   }
   close(g->in);
   close(g->out);
@@ -285,16 +297,20 @@ static void start(bool dark) {
 }
 static void tell(char word) {
   if (now && write(now->in, &word, 1) != 1)
-    drop(&now, "its gate is gone");
+    wake("its gate is gone");
 }
 
+static void close_power(void) {
+  while (powers > 0)
+    close(power[--powers]);
+}
 static void ask_shell(int what) {
   pending = what;
   printf("state\n");
   arm(answer, ANSWER_USEC);
 }
 static void decide(bool shell_answers) {
-  struct facts f = {.covered = now && now->covered && !now->dark, .slept = slept, .irq = irq, .docked = docked(),
+  struct facts f = {.covered = was_covered && now && now->covered, .slept = slept, .irq = irq, .docked = docked(),
                     .shell_answers = shell_answers, .critical = critical, .resuspends = resuspends};
   int what = pending;
   pending = NOTHING;
@@ -306,7 +322,7 @@ static void decide(bool shell_answers) {
     tell('g');
   else if (what != NOTHING) {
     resuspends = 0;
-    drop(&now, !shell_answers ? "the shell does not answer" : critical ? "a critical notification" : f.docked ? "docked" : "asked enough");
+    wake(!shell_answers ? "the shell does not answer" : critical ? "a critical notification" : f.docked ? "docked" : "asked enough");
   }
 }
 
@@ -318,7 +334,7 @@ static int on_suspended(sd_bus_message *m, void *data, sd_bus_error *error) {
   if (retries++ < RETRIES)
     arm(retry, RETRY_USEC);
   else
-    drop(&now, "the suspend was refused");
+    wake("the suspend was refused");
   return 0;
 }
 static int on_retry(sd_event_source *s, uint64_t usec, void *data) {
@@ -326,7 +342,7 @@ static int on_retry(sd_event_source *s, uint64_t usec, void *data) {
   if (!now || now->id != leaving)
     return 0;
   if (sd_bus_call_method_async(bus, NULL, LOGIN, LOGIN_PATH, LOGIN ".Manager", "Suspend", on_suspended, NULL, "b", 0) < 0)
-    drop(&now, "the suspend could not be asked for");
+    wake("the suspend could not be asked for");
   return 0;
 }
 
@@ -349,13 +365,16 @@ static int on_gate(sd_event_source *s, int fd, uint32_t revents, void *data) {
       arm(lit, 0);
       watch();
       monitors(false);
-    } else if (sleeping)
+    } else if (sleeping) {
+      was_covered = true;
       let_sleep();
+    } else if (pending == ASK)
+      ask_shell(ASK);
     break;
   case 'l':
     g->lit = true;
     if (critical)
-      drop(&now, "a critical notification");
+      wake("a critical notification");
     break;
   case 'u':
     if (g->dark)
@@ -383,6 +402,9 @@ static int on_sleep(sd_bus_message *m, void *data, sd_bus_error *error) {
   arm(retry, 0);
   sleeping = starts;
   if (starts) {
+    was_covered = false;
+    close_power();
+    powers = open_power(power);
     suspends = read_number("/sys/power/suspend_stats/success");
     start(false);
     arm(cover, COVER_USEC);
@@ -390,19 +412,26 @@ static int on_sleep(sd_bus_message *m, void *data, sd_bus_error *error) {
   }
   let_sleep();
   take_lock();
-  drop(&old, NULL);
   monitors(true);
   slept = read_number("/sys/power/suspend_stats/success") > suspends;
   read_irq();
   /* the only way to learn which interrupt a button uses. */
   fprintf(stderr, "quickshell-wake: resumed, interrupt \"%s\"%s\n", irq, slept ? "" : ", never slept");
-  struct facts f = {.covered = now && now->covered && !now->dark, .slept = slept, .irq = irq, .docked = docked(),
+  bool pressed = !powers;
+  for (int i = 0; i < powers; i++)
+    pressed |= power_pressed(&power[i]);
+  close_power();
+  struct facts f = {.covered = was_covered && !pressed, .slept = slept, .irq = irq, .docked = docked(),
                     .shell_answers = true, .critical = critical};
-  if (may_ask(&f))
-    ask_shell(ASK);
-  else {
+  if (may_ask(&f)) {
+    /* a gate of its own, with a time of its own: the clock may have run on
+     * through an s2idle suspend, and the one from before it be out of time. */
+    start(false);
+    pending = ASK;
+    arm(answer, COVER_USEC);
+  } else {
     resuspends = 0;
-    drop(&now, "not a button's doing");
+    wake("not a button's doing");
   }
   return 0;
 }
@@ -420,17 +449,17 @@ static int on_answer(sd_event_source *s, uint64_t usec, void *data) {
 static int on_lit(sd_event_source *s, uint64_t usec, void *data) {
   (void)s, (void)usec, (void)data;
   if (now && now->dark)
-    drop(&now, "a dark gate hangs");
+    wake("a dark gate hangs");
   return 0;
 }
 
 static void request(const char *line) {
   if (!strcmp(line, "critical 1") || !strcmp(line, "critical 0")) {
     critical = line[9] == '1';
-    if (pending != NOTHING)
+    if (pending != NOTHING && (critical || (now && now->covered)))
       decide(true);
     else if (critical && now && (now->lit || now->asked))
-      drop(&now, "a critical notification");
+      wake("a critical notification");
   } else if (!strcmp(line, "dark")) {
     if (!now)
       start(true);
@@ -445,7 +474,7 @@ static int on_stdin(sd_event_source *s, int fd, uint32_t revents, void *data) {
   if (n < 0 && (errno == EINTR || errno == EAGAIN))
     return 0;
   if (n <= 0) {
-    drop(&now, "the shell is gone");
+    wake("the shell is gone");
     drop(&old, NULL);
     exit(0);
   }

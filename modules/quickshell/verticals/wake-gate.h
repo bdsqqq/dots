@@ -20,6 +20,9 @@
  * to the watcher: c  the black is up          l  dark: a touch lit the screens
  *                 u  nobody answered          k  the way to suspend is clear */
 int gate_main(bool dark);
+#define MAX_POWER 8
+int open_power(int fds[MAX_POWER]); /* every device with a power button, to listen to */
+bool power_pressed(int *fd);        /* since the last time; -1 once unplugged */
 int inhibit(sd_bus *bus, const char *mode, const char *why); /* a lock's fd, or -1 */
 
 static inline void die(const char *what, int error) {
