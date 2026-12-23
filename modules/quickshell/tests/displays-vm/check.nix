@@ -32,6 +32,14 @@ lib.optionalAttrs (system == "x86_64-linux") {
       ];
     extraConfig = ../record-vm/machine.nix;
   };
+  # tailscale and syncthing on the same machine: real daemons, no network.
+  quickshell-sync-vm = import ./test.nix {
+    inherit pkgs lib self;
+    name = "quickshell-sync-vm";
+    script = builtins.readFile ../sync-vm/test.py;
+    extraPackages = [ pkgs.curl pkgs.syncthing pkgs.socat ];
+    extraConfig.services.tailscale.enable = true;
+  };
   # keep awake on the same machine: real logind, real niri.
   quickshell-awake-vm = import ./test.nix {
     inherit pkgs lib self;

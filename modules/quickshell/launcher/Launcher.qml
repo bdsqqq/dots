@@ -727,8 +727,9 @@ PanelWindow {
                                     Keys.onEscapePressed: root.back()
                                     Keys.onUpPressed: root.navigate(-1)
                                     Keys.onDownPressed: root.navigate(1)
-                                    Keys.onReturnPressed: activateCurrent()
-                                    Keys.onEnterPressed: activateCurrent()
+                                    // held down, it would answer the question it just opened.
+                                    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) activateCurrent() }
+                                    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) activateCurrent() }
                                     Keys.onPressed: function(event) {
                                         if (event.key === Qt.Key_Backspace && root.query.length === 0 && root.trail.length > 1) {
                                             root.back()

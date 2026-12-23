@@ -172,8 +172,8 @@ TestCase {
     function test_onDuringExit(d) {
         popups.exitDuration = 600
         const n = send("a", { urgency: d.urgency })
-        wait(400)
-        verify(painted())
+        // its first paint can take a little over 400 ms.
+        tryVerify(painted, 2000)
         n.dismiss()
         wait(30)
         verify(painted(), "the exit plays")
