@@ -20,7 +20,8 @@ lib.optionalAttrs (system == "x86_64-linux") {
     inherit pkgs lib self;
     name = "quickshell-sensors-vm";
     rules = ../night-vm/displays.json;
-    script = "STRICT = False\n" + builtins.readFile ../sensors-vm/test.py;
+    # STRICT = False to get the stills and logs of a run that fails.
+    script = "STRICT = True\n" + builtins.readFile ../sensors-vm/test.py;
     extraPackages = [ pkgs.brightnessctl ];
     extraConfig = ../sensors-vm/sensors.nix;
   };
