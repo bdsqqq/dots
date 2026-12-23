@@ -536,12 +536,17 @@ def s16():
         a = logical(B)
         assert a and a["x"] >= logical(E1)["width"], f"panel not right of it: {a}"
         f = until(lambda: focused() == E1 and E1, 10, f"niri focus on {E1}")
-        user("qs ipc call launcher open")
-        try:
-            on = until(lambda: layer_outputs("quickshell-launcher"), 10, "launcher mapped")
-        finally:
-            user("qs ipc call launcher close")
-        assert on == [E1], f"launcher on {on}"
+        # also with the focus elsewhere: a window without its output's name lands on the focused one.
+        for focus in (E1, B):
+            user(f"niri msg action focus-monitor {focus}")
+            until(lambda: focused() == focus, 10, f"focus on {focus}")
+            until(lambda: not layer_outputs("quickshell-launcher"), 10, "launcher gone")
+            user("qs ipc call launcher open")
+            try:
+                on = until(lambda: layer_outputs("quickshell-launcher"), 10, "launcher mapped")
+            finally:
+                user("qs ipc call launcher close")
+            assert on == [E1], f"focus on {focus}, launcher on {on}"
         return f"{E1} 0,0, panel x={a['x']}; focused {f}; launcher on {on}"
     finally:
         restore_rules()

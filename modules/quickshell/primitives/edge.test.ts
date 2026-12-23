@@ -7,7 +7,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
 import type { EdgePull } from "./edge.ts";
-import { edgeAxis, edgeCancel, edgeDown, edgeDownWithin, edgeFallback, edgeMove, edgeOpens, edgeUp, edgeVelocity, edgeVertical, noPull } from "./edge.ts";
+import { edgeAxis, edgeCancel, edgeCommit, edgeDown, edgeDownWithin, edgeFallback, edgeMove, edgeOpenFrom, edgeOpens, edgeQuarter, edgeUp, edgeVelocity, edgeVertical, noPull } from "./edge.ts";
 
 const travel = 352;
 type Step = readonly [x: number, y: number, t: number];
@@ -134,8 +134,22 @@ test("a second touch after the first lifted starts over; one landing meanwhile d
   assert.equal(edgeDown(edgeUp(left, 460), -4, 400, 900).swipe.phase, "pressed");
 });
 
+test("a long surface opens from the same px as a short one, never past half way", () => {
+  assert.equal(edgeOpenFrom(700) * 700, edgeCommit);
+  assert.equal(edgeOpenFrom(32), 0.5);
+  assert.equal(edgeOpenFrom(0), 0.5, "not laid out yet");
+  const p = pull(line(-100, 0, 800, 200));
+  assert.equal(edgeOpens(p, 1000), false);
+  assert.equal(edgeOpens(p, 1000, 0.25), true);
+});
+
+test("the top's zones are its outer quarters", () => {
+  assert.equal(edgeQuarter(1280), 320);
+  assert.equal(edgeQuarter(1366), 342);
+});
+
 test("FrameLogic.js carries it to qml", () => {
   const ctx: Record<string, unknown> = {};
   vm.runInNewContext(renderLogic().replace(/^\.pragma library$/m, ""), ctx);
-  for (const f of ["edgeDown", "edgeMove", "edgeUp", "edgeCancel", "edgeVelocity", "edgeOpens", "edgeFallback"]) assert.equal(typeof ctx[f], "function", f);
+  for (const f of ["edgeDown", "edgeMove", "edgeUp", "edgeCancel", "edgeVelocity", "edgeOpens", "edgeOpenFrom", "edgeQuarter", "edgeFallback"]) assert.equal(typeof ctx[f], "function", f);
 });

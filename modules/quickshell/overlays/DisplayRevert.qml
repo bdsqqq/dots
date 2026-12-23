@@ -24,6 +24,7 @@
 // @prop outputName - this screen's output name (shell.qml's modelData.name)
 // @prop focusedOutput - niri's focused output name
 // @prop owner - this screen's prompt takes the keyboard
+// @prop claims - read-only: what it takes, as rects on the output (../primitives/Cover.qml)
 // @signal keep(), @signal revert()
 
 import Quickshell
@@ -73,6 +74,8 @@ PanelWindow {
 
     // taps only on the card, and none until its glass shows.
     mask: Region { item: backdrop.revealed ? card : nothing }
+    readonly property var claims: visible && backdrop.revealed
+        ? [{ x: backdrop.outputOrigin.x + card.x, y: card.y, width: card.width, height: card.height }] : []
     Item {
         id: nothing
         width: 0

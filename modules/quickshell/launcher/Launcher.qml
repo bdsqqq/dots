@@ -23,6 +23,8 @@
 //
 // @prop isOpen - controlled by the shell; the launcher never opens itself
 // @prop requestedQuery - prefilled search text (ipc `launcher search`)
+// @prop holes - what others take on this output (../primitives/Cover.qml)
+// @prop keyboardYield - the display revert prompt has the keyboard (../shell.qml)
 // @prop registry - verticals/Registry.qml, for the choices verticals supply
 // @signal closeRequested - escape at the root, backdrop tap, or after an action ran
 
@@ -39,10 +41,13 @@ import "LauncherLogic.js" as Logic
 PanelWindow {
     id: root
 
-    required property var screen
+    // PanelWindow's own; a second one would leave the window's unset.
+    required screen
     property bool isOpen: false
     // text to start with when opened (or changed while open), from ipc.
     property string requestedQuery: ""
+    property var holes: []
+    property bool keyboardYield: false
     // ../verticals/Registry.qml: verticals' choices for their own commands.
     property var registry: null
 
@@ -314,11 +319,14 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-launcher"
     // keyboard only while open, so typing goes to the search field.
-    WlrLayershell.keyboardFocus: isOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: !isOpen ? WlrKeyboardFocus.None
+        : keyboardYield ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
     // no taps until the glass shows: an invisible panel mustn't eat them.
-    mask: Region {
+    mask: Primitives.Cover {
         item: snapshot.revealed ? everything : nothing
+        holes: root.holes
+        origin: snapshot.outputOrigin
     }
 
     Item {

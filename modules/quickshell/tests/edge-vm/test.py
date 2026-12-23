@@ -1,4 +1,5 @@
-# the right edge strip under a real touchscreen (./test.nix). a touch is
+# the edge strips under a real touchscreen (./test.nix): the right one, then the
+# top (`the top edge`). a touch is
 # `slot:x,y@ms` waypoints in the panel's native 0..1 frame (./touchd.py). the
 # shell logs one `edge {…}` line per gesture and per open from lisgd.
 import json
@@ -21,6 +22,14 @@ def layers() -> set[str]:
 
 def is_open() -> bool:
     return "quickshell-notification-center" in layers()
+
+
+def controls() -> bool:
+    return "quickshell-control-center" in layers()
+
+
+def bar() -> bool:
+    return "quickshell-bar" in layers()
 
 
 def workspace() -> int:
@@ -135,6 +144,9 @@ start_lisgd("normal")
 
 STRIP_OPEN = [("strip", "open"), ("fallback", "ignored")]
 STRIP_CLOSED = [("strip", "closed"), ("fallback", "ignored")]
+# an open center's own strip stays above it; the center watches the rest of
+# lisgd's edge.
+ON_STRIP = [("strip", "already"), ("fallback", "ignored")]
 ON_CENTER = [("center", "already"), ("fallback", "ignored")]
 
 expect("a pull across the screen", touch(f"0:{EDGE},0.5@50 0:0.8,0.5@400 0:0.7,0.52@200 0:up@50"), STRIP_OPEN)
@@ -150,8 +162,9 @@ expect("a pull lisgd calls too short, then a swipe beside the strip 630ms later"
     f"0:{EDGE},0.5@50 0:0.98,0.5@80 0:up@120 0:0.985,0.5@380 0:0.7,0.5@240 0:up@10"
 ), [("strip", "closed"), ("fallback", "open")])
 assert is_open()
-# the center's window covers the strip by now, and sees this one itself.
-expect("a swipe left on the open center", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), ON_CENTER)
+expect("a swipe left on the open center", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), ON_STRIP)
+assert is_open()
+expect("a tap on its strip", touch(f"0:{EDGE},0.5@50 0:{EDGE},0.5@30 0:up@30"), [])
 assert is_open()
 expect("the manual toggle right after a gesture", touch("0:0.985,0.5@50 0:0.8,0.5@200 0:up@10"), ON_CENTER)
 ipc("notifications", "toggleCenter")
@@ -163,8 +176,8 @@ expect("a second finger mid-pull", touch(
     f"0:{EDGE},0.4@50 0:0.8,0.4@300 1:{EDGE},0.7@20 0:0.7,0.4@100 0:up@10 1:{EDGE},0.71@30 1:up@20"
 ), [("strip", "cancelled")])
 assert not is_open()
-# a second swipe while the first one's entry still plays: the center has the
-# touch, and it never moves toward the bezel.
+# a second swipe while the first one's entry still plays: it never moves
+# toward the bezel.
 machine.log("=== inward during the entry: %s" % touch(f"0:{EDGE},0.5@50 0:0.88,0.5@70 0:up@5 1:{EDGE},0.5@60 1:0.95,0.5@80 1:up@300"))
 assert is_open(), "an inward swipe during the entry"
 expect("and settles", ipc("fluid", "active"), "0")
@@ -192,7 +205,7 @@ def on_the_open_center() -> list[tuple[str, str]]:
     return close_then_report()
 
 
-expect("closed right after a swipe on the open center", in_time("on the open center", on_the_open_center, ("center", "already")), ON_CENTER + [("fallback", "ignored")])
+expect("closed right after a swipe on the open center", in_time("on the open center", on_the_open_center, ("strip", "already")), ON_STRIP + [("fallback", "ignored")])
 assert not is_open(), "nor does that of a swipe the open center took"
 expect("landed beside the strip", touch("0:0.985,0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
 assert is_open()
@@ -260,7 +273,7 @@ expect("the strip over a fullscreen window, ever", surfaces("quickshell-edge"), 
 assert surfaces("quickshell-bar") + surfaces("quickshell-corners") + surfaces("quickshell-overlay-host") > 0, "the log does name surfaces"
 user("niri msg action fullscreen-window")
 time.sleep(1.5)
-expect("the strip once it is windowed", surfaces("quickshell-edge"), 1)
+expect("the strips once it is windowed", surfaces("quickshell-edge"), 3)
 user("systemctl --user unset-environment WAYLAND_DEBUG")
 user("systemctl --user restart quickshell")
 time.sleep(8)
@@ -276,6 +289,199 @@ machine.succeed(f"echo '0:{EDGE},0.5@50 0:0.8,0.5@250 0:0.75,0.5@900 0:up@10' > 
 expect("the launcher takes it mid-pull", [(e["by"], e["to"]) for e in lines()[seen:]], [("strip", "taken"), ("fallback", "ignored")])
 assert "quickshell-launcher" in layers() and not is_open()
 ipc("launcher", "close")
+time.sleep(1.5)
+
+# ---- the top edge. its outer quarters follow; lisgd reports the corner's 50px
+# as `topRight` and the rest as `top`, which toggles the bar.
+TOP = 0.0025  # inside the 8px strip
+close_controls = lambda: (ipc("control-center", "close"), time.sleep(1.5))
+IGNORED = ("fallback", "ignored")
+
+expect("down from the top right", touch(f"0:0.85,{TOP}@50 0:0.85,0.4@300 0:0.84,0.5@150 0:up@50"), [("strip", "open"), IGNORED])
+assert controls() and not bar(), "lisgd's report of it doesn't toggle the bar"
+expect("and settles", ipc("fluid", "active"), "0")
+expect("again on the open panel", touch("0:0.85,0.02@50 0:0.85,0.3@250 0:up@10"), [("controls", "already"), IGNORED])
+assert controls() and not bar()
+expect("dragged up", touch("0:0.7,0.6@50 0:0.7,0.2@250 0:up@10"), [])
+assert not controls()
+expect("idle", ipc("fluid", "active"), "0")
+expect("in the corner", touch(f"0:0.99,{TOP}@50 0:0.98,0.45@300 0:up@50"), [("strip", "open"), IGNORED])
+assert controls()
+machine.send_key("esc")
+time.sleep(1.5)
+assert not controls(), "Escape closes it"
+expect("put back", in_time("put back", lambda: touch(f"0:0.85,{TOP}@50 0:0.85,0.4@300 0:0.85,0.09@250 0:up@10"), ("strip", "closed")), [("strip", "closed"), IGNORED])
+assert not controls() and not bar()
+# often: its samples fall while the window is still being mapped.
+for _ in range(5):
+    if controls():
+        close_controls()
+    expect("a flick", touch(f"0:0.85,{TOP}@50 0:0.85,0.14@70 0:up@5"), [("strip", "open"), IGNORED])
+    assert controls()
+expect("a tap outside", touch("0:0.3,0.6@50 0:0.3,0.6@30 0:up@30"), [])
+assert not controls()
+expect("a second finger", touch(f"0:0.85,{TOP}@50 0:0.85,0.3@300 1:0.9,{TOP}@20 0:0.85,0.4@100 0:up@10 1:0.9,0.02@30 1:up@20"), [("strip", "cancelled")])
+assert not controls() and not bar()
+expect("beside the strip, in the corner", touch("0:0.985,0.02@50 0:0.98,0.4@250 0:up@10"), [("fallback", "open")])
+assert controls()
+close_controls()
+# the notification center from the right edge while the controls are open: they
+# leave first, and it still ends up open.
+ipc("control-center", "open")
+time.sleep(2)
+expect("the center over the controls", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@400 0:0.65,0.5@900 0:up@10"), [("strip", "open"), IGNORED])
+assert is_open() and not controls()
+close()
+# the middle has no strip: lisgd toggles the bar on release.
+expect("the top's middle", touch(f"0:0.5,{TOP}@50 0:0.5,0.3@250 0:up@10"), [("fallback", "toggle")])
+assert bar()
+expect("the controls from under the bar", touch("0:0.95,0.02@50 0:0.94,0.5@400 0:up@50"), [("bar", "open"), IGNORED])
+assert controls() and bar()
+close_controls()
+expect("a tap on its clock", touch("0:0.95,0.02@50 0:0.95,0.02@30 0:up@30"), [])
+assert controls(), "still a tap"
+expect("a tap on it again", touch("0:0.95,0.02@50 0:0.95,0.02@30 0:up@30"), [])
+time.sleep(1)
+assert not controls()
+expect("down on the shown bar's own quarter", touch("0:0.15,0.02@50 0:0.15,0.3@250 0:up@10"), [("bar", "already"), IGNORED])
+assert bar(), "or lisgd would hide it"
+expect("dragged up", touch("0:0.4,0.036@50 0:0.4,0.002@120 0:up@10"), [])
+assert not bar()
+expect("the bar from the top left", touch(f"0:0.15,{TOP}@50 0:0.15,0.06@300 0:up@50"), [("strip", "open"), IGNORED])
+assert bar()
+expect("the top's middle hides it", touch("0:0.5,0.02@50 0:0.5,0.3@250 0:up@10"), [("fallback", "toggle")])
+assert not bar()
+expect("idle", ipc("fluid", "active"), "0")
+
+# ---- who takes a touch, by niri's own stacking (../edge-qt/tst_shell.qml
+# sweeps the masks). windows map in another order each time here.
+def notices() -> bool:
+    return "quickshell-notifications" in layers()
+
+
+def notify() -> None:
+    user("busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications Notify susssasa{sv}i edge 0 '' notice body 0 0 60000")
+    time.sleep(1.5)
+    assert notices()
+
+
+def tap(x: float, y: float) -> list[tuple[str, str]]:
+    return touch(f"0:{x},{y}@50 0:{x},{y}@30 0:up@30")
+
+
+launcher = lambda: "quickshell-launcher" in layers()
+for name, target, shown in (("launcher", "launcher", launcher), ("center", "notifications", is_open)):
+    ipc(target, "open")
+    time.sleep(1.5)
+    assert shown(), name
+    expect(f"the controls over the {name}", touch(f"0:0.85,{TOP}@50 0:0.85,0.4@400 0:0.85,0.5@600 0:up@50"), [("strip", "open"), IGNORED])
+    assert controls() and not shown() and not bar(), name
+    close_controls()
+    for x in (0.1, 0.85):
+        ipc(target, "open")
+        time.sleep(1.5)
+        expect(f"a tap on the top strip over the {name}", tap(x, TOP), [])
+        assert not shown(), f"{name}: outside is outside"
+    ipc("bar", "show")
+    ipc(target, "open")
+    time.sleep(1.5)
+    assert shown() and bar(), name
+    expect(f"the bar's clock over the {name}", tap(0.95, 0.02), [])
+    assert controls() and not shown() and bar(), name
+    close_controls()
+    ipc("bar", "hide")
+    time.sleep(1.5)
+# the bar on its way out no longer takes the top; the strip does.
+for _ in range(3):
+    ipc("bar", "show")
+    time.sleep(1.5)
+    machine.log("=== right after bar hide: %s" % (seen := len(lines())))
+    machine.succeed(f"as-user qs ipc call bar hide; echo '0:0.15,{TOP}@10 0:0.15,0.06@200 0:up@50' > /run/touch; sleep 2.5")
+    expect("a pull as the bar leaves", [(e["by"], e["to"]) for e in lines()[seen:]], [("strip", "open"), IGNORED])
+    assert bar()
+ipc("bar", "hide")
+time.sleep(1.5)
+# a notice beside the open controls, a tile's height down in the left slot.
+NOTICE = (0.1, 0.045)
+notify()
+ipc("control-center", "open")
+time.sleep(1.5)
+expect("a tap on the notice", tap(*NOTICE), [])
+assert controls(), "not one outside"
+user("niri msg action fullscreen-window")
+time.sleep(1.5)
+assert controls() and "quickshell-edge" not in layers()
+notify()
+expect("a tap on the notice once a game is under both", tap(*NOTICE), [])
+assert controls(), "the catcher came up over it"
+expect("a tap beside it", tap(0.3, 0.7), [])
+assert not controls()
+ipc("control-center", "open")
+time.sleep(1.5)
+notify()
+expect("a tap on the notice over the game", tap(*NOTICE), [])
+assert controls()
+# no strip there, so the panel has the last 8px too: below its tiles is outside.
+expect("the right edge over the game", tap(EDGE, 0.97), [])
+assert not controls(), "the game got it"
+# the bar on its way in, a tap where it will be: the bar's or outside, never the game's.
+for ms in (1, 40, 90):
+    ipc("control-center", "open")
+    time.sleep(1.5)
+    assert controls() and not bar()
+    machine.succeed(f"as-user qs ipc call bar show; echo '0:0.3,0.036@{ms} 0:0.3,0.036@10 0:up@10' > /run/touch; sleep 2")
+    assert bar() and not controls(), f"the game got it, {ms}ms after bar show"
+    ipc("bar", "hide")
+    time.sleep(1.5)
+for i in (1, 2, 3):
+    user(f"busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications CloseNotification u {i}")
+time.sleep(1)
+assert not notices()
+user("niri msg action fullscreen-window")
+time.sleep(1.5)
+
+# the display prompt: nothing maps over it, and what it shows is what a tap
+# gets. at scale 2 its Keep is where the panel's wi-fi tile would be.
+def prompted() -> bool:
+    return "quickshell-overlay-host" in layers()
+
+
+def scale(to: float) -> None:
+    got = ipc("controls", "invoke", "displays", "setScale", f"'{json.dumps({'output': 'Virtual-1', 'scale': to})}'")
+    assert "accepted" in got, got
+    time.sleep(2.5)
+    assert prompted(), "no prompt"
+
+
+scale(2)
+ipc("control-center", "open")
+ipc("bar", "show")
+time.sleep(1.5)
+assert prompted() and not controls() and not bar(), f"over the prompt: {layers()}"
+expect("a tap on Keep", tap(0.64, 0.205), [])
+assert not prompted(), "Keep didn't get it"
+assert controls() and bar(), "they come once it is answered"
+# and what is open already stays, under it.
+scale(1.5)
+assert controls() and bar()
+expect("a tap on Keep over the controls", tap(0.605, 0.154), [])
+assert not prompted() and controls()
+close_controls()
+ipc("bar", "hide")
+time.sleep(1.5)
+expect("idle", ipc("fluid", "active"), "0")
+
+# over a fullscreen window: on release only, as before.
+user("niri msg action fullscreen-window")
+time.sleep(1.5)
+assert "quickshell-edge" not in layers()
+expect("the corner over fullscreen", touch(f"0:0.985,{TOP}@50 0:0.98,0.4@250 0:up@10"), [("fallback", "open")])
+assert controls()
+close_controls()
+expect("the top over fullscreen", touch(f"0:0.85,{TOP}@50 0:0.85,0.4@250 0:up@10"), [("fallback", "toggle")])
+assert bar() and not controls()
+ipc("bar", "hide")
+user("niri msg action fullscreen-window")
 time.sleep(1.5)
 
 # the logical right edge, in the panel's native frame.

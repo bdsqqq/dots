@@ -1,0 +1,3 @@
+module Quickshell.Hyprland
+singleton Hyprland 1.0 Hyprland.qml
+HyprlandWorkspace 1.0 HyprlandWorkspace.qml

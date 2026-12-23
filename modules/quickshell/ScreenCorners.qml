@@ -6,7 +6,7 @@ import "design" as Design
 PanelWindow {
     id: corners
 
-    required property var screen
+    required screen
 
     property int cornerRadius: Design.Theme.t.screenCornerRadius
     property color cornerColor: Design.Theme.t.bezel
@@ -27,21 +27,8 @@ PanelWindow {
     // cutouts sit at the screen edge; they stay opaque black over the bar's blur.
     exclusionMode: ExclusionMode.Ignore
 
-    // Input mask: pass through everything except the 4 corner regions
-    mask: Region {
-        item: Item {}
-        
-        regions: [
-            // Top-left corner
-            Region { x: 0; y: 0; width: cornerRadius; height: cornerRadius },
-            // Top-right corner  
-            Region { x: corners.width - cornerRadius; y: 0; width: cornerRadius; height: cornerRadius },
-            // Bottom-left corner
-            Region { x: 0; y: corners.height - cornerRadius; width: cornerRadius; height: cornerRadius },
-            // Bottom-right corner
-            Region { x: corners.width - cornerRadius; y: corners.height - cornerRadius; width: cornerRadius; height: cornerRadius }
-        ]
-    }
+    // it only draws: on another output's hot-plug it maps over the edge strips.
+    mask: Region {}
 
     // Top-left corner
     Canvas {

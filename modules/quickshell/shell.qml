@@ -19,7 +19,7 @@ ShellRoot {
     // the bar floats over windows and reserves nothing (Bar.qml), so shell
     // surfaces that sit below it offset by this themselves: its height while
     // shown (over a fullscreen window too, where it still draws), else 0.
-    readonly property real barInset: barVisible ? Design.Theme.t.barHeight : 0
+    function barInsetOn(screen): real { return hostOn(barHosts, screen)?.barVisible ? Design.Theme.t.barHeight : 0 }
     // who owns the screen (primitives/surfaces.ts): the launcher and the
     // control center are exclusive, latest open wins. a new owner maps only
     // after what it replaces has left, so its capture never photographs that
@@ -41,10 +41,12 @@ ShellRoot {
             for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) return true
             return false
         }
-        return { noticesMapped: anyVisible(noticeHosts.instances), osdMapped: anyVisible(overlayHosts.instances), centerMapped: centerMapped() }
+        return { noticesMapped: anyVisible(noticeHosts.instances), osdMapped: anyVisible(overlayHosts.instances),
+            sliding: anyVisible(centerHosts.instances) ? "center" : anyVisible(controlCenters.instances) ? "controls" : "none" }
     }
 
     function request(which: string, open: bool): void {
+        const was = surfaces.wanted
         const next = Logic.requestOwner(surfaces, which, open, occupancy())
         if (next.wanted !== "none") {
             // an owner takes the screen: cancel the osd, never replay it.
@@ -54,8 +56,14 @@ ShellRoot {
         }
         if (next.settling && !surfaces.settling) settleStarted = Date.now()
         surfaces = next
-        // whoever takes the center ends its pull, also one still settling.
-        if (next.wanted !== "center") takePulls()
+        // whoever takes the screen ends the pull of what it takes it from, also
+        // one still settling.
+        takePulls(next.wanted)
+        // a press from before isn't one beside it.
+        if (next.wanted !== was) {
+            for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, barHosts])
+                for (let i = 0; i < hosts.instances.length; i++) hosts.instances[i]?.untap()
+        }
         if (next.settling) settleTimer.restart()
         else settleTimer.stop()
         // a detail request not yet shown is cancelled with the panel it
@@ -68,33 +76,56 @@ ShellRoot {
         request(which, surfaces.wanted !== which)
     }
 
-    function unmapCenters(): void {
-        const list = centerHosts.instances
-        for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) list[i].forceUnmap()
+    // the surfaces that play an exit: the notification and the control center.
+    function unmapSliding(): void {
+        for (const list of [centerHosts.instances, controlCenters.instances])
+            for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) list[i].forceUnmap()
     }
 
-    function centerMapped(): bool {
-        const list = centerHosts.instances
-        for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) return true
-        return false
-    }
-
-    // the control center's width on `screen`, for the left slot's fit.
-    // the notification center on `screen`, or null.
-    function centerOn(screen): var {
-        const list = centerHosts.instances
+    // the window of `hosts` on `screen`, or null.
+    function hostOn(hosts, screen): var {
+        const list = hosts.instances
         for (let i = 0; i < list.length; i++) {
             if (list[i] && list[i].screen === screen) return list[i]
         }
         return null
     }
+    // the notification center on `screen`, or null.
+    function centerOn(screen): var { return hostOn(centerHosts, screen) }
 
-    function controlsWidthOn(screen): real {
-        const list = controlCenters.instances
-        for (let i = 0; i < list.length; i++) {
-            if (list[i] && list[i].screen === screen) return list[i].implicitWidth
+    // the control center's width on `screen`, for the left slot's fit.
+    function controlsWidthOn(screen): real { return hostOn(controlCenters, screen)?.implicitWidth ?? 0 }
+
+    // who takes which part of an output, topmost first: the display prompt, the
+    // notices, the bar, the strips, then whoever owns the screen. windows on a
+    // layer stack in the order they mapped, which says nothing, so each leaves
+    // out of its mask (primitives/Cover.qml) what those before it take:
+    // `claims`, as rects on the output. `hosts` is its own list; none, the
+    // owners', leaves out all of them.
+    function claimsOver(screen, hosts): var {
+        const out = []
+        for (const list of [promptHosts, noticeHosts, barHosts, edgeHosts, topRightHosts, topLeftHosts]) {
+            if (list === hosts) break
+            for (const r of hostOn(list, screen)?.claims ?? []) out.push(r)
         }
-        return 0
+        return out
+    }
+    // the display prompt is up on `screen`. it is drawn over what mapped before
+    // it, but under what maps after: nothing else that it could overlap maps
+    // until it is answered (15 s at most), then what was asked for does. what is
+    // on screen already stays, and may close and turn around; the notices park.
+    function prompted(screen): bool { return hostOn(promptHosts, screen)?.mine ?? false }
+    // a tap on a strip or the bar's bare parts is one outside whatever is open;
+    // on the open surface's own strip (`owner`), it is a tap on its margin.
+    function tappedBeside(screen, owner: string): void {
+        if (!popupOn(screen) || surfaces.wanted === owner) return
+        if (surfaces.wanted === "controls") hostOn(controlCenters, screen)?.tappedOutside()
+        else if (surfaces.wanted === "launcher") closeLauncher()
+        else if (surfaces.wanted === "center") request("center", false)
+    }
+    function closeLauncher(): void {
+        request("launcher", false)
+        launcherQuery = ""
     }
 
     // the osd's reserved bounds on `screen`, or null.
@@ -114,16 +145,16 @@ ShellRoot {
         id: settleTimer
         interval: 200
         onTriggered: {
-            // the center plays its exit mapped (~450ms): keep ticking until
+            // the two centers play their exit mapped (~450ms): keep ticking until
             // it unmaps (its unmapped() or its host's removal also restart
             // this), or the next owner would capture the exit. past the
             // watchdog, unmap it and grant anyway.
-            const action = Logic.settleAction(root.centerMapped(), Date.now() - root.settleStarted)
+            const action = Logic.settleAction(root.occupancy().sliding !== "none", Date.now() - root.settleStarted)
             if (action === "wait") {
                 restart()
                 return
             }
-            if (action === "force") root.unmapCenters()
+            if (action === "force") root.unmapSliding()
             root.surfaces = Logic.settle(root.surfaces)
             if (root.osdPending) {
                 root.osdPending = false
@@ -297,9 +328,11 @@ ShellRoot {
         NotificationCenter {
             required property var modelData
             screen: modelData
-            isOpen: root.centerOpen && root.popupOn(modelData)
+            isOpen: root.centerOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
+            keyboardYield: root.displaysPromptOwner !== ""
             history: notificationHistory
-            topInset: root.barInset
+            topInset: root.barInsetOn(modelData)
+            holes: visible ? root.claimsOver(modelData) : []
             barVeiled: root.niriState.fullscreenOn(modelData)
             onCloseRequested: root.request("center", false)
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
@@ -309,30 +342,43 @@ ShellRoot {
         }
     }
 
-    // the right edge: a strip per output that follows the finger
-    // (EdgeStrips.qml), and lisgd's open on release wherever no strip caught
-    // it: over a fullscreen window, or a first sample past 8px. both only open.
-    // an open center covers its strip and tells of the same fingers.
+    // the right edge and the top's outer quarters: a strip per output that
+    // follows the finger (EdgeStrips.qml), or the bar while it covers the top
+    // ones, and lisgd's report on release wherever neither caught it: over a
+    // fullscreen window, or a first sample past 8px. both only open. an open
+    // surface covers its strip and tells of the same fingers.
     property real edgeEndedAt: -Infinity
-    function takePulls(): void {
-        const list = edgeHosts.instances
-        for (let i = 0; i < list.length; i++) if (list[i]) list[i].take()
+    // end the pulls of the surfaces that aren't `wanted`; the bar shares the
+    // screen with any.
+    function takePulls(wanted: string): void {
+        for (const hosts of [edgeHosts, topRightHosts, barHosts]) {
+            const list = hosts.instances
+            for (let i = 0; i < list.length; i++) {
+                const pull = list[i] ? list[i].controlsPull ?? list[i] : null
+                if (pull && pull.owner !== wanted) pull.take()
+            }
+        }
     }
     function edgeFollowing(): bool {
-        const down = list => {
+        for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, barHosts, centerHosts, controlCenters]) {
+            const list = hosts.instances
             for (let i = 0; i < list.length; i++) if (list[i] && list[i].following) return true
-            return false
         }
-        return down(edgeHosts.instances) || down(centerHosts.instances)
+        return false
     }
+    // lisgd can't say where along the top a swipe was, only that it wasn't in
+    // the corner: "top" toggles the bar wherever no pull was followed.
     function edgeFallback(zone: string): void {
-        if (zone !== "right") {
+        const owner = { right: "center", topRight: "controls", top: "bar" }[zone]
+        if (!owner) {
             console.warn("edge: no such zone", zone)
             return
         }
-        const to = Logic.edgeFallback(edgeFollowing(), edgeEndedAt, surfaces.wanted === "center", Date.now())
-        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: to }))
-        if (to === "open") request("center", true)
+        const to = Logic.edgeFallback(edgeFollowing(), edgeEndedAt, surfaces.wanted === owner, Date.now())
+        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: to === "open" && owner === "bar" ? "toggle" : to }))
+        if (to !== "open") return
+        if (owner === "bar") barVisible = !barVisible
+        else request(owner, true)
     }
     Variants {
         id: edgeHosts
@@ -342,12 +388,64 @@ ShellRoot {
             required property var modelData
             screen: modelData
             shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
-            center: root.centerOn(modelData)
+            owner: "center"
+            surface: root.centerOn(modelData)?.slide ?? null
             opened: root.surfaces.wanted === "center"
             onRequested: (open) => root.request("center", open)
+            holes: root.claimsOver(modelData, edgeHosts)
+            onTapped: root.tappedBeside(modelData, owner)
             onEnded: root.edgeEndedAt = Date.now()
         }
     }
+    Variants {
+        id: topRightHosts
+        model: Quickshell.screens
+
+        EdgeStrips {
+            required property var modelData
+            readonly property var bar: root.hostOn(barHosts, modelData)
+            screen: modelData
+            zone: "topRight"
+            shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
+            // under the bar it is the bar's, once this finger has lifted, and
+            // for as long as the bar takes any.
+            live: following || !bar || !bar.usable
+            owner: "controls"
+            surface: root.hostOn(controlCenters, modelData)?.slide ?? null
+            opened: root.surfaces.wanted === "controls"
+            holes: root.claimsOver(modelData, edgeHosts)
+            onTapped: root.tappedBeside(modelData, owner)
+            onRequested: (open) => root.request("controls", open)
+            onEnded: root.edgeEndedAt = Date.now()
+        }
+    }
+    Variants {
+        id: topLeftHosts
+        model: Quickshell.screens
+
+        EdgeStrips {
+            required property var modelData
+            readonly property var bar: root.hostOn(barHosts, modelData)
+            screen: modelData
+            zone: "topLeft"
+            shown: root.niriState.clearOn(modelData)
+            live: following || !bar || !bar.usable
+            owner: "bar"
+            surface: bar ? bar.slide : null
+            opened: root.barVisible
+            holes: root.claimsOver(modelData, edgeHosts)
+            onTapped: root.tappedBeside(modelData, owner)
+            onRequested: (open) => root.barPulled = open ? modelData.name : ""
+            // the bar is every output's, so the others wait for the release.
+            onFinished: (to) => {
+                if (to === "open") root.barVisible = true
+                root.barPulled = ""
+            }
+            onEnded: root.edgeEndedAt = Date.now()
+        }
+    }
+    // the output whose bar a finger is pulling out, or "".
+    property string barPulled: ""
     IpcHandler {
         target: "edge"
 
@@ -454,6 +552,8 @@ ShellRoot {
 
         function hide(): void {
             root.barVisible = false
+            // a finger still pulling it out would show it again as it lifts.
+            for (const strip of topLeftHosts.instances) strip.take()
         }
     }
 
@@ -472,8 +572,7 @@ ShellRoot {
         }
 
         function close(): void {
-            root.request("launcher", false)
-            root.launcherQuery = ""
+            root.closeLauncher()
         }
 
         // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.
@@ -494,6 +593,7 @@ ShellRoot {
     }
 
     Variants {
+        id: barHosts
         model: Quickshell.screens
 
         Bar {
@@ -501,7 +601,16 @@ ShellRoot {
             screen: modelData
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
-            barVisible: root.barVisible
+            readonly property bool mayMap: !root.prompted(modelData) || mapped
+            barVisible: root.barVisible && mayMap
+            pulled: root.barPulled === modelData.name && mayMap
+            onCloseRequested: root.barVisible = false
+            controls: root.popupOn(modelData) ? root.hostOn(controlCenters, modelData)?.slide ?? null : null
+            controlsOpened: root.surfaces.wanted === "controls"
+            onControlsRequested: (open) => root.request("controls", open)
+            holes: root.claimsOver(modelData, barHosts)
+            onTapped: root.tappedBeside(modelData, "")
+            onEnded: root.edgeEndedAt = Date.now()
             quiet: root.quiet === true
             // the center leaves the strip to the bar, which draws its band there.
             readonly property var center: root.centerOn(modelData)
@@ -512,8 +621,7 @@ ShellRoot {
         }
     }
 
-    // keep control center overlay standalone (no fullscreen backdrop).
-    // why: backdrop eats clicks intended for apps when control center is open.
+    // over the apps without dimming them; a tap outside closes it.
     Variants {
         id: controlCenters
         model: Quickshell.screens
@@ -521,12 +629,18 @@ ShellRoot {
         ControlCenter {
             required property var modelData
             screen: modelData
-            isOpen: root.controlCenterOpen && root.popupOn(modelData)
+            isOpen: root.controlCenterOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             registry: verticals
             detailRequest: root.controlsDetail
-            topInset: root.barInset
+            topInset: root.barInsetOn(modelData)
+            holes: mapped ? root.claimsOver(modelData) : []
+            overFullscreen: !root.niriState.clearOn(modelData)
             // the revert prompt owns the keyboard while it's up.
             keyboardYield: root.displaysPromptOwner !== ""
+            onCloseRequested: root.request("controls", false)
+            onUnmapped: if (root.surfaces.settling) settleTimer.restart()
+            onEnded: root.edgeEndedAt = Date.now()
+            Component.onDestruction: if (root.surfaces.settling) settleTimer.restart()
         }
     }
 
@@ -546,6 +660,7 @@ ShellRoot {
     // "keep this display setting?": on the output a display change touched
     // and the focused one (verticals/DisplaysProvider.qml owns the clock).
     Variants {
+        id: promptHosts
         model: Quickshell.screens
 
         Overlays.DisplayRevert {
@@ -573,13 +688,12 @@ ShellRoot {
         Launcher.Launcher {
             required property var modelData
             screen: modelData
-            isOpen: root.launcherOpen && root.popupOn(modelData)
+            isOpen: root.launcherOpen && root.popupOn(modelData) && (!root.prompted(modelData) || visible)
+            keyboardYield: root.displaysPromptOwner !== ""
             requestedQuery: root.launcherQuery
             registry: verticals
-            onCloseRequested: {
-                root.request("launcher", false)
-                root.launcherQuery = ""
-            }
+            holes: visible ? root.claimsOver(modelData) : []
+            onCloseRequested: root.closeLauncher()
         }
     }
 
@@ -600,15 +714,19 @@ ShellRoot {
             required property var modelData
             screen: modelData
             // held unmapped while moving between slots; parked under the
-            // launcher, or where the left slot can't fit beside the controls.
-            mode: root.surfaces.moving || !root.popupOn(modelData)
+            // launcher, under the display prompt, or where the left slot can't
+            // fit beside the controls. all of them go for the prompt, not only
+            // later ones: the stack remaps when its last row has left, over the
+            // prompt, and one it covers would run out unread.
+            mode: root.surfaces.moving || !root.popupOn(modelData) || root.prompted(modelData)
                 ? "parked"
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
             history: notificationHistory
             server: notificationServer
             quiet: root.quiet
-            topInset: root.barInset
+            holes: root.claimsOver(modelData, noticeHosts)
+            topInset: root.barInsetOn(modelData)
         }
     }
 

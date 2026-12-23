@@ -17,7 +17,28 @@
 // opens one expansion above the grid (controlcenter/ExpansionLayer.qml,
 // docs/CONTROLS.md "place it"); the slot stays put and nothing reflows.
 //
+// slides down from the top bezel, or from under the bar, on one spring
+// (primitives/Slide.qml) however it opens and closes: a pull from the edge's
+// right quarter (EdgeStrips.qml, Bar.qml), a tap, a key, `qs ipc call
+// control-center`. tiles, their glass and an open card are one object: they
+// move whole, 1:1 under a finger, and nothing fades. closes on a drag up, a
+// tap outside the tiles, Escape or the toggle.
+//
+// the drag up wins over a press on whatever is under it, but not over a
+// slider being set, a hold that opened a card, or a list that scrolls: with a
+// grid or card taller than the window, that scrolls and no drag closes. an open
+// card rides along, and is still open if the panel comes back; its state goes
+// once the panel has left. a tap outside or Escape closes the card first.
+//
 // @prop isOpen - controlled by the shell
+// @prop slide - read-only: its primitives/Slide.qml, for the edge to pull
+// @prop mapped - read-only: open, or playing its exit
+// @prop following, ended() - a downward swipe from the edge lisgd watches, on the
+//   open panel (primitives/EdgePull.qml): nothing comes of it here
+// @signal closeRequested - dragged up, a tap outside, or Escape
+// @prop holes - what others take on this output (primitives/Cover.qml)
+// @signal unmapped - the window left the screen (the shell's settle waits for it)
+// @fn forceUnmap() - unmap a closing panel now (the shell's settle watchdog)
 
 import Quickshell
 import Quickshell.Wayland
@@ -41,6 +62,9 @@ PanelWindow {
     property bool isOpen: false
     // px to keep clear at the top: the bar's height while it shows, else 0.
     property real topInset: 0
+    property var holes: []
+    // a fullscreen window may be under it (NiriState clearOn).
+    property bool overFullscreen: false
     // verticals/Registry.qml, shared by every screen. wi-fi reads and writes
     // through it; the other tiles still use their modules until D2b.
     required property var registry
@@ -69,6 +93,8 @@ PanelWindow {
         // nor before layout.json's first read says where tiles are.
         if (!isOpen || layoutFile.revision === 0 || r.seq <= consumedSeq) return
         consumedSeq = r.seq
+        // a cancelled one: the panel left, or is leaving, with its card.
+        if (r.id === "") return
         if (ownsDetail(r)) openDetail(r.id)
         else closeExpansion()
     }
@@ -94,17 +120,69 @@ PanelWindow {
         const f = registry.failureFor("wifi")
         return f && f.id !== wifiSeenFailure ? f : null
     }
-    onIsOpenChanged: if (!isOpen) {
+    onIsOpenChanged: if (isOpen) consumeDetail()
+    signal closeRequested()
+    signal unmapped()
+    signal ended()
+    readonly property alias slide: motion
+    readonly property alias mapped: motion.mapped
+    readonly property alias following: watch.following
+    function forceUnmap() { motion.forceUnmap() }
+    Primitives.Slide {
+        id: motion
+        isOpen: controlCenter.isOpen
+        revealed: snapshot.revealed
+        // down to the lowest thing drawn, its shadow included: at 0 all of it
+        // is past the bezel.
+        lead: Design.Theme.t.liquidGlass.spill
+        travel: Math.max(controlCenter.restBottom, expansion.cardRect ? expansion.cardRect.y + expansion.cardRect.height : 0) + lead
+        openFrom: Logic.edgeOpenFrom(travel)
+        closeFrom: 1 - Logic.edgeOpenFrom(travel)
+        onUnmapped: {
+            controlCenter.forget()
+            controlCenter.unmapped()
+        }
+        onCloseRequested: controlCenter.closeRequested()
+        onUsableChanged: if (!usable) controlCenter.letGo()
+    }
+    // the mask stops new touches; one that is down stays with the window, so a
+    // press or hold under it ends here and sets nothing. a slider goes back to
+    // the value that stands. what a finger let go of before this was set then,
+    // also a volume still waiting for the last one's answer (volumeQueued).
+    function letGo() {
+        for (const item of [stack, expansion]) {
+            // disabled, qt takes its grabs; at once enabled again, or its
+            // buttons would leave dimmed.
+            item.enabled = false
+            item.enabled = true
+        }
+    }
+    // lisgd's edge is deeper than the strip: this watches the rest of it for
+    // its swipes, which move nothing. only in the strip's quarter.
+    Primitives.EdgePull {
+        id: watch
+        zone: "topRight"
+        by: "controls"
+        top: true
+        bezel: -controlCenter.topInset
+        from: controlCenter.width - Logic.edgeQuarter(controlCenter.screen.width)
+        reach: Logic.lisgdEdge / snapshot.pixelRatio
+        showing: motion.mapped
+        opened: true
+        onEnded: controlCenter.ended()
+    }
+    // what a showing leaves behind goes once nothing of it is on screen; the
+    // card with it, outright: there is no collapse to see.
+    function forget() {
         wifiSeenFailure = wifiFailure ? wifiFailure.id : wifiSeenFailure
         wifiNote = null
         gridNote = null
         gridMine = ({})
-        // closing the panel drops the expansion outright, no collapse.
         expanded = ""
         wantedRoute = []
         expansion.snapClosed()
         route = []
-    } else consumeDetail()
+    }
     Timer {
         id: wifiNoteClear
         interval: 4000
@@ -179,7 +257,7 @@ PanelWindow {
     // the rows the list shows: the six strongest. a failure on any other row
     // (gone, or pushed down by signal) shows on the title instead. none while
     // the list is closed: signal readings would rebuild hidden rows and draw.
-    readonly property var wifiShown: isOpen && lifted === "connectivity" ? wifiNetworks.slice(0, 6) : []
+    readonly property var wifiShown: mapped && lifted === "connectivity" ? wifiNetworks.slice(0, 6) : []
     readonly property string wifiTitle: {
         if (wifiPending !== null && wifiPending.op === "setEnabled") return "wi-fi…"
         if (wifiNote && wifiNote.key === "power") return "wi-fi " + wifiNote.text
@@ -225,6 +303,9 @@ PanelWindow {
     }
     function openGroup() { navigate("connectivity", ["group"]) }
     function navigate(key, next) {
+        // a hold that opened it still has its finger down: that one doesn't
+        // drag the panel too.
+        motion.swipe = Logic.swipeCancel(motion.swipe)
         wantedRoute = next
         if (expanded === key) syncRoute()
         else expanded = key
@@ -249,6 +330,8 @@ PanelWindow {
     }
     function push(view) {
         if (expanded === "") return
+        // held open, as in `navigate`.
+        motion.swipe = Logic.swipeCancel(motion.swipe)
         wantedRoute = route.concat([view])
         syncRoute()
     }
@@ -305,14 +388,12 @@ PanelWindow {
         // an edit waits for the card to collapse, the flick to end and every
         // finger to lift: a swap rebinds the tile a drag is on. closed, there
         // is nothing to wait for.
-        holding: controlCenter.isOpen && (expansion.active || flickable.moving || controlCenter.touch.fingers > 0)
+        holding: controlCenter.mapped && (expansion.active || flickable.moving || motion.swipe.fingers > 0)
     }
-    // the fingers on the panel (fluid.ts Swipe), wherever they are.
-    property var touch: Logic.noSwipe
 
     // providers read (a status stream, a sensor) only while something here
     // shows them: held by id, whichever tiles they're on.
-    readonly property var shownIds: Grid.shownVerticals(panelGrid, isOpen, shownView)
+    readonly property var shownIds: Grid.shownVerticals(panelGrid, mapped, shownView)
     property var heldIds: []
     onShownIdsChanged: holdShown(shownIds)
     function holdShown(ids) {
@@ -332,7 +413,7 @@ PanelWindow {
 
     implicitWidth: Grid.panelWidth(screen.width)
 
-    visible: isOpen
+    visible: mapped
     color: "transparent"
 
     WlrLayershell.layer: WlrLayer.Overlay
@@ -340,16 +421,63 @@ PanelWindow {
 
     exclusiveZone: 0
 
-    // taps land only on the cards, and not at all until the glass shows;
-    // everything else on the strip falls through to the windows below.
-    // open, the whole strip: a tap outside the card closes it rather than
-    // reaching the app below.
-    mask: Region {
-        item: !snapshot.revealed ? nothing : expansion.active ? expansion : cardsHit
+    // the whole window: a tap outside the tiles closes rather than reaching the
+    // app below. nothing under a pulling finger, before the glass shows, or
+    // while it leaves.
+    mask: Primitives.Cover {
+        item: motion.usable ? stage : nothing
+        holes: controlCenter.holes
+        origin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.topInset)
     }
-    // keys only while a card is open (Esc/back closes it).
-    WlrLayershell.keyboardFocus: !expansion.shown ? WlrKeyboardFocus.None
+    // Esc/back closes a card, then the panel.
+    WlrLayershell.keyboardFocus: !motion.usable ? WlrKeyboardFocus.None
         : keyboardYield ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
+
+    // the rest of the output, for a tap outside: all of it, less the panel's
+    // window and what others take, so also what the bar's height keeps clear
+    // while the bar is still on its way there. its own window, so the panel's
+    // stays as small as the panel; a layer down, under everything else of the
+    // shell's. niri draws a fullscreen window over that layer, so there it comes
+    // up, over the notices: `holes` keeps their touches theirs.
+    PanelWindow {
+        id: outside
+        screen: controlCenter.screen
+        anchors {
+            top: true
+            bottom: true
+            left: true
+            right: true
+        }
+        exclusionMode: ExclusionMode.Ignore
+        visible: motion.usable
+        color: "transparent"
+        WlrLayershell.layer: controlCenter.overFullscreen ? WlrLayer.Overlay : WlrLayer.Top
+        WlrLayershell.namespace: "quickshell-outside"
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        mask: Primitives.Cover {
+            item: elsewhere
+            holes: controlCenter.holes.concat([{
+                x: controlCenter.screen.width - controlCenter.width,
+                y: controlCenter.topInset,
+                width: controlCenter.width,
+                height: controlCenter.screen.height - controlCenter.topInset
+            }])
+        }
+        Item {
+            id: elsewhere
+            anchors.fill: parent
+            TapHandler { onTapped: controlCenter.tappedOutside() }
+        }
+    }
+    function tappedOutside() {
+        // a finger is on the panel, or two were.
+        if (motion.swipe.fingers > 0) return
+        dismiss()
+    }
+    function dismiss() {
+        if (expansion.shown) closeExpansion()
+        else closeRequested()
+    }
 
     Item {
         id: nothing
@@ -361,8 +489,8 @@ PanelWindow {
     // runs before the expansion's own Esc handler, which dismisses outright.
     Shortcut {
         sequences: ["Escape", "Back"]
-        enabled: expansion.shown
-        onActivated: controlCenter.goBack()
+        enabled: motion.usable
+        onActivated: if (expansion.shown) controlCenter.goBack(); else controlCenter.closeRequested()
     }
 
     // anchored right, below the bar (topInset) and any reserved strip: its
@@ -386,6 +514,10 @@ PanelWindow {
         const r = Math.min(tile.radius, tile.rect.width / 2, tile.rect.height / 2)
         return { topLeft: r, topRight: r, bottomRight: r, bottomLeft: r, padding: 0, border: 0 }
     }
+    // the grid's lower edge at rest, as far as the window shows it. off the
+    // screen, not the window: that has no height yet as it maps, and a pull
+    // measured against it is a wild throw.
+    readonly property real restBottom: Math.min(screen.height - topInset, grid.height - Grid.padding)
     // the grid's span in the viewport: scrolling and expansion move it (and
     // the glass with it) over the frozen snapshot; the pixels stay put.
     readonly property real glassTop: panelTopGap - flickable.contentY
@@ -418,9 +550,34 @@ PanelWindow {
         // no Behavior: tiles rest at their span; expansion lifts, never grows.
     }
 
+    // the window's still frame: input is masked to it, and the drag up is told
+    // here, under everything, whatever took the press.
+    Item {
+        id: stage
+        anchors.fill: parent
+        Primitives.SlideDrag {
+            slide: motion
+            upward: true
+            enabled: motion.usable && !flickable.interactive && !expansion.scrolls
+        }
+        // below the grid as it is drawn now, moving or not; beside it is
+        // `outside`'s. an open card's own catcher rides with it, and leaves this
+        // what it uncovers.
+        TapHandler {
+            onTapped: (point) => {
+                if (motion.swipe.phase === "cancelled") return
+                if (expansion.active || point.position.y > controlCenter.glassBottom + controlCenter.slideY) controlCenter.dismiss()
+            }
+        }
+    }
+    // tiles and card move as one.
+    readonly property real slideY: -Logic.slideOffset(motion.position, motion.travel)
+
     Item {
         id: stack
-        anchors.fill: parent
+        y: controlCenter.slideY
+        width: controlCenter.width
+        height: controlCenter.height
         // hidden, not invisible, while the snapshot is taken.
         opacity: snapshot.revealed ? 1 : 0
 
@@ -446,17 +603,6 @@ PanelWindow {
             }
         }
 
-        // the tiles' extent within the viewport: the input region. the gaps
-        // between tiles take taps too (a missed tap shouldn't reach the app
-        // under the panel); outside the grid falls through.
-        Item {
-            id: cardsHit
-            x: Grid.padding
-            y: Math.max(0, controlCenter.glassTop)
-            width: parent.width - Grid.padding * 2
-            height: Math.max(0, Math.min(parent.height, controlCenter.glassBottom) - y)
-        }
-
         Flickable {
             id: flickable
             anchors.fill: parent
@@ -465,15 +611,17 @@ PanelWindow {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             // the grid holds still under a card, collapsing too; closing ends
-            // a flick or drag, which would never report its own end.
-            interactive: controlCenter.isOpen && !expansion.active
+            // a flick or drag, which would never report its own end. one that
+            // fits doesn't scroll: a drag moves the panel.
+            interactive: motion.usable && !expansion.active && contentHeight > height + 0.5
 
             // under every tile: a hold on what no control takes.
             Controls.HoldArea {
                 id: gridArea
                 cursorShape: Qt.ArrowCursor
                 width: flickable.contentWidth
-                height: flickable.contentHeight
+                // not the padding below them: a tap there is outside.
+                height: flickable.contentHeight - Grid.padding
                 onHeld: {
                     const tile = Grid.tileAt(controlCenter.panelGrid, pressX, pressY)
                     if (tile) controlCenter.request(tile.key)
@@ -644,7 +792,7 @@ PanelWindow {
                 frame.tint: "clear"
                 frame.backdrop: snapshot.texture
                 registry: controlCenter.registry
-                open: controlCenter.isOpen
+                open: controlCenter.mapped
                 driver: controlCenter.registry.supplied === null
                 holdEnabled: true
                 // tap or hold: the displays list (every display's brightness, then its page).
@@ -771,7 +919,7 @@ PanelWindow {
                     registry: controlCenter.registry
                     vertical: tile.id
                     family: tile.family
-                    live: controlCenter.isOpen
+                    live: controlCenter.mapped
                     fault: live ? controlCenter.gridText(tile.id) : ""
                     onCalled: function(action) { controlCenter.gridInvoke(tile.id, action.op, action.input) }
                     onRanged: function(fraction) {
@@ -783,22 +931,16 @@ PanelWindow {
                 }
             }
         }
-
-        Primitives.Fingers {
-            anchors.fill: parent
-            showing: controlCenter.isOpen
-            onReset: controlCenter.touch = Logic.noSwipe
-            onLanded: (x) => { controlCenter.touch = Logic.swipeDown(controlCenter.touch, x, Date.now()) }
-            onLifted: controlCenter.touch = Logic.swipeUp(controlCenter.touch)
-        }
     }
 
     // ── the one expansion: lifts out of its slot, over the grid.
     Controlcenter.ExpansionLayer {
         id: expansion
-        anchors.fill: parent
+        y: controlCenter.slideY
+        width: controlCenter.width
+        height: controlCenter.height
         opacity: stack.opacity
-        shown: Grid.expansionShown(controlCenter.isOpen, controlCenter.lifted, controlCenter.expanded)
+        shown: Grid.expansionShown(controlCenter.mapped, controlCenter.lifted, controlCenter.expanded)
         backdrop: snapshot.texture
         // levels 1-2 it refracts, live while it moves: a sibling below this
         // layer, so the capture never holds the card.
@@ -840,6 +982,24 @@ PanelWindow {
         ].concat(controlCenter.slotDisclosures(slotTiles.count))
         onRequested: function(key) { controlCenter.request(key) }
         onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
+    }
+
+    Primitives.Fingers {
+        anchors.fill: parent
+        showing: motion.mapped
+        onReset: {
+            motion.cleared()
+            watch.reset()
+        }
+        onLanded: (x, y) => {
+            watch.landed(x, y)
+            motion.landed(-y)
+        }
+        onMoved: (x, y) => watch.moved(x, y)
+        onLifted: (released) => {
+            motion.lifted()
+            watch.lifted(released)
+        }
     }
 
     // the expansion's rows nest in the card's resolved corners.
