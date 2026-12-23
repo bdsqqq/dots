@@ -468,16 +468,20 @@ ShellCase {
         open("launcher")
         const l = launcher()
         let last = look(), caught = null
-        l.slide.positionChanged.connect(() => { if (!l.poured) last = look() })
-        l.pouredChanged.connect(() => Qt.callLater(() => { if (caught === null) caught = look() }))
+        const before = () => { if (!l.poured) last = look() }
+        // the launcher's own handler has run, and no frame yet.
+        const after = () => { if (caught === null && l.poured) caught = look() }
+        l.slide.positionChanged.connect(before)
+        l.slide.pullChanged.connect(after)
         ipc("launcher", "close")
         wait(d.ms)
         const f = finger(0, 640, 4).to(640, 25, 3)
         verify(l.visible)
-        verify(l.poured, "a drop")
-        wait(1)
-        for (const k of ["x", "y", "width", "height"]) verify(Math.abs(caught[k] - last[k]) < 6, k + " jumped: " + JSON.stringify(last) + " to " + JSON.stringify(caught))
-        verify(Math.abs(caught.there - last.there) < 0.15, "flashed: " + last.there + " to " + caught.there)
+        verify(l.poured && caught !== null, "a drop")
+        l.slide.positionChanged.disconnect(before)
+        l.slide.pullChanged.disconnect(after)
+        for (const k of ["x", "y", "width", "height"]) verify(Math.abs(caught[k] - last[k]) < 0.5, k + " jumped: " + JSON.stringify(last) + " to " + JSON.stringify(caught))
+        verify(Math.abs(caught.there - last.there) < 0.01, "flashed: " + last.there + " to " + caught.there)
         f.to(640, 50)
         wait(350)
         const drop = look()
@@ -494,9 +498,11 @@ ShellCase {
         verify(l.visible && l.poured)
         const centre = () => { const k = look(); return k.x + k.width / 2 }
         const seen = [centre()]
-        l.cardChanged.connect(() => seen.push(centre()))
+        const note = () => seen.push(centre())
+        l.cardChanged.connect(note)
         const f = finger(1, 640, 4).to(640, 60)
         wait(200)
+        l.cardChanged.disconnect(note)
         verify(Math.abs(centre() - 640) < 2, centre())
         for (let i = 1; i < seen.length; i++) verify(Math.abs(seen[i] - seen[i - 1]) < 110, "jumped " + seen[i - 1] + " to " + seen[i])
         f.up()
