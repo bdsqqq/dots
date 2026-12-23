@@ -229,7 +229,7 @@ def _():
 def _():
     n = fall_asleep()
     wake_by_key(n + 1)
-    sh(f"systemctl --user -M tester@ kill --kill-whom=main -s KILL quickshell.service")
+    sh("systemctl --user -M tester@ kill --kill-whom=main -s KILL quickshell.service")
     until(lambda: not black(), 3, "the black going with it")
     machine.send_key("volumeup")
     until(lambda: volume() == 1, 5, "volume keys back")
@@ -239,7 +239,7 @@ def _():
 def _():
     n = fall_asleep()
     wake_by_key(n + 1)
-    sh(f"systemctl --user -M tester@ kill --kill-whom=main -s STOP quickshell.service")
+    sh("systemctl --user -M tester@ kill --kill-whom=main -s STOP quickshell.service")
     until(lambda: not black(), 25, "the black going")
     ready()
     machine.send_key("volumeup")
