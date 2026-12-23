@@ -181,7 +181,8 @@ export const record = {
   adopt: adoptRecord,
   publish: (s: RecordState) => ({ on: recordOn(s), phase: s.phase, since: recordOn(s) ? s.since : null, file: s.file, hears: s.hears, picture: s.picture, output: s.output, sound: s.sound, last: s.last, broke: s.broke }),
   face: (s: RecordState): Face => ({ symbol: recordOn(s) ? "stop.circle.fill" : "record.circle", summary: recordSummary(s) }),
-  toggle: (s: RecordState) => ({ on: recordOn(s), change: (next: boolean): Call<RecordOps> => (s.phase === "starting" ? { op: "stopRecording", input: null } : recordSet(next)) }),
+  // a stop is the recording's, wherever it is; a start is of the output it says.
+  toggle: (s: RecordState) => ({ on: recordOn(s), of: s.phase === "off" ? s.output : "", change: (next: boolean): Call<RecordOps> => (s.phase === "starting" ? { op: "stopRecording", input: null } : recordSet(next)) }),
   explain: (op: string, reason: string, s: RecordState | undefined): string | undefined => {
     if (op !== "setRecording" && op !== "stopRecording") return undefined;
     if (reason === "unavailable" && s && s.output === "") return "no display to record";

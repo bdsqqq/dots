@@ -156,6 +156,8 @@ const sameCall = (a: { op: unknown; input: unknown } | undefined, op: string, in
 
 /** what a range's change acts on, whatever the value: its call at `min`, as text. */
 const rangeTarget = (r: RangeControl<any>): string => stableJson(r.change(r.min));
+/** what a switch's press acts on: several verticals share `setEnabled`, and an input may not name its output. */
+const toggleTarget = (id: string, action: { op: string; input: unknown }, of: string | undefined): string => stableJson([id, action, of ?? ""]);
 
 export type DetailRow = {
   key: string;
@@ -188,8 +190,8 @@ export type Detail = {
   reason: string;
   /** a refusal or failure not tied to a row still listed. */
   note: string;
-  /** the header's switch; null when `actions` take its place. */
-  toggle: { on: boolean; busy: boolean; action: { op: string; input: unknown } } | null;
+  /** the header's switch; null when `actions` take its place. `target`: Switch.qml's. */
+  toggle: { on: boolean; busy: boolean; target: string; action: { op: string; input: unknown } } | null;
   /** the header's glyph buttons, as in the tile; [] when none can be used. */
   actions: SlotAction[];
   sections: DetailSection[];
@@ -288,7 +290,7 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
   if (t && !t.confirm && actions.length === 0) {
     const c = t.change(!t.on) as { op: unknown; input: unknown };
     const action = { op: String(c.op), input: c.input };
-    toggle = { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === action.op), action };
+    toggle = { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === action.op), target: toggleTarget(id, action, t.of), action };
     const err = errorFor(action.op, action.input);
     if (err) { claimed = true; base.note = err; }
     const first = sections[0];
@@ -338,7 +340,7 @@ export type SlotModel = {
   value: number;
   ready: boolean;
   /** null: no toggle (or no state yet); a tap opens the detail. */
-  toggle: { on: boolean; busy: boolean; asks: boolean; action: { op: string; input: unknown } } | null;
+  toggle: { on: boolean; busy: boolean; asks: boolean; target: string; action: { op: string; input: unknown } } | null;
   range: { percent: number; min: number; max: number; target: string } | null;
   actions: SlotAction[];
 };
@@ -369,7 +371,7 @@ export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefin
     symbol: typeof f.symbol === "string" ? f.symbol : model.symbol,
     value: f.value ?? -1,
     ready: true,
-    toggle: t && change ? { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === change.op), asks: t.confirm !== undefined, action: change } : null,
+    toggle: t && change ? { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === change.op), asks: t.confirm !== undefined, target: toggleTarget(v.id, change, t.of), action: change } : null,
     range: r ? { percent: r.percent, min: r.min, max: r.max, target: rangeTarget(r) } : null,
     actions: actionsOf(v, s, pending),
   };
