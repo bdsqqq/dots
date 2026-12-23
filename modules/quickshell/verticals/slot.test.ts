@@ -83,7 +83,7 @@ test("a vertical supplies its own launcher choices, live", () => {
   assert.deepEqual(choicesOf("mic", { status: "loading" }), []);
   // a command naming a vertical's choices needs that vertical to have some.
   for (const c of verticalCommands)
-    if (c.kind === "choose" && "provider" in c.source && c.source.provider.startsWith("vertical:")) assert.ok(verticalOf(c.source.provider.slice(9))?.choices, c.id);
+    if (c.kind === "choose" && "provider" in c.source && c.source.provider.startsWith("vertical:")) assert.ok(verticalOf(c.source.provider.split(":")[1])?.choices, c.id);
 });
 
 test("commands reach the launcher only from a built vertical", () => {

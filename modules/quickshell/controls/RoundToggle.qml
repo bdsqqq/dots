@@ -7,6 +7,8 @@
 //
 // @prop checked - on
 // @prop pending - a toggle is in flight: no taps, pulsing glyph
+// @prop dimmed - there's no state to show (loading, unavailable): faint, and
+//   not a checkbox that is off. taps still arrive.
 // @prop symbol - glyph while on; offSymbol while off (defaults to symbol)
 // @prop target - what a tap acts on, as text: if it changes during a press,
 //   the release does nothing. optional.
@@ -30,6 +32,7 @@ Item {
 
     property bool checked: false
     property bool pending: false
+    property bool dimmed: false
     property string symbol: ""
     property string offSymbol: symbol
     property string label: ""
@@ -66,9 +69,9 @@ Item {
     implicitWidth: 64
     implicitHeight: 64
 
-    Accessible.role: Accessible.CheckBox
+    Accessible.role: dimmed ? Accessible.Button : Accessible.CheckBox
     Accessible.name: label
-    Accessible.checkable: true
+    Accessible.checkable: !dimmed
     Accessible.checked: checked
     // wired, or qt writes `checked` over its binding.
     Accessible.onToggleAction: if (!pending) toggled(!checked)
@@ -83,7 +86,7 @@ Item {
         height: width
         radius: width / 2
         color: root.checked ? root.activeFill : Qt.rgba(1, 1, 1, root.hovered ? 0.18 : 0.12)
-        opacity: root.pending ? 0.6 : 1
+        opacity: root.dimmed ? 0.4 : root.pending ? 0.6 : 1
         scale: press.scaling
         border.width: root.checked ? 0 : 1
         border.color: root.ink.line

@@ -378,8 +378,10 @@ Scope {
         return Logic.rangeCall(id, key, avail[id], fraction, typeof scope === "string" ? scope : "")
     }
     // the launcher's live options for a vertical's "choose" command.
-    function choices(id: string): var {
-        return Logic.choicesOf(id, avail[id])
+    // `source`: "<id>", or "<id>:<list>" for a vertical with several.
+    function choices(source: string): var {
+        const id = source.split(":")[0]
+        return Logic.choicesOf(id, avail[id], source.slice(id.length + 1))
     }
     function face(id: string): var {
         return Logic.faceOf(id, avail[id])

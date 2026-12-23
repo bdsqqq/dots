@@ -93,8 +93,9 @@ export type Vertical<S, A> = {
    * `confirm`: this change asks first. a tile has no room to ask, so its tap
    * opens the detail card instead; give that a "toggle" row with the same
    * confirm (the card's header then draws no switch of its own).
+   * `pending`: which way it is isn't known yet; drawn like a change in flight.
    */
-  toggle?: (s: S) => { on: boolean; change(next: boolean): Call<A>; confirm?: Confirm };
+  toggle?: (s: S) => { on: boolean; pending?: boolean; change(next: boolean): Call<A>; confirm?: Confirm };
   range?: (s: S) => RangeControl<A>;
   /** up to three, in drawing order; a card draws them instead of its switch, a pill only the first. */
   actions?: (s: S) => readonly GlyphAction<A>[];
@@ -104,8 +105,8 @@ export type Vertical<S, A> = {
   explain?(op: string, reason: string, s: S | undefined): string | undefined;
   /** launcher entries; they reach the launcher only once the vertical is built (commands.ts). */
   commands?: readonly Command[];
-  /** live options for its own "choose" command, whose source is `{ provider: "vertical:<id>" }` (inputs, players). */
-  choices?: (s: S) => readonly Choice[];
+  /** live options for its own "choose" command, whose source is `{ provider: "vertical:<id>" }` (inputs, players), or "vertical:<id>:<list>" for one with several. */
+  choices?: (s: S, list: string) => readonly Choice[];
   /** false: a stub holding the id's place. absent from the registry, so from every slot and ipc call. */
   built?: boolean;
   /** `scope`: a sub-page (displays: one connector); verticals without pages ignore it. */
