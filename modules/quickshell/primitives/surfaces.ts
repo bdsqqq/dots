@@ -238,3 +238,27 @@ export function resumeExpiry(c: ExpiryClock, now: number): ExpiryClock {
 export function expiryDue(c: ExpiryClock, now: number): number | null {
   return c.since === null ? null : expiryLeft(c.remaining, c.since, now);
 }
+
+/** `rects` without what `holes` cover: a rect a hole reaches into is split into what is left around it. */
+export function cutRects(rects: readonly Rect[], holes: readonly Rect[]): Rect[] {
+  let out = rects.slice();
+  for (const h of holes) {
+    const next: Rect[] = [];
+    for (const r of out) {
+      const left = Math.max(r.x, h.x);
+      const top = Math.max(r.y, h.y);
+      const right = Math.min(r.x + r.width, h.x + h.width);
+      const bottom = Math.min(r.y + r.height, h.y + h.height);
+      if (right <= left || bottom <= top) {
+        next.push(r);
+        continue;
+      }
+      if (top > r.y) next.push({ x: r.x, y: r.y, width: r.width, height: top - r.y });
+      if (left > r.x) next.push({ x: r.x, y: top, width: left - r.x, height: bottom - top });
+      if (right < r.x + r.width) next.push({ x: right, y: top, width: r.x + r.width - right, height: bottom - top });
+      if (bottom < r.y + r.height) next.push({ x: r.x, y: bottom, width: r.width, height: r.y + r.height - bottom });
+    }
+    out = next;
+  }
+  return out;
+}

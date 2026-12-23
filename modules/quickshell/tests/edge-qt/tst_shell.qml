@@ -459,25 +459,232 @@ TestCase {
         verify(!shell.controlCenterOpen && shell.barVisible)
     }
 
+    // ── S14: what is drawn on top is what a tap gets.
+    function prompt() {
+        registry.displaysPrompt = { output: "eDP-1", label: "scale" }
+        wait(30)
+        const p = host("overlay-host"), card = p.mask.item
+        verify(p.visible && card.width > 300)
+        return { x: (1280 - p.width) / 2 + card.x, y: card.y, width: card.width, height: card.height }
+    }
+    function above(name) {
+        const p = windows.find(e => e.name === "overlay-host")
+        return windows.filter(e => e.name === name && e.w.visible && e.order > p.order).length > 0
+    }
+    function test_nothing_maps_over_the_prompt_data() {
+        return [{ tag: "controls" }, { tag: "center" }, { tag: "launcher" }]
+    }
+    function test_nothing_maps_over_the_prompt(d) {
+        const name = { controls: "control-center", center: "notification-center", launcher: "launcher" }[d.tag]
+        prompt()
+        ipc("bar", "show")
+        send()
+        open(d.tag)
+        wait(400)
+        for (const n of ["bar", "notifications", name]) verify(!host(n).visible, n + " waits")
+        compare(at(640, 60), "overlay-host")
+        registry.displaysPrompt = null
+        tryVerify(() => host("bar").visible && host(name).visible, 1000, "then they come")
+        if (d.tag === "controls") tryVerify(() => host("notifications").visible, 1000)
+        rest()
+        // asked for and taken back meanwhile: nothing comes.
+        shell.request(d.tag, false)
+        ipc("bar", "hide")
+        rest()
+        prompt()
+        open(d.tag)
+        ipc("bar", "show")
+        shell.request(d.tag, false)
+        ipc("bar", "hide")
+        registry.displaysPrompt = null
+        wait(300)
+        verify(!host("bar").visible && !host(name).visible)
+    }
+    function test_what_is_open_stays_under_the_prompt() {
+        ipc("bar", "show")
+        send()
+        open("controls")
+        wait(300)
+        prompt()
+        for (const n of ["bar", "notifications", "control-center"]) verify(host(n).visible && !above(n), n)
+        // on its way out it turns around, under it still.
+        ipc("control-center", "close")
+        wait(60)
+        ipc("control-center", "open")
+        rest()
+        verify(panel().visible && !above("control-center"))
+        // gone for good, it waits; the notice can't take its other place yet.
+        ipc("control-center", "close")
+        rest()
+        ipc("control-center", "open")
+        rest()
+        verify(!panel().visible && !host("notifications").visible)
+        registry.displaysPrompt = null
+        tryVerify(() => panel().visible && host("notifications").visible, 1000)
+    }
+    // ── S15
+    function test_a_notice_leaves_the_prompt_its_taps() {
+        send()
+        wait(400)
+        const n = host("notifications"), o = place(n), r = n.hitRects[0]
+        const x = o.x + r.x + r.width / 2, y = o.y + r.y + r.height / 2
+        compare(at(x, y), "notifications")
+        // as on an output too narrow for both.
+        n.holes = [{ x: x - 20, y: y - 10, width: 40, height: 20 }]
+        for (const [dx, dy, on] of [[0, 0, false], [-19, -9, false], [19, 9, false], [-22, 0, true], [22, 0, true], [0, -12, true], [0, 12, true]])
+            compare(at(x + dx, y + dy) === "notifications", on, dx + "," + dy)
+    }
+    // ── S17
+    function test_the_leaving_bar_lets_go() {
+        ipc("bar", "show")
+        rest()
+        const f = finger(0, 1100, 10)
+        compare(f.on, "bar")
+        ipc("bar", "hide")
+        f.to(1100, 200)
+        compare(shell.surfaces.wanted, "none", "a drag")
+        f.up()
+        ipc("edge", "fallback", "topRight")
+        compare(shell.surfaces.wanted, "none", "nor lisgd's report of it")
+        rest()
+        ipc("bar", "show")
+        rest()
+        const g = finger(1, 1100, 10).to(1100, 200)
+        verify(shell.controlCenterOpen)
+        ipc("bar", "hide")
+        compare(shell.surfaces.wanted, "none", "a pull")
+        g.to(1100, 300).up()
+        compare(shell.surfaces.wanted, "none")
+        rest()
+        ipc("bar", "show")
+        rest()
+        const h = finger(2, 640, 10)
+        ipc("bar", "hide")
+        ipc("launcher", "open")
+        h.up()
+        compare(shell.surfaces.wanted, "launcher", "a tap")
+        ipc("launcher", "close")
+        rest()
+        ipc("bar", "show")
+        rest()
+        const c = finger(3, 1200, 16)
+        ipc("bar", "hide")
+        c.up()
+        compare(shell.surfaces.wanted, "none", "the clock")
+    }
+    // ── S18
+    function test_the_closing_center_lets_go() {
+        const n = send()
+        wait(50)
+        open("center")
+        const c = host("notification-center")
+        const all = find(c.contentItem, i => typeof i.clicked === "function" && i.implicitWidth === 24 && i.visible)
+        const p = all.mapToItem(null, 12, 12)
+        const f = finger(0, p.x, p.y)
+        compare(f.on, "notification-center")
+        ipc("notifications", "close")
+        f.up()
+        wait(30)
+        compare(n.closes, 0)
+        rest()
+        open("center")
+        tap(p.x, p.y)
+        compare(n.closes, 1, "and works again")
+    }
+    // ── S19
+    function test_every_window_is_on_its_own_output() {
+        for (const e of windows) if (e.name !== "outside") compare(e.w.output, e.w.modelData, e.name)
+    }
+    function test_the_prompt_has_the_keyboard() {
+        for (const [owner, name] of [["launcher", "launcher"], ["center", "notification-center"], ["controls", "control-center"]]) {
+            open(owner)
+            compare(host(name).wlr_keyboardFocus, WlrKeyboardFocus.Exclusive, owner)
+            prompt()
+            compare(host(name).wlr_keyboardFocus, WlrKeyboardFocus.OnDemand, owner)
+            compare(host("overlay-host").wlr_keyboardFocus, WlrKeyboardFocus.Exclusive)
+            registry.displaysPrompt = null
+            compare(host(name).wlr_keyboardFocus, WlrKeyboardFocus.Exclusive, owner)
+            shell.request(owner, false)
+            rest()
+        }
+    }
+    // ── S21
+    function test_corners_mapped_late_take_nothing() {
+        const c = windows.find(e => e.name === "corners")
+        c.order = ++serial
+        for (const [x, y] of [[1277, 4], [3, 4], [1277, 796], [3, 796]]) verify(at(x, y) !== "corners", x + "," + y)
+        finger(0, 1277, 4).to(1277, 300).up()
+        verify(shell.controlCenterOpen)
+    }
+    // ── S22
+    function test_an_arriving_card_claims_where_it_is() {
+        // the very first one just appears.
+        send()
+        wait(500)
+        const n = host("notifications")
+        const far = () => Math.max(...n.hitRects.map(r => r.x))
+        const rest = far()
+        send()
+        let x = 0
+        for (let i = 0; i < 10; i++) { wait(8); x = Math.max(x, far()) }
+        verify(x > rest + 100, x + ", at rest " + rest)
+        wait(400)
+        compare(far(), rest)
+    }
+    // ── S23
+    function test_a_press_from_before_is_no_tap_outside() {
+        for (const [x, y, bar] of [[100, 4, false], [1100, 4, false], [1277, 400, false], [640, 10, true]]) {
+            if (bar) ipc("bar", "show")
+            rest()
+            const f = finger(0, x, y)
+            ipc("launcher", "open")
+            f.up()
+            compare(shell.surfaces.wanted, "launcher", f.on)
+            rest()
+            tap(x, y)
+            compare(shell.surfaces.wanted, "none", f.on + ", one of its own")
+            rest()
+        }
+    }
+    // ── V1: a finger can land the moment the bar has gone.
+    function test_the_top_strips_stay_mapped_under_the_bar() {
+        ipc("bar", "show")
+        rest()
+        for (const n of ["edge:topLeft", "edge:topRight"]) {
+            verify(host(n).visible, n)
+            compare(host(n).claims.length, 0)
+        }
+        const order = serial
+        ipc("bar", "hide")
+        compare(at(100, 4), "edge:topLeft")
+        compare(at(1100, 4), "edge:topRight")
+        compare(serial, order, "no window had to map for it")
+        rest()
+        _niri().fullscreen = true
+        verify(!host("edge:topLeft").visible, "a game keeps its edge")
+    }
+
     // ── who takes what. `want` is written from the rules, not from the masks.
     function want(x, y, s) {
         const inside = (r) => x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height
         if (s.prompt && inside(s.prompt)) return "overlay-host"
         if (s.notices.some(inside)) return "notifications"
-        if (s.bar && y < 32) return "bar"
+        // as far down as it is drawn: all 32px at rest.
+        if (s.bar && y < (s.shown ?? 32)) return "bar"
         if (!s.bar && !s.full && y < 8 && x < 320) return "edge:topLeft"
         if (!s.bar && !s.full && y < 8 && x >= 960) return "edge:topRight"
         const corner = Design.Theme.t.screenCornerRadius
         if (!s.full && x >= 1272 && y >= corner && y < 800 - corner) return "edge:right"
         if (s.owner === "launcher") return "launcher"
         if (s.owner === "center") return "notification-center"
-        if (s.owner === "controls") return x >= 860 ? "control-center" : "outside"
+        // the panel's window starts where the bar will end.
+        if (s.owner === "controls") return x >= 860 && y >= (s.bar ? 32 : 0) ? "control-center" : "outside"
         return ""
     }
-    function sweep(s, what) {
-        const hits = stack()
-        for (let y = 1; y < 800; y += y < 48 || y > 780 ? 3 : 13) for (let x = 1; x < 1280; x += x > 1262 || x < 20 ? 3 : 11) {
-            const got = hits(x, y).filter(e => e.name !== "corners")
+    function sweep(s, what, coarse) {
+        const hits = stack(), k = coarse ? 5 : 1
+        for (let y = 1; y < 800; y += y < 48 || y > 780 ? 3 : 13 * k) for (let x = 1; x < 1280; x += x > 1262 || x < 20 ? 3 : 11 * k) {
+            const got = hits(x, y)
             const names = got.map(e => e.name)
             // on the layer above an app's or a game's own, one and only one.
             const over = s.full ? got : got.filter((e, i) => e.w.wlr_layer === got[0].w.wlr_layer)
@@ -530,6 +737,59 @@ TestCase {
             d.bar = false
             sweep(gone(), "the bar leaving")
         }
+    }
+    // while they move, and the prompt mapped before or after them.
+    function test_sweep_moving_data() {
+        const out = []
+        for (const full of [false, true]) for (const owner of ["none", "controls", "center", "launcher"])
+            for (const when of ["never", "first", "last"]) out.push({ tag: owner + (full ? " fullscreen" : "") + ", prompt " + when, full: full, owner: owner, when: when })
+        return out
+    }
+    function test_sweep_moving(d) {
+        _niri().fullscreen = d.full
+        const bar = host("bar")
+        let card = d.when === "first" ? prompt() : null
+        const now = () => ({ bar: bar.usable, shown: bar.usable ? 32 + bar.claims[0].y : 0, full: d.full, owner: d.owner, prompt: card, notices: [] })
+        const owned = d.owner
+        if (owned !== "none") shell.request(owned, true)
+        tryVerify(() => !shell.surfaces.settling, 1000)
+        if (d.when === "first") {
+            d.owner = "none"
+            ipc("bar", "show")
+            for (let i = 0; i < 3; i++) { sweep(now(), "waiting", true); wait(40) }
+            registry.displaysPrompt = null
+            card = null
+            d.owner = owned
+        }
+        else {
+            rest()
+            ipc("bar", "show")
+        }
+        // the windows take their new size in an event of their own.
+        wait(16)
+        let moving = 0
+        for (let i = 0; i < 40 && bar.slide.active; i++) {
+            const s = now()
+            if (s.shown > 1 && s.shown < 31) moving++
+            sweep(s, "the bar at " + s.shown, true)
+            wait(8)
+            if (i === 2 && d.when === "last") card = prompt()
+        }
+        verify(moving > 0, "seen on its way")
+        rest()
+        sweep(now(), "at rest", true)
+        ipc("bar", "hide")
+        for (let i = 0; i < 40 && bar.slide.active; i++) { sweep(now(), "the bar leaving", true); wait(8) }
+        rest()
+        if (owned !== "controls") return
+        // the panel turning around: its window takes the same all along.
+        ipc("control-center", "close")
+        d.owner = "none"
+        wait(40)
+        sweep(now(), "the panel leaving", true)
+        ipc("control-center", "open")
+        d.owner = "controls"
+        for (let i = 0; i < 40 && panel().slide.active; i++) { sweep(now(), "the panel at " + panel().slideY, true); wait(8) }
     }
     function test_nothing_undrawn_takes_a_point() {
         Quickshell.captures = false

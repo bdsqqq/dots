@@ -5,6 +5,8 @@ import QtQuick.Window
 Window {
     // not the platform's: the test says how big the output is.
     property var screen: null
+    // the one the window really gets: a type that declares its own `screen` leaves this null.
+    readonly property var output: screen
     property Edges anchors: Edges {}
     property Edges margins: Edges {}
     property real implicitWidth: 1280

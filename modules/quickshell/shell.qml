@@ -19,7 +19,7 @@ ShellRoot {
     // the bar floats over windows and reserves nothing (Bar.qml), so shell
     // surfaces that sit below it offset by this themselves: its height while
     // shown (over a fullscreen window too, where it still draws), else 0.
-    readonly property real barInset: barVisible ? Design.Theme.t.barHeight : 0
+    function barInsetOn(screen): real { return hostOn(barHosts, screen)?.barVisible ? Design.Theme.t.barHeight : 0 }
     // who owns the screen (primitives/surfaces.ts): the launcher and the
     // control center are exclusive, latest open wins. a new owner maps only
     // after what it replaces has left, so its capture never photographs that
@@ -46,6 +46,7 @@ ShellRoot {
     }
 
     function request(which: string, open: bool): void {
+        const was = surfaces.wanted
         const next = Logic.requestOwner(surfaces, which, open, occupancy())
         if (next.wanted !== "none") {
             // an owner takes the screen: cancel the osd, never replay it.
@@ -58,6 +59,11 @@ ShellRoot {
         // whoever takes the screen ends the pull of what it takes it from, also
         // one still settling.
         takePulls(next.wanted)
+        // a press from before isn't one beside it.
+        if (next.wanted !== was) {
+            for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, barHosts])
+                for (let i = 0; i < hosts.instances.length; i++) hosts.instances[i]?.untap()
+        }
         if (next.settling) settleTimer.restart()
         else settleTimer.stop()
         // a detail request not yet shown is cancelled with the panel it
@@ -104,6 +110,11 @@ ShellRoot {
         }
         return out
     }
+    // the display prompt is up on `screen`. it is drawn over what mapped before
+    // it, but under what maps after: nothing else that it could overlap maps
+    // until it is answered (15 s at most), then what was asked for does. what is
+    // on screen already stays, and may close and turn around.
+    function prompted(screen): bool { return hostOn(promptHosts, screen)?.mine ?? false }
     // a tap on a strip or the bar's bare parts is one outside whatever is open;
     // on the open surface's own strip (`owner`), it is a tap on its margin.
     function tappedBeside(screen, owner: string): void {
@@ -317,10 +328,11 @@ ShellRoot {
         NotificationCenter {
             required property var modelData
             screen: modelData
-            isOpen: root.centerOpen && root.popupOn(modelData)
+            isOpen: root.centerOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
+            keyboardYield: root.displaysPromptOwner !== ""
             history: notificationHistory
-            topInset: root.barInset
-            holes: root.claimsOver(modelData)
+            topInset: root.barInsetOn(modelData)
+            holes: visible ? root.claimsOver(modelData) : []
             barVeiled: root.niriState.fullscreenOn(modelData)
             onCloseRequested: root.request("center", false)
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
@@ -394,9 +406,10 @@ ShellRoot {
             readonly property var bar: root.hostOn(barHosts, modelData)
             screen: modelData
             zone: "topRight"
+            shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
             // under the bar it is the bar's, once this finger has lifted, and
             // for as long as the bar takes any.
-            shown: root.popupOn(modelData) && root.niriState.clearOn(modelData) && (following || !bar || !bar.usable)
+            live: following || !bar || !bar.usable
             owner: "controls"
             surface: root.hostOn(controlCenters, modelData)?.slide ?? null
             opened: root.surfaces.wanted === "controls"
@@ -415,7 +428,8 @@ ShellRoot {
             readonly property var bar: root.hostOn(barHosts, modelData)
             screen: modelData
             zone: "topLeft"
-            shown: root.niriState.clearOn(modelData) && (following || !bar || !bar.usable)
+            shown: root.niriState.clearOn(modelData)
+            live: following || !bar || !bar.usable
             owner: "bar"
             surface: bar ? bar.slide : null
             opened: root.barVisible
@@ -586,8 +600,9 @@ ShellRoot {
             screen: modelData
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
-            barVisible: root.barVisible
-            pulled: root.barPulled === modelData.name
+            readonly property bool mayMap: !root.prompted(modelData) || mapped
+            barVisible: root.barVisible && mayMap
+            pulled: root.barPulled === modelData.name && mayMap
             onCloseRequested: root.barVisible = false
             controls: root.popupOn(modelData) ? root.hostOn(controlCenters, modelData)?.slide ?? null : null
             controlsOpened: root.surfaces.wanted === "controls"
@@ -613,11 +628,11 @@ ShellRoot {
         ControlCenter {
             required property var modelData
             screen: modelData
-            isOpen: root.controlCenterOpen && root.popupOn(modelData)
+            isOpen: root.controlCenterOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             registry: verticals
             detailRequest: root.controlsDetail
-            topInset: root.barInset
-            holes: root.claimsOver(modelData)
+            topInset: root.barInsetOn(modelData)
+            holes: mapped ? root.claimsOver(modelData) : []
             overFullscreen: !root.niriState.clearOn(modelData)
             // the revert prompt owns the keyboard while it's up.
             keyboardYield: root.displaysPromptOwner !== ""
@@ -672,10 +687,11 @@ ShellRoot {
         Launcher.Launcher {
             required property var modelData
             screen: modelData
-            isOpen: root.launcherOpen && root.popupOn(modelData)
+            isOpen: root.launcherOpen && root.popupOn(modelData) && (!root.prompted(modelData) || visible)
+            keyboardYield: root.displaysPromptOwner !== ""
             requestedQuery: root.launcherQuery
             registry: verticals
-            holes: root.claimsOver(modelData)
+            holes: visible ? root.claimsOver(modelData) : []
             onCloseRequested: root.closeLauncher()
         }
     }
@@ -698,14 +714,22 @@ ShellRoot {
             screen: modelData
             // held unmapped while moving between slots; parked under the
             // launcher, or where the left slot can't fit beside the controls.
-            mode: root.surfaces.moving || !root.popupOn(modelData)
+            // `late`: it would map over the display prompt. set a moment after
+            // it unmaps, as `visible` itself reads the mode.
+            readonly property bool prompted: root.prompted(modelData)
+            property bool late: false
+            function hold(): void { late = prompted && !visible }
+            onPromptedChanged: hold()
+            onVisibleChanged: if (prompted) Qt.callLater(hold)
+            mode: root.surfaces.moving || !root.popupOn(modelData) || late
                 ? "parked"
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
             history: notificationHistory
             server: notificationServer
             quiet: root.quiet
-            topInset: root.barInset
+            holes: root.claimsOver(modelData, noticeHosts)
+            topInset: root.barInsetOn(modelData)
         }
     }
 

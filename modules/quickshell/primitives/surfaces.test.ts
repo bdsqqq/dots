@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, settleAction, settleWatchdog, stackMaxHeight,
+  cutRects, expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, settleAction, settleWatchdog, stackMaxHeight,
   type Occupancy, type Owner, type Surfaces,
 } from "./surfaces.ts";
 
@@ -284,4 +284,27 @@ test("a closing center still holds every other owner off the screen", () => {
     // the other is up: the center waits for it to leave.
     assert.equal(open(settle(waiting), "center").granted, "none");
   }
+});
+
+test("cutRects: what a hole covers goes, the rest stays, once", () => {
+  const r = { x: 10, y: 10, width: 40, height: 30 };
+  const has = (list: readonly { x: number; y: number; width: number; height: number }[], x: number, y: number) =>
+    list.filter((a) => x >= a.x && y >= a.y && x < a.x + a.width && y < a.y + a.height).length;
+  const holes = [
+    { x: 20, y: 15, width: 10, height: 10 },
+    { x: 0, y: 0, width: 15, height: 15 },
+    { x: 45, y: 35, width: 20, height: 20 },
+    { x: 100, y: 0, width: 5, height: 5 },
+    { x: 25, y: 20, width: 100, height: 3 },
+  ];
+  for (let n = 0; n <= holes.length; n++) {
+    const cut = cutRects([r], holes.slice(0, n));
+    assert.ok(cut.every((a) => a.width > 0 && a.height > 0));
+    for (let x = 0; x < 60; x++) for (let y = 0; y < 50; y++) {
+      const want = has([r], x, y) === 1 && has(holes.slice(0, n), x, y) === 0 ? 1 : 0;
+      assert.equal(has(cut, x, y), want, `${n} holes at ${x},${y}`);
+    }
+  }
+  assert.deepEqual(cutRects([r], [r]), []);
+  assert.deepEqual(cutRects([r], []), [r]);
 });

@@ -58,6 +58,8 @@ PanelWindow {
     // what others take of it, and what it takes, as rects on the output (primitives/Cover.qml).
     property var holes: []
     readonly property var claims: usable ? [{ x: 0, y: strip.y, width: width, height: barHeight }] : []
+    // a press on it is no tap any more: something else opened meanwhile.
+    function untap(): void { fingers.untap() }
     // a finger that pulled down is the pull's until it lifts, back up too.
     onFollowingChanged: if (following) motion.yieldSwipe()
     readonly property alias mapped: motion.mapped
@@ -67,6 +69,13 @@ PanelWindow {
         revealed: wallpaper.revealed
         travel: bar.barHeight
         onCloseRequested: bar.closeRequested()
+        // the mask stops new touches; one that is down stays with the window.
+        // its content lets go by `enabled`, the rest here.
+        onUsableChanged: if (!usable) {
+            leftPull.cancel(true)
+            rightPull.cancel(true)
+            fingers.untap()
+        }
     }
     Primitives.EdgePull {
         id: leftPull
@@ -216,6 +225,7 @@ PanelWindow {
     }
 
     RowLayout {
+        enabled: motion.usable
         anchors.fill: strip
         anchors.leftMargin: Design.Theme.t.space2
         anchors.rightMargin: Design.Theme.t.space3
@@ -351,6 +361,7 @@ PanelWindow {
     // the top edge's zones, as the strips have them, and the bar's own drag.
     // all see every finger: a second one ends either.
     Primitives.Fingers {
+        id: fingers
         width: bar.width
         height: bar.barHeight
         showing: bar.mapped
@@ -363,6 +374,11 @@ PanelWindow {
             motion.landed(-y)
             leftPull.landed(x, y)
             rightPull.landed(x, y)
+            // landed before niri had the empty mask: lisgd answers for it.
+            if (motion.usable) return
+            leftPull.cancel(false)
+            rightPull.cancel(false)
+            fingers.untap()
         }
         onMoved: (x, y) => {
             leftPull.moved(x, y)

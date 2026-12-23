@@ -26,6 +26,7 @@
 // @prop isOpen - controlled by the shell
 // @prop history - the shell's NotificationHistory
 // @prop holes - what others take on this output (primitives/Cover.qml)
+// @prop keyboardYield - the display revert prompt has the keyboard (../shell.qml)
 // @prop topInset - px to keep clear at the top (the bar), 0 for none
 // @signal closeRequested - Escape, a tap outside, or a swipe back
 // @prop following, ended() - an inward swipe from the edge lisgd watches, on the
@@ -52,6 +53,7 @@ PanelWindow {
     required property QtObject history
     property real topInset: 0
     property var holes: []
+    property bool keyboardYield: false
     // the bar shows above this output: the center leaves its strip to it (no
     // paint, no input there) and carries the bar's fade below it.
     readonly property bool barShown: topInset > 0
@@ -141,7 +143,8 @@ PanelWindow {
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-notification-center"
-    WlrLayershell.keyboardFocus: usable ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: !usable ? WlrKeyboardFocus.None
+        : keyboardYield ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
     // closing: input drops at once, the exit plays under it.
     mask: Primitives.Cover {
@@ -331,6 +334,9 @@ PanelWindow {
         // the column: title row, then the cards. slides from the bezel.
         Item {
             id: column
+            // a touch that is down stays with the window past the mask: closing,
+            // a held button lets go.
+            enabled: center.usable
             x: center.width - center.columnWidth + Logic.slideOffset(motion.position, center.columnWidth)
             y: center.topInset
             width: center.columnWidth

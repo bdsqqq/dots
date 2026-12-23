@@ -766,6 +766,30 @@ function expiryDue(c, now) {
   return c.since === null ? null : expiryLeft(c.remaining, c.since, now);
 }
 
+/** `rects` without what `holes` cover: a rect a hole reaches into is split into what is left around it. */
+function cutRects(rects, holes) {
+  let out = rects.slice();
+  for (const h of holes) {
+    const next = [];
+    for (const r of out) {
+      const left = Math.max(r.x, h.x);
+      const top = Math.max(r.y, h.y);
+      const right = Math.min(r.x + r.width, h.x + h.width);
+      const bottom = Math.min(r.y + r.height, h.y + h.height);
+      if (right <= left || bottom <= top) {
+        next.push(r);
+        continue;
+      }
+      if (top > r.y) next.push({ x: r.x, y: r.y, width: r.width, height: top - r.y });
+      if (left > r.x) next.push({ x: r.x, y: top, width: left - r.x, height: bottom - top });
+      if (right < r.x + r.width) next.push({ x: right, y: top, width: r.x + r.width - right, height: bottom - top });
+      if (bottom < r.y + r.height) next.push({ x: r.x, y: bottom, width: r.width, height: r.y + r.height - bottom });
+    }
+    out = next;
+  }
+  return out;
+}
+
 // --- stack.ts
 
 /**
@@ -1093,7 +1117,7 @@ function arrivalAnchor(
 /**
  * the stack's input region: each painted card's span (viewport px, as
  * visibleSpan) clipped to the viewport [0, viewportHeight] and moved by
- * (x, top) into window px, a `corner` square over its top-left corner for its
+ * (x, top) into window px, a sliding one by its own `x` too, a `corner` square over its top-left corner for its
  * × (when that corner shows), plus the title row. the gaps between cards and
  * everything else pass through.
  */
@@ -1111,9 +1135,10 @@ function hitRects(
     const a = Math.max(0, s.top);
     const b = Math.min(viewportHeight, s.bottom);
     if (b - a < 1) continue;
-    out.push({ x: Math.round(x), y: Math.round(top + a), width: Math.round(width), height: Math.round(b - a) });
+    const left = x + (s.x ?? 0);
+    out.push({ x: Math.round(left), y: Math.round(top + a), width: Math.round(width), height: Math.round(b - a) });
     // the × hangs into the list's top margin, so it may start above 0.
-    if (corner > 0 && s.top >= 0) out.push({ x: Math.round(x - corner / 2), y: Math.round(top + s.top - corner / 2), width: corner, height: corner });
+    if (corner > 0 && s.top >= 0) out.push({ x: Math.round(left - corner / 2), y: Math.round(top + s.top - corner / 2), width: corner, height: corner });
   }
   return out;
 }

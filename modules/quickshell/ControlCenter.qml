@@ -433,7 +433,9 @@ PanelWindow {
     WlrLayershell.keyboardFocus: !motion.usable ? WlrKeyboardFocus.None
         : keyboardYield ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
-    // the rest of the output, for a tap outside. its own window, so the panel's
+    // the rest of the output, for a tap outside: all of it, less the panel's
+    // window and what others take, so also what the bar's height keeps clear
+    // while the bar is still on its way there. its own window, so the panel's
     // stays as small as the panel; a layer down, under everything else of the
     // shell's. niri draws a fullscreen window over that layer, so there it comes
     // up, over the notices: `holes` keeps their touches theirs.
@@ -446,10 +448,6 @@ PanelWindow {
             left: true
             right: true
         }
-        margins {
-            top: controlCenter.topInset
-            right: controlCenter.width
-        }
         exclusionMode: ExclusionMode.Ignore
         visible: motion.usable
         color: "transparent"
@@ -458,8 +456,12 @@ PanelWindow {
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         mask: Primitives.Cover {
             item: elsewhere
-            holes: controlCenter.holes
-            origin: Qt.point(0, controlCenter.topInset)
+            holes: controlCenter.holes.concat([{
+                x: controlCenter.screen.width - controlCenter.width,
+                y: controlCenter.topInset,
+                width: controlCenter.width,
+                height: controlCenter.screen.height - controlCenter.topInset
+            }])
         }
         Item {
             id: elsewhere

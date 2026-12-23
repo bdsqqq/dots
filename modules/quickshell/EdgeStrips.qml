@@ -15,14 +15,17 @@
 // @prop zone - "right", or a quarter of the top: "topLeft" | "topRight". the
 //   middle half has none: a swipe there is lisgd's, on release
 // @prop shown - map it. false over a fullscreen window: a game keeps its edge,
-//   and lisgd's report on release is the way in (`qs ipc call edge fallback`).
-//   the top ones also hide under the bar, which takes these pulls itself
+//   and lisgd's report on release is the way in (`qs ipc call edge fallback`)
+// @prop live - it takes input. false under the bar, which takes these pulls
+//   itself: still mapped, as a new window is on screen too late for a finger
+//   that lands right after the bar has gone
 // @prop holes - what others take of it (primitives/Cover.qml)
 // @prop claims - read-only: what it takes, as rects on the output (primitives/Cover.qml)
 // @signal tapped() - a tap landed on it. nothing is under it, but it may close
 //   what is open
 // @prop owner, surface, opened, following, requested(open), finished(to), ended(),
-//   take() - EdgePull's
+//   take() - EdgePull's; take() also forgets a press
+// @fn untap() - a press on it is no tap any more
 
 import QtQuick
 import Quickshell
@@ -37,6 +40,7 @@ PanelWindow {
     required screen
     property string zone: "right"
     property bool shown: true
+    property bool live: true
     property alias owner: puller.owner
     property alias surface: puller.surface
     property alias opened: puller.opened
@@ -52,12 +56,14 @@ PanelWindow {
 
     property var holes: []
     mask: Primitives.Cover {
-        item: all
+        item: strip.live ? all : nothing
         holes: strip.holes
         origin: Qt.point(strip.zone === "topLeft" ? 0 : strip.screen.width - strip.width, strip.margins.top)
     }
 
-    readonly property var claims: visible ? [{
+    Item { id: nothing; width: 0; height: 0 }
+
+    readonly property var claims: visible && live ? [{
         x: mask.origin.x,
         y: margins.top,
         width: width,
@@ -84,7 +90,11 @@ PanelWindow {
     WlrLayershell.namespace: "quickshell-edge"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
-    function take(): void { puller.take() }
+    function take(): void {
+        puller.take()
+        untap()
+    }
+    function untap(): void { all.untap() }
 
     Primitives.EdgePull {
         id: puller

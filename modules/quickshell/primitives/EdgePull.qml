@@ -26,6 +26,8 @@
 // @fn landed(x, y), moved(x, y), lifted(released), reset() - Fingers.qml's
 // @fn take() - the surface isn't wanted any more: the finger lets go, and a pull
 //   let go before the surface was drawn is forgotten
+// @fn cancel(kept) - the window it landed on takes no input any more: nothing
+//   comes of the finger here, nor, when `kept`, of lisgd's report of it
 
 import QtQml
 import "FrameLogic.js" as Logic
@@ -121,6 +123,13 @@ QtObject {
             finish("taken")
         }
         else if (surface) surface.pullEnd(pull, false)
+    }
+    function cancel(kept: bool): void {
+        if (pull.swipe.fingers === 0) return
+        const was = pulling
+        pull = Logic.edgeCancel(pull)
+        if (kept) following = true
+        if (was) finish("cancelled")
     }
     function finish(to: string): void {
         // closed before the pull ends, or the surface would take input between.

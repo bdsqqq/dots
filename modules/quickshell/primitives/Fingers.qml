@@ -16,6 +16,7 @@
 // @signal lifted(released) - one went up; false: its touch was cancelled
 // @signal tapped(x, y) - one came down and went up in place, and no other did
 //   meanwhile; after its lifted()
+// @fn untap() - the finger that is down no longer makes a tap
 
 import QtQuick
 
@@ -32,6 +33,7 @@ Item {
     property int fingers: 0
     // where the only finger landed; null once it moved or another joined it.
     property var spot: null
+    function untap(): void { spot = null }
     function land(x: real, y: real): void {
         fingers++
         spot = fingers === 1 ? { x: x, y: y } : null

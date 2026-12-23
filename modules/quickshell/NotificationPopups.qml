@@ -41,6 +41,7 @@
 //   add() with stand-ins instead
 // @prop reserve - another surface's bounds on the output (the volume OSD with
 //   its shadow) or null: the stack stops short of it where they share columns
+// @prop holes - what others take on this output (surfaces.ts Rect): cut out of its own
 // @prop claims - read-only: what it takes, as rects on the output (primitives/Cover.qml)
 // @prop quiet - do not disturb: true, false, or null while its saved state is
 //   still being read (verticals/dnd.ts dndGate). it only decides who has a
@@ -66,6 +67,7 @@ PanelWindow {
     property real topInset: 0
     property string mode: "right"
     property var reserve: null
+    property var holes: []
     property QtObject history: null
     property var quiet: false
     // oldest first. a held notice takes its row late, so what came after it
@@ -168,8 +170,9 @@ PanelWindow {
     // regionPool) and never drops a card; recomputed only when the layout or
     // the scroll changes.
     readonly property var hitRects: snapshot.revealed && hasNotifications
-        ? Logic.hitRects(notificationList.paintedSpans(), cardX, surface.y + notificationList.y, popupWidth, notificationList.height, 26,
-            titled ? { x: cardX, y: surface.y, width: popupWidth, height: titleHeight } : null)
+        ? Logic.cutRects(Logic.hitRects(notificationList.paintedSpans(), cardX, surface.y + notificationList.y, popupWidth, notificationList.height, 26,
+            titled ? { x: cardX, y: surface.y, width: popupWidth, height: titleHeight } : null),
+            holes.map(r => ({ x: r.x - snapshot.outputOrigin.x, y: r.y - originY, width: r.width, height: r.height })))
         : []
     // the window ends where the bar begins, and a card's × may reach past that.
     readonly property var claims: visible ? hitRects.map(r => {
@@ -634,14 +637,15 @@ PanelWindow {
                     const item = rowItems().find(it => it && it.modelData === wrapper)
                     return item ? item.slot : null
                 }
-                // each painted row's visible span, for the input mask.
+                // each painted row's visible span, for the input mask: where
+                // it is now, an arrival still off to the side.
                 function paintedSpans(): var {
                     const out = []
                     void contentY; void count; void height
                     for (const child of contentItem.children) {
                         const r = child.recession
                         if (!r || r.retired || !child.shown || !child.modelData || child.modelData.removing) continue
-                        out.push(child.span)
+                        out.push({ top: child.span.top, bottom: child.span.bottom, x: child.x })
                     }
                     return out
                 }

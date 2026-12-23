@@ -6,10 +6,12 @@ QtObject {
     property var ids: ["wifi", "bluetooth", "sound", "battery", "display", "mic"]
     property var avail: ({ wifi: { status: "ready" }, bluetooth: { status: "ready" } })
     property var supplied: ({})
-    property var displaysList: null
+    property var displaysList: []
+    property string focusedOutput: ""
     property string displaysPrimary: "eDP-1"
     property var displaysPrompt: null
     property int displaysPromptLeft: 15
+    function displaysRefreshDdc() {}
     function has(id) { return ids.indexOf(id) >= 0 || id === "displays" }
     function choices(source) { return [] }
     readonly property var states: ({
