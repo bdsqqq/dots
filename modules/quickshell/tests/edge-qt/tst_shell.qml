@@ -281,6 +281,23 @@ TestCase {
         compare(Quickshell.launched.length, 1)
         compare(shell.surfaces.wanted, "launcher")
     }
+    // the open surface's own strip stays above it.
+    function test_the_open_surfaces_own_strip() {
+        for (const [owner, name, x, y, dx, dy] of [["center", "edge:right", 1277, 400, -300, 0], ["controls", "edge:topRight", 1100, 4, 0, 300]]) {
+            open(owner)
+            compare(tap(x, y).on, name)
+            compare(shell.surfaces.wanted, owner, "a tap on its margin")
+            const f = finger(0, x, y).to(x + dx, y + dy)
+            compare(host(owner === "center" ? "notification-center" : "control-center").slide.position, 1)
+            f.up()
+            ipc("edge", "fallback", owner === "center" ? "right" : "top")
+            compare(shell.surfaces.wanted, owner)
+            verify(!shell.barVisible, "lisgd's report of it")
+            ipc("control-center", "close")
+            ipc("notifications", "close")
+            rest()
+        }
+    }
     // ── S5
     function test_a_notice_keeps_its_taps() {
         for (const full of [true, false]) {

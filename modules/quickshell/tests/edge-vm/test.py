@@ -144,6 +144,9 @@ start_lisgd("normal")
 
 STRIP_OPEN = [("strip", "open"), ("fallback", "ignored")]
 STRIP_CLOSED = [("strip", "closed"), ("fallback", "ignored")]
+# an open center's own strip stays above it; the center watches the rest of
+# lisgd's edge.
+ON_STRIP = [("strip", "already"), ("fallback", "ignored")]
 ON_CENTER = [("center", "already"), ("fallback", "ignored")]
 
 expect("a pull across the screen", touch(f"0:{EDGE},0.5@50 0:0.8,0.5@400 0:0.7,0.52@200 0:up@50"), STRIP_OPEN)
@@ -159,8 +162,9 @@ expect("a pull lisgd calls too short, then a swipe beside the strip 630ms later"
     f"0:{EDGE},0.5@50 0:0.98,0.5@80 0:up@120 0:0.985,0.5@380 0:0.7,0.5@240 0:up@10"
 ), [("strip", "closed"), ("fallback", "open")])
 assert is_open()
-# the center's window covers the strip by now, and sees this one itself.
-expect("a swipe left on the open center", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), ON_CENTER)
+expect("a swipe left on the open center", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), ON_STRIP)
+assert is_open()
+expect("a tap on its strip", touch(f"0:{EDGE},0.5@50 0:{EDGE},0.5@30 0:up@30"), [])
 assert is_open()
 expect("the manual toggle right after a gesture", touch("0:0.985,0.5@50 0:0.8,0.5@200 0:up@10"), ON_CENTER)
 ipc("notifications", "toggleCenter")
@@ -172,8 +176,8 @@ expect("a second finger mid-pull", touch(
     f"0:{EDGE},0.4@50 0:0.8,0.4@300 1:{EDGE},0.7@20 0:0.7,0.4@100 0:up@10 1:{EDGE},0.71@30 1:up@20"
 ), [("strip", "cancelled")])
 assert not is_open()
-# a second swipe while the first one's entry still plays: the center has the
-# touch, and it never moves toward the bezel.
+# a second swipe while the first one's entry still plays: it never moves
+# toward the bezel.
 machine.log("=== inward during the entry: %s" % touch(f"0:{EDGE},0.5@50 0:0.88,0.5@70 0:up@5 1:{EDGE},0.5@60 1:0.95,0.5@80 1:up@300"))
 assert is_open(), "an inward swipe during the entry"
 expect("and settles", ipc("fluid", "active"), "0")
@@ -201,7 +205,7 @@ def on_the_open_center() -> list[tuple[str, str]]:
     return close_then_report()
 
 
-expect("closed right after a swipe on the open center", in_time("on the open center", on_the_open_center, ("center", "already")), ON_CENTER + [("fallback", "ignored")])
+expect("closed right after a swipe on the open center", in_time("on the open center", on_the_open_center, ("strip", "already")), ON_STRIP + [("fallback", "ignored")])
 assert not is_open(), "nor does that of a swipe the open center took"
 expect("landed beside the strip", touch("0:0.985,0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
 assert is_open()
@@ -348,6 +352,85 @@ assert bar()
 expect("the top's middle hides it", touch("0:0.5,0.02@50 0:0.5,0.3@250 0:up@10"), [("fallback", "toggle")])
 assert not bar()
 expect("idle", ipc("fluid", "active"), "0")
+
+# ---- who takes a touch, by niri's own stacking (../edge-qt/tst_shell.qml
+# sweeps the masks). windows map in another order each time here.
+def notices() -> bool:
+    return "quickshell-notifications" in layers()
+
+
+def notify() -> None:
+    user("busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications Notify susssasa{sv}i edge 0 '' notice body 0 0 60000")
+    time.sleep(1.5)
+    assert notices()
+
+
+def tap(x: float, y: float) -> list[tuple[str, str]]:
+    return touch(f"0:{x},{y}@50 0:{x},{y}@30 0:up@30")
+
+
+launcher = lambda: "quickshell-launcher" in layers()
+for name, target, shown in (("launcher", "launcher", launcher), ("center", "notifications", is_open)):
+    ipc(target, "open")
+    time.sleep(1.5)
+    assert shown(), name
+    expect(f"the controls over the {name}", touch(f"0:0.85,{TOP}@50 0:0.85,0.4@400 0:0.85,0.5@600 0:up@50"), [("strip", "open"), IGNORED])
+    assert controls() and not shown() and not bar(), name
+    close_controls()
+    for x in (0.1, 0.85):
+        ipc(target, "open")
+        time.sleep(1.5)
+        expect(f"a tap on the top strip over the {name}", tap(x, TOP), [])
+        assert not shown(), f"{name}: outside is outside"
+    ipc("bar", "show")
+    ipc(target, "open")
+    time.sleep(1.5)
+    assert shown() and bar(), name
+    expect(f"the bar's clock over the {name}", tap(0.95, 0.02), [])
+    assert controls() and not shown() and bar(), name
+    close_controls()
+    ipc("bar", "hide")
+    time.sleep(1.5)
+# the bar on its way out no longer takes the top; the strip does.
+for _ in range(3):
+    ipc("bar", "show")
+    time.sleep(1.5)
+    machine.log("=== right after bar hide: %s" % (seen := len(lines())))
+    machine.succeed(f"as-user qs ipc call bar hide; echo '0:0.15,{TOP}@10 0:0.15,0.06@200 0:up@50' > /run/touch; sleep 2.5")
+    expect("a pull as the bar leaves", [(e["by"], e["to"]) for e in lines()[seen:]], [("strip", "open"), IGNORED])
+    assert bar()
+ipc("bar", "hide")
+time.sleep(1.5)
+# a notice beside the open controls, a tile's height down in the left slot.
+NOTICE = (0.1, 0.045)
+notify()
+ipc("control-center", "open")
+time.sleep(1.5)
+expect("a tap on the notice", tap(*NOTICE), [])
+assert controls(), "not one outside"
+user("niri msg action fullscreen-window")
+time.sleep(1.5)
+assert controls() and "quickshell-edge" not in layers()
+notify()
+expect("a tap on the notice once a game is under both", tap(*NOTICE), [])
+assert controls(), "the catcher came up over it"
+expect("a tap beside it", tap(0.3, 0.7), [])
+assert not controls()
+ipc("control-center", "open")
+time.sleep(1.5)
+notify()
+expect("a tap on the notice over the game", tap(*NOTICE), [])
+assert controls()
+# no strip there, so the panel has the last 8px too: below its tiles is outside.
+expect("the right edge over the game", tap(EDGE, 0.97), [])
+assert not controls(), "the game got it"
+for i in (1, 2, 3):
+    user(f"busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications CloseNotification u {i}")
+time.sleep(1)
+assert not notices()
+user("niri msg action fullscreen-window")
+time.sleep(1.5)
+
 # over a fullscreen window: on release only, as before.
 user("niri msg action fullscreen-window")
 time.sleep(1.5)
