@@ -60,18 +60,20 @@ index 870d5f5c..89b7503a 100644
  
  #[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
 diff --git a/src/niri.rs b/src/niri.rs
-index 7a446e9f..b5e03415 100644
+index 7a446e9f..b6369e96 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -18,7 +18,7 @@ use niri_config::input::XkbFile;
+@@ -18,8 +18,8 @@ use niri_config::input::XkbFile;
  use niri_config::output::MaxBpc;
  use niri_config::window_rule::VrrRule;
  use niri_config::{
 -    Bind, Config, FloatOrInt, Key, Modifiers, OutputName, TrackLayout, WarpMouseToFocusMode,
-+    Bind, BlockOutFrom, BlockOutTarget, Config, FloatOrInt, Key, Modifiers, OutputName, TrackLayout, WarpMouseToFocusMode,
-     WorkspaceReference, Xkb,
+-    WorkspaceReference, Xkb,
++    Bind, BlockOutFrom, BlockOutTarget, Config, FloatOrInt, Key, Modifiers, OutputName,
++    TrackLayout, WarpMouseToFocusMode, WorkspaceReference, Xkb,
  };
  use smithay::backend::allocator::Fourcc;
+ use smithay::backend::input::{InputTime, Keycode};
 @@ -6163,6 +6163,34 @@ impl Niri {
          feedback
      }
@@ -138,14 +140,15 @@ index 7a446e9f..b5e03415 100644
  
          let mut sessions = mem::take(&mut self.image_copy_sessions);
          for s in &mut sessions {
-@@ -6365,11 +6393,13 @@ impl Niri {
+@@ -6365,11 +6393,14 @@ impl Niri {
              reset_damage_tracker_if_changed(&mut s.damage_tracker, size, scale, transform);
  
              let draw_cursor = s.session.draw_cursor();
 -            let cached = &mut cached_elements[usize::from(draw_cursor)];
 +            let target = self.capture_target(s.session.client());
 +            let is_self_capture = target == RenderTarget::SelfCapture;
-+            let cached = &mut cached_elements[usize::from(is_self_capture)][usize::from(draw_cursor)];
++            let cached =
++                &mut cached_elements[usize::from(is_self_capture)][usize::from(draw_cursor)];
              let elements = cached.get_or_insert_with(|| {
                  let ctx = RenderCtx {
                      renderer: &mut *renderer,
@@ -154,7 +157,7 @@ index 7a446e9f..b5e03415 100644
                      xray: None,
                  };
                  let mut elements = Vec::new();
-@@ -6469,7 +6499,7 @@ impl Niri {
+@@ -6469,7 +6500,7 @@ impl Niri {
              let ctx = RenderCtx {
                  renderer,
                  // Consistent with outputs and wlr-screencopy.
@@ -163,7 +166,7 @@ index 7a446e9f..b5e03415 100644
                  xray: None,
              };
              mapped.render_for_screen_cast(ctx, scale, &mut |elem| {
-@@ -7735,6 +7765,7 @@ impl Niri {
+@@ -7735,6 +7766,7 @@ impl Niri {
                      RenderTarget::Output,
                      RenderTarget::Screencast,
                      RenderTarget::ScreenCapture,
@@ -379,7 +382,7 @@ index 7d26f85f..3a2d5f9f 100644
  
          PrimaryGpuTextureRenderElement(TextureRenderElement::from_texture_buffer(
 diff --git a/src/ui/screenshot_ui.rs b/src/ui/screenshot_ui.rs
-index da0d9922..ea71edc7 100644
+index da0d9922..9fd5a674 100644
 --- a/src/ui/screenshot_ui.rs
 +++ b/src/ui/screenshot_ui.rs
 @@ -682,7 +682,8 @@ impl ScreenshotUi {
@@ -387,7 +390,7 @@ index da0d9922..ea71edc7 100644
              RenderTarget::Output => 0,
              RenderTarget::Screencast => 1,
 -            RenderTarget::ScreenCapture => 2,
-+            // The screenshot UI covers everything, so there's nothing to block out from self-capture.
++            // The screenshot UI covers all surfaces, so there's nothing to block out here.
 +            RenderTarget::ScreenCapture | RenderTarget::SelfCapture => 2,
          };
          let screenshot = &output_data.screenshot[index];
