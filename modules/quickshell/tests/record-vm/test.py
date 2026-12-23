@@ -2,7 +2,8 @@
 # a PipeWire of its own: what the tile says against the unit, the encoder and
 # the files. a microphone plays 1000 Hz throughout and the speakers 440 Hz, so
 # a file tells what was heard. machine and helpers' setup:
-# ../displays-vm/test.nix. any FAIL fails the build, after every scenario ran.
+# ../displays-vm/test.nix. without a VM, and what window titles make of a file's
+# name: ./sandbox.nix. any FAIL fails the build, after every scenario ran.
 import json
 import os
 import shlex
@@ -266,25 +267,6 @@ user(f"wpctl set-default {mic['id']}")
 time.sleep(5)
 
 
-# ---- the file's name
-
-
-@scenario("a window title no file name can hold as it is")
-def _():
-    before = files()
-    title = "$HOME %h \\t " + "é" * 200
-    sh("systemd-run --quiet --collect --expand-environment=no --unit=title -p User=tester -E LANG=C.UTF-8 -E XDG_RUNTIME_DIR=/run/user/1000 -E WAYLAND_DISPLAY=$(cd /run/user/1000; ls wayland-[0-9] | head -1) -- "
-       + f"/run/current-system/sw/bin/foot --title {shlex.quote(title)} /run/current-system/sw/bin/sleep 60")
-    until(lambda: json.loads(user("niri msg --json focused-window"))["app_id"] == "foot", 20, "the window")
-    start()
-    time.sleep(1)
-    f = stop()
-    machine.execute("systemctl stop title")
-    assert (files() - before) == {f}, files() - before
-    probe(f)
-    return f.rsplit("/", 1)[1][:60]
-
-
 # ---- the microphone
 
 
@@ -307,6 +289,25 @@ def _():
     destroy(n)
     assert h["speakers"] > 0.05, h
     return f"{h} {probe(f)}"
+
+
+@scenario("S12 a program links the microphone to the encoder: PipeWire refuses")
+def _():
+    n = sink("wired")
+    start()
+    pid = encoders()[0]
+    d = dump()
+    client = [o["id"] for o in d if o["type"].endswith(":Client") and str(props(o).get("pipewire.sec.pid")) == str(pid)][0]
+    me = [o["id"] for o in d if o["type"].endswith(":Node") and props(o).get("client.id") == client][0]
+    port = lambda nid, way: [o["id"] for o in d if o["type"].endswith(":Port") and props(o).get("node.id") == nid and props(o).get("port.direction") == way]
+    tries = [machine.execute(f"as-user pw-link {a} {b} 2>&1") for a in port(mic["id"], "out") for b in port(me, "in")]
+    time.sleep(3)
+    f = stop()
+    destroy(n)
+    h = hears(f, "microphone linked by hand")
+    assert len(tries) == 4 and all(code != 0 for code, _ in tries), tries
+    assert h["speakers"] > 0.05, h
+    return f"{tries[0][1].strip()}; {h}"
 
 
 @scenario("S1 a sink named like the microphone's serial")

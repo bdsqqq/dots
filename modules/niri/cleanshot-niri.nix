@@ -7,7 +7,7 @@
 # refuses a second one), the identity (no pid is ever stored, so none can be
 # stale) and the state, and it runs outside whatever asked for it, so a shell
 # restart doesn't end it. inside runs `record-run`, which owns the encoder:
-# starts it, tells systemd once a frame was encoded, and checks the file after.
+# starts it, tells systemd once video is in the file, and checks the file after.
 {
   pkgs,
   niri,
@@ -17,8 +17,9 @@
 let
   # upstream sleeps until the output changes, signals included: on a still
   # screen it neither starts nor stops. the patch takes the first and the last
-  # picture without waiting for a change, says on WF_RECORDER_READY_FD when a
-  # frame reached the encoder, and ends when the compositor or the disk does.
+  # picture without waiting for a change, says on WF_RECORDER_READY_FD when
+  # video is in the file, and ends when the compositor, the encoder or the disk
+  # fails.
   wf-recorder = pkgs.wf-recorder.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ./wf-recorder-still-screen.patch ];
   });
@@ -57,6 +58,10 @@ in
   output_path() {
     ext="$1"
     label="$(focused_label)"
+    # a file name holds 255 bytes: 55 go to the rest of this one and to "_$i".
+    # a character cut in half goes too.
+    label="$(${pkgs.coreutils}/bin/printf '%s' "$label" | ${pkgs.coreutils}/bin/head -c 200 \
+      | { ${pkgs.iconv}/bin/iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true; })"
     stamp="$(${pkgs.coreutils}/bin/date '+%Y-%m-%dT%H-%M-%S')"
     path="$screenshot_dir/$stamp $label -- source__screenshot.$ext"
     if [ ! -e "$path" ]; then
@@ -115,7 +120,7 @@ in
       -i "file:$1" -f null - </dev/null >/dev/null 2>&1
   }
 
-  # start_unit <output> <area> <sound|silent>: back once frames are encoded.
+  # start_unit <output> <area> <sound|silent>: back once it records.
   # fails if another recording exists: systemd takes one unit of a name.
   # 75: a stop called it off.
   start_unit() {
@@ -163,7 +168,7 @@ in
 
   # ---- recording: inside the unit
 
-  # the default sink as "<id> <serial>", from the graph itself. nothing unless
+  # the default sink as "<id> <serial> <monitor ports>", from the graph itself. nothing unless
   # exactly one node has its name and that is an Audio/Sink: any other class
   # may be a microphone. nor for a number: WirePlumber reads it as a serial.
   default_sink() {
@@ -171,9 +176,13 @@ in
       ([.[] | select(.type == "PipeWire:Interface:Metadata" and .props["metadata.name"] == "default")
         | .metadata[]? | select(.subject == 0 and .key == "default.audio.sink") | .value.name] | first) as $name
       | if ($name | type) != "string" or ($name | test("^[0-9]+$")) then empty else . end
+      | . as $all
       | [.[] | select(.type == "PipeWire:Interface:Node" and .info.props["node.name"] == $name)]
-      | if length == 1 and .[0].info.props["media.class"] == "Audio/Sink"
-        then "\(.[0].id) \(.[0].info.props["object.serial"])" else empty end'
+      | if length == 1 and .[0].info.props["media.class"] == "Audio/Sink" then .[0] else empty end
+      | .id as $id
+      | ([$all[] | select(.type == "PipeWire:Interface:Port") | .info.props
+          | select(."node.id" == $id and ."port.direction" == "out" and (."port.monitor" | tostring) == "true")] | length) as $ports
+      | "\($id) \(.info.props["object.serial"]) \($ports)"'
   }
 
   # the encoder's own node, by the pid the kernel gives PipeWire; $sink's
@@ -223,16 +232,18 @@ in
 
   kill_encoder() {
     [ -n "$encoder_pid" ] || return 0
-    kill -KILL "$encoder_pid" 2>/dev/null || true
-    wait "$encoder_pid" 2>/dev/null || true
+    # forgotten first: once reaped, the trap could signal whoever has its pid.
+    local pid="$encoder_pid"
     encoder_pid=
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
     exec {ready}<&-
   }
 
-  # one try. 0: frames are being encoded. 1: this encoder doesn't work. 2: the
+  # one try. 0: video is in the file. 1: this encoder doesn't work. 2: the
   # sound doesn't.
   start_encoder() {
-    local -a args=("''${what[@]}" -y -f "$file") sink=()
+    local -a args=("''${what[@]}" -y -f "$file") sink=() env=()
     local from to links="" until=$((SECONDS + 3))
     if [ "$encoder" = vaapi ]; then
       # no B-frames: frames come only when the screen changes, and reordered
@@ -241,20 +252,26 @@ in
     fi
     if [ "$sound" = sound ]; then
       read -ra sink < <(default_sink) || true
-      [ "''${#sink[@]}" -eq 2 ] || return 2
+      [ "''${#sink[@]}" -eq 3 ] || return 2
       args+=(--audio --audio-backend=pipewire)
+      # each input takes one link: while the sink's is there, PipeWire refuses
+      # anybody else's. two ways around it are left, both for a program that
+      # wires a microphone here on purpose: a surround sink, which needs several
+      # links an ear, and a sink that went away mid-recording.
+      [ "''${sink[2]}" -gt 2 ] || env+=("PIPEWIRE_PROPS={ node.exclusive = true }")
     fi
     # no autoconnect: WirePlumber never picks what this stream hears, at the
     # start or later. only the links made below exist, and those by id. until
     # they do no sound comes, and without sound no frame is kept.
-    exec {ready}< <(PIPEWIRE_AUTOCONNECT=false WF_RECORDER_READY_FD=8 \
-      exec ${wf-recorder}/bin/wf-recorder "''${args[@]}" </dev/null 8>&1 1>&2)
+    env+=(PIPEWIRE_AUTOCONNECT=false WF_RECORDER_READY_FD=8)
+    exec {ready}< <(exec ${pkgs.coreutils}/bin/env "''${env[@]}" \
+      ${wf-recorder}/bin/wf-recorder "''${args[@]}" </dev/null 8>&1 1>&2)
     encoder_pid=$!
     if [ "$sound" = sound ]; then
       # its stream comes up in a tenth of a second; a stuck PipeWire never says.
       while [ "$SECONDS" -lt "$until" ]; do
         hears_from 0.05 || { kill_encoder; return 1; }
-        links="$(wanted_links "$encoder_pid" "''${sink[@]}")" && break
+        links="$(wanted_links "$encoder_pid" "''${sink[@]:0:2}")" && break
       done
       while read -r from to; do
         [ -n "$to" ] && ${pkgs.coreutils}/bin/timeout 2 ${pkgs.pipewire}/bin/pw-link "$from" "$to" 2>&1 || { kill_encoder; return 2; }
@@ -266,11 +283,11 @@ in
       [ "$sound" = silent ] || return 2
       return 1
     fi
-    if [ "$sound" = sound ] && ! only_sink_heard "$encoder_pid" "''${sink[@]}"; then
+    if [ "$sound" = sound ] && ! only_sink_heard "$encoder_pid" "''${sink[@]:0:2}"; then
       kill_encoder
       return 2
     fi
-    # an encoder the GPU refuses dies at its first frame.
+    # nor is one that gives up right after its first packet any good.
     hears_from 0.4 || { kill_encoder; return 1; }
   }
 
@@ -374,15 +391,18 @@ in
       else give_up "no encoder works"
       fi
     done
+    # up to here a stop drops it all. once anybody was told it records, a stop
+    # saves it, however soon.
+    started=1
+    [ -z "$stopping" ] || give_up ""
     # nothing may record that can't be seen and stopped.
     say_status --ready || give_up "can't tell systemd"
     tell_shell || give_up "can't tell the shell"
-    [ -z "$stopping" ] || give_up ""
-    started=1
     [ -z "$stopping" ] || kill -INT "$encoder_pid" 2>/dev/null || true
 
     # a trapped signal ends `wait` too, so until the encoder is really gone.
     while [ -e "/proc/$encoder_pid" ]; do wait "$encoder_pid" || true; done
+    encoder_pid=
     if ! playable "$file"; then
       say_ended broken
       exit 1

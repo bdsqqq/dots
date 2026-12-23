@@ -28,7 +28,6 @@ lib.optionalAttrs (system == "x86_64-linux") {
         (z2e.pkgs.callPackage ../../../niri/cleanshot-niri.nix { niri = z2e.config.programs.niri.package; })
         pkgs.pipewire
         pkgs.wireplumber
-        pkgs.foot
         (pkgs.python3.withPackages (p: [ p.evdev ]))
       ];
     extraConfig = ../record-vm/machine.nix;

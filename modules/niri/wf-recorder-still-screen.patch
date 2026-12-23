@@ -1,3 +1,96 @@
+--- a/src/frame-writer.cpp
++++ b/src/frame-writer.cpp
+@@ -741,14 +741,16 @@
+     init_codecs();
+ }
+ 
+-void FrameWriter::encode(AVCodecContext *enc_ctx, AVFrame *frame, AVPacket *pkt)
++/* false: the encoder failed. that ends the recording, whichever thread it's on */
++bool FrameWriter::encode(AVCodecContext *enc_ctx, AVFrame *frame, AVPacket *pkt)
+ {
+     /* send the frame to the encoder */
+     int ret = avcodec_send_frame(enc_ctx, frame);
+     if (ret < 0)
+     {
+         fprintf(stderr, "error sending a frame for encoding\n");
+-        return;
++        params.write_aborted_flag = true;
++        return false;
+     }
+ 
+     while (ret >= 0)
+@@ -756,16 +758,18 @@
+         ret = avcodec_receive_packet(enc_ctx, pkt);
+         if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
+         {
+-            return;
++            return true;
+         }
+         if (ret < 0)
+         {
+             fprintf(stderr, "error during encoding\n");
+-            return;
++            params.write_aborted_flag = true;
++            return false;
+         }
+ 
+         finish_frame(enc_ctx, *pkt);
+     }
++    return true;
+ }
+ 
+ bool FrameWriter::push_frame(AVFrame *frame, int64_t usec)
+@@ -811,9 +815,13 @@
+         pkt->data = NULL;
+         pkt->size = 0;
+ 
+-        encode(videoCodecCtx, filtered_frame, pkt);
++        const bool encoded = encode(videoCodecCtx, filtered_frame, pkt);
+         av_frame_free(&filtered_frame);
+         av_packet_free(&pkt);
++        if (!encoded) {
++            av_frame_free(&frame);
++            return false;
++        }
+     }
+ 
+     av_frame_free(&frame);
+@@ -1007,6 +1015,15 @@
+ #endif
+     if (av_interleaved_write_frame(fmtCtx, &pkt) != 0) {
+         params.write_aborted_flag = true;
++    } else if (enc_ctx == videoCodecCtx && !video_written) {
++        /* out of the muxer's queue and the write buffer, so an error shows */
++        const int queued = av_interleaved_write_frame(fmtCtx, NULL);
++        avio_flush(fmtCtx->pb);
++        if (queued < 0 || fmtCtx->pb->error < 0) {
++            params.write_aborted_flag = true;
++        } else {
++            video_written = true;
++        }
+     }
+     av_packet_unref(&pkt);
+ #ifdef HAVE_AUDIO
+--- a/src/frame-writer.hpp
++++ b/src/frame-writer.hpp
+@@ -110,7 +110,7 @@
+     void init_video_filters(const AVCodec *codec);
+     void init_video_stream();
+ 
+-    void encode(AVCodecContext *enc_ctx, AVFrame *frame, AVPacket *pkt);
++    bool encode(AVCodecContext *enc_ctx, AVFrame *frame, AVPacket *pkt);
+ 
+ #ifdef HAVE_AUDIO
+     SwrContext *swrCtx;
+@@ -124,6 +124,8 @@
+     bool push_frame(AVFrame *frame, int64_t usec);
+ 
+   public:
++    /* a video packet reached the file itself */
++    std::atomic<bool> video_written{false};
+     FrameWriter(const FrameWriterParams& params);
+     bool add_frame(const uint8_t* pixels, int64_t usec, bool y_invert);
+     bool add_frame(struct gbm_bo *bo, int64_t usec, bool y_invert);
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -1,5 +1,8 @@
@@ -16,9 +109,9 @@
 +
 +/* a signal: take one last picture, then exit_main_loop */
 +std::atomic<bool> stop_requested{false};
-+/* a frame reached the encoder. until then every frame is asked for without
++/* a video packet is in the file. until then every frame is asked for without
 + * damage: a still screen has none, so it would never deliver one */
-+std::atomic<bool> first_frame_encoded{false};
++std::atomic<bool> first_frame_written{false};
 +std::atomic<uint64_t> frames_captured{0}, frames_written{0};
 +/* wakes the main loop out of its wait for the compositor; signal-safe */
 +static int wake_fd = -1;
@@ -30,18 +123,22 @@
  
  buffer_pool<wf_buffer, 16> buffers;
  
-@@ -264,6 +281,10 @@
+@@ -264,6 +281,14 @@
  }
  
  static bool use_damage = true;
++/* nothing changed on screen for this long: take a picture anyway. an mp4 packet
++ * can't last longer than about 6 h, and the file breaks if one does */
++static constexpr std::chrono::minutes max_still{10};
++static bool still_too_long = false;
 +static bool wait_for_damage()
 +{
-+    return use_damage && first_frame_encoded && !stop_requested;
++    return use_damage && first_frame_written && !stop_requested && !still_too_long;
 +}
  static bool use_dmabuf = false;
  static bool use_hwupload = false;
  
-@@ -310,7 +331,7 @@
+@@ -310,7 +335,7 @@
          exit(EXIT_FAILURE);
      }
  
@@ -50,7 +147,7 @@
          zwlr_screencopy_frame_v1_copy_with_damage(frame, buffer.wl_buffer);
      } else {
          zwlr_screencopy_frame_v1_copy(frame, buffer.wl_buffer);
-@@ -357,7 +378,7 @@
+@@ -357,7 +382,7 @@
  
      zwlr_screencopy_frame_v1 *frame = (zwlr_screencopy_frame_v1*) data;
  
@@ -59,7 +156,7 @@
          zwlr_screencopy_frame_v1_copy_with_damage(frame, buffer.wl_buffer);
      } else {
          zwlr_screencopy_frame_v1_copy(frame, buffer.wl_buffer);
-@@ -440,7 +461,7 @@
+@@ -440,7 +465,7 @@
          zwp_linux_buffer_params_v1_create(buffer.params, buffer.width,
              buffer.height, format, 0);
      } else {
@@ -68,25 +165,30 @@
              zwlr_screencopy_frame_v1_copy_with_damage(frame, buffer.wl_buffer);
          } else {
              zwlr_screencopy_frame_v1_copy(frame, buffer.wl_buffer);
-@@ -719,9 +740,17 @@
+@@ -715,13 +740,22 @@
+             do_cont = true;
+         }
+ 
++        const bool written = frame_writer->video_written;
+         frame_writer_mutex.unlock();
  
          if (!do_cont) {
              break;
-+        }
-+
-+        if (!drop && !first_frame_encoded.exchange(true)) {
+         }
+ 
++        if (written && !first_frame_written.exchange(true)) {
 +            /* whoever started us learns that video really runs */
 +            if (const char *fd = getenv("WF_RECORDER_READY_FD")) {
 +                if (write(atoi(fd), "frame\n", 6) < 0) { /* nobody listens */ }
 +            }
-         }
- 
++        }
++
          buffers.next_encode();
 +        ++frames_written;
      }
  
      std::lock_guard<std::mutex> lock(frame_writer_mutex);
-@@ -731,11 +760,15 @@
+@@ -731,11 +765,15 @@
      pr = nullptr;
  #endif
      frame_writer = nullptr;
@@ -103,7 +205,7 @@
  }
  
  static bool user_specified_overwrite(std::string filename)
-@@ -786,6 +819,34 @@
+@@ -786,6 +824,34 @@
  }
  
  wl_display *display = NULL;
@@ -138,7 +240,7 @@
  static void sync_wayland()
  {
      wl_display_dispatch(display);
-@@ -1378,26 +1439,52 @@
+@@ -1378,26 +1444,63 @@
      bool spawned_thread = false;
      std::thread writer_thread;
  
@@ -155,7 +257,7 @@
 +    while(!exit_main_loop && !last_frame)
      {
 +        // frames without damage come at once: not faster than 60 a second.
-+        if (spawned_thread && !first_frame_encoded) {
++        if (spawned_thread && !first_frame_written) {
 +            std::this_thread::sleep_for(std::chrono::milliseconds(16));
 +        }
 +
@@ -166,6 +268,8 @@
          }
  
          buffer_copy_done = false;
++        still_too_long = false;
++        auto still_deadline = std::chrono::steady_clock::now() + max_still;
          request_next_frame();
  
 -        while (!buffer_copy_done && !exit_main_loop && wl_display_dispatch(display) != -1) {
@@ -185,7 +289,16 @@
 +            if (last_frame && std::chrono::steady_clock::now() > last_deadline) {
 +                break;
 +            }
-+            if (!dispatch_or_wake(last_frame ? 100 : -1)) {
++            const auto now = std::chrono::steady_clock::now();
++            if (!last_frame && now >= still_deadline) {
++                still_too_long = true;
++                still_deadline = now + max_still;
++                if (buffers.capture().wl_buffer) {
++                    request_next_frame();
++                }
++            }
++            const auto left = std::chrono::ceil<std::chrono::milliseconds>(still_deadline - now);
++            if (!dispatch_or_wake(last_frame ? 100 : int(left.count()))) {
 +                std::cerr << "The compositor is gone" << std::endl;
 +                exit_main_loop = true;
 +            }
@@ -196,7 +309,7 @@
              break;
          }
  
-@@ -1414,9 +1501,16 @@
+@@ -1414,9 +1517,16 @@
          }
  
          buffer.base_usec = timespec_to_usec(buffer.presented);
