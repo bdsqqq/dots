@@ -282,7 +282,7 @@ def _():
     # any process at all since there are keys, ours included; and that this would have seen one.
     assert machine.execute("test -e /run/argv-leaks")[0] != 0, "a key was in an argv"
     assert sh(f"journalctl -b --no-pager | grep -acFf {SECRETS} || true").strip() == "0", "a key is in the journal"
-    sh(f"bash -c 'exec -a \"$(head -1 {SECRETS})\" sleep 1'")
+    sh(f"bash -c 'exec -a \"$(head -1 {SECRETS})\" bash -c \"sleep 1; :\"'")
     sh("test -s /run/argv-leaks; systemctl stop argv-watch")
     # last, as it brings them here: nothing the driver ran or got back had one.
     keys = machine.execute(f"cat {SECRETS}")[1].split()
