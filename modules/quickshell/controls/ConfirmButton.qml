@@ -5,6 +5,8 @@
 // @prop ink - the card's glass ink
 // @prop label - button text
 // @prop destructive - system red with white text
+// @prop target - what a tap acts on, as text: if it changes during a press,
+//   the release does nothing. optional.
 // @signal picked - tapped
 
 import QtQuick
@@ -17,6 +19,8 @@ Item {
     property var ink: Design.Theme.t.glassInk
     property string label: ""
     property bool destructive: false
+    property string target: ""
+    property string pressTarget: ""
     signal picked()
     Layout.fillWidth: true
     Layout.preferredHeight: 36
@@ -43,6 +47,7 @@ Item {
         id: cbArea
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: cb.picked()
+        onPressed: cb.pressTarget = cb.target
+        onClicked: if (cb.target === cb.pressTarget) cb.picked()
     }
 }

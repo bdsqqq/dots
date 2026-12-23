@@ -140,6 +140,7 @@ ColumnLayout {
             ink: root.ink
             checked: autoRow.auto !== null && autoRow.auto.on
             disabled: autoRow.busy
+            target: String(checked)
             onToggled: next => { if (autoRow.auto && next !== autoRow.auto.on) root.invoke("display", "setAuto", next) }
         }
     }
@@ -192,6 +193,7 @@ ColumnLayout {
                 ink: root.ink
                 label: root.asking ? root.asking.action : ""
                 destructive: true
+                target: JSON.stringify(root.registry.displaysSwapConfirm ?? null)
                 onPicked: {
                     root.asking = null
                     root.invoke("displays", "swap", null)

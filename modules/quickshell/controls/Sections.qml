@@ -32,8 +32,14 @@ ColumnLayout {
     signal ranged(string key, real fraction)
 
     readonly property string status: model ? model.status : "loading"
-    // the row key whose inline confirmation is open; "" none. one at a time.
+    // the `aim` of the row whose inline confirmation is open; "" none. one at a time.
     property string asking: ""
+    // rows stay while a reused card (ipc) turns to another vertical (`sectionList`
+    // below): a question is only ever its own row's, and a press runs only what
+    // it began on.
+    readonly property string subject: model ? model.id ?? "" : ""
+    onSubjectChanged: asking = ""
+    function aimOf(action: var): string { return JSON.stringify([subject, action]) }
     // folded sections opened by the user, by their first row's key; a pick
     // inside one folds it again.
     property var unfolded: ({})
@@ -126,7 +132,8 @@ ColumnLayout {
                     readonly property var modelData: section.modelData.rows[index] ?? { kind: "status", key: "", label: "", detail: "" }
                     Layout.fillWidth: true
                     visible: !section.folded
-                    readonly property bool askingHere: root.asking !== "" && root.asking === modelData.key && !!modelData.confirm
+                    readonly property string aim: root.aimOf(modelData.action)
+                    readonly property bool askingHere: root.asking !== "" && root.asking === aim && !!modelData.confirm
                     Layout.preferredHeight: section.folded ? 0 : askingHere ? 44 + (modelData.confirm.detail !== "" ? 92 : 72) : 44
                     sourceComponent: modelData.kind === "range" ? rangeRow
                         : modelData.kind === "status" ? statusRow
@@ -151,7 +158,7 @@ ColumnLayout {
                                 symbol: rowLoader.modelData.symbol
                                 symbolValue: rowLoader.modelData.value
                                 opacity: rowLoader.modelData.busy ? 0.6 : 1
-                                target: JSON.stringify(rowLoader.modelData.action)
+                                target: rowLoader.aim
                                 anchors.leftMargin: rowLoader.modelData.kind === "choice" ? 24 : 0
                                 onSelected: {
                                     if (rowLoader.modelData.busy) return
@@ -200,9 +207,10 @@ ColumnLayout {
                                     // held on while its question is open: nothing changed yet.
                                     checked: rowLoader.modelData.checked
                                     disabled: rowLoader.modelData.busy
+                                    target: rowLoader.aim
                                     onToggled: function(next) {
                                         if (next === rowLoader.modelData.checked) return
-                                        if (rowLoader.modelData.confirm) root.asking = rowLoader.askingHere ? "" : rowLoader.modelData.key
+                                        if (rowLoader.modelData.confirm) root.asking = rowLoader.askingHere ? "" : rowLoader.aim
                                         else root.activated(rowLoader.modelData.action)
                                     }
                                 }
@@ -243,6 +251,7 @@ ColumnLayout {
                                         ink: root.ink
                                         label: rowLoader.modelData.confirm ? rowLoader.modelData.confirm.action : ""
                                         destructive: true
+                                        target: rowLoader.aim
                                         onPicked: {
                                             root.asking = ""
                                             root.activated(rowLoader.modelData.action)
@@ -314,14 +323,15 @@ ColumnLayout {
                                                     color: root.ink.fg
                                                     rotation: option.o.symbolRotation ?? 0
                                                 }
-                                                MouseArea {
+                                                HoldArea {
                                                     id: optionArea
+                                                    holdEnabled: false
+                                                    target: root.aimOf(option.o.action)
                                                     anchors.fill: parent
                                                     // 44 tall: the row, not just the pill.
                                                     anchors.topMargin: -6
                                                     anchors.bottomMargin: -6
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: if ((!option.o.checked || option.o.again) && !option.o.busy && option.o.action) root.activated(option.o.action)
+                                                    onClicked: if (aimed && (!option.o.checked || option.o.again) && !option.o.busy && option.o.action) root.activated(option.o.action)
                                                 }
                                             }
                                         }

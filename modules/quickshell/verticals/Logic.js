@@ -949,7 +949,7 @@ const sound = {
     return { symbol: s.muted ? "speaker.slash.fill" : "speaker.wave.3.fill", value: clampPercent(s.volume) / 100, summary: s.muted ? "muted" : `${clampPercent(s.volume)}%` };
   },
   // the toggle is "sound on": checked while unmuted.
-  toggle: (s) => ({ on: s.bound && !s.muted, change: (next) => soundCall("setMuted", !next) }),
+  toggle: (s) => ({ on: s.bound && !s.muted, of: s.current ?? "", change: (next) => soundCall("setMuted", !next) }),
   range: soundRange,
   sections(s, _view) {
     const out = [];
@@ -4750,7 +4750,8 @@ const record = {
   adopt: adoptRecord,
   publish: (s) => ({ on: recordOn(s), phase: s.phase, since: recordOn(s) ? s.since : null, file: s.file, hears: s.hears, picture: s.picture, output: s.output, sound: s.sound, last: s.last, broke: s.broke }),
   face: (s) => ({ symbol: recordOn(s) ? "stop.circle.fill" : "record.circle", summary: recordSummary(s) }),
-  toggle: (s) => ({ on: recordOn(s), change: (next) => (s.phase === "starting" ? { op: "stopRecording", input: null } : recordSet(next)) }),
+  // a stop is the recording's, wherever it is; a start is of the output it says.
+  toggle: (s) => ({ on: recordOn(s), of: s.phase === "off" ? s.output : "", change: (next) => (s.phase === "starting" ? { op: "stopRecording", input: null } : recordSet(next)) }),
   explain: (op, reason, s) => {
     if (op !== "setRecording" && op !== "stopRecording") return undefined;
     if (reason === "unavailable" && s && s.output === "") return "no display to record";
@@ -5563,6 +5564,8 @@ const sameCall = (a, op, input) =>
 
 /** what a range's change acts on, whatever the value: its call at `min`, as text. */
 const rangeTarget = (r) => stableJson(r.change(r.min));
+/** what a switch's press acts on: several verticals share `setEnabled`, and an input may not name its output. */
+const toggleTarget = (id, action, of) => stableJson([id, action, of ?? ""]);
 
 /** `fold`: draw collapsed to `summary` (the checked row) until opened. */
 
@@ -5657,7 +5660,7 @@ function detailOf(book, id, avail, note, seen, scope = "") {
   if (t && !t.confirm && actions.length === 0) {
     const c = t.change(!t.on);
     const action = { op: String(c.op), input: c.input };
-    toggle = { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === action.op), action };
+    toggle = { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === action.op), target: toggleTarget(id, action, t.of), action };
     const err = errorFor(action.op, action.input);
     if (err) { claimed = true; base.note = err; }
     const first = sections[0];
@@ -5722,7 +5725,7 @@ function slotModel(v, avail, pending) {
     symbol: typeof f.symbol === "string" ? f.symbol : model.symbol,
     value: f.value ?? -1,
     ready: true,
-    toggle: t && change ? { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === change.op), asks: t.confirm !== undefined, action: change } : null,
+    toggle: t && change ? { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === change.op), asks: t.confirm !== undefined, target: toggleTarget(v.id, change, t.of), action: change } : null,
     range: r ? { percent: r.percent, min: r.min, max: r.max, target: rangeTarget(r) } : null,
     actions: actionsOf(v, s, pending),
   };
