@@ -3182,13 +3182,127 @@ const night = {
 // --- awake.ts
 
 /**
- * Keep Awake: not built yet. its slice replaces this file with the definition
- * (../docs/CONTROLS-2.md, "contracts"), keeping the export's name; dropping
- * `built: false` is what puts it in the registry, the grid and the launcher.
- * top-level names are shared across Logic.js, so prefix the private ones.
+ * Keep Awake: nothing puts the device to sleep or dims the screen for being
+ * idle. a sleep someone asks for still works: AwakeProvider.qml holds logind's
+ * `idle` lock, never `sleep`, which would refuse `systemctl suspend` and
+ * niri's power key too.
+ *
+ * `on` is a readback: both locks are held. a time limit is the wall-clock time
+ * the tile shows ("until 15:04"): time spent asleep counts, and it follows a
+ * clock that is set.
  */
 
-const awake = stub("awake", "Keep Awake", "cup.and.saucer");
+/** `setFor`: minutes; 0 for no limit. */
+
+const awakeLimits = [15, 60, 180];
+const awakeMaxMinutes = 24 * 60;
+
+const awakeSpan = (m) => (m % 60 !== 0 ? `${m} minutes` : m === 60 ? "1 hour" : `${m / 60} hours`);
+
+/** "15:04", local time. */
+function awakeClock(ms) {
+  const d = new Date(ms);
+  const two = (n) => (n < 10 ? `0${n}` : String(n));
+  return `${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+function adoptAwake(raw) {
+  if (!isRecord(raw)) return undefined;
+  const count = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  return {
+    state: {
+      on: raw["on"] === true,
+      holding: raw["holding"] === true,
+      minutes: count(raw["minutes"]),
+      until: count(raw["until"]),
+      by: typeof raw["by"] === "string" ? raw["by"] : "",
+      lost: raw["lost"] === true,
+    },
+  };
+}
+
+const awakeSetEnabled = {
+  parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
+  noop: (next, s) => (next ? s.on && s.until === 0 : !s.on && !s.holding),
+  settle: (next, s, r) => ((next ? s.on && s.by === r.id : !s.on && !s.holding) ? "applied" : "pending"),
+  timeoutMs: 5000,
+};
+
+const awakeSetFor = {
+  parse: (raw) => (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= awakeMaxMinutes ? raw : undefined),
+  // asking for an hour again starts a new hour.
+  noop: (m, s) => m === 0 && s.on && s.until === 0,
+  settle: (_, s, r) => (s.on && s.by === r.id ? "applied" : "pending"),
+  timeoutMs: 5000,
+};
+
+const awakeCall = (op, input) => ({ op, input });
+
+const awakeCommands = [
+  {
+    id: "keep-awake",
+    kind: "choose",
+    title: "keep awake",
+    icon: "cup.and.saucer.fill",
+    tags: ["power", "system"],
+    keywords: ["caffeine", "don't sleep", "stay on", "idle", "inhibit"],
+    source: {
+      options: [
+        { id: "true", title: "on", icon: "cup.and.saucer.fill" },
+        { id: "false", title: "off", icon: "cup.and.saucer" },
+      ],
+    },
+    steps: [["qs", "ipc", "call", "controls", "invoke", "awake", "setEnabled", "{id}"]],
+  },
+  {
+    id: "keep-awake-for",
+    kind: "choose",
+    title: "keep awake for",
+    icon: "cup.and.saucer.fill",
+    tags: ["power", "system"],
+    keywords: ["caffeine", "don't sleep", "timer", "15 minutes", "1 hour"],
+    source: { options: awakeLimits.map((m) => ({ id: String(m), title: awakeSpan(m) })) },
+    steps: [["qs", "ipc", "call", "controls", "invoke", "awake", "setFor", "{id}"]],
+  },
+];
+
+const awake = {
+  id: "awake",
+  title: "Keep Awake",
+  symbol: "cup.and.saucer",
+  keywords: ["awake", "caffeine", "sleep", "idle", "dim", "stay on"],
+  supports: ["disc", "pill", "member", "card"],
+  ops: { setEnabled: awakeSetEnabled, setFor: awakeSetFor },
+  adopt: adoptAwake,
+  publish: (s) => ({ enabled: s.on, until: s.on && s.until > 0 ? new Date(s.until).toISOString() : null }),
+  face: (s) => ({
+    symbol: s.on ? "cup.and.saucer.fill" : "cup.and.saucer",
+    summary: s.on ? (s.until > 0 ? `until ${awakeClock(s.until)}` : "on") : s.lost ? "stopped" : "off",
+  }),
+  toggle: (s) => ({ on: s.on, change: (next) => awakeCall("setEnabled", next) }),
+  // the shared wording doesn't fit beside "Until I turn it off".
+  explain: (_op, reason) => (reason === "driver" || reason === "timeout" ? "didn't work · retry" : undefined),
+  commands: awakeCommands,
+  sections: (s) => [
+    {
+      title: "Keep awake",
+      rows: [
+        // not the header switch's own call, or a failure of either shows on both.
+        { key: "always", kind: "choice", label: "Until I turn it off", checked: s.on && s.until === 0, action: awakeCall("setFor", 0) },
+        ...awakeLimits.map((m) => {
+          const checked = s.on && s.until > 0 && s.minutes === m;
+          return { key: `for-${m}`, kind: "choice", label: `For ${awakeSpan(m)}`, checked, detail: checked ? `until ${awakeClock(s.until)}` : "", action: awakeCall("setFor", m) };
+        }),
+      ],
+    },
+    {
+      title: "No sleep or dimming when idle",
+      rows: [
+        { key: "allows", kind: "status", label: "The power button and Sleep still work" },
+      ],
+    },
+  ],
+};
 
 // --- record.ts
 

@@ -483,6 +483,94 @@ const verticalCommands = [
         "{percent}"
       ]
     ]
+  },
+  {
+    "id": "keep-awake",
+    "kind": "choose",
+    "title": "keep awake",
+    "icon": "cup.and.saucer.fill",
+    "tags": [
+      "power",
+      "system"
+    ],
+    "keywords": [
+      "caffeine",
+      "don't sleep",
+      "stay on",
+      "idle",
+      "inhibit"
+    ],
+    "source": {
+      "options": [
+        {
+          "id": "true",
+          "title": "on",
+          "icon": "cup.and.saucer.fill"
+        },
+        {
+          "id": "false",
+          "title": "off",
+          "icon": "cup.and.saucer"
+        }
+      ]
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "awake",
+        "setEnabled",
+        "{id}"
+      ]
+    ]
+  },
+  {
+    "id": "keep-awake-for",
+    "kind": "choose",
+    "title": "keep awake for",
+    "icon": "cup.and.saucer.fill",
+    "tags": [
+      "power",
+      "system"
+    ],
+    "keywords": [
+      "caffeine",
+      "don't sleep",
+      "timer",
+      "15 minutes",
+      "1 hour"
+    ],
+    "source": {
+      "options": [
+        {
+          "id": "15",
+          "title": "15 minutes"
+        },
+        {
+          "id": "60",
+          "title": "1 hour"
+        },
+        {
+          "id": "180",
+          "title": "3 hours"
+        }
+      ]
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "awake",
+        "setFor",
+        "{id}"
+      ]
+    ]
   }
 ];
 

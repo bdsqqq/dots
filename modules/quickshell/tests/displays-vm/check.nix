@@ -14,4 +14,15 @@ lib.optionalAttrs (system == "x86_64-linux") {
     script = "STRICT = True\n" + builtins.readFile ../night-vm/test.py;
     extraPackages = [ pkgs.libdrm.bin pkgs.wl-gammarelay-rs pkgs.dbus ];
   };
+  # keep awake on the same machine: real logind, real niri.
+  quickshell-awake-vm = import ./test.nix {
+    inherit pkgs lib self;
+    name = "quickshell-awake-vm";
+    script = builtins.readFile ../awake-vm/test.py;
+    # it suspends, which virtio-fs refuses: no shared directories.
+    extraConfig.virtualisation = {
+      useNixStoreImage = true;
+      sharedDirectories = lib.mkForce { };
+    };
+  };
 }

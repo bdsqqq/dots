@@ -1,0 +1,80 @@
+/**
+ * runs tst_awake.qml offscreen against the real AwakeProvider.qml and
+ * DetailCard.qml, with stand-ins for Quickshell's types.
+ *
+ *   QMLTESTRUNNER=<qtdeclarative>/bin/qmltestrunner node --experimental-strip-types run.ts [shell dir]
+ */
+import { spawnSync } from "node:child_process";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = fileURLToPath(new URL(".", import.meta.url));
+const shell = resolve(process.argv[2] ?? join(here, "../.."));
+const runner = process.env["QMLTESTRUNNER"] ?? "qmltestrunner";
+
+const anything = "import QtQuick\nItem {}\n";
+/** the parts of Quickshell the files under test touch. */
+const stubs: Record<string, Record<string, string>> = {
+  "Quickshell": {
+    Scope: anything,
+    Region: anything,
+    Quickshell: 'pragma Singleton\nimport QtQml\nQtObject { property var screens: []; function env(name: string): var { return "" } }\n',
+  },
+  "Quickshell/Io": {
+    FileView: "import QtQml\nQtObject { property string path; property bool blockLoading; property bool blockWrites; property bool watchChanges; property bool printErrors; signal loaded(); signal loadFailed(); signal fileChanged(); function reload(): void {} function text(): string { return \"\" } }\n",
+    Socket: "import QtQml\nQtObject { property string path; property bool connected; property var parser; signal error(var e); function write(s: string): void {} function flush(): void {} }\n",
+    SplitParser: "import QtQml\nQtObject { signal read(string data) }\n",
+    // a stop is only asked for; `end` is the process going.
+    Process: `import QtQml
+QtObject {
+    id: root
+    property var command: []
+    property bool stdinEnabled: false
+    property var stdout: null
+    property var stderr: null
+    property bool alive: false
+    property bool running: false
+    property bool stopped: false
+    property var lines: []
+    property int starts: 0
+    signal exited(int code, int status)
+    signal started()
+    function write(s: string): void { lines = lines.concat([s]) }
+    onRunningChanged: {
+        if (running && !alive) { alive = true; stopped = false; starts++ }
+        else if (!running && alive) { stopped = true; running = true }
+    }
+    function end(code: int, status: int): void { alive = false; exited(code, status); running = false }
+}
+`,
+  },
+};
+
+const dir = mkdtempSync(join(tmpdir(), "awake-qt-"));
+try {
+  for (const part of ["design", "primitives", "controls", "verticals"]) cpSync(join(shell, part), join(dir, part), { recursive: true });
+  mkdirSync(join(dir, "symbols"));
+  writeFileSync(join(dir, "symbols/Symbol.qml"), "import QtQuick\nItem { property string name; property real pointSize; property real value; property color color }\n");
+  writeFileSync(join(dir, "design/Compositor.qml"), "pragma Singleton\nimport QtQml\nQtObject { property bool liveCapture: false; property bool probed: true }\n");
+  // needs the compositor; nothing here is glass.
+  for (const file of ["GlassBackdrop", "FrameRegion"]) writeFileSync(join(dir, `primitives/${file}.qml`), anything);
+  for (const [name, types] of Object.entries(stubs)) {
+    const to = join(dir, "stubs", name);
+    mkdirSync(to, { recursive: true });
+    const listed = Object.keys(types).map((t) => `${types[t]!.startsWith("pragma Singleton") ? "singleton " : ""}${t} 1.0 ${t}.qml`);
+    writeFileSync(join(to, "qmldir"), [`module ${name.replace("/", ".")}`, ...listed, ""].join("\n"));
+    for (const [type, body] of Object.entries(types)) writeFileSync(join(to, `${type}.qml`), body);
+  }
+  copyFileSync(join(here, "tst_awake.qml"), join(dir, "tst_awake.qml"));
+  const run = spawnSync(runner, ["-input", join(dir, "tst_awake.qml"), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
+    stdio: "inherit",
+    env: Object.assign({}, process.env, { QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }),
+    timeout: 100_000,
+  });
+  if (run.error) console.error(String(run.error));
+  process.exitCode = run.status ?? 1;
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
