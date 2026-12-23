@@ -28,7 +28,7 @@ Scope {
     property bool stepping: false
     function step(event: var): void {
         events.push(event)
-        if (stepping) return
+        if (stepping || !ready) return
         stepping = true
         while (events.length > 0) {
             const next = Logic.rotateStep(machine, events.shift())
@@ -58,11 +58,14 @@ Scope {
         onTriggered: provider.step({ kind: "timer" })
     }
 
+    // each is heard a turn of the event loop later: what a step changes comes
+    // back through these very bindings.
     readonly property string accel: {
         const s = sensors ? sensors.state : Logic.sensorsInit
         return JSON.stringify({ kind: "sensor", status: s.status.accel, note: s.note.accel, orientation: s.orientation, tilt: s.tilt })
     }
-    onAccelChanged: if (restored) step(JSON.parse(accel))
+    onAccelChanged: Qt.callLater(hearAccel)
+    function hearAccel(): void { if (restored) step(JSON.parse(accel)) }
 
     readonly property string holding: {
         const n = registry?.niriState ?? null
@@ -70,9 +73,11 @@ Scope {
         const screen = Quickshell.screens.find(s => s.name === n.focusedOutput) ?? null
         return Logic.rotateHold(n.ready, n.activeApp, n.fullscreenOn(screen))
     }
-    onHoldingChanged: if (restored) step({ kind: "hold", hold: holding })
+    onHoldingChanged: Qt.callLater(hearHolding)
+    function hearHolding(): void { step({ kind: "hold", hold: holding }) }
     readonly property string panel: registry ? Logic.rotatePanel(registry.avail["displays"]) : ""
-    onPanelChanged: if (restored) step({ kind: "panel", panel: panel })
+    onPanelChanged: Qt.callLater(hearPanel)
+    function hearPanel(): void { step({ kind: "panel", panel: panel }) }
 
     Connections {
         target: provider.displays
@@ -81,14 +86,14 @@ Scope {
     }
 
     readonly property bool ready: registry !== null && registry.savedReady && sensors !== null && displays !== null
-    onReadyChanged: restore()
-    Component.onCompleted: restore()
+    onReadyChanged: Qt.callLater(restore)
+    Component.onCompleted: Qt.callLater(restore)
     function restore(): void {
         if (!ready || restored) return
-        step({ kind: "hold", hold: holding })
-        step({ kind: "panel", panel: panel })
+        hearHolding()
+        hearPanel()
         step({ kind: "restore", saved: registry.saved("rotate") })
         restored = true
-        step(JSON.parse(accel))
+        hearAccel()
     }
 }

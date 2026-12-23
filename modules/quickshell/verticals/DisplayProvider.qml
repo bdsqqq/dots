@@ -122,30 +122,35 @@ Scope {
         onTriggered: provider.step({ kind: "timer" })
     }
 
+    // each is heard a turn of the event loop later: what a step changes comes
+    // back through these very bindings.
     readonly property int level: source && source.probed && source.hasBacklight ? source.readPercent : -1
-    onLevelChanged: if (restored) step({ kind: "level", percent: level < 0 ? null : level })
+    onLevelChanged: Qt.callLater(hearLevel)
+    function hearLevel(): void { step({ kind: "level", percent: level < 0 ? null : level }) }
     readonly property string light: {
         const s = sensors ? sensors.state : Logic.sensorsInit
         return JSON.stringify({ kind: "sensor", status: s.status.light, note: s.note.light, lux: s.lux })
     }
-    onLightChanged: if (restored) step(JSON.parse(light))
+    onLightChanged: Qt.callLater(hearLight)
+    function hearLight(): void { if (restored) step(JSON.parse(light)) }
     // off, or not read yet: nobody would see it.
     readonly property bool panelOff: {
         const p = registry ? Logic.rotatePanel(registry.avail["displays"]) : ""
         return p === "off" || p === ""
     }
-    onPanelOffChanged: if (restored) step({ kind: "paused", paused: panelOff })
+    onPanelOffChanged: Qt.callLater(hearPanel)
+    function hearPanel(): void { step({ kind: "paused", paused: panelOff }) }
 
     readonly property bool ready: registry !== null && registry.savedReady
-    onReadyChanged: restore()
-    Component.onCompleted: restore()
+    onReadyChanged: Qt.callLater(restore)
+    Component.onCompleted: Qt.callLater(restore)
     function restore(): void {
         if (!ready || restored) return
-        step({ kind: "paused", paused: panelOff })
-        step({ kind: "level", percent: level < 0 ? null : level })
+        hearPanel()
+        hearLevel()
         step({ kind: "restore", saved: registry.saved("display") })
         restored = true
-        step(JSON.parse(light))
+        hearLight()
     }
 
     // the curve, editable while auto-brightness is on.
