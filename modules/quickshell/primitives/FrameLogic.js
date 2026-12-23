@@ -1635,6 +1635,15 @@ function focusedOutput(m) {
   return "";
 }
 
+/** the app id of the focused workspace's active window, "" for none. a layer surface taking the keyboard doesn't change it. */
+function activeApp(m) {
+  for (const k of Object.keys(m.workspaces)) {
+    const ws = m.workspaces[k];
+    if (ws.is_focused) return (ws.active_window_id != null && m.windows[ws.active_window_id]?.app_id) || "";
+  }
+  return "";
+}
+
 /** is this at least an output's logical size (2px tolerance for rounding)? */
 function fills(size, width, height) {
   return size[0] >= width - 2 && size[1] >= height - 2;

@@ -14,6 +14,17 @@ lib.optionalAttrs (system == "x86_64-linux") {
     script = "STRICT = True\n" + builtins.readFile ../night-vm/test.py;
     extraPackages = [ pkgs.libdrm.bin pkgs.wl-gammarelay-rs pkgs.dbus ];
   };
+  # auto-rotate and auto-brightness on the same machine: the real
+  # monitor-sensor and brightnessctl, a sensor daemon and a backlight we drive.
+  quickshell-sensors-vm = import ./test.nix {
+    inherit pkgs lib self;
+    name = "quickshell-sensors-vm";
+    rules = ../night-vm/displays.json;
+    # STRICT = False to get the stills and logs of a run that fails.
+    script = "STRICT = True\n" + builtins.readFile ../sensors-vm/test.py;
+    extraPackages = [ pkgs.brightnessctl ];
+    extraConfig = ../sensors-vm/sensors.nix;
+  };
   # screen recording on the same machine, with its own PipeWire, user manager
   # and microphone: whatever is recorded, the microphone's tone is never in it.
   quickshell-record-vm = import ./test.nix {

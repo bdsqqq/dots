@@ -10,8 +10,8 @@ probes ran read-only on lgo-z2e on 2026-12-22; "probed" below means one of those
 | --- | --- | --- |
 | niri and gamma / idle protocols | `strings $(readlink -f $(command -v niri))` on `niri 26.04 (1c42182)` | the binary carries `zwlr_gamma_control_manager_v1`, `zwp_idle_inhibit_manager_v1`, `ext_idle_notifier_v1`. strings, not an advertised global: `wayland-info` isn't installed. so wlsunset / gammastep / wl-gammarelay I THINK(?) work |
 | sensors | `cat /sys/bus/iio/devices/iio:device*/name` | `als` (device0), `gyro_3d`, `accel_3d` (device2), 12.5 Hz. `/dev/iio:device0` is `crw------- root`; raw sysfs values are world-readable |
-| sensor daemon | `systemctl is-active iio-sensor-proxy`, `command -v monitor-sensor` | not installed. no `hardware.sensor` option anywhere in the repo |
-| sensor values | `cat in_accel_{x,y,z}_raw in_accel_scale`, `in_illuminance_raw` | accel `0 -6 -7` × 0.098 ≈ 0.9 m/s², not 9.8; als `3` × 0.1. I THINK(?) the hub reports stale values until a reader holds the buffer. **unproven sensors**: see [risks](#risks) |
+| sensor daemon | `monitor-sensor`, 2026-12-23, after the activation | iio-sensor-proxy 3.9 runs. a user service may claim (`systemd-run --user`), plain ssh is refused |
+| sensor values | the same | orientation `undefined`, then `normal`; tilt `vertical`; light 7.7 to 14.2 lux, about one line a second. the ~0.9 m/s² at rest read before is out of scale, but [orientation goes by the ratio of the axes](https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/raw/3.8/src/orientation.c). whether each edge has the right name: [to check by hand](#auto-rotate-and-the-displays-queue) |
 | who else reads the IMU | `systemctl list-units` | `inputplumber.service` runs. whether it holds the accel buffer: not probed |
 | idle policy | `pgrep swayidle\|hypridle`, `/etc/systemd/logind.conf` | no idle daemon; logind has only `HandlePowerKey=ignore`. nothing dims, blanks or suspends on idle today |
 | Tailscale | `tailscale debug prefs`, `ls -l /var/run/tailscale/tailscaled.sock`, `curl --unix-socket … /localapi/v0/{status,prefs,watch-ipn-bus}` | `OperatorUser: null`, `WantRunning: true`, `BackendState: Running`. socket is `srw-rw-rw-`; status, prefs and the ipn bus stream answer the plain user. writes need the operator |
@@ -30,8 +30,8 @@ each row is one vertical: one definition, one provider, the same checked op from
 | `media` · Now Playing | `Quickshell.Services.Mpris`; I THINK(?) `Mpris.players`, `isPlaying`, `canGoNext`, `trackTitle`, `trackArtUrl` | the service's dbus `PropertiesChanged`. position is read once on open and on seek, never ticked | `setPlaying(bool)`, `next`, `previous`, `selectPlayer(id)` | the player's playback state or track changes | none | no player: `unavailable("Not playing")`, the slot stays. `canPause` false: the op is `denied`. a player that never answers: `timeout` |
 | `mic` · Default microphone | quickshell's own handle on the node, `audio.muted`: an id given to `wpctl set-mute` can be [another microphone by then](../verticals/MicProvider.qml:7) | `Pipewire.defaultAudioSource` + a `PwObjectTracker` on it: `ready`, `audio.muted` | `setMuted({ id, muted })` (a bare bool over IPC: the default when it arrives), `selectInput(id)` | a `wpctl get-volume` begun after the write, with no change since ([`Ear`](../verticals/mic.ts:50)), agrees | none (`audio` group, already held) | no source, or one that can't be read: `unavailable`. another default before the press: `stale`; mid-request: `disappeared` |
 | `dnd` · Do Not Disturb | shell state, gating popups in [NotificationPopups](../NotificationPopups.qml) | the property itself | `setEnabled(bool)` | synchronously | none | can't |
-| `rotate` · Auto-Rotate | `monitor-sensor --accel` (iio-sensor-proxy) started only while on; each orientation becomes an `auto` job on the [displays queue](../verticals/displays.ts:675) | the process's stdout, one line per change, I THINK(?) `Accelerometer orientation changed: left-up`; iio-sensor-proxy debounces | `setEnabled(bool)` | on: the process is running and printed its first orientation. each turn: the displays readback shows the transform | `hardware.sensor.iio.enable` | no sensor / daemon: `unavailable`. process exits: off, with the reason. displays refuses the job: stays on, row says why |
-| `display` (existing) + auto | `monitor-sensor --light` only while auto is on → lux → percent → the [one brightness writer](../verticals/DisplayProvider.qml:4) | stdout lux lines; the backlight `FileView` the provider already has | adds `setAuto(bool)` | process running and one lux read | same as rotate | no `als`: the switch is absent, the slider works as today |
+| `rotate` · Auto-Rotate | one [`monitor-sensor`](../verticals/sensors.ts) shared with auto-brightness, running only while either is on and claiming only what is on; the way it is held becomes an `auto` job on the [displays queue](../verticals/displays.ts) | the process's stdout, one line per change; a way counts after [700 ms upright](../verticals/rotate.ts) | `setEnabled(bool)` | on: the sensor's own first line. each turn: the displays readback shows the transform | `hardware.sensor.iio.enable` | no sensor or daemon at start: `unavailable`. it goes while on: 6 s to come back, then off with the reason, not saved. a turn that doesn't take: stays on, the row says so |
+| `display` (existing) + auto | the same `monitor-sensor` → lux → [goal](../verticals/ambient.ts) → the [one brightness writer](../verticals/DisplayProvider.qml) | stdout lux lines; the backlight `FileView` the provider already has | adds `setAuto(bool)` | process running and one lux read | same as rotate | no light sensor: the switch is absent, the slider works as today. a write that fails or changes nothing: off, with the reason |
 | `night` · Night Shift | `wl-gammarelay-rs` started only while on; I THINK(?) `busctl --user set-property rs.wl-gammarelay / rs.wl.gammarelay Temperature q <K>` | its dbus `PropertiesChanged`; process exit | `setEnabled(bool)`, `setWarmth(percent)` | property reads back the kelvin asked for | none | compositor refuses gamma, or another client holds it: process exits → `driver` |
 | `awake` · Keep Awake | one helper, [`quickshell-awake`](../verticals/awake-hold.c), holding logind's `idle` lock and niri's `org.freedesktop.ScreenSaver` cookie (feeds the same idle state as a wayland inhibitor, needs no surface). never `sleep`: a suspend someone asks for (launcher, power key) still works | the helper's `held <deadline>` line, only while both are held | `setEnabled(bool)`, `setFor(minutes)`, 0 for no limit | the helper confirms this request's deadline | the wrapper carrying the helper | either lock refused or lost: the helper exits, which drops the other: off, `driver` |
 | `record` · Record | `cleanshot-niri record-output <name>` / `record-stop`, new subcommands beside [`record`](../../niri/home.nix:187) | `FileView` on `~/.local/state/cleanshot-niri/recording.pid`; one `kill -0` per change | `setRecording(bool)` | pid file appears with a live pid; on stop it is gone and the mp4 is nonempty | none | encoder dies: file cleared, `driver`. a recording started from Super+Shift+5 reads as on |
@@ -65,7 +65,7 @@ the default, four columns (existing five stay where the hand expects them; new r
 ```
 links 2x2 (wifi bluetooth | more: network tailscale syncthing)   output 2x1
                                                                  power  2x1
-screen 4x1   brightness slider, header switch = Auto
+screen 4x1   brightness slider, header says "auto" while it is
 volume 4x1   slider, header switch = mute
 media  4x1   title / artist, previous · play · next
 rotate 1x1   mic 1x1   awake 1x1   night 1x1
@@ -85,9 +85,9 @@ focus  2x1 (dnd)       record 2x1
 | control | in the grid | tap | detail card (hold or chevron) |
 | --- | --- | --- | --- |
 | media | 4×1 card, no range | play/pause on the glyph; title unfolds the player list | players, transport, seek |
-| rotate, mic, awake, night | discs | toggle | rotate: status ("paused: game open"), link to displays. mic: inputs. awake: 15 min / 1 h / until off. night: warmth range |
+| rotate, mic, awake, night | discs | toggle | rotate: status ("Paused: game open"). mic: inputs. awake: 15 min / 1 h / until off. night: warmth range |
 | dnd, record | pills | toggle | dnd: nothing more in v1. record: last file, "Record sound" |
-| auto-brightness | no tile: the `screen` header's switch | toggle | a row in the display detail |
+| auto-brightness | no tile: a row in the card the `screen` tile opens | toggle | the same row in the display detail |
 | tailscale, syncthing | members behind the group's "more" | expanded cell: switch | tailscale: on/off (off asks), tailnet, exit node. syncthing: per-folder state, pause all (asks), look for changes now |
 
 7 rows: 7 × 88 + 6 × 12 + 32 = 720 of the 768 logical px under the bar; displays add no row (they open from the [brightness tile](./CONTROLS.md#displays)), and the panel already scrolls.
@@ -96,22 +96,25 @@ focus  2x1 (dnd)       record 2x1
 
 ### auto-rotate and the displays queue
 
-auto-rotate is a rule **on the displays ctl**, not a second writer. `rotate`'s provider only owns the sensor process and the on/off bit; each orientation is a `CtlEvent` that `ctlStep` turns into a `CtlJob` of a new kind `"auto"` with one `transform` step on the built-in. it runs through the same queue, freshness check and readback, and the [lisgd restart](../verticals/DisplaysProvider.qml:88) fires as it does for a manual turn.
+auto-rotate is a rule **on the displays ctl**, not a second writer. `rotate` decides which way the panel is to be; `ctlStep` keeps that and, once nothing else is queued, turns the difference into a `CtlJob` of kind `"auto"` with one `transform` step on the built-in. it runs through the same queue, freshness check and readback, and the [lisgd restart](../verticals/DisplaysProvider.qml:88) fires as it does for a manual turn.
 
 - **no keep/revert prompt.** the prompt guards a change the user can't see the result of; turning the device back is the undo, and a prompt per turn would make the feature unusable. so `auto` behaves like `rule`: no `revertFor`, no pending file.
-- **it never queues behind intent.** an `auto` job is dropped, not delayed, while the built-in is off, a user job is running, or a keep/revert prompt is open; only the latest orientation is kept, and it is re-evaluated when the queue drains.
+- **it never queues behind intent.** no turn while the built-in is off, a job runs, or a keep/revert prompt is open; only the latest way is kept, and it is looked at again when the queue drains. one that doesn't take is tried once, until the way changes or a drm or config event.
 - **it never persists.** `remember` in [`displays.json`](../controlcenter/displays.json) records kept manual changes only.
-- **a manual orientation pick turns auto-rotate off** (detail card, launcher, IPC), and the row says so. otherwise the next tilt silently undoes the pick.
-- **held while a game window is open** ([`gameWindows`](../verticals/displays.ts:605), from the niri event stream): a tilt in bed shouldn't resize a running game. this is the [decision](#decisions-for-the-user) to confirm.
-- mapping `normal / left-up / right-up / bottom-up` → `normal / 90 / 270 / 180`: niri turns counter-clockwise, so the two sideways values are settled on the device, not here.
+- **a manual orientation pick turns auto-rotate off** (display page, launcher, IPC), also a pick of the way it is now, and both cards say so. a pick keeps its own keep prompt; undone, auto-rotate stays off.
+- **a turn put off is only kept while the device is held that way**: lying flat, a tilt the sensor can't tell, a sensor that is gone, or the built-in going off drops it, before the displays queue does anything else. it comes once a way has settled again.
+- **held while the screen is recorded**, from the press to the saved file, and while a game or a fullscreen window is focused: the [active window](../primitives/niri.ts) of the focused workspace is `gamescope`, `steam` or `steam_app_*`, or covers its output. niri says the same of a window maximized to the edges. on release the way it is held settles again, then it turns.
+- **to check by turning the device**: the [one table](../verticals/rotate.ts) maps `normal / left-up / bottom-up / right-up` → `normal / 90 / 180 / 270`. it follows from the words (left edge up: turned clockwise, so the picture turns counter-clockwise, as niri counts); how the sensor is mounted decides whether the words are right. sideways upside down: swap `90` and `270`. upright upside down: swap `normal` and `180`.
 
 ### auto-brightness and the slider
 
 `display` stays the only brightness writer. auto adds a source of `setBrightness` calls, tagged so the provider can tell them from the user's.
 
-- curve: lux → percent through a few points in tracked `controlcenter/ambient.json` (hand-editable, watched like `layout.json`), floor at the existing 3%.
-- **the slider rebases, it doesn't pause.** on release, `bias = chosen − curve(lux)` (clamped); auto continues as `curve(lux) + bias`. while the knob is held, auto writes wait. a backlight change the provider didn't make (keys, logind), seen by its `FileView`, rebases the same way.
-- a lux line that moves the target under 2 points writes nothing. a bigger one ramps over ~400 ms, then stops: no timer between lux events.
+- curve: lux → percent through the points in tracked [`controlcenter/ambient.json`](../controlcenter/ambient.json) (hand-editable, watched while auto is on), floor at the existing 3%. the points are a first guess.
+- **the slider rebases, it doesn't pause.** let go, `offset = chosen − curve(lux)`; auto continues as `curve(lux) + offset`, saved. a pick mid-way ends the ramp there. a backlight change the provider didn't make (keys, logind), seen by its `FileView`, rebases the same way, one point included. `curve(lux)` takes a second reading or one that held for 3 s: the sensor's first is often 0.
+- it starts from the level there is, also after a restart and when the built-in comes back: the first light has to last like any other.
+- light that moves the goal under 4 points does nothing. more has to stay on one side for 2 s (brighter) or 3 s (darker), then counts only as far as it always went; the way there is steps of 1 or 2 points, at least 100 ms apart, then no timer. it ends early where the light no longer asks for more, and at once when the sensor goes. each step is read back before the next: another level is somebody's choice, an unchanged one is written again, five times, then auto turns off and says so. nothing is written while the built-in is off.
+- **the switch** is a labelled row in the displays card and the display detail; the tile's header only says "auto". a bare switch beside "display" would read as the display's own.
 - auto off keeps the current level. the slider's `%` and readback behave as today either way.
 
 ### do not disturb and notifications
@@ -179,7 +182,7 @@ all in slice N, so the user activates once.
 
 ## risks
 
-- **the sensors may not behave.** accel reads ~0.9 m/s² at rest and inputplumber may hold the IMU. slice N's first act after activation is `monitor-sensor` for ten seconds; if orientation or lux is absent or wrong, `rotate` and auto-brightness stop there and say why. nothing else depends on them.
+- **the sensors may not behave.** they answer after the activation; the edges' names and the curve still need a person and the device.
 - **gamma on niri 1c42182** is inferred from strings. `night`'s first check is one `wl-gammarelay-rs` run in a scratch nested niri ([DEV.md](./DEV.md#nested-niri-on-lgo-z2e)), not on the live display.
 - **`IdleInhibitor` needs a mapped surface**, and the bar unmaps over fullscreen; niri honours an inhibitor only on a visible surface, so keep awake takes its `org.freedesktop.ScreenSaver` cookie instead.
 - **recording cost.** software x264 at 1920×1200 beside a game will drop frames; I THINK(?) `wf-recorder -c h264_vaapi -d /dev/dri/renderD128` is the fix. measure before making record a default tile.
@@ -203,8 +206,8 @@ every slice: its own worktree and branch off `main`, merge `origin/main` in (no 
 | **F · night** | `verticals/{night.ts,NightProvider.qml,night.test.ts}` | on tints a scratch nested niri and reads back the kelvin; off restores; a refused gamma is `driver`, not a stuck "on" |
 | **G · awake** | `verticals/{awake.ts,AwakeProvider.qml,awake.test.ts}` | `systemd-inhibit --list` shows the lock while on and not after; `setFor` ends on time; off after shell restart |
 | **H · record** (N) | `verticals/{record.ts,RecordProvider.qml,record.test.ts}` | start → pid file → on; stop → playable mp4, off; a recording started by the keybind reads as on; a killed encoder reads as failed; the shell is absent from the video |
-| **D · rotate** (N activated) | `verticals/{rotate.ts,RotateProvider.qml,rotate.test.ts,displays.ts,DisplaysProvider.qml,displays.test.ts}` | `ctlStep` tests: `auto` job runs, is dropped behind a user job / open prompt / built-in off, never opens a prompt, never touches rules, coalesces to the latest; the [displays VM test](../tests/displays-vm/test.py) still passes; a manual pick turns it off; on the device only in a scratch niri |
-| **E · auto-brightness** (N activated) | `verticals/{display.ts,DisplayProvider.qml,ambient.ts,ambient.test.ts}`, `BrightnessModule.qml`, `controlcenter/ambient.json` | curve, bias-on-release, external-write rebase and the 2-point dead band tested in TS; no `als` → no switch and today's slider |
+| **D · rotate** (N activated) | `verticals/{sensors.ts,SensorsProvider.qml,rotate.ts,RotateProvider.qml,displays.ts,DisplaysProvider.qml}` and their tests | `ctlStep` tests: `auto` never opens a prompt, never touches rules, waits for a user job, a prompt and the built-in, keeps the latest; the [displays VM test](../tests/displays-vm/test.py) still passes, and the [sensors VM test](../tests/sensors-vm/test.py) |
+| **E · auto-brightness** (N activated) | `verticals/{display.ts,DisplayProvider.qml,ambient.ts,ambient.test.ts}`, `BrightnessModule.qml`, `controls/DisplaysList.qml`, `controlcenter/ambient.json` | curve, offset on release, external writes, dead band and floor tested in TS and in the sensors VM; no light sensor → no switch and today's slider |
 | **I · tailscale** (operator granted) | `verticals/{tailscale.ts,TailscaleProvider.qml,tailscale.test.ts}` | parses `Running / Stopped / NeedsLogin` from recorded bus lines; without the operator `setConnected` is `denied` with the hint; the stream runs only while held. `down` is tested against recorded output, **not** run on the device over ssh |
 | **J · syncthing** | `verticals/{syncthing.ts,SyncthingProvider.qml,syncthing.test.ts}` | key read from a fixture `config.xml`; pause/resume against a scratch Syncthing on another port with its own `--home` under `/tmp`, never the live one; the key appears in no argv, log or `controls read` |
 

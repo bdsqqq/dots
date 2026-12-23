@@ -356,6 +356,56 @@ function providersFor(scope, commands) {
 
 const verticalCommands = [
   {
+    "id": "auto-brightness-on",
+    "kind": "run",
+    "title": "turn on auto-brightness",
+    "icon": "sun.max.fill",
+    "tags": [
+      "display"
+    ],
+    "keywords": [
+      "ambient light",
+      "backlight"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "display",
+        "setAuto",
+        "true"
+      ]
+    ]
+  },
+  {
+    "id": "auto-brightness-off",
+    "kind": "run",
+    "title": "turn off auto-brightness",
+    "icon": "sun.min.fill",
+    "tags": [
+      "display"
+    ],
+    "keywords": [
+      "ambient light",
+      "backlight"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "display",
+        "setAuto",
+        "false"
+      ]
+    ]
+  },
+  {
     "id": "media-play",
     "kind": "run",
     "title": "play",
@@ -594,6 +644,56 @@ const verticalCommands = [
         "dnd",
         "setEnabled",
         "{id}"
+      ]
+    ]
+  },
+  {
+    "id": "rotate-on",
+    "kind": "run",
+    "title": "turn on auto-rotate",
+    "icon": "lock.open.rotation",
+    "tags": [
+      "display"
+    ],
+    "keywords": [
+      "rotation",
+      "orientation"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "rotate",
+        "setEnabled",
+        "true"
+      ]
+    ]
+  },
+  {
+    "id": "rotate-off",
+    "kind": "run",
+    "title": "turn off auto-rotate",
+    "icon": "lock.rotation",
+    "tags": [
+      "display"
+    ],
+    "keywords": [
+      "rotation lock",
+      "orientation"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "rotate",
+        "setEnabled",
+        "false"
       ]
     ]
   },
