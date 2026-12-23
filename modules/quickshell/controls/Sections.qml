@@ -333,6 +333,7 @@ ColumnLayout {
                         RowLayout {
                             spacing: Design.Theme.t.space2
                             Primitives.T {
+                                visible: text !== ""
                                 ink: root.ink
                                 text: rowLoader.modelData.label
                                 size: "headline"
@@ -344,7 +345,8 @@ ColumnLayout {
                                 size: "footnote"
                                 tone: "muted"
                                 elide: Text.ElideRight
-                                horizontalAlignment: Text.AlignRight
+                                // without a label it's a sentence, not a value.
+                                horizontalAlignment: rowLoader.modelData.label === "" ? Text.AlignLeft : Text.AlignRight
                                 Layout.fillWidth: true
                             }
                         }
