@@ -14,6 +14,23 @@ lib.optionalAttrs (system == "x86_64-linux") {
     script = "STRICT = True\n" + builtins.readFile ../night-vm/test.py;
     extraPackages = [ pkgs.libdrm.bin pkgs.wl-gammarelay-rs pkgs.dbus ];
   };
+  # the wake gate on the same machine: real suspends, ended by qemu's own
+  # keyboard and power button.
+  quickshell-wake-vm = import ./test.nix {
+    inherit pkgs lib self;
+    name = "quickshell-wake-vm";
+    script = builtins.readFile ../wake-vm/test.py;
+    extraPackages = [ pkgs.python3 ];
+    # virtio-fs refuses to suspend, and niri owns the power button as on lgo-z2e.
+    extraConfig = {
+      services.logind.settings.Login.HandlePowerKey = "ignore";
+      environment.etc."touchd.py".source = ../edge-vm/touchd.py;
+      virtualisation = {
+        useNixStoreImage = true;
+        sharedDirectories = lib.mkForce { };
+      };
+    };
+  };
   # keep awake on the same machine: real logind, real niri.
   quickshell-awake-vm = import ./test.nix {
     inherit pkgs lib self;
