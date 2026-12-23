@@ -284,8 +284,8 @@ TestCase {
             wait(400)
             open("controls")
             verify(host("notifications").visible)
-            const r = host("notifications").claims[0]
-            const x = r.x + r.width / 2, y = r.y + r.height / 2
+            const n = host("notifications"), o = place(n), r = n.hitRects[0]
+            const x = o.x + r.x + r.width / 2, y = o.y + r.y + r.height / 2
             compare(at(x, y), "notifications", "fullscreen: " + full + " " + JSON.stringify(r))
             tap(x, y)
             verify(shell.controlCenterOpen)
@@ -477,7 +477,7 @@ TestCase {
             compare(n.visible, shown)
             if (shown) verify(n.hitRects.length > 0 && n.hitRects[0].height > 20)
             const o = place(n)
-            return { bar: d.bar, full: d.full, owner: d.owner, prompt: prompt, notices: shown ? n.hitRects.map(r => ({ x: r.x + o.x, y: r.y + o.y, width: r.width, height: r.height })) : [] }
+            return { bar: d.bar, full: d.full, owner: d.owner, prompt: prompt, notices: shown ? n.hitRects.map(r => ({ x: r.x + o.x, y: Math.max(0, r.y) + o.y, width: r.width, height: r.height + Math.min(0, r.y) })) : [] }
         }
         sweep(state(null), "open")
         registry.displaysPrompt = { output: "eDP-1", label: "scale" }

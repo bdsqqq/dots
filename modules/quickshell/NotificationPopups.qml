@@ -171,8 +171,11 @@ PanelWindow {
         ? Logic.hitRects(notificationList.paintedSpans(), cardX, surface.y + notificationList.y, popupWidth, notificationList.height, 26,
             titled ? { x: cardX, y: surface.y, width: popupWidth, height: titleHeight } : null)
         : []
-    readonly property var claims: visible
-        ? hitRects.map(r => ({ x: r.x + snapshot.outputOrigin.x, y: r.y + originY, width: r.width, height: r.height })) : []
+    // the window ends where the bar begins, and a card's × may reach past that.
+    readonly property var claims: visible ? hitRects.map(r => {
+        const top = Math.max(0, r.y)
+        return { x: r.x + snapshot.outputOrigin.x, y: top + originY, width: r.width, height: Math.max(0, r.y + r.height - top) }
+    }) : []
     component HitRegion: Region {
         required property int slot
         readonly property var r: popup.hitRects[slot] ?? null
