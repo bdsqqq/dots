@@ -356,6 +356,142 @@ function providersFor(scope, commands) {
 
 const verticalCommands = [
   {
+    "id": "media-play",
+    "kind": "run",
+    "title": "play",
+    "icon": "play.fill",
+    "tags": [
+      "sound"
+    ],
+    "keywords": [
+      "music",
+      "media",
+      "resume",
+      "unpause"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "media",
+        "setPlaying",
+        "true"
+      ]
+    ]
+  },
+  {
+    "id": "media-pause",
+    "kind": "run",
+    "title": "pause",
+    "icon": "pause.fill",
+    "tags": [
+      "sound"
+    ],
+    "keywords": [
+      "music",
+      "media",
+      "stop"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "media",
+        "setPlaying",
+        "false"
+      ]
+    ]
+  },
+  {
+    "id": "media-next",
+    "kind": "run",
+    "title": "next track",
+    "icon": "forward.fill",
+    "tags": [
+      "sound"
+    ],
+    "keywords": [
+      "music",
+      "media",
+      "skip",
+      "song"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "media",
+        "next",
+        ""
+      ]
+    ]
+  },
+  {
+    "id": "media-previous",
+    "kind": "run",
+    "title": "previous track",
+    "icon": "backward.fill",
+    "tags": [
+      "sound"
+    ],
+    "keywords": [
+      "music",
+      "media",
+      "back",
+      "song"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "media",
+        "previous",
+        ""
+      ]
+    ]
+  },
+  {
+    "id": "media-player",
+    "kind": "choose",
+    "title": "media player",
+    "icon": "music.note",
+    "tags": [
+      "sound"
+    ],
+    "keywords": [
+      "now playing",
+      "music",
+      "source"
+    ],
+    "source": {
+      "provider": "vertical:media"
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "media",
+        "selectPlayer",
+        "\"{id}\""
+      ]
+    ]
+  },
+  {
     "id": "do-not-disturb",
     "kind": "choose",
     "title": "do not disturb",
