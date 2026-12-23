@@ -278,6 +278,22 @@ TestCase {
         tryVerify(() => panel.slide.position === 1)
     }
 
+    function test_output_switched_under_a_pull_from_the_bar() {
+        openBar()
+        const t = touchEvent(bar.contentItem)
+        down(t, 0, bar, 1200, 10)
+        backdrop(panel).landed = true
+        drag(t, 0, bar, 1200, 10, 200, 8)
+        verify(wanted)
+        bar.controls = null
+        verify(!wanted)
+        drag(t, 0, bar, 1200, 200, 300, 4)
+        up(t, 0, bar, 1200, 300)
+        verify(!wanted && !bar.following)
+        tryVerify(() => !panel.visible)
+        compare(panel.slide.pull, null)
+    }
+
     // ── the open panel's own drag
     function test_drag_up_closes() {
         open()

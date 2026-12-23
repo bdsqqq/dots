@@ -60,6 +60,14 @@ QtObject {
         if (surface) surface.pullEnd(pull, false)
     }
 
+    // the popups moved to another output under the finger; the old surface
+    // closes by itself.
+    onSurfaceChanged: {
+        if (!pulling) return
+        pull = Logic.edgeCancel(pull)
+        finish("cancelled")
+    }
+
     // px from the bezel, ≤ 0 on the screen, and px along it.
     function out(x: real, y: real): real { return top ? bezel - y : x - bezel }
     function side(x: real, y: real): real { return top ? x : y }

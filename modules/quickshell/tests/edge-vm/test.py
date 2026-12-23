@@ -341,7 +341,7 @@ expect("dragged up", touch("0:0.4,0.036@50 0:0.4,0.002@120 0:up@10"), [])
 assert not bar()
 expect("the bar from the top left", touch(f"0:0.15,{TOP}@50 0:0.15,0.06@300 0:up@50"), [("strip", "open"), IGNORED])
 assert bar()
-expect("the top's middle hides it", touch(f"0:0.5,0.02@50 0:0.5,0.3@250 0:up@10"), [("fallback", "toggle")])
+expect("the top's middle hides it", touch("0:0.5,0.02@50 0:0.5,0.3@250 0:up@10"), [("fallback", "toggle")])
 assert not bar()
 expect("idle", ipc("fluid", "active"), "0")
 # over a fullscreen window: on release only, as before.

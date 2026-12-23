@@ -552,6 +552,7 @@ ShellRoot {
             registry: verticals
             detailRequest: root.controlsDetail
             topInset: root.barInset
+            overFullscreen: !root.niriState.clearOn(modelData)
             // the revert prompt owns the keyboard while it's up.
             keyboardYield: root.displaysPromptOwner !== ""
             onCloseRequested: root.request("controls", false)

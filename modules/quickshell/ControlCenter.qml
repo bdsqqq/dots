@@ -61,6 +61,8 @@ PanelWindow {
     property bool isOpen: false
     // px to keep clear at the top: the bar's height while it shows, else 0.
     property real topInset: 0
+    // a fullscreen window may be under it (NiriState clearOn).
+    property bool overFullscreen: false
     // verticals/Registry.qml, shared by every screen. wi-fi reads and writes
     // through it; the other tiles still use their modules until D2b.
     required property var registry
@@ -416,7 +418,9 @@ PanelWindow {
         : keyboardYield ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
     // the rest of the output, for a tap outside. its own window, so the panel's
-    // stays as small as the panel. the edge strips keep their pixels.
+    // stays as small as the panel; a layer down, so the notices beside the
+    // panel, the bar and the edge strips keep their touches. niri draws a
+    // fullscreen window over that layer, so there it comes up.
     PanelWindow {
         id: outside
         screen: controlCenter.screen
@@ -433,19 +437,10 @@ PanelWindow {
         exclusionMode: ExclusionMode.Ignore
         visible: motion.usable
         color: "transparent"
-        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.layer: controlCenter.overFullscreen ? WlrLayer.Overlay : WlrLayer.Top
         WlrLayershell.namespace: "quickshell-outside"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-        mask: Region {
-            item: outsideArea
-            Region {
-                width: Logic.edgeQuarter(controlCenter.screen.width)
-                height: controlCenter.topInset > 0 ? 0 : Logic.edgeWidth
-                intersection: Intersection.Subtract
-            }
-        }
         Item {
-            id: outsideArea
             anchors.fill: parent
             TapHandler { onTapped: controlCenter.tappedOutside() }
         }
