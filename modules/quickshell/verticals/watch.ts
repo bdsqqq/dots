@@ -160,8 +160,9 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
     const was = s.wait;
     s.wait = "";
     if (was === "retry" && wanted()) { listen(); read(); }
-    // it hangs, or only this connection does: a read tells which.
-    else if (was === "silence") { retry(); read(); }
+    // it hangs, only this connection does, or we were busy and its lines still
+    // wait: they come before the answer to this, which ends it otherwise.
+    else if (was === "silence") read();
   } else if (e.kind === "wrote") {
     if (!s.job || s.job.request !== e.request || s.job.step !== "write") return out;
     s.write = "";
@@ -175,7 +176,8 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
     s.down = snap ? "" : e.down || "odd";
     s.at = e.at;
     s.live = wanted() && e.ask >= s.since;
-    if (!snap && s.stream !== 0 && s.live) retry();
+    // `wait` "": silent since before this read.
+    if (s.live && s.stream !== 0 && (!snap || (s.wait === "" && !s.again))) retry();
     if (s.job && e.ask >= s.job.from) {
       if (s.job.step === "look") {
         const plan = snap ? rules.plan(s.job.op, s.job.value, snap) : ({ fail: "driver" } as const);

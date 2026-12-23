@@ -372,6 +372,20 @@ test("S5: a connection that hangs, or talks nonsense, while the daemon is fine i
   }
 });
 
+test("a shell that was too busy to hear its lines doesn't take that for silence", () => {
+  const w = new World();
+  w.step({ kind: "hold", on: true });
+  w.pass(3000);
+  const { stream, reads } = w;
+  // both are due at once, and the timer comes first.
+  w.now += 6000;
+  w.timer = 0;
+  w.step({ kind: "timer" });
+  w.step({ kind: "line", stream, news: false, at: w.now });
+  w.pass(10_000);
+  assert.deepEqual([w.stream, w.shows(), w.reads - reads], [stream, "on", 1]);
+});
+
 test("S1: a failed read after the change settles nothing; the next good one does", () => {
   const cases = [["setConnected", false, "Running"], ["setConnected", true, "Stopped"], ["setExitNode", "", "Running"]] as const;
   const bad = [{ down: "silent", text: "" }, { down: "refused", text: "" }, { down: "gone", text: "" }, { down: "odd", text: "" }, { down: "", text: "{" }] as const;
