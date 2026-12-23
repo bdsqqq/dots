@@ -5,13 +5,17 @@ import Quickshell
 import Quickshell.Io
 
 // niri's workspaces and windows from its event stream, enough to tell which
-// outputs a fullscreen window covers (primitives/niri.ts activeTiles). niri's
-// IPC has no fullscreen flag: the active window of an output's active
-// workspace counts when its tile covers that output's current logical size.
+// outputs a fullscreen window covers (primitives/niri.ts tilesInView). niri's
+// IPC has no fullscreen flag: a window counts when its tile covers the
+// output's current logical size, so one maximized to the edges does too.
 //
-// fullscreenOn(screen) - binds per output; reevaluates on niri events and on
+// fullscreenOn(screen) - the active window covers it. binds per output; reevaluates on niri events and on
 //   the screen's size. keeps its last answer while the event stream is down
 //   (it reconnects with backoff)
+// clearOn(screen) - surely no fullscreen window there, active or not: false too
+//   when not `ready`, or when niri's answer is ambiguous
+// @prop ready - read-only: connected and the replay is in. before, a false
+//   from fullscreenOn only means nothing is known
 
 QtObject {
     id: root
@@ -19,14 +23,18 @@ QtObject {
     property int barHeight: Design.Theme.t.barHeight
 
     property var _model: Logic.emptyNiriModel()
-    // output name -> [w, h]; reassigned (not mutated) so bindings update.
+    // output name -> its tiles in view; reassigned (not mutated) so bindings update.
     property var tiles: ({})
     // the output of niri's focused workspace ("" until the stream says).
     property string focusedOutput: ""
+    property bool ready: false
 
     function fullscreenOn(screen): bool {
         if (!screen) return false
         return Logic.coversOutput(tiles[screen.name], screen.width, screen.height)
+    }
+    function clearOn(screen): bool {
+        return ready && !!screen && Logic.clearOutput(tiles[screen.name], screen.width, screen.height)
     }
 
     property Socket _socket: Socket {
@@ -38,6 +46,7 @@ QtObject {
         // retry with backoff (no timer while connected). the stream replays
         // workspaces and windows on connect, so the model starts over.
         onConnectedChanged: {
+            root.ready = false
             if (!connected) {
                 root.retry()
                 return
@@ -62,8 +71,9 @@ QtObject {
                 if (!Logic.applyNiriEvent(root._model, parsed)) return
                 const focus = Logic.focusedOutput(root._model)
                 if (focus !== root.focusedOutput) root.focusedOutput = focus
-                const next = Logic.activeTiles(root._model)
+                const next = Logic.tilesInView(root._model)
                 if (JSON.stringify(next) !== JSON.stringify(root.tiles)) root.tiles = next
+                root.ready = Logic.niriReplayed(root._model)
             }
         }
     }
