@@ -281,13 +281,32 @@ test("empty metadata: the app's name, then its bus name; stopped and empty reads
   assert.deepEqual(face({ title: "Song" }), ["Song", "Player 1"]);
 });
 
-test("the detail card: the switch, what can be skipped, and every player with the shown one checked", () => {
+test("the detail card: the tile's buttons instead of a switch, the track alone, and every player with the shown one checked", () => {
   const a = see([player(1, { status: "playing", started: 1, canGoPrevious: false }), player(2)]);
   const d = detailOf(emptyBook, "media", a, null, "");
-  assert.deepEqual(d.toggle!.action, { op: "setPlaying", input: { player: id(1), playing: false } });
+  assert.equal(d.toggle, null);
+  assert.deepEqual(d.actions, slotOf(emptyBook, "media", a)!.actions);
+  assert.deepEqual(d.actions.map((x) => [x.label, x.enabled]), [["Previous track", false], ["Pause", true], ["Next track", true]]);
   assert.deepEqual(d.sections.map((s) => s.title), ["Player 1", "Players"]);
-  assert.deepEqual(d.sections[0]!.rows.map((r) => r.label), ["Song 1", "Next track"]);
+  assert.deepEqual(d.sections[0]!.rows.map((r) => [r.kind, r.label, r.detail]), [["status", "Song 1", "Artist 1"]]);
   assert.deepEqual(d.sections[1]!.rows.map((r) => [r.label, r.detail, r.checked]), [["Player 1", "Playing", true], ["Player 2", "Paused", false]]);
+});
+
+test("the detail card: a press made for a player that's gone is refused and said, not sent to the next one", () => {
+  const next = detailOf(emptyBook, "media", see([player(1)]), null, "").actions[2]!.action;
+  const other = see([player(2)]);
+  const r = invokeIn(emptyBook, "media", next.op, next.input, other, 0);
+  assert.deepEqual([r.start, r.dispatch], [{ error: "stale" }, undefined]);
+  const d = detailOf(r.book, "media", other, { op: next.op, input: next.input, reason: "stale" }, "");
+  assert.equal(d.note, "player closed");
+});
+
+test("the detail card: no buttons with nothing playing, or when none would do anything", () => {
+  const none = detailOf(emptyBook, "media", see([]), null, "");
+  assert.deepEqual([none.status, none.reason, none.toggle, none.actions], ["unavailable", "Not playing", null, []]);
+  const inert = { title: "", artist: "", status: "stopped", canPlay: false, canPause: false, canGoNext: false, canGoPrevious: false } as const;
+  const d = detailOf(emptyBook, "media", see([player(1, inert)]), null, "");
+  assert.deepEqual([d.toggle, d.actions, d.sections[0]!.rows[0]!.label], [null, [], "Not playing"]);
 });
 
 test("controls read: title, artist and opaque ids, no bus names", () => {

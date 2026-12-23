@@ -43,7 +43,7 @@
 
 /** `title` replaces the vertical's own where a tile has room for one (a track). */
 
-/** a glyph button a card draws trailing: media's transport. */
+/** a glyph button a tile or a detail card's header draws trailing: media's transport. */
 
 // the registry erases A: ops are looked up by name at runtime; the literal registry keeps the types.
 
@@ -3001,11 +3001,8 @@ const media = {
   ],
   sections(s, _view) {
     const p = s.current;
-    const track = [{ key: "track", kind: "status", label: p.title || mediaWord(p), detail: p.artist }];
-    if (p.canGoPrevious) track.push({ key: "previous", kind: "button", label: "Previous track", action: mediaCall("previous", { player: p.id }) });
-    if (p.canGoNext) track.push({ key: "next", kind: "button", label: "Next track", action: mediaCall("next", { player: p.id }) });
     return [
-      { title: p.label, rows: track },
+      { title: p.label, rows: [{ key: "track", kind: "status", label: p.title || mediaWord(p), detail: p.artist }] },
       { title: "Players", rows: s.players.map((x) => ({ key: x.id, kind: "choice", label: x.choice, detail: mediaWord(x), checked: x.id === p.id, action: mediaCall("selectPlayer", x.id) })) },
     ];
   },
@@ -3999,7 +3996,7 @@ function rowSymbol(id, key, s) {
 function detailOf(book, id, avail, note, seen, scope = "") {
   const v = verticalOf(id);
   const scoped = id === "displays" && scope !== "" && avail && avail.status === "ready" ? (avail.state).outputs.find((o) => o.name === scope) : undefined;
-  const base = { id, title: scoped ? outputLabel(scoped) : v ? v.title : id, status: "loading", reason: "", note: "", toggle: null, sections: [], empty: "" };
+  const base = { id, title: scoped ? outputLabel(scoped) : v ? v.title : id, status: "loading", reason: "", note: "", toggle: null, actions: [], sections: [], empty: "" };
   if (!v || !avail) return Object.assign(base, { status: "unavailable", reason: "unknown" });
   if (avail.status === "loading") return base;
   if (avail.status === "unavailable") return Object.assign(base, { status: "unavailable", reason: avail.reason });
@@ -4061,9 +4058,11 @@ function detailOf(book, id, avail, note, seen, scope = "") {
   }
   // the toggle lives in the header: drop the section that only repeats it.
   // one that asks first stays a row, which can ask (vertical.ts `confirm`).
+  // a vertical with glyph buttons gets those instead, as in its tile.
+  const actions = actionsOf(v, s, pending);
   let toggle = null;
   const t = v.toggle ? v.toggle(s) : null;
-  if (t && !t.confirm) {
+  if (t && !t.confirm && actions.length === 0) {
     const c = t.change(!t.on);
     const action = { op: String(c.op), input: c.input };
     toggle = { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === action.op), action };
@@ -4079,7 +4078,7 @@ function detailOf(book, id, avail, note, seen, scope = "") {
   const listed = sections.some((x) => x.rows.length > 0);
   // a radio switched off lists nothing on purpose; that isn't "empty".
   const radioOff = toggle !== null && !toggle.on && toggle.action.op === "setEnabled";
-  return Object.assign(base, { status: "ready", toggle, sections: sections.filter((x) => x.rows.length > 0), empty: listed || radioOff ? "" : "empty" });
+  return Object.assign(base, { status: "ready", toggle, actions: actions.some((a) => a.enabled) ? actions : [], sections: sections.filter((x) => x.rows.length > 0), empty: listed || radioOff ? "" : "empty" });
 }
 
 /** a range row's change, as a call: the view converts its 0..1 slider here. */
@@ -4108,6 +4107,14 @@ function faceOf(id, avail) {
 
 const plainCall = (c) => ({ op: String(c.op), input: c.input });
 
+/** a vertical's glyph buttons, for its tile and its detail card alike. */
+function actionsOf(v, s, pending) {
+  return (v.actions ? v.actions(s) : []).slice(0, 3).map((a) => {
+    const action = plainCall(a.action);
+    return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: pending !== undefined && sameCall(action, pending.op, pending.input), action };
+  });
+}
+
 function slotModel(v, avail, pending) {
   const model = { title: v.title, summary: "…", symbol: v.symbol ?? "", value: -1, ready: false, toggle: null, range: null, actions: [] };
   if (!avail || avail.status === "loading") return model;
@@ -4125,10 +4132,7 @@ function slotModel(v, avail, pending) {
     ready: true,
     toggle: t && change ? { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === change.op), asks: t.confirm !== undefined, action: change } : null,
     range: r ? { percent: r.percent, min: r.min, max: r.max, target: rangeTarget(r) } : null,
-    actions: (v.actions ? v.actions(s) : []).slice(0, 3).map((a) => {
-      const action = plainCall(a.action);
-      return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: pending !== undefined && sameCall(action, pending.op, pending.input), action };
-    }),
+    actions: actionsOf(v, s, pending),
   };
 }
 

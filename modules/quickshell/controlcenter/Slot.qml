@@ -162,40 +162,11 @@ Primitives.Frame {
     // one 44px action; its Loader sets `index`.
     Component {
         id: action
-        Item {
-            id: button
-            readonly property var act: root.view.actions[parent ? parent.index : 0] ?? null
-            readonly property bool usable: act !== null && act.enabled && !act.busy
-            implicitWidth: 44
-            implicitHeight: 44
-            opacity: usable ? 1 : 0.4
-            Accessible.role: Accessible.Button
-            Accessible.name: act !== null ? act.label : ""
-            Accessible.onPressAction: run()
-            function run(): void { if (usable) root.called(act.action) }
-            Rectangle {
-                anchors.centerIn: parent
-                width: 40; height: 40; radius: 20
-                color: area.pressed && button.usable ? root.ink.pressed : area.containsMouse ? root.ink.hover : "transparent"
-            }
-            Symbols.Symbol {
-                anchors.centerIn: parent
-                width: 24; height: 24
-                name: button.act !== null ? button.act.symbol : ""
-                pointSize: 17
-                color: root.ink.fg
-            }
-            // takes the tap even when it can't run it: what's under it (a
-            // pill's toggle) isn't what was tapped.
-            Controls.HoldArea {
-                id: area
-                anchors.fill: parent
-                hoverEnabled: button.usable
-                cursorShape: button.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
-                target: JSON.stringify([button.usable, button.act])
-                onClicked: if (aimed) button.run()
-                onHeld: root.held()
-            }
+        Controls.GlyphButton {
+            act: root.view.actions[parent ? parent.index : 0] ?? null
+            ink: root.ink
+            onCalled: function(call) { root.called(call) }
+            onHeld: root.held()
         }
     }
 
