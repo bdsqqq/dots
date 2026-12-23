@@ -76,8 +76,8 @@ export type Confirm = { title: string; detail: string; action: string };
  * row, its title and the checked choice's label; tapping opens the list.
  */
 export type Section<A> = { title: string; rows: readonly Row<A>[]; fold?: boolean };
-/** `title` replaces the vertical's own where a tile has room for one (a track). */
-export type Face = { symbol: SymbolName | { mark: string }; value?: number; summary: string; title?: string };
+/** `title` replaces the vertical's own where a tile has room for one (a track). `short`: the summary in a pill, where it would be cut off (some 16 letters). */
+export type Face = { symbol: SymbolName | { mark: string }; value?: number; summary: string; title?: string; short?: string };
 /** a glyph button a tile or a detail card's header draws trailing: media's transport. */
 export type GlyphAction<A> = { key: string; label: string; symbol: SymbolName; disabled?: boolean; action: Call<A> };
 

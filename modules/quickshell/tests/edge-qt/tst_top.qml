@@ -447,6 +447,28 @@ TestCase {
         verify(wanted)
         compare(panel.expanded, "connectivity")
     }
+    function test_a_hosted_control_opens_its_hosts_card() {
+        open()
+        const layer = panel.expansionLayer
+        panel.openDetail("night")
+        compare(panel.expanded, "display")
+        tryVerify(() => layer.progress === 1)
+        compare(panel.shownView, "displays")
+        const parts = []
+        const look = item => { if (item.hosted === true) parts.push(item.vertical); for (const c of item.children) look(c) }
+        look(layer)
+        compare(parts, ["night"])
+        // its own tile, where it has one, and a card without it.
+        panel.goBack()
+        tryVerify(() => !layer.active)
+        panel.openDetail("mic")
+        compare(panel.expanded, "slot:mic")
+        tryVerify(() => layer.progress === 1)
+        compare(panel.shownView, "mic")
+        parts.length = 0
+        look(layer)
+        compare(parts, [])
+    }
     function test_the_card_rides_along() {
         open()
         panel.openDetail("wifi")

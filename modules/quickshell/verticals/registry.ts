@@ -332,6 +332,8 @@ export type SlotModel = {
   title: string;
   /** the state in words; the reason while unavailable, "…" while loading. */
   summary: string;
+  /** the same for a pill. */
+  short: string;
   symbol: string;
   value: number;
   ready: boolean;
@@ -352,9 +354,9 @@ function actionsOf(v: AnyVertical, s: unknown, pending: Request | undefined): Sl
 }
 
 export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefined, pending: Request | undefined): SlotModel {
-  const model: SlotModel = { title: v.title, summary: "…", symbol: v.symbol ?? "", value: -1, ready: false, toggle: null, range: null, actions: [] };
+  const model: SlotModel = { title: v.title, summary: "…", short: "…", symbol: v.symbol ?? "", value: -1, ready: false, toggle: null, range: null, actions: [] };
   if (!avail || avail.status === "loading") return model;
-  if (avail.status === "unavailable") return Object.assign(model, { summary: avail.reason });
+  if (avail.status === "unavailable") return Object.assign(model, { summary: avail.reason, short: avail.reason });
   const s = avail.state;
   const f = v.face(s);
   const t = v.toggle ? v.toggle(s) : null;
@@ -363,6 +365,7 @@ export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefin
   return {
     title: f.title ?? v.title,
     summary: f.summary,
+    short: f.short ?? f.summary,
     symbol: typeof f.symbol === "string" ? f.symbol : model.symbol,
     value: f.value ?? -1,
     ready: true,

@@ -41,7 +41,7 @@
  * row, its title and the checked choice's label; tapping opens the list.
  */
 
-/** `title` replaces the vertical's own where a tile has room for one (a track). */
+/** `title` replaces the vertical's own where a tile has room for one (a track). `short`: the summary in a pill, where it would be cut off (some 16 letters). */
 
 /** a glyph button a tile or a detail card's header draws trailing: media's transport. */
 
@@ -5027,7 +5027,7 @@ const tailscale = {
     live: s.live, checked: s.at > 0 ? new Date(s.at).toISOString() : null, phase: s.phase, connected: s.live && tsUsable(s) ? s.phase === "on" : null,
     tailnet: s.tailnet, exitNodeAuto: s.auto, exitNode: s.exit, exitNodes: s.nodes.map((n) => ({ id: n.id, name: n.name, online: n.online })),
   }),
-  face: (s) => ({ symbol: s.live && (s.phase === "off" || s.phase === "gone") ? "network.slash" : "network", summary: tsSummary(s) }),
+  face: (s) => ({ symbol: s.live && (s.phase === "off" || s.phase === "gone") ? "network.slash" : "network", summary: tsSummary(s), short: s.live && s.phase === "taken" ? "Other account" : s.live && s.phase === "odd" ? "Can't read it" : tsSummary(s) }),
   toggle: (s) => {
     if (!s.live || !tsUsable(s)) return null;
     if (s.phase === "off") return { on: false, change: tsPower };
@@ -5331,6 +5331,7 @@ const stWords = {
   synced: "Up to date", stopped: "A folder stopped", scanning: "Looking for changes", starting: "Starting", waiting: "Waiting for devices", paused: "Paused",
   alone: "No devices online", empty: "No folders", gone: "Not running", silent: "Not answering", refused: "No access", odd: "Can't read its state", unknown: "…",
 };
+const stShort = { [stWords.scanning]: "Scanning", [stWords.waiting]: "Waiting", [stWords.odd]: "Can't read it" };
 const stSome = (s) => `${s.held} of ${s.devices} paused`;
 function stSummary(s) {
   if (!s.live) return "…";
@@ -5402,6 +5403,7 @@ const syncthing = {
       : s.live && (s.phase === "stopped" || s.phase === "failed" || (!stUp(s) && s.phase !== "unknown")) ? "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90"
       : "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
     summary: stSummary(s),
+    short: stShort[stSummary(s)] ?? stSummary(s),
   }),
   toggle: (s) => (s.live && stUp(s) && s.devices > 0 ? Object.assign({ change: (next) => stPause(!next) }, stSwitch(s)) : null),
   explain(op, reason, s) {
@@ -5709,9 +5711,9 @@ function actionsOf(v, s, pending) {
 }
 
 function slotModel(v, avail, pending) {
-  const model = { title: v.title, summary: "…", symbol: v.symbol ?? "", value: -1, ready: false, toggle: null, range: null, actions: [] };
+  const model = { title: v.title, summary: "…", short: "…", symbol: v.symbol ?? "", value: -1, ready: false, toggle: null, range: null, actions: [] };
   if (!avail || avail.status === "loading") return model;
-  if (avail.status === "unavailable") return Object.assign(model, { summary: avail.reason });
+  if (avail.status === "unavailable") return Object.assign(model, { summary: avail.reason, short: avail.reason });
   const s = avail.state;
   const f = v.face(s);
   const t = v.toggle ? v.toggle(s) : null;
@@ -5720,6 +5722,7 @@ function slotModel(v, avail, pending) {
   return {
     title: f.title ?? v.title,
     summary: f.summary,
+    short: f.short ?? f.summary,
     symbol: typeof f.symbol === "string" ? f.symbol : model.symbol,
     value: f.value ?? -1,
     ready: true,

@@ -60,35 +60,27 @@ each row is one vertical: one definition, one provider, the same checked op from
 - 14 shapes is past [five per draw](../controlcenter/grid.ts:152): `batchShapes` splits by band, as E1a tested.
 - expansion is unchanged: the slot keeps its rect, the card lifts to the level-3 layer ([`expandRect`](../controlcenter/grid.ts:298)).
 
-the default, four columns (existing five stay where the hand expects them; new rows append; the whole thing is one file to reorder):
+the default, four columns, no holes ([`layout.json`](../controlcenter/layout.json), one file to reorder). tailscale and syncthing say their state without opening anything; the output, the microphone and night shift live in the sound and display cards ([`with`](./CONTROLS.md#place-it)):
 
 ```
-links 2x2 (wifi bluetooth | more: network tailscale syncthing)   output 2x1
-                                                                 power  2x1
-screen 4x1   brightness slider, header says "auto" while it is
-volume 4x1   slider, header switch = mute
+links 2x2 (wifi bluetooth | more: network)   tailscale 2x1
+                                             syncthing 2x1
+screen 4x1   brightness slider; its card: displays, auto-brightness, night shift
+volume 4x1   slider, header switch = mute, the output in words, a mark while the mic is muted;
+             its card: outputs, the default microphone and its inputs
 media  4x1   title / artist, previous · play · next
-rotate 1x1   mic 1x1   awake 1x1   night 1x1
-focus  2x1 (dnd)       record 2x1
-```
-
-```json
-{ "key": "playing", "size": "4x1", "id": "media" },
-{ "key": "rotate", "size": "1x1", "id": "rotate" },
-{ "key": "mic", "size": "1x1", "id": "mic" },
-{ "key": "awake", "size": "1x1", "id": "awake" },
-{ "key": "night", "size": "1x1", "id": "night" },
-{ "key": "focus", "size": "2x1", "id": "dnd" },
-{ "key": "record", "size": "2x1", "id": "record" }
+battery 2x1                                  rotate 1x1   awake 1x1
+focus  2x1 (dnd)                             record 2x1
 ```
 
 | control | in the grid | tap | detail card (hold or chevron) |
 | --- | --- | --- | --- |
 | media | 4×1 card, no range | play/pause on the glyph; title unfolds the player list | players, transport, seek |
-| rotate, mic, awake, night | discs | toggle | rotate: status ("Paused: game open"). mic: inputs. awake: 15 min / 1 h / until off. night: warmth range |
+| rotate, awake | discs | toggle | rotate: status ("Paused: game open"). awake: 15 min / 1 h / until off |
+| mic, night | no tile: in the `volume` and `screen` tiles' cards | the switch there | mic: inputs. night: warmth range |
 | dnd, record | pills | toggle | dnd: nothing more in v1. record: last file, "Record sound" |
 | auto-brightness | no tile: a row in the card the `screen` tile opens | toggle | the same row in the display detail |
-| tailscale, syncthing | members behind the group's "more" | expanded cell: switch | tailscale: on/off (off asks), tailnet, exit node. syncthing: per-folder state, pause all (asks), look for changes now |
+| tailscale, syncthing | pills | off or paused: on again. on: the card, as off asks | tailscale: on/off (off asks), tailnet, exit node. syncthing: per-folder state, pause all (asks), look for changes now |
 
 7 rows: 7 × 88 + 6 × 12 + 32 = 720 of the 768 logical px under the bar; displays add no row (they open from the [brightness tile](./CONTROLS.md#displays)), and the panel already scrolls.
 

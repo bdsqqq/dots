@@ -301,6 +301,7 @@ const stWords: { readonly [K in Exclude<StPhase, "syncing" | "failed">]: string 
   synced: "Up to date", stopped: "A folder stopped", scanning: "Looking for changes", starting: "Starting", waiting: "Waiting for devices", paused: "Paused",
   alone: "No devices online", empty: "No folders", gone: "Not running", silent: "Not answering", refused: "No access", odd: "Can't read its state", unknown: "…",
 };
+const stShort: { readonly [summary: string]: string } = { [stWords.scanning]: "Scanning", [stWords.waiting]: "Waiting", [stWords.odd]: "Can't read it" };
 const stSome = (s: Syncthing): string => `${s.held} of ${s.devices} paused`;
 function stSummary(s: Syncthing): string {
   if (!s.live) return "…";
@@ -372,6 +373,7 @@ export const syncthing = {
       : s.live && (s.phase === "stopped" || s.phase === "failed" || (!stUp(s) && s.phase !== "unknown")) ? "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90"
       : "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
     summary: stSummary(s),
+    short: stShort[stSummary(s)] ?? stSummary(s),
   }),
   toggle: (s: Syncthing) => (s.live && stUp(s) && s.devices > 0 ? Object.assign({ change: (next: boolean) => stPause(!next) }, stSwitch(s)) : null),
   explain(op: string, reason: string, s: Syncthing | undefined): string | undefined {

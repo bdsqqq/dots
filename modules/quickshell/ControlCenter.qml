@@ -3,8 +3,8 @@
 // snapshot of the output taken as the window maps (primitives/GlassBackdrop.qml).
 // four 88px columns, 12px gaps, 16px padding (420). controlcenter/layout.json
 // says what sits where (controlcenter/grid.ts layoutPanel packs it): a 2×2
-// connectivity tile (wi-fi and bluetooth radios, status), two 2×1 pills
-// (output, battery) and 4×1 display and sound slider cards have their own qml
+// connectivity tile (wi-fi and bluetooth radios, status), 2×1 pills
+// (battery; output, not placed by default) and 4×1 display and sound slider cards have their own qml
 // here; any other slot draws through controlcenter/Slot.qml, and one whose
 // vertical isn't built isn't drawn. narrow screens get two columns. see
 // docs/MATERIAL.md, "control center · 1280×800 landscape".
