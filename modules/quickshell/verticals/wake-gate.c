@@ -221,12 +221,13 @@ static void touch_event(struct device *d, const struct input_event *e) {
     d->fingers = 0;
     if (!d->grabbed)
       return;
+    /* the press first: the touch that brings up a gate isn't one of its taps. */
+    if (tap)
+      printf("press touch\n");
     if (mode == DARK) {
       printf("touched\n");
       arm(deadline, ANSWER_USEC);
     }
-    if (tap)
-      printf("press touch\n");
   }
 }
 

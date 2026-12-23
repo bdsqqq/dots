@@ -50,7 +50,7 @@ def slept() -> int:
 
 def volume() -> int:
     """volume presses niri has heard (its bind writes a line each)."""
-    return int(sh("touch /tmp/volume; wc -l < /tmp/volume"))
+    return int(sh("if [ -e /tmp/volume ]; then wc -l < /tmp/volume; else echo 0; fi"))
 
 
 def power() -> None:
@@ -120,9 +120,12 @@ def scenario(title: str):
         rescue.cancel()
         machine.log(f"=== {status} {title} {note}")
         results.append((status, title, str(note)))
-        # an awake niri would suspend on it.
-        if machine.execute("as-user qs ipc call wake read | grep -q '\"mode\":\"awake\"'")[0] != 0:
+        # unless screens are off or on for good: niri would suspend on it.
+        mode = machine.execute("as-user qs ipc call wake read")[1]
+        if '"gated"' in mode or '"sleeping"' in mode:
             power()
+        elif "dark" in mode:
+            machine.send_key("shift")
         time.sleep(4)
         machine.execute("as-user niri msg action power-on-monitors")
         machine.execute(f"{USER} start quickshell.service")
@@ -220,6 +223,7 @@ def _():
     wake_by_key(n + 1)
     machine.execute("systemd-inhibit --what=sleep --mode=block sleep 15 >/dev/null 2>&1 &")
     until(lambda: gate()["mode"] == "awake", 9, "the desktop")
+    sh("pkill -x systemd-inhibit")
     assert slept() == n + 1 and not black()
 
 
