@@ -92,7 +92,7 @@ def hold(key: str, ms: int) -> None:
     machine.send_monitor_command(f"sendkey {key} {ms}")
 
 
-def log(since: str) -> str:
+def journal(since: str) -> str:
     return sh(f"journalctl -q --no-pager --since '{since}' | grep quickshell-wake: || true")
 
 
@@ -200,7 +200,7 @@ def scenario(title: str):
             note, status = f"{type(e).__name__}: {e}", "FAIL"
         rescue.cancel()
         open_eyes()
-        machine.log(f"=== {status} {title} {note}\n{log(started)}")
+        machine.log(f"=== {status} {title} {note}\n{journal(started)}")
         results.append((status, title, str(note)))
         reset()
 
