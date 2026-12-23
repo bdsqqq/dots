@@ -43,8 +43,8 @@ function listening(server: Server, up: boolean, at: string | number): void {
 
 const states = ["NoState", "InUseOtherUser", "NeedsLogin", "NeedsMachineAuth", "Stopped", "Starting", "Running"];
 const ts = {
-  // `mute`: the event stream alone says nothing more.
-  up: true, hangs: false, mute: false, operator: true, backend: "Running", exit: "", auto: "", slow: 0,
+  // `mute`: the event stream alone says nothing more. `lose`: a change happens, its answer never comes.
+  up: true, hangs: false, mute: false, lose: false, operator: true, backend: "Running", exit: "", auto: "", slow: 0,
   tailnet: "made-up.example",
   peers: [
     { id: "nFakeLamp", name: "lamp", online: true },
@@ -72,7 +72,8 @@ const tailscaled = createServer(async (q, r) => {
   } else if (path === "prefs" && q.method === "PATCH") {
     if (!ts.operator) return void r.writeHead(403).end("prefs write access denied\n");
     const p = JSON.parse(sent);
-    json(r, {});
+    if (ts.lose) q.socket.destroy();
+    else json(r, {});
     setTimeout(() => {
       if (p.WantRunningSet) { ts.backend = p.WantRunning ? "Running" : "Stopped"; tell({ State: states.indexOf(ts.backend) }); }
       // ipnlocal's adjustEditPrefsLocked.
@@ -85,7 +86,8 @@ const tailscaled = createServer(async (q, r) => {
 // ---- syncthing.
 
 const st = {
-  up: true, hangs: false, port: 18384, key: "made-up-key-1", scanMs: 1500, slow: 0,
+  // `lose`: as above. `readMs`: how long folders and devices take to answer.
+  up: true, hangs: false, lose: false, readMs: 0, port: 18384, key: "made-up-key-1", scanMs: 1500, slow: 0,
   folders: [
     { id: "fake-notes", label: "notes", paused: false, state: "idle", need: 0, items: 0, size: 5000, errors: 0, error: "" },
     { id: "fake-markup", label: "<b>bold</b> <img src=x>", paused: false, state: "idle", need: 0, items: 0, size: 1000, errors: 0, error: "" },
@@ -125,13 +127,14 @@ const syncd = createServer((q, r) => {
     const wake = (): void => { clearTimeout(over); send(); };
     polls.push(wake);
   } else if (path === "system/status") json(r, { startTime: started });
-  else if (path === "config/folders") json(r, st.folders.map((f) => ({ id: f.id, label: f.label, paused: f.paused })));
-  else if (path === "system/connections") json(r, { total: {}, connections: st.devices });
+  else if (path === "config/folders") setTimeout(() => json(r, st.folders.map((f) => ({ id: f.id, label: f.label, paused: f.paused }))), st.readMs);
+  else if (path === "system/connections") setTimeout(() => json(r, { total: {}, connections: st.devices }), st.readMs);
   else if (path === "db/status" && folder) json(r, { state: folder.state, errors: folder.errors, needBytes: folder.need, needTotalItems: folder.items, globalBytes: folder.size, error: folder.error });
   else if (q.method === "POST" && (path === "system/pause" || path === "system/resume")) {
     setTimeout(() => {
       for (const d of Object.values(st.devices)) d.paused = path === "system/pause";
-      r.end();
+      if (st.lose) q.socket.destroy();
+      else r.end();
       happen("ConfigSaved");
     }, st.slow);
   } else if (q.method === "POST" && path === "db/scan" && folder) {

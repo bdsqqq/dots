@@ -287,7 +287,7 @@ def decoy(port: int) -> str:
     # whatever is sent there, which may be a key: only its size leaves the guest.
     heard = f"/run/decoy-{port}"
     sh(f"systemd-run --unit=decoy-{port} --property=UMask=0077 $(command -v socat) -u TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork OPEN:{heard},creat,append")
-    until(lambda: machine.execute(f"ss -Hltn 'sport = :{port}' | grep -q .")[0] == 0, 5, "the decoy")
+    until(lambda: machine.execute(f"ss -Hltn 'sport = :{port}' | grep .")[0] == 0, 5, "the decoy")
     return heard
 
 
@@ -301,7 +301,7 @@ def _():
     close()
     sh("systemctl stop st-a")
     # the new key goes by files and builtins only.
-    sh(f"umask 077; {{ printf 's#<apikey>.*</apikey>#<apikey>'; tr -dc A-Za-z0-9 < /dev/urandom | head -c 32 | tee -a {SECRETS}; printf '</apikey>#\n'; }} > /run/st.sed; echo >> {SECRETS}; sed -i -f /run/st.sed -e 's#<address>127.0.0.1:8384</address>#<address>127.0.0.1:8386</address>#' {config}")
+    sh(f"umask 077; {{ printf 's#<apikey>.*</apikey>#<apikey>'; head -c 48 /dev/urandom | base64 -w0 | tr -d +/= | tee -a {SECRETS}; printf '</apikey>#\n'; }} > /run/st.sed; echo >> {SECRETS}; sed -i -f /run/st.sed -e 's#<address>127.0.0.1:8384</address>#<address>127.0.0.1:8386</address>#' {config}")
     assert sh(f"grep -c 127.0.0.1:8386 {config}").strip() == "1"
     PORTS[A] = 8386
     old = decoy(8384)
