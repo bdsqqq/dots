@@ -92,7 +92,11 @@ def in_time(what: str, play, lift: tuple[str, str], tries: int = 5):
         machine.log(f"=== {what}: reports came {[round(s * 1000) for s in late]}ms after the lift")
         if all(s < 0.29 for s in late):
             return got
+        # whichever the late report opened: the next try starts with none.
         close()
+        ipc("launcher", "close")
+        ipc("control-center", "close")
+        time.sleep(1.5)
     raise AssertionError(f"{what}: no report came in time")
 
 
