@@ -35,6 +35,24 @@ lib.optionalAttrs (system == "x86_64-linux") {
       };
     };
   };
+  # screen recording on the same machine, with its own PipeWire, user manager
+  # and microphone: whatever is recorded, the microphone's tone is never in it.
+  quickshell-record-vm = import ./test.nix {
+    inherit pkgs lib self;
+    name = "quickshell-record-vm";
+    rules = ../night-vm/displays.json;
+    script = "STRICT = True\nHELPERS = \"${../record-vm}\"\n" + builtins.readFile ../record-vm/test.py;
+    extraPackages =
+      let z2e = self.nixosConfigurations.lgo-z2e;
+      in [
+        # what the keybind runs.
+        (z2e.pkgs.callPackage ../../../niri/cleanshot-niri.nix { niri = z2e.config.programs.niri.package; })
+        pkgs.pipewire
+        pkgs.wireplumber
+        (pkgs.python3.withPackages (p: [ p.evdev ]))
+      ];
+    extraConfig = ../record-vm/machine.nix;
+  };
   # keep awake on the same machine: real logind, real niri.
   quickshell-awake-vm = import ./test.nix {
     inherit pkgs lib self;
