@@ -5,6 +5,7 @@ import QtQuick
 import QtTest
 import Quickshell
 import Quickshell.Services.Pipewire
+import Touch
 import "design" as Design
 
 TestCase {
@@ -24,9 +25,11 @@ TestCase {
         id: sinkType
         QtObject {
             property int id: 7
+            property bool ready: true
             property QtObject audio: QtObject { property real volume: 0.4; property bool muted: false }
         }
     }
+    Touch { id: fingers }
     readonly property var audio: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.audio : null
 
     function init() {
@@ -40,6 +43,9 @@ TestCase {
         wait(50)
     }
     function cleanup() {
+        // whatever a failed case left down.
+        fingers.cancel(host)
+        Quickshell.screens = [Quickshell.screen]
         shell.destroy()
         Pipewire.defaultAudioSink = null
         Quickshell.screen.width = 1280
@@ -323,6 +329,326 @@ TestCase {
         button(0.55)
         tryVerify(() => host.closing, 3000)
         while (host.visible) { compare(osd().away, 0); wait(4) }
+        rest()
+    }
+
+    // ---- who is on it, and for how long.
+
+    function put(id, f, dy) { const p = on(f); touch.press(id, host.contentItem, p.x, p.y + (dy || 0)).commit(); wait(20) }
+    function move(id, f, dy) { const p = on(f); touch.move(id, host.contentItem, p.x, p.y + (dy || 0)).commit(); wait(20) }
+    function off(id) { touch.release(id, host.contentItem, 10, 10).commit(); wait(20) }
+    // the time it stays, cut short: whether it is running at all is the shell's.
+    function hurry() { const t = host.data.find(d => "triggeredOnStart" in d && d.interval > 60); if (t) t.interval = 60 }
+    function goes(why) { tryVerify(() => { hurry(); return !host.visible }, 1500, why) }
+    function stays(why) { for (let i = 0; i < 5; i++) { hurry(); wait(40) } verify(host.visible && !host.closing, why) }
+
+    function test_a_cancelled_touch_lets_go() {
+        turn("normal", 1280, 800)
+        button(0.5)
+        touch = touchEvent(host.contentItem)
+        put(0, 0.5)
+        for (const f of [0.55, 0.6, 0.65]) move(0, f)
+        fingers.cancel(host)
+        wait(50)
+        compare(osd().held, false)
+        compare(audio.volume, 0.5)
+        goes("after the cancel")
+    }
+
+    function test_a_moving_touch_lets_go() {
+        turn("normal", 1280, 800)
+        button(0.5)
+        touch = touchEvent(host.contentItem)
+        put(0, 0.5)
+        for (const f of [0.55, 0.6, 0.65]) move(0, f)
+        lift(0.65)
+        wait(50)
+        compare(osd().held, false)
+        goes("after the release")
+    }
+
+    function test_two_fingers_data() { return [{ tag: "first off first", order: [0, 1] }, { tag: "second off first", order: [1, 0] }] }
+    function test_two_fingers(row) {
+        turn("normal", 1280, 800)
+        button(0.5)
+        touch = touchEvent(host.contentItem)
+        put(0, 0.4)
+        put(1, 0.7)
+        stays("under both")
+        off(row.order[0])
+        stays("under the one left")
+        off(row.order[1])
+        compare(osd().held, false)
+        goes("after both")
+    }
+
+    function test_a_second_finger_then_a_cancel() {
+        turn("normal", 1280, 800)
+        button(0.5)
+        touch = touchEvent(host.contentItem)
+        put(0, 0.4)
+        put(1, 0.7)
+        off(0)
+        fingers.cancel(host)
+        wait(50)
+        compare(osd().held, false)
+        goes("after the cancel")
+    }
+
+    function test_a_mouse_press_opens_it() {
+        turn("normal", 1280, 800)
+        mouseMove(host.contentItem, 300, 400)
+        button(0.5)
+        const p = on(0.5)
+        mouseMove(host.contentItem, p.x, p.y)
+        mouseMove(host.contentItem, p.x + 3, p.y)
+        verify(osd().held)
+        compare(osd().opened, false)
+        mousePress(host.contentItem, p.x + 3, p.y)
+        compare(osd().opened, true)
+        const q = on(0.8)
+        mouseMove(host.contentItem, q.x, q.y)
+        mouseRelease(host.contentItem, q.x, q.y)
+        fuzzyCompare(audio.volume, 0.8, 0.06)
+        mouseMove(host.contentItem, 300, 400)
+        goes("after it left")
+    }
+
+    // ---- what a press may set.
+
+    function test_a_drag_is_over_once_it_cant_be_set_data() {
+        return [
+            { tag: "muted", spoil: () => { audio.muted = true } },
+            { tag: "muted and back", spoil: () => { audio.muted = true; audio.muted = false } },
+            { tag: "not ready", spoil: () => { Pipewire.defaultAudioSink.ready = false } },
+            { tag: "not ready and back", spoil: () => { Pipewire.defaultAudioSink.ready = false; Pipewire.defaultAudioSink.ready = true } },
+            { tag: "another sink, same id", spoil: () => { Pipewire.defaultAudioSink = sinkType.createObject(test) } },
+            { tag: "gone", spoil: () => { Pipewire.defaultAudioSink = null } }
+        ]
+    }
+    function test_a_drag_is_over_once_it_cant_be_set(row) {
+        turn("normal", 1280, 800)
+        button(0.5)
+        const first = Pipewire.defaultAudioSink
+        touch = touchEvent(host.contentItem)
+        put(0, 0.5)
+        move(0, 0.6)
+        row.spoil()
+        const now = Pipewire.defaultAudioSink
+        const was = now ? now.audio.volume : 0
+        move(0, 0.7)
+        compare(slider().pressed, false)
+        move(0, 0.8)
+        lift(0.8)
+        wait(20)
+        compare(first.audio.volume, 0.5)
+        if (now) compare(now.audio.volume, was)
+        goes("after it")
+    }
+
+    function test_no_value_no_number_data() {
+        return [
+            { tag: "gone", lose: () => { Pipewire.defaultAudioSink = null } },
+            { tag: "not ready", lose: () => { Pipewire.defaultAudioSink.ready = false } }
+        ]
+    }
+    function test_no_value_no_number(row) {
+        turn("normal", 1280, 800)
+        button(0.5)
+        const sink = Pipewire.defaultAudioSink
+        const track = slider()
+        const p = on(0.8)
+        row.lose()
+        wait(20)
+        touch = touchEvent(host.contentItem)
+        touch.press(0, host.contentItem, p.x, p.y).commit()
+        wait(50)
+        verify(!find(osd(), i => i.visible && /%$/.test(i.text ?? "")), "no percentage")
+        verify(!track.visible, "no knob")
+        compare(track.pressed, false)
+        stays("under a finger all the same")
+        touch.release(0, host.contentItem, p.x, p.y).commit()
+        compare(sink.audio.volume, 0.5)
+        // back: its own number, and it can be set.
+        sink.ready = true
+        Pipewire.defaultAudioSink = sink
+        wait(50)
+        verify(find(osd(), i => i.visible && i.text === "50%"))
+        press(0.5)
+        drag(0.8)
+        lift(0.8)
+        fuzzyCompare(audio.volume, 0.8, 0.06)
+    }
+
+    function test_the_number_is_what_the_release_sets() {
+        turn("normal", 1280, 800)
+        button(0.3)
+        press(0.3)
+        for (const f of [0.35, 0.4, 0.45, 0.5, 0.52]) drag(f)
+        verify(slider().visualValue !== 0.5, "the knob is beside the tick")
+        tryVerify(() => find(osd(), i => i.visible && i.text === "50%"), 500)
+        lift(0.52)
+        compare(audio.volume, 0.5)
+    }
+
+    function test_what_opens_it_also_sets_it_data() {
+        return [["normal", 1280, 800], ["90", 800, 1280], ["180", 1280, 800], ["270", 800, 1280], ["", 1280, 800]].map(t => ({ tag: t[0] || "elsewhere", turned: t }))
+    }
+    function test_what_opens_it_also_sets_it(row) {
+        turn(row.turned[0], row.turned[1], row.turned[2])
+        // a pixel inside each corner of what takes a finger.
+        for (const c of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+            button(audio.volume === 0.5 ? 0.45 : 0.5)
+            compare(osd().opened, false)
+            const h = osd().hit
+            const p = h.mapToItem(null, 1 + c[0] * (h.width - 2), 1 + c[1] * (h.height - 2))
+            touch = touchEvent(host.contentItem)
+            touch.press(0, host.contentItem, p.x, p.y).commit()
+            compare(osd().opened, true)
+            verify(slider().pressed, "at corner " + c)
+            fingers.cancel(host)
+            host.hide()
+        }
+    }
+
+    function test_notices_are_as_tall_without_the_bar() {
+        turn("normal", 1280, 800)
+        shell.barVisible = true
+        wait(50)
+        notify()
+        button(0.5)
+        shell.barVisible = false
+        wait(100)
+        verify(osd(), "still up")
+        verify(popups().maxHeight >= 734, "tall as ever, not " + popups().maxHeight)
+        verify(osd().reserved.x + osd().reserved.width <= popups().stackX, "its shadow beside them")
+        rest()
+    }
+
+    function test_one_output_at_a_time_data() { return [{ tag: "by itself", held: false }, { tag: "under a finger", held: true }] }
+    function test_one_output_at_a_time(row) {
+        turn("normal", 1280, 800)
+        const monitor = screenType.createObject(test)
+        Quickshell.screens = [Quickshell.screen, monitor]
+        wait(50)
+        let other = null
+        for (const v of shell.data) if ("instances" in v) for (const w of v.instances) if ("placedOn" in w && w.screen.name === "DP-1") other = w
+        button(0.5)
+        if (row.held) press(0.5)
+        shell.data.find(d => "displaysPrimary" in d).displaysPrimary = "DP-1"
+        audio.volume = 0.6
+        tryVerify(() => other.visible, 500)
+        if (row.held) {
+            wait(200)
+            verify(host.visible && !host.closing, "not under a finger")
+            fingers.cancel(host)
+        }
+        tryVerify(() => !host.visible, 1000)
+        verify(other.visible)
+        other.hide()
+        Quickshell.screens = [Quickshell.screen]
+        wait(50)
+        rest()
+    }
+
+    // ---- any order of it all.
+
+    property int seed: 1
+    function dice(n) { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n }
+
+    function test_any_order_data() {
+        const rows = []
+        for (let s = 1; s <= 24; s++) rows.push({ tag: "seed " + s, seed: s * 7919 })
+        return rows
+    }
+    function test_any_order(row) {
+        seed = row.seed
+        turn("normal", 1280, 800)
+        // no mouse in the odd ones: nothing but the fingers can hold it.
+        const mice = dice(2) === 0
+        mouseMove(host.contentItem, 300, 400)
+        const sinks = [Pipewire.defaultAudioSink]
+        const set = [0.4]
+        const downs = {} // contact → { sink, good }
+        let trail = ""
+        const down = () => Object.keys(downs).length
+        const spoil = () => { for (const k in downs) downs[k].good = false }
+        // where it rests: called back mid-leave, the slider is still on its way.
+        const spot = f => Qt.point(1144 + (f - 0.5) * 200, 20)
+        const usable = () => host.visible && !host.closing && osd()
+        const sink = () => Pipewire.defaultAudioSink
+        // what the test sets itself.
+        const say = v => { const i = sinks.indexOf(sink()); if (i < 0) return; set[i] = v; sinks[i].audio.volume = v }
+        const began = () => ({ sink: sink(), good: !!sink() && sink().ready && !sink().audio.muted })
+        // every sink is as it was, but for one a good press just let go of.
+        const written = letGo => {
+            for (let i = 0; i < sinks.length; i++) {
+                const v = sinks[i].audio.volume
+                if (v === set[i]) continue
+                verify(letGo && letGo.good && letGo.sink === sinks[i] && sinks[i] === sink(), trail + ": wrote " + v + " to " + i)
+                set[i] = v
+            }
+        }
+        touch = touchEvent(host.contentItem)
+        button(0.41)
+        set[0] = 0.41
+        for (let n = 0; n < 25; n++) {
+            const f = 0.1 + dice(9) / 10
+            let letGo = null
+            const what = dice(mice ? 14 : 11)
+            if (what <= 2) {
+                const id = dice(3)
+                if (id in downs) { trail += " move" + id; const p = spot(f); touch.move(id, host.contentItem, p.x, p.y).commit() }
+                else if (usable()) { trail += " press" + id; const p = spot(f); downs[id] = began(); touch.press(id, host.contentItem, p.x, p.y).commit() }
+            } else if (what <= 4) {
+                const ids = Object.keys(downs).filter(k => k !== "mouse")
+                if (ids.length) { const id = ids[dice(ids.length)]; trail += " lift" + id; const p = spot(f); letGo = downs[id]; delete downs[id]; touch.release(Number(id), host.contentItem, p.x, p.y).commit() }
+            } else if (what === 5) {
+                trail += " cancel"
+                for (const k of Object.keys(downs)) if (k !== "mouse") delete downs[k]
+                fingers.cancel(host)
+                touch = touchEvent(host.contentItem)
+            } else if (what === 6 || what === 7) {
+                trail += " key"
+                say(0.2 + dice(60) / 100)
+                wait(70)
+            } else if (what === 8) {
+                trail += " mute"
+                if (sink()) { sink().audio.muted = !sink().audio.muted; spoil() }
+            } else if (what === 9) {
+                trail += " sink"
+                spoil()
+                if (sink() && dice(3) === 0) Pipewire.defaultAudioSink = null
+                else { const s = sinkType.createObject(test); sinks.push(s); set.push(s.audio.volume); Pipewire.defaultAudioSink = s }
+            } else if (what === 10) {
+                trail += " ready"
+                if (sink()) { sink().ready = !sink().ready; spoil() }
+            } else if (what === 11) {
+                trail += " hover"
+                const p = spot(f)
+                mouseMove(host.contentItem, p.x, p.y + dice(5))
+            } else if (what === 12) {
+                trail += " away"
+                if (!("mouse" in downs)) mouseMove(host.contentItem, 300 + dice(50), 400)
+            } else {
+                const p = spot(f)
+                if ("mouse" in downs) { trail += " mouseup"; letGo = downs.mouse; delete downs.mouse; mouseRelease(host.contentItem, p.x, p.y) }
+                else if (usable()) { trail += " mousedown"; downs.mouse = began(); mousePress(host.contentItem, p.x, p.y) }
+            }
+            written(letGo)
+            for (let left = dice(3) * 3; left >= 0; left--) { hurry(); wait(20) }
+            written(null)
+            if (down() > 0) verify(usable(), trail + ": hidden under " + Object.keys(downs))
+        }
+        for (const k of Object.keys(downs)) {
+            trail += " end" + k
+            if (k === "mouse") mouseRelease(host.contentItem, 300, 400)
+            else touch.release(Number(k), host.contentItem, 10, 10).commit()
+        }
+        if (mice) mouseMove(host.contentItem, 310, 410)
+        wait(20)
+        verify(!host.visible || !osd() || !osd().held, trail + ": held by nothing")
+        goes(trail + ": stayed")
         rest()
     }
 }

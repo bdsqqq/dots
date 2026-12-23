@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buttonsSwap, noticeColumn, onSide, osdBounds, osdHit, osdHome, osdNoticeRoom, osdOutline, osdPlace, osdSize, osdSlider } from "./osd.ts";
+import { buttonsSwap, noticeColumn, onSide, osdBounds, osdClear, osdHit, osdHome, osdNoticeRoom, osdOutline, osdPlace, osdSize, osdSlider } from "./osd.ts";
 import type { Buttons, OsdPlace } from "./osd.ts";
 import { inflate, intersects, stackMaxHeight, stackTop } from "./surfaces.ts";
 import { transforms } from "../verticals/displays.ts";
@@ -80,13 +80,32 @@ test("beside the notices that are there, as near as it goes", () => {
   const p = place("normal", 0, [column]);
   assert.equal(p.edge, "top");
   const r = osdBounds(land, p);
-  assert.equal(r.x + r.width, 952 - 8);
+  // its shadow a gap off them.
+  assert.equal(r.x + r.width + 18, 952 - 8);
   // turned, there is room above it: the stack stops short instead.
   const tall = noticeColumn(472, 8, 320);
   assert.equal(place("90", 0, [tall]).along, 1144);
   const reserve = inflate(osdBounds(port, place("90")), 18);
   assert.equal(stackTop(472, 8, 320, osdNoticeRoom, reserve), 8);
   assert.equal(stackMaxHeight(472, 8, 320, 1254, reserve), reserve.y - 8 - 8);
+});
+
+test("where it is put is where it may stay, and a stack beside it keeps its height without the bar", () => {
+  for (const t of transforms) for (const bar of [0, 32]) for (const x of [8, 300, 472, 952]) {
+    const out = outOf(t);
+    const column = noticeColumn(Math.min(x, out.width - 328), bar + 8, 320);
+    const p = place(t, bar, [column]);
+    assert.ok(osdClear(out, p, bar, [column], 18), `${t} ${bar} ${x}`);
+    const reserve = inflate(osdBounds(out, p), 18);
+    assert.ok(!intersects(column, reserve));
+    // the bar goes, the OSD stays where it is.
+    assert.ok(stackMaxHeight(column.x, 8, 320, out.height - 26, reserve) >= osdNoticeRoom, `${t} ${bar} ${x}`);
+  }
+  const p = place("normal");
+  const r = osdBounds(land, p);
+  assert.equal(osdClear(land, p, 0, [noticeColumn(r.x - 320 - 26, 8, 320)], 18), true);
+  assert.equal(osdClear(land, p, 0, [noticeColumn(r.x - 320 - 25, 8, 320)], 18), false);
+  assert.equal(osdClear(land, p, 32, [], 18), false);
 });
 
 test("no room along the edge: bottom centre", () => {

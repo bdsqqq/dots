@@ -60,9 +60,7 @@ PanelWindow {
         const turn = on !== placedOn
         if (osdLoader.item.held && !turn) return
         const out = { width: width, height: height }
-        const bounds = Logic.osdBounds(out, place)
-        const clear = place.inset >= (place.edge === "top" ? topInset : 0) && bounds.y >= topInset && !taken.some(r => Logic.intersects(r, bounds))
-        if (!turn && clear) return
+        if (!turn && Logic.osdClear(out, place, topInset, taken, spill)) return
         if (turn) osdLoader.item.letGo()
         placeIt()
     }
@@ -218,6 +216,12 @@ PanelWindow {
         } else settle()
         linger()
         materialize()
+    }
+
+    // another output shows it now: this one goes as soon as nothing is on it.
+    function leave(): void {
+        hideTimer.interval = 0
+        linger()
     }
 
     // the timeout: drop input now, dematerialize, unload once settled.

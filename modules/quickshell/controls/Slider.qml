@@ -12,6 +12,8 @@
 // @prop value - external source of truth, minimumValue..maximumValue
 // @prop step - value increment for snapping while dragging
 // @prop showTicks, tickValues - ticks; with ticks, a release near one snaps to it
+// @prop minHitHeight - how tall it takes a press, past its own height
+// @prop releaseValue - read-only: what letting go now would set
 // @signal changeEnd(value) - emitted when interaction completes
 // @prop target - what a change acts on, as text: if it changes during a press,
 //   the release emits nothing and the knob returns to `value`. optional.
@@ -91,11 +93,15 @@ Item {
     readonly property int trackInset: 1
     // the knob layer's room past the slider: the lens's overhang + shadow.
     readonly property int lensMargin: 20
-    readonly property int minHitHeight: 44
+    property int minHitHeight: 44
     // a release within this share of the range of a tick (or an end) lands on it.
     readonly property real tickSnapShare: 0.03
     readonly property bool showingDragValue: pressed || pendingExternalSync
     readonly property real visualValue: showingDragValue ? dragValue : clamp(value)
+    // what letting go now sets, unless the press is a vertical swipe.
+    readonly property real releaseValue: showTicks
+        ? Logic.snapToTicks(dragValue, tickValues.map(Number), minimumValue, maximumValue, tickSnapShare * (maximumValue - minimumValue))
+        : dragValue
     readonly property real visualPercent: percentForValue(visualValue)
     readonly property real hoverPercent: percentForValue(hoverValue)
     readonly property real usableWidth: Math.max(0, width - thumbSize)
@@ -194,9 +200,7 @@ Item {
             dragValue = clamp(value)
             return
         }
-        if (showTicks)
-            dragValue = Logic.snapToTicks(dragValue, tickValues.map(Number), minimumValue, maximumValue,
-                                          tickSnapShare * (maximumValue - minimumValue))
+        dragValue = releaseValue
         pressed = false
         axis = "none"
         pendingExternalSync = true

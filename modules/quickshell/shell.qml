@@ -178,7 +178,7 @@ ShellRoot {
             const host = hosts[i]
             if (host && host.show && root.popupOn(host.screen)) {
                 host.show(volumeOsdComponent, { timeoutMs: 2000 })
-            }
+            } else host?.leave()
         }
     }
 

@@ -2,7 +2,8 @@
  * runs tst_*.qml against the real EdgeStrips.qml, NotificationCenter.qml,
  * ControlCenter.qml, Bar.qml and NiriState.qml offscreen, tst_shell.qml against
  * the real shell.qml, with stubs for Quickshell's types (stubs/), the capture,
- * what reads the machine and the parts no touch reaches (shell/).
+ * what reads the machine and the parts no touch reaches (shell/). touch.ts builds
+ * the one thing qml has no word for, a cancelled touch, with c++.
  *
  *   QMLTESTRUNNER=<qtdeclarative>/bin/qmltestrunner node --experimental-strip-types run.ts [shell dir] [tst_….qml]
  */
@@ -11,6 +12,7 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildTouch } from "./touch.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const shell = resolve(process.argv[2] ?? join(here, "../.."));
@@ -38,6 +40,7 @@ try {
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
   const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml", "tst_osd.qml"];
   for (const file of tests) copyFileSync(join(here, file), join(dir, file));
+  buildTouch(runner, join(dir, "stubs"));
   // all at once: they mostly wait for springs.
   const runs = tests.map((file) => {
     const child = spawn(runner, ["-input", join(dir, file), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {

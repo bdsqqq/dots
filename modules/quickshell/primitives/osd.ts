@@ -112,21 +112,31 @@ export function osdPlace(out: Size, transform: string, buttons: Buttons, bar: nu
   const lo = half + osdSize.gap;
   const hi = length - lo;
   const at = Math.round(Math.min(Math.max((side ? y : x) * length, lo), hi));
-  const blocks = taken.concat(bar > 0 && edge !== "top" ? [{ x: 0, y: 0, width: out.width, height: bar }] : []);
+  const blocks = taken.map((r) => inflate(r, spill + osdSize.gap)).concat(bar > 0 && edge !== "top" ? [inflate({ x: 0, y: 0, width: out.width, height: bar }, osdSize.gap)] : []);
   // its place, and flush with either end of what is in its way.
   const spots = [at];
-  const reach = half + osdSize.gap;
   for (const b of blocks) {
     const from = side ? b.y : b.x;
-    spots.push(Math.floor(from - reach), Math.ceil(from + (side ? b.height : b.width) + reach));
+    spots.push(Math.floor(from - half), Math.ceil(from + (side ? b.height : b.width) + half));
   }
   const place = (along: number): OsdPlace => ({ edge, along, inset, louder });
   const clear = spots.filter((s) => {
-    const r = inflate(osdBounds(out, place(s)), osdSize.gap);
+    const r = osdBounds(out, place(s));
     return s >= lo && s <= hi && !blocks.some((b) => intersects(b, r));
   });
   if (clear.length === 0) return home;
   return place(clear.reduce((a, b) => (Math.abs(b - at) < Math.abs(a - at) ? b : a)));
+}
+
+/**
+ * whether it can stay at `p`: under `bar`, and its shadow (`spill`) still a gap
+ * off `taken`. any nearer and a notice stack stops short of it (surfaces.ts
+ * stackMaxHeight), down to nothing when the bar goes.
+ */
+export function osdClear(out: Size, p: OsdPlace, bar: number, taken: readonly Rect[], spill: number): boolean {
+  const bounds = osdBounds(out, p);
+  const kept = inflate(bounds, spill + osdSize.gap);
+  return bounds.y >= bar && !taken.some((r) => intersects(r, kept));
 }
 
 /**

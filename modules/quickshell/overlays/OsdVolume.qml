@@ -9,19 +9,21 @@
 // leaves back into it: black at an edge doesn't fade.
 // muted: the track is empty and dim, the knob dim where the volume will be
 // back. above 100%: the whole track is amber, and a brighter lap from its quiet
-// end is how far above.
+// end is how far above. no sink, or one pipewire hasn't told of yet: an empty
+// track, no number, and it takes nothing.
 //
 // @prop place - osd.ts OsdPlace, on a window that covers the output
 // @prop backdrop - what the glass refracts (GlassBackdrop's texture), or null
 // @prop progress - materialize, 0..1
 // @prop closing - it is leaving and takes no more input
-// @prop held - read-only: a finger is on it, or a pointer that moved there
+// @prop held - read-only: a finger or a button is on it, or a pointer that moved there
 // @prop hit - read-only: the item that takes input
 // @prop reserved - read-only: the open panel's bounds with its shadow
 // @fn letGo() - its place changed under a press: nothing is set
 
 import Quickshell
 import Quickshell.Services.Pipewire
+import QtQml
 import QtQuick
 
 import "../design" as Design
@@ -38,14 +40,20 @@ Item {
     property real progress: 1
     property bool closing: false
 
-    readonly property bool held: finger.active || slider.pressed || pointer.moved
+    // pressed, by any finger until the last one lifts.
+    readonly property bool down: presses.fingers.length > 0 || presses.button || slider.pressed
+    readonly property bool held: down || pointer.moved
     readonly property alias hit: hit
     readonly property real spill: Design.Theme.t.liquidGlass.spill
     readonly property var reserved: Logic.inflate(Logic.osdBounds(out, place), spill)
 
     readonly property var sink: Pipewire.defaultAudioSink
-    readonly property real volume: sink?.audio?.volume ?? 0
-    readonly property bool muted: sink?.audio?.muted ?? false
+    // `ready`: bound, and pipewire's own values are in. quickshell says 0% and
+    // not muted before that.
+    readonly property bool known: !!sink?.audio && sink.ready
+    readonly property real volume: known ? sink.audio.volume : 0
+    readonly property bool muted: known && sink.audio.muted
+    readonly property bool settable: known && !muted
     readonly property real over: Math.max(0, volume - 1)
 
     readonly property var ink: Design.Theme.t.glassInk
@@ -54,6 +62,13 @@ Item {
     readonly property var middle: Logic.osdSlider(out, place)
 
     function letGo(): void { slider.cancelPress() }
+    // a press is for the sink it began on, as long as that can be set.
+    property var pressSink: null
+    onSettableChanged: if (!settable) letGo()
+    onSinkChanged: letGo()
+    function commit(value: real): void {
+        if (settable && sink === pressSink) sink.audio.volume = value
+    }
 
     PwObjectTracker {
         objects: root.sink ? [root.sink] : []
@@ -61,10 +76,10 @@ Item {
 
     // 0 the slider alone, 1 the panel. it stays open until it leaves.
     property bool opened: false
-    onHeldChanged: if ((finger.active || slider.pressed) && !closing) opened = true
+    onDownChanged: if (down && !closing) opened = true
     onClosingChanged: {
         if (closing) leaving = true
-        else opened = held
+        else opened = down
     }
     onOpenedChanged: open.to(opened ? 1 : 0)
     Primitives.Fluid {
@@ -118,6 +133,7 @@ Item {
                 return Logic.edgeRect(root.out, root.place.edge, along, along, depth, depth)
             }
             Symbols.Symbol {
+                visible: root.known
                 readonly property var at: words.spot(-1)
                 width: Design.Theme.t.iconColumn
                 height: width
@@ -133,15 +149,29 @@ Item {
                 x: at.x - width / 2
                 y: at.y - height / 2
                 // under a finger, what letting go would set.
-                text: Math.round((slider.showingDragValue ? slider.visualValue : root.volume) * 100) + "%"
+                text: root.known ? Math.round((slider.showingDragValue && slider.axis !== "y" ? slider.releaseValue : root.volume) * 100) + "%" : "–"
                 numeric: true
                 ink: root.ink
                 tone: root.muted ? "muted" : "fg"
             }
         }
 
+        Rectangle {
+            visible: !root.known
+            anchors.centerIn: slider
+            width: slider.width - slider.trackInset * 2
+            height: slider.trackHeight
+            rotation: slider.rotation
+            radius: height / 2
+            color: "transparent"
+            border.width: 1
+            border.color: root.ink.line
+            opacity: 0.5 * root.progress
+        }
+
         Controls.Slider {
             id: slider
+            visible: root.known
             width: Logic.osdSize.length
             height: implicitHeight
             x: root.middle.x - width / 2
@@ -151,10 +181,11 @@ Item {
             value: Math.min(1, root.volume)
             showTicks: root.opened
             ink: Object.assign({}, root.ink, { fill: root.over > 0 ? "#A8620A" : "#8E8E93", preview: root.over > 0 ? "#7A4708" : root.ink.preview, fillDisabled: "transparent" })
-            // the output dragged for: one that connects mid-drag keeps its own volume.
-            target: String(root.sink?.id ?? "")
-            enabled: !!root.sink?.audio && !root.muted
-            onChangeEnd: value => { if (root.sink?.audio) root.sink.audio.volume = value }
+            enabled: root.settable
+            // as deep as `hit`: what opens it also sets it.
+            minHitHeight: Logic.osdSize.rest + (44 - Logic.osdSize.rest) * 2
+            onPressedChanged: if (pressed) root.pressSink = root.sink
+            onChangeEnd: value => root.commit(value)
 
             // how far above 100%.
             Rectangle {
@@ -177,14 +208,50 @@ Item {
         y: r.y
         width: r.width
         height: r.height
-        PointHandler { id: finger }
+        // what is down on it, by its grabs: they begin and end once per point,
+        // a cancel too. `active` won't do: any event without its point, a mouse
+        // beside a still finger, drops it. a handler follows one finger, and
+        // siblings of one type take one each: as many as the panel reports.
+        QtObject {
+            id: presses
+            property var fingers: []
+            property bool button: false
+            function begins(change: int): bool { return change === PointerDevice.GrabPassive }
+            function finger(change: int, id: int): void {
+                const rest = fingers.filter(f => f !== id)
+                fingers = begins(change) ? rest.concat([id]) : rest
+            }
+        }
+        Instantiator {
+            model: 10
+            PointHandler {
+                parent: hit
+                acceptedDevices: PointerDevice.TouchScreen
+                // or the mouse press qt makes of a touch nobody took ends it.
+                acceptedButtons: Qt.NoButton
+                onGrabChanged: (change, point) => presses.finger(change, point.id)
+            }
+        }
+        PointHandler {
+            acceptedDevices: PointerDevice.AllDevices & ~PointerDevice.TouchScreen
+            onGrabChanged: change => presses.button = presses.begins(change)
+        }
         // a pointer parked where it comes up isn't using it: only one that moves.
+        // qt moves a pointer along with a finger and leaves it there, also when
+        // the compositor cancels the touch: that one never counts.
         HoverHandler {
             id: pointer
             property bool moved: false
             property var from: null
+            readonly property bool finger: presses.fingers.length > 0
+            onFingerChanged: { moved = false; from = null }
             onHoveredChanged: { moved = false; from = hovered ? point.scenePosition : null }
-            onPointChanged: if (hovered && from !== null && (point.scenePosition.x !== from.x || point.scenePosition.y !== from.y)) moved = true
+            onPointChanged: {
+                if (!hovered || finger) return
+                const at = point.scenePosition
+                if (from === null) from = at
+                else if (at.x !== from.x || at.y !== from.y) moved = true
+            }
         }
     }
 }
