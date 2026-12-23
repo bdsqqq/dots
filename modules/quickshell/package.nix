@@ -61,7 +61,7 @@ inputs: final: prev: {
       protocol shortcuts-inhibit $p/unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml
       protocol layer-shell ${final.wlr-protocols}/share/wlr-protocols/unstable/wlr-layer-shell-unstable-v1.xml
       mkdir -p $out/bin
-      $CC -std=gnu17 -D_GNU_SOURCE -DINHIBIT='"${final.systemd}/bin/systemd-inhibit"' -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare \
+      $CC -std=gnu17 -D_GNU_SOURCE -DINHIBIT='"${final.systemd}/bin/systemd-inhibit"' -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers \
         -I. ${./verticals/wake-gate.c} *.c $(pkg-config --cflags --libs wayland-client pangocairo) -o $out/bin/quickshell-wake
     '';
     runtimeDeps = with final; [
