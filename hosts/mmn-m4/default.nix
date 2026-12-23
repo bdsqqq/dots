@@ -215,19 +215,8 @@ in
         };
       };
 
-      launchd.agents = {
-        backup-health.domain = "user";
-        files-browser.domain = "user";
-        html-stuff.domain = "user";
-        media-feed-import-modulo.domain = "user";
-        media-feed-poller.domain = "user";
-        photo-intelligence.domain = "user";
-        ssd-gallery.domain = "user";
-        syncthing.domain = "user";
-        syncthing-init.domain = "user";
-        transmission-daemon.domain = "user";
-      };
-
+      # keep launchd agents in the default gui domain. after a power cut, ones with
+      # `domain = "user"` stayed down until the next activation; auto-login brings gui ones back.
     };
   };
 
