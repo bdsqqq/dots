@@ -42,7 +42,7 @@ try {
   const runs = tests.map((file) => {
     const child = spawn(runner, ["-input", join(dir, file), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
       env: Object.assign({}, process.env, { QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }),
-      timeout: 220_000,
+      timeout: 500_000,
     });
     let log = "";
     for (const out of [child.stdout, child.stderr]) out.on("data", (d) => (log += d));

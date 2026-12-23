@@ -92,7 +92,7 @@ PanelWindow {
     }
     Primitives.Slide {
         id: motion
-        isOpen: root.isOpen
+        // isOpen: root.onIsOpenChanged.
         // black needs no backdrop: the drop shows at once, unless a frozen
         // capture would have it in.
         revealed: snapshot.revealed || root.poured && mapped && snapshot.live && snapshot.probed
@@ -103,11 +103,10 @@ PanelWindow {
             if (pull !== null) {
                 const quarter = Frames.edgeQuarter(root.screen.width)
                 const x = Frames.resist(pull.y + pull.dy, quarter, root.screen.width - quarter, 60)
-                if (!mapped) anchor.snap(x)
-                else if (!root.poured) {
-                    root.catchLeaving()
-                    anchor.snap(x)
-                } else {
+                // one leaving in place goes on until this pull is granted
+                // (catchLeaving); gone by then, the drop starts from the edge.
+                if (!mapped || !root.poured) anchor.snap(x)
+                else {
                     if (!root.pulled) {
                         aside.snap(root.dropX + aside.position - x)
                         aside.to(0)
@@ -126,12 +125,22 @@ PanelWindow {
         // closed, a press from before is no tap outside a later one.
         onUsableChanged: if (!usable) fingers.untap()
         onUnmapped: {
-            root.poured = false
+            // a pull that waits for its turn, another one having the screen.
+            root.poured = pull !== null
             morph.snap(0)
             carry.snap(0)
             aside.snap(0)
+            reflow.snap(0)
+            anchor.snap(root.dropX)
             root.unmapped()
         }
+    }
+    // an exit that never comes to rest: once another surface maps over it, no
+    // settle waits for it, so the shell's watchdog doesn't see it.
+    Timer {
+        interval: Frames.settleWatchdog
+        running: motion.mapped && !motion.isOpen
+        onTriggered: motion.forceUnmap()
     }
     // 0 the drop, 1 the panel.
     Primitives.Fluid { id: morph; onRested: root.landed() }
@@ -149,6 +158,11 @@ PanelWindow {
         morph.to(0)
         poured = true
     }
+    // asked for again mid-exit its rows start over at once, its height from what
+    // it was: 1 `leftHeight`, 0 its own.
+    property real leftHeight: 0
+    Primitives.Fluid { id: reflow }
+    readonly property real tall: stack.height + (leftHeight - stack.height) * reflow.progress
     // a new finger caught a drop going back in: how far beside it that was.
     property bool pulled: false
     Primitives.Fluid { id: aside; tuning: Design.Theme.t.fluidTrack }
@@ -159,7 +173,7 @@ PanelWindow {
     readonly property var drop: Logic.dropBlob(motion.position * Logic.dropTravel)
     readonly property var card: {
         const inset = out * 14
-        const place = { x: inset, y: inset, width: stack.width - inset * 2, height: stack.height - inset * 2 }
+        const place = { x: inset, y: inset, width: stack.width - inset * 2, height: tall - inset * 2 }
         if (!poured) return place
         const r = drop.r
         return Goo.gooFrame({ x: dropX + aside.position - r - stack.x, y: drop.y - r - stack.y, width: r * 2, height: r * 2 }, place, r, panel.metrics.topLeft, morph.position).card
@@ -409,6 +423,14 @@ PanelWindow {
     }
 
     onIsOpenChanged: {
+        if (isOpen && motion.mapped) {
+            leftHeight = tall
+            reflow.snap(1)
+            reflow.to(0)
+            // before the finger has it, while its speed is still the exit's.
+            if (!poured && motion.pull !== null && motion.pull.thrown === null) catchLeaving()
+        }
+        motion.isOpen = isOpen
         tear()
         if (isOpen) {
             if (appsStale) rebuildApps()
@@ -553,7 +575,7 @@ PanelWindow {
             y: root.card.y
             width: root.card.width
             height: root.card.height
-            clip: root.poured || motion.position !== 1
+            clip: root.poured || motion.position !== 1 || reflow.active
             opacity: root.shownInPlace * (root.poured ? Math.max(Logic.dropInk(morph.position), root.warm ? 0 : 0.004) : 1)
         }
 

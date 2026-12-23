@@ -137,9 +137,9 @@ two springs, both in [Launcher.qml](../launcher/Launcher.qml); the shapes are [d
 6. **let go early.** drop and neck go back into the edge on `surface`, then the window unmaps.
 7. **settled.** both springs exactly at 1, it is the resting launcher again, pixel for pixel.
 
-**by key, IPC, tap or over a game** it has nothing to do with the edge: it grows in place by 14px a side as its glass materializes, on `surface`, keyboard at once. however it came, it leaves that way; closed again before it has settled, it goes back into the edge. a pull that catches it leaving in place starts from what is drawn then (`caught`, `carry`), and shrinks that into the drop under the finger. asked for by name mid-pull (`launcher open`, `launcher search`), it opens and the finger has no more say.
+**by key, IPC, tap or over a game** it has nothing to do with the edge: it grows in place by 14px a side as its glass materializes, on `surface`, keyboard at once. however it came, it leaves that way; closed again before it has settled, it goes back into the edge. a pull that catches it leaving in place starts from what is drawn then (`caught`, `carry`), and shrinks that into the drop under the finger; its rows start over at once, its height follows from what it was (`reflow`). while another surface has the screen the pull waits: if the exit is over before the launcher is granted again, it starts as a drop. asked for by name mid-pull (`launcher open`, `launcher search`), it opens and the finger has no more say.
 
-the launcher plays an exit, but nobody waits for it: with live glass the next surface maps over it after the 200ms settle ([surfaces.ts](../primitives/surfaces.ts) `exitHolds`), as the closed one takes no input and niri keeps it out of captures. with frozen glass it waits, as for the others.
+the launcher plays an exit, but nobody waits for it: with live glass the next surface maps over it after the 200ms settle ([surfaces.ts](../primitives/surfaces.ts) `exitHolds`), as the closed one takes no input and niri keeps it out of captures. as nobody waits, it has its own watchdog: 1s after the close it unmaps, at rest or not. with frozen glass it waits, as for the others.
 
 not built: a drag on the open launcher that closes it, and reduced motion (slice 5).
 

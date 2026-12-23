@@ -429,6 +429,27 @@ def catch_the_exit() -> list[tuple[str, str]]:
 
 expect("the exit, caught and put back", in_time("the exit, caught and put back", catch_the_exit, ("strip", "closed")), [("strip", "closed"), IGNORED])
 assert not launcher()
+# the same with another surface granted meanwhile, or a notice arriving: the
+# pull waits for its turn, hangs as a drop with no keyboard, and opens.
+# ../edge-qt/tst_droplet.qml measures what is drawn; the stills are to look at.
+for name, over in (
+    ("the center", "as-user qs ipc call notifications open"),
+    ("the controls", "as-user qs ipc call control-center open"),
+    ("a notice", "as-user qs ipc call launcher close; as-user busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications Notify susssasa{sv}i edge 0 '' over body 0 0 3000"),
+):
+    ipc("launcher", "open")
+    time.sleep(1.5)
+    seen = len(lines())
+    machine.succeed(f"{over}; sleep .22; echo '0:0.5,{TOP}@1 0:0.5,0.055@60 0:0.5,0.056@3500 0:0.5,0.25@150 0:up@20' > /run/touch; sleep 2")
+    assert launcher() and not is_open() and not controls(), f"over {name}: {layers()}"
+    expect(f"the keyboard, held over {name}", keyboard(), "none")
+    machine.screenshot("held-over-" + name.replace(" ", "-"))
+    time.sleep(4)
+    expect(f"pulled over {name}", [(e["by"], e["to"]) for e in lines()[seen:]], DROP_OPEN)
+    assert launcher() and keyboard() == "exclusive", name
+    close_launcher()
+    time.sleep(3)
+    expect(f"idle after {name}", ipc("fluid", "active"), "0")
 # the bar goes from over the strip: its exit must not let go of the strip's pull.
 ipc("bar", "show")
 time.sleep(1.5)
