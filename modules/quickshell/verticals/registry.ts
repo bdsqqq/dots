@@ -17,7 +17,7 @@ import { dnd } from "./dnd.ts";
 import { rotate, type RotateHold, type RotatePanel } from "./rotate.ts";
 import { night } from "./night.ts";
 import { awake } from "./awake.ts";
-import { record } from "./record.ts";
+import { record, type RecordState } from "./record.ts";
 import { tailscale } from "./tailscale.ts";
 import { syncthing } from "./syncthing.ts";
 
@@ -174,7 +174,7 @@ export type DetailRow = {
   /** `target`: Slider.qml's. */
   range: { percent: number; min: number; max: number; op: string; target: string } | null;
   /** a segments row's options; busy/error per option; `symbol` ("" for none) draws instead of the label. */
-  options: { key: string; label: string; checked: boolean; busy: boolean; action: { op: string; input: unknown }; symbol: string; symbolRotation: number }[] | null;
+  options: { key: string; label: string; checked: boolean; busy: boolean; action: { op: string; input: unknown }; symbol: string; symbolRotation: number; again: boolean }[] | null;
   /** a toggle that asks first; null: it doesn't. */
   confirm: { title: string; detail: string; action: string } | null;
 };
@@ -247,7 +247,7 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
         r.kind === "segments"
           ? r.options.map((o) => {
               const a = { op: String(o.action.op), input: o.action.input };
-              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a, symbol: o.symbol ?? "", symbolRotation: o.symbolRotation ?? 0 };
+              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a, symbol: o.symbol ?? "", symbolRotation: o.symbolRotation ?? 0, again: o.again === true };
             })
           : null;
       const segErr = options ? options.map((o) => errorFor(o.action.op, o.action.input)).filter((e) => e !== "")[0] ?? "" : "";
@@ -484,9 +484,14 @@ export function displaysTile(avail: Availability<unknown> | undefined): unknown 
 
 // ---- the sensors, auto-rotate and auto-brightness: their providers' entry points.
 
-/** what is focused, for auto-rotate: the active window's app, whether it covers the output, and whether niri has said. */
-export function rotateHold(ready: boolean, app: string, covers: boolean): RotateHold {
-  return !ready ? "wait" : isGameApp(app) ? "game" : covers ? "fullscreen" : "";
+/**
+ * what holds auto-rotate: a recording, from its start being asked for to its
+ * file being closed; or what is focused: the active window's app, whether it
+ * covers the output, and whether niri has said.
+ */
+export function rotateHold(ready: boolean, app: string, covers: boolean, recorder?: Availability<unknown>): RotateHold {
+  if (recorder && recorder.status === "ready" && (recorder.state as RecordState).phase !== "off") return "record";
+  return !ready || (recorder && recorder.status === "loading") ? "wait" : isGameApp(app) ? "game" : covers ? "fullscreen" : "";
 }
 export function rotatePanel(avail: Availability<unknown> | undefined): RotatePanel {
   if (!avail || avail.status === "loading") return "";

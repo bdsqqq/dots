@@ -30,8 +30,10 @@ export type SensorsState = {
   readonly ending: boolean;
   readonly wait: "" | "word" | "retry";
   readonly tries: number;
-  /** when every wanted sensor last became live. */
+  /** when this process last had every wanted sensor live; 0: it hasn't. */
   readonly since: number;
+  /** one was live since the control was turned on. */
+  readonly seen: boolean;
   readonly orientation: string;
   readonly tilt: string;
   readonly lux: number | null;
@@ -63,7 +65,7 @@ const sensorsSettledMs = 30000;
 
 export const sensorsInit: SensorsState = {
   want: { accel: false, light: false }, status: { accel: "off", light: "off" }, note: { accel: "", light: "" },
-  present: { accel: null, light: null }, probed: false, args: "", gen: 0, ending: false, wait: "", tries: 0, since: 0,
+  present: { accel: null, light: null }, probed: false, args: "", gen: 0, ending: false, wait: "", tries: 0, since: 0, seen: false,
   orientation: "undefined", tilt: "undefined", lux: null,
 };
 
@@ -87,6 +89,9 @@ export function sensorsStep(before: SensorsState, e: SensorsEvent): SensorsDo {
   const starting = (): boolean => wanted().some((k) => s.status[k] === "starting");
   const start = (): void => {
     s.args = wanted().map((k) => "--" + k).join(" ");
+    s.since = 0;
+    // what the last process said, this one has to say again.
+    for (const k of wanted()) if (s.status[k] === "live") mark(k, "starting");
     s.gen += 1;
     s.ending = false;
     out.start = s.args;
@@ -108,13 +113,13 @@ export function sensorsStep(before: SensorsState, e: SensorsEvent): SensorsDo {
   const failAll = (why: string): void => {
     for (const k of wanted()) if (s.status[k] === "starting") mark(k, "failed", s.note[k] || why);
   };
-  const serviceNote = (): string => (s.since > 0 ? "The sensor service stopped" : "The sensor service isn't running");
+  const serviceNote = (): string => (s.seen ? "The sensor service stopped" : "The sensor service isn't running");
 
   if (e.kind === "want") {
     if (s.want[e.sensor] === e.on) return out;
     s.want = set(s.want, e.sensor, e.on);
     mark(e.sensor, e.on ? "starting" : "off");
-    if (e.on && !s.want[e.sensor === "accel" ? "light" : "accel"]) { s.tries = 0; s.since = 0; }
+    if (e.on && !s.want[e.sensor === "accel" ? "light" : "accel"]) { s.tries = 0; s.seen = false; }
     sync();
   } else if (e.kind === "probe") {
     const m = /^b (true|false)\s+b (true|false)\s*$/.exec(e.text);
@@ -124,9 +129,10 @@ export function sensorsStep(before: SensorsState, e: SensorsEvent): SensorsDo {
   } else if (e.kind === "exit") {
     if (e.gen !== s.gen || s.args === "") return out;
     s.args = "";
+    if (s.since > 0 && e.at - s.since > sensorsSettledMs) s.tries = 0;
+    s.since = 0;
     if (s.ending) { s.ending = false; sync(); return out; }
     for (const k of wanted()) mark(k, "starting");
-    if (s.since > 0 && e.at - s.since > sensorsSettledMs) s.tries = 0;
     s.tries += 1;
     if (s.tries >= sensorsTries) { failAll(serviceNote()); wait("", 0); }
     else wait("retry", sensorsRetryMs * s.tries);
@@ -142,7 +148,7 @@ export function sensorsStep(before: SensorsState, e: SensorsEvent): SensorsDo {
       if (!s.want[k] || s.status[k] === "failed") return false;
       const was = starting();
       if (s.status[k] !== "live") { mark(k, "live"); s.present = set(s.present, k, true); }
-      if (was && !starting()) s.since = Math.max(1, e.at);
+      if (was && !starting()) { s.since = Math.max(1, e.at); s.seen = true; }
       return true;
     };
     const lux = (value: string, unit: string): void => {

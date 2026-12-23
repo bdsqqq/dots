@@ -4,9 +4,12 @@
  * (displays.ts ctlStep), so nothing here talks to niri.
  *
  * - a way counts once it held for `rotateSettleMs` and the device isn't lying
- *   flat, where gravity says nothing about it.
- * - paused while a game or a fullscreen window is focused; it keeps listening,
- *   and turns to the way it is held once that's over.
+ *   flat, where gravity says nothing about it. it stops counting the moment
+ *   the sensor says anything else: a turn put off (a pause, a prompt, a
+ *   sensor that was gone) never comes while the device lies flat.
+ * - paused while a game or a fullscreen window is focused, and while the
+ *   screen is recorded: a turn would leave the rest of the video sideways. it
+ *   keeps listening; once that's over the way it is held settles again first.
  * - an orientation picked by hand turns it off.
  * - a sensor that fails turns it off with the reason. that isn't saved: the
  *   next start of the shell tries again.
@@ -30,8 +33,8 @@ export const rotateTable: Readonly<Record<string, Transform>> = {
 export const rotateSettleMs = 700;
 const rotateFlat: readonly string[] = ["face-up", "face-down"];
 
-/** why it isn't turning although it is on; "wait": niri hasn't said what is focused. */
-export type RotateHold = "" | "game" | "fullscreen" | "wait";
+/** why it isn't turning although it is on; "wait": what is focused, or whether something records, isn't known. */
+export type RotateHold = "" | "record" | "game" | "fullscreen" | "wait";
 /** the built-in panel: "" while the displays haven't been read. */
 export type RotatePanel = "" | "on" | "off" | "none";
 export type RotateState = {
@@ -48,6 +51,8 @@ export type RotateState = {
   readonly note: string;
   /** the note already went out as a request's failure. */
   readonly told: boolean;
+  /** saved as on: a sensor's failure turns it off without that. */
+  readonly saved: boolean;
 };
 export type RotateEvent =
   | { kind: "restore"; saved: unknown }
@@ -68,7 +73,7 @@ export type RotateDo = {
 
 export const rotateInit: RotateState = {
   wanted: false, status: "off", orientation: "undefined", tilt: "undefined", to: null, next: null,
-  hold: "wait", panel: "", request: "", note: "", told: false,
+  hold: "wait", panel: "", request: "", note: "", told: false, saved: false,
 };
 
 export function rotateStep(before: RotateState, e: RotateEvent): RotateDo {
@@ -86,26 +91,35 @@ export function rotateStep(before: RotateState, e: RotateEvent): RotateDo {
     if (note !== "") out.failed = s.request;
     s.request = "";
   };
-  if (e.kind === "restore") s.wanted = isRecord(e.saved) && e.saved["on"] === true;
+  const hears = (): void => {
+    const way = s.status === "live" && rotateFlat.indexOf(s.tilt) < 0 ? rotateTable[s.orientation] ?? null : null;
+    if (way !== null && way === s.to) return;
+    s.to = null;
+    settle(way);
+  };
+  const save = (on: boolean): void => { out.save = { on }; s.saved = on; };
+  if (e.kind === "restore") s.wanted = s.saved = isRecord(e.saved) && e.saved["on"] === true;
   else if (e.kind === "enable") {
-    out.save = { on: e.on };
+    save(e.on);
     if (e.on) { s.wanted = true; s.request = e.request; s.note = ""; s.told = false; }
-    else { s.request = ""; stop(""); }
+    // off already, by a failure: why stays readable.
+    else { s.request = ""; stop(s.wanted ? "" : s.note); }
   } else if (e.kind === "sensor") {
     if (!s.wanted) return out;
     if (e.status === "failed") { stop(e.note); return out; }
     s.status = e.status; s.orientation = e.orientation; s.tilt = e.tilt;
     if (e.status === "live") s.request = "";
-    const way = e.status === "live" && rotateFlat.indexOf(e.tilt) < 0 ? rotateTable[e.orientation] ?? null : null;
-    settle(way === s.to ? null : way);
-  } else if (e.kind === "hold") s.hold = e.hold;
+    hears();
+  } else if (e.kind === "hold") {
+    if (s.hold !== "" && e.hold === "") { s.to = null; settle(null); }
+    s.hold = e.hold;
+    hears();
+  }
   else if (e.kind === "panel") s.panel = e.panel;
   else if (e.kind === "picked") {
     if (!s.wanted) return out;
-    out.save = { on: false };
-    s.request = "";
+    save(false);
     stop("Turned off: you picked an orientation");
-    s.told = false;
   } else if (e.kind === "stuck") { if (s.wanted) s.note = "The screen didn't turn"; }
   else if (s.next !== null) { s.to = s.next; s.next = null; s.note = ""; }
   return out;
@@ -118,24 +132,26 @@ export function rotateAsk(s: RotateState): { on: boolean; to: Transform | null }
 
 // ---- the vertical.
 
-export type RotateReadback = { missing: string; on: boolean; busy: boolean; paused: string; note: string; told: boolean };
+export type RotateReadback = { missing: string; on: boolean; busy: boolean; paused: string; note: string; told: boolean; saved: boolean };
 export type Rotate = RotateReadback;
 export type RotateOps = { setEnabled: boolean };
 
 /** `missing`: why there's no sensor to use (sensors.ts sensorMissing). */
 export function rotateReadback(s: RotateState, missing: string): RotateReadback {
   const on = s.wanted && s.status === "live";
-  const paused = s.hold === "game" ? "Paused: game open" : s.hold === "fullscreen" ? "Paused: full screen" : s.panel === "off" ? "Paused: built-in display off" : "";
+  const paused = s.hold === "record" ? "Paused: recording" : s.hold === "game" ? "Paused: game open" : s.hold === "fullscreen" ? "Paused: full screen" : s.panel === "off" ? "Paused: built-in display off" : "";
   return {
     missing: s.panel === "none" ? "No built-in display" : s.wanted || s.note !== "" ? "" : missing,
-    on, busy: s.wanted && !on, paused: on ? paused : "", note: s.note, told: s.told,
+    on, busy: s.wanted && !on, paused: on ? paused : "", note: s.note, told: s.told, saved: s.saved,
   };
 }
 
+const rotateIs = (on: boolean, s: Rotate): boolean => s.on === on && !s.busy && (on || !s.saved);
 const rotateEnable: Op<boolean, Rotate> = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
-  noop: (on, s) => s.on === on && !s.busy,
-  settle: (on, s) => (s.on === on && !s.busy ? "applied" : "pending"),
+  // off by a failure but saved as on: off still has to reach the file.
+  noop: (on, s) => rotateIs(on, s),
+  settle: (on, s) => (rotateIs(on, s) ? "applied" : "pending"),
   // sensors.ts gives up well before.
   timeoutMs: 25000,
 };

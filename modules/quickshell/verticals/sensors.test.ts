@@ -72,7 +72,7 @@ test("the recorded start: one process for both, live, no timer left", () => {
   assert.equal(h.timer, 0);
 });
 
-test("off: no process, no timer; turning one of two off keeps the other live throughout", () => {
+test("off: no process, no timer; turning one of two off leaves the other its process and its last level", () => {
   const h = new Hub();
   assert.equal(h.proc, null);
   h.want("accel", true); h.want("light", true); h.run(0); h.say(...recorded);
@@ -81,6 +81,8 @@ test("off: no process, no timer; turning one of two off keeps the other live thr
   h.run(0);
   assert.equal(h.proc!.args, "--light");
   assert.equal(h.s.lux, 7.7);
+  h.say(...recorded);
+  assert.equal(h.s.status.light, "live");
   h.want("light", false); h.run(0);
   assert.equal(h.proc, null);
   assert.equal(h.timer, 0);
@@ -153,6 +155,35 @@ test("a process that crashes once a day is always restarted; one that crashes at
   h.want("accel", true);
   for (let day = 0; day < 10; day++) { h.say(...recorded); h.run(86400_000); h.exit(); h.run(5000); }
   assert.notEqual(h.s.status.accel, "failed");
+});
+
+test("S7: one long life buys one new count of tries, not one for every crash after it", () => {
+  const h = new Hub();
+  h.want("accel", true); h.say(...recorded); h.run(60_000);
+  const n = h.starts.length;
+  for (let i = 0; i < 40 && h.proc; i++) { h.exit(); h.run(5000); }
+  assert.equal(h.s.status.accel, "failed");
+  assert.equal(h.s.note.accel, "The sensor service stopped");
+  assert.equal(h.starts.length - n, sensorsTries - 1);
+  // killed for other claims after a long life: that counts too, once.
+  const k = new Hub();
+  k.want("accel", true); k.say(...recorded); k.exit(); k.run(5000); k.exit(); k.run(5000);
+  k.say(...recorded); k.run(60_000);
+  k.want("light", true); k.run(0);
+  k.exit(); k.run(5000);
+  assert.notEqual(k.s.status.accel, "failed");
+});
+
+test("S10: a process with other claims has to speak for each of them", () => {
+  const h = new Hub();
+  h.want("accel", true); h.say(...recorded);
+  h.want("light", true); h.run(0);
+  h.say("=== Has ambient light sensor (value: 3.000000, unit: lux)");
+  assert.deepEqual(h.s.status, { accel: "starting", light: "live" });
+  h.run(sensorsWordMs);
+  h.run(0);
+  assert.equal(h.s.status.accel, "failed");
+  assert.equal(h.proc!.args, "--light");
 });
 
 test("lines of an older process, and nonsense, change nothing", () => {

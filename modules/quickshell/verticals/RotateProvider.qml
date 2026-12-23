@@ -1,9 +1,10 @@
 // RotateProvider.qml
 // the rotate vertical's provider: feeds rotate.ts rotateStep what the sensor,
-// niri and the displays say, and hands its answer to the displays queue
+// niri, the recorder and the displays say, and hands its answer to the displays queue
 // (DisplaysProvider.qml autoTurn), which turns the panel.
 //
-// @prop registry - Registry.qml: sensors, niriState, the displays' provider and state
+// @prop registry - Registry.qml: sensors, niriState, the recorder's state, the
+//   displays' provider and state
 
 import QtQuick
 import Quickshell
@@ -71,7 +72,7 @@ Scope {
         const n = registry?.niriState ?? null
         if (n === null) return "wait"
         const screen = Quickshell.screens.find(s => s.name === n.focusedOutput) ?? null
-        return Logic.rotateHold(n.ready, n.activeApp, n.fullscreenOn(screen))
+        return Logic.rotateHold(n.ready, n.activeApp, n.fullscreenOn(screen), registry.avail["record"])
     }
     onHoldingChanged: Qt.callLater(hearHolding)
     function hearHolding(): void { step({ kind: "hold", hold: holding }) }
