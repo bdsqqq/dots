@@ -5,13 +5,18 @@
 // they outlive the server's object; `live` points at that object only while a
 // popup still retains it (its actions work then, never after).
 //
-// one per shell; every screen's popups record into it (shell.qml). nothing
-// here runs on a timer.
+// one per shell; shell.qml records arrivals, every screen's popups their
+// updates. nothing here runs on a timer.
 //
 // @prop entries - read-only array, newest first: { id, key, summary, body,
 //   appName, desktopEntry, appIcon, image, time, live }
+// @prop kept - { muted }, the muted ids as JSON text; shell.qml passes one
+//   that survives a reload
 // @fn record(notification) - an arrival or a replacement (same id: updated
 //   in place, moved to the top); returns the entry's id
+// @fn idOf(notification) - the entry it is live in, or 0
+// @fn setMuted(id, on), isMuted(id) - live notices do not disturb took off the
+//   popups: a new output or a shell reload lists them again without popping
 // @fn forget(id) - gone for good: the user dismissed it, or its sender closed it
 // @fn detach(id) - its popup released the server object: keep the snapshot
 // @fn dismiss(id), dismissGroup(key), clearAll() - the center's ×s: also
@@ -26,6 +31,16 @@ QtObject {
     property var entries: []
     readonly property int count: entries.length
     property int nextLocal: 0
+
+    property QtObject kept: QtObject { property string muted: "[]" }
+    function isMuted(id: int): bool {
+        return JSON.parse(kept.muted).indexOf(id) >= 0
+    }
+    function setMuted(id: int, on: bool): void {
+        if (isMuted(id) === on) return
+        const ids = JSON.parse(kept.muted)
+        kept.muted = JSON.stringify(on ? ids.concat([id]) : ids.filter(x => x !== id))
+    }
 
     function snapshot(n, previous): var {
         // stand-ins (a test harness) may lack an id: give them a local one.
@@ -52,6 +67,11 @@ QtObject {
         const rest = at >= 0 ? entries.filter((_, i) => i !== at) : entries
         entries = [e].concat(rest).slice(0, Logic.historyLimit)
         return e.id
+    }
+
+    function idOf(n): int {
+        const e = entries.find(e => e.live === n)
+        return e ? e.id : 0
     }
 
     function indexOf(id: int): int {

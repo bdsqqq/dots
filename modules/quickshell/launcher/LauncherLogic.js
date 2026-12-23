@@ -492,6 +492,50 @@ const verticalCommands = [
     ]
   },
   {
+    "id": "do-not-disturb",
+    "kind": "choose",
+    "title": "do not disturb",
+    "icon": "moon.fill",
+    "tags": [
+      "shell",
+      "system"
+    ],
+    "keywords": [
+      "dnd",
+      "focus",
+      "quiet",
+      "silence",
+      "notifications",
+      "mute notifications"
+    ],
+    "source": {
+      "options": [
+        {
+          "id": "true",
+          "title": "on",
+          "icon": "moon.fill"
+        },
+        {
+          "id": "false",
+          "title": "off",
+          "icon": "moon"
+        }
+      ]
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "dnd",
+        "setEnabled",
+        "{id}"
+      ]
+    ]
+  },
+  {
     "id": "night-on",
     "kind": "run",
     "title": "turn on night shift",

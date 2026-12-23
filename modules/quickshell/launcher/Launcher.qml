@@ -48,9 +48,14 @@ PanelWindow {
 
     signal closeRequested
 
-    // snapshot of DesktopEntries as plain objects, rebuilt when entries change.
+    // snapshot of DesktopEntries as plain objects, rebuilt when entries change
+    // while open, else on the next open.
     // why: results.ts is plain js and must not depend on qml object types.
     property var apps: []
+    // entries changed while closed. quickshell rescans them on any create,
+    // delete or rename in a parent of an app dir (/nix/store, ~), and a rebuild
+    // costs 50-70 ms on lgo-z2e, so a closed launcher only takes note.
+    property bool appsStale: false
     property string query: ""
     // the steps entered so far, root first. each is { scope, title }.
     property var trail: [{ scope: { kind: "root" }, title: "" }]
@@ -122,6 +127,7 @@ PanelWindow {
             if (!e || e.noDisplay || !e.name) continue
             next.push({ id: e.id, name: e.name, genericName: e.genericName, keywords: e.keywords, icon: e.icon })
         }
+        appsStale = false
         apps = next
     }
 
@@ -264,6 +270,7 @@ PanelWindow {
 
     onIsOpenChanged: {
         if (isOpen) {
+            if (appsStale) rebuildApps()
             reset()
             query = requestedQuery
             search.forceActiveFocus()
@@ -287,7 +294,10 @@ PanelWindow {
     }
     Connections {
         target: DesktopEntries.applications
-        function onValuesChanged(): void { root.rebuildApps() }
+        function onValuesChanged(): void {
+            if (root.isOpen) root.rebuildApps()
+            else root.appsStale = true
+        }
     }
 
     anchors {
