@@ -98,8 +98,8 @@ test("the glass starts as the very drop the black one ends as", () => {
   const b = dropBlob(96);
   const source = rect(640 - b.r, b.y - b.r, b.r * 2, b.r * 2);
   const f = gooFrame(source, rect(410, 160, 460, 480), b.r, 24, 0);
-  const { lobes, merge } = dropLobes(f.card.width, f.card.height, 62, 24);
-  assert.equal(lobes.length, 1);
+  const { lobes, merge } = dropLobes(f.card.width, f.card.height, 62, 24, 0);
+  for (const l of lobes) assert.deepEqual(l, { x: 0, y: 0, width: f.card.width, height: f.card.height });
   assert.equal(merge, 0);
   for (let a = 0; a < 6.28; a += 0.1) {
     const x = 640 + Math.cos(a) * b.r;
@@ -109,17 +109,27 @@ test("the glass starts as the very drop the black one ends as", () => {
 });
 
 test("at rest it is the launcher's own two lobes", () => {
-  assert.deepEqual(dropLobes(460, 480, 61, 24), { lobes: [{ x: 0, y: 0, width: 460, height: 61 }, { x: 0, y: 61, width: 460, height: 419 }], merge: 24 });
+  assert.deepEqual(dropLobes(460, 480, 61, 24, 1), { lobes: [{ x: 0, y: 0, width: 460, height: 61 }, { x: 0, y: 61, width: 460, height: 419 }], merge: 24 });
 });
 
-test("the outline grows without a step where the results begin", () => {
-  const field = (h: number, py: number) => {
-    const { lobes, merge } = dropLobes(300, h, 61, 24);
-    const d = lobes.map((l) => roundedRectDistance(150, py, rect(l.x, l.y, l.width, l.height), 24));
-    return d.length === 1 ? d[0]! : smoothMin(d[0]!, d[1]!, merge);
-  };
-  const bottom = (h: number) => { let y = 30; while (field(h, y) < 0) y += 0.1; return y; };
-  for (let h = 50; h < 90; h += 0.5) assert.ok(Math.abs(bottom(h + 0.5) - bottom(h)) < 1.6, `at ${h}: ${bottom(h)} to ${bottom(h + 0.5)}`);
+test("one rounded body until late, never swelling past its box", () => {
+  const card = (m: number) => gooFrame(rect(618, 74, 44, 44), rect(410, 160, 460, 480), 22, 24, m).card;
+  let waist = -Infinity;
+  for (let m = 0; m <= 1.0001; m += 0.01) {
+    const c = card(m);
+    const { lobes, merge } = dropLobes(c.width, c.height, 61, 24, m);
+    const field = (x: number, y: number) => {
+      const d = lobes.map((l) => (l.height > 0 ? roundedRectDistance(x, y, rect(l.x, l.y, l.width, l.height), 24) : Infinity));
+      return smoothMin(d[0]!, d[1]!, merge);
+    };
+    let out = 0;
+    for (let y = 0; y <= c.height; y += 2) while (field(-out, y) < 0) out += 0.1;
+    assert.ok(out < 1, `m ${m}: ${out}px past its side`);
+    const side = field(0, Math.min(61, c.height / 2));
+    if (m <= 0.5) assert.ok(Math.abs(side) < 1e-9, `m ${m}: a waist already, ${side}`);
+    waist = Math.max(waist, side);
+  }
+  assert.ok(waist > 2, `and it ends with one: ${waist}`);
 });
 
 test("black to clear and the ink ride the morph", () => {

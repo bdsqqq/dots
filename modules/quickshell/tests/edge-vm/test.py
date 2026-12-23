@@ -32,6 +32,10 @@ def bar() -> bool:
     return "quickshell-bar" in layers()
 
 
+def launcher() -> bool:
+    return "quickshell-launcher" in layers()
+
+
 def workspace() -> int:
     return next(w["idx"] for w in json.loads(user("niri msg --json workspaces")) if w["is_focused"])
 
@@ -273,7 +277,7 @@ expect("the strip over a fullscreen window, ever", surfaces("quickshell-edge"), 
 assert surfaces("quickshell-bar") + surfaces("quickshell-corners") + surfaces("quickshell-overlay-host") > 0, "the log does name surfaces"
 user("niri msg action fullscreen-window")
 time.sleep(1.5)
-expect("the strips once it is windowed", surfaces("quickshell-edge"), 3)
+expect("the strips once it is windowed", surfaces("quickshell-edge"), 4)
 user("systemctl --user unset-environment WAYLAND_DEBUG")
 user("systemctl --user restart quickshell")
 time.sleep(8)
@@ -291,14 +295,16 @@ assert "quickshell-launcher" in layers() and not is_open()
 ipc("launcher", "close")
 time.sleep(1.5)
 
-# ---- the top edge. its outer quarters follow; lisgd reports the corner's 50px
-# as `topRight` and the rest as `top`, which toggles the bar.
+# ---- the top edge: the bar's quarter, the launcher's half, the controls'
+# quarter. lisgd reports the corners' 50px as `topLeft` and `topRight` and the
+# rest as `top`, the launcher's.
 TOP = 0.0025  # inside the 8px strip
 close_controls = lambda: (ipc("control-center", "close"), time.sleep(1.5))
+close_launcher = lambda: (ipc("launcher", "close"), time.sleep(1.5))
 IGNORED = ("fallback", "ignored")
 
 expect("down from the top right", touch(f"0:0.85,{TOP}@50 0:0.85,0.4@300 0:0.84,0.5@150 0:up@50"), [("strip", "open"), IGNORED])
-assert controls() and not bar(), "lisgd's report of it doesn't toggle the bar"
+assert controls() and not bar(), "lisgd's report of it opens nothing else"
 expect("and settles", ipc("fluid", "active"), "0")
 expect("again on the open panel", touch("0:0.85,0.02@50 0:0.85,0.3@250 0:up@10"), [("controls", "already"), IGNORED])
 assert controls() and not bar()
@@ -332,8 +338,8 @@ time.sleep(2)
 expect("the center over the controls", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@400 0:0.65,0.5@900 0:up@10"), [("strip", "open"), IGNORED])
 assert is_open() and not controls()
 close()
-# the middle has no strip: lisgd toggles the bar on release.
-expect("the top's middle", touch(f"0:0.5,{TOP}@50 0:0.5,0.3@250 0:up@10"), [("fallback", "toggle")])
+ipc("bar", "show")
+time.sleep(1.5)
 assert bar()
 expect("the controls from under the bar", touch("0:0.95,0.02@50 0:0.94,0.5@400 0:up@50"), [("bar", "open"), IGNORED])
 assert controls() and bar()
@@ -349,8 +355,98 @@ expect("dragged up", touch("0:0.4,0.036@50 0:0.4,0.002@120 0:up@10"), [])
 assert not bar()
 expect("the bar from the top left", touch(f"0:0.15,{TOP}@50 0:0.15,0.06@300 0:up@50"), [("strip", "open"), IGNORED])
 assert bar()
-expect("the top's middle hides it", touch("0:0.5,0.02@50 0:0.5,0.3@250 0:up@10"), [("fallback", "toggle")])
+expect("the launcher from under the bar", touch("0:0.5,0.02@50 0:0.5,0.25@300 0:up@30"), [("bar", "open"), IGNORED])
+assert launcher() and bar(), "over it"
+expect("again on the open launcher", touch("0:0.5,0.02@50 0:0.5,0.25@300 0:up@30"), [("bar", "already"), IGNORED])
+assert launcher() and bar()
+close_launcher()
+ipc("bar", "hide")
+time.sleep(1.5)
 assert not bar()
+expect("idle", ipc("fluid", "active"), "0")
+
+# ---- the droplet: the top's middle. it tears off 96px deep, .12 of the height.
+def typed() -> int:
+    """how many characters the last thing the launcher ran was found with."""
+    log = machine.succeed("journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service | grep 'launcher: {' | tail -1")
+    return json.JSONDecoder().raw_decode(log[log.index("launcher: {") + 10:])[0]["queryLength"]
+
+
+def keyboard() -> str:
+    """what niri says of the launcher's keyboard, "" when it isn't mapped."""
+    text = user("niri msg layers")
+    if "quickshell-launcher" not in text:
+        return ""
+    after = text[text.index("quickshell-launcher"):]
+    return next(line.split(":")[1].strip().lower() for line in after.splitlines() if "nteractivity" in line)
+
+
+DROP_OPEN = [("strip", "open"), IGNORED]
+expect("a slow pull", touch(f"0:0.5,{TOP}@50 0:0.5,0.06@300 0:0.52,0.2@400 0:0.52,0.3@200 0:up@100"), DROP_OPEN)
+assert launcher() and not bar() and not controls()
+expect("and settles", ipc("fluid", "active"), "0")
+machine.send_key("esc")
+time.sleep(1.5)
+assert not launcher(), "Escape closes it"
+expect("let go at 60px", in_time("let go at 60px", lambda: touch(f"0:0.5,{TOP}@50 0:0.5,0.08@300 0:0.5,0.076@200 0:up@50"), ("strip", "closed")), [("strip", "closed"), IGNORED])
+assert not launcher() and not bar()
+expect("torn off and put back", in_time("torn off and put back", lambda: touch(f"0:0.5,{TOP}@50 0:0.5,0.25@300 0:0.5,0.06@250 0:0.5,0.055@100 0:up@10"), ("strip", "closed")), [("strip", "closed"), IGNORED])
+assert not launcher() and not bar()
+expect("idle", ipc("fluid", "active"), "0")
+for _ in range(5):
+    if launcher():
+        close_launcher()
+    expect("a flick", touch(f"0:0.5,{TOP}@50 0:0.5,0.09@60 0:up@5"), DROP_OPEN)
+    assert launcher()
+expect("a swipe down the open launcher", touch("0:0.3,0.025@50 0:0.3,0.4@250 0:up@10"), [("launcher", "already"), IGNORED])
+assert launcher(), "not a tap outside"
+expect("a tap outside", touch("0:0.1,0.6@50 0:0.1,0.6@30 0:up@30"), [])
+assert not launcher()
+expect("a second finger", touch(f"0:0.5,{TOP}@50 0:0.5,0.2@300 1:0.6,{TOP}@20 0:0.5,0.3@100 0:up@10 1:0.6,0.02@30 1:up@20"), [("strip", "cancelled")])
+assert not launcher() and not bar()
+expect("along the edge", touch(f"0:0.4,{TOP}@50 0:0.6,0.006@250 0:up@10"), [])
+assert not launcher()
+# held: the keyboard stays where it is.
+machine.succeed(f"echo '0:0.5,{TOP}@50 0:0.5,0.06@200 0:0.5,0.061@1500 0:0.5,0.2@200 0:0.5,0.201@1800 0:up@10' > /run/touch; sleep .9")
+expect("the keyboard while it hangs", keyboard(), "none")
+time.sleep(1.6)
+expect("the keyboard with it torn off", keyboard(), "none")
+time.sleep(3)
+expect("the keyboard once let go", keyboard(), "exclusive")
+close_launcher()
+# typed the moment it is open: every character is there.
+TEXT = "hide bar"
+for way in ("pull", "key", "pull", "key"):
+    before = bar()
+    if way == "pull":
+        played = touched()
+        machine.succeed(f"echo '0:0.5,{TOP}@50 0:0.5,0.09@60 0:up@5' > /run/touch; until [ $(wc -l < /run/touch.done) -gt {played} ]; do sleep .005; done")
+        machine.wait_until_succeeds("as-user niri msg layers | grep -A4 quickshell-launcher | grep -qi exclusive", timeout=5)
+    else:
+        ipc("launcher", "open")
+        machine.wait_until_succeeds("as-user niri msg layers | grep -A4 quickshell-launcher | grep -qi exclusive", timeout=5)
+    machine.send_chars(TEXT)
+    time.sleep(1)
+    machine.send_key("ret")
+    time.sleep(2)
+    expect(f"typed right after a {way}", typed(), len(TEXT))
+    assert bar() != before and not launcher(), f"{way}: it ran"
+if bar():
+    ipc("bar", "hide")
+    time.sleep(1.5)
+# one owner at a time, whoever comes last.
+ipc("control-center", "open")
+time.sleep(1.5)
+expect("the droplet over the controls", touch(f"0:0.5,{TOP}@50 0:0.5,0.2@300 0:0.5,0.3@900 0:up@50"), DROP_OPEN)
+assert launcher() and not controls()
+expect("the controls over the launcher", touch(f"0:0.85,{TOP}@50 0:0.85,0.4@400 0:0.85,0.5@900 0:up@50"), DROP_OPEN)
+assert controls() and not launcher()
+close_controls()
+seen = len(lines())
+machine.succeed(f"echo '0:0.5,{TOP}@50 0:0.5,0.2@250 0:0.5,0.25@900 0:up@10' > /run/touch; sleep .6; as-user qs ipc call control-center open; sleep 2.5")
+expect("the controls take it mid-pull", [(e["by"], e["to"]) for e in lines()[seen:]], [("strip", "taken"), IGNORED])
+assert controls() and not launcher()
+close_controls()
 expect("idle", ipc("fluid", "active"), "0")
 
 # ---- who takes a touch, by niri's own stacking (../edge-qt/tst_shell.qml
@@ -369,7 +465,6 @@ def tap(x: float, y: float) -> list[tuple[str, str]]:
     return touch(f"0:{x},{y}@50 0:{x},{y}@30 0:up@30")
 
 
-launcher = lambda: "quickshell-launcher" in layers()
 for name, target, shown in (("launcher", "launcher", launcher), ("center", "notifications", is_open)):
     ipc(target, "open")
     time.sleep(1.5)
@@ -458,6 +553,10 @@ ipc("control-center", "open")
 ipc("bar", "show")
 time.sleep(1.5)
 assert prompted() and not controls() and not bar(), f"over the prompt: {layers()}"
+touch("0:0.3,0.003@50 0:0.3,0.2@300 0:up@100")
+assert prompted() and not launcher(), "nor a droplet"
+ipc("control-center", "open")
+time.sleep(0.5)
 expect("a tap on Keep", tap(0.64, 0.205), [])
 assert not prompted(), "Keep didn't get it"
 assert controls() and bar(), "they come once it is answered"
@@ -478,8 +577,11 @@ assert "quickshell-edge" not in layers()
 expect("the corner over fullscreen", touch(f"0:0.985,{TOP}@50 0:0.98,0.4@250 0:up@10"), [("fallback", "open")])
 assert controls()
 close_controls()
-expect("the top over fullscreen", touch(f"0:0.85,{TOP}@50 0:0.85,0.4@250 0:up@10"), [("fallback", "toggle")])
-assert bar() and not controls()
+expect("the top over fullscreen", touch(f"0:0.5,{TOP}@50 0:0.5,0.4@250 0:up@10"), [("fallback", "open")])
+assert launcher() and not bar() and not controls()
+close_launcher()
+expect("its left corner", touch(f"0:0.015,{TOP}@50 0:0.02,0.4@250 0:up@10"), [("fallback", "open")])
+assert bar() and not launcher()
 ipc("bar", "hide")
 user("niri msg action fullscreen-window")
 time.sleep(1.5)

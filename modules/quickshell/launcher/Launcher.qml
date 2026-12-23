@@ -74,6 +74,9 @@ PanelWindow {
     // out of the edge, until it has settled as the panel or gone back.
     property bool poured: false
     property bool torn: false
+    // the glass and the rows cost a first drawing (~100ms on lgo-z2e): the first
+    // drop has it while it hangs, black on black, not as it tears off.
+    property bool warm: false
     // where the finger has the drop.
     property real dropX: 0
     readonly property bool pouring: poured && torn && snapshot.revealed
@@ -84,6 +87,7 @@ PanelWindow {
     // both come to rest exactly there, so the panel takes over as it is.
     function landed(): void {
         if (poured && torn && motion.settled && morph.settled && motion.position === 1 && morph.position === 1) poured = false
+        if (!poured && motion.position === 1) warm = true
     }
     Primitives.Slide {
         id: motion
@@ -127,7 +131,7 @@ PanelWindow {
         const inset = (1 - motion.position) * 14
         return { x: inset, y: inset, width: w - inset * 2, height: h - inset * 2 }
     }
-    readonly property var lobes: Logic.dropLobes(card.width, card.height, stack.seam, Design.Theme.t.liquidGlass.merge)
+    readonly property var lobes: Logic.dropLobes(card.width, card.height, stack.seam, Design.Theme.t.liquidGlass.merge, poured ? morph.position : 1)
     // the rows are about where they are drawn: before that they take no tap.
     readonly property bool arrived: poured ? morph.position > 0.9 : motion.position > 0.5
     // the keys are its own from the moment it is asked for, but not under a
@@ -491,7 +495,7 @@ PanelWindow {
             readonly property var rest: Design.Theme.t.liquidGlass
             readonly property real veil: Logic.dropVeil(morph.position, rest.clearVeil)
             // until it tears off, droplet.frag has all of it.
-            visible: !root.poured || morph.position > 0
+            visible: !root.poured || morph.position > 0 || !root.warm
             // no picture to see through yet: black, but not all at once.
             opacity: root.poured || snapshot.texture ? 1 : motion.progress
             x: root.card.x - spec.spill
@@ -515,7 +519,7 @@ PanelWindow {
             width: root.card.width
             height: root.card.height
             clip: root.poured || motion.position !== 1
-            opacity: root.poured ? Logic.dropInk(morph.position) : motion.progress
+            opacity: root.poured ? Math.max(Logic.dropInk(morph.position), root.warm ? 0 : 0.004) : motion.progress
         }
         MouseArea {
             z: 3
@@ -529,6 +533,9 @@ PanelWindow {
             x: (ink.width - width) / 2
             width: stack.width
             height: stack.height
+            // it grows with the outline, or the rows would be cut at both sides.
+            transformOrigin: Item.Top
+            scale: ink.width / width
             role: "panel"
             material: "glass"
             // the LiquidGlass above paints it, split into lobes.

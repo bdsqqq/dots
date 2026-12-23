@@ -114,13 +114,19 @@ export function dropInk(m: number): number {
 export type DropLobe = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 
 /**
- * the panel's outline at any size: the header down to `seam`, then the results
- * below it. `merge` grows with the second one, so that one starts from nothing
- * instead of bulging in.
+ * the panel's two lobes, the header down to `seam` and the results below it.
+ * on its way out of the drop it is one rounded body: both start as all of it
+ * and draw apart late in the morph, so the waist sinks in and nothing bulges.
  */
-export function dropLobes(width: number, height: number, seam: number, merge: number): { readonly lobes: readonly DropLobe[]; readonly merge: number } {
-  const rest = height - seam;
-  const lobes: DropLobe[] = [{ x: 0, y: 0, width, height: Math.min(seam, height) }];
-  if (rest > 0) lobes.push({ x: 0, y: seam, width, height: rest });
-  return { lobes, merge: Math.max(0, Math.min(merge, rest * 2)) };
+export function dropLobes(width: number, height: number, seam: number, merge: number, m: number): { readonly lobes: readonly DropLobe[]; readonly merge: number } {
+  const apart = dropSmooth((m - 0.5) / 0.5);
+  const top = Math.min(seam, height) * apart;
+  return {
+    lobes: [
+      { x: 0, y: 0, width, height: height + (Math.min(seam, height) - height) * apart },
+      { x: 0, y: top, width, height: height - top },
+    ],
+    // where they overlap by more than their corners, it would swell the sides.
+    merge: merge * apart * dropSmooth(1 - (height * (1 - apart)) / 48),
+  };
 }
