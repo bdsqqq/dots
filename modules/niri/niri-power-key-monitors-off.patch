@@ -1,0 +1,369 @@
+With the monitors off, a press of the power key only powers them on. Upstream
+powers them on and then also suspends. The next press suspends as usual.
+Upstreamable; drop it once niri does this.
+
+diff --git a/src/backend/headless.rs b/src/backend/headless.rs
+index ebfa2a0b..aa1a21f8 100644
+--- a/src/backend/headless.rs
++++ b/src/backend/headless.rs
+@@ -27,6 +27,8 @@ use crate::utils::{get_monotonic_time, logical_output};
+ pub struct Headless {
+     renderer: Option<GlesRenderer>,
+     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
++    /// How many times we were asked to suspend.
++    pub suspend_count: usize,
+ }
+ 
+ impl Headless {
+@@ -34,9 +36,14 @@ impl Headless {
+         Self {
+             renderer: None,
+             ipc_outputs: Default::default(),
++            suspend_count: 0,
+         }
+     }
+ 
++    pub fn suspend(&mut self) {
++        self.suspend_count += 1;
++    }
++
+     pub fn init(&mut self, _niri: &mut Niri) {}
+ 
+     pub fn add_renderer(&mut self) -> anyhow::Result<()> {
+diff --git a/src/backend/mod.rs b/src/backend/mod.rs
+index 06389584..27cb3e81 100644
+--- a/src/backend/mod.rs
++++ b/src/backend/mod.rs
+@@ -134,7 +134,7 @@ impl Backend {
+         match self {
+             Backend::Tty(tty) => tty.suspend(),
+             Backend::Winit(_) => (),
+-            Backend::Headless(_) => (),
++            Backend::Headless(headless) => headless.suspend(),
+         }
+     }
+ 
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index e2c5f094..1f760fbf 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -184,6 +184,8 @@ impl State {
+         // Make sure some logic like workspace clean-up has a chance to run before doing actions.
+         self.niri.advance_animations();
+ 
++        self.niri.event_powered_on_monitors = false;
++
+         if self.niri.monitors_active {
+             // Notify the idle-notifier of activity.
+             if should_notify_activity(&event) {
+@@ -193,6 +195,7 @@ impl State {
+             // Power on monitors if they were off.
+             if should_activate_monitors(&event) {
+                 self.niri.activate_monitors(&mut self.backend);
++                self.niri.event_powered_on_monitors = true;
+ 
+                 // Notify the idle-notifier of activity only if we're also powering on the
+                 // monitors.
+@@ -991,6 +994,11 @@ impl State {
+                 self.backend.suspend();
+             }
+             Action::PowerKeySuspend => {
++                // Don't suspend with the key press that was meant to power on the monitors.
++                if self.niri.power_key_powers_on_monitors(time) {
++                    return;
++                }
++
+                 // Don't let the key press that woke the system up put it right back to sleep.
+                 if self.niri.should_ignore_power_key() {
+                     return;
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index f1655554..65b4f3ec 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -390,9 +390,14 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+                 // Make sure some logic like workspace clean-up has a chance to run before doing
+                 // actions.
+                 state.niri.advance_animations();
+-                // This action didn't come from an input, so just use the current time.
+-                let time = InputTime::now();
+-                state.do_action(action, false, time);
++                // Don't undo a power key press with a request that was sent before it.
++                let ignore = matches!(action, niri_config::Action::PowerOffMonitors)
++                    && state.niri.should_ignore_ipc_monitors_off();
++                if !ignore {
++                    // This action didn't come from an input, so just use the current time.
++                    let time = InputTime::now();
++                    state.do_action(action, false, time);
++                }
+                 let _ = tx.send_blocking(());
+             });
+ 
+diff --git a/src/niri.rs b/src/niri.rs
+index 7a446e9f..a8611265 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -209,6 +209,15 @@ const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
+ #[cfg(feature = "dbus")]
+ const POWER_KEY_IGNORE_AFTER_WAKE: Duration = Duration::from_secs(3);
+ 
++/// Input time during which another power key press is the same physical press, reported by a second
++/// device (e.g. both the ACPI button, which releases right away, and a keyboard).
++const POWER_KEY_DUPLICATE_INTERVAL: Duration = Duration::from_millis(200);
++
++/// How long to ignore IPC requests to power off the monitors after the power key powered them on.
++///
++/// Such a request was likely sent before the key press, but reached us after it.
++const IGNORE_IPC_MONITORS_OFF_AFTER_POWER_KEY: Duration = Duration::from_secs(1);
++
+ /// Parts of the seat keyboard state that get reset when its keymap is replaced.
+ #[derive(Debug, Clone, Copy, Default)]
+ pub struct SavedKeyboardState {
+@@ -294,6 +303,12 @@ pub struct Niri {
+     /// Power key presses before this time get ignored. Set while asleep, and for a bit after
+     /// waking up since the press that woke the system up may arrive after logind says it's awake.
+     pub ignore_power_key_until: Option<Duration>,
++    /// Whether the input event that is being processed powered on the monitors.
++    pub event_powered_on_monitors: bool,
++    /// Input time of the last power key press that powered on the monitors.
++    pub power_key_powered_on_monitors_at: Option<InputTime>,
++    /// IPC requests to power off the monitors before this time get ignored.
++    pub ignore_ipc_monitors_off_until: Option<Duration>,
+ 
+     /// Runtime toggle for touchpad disabled state (combined with config.touchpad.off).
+     pub touchpad_disabled_by_toggle: bool,
+@@ -2963,6 +2978,9 @@ impl Niri {
+             monitors_active: true,
+             is_lid_closed: false,
+             ignore_power_key_until: None,
++            event_powered_on_monitors: false,
++            power_key_powered_on_monitors_at: None,
++            ignore_ipc_monitors_off_until: None,
+             touchpad_disabled_by_toggle: false,
+ 
+             devices: HashSet::new(),
+@@ -7280,6 +7298,30 @@ impl Niri {
+             .is_some_and(|until| get_monotonic_time() < until)
+     }
+ 
++    /// Returns whether this power key press is the one that powered on the monitors.
++    ///
++    /// The next press, however soon, is a deliberate one, unless it's the same physical press
++    /// coming from another device.
++    pub fn power_key_powers_on_monitors(&mut self, time: InputTime) -> bool {
++        if self.event_powered_on_monitors {
++            self.power_key_powered_on_monitors_at = Some(time);
++            self.ignore_ipc_monitors_off_until =
++                Some(get_monotonic_time() + IGNORE_IPC_MONITORS_OFF_AFTER_POWER_KEY);
++            return true;
++        }
++
++        self.power_key_powered_on_monitors_at.is_some_and(|at| {
++            // The devices don't necessarily deliver their events in order.
++            let between = time.micros().abs_diff(at.micros());
++            Duration::from_micros(between) < POWER_KEY_DUPLICATE_INTERVAL
++        })
++    }
++
++    pub fn should_ignore_ipc_monitors_off(&self) -> bool {
++        self.ignore_ipc_monitors_off_until
++            .is_some_and(|until| get_monotonic_time() < until)
++    }
++
+     pub fn is_locked(&self) -> bool {
+         match self.lock_state {
+             LockState::Unlocked | LockState::WaitingForSurfaces { .. } => false,
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index 3d725bc6..f2d6ba6a 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -11,6 +11,7 @@ mod floating;
+ mod fullscreen;
+ mod layer_shell;
+ mod pointer_warping;
++mod power_key;
+ mod remove_output;
+ mod transactions;
+ mod virtual_pointer;
+diff --git a/src/tests/power_key.rs b/src/tests/power_key.rs
+new file mode 100644
+index 00000000..74b4c723
+--- /dev/null
++++ b/src/tests/power_key.rs
+@@ -0,0 +1,177 @@
++use std::time::Duration;
++
++use niri_config::{Action, Config};
++use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
++
++use super::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
++use super::*;
++use crate::utils::get_monotonic_time;
++
++// evdev codes, offset by 8 like in XKB.
++const POWER: Keycode = Keycode::new(116 + 8);
++const SHIFT: Keycode = Keycode::new(42 + 8);
++
++fn set_up() -> Fixture {
++    let mut f = Fixture::with_config(Config::default());
++    f.add_output(1, (1920, 1080));
++    f.add_output(2, (1280, 720));
++    f
++}
++
++fn key(f: &mut Fixture, ms: u32, code: Keycode, state: KeyState) {
++    let event = TestKeyboardKeyEvent {
++        time: InputTime::from_millis(ms),
++        code,
++        state,
++        count: 1, // niri doesn't use this
++    };
++    f.niri_state()
++        .process_input_event(InputEvent::<TestInputBackend>::Keyboard { event });
++}
++
++fn tap(f: &mut Fixture, ms: u32, code: Keycode) {
++    key(f, ms, code, KeyState::Pressed);
++    key(f, ms + 50, code, KeyState::Released);
++}
++
++fn action(f: &mut Fixture, action: Action) {
++    f.niri_state().do_action(action, false, InputTime::now());
++}
++
++/// Whether the monitors are on, and how many times we suspended.
++fn state(f: &mut Fixture) -> (bool, usize) {
++    let suspends = f.niri_state().backend.headless().suspend_count;
++    (f.niri().monitors_active, suspends)
++}
++
++#[test]
++fn suspends_with_monitors_on() {
++    let mut f = set_up();
++    tap(&mut f, 1000, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++}
++
++#[test]
++fn only_powers_on_monitors() {
++    let mut f = set_up();
++    action(&mut f, Action::PowerOffMonitors);
++
++    tap(&mut f, 1000, POWER);
++    assert_eq!(state(&mut f), (true, 0));
++
++    // The next press is deliberate, even if it comes soon.
++    tap(&mut f, 1300, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++
++    // And it works the same the next time.
++    action(&mut f, Action::PowerOffMonitors);
++    tap(&mut f, 5000, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++}
++
++#[test]
++fn same_press_from_two_devices() {
++    for second in [990, 1010, 1190] {
++        let mut f = set_up();
++        action(&mut f, Action::PowerOffMonitors);
++
++        // The ACPI button releases right away.
++        key(&mut f, 1000, POWER, KeyState::Pressed);
++        key(&mut f, 1000, POWER, KeyState::Released);
++        tap(&mut f, second, POWER);
++        assert_eq!(state(&mut f), (true, 0), "second press at {second}");
++    }
++}
++
++#[test]
++fn held_press_does_not_repeat() {
++    let mut f = set_up();
++    action(&mut f, Action::PowerOffMonitors);
++
++    key(&mut f, 1000, POWER, KeyState::Pressed);
++    // Another device, while the first one still holds the key.
++    key(&mut f, 3000, POWER, KeyState::Pressed);
++    key(&mut f, 4000, POWER, KeyState::Released);
++    key(&mut f, 4100, POWER, KeyState::Released);
++    assert_eq!(state(&mut f), (true, 0));
++}
++
++#[test]
++fn release_does_not_power_on_monitors() {
++    let mut f = set_up();
++
++    key(&mut f, 1000, POWER, KeyState::Pressed);
++    assert_eq!(state(&mut f), (true, 1));
++    action(&mut f, Action::PowerOffMonitors);
++    key(&mut f, 1100, POWER, KeyState::Released);
++    assert_eq!(state(&mut f), (false, 1));
++
++    tap(&mut f, 2000, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++}
++
++#[test]
++fn lost_release_does_not_block_powering_on() {
++    let mut f = set_up();
++    key(&mut f, 1000, POWER, KeyState::Pressed);
++    action(&mut f, Action::PowerOffMonitors);
++
++    // The release never came, so as far as XKB is concerned, the key is still down.
++    tap(&mut f, 9000, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++}
++
++#[test]
++fn suspends_after_monitors_are_powered_on_by_something_else() {
++    // Another key.
++    let mut f = set_up();
++    action(&mut f, Action::PowerOffMonitors);
++    tap(&mut f, 1000, SHIFT);
++    assert_eq!(state(&mut f), (true, 0));
++    tap(&mut f, 1060, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++
++    // An action.
++    let mut f = set_up();
++    action(&mut f, Action::PowerOffMonitors);
++    action(&mut f, Action::PowerOnMonitors);
++    tap(&mut f, 1000, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++}
++
++#[test]
++fn keeps_ignoring_the_press_that_woke_the_system() {
++    let mut f = set_up();
++    f.niri().ignore_power_key_until = Some(get_monotonic_time() + Duration::from_secs(100));
++
++    tap(&mut f, 1000, POWER);
++    assert_eq!(state(&mut f), (true, 0));
++
++    action(&mut f, Action::PowerOffMonitors);
++    tap(&mut f, 2000, POWER);
++    tap(&mut f, 3000, POWER);
++    assert_eq!(state(&mut f), (true, 0));
++
++    f.niri().ignore_power_key_until = Some(get_monotonic_time());
++    tap(&mut f, 4000, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++}
++
++#[test]
++fn ignores_ipc_monitors_off_sent_before_the_press() {
++    let mut f = set_up();
++    assert!(!f.niri().should_ignore_ipc_monitors_off());
++
++    // Only after the power key.
++    action(&mut f, Action::PowerOffMonitors);
++    tap(&mut f, 1000, SHIFT);
++    assert!(!f.niri().should_ignore_ipc_monitors_off());
++
++    action(&mut f, Action::PowerOffMonitors);
++    tap(&mut f, 2000, POWER);
++    assert!(f.niri().should_ignore_ipc_monitors_off());
++
++    // Binds come from input, so they are always in order.
++    action(&mut f, Action::PowerOffMonitors);
++    assert_eq!(state(&mut f), (false, 0));
++}

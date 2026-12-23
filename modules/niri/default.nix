@@ -12,6 +12,8 @@
       (pkgs.niri.override { libdisplay-info_0_3 = pkgs.libdisplay-info; }).overrideAttrs (old: {
         version = "26.04-unstable-${src.shortRev}";
         inherit src;
+        # with the monitors off, the power button only lights them. upstreamable.
+        patches = (old.patches or [ ]) ++ [ ./niri-power-key-monitors-off.patch ];
         cargoDeps = pkgs.rustPlatform.importCargoLock {
           lockFile = "${src}/Cargo.lock";
           allowBuiltinFetchGit = true;
