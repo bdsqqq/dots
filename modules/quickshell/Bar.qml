@@ -37,6 +37,8 @@ PanelWindow {
     // open or asked for, on every output; `pulled`: a finger has this one.
     property bool barVisible: false
     property bool pulled: false
+    // do not disturb is on: a moon beside the clock.
+    property bool quiet: false
     signal controlCenterToggled()
     signal closeRequested()
     // the pulls that land on it: the bar's own, which it is already open for,
@@ -250,6 +252,20 @@ PanelWindow {
         }
 
         Item { Layout.fillWidth: true }
+
+        // before the clock, which is pinned right: it never moves.
+        Loader {
+            Layout.alignment: Qt.AlignVCenter
+            active: bar.quiet
+            visible: active
+            sourceComponent: Symbols.Symbol {
+                name: "moon.fill"
+                pointSize: 13
+                color: Design.Theme.t.bezelForeground
+                Accessible.role: Accessible.StaticText
+                Accessible.name: "Do Not Disturb is on"
+            }
+        }
 
         Primitives.T {
             id: clock
