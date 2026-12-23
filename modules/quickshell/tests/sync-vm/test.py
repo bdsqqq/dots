@@ -275,6 +275,8 @@ def _():
 def _():
     shell = sh("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service")
     answers = json.dumps(ipc("read", "syncthing"))
+    # after the hang above, the next long poll may be 5 s away.
+    until(lambda: machine.execute("pgrep -u tester -x curl")[1], 8, "a curl")
     argvs = "".join(sh("for p in $(pgrep -u tester -x curl); do tr '\\0' ' ' < /proc/$p/cmdline || true; done") for _ in range(40))
     assert "-K" in argvs, "never saw a curl"
     for id in ids.values():
