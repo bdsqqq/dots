@@ -95,9 +95,12 @@ export const emptyRules: Rules = { monitors: [] };
 export type Ddc = Record<string, { percent: number | null }>;
 /** auto-rotate, as the built-in's page tells it: on, or just turned off by picking an orientation there. */
 export type AutoTurn = "" | "on" | "picked";
-export type DisplaysReadback = { backend: boolean; outputs: unknown; rules?: unknown; error?: string; confirming?: boolean; ddc?: unknown; auto?: unknown };
-/** `confirming`: a change awaits keep/revert (or a restart's rollback): changes that would open another prompt are busy. */
-export type Displays = { outputs: readonly Output[]; rules: Rules; confirming?: boolean; ddc?: Ddc; auto?: AutoTurn };
+export type DisplaysReadback = { backend: boolean; outputs: unknown; rules?: unknown; error?: string; confirming?: boolean; ddc?: unknown; auto?: unknown; unread?: unknown };
+/**
+ * `confirming`: a change awaits keep/revert (or a restart's rollback): changes that would open another prompt are busy.
+ * `unread`: requests whose steps haven't all run and been read back: `outputs` says nothing about them yet.
+ */
+export type Displays = { outputs: readonly Output[]; rules: Rules; confirming?: boolean; ddc?: Ddc; auto?: AutoTurn; unread?: readonly string[] };
 
 export type OutputRef = string;
 export type DisplaysOps = {
@@ -222,7 +225,7 @@ export function adoptDisplays(raw: unknown): { state: Displays } | { unavailable
   if (!r.backend) return { unavailable: r.error ? r.error : "no niri" };
   if (r.outputs === undefined || r.outputs === null) return undefined;
   const rules = parseRules(r.rules);
-  return { state: { outputs: parseOutputs(r.outputs, rules.builtin), rules, confirming: r.confirming === true, ddc: parseDdcState(r.ddc), auto: r.auto === "on" || r.auto === "picked" ? r.auto : "" } };
+  return { state: { outputs: parseOutputs(r.outputs, rules.builtin), rules, confirming: r.confirming === true, ddc: parseDdcState(r.ddc), auto: r.auto === "on" || r.auto === "picked" ? r.auto : "", unread: Array.isArray(r.unread) ? (r.unread as string[]) : [] } };
 }
 
 export const scalePresets: readonly number[] = [1, 1.25, 1.5, 1.75, 2];
@@ -279,6 +282,8 @@ export function positionSteps(s: Displays): Step[] {
   return steps;
 }
 
+/** an op done by steps settles only on a read begun after its own last one. */
+const stepSettle = <T>(settle: Op<T, Displays>["settle"]): Op<T, Displays>["settle"] => (i, s, r) => (s.unread && s.unread.indexOf(r.id) >= 0 ? "pending" : settle(i, s, r));
 const targetName = (ref: OutputRef, s: Displays): string | undefined => resolve(ref, s)?.name;
 
 /** the output a submitted step list named, as the readback has it now. */
@@ -309,11 +314,11 @@ const dispSetEnabled: Op<DisplaysOps["setEnabled"], Displays> = {
   },
   target: (i, s): Step[] => [{ output: targetName(i.output, s)!, action: i.on ? "on" : "off" }],
   noop: (i, s) => resolve(i.output, s)?.enabled === i.on,
-  settle: (i, s, r): Settle => {
+  settle: stepSettle((i, s, r): Settle => {
     const o = targetOutput(s, r.target);
     if (!o) return { failed: "disappeared" };
     return o.enabled === i.on ? "applied" : "pending";
-  },
+  }),
   timeoutMs: 8000,
 };
 
@@ -337,7 +342,7 @@ const dispSetTransform: Op<DisplaysOps["setTransform"], Displays> = {
   target: (i, s): Step[] => [{ output: targetName(i.output, s)!, action: "transform", value: i.transform }],
   // with auto-rotate on, picking the way it is now still turns that off.
   noop: (i, s) => enabledMatches(i.output, s, (o) => o.transform === i.transform && !(o.builtin && s.auto === "on")),
-  settle: (i, s, r) => settleOn(s, r.target, (o) => o.transform === i.transform),
+  settle: stepSettle((i, s, r) => settleOn(s, r.target, (o) => o.transform === i.transform)),
   timeoutMs: 8000,
 };
 
@@ -352,7 +357,7 @@ const dispSetScale: Op<DisplaysOps["setScale"], Displays> = {
   check: (i, s) => offRefused(i.output, s) ?? promptBusy("setScale", i, s),
   target: (i, s): Step[] => [{ output: targetName(i.output, s)!, action: "scale", value: String(i.scale) }],
   noop: (i, s) => enabledMatches(i.output, s, (o) => sameScale(o.scale, i.scale)),
-  settle: (i, s, r) => settleOn(s, r.target, (o) => sameScale(o.scale, i.scale)),
+  settle: stepSettle((i, s, r) => settleOn(s, r.target, (o) => sameScale(o.scale, i.scale))),
   timeoutMs: 8000,
 };
 
@@ -369,7 +374,7 @@ const dispSetMode: Op<DisplaysOps["setMode"], Displays> = {
   },
   target: (i, s): Step[] => [{ output: targetName(i.output, s)!, action: "mode", value: modeArg(i.mode)! }],
   noop: (i, s) => enabledMatches(i.output, s, (o) => currentMode(o) === i.mode),
-  settle: (i, s, r) => settleOn(s, r.target, (o) => currentMode(o) === i.mode),
+  settle: stepSettle((i, s, r) => settleOn(s, r.target, (o) => currentMode(o) === i.mode)),
   timeoutMs: 10000,
 };
 
@@ -391,7 +396,7 @@ const dispSetVrr: Op<DisplaysOps["setVrr"], Displays> = {
   },
   target: (i, s): Step[] => [{ output: targetName(i.output, s)!, action: "vrr", value: i.on ? "on" : "off" }],
   noop: (i, s) => enabledMatches(i.output, s, (o) => o.vrr === i.on),
-  settle: (i, s, r) => settleOn(s, r.target, (o) => o.vrr === i.on),
+  settle: stepSettle((i, s, r) => settleOn(s, r.target, (o) => o.vrr === i.on)),
   timeoutMs: 8000,
 };
 
@@ -414,14 +419,14 @@ const dispSwap: Op<null, Displays> = {
   parse: (raw) => (raw === null ? null : undefined),
   check: (_i, s) => (swapPlan(s) ? promptBusy("swap", null, s) : "unavailable"),
   target: (_i, s) => swapPlan(s)!.steps,
-  settle: (_i, s, r): Settle => {
+  settle: stepSettle((_i, s, r): Settle => {
     for (const step of r.target as Step[]) {
       const o = s.outputs.find((x) => x.name === step.output);
       if (!o) return { failed: "disappeared" };
       if (o.enabled !== (step.action === "on")) return "pending";
     }
     return "applied";
-  },
+  }),
   timeoutMs: 10000,
 };
 
@@ -759,6 +764,8 @@ export type Ctl = {
    * a drm or config event, so a turn that doesn't take never loops.
    */
   auto: { on: boolean; to: Transform | null; tried: Transform | null; told: boolean; picked: boolean };
+  /** requests done by steps, from their op to the first read that shows them done (or after they failed). */
+  unread: readonly string[];
 };
 export type DdcJob = { what: "detect" } | { what: "get"; output: string; bus: number } | { what: "set"; output: string; bus: number; percent: number; request: string };
 
@@ -875,6 +882,7 @@ export function ctlInit(): Ctl {
     ddcWant: {},
     ddcSeen: [],
     auto: { on: false, to: null, tried: null, told: false, picked: false },
+    unread: [],
   };
 }
 
@@ -942,7 +950,7 @@ export function ctlReadback(c: Ctl): DisplaysReadback | null {
   if (c.outputs === null) return c.error !== "" ? { backend: false, outputs: null, error: c.error } : null;
   const ddc: Record<string, { percent: number | null }> = {};
   for (const k of Object.keys(c.ddc)) ddc[k] = { percent: c.ddc[k]!.percent };
-  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0, ddc, auto: c.auto.on ? "on" : c.auto.picked ? "picked" : "" };
+  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0, ddc, auto: c.auto.on ? "on" : c.auto.picked ? "picked" : "", unread: c.unread };
 }
 
 const stepPattern = /^[A-Za-z0-9-]{1,32}$/;
@@ -1155,6 +1163,8 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
   c.ddcWant = Object.assign({}, prev.ddcWant);
   c.ddcSeen = prev.ddcSeen.slice();
   const fx: CtlEffect[] = [];
+  /** this event is a read, and it counts. */
+  let looked = false;
   const log = (text: string): void => {
     fx.push({ kind: "log", text });
   };
@@ -1204,7 +1214,11 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
 
   /** the prompt a job opens when it starts, from the readback it starts on. */
   const promptFor = (job: CtlJob, s: Displays, now: number): Revert | null => {
-    if (job.kind === "user") return revertFor(job.op, job.input, s, job.request, now);
+    if (job.kind === "user") {
+      // the output its steps name: while it waited, "main" may have become another one.
+      const input = isRecord(job.input) && typeof job.input["output"] === "string" ? Object.assign({}, job.input, { output: job.steps[0]!.output }) : job.input;
+      return revertFor(job.op, input, s, job.request, now);
+    }
     if (job.kind === "rule" && job.promptOn !== "") {
       const r = revertFor("setEnabled", { output: "builtin", on: false }, s, "", now);
       if (r) r.output = job.promptOn;
@@ -1432,6 +1446,7 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
       c.error = "";
       c.outputs = e.outputs;
       c.state = adopted.state;
+      looked = true;
       c.fresh = !c.running && !c.rescuing;
       if (c.followups > 0) {
         const delay = settleReadsMs[settleReadsMs.length - c.followups]!;
@@ -1629,6 +1644,7 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
         c.queue = c.queue.filter((j) => j.kind !== "auto");
         fx.push({ kind: "auto", news: "picked" });
       }
+      if (e.request !== "") c.unread = c.unread.concat([e.request]);
       c.queue.push(newJob("user", steps, e.request, e.op, e.input));
       pump(e.now);
       break;
@@ -1755,6 +1771,12 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
       c.waking = false;
       break;
   }
+  // a request leaves `unread` with a read that finds its job done. one that
+  // failed waits for the next: its failure is told after this readback.
+  const over = c.unread.filter((r) => !(c.job && c.job.request === r) && !c.queue.some((j) => j.request === r));
+  const failing = (r: string): boolean => fx.some((x) => x.kind === "failed" && x.request === r);
+  if (looked) c.unread = c.unread.filter((r) => over.indexOf(r) < 0 || failing(r));
+  else if (over.length > 0 && e.kind !== "read" && !c.reading) requestRead();
   // tap-to-wake follows the last readback.
   const wanted = wakeWanted(c.state, c.touch);
   if (wanted && !c.waking && !c.wakeHold) {
@@ -1949,6 +1971,8 @@ export function outputSections(s: Displays, o: Output): Section<DisplaysOps>[] {
             action: dispCall("setTransform", { output: o.name, transform: t }),
             symbol: "display" as const,
             symbolRotation: rotationDegrees[t]!,
+            // the way it is now: picking it turns auto-rotate off.
+            again: o.builtin && s.auto === "on",
           })),
         },
         ...(o.builtin && (s.auto === "on" || s.auto === "picked")
