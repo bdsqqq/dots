@@ -378,6 +378,10 @@ def _():
     invoke("display", "setAuto", True)
     time.sleep(6)
     assert writes() == w and auto()["on"], (writes(), w, level())
+    # the only one would be put back on at once.
+    sh(f"echo 1 > {VKMS}/c2/status")
+    until(lambda: turned(E1), 15, "external on")
+    time.sleep(5)
     sh(f"as-user niri msg output {B} off")
     until(lambda: auto()["paused"], 10, "paused")
     sh(f"as-user niri msg output {B} on")
@@ -387,6 +391,8 @@ def _():
     sense(lux=5000.0)
     time.sleep(5)
     assert writes() == w, (writes(), w, level())
+    sh(f"echo 2 > {VKMS}/c2/status")
+    until(lambda: not turned(E1), 10, "external gone")
 
 
 @scenario("a brightness key in the middle of a ramp, a point at a time: it stops there")
