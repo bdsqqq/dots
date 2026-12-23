@@ -379,12 +379,12 @@ export interface HitRect {
 /**
  * the stack's input region: each painted card's span (viewport px, as
  * visibleSpan) clipped to the viewport [0, viewportHeight] and moved by
- * (x, top) into window px, a `corner` square over its top-left corner for its
+ * (x, top) into window px, a sliding one by its own `x` too, a `corner` square over its top-left corner for its
  * × (when that corner shows), plus the title row. the gaps between cards and
  * everything else pass through.
  */
 export function hitRects(
-  spans: readonly { readonly top: number; readonly bottom: number }[],
+  spans: readonly { readonly top: number; readonly bottom: number; readonly x?: number }[],
   x: number,
   top: number,
   width: number,
@@ -397,9 +397,10 @@ export function hitRects(
     const a = Math.max(0, s.top);
     const b = Math.min(viewportHeight, s.bottom);
     if (b - a < 1) continue;
-    out.push({ x: Math.round(x), y: Math.round(top + a), width: Math.round(width), height: Math.round(b - a) });
+    const left = x + (s.x ?? 0);
+    out.push({ x: Math.round(left), y: Math.round(top + a), width: Math.round(width), height: Math.round(b - a) });
     // the × hangs into the list's top margin, so it may start above 0.
-    if (corner > 0 && s.top >= 0) out.push({ x: Math.round(x - corner / 2), y: Math.round(top + s.top - corner / 2), width: corner, height: corner });
+    if (corner > 0 && s.top >= 0) out.push({ x: Math.round(left - corner / 2), y: Math.round(top + s.top - corner / 2), width: corner, height: corner });
   }
   return out;
 }
