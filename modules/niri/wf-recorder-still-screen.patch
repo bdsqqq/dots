@@ -1,0 +1,215 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1,5 +1,8 @@
+ #define _XOPEN_SOURCE 700
+ #define _POSIX_C_SOURCE 199309L
++#include <chrono>
++#include <poll.h>
++#include <sys/eventfd.h>
+ #include <iostream>
+ #include <optional>
+ 
+@@ -197,6 +200,20 @@
+ };
+ 
+ std::atomic<bool> exit_main_loop{false};
++
++/* a signal: take one last picture, then exit_main_loop */
++std::atomic<bool> stop_requested{false};
++/* a frame reached the encoder. until then every frame is asked for without
++ * damage: a still screen has none, so it would never deliver one */
++std::atomic<bool> first_frame_encoded{false};
++std::atomic<uint64_t> frames_captured{0}, frames_written{0};
++/* wakes the main loop out of its wait for the compositor; signal-safe */
++static int wake_fd = -1;
++static void wake_main_loop()
++{
++    const uint64_t one = 1;
++    if (write(wake_fd, &one, sizeof(one)) < 0) { /* already awake */ }
++}
+ 
+ buffer_pool<wf_buffer, 16> buffers;
+ 
+@@ -264,6 +281,10 @@
+ }
+ 
+ static bool use_damage = true;
++static bool wait_for_damage()
++{
++    return use_damage && first_frame_encoded && !stop_requested;
++}
+ static bool use_dmabuf = false;
+ static bool use_hwupload = false;
+ 
+@@ -310,7 +331,7 @@
+         exit(EXIT_FAILURE);
+     }
+ 
+-    if (use_damage) {
++    if (wait_for_damage()) {
+         zwlr_screencopy_frame_v1_copy_with_damage(frame, buffer.wl_buffer);
+     } else {
+         zwlr_screencopy_frame_v1_copy(frame, buffer.wl_buffer);
+@@ -357,7 +378,7 @@
+ 
+     zwlr_screencopy_frame_v1 *frame = (zwlr_screencopy_frame_v1*) data;
+ 
+-    if (use_damage) {
++    if (wait_for_damage()) {
+         zwlr_screencopy_frame_v1_copy_with_damage(frame, buffer.wl_buffer);
+     } else {
+         zwlr_screencopy_frame_v1_copy(frame, buffer.wl_buffer);
+@@ -440,7 +461,7 @@
+         zwp_linux_buffer_params_v1_create(buffer.params, buffer.width,
+             buffer.height, format, 0);
+     } else {
+-        if (use_damage) {
++        if (wait_for_damage()) {
+             zwlr_screencopy_frame_v1_copy_with_damage(frame, buffer.wl_buffer);
+         } else {
+             zwlr_screencopy_frame_v1_copy(frame, buffer.wl_buffer);
+@@ -719,9 +740,17 @@
+ 
+         if (!do_cont) {
+             break;
++        }
++
++        if (!drop && !first_frame_encoded.exchange(true)) {
++            /* whoever started us learns that video really runs */
++            if (const char *fd = getenv("WF_RECORDER_READY_FD")) {
++                if (write(atoi(fd), "frame\n", 6) < 0) { /* nobody listens */ }
++            }
+         }
+ 
+         buffers.next_encode();
++        ++frames_written;
+     }
+ 
+     std::lock_guard<std::mutex> lock(frame_writer_mutex);
+@@ -731,11 +760,15 @@
+     pr = nullptr;
+ #endif
+     frame_writer = nullptr;
++    /* it may have ended by itself (disk full, encoder error) */
++    exit_main_loop = true;
++    wake_main_loop();
+ }
+ 
+ void handle_graceful_termination(int)
+ {
+-    exit_main_loop = true;
++    stop_requested = true;
++    wake_main_loop();
+ }
+ 
+ static bool user_specified_overwrite(std::string filename)
+@@ -786,6 +819,34 @@
+ }
+ 
+ wl_display *display = NULL;
++
++/* wl_display_dispatch, but wake_main_loop() ends the wait too, and so does
++ * the timeout. false: the compositor is gone */
++static bool dispatch_or_wake(int timeout_ms)
++{
++    if (wl_display_prepare_read(display) != 0) {
++        return wl_display_dispatch_pending(display) != -1;
++    }
++    wl_display_flush(display);
++    struct pollfd fds[] = {
++        { wl_display_get_fd(display), POLLIN, 0 },
++        { wake_fd, POLLIN, 0 },
++    };
++    const int n = poll(fds, 2, timeout_ms);
++    if (n > 0 && fds[0].revents) {
++        if (wl_display_read_events(display) == -1) {
++            return false;
++        }
++    } else {
++        wl_display_cancel_read(display);
++    }
++    if (n > 0 && fds[1].revents) {
++        uint64_t count;
++        if (read(wake_fd, &count, sizeof(count)) < 0) { /* EAGAIN */ }
++    }
++    return wl_display_dispatch_pending(display) != -1;
++}
++
+ static void sync_wayland()
+ {
+     wl_display_dispatch(display);
+@@ -1378,26 +1439,52 @@
+     bool spawned_thread = false;
+     std::thread writer_thread;
+ 
++    wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+     for (auto signo : GRACEFUL_TERMINATION_SIGNALS)
+     {
+         signal(signo, handle_graceful_termination);
+     }
+ 
+-    while(!exit_main_loop)
++    bool last_frame = false;
++    std::chrono::steady_clock::time_point last_deadline;
++
++    while(!exit_main_loop && !last_frame)
+     {
++        // frames without damage come at once: not faster than 60 a second.
++        if (spawned_thread && !first_frame_encoded) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(16));
++        }
++
+         // wait for a free buffer
+-        while(buffers.capture().ready_capture() != true) {
++        while(buffers.capture().ready_capture() != true && !exit_main_loop) {
+             std::this_thread::sleep_for(std::chrono::microseconds(500));
+         }
+ 
+         buffer_copy_done = false;
+         request_next_frame();
+ 
+-        while (!buffer_copy_done && !exit_main_loop && wl_display_dispatch(display) != -1) {
+-            // This space is intentionally left blank
++        while (!buffer_copy_done && !exit_main_loop) {
++            if (stop_requested && !last_frame) {
++                // the pending frame may wait for damage forever; without this
++                // one the file would end at the last change on screen. a frame
++                // still without its buffer has asked for nothing yet, and won't
++                // ask for damage any more.
++                last_frame = true;
++                last_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
++                if (buffers.capture().wl_buffer) {
++                    request_next_frame();
++                }
++            }
++            if (last_frame && std::chrono::steady_clock::now() > last_deadline) {
++                break;
++            }
++            if (!dispatch_or_wake(last_frame ? 100 : -1)) {
++                std::cerr << "The compositor is gone" << std::endl;
++                exit_main_loop = true;
++            }
+         }
+ 
+-        if (exit_main_loop) {
++        if (exit_main_loop || !buffer_copy_done) {
+             break;
+         }
+ 
+@@ -1414,9 +1501,16 @@
+         }
+ 
+         buffer.base_usec = timespec_to_usec(buffer.presented);
++        ++frames_captured;
+         buffers.next_capture();
+     }
+ 
++    // let the writer finish what was captured; it sets exit_main_loop if it can't.
++    for (int i = 0; i < 2000 && spawned_thread && !exit_main_loop && frames_written < frames_captured; ++i) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(1));
++    }
++    exit_main_loop = true;
++
+     if (writer_thread.joinable())
+     {
+         writer_thread.join();
