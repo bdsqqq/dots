@@ -75,7 +75,7 @@ Scope {
         id: relay
         property int gen: 0
         command: ["sh", "-c", "exec setpriv --pdeathsig TERM wl-gammarelay-rs watch 'T{t}' 2>&1"]
-        stdout: SplitParser { onRead: line => provider.step({ kind: "line", gen: relay.gen, line: line }) }
+        stdout: SplitParser { onRead: line => provider.step({ kind: "line", gen: relay.gen, line: line, at: Date.now() }) }
         // not `exited`: one that couldn't be started never exits.
         onRunningChanged: if (!running) provider.step({ kind: "exit", gen: relay.gen })
     }

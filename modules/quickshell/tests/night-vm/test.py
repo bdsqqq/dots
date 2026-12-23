@@ -294,6 +294,26 @@ def _():
     set_to("setEnabled", False)
 
 
+@scenario("another program that keeps writing: off with the reason, own colors, no relay")
+def _():
+    set_to("setEnabled", True)
+    writes = 0
+    while relays() and writes < 40:
+        machine.execute(f"as-user busctl --user --timeout=2 set-property {BUS} q 3000")
+        writes += 1
+        time.sleep(0.3)
+    all_off()
+    s = state()
+    assert not s["on"] and not s["busy"] and s["note"] == "Another app is changing the screen colour", s
+    until(lambda: saved()["on"] is False, 5, "saved off")
+    time.sleep(5)
+    all_off()
+    set_to("setEnabled", True)
+    assert tinted() == 1, ramps()
+    set_to("setEnabled", False)
+    return f"after {writes} writes"
+
+
 @scenario("a relay that hangs is killed: off is off")
 def _():
     set_to("setEnabled", True)

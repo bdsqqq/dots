@@ -95,6 +95,8 @@ export type NightState = {
   readonly relay: NightRelay;
   readonly screens: readonly string[];
   readonly tries: number;
+  /** when we last put back a temperature somebody else wrote, no older than `nightFixWindowMs`. */
+  readonly fixes: readonly number[];
   /** what the one timer is for. "screen": starts once there is one, no timer. */
   readonly wait: "" | "attempt" | "retry" | "loss" | "forget" | "term" | "kill" | "screen";
   /** it gave up by itself: save that once we outlive the relay. */
@@ -110,7 +112,8 @@ export type NightEvent =
   | { kind: "enable"; request: string; on: boolean }
   | { kind: "warm"; request: string; percent: number }
   | { kind: "screens"; names: readonly string[] }
-  | { kind: "line"; gen: number; line: string }
+  /** `at`: ms, on any clock. */
+  | { kind: "line"; gen: number; line: string; at: number }
   /** a call's output; `child` is the pid of our relay. */
   | { kind: "reply"; ask: number; text: string; child: number }
   /** the process is gone, or never came to be. */
@@ -149,15 +152,22 @@ const nightRetryMs = 500;
 export const nightStopMs = 1000;
 /** a relay that dies with the whole session must not be saved as off: by then we're gone too. */
 const nightForgetMs = 1000;
+/** another program's writes put back within any such window; one more and Night Shift stops. */
+export const nightFixes = 5;
+export const nightFixWindowMs = 30000;
 
 export const nightInit: NightState = {
   phase: "off", gen: 0, bus: "", ask: 0, asked: 0, wanted: false, leaving: false,
   warmth: nightDefault, want: nightDefault, kelvin: 0, relay: nightRelayEmpty, screens: [],
-  tries: 0, wait: "", forget: false, request: "", note: "", told: false, unsupported: false,
+  tries: 0, fixes: [], wait: "", forget: false, request: "", note: "", told: false, unsupported: false,
 };
 
 const nightWarmth = (raw: unknown): number | undefined =>
   typeof raw === "number" && Number.isFinite(raw) && raw >= nightMin && raw <= 100 ? Math.round(raw) : undefined;
+
+/** the last temperature read is the one wanted, and a screen shows it. */
+const nightShown = (s: NightState): boolean =>
+  s.kelvin === nightKelvin(s.want) && nightMissing(s.relay, s.screens).length < s.screens.length;
 
 export function nightStep(before: NightState, e: NightEvent): NightDo {
   const s: { -readonly [K in keyof NightState]: NightState[K] } = Object.assign({}, before);
@@ -169,7 +179,7 @@ export function nightStep(before: NightState, e: NightEvent): NightDo {
     out.call = { ask: s.ask, bus, kelvin };
   };
   const start = (): void => {
-    s.phase = "starting"; s.gen += 1; s.relay = nightRelayEmpty; s.kelvin = 0;
+    s.phase = "starting"; s.gen += 1; s.relay = nightRelayEmpty; s.kelvin = 0; s.fixes = [];
     wait("attempt", nightAttemptMs);
   };
   const stop = (leaving: boolean): void => {
@@ -177,11 +187,11 @@ export function nightStep(before: NightState, e: NightEvent): NightDo {
     wait("term", nightStopMs);
   };
   const kill = (): void => { out.kill = true; wait("kill", nightStopMs); };
+  const ramped = (): boolean => Object.keys(s.relay.outputs).some((k) => s.relay.outputs[k]!.ramp);
   // a display takes a temperature only once it has a ramp; until the relay is
   // proven ours there's nowhere to send it. either one arriving comes back here.
   const apply = (): void => {
-    const ramp = Object.keys(s.relay.outputs).some((k) => s.relay.outputs[k]!.ramp);
-    if (s.bus === "" || (s.phase === "starting" && !ramp)) return;
+    if (s.bus === "" || (s.phase === "starting" && !ramped())) return;
     s.kelvin = 0;
     call(s.bus, nightKelvin(s.want));
   };
@@ -199,16 +209,18 @@ export function nightStep(before: NightState, e: NightEvent): NightDo {
     else if (s.phase === "off") wait("retry", nightRetryMs);
     else stop(false);
   };
-  // on = the temperature reads back, and a screen shows it (or there's none to show it).
+  // with every screen gone there's nothing to confirm on: it stays pending,
+  // without a timer, until one is back.
   const check = (): void => {
     if (s.phase !== "starting" && s.phase !== "confirmed") return;
-    const missing = nightMissing(s.relay, s.screens);
-    const shown = s.screens.length === 0 ? s.phase === "confirmed" : missing.length < s.screens.length && s.kelvin === nightKelvin(s.want);
-    if (shown) {
+    if (nightShown(s)) {
       if (s.phase === "starting" || s.warmth !== s.want) out.save = { on: true, warmth: s.want };
       s.phase = "confirmed"; s.warmth = s.want; s.note = ""; s.told = false; s.request = "";
       if (s.wait !== "") wait("", 0);
-    } else if (s.phase === "confirmed" && s.wait === "") wait("loss", nightAttemptMs);
+    } else if (s.phase === "confirmed") {
+      if (s.screens.length === 0) { if (s.wait !== "") wait("", 0); }
+      else if (s.wait === "") wait("loss", nightAttemptMs);
+    }
   };
 
   if (e.kind === "restore") {
@@ -252,12 +264,16 @@ export function nightStep(before: NightState, e: NightEvent): NightDo {
       if (got.relay.unsupported) { s.unsupported = true; giveUp("Not supported here"); }
       else if (live) {
         s.relay = got.relay;
+        if (!ramped()) s.kelvin = 0;
+        const theirs = s.bus !== "" && got.kelvin !== undefined && got.kelvin !== nightKelvin(s.want);
+        if (theirs) s.fixes = s.fixes.filter((t) => t <= e.at && e.at - t < nightFixWindowMs).concat([e.at]);
         if (first) call("", 0);
         if (s.phase === "starting" && got.refused && Object.keys(got.relay.outputs).length === 0) attemptFailed("The screen refused the tint");
+        else if (s.fixes.length > nightFixes) giveUp("Another app is changing the screen colour");
         else {
           // a display just got its ramp, or somebody else wrote to our relay:
           // an answer still on its way may be from before that.
-          if (got.ramp || (got.kelvin !== undefined && got.kelvin !== nightKelvin(s.want))) apply();
+          if (got.ramp || theirs) apply();
           check();
         }
       }
@@ -313,13 +329,15 @@ export function nightStep(before: NightState, e: NightEvent): NightDo {
 
 // ---- the vertical.
 
+/** `on` with `busy`: it was confirmed, and now it's going, or being confirmed again. */
 export type NightReadback = { unsupported: boolean; on: boolean; busy: boolean; wanted: boolean; warmth: number; kelvin: number; missing: readonly string[]; note: string; told: boolean };
 export type Night = NightReadback;
 export type NightOps = { setEnabled: boolean; setWarmth: number };
 
 export function nightReadback(s: NightState): NightReadback {
   const on = s.phase === "confirmed" || s.leaving;
-  const busy = s.phase === "starting" || s.phase === "stopping" || (s.phase === "off" && s.wanted);
+  const busy = s.phase === "starting" || s.phase === "stopping" || (s.phase === "off" && s.wanted)
+    || (s.phase === "confirmed" && !nightShown(s));
   return {
     unsupported: s.unsupported, on, busy, wanted: s.wanted, warmth: s.warmth, kelvin: on ? s.kelvin : 0,
     missing: s.phase === "confirmed" ? nightMissing(s.relay, s.screens) : [], note: s.note, told: s.told,
@@ -335,8 +353,9 @@ const nightEnable: Op<boolean, Night> = {
 };
 const nightSetWarmth: Op<number, Night> = {
   parse: nightWarmth,
-  noop: (p, s) => s.warmth === p,
-  settle: (p, s) => (s.warmth === p ? "applied" : "pending"),
+  // off, it's only a setting; on, the screen has to show it.
+  noop: (p, s) => s.warmth === p && !(s.on && s.busy),
+  settle: (p, s) => (s.warmth === p && !(s.on && s.busy) ? "applied" : "pending"),
   timeoutMs: nightAttemptMs + 1000,
 };
 
@@ -371,7 +390,8 @@ export const night = {
   publish: (s: Night) => ({ on: s.on, busy: s.busy, warmth: s.warmth, kelvin: s.kelvin, missing: s.missing, note: s.note }),
   face: (s: Night): Face => ({
     symbol: s.on ? "sun.horizon.fill" : "sun.horizon",
-    summary: s.on ? `${s.warmth}% warm` : s.busy ? (s.wanted ? "Turning on" : "Turning off") : s.note !== "" ? s.note : "Off",
+    // a note is why it failed, also while a relay that won't end is still there.
+    summary: s.note !== "" ? s.note : s.busy ? (s.wanted ? "Turning on" : "Turning off") : s.on ? `${s.warmth}% warm` : "Off",
   }),
   toggle: (s: Night) => ({ on: s.on, change: nightPower }),
   explain: (_op, reason, s) => (reason !== "driver" ? undefined : s === undefined ? "Not supported here" : s.note !== "" ? s.note : undefined),

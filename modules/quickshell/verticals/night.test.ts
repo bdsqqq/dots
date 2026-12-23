@@ -4,13 +4,13 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { night, nightCommand, nightInit, nightKelvin, nightReadback, nightStep, nightTries, type NightCall, type NightDo, type NightEvent, type NightState } from "./night.ts";
+import { night, nightCommand, nightFixes, nightFixWindowMs, nightInit, nightKelvin, nightReadback, nightStep, nightTries, type NightCall, type NightDo, type NightEvent, type NightState } from "./night.ts";
 import { adoptIn, detailOf, failText, invokeIn, observeIn, rangeCall } from "./registry.ts";
 import { emptyBook } from "./vertical.ts";
 
 const ourPid = 700;
 /** an event as a test writes it: lines and exits are the current relay's, replies answer the last call. */
-type Said = NightEvent | { kind: "line"; line: string } | { kind: "exit" } | { kind: "reply"; text: string };
+type Said = NightEvent | { kind: "line"; line: string; at?: number } | { kind: "exit" } | { kind: "reply"; text: string };
 
 /** feeds events, and remembers what the provider would have done. */
 function drive(from: NightState = nightInit) {
@@ -19,7 +19,7 @@ function drive(from: NightState = nightInit) {
   const go = (...events: Said[]): NightDo => {
     let last!: NightDo;
     for (const e of events) {
-      last = nightStep(state, Object.assign({ gen: state.gen, ask: seen.calls.length ? seen.calls[seen.calls.length - 1]!.ask : 0, child: ourPid }, e) as NightEvent);
+      last = nightStep(state, Object.assign({ at: 0, gen: state.gen, ask: seen.calls.length ? seen.calls[seen.calls.length - 1]!.ask : 0, child: ourPid }, e) as NightEvent);
       state = last.state;
       if (last.call) seen.calls.push(last.call);
       if (last.call && last.call.bus) seen.applied.push(last.call.kelvin);
@@ -165,10 +165,14 @@ test("the only display going and coming back keeps the tint", () => {
   const d = turnedOn();
   d.go(line("Output 4: gamma_control::Event::Failed"), line("Output 4 removed"), screens());
   assert.equal(d.read.on, true);
+  // nothing shows it, so nothing confirms it: pending, and nothing runs meanwhile.
+  assert.equal(d.read.busy, true);
+  assert.equal(d.seen.timer, 0);
   d.go(screens("HDMI-A-1"));
   assert.ok(d.seen.timer > 0);
   d.go(...appears(9, "HDMI-A-1"), reads(K));
   assert.equal(d.read.on, true);
+  assert.equal(d.read.busy, false);
   assert.equal(d.seen.timer, 0);
   assert.deepEqual(d.seen.applied, [K, K]);
 });
@@ -237,6 +241,85 @@ test("another program writing to our relay is put right", () => {
   const d = turnedOn();
   d.go(line("T3000"));
   assert.deepEqual(d.seen.applied, [K, K]);
+});
+
+/** a request made now, and what became of it after each of `then`. */
+function asked(d: ReturnType<typeof drive>, op: "setEnabled" | "setWarmth", input: unknown, ...then: Said[]): string[] {
+  const begun = invokeIn(emptyBook, "night", op, input, adoptIn("night", d.read, 1), 0);
+  assert.ok("accepted" in begun.start);
+  const id = begun.start.accepted;
+  let book = begun.book;
+  const phases = [book.requests[0]!.phase as string];
+  const events: Said[] = begun.dispatch ? [op === "setEnabled" ? enable(input as boolean, id) : { kind: "warm", request: id, percent: input as number }] : [];
+  let generation = 2;
+  for (const e of [...events, ...then]) {
+    d.go(e);
+    if (d.seen.failed.includes(id)) return [...phases, "failed"];
+    book = observeIn(book, "night", adoptIn("night", d.read, generation++));
+    phases.push(book.requests[0]!.phase);
+  }
+  return phases;
+}
+
+test("a confirmed tint that has to be confirmed again is pending, and so is a request for it", () => {
+  const lost: Said[] = [line("Output 4: gamma_control::Event::Failed"), line("Output 4 removed")];
+  const wrong: Said[] = [line("T6500"), reads(6500)];
+  for (const doubt of [lost, wrong]) {
+    const d = turnedOn();
+    d.go(...doubt);
+    assert.equal(d.read.busy, true);
+    assert.equal(night.face(d.read).summary, "Turning on");
+    assert.deepEqual(asked(d, "setEnabled", true, timer), ["pending", "pending", "failed"]);
+    assert.equal(d.read.on, false);
+    const same = turnedOn();
+    same.go(...doubt);
+    assert.deepEqual(asked(same, "setWarmth", 50, timer), ["pending", "pending", "failed"]);
+    // the ramp back is not enough; the temperature read is.
+    const back = turnedOn();
+    back.go(...doubt);
+    assert.deepEqual(asked(back, "setEnabled", true, line('Output 4: name = "eDP-1"'), line("Output 4: ramp_size = 256"), reads(K)), ["pending", "pending", "pending", "pending", "applied"]);
+    assert.equal(back.read.busy, false);
+    assert.equal(back.seen.timer, 0);
+  }
+});
+
+test("a warmth asked for with every display gone waits for one to show it", () => {
+  const d = turnedOn();
+  d.go(line("Output 4 removed"), screens());
+  assert.deepEqual(asked(d, "setWarmth", 80, reads(6500), screens("eDP-1"), ...appears(9, "eDP-1"), reads(nightKelvin(80))),
+    ["pending", "pending", "pending", "pending", "pending", "pending", "pending", "applied"]);
+});
+
+test("another program that keeps writing: put right a few times, then off with the reason and no timer", () => {
+  const d = turnedOn();
+  const before = d.seen.applied.length;
+  for (let at = 100; at <= 100000 && d.seen.run; at += 100) d.go({ kind: "line", line: "T3000", at }, { kind: "line", line: `T${K}`, at }, reads(K));
+  assert.equal(d.seen.applied.length - before, nightFixes);
+  assert.equal(d.read.note, "Another app is changing the screen colour");
+  assert.equal(night.face(d.read).summary, "Another app is changing the screen colour");
+  d.go(exit, timer);
+  assert.equal(d.read.on, false);
+  assert.equal(d.read.busy, false);
+  assert.equal(d.state.wait, "");
+  assert.equal(d.seen.saved["on"], false);
+  // one now and then is only put right, and turning it on again starts a new count.
+  const calm = turnedOn();
+  for (let i = 1; i <= 50; i++) calm.go({ kind: "line", line: "T3000", at: i * nightFixWindowMs / nightFixes }, reads(K));
+  assert.equal(calm.read.on, true);
+  assert.equal(calm.read.busy, false);
+  d.go(enable(true), ...appears(4, "eDP-1"), owned(), { kind: "line", line: "T3000", at: 100100 }, reads(K));
+  assert.equal(d.read.on, true);
+});
+
+test("a relay never confirmed that won't even be killed: the tile says so, not turning off", () => {
+  const d = drive();
+  d.go(screens("eDP-1"), restore({}), enable(true), enable(false, "night-2"), timer, timer);
+  assert.deepEqual(d.seen.failed, ["night-2"]);
+  assert.equal(d.read.on, false);
+  assert.equal(night.face(d.read).summary, "Night Shift won't stop");
+  // off isn't taken as done: asking again tries again.
+  assert.deepEqual(asked(d, "setEnabled", false, exit), ["pending", "pending", "applied"]);
+  assert.equal(d.seen.kills, 2);
 });
 
 test("ops, slider and wording", () => {
@@ -401,7 +484,39 @@ function world(seed: number) {
   let shownScreens = true;
   let requests = 0;
   const old: Relay[] = [];
-  const stat = { on: 0, writes: 0, kills: 0, foreignSeen: 0 };
+  const stat = { on: 0, writes: 0, kills: 0, foreignSeen: 0, fought: 0 };
+  /** a program that sets its own temperature whenever ours is back. */
+  const fights = seed % 4 === 0;
+  let now = 0;
+  let due = 0;
+  /** when each write was, and what else than another program can be behind one. */
+  let writes: number[] = [];
+  let causes: number[] = [];
+  let starts: number[] = [];
+  /** the last temperature answered, until something says it's no longer so. */
+  let lastRead = 0;
+  /** ramps the shell was told of. */
+  let told: Record<string, { name: string; ramp: boolean }> = {};
+  const heard = (l: string): void => {
+    const m = /^(?:New output: |Output )(\d+)(.*)$/.exec(l);
+    if (m) {
+      const o = told[m[1]!] ??= { name: "", ramp: false };
+      const name = /name = "(.*)"/.exec(m[2]!);
+      if (name) o.name = name[1]!;
+      if (/ramp_size/.test(m[2]!)) { o.ramp = true; causes.push(now); }
+      if (/Failed|removed/.test(m[2]!)) delete told[m[1]!];
+      if (!Object.values(told).some((x) => x.ramp)) lastRead = 0;
+    } else if (l !== `T${nightKelvin(state.want)}`) lastRead = 0;
+  };
+  const wrote = (): void => {
+    const recent = (t: number): boolean => now - t < nightFixWindowMs;
+    writes = [...writes.filter(recent), now];
+    causes = causes.filter(recent);
+    starts = starts.filter(recent);
+    // a start writes once and has its own count; one write can be decided on just before the window.
+    const most = nightFixes + (nightFixes + 1) * starts.length + causes.length + 1;
+    assert.ok(writes.length <= most, `${writes.length} writes in a window, not ${most}`);
+  };
 
   const say = (r: Relay, k: number): void => { if (r.said !== `T${k}`) { r.said = `T${k}`; r.lines.push(r.said); } };
   const temp = (r: Relay): number => (r.outs.length === 0 ? 6500 : Math.round(r.outs.reduce((n, o) => n + o.kelvin, 0) / r.outs.length));
@@ -428,15 +543,25 @@ function world(seed: number) {
 
   const step = (e: NightEvent): void => {
     const was = nightReadback(state).on;
+    if (e.kind === "line") heard(e.line);
+    if (e.kind === "warm") causes.push(now);
     const d = nightStep(state, e);
+    if (d.state.gen !== state.gen) { starts.push(now); told = {}; lastRead = 0; }
+    if (d.state.note !== state.note && d.state.note.startsWith("Another app is changing")) stat.fought++;
     state = d.state;
+    if (d.timer > 0) due = now + d.timer;
     if (d.timer > 0) timer = true; else if (d.timer === 0) timer = false;
     if (d.save) saved = Object.assign({}, saved, d.save);
     if (d.run && !child && !unborn) { if (rnd(12) === 0) unborn = true; else child = relay(true, state.gen); }
     if (!d.run && child) child.dying = true;
     if (d.kill && child) { stat.kills++; child.deaf = false; }
     if (d.call) { next = d.call; if (!call) launch(); }
-    const on = nightReadback(state).on;
+    const r = nightReadback(state);
+    const on = r.on;
+    if (on && !r.busy) {
+      assert.equal(lastRead, nightKelvin(r.warmth), "on and settled without a matching read");
+      assert.ok(Object.values(told).some((o) => o.ramp && state.screens.includes(o.name)), "on and settled without a ramp");
+    } else assert.notEqual(night.ops.setEnabled.settle(true, r, { id: "" }), "applied");
     if (on && !was) {
       stat.on++;
       assert.ok(child && child.serves, "on without a relay of our own");
@@ -459,12 +584,13 @@ function world(seed: number) {
     const to = [child, foreign, owner, ...old].find((r) => r && !r.dead && r.bus === c.bus);
     if (c.at++ === 0) {
       if (c.bus === "") { if (owner) c.text = `${owner.bus}\nu ${owner.pid}\n`; }
-      else if (to) { assert.ok(to.ours, "a write to a relay we didn't start"); stat.writes++; set(to, c.kelvin); }
+      else if (to) { assert.ok(to.ours, "a write to a relay we didn't start"); stat.writes++; wrote(); set(to, c.kelvin); }
     } else if (c.at === 2) {
       if (c.bus !== "" && to) c.text = `q ${temp(to)}\n`;
     } else {
       call = null;
       if (c.bus !== "" && c.ask === state.ask && c.text === `q ${nightKelvin(state.want)}\n`) proven = state.gen;
+      if (c.bus !== "" && c.ask === state.ask) lastRead = Number(/^q (\d+)/.exec(c.text)?.[1] ?? 0);
       step({ kind: "reply", ask: c.ask, text: c.text, child: child ? child.pid : 0 });
       if (!call) launch();
     }
@@ -478,15 +604,16 @@ function world(seed: number) {
   /** things already on their way. */
   const pending = (): (() => void)[] => {
     const todo: (() => void)[] = [];
-    if (child && child.lines.length) { const c = child; todo.push(() => step({ kind: "line", gen: c.gen, line: c.lines.shift()! })); }
+    if (child && child.lines.length) { const c = child; todo.push(() => step({ kind: "line", gen: c.gen, line: c.lines.shift()!, at: now })); }
     if (child && child.dying && !child.deaf) todo.push(() => { const c = child!; dies(c); child = null; step({ kind: "exit", gen: c.gen }); });
     if (unborn) todo.push(() => { unborn = false; step({ kind: "exit", gen: state.gen }); });
     if (call) todo.push(callGoesOn);
     if (!shownScreens) todo.push(screensNow);
+    if (fights && child && owner === child && temp(child) === nightKelvin(state.want)) todo.push(() => { if (owner) set(owner, 3000 + rnd(2) * 3500); });
     if (old.length) todo.push(() => dies(old.shift()!));
     return todo;
   };
-  const fire = (): void => { timer = false; step({ kind: "timer" }); };
+  const fire = (): void => { now = Math.max(now, due); timer = false; step({ kind: "timer" }); };
   const turnOn = (): void => step({ kind: "enable", request: `r${++requests}`, on: true });
   const all: (() => void)[] = [
     () => step({ kind: "enable", request: `r${++requests}`, on: true }),
@@ -514,6 +641,7 @@ function world(seed: number) {
     stat,
     run(steps: number): void {
       for (let i = 0; i < steps; i++) {
+        now += rnd(200);
         const todo = pending();
         if (todo.length && rnd(4)) todo[rnd(todo.length)]!();
         else if (timer && rnd(4) === 0) fire();
@@ -522,6 +650,7 @@ function world(seed: number) {
       // left alone, it comes to rest, and what it says is so.
       for (let i = 0; ; i++) {
         assert.ok(i < 400, "never comes to rest");
+        now += rnd(200);
         const todo = pending();
         if (todo.length) todo[rnd(todo.length)]!();
         else if (timer) fire();
@@ -532,19 +661,20 @@ function world(seed: number) {
       assert.equal(call, null);
       assert.equal(child !== null, r.on);
       if (r.on) {
-        assert.equal(r.busy, false);
+        assert.equal(r.busy, plugged.length === 0);
         const c = child! as Relay;
         assert.ok(c.serves);
-        for (const o of c.outs) assert.equal(o.kelvin, nightKelvin(r.warmth), "a display with another tint than the tile says");
+        if (!r.busy) for (const o of c.outs) assert.equal(o.kelvin, nightKelvin(r.warmth), "a display with another tint than the tile says");
         if (plugged.length) assert.ok(c.outs.length > 0);
         assert.deepEqual(saved, { on: true, warmth: r.warmth });
+        assert.ok(!fights || plugged.length === 0, "still fighting");
       } else if (!r.busy) assert.notEqual(saved["on"], true);
     },
   };
 }
 
-test("in any order: writes only to our relay, on only once confirmed, and at rest no timer and the truth", () => {
-  const sum = { on: 0, writes: 0, kills: 0, foreignSeen: 0 };
+test("in any order: writes only to our relay and only so many, never on and settled without a matching read, and at rest no timer and the truth", () => {
+  const sum = { on: 0, writes: 0, kills: 0, foreignSeen: 0, fought: 0 };
   for (let seed = 1; seed <= 4000; seed++) {
     const w = world(seed);
     try { w.run(20 + (seed % 150)); } catch (e) { throw new Error(`seed ${seed}: ${(e as Error).message}`, { cause: e }); }
