@@ -6,9 +6,9 @@
  * the notification center owns the right (they are in it anyway). the volume OSD sits bottom
  * centre and only shows while neither owns the screen.
  *
- * every surface freezes one capture as it maps (GlassBackdrop.qml), so a
- * surface must never map while the one it replaces is still on screen: the
- * capture would photograph its exit. `requestOwner` unmaps what leaves first
+ * a surface captures the output as it maps (GlassBackdrop.qml), so it must not
+ * map while the one it replaces is still on screen: the capture would
+ * photograph its exit (`exitHolds` has the exception). `requestOwner` unmaps what leaves first
  * and holds the rest (`settling`) until the shell reports `settle`, a short
  * timer after the unmaps; then the new owner maps and notices remap in their
  * new slot with a fresh capture.
@@ -38,7 +38,7 @@ export type Surfaces = {
 export type Occupancy = {
   readonly noticesMapped: boolean;
   readonly osdMapped: boolean;
-  /** the owner that is mapped, open or playing its exit. at most one: the next waits for it to leave. */
+  /** the owner that is mapped, open or playing its exit; of two, the one that isn't the launcher (`exitHolds`). */
   readonly sliding?: Owner;
 };
 
@@ -91,6 +91,16 @@ export function plan(s: Surfaces, wanted: Owner, occ: Occupancy): Surfaces {
 export function settle(s: Surfaces): Surfaces {
   if (!s.settling) return s;
   return { wanted: s.wanted, granted: s.wanted, slot: noticeSlotFor(s.wanted), moving: false, settling: false };
+}
+
+/**
+ * whether the next owner waits for `leaving`, still mapped, to play its exit.
+ * not for the launcher's while the compositor keeps glass out of captures
+ * (`hidden`): it takes no input and no keys from the moment it is closed, and
+ * what comes maps over it.
+ */
+export function exitHolds(leaving: Owner, hidden: boolean): boolean {
+  return leaving !== "none" && !(leaving === "launcher" && hidden);
 }
 
 /** the longest a settle waits for a closing surface to play its exit, ms. */

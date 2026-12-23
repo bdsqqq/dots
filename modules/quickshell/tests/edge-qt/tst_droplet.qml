@@ -262,7 +262,7 @@ ShellCase {
         g.to(640, 300).up()
         compare(shell.surfaces.wanted, "controls", "taken")
         verify(!keys())
-        for (let i = 0; i < 60 && launcher().visible; i++) { verify(!panel().visible, "one at a time"); wait(8) }
+        sweep(none, "taken", true)
         rest()
         verify(panel().visible && !launcher().visible)
         const h = finger(2, 1100, 4)
@@ -366,5 +366,248 @@ ShellCase {
         compare(launcher().trail.length, 1)
         compare(Quickshell.launched.length, 0)
         rest()
+    }
+
+    // ── what a review found
+    function row(is) { return find(launcher().contentItem, i => "opensStep" in i && i.visible && is(i)) }
+    function middle(item) { return item.mapToItem(null, item.width / 2, item.height / 2) }
+    // a step has fewer rows than the root: the panel shrinks under the finger.
+    function test_a_tap_into_a_step_stays_open_data() { return [{ tag: "network" }, { tag: "bluetooth" }, { tag: "shell" }] }
+    function test_a_tap_into_a_step_stays_open(d) {
+        open("launcher")
+        const l = launcher()
+        const is = r => r.action.kind === "enter" && r.title.toLowerCase() === d.tag
+        const index = l.shown.findIndex(is)
+        verify(index >= 0, JSON.stringify(l.shown.map(r => r.title)))
+        const list = find(l.contentItem, i => "rowHeight" in i && "contentY" in i)
+        list.positionViewAtIndex(index, ListView.End)
+        wait(20)
+        const height = l.card.height
+        const p = middle(row(i => is(i.modelData)))
+        tap(p.x, p.y)
+        verify(shell.launcherOpen, "still open")
+        compare(l.trail.length, 2)
+        wait(20)
+        verify(l.card.height < height, "it did shrink")
+        tap(100, 700)
+        verify(!shell.launcherOpen, "outside is outside")
+    }
+    function test_no_row_takes_a_tap_on_its_way() {
+        const l = launcher()
+        let tapped = 0, above = 0
+        for (let k = 0; k < 12; k++) {
+            finger(0, 640, 4).to(640, 70, 3).up()
+            wait(16 * k)
+            const r = row(i => i.height > 20)
+            if (morph().position < 0.9 && r) {
+                const p = middle(r), c = l.card, stack = l.contentItem.children.find(i => "seam" in i)
+                if (p.x > stack.x + c.x && p.x < stack.x + c.x + c.width && p.y > stack.y + c.y && p.y < stack.y + c.y + c.height) {
+                    tapped++
+                    if (p.y < stack.y) above++
+                    const m = morph().position
+                    tap(p.x, p.y)
+                    verify(shell.launcherOpen && l.trail.length === 1 && Quickshell.launched.length === 0, "ran at " + m)
+                }
+            }
+            ipc("launcher", "close")
+            rest()
+        }
+        verify(tapped > 2, "tapped " + tapped)
+        verify(above > 0, "over the resting panel's top")
+        // the keys do not wait for it.
+        finger(0, 640, 4).to(640, 70, 3).up()
+        verify(morph().position < 0.5)
+        l.activate({ key: "x", action: { kind: "exec", steps: [["true"]] } })
+        verify(!shell.launcherOpen, "Enter ran it")
+    }
+    // the bar's own pull is long over when the bar leaves.
+    function test_the_leaving_bar_leaves_a_pull_alone_data() {
+        return [{ tag: "launcher", x: 640, name: "launcher" }, { tag: "controls", x: 1100, name: "control-center" }]
+    }
+    function test_the_leaving_bar_leaves_a_pull_alone(d) {
+        ipc("bar", "show")
+        rest()
+        ipc("bar", "hide")
+        wait(40)
+        const w = host(d.name), f = finger(0, d.x, 4).to(d.x, 60)
+        verify(f.on.startsWith("edge:top"), f.on)
+        verify(host("bar").visible && w.visible, "still leaving")
+        tryVerify(() => !host("bar").visible, 2000)
+        wait(100)
+        verify(w.slide.holder === "strip" && !w.slide.usable, "still the finger's")
+        const at = w.slide.position
+        f.to(d.x, 40)
+        wait(100)
+        verify(w.slide.position < at, "and follows it")
+        f.up()
+        compare(shell.surfaces.wanted, "none", "it was put back")
+    }
+    function test_the_leaving_strip_leaves_a_pull_alone_data() { return test_the_leaving_bar_leaves_a_pull_alone_data() }
+    function test_the_leaving_strip_leaves_a_pull_alone(d) {
+        ipc("bar", "show")
+        rest()
+        const w = host(d.name), f = finger(0, d.x, 10).to(d.x, 60)
+        compare(f.on, "bar")
+        // its last move comes a frame late, and would take the pull back.
+        wait(50)
+        _niri().fullscreen = true
+        verify(!host("edge:topRight").visible)
+        wait(100)
+        verify(w.slide.holder === "strip" && !w.slide.usable, "still the finger's")
+        f.to(d.x, 300).up()
+        compare(shell.surfaces.wanted, d.tag, "from the release")
+    }
+    // what is drawn of the launcher: where, and how much.
+    function look() {
+        const l = launcher(), stack = l.contentItem.children.find(i => "seam" in i)
+        const glass = find(stack, i => "shapes" in i && "backdrop" in i)
+        return { x: stack.x + l.card.x, y: stack.y + l.card.y, width: l.card.width, height: l.card.height, there: glass.progress * glass.opacity }
+    }
+    function test_a_pull_catches_the_exit_data() { return [{ tag: "at once", ms: 0 }, { tag: "early", ms: 30 }, { tag: "half", ms: 90 }, { tag: "late", ms: 170 }] }
+    function test_a_pull_catches_the_exit(d) {
+        open("launcher")
+        const l = launcher()
+        let last = look(), caught = null
+        l.slide.positionChanged.connect(() => { if (!l.poured) last = look() })
+        l.pouredChanged.connect(() => Qt.callLater(() => { if (caught === null) caught = look() }))
+        ipc("launcher", "close")
+        wait(d.ms)
+        const f = finger(0, 640, 4).to(640, 25, 3)
+        verify(l.visible)
+        verify(l.poured, "a drop")
+        wait(1)
+        for (const k of ["x", "y", "width", "height"]) verify(Math.abs(caught[k] - last[k]) < 6, k + " jumped: " + JSON.stringify(last) + " to " + JSON.stringify(caught))
+        verify(Math.abs(caught.there - last.there) < 0.15, "flashed: " + last.there + " to " + caught.there)
+        f.to(640, 50)
+        wait(350)
+        const drop = look()
+        verify(drop.width < 60 && drop.height < 60 && drop.there > 0.98, "a drop at 50px: " + JSON.stringify(drop))
+        verify(Math.abs(drop.x + drop.width / 2 - 640) < 2)
+        verify(!takes() && !keys())
+        f.to(640, 140).up()
+        opened("and it opens")
+    }
+    function test_a_pull_catches_a_drop_going_back_in() {
+        finger(0, 500, 4).to(500, 80).up()
+        const l = launcher()
+        wait(30)
+        verify(l.visible && l.poured)
+        const centre = () => { const k = look(); return k.x + k.width / 2 }
+        const seen = [centre()]
+        l.cardChanged.connect(() => seen.push(centre()))
+        const f = finger(1, 640, 4).to(640, 60)
+        wait(200)
+        verify(Math.abs(centre() - 640) < 2, centre())
+        for (let i = 1; i < seen.length; i++) verify(Math.abs(seen[i] - seen[i - 1]) < 110, "jumped " + seen[i - 1] + " to " + seen[i])
+        f.up()
+    }
+    function test_a_press_from_before_is_not_its_tap() {
+        open("launcher")
+        const f = finger(0, 100, 400)
+        ipc("launcher", "close")
+        wait(30)
+        ipc("launcher", "open")
+        wait(30)
+        f.up()
+        verify(shell.launcherOpen, "that one was the last one's")
+        rest()
+        tap(100, 400)
+        verify(!shell.launcherOpen)
+    }
+    function test_asked_for_by_name_mid_pull() {
+        const f = finger(0, 640, 4).to(640, 50)
+        ipc("launcher", "search", "network")
+        f.to(640, 30).up()
+        verify(shell.launcherOpen, "the finger has no say")
+        verify(keys() && takes())
+        compare(launcher().query, "network")
+        ipc("edge", "fallback", "top")
+        opened("searching")
+        ipc("launcher", "close")
+        rest()
+        const g = finger(1, 1100, 4).to(1100, 60)
+        ipc("controls", "detail", "wifi")
+        g.up()
+        verify(shell.controlCenterOpen, "the controls too")
+        ipc("control-center", "close")
+        rest()
+        const h = finger(2, 1277, 400).to(1200, 400)
+        ipc("notifications", "open")
+        h.up()
+        verify(shell.centerOpen, "and the center")
+    }
+    // the next one doesn't wait for the exit.
+    function test_what_comes_next_comes_soon_data() { return [{ tag: "over it", close: false }, { tag: "after it", close: true }] }
+    function test_what_comes_next_comes_soon(d) {
+        open("launcher")
+        const l = launcher(), press = Date.now()
+        if (d.close) ipc("launcher", "close")
+        ipc("control-center", "open")
+        verify(!takes() && !keys())
+        while (!panel().visible && Date.now() - press < 1500) wait(4)
+        const came = Date.now() - press, over = l.visible
+        tryVerify(() => !l.visible, 1500)
+        console.info("exit: the controls map after", came, "ms, the launcher has gone after", Date.now() - press)
+        verify(came < 300, came + "ms")
+        verify(over, "the exit still plays")
+        rest()
+        verify(shell.controlCenterOpen && panel().visible)
+        sweep({ bar: false, full: false, owner: "controls", prompt: null, notices: [] }, "the controls'", true)
+        // and back, with the launcher asked for while it is still leaving.
+        ipc("control-center", "close")
+        rest()
+        open("launcher")
+        ipc("control-center", "open")
+        tryVerify(() => panel().visible, 1000)
+        verify(l.visible)
+        ipc("launcher", "open")
+        verify(!panel().slide.usable)
+        opened("the last one asked for")
+        verify(!panel().visible)
+    }
+    // frozen glass would have the exit in its picture.
+    function test_frozen_glass_waits_for_the_exit() {
+        Design.Compositor.liveCapture = false
+        open("launcher")
+        ipc("control-center", "open")
+        for (let i = 0; i < 200 && !panel().visible; i++) wait(8)
+        const both = launcher().visible
+        Design.Compositor.liveCapture = true
+        verify(panel().visible && !both)
+    }
+    // every point, all the way in and out, however it moves.
+    function test_sweep_on_its_way_data() { return [{ tag: "pulled", pull: true }, { tag: "by key", pull: false }] }
+    function test_sweep_on_its_way(d) {
+        const l = launcher(), its = { bar: false, full: false, owner: "launcher", prompt: null, notices: [] }
+        const all = (s, what) => {
+            let n = 0
+            for (let i = 0; i < 60 && Design.Motion.active > 0; i++) { sweep(s, what + " at " + l.slide.position.toFixed(2) + ", " + morph().position.toFixed(2), true); n++; wait(8) }
+            verify(n > 3, what + ": seen on its way " + n)
+        }
+        if (d.pull) {
+            const f = finger(0, 640, 4)
+            for (const y of [30, 70, 120, 160]) { f.to(640, y, 2); sweep(none, "held at " + y, true) }
+            f.up()
+        }
+        else ipc("launcher", "open")
+        wait(16)
+        all(its, "coming")
+        ipc("launcher", "close")
+        wait(60)
+        sweep(none, "going", true)
+        ipc("launcher", "open")
+        all(its, "turned around")
+        ipc("launcher", "close")
+        wait(60)
+        const g = finger(1, 640, 4).to(640, 60)
+        for (let i = 0; i < 5; i++) { sweep(none, "caught", true); wait(16) }
+        g.to(640, 20).up()
+        all(none, "going back in")
+        verify(!l.visible)
+        open("launcher")
+        ipc("control-center", "open")
+        tryVerify(() => panel().slide.usable, 1000)
+        wait(16)
+        sweep({ bar: false, full: false, owner: "controls", prompt: null, notices: [] }, "one over the other", true)
     }
 }

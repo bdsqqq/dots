@@ -11,7 +11,8 @@
 // lobes are the shared `clear` tint (../docs/refs/3-home-clear.jpg). only on
 // its way out of the top edge is it black: a droplet under the finger, which
 // tears off and clears into the panel (droplet.ts). opened any other way it
-// grows in place, and so it leaves. the field
+// grows in place, and so it leaves; a pull that catches it leaving draws it
+// into the drop from what is left of it. the field
 // and back button are flat light fills on it, never a second glass: apple
 // avoids glass on glass (wwdc25 219). until the snapshot lands the panel
 // is transparent and takes no taps, but it already has keyboard focus, so
@@ -84,9 +85,9 @@ PanelWindow {
     function tear(): void {
         torn = Logic.dropTorn(torn, isOpen, motion.pull !== null && motion.pull.thrown === null, motion.position)
     }
-    // both come to rest exactly there, so the panel takes over as it is.
+    // all come to rest exactly there, so the panel takes over as it is.
     function landed(): void {
-        if (poured && torn && motion.settled && morph.settled && motion.position === 1 && morph.position === 1) poured = false
+        if (poured && torn && motion.settled && morph.settled && carry.settled && motion.position === 1 && morph.position === 1) poured = false
         if (!poured && motion.position === 1) warm = true
     }
     Primitives.Slide {
@@ -96,23 +97,39 @@ PanelWindow {
         // capture would have it in.
         revealed: snapshot.revealed || root.poured && mapped && snapshot.live && snapshot.probed
         travel: Logic.dropTravel
+        underFinger: true
         openFrom: Logic.dropOpenFrom(root.torn)
         onPullChanged: {
             if (pull !== null) {
                 const quarter = Frames.edgeQuarter(root.screen.width)
-                root.dropX = Frames.resist(pull.y + pull.dy, quarter, root.screen.width - quarter, 60)
-                if (mapped) anchor.to(root.dropX)
-                else anchor.snap(root.dropX)
+                const x = Frames.resist(pull.y + pull.dy, quarter, root.screen.width - quarter, 60)
+                if (!mapped) anchor.snap(x)
+                else if (!root.poured) {
+                    root.catchLeaving()
+                    anchor.snap(x)
+                } else {
+                    if (!root.pulled) {
+                        aside.snap(root.dropX + aside.position - x)
+                        aside.to(0)
+                    }
+                    anchor.to(x)
+                }
+                root.dropX = x
             }
+            root.pulled = pull !== null
             // may be asked for, and let go, before it is its turn to map.
             if (!mapped) root.poured = pull !== null
             root.tear()
         }
         onPositionChanged: root.tear()
         onRested: root.landed()
+        // closed, a press from before is no tap outside a later one.
+        onUsableChanged: if (!usable) fingers.untap()
         onUnmapped: {
             root.poured = false
             morph.snap(0)
+            carry.snap(0)
+            aside.snap(0)
             root.unmapped()
         }
     }
@@ -120,20 +137,38 @@ PanelWindow {
     Primitives.Fluid { id: morph; onRested: root.landed() }
     // the neck's foot on the bezel, trailing the finger.
     Primitives.Fluid { id: anchor }
+    // a pull caught it leaving in place, `caught` of the way out: 1 as it was
+    // then, 0 none of that is left.
+    property real caught: 0
+    Primitives.Fluid { id: carry; onRested: root.landed() }
+    function catchLeaving(): void {
+        caught = 1 - motion.position
+        carry.snap(1)
+        carry.to(0, null, caught > 0 ? -motion.velocity / caught : 0)
+        morph.snap(1)
+        morph.to(0)
+        poured = true
+    }
+    // a new finger caught a drop going back in: how far beside it that was.
+    property bool pulled: false
+    Primitives.Fluid { id: aside; tuning: Design.Theme.t.fluidTrack }
+    // how much of its place it is out of, and what is left to see of it there.
+    readonly property real out: poured ? caught * carry.position : 1 - motion.position
+    readonly property real shownInPlace: Math.min(Math.max(1 - out, 0), 1)
     // the panel's outline now, in `stack`.
     readonly property var drop: Logic.dropBlob(motion.position * Logic.dropTravel)
     readonly property var card: {
-        const w = stack.width, h = stack.height
-        if (poured) {
-            const r = drop.r
-            return Goo.gooFrame({ x: dropX - r - stack.x, y: drop.y - r - stack.y, width: r * 2, height: r * 2 }, { x: 0, y: 0, width: w, height: h }, r, panel.metrics.topLeft, morph.position).card
-        }
-        const inset = (1 - motion.position) * 14
-        return { x: inset, y: inset, width: w - inset * 2, height: h - inset * 2 }
+        const inset = out * 14
+        const place = { x: inset, y: inset, width: stack.width - inset * 2, height: stack.height - inset * 2 }
+        if (!poured) return place
+        const r = drop.r
+        return Goo.gooFrame({ x: dropX + aside.position - r - stack.x, y: drop.y - r - stack.y, width: r * 2, height: r * 2 }, place, r, panel.metrics.topLeft, morph.position).card
     }
     readonly property var lobes: Logic.dropLobes(card.width, card.height, stack.seam, Design.Theme.t.liquidGlass.merge, poured ? morph.position : 1)
-    // the rows are about where they are drawn: before that they take no tap.
-    readonly property bool arrived: poured ? morph.position > 0.9 : motion.position > 0.5
+    // the rows are there to see, about where they will stay: before that they,
+    // and the way back, take no tap. the keys don't wait for it.
+    readonly property bool arrived: shownInPlace > 0.5 && (!poured || morph.position > 0.9)
+    readonly property bool tappable: motion.usable && arrived
     // the keys are its own from the moment it is asked for, but not under a
     // finger that may still put it back.
     readonly property bool typing: isOpen && (motion.pull === null || motion.pull.thrown !== null)
@@ -484,7 +519,7 @@ PanelWindow {
         readonly property real seam: panel.inset + header.height + column.spacing / 2
 
         anchors.horizontalCenter: parent.horizontalCenter
-        y: Math.round((root.screen.height - maxHeight) / 2) + (root.poured ? Logic.dropFloat(motion.position) : 0)
+        y: Math.round((root.screen.height - maxHeight) / 2) + (root.poured ? Logic.dropFloat(motion.position) * (1 - carry.progress) : 0)
         width: Math.min(root.screen.width - Design.Theme.t.space8 * 2, 460)
         height: Math.min(maxHeight, chromeHeight + Math.max(emptyHeight, list.contentHeight))
         // hidden, not invisible, while the snapshot is taken: the search field
@@ -497,7 +532,7 @@ PanelWindow {
             // until it tears off, droplet.frag has all of it.
             visible: !root.poured || morph.position > 0 || !root.warm
             // no picture to see through yet: black, but not all at once.
-            opacity: root.poured || snapshot.texture ? 1 : motion.progress
+            opacity: snapshot.texture ? 1 : root.shownInPlace
             x: root.card.x - spec.spill
             y: root.card.y - spec.spill
             width: root.card.width + spec.spill * 2
@@ -507,7 +542,7 @@ PanelWindow {
             backdrop: snapshot.texture
             // clear resolves against spec, so it follows the token's clear veil.
             tint: root.poured ? { from: [0, 0], to: [0, 0], startVeil: veil, endVeil: veil } : "clear"
-            progress: root.poured ? 1 : motion.progress
+            progress: root.shownInPlace
             shapes: root.lobes.lobes.map(l => Object.assign({ metrics: panel.metrics }, l))
         }
 
@@ -519,12 +554,7 @@ PanelWindow {
             width: root.card.width
             height: root.card.height
             clip: root.poured || motion.position !== 1
-            opacity: root.poured ? Math.max(Logic.dropInk(morph.position), root.warm ? 0 : 0.004) : motion.progress
-        }
-        MouseArea {
-            z: 3
-            anchors.fill: parent
-            visible: !root.arrived
+            opacity: root.shownInPlace * (root.poured ? Math.max(Logic.dropInk(morph.position), root.warm ? 0 : 0.004) : 1)
         }
 
         Primitives.Frame {
@@ -610,7 +640,7 @@ PanelWindow {
                             // the full 44x44 back.
                             MouseArea {
                                 id: backTap
-                                enabled: motion.usable
+                                enabled: root.tappable
                                 anchors.fill: parent
                                 anchors.margins: -backButton.border
                                 hoverEnabled: true
@@ -724,7 +754,7 @@ PanelWindow {
                     // rows only paint their highlight.
                     ResultList {
                         id: list
-                        enabled: motion.usable
+                        enabled: root.tappable
                         anchors.fill: parent
                         topMargin: header.height + column.spacing
                         rows: root.shown
@@ -792,17 +822,21 @@ PanelWindow {
         }
     }
 
-    // tapping outside the panel, as it is drawn now, closes it; a swipe doesn't.
+    // tapping outside the panel closes it; a swipe doesn't. outside is where the
+    // finger came down: what it tapped may have changed the panel by its lift.
     Primitives.Fingers {
+        id: fingers
+        property bool outside: false
         anchors.fill: parent
         showing: motion.mapped
         onReset: watch.reset()
-        onLanded: (x, y) => watch.landed(x, y)
+        onLanded: (x, y) => {
+            const c = root.card, u = x - stack.x - c.x, v = y - stack.y - c.y
+            outside = u < 0 || v < 0 || u >= c.width || v >= c.height
+            watch.landed(x, y)
+        }
         onMoved: (x, y) => watch.moved(x, y)
         onLifted: (released) => watch.lifted(released)
-        onTapped: (x, y) => {
-            const c = root.card, u = x - stack.x - c.x, v = y - stack.y - c.y
-            if (motion.usable && (u < 0 || v < 0 || u >= c.width || v >= c.height)) root.closeRequested()
-        }
+        onTapped: if (outside && motion.usable) root.closeRequested()
     }
 }

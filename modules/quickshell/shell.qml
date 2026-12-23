@@ -150,11 +150,11 @@ ShellRoot {
         id: settleTimer
         interval: 200
         onTriggered: {
-            // the owners play their exit mapped (~450ms): keep ticking until
-            // it unmaps (its unmapped() or its host's removal also restart
+            // the owners play their exit mapped (~450ms): but for the
+            // launcher's (Logic.exitHolds), keep ticking until it unmaps (its unmapped() or its host's removal also restart
             // this), or the next owner would capture the exit. past the
             // watchdog, unmap it and grant anyway.
-            const action = Logic.settleAction(root.occupancy().sliding !== "none", Date.now() - root.settleStarted)
+            const action = Logic.settleAction(Logic.exitHolds(root.occupancy().sliding, Design.Compositor.liveCapture), Date.now() - root.settleStarted)
             if (action === "wait") {
                 restart()
                 return
@@ -318,7 +318,7 @@ ShellRoot {
         }
 
         function open(): void {
-            root.request("center", true)
+            root.openNow("center")
         }
 
         function close(): void {
@@ -353,14 +353,23 @@ ShellRoot {
     // fullscreen window, or a first sample past 8px. both only open. an open
     // surface covers its strip and tells of the same fingers.
     property real edgeEndedAt: -Infinity
-    // end the pulls of the surfaces that aren't `wanted`; the bar shares the
-    // screen with any.
-    function takePulls(wanted: string): void {
+    // every pull on the owners; the bar shares the screen with any.
+    function ownerPulls(): var {
+        const out = []
         for (const hosts of [edgeHosts, topRightHosts, topHosts, barHosts]) {
             const list = hosts.instances
-            for (let i = 0; i < list.length; i++)
-                for (const pull of list[i] ? list[i].pulls ?? [list[i]] : []) if (pull.owner !== wanted) pull.take()
+            for (let i = 0; i < list.length; i++) for (const pull of list[i] ? list[i].pulls ?? [list[i]] : []) out.push(pull)
         }
+        return out
+    }
+    // end the pulls of the surfaces that aren't `wanted`.
+    function takePulls(wanted: string): void {
+        for (const pull of ownerPulls()) if (pull.owner !== wanted) pull.take()
+    }
+    // asked for by name: a finger still pulling it out no longer decides.
+    function openNow(which: string): void {
+        request(which, true)
+        for (const pull of ownerPulls()) if (pull.owner === which && pull.pulling) pull.take()
     }
     function edgeFollowing(): bool {
         for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, topHosts, barHosts, centerHosts, controlCenters, launcherHosts]) {
@@ -496,7 +505,7 @@ ShellRoot {
         }
 
         function open(): void {
-            root.request("controls", true)
+            root.openNow("controls")
         }
 
         function close(): void {
@@ -554,7 +563,7 @@ ShellRoot {
         // navigation only: opens the control center at that vertical.
         function detail(id: string): string {
             if (!verticals.has(id)) return JSON.stringify({ error: "unknown" })
-            root.request("controls", true)
+            root.openNow("controls")
             // one output answers: the popup screen (the primary display). the
             // others never take keyboard focus.
             const output = root.popupScreen
@@ -590,7 +599,8 @@ ShellRoot {
         }
 
         function open(): void {
-            root.openLauncher()
+            root.launcherQuery = ""
+            root.openNow("launcher")
         }
 
         function close(): void {
@@ -600,7 +610,7 @@ ShellRoot {
         // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.
         // why: lets keybinds and scripts jump straight to a result.
         function search(query: string): void {
-            root.request("launcher", true)
+            root.openNow("launcher")
             root.launcherQuery = query
         }
     }

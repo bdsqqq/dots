@@ -133,13 +133,13 @@ two springs, both in [Launcher.qml](../launcher/Launcher.qml); the shapes are [d
 2. **attached (d < D).** one black field without samplers, [droplet.frag](../primitives/shaders/droplet.frag): the bezel, a neck and a drop of radius 10 to 22, joined by smooth minimums, 28 at the foot and 16 at the drop. the neck thins to 3px as it stretches. the drop is under the finger, rubber-banded past the middle half; the foot trails it on a spring, so a sideways pull slants the neck.
 3. **tear (d ≥ D while held, or `position + project(v) ≥ 1` on release).** `m` springs to 1 on `droplet`, once there is a capture to see through: the neck goes back to both ends, and the launcher's own glass takes the drop's outline over and grows it into the panel with [`gooFrame`](../controlcenter/goo.ts), veil black → clear. it is one rounded body until late, then the waist between header and results sinks in. the ink scales with the outline and comes in over `m` .4 to .9: nothing fades on a clock of its own.
 4. **still held.** the panel hangs on after the finger, ever more slowly (`dropFloat`). pulled back above 72px `m` turns around and the drop is taken back; between 72 and 96 it stays what it was. let go there, a torn one opens.
-5. **let go.** input and keyboard are the launcher's from the release, and never before it. rows take taps from `m` .9.
+5. **let go.** input and keyboard are the launcher's from the release, and never before it. rows and the way back take taps from `m` .9; keys don't wait.
 6. **let go early.** drop and neck go back into the edge on `surface`, then the window unmaps.
 7. **settled.** both springs exactly at 1, it is the resting launcher again, pixel for pixel.
 
-**by key, IPC, tap or over a game** it has nothing to do with the edge: it grows in place by 14px a side as its glass materializes, on `surface`, keyboard at once. however it came, it leaves that way; closed again before it has settled, it goes back into the edge.
+**by key, IPC, tap or over a game** it has nothing to do with the edge: it grows in place by 14px a side as its glass materializes, on `surface`, keyboard at once. however it came, it leaves that way; closed again before it has settled, it goes back into the edge. a pull that catches it leaving in place starts from what is drawn then (`caught`, `carry`), and shrinks that into the drop under the finger. asked for by name mid-pull (`launcher open`, `launcher search`), it opens and the finger has no more say.
 
-the launcher now plays an exit, so it is one more `sliding` owner in [surfaces.ts](../primitives/surfaces.ts): the next surface waits for it, as for the others.
+the launcher plays an exit, but nobody waits for it: with live glass the next surface maps over it after the 200ms settle ([surfaces.ts](../primitives/surfaces.ts) `exitHolds`), as the closed one takes no input and niri keeps it out of captures. with frozen glass it waits, as for the others.
 
 not built: a drag on the open launcher that closes it, and reduced motion (slice 5).
 

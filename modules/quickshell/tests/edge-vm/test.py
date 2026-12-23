@@ -6,6 +6,7 @@ import json
 import time
 
 EDGE = 0.9985  # inside the 8px strip
+FLICK = 150  # ms: twice what touchd.py takes for one
 
 
 def user(cmd: str) -> str:
@@ -95,6 +96,23 @@ def in_time(what: str, play, lift: tuple[str, str], tries: int = 5):
     raise AssertionError(f"{what}: no report came in time")
 
 
+def flick(what: str, path: str, shown, close_it, tries: int = 8) -> None:
+    """play a flick until the shell saw one, `FLICK` ms from landing to lift at
+    most by its own clock: a stalled machine may deliver it as a slow, short
+    pull, which rightly goes back. one that was a flick must open."""
+    for _ in range(tries):
+        seen = len(lines())
+        got = touch(path)
+        ms = [e["ms"] for e in lines()[seen:] if e["by"] != "fallback"]
+        machine.log(f"=== {what}: {got} in {ms}ms")
+        if len(ms) != 1 or ms[0] <= FLICK:
+            assert got == [("strip", "open"), ("fallback", "ignored")] and shown(), f"{what}: {got} in {ms}ms"
+            return
+        if shown():
+            close_it()
+    raise AssertionError(f"{what}: never played in time")
+
+
 def check_reports() -> None:
     """a late report must not excuse a wrong strip or an early open."""
     def log(strip: str, *fallbacks: tuple[float, str]) -> list[dict]:
@@ -159,7 +177,7 @@ close()
 expect("short of half", in_time("short of half", lambda: touch(f"0:{EDGE},0.5@50 0:0.92,0.5@300 0:up@250"), ("strip", "closed")), STRIP_CLOSED)
 expect("reversed", in_time("reversed", lambda: touch(f"0:{EDGE},0.5@50 0:0.72,0.5@300 0:0.95,0.5@250 0:up@10"), ("strip", "closed")), STRIP_CLOSED)
 assert not is_open()
-expect("a flick", touch(f"0:{EDGE},0.5@50 0:0.88,0.5@70 0:up@5"), STRIP_OPEN)
+flick("a flick", f"0:{EDGE},0.5@50 0:0.88,0.5@70 0:up@5", is_open, close)
 close()
 assert not is_open()
 expect("a pull lisgd calls too short, then a swipe beside the strip 630ms later", touch(
@@ -322,8 +340,7 @@ assert not controls() and not bar()
 for _ in range(5):
     if controls():
         close_controls()
-    expect("a flick", touch(f"0:0.85,{TOP}@50 0:0.85,0.14@70 0:up@5"), [("strip", "open"), IGNORED])
-    assert controls()
+    flick("a flick", f"0:0.85,{TOP}@50 0:0.85,0.14@70 0:up@5", controls, close_controls)
 expect("a tap outside", touch("0:0.3,0.6@50 0:0.3,0.6@30 0:up@30"), [])
 assert not controls()
 expect("a second finger", touch(f"0:0.85,{TOP}@50 0:0.85,0.3@300 1:0.9,{TOP}@20 0:0.85,0.4@100 0:up@10 1:0.9,0.02@30 1:up@20"), [("strip", "cancelled")])
@@ -396,12 +413,31 @@ expect("idle", ipc("fluid", "active"), "0")
 for _ in range(5):
     if launcher():
         close_launcher()
-    expect("a flick", touch(f"0:0.5,{TOP}@50 0:0.5,0.09@60 0:up@5"), DROP_OPEN)
-    assert launcher()
+    flick("a flick", f"0:0.5,{TOP}@50 0:0.5,0.09@60 0:up@5", launcher, close_launcher)
 expect("a swipe down the open launcher", touch("0:0.3,0.025@50 0:0.3,0.4@250 0:up@10"), [("launcher", "already"), IGNORED])
 assert launcher(), "not a tap outside"
 expect("a tap outside", touch("0:0.1,0.6@50 0:0.1,0.6@30 0:up@30"), [])
 assert not launcher()
+# closed and pulled at once: the drop is the finger's, not the rest of the exit.
+def catch_the_exit() -> list[tuple[str, str]]:
+    ipc("launcher", "open")
+    time.sleep(1.5)
+    seen = len(lines())
+    machine.succeed(f"as-user qs ipc call launcher close; echo '0:0.5,{TOP}@1 0:0.5,0.07@150 0:0.5,0.071@600 0:0.5,0.06@100 0:up@20' > /run/touch; sleep 3")
+    return [(e["by"], e["to"]) for e in lines()[seen:]]
+
+
+expect("the exit, caught and put back", in_time("the exit, caught and put back", catch_the_exit, ("strip", "closed")), [("strip", "closed"), IGNORED])
+assert not launcher()
+# the bar goes from over the strip: its exit must not let go of the strip's pull.
+ipc("bar", "show")
+time.sleep(1.5)
+machine.succeed(f"as-user qs ipc call bar hide; echo '0:0.5,{TOP}@10 0:0.5,0.06@150 0:0.5,0.061@2500 0:0.5,0.25@100 0:up@20' > /run/touch; sleep 1.5")
+assert launcher() and not bar(), "held as the bar goes"
+expect("the keyboard, the bar gone", keyboard(), "none")
+time.sleep(4)
+expect("the keyboard once let go of", keyboard(), "exclusive")
+close_launcher()
 expect("a second finger", touch(f"0:0.5,{TOP}@50 0:0.5,0.2@300 1:0.6,{TOP}@20 0:0.5,0.3@100 0:up@10 1:0.6,0.02@30 1:up@20"), [("strip", "cancelled")])
 assert not launcher() and not bar()
 expect("along the edge", touch(f"0:0.4,{TOP}@50 0:0.6,0.006@250 0:up@10"), [])
