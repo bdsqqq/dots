@@ -13,7 +13,6 @@
     externalInterface = "enp1s0";
     internalInterfaces = [ "br-apps" ];
   };
-  networking.firewall.interfaces.br-apps.allowedTCPPorts = [ 8384 ];
 
   containers.apps = {
     autoStart = true;
@@ -34,13 +33,9 @@
       hostPath = "/mnt/storage-01/commonplace";
       isReadOnly = false;
     };
-    bindMounts."/run/host-syncthing" = {
-      hostPath = "/home/bdsqqq/.config/syncthing";
-      isReadOnly = true;
-    };
 
     config =
-      { pkgs, lib, ... }:
+      { pkgs, ... }:
       let
         htmlStuffServer = import ../../modules/html-stuff/package.nix {
           inherit pkgs;
@@ -48,7 +43,6 @@
         companyMoneyPortal = import ../../modules/company-money/portal/package.nix {
           inherit pkgs;
         };
-        filesBrowserServer = import ../../modules/files-browser/package.nix { inherit pkgs; };
       in
       {
         networking = {
@@ -83,13 +77,6 @@
           port = 3930;
           healthPath = "/healthz";
         };
-        my.tailnetRegistry.providers.files = {
-          target = "http://127.0.0.1:3925";
-          scheme = "https";
-          port = 3925;
-          healthPath = "/";
-          readinessPath = "/_files/ready";
-        };
 
         users.users.bdsqqq = {
           isNormalUser = true;
@@ -120,34 +107,6 @@
             PrivateTmp = true;
             ProtectHome = true;
             ProtectSystem = "strict";
-          };
-        };
-
-        systemd.services.files-browser = {
-          description = "Read-only commonplace file browser";
-          wantedBy = [ "multi-user.target" ];
-          serviceConfig = {
-            ExecStart = lib.escapeShellArgs [
-              "${filesBrowserServer}/bin/files-browser-server"
-              "--source"
-              "/srv/commonplace"
-              "--state"
-              "/srv/commonplace/.files-browser-publication"
-              "--syncthing-config"
-              "/run/host-syncthing/config.xml"
-              "--syncthing-url"
-              "http://10.233.1.1:8384"
-              "--port"
-              "3925"
-            ];
-            Restart = "always";
-            RestartSec = "5s";
-            User = "bdsqqq";
-            Environment = "HOME=/srv/commonplace/.files-browser-publication";
-            NoNewPrivileges = true;
-            ProtectSystem = "strict";
-            ProtectHome = true;
-            ReadWritePaths = [ "/srv/commonplace" ];
           };
         };
 

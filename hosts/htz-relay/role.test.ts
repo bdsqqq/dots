@@ -57,7 +57,7 @@ function evaluate(injectTool = false): Role {
       automerge = cfg.systemd.services.syncthing-automerge.enable;
       telemetry = cfg.systemd.services.otelcol-axiom.enable;
       ingress = cfg.my.cloudflareIngress.enable;
-      files = cfg.services.copyparty.enable;
+      noCopyparty = !(cfg.systemd.services ? copyparty);
     };
     containers = builtins.attrNames cfg.containers;
     automerge = toString cfg.systemd.services.syncthing-automerge.serviceConfig.ExecStart;
@@ -119,7 +119,7 @@ test("the full relay derivation evaluates without agent or developer bootstrap",
 
 test("relay services and all existing application/ingress containers remain enabled", onLinux, () => {
   for (const [name, enabled] of Object.entries(current().services)) assert.equal(enabled, true, name);
-  assert.deepEqual(current().containers.sort(), ["apps", "cloudflare-ingress", "cloudflare-ingress-files", "cloudflare-ingress-t3"]);
+  assert.deepEqual(current().containers.sort(), ["apps", "cloudflare-ingress", "cloudflare-ingress-t3"]);
   assert.match(current().automerge, /\/bin\/syncthing-automerge$/);
 });
 

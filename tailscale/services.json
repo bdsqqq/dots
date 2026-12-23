@@ -5,12 +5,6 @@
       "tcp:443"
     ]
   },
-  "svc:files": {
-    "comment": "read-only commonplace file browser",
-    "ports": [
-      "tcp:443"
-    ]
-  },
   "svc:html-stuff": {
     "comment": "generated documents and visual artifacts",
     "ports": [
@@ -25,12 +19,6 @@
   },
   "svc:money": {
     "comment": "read-only company Nubank tally",
-    "ports": [
-      "tcp:443"
-    ]
-  },
-  "svc:photos": {
-    "comment": "read-only household photo gallery",
     "ports": [
       "tcp:443"
     ]

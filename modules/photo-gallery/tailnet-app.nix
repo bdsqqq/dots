@@ -1,4 +1,5 @@
 {
+  retired = true;
   schemaVersion = 1;
   id = "photos";
   title = "family photos";

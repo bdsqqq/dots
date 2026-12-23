@@ -74,10 +74,6 @@ in
     enable = true;
     externalInterface = "enp1s0";
     connectors = {
-      files = {
-        connectorName = "cf-files-ingress-htz";
-        networkId = 3;
-      };
       shared = {
         connectorName = "cf-ingress-htz";
         networkId = 2;
@@ -94,17 +90,6 @@ in
     folderIds = [ syncthing.folderIds.commonplace ];
   };
   my.tailnetRegistry.services = {
-    commonplace = {
-      title = "commonplace";
-      description = "read-only commonplace file browser";
-      target = "http://127.0.0.1:3923";
-      scheme = "https";
-      port = 3924;
-      path = "/commonplace/";
-      healthPath = "/commonplace/";
-      access.tailnet = "owner";
-    };
-
     syncthing = {
       title = "syncthing";
       description = "htz-relay synchronization status";
@@ -123,7 +108,7 @@ in
       metricsHost = "mmn-m4.local";
       enabledAt = "2026-11-07T05:00:00Z";
       manifestUrl = "http://mmn-m4:5252/manifest.json";
-      services = [ "hue" "html-stuff" "files" ];
+      services = [ "hue" "html-stuff" ];
     }];
   };
 
@@ -147,7 +132,6 @@ in
   containers = lib.genAttrs [
     "apps"
     "cloudflare-ingress"
-    "cloudflare-ingress-files"
     "cloudflare-ingress-t3"
   ] (_: {
     config.services.journald.settings.Journal.SystemMaxUse = "256M";
@@ -163,7 +147,6 @@ in
       22
       22000
       8384
-      3923
     ];
     interfaces.tailscale0.allowedUDPPorts = [ 22000 ];
   };
@@ -232,25 +215,6 @@ in
     ) config.sops.secrets.tailscale_auth_key.path;
   };
   my.tailscale.credential.required = true;
-
-  # copyparty file server
-  services.copyparty = {
-    enable = true;
-    user = "bdsqqq";
-    group = "users";
-    settings = {
-      i = "0.0.0.0";
-      p = [ 3923 ];
-      v = [
-        "/mnt/storage-01/commonplace:/commonplace:r"
-      ]; # read-only for everyone (on tailscale)
-      q = true; # quiet mode
-    };
-  };
-
-  systemd.services.copyparty.serviceConfig.BindPaths = [ "/mnt/storage-01/commonplace" ];
-  systemd.services.copyparty.requires = [ "mnt-storage\\x2d01.mount" ];
-  systemd.services.copyparty.after = [ "mnt-storage\\x2d01.mount" ];
 
   services.syncthing = {
     openDefaultPorts = false;

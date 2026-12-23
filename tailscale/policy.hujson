@@ -27,9 +27,7 @@
 			"svc:apps":       ["tag:service-host"],
 			"svc:html-stuff": ["tag:service-host"],
 			"svc:hue":        ["tag:service-host"],
-			"svc:files":      ["tag:service-host"],
 			"svc:money":      ["tag:service-host"],
-			"svc:photos":     ["tag:service-host"],
 			"svc:t3":         ["tag:service-host"],
 		},
 	},
@@ -55,7 +53,7 @@
 		},
 		{
 			"src": ["tag:ssh-accept"],
-			"dst": ["svc:apps", "svc:html-stuff", "svc:hue", "svc:files", "svc:money", "svc:photos", "svc:t3"],
+			"dst": ["svc:apps", "svc:html-stuff", "svc:hue", "svc:money", "svc:t3"],
 			"ip":  ["443"],
 		},
 		// Service hosts fetch manifests and synchronize app data from owner devices.
@@ -93,19 +91,14 @@
 		// Portable services begin as owner-only canaries.
 		{
 			"src": ["autogroup:owner"],
-			"dst": ["svc:apps", "svc:html-stuff", "svc:hue", "svc:files", "svc:money", "svc:photos", "svc:t3"],
-			"ip":  ["443"],
-		},
-		{
-			"src": ["autogroup:member"],
-			"dst": ["svc:photos"],
+			"dst": ["svc:apps", "svc:html-stuff", "svc:hue", "svc:money", "svc:t3"],
 			"ip":  ["443"],
 		},
 		// Cloudflare connectors can reach only explicitly public-facing apps.
 		// Owner-only apps are closed to Cloudflare, so their connectors get nothing.
 		{
 			"src": ["tag:cf-ingress"],
-			"dst": ["svc:html-stuff", "svc:photos"],
+			"dst": ["svc:html-stuff"],
 			"ip":  ["443"],
 		},
 
@@ -141,7 +134,7 @@
 		{
 			"src":    "tag:exit-client",
 			"accept": ["1.1.1.1:443", "[2606:4700:4700::1111]:443"],
-			"deny":   ["mbp-m2:22", "svc:files:443"],
+			"deny":   ["mbp-m2:22"],
 		},
 		// Service hosts reach owner devices only for manifests and sync.
 		{
@@ -155,16 +148,16 @@
 		},
 		{
 			"src":    "tag:cf-ingress",
-			"accept": ["svc:html-stuff:443", "svc:photos:443"],
-			"deny":   ["svc:apps:443", "svc:files:443", "svc:hue:443", "svc:money:443", "svc:t3:443", "mbp-m2:8443"],
+			"accept": ["svc:html-stuff:443"],
+			"deny":   ["svc:apps:443", "svc:hue:443", "svc:money:443", "svc:t3:443", "mbp-m2:8443"],
 		},
 		{
 			"src":  "tag:cf-files-ingress",
-			"deny": ["svc:apps:443", "svc:files:443", "svc:html-stuff:443", "svc:hue:443", "svc:money:443", "svc:photos:443", "svc:t3:443", "mbp-m2:8443"],
+			"deny": ["svc:apps:443", "svc:html-stuff:443", "svc:hue:443", "svc:money:443", "svc:t3:443", "mbp-m2:8443"],
 		},
 		{
 			"src":  "tag:cf-t3-ingress",
-			"deny": ["svc:apps:443", "svc:files:443", "svc:html-stuff:443", "svc:hue:443", "svc:money:443", "svc:photos:443", "svc:t3:443", "mbp-m2:8443"],
+			"deny": ["svc:apps:443", "svc:html-stuff:443", "svc:hue:443", "svc:money:443", "svc:t3:443", "mbp-m2:8443"],
 		},
 	],
 
