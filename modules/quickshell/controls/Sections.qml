@@ -32,14 +32,16 @@ ColumnLayout {
     signal ranged(string key, real fraction)
 
     readonly property string status: model ? model.status : "loading"
-    // the `aim` of the row whose inline confirmation is open; "" none. one at a time.
+    // the `aim` of the row whose inline confirmation is open; "" none. one at a
+    // time. rows stay while what they stand for changes under them (`sectionList`
+    // below; a reused card turned to another vertical, a display unplugged), so a
+    // question goes for good once no row asks for exactly its action, and a press
+    // runs only what it began on.
     property string asking: ""
-    // rows stay while a reused card (ipc) turns to another vertical (`sectionList`
-    // below): a question is only ever its own row's, and a press runs only what
-    // it began on.
-    readonly property string subject: model ? model.id ?? "" : ""
-    onSubjectChanged: asking = ""
-    function aimOf(action: var): string { return JSON.stringify([subject, action]) }
+    function aimOf(action: var): string { return JSON.stringify([model ? model.id ?? "" : "", action]) }
+    onSectionListChanged: {
+        if (asking !== "" && !sectionList.some(s => s.rows.some(r => r.confirm && aimOf(r.action) === asking))) asking = ""
+    }
     // folded sections opened by the user, by their first row's key; a pick
     // inside one folds it again.
     property var unfolded: ({})
