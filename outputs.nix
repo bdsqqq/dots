@@ -91,7 +91,8 @@ inputs@{ self, flake-parts, stylix, ... }:
               // scoped ./modules/backup/check.nix
               // scoped ./modules/hue-control/checks.nix
               // scoped ./modules/transcription/checks.nix
-              // scoped ./modules/quickshell/tests/displays-vm/check.nix;
+              // scoped ./modules/quickshell/tests/displays-vm/check.nix
+              // scoped ./modules/quickshell/tests/edge-vm/check.nix;
           };
       }];
 

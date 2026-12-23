@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
+import Quickshell.Services.Notifications
 import Quickshell.Services.Pipewire
 import QtQuick
 
@@ -53,6 +54,8 @@ ShellRoot {
         }
         if (next.settling && !surfaces.settling) settleStarted = Date.now()
         surfaces = next
+        // whoever takes the center ends its pull, also one still settling.
+        if (next.wanted !== "center") takePulls()
         if (next.settling) settleTimer.restart()
         else settleTimer.stop()
         // a detail request not yet shown is cancelled with the panel it
@@ -245,9 +248,31 @@ ShellRoot {
 
     // the notification center (NotificationCenter.qml): the history every
     // screen's popups record into, and `qs ipc call notifications
-    // toggleCenter` (lisgd's right-edge swipe, ../niri/home.nix).
+    // toggleCenter`, the manual toggle.
     NotificationHistory {
         id: notificationHistory
+        kept: noticesKept
+    }
+    // carried over a shell reload, as text: the new engine takes no JS values.
+    // directly under ShellRoot: quickshell 2b4501a never reaches one nested in
+    // a plain object (its ReloadPropagator::onReload).
+    PersistentProperties {
+        id: noticesKept
+        property string muted: "[]"
+    }
+    // the session's notification daemon: one for every screen. each server
+    // object that registers makes quickshell announce everything live again,
+    // so one per screen replayed popups on a hot-plug and doubled them on a
+    // reload. recorded here too: with no screen, nobody else would.
+    NotificationServer {
+        id: notificationServer
+        bodySupported: true
+        actionsSupported: true
+        imageSupported: true
+        onNotification: notification => {
+            notification.tracked = true
+            notificationHistory.record(notification)
+        }
     }
     IpcHandler {
         target: "notifications"
@@ -278,8 +303,57 @@ ShellRoot {
             barVeiled: root.niriState.fullscreenOn(modelData)
             onCloseRequested: root.request("center", false)
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
+            onEnded: root.edgeEndedAt = Date.now()
             // its screen left mid-exit: unmapped() never comes; re-check.
             Component.onDestruction: if (root.surfaces.settling) settleTimer.restart()
+        }
+    }
+
+    // the right edge: a strip per output that follows the finger
+    // (EdgeStrips.qml), and lisgd's open on release wherever no strip caught
+    // it: over a fullscreen window, or a first sample past 8px. both only open.
+    // an open center covers its strip and tells of the same fingers.
+    property real edgeEndedAt: -Infinity
+    function takePulls(): void {
+        const list = edgeHosts.instances
+        for (let i = 0; i < list.length; i++) if (list[i]) list[i].take()
+    }
+    function edgeFollowing(): bool {
+        const down = list => {
+            for (let i = 0; i < list.length; i++) if (list[i] && list[i].following) return true
+            return false
+        }
+        return down(edgeHosts.instances) || down(centerHosts.instances)
+    }
+    function edgeFallback(zone: string): void {
+        if (zone !== "right") {
+            console.warn("edge: no such zone", zone)
+            return
+        }
+        const to = Logic.edgeFallback(edgeFollowing(), edgeEndedAt, surfaces.wanted === "center", Date.now())
+        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: to }))
+        if (to === "open") request("center", true)
+    }
+    Variants {
+        id: edgeHosts
+        model: Quickshell.screens
+
+        EdgeStrips {
+            required property var modelData
+            screen: modelData
+            shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
+            center: root.centerOn(modelData)
+            opened: root.surfaces.wanted === "center"
+            onRequested: (open) => root.request("center", open)
+            onEnded: root.edgeEndedAt = Date.now()
+        }
+    }
+    IpcHandler {
+        target: "edge"
+
+        // lisgd, ../niri/home.nix.
+        function fallback(zone: string): void {
+            root.edgeFallback(zone)
         }
     }
 
@@ -325,6 +399,9 @@ ShellRoot {
     function popupOn(screen): bool {
         return !!screen && (root.popupScreen === "" || screen.name === root.popupScreen)
     }
+
+    // do not disturb (verticals/dnd.ts): null until its saved state is read.
+    readonly property var quiet: verticals.stateOf("dnd")?.on ?? null
 
     // one registry for every screen: one provider per vertical, so nothing
     // polls twice (docs/CONTROLS.md, "the vertical owns behavior").
@@ -424,6 +501,7 @@ ShellRoot {
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
             barVisible: root.barVisible
+            quiet: root.quiet === true
             // the center leaves the strip to the bar, which draws its band there.
             readonly property var center: root.centerOn(modelData)
             centerBand: center && center.visible ? center.band : 0
@@ -527,6 +605,8 @@ ShellRoot {
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
             history: notificationHistory
+            server: notificationServer
+            quiet: root.quiet
             topInset: root.barInset
         }
     }

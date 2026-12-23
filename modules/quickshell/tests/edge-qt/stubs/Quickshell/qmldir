@@ -1,0 +1,7 @@
+module Quickshell
+singleton Quickshell 1.0 Quickshell.qml
+PanelWindow 1.0 PanelWindow.qml
+Edges 1.0 Edges.qml
+Region 1.0 Region.qml
+ExclusionMode 1.0 ExclusionMode.qml
+Intersection 1.0 Intersection.qml

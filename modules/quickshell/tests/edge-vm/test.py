@@ -1,0 +1,294 @@
+# the right edge strip under a real touchscreen (./test.nix). a touch is
+# `slot:x,y@ms` waypoints in the panel's native 0..1 frame (./touchd.py). the
+# shell logs one `edge {…}` line per gesture and per open from lisgd.
+import json
+import time
+
+EDGE = 0.9985  # inside the 8px strip
+
+
+def user(cmd: str) -> str:
+    return machine.succeed(f"as-user {cmd}")
+
+
+def ipc(*args: str) -> str:
+    return user("qs ipc call " + " ".join(args)).strip()
+
+
+def layers() -> set[str]:
+    return {line.split('"')[1] for line in user("niri msg layers").splitlines() if "Namespace" in line}
+
+
+def is_open() -> bool:
+    return "quickshell-notification-center" in layers()
+
+
+def workspace() -> int:
+    return next(w["idx"] for w in json.loads(user("niri msg --json workspaces")) if w["is_focused"])
+
+
+def lines() -> list[dict]:
+    """what the shell logged, each with `t`, the journal's time in seconds."""
+    log = machine.succeed("journalctl -q --no-pager -o short-unix _SYSTEMD_USER_UNIT=quickshell.service | grep 'edge {' || true")
+    out = []
+    for line in log.splitlines():
+        entry = json.JSONDecoder().raw_decode(line[line.index("edge {") + 5:])[0]
+        entry["t"] = float(line.split()[0])
+        out.append(entry)
+    return out
+
+
+def touched() -> int:
+    return int(machine.succeed("touch /run/touch.done; wc -l < /run/touch.done"))
+
+
+def touch(path: str) -> list[tuple[str, str]]:
+    """play one gesture; what the shell logged for it, as (by, to)."""
+    seen, played = len(lines()), touched()
+    machine.succeed(f"echo '{path}' > /run/touch")
+    end = time.time() + 20
+    while touched() == played and time.time() < end:
+        time.sleep(0.1)
+    time.sleep(2)
+    return [(e["by"], e["to"]) for e in lines()[seen:]]
+
+
+def reports(what: str, new: list[dict], lift: tuple[str, str]) -> list[float]:
+    """how long after the lift each of lisgd's reports came, in seconds. the
+    lift itself must read `lift`, and every report inside the shell's 300ms
+    (edge.ts edgeDedupe) must be ignored, however late another one is."""
+    lifts = [e for e in new if e["by"] != "fallback"]
+    assert [(e["by"], e["to"]) for e in lifts] == [lift], f"{what}: got {new}, want one {lift}"
+    late = []
+    for e in new:
+        if e["by"] != "fallback":
+            continue
+        late.append(e["t"] - lifts[0]["t"])
+        assert late[-1] >= 0.29 or e["to"] == "ignored", f"{what}: {e['to']} {late[-1] * 1000:.0f}ms after the lift: {new}"
+    return late
+
+
+def in_time(what: str, play, lift: tuple[str, str], tries: int = 5):
+    """play() until every report comes inside those 300ms: a stalled machine
+    may be later, and then the shell opens."""
+    for _ in range(tries):
+        seen = len(lines())
+        got = play()
+        late = reports(what, lines()[seen:], lift)
+        machine.log(f"=== {what}: reports came {[round(s * 1000) for s in late]}ms after the lift")
+        if all(s < 0.29 for s in late):
+            return got
+        close()
+    raise AssertionError(f"{what}: no report came in time")
+
+
+def check_reports() -> None:
+    """a late report must not excuse a wrong strip or an early open."""
+    def log(strip: str, *fallbacks: tuple[float, str]) -> list[dict]:
+        return [{"by": "strip", "to": strip, "t": 10.0}] + [{"by": "fallback", "to": to, "t": 10 + at} for at, to in fallbacks]
+
+    closed = ("strip", "closed")
+    assert max(reports("late", log("closed", (0.05, "ignored"), (0.36, "open")), closed)) > 0.29
+    for planted in (
+        log("closed", (0.05, "open"), (0.36, "ignored")),
+        log("closed", (0.05, "open"), (0.36, "open")),
+        log("closed", (0.05, "already"), (0.36, "open")),
+        log("open", (0.36, "open")),
+    ):
+        try:
+            reports("planted", planted, closed)
+        except AssertionError:
+            continue
+        raise RuntimeError(f"missed {planted}")
+
+
+def expect(what: str, got, want) -> None:
+    machine.log(f"=== {what}: {got}")
+    assert got == want, f"{what}: got {got}, want {want}"
+
+
+def close() -> None:
+    ipc("notifications", "close")
+    time.sleep(1.2)
+    assert not is_open()
+    expect("idle", ipc("fluid", "active"), "0")
+
+
+def start_lisgd(name: str) -> None:
+    machine.execute("systemctl stop 'lisgd-*'")
+    machine.succeed(f"systemd-run --unit=lisgd-{name} --setenv=PATH=/run/current-system/sw/bin /run/current-system/sw/bin/as-user lisgd-niri")
+    time.sleep(2)
+
+
+def open_window(name: str = "window") -> None:
+    machine.succeed(f"as-user bash -c 'EDGE_TITLE={name} nohup quickshell -p /etc/edge-window.qml >/dev/null 2>&1 &' >/dev/null 2>&1")
+    time.sleep(3)
+
+
+check_reports()
+start_all()
+machine.wait_for_unit("multi-user.target")
+machine.wait_until_succeeds("as-user niri msg layers | grep -q quickshell-edge", timeout=90)
+machine.wait_until_succeeds("test -p /run/touch", timeout=20)
+time.sleep(5)
+start_lisgd("normal")
+
+STRIP_OPEN = [("strip", "open"), ("fallback", "ignored")]
+STRIP_CLOSED = [("strip", "closed"), ("fallback", "ignored")]
+ON_CENTER = [("center", "already"), ("fallback", "ignored")]
+
+expect("a pull across the screen", touch(f"0:{EDGE},0.5@50 0:0.8,0.5@400 0:0.7,0.52@200 0:up@50"), STRIP_OPEN)
+assert is_open()
+close()
+expect("short of half", in_time("short of half", lambda: touch(f"0:{EDGE},0.5@50 0:0.92,0.5@300 0:up@250"), ("strip", "closed")), STRIP_CLOSED)
+expect("reversed", in_time("reversed", lambda: touch(f"0:{EDGE},0.5@50 0:0.72,0.5@300 0:0.95,0.5@250 0:up@10"), ("strip", "closed")), STRIP_CLOSED)
+assert not is_open()
+expect("a flick", touch(f"0:{EDGE},0.5@50 0:0.88,0.5@70 0:up@5"), STRIP_OPEN)
+close()
+assert not is_open()
+expect("a pull lisgd calls too short, then a swipe beside the strip 630ms later", touch(
+    f"0:{EDGE},0.5@50 0:0.98,0.5@80 0:up@120 0:0.985,0.5@380 0:0.7,0.5@240 0:up@10"
+), [("strip", "closed"), ("fallback", "open")])
+assert is_open()
+# the center's window covers the strip by now, and sees this one itself.
+expect("a swipe left on the open center", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), ON_CENTER)
+assert is_open()
+expect("the manual toggle right after a gesture", touch("0:0.985,0.5@50 0:0.8,0.5@200 0:up@10"), ON_CENTER)
+ipc("notifications", "toggleCenter")
+time.sleep(1.2)
+assert not is_open()
+# the second moves a little: lisgd forgets to start over after a last finger
+# that didn't, and misses the next swipe.
+expect("a second finger mid-pull", touch(
+    f"0:{EDGE},0.4@50 0:0.8,0.4@300 1:{EDGE},0.7@20 0:0.7,0.4@100 0:up@10 1:{EDGE},0.71@30 1:up@20"
+), [("strip", "cancelled")])
+assert not is_open()
+# a second swipe while the first one's entry still plays: the center has the
+# touch, and it never moves toward the bezel.
+machine.log("=== inward during the entry: %s" % touch(f"0:{EDGE},0.5@50 0:0.88,0.5@70 0:up@5 1:{EDGE},0.5@60 1:0.95,0.5@80 1:up@300"))
+assert is_open(), "an inward swipe during the entry"
+expect("and settles", ipc("fluid", "active"), "0")
+close()
+# closed by hand right after a pull, then a second, late report of it: lisgd's
+# own usually beats the close.
+def close_then_report() -> list[tuple[str, str]]:
+    seen = len(lines())
+    played = touched()
+    machine.succeed(
+        f"(sleep .5; echo '0:{EDGE},0.5@50 0:0.7,0.5@300 0:up@10' > /run/touch) & "
+        f"as-user bash -c 'until [ $(wc -l < /run/touch.done) -gt {played} ]; do sleep .005; done; "
+        "qs ipc call notifications toggleCenter & sleep .03; qs ipc call edge fallback right; wait'; sleep 2"
+    )
+    return [(e["by"], e["to"]) for e in lines()[seen:]]
+
+
+expect("closed right after a pull", in_time("closed right after a pull", close_then_report, ("strip", "open")), STRIP_OPEN + [("fallback", "ignored")])
+assert not is_open(), "a late report doesn't reopen it"
+
+
+def on_the_open_center() -> list[tuple[str, str]]:
+    ipc("notifications", "open")
+    time.sleep(1.5)
+    return close_then_report()
+
+
+expect("closed right after a swipe on the open center", in_time("on the open center", on_the_open_center, ("center", "already")), ON_CENTER + [("fallback", "ignored")])
+assert not is_open(), "nor does that of a swipe the open center took"
+expect("landed beside the strip", touch("0:0.985,0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
+assert is_open()
+close()
+
+open_window()
+user("niri msg action focus-workspace-down")
+open_window()
+expect("workspace", workspace(), 2)
+expect("down the edge", touch(f"0:{EDGE},0.2@50 0:0.99,0.7@250 0:up@10"), [])
+expect("workspace", workspace(), 1)
+expect("up the edge", touch(f"0:{EDGE},0.8@50 0:0.99,0.3@250 0:up@10"), [])
+expect("workspace", workspace(), 2)
+expect("a pull that turns down", touch(f"0:{EDGE},0.1@50 0:0.98,0.1@30 0:0.95,0.75@250 0:up@10"), [("strip", "closed")])
+expect("workspace", workspace(), 1)
+assert not is_open()
+
+# three fingers: lisgd moves the column.
+open_window()
+column = lambda: next(w["layout"]["pos_in_scrolling_layout"][0] for w in json.loads(user("niri msg --json windows")) if w["is_focused"])
+expect("column", column(), 2)
+down = " ".join(f"{i}:{EDGE},{0.3 + i * 0.2:.1f}@10" for i in range(3))
+move = " ".join(f"{i}:0.7,{0.3 + i * 0.2:.1f}@150" for i in range(3))
+expect("three fingers", touch(f"{down} {move} 0:up@10 1:up@5 2:up@5"), [])
+expect("column", column(), 1)
+assert not is_open()
+
+# niri's IPC says the same of a window maximized to the edges and a fullscreen
+# one (primitives/niri.ts). when this fails, it can tell them apart: use it.
+def layout() -> dict:
+    return json.loads(user("niri msg --json focused-window"))["layout"]
+
+
+user("niri msg action maximize-window-to-edges")
+time.sleep(1.5)
+maximized = layout()
+user("niri msg action maximize-window-to-edges")
+time.sleep(1.5)
+user("niri msg action fullscreen-window")
+time.sleep(1.5)
+expect("a fullscreen window reads as a maximized one", layout(), maximized)
+assert "quickshell-edge" not in layers(), "no strip over a fullscreen window"
+expect("over fullscreen", touch(f"0:{EDGE},0.5@50 0:0.7,0.5@250 0:up@10"), [("fallback", "open")])
+close()
+# a floating dialog takes the focus; the game stays fullscreen under it.
+open_window("dialog")
+focused = json.loads(user("niri msg --json focused-window"))
+expect("the dialog floats and has the focus", (focused["title"], focused["is_floating"]), ("dialog", True))
+machine.log(f"=== tiles: {[(w['title'], w['is_floating'], w['layout']) for w in json.loads(user('niri msg --json windows'))]}")
+assert "quickshell-edge" not in layers(), "no strip over a fullscreen window under a dialog"
+user("niri msg action close-window")
+time.sleep(1.5)
+assert "quickshell-edge" not in layers()
+
+# a shell started over it: WAYLAND_DEBUG names every layer surface it makes.
+def surfaces(namespace: str) -> int:
+    return int(machine.succeed(f"journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service --since @{started} | grep 'get_layer_surface' | grep -c '\"{namespace}\"' || true"))
+
+
+user("systemctl --user set-environment WAYLAND_DEBUG=1")
+started = int(machine.succeed("sleep 1; date +%s"))
+user("systemctl --user restart quickshell")
+time.sleep(10)
+expect("the strip over a fullscreen window, ever", surfaces("quickshell-edge"), 0)
+assert surfaces("quickshell-bar") + surfaces("quickshell-corners") + surfaces("quickshell-overlay-host") > 0, "the log does name surfaces"
+user("niri msg action fullscreen-window")
+time.sleep(1.5)
+expect("the strip once it is windowed", surfaces("quickshell-edge"), 1)
+user("systemctl --user unset-environment WAYLAND_DEBUG")
+user("systemctl --user restart quickshell")
+time.sleep(8)
+time.sleep(1.5)
+assert "quickshell-edge" in layers()
+
+ipc("launcher", "open")
+time.sleep(2)
+ipc("launcher", "close")
+time.sleep(1)
+seen = len(lines())
+machine.succeed(f"echo '0:{EDGE},0.5@50 0:0.8,0.5@250 0:0.75,0.5@900 0:up@10' > /run/touch; sleep .45; as-user qs ipc call launcher open; sleep 2.5")
+expect("the launcher takes it mid-pull", [(e["by"], e["to"]) for e in lines()[seen:]], [("strip", "taken"), ("fallback", "ignored")])
+assert "quickshell-launcher" in layers() and not is_open()
+ipc("launcher", "close")
+time.sleep(1.5)
+
+# the logical right edge, in the panel's native frame.
+for name, start, far, end in (
+    ("90", "0.5,0.0015", "0.5,0.35", "0.5,0.45"),
+    ("180", "0.001,0.5", "0.2,0.5", "0.3,0.5"),
+    ("270", "0.5,0.9985", "0.5,0.7", "0.5,0.6"),
+):
+    user(f"niri msg output Virtual-1 transform {name}")
+    time.sleep(1.5)
+    start_lisgd(f"r{name}")
+    got = touch(f"0:{start}@50 0:{far}@300 0:{end}@200 0:up@50")
+    # lisgd learns the rotation of a built-in panel only, which this isn't.
+    expect(f"rotated {name}", [e for e in got if e[0] == "strip"], [("strip", "open")])
+    assert is_open()
+    close()
