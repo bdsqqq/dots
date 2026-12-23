@@ -43,7 +43,8 @@ function listening(server: Server, up: boolean, at: string | number): void {
 
 const states = ["NoState", "InUseOtherUser", "NeedsLogin", "NeedsMachineAuth", "Stopped", "Starting", "Running"];
 const ts = {
-  up: true, hangs: false, operator: true, backend: "Running", exit: "", slow: 0,
+  // `mute`: the event stream alone says nothing more.
+  up: true, hangs: false, mute: false, operator: true, backend: "Running", exit: "", auto: "", slow: 0,
   tailnet: "made-up.example",
   peers: [
     { id: "nFakeLamp", name: "lamp", online: true },
@@ -52,7 +53,7 @@ const ts = {
   ] as { id: string; name: string; online: boolean; host?: string }[],
 };
 const watchers = new Set<ServerResponse>();
-const tell = (n: object): void => { if (!ts.hangs) for (const w of watchers) w.write(JSON.stringify({ Version: "1.104.6", ...n }) + "\n"); };
+const tell = (n: object): void => { if (!ts.hangs && !ts.mute) for (const w of watchers) w.write(JSON.stringify({ Version: "1.104.6", ...n }) + "\n"); };
 setInterval(() => tell({ Engine: { RBytes: 1, WBytes: 1, NumLive: 0, LiveDERPs: 1, LivePeers: {} } }), 2000);
 
 const tailscaled = createServer(async (q, r) => {
@@ -74,9 +75,10 @@ const tailscaled = createServer(async (q, r) => {
     json(r, {});
     setTimeout(() => {
       if (p.WantRunningSet) { ts.backend = p.WantRunning ? "Running" : "Stopped"; tell({ State: states.indexOf(ts.backend) }); }
-      if (p.ExitNodeIDSet) { ts.exit = p.ExitNodeID; tell({ Prefs: {} }); }
+      // ipnlocal's adjustEditPrefsLocked.
+      if (p.ExitNodeIDSet) { ts.exit = p.AutoExitNodeSet && p.AutoExitNode === "" && ts.exit === "auto:any" ? "" : p.ExitNodeID; ts.auto = ""; tell({ Prefs: {} }); }
     }, ts.slow);
-  } else if (path === "prefs") json(r, { WantRunning: ts.backend === "Running", ExitNodeID: ts.exit, ExitNodeIP: "" });
+  } else if (path === "prefs") json(r, { WantRunning: ts.backend === "Running", ExitNodeID: ts.exit, ExitNodeIP: "", ...(ts.auto ? { AutoExitNode: ts.auto } : {}) });
   else r.writeHead(404).end();
 });
 
@@ -90,6 +92,7 @@ const st = {
   ],
   devices: { "FAKE-1": { connected: true, paused: false }, "FAKE-2": { connected: false, paused: false } } as Record<string, { connected: boolean; paused: boolean }>,
 };
+let started = new Date().toISOString();
 let happened: { id: number; type: string }[] = [];
 let polls: (() => void)[] = [];
 const happen = (type: string): void => {
@@ -121,7 +124,8 @@ const syncd = createServer((q, r) => {
     const over = setTimeout(() => { polls = polls.filter((p) => p !== wake); if (!st.hangs) send(); }, wait);
     const wake = (): void => { clearTimeout(over); send(); };
     polls.push(wake);
-  } else if (path === "config/folders") json(r, st.folders.map((f) => ({ id: f.id, label: f.label, paused: f.paused })));
+  } else if (path === "system/status") json(r, { startTime: started });
+  else if (path === "config/folders") json(r, st.folders.map((f) => ({ id: f.id, label: f.label, paused: f.paused })));
   else if (path === "system/connections") json(r, { total: {}, connections: st.devices });
   else if (path === "db/status" && folder) json(r, { state: folder.state, errors: folder.errors, needBytes: folder.need, needTotalItems: folder.items, globalBytes: folder.size, error: folder.error });
   else if (q.method === "POST" && (path === "system/pause" || path === "system/resume")) {
@@ -151,11 +155,12 @@ createServer(async (q, r) => {
   if (q.url === "/tailscale") {
     Object.assign(ts, patch);
     place();
+    if ("exit" in patch || "auto" in patch) tell({ Prefs: {} });
     if ("backend" in patch) tell({ State: states.indexOf(ts.backend) });
     if ("peers" in patch) tell({ PeersChanged: [{}] });
   } else if (q.url === "/syncthing") {
     // a restart: event ids start over.
-    if (patch.up === true && !st.up) happened = [];
+    if (patch.up === true && !st.up) { happened = []; started = new Date().toISOString(); }
     Object.assign(st, patch);
     if ("key" in patch) writeConfig();
     place();

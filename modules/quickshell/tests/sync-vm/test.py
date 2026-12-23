@@ -233,26 +233,29 @@ def activations() -> list[dict]:
 # a question opened and answered by one long press isn't one.
 @scenario("the launcher: holding return opens a question, only another press answers it")
 def _():
-    # displays' command stands for all the others.
-    for words, id in (("turn off tailscale", "tailscale-off"), ("turn off built-in display", "builtin-display-off"), ("pause syncing", "syncthing-pause")):
-        seen = len(activations())
-        sh("as-user qs ipc call launcher open")
-        time.sleep(2)
-        machine.send_chars(words)
-        time.sleep(1.5)
-        machine.send_monitor_command("sendkey ret 2500")
-        time.sleep(4)
-        got = [(a["outcome"], a["target"]) for a in activations()[seen:]]
-        assert got == [("entered", id)], got
-        assert paused() == [False], "one long press paused everything"
-        if id == "syncthing-pause":
-            machine.send_key("ret")
-            until(lambda: paused() == [True], 10, "paused by a second press")
-            until(lambda: ipc("read", "syncthing")["pending"] is None, 10, "settled")
-            applied("syncthing", "setPaused", False)
+    try:
+        # displays' command stands for all the others.
+        for words, id in (("turn off tailscale", "tailscale-off"), ("turn off built-in display", "builtin-display-off"), ("pause syncing", "syncthing-pause")):
+            seen = len(activations())
+            sh("as-user qs ipc call launcher open")
+            time.sleep(2)
+            machine.send_chars(words)
+            time.sleep(1.5)
+            machine.send_monitor_command("sendkey ret 2500")
+            time.sleep(4)
+            got = [(a["outcome"], a["target"]) for a in activations()[seen:]]
+            assert got == [("entered", f"command:{id}")], got
+            assert paused() == [False], "one long press paused everything"
+            if id == "syncthing-pause":
+                machine.send_key("ret")
+                until(lambda: paused() == [True], 10, "paused by a second press")
+                until(lambda: ipc("read", "syncthing")["pending"] is None, 10, "settled")
+                applied("syncthing", "setPaused", False)
+            machine.execute("as-user qs ipc call launcher close")
+            time.sleep(1)
+    finally:
         machine.execute("as-user qs ipc call launcher close")
-        time.sleep(1)
-    ipc("detail", "syncthing")
+        ipc("detail", "syncthing")
     shows("syncthing", "synced", 20)
 
 
