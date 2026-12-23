@@ -68,9 +68,10 @@ let
       cloudflare =
         if cloudflare == null then null
         else removeAttrs cloudflare [ "closed" ] // { inherit closed; };
+      retired = app.retired or false;
       source = declaration.source;
     };
-  catalog = lib.foldl'
+  declaredApps = lib.foldl'
     (result: declaration:
       let
         app = normalize declaration;
@@ -83,6 +84,9 @@ let
         throw "conflicting tailnet app declarations for ${app.id}: ${result.${app.id}.source} and ${app.source}")
     { }
     declarations;
+  # Retired apps retain their Cloudflare records but have no routes or grants.
+  catalog = lib.mapAttrs (_: app: removeAttrs app [ "retired" ])
+    (lib.filterAttrs (_: app: !app.retired) declaredApps);
   connectorTags = {
     files = "tag:cf-files-ingress";
     shared = "tag:cf-ingress";
@@ -95,8 +99,8 @@ in
   # the control plane's input keeps closed apps and never sees the flag, so
   # closing an app plans no Cloudflare change.
   cloudflareApps = lib.mapAttrs
-    (_: app: app // { cloudflare = removeAttrs app.cloudflare [ "closed" ]; })
-    (lib.filterAttrs (_: app: app.cloudflare != null) catalog);
+    (_: app: removeAttrs app [ "retired" ] // { cloudflare = removeAttrs app.cloudflare [ "closed" ]; })
+    (lib.filterAttrs (_: app: app.cloudflare != null) declaredApps);
 
   tailscaleServices = {
     "svc:apps" = {

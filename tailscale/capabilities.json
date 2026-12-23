@@ -6,12 +6,6 @@
       "service": "svc:apps:443",
       "tailnetAudience": "owner"
     },
-    "files": {
-      "connectorDestination": null,
-      "connectorTrust": null,
-      "service": "svc:files:443",
-      "tailnetAudience": "owner"
-    },
     "html-stuff": {
       "connectorDestination": "svc:html-stuff:443",
       "connectorTrust": "shared",
@@ -29,12 +23,6 @@
       "connectorTrust": null,
       "service": "svc:money:443",
       "tailnetAudience": "owner"
-    },
-    "photos": {
-      "connectorDestination": "svc:photos:443",
-      "connectorTrust": "shared",
-      "service": "svc:photos:443",
-      "tailnetAudience": "family"
     },
     "t3": {
       "connectorDestination": null,

@@ -517,11 +517,9 @@ inputs@{ self, flake-parts, stylix, ... }:
               stylix.nixosModules.stylix
               inputs.nix-flatpak.nixosModules.nix-flatpak
               inputs.home-manager.nixosModules.home-manager
-              inputs.copyparty.nixosModules.default
               ({ pkgs, config, lib, ... }: {
                 nixpkgs.hostPlatform = "x86_64-linux";
                 nixpkgs.overlays = [
-                  inputs.copyparty.overlays.default
                   (import ./modules/nix/unstable.nix inputs)
                   (import ./modules/zmx).overlay
                 ];

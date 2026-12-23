@@ -68,8 +68,6 @@ in
     ../../modules/media-feeds
     ../../modules/backup/ssd-01
     ../../modules/backup/terraria
-    ../../modules/files-browser/service.nix
-    ../../modules/photo-gallery/service.nix
     ../../modules/photo-intelligence/service.nix
     ../../modules/hue-control
     ../../modules/hue-homekit
@@ -110,15 +108,6 @@ in
     };
   };
 
-  my.filesBrowser = {
-    source = "/Users/bdsqqq/commonplace";
-    state = "/Users/bdsqqq/Library/Caches/copyparty-files";
-    syncthingConfig = "/Users/bdsqqq/Library/Application Support/Syncthing/config.xml";
-  };
-  my.photoGallery = {
-    source = "/Volumes/ssd-01/igor/photos-library-2";
-    state = "/Users/bdsqqq/Library/Caches/copyparty-ssd";
-  };
   my.photoIntelligence = {
     source = "/Volumes/ssd-01/igor/photos-library-2";
     state = "/Users/bdsqqq/Library/Application Support/photo-intelligence";
