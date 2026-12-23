@@ -431,7 +431,7 @@ expect("the exit, caught and put back", in_time("the exit, caught and put back",
 assert not launcher()
 # the same with another surface granted meanwhile, or a notice arriving: the
 # pull waits for its turn, hangs as a drop with no keyboard, and opens.
-# ../edge-qt/tst_droplet.qml measures what is drawn; the stills are to look at.
+# ../edge-qt/tst_droplet.qml measures what is drawn.
 for name, over in (
     ("the center", "as-user qs ipc call notifications open"),
     ("the controls", "as-user qs ipc call control-center open"),
@@ -443,7 +443,6 @@ for name, over in (
     machine.succeed(f"{over}; sleep .22; echo '0:0.5,{TOP}@1 0:0.5,0.055@60 0:0.5,0.056@3500 0:0.5,0.25@150 0:up@20' > /run/touch; sleep 2")
     assert launcher() and not is_open() and not controls(), f"over {name}: {layers()}"
     expect(f"the keyboard, held over {name}", keyboard(), "none")
-    machine.screenshot("held-over-" + name.replace(" ", "-"))
     time.sleep(4)
     expect(f"pulled over {name}", [(e["by"], e["to"]) for e in lines()[seen:]], DROP_OPEN)
     assert launcher() and keyboard() == "exclusive", name
