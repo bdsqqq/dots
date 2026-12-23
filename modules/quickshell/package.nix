@@ -47,6 +47,11 @@ inputs: final: prev: {
       mkdir -p $out/bin
       $CC -std=gnu17 -O2 -Wall -Wextra -Werror ${./verticals/awake-hold.c} -lsystemd -o $out/bin/quickshell-awake
     '';
+    # one blocked process while the shell runs: it holds logind's delay lock.
+    quickshell-wake = final.runCommandCC "quickshell-wake" { buildInputs = [ final.systemd ]; } ''
+      mkdir -p $out/bin
+      $CC -std=gnu17 -O2 -Wall -Wextra -Werror ${./verticals/wake-gate.c} -lsystemd -o $out/bin/quickshell-wake
+    '';
     runtimeDeps = with final; [
       bluez # bluetoothctl (BluetoothModule.qml)
       networkmanager # nmcli (NetworkModule.qml)
@@ -70,6 +75,7 @@ inputs: final: prev: {
       wf-recorder # screen recording's encoder (record)
       cleanshot-niri # cleanshot-niri record-output/record-stop (record)
       quickshell-awake # quickshell-awake (keep awake)
+      quickshell-wake # quickshell-wake (overlays/WakeGate.qml)
     ];
   in final.symlinkJoin {
     name = "quickshell-wrapped";

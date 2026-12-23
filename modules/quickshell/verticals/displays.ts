@@ -110,7 +110,7 @@ export type DisplaysOps = {
   setBrightness: { output: OutputRef; percent: number };
   sendGames: { output: OutputRef };
   setVrr: { output: OutputRef; on: boolean };
-  /** every screen to sleep (`niri msg action power-off-monitors`); any touch or key wakes them. */
+  /** every screen to sleep (overlays/WakeGate.qml); a key wakes them, a touch asks first. */
   sleep: null;
 };
 
