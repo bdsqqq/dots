@@ -27,6 +27,8 @@ QtObject {
     property var tiles: ({})
     // the output of niri's focused workspace ("" until the stream says).
     property string focusedOutput: ""
+    // the app id of the active window there.
+    property string activeApp: ""
     property bool ready: false
 
     function fullscreenOn(screen): bool {
@@ -71,6 +73,7 @@ QtObject {
                 if (!Logic.applyNiriEvent(root._model, parsed)) return
                 const focus = Logic.focusedOutput(root._model)
                 if (focus !== root.focusedOutput) root.focusedOutput = focus
+                root.activeApp = Logic.activeApp(root._model)
                 const next = Logic.tilesInView(root._model)
                 if (JSON.stringify(next) !== JSON.stringify(root.tiles)) root.tiles = next
                 root.ready = Logic.niriReplayed(root._model)
