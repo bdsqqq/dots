@@ -89,10 +89,20 @@ Scope {
         gesturesFor = panelTransform
     }
 
-    // one event in, its effects out. effects can't re-enter: processes and
-    // timers report back on a later turn of the event loop.
+    // one event in, its effects out. what arrives while one is handled waits:
+    // a prompt that opens or closes maps windows, and that can come straight
+    // back here as a screen's news.
+    property var events: []
+    property bool feeding: false
     function feed(e: var): void {
         if (!driver) return
+        events.push(e)
+        if (feeding) return
+        feeding = true
+        try { while (events.length > 0) take(events.shift()) }
+        finally { feeding = false }
+    }
+    function take(e: var): void {
         e.now = Date.now()
         const out = Logic.displaysStep(ctl, e)
         ctl = out.ctl
@@ -154,6 +164,8 @@ Scope {
             mirror.command = fx.argv
             mirror.running = true
             break
+        // later: auto-rotate answers with an event of its own.
+        case "auto": Qt.callLater(provider.autoNews, fx.news); break
         case "mirrorStop": mirrorStopping = true; mirror.running = false; break
         case "ddc":
             ddc.command = fx.argv
@@ -317,6 +329,10 @@ Scope {
         onExited: function(code) { provider.feed({ kind: "ddcDone", ok: code === 0, text: ddcOut.text }) }
     }
     Timer { id: ddcTimer; onTriggered: provider.feed({ kind: "timer", name: "ddc" }) }
+    // auto-rotate (RotateProvider.qml): the way the panel is to be; and what
+    // became of it: "picked" by hand instead, or "stuck".
+    signal autoNews(string news)
+    function autoTurn(on: bool, to: var): void { feed({ kind: "auto", on: on, to: to }) }
     function refreshDdc(): void { feed({ kind: "ddcRefresh" }) }
 
     // ---- games to an output: find their windows, move each.

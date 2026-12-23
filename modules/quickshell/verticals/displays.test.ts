@@ -9,7 +9,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { adoptIn, detailOf, displaysPanelTransform, displaysTileShown, invokeIn, invokeJson, observeIn, readOut, statusIn } from "./registry.ts";
-import { emptyBook, type Availability } from "./vertical.ts";
+import { emptyBook, failRequest, type Availability } from "./vertical.ts";
+import { rotateAsk, rotateInit, rotateStep, type RotateEvent } from "./rotate.ts";
 import {
   displaysSummary,
   gameWindows,
@@ -377,6 +378,7 @@ function simFeed(sim: Sim, e: CtlEvent): void {
   const out = ctlStep(sim.ctl, e);
   sim.ctl = out.ctl;
   for (const fx of out.effects) simRun(sim, fx);
+  for (const see of watchers.get(sim) ?? []) see();
   // the provider's countdown: a tick a second while a change awaits keep/revert.
   if (sim.ctl.revert !== null) {
     if (!sim.q.some((t) => t.name === "tick")) simLater(sim, 1000, { kind: "tick", now: 0 }, "tick");
@@ -1317,4 +1319,325 @@ test("the only screen's off switch sleeps instead of being refused", () => {
   // the op itself: one effect, nothing queued.
   const c = ctlStep(ctlStep(ctlInit(), { kind: "read", ok: true, gen: 0, outputs: fixture(edp()), now: 0 } as CtlEvent).ctl, { kind: "op", request: "r1", op: "sleep", input: null, target: null, now: 1 } as CtlEvent);
   assert.deepEqual(c.effects.filter((f) => f.kind === "sleep"), [{ kind: "sleep" }]);
+});
+
+// ---- auto-rotate's turns: the "auto" job (rotate.ts decides the way).
+
+const autoTurn = (sim: Sim, to: Displays["outputs"][number]["transform"] | null, on = true): void => simFeed(sim, { kind: "auto", now: 0, on, to });
+const autoNews = (sim: Sim): string[] => sim.effects.filter((f) => f.kind === "auto").map((f) => (f as { news: string }).news);
+const turns = (sim: Sim): string[] => sim.ran.filter((r) => r.startsWith("eDP-1 transform"));
+const autoSim = (outs: SimOut[] = [simEdp()], rules: Rules | null = null): Sim => {
+  const sim = simNew(outs, rules);
+  simStart(sim);
+  simSettle(sim);
+  return sim;
+};
+
+test("auto: turns the built-in through the queue, no prompt, no pending file, no rule; a still device runs nothing", () => {
+  const sim = autoSim([simEdp(), simDp()], ruleG5({ builtinOff: false, connect: "extend", remember: true }));
+  const persists = sim.effects.filter((f) => f.kind === "persist").length, rules = sim.rulesText;
+  autoTurn(sim, "90");
+  simSettle(sim);
+  assert.deepEqual(turns(sim), ["eDP-1 transform 90"]);
+  assert.equal(sim.outs["DP-1"]!.transform, "Normal");
+  assert.equal(sim.ctl.revert, null);
+  assert.equal(sim.effects.filter((f) => f.kind === "persist").length, persists);
+  assert.equal(sim.rulesText, rules);
+  const n = sim.effects.length;
+  autoTurn(sim, "90");
+  simFor(sim, 3600_000);
+  assert.equal(sim.effects.length, n);
+  assert.deepEqual(timersArmed(sim), []);
+  assert.deepEqual(autoNews(sim), []);
+});
+
+test("auto: turns during a slow step or read coalesce to the last", () => {
+  const sim = autoSim();
+  sim.readDelay = 200;
+  for (const t of ["90", "180", "270", "normal", "90", "270"] as const) { autoTurn(sim, t); simFor(sim, 30); }
+  simSettle(sim);
+  assert.equal(sim.outs["eDP-1"]!.transform, "270");
+  assert.ok(turns(sim).length <= 3, String(turns(sim)));
+});
+
+test("auto: waits behind a prompt, and never opens or answers one", () => {
+  const sim = autoSim();
+  simOp(sim, "setScale", { output: "builtin", scale: 1.25 });
+  untilPrompt(sim);
+  autoTurn(sim, "90");
+  simFor(sim, 5000);
+  assert.deepEqual(turns(sim), []);
+  assert.ok(sim.ctl.revert);
+  keep(sim);
+  simSettle(sim);
+  assert.deepEqual(turns(sim), ["eDP-1 transform 90"]);
+  assert.equal(sim.outs["eDP-1"]!.scale, 1.25);
+});
+
+test("auto: a prompt left to time out is undone first, then the turn", () => {
+  const sim = autoSim();
+  simOp(sim, "setScale", { output: "builtin", scale: 1.25 });
+  untilPrompt(sim);
+  autoTurn(sim, "90");
+  simFor(sim, revertMs + 5000);
+  assert.equal(sim.outs["eDP-1"]!.scale, 1.5);
+  assert.equal(sim.outs["eDP-1"]!.transform, "90");
+  assert.deepEqual(JSON.parse(sim.persisted), null);
+});
+
+test("auto: an orientation picked by hand stands, whenever it comes, and is told once", () => {
+  for (const wait of [0, 2, 6, 12, 5000]) {
+    const sim = autoSim();
+    autoTurn(sim, "90");
+    simFor(sim, wait);
+    simOp(sim, "setTransform", { output: "builtin", transform: "180" });
+    // what rotate still asked for before it heard.
+    simFor(sim, 1);
+    untilPrompt(sim);
+    keep(sim);
+    simSettle(sim);
+    assert.equal(sim.outs["eDP-1"]!.transform, "180", `picked after ${wait} ms`);
+    assert.deepEqual(autoNews(sim), ["picked"]);
+    const rb = ctlReadback(sim.ctl)!;
+    assert.equal(rb.auto, "picked");
+    autoTurn(sim, null, false);
+    assert.equal(ctlReadback(sim.ctl)!.auto, "picked");
+    autoTurn(sim, null, true);
+    assert.equal(ctlReadback(sim.ctl)!.auto, "on");
+  }
+});
+
+test("auto: picking the way it is now turns it off without a prompt; an external's orientation leaves it on", () => {
+  const sim = autoSim([simEdp(), simDp()]);
+  autoTurn(sim, "90");
+  simSettle(sim);
+  simOp(sim, "setTransform", { output: "DP-1", transform: "90" });
+  untilPrompt(sim);
+  keep(sim);
+  simSettle(sim);
+  assert.deepEqual(autoNews(sim), []);
+  simOp(sim, "setTransform", { output: "eDP-1", transform: "90" });
+  simSettle(sim);
+  assert.equal(sim.ctl.revert, null);
+  assert.deepEqual(autoNews(sim), ["picked"]);
+  assert.deepEqual(sim.failed, []);
+});
+
+test("auto: with the built-in off nothing turns; back on, it turns to the way it is by then", () => {
+  const sim = autoSim([simEdp(), simDp()]);
+  simOp(sim, "setEnabled", { output: "builtin", on: false });
+  untilPrompt(sim);
+  keep(sim);
+  simSettle(sim);
+  autoTurn(sim, "90");
+  autoTurn(sim, "270");
+  simSettle(sim);
+  assert.deepEqual(turns(sim), []);
+  unplug(sim, "DP-1");
+  simSettle(sim);
+  assert.equal(simBuiltinOn(sim), true);
+  assert.deepEqual(turns(sim), ["eDP-1 transform 270"]);
+});
+
+test("auto: a turn that doesn't take is said once and never loops; the next way is tried", () => {
+  const sim = autoSim();
+  const real = jsonTransform["90"]!;
+  jsonTransform["90"] = "Normal";
+  try {
+    autoTurn(sim, "90");
+    simFor(sim, 600_000);
+  } finally { jsonTransform["90"] = real; }
+  assert.equal(turns(sim).length, 1);
+  assert.deepEqual(autoNews(sim), ["stuck"]);
+  autoTurn(sim, "180");
+  simSettle(sim);
+  assert.equal(sim.outs["eDP-1"]!.transform, "180");
+});
+
+test("auto: a config reload that resets the panel is put right; paused or off, it's left alone", () => {
+  const sim = autoSim();
+  const reload = (): void => { sim.outs["eDP-1"]!.transform = "Normal"; simFeed(sim, { kind: "configLoaded", now: 0 }); simSettle(sim); };
+  autoTurn(sim, "90");
+  simSettle(sim);
+  reload();
+  assert.equal(sim.outs["eDP-1"]!.transform, "90");
+  autoTurn(sim, null);
+  reload();
+  assert.equal(sim.outs["eDP-1"]!.transform, "Normal");
+  autoTurn(sim, "90");
+  simSettle(sim);
+  autoTurn(sim, null, false);
+  reload();
+  assert.equal(sim.outs["eDP-1"]!.transform, "Normal");
+});
+
+/** one op as the registry makes it: the request, and what each readback the provider publishes makes of it. */
+type Asked = { id: string; phase: () => string };
+let askGen = 1_000_000;
+const watchers = new WeakMap<Sim, (() => void)[]>();
+function ask(sim: Sim, op: string, input: unknown, id: string): Asked | null {
+  const now = () => adoptIn("displays", ctlReadback(sim.ctl), ++askGen);
+  const b = invokeIn({ seq: Number(id) - 1, requests: [] }, "displays", op, input, now(), sim.now);
+  if (!b.dispatch) return null;
+  let book = b.book;
+  const request = b.dispatch.request;
+  const see = (): void => {
+    // the provider publishes first, then tells of failures.
+    book = observeIn(book, "displays", now());
+    if (sim.failed.some((f) => f.request === request)) book = failRequest(book, request, "driver");
+  };
+  watchers.set(sim, (watchers.get(sim) ?? []).concat([see]));
+  simFeed(sim, { kind: "op", now: 0, request, op, input: b.dispatch.input, target: b.dispatch.target });
+  return { id: request, phase: () => (statusIn(book, request) as { phase: string }).phase };
+}
+
+test("S4: a pick during auto-rotate's turn is applied by a read after its own step, not by what was there", () => {
+  const sim = autoSim();
+  sim.readDelay = 40;
+  autoTurn(sim, "90");
+  assert.ok(sim.ctl.running && sim.ctl.job!.kind === "auto");
+  // the outputs last read still say normal.
+  const a = ask(sim, "setTransform", { output: "builtin", transform: "normal" }, "1")!;
+  while (a.phase() === "pending") {
+    assert.ok(sim.q.length > 0, "never settled");
+    simNext(sim);
+  }
+  assert.equal(a.phase(), "applied");
+  assert.equal(sim.outs["eDP-1"]!.transform, "Normal");
+  assert.deepEqual(turns(sim), ["eDP-1 transform 90", "eDP-1 transform normal"]);
+});
+
+test("S9: a hotplug while a pick waits changes what \"main\" is: the prompt and its undo are for the output that is turned", () => {
+  for (const alias of ["main", "external"]) {
+    const sim = autoSim([simEdp(), simDp("DP-2", "Other", true, "FAKE0002")]);
+    sim.readDelay = 100;
+    autoTurn(sim, "90");
+    assert.ok(sim.ctl.running);
+    simOp(sim, "setTransform", { output: alias, transform: "180" });
+    plug(sim, simDp("DP-1"));
+    untilPrompt(sim);
+    assert.equal(sim.ctl.revert!.output, "DP-2");
+    simFor(sim, revertMs + 10_000);
+    assert.deepEqual([sim.outs["DP-2"]!.transform, sim.outs["DP-1"]!.transform], ["Normal", "Normal"]);
+    assert.ok(sim.ran.indexOf("DP-2 transform 180") >= 0);
+  }
+});
+
+test("S2: the orientation it has now can be tapped while auto-rotate is on, and only then; other rows never", () => {
+  const options = (auto: string) => {
+    const a = adoptIn("displays", { backend: true, outputs: fixture(edp(), dp()), rules: null, auto }, 1);
+    return ["eDP-1", "DP-1"].map((o) => detailOf(emptyBook, "displays", a, null, "", o).sections.flatMap((s) => s.rows).filter((r) => r.kind === "segments").map((r) => r.options!.some((x) => x.again)));
+  };
+  assert.deepEqual(options("on"), [[true, false], [false, false, false]]);
+  for (const auto of ["", "picked"]) assert.deepEqual(options(auto), [[false, false], [false, false, false]]);
+  assert.match(readFileSync(new URL("../controls/Sections.qml", import.meta.url), "utf8"), /\(!option\.o\.checked \|\| option\.o\.again\) && !option\.o\.busy/);
+});
+
+test("random: a request is applied only by a read that started after its own last step; auto never turns while flat or unknown", () => {
+  let seed = 9, asked = 0, applied = 0, turned = 0;
+  const r = (n: number): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  const ways = ["normal", "90", "180", "270"] as const;
+  for (let run = 0; run < 150; run++) {
+    const sim = autoSim([simEdp(), simDp()], ruleG5({ connect: "extend", builtinOff: false }));
+    sim.readDelay = r(150);
+    let held = rotateInit, flat = true, readFrom = 0, settleAt = 0;
+    const turn = (e: RotateEvent): void => {
+      const o = rotateStep(held, e);
+      held = o.state;
+      if (o.timer >= 0) settleAt = o.timer === 0 ? 0 : sim.now + o.timer;
+      const a = rotateAsk(held);
+      if (a.on !== sim.ctl.auto.on || a.to !== sim.ctl.auto.to) simFeed(sim, { kind: "auto", now: 0, on: a.on, to: a.to });
+    };
+    turn({ kind: "hold", hold: "" });
+    turn({ kind: "panel", panel: "on" });
+    turn({ kind: "restore", saved: { on: true } });
+    /** requests in flight: when their last step ran, 0 before. */
+    const open: { a: Asked; ranAt: number }[] = [];
+    let seen = sim.effects.length;
+    const watch = (): void => {
+      for (; seen < sim.effects.length; seen++) {
+        const fx = sim.effects[seen]!;
+        if (fx.kind === "read") readFrom = sim.now;
+        if (fx.kind === "run") {
+          const job = sim.ctl.job!;
+          if (job.kind === "auto") { turned++; assert.equal(flat, false, `run ${run}: turned while flat or unknown`); }
+          for (const o of open) if (o.a.id === job.request) o.ranAt = sim.now;
+        }
+      }
+      for (let i = open.length - 1; i >= 0; i--) {
+        const o = open[i]!, phase = o.a.phase();
+        if (phase === "pending") continue;
+        if (phase === "applied") {
+          applied++;
+          assert.ok(o.ranAt > 0 && readFrom >= o.ranAt, `run ${run}: ${o.a.id} applied by a read from ${readFrom}, ran at ${o.ranAt}`);
+        }
+        open.splice(i, 1);
+      }
+      if (!sim.ctl.auto.on && sim.ctl.auto.picked && held.wanted) turn({ kind: "picked" });
+    };
+    const pass = (ms: number): void => {
+      const end = sim.now + ms;
+      for (;;) {
+        sim.q.sort((a, b) => a.at - b.at || a.seq - b.seq);
+        const next = Math.min(sim.q[0]?.at ?? Infinity, settleAt === 0 ? Infinity : settleAt);
+        if (next > end) break;
+        if (settleAt !== 0 && settleAt <= next) { sim.now = Math.max(sim.now, settleAt); settleAt = 0; turn({ kind: "timer" }); }
+        else simNext(sim);
+        watch();
+      }
+      sim.now = end;
+    };
+    for (let i = 0; i < 40; i++) {
+      const what = r(14);
+      if (what < 6) {
+        const orientation = ["normal", "left-up", "right-up", "bottom-up", "undefined"][r(5)]!, tilt = ["vertical", "vertical", "face-up"][r(3)]!;
+        flat = orientation === "undefined" || tilt === "face-up";
+        turn({ kind: "sensor", status: "live", note: "", orientation, tilt });
+      } else if (what === 6) turn({ kind: "hold", hold: (["", "game", "record"] as const)[r(3)]! });
+      else if (what === 7) keep(sim);
+      else if (what === 8) simFeed(sim, { kind: "revert", now: 0 });
+      else if (what === 9) { if (sim.outs["DP-1"]) unplug(sim, "DP-1"); else plug(sim, simDp()); }
+      else if (what === 10) turn({ kind: "enable", request: "", on: true });
+      else {
+        const a = what === 13 ? ask(sim, "swap", null, String(++asked)) : ask(sim, "setTransform", { output: ["builtin", "main", "DP-1"][r(3)]!, transform: ways[r(4)]! }, String(++asked));
+        if (a) open.push({ a, ranAt: 0 });
+      }
+      watch();
+      pass(r(900));
+    }
+    pass(200_000);
+    assert.deepEqual(open.map((o) => o.a.phase()), [], `run ${run}: never settled`);
+  }
+  assert.ok(applied > 300 && turned > 300, `${applied} applied, ${turned} turns`);
+});
+
+test("auto, random: tilts among taps, plugs, prompts and reloads: always something on, always settles where it should", () => {
+  let seed = 3;
+  const r = (n: number): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  const ways = ["normal", "90", "180", "270"] as const;
+  for (let run = 0; run < 150; run++) {
+    const sim = autoSim([simEdp(), simDp()], ruleG5({ connect: "extend", builtinOff: false }));
+    sim.readDelay = r(150);
+    let to: (typeof ways)[number] | null = null, on = true, heard = 0;
+    for (let i = 0; i < 40; i++) {
+      const what = r(12);
+      if (what < 5) { to = r(6) === 0 ? null : ways[r(4)]!; on = true; autoTurn(sim, to); }
+      else if (what === 5) simOp(sim, "setTransform", { output: "builtin", transform: ways[r(4)]! });
+      else if (what === 6) simOp(sim, "swap", null);
+      else if (what === 7) keep(sim);
+      else if (what === 8) unplug(sim, "DP-1");
+      else if (what === 9) plug(sim, simDp());
+      else if (what === 10) simFeed(sim, { kind: "configLoaded", now: 0 });
+      else simFeed(sim, { kind: "revert", now: 0 });
+      // the provider: hears of a pick, and stops asking.
+      const picks = autoNews(sim).filter((n) => n === "picked").length;
+      if (picks > heard) { heard = picks; on = false; to = null; autoTurn(sim, null, false); }
+      simFor(sim, r(900));
+    }
+    simFor(sim, 200_000);
+    assert.deepEqual(sim.violations, [], `run ${run}`);
+    assert.equal(simDark(sim), false);
+    assert.equal(sim.ctl.revert, null);
+    if (on && to !== null && simBuiltinOn(sim)) assert.equal(sim.outs["eDP-1"]!.transform, jsonTransform[to], `run ${run}`);
+  }
 });
