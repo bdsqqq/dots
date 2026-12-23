@@ -598,7 +598,8 @@ for ms in (1, 40, 90):
     assert bar() and not controls(), f"the game got it, {ms}ms after bar show"
     ipc("bar", "hide")
     time.sleep(1.5)
-for i in (1, 2, 3):
+# the three above, and the one over the launcher before them.
+for i in (1, 2, 3, 4):
     user(f"busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications CloseNotification u {i}")
 time.sleep(1)
 assert not notices()
