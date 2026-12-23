@@ -2762,8 +2762,8 @@ const displays = {
  * bus name and the provider's per-appearance `gen`, so a player that quit and
  * came back is a different one.
  *
- * titles, artists and player names are other apps' text: `mediaText` cuts and
- * defuses them once, here. album art isn't drawn, and `trackArtUrl` is never read.
+ * titles, artists and player names are other apps' text: `mediaText` keeps them
+ * to one short line, once, here; T.qml never reads them as markup. album art isn't drawn, and `trackArtUrl` is never read.
  */
 
 const mediaBusPrefix = "org.mpris.MediaPlayer2.";
@@ -2772,9 +2772,9 @@ const mediaProxy = mediaBusPrefix + "playerctld";
 const mediaTextMax = 200;
 
 /**
- * another app's text, safe to lay out: one line, at most 200 characters, no
- * direction overrides. a word joiner after "<" keeps Qt's Text from taking a
- * title for markup, whose <img> would load whatever address it names.
+ * another app's text on one line, at most 200 characters, without the
+ * characters that force a direction on what follows them. arabic and hebrew
+ * need none of those: letters carry their own.
  */
 function mediaText(raw) {
   if (typeof raw !== "string") return "";
@@ -2784,21 +2784,50 @@ function mediaText(raw) {
     .replace(/[\u202a-\u202e\u2066-\u2069]/g, "")
     .replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, " ")
     .trim();
-  const cut = line.length > mediaTextMax ? line.slice(0, mediaTextMax - 1).replace(/[\ud800-\udbff]$/, "") + "…" : line;
-  return cut.replace(/</g, "<\u2060");
+  return line.length > mediaTextMax ? line.slice(0, mediaTextMax - 1).replace(/[\ud800-\udbff]$/, "") + "…" : line;
 }
 
 const mediaPattern = handlePattern("p");
 const playerId = (name, gen) => opaqueId("p", [name, String(gen)]);
 
+/** what a card shows of a player, as one string: another string is a change. */
+const mediaMark = (p) =>
+  JSON.stringify([p.status, p.track, mediaText(p.identity), mediaText(p.title), mediaText(p.artist)]);
+
 /**
- * the one to show. a hand pick holds until another player starts while the
- * picked one isn't playing. else the playing one (of several, the last to
+ * the hand pick, or null once it's over: its player quit, or another started
+ * after the pick and the picked one isn't playing. the provider stores the
+ * null, so a pick that lost doesn't return when the winner quits.
+ */
+function mediaKept(players, chosen) {
+  const pick = chosen ? players.find((p) => p.gen === chosen.gen) : undefined;
+  if (!chosen || !pick) return null;
+  return pick.status === "playing" || !players.some((p) => p !== pick && p.name !== mediaProxy && p.started > chosen.at) ? chosen : null;
+}
+
+/**
+ * the name to choose each player by: the app's; with the title when several
+ * players share it; with the seat number when that doesn't settle it either.
+ */
+function mediaChoices(list) {
+  // the mark (LRM) keeps two right-to-left names from running into each other.
+  const titled = (name, title) => (title ? `${name}\u200e · ${title}` : name);
+  return list.map((p) => {
+    const same = list.filter((x) => x.label === p.label);
+    if (same.length === 1) return p.label;
+    const clear = p.title !== "" && same.filter((x) => x.title === p.title).length === 1;
+    return titled(clear ? p.label : `${p.label} (${p.seat})`, p.title);
+  });
+}
+
+/**
+ * the one to show: the hand pick while it's kept. else the playing one (of several, the last to
  * start), else the last to change.
  */
 function mediaPick(list, chosen) {
-  const pick = chosen ? list.find((p) => p.gen === chosen.gen) : undefined;
-  if (chosen && pick && (pick.status === "playing" || !list.some((p) => p !== pick && p.started > chosen.at))) return { player: pick, chosen: true };
+  const kept = mediaKept(list, chosen);
+  const pick = kept ? list.find((p) => p.gen === kept.gen) : undefined;
+  if (pick) return { player: pick, chosen: true };
   const playing = list.filter((p) => p.status === "playing");
   const player = playing.length > 0
     ? playing.reduce((a, b) => (b.started > a.started ? b : a))
@@ -2811,11 +2840,18 @@ function adoptMedia(raw) {
   const r = raw;
   const list = (Array.isArray(r.players) ? (r.players) : []).filter((p) => isRecord(p) && p.name !== mediaProxy);
   if (list.length === 0) return { unavailable: "Not playing" };
-  const seen = (p) => ({
-    id: playerId(p.name, p.gen),
-    gen: p.gen,
+  const names = list.map((p) => ({
     label: mediaText(p.identity) || mediaText(p.name.slice(mediaBusPrefix.length)) || "Unknown player",
     title: mediaText(p.title),
+    seat: p.seat,
+  }));
+  const choices = mediaChoices(names);
+  const seen = (p, i) => ({
+    id: playerId(p.name, p.gen),
+    gen: p.gen,
+    label: names[i] .label,
+    choice: choices[i],
+    title: names[i] .title,
     artist: mediaText(p.artist),
     status: p.status,
     canPlay: p.canPlay === true,
@@ -2941,7 +2977,7 @@ const media = {
     if (reason === "stale" || reason === "disappeared") return "player closed";
     return undefined;
   },
-  choices: (s) => s.players.map((p) => ({ id: p.id, title: p.label, current: p.id === s.current.id })),
+  choices: (s) => s.players.map((p) => ({ id: p.id, title: p.choice, current: p.id === s.current.id })),
   commands: [
     mediaStep("media-play", "play", "play.fill", ["music", "media", "resume", "unpause"], "setPlaying", "true"),
     mediaStep("media-pause", "pause", "pause.fill", ["music", "media", "stop"], "setPlaying", "false"),
@@ -2965,7 +3001,7 @@ const media = {
     if (p.canGoNext) track.push({ key: "next", kind: "button", label: "Next track", action: mediaCall("next", { player: p.id }) });
     return [
       { title: p.label, rows: track },
-      { title: "Players", rows: s.players.map((x) => ({ key: x.id, kind: "choice", label: x.label, detail: mediaWord(x), checked: x.id === p.id, action: mediaCall("selectPlayer", x.id) })) },
+      { title: "Players", rows: s.players.map((x) => ({ key: x.id, kind: "choice", label: x.choice, detail: mediaWord(x), checked: x.id === p.id, action: mediaCall("selectPlayer", x.id) })) },
     ];
   },
 };

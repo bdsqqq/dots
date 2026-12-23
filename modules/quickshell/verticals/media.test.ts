@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { media, mediaText, playerId, type Media, type MediaReadback } from "./media.ts";
+import { media, mediaKept, mediaMark, mediaText, playerId, type Media, type MediaReadback } from "./media.ts";
 import { choicesOf, detailOf, failText, invokeIn, invokeJson, observeIn, readOut, slotOf, statusIn } from "./registry.ts";
 import { adoptWith, emptyBook, expire, type Availability, type Book } from "./vertical.ts";
 
@@ -24,6 +24,7 @@ const player = (gen: number, over: Partial<Raw> = {}): Raw => ({
   canGoPrevious: true,
   track: 1,
   restarts: 0,
+  seat: gen,
   started: 0,
   changed: gen,
   ...over,
@@ -72,6 +73,46 @@ test("a hand pick holds until another player starts, and doesn't come back when 
   assert.equal(shown([player(1, { status: "playing", started: 3 }), player(2, { status: "playing", started: 11 })], chosen), 1);
   // gone: back to the rule.
   assert.equal(shown([player(2)], chosen), 2);
+});
+
+test("a hand pick that lost stays lost once the winner quits", () => {
+  // MediaProvider.qml keeps the pick through mediaKept after each of these.
+  const c = player(3, { status: "playing", started: 3 });
+  const steps: Raw[][] = [
+    [player(1), c],
+    [player(1), c, player(2, { status: "playing", started: 11 })],
+    [player(1), c, player(2, { started: 11 })],
+    [player(1), c],
+  ];
+  let chosen: MediaReadback["chosen"] = { gen: 1, at: 10 };
+  assert.deepEqual(steps.map((players) => shown(players, (chosen = mediaKept(players, chosen)))), [1, 2, 3, 3]);
+  assert.equal(chosen, null);
+  // its own player quit; and playerctl's proxy repeating a start isn't one.
+  assert.equal(mediaKept([c], { gen: 1, at: 10 }), null);
+  assert.ok(mediaKept([player(1), player(9, { name: "org.mpris.MediaPlayer2.playerctld", status: "playing", started: 12 })], { gen: 1, at: 10 }));
+});
+
+test("recency: anything the card shows counts, an artist alone too; nothing else does", () => {
+  const p = player(1);
+  const moved = (over: Partial<Raw>) => mediaMark({ ...p, ...over }) !== mediaMark(p);
+  for (const over of [{ artist: "Next" }, { title: "Next" }, { identity: "Next" }, { status: "playing" }, { track: 2 }] as Partial<Raw>[]) assert.ok(moved(over), JSON.stringify(over));
+  for (const over of [{ canPlay: false }, { restarts: 4 }, { title: "Song 1\n" }] as Partial<Raw>[]) assert.ok(!moved(over), JSON.stringify(over));
+});
+
+test("players of one name are told apart by title, then by number, in the card and the launcher", () => {
+  const names = (list: readonly Raw[]) => {
+    const a = see(list);
+    const card = detailOf(emptyBook, "media", a, null, "").sections[1]!.rows.map((r) => r.label);
+    assert.deepEqual(choicesOf("media", a).map((c) => c.title), card);
+    assert.equal(new Set(card).size, card.length);
+    return card.map((t) => t!.replace(/\u200e/g, ""));
+  };
+  const fox = (gen: number, title: string) => player(gen, { identity: "Firefox", title });
+  assert.deepEqual(names([fox(1, "News"), fox(2, "Song"), player(3)]), ["Firefox · News", "Firefox · Song", "Player 3"]);
+  assert.deepEqual(names([fox(1, "News"), fox(2, "News"), fox(3, "")]), ["Firefox (1) · News", "Firefox (2) · News", "Firefox (3)"]);
+  // the number is the player's own: another one quitting doesn't move it.
+  assert.deepEqual(names([fox(2, ""), fox(3, "")]), ["Firefox (2)", "Firefox (3)"]);
+  assert.deepEqual(names([fox(3, "")]), ["Firefox"]);
 });
 
 test("a press goes to the player it was made for, whoever is shown by then", () => {
@@ -165,13 +206,15 @@ test("input that names no player shape is invalid", () => {
     assert.deepEqual(invokeIn(emptyBook, "media", op, raw, a, 0).start, { error: "invalid" }, `${op} ${JSON.stringify(raw)}`);
 });
 
-test("text from players: one short line, never markup, never reordered", () => {
+test("text from players: one short line, never reordered, otherwise as sent", () => {
   assert.equal(mediaText("  a\n\tb\u0000c "), "a b c");
   const long = mediaText("x".repeat(5_000_000));
   assert.deepEqual([long.length, long.endsWith("x…")], [200, true]);
   assert.doesNotMatch(mediaText("a".repeat(198) + "😀😀"), /[\ud800-\udbff](?![\udc00-\udfff])/);
   assert.equal(mediaText("\u202egnp.exe\u2066"), "gnp.exe");
-  assert.doesNotMatch(mediaText('<img src="http://example.com/x.png"> <b>hi</b>'), /<[a-z/!]/i);
+  assert.equal(mediaText("a\r\nb\u2028c\u2029d\u0085e"), "a b c d e");
+  // plain text in T.qml: markup is only characters, and stays what the player sent.
+  for (const same of ['<img src="http://example.com/x.png"> <b>hi</b>', "a &lt; b", "فيروز - نسم علينا الهوى", "שיר 12 (Live)"]) assert.equal(mediaText(same), same);
   for (const junk of [undefined, null, 3, {}, "\n\n"]) assert.equal(mediaText(junk), "");
 });
 

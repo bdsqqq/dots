@@ -21,6 +21,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Services.Mpris
+import "Logic.js" as Logic
 
 Scope {
     id: provider
@@ -38,18 +39,41 @@ Scope {
     property var waits: ({}) // request id → gen
     property int asked: 0 // gen of the last request's player
 
+    // after anything that can end a hand pick: a player starts, stops or quits.
+    function reviewChoice(): void {
+        if (chosen && !Logic.mediaKept(readback.players, chosen)) chosen = null
+    }
+
+    function freeSeat(): int {
+        let n = 1
+        while (entries.some(e => e.seat === n)) n++
+        return n
+    }
+
     Instantiator {
         model: Mpris.players
         delegate: QtObject {
             id: entry
             required property var modelData
             property int gen: 0
+            property int seat: 0
             property int started: 0
             property int changed: 0
             property int restarts: 0
             // where the track was when a skip was sent; -1: none waits.
             property real skippedAt: -1
+            readonly property string mark: Logic.mediaMark({
+                status: modelData.playbackState,
+                track: modelData.uniqueId,
+                identity: modelData.identity,
+                title: modelData.trackTitle,
+                artist: modelData.trackArtist
+            })
+            onMarkChanged: changed = provider.tick()
             Component.onCompleted: {
+                seat = provider.freeSeat()
+                // a bus name handed straight to another process keeps its gen: a press could
+                // reach the new owner. accepted: quickshell sends by name, at worst it pauses the wrong player.
                 gen = provider.tick()
                 changed = gen
                 if (modelData.isPlaying) started = gen
@@ -57,10 +81,11 @@ Scope {
             readonly property Connections heard: Connections {
                 target: entry.modelData
                 function onPlaybackStateChanged() {
+                    // always written: `readback` may not have heard of the new state yet, and this updates it.
                     entry.changed = provider.tick()
                     if (entry.modelData.playbackState === MprisPlaybackState.Playing) entry.started = entry.changed
+                    provider.reviewChoice()
                 }
-                function onPostTrackChanged() { entry.changed = provider.tick() }
             }
             readonly property Connections moved: Connections {
                 target: entry.skippedAt >= 0 ? entry.modelData : null
@@ -72,13 +97,17 @@ Scope {
                 }
             }
         }
-        onObjectAdded: (index, object) => provider.entries = provider.entries.concat([object])
+        onObjectAdded: (index, object) => {
+            provider.entries = provider.entries.concat([object])
+            provider.reviewChoice()
+        }
         onObjectRemoved: (index, object) => {
             const gen = object.gen
             // first: with no player left there is no state to settle against.
             for (const request of Object.keys(provider.waits))
                 if (provider.waits[request] === gen) provider.failed(request, "disappeared")
             provider.entries = provider.entries.filter(e => e !== object)
+            provider.reviewChoice()
         }
     }
 
@@ -100,6 +129,7 @@ Scope {
                 canGoPrevious: p.canGoPrevious,
                 track: p.uniqueId,
                 restarts: e.restarts,
+                seat: e.seat,
                 started: e.started,
                 changed: e.changed
             })
