@@ -1,6 +1,7 @@
 # the wake gate on real logind, real niri and real suspends (s2idle), ended by
 # qemu's keyboard and power button. machine: ../displays-vm/test.nix. any FAIL
 # fails the build, after every scenario has run.
+import base64
 import json
 import os
 import re
@@ -297,8 +298,8 @@ def _():
 
 
 for name in ("gate", "gate-1", "gate-touch"):
-    if machine.execute(f"test -f /tmp/{name}.png")[0] == 0:
-        machine.copy_from_vm(f"/tmp/{name}.png")
+    # no shared directory to copy through.
+    (OUT / f"{name}.png").write_bytes(base64.b64decode(machine.execute(f"base64 -w0 /tmp/{name}.png")[1]))
 text = "\n".join(f"{s} {t} {n}".rstrip() for s, t, n in results) + "\n"
 (OUT / "results.txt").write_text(text)
 (OUT / "quickshell.log").write_text(sh("journalctl -q --no-pager _SYSTEMD_USER_UNIT=quickshell.service || true"))
