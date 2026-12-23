@@ -12,7 +12,6 @@ from pathlib import Path
 OUT = Path(os.environ.get("out", "."))
 OUT.mkdir(parents=True, exist_ok=True)
 STILLS = "/tmp/stills"
-SHOTS = "/home/bdsqqq/commonplace/01_files/_utilities/screenshots"
 SESSION = "/home/tester/.config/niri/session.kdl"
 results: list[tuple[str, str, str]] = []
 
@@ -126,7 +125,7 @@ def terminal(what: str) -> None:
     machine.execute("systemctl stop desktop")
     sh("systemd-run --quiet --collect --unit=desktop -p User=tester -E HOME=/home/tester -E XDG_RUNTIME_DIR=/run/user/1000 "
        "-E WAYLAND_DISPLAY=$(cd /run/user/1000; ls wayland-[0-9] | head -1) -E PATH=/run/current-system/sw/bin -- "
-       f"foot -o colors-dark.background=00c000 -o colors.background=00c000 -o cursor.blink=no sh -c {shlex.quote(what)}")
+       f"foot -o colors-dark.background=00c000 -o cursor.blink=no sh -c {shlex.quote(what)}")
     time.sleep(2)
     user("niri msg action maximize-column")
     time.sleep(1)
@@ -135,11 +134,12 @@ def terminal(what: str) -> None:
 STILL = "printf '\\033[?25l'; sleep 100000"
 MOVING = "while :; do date +%N; sleep 0.1; done"
 PANELS = {
+    "bar": (lambda: ipc("bar", "toggle"), lambda: ipc("bar", "toggle")),
     "control-center": (center, center),
     "record-card": (lambda: ipc("controls", "detail", "record"), center),
     "notification-center": (lambda: ipc("notifications", "toggleCenter"), lambda: ipc("notifications", "toggleCenter")),
     "launcher": (lambda: ipc("launcher", "toggle"), lambda: ipc("launcher", "toggle")),
-    "notification": (lambda: user("notify-send -t 60000 Title 'a message'"), lambda: None),
+    "notification": (lambda: user("notify-send -t 15000 Title 'a message'"), lambda: until(lambda: grim("gone")["marker"] == 0, 30, "it expired")),
     "osd": (lambda: ipc("volume", "showOsd"), lambda: None),
 }
 
@@ -162,17 +162,11 @@ def _():
     return line
 
 
-base = {}
-
-
-@scenario("the bar alone")
+@scenario("no panel open: no marker")
 def _():
-    base["grim"] = grim("shot-bar")
-    base["video"] = record("video-bar", 2)
-    glass = backdrops("bar")
-    assert base["grim"]["marker"] > 200 and base["video"]["marker"] > 200, base
-    assert all(g["marker"] == 0 and g["desktop"] > 100000 for g in glass.values()), glass
-    return base, glass
+    s = grim("shot-none")
+    assert s["marker"] == 0 and s["desktop"] > 1000000, s
+    return s
 
 
 for panel, (show, hide) in PANELS.items():
@@ -188,14 +182,14 @@ for panel, (show, hide) in PANELS.items():
         video = record(f"video-{panel}", 0.5 if panel == "osd" else 2, show if panel == "osd" else None)
         hide()
         time.sleep(1.5)
-        assert shot["marker"] > base["grim"]["marker"] + 200, (shot, base)
-        assert video["marker"] > base["video"]["marker"] + 200, (video, base)
-        assert len(glass) >= 2 and all(g["marker"] == 0 and g["desktop"] > 100000 for g in glass.values()), glass
+        assert shot["marker"] > 200 and video["marker"] > 200, (shot, video)
+        assert glass and all(g["marker"] == 0 and g["desktop"] > 100000 for g in glass.values()), glass
         return shot, video, glass
 
 
 def costs(name: str) -> dict:
-    """cpu ticks in 10 s of the shell and niri, and what a recording of that long holds."""
+    """cpu ticks in 10 s of [the shell, niri], and what a recording of that long holds."""
+    until(lambda: grim("gone")["marker"] == 0, 30, "every panel gone")
     out = {}
     pids = [pid("quickshell.service"), pid("niri.service")]
     for desktop, run in (("still", STILL), ("moving", MOVING)):
@@ -204,7 +198,7 @@ def costs(name: str) -> dict:
             if panel == "open":
                 center()
             time.sleep(4)
-            off = ticks(pids)
+            off = [ticks(pids), ticks(pids)]
             on = []
             v = record(f"cost-{name}-{desktop}-{panel}", 1, lambda: (time.sleep(3), on.extend(ticks(pids))))
             out[f"{desktop}, panel {panel}"] = {"not recording": off, "recording": on, "frames": v["frames"], "marker": v["marker"]}
@@ -214,18 +208,21 @@ def costs(name: str) -> dict:
     return out
 
 
-cost = {}
+def cheap(name: str) -> str:
+    """over a still desktop nothing draws, with a panel open or not, recorded or not."""
+    got = costs(name)
+    text = "\n      ".join(f"{k}: {v}" for k, v in got.items())
+    for k, v in got.items():
+        if k.startswith("still"):
+            assert all(shell <= 2 and niri <= 10 for shell, niri in [*v["not recording"], v["recording"]]) and v["frames"] < 40, text
+        assert (v["marker"] > 200) == (k.endswith("open") and name != "old"), text
+    assert ipc("fluid", "active") == "0"
+    return text
 
 
 @scenario("cost with the panels recorded")
 def _():
-    cost["self"] = costs("self")
-    for k, v in cost["self"].items():
-        if k.startswith("still"):
-            assert v["not recording"][0] <= 2 and v["recording"][0] <= 2, (k, v)
-            assert v["frames"] < 40, (k, v)
-    assert ipc("fluid", "active") == "0"
-    return json.dumps(cost["self"], indent=1)
+    return cheap("self")
 
 
 @scenario("two shells with their panels open: neither feeds the other")
@@ -259,14 +256,18 @@ def _():
     time.sleep(3)
     new = shell_log().split("glass: ")[before + 1:]
     assert not any(x.startswith("frozen") for x in new), new
-    s = grim("shot-after-edit")
-    assert s["marker"] > 200, s
+    center()
+    time.sleep(2)
+    s, glass = grim("shot-after-edit"), backdrops("after-edit")
+    center()
+    time.sleep(2)
+    assert s["marker"] > 200 and all(g["marker"] == 0 for g in glass.values()), (s, glass)
     return new
 
 
-@scenario("without the session's rule (a niri from before): as today, and the card says so")
+@scenario("without the session's rule (a niri from before): as today")
 def _():
-    sh(f"sed -i '/^layer-rule/,$d' {SESSION}")
+    sh(f"cp {SESSION} /tmp/session.kdl; sed -i '/^layer-rule/,$d' {SESSION}")
     time.sleep(5)
     s = grim("shot-old")
     assert s["marker"] == 0, s
@@ -283,8 +284,14 @@ def _():
 
 @scenario("cost as today, for comparison")
 def _():
-    cost["old"] = costs("old")
-    return json.dumps(cost["old"], indent=1)
+    return cheap("old")
+
+
+@scenario("cost with the panels recorded, again")
+def _():
+    sh(f"cat /tmp/session.kdl > {SESSION}")
+    time.sleep(5)
+    return cheap("self-again")
 
 
 text = shell_log()

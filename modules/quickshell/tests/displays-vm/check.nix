@@ -51,7 +51,7 @@ lib.optionalAttrs (system == "x86_64-linux") {
       name = "quickshell-capture-vm";
       rules = ../night-vm/displays.json;
       # STRICT = False to get the stills and logs of a run that fails.
-      script = "STRICT = False\nHELPERS = \"${../capture-vm}\"\n" + builtins.readFile ../capture-vm/test.py;
+      script = "STRICT = True\nHELPERS = \"${../capture-vm}\"\n" + builtins.readFile ../capture-vm/test.py;
       extraPackages = [
         (z2e.pkgs.callPackage ../../../niri/cleanshot-niri.nix { niri = z2e.config.programs.niri.package; })
         pkgs.foot
