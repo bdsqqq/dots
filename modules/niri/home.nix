@@ -7,7 +7,7 @@ let
 
   # raw KDL bridge for niri 26.04 background effects. niri-flake still validates
   # the generated base config; activation validates this by making it the live config.
-  niriBackgroundEffects = pkgs.writeText "niri-background-effects.kdl" ''
+  niriBackgroundEffects = pkgs.writeText "niri-background-effects.kdl" (''
 
     blur {
         passes 3
@@ -64,7 +64,14 @@ let
         block-out-from "screen-capture" kind="hide"
     }
 
-  '';
+  '' + lib.optionalString ((osConfig.networking.hostName or null) == "lgo-z2e") ''
+
+    // a handheld: with the screens off, a touch or a volume button asks first
+    // (niri-wake-prompt.patch).
+    input {
+        wake-prompt-output "eDP-1"
+    }
+  '');
 
   cleanshot-niri = pkgs.callPackage ./cleanshot-niri.nix { inherit niri; };
 

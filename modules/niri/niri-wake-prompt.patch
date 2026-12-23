@@ -1,0 +1,974 @@
+With the monitors off, a touch or a volume button only opens a prompt on black,
+which asks for three taps, or three presses of the same button, within 5 s.
+Anything else lights the desktop as before. Off unless `wake-prompt-output` in
+`input` names an output that is on. On top of niri-power-key-monitors-off.patch.
+
+diff --git a/docs/wiki/Configuration:-Input.md b/docs/wiki/Configuration:-Input.md
+index f8289de7..35762344 100644
+--- a/docs/wiki/Configuration:-Input.md
++++ b/docs/wiki/Configuration:-Input.md
+@@ -103,6 +103,7 @@ input {
+     }
+ 
+     // disable-power-key-handling
++    // wake-prompt-output "eDP-1"
+     // warp-mouse-to-focus
+     // focus-follows-mouse max-scroll-amount="0%"
+     // workspace-auto-back-and-forth
+@@ -314,6 +315,22 @@ input {
+ }
+ ```
+ 
++#### `wake-prompt-output`
++
++While the monitors are off, a touch or a volume key opens a prompt on a black screen instead of powering them on.
++The prompt asks for three taps, or three presses of the same volume key, within five seconds.
++Otherwise, the monitors go back off.
++The power key, and all other input, powers on the monitors right away.
++
++This is for handhelds and tablets, where a touch or a volume key press may happen in a pocket.
++Set it to the built-in output: while that output is off or disconnected, all input powers on the monitors.
++
++```kdl
++input {
++    wake-prompt-output "eDP-1"
++}
++```
++
+ #### `warp-mouse-to-focus`
+ 
+ Makes the mouse warp to newly focused windows.
+diff --git a/niri-config/src/input.rs b/niri-config/src/input.rs
+index fd049b21..a977f199 100644
+--- a/niri-config/src/input.rs
++++ b/niri-config/src/input.rs
+@@ -24,6 +24,7 @@ pub struct Input {
+     pub tablet: Tablet,
+     pub touch: Touch,
+     pub disable_power_key_handling: bool,
++    pub wake_prompt_output: Option<String>,
+     pub warp_mouse_to_focus: Option<WarpMouseToFocus>,
+     pub focus_follows_mouse: Option<FocusFollowsMouse>,
+     pub workspace_auto_back_and_forth: bool,
+@@ -49,6 +50,8 @@ pub struct InputPart {
+     pub touch: Option<Touch>,
+     #[knuffel(child)]
+     pub disable_power_key_handling: Option<Flag>,
++    #[knuffel(child, unwrap(argument))]
++    pub wake_prompt_output: Option<String>,
+     #[knuffel(child)]
+     pub warp_mouse_to_focus: Option<WarpMouseToFocus>,
+     #[knuffel(child)]
+@@ -78,6 +81,7 @@ impl MergeWith<InputPart> for Input {
+             trackball,
+             tablet,
+             touch,
++            wake_prompt_output,
+         );
+ 
+         merge_clone_opt!(
+diff --git a/niri-config/src/lib.rs b/niri-config/src/lib.rs
+index 9f4933ce..b1443812 100644
+--- a/niri-config/src/lib.rs
++++ b/niri-config/src/lib.rs
+@@ -1633,6 +1633,7 @@ mod tests {
+                     ),
+                 },
+                 disable_power_key_handling: true,
++                wake_prompt_output: None,
+                 warp_mouse_to_focus: Some(
+                     WarpMouseToFocus {
+                         mode: None,
+diff --git a/src/backend/tty.rs b/src/backend/tty.rs
+index d15baca0..8afb66f7 100644
+--- a/src/backend/tty.rs
++++ b/src/backend/tty.rs
+@@ -756,6 +756,7 @@ impl Tty {
+                 self.refresh_ipc_outputs(niri);
+ 
+                 niri.notify_activity();
++                niri.reset_wake_prompt();
+                 niri.monitors_active = true;
+                 self.set_monitors_active(true);
+                 niri.queue_redraw_all();
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 1f760fbf..62ea3fec 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -62,6 +62,7 @@ use crate::layout::{ActivateWindow, LayoutElement as _};
+ use crate::niri::{CastTarget, Niri, PointerVisibility, State};
+ use crate::ui::mru::{WindowMru, WindowMruUi};
+ use crate::ui::screenshot_ui::ScreenshotUi;
++use crate::ui::wake_prompt::{self, WakeButton, WakePrompt};
+ use crate::utils::{center, get_monotonic_time, with_toplevel_role, CastSessionId, ResizeEdge};
+ use crate::window::mapped::MappedId;
+ use crate::window::Mapped;
+@@ -143,6 +144,9 @@ impl<D: SeatHandler + TabletSeatHandler> AnyStartData<D> {
+ }
+ 
+ /// What to do with a key event that the keyboard filter looked at.
++/// For how long the wake prompt stays open.
++const WAKE_PROMPT_TIMEOUT: Duration = Duration::from_secs(5);
++
+ #[derive(Debug)]
+ enum ShouldInterceptResult {
+     /// Forward the event to the focused client.
+@@ -186,7 +190,11 @@ impl State {
+ 
+         self.niri.event_powered_on_monitors = false;
+ 
+-        if self.niri.monitors_active {
++        if self.on_wake_prompt_input(&event) {
++            return;
++        }
++
++        if self.niri.monitors_active && !self.niri.wake_prompt.is_open() {
+             // Notify the idle-notifier of activity.
+             if should_notify_activity(&event) {
+                 self.niri.notify_activity();
+@@ -264,6 +272,118 @@ impl State {
+         }
+     }
+ 
++    /// Handles input for the wake prompt.
++    ///
++    /// Returns whether the event was consumed. All other input is handled as usual, which includes
++    /// powering on the monitors.
++    fn on_wake_prompt_input<I: InputBackend + 'static>(&mut self, event: &InputEvent<I>) -> bool
++    where
++        I::Device: 'static,
++    {
++        match self.niri.wake_prompt {
++            WakePrompt::Off => return false,
++            // The panel may have been turned off since.
++            WakePrompt::Armed if !self.niri.is_wake_prompt_output_on() => return false,
++            WakePrompt::Armed | WakePrompt::Open { .. } => (),
++        }
++
++        let (button, time) = match event {
++            InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => {
++                // Virtual keyboards have arbitrary key codes.
++                let device = event.device();
++                if (&device as &dyn Any).is::<VirtualKeyboardDevice>() {
++                    return false;
++                }
++                // evdev KEY_VOLUMEDOWN and KEY_VOLUMEUP, offset by 8 in XKB. Their releases need no
++                // handling, since the keyboard ignores releases of keys it didn't see pressed.
++                let button = match event.key_code().raw() {
++                    122 => WakeButton::VolumeDown,
++                    123 => WakeButton::VolumeUp,
++                    _ => return false,
++                };
++                (button, event.time())
++            }
++            // A tap counts when released, so that no finger is left down after the last one.
++            InputEvent::TouchDown { event } => {
++                let inside = self.is_in_wake_prompt(event);
++                if let WakePrompt::Open { tap, .. } = &mut self.niri.wake_prompt {
++                    // A second finger cancels the tap.
++                    *tap = (tap.is_none() && inside).then(|| event.slot());
++                    return true;
++                }
++                (WakeButton::Tap, event.time())
++            }
++            InputEvent::TouchMotion { event } => {
++                let inside = self.is_in_wake_prompt(event);
++                if let WakePrompt::Open { tap, .. } = &mut self.niri.wake_prompt {
++                    tap.take_if(|slot| *slot == event.slot() && !inside);
++                }
++                return true;
++            }
++            InputEvent::TouchUp { event } => {
++                let WakePrompt::Open { tap, .. } = &mut self.niri.wake_prompt else {
++                    return false;
++                };
++                if tap.take_if(|slot| *slot == event.slot()).is_none() {
++                    return false;
++                }
++                (WakeButton::Tap, event.time())
++            }
++            _ => return false,
++        };
++
++        self.on_wake_prompt_press(button, time);
++        true
++    }
++
++    fn is_in_wake_prompt<I: InputBackend>(&self, event: &impl AbsolutePositionEvent<I>) -> bool {
++        self.compute_touch_location(event)
++            .and_then(|pos| self.niri.output_under(pos))
++            .is_some_and(|(output, pos)| wake_prompt::contains(output, pos))
++    }
++
++    fn on_wake_prompt_press(&mut self, button: WakeButton, time: InputTime) {
++        if let WakePrompt::Open { until, pressed, .. } = &mut self.niri.wake_prompt {
++            if time.micros() <= *until {
++                let count = match *pressed {
++                    Some((last, count)) if last == button => count + 1,
++                    _ => 1,
++                };
++                *pressed = Some((button, count));
++                self.niri.queue_redraw_all();
++
++                if count == wake_prompt::PRESSES {
++                    self.niri.activate_monitors(&mut self.backend);
++                    self.niri.notify_activity();
++                }
++                return;
++            }
++        }
++
++        // Open the prompt. If anything here fails, we're left with the desktop.
++        self.niri.activate_monitors(&mut self.backend);
++
++        let timer = Timer::from_duration(WAKE_PROMPT_TIMEOUT);
++        let res = self.niri.event_loop.insert_source(timer, |_, _, state| {
++            // The timer removes itself.
++            state.niri.wake_prompt = WakePrompt::Armed;
++            state.niri.deactivate_monitors(&mut state.backend);
++            TimeoutAction::Drop
++        });
++        match res {
++            Ok(timer) => {
++                self.niri.wake_prompt = WakePrompt::Open {
++                    until: time.micros() + WAKE_PROMPT_TIMEOUT.as_micros() as u64,
++                    timer,
++                    pressed: None,
++                    tap: None,
++                };
++                self.niri.grab_touchscreens(true);
++            }
++            Err(err) => warn!("error starting the wake prompt timer: {err:?}"),
++        }
++    }
++
+     pub fn process_libinput_event(&mut self, event: &mut InputEvent<LibinputInputBackend>) {
+         let _span = tracy_client::span!("process_libinput_event");
+ 
+diff --git a/src/niri.rs b/src/niri.rs
+index a8611265..ad84613c 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -186,6 +186,7 @@ use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderE
+ use crate::ui::hotkey_overlay::HotkeyOverlay;
+ use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
+ use crate::ui::screen_transition::{self, ScreenTransition};
++use crate::ui::wake_prompt::{self, WakePrompt};
+ use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
+ use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
+ use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
+@@ -309,6 +310,7 @@ pub struct Niri {
+     pub power_key_powered_on_monitors_at: Option<InputTime>,
+     /// IPC requests to power off the monitors before this time get ignored.
+     pub ignore_ipc_monitors_off_until: Option<Duration>,
++    pub wake_prompt: WakePrompt,
+ 
+     /// Runtime toggle for touchpad disabled state (combined with config.touchpad.off).
+     pub touchpad_disabled_by_toggle: bool,
+@@ -2981,6 +2983,7 @@ impl Niri {
+             event_powered_on_monitors: false,
+             power_key_powered_on_monitors_at: None,
+             ignore_ipc_monitors_off_until: None,
++            wake_prompt: WakePrompt::Off,
+             touchpad_disabled_by_toggle: false,
+ 
+             devices: HashSet::new(),
+@@ -3530,9 +3533,19 @@ impl Niri {
+ 
+         self.monitors_active = false;
+         backend.set_monitors_active(false);
++
++        self.reset_wake_prompt();
++        if self.is_wake_prompt_output_on() {
++            self.wake_prompt = WakePrompt::Armed;
++            self.grab_touchscreens(true);
++            // A key that is still held must not keep doing things in the dark.
++            self.stop_key_repeat();
++        }
+     }
+ 
+     pub fn activate_monitors(&mut self, backend: &mut Backend) {
++        self.reset_wake_prompt();
++
+         if self.monitors_active {
+             return;
+         }
+@@ -3543,6 +3556,32 @@ impl Niri {
+         self.queue_redraw_all();
+     }
+ 
++    /// The prompt is for the built-in panel: with only an external monitor on, there's no pocket.
++    pub fn is_wake_prompt_output_on(&self) -> bool {
++        let config = self.config.borrow();
++        let name = config.input.wake_prompt_output.as_ref();
++        name.is_some_and(|name| self.output_by_name_match(name).is_some())
++    }
++
++    /// Goes back to handling input as usual, and to showing the desktop.
++    pub fn reset_wake_prompt(&mut self) {
++        match mem::take(&mut self.wake_prompt) {
++            WakePrompt::Off => return,
++            WakePrompt::Armed => (),
++            WakePrompt::Open { timer, .. } => {
++                self.event_loop.remove(timer);
++                self.queue_redraw_all();
++            }
++        }
++        self.grab_touchscreens(false);
++    }
++
++    pub fn grab_touchscreens(&self, grab: bool) {
++        for device in &self.touch {
++            wake_prompt::grab_touchscreen(device, grab);
++        }
++    }
++
+     pub fn output_under(&self, pos: Point<f64, Logical>) -> Option<(&Output, Point<f64, Logical>)> {
+         let output = self.global_space.output_under(pos).next()?;
+         let pos_within_output = pos
+@@ -4852,6 +4891,18 @@ impl Niri {
+             push
+         };
+ 
++        // The wake prompt is all there is, with black around it.
++        if self.wake_prompt.is_open() {
++            if let Some(element) = self.wake_prompt.render(ctx.renderer, output) {
++                push(element.into());
++            }
++            let black = SolidColorBuffer::new(output_size(output), [0., 0., 0., 1.]);
++            let elem =
++                SolidColorRenderElement::from_buffer(&black, (0., 0.), 1., Kind::Unspecified);
++            push(elem.into());
++            return;
++        }
++
+         // The pointer goes on the top.
+         if include_pointer && self.pointer_visibility.is_visible() {
+             self.render_pointer(ctx.renderer, output, &mut |elem| push(elem.into()));
+@@ -7286,7 +7337,11 @@ impl Niri {
+         self.pending_mouse_release_binds.clear();
+         self.pending_tablet_release_binds.clear();
+ 
+-        // Stop ongoing key repeat if any.
++        self.stop_key_repeat();
++    }
++
++    /// Stops ongoing key repeat if any.
++    pub fn stop_key_repeat(&mut self) {
+         if let Some(token) = self.bind_repeat_timer.take() {
+             self.event_loop.remove(token);
+         }
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index f2d6ba6a..24ccea90 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -15,4 +15,5 @@ mod power_key;
+ mod remove_output;
+ mod transactions;
+ mod virtual_pointer;
++mod wake_prompt;
+ mod window_opening;
+diff --git a/src/tests/test_input_backend.rs b/src/tests/test_input_backend.rs
+index c62e7f9e..569add98 100644
+--- a/src/tests/test_input_backend.rs
++++ b/src/tests/test_input_backend.rs
+@@ -1,6 +1,7 @@
+ use smithay::backend::input::{
+-    Device, DeviceCapability, Event, InputBackend, InputTime, KeyState, KeyboardKeyEvent, Keycode,
+-    UnusedEvent,
++    AbsolutePositionEvent, Device, DeviceCapability, Event, InputBackend, InputTime, KeyState,
++    KeyboardKeyEvent, Keycode, TouchDownEvent, TouchEvent, TouchMotionEvent, TouchSlot,
++    TouchUpEvent, UnusedEvent,
+ };
+ use smithay::output::Output;
+ 
+@@ -18,6 +19,13 @@ pub struct TestKeyboardKeyEvent {
+     pub count: u32,
+ }
+ 
++/// Position is a fraction of the output size, unused for `TouchUp`.
++pub struct TestTouchEvent {
++    pub time: InputTime,
++    pub slot: u32,
++    pub pos: (f64, f64),
++}
++
+ impl InputBackend for TestInputBackend {
+     type Device = TestInputDevice;
+ 
+@@ -36,9 +44,9 @@ impl InputBackend for TestInputBackend {
+     type GestureHoldBeginEvent = UnusedEvent;
+     type GestureHoldEndEvent = UnusedEvent;
+ 
+-    type TouchDownEvent = UnusedEvent;
+-    type TouchUpEvent = UnusedEvent;
+-    type TouchMotionEvent = UnusedEvent;
++    type TouchDownEvent = TestTouchEvent;
++    type TouchUpEvent = TestTouchEvent;
++    type TouchMotionEvent = TestTouchEvent;
+     type TouchCancelEvent = UnusedEvent;
+     type TouchFrameEvent = UnusedEvent;
+     type TabletToolAxisEvent = UnusedEvent;
+@@ -105,3 +113,41 @@ impl KeyboardKeyEvent<TestInputBackend> for TestKeyboardKeyEvent {
+         self.count
+     }
+ }
++
++impl Event<TestInputBackend> for TestTouchEvent {
++    fn time(&self) -> InputTime {
++        self.time
++    }
++
++    fn device(&self) -> <TestInputBackend as InputBackend>::Device {
++        TestInputDevice
++    }
++}
++
++impl TouchEvent<TestInputBackend> for TestTouchEvent {
++    fn slot(&self) -> TouchSlot {
++        Some(self.slot).into()
++    }
++}
++
++impl AbsolutePositionEvent<TestInputBackend> for TestTouchEvent {
++    fn x(&self) -> f64 {
++        self.pos.0
++    }
++
++    fn y(&self) -> f64 {
++        self.pos.1
++    }
++
++    fn x_transformed(&self, width: i32) -> f64 {
++        self.pos.0 * f64::from(width)
++    }
++
++    fn y_transformed(&self, height: i32) -> f64 {
++        self.pos.1 * f64::from(height)
++    }
++}
++
++impl TouchDownEvent<TestInputBackend> for TestTouchEvent {}
++impl TouchMotionEvent<TestInputBackend> for TestTouchEvent {}
++impl TouchUpEvent<TestInputBackend> for TestTouchEvent {}
+diff --git a/src/tests/wake_prompt.rs b/src/tests/wake_prompt.rs
+new file mode 100644
+index 00000000..31d2c742
+--- /dev/null
++++ b/src/tests/wake_prompt.rs
+@@ -0,0 +1,299 @@
++use niri_config::{Action, BoundAction, Config};
++use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
++
++use super::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent, TestTouchEvent};
++use super::*;
++use crate::ui::wake_prompt::WakePrompt;
++
++// evdev codes, offset by 8 like in XKB.
++const POWER: Keycode = Keycode::new(116 + 8);
++const DOWN: Keycode = Keycode::new(114 + 8);
++const UP: Keycode = Keycode::new(115 + 8);
++const SHIFT: Keycode = Keycode::new(42 + 8);
++
++const CENTER: (f64, f64) = (0.5, 0.5);
++const EDGE: (f64, f64) = (0.01, 0.5);
++
++const DESKTOP: &str = "desktop";
++const PROMPT: &str = "prompt";
++const DARK: &str = "dark";
++
++fn set_up_with(output: &str) -> Fixture {
++    let mut config = Config::parse_mem(&format!(
++        r#"
++        input {{ wake-prompt-output "{output}"; }}
++        binds {{ XF86AudioRaiseVolume {{ spawn "x"; }}; XF86AudioLowerVolume {{ spawn "x"; }}; }}
++        "#,
++    ))
++    .unwrap();
++    for bind in &mut config.binds.0 {
++        bind.action = BoundAction::Press(Action::TestAction);
++    }
++
++    let mut f = Fixture::with_config(config);
++    f.add_output(1, (1920, 1080));
++    f.add_output(2, (1280, 720));
++    f.niri_state().niri.seat.add_touch();
++    f
++}
++
++fn set_up() -> Fixture {
++    let mut f = set_up_with("headless-1");
++    action(&mut f, Action::PowerOffMonitors);
++    check(&mut f, DARK);
++    f
++}
++
++fn action(f: &mut Fixture, action: Action) {
++    f.niri_state().do_action(action, false, InputTime::now());
++}
++
++fn key(f: &mut Fixture, ms: u32, code: Keycode, state: KeyState) {
++    let event = TestKeyboardKeyEvent {
++        time: InputTime::from_millis(ms),
++        code,
++        state,
++        count: 1, // niri doesn't use this
++    };
++    f.niri_state()
++        .process_input_event(InputEvent::<TestInputBackend>::Keyboard { event });
++}
++
++fn press(f: &mut Fixture, ms: u32, code: Keycode) {
++    key(f, ms, code, KeyState::Pressed);
++    key(f, ms + 50, code, KeyState::Released);
++}
++
++fn touch(ms: u32, slot: u32, pos: (f64, f64)) -> TestTouchEvent {
++    TestTouchEvent {
++        time: InputTime::from_millis(ms),
++        slot,
++        pos,
++    }
++}
++
++fn down(f: &mut Fixture, ms: u32, slot: u32, pos: (f64, f64)) {
++    let event = touch(ms, slot, pos);
++    f.niri_state()
++        .process_input_event(InputEvent::<TestInputBackend>::TouchDown { event });
++}
++
++fn motion(f: &mut Fixture, ms: u32, slot: u32, pos: (f64, f64)) {
++    let event = touch(ms, slot, pos);
++    f.niri_state()
++        .process_input_event(InputEvent::<TestInputBackend>::TouchMotion { event });
++}
++
++fn up(f: &mut Fixture, ms: u32, slot: u32) {
++    let event = touch(ms, slot, CENTER);
++    f.niri_state()
++        .process_input_event(InputEvent::<TestInputBackend>::TouchUp { event });
++}
++
++fn tap(f: &mut Fixture, ms: u32, pos: (f64, f64)) {
++    down(f, ms, 0, pos);
++    up(f, ms + 50, 0);
++}
++
++/// Checks what the monitors show, and that nothing leaked past the prompt.
++#[track_caller]
++fn check(f: &mut Fixture, expected: &str) {
++    let niri = f.niri();
++    let actual = match (&niri.wake_prompt, niri.monitors_active) {
++        (WakePrompt::Off, true) => DESKTOP,
++        (WakePrompt::Open { .. }, true) => PROMPT,
++        (WakePrompt::Armed, false) => DARK,
++        _ => panic!("inconsistent state"),
++    };
++    assert_eq!(actual, expected);
++    assert_eq!(niri.test_action_count, 0);
++
++    let suspends = f.niri_state().backend.headless().suspend_count;
++    assert_eq!(suspends, 0);
++}
++
++#[test]
++fn three_presses() {
++    for code in [UP, DOWN] {
++        let mut f = set_up();
++        // The first one opens the prompt.
++        for ms in [1000, 1500, 2000] {
++            press(&mut f, ms, code);
++            check(&mut f, PROMPT);
++        }
++        key(&mut f, 2500, code, KeyState::Pressed);
++        check(&mut f, DESKTOP);
++
++        // Still held; nothing knows about it.
++        let keyboard = f.niri().seat.get_keyboard().unwrap();
++        assert!(keyboard.pressed_keys().is_empty());
++        key(&mut f, 2600, code, KeyState::Released);
++        check(&mut f, DESKTOP);
++
++        // The bind works again.
++        press(&mut f, 3000, code);
++        assert_eq!(f.niri().test_action_count, 1);
++    }
++}
++
++#[test]
++fn three_taps() {
++    let mut f = set_up();
++    for ms in [1000, 1500, 2000] {
++        tap(&mut f, ms, CENTER);
++        check(&mut f, PROMPT);
++    }
++    down(&mut f, 2500, 0, CENTER);
++    check(&mut f, PROMPT);
++    up(&mut f, 2550, 0);
++    check(&mut f, DESKTOP);
++}
++
++#[test]
++fn mixed_presses_start_over() {
++    let mut f = set_up();
++    press(&mut f, 1000, UP);
++    press(&mut f, 1100, UP);
++    press(&mut f, 1200, UP);
++    press(&mut f, 1300, DOWN);
++    tap(&mut f, 1400, CENTER);
++    press(&mut f, 1500, DOWN);
++    press(&mut f, 1600, DOWN);
++    check(&mut f, PROMPT);
++    press(&mut f, 1700, DOWN);
++    check(&mut f, DESKTOP);
++}
++
++#[test]
++fn too_late() {
++    let mut f = set_up();
++    press(&mut f, 1000, UP);
++    press(&mut f, 1100, UP);
++    press(&mut f, 1200, UP);
++    // Even if the timer hasn't fired yet. This opens a new prompt.
++    press(&mut f, 6001, UP);
++    press(&mut f, 6100, UP);
++    press(&mut f, 6200, UP);
++    check(&mut f, PROMPT);
++    press(&mut f, 11001, UP);
++    check(&mut f, DESKTOP);
++}
++
++#[test]
++fn not_a_tap() {
++    let mut f = set_up();
++    down(&mut f, 1000, 0, CENTER);
++    // The finger that opened the prompt doesn't count.
++    up(&mut f, 1050, 0);
++
++    for i in 0..5 {
++        let ms = 1100 + i * 100;
++        // Outside.
++        tap(&mut f, ms, EDGE);
++        // Moved outside and back.
++        down(&mut f, ms, 0, CENTER);
++        motion(&mut f, ms, 0, EDGE);
++        motion(&mut f, ms, 0, CENTER);
++        up(&mut f, ms, 0);
++        // Two fingers.
++        down(&mut f, ms, 0, CENTER);
++        down(&mut f, ms, 1, CENTER);
++        up(&mut f, ms, 0);
++        up(&mut f, ms, 1);
++        check(&mut f, PROMPT);
++    }
++}
++
++#[test]
++fn motion_and_releases_keep_monitors_off() {
++    let mut f = set_up();
++    motion(&mut f, 1000, 0, CENTER);
++    up(&mut f, 1000, 0);
++    key(&mut f, 1000, UP, KeyState::Released);
++    key(&mut f, 1000, POWER, KeyState::Released);
++    check(&mut f, DARK);
++}
++
++#[test]
++fn other_keys_power_on_monitors() {
++    for code in [POWER, SHIFT] {
++        let mut f = set_up();
++        press(&mut f, 1000, code);
++        check(&mut f, DESKTOP);
++
++        // At every step of the prompt, with the finger or the key still down.
++        for presses in 1..=3 {
++            let mut f = set_up();
++            for i in 0..presses {
++                press(&mut f, 1000 + i * 100, UP);
++            }
++            key(&mut f, 1500, UP, KeyState::Released);
++            down(&mut f, 1500, 0, CENTER);
++            press(&mut f, 1600, code);
++            check(&mut f, DESKTOP);
++            motion(&mut f, 1700, 0, EDGE);
++            up(&mut f, 1700, 0);
++            check(&mut f, DESKTOP);
++        }
++    }
++}
++
++#[test]
++fn power_after_the_window_ended() {
++    // The timer hasn't fired yet.
++    let mut f = set_up();
++    press(&mut f, 1000, UP);
++    press(&mut f, 7000, POWER);
++    check(&mut f, DESKTOP);
++
++    // The timer has fired.
++    let mut f = set_up();
++    press(&mut f, 1000, UP);
++    action(&mut f, Action::PowerOffMonitors);
++    check(&mut f, DARK);
++    press(&mut f, 7000, POWER);
++    check(&mut f, DESKTOP);
++}
++
++#[test]
++fn actions_during_the_prompt() {
++    let mut f = set_up();
++    tap(&mut f, 1000, CENTER);
++    action(&mut f, Action::PowerOffMonitors);
++    check(&mut f, DARK);
++    tap(&mut f, 2000, CENTER);
++    check(&mut f, PROMPT);
++    action(&mut f, Action::PowerOnMonitors);
++    check(&mut f, DESKTOP);
++}
++
++#[test]
++fn held_key_stops_repeating() {
++    let mut f = set_up_with("headless-1");
++    key(&mut f, 1000, UP, KeyState::Pressed);
++    assert!(f.niri().bind_repeat_timer.is_some());
++    action(&mut f, Action::PowerOffMonitors);
++    assert!(f.niri().bind_repeat_timer.is_none());
++
++    // Its release is not lost.
++    key(&mut f, 2000, UP, KeyState::Released);
++    let keyboard = f.niri().seat.get_keyboard().unwrap();
++    assert!(keyboard.pressed_keys().is_empty());
++}
++
++#[test]
++fn only_with_its_output_on() {
++    let mut f = set_up_with("eDP-1");
++    action(&mut f, Action::PowerOffMonitors);
++    down(&mut f, 1000, 0, CENTER);
++    check(&mut f, DESKTOP);
++}
++
++#[test]
++fn off_by_default() {
++    let mut f = Fixture::with_config(Config::default());
++    f.add_output(1, (1920, 1080));
++    action(&mut f, Action::PowerOffMonitors);
++    press(&mut f, 1000, UP);
++    check(&mut f, DESKTOP);
++}
+diff --git a/src/ui/mod.rs b/src/ui/mod.rs
+index c194a247..a36464da 100644
+--- a/src/ui/mod.rs
++++ b/src/ui/mod.rs
+@@ -4,3 +4,4 @@ pub mod hotkey_overlay;
+ pub mod mru;
+ pub mod screen_transition;
+ pub mod screenshot_ui;
++pub mod wake_prompt;
+diff --git a/src/ui/wake_prompt.rs b/src/ui/wake_prompt.rs
+new file mode 100644
+index 00000000..624a4fc3
+--- /dev/null
++++ b/src/ui/wake_prompt.rs
+@@ -0,0 +1,201 @@
++//! Asks to confirm powering on the monitors with something that is easily pressed in a pocket.
++
++use std::f64::consts::TAU;
++use std::fs;
++
++use calloop::RegistrationToken;
++use pangocairo::cairo::{self, ImageSurface};
++use pangocairo::pango::FontDescription;
++use smithay::backend::input::TouchSlot;
++use smithay::backend::renderer::element::Kind;
++use smithay::output::Output;
++use smithay::reexports::gbm::Format as Fourcc;
++use smithay::utils::{Logical, Point, Transform};
++
++use crate::render_helpers::memory::MemoryBuffer;
++use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
++use crate::render_helpers::renderer::NiriRenderer;
++use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
++use crate::utils::{output_size, to_physical_precise_round};
++
++/// How many times to press the same button.
++pub const PRESSES: u8 = 3;
++
++const FONT: &str = "sans Semi-Bold 14px";
++
++/// The wake prompt, which lives only while the monitors are off, or on for the prompt itself.
++///
++/// Anything that powers the monitors on or off resets it, see `Niri::activate_monitors()`.
++#[derive(Default)]
++pub enum WakePrompt {
++    /// Input is handled as usual.
++    #[default]
++    Off,
++    /// The monitors are off; a touch or a volume key will open the prompt.
++    Armed,
++    /// The monitors are on, showing the prompt.
++    Open {
++        /// Input time in microseconds until which presses count.
++        until: u64,
++        /// Powers the monitors back off.
++        timer: RegistrationToken,
++        /// What was pressed last, and how many times in a row.
++        pressed: Option<(WakeButton, u8)>,
++        /// Finger that is currently making a tap.
++        tap: Option<TouchSlot>,
++    },
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum WakeButton {
++    Tap,
++    VolumeUp,
++    VolumeDown,
++}
++
++impl WakePrompt {
++    pub fn is_open(&self) -> bool {
++        matches!(self, Self::Open { .. })
++    }
++
++    pub fn render<R: NiriRenderer>(
++        &self,
++        renderer: &mut R,
++        output: &Output,
++    ) -> Option<PrimaryGpuTextureRenderElement> {
++        let Self::Open { pressed, .. } = self else {
++            return None;
++        };
++
++        let scale = output.current_scale().fractional_scale();
++        let buffer = render(scale, radius(output), *pressed)
++            .map_err(|err| warn!("error drawing the wake prompt: {err:?}"))
++            .ok()?;
++        let location = (output_size(output).to_point() - buffer.logical_size().to_point())
++            .downscale(2.)
++            .to_physical_precise_round(scale)
++            .to_logical(scale);
++        let buffer = TextureBuffer::from_memory_buffer(renderer.as_gles_renderer(), &buffer)
++            .map_err(|err| warn!("error importing the wake prompt: {err:?}"))
++            .ok()?;
++
++        let elem = TextureRenderElement::from_texture_buffer(
++            buffer,
++            location,
++            1.,
++            None,
++            None,
++            Kind::Unspecified,
++        );
++        Some(PrimaryGpuTextureRenderElement(elem))
++    }
++}
++
++fn radius(output: &Output) -> f64 {
++    let size = output_size(output);
++    f64::min(size.w, size.h) / 4.
++}
++
++/// Whether a tap at this position within the output is inside the circle.
++pub fn contains(output: &Output, pos: Point<f64, Logical>) -> bool {
++    let d = pos - output_size(output).to_point().downscale(2.);
++    d.x.hypot(d.y) <= radius(output)
++}
++
++fn text(pressed: Option<(WakeButton, u8)>) -> String {
++    let Some((button, count)) = pressed else {
++        return String::from("Tap here or press volume three times");
++    };
++    let button = match button {
++        WakeButton::Tap => "Tap",
++        WakeButton::VolumeUp => "Press volume up",
++        WakeButton::VolumeDown => "Press volume down",
++    };
++    let left = if PRESSES - count == 1 {
++        "one more time"
++    } else {
++        "two more times"
++    };
++    format!("{button} {left}")
++}
++
++fn render(
++    scale: f64,
++    radius: f64,
++    pressed: Option<(WakeButton, u8)>,
++) -> anyhow::Result<MemoryBuffer> {
++    let _span = tracy_client::span!("wake_prompt::render");
++
++    let size: i32 = to_physical_precise_round(scale, radius * 2. + 2.);
++    let surface = ImageSurface::create(cairo::Format::ARgb32, size, size)?;
++    let cr = cairo::Context::new(&surface)?;
++    let center = f64::from(size) / 2.;
++    cr.translate(center, center);
++
++    cr.set_line_width(scale);
++    cr.set_source_rgb(0.45, 0.45, 0.45);
++    cr.arc(0., 0., radius * scale, 0., TAU);
++    cr.stroke()?;
++
++    let count = pressed.map_or(0, |(_, count)| count);
++    for i in 0..PRESSES {
++        let x = (f64::from(i) - f64::from(PRESSES - 1) / 2.) * 22.;
++        cr.arc(x * scale, -16. * scale, 4.5 * scale, 0., TAU);
++        if i < count {
++            cr.set_source_rgb(0.96, 0.96, 0.96);
++            cr.fill()?;
++        } else {
++            cr.set_source_rgb(0.45, 0.45, 0.45);
++            cr.stroke()?;
++        }
++    }
++
++    let mut font = FontDescription::from_string(FONT);
++    font.set_absolute_size(to_physical_precise_round(scale, font.size()));
++    let layout = pangocairo::functions::create_layout(&cr);
++    layout.context().set_round_glyph_positions(false);
++    layout.set_font_description(Some(&font));
++    layout.set_text(&text(pressed));
++    cr.move_to(-f64::from(layout.pixel_size().0) / 2., 5. * scale);
++    cr.set_source_rgb(0.96, 0.96, 0.96);
++    pangocairo::functions::show_layout(&cr, &layout);
++    drop(layout);
++    drop(cr);
++
++    let data = surface.take_data()?;
++    Ok(MemoryBuffer::new(
++        data.to_vec(),
++        Fourcc::Argb8888,
++        (size, size),
++        scale,
++        Transform::Normal,
++    ))
++}
++
++/// Stops or resumes the delivery of a touchscreen's events to everyone but us.
++///
++/// Otherwise, gesture daemons that read the device directly act on touches meant for the prompt.
++/// The kernel ends this together with our file descriptor, so it can't outlive the compositor.
++pub fn grab_touchscreen(device: &input::Device, grab: bool) {
++    // _IOW('E', 0x90, int)
++    const EVIOCGRAB: libc::c_ulong = 0x4004_4590;
++
++    // The grab must come from the descriptor that libinput is reading, but it doesn't expose it.
++    let path = format!("/dev/input/{}", device.sysname());
++    let fds = fs::read_dir("/proc/self/fd")
++        .into_iter()
++        .flatten()
++        .flatten();
++    for entry in fds {
++        if fs::read_link(entry.path()).is_ok_and(|target| target.as_os_str() == path.as_str()) {
++            let Some(fd) = entry.file_name().to_str().and_then(|fd| fd.parse().ok()) else {
++                continue;
++            };
++            // SAFETY: EVIOCGRAB takes its argument by value.
++            if unsafe { libc::ioctl(fd, EVIOCGRAB as _, libc::c_int::from(grab)) } < 0 {
++                let err = std::io::Error::last_os_error();
++                debug!("error setting grab of {path} to {grab}: {err:?}");
++            }
++        }
++    }
++}
