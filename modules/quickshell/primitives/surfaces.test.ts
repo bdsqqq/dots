@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cutRects, expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, settleAction, settleWatchdog, stackMaxHeight,
+  cutRects, expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, plan, requestOwner, settle, settleAction, settleWatchdog, stackMaxHeight,
   type Occupancy, type Owner, type Surfaces,
 } from "./surfaces.ts";
 
@@ -114,15 +114,8 @@ test("settle is a no-op when nothing is moving", () => {
   assert.equal(plan(s, "controls", notices), s);
 });
 
-test("osd sits bottom centre, its shadow 24 above the edge", () => {
-  const r = osdRect({ width: 1280, height: 800 }, { width: 300, height: 80 }, 18);
-  assert.deepEqual(r, { x: 490, y: 800 - 24 - 18 - 80, width: 300, height: 80 });
-  const reserved = inflate(r, 18);
-  assert.equal(reserved.y + reserved.height, 800 - 24);
-});
-
 test("notices coexist with the osd only while disjoint", () => {
-  const r = inflate(osdRect({ width: 1280, height: 800 }, { width: 300, height: 80 }, 18), 18);
+  const r = inflate({ x: 490, y: 678, width: 300, height: 80 }, 18);
   // right-hand stack at x 942..1280 doesn't share columns with the pill at 472..808.
   assert.equal(stackMaxHeight(942, 32, 338, 760, r), 728);
   assert.ok(!intersects({ x: 942, y: 32, width: 338, height: 728 }, r));

@@ -1,0 +1,152 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { buttonsSwap, noticeColumn, onSide, osdBounds, osdHit, osdHome, osdNoticeRoom, osdOutline, osdPlace, osdSize, osdSlider } from "./osd.ts";
+import type { Buttons, OsdPlace } from "./osd.ts";
+import { inflate, intersects, stackMaxHeight, stackTop } from "./surfaces.ts";
+import { transforms } from "../verticals/displays.ts";
+
+const tokens = readFileSync(new URL("../design/Tokens.qml", import.meta.url), "utf8");
+const at = Number(/volumeButtons: \(\{ edge: "top", at: ([\d.]+), up: "right" \}\)/.exec(tokens)![1]);
+const buttons: Buttons = { edge: "top", at, up: "right" };
+const land = { width: 1280, height: 800 };
+const port = { width: 800, height: 1280 };
+const outOf = (t: string) => (/90|270/.test(t) ? port : land);
+const place = (t: string, bar = 0, taken: Parameters<typeof osdPlace>[4] = [], b = buttons) => osdPlace(outOf(t), t, b, bar, taken, 18, 24);
+const inside = (r: { x: number; y: number; width: number; height: number }, o: { width: number; height: number }) =>
+  r.x >= 0 && r.y >= 0 && r.x + r.width <= o.width && r.y + r.height <= o.height;
+
+test("the buttons' edge, place and louder end in every transform", () => {
+  const got = Object.fromEntries(transforms.map((t) => { const p = place(t); return [t, [p.edge, p.along, p.louder]]; }));
+  assert.deepEqual(got, {
+    normal: ["top", 1144, 1],
+    "90": ["right", 1144, -1],
+    "180": ["bottom", 136, 1],
+    "270": ["left", 136, -1],
+    flipped: ["top", 136, -1],
+    "flipped-90": ["left", 1144, -1],
+    "flipped-180": ["bottom", 1144, -1],
+    "flipped-270": ["right", 136, -1],
+  });
+});
+
+test("buttons on the bottom edge: volume down still points up at 90", () => {
+  const got = transforms.slice(0, 4).map((t) => { const p = place(t, 0, [], { edge: "bottom", at: 0.1, up: "right" }); return [p.edge, p.along, p.louder]; });
+  assert.deepEqual(got, [["bottom", 128, 1], ["left", 128, -1], ["top", 1152, 1], ["right", 1152, -1]]);
+});
+
+test("the buttons the other way round: only the louder end changes", () => {
+  for (const t of transforms) {
+    const p = place(t);
+    assert.deepEqual(place(t, 0, [], { edge: "top", at, up: "left" }), { edge: p.edge, along: p.along, inset: p.inset, louder: -p.louder }, t);
+  }
+});
+
+test("the same swap as the button command", () => {
+  const c = readFileSync(new URL("../../niri/volume-key/volume-key.c", import.meta.url), "utf8");
+  const rows = [...c.matchAll(/\{ "(\w+)", (true|false) \}/g)];
+  assert.equal(rows.length, transforms.length);
+  for (const [, name, swap] of rows) {
+    const t = name!.replace(/^Normal$/, "normal").replace(/^Flipped$/, "flipped").replace(/^Flipped(\d+)$/, "flipped-$1");
+    assert.ok((transforms as readonly string[]).includes(t), t);
+    assert.equal(buttonsSwap(t), swap === "true", t);
+  }
+});
+
+test("any other output, an unknown transform or a turn not read back yet: bottom centre", () => {
+  for (const out of [land, port, { width: 2560, height: 1440 }]) {
+    const p = osdPlace(out, "", buttons, 0, [], 18, 24);
+    assert.deepEqual(p, { edge: "bottom", along: out.width / 2, inset: 42, louder: 1 });
+    const r = inflate(osdBounds(out, p), 18);
+    assert.equal(r.y + r.height, out.height - 24);
+  }
+  assert.equal(osdPlace(port, "normal", buttons, 0, [], 18, 24).inset, 42);
+  assert.equal(osdPlace(land, "90", buttons, 0, [], 18, 24).inset, 42);
+});
+
+test("never under the bar, and never off the output", () => {
+  for (const t of transforms) for (const bar of [0, 32]) for (const b of [0, 0.05, at, 1]) {
+    const p = place(t, bar, [], { edge: "top", at: b, up: "right" });
+    const r = osdBounds(outOf(t), p);
+    assert.ok(inside(r, outOf(t)), t);
+    assert.ok(r.y >= bar || bar === 0, `${t} ${bar}`);
+    assert.notEqual(p.inset, 42, "still at its edge");
+  }
+  assert.equal(place("normal", 32).inset, 40);
+});
+
+test("beside the notices that are there, as near as it goes", () => {
+  const column = noticeColumn(952, 8, 320);
+  const p = place("normal", 0, [column]);
+  assert.equal(p.edge, "top");
+  const r = osdBounds(land, p);
+  assert.equal(r.x + r.width, 952 - 8);
+  // turned, there is room above it: the stack stops short instead.
+  const tall = noticeColumn(472, 8, 320);
+  assert.equal(place("90", 0, [tall]).along, 1144);
+  const reserve = inflate(osdBounds(port, place("90")), 18);
+  assert.equal(stackTop(472, 8, 320, osdNoticeRoom, reserve), 8);
+  assert.equal(stackMaxHeight(472, 8, 320, 1254, reserve), reserve.y - 8 - 8);
+});
+
+test("no room along the edge: bottom centre", () => {
+  assert.equal(place("normal", 0, [{ x: 0, y: 0, width: 1280, height: 60 }]).edge, "bottom");
+});
+
+test("a stack that maps after it starts under it, whole", () => {
+  const reserve = inflate(osdBounds(land, place("normal")), 18);
+  const top = stackTop(952, 8, 320, osdNoticeRoom, reserve);
+  assert.equal(top, reserve.y + reserve.height + 8);
+  assert.equal(stackMaxHeight(952, top, 320, 774, reserve), 774 - top);
+  assert.ok(!intersects({ x: 952, y: top, width: 320, height: 600 }, reserve));
+  // shown again over that stack, the OSD is where it was.
+  assert.equal(place("normal", 0, [noticeColumn(952, top, 320)]).along, 1144);
+  assert.equal(stackTop(16, 8, 320, osdNoticeRoom, reserve), 8);
+  assert.equal(stackTop(952, 8, 320, osdNoticeRoom, null), 8);
+});
+
+const places: [string, { width: number; height: number }, OsdPlace][] = [
+  ...transforms.map((t): [string, { width: number; height: number }, OsdPlace] => [t, outOf(t), place(t)]),
+  ["bar", land, place("normal", 32)],
+  ["home", land, osdHome(land, 18, 24)],
+];
+
+test("the outline grows round a slider that stays put, and never past its bounds", () => {
+  for (const [name, out, p] of places) {
+    const s = osdSlider(out, p);
+    const rest = osdOutline(out, p, 0).rect;
+    assert.equal(rest.x + rest.width / 2, s.x, name);
+    assert.equal(rest.y + rest.height / 2, s.y, name);
+    assert.deepEqual([rest.width, rest.height], onSide(p.edge) ? [24, 200] : [200, 24], name);
+    const b = osdBounds(out, p);
+    for (let e = 0; e <= 1; e += 0.05) {
+      const o = osdOutline(out, p, e);
+      assert.ok(o.rect.x <= s.x && o.rect.x + o.rect.width >= s.x && o.rect.y <= s.y && o.rect.y + o.rect.height >= s.y);
+      const cut = inflate(b, 1e-9 + o.over);
+      assert.ok(o.rect.x >= cut.x && o.rect.y >= cut.y && o.rect.x + o.rect.width <= cut.x + cut.width && o.rect.y + o.rect.height <= cut.y + cut.height, `${name} ${e}`);
+    }
+  }
+});
+
+test("black and square where it meets the bezel, clear and round where it floats", () => {
+  const hung = osdOutline(land, place("normal"), 1);
+  assert.deepEqual([hung.black, hung.over, hung.rect.y, hung.radii], [1, 8, -8, { topLeft: 0, topRight: 0, bottomRight: 20, bottomLeft: 20 }]);
+  assert.deepEqual(osdOutline(port, place("90"), 1).radii, { topLeft: 20, topRight: 0, bottomRight: 0, bottomLeft: 20 });
+  assert.equal(osdOutline(land, place("normal"), 0).black, 0);
+  for (const p of [place("normal", 32), osdHome(land, 18, 24)]) {
+    const o = osdOutline(land, p, 1);
+    assert.deepEqual([o.black, o.over, o.radii.topLeft, o.radii.bottomRight], [0, 0, 20, 20]);
+  }
+});
+
+test("a finger's room: 44 deep, off the edge's own 8 px strip, on the slider's length", () => {
+  for (const [name, out, p] of places) for (const open of [false, true]) {
+    const h = osdHit(out, p, open);
+    assert.ok(inside(h, out), name);
+    assert.ok(Math.min(h.width, h.height) >= (open ? osdSize.open - osdSize.gap : 44), name);
+    const s = osdSlider(out, p);
+    assert.ok(s.x > h.x && s.x < h.x + h.width && s.y > h.y && s.y < h.y + h.height, name);
+    if (p.edge === "top") assert.ok(h.y >= 8);
+    if (p.edge === "right") assert.ok(h.x + h.width <= out.width - 8);
+  }
+});

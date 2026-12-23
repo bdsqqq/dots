@@ -36,7 +36,7 @@ try {
   copyFileSync(join(here, "shell/LayoutFile.qml"), join(dir, "controlcenter/LayoutFile.qml"));
   for (const file of ["NotificationItem.qml", "BatteryModule.qml", "BrightnessModule.qml", "BluetoothModule.qml", "NiriWorkspacesLoader.qml", "Registry.qml"]) copyFileSync(join(here, "shell", file), join(dir, file));
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
-  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml"];
+  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml", "tst_osd.qml"];
   for (const file of tests) copyFileSync(join(here, file), join(dir, file));
   // all at once: they mostly wait for springs.
   const runs = tests.map((file) => {

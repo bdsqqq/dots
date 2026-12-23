@@ -149,7 +149,10 @@ PanelWindow {
     }
     // the bar floats and reserves nothing (Bar.qml), so clear it by
     // topInset; still below any other exclusive zone (exclusiveZone 0).
-    margins.top: topInset
+    // topInset, and the volume OSD where that was up as the window mapped.
+    margins.top: Logic.stackTop(stackX, topInset + edgeGap, popupWidth, Logic.osdNoticeRoom, reserveAtMap, wmGap) - edgeGap
+    // what the volume OSD keeps clear of (primitives/osd.ts).
+    readonly property var column: visible ? [Logic.noticeColumn(stackX, stackTop, popupWidth)] : []
 
     // room for the cards' shadows on the open side(s).
     implicitWidth: floating ? edgeGap + popupWidth + spill : spill + popupWidth + edgeGap

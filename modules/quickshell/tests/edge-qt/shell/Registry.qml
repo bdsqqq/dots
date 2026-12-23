@@ -14,7 +14,7 @@ QtObject {
     function displaysRefreshDdc() {}
     function has(id) { return ids.indexOf(id) >= 0 || id === "displays" }
     function choices(source) { return [] }
-    readonly property var states: ({
+    property var states: ({
         dnd: { on: false },
         wifi: { enabled: true, networks: [], current: null },
         sound: { bound: true, muted: false, volume: 50, current: "s", sinks: [{ id: "s", label: "speakers" }] }

@@ -3,8 +3,8 @@
  * z"). the launcher, the control center and the notification center are
  * exclusive, latest open wins; notices hang on the right, float top left while
  * the control center owns the right, and park while the launcher owns focus or
- * the notification center owns the right (they are in it anyway). the volume OSD sits bottom
- * centre and only shows while neither owns the screen.
+ * the notification center owns the right (they are in it anyway). the volume OSD (osd.ts)
+ * only shows while neither owns the screen.
  *
  * every surface freezes one capture as it maps (GlassBackdrop.qml), so a
  * surface must never map while the one it replaces is still on screen: the
@@ -129,19 +129,6 @@ import type { Size } from "./glass.ts";
 
 export type Rect = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 
-/**
- * the volume pill, bottom centre: its shadow (`spill` past the outline) ends
- * `edge` px above the output's bottom edge.
- */
-export function osdRect(output: Size, pill: Size, spill: number, edge = 24): Rect {
-  return {
-    x: Math.round((output.width - pill.width) / 2),
-    y: output.height - edge - spill - pill.height,
-    width: pill.width,
-    height: pill.height,
-  };
-}
-
 /** a rect grown by `d` on every side: a surface's reserved bounds including its shadow. */
 export function inflate(r: Rect, d: number): Rect {
   return { x: r.x - d, y: r.y - d, width: r.width + d * 2, height: r.height + d * 2 };
@@ -163,14 +150,25 @@ export function fitsLeft(outputWidth: number, controlsWidth: number, width: numb
 /**
  * the tallest a notice stack whose top-left is (x, top), `width` wide, may
  * grow: down to `limit`, or to `gap` above `reserve` (the OSD's bounds) when
- * the two would share columns. they coexist only while disjoint.
+ * the two would share columns. they coexist only while disjoint. a reserve
+ * that starts above the stack is `stackTop`'s, not this one's.
  */
 export function stackMaxHeight(x: number, top: number, width: number, limit: number, reserve: Rect | null, gap = 8): number {
   let bottom = limit;
-  if (reserve && x < reserve.x + reserve.width && reserve.x < x + width) {
+  if (reserve && reserve.y > top && x < reserve.x + reserve.width && reserve.x < x + width) {
     bottom = Math.min(bottom, reserve.y - gap);
   }
   return Math.max(0, bottom - top);
+}
+
+/**
+ * where a stack that would start at `top` starts as it maps: under `reserve`
+ * when that stands in its columns and leaves less than `room` above itself.
+ */
+export function stackTop(x: number, top: number, width: number, room: number, reserve: Rect | null, gap = 8): number {
+  if (!reserve || x >= reserve.x + reserve.width || reserve.x >= x + width) return top;
+  if (reserve.y - gap - top >= room || reserve.y + reserve.height + gap <= top) return top;
+  return reserve.y + reserve.height + gap;
 }
 
 /**

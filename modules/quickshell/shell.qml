@@ -177,7 +177,7 @@ ShellRoot {
         for (let i = 0; i < hosts.length; i++) {
             const host = hosts[i]
             if (host && host.show && root.popupOn(host.screen)) {
-                host.show(volumeOsdComponent, { availableWidth: host.screen?.width ?? 0 }, { timeoutMs: 2000 })
+                host.show(volumeOsdComponent, { timeoutMs: 2000 })
             }
         }
     }
@@ -738,6 +738,10 @@ ShellRoot {
         Overlays.OverlayHost {
             required property var modelData
             screen: modelData
+            turned: (verticals.stateOf("displays")?.outputs ?? []).find(o => o.builtin && o.enabled && o.name === modelData.name)?.transform ?? ""
+            topInset: root.barInsetOn(modelData)
+            holes: visible ? root.claimsOver(modelData) : []
+            taken: (root.hostOn(promptHosts, modelData)?.claims ?? []).concat(root.hostOn(noticeHosts, modelData)?.column ?? [])
         }
     }
 
