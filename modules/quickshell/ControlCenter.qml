@@ -487,8 +487,10 @@ PanelWindow {
         const r = Math.min(tile.radius, tile.rect.width / 2, tile.rect.height / 2)
         return { topLeft: r, topRight: r, bottomRight: r, bottomLeft: r, padding: 0, border: 0 }
     }
-    // the grid's lower edge at rest, as far as the window shows it.
-    readonly property real restBottom: Math.min(height, grid.height - Grid.padding)
+    // the grid's lower edge at rest, as far as the window shows it. off the
+    // screen, not the window: that has no height yet as it maps, and a pull
+    // measured against it is a wild throw.
+    readonly property real restBottom: Math.min(screen.height - topInset, grid.height - Grid.padding)
     // the grid's span in the viewport: scrolling and expansion move it (and
     // the glass with it) over the frozen snapshot; the pixels stay put.
     readonly property real glassTop: panelTopGap - flickable.contentY

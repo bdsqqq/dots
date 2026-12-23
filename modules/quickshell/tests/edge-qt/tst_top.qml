@@ -242,6 +242,24 @@ TestCase {
         verify(panel.slide.velocity > 2, "leaves with the finger's speed: " + panel.slide.velocity)
         tryVerify(() => panel.slide.position === 1)
     }
+    // a window that maps is a px high until niri says how big it is.
+    function test_flick_while_the_window_has_no_size() {
+        const t = touchEvent(strip.contentItem)
+        down(t, 0, strip, 100, 4)
+        drag(t, 0, strip, 100, 4, 24, 3)
+        tryVerify(() => panel.mapped, 100)
+        const height = panel.height
+        panel.height = 1
+        drag(t, 0, strip, 100, 24, 50, 3)
+        verify(strip.pulling)
+        panel.height = height
+        drag(t, 0, strip, 100, 50, 110, 2)
+        up(t, 0, strip, 100, 110)
+        verify(wanted)
+        backdrop(panel).landed = true
+        verify(panel.slide.velocity > 2, "the finger's speed: " + panel.slide.velocity)
+        tryVerify(() => panel.slide.settled)
+    }
     function test_still_finger_released_as_the_capture_lands() {
         const t = touchEvent(strip.contentItem)
         down(t, 0, strip, 100, 4)
@@ -470,6 +488,14 @@ TestCase {
         verify(list.contentY > 100, "scrolled: " + list.contentY)
         compare(panel.slide.position, 1)
         up(t, 0, panel, 200, 300)
+        verify(wanted)
+        // at its end too, or a flick to it would close the panel.
+        list.contentY = list.contentHeight - list.height
+        const more = touchEvent(panel.contentItem)
+        down(more, 1, panel, 200, 600)
+        drag(more, 1, panel, 200, 600, 300, 10)
+        compare(panel.slide.position, 1)
+        up(more, 1, panel, 200, 300)
         verify(wanted)
     }
     function test_a_scrolling_grid_keeps_the_finger() {
