@@ -343,7 +343,8 @@ def s10():
     pid = qs_pid()
     # one in-VM command over 10 s: new pids (the loop's own 4 per sample
     # included), quickshell's utime+stime ticks, and its children per 100 ms
-    # sample (the udevadm monitor is always 1; a spawn loop shows as more).
+    # sample (the udevadm monitor and quickshell-wake are always 2; a spawn
+    # loop shows as more).
     out = sh(
         f"p={pid}; t() {{ awk '{{print $14+$15}}' /proc/$p/stat; }}; "
         "a=$(cat /proc/sys/kernel/ns_last_pid); ta=$(t); kids=0; "
@@ -352,9 +353,9 @@ def s10():
         "echo $((b - a)) $((tb - ta)) $kids"
     ).split()
     pids, ticks, kids = int(out[0]), int(out[1]), int(out[2])
-    note = f"{ticks} ticks/10s (CLK_TCK 100), {pids} new pids, quickshell child-samples {kids}/100 (udevadm is 1 per sample)"
+    note = f"{ticks} ticks/10s (CLK_TCK 100), {pids} new pids, quickshell child-samples {kids}/200 (udevadm and quickshell-wake, each 1 per sample)"
     assert ticks <= 30, note
-    assert kids <= 100, note
+    assert kids <= 200, note
     # the loop itself costs 4 pids per sample (subshell, sleep, pgrep, wc).
     assert pids - 400 <= 10, note
     return note
