@@ -33,6 +33,11 @@
 // contentInteractive) and sit in a clip the size of the live card rect, so
 // a partly open card never takes a tap outside its outline.
 //
+// cards stack: one that opens out of a row in another is a layer of its own
+// over it, whose `grid` is everything below, that card included
+// (../ControlCenter.qml `pages`). what is below holds still, so its capture is
+// drawn once, not per frame.
+//
 // place it as a sibling above the grid's item (not inside it), filling the
 // window's content.
 //
@@ -42,6 +47,11 @@
 //   half the short side
 // @prop sourceItem - the slot's face, drawn into the card while it morphs and
 //   hidden in the grid meanwhile (its glass outline is the caller's to drop)
+// @prop bare - the source has no glass of its own (a row in a card): the field's
+//   glass comes and goes with the morph
+// @prop anchor - what the open rect is placed by, if not where `source` is now
+// @prop target - read-only: the card's open rect, or null
+// @prop body - read-only: the card's content item, or null
 // @prop grid - the item holding levels 1-2 (tiles and their glass), sharing
 //   this item's coordinates; captured live while the card moves
 // @prop panel - the rect the card stays inside, this item's coordinates
@@ -94,6 +104,10 @@ Item {
     property string wanted: ""
     property string sourceKey: ""
     property var disclosures: []
+    property bool bare: false
+    property var anchor: null
+    readonly property var target: loader.item ? loader.item.target : null
+    readonly property Item body: loader.item ? loader.item.bodyItem : null
 
     readonly property bool active: loader.active
     readonly property alias sheet: motion
@@ -155,8 +169,9 @@ Item {
             // px below its path, under a finger or springing back from one.
             readonly property real lean: -motion.stray.position * motion.travel
             readonly property alias scrolls: list.interactive
+            readonly property alias bodyItem: body.item
             readonly property var fade: Grid.crossfade(Math.min(Math.max(m, 0), 1))
-            readonly property var target: Grid.expandRect(root.source, {
+            readonly property var target: Grid.expandRect(root.anchor ?? root.source, {
                 width: root.preferredWidth,
                 height: list.contentHeight
             }, root.panel)
@@ -223,6 +238,7 @@ Item {
                 width: xp.area.width
                 height: xp.area.height
 
+                opacity: root.bare ? Math.min(1, xp.frame.optical * 5) : 1
                 readonly property size size: Qt.size(width, height)
                 readonly property vector4d tail: xp.local(xp.frame.source)
                 readonly property vector4d card: xp.local(xp.frame.card)

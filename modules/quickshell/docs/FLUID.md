@@ -127,12 +127,19 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 
 | stacked | who gets the drag |
 | --- | --- |
-| a card open in the control center, any tile's | the card, on it or beside it in the panel's window, as a tap there closes it first. nested pages and confirm steps are the same card: thrown away, all of it goes. the panel moves only with no card open ([`gripAt`](../ControlCenter.qml)) |
-| that card on its way in or out | in: the card. out: the card where it is drawn, the panel elsewhere |
+| cards open in the control center, any tile's, any depth | the top one, on it or beside it in the panel's window, as a tap there closes it first. the ones under it and the panel hold still; the panel moves only with no card open ([`gripAt`](../ControlCenter.qml)) |
+| a card on its way in or out | in: that card. out: that card where it is drawn, the next one down elsewhere |
 | notices over the control center, the display prompt | themselves: each is its own window and takes what is drawn on top, so the panel never sees that finger |
 | a group opened in the notification center | the center: the group opens in the list, not over it |
 
 the card is a [Slide](../primitives/Slide.qml) as the panel is, so catching, second fingers and release are the same code; `loose` lets it leave either way.
+
+**a card opened from inside a card is another card, over it** ([Pages](../controlcenter/Pages.qml)): a display out of its row in the list, a member out of its cell in the connectivity group. it grows out of that row, 8px further in on each side, and goes back into it; the card under it keeps its place, size and scroll. a drag, a tap beside it, Escape and the back chevron each take the top one only; closing the panel takes all. confirm steps are not layers: they are part of the card that asks.
+
+- a row or cell names what it opens (`opens: "displays:DP-1"`), nothing else: the card finds it by that when it opens and again when it closes, so a list may have changed meanwhile.
+- a display unplugged closes its page and what is over it, not the list. one turned off is still listed, so its page stays.
+- IPC for another tile's detail collapses everything, then opens that one; for the list under an open page, it goes down to the list; for another member of an open group, the first goes in, then the other comes out.
+- each card refracts one half-res capture of everything under it. what is under it holds still, so that is drawn once, not per frame, and at rest nothing is drawn.
 
 ### opened and closed without a finger
 

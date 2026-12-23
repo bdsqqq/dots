@@ -107,6 +107,8 @@ ColumnLayout {
             ink: root.ink
             registry: root.registry
             row: root.rows[index] ?? null
+            // the page its card grows out of it for (../ControlCenter.qml `push`).
+            readonly property string opens: row ? "displays:" + row.output : ""
             onOpened: function(output) { root.opened(output) }
             onInvoked: function(id, op, input) { root.invoke(id, op, input) }
         }

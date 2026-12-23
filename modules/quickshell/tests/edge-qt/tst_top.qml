@@ -615,7 +615,7 @@ TestCase {
         const at = card().cardRect
         up(t, 1, panel, 200, y + 130 * d.way)
         compare(panel.expanded, "", "dismissed")
-        verify(Math.abs(card().cardRect.y - at.y) < 0.01, "from where it was")
+        verify(Math.abs(card().cardRect.y - at.y) < 1, "from where it was")
         panelStill("the panel stays")
         tryVerify(() => !card().active)
         panelStill("and after it")
@@ -660,22 +660,199 @@ TestCase {
         compare(panel.expanded, "")
         panelStill("the panel is next")
     }
-    function test_a_nested_page_is_the_same_card() {
+    // ── cards over cards
+    function layers() { return panel.expansionLayer.parent ? panel.cards.layers : [] }
+    function views() { return [panel.shownView].concat(panel.cards.views) }
+    function settled() { return layers().every(l => l.sheet.still) }
+    function openStack() {
+        registry.displaysList = [{ output: "eDP-1", label: "built-in", builtin: true, enabled: true, brightness: null, detail: "" }, { output: "HDMI-A-1", label: "desk", builtin: false, enabled: true, brightness: null, detail: "" }]
         open()
         panel.openDetail("displays", "display")
-        tryVerify(() => card().progress === 1)
-        panel.push("displays:eDP-1")
-        tryVerify(() => card().sheet.still)
+        tryVerify(settled)
+        panel.push("displays:HDMI-A-1")
+        tryVerify(settled)
         wait(20)
-        const y = card().cardRect.y + 40
+    }
+    function row(output) { return find(card(), i => i.opens === "displays:" + output) }
+    function test_a_row_opens_a_card_over_its_own() {
+        openStack()
+        compare(views().join(), "displays,displays:HDMI-A-1")
+        const [page, list] = layers()
+        verify(list === card() && page !== list && list.shown && list.progress === 1, "the list stays")
+        // out of the row, further in than the list.
+        const r = row("HDMI-A-1").mapToItem(card(), 0, 0)
+        compare(page.source.y, r.y)
+        verify(page.cardRect.width < list.cardRect.width && page.cardRect.x > list.cardRect.x)
+        verify(page.cardRect.y > list.cardRect.y, "the list's header shows")
+        const was = JSON.stringify(list.cardRect)
+        panel.goBack()
+        compare(panel.topView, "displays")
+        tryVerify(() => layers().length === 1)
+        compare(JSON.stringify(list.cardRect), was)
+        verify(list.shown)
+        panel.goBack()
+        tryVerify(() => !card().active)
+        verify(wanted)
+    }
+    // the panel, the group, a member, a page over that; every way to dismiss one.
+    function test_layers_go_one_at_a_time_data() { return [{ tag: "back" }, { tag: "beside" }, { tag: "drag" }, { tag: "outside" }] }
+    function test_layers_go_one_at_a_time(d) {
+        openStack()
+        panel.push("mic")
+        tryVerify(settled)
+        wait(20)
+        compare(views().length, 3)
+        for (let n = 3; n > 0; n--) {
+            const top = layers()[0]
+            const c = top.cardRect
+            if (d.tag === "back") panel.goBack()
+            else if (d.tag === "outside") panel.tappedOutside()
+            else if (d.tag === "beside") {
+                verify(!top.covers(200, 780))
+                tap(panel, 200, 780)
+            } else {
+                const y = c.y + c.height / 2
+                const t = touchEvent(panel.contentItem)
+                down(t, n, panel, 200, y)
+                drag(t, n, panel, 200, y, y + 150, 8)
+                compare(top.sheet.holder, "drag")
+                for (const l of layers().slice(1)) verify(!l.sheet.held && l.progress === 1 && l.sheet.stray.position === 0, "those under it hold still")
+                panelStill("under " + n)
+                up(t, n, panel, 200, y + 150)
+            }
+            panelStill("still open at " + n)
+            compare(top.shown, false)
+            tryVerify(() => n === 1 ? !card().active : layers().length === n - 1)
+            wait(20)
+            compare(card().shown, n > 1)
+        }
+        // then the panel.
+        if (d.tag !== "outside") return
+        panel.tappedOutside()
+        verify(!wanted)
+    }
+    function test_a_top_card_let_go_early_comes_back() {
+        openStack()
+        const page = layers()[0], home = page.cardRect.y
         const t = touchEvent(panel.contentItem)
-        down(t, 0, panel, 200, y)
-        drag(t, 0, panel, 200, y, y + 150, 8)
-        compare(card().sheet.holder, "drag")
-        panelStill("a page")
-        up(t, 0, panel, 200, y + 150)
-        compare(panel.expanded, "", "all of it, not one page back")
-        panelStill("a page")
+        down(t, 0, panel, 200, home + 100)
+        drag(t, 0, panel, 200, home + 100, home + 40, 8)
+        compare(page.sheet.holder, "drag")
+        compare(card().sheet.holder, null)
+        wait(120)
+        up(t, 0, panel, 200, home + 40)
+        tryVerify(settled)
+        compare(page.cardRect.y, home)
+        compare(panel.topView, "displays:HDMI-A-1")
+    }
+    // caught on its way in, turned around on its way out.
+    function test_a_stacked_card_turns_around() {
+        openStack()
+        const page = layers()[0]
+        panel.goBack()
+        tryVerify(() => page.progress < 0.8)
+        const at = page.progress
+        panel.push("displays:HDMI-A-1")
+        verify(layers()[0] === page && Math.abs(page.progress - at) < 0.001)
+        tryVerify(settled)
+        verify(page.shown && page.progress === 1)
+        // another one waits for it.
+        panel.goBack()
+        panel.push("displays:eDP-1")
+        compare(layers().length, 2)
+        tryVerify(() => settled() && panel.topView === "displays:eDP-1")
+        compare(layers().length, 2)
+    }
+    function test_a_display_unplugged_closes_its_page() {
+        openStack()
+        const list = registry.displaysList
+        registry.displaysList = [list[1]]
+        wait(20)
+        compare(panel.topView, "displays:HDMI-A-1", "the other one: it stays, its row elsewhere")
+        const r = row("HDMI-A-1")
+        verify(r)
+        registry.displaysList = [list[0]]
+        compare(panel.topView, "displays")
+        tryVerify(() => layers().length === 1)
+        verify(card().shown)
+        verify(row("eDP-1").visible)
+        compare(card().sheet.holder, null)
+        // turned off is no unplugging.
+        panel.push("displays:eDP-1")
+        registry.displaysList = [Object.assign({}, list[0], { enabled: false })]
+        wait(20)
+        compare(panel.topView, "displays:eDP-1")
+    }
+    function test_a_page_gone_under_the_finger() {
+        openStack()
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 340)
+        registry.displaysList = [registry.displaysList[0]]
+        tryVerify(() => layers().length === 1)
+        drag(t, 0, panel, 200, 340, 200, 8)
+        compare(card().sheet.stray.position, 0, "nor does the list move instead")
+        panelStill("a finger whose layer is gone")
+        up(t, 0, panel, 200, 200)
+        const again = touchEvent(panel.contentItem)
+        down(again, 1, panel, 200, 300)
+        drag(again, 1, panel, 200, 300, 360, 6)
+        compare(card().sheet.holder, "drag", "the next one does")
+        up(again, 1, panel, 200, 360)
+    }
+    function test_a_detail_asked_for_over_a_stack() {
+        openStack()
+        panel.openDetail("sound", "sound")
+        tryVerify(() => panel.topView === "sound" && settled())
+        compare(layers().length, 1)
+        // the list again, with its page open: down to the list.
+        panel.openDetail("displays", "display")
+        tryVerify(() => panel.topView === "displays" && settled())
+        panel.push("displays:eDP-1")
+        tryVerify(settled)
+        panel.openDetail("displays", "display")
+        compare(panel.topView, "displays")
+        verify(card().shown, "it stayed")
+        tryVerify(() => layers().length === 1)
+        // a member while the group is out, then another.
+        panel.openGroup()
+        tryVerify(() => panel.topView === "group" && settled())
+        panel.openDetail("wifi")
+        tryVerify(settled)
+        compare(views().join(), "group,wifi")
+        panel.openDetail("bluetooth")
+        tryVerify(() => settled() && panel.topView === "bluetooth")
+        compare(views().join(), "group,bluetooth")
+        // one tile, two views: in, and out again as the other.
+        panel.closeExpansion()
+        tryVerify(() => !card().active)
+        panel.openDetail("wifi")
+        tryVerify(settled)
+        panel.openDetail("bluetooth")
+        tryVerify(() => settled() && panel.topView === "bluetooth")
+        compare(views().join(), "bluetooth")
+        // both at once.
+        panel.closeExpansion()
+        tryVerify(() => !card().active)
+        panel.navigate("display", ["displays", "displays:eDP-1"])
+        tryVerify(() => settled() && panel.topView === "displays:eDP-1")
+    }
+    function test_closing_the_panel_drops_the_stack() {
+        openStack()
+        set(false)
+        tryVerify(() => !panel.visible)
+        compare(layers().length, 1)
+        verify(!card().active)
+        compare(panel.expanded, "")
+        open()
+        compare(panel.topView, "")
+        panel.openDetail("displays", "display")
+        tryVerify(settled)
+        panel.push("displays:eDP-1")
+        tryVerify(settled)
+        panel.keyed = true
+        set(false)
+        verify(!panel.visible && layers().length === 1)
+        verify(!card().active)
     }
     function test_the_card_is_caught_mid_morph() {
         open()

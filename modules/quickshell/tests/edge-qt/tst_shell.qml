@@ -352,6 +352,31 @@ TestCase {
         g.up()
         still("the prompt, let go")
     }
+    // the keep / revert question over a stack: it takes its taps, nothing under it goes.
+    function test_the_prompt_over_a_stack() {
+        registry.displaysList = [{ output: "eDP-1", label: "built-in", builtin: true, enabled: true, brightness: null, detail: "" }]
+        ipc("controls", "detail", "displays")
+        rest()
+        compare(panel().topView, "displays")
+        panel().push("displays:eDP-1")
+        rest()
+        const p = prompt()
+        compare(panel().wlr_keyboardFocus, WlrKeyboardFocus.OnDemand)
+        const g = finger(0, p.x + 20, p.y + p.height / 2).to(p.x + 20, p.y + 200)
+        compare(g.on, "overlay-host")
+        g.up()
+        const layers = panel().cards.layers
+        compare(layers.length, 2)
+        for (const l of layers) verify(l.shown && l.sheet.still && l.progress === 1)
+        // beside it, the top card's.
+        tap(1000, 790)
+        compare(panel().topView, "displays")
+        registry.displaysPrompt = null
+        rest()
+        verify(shell.controlCenterOpen)
+        compare(panel().topView, "displays")
+        compare(panel().wlr_keyboardFocus, WlrKeyboardFocus.Exclusive)
+    }
     // a group opens in its list, not over it: a drag on its cards is the column's.
     function test_a_drag_on_an_expanded_group_is_the_centers() {
         send(); send(); send()
@@ -429,7 +454,7 @@ TestCase {
         const disc = find(layer, i => i.label === "wifi" && "holdEnabled" in i)
         const p = disc.mapToItem(null, disc.width / 2, disc.height / 2)
         const f = finger(0, 860 + p.x, p.y)
-        tryVerify(() => panel().shownView === "wifi", 1000)
+        tryVerify(() => panel().topView === "wifi", 1000)
         f.to(860 + p.x, 0, 12)
         compare(panel().slide.position, 1)
         f.up()
