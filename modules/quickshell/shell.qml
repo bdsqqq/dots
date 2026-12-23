@@ -408,6 +408,7 @@ ShellRoot {
     Verticals.Registry {
         id: verticals
         niriState: root.niriState
+        focusedOutput: root.niriState.focusedOutput
     }
 
     // `qs ipc call controls invoke wifi setEnabled false`: the input is JSON

@@ -37,6 +37,8 @@ Scope {
     property var supplied: null
     // NiriState.qml, for what is focused (auto-rotate); null: never known.
     property var niriState: null
+    // niri's focused output (shell.qml), "" while unknown: what record takes.
+    property string focusedOutput: ""
     readonly property var providers: supplied ?? ({
         wifi: wifiLoader.item,
         bluetooth: bluetoothProvider,

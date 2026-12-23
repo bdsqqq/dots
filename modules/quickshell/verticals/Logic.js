@@ -118,12 +118,14 @@ function begin(
   const input = def.parse(raw);
   if (input === undefined) return fail("invalid");
   if (avail.status !== "ready") return fail("unavailable");
-  if (pendingOf(book, v.id)) return fail("busy");
+  const pending = pendingOf(book, v.id);
+  if (pending && !(def.replaces && def.replaces(input, pending))) return fail("busy");
   const refused = def.check?.(input, avail.state);
   if (refused) return fail(refused);
   const seq = book.seq + 1;
   const id = `${v.id}-${seq}`;
-  const already = def.noop ? def.noop(input, avail.state) : false;
+  // with a request in flight the state is about to change: never already there.
+  const already = !pending && def.noop ? def.noop(input, avail.state) : false;
   const target = def.target ? def.target(input, avail.state) : input;
   const request = {
     id,
@@ -136,7 +138,8 @@ function begin(
     deadline: now + def.timeoutMs,
     phase: already ? "applied" : "pending",
   };
-  const begun = { book: { seq, requests: trim([...book.requests, request]) }, start: { accepted: id } };
+  const rest = pending ? failRequest(book, pending.id, "replaced").requests : book.requests;
+  const begun = { book: { seq, requests: trim([...rest, request]) }, start: { accepted: id } };
   if (!already) begun.dispatch = { vertical: v.id, request: id, op, input, target };
   return begun;
 }
@@ -3053,7 +3056,7 @@ function outputSections(s, o) {
           })),
         },
         ...(o.builtin && (s.auto === "on" || s.auto === "picked")
-          ? [{ key: `${o.name}:auto`, kind: "status", label: s.auto === "on" ? "Picking one turns auto-rotate off" : "Auto-rotate is off: you picked one" }]
+          ? [{ key: `${o.name}:auto`, kind: "status", label: "", detail: s.auto === "on" ? "Picking one turns auto-rotate off" : "Auto-rotate is off: you picked one" }]
           : []),
         {
           key: `${o.name}:scale`,
@@ -3866,10 +3869,10 @@ const rotate = {
   toggle: (s) => ({ on: s.on, pending: s.busy, change: rotatePower }),
   explain: (_op, reason, s) => (reason === "driver" && s !== undefined && s.note !== "" ? s.note : undefined),
   sections: (s) => {
-    const now = { key: "now", kind: "status", label: s.note !== "" && !s.told ? s.note : s.on ? (s.paused !== "" ? s.paused : "Turns the built-in display") : "The screen stays as it is" };
+    const now = { key: "now", kind: "status", label: "", detail: s.note !== "" && !s.told ? s.note : s.on ? (s.paused !== "" ? s.paused : "Turns the built-in display") : "The screen stays as it is" };
     return [
       { title: "Auto-Rotate", rows: [{ key: "power", kind: "toggle", label: "Auto-Rotate", checked: s.on, action: rotatePower(!s.on) }] },
-      { title: "", rows: [now, { key: "hand", kind: "status", label: "Picking an orientation turns this off" }] },
+      { title: "", rows: [now, { key: "hand", kind: "status", label: "", detail: "Picking an orientation turns this off" }] },
     ];
   },
   commands: [
@@ -4336,13 +4339,179 @@ const awake = {
 // --- record.ts
 
 /**
- * Record: not built yet. its slice replaces this file with the definition
- * (../docs/CONTROLS-2.md, "contracts"), keeping the export's name; dropping
- * `built: false` is what puts it in the registry, the grid and the launcher.
- * top-level names are shared across Logic.js, so prefix the private ones.
+ * the record vertical: the focused output's picture into an mp4, with what the
+ * speakers play unless that's switched off. RecordProvider.qml runs
+ * `cleanshot-niri record-output` / `record-stop` / `record-state`, over one
+ * systemd unit; this file never does I/O. a recording the keybind started is
+ * the same unit, so the same state.
  */
 
-const record = stub("record", "Record", "record.circle");
+/** `since`: ms. `output`: "" for an area (the keybind's). `sound`: what it really records. */
+
+const recordName = (path) => (typeof path === "string" ? path.slice(path.lastIndexOf("/") + 1) : "");
+const recordText = (v) => (typeof v === "string" ? v : "");
+
+/** `record-state`'s line. null: not one, so nothing is known. */
+function recordSeen(text) {
+  let raw;
+  try {
+    raw = JSON.parse(String(text ?? ""));
+  } catch (_) {
+    return null;
+  }
+  if (!isRecord(raw)) return null;
+  const r = raw;
+  const phase = r["phase"];
+  if (phase !== "off" && phase !== "starting" && phase !== "on" && phase !== "stopping") return null;
+  const last = isRecord(r["last"]) ? (r["last"]) : null;
+  const since = r["since"];
+  return {
+    phase,
+    since: typeof since === "number" && Number.isFinite(since) ? since : 0,
+    path: recordText(r["path"]),
+    output: recordText(r["output"]),
+    sound: recordText(r["sound"]),
+    last: last ? { path: recordText(last["path"]), outcome: recordText(last["outcome"]) } : null,
+  };
+}
+
+/** what was asked for shows until it's seen: a stop until the unit is gone, a start until it records. */
+function recordPhase(asked, seen) {
+  if (asked === "stop") return "stopping";
+  return asked === "start" && seen !== "on" ? "starting" : seen;
+}
+
+function adoptRecord(raw) {
+  if (!isRecord(raw)) return undefined;
+  const r = raw;
+  if (!r.backend) return { unavailable: "Not installed" };
+  if (!r.seen) return undefined;
+  const seen = r.seen;
+  const phase = recordPhase(r.asked, seen.phase);
+  const live = seen.phase === "on" || seen.phase === "stopping";
+  const labels = isRecord(r.labels) ? (r.labels) : {};
+  const named = (output) => labels[output] || output;
+  const outcome = seen.last ? seen.last.outcome : "";
+  const broke = outcome === "early" || outcome === "broken" ? outcome : "";
+  return {
+    state: {
+      phase,
+      since: live ? seen.since : 0,
+      file: live ? recordName(seen.path) : "",
+      hears: live && (seen.sound === "sound" || seen.sound === "silent") ? seen.sound : "",
+      picture: live ? (seen.output === "" ? "Part of the screen" : named(seen.output)) : "",
+      output: recordText(r.output),
+      outputLabel: named(recordText(r.output)),
+      sound: r.sound !== false,
+      last: seen.last && broke !== "broken" ? recordName(seen.last.path) : "",
+      broke: phase === "off" ? broke : "",
+    },
+  };
+}
+
+/** "14:02", in local time. */
+function recordClock(ms) {
+  const d = new Date(ms);
+  const two = (n) => (n < 10 ? "0" : "") + n;
+  return `${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+const recordSet = (input) => ({ op: "setRecording", input });
+const recordBool = (raw) => (typeof raw === "boolean" ? raw : undefined);
+const recordStarting = (pending) => pending.op === "setRecording" && pending.input === true;
+/** past the script's slowest answer: a start's own tries (45 s), a stop writing out a long file (90 s). */
+const recordTimeoutMs = 100000;
+
+const setRecording = {
+  parse: recordBool,
+  check: (on, s) => (on && s.phase !== "on" && s.output === "" ? "unavailable" : undefined),
+  // the output and the sound as they were when pressed.
+  target: (on, s) => ({ on, output: s.output, sound: s.sound }),
+  noop: (on, s) => s.phase === (on ? "on" : "off"),
+  settle: (on, s) => (s.phase === (on ? "on" : "off") ? "applied" : "pending"),
+  replaces: (on, pending) => !on && recordStarting(pending),
+  timeoutMs: recordTimeoutMs,
+};
+/** setRecording false under its own name: a tile whose start is pending draws that op busy, and must still take a press. */
+const stopRecording = {
+  parse: (raw) => (raw === null ? null : undefined),
+  target: () => ({ on: false }),
+  noop: (_, s) => s.phase === "off",
+  settle: (_, s) => (s.phase === "off" ? "applied" : "pending"),
+  replaces: (_, pending) => recordStarting(pending),
+  timeoutMs: recordTimeoutMs,
+};
+const setSound = {
+  parse: recordBool,
+  noop: (on, s) => s.sound === on,
+  settle: (on, s) => (s.sound === on ? "applied" : "pending"),
+  timeoutMs: 2000,
+};
+
+function recordRows(s) {
+  const rows = [];
+  if (s.phase === "on" || s.phase === "stopping") {
+    rows.push({ key: "since", kind: "status", label: `Since ${recordClock(s.since)}`, detail: s.hears === "sound" ? "with sound" : s.hears === "silent" ? "no sound" : "" });
+    rows.push({ key: "screen", kind: "status", label: "Screen", detail: s.picture });
+  } else {
+    if (s.broke !== "") rows.push({ key: "broke", kind: "status", label: "", detail: s.broke === "early" ? "The last one stopped early" : "The last one stopped early and doesn't play" });
+    rows.push({ key: "screen", kind: "status", label: "Screen", detail: s.output === "" ? "none" : s.outputLabel });
+  }
+  rows.push({ key: "sound", kind: "toggle", label: "System sound", detail: s.phase === "off" ? "" : "next time", checked: s.sound, action: { op: "setSound", input: !s.sound } });
+  rows.push({ key: "hidden", kind: "status", label: "", detail: "Panels like this one aren't recorded" });
+  return rows;
+}
+
+const recordSummary = (s) => {
+  if (s.phase === "on") return `since ${recordClock(s.since)}`;
+  if (s.phase === "starting") return "starting…";
+  if (s.phase === "stopping") return "saving…";
+  return s.broke !== "" ? "stopped early" : "off";
+};
+/** on until it's really over: `stopping` still holds a picture of the screen. */
+const recordOn = (s) => s.phase === "on" || s.phase === "stopping";
+
+const record = {
+  id: "record",
+  title: "Record",
+  symbol: "record.circle",
+  keywords: ["screen", "recording", "capture", "video", "screencast"],
+  supports: ["disc", "pill", "member", "card"],
+  ops: { setRecording, stopRecording, setSound },
+  adopt: adoptRecord,
+  publish: (s) => ({ on: recordOn(s), phase: s.phase, since: recordOn(s) ? s.since : null, file: s.file, hears: s.hears, picture: s.picture, output: s.output, sound: s.sound, last: s.last, broke: s.broke }),
+  face: (s) => ({ symbol: recordOn(s) ? "stop.circle.fill" : "record.circle", summary: recordSummary(s) }),
+  toggle: (s) => ({ on: recordOn(s), change: (next) => (s.phase === "starting" ? { op: "stopRecording", input: null } : recordSet(next)) }),
+  explain: (op, reason, s) => {
+    if (op !== "setRecording" && op !== "stopRecording") return undefined;
+    if (reason === "unavailable" && s && s.output === "") return "no display to record";
+    if (reason === "replaced") return "stopped";
+    if (reason === "driver") return op === "setRecording" && !(s && recordOn(s)) ? "couldn't record" : "couldn't stop";
+    return undefined;
+  },
+  sections: (s) => {
+    const out = [{ title: s.phase === "off" ? "Next recording" : "Recording", rows: recordRows(s) }];
+    if (s.last !== "") out.push({ title: "Last file", rows: [{ key: "last", kind: "status", label: "", detail: s.last }] });
+    return out;
+  },
+  commands: [
+    {
+      id: "screen-recording",
+      kind: "choose",
+      title: "screen recording",
+      icon: "record.circle",
+      tags: ["shell", "system"],
+      keywords: ["record screen", "capture", "video"],
+      source: {
+        options: [
+          { id: "true", title: "start recording", icon: "record.circle" },
+          { id: "false", title: "stop recording", icon: "stop.circle.fill" },
+        ],
+      },
+      steps: [["qs", "ipc", "call", "controls", "invoke", "record", "setRecording", "{id}"]],
+    },
+  ],
+};
 
 // --- tailscale.ts
 

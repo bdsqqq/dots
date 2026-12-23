@@ -869,6 +869,47 @@ const verticalCommands = [
         "{id}"
       ]
     ]
+  },
+  {
+    "id": "screen-recording",
+    "kind": "choose",
+    "title": "screen recording",
+    "icon": "record.circle",
+    "tags": [
+      "shell",
+      "system"
+    ],
+    "keywords": [
+      "record screen",
+      "capture",
+      "video"
+    ],
+    "source": {
+      "options": [
+        {
+          "id": "true",
+          "title": "start recording",
+          "icon": "record.circle"
+        },
+        {
+          "id": "false",
+          "title": "stop recording",
+          "icon": "stop.circle.fill"
+        }
+      ]
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "record",
+        "setRecording",
+        "{id}"
+      ]
+    ]
   }
 ];
 

@@ -67,8 +67,7 @@ inputs: final: prev: {
       wl-gammarelay-rs # wl-gammarelay-rs (night shift)
       tailscale # tailscale up/down (tailscale)
       curl # the tailscaled socket's event stream (tailscale)
-      wf-recorder # screen recording's encoder (record)
-      cleanshot-niri # cleanshot-niri record-output/record-stop (record)
+      cleanshot-niri # cleanshot-niri record-output/record-stop/record-state, with its own encoder (record)
       quickshell-awake # quickshell-awake (keep awake)
     ];
   in final.symlinkJoin {

@@ -1952,7 +1952,7 @@ export function outputSections(s: Displays, o: Output): Section<DisplaysOps>[] {
           })),
         },
         ...(o.builtin && (s.auto === "on" || s.auto === "picked")
-          ? [{ key: `${o.name}:auto`, kind: "status" as const, label: s.auto === "on" ? "Picking one turns auto-rotate off" : "Auto-rotate is off: you picked one" }]
+          ? [{ key: `${o.name}:auto`, kind: "status" as const, label: "", detail: s.auto === "on" ? "Picking one turns auto-rotate off" : "Auto-rotate is off: you picked one" }]
           : []),
         {
           key: `${o.name}:scale`,

@@ -162,10 +162,10 @@ export const rotate = {
   toggle: (s: Rotate) => ({ on: s.on, pending: s.busy, change: rotatePower }),
   explain: (_op, reason, s) => (reason === "driver" && s !== undefined && s.note !== "" ? s.note : undefined),
   sections: (s: Rotate): readonly Section<RotateOps>[] => {
-    const now: Row<RotateOps> = { key: "now", kind: "status", label: s.note !== "" && !s.told ? s.note : s.on ? (s.paused !== "" ? s.paused : "Turns the built-in display") : "The screen stays as it is" };
+    const now: Row<RotateOps> = { key: "now", kind: "status", label: "", detail: s.note !== "" && !s.told ? s.note : s.on ? (s.paused !== "" ? s.paused : "Turns the built-in display") : "The screen stays as it is" };
     return [
       { title: "Auto-Rotate", rows: [{ key: "power", kind: "toggle", label: "Auto-Rotate", checked: s.on, action: rotatePower(!s.on) }] },
-      { title: "", rows: [now, { key: "hand", kind: "status", label: "Picking an orientation turns this off" }] },
+      { title: "", rows: [now, { key: "hand", kind: "status", label: "", detail: "Picking an orientation turns this off" }] },
     ];
   },
   commands: [
