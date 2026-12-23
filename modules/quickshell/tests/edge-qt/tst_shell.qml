@@ -506,7 +506,8 @@ TestCase {
         open("controls")
         wait(300)
         prompt()
-        for (const n of ["bar", "notifications", "control-center"]) verify(host(n).visible && !above(n), n)
+        for (const n of ["bar", "control-center"]) verify(host(n).visible && !above(n), n)
+        verify(!host("notifications").visible, "the notices step aside")
         // on its way out it turns around, under it still.
         ipc("control-center", "close")
         wait(60)
@@ -521,6 +522,34 @@ TestCase {
         verify(!panel().visible && !host("notifications").visible)
         registry.displaysPrompt = null
         tryVerify(() => panel().visible && host("notifications").visible, 1000)
+    }
+    // ── S24: the last notice goes, the next comes right after.
+    function test_a_later_notice_waits_for_the_prompt() {
+        const n = send()
+        wait(400)
+        verify(host("notifications").visible)
+        prompt()
+        n.closed(2)
+        for (let i = 0; i < 12; i++) {
+            if (i === 4) send()
+            verify(!above("notifications"), "at " + i * 40)
+            wait(40)
+        }
+        registry.displaysPrompt = null
+        tryVerify(() => host("notifications").visible, 1000, "then it comes")
+    }
+    // ── S25: its time doesn't run while nobody can read it.
+    function test_a_notice_does_not_expire_behind_the_prompt() {
+        send()
+        wait(400)
+        prompt()
+        const n = noticeType.createObject(shell, { id: ++ids, summary: "short", expireTimeout: 300 })
+        shell.data.find(d => "trackedNotifications" in d).notification(n)
+        wait(900)
+        compare(n.closes, 0, "still waiting")
+        registry.displaysPrompt = null
+        tryVerify(() => host("notifications").visible, 1000)
+        tryVerify(() => host("notifications").notifications.every(w => w.notification !== n), 2000, "then it runs out")
     }
     // ── S15
     function test_a_notice_leaves_the_prompt_its_taps() {
@@ -711,7 +740,7 @@ TestCase {
         const state = (prompt) => {
             // where the notices are drawn, their hit rects being ../dnd-qt's.
             const n = host("notifications")
-            const shown = d.notice && (d.owner === "none" || d.owner === "controls")
+            const shown = d.notice && prompt === null && (d.owner === "none" || d.owner === "controls")
             compare(n.visible, shown)
             if (shown) verify(n.hitRects.length > 0 && n.hitRects[0].height > 20)
             const o = place(n)
@@ -724,6 +753,7 @@ TestCase {
         verify(p.visible && card.width > 300)
         sweep(state({ x: (1280 - p.width) / 2 + card.x, y: card.y, width: card.width, height: card.height }), "prompt")
         registry.displaysPrompt = null
+        if (d.notice && (d.owner === "none" || d.owner === "controls")) tryVerify(() => host("notifications").visible, 1000, "back after it")
         // nothing that is leaving, or not drawn yet, takes a point.
         if (d.owner === "none") return
         shell.request(d.owner, false)

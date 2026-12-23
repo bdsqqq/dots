@@ -113,7 +113,7 @@ ShellRoot {
     // the display prompt is up on `screen`. it is drawn over what mapped before
     // it, but under what maps after: nothing else that it could overlap maps
     // until it is answered (15 s at most), then what was asked for does. what is
-    // on screen already stays, and may close and turn around.
+    // on screen already stays, and may close and turn around; the notices park.
     function prompted(screen): bool { return hostOn(promptHosts, screen)?.mine ?? false }
     // a tap on a strip or the bar's bare parts is one outside whatever is open;
     // on the open surface's own strip (`owner`), it is a tap on its margin.
@@ -714,15 +714,11 @@ ShellRoot {
             required property var modelData
             screen: modelData
             // held unmapped while moving between slots; parked under the
-            // launcher, or where the left slot can't fit beside the controls.
-            // `late`: it would map over the display prompt. set a moment after
-            // it unmaps, as `visible` itself reads the mode.
-            readonly property bool prompted: root.prompted(modelData)
-            property bool late: false
-            function hold(): void { late = prompted && !visible }
-            onPromptedChanged: hold()
-            onVisibleChanged: if (prompted) Qt.callLater(hold)
-            mode: root.surfaces.moving || !root.popupOn(modelData) || late
+            // launcher, under the display prompt, or where the left slot can't
+            // fit beside the controls. all of them go for the prompt, not only
+            // later ones: the stack remaps when its last row has left, over the
+            // prompt, and one it covers would run out unread.
+            mode: root.surfaces.moving || !root.popupOn(modelData) || root.prompted(modelData)
                 ? "parked"
                 : Logic.noticeMode(root.surfaces, Logic.fitsLeft(modelData.width, root.controlsWidthOn(modelData), popupWidth))
             reserve: root.osdReserveOn(modelData)
