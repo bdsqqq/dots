@@ -3,9 +3,10 @@
  *
  *   node --experimental-strip-types --test modules/quickshell/primitives/center.test.ts
  */
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, cardProgress, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition, centerDismiss } from "./center.ts";
+import { cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition, centerDismiss } from "./center.ts";
 import { snapTarget } from "./fluid.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
@@ -108,6 +109,8 @@ test("the edge blur leaves the screen's corner cutouts pure black", () => {
   assert.equal(cornerCover(r - (r + 1) / Math.SQRT2, r - (r + 1) / Math.SQRT2, w, h, r), 1);
   // off: no corners.
   assert.equal(cornerCover(0, 0, w, h, 0), 0);
+  // 853 logical px at 1.5 are 1279.5: the last pixel's centre is on the edge.
+  assert.equal(cornerCover(1279.5 / 1.5, 300, 853, 533, r, 1.5), 0);
 });
 
 test("barBand never goes negative", () => {
@@ -139,11 +142,24 @@ test("a slow drag closes past a third of the column", () => {
   assert.equal(release(352 / 3 + 2), 0);
 });
 
-test("cards materialize only once the column is half in", () => {
-  assert.equal(cardProgress(0.3), 0);
-  assert.equal(cardProgress(0.5), 0);
-  assert.equal(cardProgress(1), 1);
-  assert.ok(cardProgress(0.75) > 0 && cardProgress(0.75) < 1);
+test("the column and its backdrop come and go together", () => {
+  const travel = 352;
+  const gap = 16;
+  for (let p = 0; p <= 1; p += 0.001) {
+    const shown = travel - slideOffset(p, travel);
+    const veil = edgeAt(0, 512, p).veil * 255;
+    // no cards yet: the bezel is darkened by less than 5 of 255.
+    if (shown <= gap) assert.ok(veil < 5, `${p}`);
+    if (p > gap / travel + 0.001) assert.ok(shown > gap, `${p}`);
+  }
+});
+
+test("nothing in the center fades with the slide but its backdrop", () => {
+  const qml = readFileSync(new URL("../NotificationCenter.qml", import.meta.url), "utf8");
+  assert.doesNotMatch(qml, /opacity:.*(progress|position|materialize)/i);
+  // LiquidGlass's own ramp stays at its default, 1.
+  const ramps = qml.split("\n").filter((l) => /^\s*progress:/.test(l));
+  assert.deepEqual(ramps, []);
 });
 
 test("history groups stay contiguous at their newest member", () => {

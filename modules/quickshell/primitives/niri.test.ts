@@ -7,14 +7,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  activeTiles,
+  tilesInView,
   applyNiriEvent,
+  clearOutput,
   coversOutput,
   emptyNiriModel,
   focusedOutput,
   glassNamespaces,
   glassVerdict,
   hidesFromCapture,
+  niriReplayed,
   parseKdl,
   portableRegex,
   reconnectDelay,
@@ -156,13 +158,13 @@ test("fullscreen is per output, against the output's current size", () => {
     { id: 20, workspace_id: 2, layout: { tile_size: [900, 1188] } },
     { id: 30, workspace_id: 3, layout: { tile_size: [1920, 1200] } },
   ] } });
-  let t = activeTiles(m);
+  let t = tilesInView(m);
   // fullscreen on DP-1 doesn't touch eDP-1's bar.
   assert.equal(coversOutput(t["DP-1"], 2560, 1440), true);
   assert.equal(coversOutput(t["eDP-1"], 1920, 1200), false);
   // switching eDP-1 to the workspace with a fullscreen window.
   applyNiriEvent(m, { WorkspaceActivated: { id: 3, focused: false } });
-  t = activeTiles(m);
+  t = tilesInView(m);
   assert.equal(coversOutput(t["eDP-1"], 1920, 1200), true);
   assert.equal(coversOutput(t["DP-1"], 2560, 1440), true);
   // the output grows (mode change): the old-size tile no longer covers it.
@@ -171,10 +173,10 @@ test("fullscreen is per output, against the output's current size", () => {
   assert.equal(coversOutput(t["eDP-1"], 1920, 1200), true);
   // unfullscreen via layout change, and closing the window.
   applyNiriEvent(m, { WindowLayoutsChanged: { changes: [[30, { tile_size: [960, 1188] }]] } });
-  assert.equal(coversOutput(activeTiles(m)["eDP-1"], 1920, 1200), false);
+  assert.equal(coversOutput(tilesInView(m)["eDP-1"], 1920, 1200), false);
   applyNiriEvent(m, { WorkspaceActiveWindowChanged: { workspace_id: 1, active_window_id: null } });
   applyNiriEvent(m, { WindowClosed: { id: 10 } });
-  assert.equal(activeTiles(m)["DP-1"], undefined);
+  assert.deepEqual(tilesInView(m)["DP-1"], []);
   assert.equal(applyNiriEvent(m, { KeyboardLayoutSwitched: { idx: 0 } }), false);
   assert.equal(coversOutput(undefined, 1920, 1200), false);
 });
@@ -200,4 +202,52 @@ test("focusedOutput follows niri's focused workspace (details S12)", () => {
   // activating without focus (another output's switch) keeps focus where it is.
   applyNiriEvent(m, { WorkspaceActivated: { id: 3, focused: false } });
   assert.equal(focusedOutput(m), "DP-1");
+});
+
+test("nothing is known to be fullscreen or not until workspaces and windows both came", () => {
+  const game = { id: 7, workspace_id: 1, layout: { tile_size: [1280, 800] } };
+  const m = emptyNiriModel();
+  assert.equal(niriReplayed(m), false);
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [{ id: 1, output: "eDP-1", is_active: true, active_window_id: 7 }] } });
+  assert.equal(coversOutput(tilesInView(m)["eDP-1"], 1280, 800), false, "the wrong answer the gate is for");
+  assert.equal(niriReplayed(m), false);
+  // one window's event is not the list.
+  applyNiriEvent(m, { WindowOpenedOrChanged: { window: { id: 9, workspace_id: 1 } } });
+  assert.equal(niriReplayed(m), false);
+  applyNiriEvent(m, { WindowsChanged: { windows: [game] } });
+  assert.equal(niriReplayed(m), true);
+  assert.equal(coversOutput(tilesInView(m)["eDP-1"], 1280, 800), true);
+  const empty = emptyNiriModel();
+  applyNiriEvent(empty, { WindowsChanged: { windows: [] } });
+  assert.equal(niriReplayed(empty), false, "either order");
+  applyNiriEvent(empty, { WorkspacesChanged: { workspaces: [] } });
+  assert.equal(niriReplayed(empty), true, "a session with no windows");
+});
+
+test("a dialog over a tile that fills the output keeps the strip off but no veil on: niri tells maximized and fullscreen apart by nothing", () => {
+  const tiled = (id: number, column: number, size: [number, number], pos: [number, number] | null) =>
+    ({ id, workspace_id: 1, layout: { tile_size: size, pos_in_scrolling_layout: [column, 1] as [number, number], tile_pos_in_workspace_view: pos } });
+  const dialog = { id: 9, workspace_id: 1, layout: { tile_size: [400, 300] as [number, number], pos_in_scrolling_layout: null, tile_pos_in_workspace_view: [440, 250] as [number, number] } };
+  const look = (windows: object[], active: number | null = 9) => {
+    const m = emptyNiriModel();
+    applyNiriEvent(m, { WorkspacesChanged: { workspaces: [
+      { id: 1, output: "eDP-1", is_active: true, active_window_id: active },
+      { id: 2, output: "eDP-1", is_active: false, active_window_id: 20 },
+    ] } });
+    applyNiriEvent(m, { WindowsChanged: { windows: windows.concat([{ id: 20, workspace_id: 2, layout: { tile_size: [1280, 800] } }]) } });
+    const tiles = tilesInView(m)["eDP-1"];
+    return { covered: coversOutput(tiles, 1280, 800), clear: clearOutput(tiles, 1280, 800) };
+  };
+  assert.deepEqual(look([dialog]), { covered: false, clear: true }, "the fullscreen window of another workspace is out of view");
+  assert.deepEqual(look([tiled(1, 1, [1280, 800], [0, 0]), dialog]), { covered: false, clear: false }, "under a focused dialog");
+  assert.deepEqual(look([tiled(1, 1, [1280, 800], null), tiled(2, 2, [900, 784], [8, 8])], 2), { covered: false, clear: true }, "scrolled away");
+  assert.deepEqual(look([tiled(1, 1, [1280, 800], [0, 0]), dialog], 1), { covered: true, clear: false }, "focused");
+  assert.deepEqual(look([tiled(1, 1, [1280, 800], null), tiled(2, 2, [900, 784], [8, 8])], 1), { covered: true, clear: false }, "active, and scrolled away by hand");
+  assert.deepEqual(look([tiled(1, 1, [1280, 800], [-1200, 0]), tiled(2, 2, [900, 784], [88, 8])], 2), { covered: false, clear: false }, "partly in view");
+  // can't tell: the strip stays off, and only the active window veils the bar.
+  assert.deepEqual(look([tiled(1, 1, [1280, 800], null), dialog]), { covered: false, clear: false }, "a niri that places no tiled window");
+  assert.deepEqual(look([tiled(1, 1, [1280, 800], null)], 1), { covered: true, clear: false });
+  assert.deepEqual(look([{ id: 1, workspace_id: 1, layout: null }]), { covered: false, clear: false }, "no layout");
+  assert.equal(clearOutput(undefined, 1280, 800), false, "no active workspace known");
+  assert.equal(clearOutput([], 0, 0), false);
 });
