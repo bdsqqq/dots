@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 const here = fileURLToPath(new URL(".", import.meta.url));
 const shell = resolve(process.argv[2] ?? join(here, "../.."));
 const runner = process.env["QMLTESTRUNNER"] ?? "qmltestrunner";
+/** another suite with the same stand-ins (../sync-qt). */
+const suite = process.env["QMLTESTSUITE"] ?? join(here, "tst_awake.qml");
 
 const anything = "import QtQuick\nItem {}\n";
 /** the parts of Quickshell the files under test touch. */
@@ -67,8 +69,8 @@ try {
     writeFileSync(join(to, "qmldir"), [`module ${name.replace("/", ".")}`, ...listed, ""].join("\n"));
     for (const [type, body] of Object.entries(types)) writeFileSync(join(to, `${type}.qml`), body);
   }
-  copyFileSync(join(here, "tst_awake.qml"), join(dir, "tst_awake.qml"));
-  const run = spawnSync(runner, ["-input", join(dir, "tst_awake.qml"), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
+  copyFileSync(suite, join(dir, "tst_suite.qml"));
+  const run = spawnSync(runner, ["-input", join(dir, "tst_suite.qml"), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
     stdio: "inherit",
     env: Object.assign({}, process.env, { QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }),
     timeout: 100_000,

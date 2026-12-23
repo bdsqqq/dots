@@ -769,6 +769,88 @@ const verticalCommands = [
         "{id}"
       ]
     ]
+  },
+  {
+    "id": "tailscale-on",
+    "kind": "run",
+    "title": "turn on tailscale",
+    "icon": "network",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "vpn",
+      "tailnet",
+      "connect"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "tailscale",
+        "setConnected",
+        "true"
+      ]
+    ]
+  },
+  {
+    "id": "tailscale-off",
+    "kind": "confirm",
+    "title": "turn off tailscale",
+    "icon": "network.slash",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "vpn",
+      "tailnet",
+      "disconnect"
+    ],
+    "confirm": "turn off tailscale · remote access and file sync stop",
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "tailscale",
+        "setConnected",
+        "false"
+      ]
+    ]
+  },
+  {
+    "id": "tailscale-exit-node",
+    "kind": "choose",
+    "title": "exit node",
+    "icon": "network",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "tailscale",
+      "vpn",
+      "route"
+    ],
+    "source": {
+      "provider": "vertical:tailscale"
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "tailscale",
+        "setExitNode",
+        "\"{id}\""
+      ]
+    ]
   }
 ];
 

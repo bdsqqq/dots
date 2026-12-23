@@ -35,7 +35,7 @@ each row is one vertical: one definition, one provider, the same checked op from
 | `night` · Night Shift | `wl-gammarelay-rs` started only while on; I THINK(?) `busctl --user set-property rs.wl-gammarelay / rs.wl.gammarelay Temperature q <K>` | its dbus `PropertiesChanged`; process exit | `setEnabled(bool)`, `setWarmth(percent)` | property reads back the kelvin asked for | none | compositor refuses gamma, or another client holds it: process exits → `driver` |
 | `awake` · Keep Awake | one helper, [`quickshell-awake`](../verticals/awake-hold.c), holding logind's `idle` lock and niri's `org.freedesktop.ScreenSaver` cookie (feeds the same idle state as a wayland inhibitor, needs no surface). never `sleep`: a suspend someone asks for (launcher, power key) still works | the helper's `held <deadline>` line, only while both are held | `setEnabled(bool)`, `setFor(minutes)`, 0 for no limit | the helper confirms this request's deadline | the wrapper carrying the helper | either lock refused or lost: the helper exits, which drops the other: off, `driver` |
 | `record` · Record | `cleanshot-niri record-output <name>` / `record-stop`, new subcommands beside [`record`](../../niri/home.nix:187) | `FileView` on `~/.local/state/cleanshot-niri/recording.pid`; one `kill -0` per change | `setRecording(bool)` | pid file appears with a live pid; on stop it is gone and the mp4 is nonempty | none | encoder dies: file cleared, `driver`. a recording started from Super+Shift+5 reads as on |
-| `tailscale` · Tailscale | `tailscale up` / `tailscale down` | one held `curl -sN --unix-socket /var/run/tailscale/tailscaled.sock …/localapi/v0/watch-ipn-bus` while a consumer [holds](../verticals/Registry.qml:227) | `setConnected(bool)` | bus `State` is `Running` / `Stopped` | `--operator=bdsqqq`; reading needs none | no operator: `denied`, row says how to grant it. `NeedsLogin`: `unavailable`, no login flow in the shell |
+| `tailscale` · Tailscale | the pref edits behind `tailscale up`, `down` and `set --exit-node`, as `PATCH …/localapi/v0/prefs` on the socket: the CLI's `up` [starts a login when there is none](../verticals/tailscale.ts:10) | one held `curl -N --unix-socket /var/run/tailscale/tailscaled.sock …/localapi/v0/watch-ipn-bus` while a consumer [holds](../verticals/Registry.qml:227) or a request waits; a line only says when to read status and prefs again. its engine line comes every 2 s, so silence means it hangs | `setConnected(bool)`, `setExitNode(row id, "" for none)` | a read begun after the change shows it | `--operator=bdsqqq`; reading needs none | no operator: `denied`. `NeedsLogin`: "Sign-in needed", nothing to switch, no login flow in the shell. gone or hung: "Not running" / "Not answering" |
 | `syncthing` · Syncthing | REST on `127.0.0.1:8384`; I THINK(?) `POST /rest/system/pause` and `/rest/system/resume` (all devices) | long-poll `GET /rest/events?events=DevicePaused,DeviceResumed,StateChanged,FolderSummary&since=N&timeout=…` while held: the server blocks, the shell waits | `setPaused(bool)` | every device's `paused` in `GET /rest/config/devices` matches | read `config.xml` (already ours) | service down: `unavailable("not running")`. 403: key changed, reread once. no start/stop: the unit is the system's |
 
 ### what each one must get right
@@ -88,7 +88,7 @@ focus  2x1 (dnd)       record 2x1
 | rotate, mic, awake, night | discs | toggle | rotate: status ("paused: game open"), link to displays. mic: inputs. awake: 15 min / 1 h / until off. night: warmth range |
 | dnd, record | pills | toggle | dnd: nothing more in v1. record: last file, "Record sound" |
 | auto-brightness | no tile: the `screen` header's switch | toggle | a row in the display detail |
-| tailscale, syncthing | members behind the group's "more" | expanded cell: switch | tailscale: state, addresses, peers online (read-only). syncthing: per-folder state, pause all |
+| tailscale, syncthing | members behind the group's "more" | expanded cell: switch | tailscale: on/off (off asks), tailnet, exit node. syncthing: per-folder state, pause all |
 
 7 rows: 7 × 88 + 6 × 12 + 32 = 720 of the 768 logical px under the bar; displays add no row (they open from the [brightness tile](./CONTROLS.md#displays)), and the panel already scrolls.
 
@@ -160,7 +160,7 @@ each vertical file exports its own launcher commands; [`verticals/commands.ts`](
 | night | night shift (on/off) · warmth (percent) |
 | awake | keep awake (on/off · 15 min · 1 h) |
 | record | start recording · stop recording |
-| tailscale | tailscale (on / off, off confirms) |
+| tailscale | turn on · turn off (confirms) · exit node (choose) |
 | syncthing | pause syncing · resume syncing |
 
 **new SF Symbol names** (each present in macOS 27.3's `CoreGlyphs.bundle/…/name_availability.plist`; `mic.*` is now an alias of `microphone.*`, and [names.ts](../symbols/names.ts:5) takes current names only): `backward.fill`, `cup.and.saucer`, `cup.and.saucer.fill`, `exclamationmark.arrow.trianglehead.2.clockwise.rotate.90`, `forward.fill`, `lock.open.rotation`, `lock.rotation`, `microphone.fill`, `microphone.slash.fill`, `moon`, `music.note`, `network`, `network.slash`, `pause.circle.fill`, `pause.fill`, `play.fill`, `record.circle`, `stop.circle.fill`, `sun.horizon`, `sun.horizon.fill`.
