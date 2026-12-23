@@ -111,6 +111,15 @@ export function dropInk(m: number): number {
   return dropSmooth((m - 0.4) / 0.5);
 }
 
+/** the panel's place when a control in the bar opened it: from its left edge, `top` px down, `gap` px off the output's edges. */
+export function iconPlace(from: number, top: number, screenWidth: number, screenHeight: number, width: number, gap: number): { readonly x: number; readonly y: number; readonly maxHeight: number } {
+  return {
+    x: Math.max(gap, Math.min(from, screenWidth - width - gap)),
+    y: top + gap,
+    maxHeight: Math.min(screenHeight - top - gap * 2, 480),
+  };
+}
+
 export type DropLobe = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 
 /**

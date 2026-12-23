@@ -119,11 +119,11 @@ ShellCase {
         open("launcher")
         tap(80, 16)
         compare(shell.surfaces.wanted, "none")
-        // the launcher's button asks over ipc: nothing is closed under it first.
+        // the launcher's button closes it once, however it was opened.
         open("launcher")
         tap(20, 16)
-        compare(Quickshell.launched.length, 1)
-        compare(shell.surfaces.wanted, "launcher")
+        compare(shell.surfaces.wanted, "none")
+        compare(Quickshell.launched.length, 0)
     }
     // the open surface's own strip stays above it.
     function test_the_open_surfaces_own_strip() {

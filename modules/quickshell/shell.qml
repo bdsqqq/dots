@@ -32,6 +32,13 @@ ShellRoot {
     // once an owner is requested again.
     property bool osdPending: false
     property string launcherQuery: ""
+    // the bar's icon that opened the launcher (Launcher.qml trigger), or null.
+    // it stays until no launcher is on screen: one asked for again on its way
+    // out, or on another output, is still the same one.
+    property var launcherTrigger: null
+    function aimLauncher(from): void {
+        if (surfaces.wanted !== "launcher" && !Quickshell.screens.some(s => hostOn(launcherHosts, s)?.visible)) launcherTrigger = from
+    }
     // the latest `controls detail <id>` request; a navigation, not a write.
     // ControlCenter shows it; superseded by the next request.
     property var controlsDetail: ({ id: "", output: "", seq: 0 })
@@ -124,7 +131,8 @@ ShellRoot {
         else if (surfaces.wanted === "center") request("center", false)
     }
     // open/close/toggle start empty; only `launcher search` prefills.
-    function openLauncher(): void {
+    function openLauncher(from = null): void {
+        aimLauncher(from)
         launcherQuery = ""
         request("launcher", true)
     }
@@ -595,11 +603,13 @@ ShellRoot {
         target: "launcher"
 
         function toggle(): void {
+            root.aimLauncher(null)
             root.launcherQuery = ""
             root.toggle("launcher")
         }
 
         function open(): void {
+            root.aimLauncher(null)
             root.launcherQuery = ""
             root.openNow("launcher")
         }
@@ -611,6 +621,7 @@ ShellRoot {
         // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.
         // why: lets keybinds and scripts jump straight to a result.
         function search(query: string): void {
+            root.aimLauncher(null)
             root.openNow("launcher")
             root.launcherQuery = query
         }
@@ -644,7 +655,9 @@ ShellRoot {
             launcher: root.popupOn(modelData) ? root.hostOn(launcherHosts, modelData)?.slide ?? null : null
             launcherOpened: root.surfaces.wanted === "launcher"
             onLauncherRequested: (open) => open ? root.openLauncher() : root.closeLauncher()
+            onLauncherTapped: (icon) => root.surfaces.wanted === "launcher" ? root.closeLauncher() : root.openLauncher(icon)
             holes: root.claimsOver(modelData, barHosts)
+            crossed: [controlCenters, noticeHosts, launcherHosts].some(hosts => root.hostOn(hosts, modelData)?.visible ?? false)
             onTapped: root.tappedBeside(modelData, "")
             onEnded: root.edgeEndedAt = Date.now()
             quiet: root.quiet === true
@@ -727,6 +740,7 @@ ShellRoot {
             screen: modelData
             isOpen: root.launcherOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             keyboardYield: root.displaysPromptOwner !== ""
+            trigger: root.launcherTrigger
             requestedQuery: root.launcherQuery
             registry: verticals
             holes: visible ? root.claimsOver(modelData) : []

@@ -1481,6 +1481,15 @@ function dropInk(m) {
   return dropSmooth((m - 0.4) / 0.5);
 }
 
+/** the panel's place when a control in the bar opened it: from its left edge, `top` px down, `gap` px off the output's edges. */
+function iconPlace(from, top, screenWidth, screenHeight, width, gap) {
+  return {
+    x: Math.max(gap, Math.min(from, screenWidth - width - gap)),
+    y: top + gap,
+    maxHeight: Math.min(screenHeight - top - gap * 2, 480),
+  };
+}
+
 /**
  * the panel's two lobes, the header down to `seam` and the results below it.
  * on its way out of the drop it is one rounded body: both start as all of it

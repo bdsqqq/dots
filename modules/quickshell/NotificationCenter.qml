@@ -266,6 +266,7 @@ PanelWindow {
             readonly property real topBlurMax: Logic.barBlurMax
             readonly property real topVeilMax: Logic.barVeilMax
             readonly property real seamFade: center.barShown && center.barVeiled ? Logic.barFadePast : 0
+            readonly property point under: Qt.point(0, 0)
             // the right-hand corner cutouts stay black over it.
             readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
             readonly property Item source: texture

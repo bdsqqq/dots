@@ -164,7 +164,7 @@ PanelWindow {
         zone: "topRight"
         by: "controls"
         top: true
-        bezel: -controlCenter.topInset
+        bezel: controlCenter.under - controlCenter.topInset
         from: controlCenter.width - Logic.edgeQuarter(controlCenter.screen.width)
         reach: Logic.lisgdEdge / snapshot.pixelRatio
         showing: motion.mapped
@@ -408,8 +408,11 @@ PanelWindow {
         bottom: true
         right: true
     }
-    // the bar reserves nothing (Bar.qml): keep clear of it explicitly.
-    margins.top: topInset
+    // the bar reserves nothing (Bar.qml): keep clear of it explicitly, but for
+    // what the panel needs to fade out under it (primitives/UnderBar.qml). that
+    // takes no input: the bar's.
+    readonly property real under: topInset > 0 ? Logic.barUnder / 2 : 0
+    margins.top: topInset - under
 
     implicitWidth: Grid.panelWidth(screen.width)
 
@@ -427,7 +430,7 @@ PanelWindow {
     mask: Primitives.Cover {
         item: motion.usable ? stage : nothing
         holes: controlCenter.holes
-        origin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.topInset)
+        origin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.topInset - controlCenter.under)
     }
     // Esc/back closes a card, then the panel.
     WlrLayershell.keyboardFocus: !motion.usable ? WlrKeyboardFocus.None
@@ -555,6 +558,7 @@ PanelWindow {
     Item {
         id: stage
         anchors.fill: parent
+        anchors.topMargin: controlCenter.under
         Primitives.SlideDrag {
             slide: motion
             upward: true
@@ -573,11 +577,18 @@ PanelWindow {
     // tiles and card move as one.
     readonly property real slideY: -Logic.slideOffset(motion.position, motion.travel)
 
+    Primitives.UnderBar {
+        id: page
+        anchors.fill: parent
+        crossed: controlCenter.under > 0 && motion.revealed && (controlCenter.slideY < 0 || flickable.contentY > 0)
+    }
+
     Item {
         id: stack
-        y: controlCenter.slideY
+        parent: page
+        y: controlCenter.under + controlCenter.slideY
         width: controlCenter.width
-        height: controlCenter.height
+        height: controlCenter.height - controlCenter.under
         // hidden, not invisible, while the snapshot is taken.
         opacity: snapshot.revealed ? 1 : 0
 
@@ -608,7 +619,7 @@ PanelWindow {
             anchors.fill: parent
             contentWidth: width
             contentHeight: controlCenter.grid.height
-            clip: true
+            // the window's edges cut it, and `page` where the bar is.
             boundsBehavior: Flickable.StopAtBounds
             // the grid holds still under a card, collapsing too; closing ends
             // a flick or drag, which would never report its own end. one that
@@ -936,9 +947,12 @@ PanelWindow {
     // ── the one expansion: lifts out of its slot, over the grid.
     Controlcenter.ExpansionLayer {
         id: expansion
-        y: controlCenter.slideY
-        width: controlCenter.width
-        height: controlCenter.height
+        parent: page
+        // said, as items given a parent this way come in any order.
+        z: 1
+        y: stack.y
+        width: stack.width
+        height: stack.height
         opacity: stack.opacity
         shown: Grid.expansionShown(controlCenter.mapped, controlCenter.lifted, controlCenter.expanded)
         backdrop: snapshot.texture
