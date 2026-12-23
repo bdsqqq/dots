@@ -266,6 +266,25 @@ user(f"wpctl set-default {mic['id']}")
 time.sleep(5)
 
 
+# ---- the file's name
+
+
+@scenario("a window title no file name can hold as it is")
+def _():
+    before = files()
+    title = "$HOME %h \\t " + "é" * 200
+    sh("systemd-run --quiet --collect --expand-environment=no --unit=title -p User=tester -E LANG=C.UTF-8 -E XDG_RUNTIME_DIR=/run/user/1000 -E WAYLAND_DISPLAY=$(cd /run/user/1000; ls wayland-[0-9] | head -1) -- "
+       + f"/run/current-system/sw/bin/foot --title {shlex.quote(title)} /run/current-system/sw/bin/sleep 60")
+    until(lambda: json.loads(user("niri msg --json focused-window"))["app_id"] == "foot", 20, "the window")
+    start()
+    time.sleep(1)
+    f = stop()
+    machine.execute("systemctl stop title")
+    assert (files() - before) == {f}, files() - before
+    probe(f)
+    return f.rsplit("/", 1)[1][:60]
+
+
 # ---- the microphone
 
 
@@ -621,6 +640,12 @@ def _():
     return sorted(set(seen)), probe(stop())
 
 
+@scenario("S7 systemd doesn't answer: unknown, not off")
+def _():
+    code, text = machine.execute("as-user env XDG_RUNTIME_DIR=/tmp/stills DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere cleanshot-niri record-state 2>&1")
+    assert code != 0 and "phase" not in text, (code, text)
+
+
 @scenario("S7 a start shows as starting")
 def _():
     # sound that never comes makes it slow enough to see.
@@ -687,22 +712,6 @@ def _():
     s = settled(r["accepted"])
     sh("pkill -CONT -u tester -x pipewire")
     assert s["phase"] == "applied" and not encoders(), s
-
-
-@scenario("a window title no file name can hold as it is")
-def _():
-    before = files()
-    title = "$HOME %h \\t " + "é" * 200
-    sh("systemd-run --quiet --collect --expand-environment=no --unit=title -p User=tester -E LANG=C.UTF-8 -E XDG_RUNTIME_DIR=/run/user/1000 -E WAYLAND_DISPLAY=$(cd /run/user/1000; ls wayland-[0-9] | head -1) -- "
-       + f"/run/current-system/sw/bin/foot --title {shlex.quote(title)} /run/current-system/sw/bin/sleep 60")
-    until(lambda: json.loads(user("niri msg --json focused-window"))["app_id"] == "foot", 20, "the window")
-    start()
-    time.sleep(1)
-    f = stop()
-    machine.execute("systemctl stop title")
-    assert (files() - before) == {f}, files() - before
-    probe(f)
-    return f.rsplit("/", 1)[1][:60]
 
 
 # ---- what the shell costs, and how it looks

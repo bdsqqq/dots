@@ -86,8 +86,11 @@ in
 
   # off | starting | on | stopping. from stop-post on, the encoder is gone and
   # its file was checked, so that is off: nothing announces the unit's own end.
+  # `unknown` if systemd doesn't answer: that is never off.
   phase() {
-    case "$(sc show "$unit" -p ActiveState -p SubState 2>/dev/null)" in
+    local now
+    now="$(sc show "$unit" -p ActiveState -p SubState)" || { echo unknown; return 0; }
+    case "$now" in
       *SubState=stop-post* | *SubState=final-*) echo off ;;
       *ActiveState=active*) echo on ;;
       *ActiveState=activating*) echo starting ;;
@@ -232,7 +235,9 @@ in
     local -a args=("''${what[@]}" -y -f "$file") sink=()
     local from to links="" until=$((SECONDS + 3))
     if [ "$encoder" = vaapi ]; then
-      args+=(-c h264_vaapi -d "$gpu" -F "$(vaapi_filter "$output")")
+      # no B-frames: frames come only when the screen changes, and reordered
+      # over seconds of stillness they give the file a length of nothing.
+      args+=(-c h264_vaapi -b 0 -d "$gpu" -F "$(vaapi_filter "$output")")
     fi
     if [ "$sound" = sound ]; then
       read -ra sink < <(default_sink) || true
@@ -514,6 +519,7 @@ in
       [ -e "$changed" ] || : > "$changed"
       last="$(jq -c 'objects' "$ended" 2>/dev/null || true)"
       now="$(phase)"
+      [ "$now" != unknown ] || exit 1
       info='{}'
       since=0
       if [ "$now" != off ]; then
