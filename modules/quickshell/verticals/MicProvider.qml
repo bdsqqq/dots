@@ -1,24 +1,26 @@
 // MicProvider.qml
-// the mic vertical's provider (mic.ts): the inputs and the default one from
-// Quickshell.Services.Pipewire, its mute from wpctl. like SoundProvider.qml,
-// and for its reasons: Quickshell's audio properties cache what was asked for
-// before pipewire confirms, so they only cue a reread (`heard`), and a mute is
-// written with `wpctl set-mute <node id>` and read back under the request's id.
+// the mic vertical's provider: the inputs and the default one from
+// Quickshell.Services.Pipewire, its mute from wpctl. what a reading, a change
+// or a request means is mic.ts's (`Ear`, micStep); this keeps the ear, tells
+// it what happened and does what it answers.
 //
-// unlike the sink's volume, a reading that fails is forgotten: `heard` goes
-// null and, after the last retry, `unread` says so. a mute that can't be
-// confirmed must not show. the input's volume is no cue: apps adjust it all
-// the time (automatic gain).
+// a mute is written through quickshell's own handle on the node
+// (`audio.muted`), not `wpctl set-mute <id>`: ids are reused, and by the time
+// wpctl looks one up it may be another microphone. pipewire refuses to bind a
+// reused id (context.c global_is_stale), and a handle whose node is gone
+// reaches nothing. that property also reads as done before pipewire has the
+// write, so what shows, and what confirms a request, is wpctl's reading.
 //
 // nothing runs at rest: wpctl starts when the default input or its mute
-// changes, or for a request.
+// changes, or for a request. the input's volume is no cue: apps adjust it all
+// the time (automatic gain).
 //
 // @prop registry - Registry.qml: other verticals' state and `invoke`
 //
 //   dispatch(request, op, target)
-//     setMuted    { id, node, muted }   → write, then confirm under `request`
-//     selectInput { id, node }          → becomes the default source
-//   settled(request)                    drop that request's confirmer and readback
+//     setMuted    { id, gen, muted }    → write, then read until it agrees
+//     selectInput { id, gen }           → becomes the default source
+//   settled(request)                    forget that request
 //   failed(request, reason)             "disappeared" | "driver"
 
 import QtQuick
@@ -46,158 +48,108 @@ Scope {
     }
     PwObjectTracker { objects: provider.source ? [provider.source] : [] }
 
-    property var confirmed: ({})
-    property var heard: null
-    property bool unread: false
-
     // node object → gen, as in SoundProvider.qml: mutated without notifying.
     property var gens: ({ seen: [], next: 0 })
+    function genOf(n: var): int {
+        let e = gens.seen.find(x => x.o === n)
+        if (!e) {
+            e = { o: n, g: ++gens.next }
+            gens.seen.push(e)
+        }
+        return e.g
+    }
     readonly property var readback: {
         const sources = []
         const live = []
-        const g = gens
         const nodes = Pipewire.nodes.values
         for (let i = 0; i < nodes.length; i++) {
             const n = nodes[i]
             if (!isInput(n)) continue
-            let e = g.seen.find(x => x.o === n)
-            if (!e) e = { o: n, g: ++g.next }
-            live.push(e)
-            sources.push({ node: n.id, name: n.name || "", gen: e.g, label: n.nickname || n.description || n.name || "" })
+            const g = genOf(n)
+            live.push(n)
+            sources.push({ node: n.id, name: n.name || "", gen: g, label: n.nickname || n.description || n.name || "" })
         }
-        g.seen = live
-        return {
-            backend: Pipewire.ready,
-            sources: sources,
-            current: source ? source.id : -1,
-            heard: heard,
-            unread: unread,
-            confirmed: confirmed
-        }
+        const current = source ? genOf(source) : 0
+        gens.seen = gens.seen.filter(x => live.indexOf(x.o) >= 0 || x.o === source)
+        return { backend: Pipewire.ready, sources: sources, current: current, known: Logic.micKnown(ear, cue) }
     }
 
-    // ---- hearing: reread the default input when it, or its mute, changes.
-    readonly property int hearNode: source ? source.id : -1
-    readonly property var hearCue: source ? [source, source.ready, source.audio.muted] : null
-    onHearCueChanged: { hearTries = 0; hear() }
-    onSourceChanged: { heard = null; unread = false }
-    property bool hearAgain: false
-    property int hearTries: 0
-    function hear(): void {
-        hearRetry.stop()
-        if (hearNode < 0) return
-        if (hearer.running) { hearAgain = true; return }
-        hearer.of = source
-        hearer.command = ["wpctl", "get-volume", String(hearNode)]
-        hearer.running = true
-    }
-    function heardText(of: var, text: string): void {
-        if (of !== source || !source) return
-        const v = Logic.soundWpctlVolume(text)
-        if (v) {
-            hearTries = 0
-            unread = false
-            if (!heard || heard.node !== of.id || heard.muted !== v.muted) heard = { node: of.id, muted: v.muted }
-            return
+    readonly property var cue: source ? { key: genOf(source), ready: source.ready, muted: source.audio.muted } : null
+    // at once, so that a default that left and came back is seen to have left.
+    // not while this is being made: `readback` is what first reads `cue` then.
+    property bool made: false
+    onCueChanged: if (made) step({ type: "cue", cue: cue })
+    Component.onCompleted: { made = true; step({ type: "cue", cue: cue }) }
+
+    property var ear: Logic.micEar
+    function step(event: var): void {
+        const r = Logic.micStep(ear, event)
+        if (r.ear !== ear) ear = r.ear
+        for (const e of r.effects) {
+            switch (e.do) {
+            case "write":
+                if (e.twice) source.audio.muted = !e.muted
+                source.audio.muted = e.muted
+                break
+            case "read":
+                reader.command = ["wpctl", "get-volume", String(source.id)]
+                reader.got = ""
+                reader.late = false
+                deadline.restart()
+                reader.running = true
+                break
+            case "kill":
+                stopReading()
+                break
+            case "retry":
+                again.interval = e.ms
+                again.restart()
+                break
+            case "fail":
+                failed(e.request, e.reason)
+                break
+            }
         }
-        heard = null
-        hearTries += 1
-        if (hearTries < Logic.soundConfirmTries) hearRetry.start()
-        else unread = true
     }
-    Timer {
-        id: hearRetry
-        interval: Logic.soundConfirmEveryMs
-        onTriggered: provider.hear()
+    // not terminate: a wpctl that hangs may not heed it. a pid of 0 would be us.
+    function stopReading(): void {
+        if (reader.processId > 0) reader.signal(9)
     }
     Process {
-        id: hearer
-        property var of: null
-        stdout: StdioCollector {
-            // a newer cue is waiting: this reading is already old.
-            onStreamFinished: if (!provider.hearAgain) provider.heardText(hearer.of, text)
-        }
-        onExited: if (provider.hearAgain) { provider.hearAgain = false; Qt.callLater(provider.hear) }
-    }
-
-    // ---- confirmers: one per write, created at dispatch, gone on settlement.
-    property var runs: ({}) // request id → confirmer
-    property Component confirmer: Component {
-        QtObject {
-            id: c
-            property string request: ""
-            property var of: null
-            property int node: -1
-            property bool muted: false
-            property int tries: 0
-            // false once its request settled: output is ignored.
-            property bool live: true
-            // a nonzero exit still reads back.
-            property Process writer: Process {
-                command: ["wpctl", "set-mute", String(c.node), c.muted ? "1" : "0"]
-                onExited: if (c.live) c.again.start()
-            }
-            property Process reader: Process {
-                command: ["wpctl", "get-volume", String(c.node)]
-                stdout: StdioCollector {
-                    onStreamFinished: provider.confirmText(c, text)
-                }
-            }
-            property Timer again: Timer {
-                interval: c.tries === 0 ? 30 : Logic.soundConfirmEveryMs
-                onTriggered: if (c.live) c.reader.running = true
-            }
+        id: reader
+        property string got: ""
+        property bool late: false
+        stdout: StdioCollector { onStreamFinished: reader.got = text }
+        // not onExited: a wpctl that can't start only says this.
+        onRunningChanged: {
+            if (running) return
+            deadline.stop()
+            provider.step({ type: "read", text: got, late: late })
         }
     }
-    function put(request: string, value: var): void {
-        if (value === undefined && !(request in confirmed)) return
-        const next = Object.assign({}, confirmed)
-        if (value === undefined) delete next[request]
-        else next[request] = value
-        confirmed = next
+    Timer {
+        id: deadline
+        interval: Logic.micReadMs
+        onTriggered: { reader.late = true; provider.stopReading() }
     }
-    function confirmText(c: var, text: string): void {
-        if (!c.live) return
-        c.tries += 1
-        const final = c.tries >= Logic.soundConfirmTries
-        const v = Logic.soundWpctlVolume(text)
-        // the shown state first, so it already agrees when the request applies.
-        if (v) {
-            heardText(c.of, text)
-            put(c.request, { node: c.node, muted: v.muted, final: final })
-        } else if (final) {
-            failed(c.request, "driver")
-        }
-        if (c.live && !final) c.again.start()
+    Timer {
+        id: again
+        onTriggered: provider.step({ type: "retry" })
     }
 
     function dispatch(request: string, op: string, target: var): void {
-        // the readback the op was checked against lists this very object, so
-        // its id can't have been recycled in between.
-        const e = target ? gens.seen.find(x => x.o && x.o.id === target.node) : null
+        const e = target ? gens.seen.find(x => x.o && x.g === target.gen) : null
         const n = e ? e.o : null
-        if (!isInput(n) || Logic.sourceId(n.id, n.name || "", e.g) !== target.id) { failed(request, "disappeared"); return }
+        if (!isInput(n)) { failed(request, "disappeared"); return }
         if (op === "selectInput") { Pipewire.preferredDefaultAudioSource = n; return }
-        const c = confirmer.createObject(provider, { request: request, of: n, node: n.id, muted: target.muted })
-        const next = Object.assign({}, runs)
-        next[request] = c
-        runs = next
-        c.writer.running = true
+        step({ type: "cue", cue: cue })
+        step({ type: "write", request: request, key: target.gen, muted: target.muted })
+        // a write quickshell refused (it logs why) left its mute as it was.
+        step({ type: "cue", cue: cue })
     }
 
+    // settlement can run inside `readback`'s own evaluation: forget after it.
     function settled(request: string): void {
-        const c = runs[request]
-        if (c) {
-            c.live = false
-            c.again.stop()
-            if (c.writer.running) c.writer.running = false
-            if (c.reader.running) c.reader.running = false
-            const next = Object.assign({}, runs)
-            delete next[request]
-            runs = next
-            Qt.callLater(() => c.destroy())
-        }
-        // settlement can run inside `readback`'s own evaluation: clear after it.
-        Qt.callLater(() => provider.put(request, undefined))
+        Qt.callLater(() => provider.step({ type: "drop", request: request }))
     }
 }

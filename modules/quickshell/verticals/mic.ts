@@ -1,42 +1,162 @@
 /**
- * the microphone vertical: mute and choice of the default input.
- * MicProvider.qml reads Quickshell.Services.Pipewire into a `MicReadback` and
- * writes mute through wpctl; this file never does I/O. a source's handle
- * hashes its node id, its name and the provider's per-appearance `gen`, as
- * sound.ts does for sinks, so an old handle is stale, never another microphone.
+ * the microphone vertical: mute and choice of the default input, and the
+ * bookkeeping of what is known about it (`Ear`, below), which
+ * MicProvider.qml runs; this file never does I/O. a source's handle hashes its
+ * node id, its name and the provider's per-appearance `gen`, as sound.ts does
+ * for sinks, so an old handle is stale, never another microphone.
  *
- * on (blue) means live: apps can hear it. off means muted, and only wpctl's
- * own reading says so: until the default input has been read the vertical is
- * loading, and one that can't be read is unavailable.
+ * on (blue) means apps may hear it. off means muted, and shows only while the
+ * latest reading says so. anything less certain is "Checking…" (drawn as a
+ * change in flight), "Can't tell" or unavailable: never "Muted".
  */
 import { handlePattern, isRecord, opaqueId } from "./ids.ts";
-import type { Call, Face, Op, Section, Settle, StartError, Submitted, Vertical } from "./vertical.ts";
+import { wpctlVolume } from "./sound.ts";
+import type { Call, FailReason, Face, Op, Section, Settle, StartError, Submitted, Vertical } from "./vertical.ts";
 
 export type MicReadback = {
   /** false: not connected to pipewire. */
   backend: boolean;
   /** `gen`: a token the provider assigns each time a node appears, never reused. */
   sources: readonly { node: number; name: string; gen: number; label: string }[];
-  /** node id of the default source, or -1. */
+  /** the default source's `gen`, or 0. */
   current: number;
-  /** the latest `wpctl get-volume` of a node; it counts only while `node` is `current`. */
-  heard: { node: number; muted: boolean } | null;
-  /** the provider gave up reading `current`. */
-  unread: boolean;
-  /** request id → the node as read after that request's write; `final` once retrying stopped. */
-  confirmed: Readonly<Record<string, MicConfirmed>>;
+  /** `micKnown`: what may be shown of the default source right now. */
+  known: MicKnown;
 };
-export type MicConfirmed = { node: number; muted: boolean; final: boolean };
-export type MicSource = { id: string; label: string; node: number };
-export type Mic = { sources: readonly MicSource[]; current: MicSource; muted: boolean; confirmed: Readonly<Record<string, MicConfirmed>> };
+/** `muted` null: not known. `unread`: gave up reading. `unsure`: gave up while quickshell and wpctl disagreed. `confirmed`: requests a reading taken after their write agrees with. */
+export type MicKnown = { muted: boolean | null; unread: boolean; unsure: boolean; confirmed: readonly string[] };
+export type MicSource = { id: string; label: string; node: number; gen: number };
+export type Mic = { sources: readonly MicSource[]; current: MicSource; muted: boolean | null; unsure: boolean; confirmed: readonly string[] };
 /**
- * a view names the input its press was on, so a default that changes under
- * the finger is stale. a bare boolean (ipc, launcher) means the input that is
- * the default when it arrives.
+ * views and the launcher name the input the press was on, so a default that
+ * changes under the finger is stale. a bare boolean (ipc only) names none: it
+ * means the input that is the default when it arrives.
  */
 export type MicMute = boolean | { id: string; muted: boolean };
 export type MicOps = { setMuted: MicMute; selectInput: string };
-type MicTarget = { id: string; node: number; muted: boolean };
+type MicTarget = { id: string; gen: number; muted: boolean };
+
+/**
+ * what quickshell says of the default source: `key` is its `gen`. `muted` is
+ * quickshell's cache, which takes our own write as done before pipewire has
+ * it, so alone it proves nothing; a change of it makes older readings old.
+ */
+export type MicCue = { key: number; ready: boolean; muted: boolean } | null;
+/**
+ * what is known of the default source. everything hangs on `gen`: it moves on
+ * when the source, its readiness or its mute changes, and with each write. a
+ * reading counts only if `gen` is still what it was when the reading began.
+ */
+export type Ear = {
+  cue: MicCue;
+  gen: number;
+  heard: boolean | null;
+  unread: boolean;
+  tries: number;
+  /** the `gen` the running wpctl was started at, 0: none runs. */
+  reading: number;
+  /**
+   * wpctl says muted, quickshell still says live, and that didn't pass.
+   * quickshell can miss a mute restored as the node appears; it would then miss
+   * its end as well, so "Muted" could outlive it. a press sets both right.
+   */
+  unsure: boolean;
+  asks: readonly { request: string; muted: boolean }[];
+  confirmed: readonly string[];
+};
+export type EarEvent =
+  | { type: "cue"; cue: MicCue }
+  | { type: "write"; request: string; key: number; muted: boolean }
+  /** wpctl ended; `late`: it was killed for taking too long. */
+  | { type: "read"; text: string; late: boolean }
+  | { type: "retry" }
+  | { type: "drop"; request: string };
+export type EarEffect =
+  /** `twice`: write the opposite first; quickshell drops a write of what it believes already. */
+  | { do: "write"; key: number; muted: boolean; twice: boolean }
+  | { do: "read" }
+  | { do: "kill" }
+  | { do: "retry"; ms: number }
+  | { do: "fail"; request: string; reason: FailReason };
+
+export const micReadMs = 800;
+const micTries = 10;
+/** a reading that hangs costs more: three of them and it's given up. */
+const micLateCost = 4;
+
+export const micEar: Ear = { cue: null, gen: 1, heard: null, unread: false, tries: 0, reading: 0, unsure: false, asks: [], confirmed: [] };
+
+const sameCue = (a: MicCue, b: MicCue): boolean => (a === null || b === null ? a === b : a.key === b.key && a.ready === b.ready && a.muted === b.muted);
+const micMoveOn = (e: Ear, over: Partial<Ear>): Ear => Object.assign({}, e, { gen: e.gen + 1, heard: null, unread: false, unsure: false, tries: 0, confirmed: [] }, over);
+
+/** a reading that didn't settle things. `doubt`: it said muted, quickshell doesn't. */
+function micMissed(e: Ear, cost: number, doubt: boolean, fx: EarEffect[]): Ear {
+  const tries = e.tries + cost;
+  if (tries < micTries) {
+    fx.push({ do: "retry", ms: tries === 1 ? 40 : 250 });
+    return Object.assign({}, e, { tries });
+  }
+  for (const a of e.asks) if (e.confirmed.indexOf(a.request) < 0) fx.push({ do: "fail", request: a.request, reason: "driver" });
+  return Object.assign({}, e, { tries: 0, asks: [], unread: e.heard === null && !doubt, unsure: doubt });
+}
+
+function micListen(e: Ear, fx: EarEffect[]): Ear {
+  if (e.reading !== 0) {
+    if (e.reading !== e.gen) fx.push({ do: "kill" });
+    return e;
+  }
+  if (e.cue === null) return e;
+  if (!e.cue.ready) return micMissed(e, 1, false, fx);
+  fx.push({ do: "read" });
+  return Object.assign({}, e, { reading: e.gen });
+}
+
+/** the provider keeps `ear` and carries out `effects` in order, after storing it. */
+export function micStep(e: Ear, ev: EarEvent): { ear: Ear; effects: EarEffect[] } {
+  const effects: EarEffect[] = [];
+  const next = ((): Ear => {
+    switch (ev.type) {
+      case "cue": {
+        if (sameCue(e.cue, ev.cue)) return e;
+        const moved = (e.cue ? e.cue.key : 0) !== (ev.cue ? ev.cue.key : 0);
+        if (moved) for (const a of e.asks) effects.push({ do: "fail", request: a.request, reason: "disappeared" });
+        return micListen(micMoveOn(e, moved ? { cue: ev.cue, asks: [] } : { cue: ev.cue }), effects);
+      }
+      case "write": {
+        const fail = (reason: FailReason): Ear => (effects.push({ do: "fail", request: ev.request, reason }), e);
+        if (e.cue === null || e.cue.key !== ev.key) return fail("disappeared");
+        if (!e.cue.ready) return fail("driver");
+        // muting never starts with an unmute unless it was read to be live.
+        const twice = e.cue.muted === ev.muted && (ev.muted ? e.heard === false : e.heard !== false);
+        effects.push({ do: "write", key: ev.key, muted: ev.muted, twice });
+        const cue = { key: ev.key, ready: true, muted: ev.muted };
+        return micListen(micMoveOn(e, { cue, asks: e.asks.concat([{ request: ev.request, muted: ev.muted }]) }), effects);
+      }
+      case "read": {
+        const idle = Object.assign({}, e, { reading: 0 });
+        if (e.reading !== e.gen || e.cue === null) return micListen(idle, effects);
+        const v = wpctlVolume(ev.text);
+        if (!v) return micMissed(Object.assign(idle, { heard: null }), ev.late ? micLateCost : 1, false, effects);
+        // muted takes both: a cache that says live has news this reading hasn't.
+        if (v.muted && !e.cue.muted) return micMissed(Object.assign(idle, { heard: null }), 1, true, effects);
+        const confirmed = e.asks.filter((a) => a.muted === v.muted).map((a) => a.request);
+        const heard = Object.assign(idle, { heard: v.muted, confirmed });
+        return confirmed.length < e.asks.length ? micMissed(heard, 1, false, effects) : Object.assign(heard, { tries: 0 });
+      }
+      case "retry":
+        return e.heard === null || e.confirmed.length < e.asks.length ? micListen(e, effects) : e;
+      case "drop":
+        return Object.assign({}, e, { asks: e.asks.filter((a) => a.request !== ev.request), confirmed: e.confirmed.filter((r) => r !== ev.request) });
+    }
+  })();
+  return { ear: next, effects };
+}
+
+/** `cue` is quickshell's present one: an ear that hasn't been told of it yet knows nothing. */
+export function micKnown(e: Ear, cue: MicCue): MicKnown {
+  if (!sameCue(e.cue, cue)) return { muted: null, unread: false, unsure: false, confirmed: [] };
+  return { muted: e.heard, unread: e.unread, unsure: e.unsure, confirmed: e.confirmed };
+}
 
 export const sourceId = (node: number, name: string, gen: number): string => opaqueId("m", [String(node), name, String(gen)]);
 const sourcePattern = handlePattern("m");
@@ -49,41 +169,32 @@ export function adoptMic(raw: unknown): { state: Mic } | { unavailable: string }
     if (!isRecord(k)) continue;
     const node = k["node"], name = k["name"], gen = k["gen"], label = k["label"];
     if (typeof node !== "number" || !Number.isInteger(node) || typeof name !== "string" || typeof gen !== "number" || !Number.isInteger(gen)) continue;
-    sources.push({ id: sourceId(node, name, gen), label: typeof label === "string" && label ? label : name || "Unknown", node });
+    sources.push({ id: sourceId(node, name, gen), label: typeof label === "string" && label ? label : name || "Unknown", node, gen });
   }
-  const current = sources.find((x) => x.node === raw["current"]);
+  const current = sources.find((x) => x.gen === raw["current"]);
   if (!current) return { unavailable: "No microphone" };
-  const h = raw["heard"];
-  if (!isRecord(h) || h["node"] !== current.node || typeof h["muted"] !== "boolean") return raw["unread"] === true ? { unavailable: "Can't read the microphone" } : undefined;
-  const confirmed: Record<string, MicConfirmed> = {};
-  const c = raw["confirmed"];
-  if (isRecord(c))
-    for (const k of Object.keys(c)) {
-      const x = c[k];
-      if (isRecord(x) && typeof x["node"] === "number" && typeof x["muted"] === "boolean") confirmed[k] = { node: x["node"], muted: x["muted"], final: x["final"] === true };
-    }
-  return { state: { sources, current, muted: h["muted"], confirmed } };
+  const k = raw["known"];
+  if (!isRecord(k)) return undefined;
+  if (k["unread"] === true) return { unavailable: "Can't read the microphone" };
+  const confirmed = Array.isArray(k["confirmed"]) ? k["confirmed"].filter((x): x is string => typeof x === "string") : [];
+  return { state: { sources, current, muted: typeof k["muted"] === "boolean" ? k["muted"] : null, unsure: k["unsure"] === true, confirmed } };
 }
 
-const micMuted = (input: MicMute): boolean => (typeof input === "boolean" ? input : input.muted);
-
 // no noop: "already muted" would be a claim from before the press. the write
-// changes nothing then, and its own readback still confirms it.
+// changes nothing then, and a reading taken after it still confirms it.
 const micSetMuted: Op<MicMute, Mic> = {
   parse: (raw) => {
     if (typeof raw === "boolean") return raw;
     return isRecord(raw) && typeof raw["id"] === "string" && sourcePattern.test(raw["id"]) && typeof raw["muted"] === "boolean" ? { id: raw["id"], muted: raw["muted"] } : undefined;
   },
   check: (input, s): StartError | undefined => (typeof input === "boolean" || input.id === s.current.id ? undefined : "stale"),
-  target: (input, s): MicTarget => ({ id: s.current.id, node: s.current.node, muted: micMuted(input) }),
+  target: (input, s): MicTarget => ({ id: s.current.id, gen: s.current.gen, muted: typeof input === "boolean" ? input : input.muted }),
   settle: (_input, s, r: Submitted): Settle => {
     const t = r.target as MicTarget;
     // the default moved on: what's shown is no longer what was asked about.
     if (s.current.id !== t.id) return { failed: "disappeared" };
-    const c = s.confirmed[r.id];
-    if (!c || c.node !== t.node) return "pending";
-    if (c.muted === t.muted) return "applied";
-    return c.final ? { failed: "driver" } : "pending";
+    // a write that doesn't take is the provider's to report (micMissed).
+    return s.confirmed.indexOf(r.id) >= 0 ? "applied" : "pending";
   },
   timeoutMs: 4000,
 };
@@ -91,18 +202,19 @@ const micSetMuted: Op<MicMute, Mic> = {
 const micSelectInput: Op<string, Mic> = {
   parse: (raw) => (typeof raw === "string" && sourcePattern.test(raw) ? raw : undefined),
   check: (id, s): StartError | undefined => (s.sources.some((x) => x.id === id) ? undefined : "stale"),
-  target: (id, s) => ({ id, node: s.sources.find((x) => x.id === id)?.node }),
+  target: (id, s) => ({ id, gen: s.sources.find((x) => x.id === id)?.gen }),
   noop: (id, s) => s.current.id === id,
   settle: (id, s): Settle => (s.current.id === id ? "applied" : s.sources.some((x) => x.id === id) ? "pending" : { failed: "disappeared" }),
   timeoutMs: 5000,
 };
 
 const micCall = <K extends keyof MicOps>(op: K, input: MicOps[K]): Call<MicOps> => ({ op, input }) as Call<MicOps>;
-const micWord = (s: Mic): string => (s.muted ? "Muted" : "On");
+const micWord = (s: Mic): string => (s.muted === null ? (s.unsure ? "Can't tell" : "Checking…") : s.muted ? "Muted" : "On");
 
 export const mic = {
   id: "mic",
-  title: "Microphone",
+  // the default one: muting it says nothing about the others.
+  title: "Default microphone",
   symbol: "microphone.fill",
   keywords: ["microphone", "mic", "input", "mute", "audio", "recording"],
   supports: ["disc", "pill", "member", "card"],
@@ -110,14 +222,23 @@ export const mic = {
   adopt: adoptMic,
   publish: (s: Mic) => ({ muted: s.muted, current: s.current.id, inputs: s.sources.map(({ id, label }) => ({ id, label })) }),
   face: (s: Mic): Face => ({ symbol: s.muted ? "microphone.slash.fill" : "microphone.fill", summary: micWord(s) }),
-  // the toggle is "microphone on": checked while live, like sound's.
-  toggle: (s: Mic) => ({ on: !s.muted, change: (next: boolean) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
+  // the toggle is "microphone on": checked unless known to be muted.
+  toggle: (s: Mic) => ({ on: s.muted !== true, pending: s.muted === null && !s.unsure, change: (next: boolean) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
   explain(op: string, reason: string): string | undefined {
     if (reason === "stale" || reason === "disappeared") return op === "selectInput" ? "That microphone is gone" : "The microphone changed, try again";
     if (reason === "timeout" || reason === "driver") return op === "selectInput" ? "Didn't switch, try again" : "Didn't change, try again";
     return undefined;
   },
-  choices: (s: Mic) => s.sources.map((k) => ({ id: k.id, title: k.label, current: k.id === s.current.id })),
+  // "mute" names the microphone in the row and in the call, so a row picked
+  // after the default changed is stale. its ids are the op's input as JSON.
+  choices: (s: Mic, list: string) =>
+    list === "mute"
+      ? [true, false].map((muted) => ({
+          id: JSON.stringify({ id: s.current.id, muted }),
+          title: (muted ? "mute " : "unmute ") + s.current.label,
+          icon: muted ? ("microphone.slash.fill" as const) : ("microphone.fill" as const),
+        }))
+      : s.sources.map((k) => ({ id: k.id, title: k.label, current: k.id === s.current.id })),
   commands: [
     {
       id: "mic-mute",
@@ -126,12 +247,7 @@ export const mic = {
       icon: "microphone.slash.fill",
       tags: ["sound", "system"],
       keywords: ["mic", "unmute", "input", "silence"],
-      source: {
-        options: [
-          { id: "true", title: "mute", icon: "microphone.slash.fill" },
-          { id: "false", title: "unmute", icon: "microphone.fill" },
-        ],
-      },
+      source: { provider: "vertical:mic:mute" },
       steps: [["qs", "ipc", "call", "controls", "invoke", "mic", "setMuted", "{id}"]],
     },
     {
@@ -148,7 +264,8 @@ export const mic = {
   ],
   sections: (s: Mic): readonly Section<MicOps>[] => [
     {
-      title: "Input",
+      // above the inputs it speaks of: the card's switch is only the default's.
+      title: "Other inputs may still be on.",
       rows: s.sources.map((k) => {
         const checked = k.id === s.current.id;
         return Object.assign({ key: k.id, kind: "choice" as const, label: k.label, checked, action: micCall("selectInput", k.id) }, checked ? { detail: micWord(s) } : {});

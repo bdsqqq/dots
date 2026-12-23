@@ -371,18 +371,7 @@ const verticalCommands = [
       "silence"
     ],
     "source": {
-      "options": [
-        {
-          "id": "true",
-          "title": "mute",
-          "icon": "microphone.slash.fill"
-        },
-        {
-          "id": "false",
-          "title": "unmute",
-          "icon": "microphone.fill"
-        }
-      ]
+      "provider": "vertical:mic:mute"
     },
     "steps": [
       [
