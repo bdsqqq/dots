@@ -14,6 +14,16 @@ lib.optionalAttrs (system == "x86_64-linux") {
     script = "STRICT = True\n" + builtins.readFile ../night-vm/test.py;
     extraPackages = [ pkgs.libdrm.bin pkgs.wl-gammarelay-rs pkgs.dbus ];
   };
+  # auto-rotate and auto-brightness on the same machine: the real
+  # monitor-sensor and brightnessctl, a sensor daemon and a backlight we drive.
+  quickshell-sensors-vm = import ./test.nix {
+    inherit pkgs lib self;
+    name = "quickshell-sensors-vm";
+    rules = ../night-vm/displays.json;
+    script = "STRICT = False\n" + builtins.readFile ../sensors-vm/test.py;
+    extraPackages = [ pkgs.brightnessctl ];
+    extraConfig = ../sensors-vm/sensors.nix;
+  };
   # keep awake on the same machine: real logind, real niri.
   quickshell-awake-vm = import ./test.nix {
     inherit pkgs lib self;
