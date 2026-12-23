@@ -92,7 +92,11 @@ def in_time(what: str, play, lift: tuple[str, str], tries: int = 5):
         machine.log(f"=== {what}: reports came {[round(s * 1000) for s in late]}ms after the lift")
         if all(s < 0.29 for s in late):
             return got
+        # whichever the late report opened: the next try starts with none.
         close()
+        ipc("launcher", "close")
+        ipc("control-center", "close")
+        time.sleep(1.5)
     raise AssertionError(f"{what}: no report came in time")
 
 
@@ -444,7 +448,8 @@ for name, over in (
     assert launcher() and not is_open() and not controls(), f"over {name}: {layers()}"
     expect(f"the keyboard, held over {name}", keyboard(), "none")
     time.sleep(4)
-    expect(f"pulled over {name}", [(e["by"], e["to"]) for e in lines()[seen:]], DROP_OPEN)
+    # no report: lisgd drops a gesture longer than its 1500 ms (niri/home.nix).
+    expect(f"pulled over {name}", [(e["by"], e["to"]) for e in lines()[seen:]], [("strip", "open")])
     assert launcher() and keyboard() == "exclusive", name
     close_launcher()
     time.sleep(3)
