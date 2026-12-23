@@ -424,12 +424,52 @@ assert controls()
 # no strip there, so the panel has the last 8px too: below its tiles is outside.
 expect("the right edge over the game", tap(EDGE, 0.97), [])
 assert not controls(), "the game got it"
+# the bar on its way in, a tap where it will be: the bar's or outside, never the game's.
+for ms in (1, 40, 90):
+    ipc("control-center", "open")
+    time.sleep(1.5)
+    assert controls() and not bar()
+    machine.succeed(f"as-user qs ipc call bar show; echo '0:0.3,0.036@{ms} 0:0.3,0.036@10 0:up@10' > /run/touch; sleep 2")
+    assert bar() and not controls(), f"the game got it, {ms}ms after bar show"
+    ipc("bar", "hide")
+    time.sleep(1.5)
 for i in (1, 2, 3):
     user(f"busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications CloseNotification u {i}")
 time.sleep(1)
 assert not notices()
 user("niri msg action fullscreen-window")
 time.sleep(1.5)
+
+# the display prompt: nothing maps over it, and what it shows is what a tap
+# gets. at scale 2 its Keep is where the panel's wi-fi tile would be.
+def prompted() -> bool:
+    return "quickshell-overlay-host" in layers()
+
+
+def scale(to: float) -> None:
+    got = ipc("controls", "invoke", "displays", "setScale", f"'{json.dumps({'output': 'Virtual-1', 'scale': to})}'")
+    assert "accepted" in got, got
+    time.sleep(2.5)
+    assert prompted(), "no prompt"
+
+
+scale(2)
+ipc("control-center", "open")
+ipc("bar", "show")
+time.sleep(1.5)
+assert prompted() and not controls() and not bar(), f"over the prompt: {layers()}"
+expect("a tap on Keep", tap(0.64, 0.205), [])
+assert not prompted(), "Keep didn't get it"
+assert controls() and bar(), "they come once it is answered"
+# and what is open already stays, under it.
+scale(1.5)
+assert controls() and bar()
+expect("a tap on Keep over the controls", tap(0.605, 0.154), [])
+assert not prompted() and controls()
+close_controls()
+ipc("bar", "hide")
+time.sleep(1.5)
+expect("idle", ipc("fluid", "active"), "0")
 
 # over a fullscreen window: on release only, as before.
 user("niri msg action fullscreen-window")
