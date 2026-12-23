@@ -13,7 +13,10 @@
 // @signal reset() - none is down: the surface just came or went
 // @signal landed(x, y) - a finger came down, at this scene point
 // @signal moved(x, y) - one that is down moved there
-// @signal lifted() - one went up, or its touch was cancelled
+// @signal lifted(released) - one went up; false: its touch was cancelled
+// @signal tapped(x, y) - one came down and went up in place, and no other did
+//   meanwhile; after its lifted()
+// @fn untap() - the finger that is down no longer makes a tap
 
 import QtQuick
 
@@ -24,16 +27,68 @@ Item {
     signal reset()
     signal landed(real x, real y)
     signal moved(real x, real y)
-    signal lifted()
+    signal lifted(bool released)
+    signal tapped(real x, real y)
+
+    property int fingers: 0
+    // where the only finger landed; null once it moved or another joined it.
+    property var spot: null
+    function untap(): void { spot = null }
+    function land(x: real, y: real): void {
+        fingers++
+        spot = fingers === 1 ? { x: x, y: y } : null
+        landed(x, y)
+    }
+    function move(x: real, y: real): void {
+        if (spot && Math.max(Math.abs(x - spot.x), Math.abs(y - spot.y)) >= Application.styleHints.startDragDistance) spot = null
+        moved(x, y)
+    }
+    function lift(released: bool): void {
+        fingers = Math.max(0, fingers - 1)
+        const at = released && fingers === 0 ? spot : null
+        spot = null
+        lifted(released)
+        if (at) tapped(at.x, at.y)
+    }
+
+    // the root's: a handler may be gone, with its window, by the time it runs.
+    function sweep(): void {
+        for (let i = 0; i < handlers.count; i++) {
+            const finger = handlers.objectAt(i)
+            if (finger && !finger.active) finger.up(false)
+        }
+    }
 
     Instantiator {
+        id: handlers
         model: 10
         active: root.showing
-        onActiveChanged: root.reset()
+        onActiveChanged: {
+            root.fingers = 0
+            root.spot = null
+            root.reset()
+        }
         delegate: PointHandler {
+            property bool down: false
             parent: root
-            onActiveChanged: if (active) root.landed(point.scenePosition.x, point.scenePosition.y); else root.lifted()
-            onPointChanged: if (active) root.moved(point.scenePosition.x, point.scenePosition.y)
+            onActiveChanged: {
+                if (active) {
+                    down = true
+                    root.land(point.scenePosition.x, point.scenePosition.y)
+                }
+                // a release reports its ungrab next, in this same event.
+                else Qt.callLater(root.sweep)
+            }
+            onPointChanged: if (active && down) root.move(point.scenePosition.x, point.scenePosition.y)
+            onGrabChanged: (transition, point) => {
+                if (transition === PointerDevice.UngrabPassive || transition === PointerDevice.UngrabExclusive) up(point.state === EventPoint.Released)
+                else if (transition === PointerDevice.CancelGrabPassive || transition === PointerDevice.CancelGrabExclusive) up(false)
+            }
+            function up(released: bool): void {
+                if (!down) return
+                down = false
+                root.lift(released)
+            }
         }
     }
 }

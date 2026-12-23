@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, settleAction, settleWatchdog, stackMaxHeight,
+  cutRects, expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, settleAction, settleWatchdog, stackMaxHeight,
   type Occupancy, type Owner, type Surfaces,
 } from "./surfaces.ts";
 
@@ -245,7 +245,7 @@ test("final S2: a settle grants once no closing center is mapped, waits on one, 
 });
 
 test("a closing center asked for again turns around while still mapped", () => {
-  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, centerMapped: true };
+  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, sliding: "center" };
   const closing = close(open(initialSurfaces, "center"), "center", exiting);
   assert.equal(closing.granted, "none");
   assert.ok(closing.settling);
@@ -256,8 +256,23 @@ test("a closing center asked for again turns around while still mapped", () => {
   assert.equal(open(closing, "center").granted, "none");
 });
 
+test("closing controls asked for again turn around too, once their notices are off the screen", () => {
+  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, sliding: "controls" };
+  const closing = close(open(initialSurfaces, "controls"), "controls", { ...exiting, noticesMapped: true });
+  assert.equal(closing.granted, "none");
+  assert.deepEqual(open(closing, "controls", exiting), at("controls", "left"));
+  assert.equal(open(closing, "controls", { ...exiting, noticesMapped: true }).granted, "none", "a stack still there would be in the way");
+  for (const other of ["launcher", "center"] as const) {
+    const waiting = open(closing, other, exiting);
+    assert.equal(waiting.granted, "none", `${other} waits for the exit`);
+    assert.equal(settle(waiting).granted, other);
+  }
+  // the exit on screen is the center's: its capture is no use to the controls.
+  assert.equal(open(closing, "controls", { ...exiting, sliding: "center" }).granted, "none");
+});
+
 test("a closing center still holds every other owner off the screen", () => {
-  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, centerMapped: true };
+  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, sliding: "center" };
   for (const other of ["launcher", "controls"] as const) {
     const waiting = open(open(initialSurfaces, "center"), other, exiting);
     assert.equal(waiting.granted, "none", `${other} waits for the exit`);
@@ -269,4 +284,27 @@ test("a closing center still holds every other owner off the screen", () => {
     // the other is up: the center waits for it to leave.
     assert.equal(open(settle(waiting), "center").granted, "none");
   }
+});
+
+test("cutRects: what a hole covers goes, the rest stays, once", () => {
+  const r = { x: 10, y: 10, width: 40, height: 30 };
+  const has = (list: readonly { x: number; y: number; width: number; height: number }[], x: number, y: number) =>
+    list.filter((a) => x >= a.x && y >= a.y && x < a.x + a.width && y < a.y + a.height).length;
+  const holes = [
+    { x: 20, y: 15, width: 10, height: 10 },
+    { x: 0, y: 0, width: 15, height: 15 },
+    { x: 45, y: 35, width: 20, height: 20 },
+    { x: 100, y: 0, width: 5, height: 5 },
+    { x: 25, y: 20, width: 100, height: 3 },
+  ];
+  for (let n = 0; n <= holes.length; n++) {
+    const cut = cutRects([r], holes.slice(0, n));
+    assert.ok(cut.every((a) => a.width > 0 && a.height > 0));
+    for (let x = 0; x < 60; x++) for (let y = 0; y < 50; y++) {
+      const want = has([r], x, y) === 1 && has(holes.slice(0, n), x, y) === 0 ? 1 : 0;
+      assert.equal(has(cut, x, y), want, `${n} holes at ${x},${y}`);
+    }
+  }
+  assert.deepEqual(cutRects([r], [r]), []);
+  assert.deepEqual(cutRects([r], []), [r]);
 });

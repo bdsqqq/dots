@@ -45,7 +45,7 @@ TestCase {
         wanted = false
         settling = false
         center = centerType.createObject(null, { screen: screen, history: log })
-        strip = stripType.createObject(null, { screen: screen, center: center })
+        strip = stripType.createObject(null, { screen: screen, surface: center.slide, owner: "center" })
         endedAt = -Infinity
         strip.requested.connect(set)
         strip.ended.connect(lifted)
@@ -64,7 +64,7 @@ TestCase {
         for (let i = 0; i < all.length; i++) if (property in all[i]) return all[i]
         return null
     }
-    function backdrop() { return child("landed") }
+    function backdrop() { return child("mipmap") }
     function hasInput() {
         return center.wlr_keyboardFocus !== WlrKeyboardFocus.None || (center.mask.item !== null && center.mask.item.width > 0)
     }
@@ -310,7 +310,8 @@ TestCase {
         const t = touchEvent(strip.contentItem)
         down(t, 0, 300)
         drag(t, 0, 300, -4, -340, 10)
-        drag(t, 0, 300, -340, -300, 4)
+        // longer than the 80ms its speed is measured over.
+        drag(t, 0, 300, -340, -300, 8)
         backdrop().landed = true
         t.move(0, strip.contentItem, 8 - 299, 300).commit()
         up(t, 0, -299, 300)

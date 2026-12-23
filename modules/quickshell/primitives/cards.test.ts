@@ -168,6 +168,12 @@ test("S8: the mask is the cards and the title, gaps pass through, clipped to the
   assert.equal(hitRects([], 0, 0, 320, 300, 10, null).length, 0);
 });
 
+test("a card on its way in takes input where it is", () => {
+  const [card, x] = hitRects([{ top: 0, bottom: 80, x: 320 }], 10, 48, 320, 300, 26, null);
+  assert.equal(card!.x, 330);
+  assert.equal(x!.x, 317, "its × too");
+});
+
 test("round 2 S6: the region pool covers every painted card, however many", async () => {
   const { regionPool } = await import("./stack.ts");
   // thirteen short cards in a tall viewport, each with its × square, plus the title.

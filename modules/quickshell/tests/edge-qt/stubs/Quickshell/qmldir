@@ -5,3 +5,8 @@ Edges 1.0 Edges.qml
 Region 1.0 Region.qml
 ExclusionMode 1.0 ExclusionMode.qml
 Intersection 1.0 Intersection.qml
+ShellRoot 1.0 ShellRoot.qml
+PersistentProperties 1.0 PersistentProperties.qml
+RetainableLock 1.0 RetainableLock.qml
+Variants 1.0 Variants.qml
+singleton DesktopEntries 1.0 DesktopEntries.qml

@@ -122,24 +122,25 @@ let
 
     # 3-finger swipes anywhere on screen (natural scrolling style)
     # 1-finger edge swipes mirror phone navigation muscle memory
-    # 1-finger top-right edge swipe down for control center
-    # 1-finger top edge swipe down for bar toggle
-    # 1-finger right edge swipe toward the centre for the notification center:
-    # only opens it. the shell's edge strip follows that finger itself; this is
-    # for where no strip is (quickshell EdgeStrips.qml). a shell without the
-    # `edge` target ignores it, and `qs` still exits 0: activate both together
+    # 1-finger swipes into the screen, reported on release: from the top right
+    # corner for the control center and from the right edge for the
+    # notification center, which they only open, and from the rest of the top to
+    # toggle the bar. the shell's edge strips (quickshell EdgeStrips.qml) follow
+    # those fingers themselves and it ignores the report then; this is for where
+    # no strip is. a shell without the `edge` target ignores them, and `qs`
+    # still exits 0: activate both together
     exec ${pkgs.lisgd}/bin/lisgd -d "$TOUCH_DEV" "''${GEOM[@]}" \
       -t 50 \
       -m 1500 \
       -g '1,UD,TR,*,R,${
         inputs.quickshell.packages.${hostSystem}.default
-      }/bin/qs ipc call control-center toggleControlCenter' \
+      }/bin/qs ipc call edge fallback topRight' \
       -g '1,RL,R,*,R,${
         inputs.quickshell.packages.${hostSystem}.default
       }/bin/qs ipc call edge fallback right' \
       -g '1,UD,T,*,R,${
         inputs.quickshell.packages.${hostSystem}.default
-      }/bin/qs ipc call bar toggle' \
+      }/bin/qs ipc call edge fallback top' \
       -g '1,DU,L,*,R,niri msg action focus-window-or-workspace-down' \
       -g '1,UD,L,*,R,niri msg action focus-window-or-workspace-up' \
       -g '1,DU,R,*,R,niri msg action focus-window-or-workspace-down' \
