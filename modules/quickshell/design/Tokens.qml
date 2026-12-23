@@ -242,6 +242,7 @@ Item {
     property var fluidSurface: Logic.spring(0.35, 0)
     property var fluidRelease: Logic.spring(0.40, 0.15)
     property var fluidPress: Logic.spring(0.25, 0.30)
+    property var fluidTrack: Logic.spring(0.10, 0)
     // px a pressed control grows on its short side: it swells under the
     // finger. negative (-4) shrinks it instead; this is the only switch.
     property real pressSwell: 4

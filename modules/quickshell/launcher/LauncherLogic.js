@@ -398,6 +398,91 @@ const verticalCommands = [
         "{id}"
       ]
     ]
+  },
+  {
+    "id": "night-on",
+    "kind": "run",
+    "title": "turn on night shift",
+    "icon": "sun.horizon.fill",
+    "tags": [
+      "display"
+    ],
+    "keywords": [
+      "night light",
+      "warm",
+      "blue light"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "night",
+        "setEnabled",
+        "true"
+      ]
+    ]
+  },
+  {
+    "id": "night-off",
+    "kind": "run",
+    "title": "turn off night shift",
+    "icon": "sun.horizon",
+    "tags": [
+      "display"
+    ],
+    "keywords": [
+      "night light",
+      "warm",
+      "blue light"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "night",
+        "setEnabled",
+        "false"
+      ]
+    ]
+  },
+  {
+    "id": "night-warmth",
+    "kind": "percent",
+    "title": "night shift warmth",
+    "icon": "sun.horizon.fill",
+    "tags": [
+      "display"
+    ],
+    "keywords": [
+      "color temperature",
+      "tint"
+    ],
+    "min": 10,
+    "max": 100,
+    "presets": [
+      25,
+      50,
+      75,
+      100
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "night",
+        "setWarmth",
+        "{percent}"
+      ]
+    ]
   }
 ];
 

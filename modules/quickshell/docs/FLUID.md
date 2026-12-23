@@ -58,7 +58,7 @@ named tunings, in [Tokens.qml](../design/Tokens.qml) so they're tuned live: `sur
 ### `primitives/Fluid.qml` (the only FrameAnimation owner for motion)
 
 - `position` (unclamped), `velocity`, `progress` (clamped 0..1), `target`, `tuning`, `held`, `settled`.
-- `to(target)` springs from the current position **and velocity**. `grab()` holds it where it is; `drag(position, raw)` sets it 1:1 and feeds the velocity estimate, from `raw` when the display leaves out the recogniser's threshold; `release(velocity?)` picks the target (caller-supplied or `snapTarget`) and springs. `snap(value)` as [today](../primitives/GlassMotion.qml:37).
+- `to(target)` springs from the current position **and velocity**. `grab()` holds it where it is; `drag(position, raw)` (each names its gesture, and only the one that grabbed last still counts) sets it 1:1 and feeds the velocity estimate, from `raw` when the display leaves out the recogniser's threshold; `release(velocity?)` picks the target (caller-supplied or `snapTarget`) and springs. `snap(value)` as [today](../primitives/GlassMotion.qml:37).
 - signals `rested(at)`. `GlassMotion` becomes `Fluid` with `shown` → `to(1|0)`, so its three callers don't change.
 - **not Qt's SpringAnimation**: it is I THINK(?) [unable to take an initial velocity](https://doc.qt.io/qt-6/qml-qtquick-springanimation.html) (its `velocity` is a speed limit), can't be held by a finger, and can't be tested in node. a `Behavior { SpringAnimation }` is fine only for cosmetic values no finger touches.
 
@@ -80,11 +80,21 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 | top | full width × 8 | left 25% → bar; centre 50% → launcher droplet; right 25% → control center. pull down |
 | right | 8 × (height − 2 × corner radius) | notification center, pull left. a vertical move past slop is ignored (lisgd's workspace swipe still sees it) |
 
-- a wayland touch that starts on a surface stays with it, so an 8px strip tracks the finger across the whole screen. I THINK(?) niri and Qt's `PointHandler` both honour that outside the window; slice 2 proves it first.
+- a wayland touch that starts on a surface stays with it, so an 8px strip tracks the finger across the whole screen, also over the window the pull maps. niri and Qt's `PointHandler` both honour that, in every rotation: [edge-vm](../tests/edge-vm/test.nix) drives a real (uinput) touchscreen through niri.
+- **the first frames of a pull draw nothing.** the center maps when the axis locks and stays hidden until its first capture (at most 250ms, then the black face), as on any opening; then the column catches up with the finger on `track` instead of jumping, 1:1 on top of that. so nothing flashes black, at the cost of a late start.
+- the strip maps only where the center opens (`popupOn`): on any other output lisgd's fallback is the way in.
 - **taps on a strip are swallowed; niri can't forward them.** so the strip is exactly niri's 8px outer gap: nothing tappable is under it while windows tile. while the bar shows, the bar hosts the top handlers itself (a `DragHandler` tells a pull from a tap) and the top strip unmaps.
-- **fullscreen on that output ([NiriState](../NiriState.qml:27)) unmaps its strips.** games keep every edge pixel and direct scanout; the shell behaves as it does today there.
+- **fullscreen on that output ([NiriState](../NiriState.qml) `clearOn`) unmaps its strips**, also under a focused floating dialog, and whenever niri's answer leaves it open: its IPC reads the same for a window maximized to the edges, so there is no strip over one either. the bar's and center's veil goes by the active window alone (`fullscreenOn`), so a dialog over a maximized window changes nothing. games keep every edge pixel and direct scanout; the shell behaves as it does today there.
 - axis lock at 12px; the wrong axis cancels and the surface (if it mapped) springs to 0.
-- **lisgd keeps three fallback gestures**, retargeted to `qs ipc call edge fallback <top|topRight|right>`. the shell ignores a fallback when a strip gesture on that edge ended in the last 300ms, else it runs `to(1|0)` as a toggle. that covers games, a fast swipe whose first sample lands past 8px, and a shell that isn't running the strips. lisgd's left, bottom, right-vertical and three-finger gestures are untouched.
+- **the right edge only opens.** a pull, or lisgd's report of one, on an open center changes nothing. it closes by a drag toward the bezel, a tap outside, Escape, or `notifications toggleCenter`, the manual toggle, which is never deduped.
+- **lisgd keeps three fallback gestures**, retargeted to `qs ipc call edge fallback <top|topRight|right>`, for games, a fast swipe whose first sample lands past 8px, and a shell that isn't running the strips. `right` opens.
+- **one finger, one gesture.** the shell ignores a fallback while a finger that pulled is down, and for 300ms after it lifts, whether it opened or not ([edge.ts](../primitives/edge.ts) `edgeFallback`): lisgd's report may come after the user already closed the center or opened the launcher. one for a center already wanted asks for nothing. an open center covers its strip, so it tells of the inward swipes from lisgd's edge itself (`following`, `ended`). worst cases: a shell stalled for more than 300ms reads the report late and opens a center that was closed, which a tap closes; or a second swipe that misses the strip and ends within those 300ms does nothing, and has to be repeated. a strip or center unmapped under the finger starts the 300ms early, so lisgd's report of that swipe may open the center: the fallback doing its job, as the strip gave the pull up.
+- **a lisgd from before this** calls `notifications toggleCenter` on release, so with a new shell the strip looks inverted: a pull that opened is closed again, one put back opens. over fullscreen it toggles as before. that lasts until lisgd restarts (activation), and a new lisgd with an old shell loses the right swipe (`qs ipc call` exits 0 on a missing target, so there is nothing to fall back on). the new shell and the new lisgd ship together.
+- **a second finger on the strip cancels the pull**, and no pull starts until all have lifted. the strip sees only the fingers that landed on it: a three-finger swipe with one finger on the outer 8px and the others over a window still pulls the center, beside lisgd's column move.
+- **the strip maps only once [NiriState](../NiriState.qml) is `ready`**: connected, with niri's workspaces and windows both replayed. a shell reloaded over a game never maps it, and a lost connection unmaps it. until then lisgd's fallback is the way in.
+- input and focus reach the center only once it is drawn and no finger holds it. a pull let go before the first capture keeps its velocity for the reveal. the velocity is always the finger's own, never the column's catching up.
+- a drag that takes the center on its way in, below the threshold already, closes it only by moving toward the bezel from there.
+- a move lisgd calls vertical never opens, however it started. lisgd's left, bottom, right-vertical and three-finger gestures are untouched.
 - `edge` logs one context event per gesture (zone, caught | fallback, snapped to). widen the strip only if the catch rate says so; every px past 8 is over windows.
 
 ## per surface
@@ -133,11 +143,11 @@ keyboard and IPC opens skip to the end of step 3 from a bead at top centre: same
 
 ## risks
 
-- **touch grab unproven.** if niri or Qt stops delivering once the finger leaves an 8px surface, the strips need the full-output window instead, which costs direct scanout and needs a mask. slice 2 starts with that probe.
-- **can't inject touch in a nested niri.** recordings drive the handlers with a virtual pointer drag; real touch needs the owner's finger on the device after merge.
-- **catch rate at 8px.** a fast swipe's first sample can land past the strip; it then falls back to today's release toggle. measured by the `edge` events before widening.
+- **touch grab: proven** in a VM with a real touchscreen device (slice 2), not yet by a finger on the panel.
+- **can't inject touch in a nested niri.** recordings drive the handlers with a virtual pointer drag; touches run in [edge-vm](../tests/edge-vm/test.nix), and offscreen in [edge-qt](../tests/edge-qt/run.ts). how it feels needs the owner's finger on the device after merge.
+- **catch rate at 8px.** a fast swipe's first sample can land past the strip; it then opens on release instead, without following. measured by the `edge` events before widening.
 - **first-frame latency.** [~25–45ms](./RESEARCH.md:111) to the first capture; the droplet hides it (black), the two side panels can't. they slide in on the black fallback face for those frames or start a frame late; pick by eye.
-- **double fire.** a strip gesture and lisgd's fallback both end on the same release; the 300ms dedupe must hold under load.
+- **double fire.** a strip gesture and lisgd's fallback both end on the same release; only a pull that was put back can be undone by it, and only past 300ms ("edge input").
 - **projection constants** are iOS scroll physics in points; I THINK(?) they'll want retuning for an 8.8in panel at 1.5×.
 
 ## slices

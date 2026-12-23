@@ -1,0 +1,27 @@
+// niri config for the edge strip VM test (./test.nix): lgo-z2e's gaps
+// (modules/niri/home.nix), one output.
+output "Virtual-1" {
+    mode "1920x1200"
+    scale 1.5
+}
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+animations {
+    off
+}
+
+layout {
+    gaps 8
+}
+
+window-rule {
+    match title="^dialog$"
+    open-floating true
+    default-column-width { fixed 400; }
+    default-window-height { fixed 300; }
+}
+
+include "glass.kdl"
