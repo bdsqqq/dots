@@ -36,7 +36,7 @@ each row is one vertical: one definition, one provider, the same checked op from
 | `awake` · Keep Awake | one helper, [`quickshell-awake`](../verticals/awake-hold.c), holding logind's `idle` lock and niri's `org.freedesktop.ScreenSaver` cookie (feeds the same idle state as a wayland inhibitor, needs no surface). never `sleep`: a suspend someone asks for (launcher, power key) still works | the helper's `held <deadline>` line, only while both are held | `setEnabled(bool)`, `setFor(minutes)`, 0 for no limit | the helper confirms this request's deadline | the wrapper carrying the helper | either lock refused or lost: the helper exits, which drops the other: off, `driver` |
 | `record` · Record | `cleanshot-niri record-output <name>` / `record-stop`, new subcommands beside [`record`](../../niri/home.nix:187) | `FileView` on `~/.local/state/cleanshot-niri/recording.pid`; one `kill -0` per change | `setRecording(bool)` | pid file appears with a live pid; on stop it is gone and the mp4 is nonempty | none | encoder dies: file cleared, `driver`. a recording started from Super+Shift+5 reads as on |
 | `tailscale` · Tailscale | the pref edits behind `tailscale up`, `down` and `set --exit-node`, as `PATCH …/localapi/v0/prefs` on the socket: the CLI's `up` [starts a login when there is none](../verticals/tailscale.ts:10) | one held `curl -N --unix-socket /var/run/tailscale/tailscaled.sock …/localapi/v0/watch-ipn-bus` while a consumer [holds](../verticals/Registry.qml:227) or a request waits; a line only says when to read status and prefs again. its engine line comes every 2 s, so silence means it hangs | `setConnected(bool)`, `setExitNode(row id, "" for none)` | a read begun after the change shows it | `--operator=bdsqqq`; reading needs none | no operator: `denied`. `NeedsLogin`: "Sign-in needed", nothing to switch, no login flow in the shell. gone or hung: "Not running" / "Not answering" |
-| `syncthing` · Syncthing | REST on `127.0.0.1:8384`; I THINK(?) `POST /rest/system/pause` and `/rest/system/resume` (all devices) | long-poll `GET /rest/events?events=DevicePaused,DeviceResumed,StateChanged,FolderSummary&since=N&timeout=…` while held: the server blocks, the shell waits | `setPaused(bool)` | every device's `paused` in `GET /rest/config/devices` matches | read `config.xml` (already ours) | service down: `unavailable("not running")`. 403: key changed, reread once. no start/stop: the unit is the system's |
+| `syncthing` · Syncthing | REST on 127.0.0.1 at the port `config.xml` names: `POST /rest/system/pause` and `/resume` (all devices), `/rest/db/scan` per folder that isn't paused | a chain of 4 s long polls of `GET /rest/events` while held; any event only says when to read folders, connections and each folder's `db/status` again. at rest nothing runs and nothing claims to know: `controls read` has `live: false` and when it last looked | `setPaused(bool)`, `rescan` | pause: a read begun after the change shows every device's `paused`. scan: a folder is seen scanning, or it answered | read `config.xml` (already ours) | "Not running", "Not answering", "No access" (no key, or a wrong one). no start/stop: the unit is the system's |
 
 ### what each one must get right
 
@@ -49,7 +49,7 @@ each row is one vertical: one definition, one provider, the same checked op from
 - **awake.** no timer unless `setFor` asked for one: a single wall-clock deadline in the helper, because the tile says "until 15:04". a suspend or a clock change past it ends it at once. resets to off on shell restart, by intent. see the [decision](#decisions-for-the-user): nothing on the device idles today.
 - **record.** the [hide rule](../../niri/home.nix:64) drops every shell surface from capture, so the panel can stay open and the recording never shows it; the cost is that the shell can't record itself (photograph it from outside, [DEV.md](./DEV.md#screenshots-of-live-glass)). records the focused output, no `slurp` step. the summary is the start time ("since 14:02"), not a ticking counter.
 - **tailscale.** `down` drops ssh-over-tailnet and Syncthing's [relay addresses](../../../hosts/lgo-z2e/default.nix:188): it asks first, like [turning a display off](./CONTROLS.md#displays). `up` never asks.
-- **syncthing.** the key is read by a `FileView`, sent as a header from QML's `XMLHttpRequest` (I THINK(?) it reaches plain-http localhost from Quickshell) and never put in an argv, a log or `controls read`. fallback: `curl -K -` with the header on stdin. pause is stored in Syncthing's config and survives a reboot, so the paused face must be unmistakable.
+- **syncthing.** the key is read by a `FileView` and goes to `curl -K -` on stdin, with the urls: never in an argv, a log or `controls read`. not QML's `XMLHttpRequest`: in Qt 6.12 each aborted request keeps one of the host's six connections, so a few closed cards end all requests. pause is stored in Syncthing's config and survives a reboot, so the paused face must be unmistakable.
 
 ## layout
 
@@ -88,7 +88,7 @@ focus  2x1 (dnd)       record 2x1
 | rotate, mic, awake, night | discs | toggle | rotate: status ("paused: game open"), link to displays. mic: inputs. awake: 15 min / 1 h / until off. night: warmth range |
 | dnd, record | pills | toggle | dnd: nothing more in v1. record: last file, "Record sound" |
 | auto-brightness | no tile: the `screen` header's switch | toggle | a row in the display detail |
-| tailscale, syncthing | members behind the group's "more" | expanded cell: switch | tailscale: on/off (off asks), tailnet, exit node. syncthing: per-folder state, pause all |
+| tailscale, syncthing | members behind the group's "more" | expanded cell: switch | tailscale: on/off (off asks), tailnet, exit node. syncthing: per-folder state, pause all, look for changes now |
 
 7 rows: 7 × 88 + 6 × 12 + 32 = 720 of the 768 logical px under the bar; displays add no row (they open from the [brightness tile](./CONTROLS.md#displays)), and the panel already scrolls.
 
@@ -142,6 +142,7 @@ what a [definition](../verticals/vertical.ts) may add beyond the first six verti
 what its provider gets from [`registry`](../verticals/Registry.qml):
 
 - `saved(id)` / `save(id, patch)`: what survives a restart, in the one shared `controls.json` ([store.ts](../verticals/store.ts)). wait for `savedReady` before acting on it. `save` merges into the vertical's own object. a `save` from inside a change handler is fine: bindings on `saved` hear of any save once the handlers are done. the file is program-owned state: read once at startup, never watched or reread, so an edit made while the shell runs is overwritten. writes are atomic, one at a time, and start at once; saves made meanwhile share the next one, and a reload or quit flushes what's left (SIGTERM doesn't: it loses a write still running, some 10 ms). a failed write is logged and retried by the next save. a file that doesn't parse (or whose entries aren't all objects) is logged and moved to `controls.json.broken`, and the shell starts from nothing. never open the file yourself.
+- [`watchStep`](../verticals/watch.ts), for state that lives in a daemon with an event stream (tailscale, syncthing): when to listen, read, write and give up.
 - `hold(key, on)`, if the provider defines it: a `card:…` key while a tile or the group's card shows the vertical, a plain key while its detail lists rows. a held stream (tailscale, syncthing) runs on either; a scan only on a plain one.
 
 two traps. Logic.js is one scope: prefix private top-level names with the id. and Qt's engine rejects object spread, bare `catch`, `flat`, `flatMap`, `findLast` and `at`; one of them takes the whole shell down, so [slot.test.ts](../verticals/slot.test.ts) fails on them.
@@ -161,7 +162,7 @@ each vertical file exports its own launcher commands; [`verticals/commands.ts`](
 | awake | keep awake (on/off · 15 min · 1 h) |
 | record | start recording · stop recording |
 | tailscale | turn on · turn off (confirms) · exit node (choose) |
-| syncthing | pause syncing · resume syncing |
+| syncthing | pause syncing · resume syncing · look for file changes now |
 
 **new SF Symbol names** (each present in macOS 27.3's `CoreGlyphs.bundle/…/name_availability.plist`; `mic.*` is now an alias of `microphone.*`, and [names.ts](../symbols/names.ts:5) takes current names only): `backward.fill`, `cup.and.saucer`, `cup.and.saucer.fill`, `exclamationmark.arrow.trianglehead.2.clockwise.rotate.90`, `forward.fill`, `lock.open.rotation`, `lock.rotation`, `microphone.fill`, `microphone.slash.fill`, `moon`, `music.note`, `network`, `network.slash`, `pause.circle.fill`, `pause.fill`, `play.fill`, `record.circle`, `stop.circle.fill`, `sun.horizon`, `sun.horizon.fill`.
 

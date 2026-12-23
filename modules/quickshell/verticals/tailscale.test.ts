@@ -9,7 +9,8 @@ import assert from "node:assert/strict";
 import { adoptIn, choicesOf, detailOf, failText, invokeIn, observeIn, readOut, slotOf } from "./registry.ts";
 import { results } from "../launcher/results.ts";
 import { opaqueId } from "./ids.ts";
-import { tailscale, tsInit, tsMark, tsNews, tsParse, tsPlan, tsReadback, tsReadCommand, tsSilenceMs, tsStep, tsWatchCommand, tsWriteCommand, type Tailscale, type TsEvent, type TsState } from "./tailscale.ts";
+import { tailscale, tsDown, tsInit, tsMark, tsNews, tsParse, tsPlan, tsReadback, tsReadCommand, tsSilenceMs, tsStep, tsWatchCommand, tsWriteCommand, type Tailscale, type TsSnap } from "./tailscale.ts";
+import type { WatchDown, WatchEvent, WatchState } from "./watch.ts";
 import { emptyBook, failRequest, pendingOf, statusOf } from "./vertical.ts";
 
 type Fake = { backend: string; exit?: string; ip?: string; peers?: { id: string; name: string; online: boolean; option?: boolean; host?: string }[]; tailnet?: string | null };
@@ -107,7 +108,7 @@ test("turning off asks, on a tile and in the card; turning on doesn't", () => {
 
 test("signed out, not running, hanging or not read yet is neither on nor off", () => {
   const states: Tailscale[] = [view({ backend: "NeedsLogin" }), view({ backend: "NeedsMachineAuth" }), view({ backend: "NoState" }), { ...view(on), live: false },
-    ...(["gone", "silent", "odd", "unknown"] as const).map((phase) => ({ ...view({ backend: "Stopped" }), phase }))];
+    ...(["gone", "silent", "refused", "odd", "unknown"] as const).map((phase) => ({ ...view({ backend: "Stopped" }), phase }))];
   for (const s of states) {
     assert.equal(slotOf(emptyBook, "tailscale", ready(s))!.toggle, null, s.phase);
     const d = detailOf(emptyBook, "tailscale", ready(s), null, "");
@@ -156,18 +157,18 @@ test("a refusal says why", () => {
 type Daemon = { up: boolean; hangs: boolean; operator: boolean; backend: string; exit: string };
 /** everything the provider would have out, and the daemon behind it. */
 class World {
-  s: TsState = tsInit;
+  s: WatchState<TsSnap> = tsInit;
   d: Daemon = { up: true, hangs: false, operator: true, backend: "Running", exit: "" };
   now = 1_000_000;
   timer = 0; // when it fires, 0: not set
   stream = 0; // the process running, by number
   old: number[] = []; // killed ones whose end hasn't been told yet
   sent = 0; // news not yet delivered to it
-  read: { ask: number; answer: { code: number; text: string } | null } | null = null;
+  read: { ask: number; answer: { down: "" | WatchDown; text: string } | null } | null = null;
   write: { request: string; body: string } | null = null;
   reads = 0;
   failures = new Map<string, string>();
-  step(e: TsEvent): void {
+  step(e: WatchEvent): void {
     const o = tsStep(this.s, e);
     this.s = o.state;
     if (o.failed) this.failures.set(o.failed.request, o.failed.reason);
@@ -178,10 +179,10 @@ class World {
     if (this.stream !== this.s.stream) { if (this.stream) this.old.push(this.stream); this.stream = this.s.stream; this.sent = this.stream && this.d.up && !this.d.hangs ? 1 : 0; }
   }
   peers = [attic, desk, lamp];
-  answer(): { code: number; text: string } {
-    if (!this.d.up) return { code: 7, text: "" };
-    if (this.d.hangs) return { code: 28, text: "" };
-    return { code: 0, text: said({ backend: this.d.backend, exit: this.d.exit, peers: this.peers }) };
+  answer(): { down: "" | WatchDown; text: string } {
+    if (!this.d.up) return { down: tsDown(7), text: "" };
+    if (this.d.hangs) return { down: tsDown(28), text: "" };
+    return { down: tsDown(0), text: said({ backend: this.d.backend, exit: this.d.exit, peers: this.peers }) };
   }
   change(d: Partial<Daemon>): void {
     Object.assign(this.d, d);

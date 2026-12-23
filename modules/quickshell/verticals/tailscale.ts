@@ -2,15 +2,14 @@
  * Tailscale: on or off, the exit node, the tailnet's name.
  *
  * what shows is always tailscaled's own status and prefs, read together
- * (`tsParse`). its event stream only says when to read again, and by falling
- * silent, that the daemon hangs. `tsStep` decides all of it; TailscaleProvider.qml
- * runs the three curls it asks for. nothing runs unless a view or a request needs it.
+ * (`tsParse`); when is watch.ts's to decide. TailscaleProvider.qml runs the three curls.
  *
  * a change is the pref edit `tailscale up`, `down` and `set --exit-node` make,
  * sent to the same socket: the cli's `up` starts a login when there is none,
  * then waits for it.
  */
 import { isRecord, opaqueId, plainName } from "./ids.ts";
+import { watchInit, watchStep, type WatchDo, type WatchDown, type WatchEvent, type WatchFail, type WatchRules, type WatchState } from "./watch.ts";
 import type { Call, Face, Op, Row, Section, Vertical } from "./vertical.ts";
 
 // ---- what one read says.
@@ -101,77 +100,9 @@ export const tsReadCommand = (socket: string): string[] =>
 export const tsWriteCommand = (socket: string, body: string): string[] =>
   tsCurl(socket, 5).concat(["-o", "/dev/null", "-w", "%{http_code}", "-X", "PATCH", "-d", body, `${tsUrl}prefs`]);
 
-// ---- the machine.
+// ---- what a request does (watch.ts runs it).
 
-export type TsJob = {
-  request: string;
-  op: "setConnected" | "setExitNode";
-  value: boolean | string;
-  /** look at the state first, change it, then look again. */
-  step: "look" | "write" | "confirm";
-  /** the first read begun late enough to count. */
-  from: number;
-};
-export type TsState = {
-  held: boolean;
-  /** `snap` or `down` was read while we listened: it's true now. */
-  live: boolean;
-  snap: TsSnap | null;
-  /** "gone": nobody at the socket. "silent": it doesn't answer. "odd": it answers something else. */
-  down: "" | "gone" | "silent" | "odd";
-  at: number;
-  /** the stream that should run, 0 for none; every start gets a number. */
-  stream: number;
-  streams: number;
-  /** when its last line came, by the wall clock. */
-  heard: number;
-  tries: number;
-  wait: "" | "silence" | "retry";
-  /** the read that's out, 0 for none; `again`: another right after it. */
-  ask: number;
-  asks: number;
-  again: boolean;
-  job: TsJob | null;
-  /** the request whose outcome the last read shows. */
-  done: string;
-};
-export type TsEvent =
-  | { kind: "hold"; on: boolean }
-  /** someone reads without holding. */
-  | { kind: "peek" }
-  | { kind: "request"; request: string; op: TsJob["op"]; value: boolean | string }
-  /** it no longer waits: applied, failed or out of time. */
-  | { kind: "settled"; request: string }
-  | { kind: "line"; stream: number; news: boolean; at: number }
-  | { kind: "ended"; stream: number }
-  /** `code`: curl's, -1 if it didn't start or was killed. */
-  | { kind: "reply"; ask: number; code: number; text: string; at: number }
-  /** `status`: http's, 0 without one. */
-  | { kind: "wrote"; request: string; status: number }
-  | { kind: "timer" };
-export type TsDo = {
-  state: TsState;
-  /** start this read; 0 for none. */
-  read: number;
-  /** send this pref edit. */
-  write: { request: string; body: string } | null;
-  failed: { request: string; reason: "denied" | "credentials" | "disappeared" | "driver" } | null;
-  /** ms to (re)start the one timer with, 0 to stop it, -1 to leave it. */
-  timer: number;
-};
-
-export const tsInit: TsState = {
-  held: false, live: false, snap: null, down: "", at: 0, stream: 0, streams: 0, heard: 0, tries: 0,
-  wait: "", ask: 0, asks: 0, again: false, job: null, done: "",
-};
-
-/** a stream that dropped is tried again after 1, 2, 4, then every 5 s, while someone looks. */
-export const tsRetryMs = (tries: number): number => Math.min(5000, 1000 * Math.pow(2, tries));
-/** our clock jumped this far between two lines: we slept. */
-const tsSleptMs = 10000;
-
-/** what a request does to a daemon in this state: a body to send, "" if it's so already, or why not. */
-export function tsPlan(op: TsJob["op"], value: boolean | string, s: TsSnap): { body: string } | { fail: "credentials" | "disappeared" | "driver" } {
+export function tsPlan(op: string, value: unknown, s: TsSnap): { body: string } | { fail: WatchFail } {
   if (s.phase === "login" || s.phase === "approval") return { fail: "credentials" };
   if (s.phase === "taken" || s.phase === "starting") return { fail: "driver" };
   if (op === "setConnected") return { body: (value ? s.phase === "on" : s.phase === "off") ? "" : JSON.stringify({ WantRunning: value, WantRunningSet: true }) };
@@ -183,105 +114,17 @@ export function tsPlan(op: TsJob["op"], value: boolean | string, s: TsSnap): { b
   return { body: JSON.stringify({ ExitNodeID: node ? node.key : "", ExitNodeIDSet: true, ExitNodeIP: "", ExitNodeIPSet: true, AutoExitNode: "", AutoExitNodeSet: true }) };
 }
 
-export function tsStep(before: TsState, e: TsEvent): TsDo {
-  // a heartbeat changes nothing but the clock.
-  const s: TsState = Object.assign({}, before);
-  const out: TsDo = { state: s, read: 0, write: null, failed: null, timer: -1 };
-  const wait = (what: TsState["wait"], ms: number): void => { s.wait = what; out.timer = ms; };
-  /** a read begun from now on; its number. */
-  const read = (): number => {
-    if (s.ask !== 0) { s.again = true; return s.asks + 1; }
-    s.ask = s.asks = s.asks + 1;
-    return (out.read = s.ask);
-  };
-  const listen = (): void => {
-    s.stream = s.streams = s.streams + 1;
-    s.heard = 0;
-    wait("silence", tsSilenceMs);
-  };
-  const retry = (): void => {
-    s.stream = 0;
-    wait("retry", tsRetryMs(s.tries));
-    s.tries += 1;
-  };
-  const wanted = (): boolean => s.held || s.job !== null;
-  const start = (): void => {
-    if (s.stream !== 0 || s.wait === "retry") return;
-    s.live = false; s.tries = 0;
-    listen();
-  };
-  const rest = (): void => {
-    if (wanted()) return;
-    s.stream = 0; s.live = false; s.again = false;
-    wait("", 0);
-  };
-  const fail = (reason: NonNullable<TsDo["failed"]>["reason"]): void => {
-    if (s.job) out.failed = { request: s.job.request, reason };
-    s.job = null;
-    rest();
-  };
-
-  if (e.kind === "hold") {
-    if (e.on === s.held) return out;
-    s.held = e.on;
-    if (e.on) { start(); read(); }
-    else rest();
-  } else if (e.kind === "peek") {
-    if (!s.live && s.ask === 0) read();
-  } else if (e.kind === "request") {
-    start();
-    s.job = { request: e.request, op: e.op, value: e.value, step: "look", from: read() };
-  } else if (e.kind === "settled") {
-    if (s.job && s.job.request === e.request) { s.job = null; rest(); }
-  } else if (e.kind === "line") {
-    if (e.stream !== s.stream || s.stream === 0) return out;
-    // the second line on: one that greets and hangs up still counts as a failed try.
-    if (s.heard !== 0) s.tries = 0;
-    if (e.news || (s.heard !== 0 && e.at - s.heard > tsSleptMs)) read();
-    s.heard = e.at;
-    wait("silence", tsSilenceMs);
-  } else if (e.kind === "ended") {
-    if (e.stream !== s.stream || s.stream === 0) return out;
-    retry();
-    read();
-  } else if (e.kind === "timer") {
-    const was = s.wait;
-    s.wait = "";
-    if (was === "retry" && wanted()) { listen(); read(); }
-    // silent: a read tells hanging from having nothing to say. not armed again
-    // until the next line, or a daemon that says nothing would be polled.
-    else if (was === "silence") read();
-  } else if (e.kind === "wrote") {
-    if (!s.job || s.job.request !== e.request || s.job.step !== "write") return out;
-    if (e.status === 200) s.job = Object.assign({}, s.job, { step: "confirm", from: read() });
-    else { read(); fail(e.status === 403 ? "denied" : "driver"); }
-  } else if (e.kind === "reply") {
-    if (e.ask !== s.ask || s.ask === 0) return out;
-    s.ask = 0;
-    const snap = e.code === 0 ? tsParse(e.text) : null;
-    s.snap = snap;
-    s.down = snap ? "" : e.code === 7 ? "gone" : e.code === 28 ? "silent" : "odd";
-    s.at = e.at;
-    s.live = wanted();
-    if (!snap && s.stream !== 0) retry();
-    if (s.job && e.ask >= s.job.from) {
-      if (s.job.step === "look") {
-        const plan = snap ? tsPlan(s.job.op, s.job.value, snap) : ({ fail: "driver" } as const);
-        if ("fail" in plan) fail(plan.fail);
-        else if (plan.body === "") { s.done = s.job.request; s.job = Object.assign({}, s.job, { step: "confirm" }); }
-        else { s.job = Object.assign({}, s.job, { step: "write" }); out.write = { request: s.job.request, body: plan.body }; }
-      } else if (s.job.step === "confirm") s.done = s.job.request;
-    }
-    if (s.again) { s.again = false; read(); }
-  }
-  return out;
-}
+const tsRules: WatchRules<TsSnap> = { parse: tsParse, plan: tsPlan, silenceMs: tsSilenceMs };
+export const tsInit: WatchState<TsSnap> = watchInit;
+export const tsStep = (s: WatchState<TsSnap>, e: WatchEvent): WatchDo<TsSnap> => watchStep(tsRules, s, e);
+/** curl's exit code, -1 if it didn't start or was killed. */
+export const tsDown = (code: number): "" | WatchDown => (code === 0 ? "" : code === 7 ? "gone" : code === 28 ? "silent" : "odd");
 
 // ---- the vertical.
 
 export type Tailscale = {
   live: boolean;
-  phase: TsPhase | "gone" | "silent" | "odd" | "unknown";
+  phase: TsPhase | WatchDown | "unknown";
   tailnet: string;
   exit: string;
   nodes: readonly TsNode[];
@@ -291,7 +134,7 @@ export type Tailscale = {
 /** `setExitNode`: a row's id, "" for none. */
 export type TailscaleOps = { setConnected: boolean; setExitNode: string };
 
-export function tsReadback(s: TsState): Tailscale {
+export function tsReadback(s: WatchState<TsSnap>): Tailscale {
   const snap = s.snap;
   return {
     live: s.live,
@@ -306,7 +149,7 @@ export function tsReadback(s: TsState): Tailscale {
 
 const tsWords: { readonly [K in Tailscale["phase"]]: string } = {
   on: "On", connecting: "Connecting", off: "Off", login: "Sign-in needed", approval: "Approval needed", taken: "Used by another account",
-  starting: "Starting", gone: "Not running", silent: "Not answering", odd: "Can't read its state", unknown: "…",
+  starting: "Starting", gone: "Not running", silent: "Not answering", refused: "No access", odd: "Can't read its state", unknown: "…",
 };
 const tsExit = (s: Tailscale): TsNode | undefined => s.nodes.find((n) => n.id === s.exit);
 function tsSummary(s: Tailscale): string {

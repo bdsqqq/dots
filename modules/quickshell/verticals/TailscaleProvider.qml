@@ -97,7 +97,7 @@ Scope {
         }
         stdout: StdioCollector { id: answer }
         onExited: (code, status) => reader.code = status === 0 ? code : -1
-        onRunningChanged: if (!running) provider.step({ kind: "reply", ask: ask, code: code, text: code === 0 ? answer.text : "", at: Date.now() })
+        onRunningChanged: if (!running) provider.step({ kind: "reply", ask: ask, down: Logic.tsDown(code), text: code === 0 ? answer.text : "", at: Date.now() })
     }
 
     Process {

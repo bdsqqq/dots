@@ -851,6 +851,84 @@ const verticalCommands = [
         "\"{id}\""
       ]
     ]
+  },
+  {
+    "id": "syncthing-pause",
+    "kind": "run",
+    "title": "pause syncing",
+    "icon": "pause.circle.fill",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "syncthing",
+      "files",
+      "stop"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "syncthing",
+        "setPaused",
+        "true"
+      ]
+    ]
+  },
+  {
+    "id": "syncthing-resume",
+    "kind": "run",
+    "title": "resume syncing",
+    "icon": "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "syncthing",
+      "files",
+      "start"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "syncthing",
+        "setPaused",
+        "false"
+      ]
+    ]
+  },
+  {
+    "id": "syncthing-rescan",
+    "kind": "run",
+    "title": "look for file changes now",
+    "icon": "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "syncthing",
+      "rescan",
+      "sync now"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "syncthing",
+        "rescan",
+        ""
+      ]
+    ]
   }
 ];
 

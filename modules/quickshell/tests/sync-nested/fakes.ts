@@ -1,14 +1,17 @@
 /**
- * a stand-in for tailscaled's LocalAPI, to run the real provider and curl
- * against: same paths and shapes as 1.104.6, every name made up.
+ * stand-ins for tailscaled's LocalAPI and Syncthing's REST API, to run the
+ * real providers against: same paths and shapes as 1.104.6 and 2.1.7, every
+ * name, id and key made up.
  *
  *   node --experimental-strip-types fakes.ts <dir>
  *
- * it listens on <dir>/tailscaled.sock and is told what to be through
- * <dir>/control.sock: `POST /tailscale` with a patch of `ts` below. every
- * request it gets goes to <dir>/requests.log, without headers.
+ * they listen on <dir>/tailscaled.sock and on 127.0.0.1 at the port that
+ * <dir>/syncthing/config.xml names (run the shell with XDG_CONFIG_HOME=<dir>),
+ * and are told what to be through <dir>/control.sock: `POST /tailscale` or
+ * `/syncthing` with a patch of `ts` or `st` below. every request goes to
+ * <dir>/requests.log, without headers.
  */
-import { appendFileSync, existsSync, unlinkSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 
@@ -24,9 +27,10 @@ const json = (r: ServerResponse, v: unknown, code = 200): void => {
   r.end(JSON.stringify(v, null, "\t") + "\n");
 };
 /** (re)start or stop listening; connections go with it, as when a daemon dies. */
-function listening(server: Server, up: boolean, at: string): void {
+function listening(server: Server, up: boolean, at: string | number): void {
   if (up === server.listening) return;
   if (up) {
+    if (typeof at === "number") return void server.listen(at, "127.0.0.1");
     if (existsSync(at)) unlinkSync(at);
     server.listen(at);
   } else {
@@ -75,7 +79,67 @@ const tailscaled = createServer(async (q, r) => {
   } else if (path === "prefs") json(r, { WantRunning: ts.backend === "Running", ExitNodeID: ts.exit, ExitNodeIP: "" });
   else r.writeHead(404).end();
 });
-const place = (): void => listening(tailscaled, ts.up, join(dir, "tailscaled.sock"));
+
+// ---- syncthing.
+
+const st = {
+  up: true, hangs: false, port: 18384, key: "made-up-key-1", scanMs: 1500, slow: 0,
+  folders: [
+    { id: "fake-notes", label: "notes", paused: false, state: "idle", need: 0, items: 0, size: 5000, errors: 0, error: "" },
+    { id: "fake-markup", label: "<b>bold</b> <img src=x>", paused: false, state: "idle", need: 0, items: 0, size: 1000, errors: 0, error: "" },
+  ],
+  devices: { "FAKE-1": { connected: true, paused: false }, "FAKE-2": { connected: false, paused: false } } as Record<string, { connected: boolean; paused: boolean }>,
+};
+let happened: { id: number; type: string }[] = [];
+let polls: (() => void)[] = [];
+const happen = (type: string): void => {
+  happened.push({ id: happened.length + 1, type });
+  const waiting = polls;
+  polls = [];
+  for (const wake of waiting) wake();
+};
+const writeConfig = (): void => {
+  mkdirSync(join(dir, "syncthing"), { recursive: true });
+  const at = join(dir, "syncthing/config.xml");
+  writeFileSync(at + ".new", `<configuration version="52">\n    <gui enabled="true" tls="false">\n        <address>127.0.0.1:${st.port}</address>\n        <apikey>${st.key}</apikey>\n    </gui>\n</configuration>\n`, { mode: 0o600 });
+  renameSync(at + ".new", at);
+};
+writeConfig();
+
+const syncd = createServer((q, r) => {
+  const url = new URL(q.url!, "http://x");
+  const path = url.pathname.replace("/rest/", "");
+  log(`syncthing ${q.method} ${path} ${url.search}`.trim());
+  if (st.hangs) return;
+  if (q.headers["x-api-key"] !== st.key) return void r.writeHead(403).end("Forbidden\n");
+  const folder = st.folders.find((f) => f.id === url.searchParams.get("folder"));
+  if (path === "events") {
+    const since = Number(url.searchParams.get("since") ?? 0);
+    const send = (): void => json(r, url.searchParams.get("limit") === "1" ? happened.slice(-1) : happened.filter((e) => e.id > since));
+    const wait = Number(url.searchParams.get("timeout")) * 1000;
+    if (wait === 0 || happened.length > since) return send();
+    const over = setTimeout(() => { polls = polls.filter((p) => p !== wake); if (!st.hangs) send(); }, wait);
+    const wake = (): void => { clearTimeout(over); send(); };
+    polls.push(wake);
+  } else if (path === "config/folders") json(r, st.folders.map((f) => ({ id: f.id, label: f.label, paused: f.paused })));
+  else if (path === "system/connections") json(r, { total: {}, connections: st.devices });
+  else if (path === "db/status" && folder) json(r, { state: folder.state, errors: folder.errors, needBytes: folder.need, needTotalItems: folder.items, globalBytes: folder.size, error: folder.error });
+  else if (q.method === "POST" && (path === "system/pause" || path === "system/resume")) {
+    setTimeout(() => {
+      for (const d of Object.values(st.devices)) d.paused = path === "system/pause";
+      r.end();
+      happen("ConfigSaved");
+    }, st.slow);
+  } else if (q.method === "POST" && path === "db/scan" && folder) {
+    folder.state = "scanning";
+    happen("StateChanged");
+    setTimeout(() => { folder.state = "idle"; happen("StateChanged"); r.end(); }, st.scanMs);
+  } else r.writeHead(404).end();
+});
+const place = (): void => {
+  listening(tailscaled, ts.up, join(dir, "tailscaled.sock"));
+  listening(syncd, st.up, st.port);
+};
 place();
 
 // ---- what they are told.
@@ -89,6 +153,13 @@ createServer(async (q, r) => {
     place();
     if ("backend" in patch) tell({ State: states.indexOf(ts.backend) });
     if ("peers" in patch) tell({ PeersChanged: [{}] });
+  } else if (q.url === "/syncthing") {
+    // a restart: event ids start over.
+    if (patch.up === true && !st.up) happened = [];
+    Object.assign(st, patch);
+    if ("key" in patch) writeConfig();
+    place();
+    if ("folders" in patch || "devices" in patch) happen("StateChanged");
   }
   r.end("ok\n");
 }).listen(control);

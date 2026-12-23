@@ -1,5 +1,5 @@
-// what a press on the detail card sends for tailscale: turning it off cuts
-// remote access, so nothing goes out before the question is answered.
+// what a press on the detail card sends. turning tailscale off cuts remote
+// access, so nothing goes out before the question is answered.
 import QtQuick
 import QtTest
 import "controls" as Controls
@@ -60,6 +60,8 @@ Item {
                 nodes: [{ id: "x1", key: "nFakeLamp", name: "lamp", online: true }] }
         }
 
+        function init() { card.vertical = "tailscale" }
+
         function test_off_asks_first() {
             registry.show("tailscale", on("on", ""))
             wait(50)
@@ -99,6 +101,44 @@ Item {
                 registry.show("tailscale", on(phase, ""))
                 wait(20)
                 compare(all(card, isSwitch, []).length, 0, phase)
+            }
+        }
+    }
+
+    TestCase {
+        name: "Syncthing"
+        when: windowShown
+
+        function state(phase, paused) {
+            return { live: true, phase: phase, percent: 40, failed: 0, paused: paused, devices: 2, online: 1, at: 1, sent: "", done: "",
+                folders: [{ id: "f1", key: "fake", name: "notes", phase: "synced", percent: 99, items: 0, error: "", need: 0, size: 1 }] }
+        }
+        function init() { card.vertical = "syncthing" }
+
+        function test_the_switch_pauses_and_resumes() {
+            registry.show("syncthing", state("synced", false))
+            wait(50)
+            mouseClick(all(card, isSwitch, [])[0])
+            compare(registry.sent, ["setPaused true"])
+            registry.show("syncthing", state("paused", true))
+            wait(50)
+            mouseClick(all(card, isSwitch, [])[0])
+            compare(registry.sent, ["setPaused false"])
+        }
+
+        function test_look_now() {
+            registry.show("syncthing", state("synced", false))
+            wait(50)
+            mouseClick(row("Look for changes now"))
+            compare(registry.sent, ["rescan null"])
+        }
+
+        function test_nothing_to_switch() {
+            for (const phase of ["gone", "silent", "refused", "odd"]) {
+                registry.show("syncthing", state(phase, false))
+                wait(20)
+                compare(all(card, isSwitch, []).length, 0, phase)
+                compare(row("Look for changes now"), null, phase)
             }
         }
     }
