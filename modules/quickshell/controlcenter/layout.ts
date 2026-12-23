@@ -5,7 +5,9 @@
  * a layout is an ordered, nonempty list of slots. a slot's `key` names a
  * placement, not a provider; one vertical may sit in several slots. 1x1, 2x1
  * and 4x1 take one `id`; only 2x2 takes a `group` label and 2–7 distinct
- * `ids`. anything else is rejected with every problem found, each as
+ * `ids`. a slot with one `id` may also host others: `with` lists the verticals
+ * whose rows its card shows under its own (the sound card, the microphone).
+ * their detail opens there, unless they have a tile too. anything else is rejected with every problem found, each as
  * `path: message` (`slots[2].id: unknown "wfi"`), and the caller keeps the
  * last good layout or the safe fallback: one Wi-Fi disc.
  *
@@ -56,7 +58,7 @@ export const supports: { readonly [V in VerticalId]: readonly Family[] } = {
   record: ["disc", "pill", "member", "card"],
 };
 
-export type SingleSlot = { readonly key: string; readonly size: "1x1" | "2x1" | "4x1"; readonly id: VerticalId };
+export type SingleSlot = { readonly key: string; readonly size: "1x1" | "2x1" | "4x1"; readonly id: VerticalId; readonly with?: readonly VerticalId[] };
 export type GroupSlot = { readonly key: string; readonly size: "2x2"; readonly group: string; readonly ids: readonly VerticalId[] };
 export type Slot = SingleSlot | GroupSlot;
 export type Layout = { readonly slots: readonly Slot[] };
@@ -90,7 +92,7 @@ function isSize(size: unknown): size is SlotSize {
   return typeof size === "string" && (slotSizes as readonly string[]).includes(size);
 }
 
-const singleFields = ["key", "size", "id"];
+const singleFields = ["key", "size", "id", "with"];
 const groupFields = ["key", "size", "group", "ids"];
 
 function checkVertical(path: string, id: unknown, size: SlotSize, errors: string[]): id is VerticalId {
@@ -107,6 +109,19 @@ function checkVertical(path: string, id: unknown, size: SlotSize, errors: string
     return false;
   }
   return true;
+}
+
+/** the verticals a slot's card hosts: known, each once, not the slot's own. */
+function checkWith(at: string, list: unknown, id: unknown, errors: string[]): void {
+  if (!Array.isArray(list) || list.length === 0) {
+    errors.push(`${at}: expected a nonempty list of vertical ids, got ${quote(list)}`);
+    return;
+  }
+  list.forEach((guest, i) => {
+    if (!isVertical(guest)) errors.push(`${at}[${i}]: unknown ${quote(guest)} (known: ${verticalIds.join(", ")})`);
+    else if (guest === id) errors.push(`${at}[${i}]: ${quote(guest)} is the slot's own`);
+    else if (list.indexOf(guest) !== i) errors.push(`${at}[${i}]: repeats ${quote(guest)}`);
+  });
 }
 
 function parseSlot(raw: unknown, at: string, errors: string[]): Slot | undefined {
@@ -135,6 +150,8 @@ function parseSlot(raw: unknown, at: string, errors: string[]): Slot | undefined
     const hint =
       size === "2x2" && field === "id"
         ? `; a 2x2 takes "group" and "ids"`
+        : size === "2x2" && field === "with"
+          ? `; only a slot with one "id" hosts others`
         : size !== "2x2" && (field === "group" || field === "ids")
           ? `; only a 2x2 takes "${field}", ${size} takes one "id"`
           : "";
@@ -144,7 +161,10 @@ function parseSlot(raw: unknown, at: string, errors: string[]): Slot | undefined
   if (size !== "2x2") {
     if (!("id" in raw)) errors.push(`${at}.id: missing; a ${size} takes one vertical id`);
     else checkVertical(`${at}.id`, raw["id"], size, errors);
-    return errors.length === before ? { key: key as string, size, id: raw["id"] as VerticalId } : undefined;
+    if ("with" in raw) checkWith(`${at}.with`, raw["with"], raw["id"], errors);
+    if (errors.length !== before) return undefined;
+    const slot = { key: key as string, size, id: raw["id"] as VerticalId };
+    return "with" in raw ? Object.assign(slot, { with: raw["with"] as VerticalId[] }) : slot;
   }
 
   const { group, ids } = raw;
@@ -221,13 +241,14 @@ export function readLayout(text: string, lastGood: Layout | null): LayoutRead {
 /**
  * the slots worth packing: `built` is the registry's ids. a slot whose
  * vertical isn't there is dropped before packing, so it leaves no hole; a
- * group keeps the members that are, and goes with its last one.
+ * group keeps the members that are, and goes with its last one. a card hosts
+ * only those that are, too.
  */
 export function visibleSlots(slots: readonly Slot[], built: readonly string[]): Slot[] {
   const out: Slot[] = [];
   for (const slot of slots) {
     if (slot.size !== "2x2") {
-      if (built.includes(slot.id)) out.push(slot);
+      if (built.includes(slot.id)) out.push(slot.with ? Object.assign({}, slot, { with: slot.with.filter((id) => built.includes(id)) }) : slot);
       continue;
     }
     const ids = slot.ids.filter((id) => built.includes(id));

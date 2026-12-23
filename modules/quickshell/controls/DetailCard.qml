@@ -14,6 +14,8 @@
 // @prop vertical - the vertical id ("wifi", "sound", …)
 // @prop ink - the card's ink (glass ink), @prop outer - its resolved metrics
 // @prop backLabel - accessible name of the back button
+// @prop hosted - drawn inside another vertical's card (Guests.qml): a 44px
+//   header without the back chevron, and nothing goes back
 // @prop openSettings - optional function(id): shows "{Title} settings…" when set
 // @prop more - optional { label, symbol }: a row below the sections that
 //   leads to a related card (the display card's "Displays")
@@ -36,6 +38,7 @@ ColumnLayout {
     property string holdKey: "detail"
     property var openSettings: null
     property var more: null
+    property bool hosted: false
     // a sub-page: displays' one-display page (a connector), "" for the whole vertical.
     property string scope: ""
 
@@ -125,11 +128,12 @@ ColumnLayout {
     // ── back row: chevron, title, the buttons or the switch.
     RowLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: 56
+        Layout.preferredHeight: root.hosted ? 44 : 56
         spacing: Design.Theme.t.space2
 
         Item {
             id: backButton
+            visible: !root.hosted
             Layout.preferredWidth: 44
             Layout.preferredHeight: 44
             Layout.leftMargin: -Design.Theme.t.space2
@@ -162,7 +166,7 @@ ColumnLayout {
         Primitives.T {
             ink: root.ink
             text: root.model.title
-            size: "title"
+            size: root.hosted ? "headline" : "title"
             elide: Text.ElideRight
             Layout.fillWidth: true
         }
@@ -232,5 +236,5 @@ ColumnLayout {
         label: root.model.title + " settings…"
         onSelected: root.openSettings(root.vertical)
     }
-    Item { Layout.preferredHeight: Design.Theme.t.space2 }
+    Item { visible: !root.hosted; Layout.preferredHeight: Design.Theme.t.space2 }
 }

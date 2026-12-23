@@ -393,6 +393,10 @@ Scope {
     function slot(id: string): var {
         return Logic.slotOf(book, id, avail[id])
     }
+    // a hosted vertical's mark on its host's tile (controls/Signs.qml).
+    function sign(id: string): var {
+        return Logic.signOf(id, avail[id])
+    }
     function slotRangeCall(id: string, fraction: real): var {
         return Logic.slotRangeCall(id, avail[id], fraction)
     }

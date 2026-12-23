@@ -102,6 +102,8 @@ export type Vertical<S, A> = {
   range?: (s: S) => RangeControl<A>;
   /** up to three, in drawing order; a card and the detail card's header draw them instead of the switch, a pill only the first. */
   actions?: (s: S) => readonly GlyphAction<A>[];
+  /** a small mark for the tile whose card hosts this one (controlcenter/layout.ts `with`); null: nothing to tell, or not sure. */
+  sign?: (s: S) => { symbol: SymbolName; label: string } | null;
   /** the glyph while there's no state to draw a face from (loading, unavailable). */
   symbol?: SymbolName;
   /** what to say about a refused or failed request; undefined: the shared wording. */

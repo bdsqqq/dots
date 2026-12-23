@@ -372,6 +372,12 @@ export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefin
   };
 }
 
+/** the mark a hosted vertical leaves on its host's tile, or null: only from a state that's in. */
+export function signOf(id: string, avail: Availability<unknown> | undefined): { symbol: string; label: string } | null {
+  const v = verticalOf(id);
+  return v && v.sign && avail && avail.status === "ready" ? v.sign(avail.state) : null;
+}
+
 export function slotOf(book: Book, id: string, avail: Availability<unknown> | undefined): SlotModel | null {
   const v = verticalOf(id);
   return v ? slotModel(v, avail, pendingOf(book, id)) : null;

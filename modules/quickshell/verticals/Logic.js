@@ -3359,6 +3359,7 @@ const mic = {
   adopt: adoptMic,
   publish: (s) => ({ muted: s.muted, current: s.current.id, inputs: s.sources.map(({ id, label }) => ({ id, label })) }),
   face: (s) => ({ symbol: s.muted ? "microphone.slash.fill" : "microphone.fill", summary: micWord(s) }),
+  sign: (s) => (s.muted === true ? { symbol: "microphone.slash.fill", label: "microphone muted" } : null),
   // the toggle is "microphone on": checked unless known to be muted.
   toggle: (s) => ({ on: s.muted !== true, pending: s.muted === null && !s.unsure, change: (next) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
   explain(op, reason) {
@@ -5066,6 +5067,12 @@ function slotModel(v, avail, pending) {
     range: r ? { percent: r.percent, min: r.min, max: r.max, target: rangeTarget(r) } : null,
     actions: actionsOf(v, s, pending),
   };
+}
+
+/** the mark a hosted vertical leaves on its host's tile, or null: only from a state that's in. */
+function signOf(id, avail) {
+  const v = verticalOf(id);
+  return v && v.sign && avail && avail.status === "ready" ? v.sign(avail.state) : null;
 }
 
 function slotOf(book, id, avail) {

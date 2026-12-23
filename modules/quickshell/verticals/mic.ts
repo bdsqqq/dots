@@ -256,6 +256,7 @@ export const mic = {
   adopt: adoptMic,
   publish: (s: Mic) => ({ muted: s.muted, current: s.current.id, inputs: s.sources.map(({ id, label }) => ({ id, label })) }),
   face: (s: Mic): Face => ({ symbol: s.muted ? "microphone.slash.fill" : "microphone.fill", summary: micWord(s) }),
+  sign: (s: Mic) => (s.muted === true ? { symbol: "microphone.slash.fill" as const, label: "microphone muted" } : null),
   // the toggle is "microphone on": checked unless known to be muted.
   toggle: (s: Mic) => ({ on: s.muted !== true, pending: s.muted === null && !s.unsure, change: (next: boolean) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
   explain(op: string, reason: string): string | undefined {

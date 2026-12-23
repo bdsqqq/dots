@@ -299,7 +299,8 @@ PanelWindow {
         return Grid.detailTile(panelGrid, id, expanded)
     }
     function openDetail(id, slot) {
-        navigate(slot || slotFor(id) || Grid.unplacedKey, [id])
+        const key = slot || slotFor(id) || Grid.unplacedKey
+        navigate(key, [Grid.detailView(panelGrid, key, id)])
     }
     function openGroup() { navigate("connectivity", ["group"]) }
     function navigate(key, next) {
@@ -841,7 +842,14 @@ PanelWindow {
                         symbolValue: level
                         title: "sound"
                         readonly property string fault: controlCenter.gridText("sound")
-                        detail: fault !== "" ? fault : muted ? "muted" : ""
+                        readonly property var sink: st === null ? undefined : st.sinks.find(x => x.id === st.current)
+                        detail: fault !== "" ? fault : (muted ? "muted · " : "") + (sink ? sink.label : st === null ? "…" : "no output")
+
+                        Controls.Signs {
+                            registry: controlCenter.registry
+                            ids: controlCenter.panelGrid.own.sound ? controlCenter.panelGrid.own.sound.with : []
+                            ink: soundCard.ink
+                        }
 
                         Primitives.T {
                             ink: soundCard.ink
@@ -1037,7 +1045,7 @@ PanelWindow {
     Component {
         id: expansionContent
         Item {
-            implicitHeight: page.item ? page.item.implicitHeight : 0
+            implicitHeight: (page.item ? page.item.implicitHeight : 0) + (guests.ids.length > 0 ? guests.implicitHeight : 0)
             // a Loader sizes its item to itself: the inset lives here.
             Loader {
                 id: page
@@ -1047,6 +1055,18 @@ PanelWindow {
                 sourceComponent: controlCenter.shownView === "group" ? groupCard
                     : controlCenter.shownView === "displays" ? displaysCard
                     : controlCenter.shownView !== "" ? detailCard : null
+            }
+            Controls.Guests {
+                id: guests
+                x: page.x
+                y: page.item ? page.item.implicitHeight : 0
+                width: page.width
+                registry: controlCenter.registry
+                ids: Grid.guestsOf(controlCenter.panelGrid, controlCenter.lifted, controlCenter.shownView)
+                holdKey: controlCenter.holdKey
+                live: expansion.shown
+                ink: expansion.ink
+                outer: controlCenter.rowOuter
             }
         }
     }
@@ -1141,7 +1161,10 @@ PanelWindow {
                     model: controlCenter.groupMembers
                     Item {
                         id: cell
+                        required property int index
                         required property string modelData
+                        // an odd last one takes the row.
+                        Layout.columnSpan: index % 2 === 0 && index === controlCenter.groupMembers.length - 1 ? 2 : 1
                         readonly property var face: controlCenter.registry.face(modelData)
                         readonly property var view: controlCenter.registry.slot(modelData)
                         readonly property var avail: controlCenter.registry.avail[modelData] ?? { status: "loading" }

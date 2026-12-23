@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { batchShapes, crossfade, expandRect, mix, morphRect, detailTile, fullWidth, layoutPanel, packSlots, padding, panelWidth, shapesPerDraw, shownVerticals, slotBands, tileAt, tileOfKey, unplacedRect, type PackSlot, type PanelGrid, type Rect, type SlotGrid } from "./grid.ts";
+import { batchShapes, crossfade, expandRect, mix, morphRect, detailTile, detailView, fullWidth, guestsOf, layoutPanel, packSlots, padding, panelWidth, shapesPerDraw, shownVerticals, slotBands, tileAt, tileOfKey, unplacedRect, type PackSlot, type PanelGrid, type Rect, type SlotGrid } from "./grid.ts";
 import { renderLogic } from "./build.ts";
 import { parseLayoutText, verticalIds, type Slot, type VerticalId } from "./layout.ts";
 
@@ -206,10 +206,18 @@ assert.ok(trackedLayout.ok);
 const tracked: readonly Slot[] = trackedLayout.layout.slots;
 /** the registry before any of docs/CONTROLS-2.md's verticals is built. */
 const first = ["wifi", "bluetooth", "sound", "display", "battery", "displays"];
+/** the five tiles with their own qml, in the places `before` lists. */
+const five: readonly Slot[] = [
+  { key: "links", size: "2x2", group: "connectivity", ids: ["wifi", "bluetooth", "network", "tailscale", "syncthing"] },
+  { key: "output", size: "2x1", id: "sound" },
+  { key: "power", size: "2x1", id: "battery" },
+  { key: "screen", size: "4x1", id: "display" },
+  { key: "volume", size: "4x1", id: "sound" },
+];
 const panel = (built: readonly string[], slots: readonly Slot[] = tracked, width = 420): PanelGrid => layoutPanel({ width, top: 8, slots, built });
 
-test("layoutPanel: with only the first verticals built, today's five tiles and nothing else", () => {
-  const p = panel(first);
+test("layoutPanel: the five tiles with their own qml", () => {
+  const p = panel(first, five);
   assert.deepEqual(p.tiles.map((t) => t.key), ["connectivity", "output", "battery", "display", "sound"]);
   assert.deepEqual(p.slots, []);
   assert.deepEqual(p.tiles.map((t) => t.rect), Object.values(before));
@@ -222,30 +230,29 @@ test("layoutPanel: with only the first verticals built, today's five tiles and n
 });
 
 test("layoutPanel: narrow stacks the five, each across both columns", () => {
-  const all = panel(first, tracked, 360).tiles.map((t) => t.rect);
+  const all = panel(first, five, 360).tiles.map((t) => t.rect);
   assert.deepEqual(all.map((r) => [r.y, r.width, r.height]), [[8, 328, 188], [208, 328, 88], [308, 328, 88], [408, 328, 88], [508, 328, 88]]);
 });
 
-test("layoutPanel: each vertical appears once built; none moves the five", () => {
-  for (const id of verticalIds.filter((v) => !first.includes(v))) {
-    const p = panel([...first, id]);
-    assert.deepEqual(p.tiles.slice(0, 5).map((t) => t.rect), Object.values(before), id);
-    assert.ok(p.tiles.some((t) => t.ids.includes(id)), `${id} is placed`);
-  }
+test("the default layout: every tile's place, full rows, no taller than before", () => {
   const all = panel(verticalIds);
   assert.deepEqual(
-    all.slots.map((t) => [t.key, t.id, t.family, t.rect.x, t.rect.y, t.rect.width]),
+    all.tiles.map((t) => [t.key, t.id, t.family, t.rect.x, t.rect.y, t.rect.width]),
     [
+      ["connectivity", "", "member", 16, 8, 188],
+      ["slot:tailnet", "tailscale", "pill", 216, 8, 188],
+      ["slot:sync", "syncthing", "pill", 216, 108, 188],
+      ["display", "display", "card", 16, 208, 388],
+      ["sound", "sound", "card", 16, 308, 388],
       ["slot:playing", "media", "card", 16, 408, 388],
-      ["slot:rotate", "rotate", "disc", 16, 508, 88],
-      ["slot:mic", "mic", "disc", 116, 508, 88],
-      ["slot:awake", "awake", "disc", 216, 508, 88],
-      ["slot:night", "night", "disc", 316, 508, 88],
+      ["battery", "battery", "pill", 16, 508, 188],
+      ["slot:rotate", "rotate", "disc", 216, 508, 88],
+      ["slot:awake", "awake", "disc", 316, 508, 88],
       ["slot:focus", "dnd", "pill", 16, 608, 188],
       ["slot:record", "record", "pill", 216, 608, 188],
     ],
   );
-  assert.deepEqual(all.own.connectivity!.ids, ["wifi", "bluetooth", "network", "tailscale", "syncthing"]);
+  assert.equal(all.own.output, null);
   // every tile is painted once, five at most per pass, inside its strip.
   assert.deepEqual(all.draws.reduce<string[]>((a, d) => a.concat(d.keys), []), all.tiles.map((t) => t.key));
   for (const d of all.draws) {
@@ -255,6 +262,52 @@ test("layoutPanel: each vertical appears once built; none moves the five", () =>
       assert.ok(r.y >= d.y && r.y + r.height <= d.y + d.height, key);
     }
   }
+});
+
+/** the cells a grid leaves empty above its lowest edge. */
+function holes(width: number): number {
+  const p = packSlots({ width, top: 8, slots: tracked.map((s) => ({ key: s.key, size: s.size })) });
+  const rows = Math.max(...p.placements.map((x) => x.row + x.rows));
+  return rows * p.columns - p.placements.reduce((n, x) => n + x.cols * x.rows, 0);
+}
+
+test("the default layout has no holes and fits without scrolling, landscape and portrait", () => {
+  // logical screens; 56: more than the bar takes. the padding below the last tile is part of the height.
+  for (const [w, h] of [[1280, 800], [800, 1280]] as const) {
+    const width = panelWidth(w);
+    assert.equal(width, 420);
+    assert.equal(holes(width), 0);
+    const p = panel(verticalIds, tracked, width);
+    assert.ok(p.height <= h - 56, `${w}x${h}: ${p.height}`);
+    assert.ok(p.tiles.every((t) => t.rect.x >= padding && t.rect.x + t.rect.width <= width - padding));
+  }
+  // two columns: also full.
+  assert.equal(holes(360), 0);
+});
+
+test("a hosted vertical opens its host's card, which lists it; its own tile comes first", () => {
+  const p = panel(verticalIds);
+  for (const [id, key, view] of [["mic", "sound", "sound"], ["night", "display", "displays"]] as const) {
+    assert.equal(detailTile(p, id, ""), key);
+    assert.equal(detailView(p, key, id), view);
+    assert.deepEqual(guestsOf(p, key, view), [id]);
+  }
+  // the plain brightness card too; not one display's page, nor a card no tile holds.
+  assert.deepEqual(guestsOf(p, "display", "display"), ["night"]);
+  assert.deepEqual(guestsOf(p, "display", "displays:eDP-1"), []);
+  assert.deepEqual(guestsOf(p, "unplaced", "mic"), []);
+  assert.deepEqual(guestsOf(p, "connectivity", "group"), []);
+  assert.equal(detailView(p, "sound", "sound"), "sound");
+  // both: its own tile, and then its own card.
+  const both = panel(verticalIds, [...tracked, { key: "mic", size: "1x1", id: "mic" }]);
+  assert.equal(detailTile(both, "mic", ""), "slot:mic");
+  assert.equal(detailView(both, "slot:mic", "mic"), "mic");
+  // neither: a card of its own, from the panel's corner.
+  const none = panel(verticalIds, five);
+  assert.equal(detailTile(none, "mic", ""), "");
+  assert.equal(detailView(none, "unplaced", "mic"), "mic");
+  // one that isn't built isn't hosted.
+  assert.deepEqual(panel(first).own.sound!.with, []);
 });
 
 test("layoutPanel: a slot the registry doesn't know is dropped, leaving no hole", () => {
@@ -275,7 +328,7 @@ test("layoutPanel: the group's tile switches wi-fi and bluetooth, so it needs bo
 });
 
 test("tileAt: the tile under a point; a gap is none", () => {
-  const p = panel(first);
+  const p = panel(first, five);
   assert.equal(tileAt(p, 16, 8)!.key, "connectivity");
   assert.equal(tileAt(p, 210, 20), null);
   assert.equal(tileAt(p, 216, 20)!.key, "output");
@@ -296,8 +349,8 @@ test("a detail no tile shows grows from inside the panel, on any width", () => {
 test("shownVerticals: each once, group members only while its card lists them, none closed", () => {
   const p = panel(verticalIds);
   const rest = shownVerticals(p, true, "");
-  assert.deepEqual(rest, ["sound", "battery", "display", "displays", "media", "rotate", "mic", "awake", "night", "dnd", "record"]);
-  assert.deepEqual(shownVerticals(p, true, "group").slice(0, 5), ["wifi", "bluetooth", "network", "tailscale", "syncthing"]);
+  assert.deepEqual(rest, ["tailscale", "syncthing", "display", "displays", "night", "sound", "mic", "media", "battery", "rotate", "awake", "dnd", "record"]);
+  assert.deepEqual(shownVerticals(p, true, "group").slice(0, 3), ["wifi", "bluetooth", "network"]);
   assert.deepEqual(shownVerticals(p, true, "wifi"), rest);
   assert.deepEqual(shownVerticals(p, false, "group"), []);
 });
@@ -309,12 +362,12 @@ test("layoutPanel: the five keep their own qml only at their own size and target
 });
 
 test("detailTile: the tile already out, else the first placed, else none", () => {
-  const p = panel(verticalIds);
+  const p = panel(verticalIds, [...five, { key: "mic", size: "1x1", id: "mic" }]);
   assert.equal(detailTile(p, "wifi", ""), "connectivity");
   assert.equal(detailTile(p, "tailscale", ""), "connectivity");
   assert.equal(detailTile(p, "sound", ""), "output");
   assert.equal(detailTile(p, "sound", "sound"), "sound");
   assert.equal(detailTile(p, "displays", ""), "display");
   assert.equal(detailTile(p, "mic", ""), "slot:mic");
-  assert.equal(detailTile(panel(first), "mic", ""), "");
+  assert.equal(detailTile(panel(first, five), "mic", ""), "");
 });

@@ -1,15 +1,14 @@
 {
   "slots": [
-    { "key": "links", "size": "2x2", "group": "connectivity", "ids": ["wifi", "bluetooth", "network", "tailscale", "syncthing"] },
-    { "key": "output", "size": "2x1", "id": "sound" },
-    { "key": "power", "size": "2x1", "id": "battery" },
-    { "key": "screen", "size": "4x1", "id": "display" },
-    { "key": "volume", "size": "4x1", "id": "sound" },
+    { "key": "links", "size": "2x2", "group": "connectivity", "ids": ["wifi", "bluetooth", "network"] },
+    { "key": "tailnet", "size": "2x1", "id": "tailscale" },
+    { "key": "sync", "size": "2x1", "id": "syncthing" },
+    { "key": "screen", "size": "4x1", "id": "display", "with": ["night"] },
+    { "key": "volume", "size": "4x1", "id": "sound", "with": ["mic"] },
     { "key": "playing", "size": "4x1", "id": "media" },
+    { "key": "power", "size": "2x1", "id": "battery" },
     { "key": "rotate", "size": "1x1", "id": "rotate" },
-    { "key": "mic", "size": "1x1", "id": "mic" },
     { "key": "awake", "size": "1x1", "id": "awake" },
-    { "key": "night", "size": "1x1", "id": "night" },
     { "key": "focus", "size": "2x1", "id": "dnd" },
     { "key": "record", "size": "2x1", "id": "record" }
   ]
