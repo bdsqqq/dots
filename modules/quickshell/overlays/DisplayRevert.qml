@@ -105,8 +105,9 @@ PanelWindow {
         opacity: backdrop.revealed ? 1 : 0
 
         focus: root.mine && root.owner
-        Keys.onReturnPressed: root.keep()
-        Keys.onEnterPressed: root.keep()
+        // a key still held from what asked for the change is no answer to it.
+        Keys.onReturnPressed: function(event) { if (!event.isAutoRepeat) root.keep() }
+        Keys.onEnterPressed: function(event) { if (!event.isAutoRepeat) root.keep() }
         Keys.onEscapePressed: root.revert()
 
         ColumnLayout {
