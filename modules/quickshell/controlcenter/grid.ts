@@ -282,13 +282,15 @@ export function tileOfKey(grid: PanelGrid, key: string): PanelTile | null {
 }
 
 /**
- * which tile lifts for a vertical's detail: the one already out if it shows
- * this vertical, else the first placed, its own before a card that hosts it;
- * "" when nothing placed does.
+ * which tile lifts for a vertical's detail: its own before a card that hosts
+ * it; of several the one already out, else the first placed; "" when nothing
+ * placed does.
  */
 export function detailTile(grid: PanelGrid, id: string, expanded: string): string {
   const all = grid.tiles.filter((t) => t.ids.includes(id));
-  const out = all.find((t) => t.key === expanded) ?? all.find((t) => !t.with.includes(id)) ?? all[0];
+  const own = all.filter((t) => !t.with.includes(id));
+  const from = own.length > 0 ? own : all;
+  const out = from.find((t) => t.key === expanded) ?? from[0];
   return out ? out.key : "";
 }
 

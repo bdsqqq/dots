@@ -6,6 +6,9 @@
 // @prop registry - verticals/Registry.qml
 // @prop ids - the hosted verticals, in order
 // @prop ink, outer, holdKey, live - as DetailCard.qml's
+// @prop wanted - { id } asked for, a new object each time: if hosted, the list
+//   around this scrolls until it's in view, and keeps it there as rows above
+//   it come in, until a finger scrolls
 
 import QtQuick
 import QtQuick.Layouts
@@ -20,11 +23,43 @@ ColumnLayout {
     property var outer: null
     property string holdKey: "detail"
     property bool live: true
+    property var wanted: null
+    readonly property int wantedIndex: wanted ? ids.indexOf(wanted.id) : -1
+
+    // the Flickable around it, once it's in one.
+    property Flickable list: null
+    property bool following: false
+    function follow(): void {
+        following = wantedIndex >= 0
+        Qt.callLater(show)
+    }
+    function show(): void {
+        const guest = following ? cards.itemAt(wantedIndex) : null
+        if (!guest) return
+        for (let p = parent; p && !list; p = p.parent) if (p instanceof Flickable) list = p
+        if (!list || !(list.height > 0)) return
+        const top = guest.mapToItem(list.contentItem, 0, 0).y
+        // all of it, or its top where it's taller than the list.
+        const y = Math.min(top, Math.max(list.contentY, top + guest.height - list.height))
+        list.contentY = Math.max(0, Math.min(y, list.contentHeight - list.height))
+    }
+    onWantedChanged: follow()
+    onIdsChanged: follow()
+    Component.onCompleted: follow()
+    onYChanged: Qt.callLater(show)
+    onHeightChanged: Qt.callLater(show)
+    Connections {
+        target: root.list
+        function onMovementStarted() { root.following = false }
+        function onContentHeightChanged() { Qt.callLater(root.show) }
+        function onHeightChanged() { Qt.callLater(root.show) }
+    }
 
     visible: ids.length > 0
     spacing: 0
 
     Repeater {
+        id: cards
         model: root.ids
         ColumnLayout {
             id: guest

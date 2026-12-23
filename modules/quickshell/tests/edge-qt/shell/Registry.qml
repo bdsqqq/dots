@@ -28,7 +28,10 @@ QtObject {
     function invoke(id, op, input) { calls = calls.concat([{ id: id, op: op, input: input }]); return { accepted: "x" } }
     function rangeCall(id, key, fraction) { return { op: "set", input: fraction } }
     function slotRangeCall(id, fraction) { return null }
-    function hold(id, key, on) {}
+    // what is held, "id key".
+    property var held: []
+    function hold(id, key, on) { held = held.filter(h => h !== id + " " + key).concat(on ? [id + " " + key] : []) }
+    function sign(id) { return null }
     function gridText(id, mine, note) { return note }
     function failText(id, op, reason) { return reason }
     function wifiText(op, reason, hardware) { return reason }

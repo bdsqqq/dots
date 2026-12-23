@@ -301,6 +301,7 @@ test("a hosted vertical opens its host's card, which lists it; its own tile come
   // both: its own tile, and then its own card.
   const both = panel(verticalIds, [...tracked, { key: "mic", size: "1x1", id: "mic" }]);
   assert.equal(detailTile(both, "mic", ""), "slot:mic");
+  assert.equal(detailTile(both, "mic", "sound"), "slot:mic", "also while its host is out");
   assert.equal(detailView(both, "slot:mic", "mic"), "mic");
   // neither: a card of its own, from the panel's corner.
   const none = panel(verticalIds, five);

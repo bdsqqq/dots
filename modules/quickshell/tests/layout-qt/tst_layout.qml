@@ -17,6 +17,8 @@ Item {
         property var sent: []
         property var held: []
         property string refuse: ""
+        // the same with their keys, "id key".
+        property var keys: []
         function detail(id, note, seen, scope) { return Logic.detailOf(book, id, avail[id], note, seen, scope) }
         function sign(id) { return Logic.signOf(id, avail[id]) }
         function show(id, state) {
@@ -24,7 +26,7 @@ Item {
             next[id] = Logic.adoptIn(id, state, 1)
             avail = next
         }
-        function hold(id, key, on) { held = held.filter(k => k !== id).concat(on ? [id] : []) }
+        function hold(id, key, on) { keys = keys.filter(k => k !== id + " " + key).concat(on ? [id + " " + key] : []); held = held.filter(k => k !== id).concat(on ? [id] : []) }
         function failureFor(id) { return null }
         function status(request) { return JSON.stringify({ phase: "applied" }) }
         function invoke(id, op, input) {
@@ -166,6 +168,33 @@ Item {
             verify(!switchOf(1).checked)
             verify(says(1, "The screen refused the tint"))
         }
+        // S2: the screen a key names can be gone by the release.
+        function test_released_with_the_key_it_was_taken_with() {
+            reg.keys = []
+            const c = createTemporaryObject(host, scene, { holdKey: "one", vertical: "night" })
+            compare(reg.keys, ["night one"])
+            c.holdKey = "two"
+            c.vertical = "mic"
+            compare(reg.keys, ["mic two"])
+            c.holdKey = "three"
+            c.destroy()
+            wait(50)
+            compare(reg.keys, [])
+        }
+        // S3: an output that takes its time, then `controls detail mic`.
+        function test_a_choice_settling_leaves_a_newer_request_open() {
+            for (const again of [false, true]) {
+                const c = createTemporaryObject(host, scene, { vertical: "mic" })
+                let backs = 0
+                c.back.connect(() => backs++)
+                c.run({ op: "selectInput", input: "x" }, true)
+                if (again && "asked" in c) c.asked = { id: "mic" }
+                reg.book = Object.assign({}, reg.book)
+                wait(50)
+                compare(backs, again ? 0 : 1)
+            }
+        }
+        Component { id: host; Controls.DetailCard { width: 360; registry: reg } }
         function test_held_while_shown() {
             verify(reg.held.indexOf("mic") >= 0 && reg.held.indexOf("night") >= 0)
             loader.active = false

@@ -7,6 +7,7 @@ Item {
     property string holdKey
     property bool live
     property bool hosted
+    property var asked
     property var ink
     property var outer
     property var openSettings

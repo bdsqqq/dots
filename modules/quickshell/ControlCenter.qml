@@ -298,7 +298,10 @@ PanelWindow {
     function slotFor(id) {
         return Grid.detailTile(panelGrid, id, expanded)
     }
+    // the last detail asked for: a hosted one is scrolled to (controls/Guests.qml).
+    property var asked: null
     function openDetail(id, slot) {
+        asked = { id: id }
         const key = slot || slotFor(id) || Grid.unplacedKey
         navigate(key, [Grid.detailView(panelGrid, key, id)])
     }
@@ -396,11 +399,13 @@ PanelWindow {
     // shows them: held by id, whichever tiles they're on.
     readonly property var shownIds: Grid.shownVerticals(panelGrid, mapped, shownView)
     property var heldIds: []
+    // the screen can be gone by the release.
+    property string heldKey: ""
     onShownIdsChanged: holdShown(shownIds)
     function holdShown(ids) {
-        const key = "card:" + holdKey
-        for (const id of heldIds) if (ids.indexOf(id) < 0) registry.hold(id, key, false)
-        for (const id of ids) if (heldIds.indexOf(id) < 0) registry.hold(id, key, true)
+        if (heldIds.length === 0) heldKey = "card:" + holdKey
+        for (const id of heldIds) if (ids.indexOf(id) < 0) registry.hold(id, heldKey, false)
+        for (const id of ids) if (heldIds.indexOf(id) < 0) registry.hold(id, heldKey, true)
         heldIds = ids
     }
 
@@ -1064,6 +1069,7 @@ PanelWindow {
                 registry: controlCenter.registry
                 ids: Grid.guestsOf(controlCenter.panelGrid, controlCenter.lifted, controlCenter.shownView)
                 holdKey: controlCenter.holdKey
+                wanted: controlCenter.asked
                 live: expansion.shown
                 ink: expansion.ink
                 outer: controlCenter.rowOuter
@@ -1087,6 +1093,7 @@ PanelWindow {
             // the settings window is a later slice: no footer yet.
             openSettings: null
             more: null
+            asked: controlCenter.asked
             onBack: controlCenter.goBack()
         }
     }
