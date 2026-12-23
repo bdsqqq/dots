@@ -542,6 +542,15 @@ for name, target, shown in (("launcher", "launcher", launcher), ("center", "noti
     close_controls()
     ipc("bar", "hide")
     time.sleep(1.5)
+# its icon opens the launcher, turns it around and closes it.
+ipc("bar", "show")
+time.sleep(1.5)
+for want in (True, False, True, False):
+    expect("the bar's launcher icon", tap(0.019, 0.02), [])
+    time.sleep(1)
+    assert launcher() == want and bar(), f"{want}: {layers()}"
+ipc("bar", "hide")
+time.sleep(1.5)
 # the bar on its way out no longer takes the top; the strip does.
 for _ in range(3):
     ipc("bar", "show")
