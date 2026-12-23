@@ -505,6 +505,7 @@ ShellRoot {
     // polls twice (docs/CONTROLS.md, "the vertical owns behavior").
     Verticals.Registry {
         id: verticals
+        niriState: root.niriState
         focusedOutput: root.niriState.focusedOutput
     }
 

@@ -7,6 +7,7 @@ QtObject {
     property var avail: ({ wifi: { status: "ready" }, bluetooth: { status: "ready" } })
     property var supplied: ({})
     property var displaysList: []
+    property var niriState: null
     property string focusedOutput: ""
     property string displaysPrimary: "eDP-1"
     property var displaysPrompt: null

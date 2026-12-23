@@ -65,8 +65,9 @@ export type Row<A> = { key: string; label: string; detail?: string } & (
    * a short single choice drawn as a segmented control: orientation, scale.
    * an option with a `symbol` draws it (turned `symbolRotation` degrees,
    * clockwise) instead of its label; the label stays its accessible name.
+   * `again`: the checked one still does something when tapped.
    */
-  | { kind: "segments"; options: readonly { key: string; label: string; checked: boolean; action: Call<A>; symbol?: SymbolName; symbolRotation?: number }[] }
+  | { kind: "segments"; options: readonly { key: string; label: string; checked: boolean; action: Call<A>; symbol?: SymbolName; symbolRotation?: number; again?: boolean }[] }
 );
 /** an inline confirmation: "Turn off Built-in?", a note under it, the destructive button's label. */
 export type Confirm = { title: string; detail: string; action: string };

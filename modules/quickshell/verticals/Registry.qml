@@ -35,6 +35,8 @@ Scope {
     id: registry
 
     property var supplied: null
+    // NiriState.qml, for what is focused (auto-rotate); null: never known.
+    property var niriState: null
     // niri's focused output (shell.qml), "" while unknown: what record takes.
     property string focusedOutput: ""
     readonly property var providers: supplied ?? ({
@@ -78,7 +80,16 @@ Scope {
     }
 
     BluetoothProvider { id: bluetoothProvider }
-    DisplayProvider { id: displayProvider }
+    DisplayProvider {
+        id: displayProvider
+        registry: shared.supplied === null ? shared : null
+    }
+    // the motion and light sensors, one process for whoever is on.
+    readonly property alias sensors: sensorsProvider
+    SensorsProvider {
+        id: sensorsProvider
+        driver: registry.supplied === null
+    }
     BatteryProvider { id: batteryProvider }
     // niri outputs + the rules file; runs nothing with supplied providers.
     DisplaysProvider {
@@ -409,6 +420,8 @@ Scope {
     function displaysRefreshDdc(): void { if (providers.displays && providers.displays.refreshDdc) providers.displays.refreshDdc() }
     // the swap tile's question when its tap would turn the built-in off; null: swap at once.
     readonly property var displaysSwapConfirm: Logic.displaysSwapConfirm(avail["displays"])
+    // the line beside the auto-brightness switch.
+    function displayAutoNote(auto: var): string { return Logic.autoNote(auto) }
     function displaysKeep(): void { if (providers.displays) providers.displays.keep() }
     function displaysRevert(): void { if (providers.displays) providers.displays.revertNow() }
 

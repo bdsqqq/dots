@@ -321,7 +321,7 @@ ColumnLayout {
                                                     anchors.topMargin: -6
                                                     anchors.bottomMargin: -6
                                                     cursorShape: Qt.PointingHandCursor
-                                                    onClicked: if (!option.o.checked && !option.o.busy && option.o.action) root.activated(option.o.action)
+                                                    onClicked: if ((!option.o.checked || option.o.again) && !option.o.busy && option.o.action) root.activated(option.o.action)
                                                 }
                                             }
                                         }
