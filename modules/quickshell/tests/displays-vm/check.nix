@@ -37,7 +37,7 @@ lib.optionalAttrs (system == "x86_64-linux") {
     inherit pkgs lib self;
     name = "quickshell-sync-vm";
     script = builtins.readFile ../sync-vm/test.py;
-    extraPackages = [ pkgs.curl pkgs.syncthing ];
+    extraPackages = [ pkgs.curl pkgs.syncthing pkgs.socat ];
     extraConfig.services.tailscale.enable = true;
   };
   # keep awake on the same machine: real logind, real niri.

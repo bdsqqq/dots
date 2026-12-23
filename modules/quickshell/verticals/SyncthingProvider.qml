@@ -40,9 +40,9 @@ Scope {
             if (next.failed !== null) failed(next.failed.request, next.failed.reason)
             if (next.timer > 0) { wait.interval = next.timer; wait.restart() }
             else if (next.timer === 0) wait.stop()
-            if (next.read !== 0) reader.make(next.read)
             if (next.write !== null) writer.send(next.write.request, next.write.body)
             poll.follow()
+            reader.follow()
             writer.follow()
         }
         stepping = false
@@ -67,22 +67,31 @@ Scope {
         onTriggered: provider.step({ kind: "timer" })
     }
 
-    // ---- the key. looked up again for every read, so a new one counts at once.
+    // ---- the key. looked up again for every curl, so that none goes out by
+    // settings that are over. `to`: what the last look found, null for no access.
+    property var to: null
+    property bool found: false
     FileView {
         id: config
         path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/syncthing/config.xml"
         preload: false
-        blockLoading: true
+        // blockLoading isn't enough: after a reload it hands out the old text.
+        blockAllReads: true
         printErrors: false
+        onLoaded: provider.found = true
     }
-    function access(): var {
+    function access(): bool {
+        found = false
         config.reload()
-        return Logic.stConfig(config.text() || "")
+        const text = config.text()
+        to = found ? Logic.stConfig(text) : null
+        return to !== null
     }
 
-    // what curl should do goes in on stdin, which closing ends.
-    function tell(curl: var, text: string): void {
-        curl.write(text)
+    // what curl should do goes in on stdin, which closing ends. nothing for one
+    // that is over before it began: curl then asks nobody.
+    function tell(curl: var, wanted: bool, method: string, paths: var, seconds: real): void {
+        if (wanted && to !== null) curl.write(Logic.stRequest(to, method, paths, seconds))
         curl.stdinEnabled = false
     }
 
@@ -92,7 +101,6 @@ Scope {
         property int number: 0
         property var cursor: Logic.stFirst
         property var paths: []
-        property var to: null
         property int code: -1
         command: Logic.stCurl
         function follow(): void {
@@ -102,19 +110,19 @@ Scope {
             } else if (n !== 0 && number !== n) {
                 number = n
                 cursor = Logic.stFirst
-                to = provider.access()
-                if (to) go()
-                else provider.step({ kind: "ended", stream: n })
+                if (!go()) provider.step({ kind: "ended", stream: n })
             }
         }
-        function go(): void {
+        function go(): bool {
+            if (!provider.access()) return false
             paths = Logic.stPoll(cursor.since)
             code = -1
             stdinEnabled = true
             running = true
+            return true
         }
         stdout: StdioCollector { id: happened }
-        onStarted: provider.tell(poll, Logic.stRequest(to, "GET", paths, Logic.stWaitSeconds))
+        onStarted: provider.tell(poll, number === provider.machine.stream, "GET", paths, Logic.stWaitSeconds)
         onExited: (code, status) => poll.code = status === 0 ? code : -1
         // not `exited`: one that couldn't be started never exits.
         onRunningChanged: {
@@ -125,28 +133,37 @@ Scope {
             const got = Logic.stDown(code, answers, paths.length) === "" ? Logic.stEvents(answers.map(a => a.body), cursor) : null
             if (got === null) { provider.step({ kind: "ended", stream: mine }); return }
             cursor = got
-            go()
-            provider.step({ kind: "line", stream: mine, news: got.news, at: Date.now() })
+            if (go()) provider.step({ kind: "line", stream: mine, news: got.news, at: Date.now() })
+            else provider.step({ kind: "ended", stream: mine })
         }
     }
 
-    // a read: what stPaths asks for, until it asks for nothing.
+    // a read: what stPaths asks for, until it asks for nothing or nobody waits
+    // for it any more. the next starts when that one is gone.
     Process {
         id: reader
         property int ask: 0
-        property var to: null
+        // the settings that `parts` came by.
+        property string by: ""
         property var parts: ({})
         property var paths: []
         property int code: -1
         command: Logic.stCurl
-        function make(n: int): void {
-            ask = n
-            parts = {}
-            to = provider.access()
-            if (to) gather()
-            else reply("refused", "")
+        function follow(): void {
+            const n = provider.machine.ask
+            if (running) {
+                if (ask !== n) running = false
+            } else if (n !== 0 && ask !== n) {
+                ask = n
+                parts = {}
+                gather()
+            }
         }
         function gather(): void {
+            if (!provider.access()) { reply("refused", ""); return }
+            const now = JSON.stringify(provider.to)
+            // half from one Syncthing and half from another is no state.
+            if (by !== now) { by = now; parts = {} }
             paths = Logic.stPaths(parts)
             if (paths.length === 0) { reply("", JSON.stringify(parts)); return }
             code = -1
@@ -158,10 +175,11 @@ Scope {
             provider.step({ kind: "reply", ask: ask, down: down, text: text, at: Date.now() })
         }
         stdout: StdioCollector { id: answer }
-        onStarted: provider.tell(reader, Logic.stRequest(to, "GET", paths, Logic.stReadSeconds))
+        onStarted: provider.tell(reader, ask === provider.machine.ask, "GET", paths, Logic.stReadSeconds)
         onExited: (code, status) => reader.code = status === 0 ? code : -1
         onRunningChanged: {
             if (running) return
+            if (ask !== provider.machine.ask) { follow(); return }
             const answers = code === 0 ? Logic.stAnswers(answer.text) : []
             const down = Logic.stDown(code, answers, paths.length)
             if (down !== "") { reply(down, ""); return }
@@ -175,7 +193,6 @@ Scope {
         id: writer
         property string request: ""
         property var next: null
-        property var to: null
         property var change: null
         property int code: -1
         command: Logic.stCurl
@@ -191,21 +208,19 @@ Scope {
             change = next.change
             next = null
             if (request !== provider.machine.write) return
-            to = provider.access()
-            if (!to) { provider.step({ kind: "wrote", request: request, status: 403 }); return }
+            if (!provider.access()) { provider.step({ kind: "wrote", request: request, status: 403 }); return }
             code = -1
             stdinEnabled = true
             running = true
         }
         stdout: StdioCollector { id: written }
-        onStarted: provider.tell(writer, Logic.stRequest(to, "POST", change.paths, change.seconds))
+        onStarted: provider.tell(writer, request === provider.machine.write, "POST", change.paths, change.seconds)
         onExited: (code, status) => writer.code = status === 0 ? code : -1
         onRunningChanged: {
             if (running) return
             if (next !== null) { launch(); return }
             const answers = code === 0 ? Logic.stAnswers(written.text) : []
-            const down = Logic.stDown(code, answers, change.paths.length)
-            provider.step({ kind: "wrote", request: request, status: down === "" ? 200 : down === "refused" ? 403 : 0 })
+            provider.step({ kind: "wrote", request: request, status: Logic.stWrote(code, answers, change.paths.length) })
         }
     }
 }

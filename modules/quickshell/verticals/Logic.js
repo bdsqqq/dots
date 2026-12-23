@@ -258,29 +258,34 @@ const plainName = (raw) =>
  * a missed or misread event can't leave a wrong state behind. it runs while a
  * view holds the vertical or a request waits; one that goes quiet or talks
  * nonsense is replaced. a request looks before it writes, and only a good read
- * begun after the write, showing what was asked, confirms it.
+ * begun after the write, showing what was asked, confirms it: also when the
+ * write's answer was lost, as it may have happened. a read that nobody waits
+ * for any more is dropped.
  */
 
 const watchInit = {
   held: false, live: false, snap: null, down: "", at: 0, stream: 0, streams: 0, since: 0, heard: 0, tries: 0,
-  wait: "", ask: 0, asks: 0, again: false, job: null, write: "", done: "",
+  wait: "", ask: 0, asks: 0, again: false, peeked: 0, job: null, asked: null, write: "", done: "",
 };
 
 /** a stream that dropped or went bad is tried again after 1, 2, 4, then every 5 s, while someone looks. */
 const watchRetryMs = (tries) => Math.min(5000, 1000 * Math.pow(2, tries));
+/** the last request's op if it is so now, whatever became of the request: a failure said earlier is over. */
+function watchSo(rules, s) {
+  return s.live && s.snap && s.asked && rules.traced(s.asked.op) && rules.shows(s.asked.op, s.asked.value, s.snap) === true ? s.asked.op : "";
+}
 /** our clock jumped this far between two lines: we slept. */
 const watchSleptMs = 10000;
 
 function watchStep(rules, before, e) {
   // a heartbeat changes nothing but the clock.
   const s = Object.assign({}, before);
-  const out = { state: s, read: 0, write: null, failed: null, timer: -1 };
+  const out = { state: s, write: null, failed: null, timer: -1 };
   const wait = (what, ms) => { s.wait = what; out.timer = ms; };
   /** a read begun from now on; its number. */
   const read = () => {
     if (s.ask !== 0) { s.again = true; return s.asks + 1; }
-    s.ask = s.asks = s.asks + 1;
-    return (out.read = s.ask);
+    return (s.ask = s.asks = s.asks + 1);
   };
   const listen = () => {
     s.stream = s.streams = s.streams + 1;
@@ -301,6 +306,7 @@ function watchStep(rules, before, e) {
   const rest = () => {
     if (wanted()) return;
     s.stream = 0; s.live = false; s.again = false;
+    if (s.ask !== s.peeked) s.ask = 0;
     wait("", 0);
   };
   const fail = (reason) => {
@@ -315,10 +321,13 @@ function watchStep(rules, before, e) {
     if (e.on) { start(); read(); }
     else rest();
   } else if (e.kind === "peek") {
-    if (!s.live && s.ask === 0) read();
+    if (s.live) return out;
+    if (s.ask === 0) read();
+    s.peeked = s.ask;
   } else if (e.kind === "request") {
     start();
     s.write = "";
+    s.asked = { op: e.op, value: e.value };
     s.job = { request: e.request, op: e.op, value: e.value, step: "look", from: read() };
   } else if (e.kind === "settled") {
     if (s.job && s.job.request === e.request) { s.job = null; s.write = ""; rest(); }
@@ -344,8 +353,11 @@ function watchStep(rules, before, e) {
   } else if (e.kind === "wrote") {
     if (!s.job || s.job.request !== e.request || s.job.step !== "write") return out;
     s.write = "";
-    if (e.status === 200) s.job = Object.assign({}, s.job, { step: "confirm", from: read() });
-    else { read(); fail(e.status === 403 ? "denied" : "driver"); }
+    const from = read();
+    if (e.status === 200) s.job = Object.assign({}, s.job, { step: "confirm", from });
+    else if (e.status === 403) fail("denied");
+    else if (e.status < 0 || !rules.traced(s.job.op)) fail("driver");
+    else s.job = Object.assign({}, s.job, { step: e.status === 0 ? "unsure" : "refused", from });
   } else if (e.kind === "reply") {
     if (e.ask !== s.ask || s.ask === 0) return out;
     s.ask = 0;
@@ -362,10 +374,11 @@ function watchStep(rules, before, e) {
         if ("fail" in plan) fail(plan.fail);
         else if (plan.body === "") { s.done = s.job.request; s.job = Object.assign({}, s.job, { step: "confirm" }); }
         else { s.job = Object.assign({}, s.job, { step: "write" }); s.write = s.job.request; out.write = { request: s.job.request, body: plan.body }; }
-      } else if (s.job.step === "confirm" && snap) {
+      } else if (s.job.step !== "write" && snap) {
         const shows = rules.shows(s.job.op, s.job.value, snap);
         if (shows === true) s.done = s.job.request;
         else if (shows !== false) fail(shows.fail);
+        else if (s.job.step === "refused") fail("driver");
       }
     }
     if (s.again) { s.again = false; read(); }
@@ -4138,7 +4151,7 @@ const tsString = (v) => (typeof v === "string" ? v : "");
 /** "box.example.ts.net." → "box": unique in the tailnet, which HostName isn't. */
 const tsLabel = (p) => plainName(tsString(p["DNSName"]).split(".")[0] || p["HostName"]) || "Unnamed device";
 
-/** status, `tsMark`, prefs. null: not something tailscaled says. */
+/** status, `tsMark`, prefs. null: not something tailscaled says, or not all of it: half an answer mustn't pass for "None". */
 function tsParse(text) {
   const parts = text.split(tsMark);
   let status;
@@ -4150,21 +4163,24 @@ function tsParse(text) {
     return null;
   }
   if (!isRecord(status) || !isRecord(prefs) || typeof status["BackendState"] !== "string") return null;
-  const peers = isRecord(status["Peer"]) ? status["Peer"] : {};
+  // null: a tailnet with nobody else. Go leaves out only AutoExitNode, when it's off.
+  if (status["Peer"] !== null && !isRecord(status["Peer"])) return null;
+  if (typeof prefs["ExitNodeID"] !== "string" || typeof prefs["ExitNodeIP"] !== "string" || (prefs["AutoExitNode"] !== undefined && typeof prefs["AutoExitNode"] !== "string")) return null;
+  const peers = status["Peer"] ?? {};
   // "auto:any" stands for a pick that isn't made yet (unresolvedExitNodeID in tailscaled).
-  const id = tsString(prefs["ExitNodeID"]);
+  const id = prefs["ExitNodeID"];
   const unpicked = id.indexOf("auto:") === 0;
-  const auto = unpicked || tsString(prefs["AutoExitNode"]) !== "";
+  const auto = unpicked || (prefs["AutoExitNode"] ?? "") !== "";
   const chosen = unpicked ? "" : id;
   const nodes = [];
   for (const k of Object.keys(peers)) {
     const p = peers[k];
-    if (!isRecord(p) || typeof p["ID"] !== "string" || p["ID"] === "") continue;
-    if (p["ExitNodeOption"] !== true && p["ID"] !== chosen) continue;
-    nodes.push({ id: opaqueId("x", [p["ID"]]), key: p["ID"], name: tsLabel(p), online: p["Online"] === true });
+    if (!isRecord(p) || typeof p["ID"] !== "string" || p["ID"] === "" || typeof p["Online"] !== "boolean" || typeof p["ExitNodeOption"] !== "boolean") return null;
+    if (!p["ExitNodeOption"] && p["ID"] !== chosen) continue;
+    nodes.push({ id: opaqueId("x", [p["ID"]]), key: p["ID"], name: tsLabel(p), online: p["Online"] });
   }
   // the one in use left the tailnet, or it was set by an address nobody has.
-  const by = chosen || tsString(prefs["ExitNodeIP"]);
+  const by = chosen || prefs["ExitNodeIP"];
   if (by !== "" && !nodes.some((n) => n.key === by)) nodes.push({ id: opaqueId("x", [by]), key: by, name: "Missing device", online: false });
   nodes.sort((a, b) => (a.online !== b.online ? (a.online ? -1 : 1) : a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
   const tailnet = isRecord(status["CurrentTailnet"]) ? status["CurrentTailnet"] : {};
@@ -4237,16 +4253,21 @@ function tsPlan(op, value, s) {
   // that has no pick yet makes tailscaled drop our node (adjustEditPrefsLocked).
   return { body: JSON.stringify({ ExitNodeID: node ? node.key : "", ExitNodeIDSet: true, ExitNodeIP: "", ExitNodeIPSet: true }) };
 }
+/** it says what it is, and takes changes. */
+const tsUsable = (s) => s.phase === "on" || s.phase === "off" || s.phase === "connecting";
 function tsShows(op, value, s) {
-  if (op === "setConnected" ? s.phase === (value ? "on" : "off") : tsUses(s, value)) return true;
+  // signed out it has no exit node either, but that isn't what was asked.
+  if (op === "setConnected" ? s.phase === (value ? "on" : "off") : tsUsable(s) && tsUses(s, value)) return true;
   return s.phase === "login" || s.phase === "approval" ? { fail: "credentials" } : false;
 }
 
-const tsRules = { parse: tsParse, plan: tsPlan, shows: tsShows, silenceMs: tsSilenceMs };
+const tsRules = { parse: tsParse, plan: tsPlan, shows: tsShows, traced: () => true, silenceMs: tsSilenceMs };
 const tsInit = watchInit;
 const tsStep = (s, e) => watchStep(tsRules, s, e);
 /** curl's exit code, -1 if it didn't start or was killed. */
 const tsDown = (code) => (code === 0 ? "" : code === 7 ? "gone" : code === 28 ? "silent" : "odd");
+/** what became of a change, for watch.ts: `text` is the http status it got. */
+const tsWrote = (code, text) => (code === 0 ? Number(text) || 0 : code === 7 ? -1 : 0);
 
 // ---- the vertical.
 
@@ -4263,6 +4284,7 @@ function tsReadback(s) {
     nodes: snap ? snap.nodes : [],
     at: s.at,
     done: s.done,
+    so: watchSo(tsRules, s),
   };
 }
 
@@ -4278,7 +4300,6 @@ function tsSummary(s) {
   if (!via) return s.auto ? "No exit node yet" : tsWords.on;
   return via.online ? `${s.auto ? "auto " : ""}via ${via.name}` : "Exit node offline";
 }
-const tsUsable = (s) => s.phase === "on" || s.phase === "off" || s.phase === "connecting";
 
 const tsSettle = (s, id, is) => (s.done === id && is ? "applied" : "pending");
 const tsSetConnected = {
@@ -4322,7 +4343,7 @@ function tsSections(s) {
   if (s.phase === "on") {
     const via = tsExit(s);
     const first = [{ key: "none", kind: "choice", label: "None", checked: tsUses(s, ""), action: { op: "setExitNode", input: "" } }];
-    if (s.auto) first.unshift({ key: tsAuto, kind: "choice", label: "Automatic", detail: via ? via.name : "None found yet", checked: true, action: { op: "setExitNode", input: tsAuto } });
+    if (s.auto) first.push({ key: tsAuto, kind: "choice", label: "Automatic", detail: via ? via.name : "None found yet", checked: true, action: { op: "setExitNode", input: tsAuto } });
     out.push({ title: "Exit node", rows: first.concat(s.nodes.map((n) => ({
       key: n.id, kind: "choice", label: n.name, detail: n.online ? "Online" : "Offline", checked: tsUses(s, n.id), action: { op: "setExitNode", input: n.id },
     }))) });
@@ -4352,6 +4373,7 @@ const tailscale = {
     return { on: true, pending: s.phase === "connecting", change: tsPower, confirm: tsOffAsks };
   },
   explain(op, reason, s) {
+    if ((reason === "driver" || reason === "timeout") && s && s.so === op) return "";
     if (reason === "denied") return "no permission";
     if (reason === "credentials") return s && s.phase === "approval" ? "approval needed" : "sign-in needed";
     if (reason === "timeout") return op === "setConnected" ? "no connection yet" : "no answer · tap to retry";
@@ -4360,8 +4382,8 @@ const tailscale = {
     return undefined;
   },
   choices: (s) => (s.live && s.phase === "on"
-    ? (s.auto ? [{ id: tsAuto, title: `automatic · ${tsExit(s)?.name ?? "none found yet"}`, current: true }] : [])
-      .concat([{ id: "", title: "none", current: tsUses(s, "") }], s.nodes.map((n) => ({ id: n.id, title: n.online ? n.name : `${n.name} · offline`, current: tsUses(s, n.id) })))
+    ? [{ id: "", title: "none", current: tsUses(s, "") }]
+      .concat(s.auto ? [{ id: tsAuto, title: `automatic · ${tsExit(s)?.name ?? "none found yet"}`, current: true }] : [], s.nodes.map((n) => ({ id: n.id, title: n.online ? n.name : `${n.name} · offline`, current: tsUses(s, n.id) })))
     : []),
   sections: tsSections,
   commands: [
@@ -4387,12 +4409,45 @@ const tailscale = {
 
 // ---- where it is, and the key.
 
-/** what the one `<name …>…</name>` holds. null: there are several, or none. */
-function stOnly(xml, name) {
-  if ((xml.match(new RegExp(`<(?:[\\w.-]+:)?${name}(?![\\w.-])`, "g")) ?? []).length !== 1) return null;
-  const m = new RegExp(`<${name}(\\s[^>]*)?>([\\s\\S]*?)</${name}\\s*>`).exec(xml);
-  return m ? { attributes: m[1] ?? "", inside: m[2] } : null;
+/**
+ * the elements of a plain XML file: what holds them all. null: it isn't well
+ * formed, or has what this doesn't read (CDATA, a doctype, any instruction but
+ * the first line's). a comment leaves a space, so a value it cuts isn't one.
+ */
+function stElements(xml) {
+  const top = { name: "", attributes: "", text: "", children: [] };
+  const open = [top];
+  const token = /<!--([\s\S]*?)-->|<(\/?)([\w.:-]+)((?:\s+[\w.:-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|([^<]+)/g;
+  let at = (/^\s*<\?xml\s[^<>?]*\?>/.exec(xml) ?? [""])[0].length;
+  while (at < xml.length) {
+    token.lastIndex = at;
+    const m = token.exec(xml);
+    // it skips what it can't read.
+    if (m === null || m.index !== at) return null;
+    at = token.lastIndex;
+    const here = open[open.length - 1];
+    if (m[6] !== undefined) here.text += m[6];
+    else if (m[3] === undefined) {
+      if (`${m[1]}-`.indexOf("--") >= 0) return null;
+      here.text += " ";
+    } else if (m[2]) {
+      if (open.length < 2 || here.name !== m[3] || m[4] || m[5]) return null;
+      open.pop();
+    } else {
+      const next = { name: m[3], attributes: m[4] ?? "", text: "", children: [] };
+      here.children.push(next);
+      if (!m[5]) open.push(next);
+    }
+  }
+  return open.length === 1 && top.children.length === 1 && top.text.trim() === "" ? top.children[0] : null;
 }
+/** the one of that name in there, whatever its prefix or depth. null: there are several or none, or it isn't a plain, direct child. */
+function stOnly(inside, name) {
+  const count = (e) => e.children.reduce((n, c) => n + (c.name.replace(/^.*:/, "") === name ? 1 : 0) + count(c), 0);
+  return count(inside) === 1 ? inside.children.find((c) => c.name === name) ?? null : null;
+}
+/** its text, if that's all there is in it. */
+const stText = (e) => (e && e.children.length === 0 ? e.text : "");
 /** by name, each once and all of them understood; else null. */
 function stAttributes(text) {
   const out = {};
@@ -4406,17 +4461,16 @@ function stAttributes(text) {
 /**
  * from its config.xml. null: no key there, or anything but a GUI that is
  * clearly on, on this device and plain http: the key travels in the clear, and
- * https there is self-signed. this is no XML parser, so what one would read
- * otherwise (CDATA, entities, anything twice) counts as not clear.
+ * https there is self-signed. anything twice, in the wrong place or with
+ * entities counts as not clear.
  */
 function stConfig(xml) {
-  const plain = xml.replace(/<!--[\s\S]*?-->/g, " ");
-  if (plain.indexOf("<!") >= 0) return null;
-  const gui = stOnly(plain, "gui");
+  const all = stElements(xml);
+  const gui = all && all.name === "configuration" ? stOnly(all, "gui") : null;
   const is = gui ? stAttributes(gui.attributes) : null;
   if (gui === null || is === null || is["enabled"] !== "true" || is["tls"] !== "false") return null;
-  const key = /^\s*([^<\s&]+)\s*$/.exec(stOnly(gui.inside, "apikey")?.inside ?? "");
-  const at = /^\s*(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1?\]|):(\d{1,5})\s*$/.exec(stOnly(gui.inside, "address")?.inside ?? "");
+  const key = /^\s*([^<\s&]+)\s*$/.exec(stText(stOnly(gui, "apikey")));
+  const at = /^\s*(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1?\]|):(\d{1,5})\s*$/.exec(stText(stOnly(gui, "address")));
   if (key === null || at === null || Number(at[2]) < 1 || Number(at[2]) > 65535) return null;
   return { base: `http://${at[1] === "[::1]" ? "[::1]" : "127.0.0.1"}:${at[2]}/rest/`, key: key[1] };
 }
@@ -4430,7 +4484,7 @@ const stCurl = ["curl", "-q", "-K", "-"];
 const stQuote = (v) => `"${v.replace(/[\\"]/g, "\\$&")}"`;
 /** bytes, for one answer: a full read of many folders is far below. */
 const stMost = 8 * 1024 * 1024;
-/** `seconds`: for each answer. a POST may take minutes, and one mustn't wait for another. */
+/** `seconds`: for each answer, 0: however long it takes. a POST may take minutes, and one mustn't wait for another. */
 function stRequest(to, method, paths, seconds) {
   const lines = ["silent", "globoff", "fail-early", 'noproxy = "*"', `max-time = ${seconds}`, `max-filesize = ${stMost}`, `request = ${method}`, `header = ${stQuote(`X-API-Key: ${to.key}`)}`, 'write-out = "\\n=== %{http_code}\\n"'];
   if (method === "POST") lines.push("parallel", "parallel-immediate");
@@ -4462,7 +4516,10 @@ function stJson(text) {
 function stFolderConfigs(raw) {
   if (!Array.isArray(raw)) return null;
   const out = [];
-  for (const f of raw) if (isRecord(f) && typeof f["id"] === "string") out.push({ id: f["id"], name: plainName(f["label"]) || "Unnamed folder", paused: f["paused"] === true });
+  for (const f of raw) {
+    if (!isRecord(f) || typeof f["id"] !== "string" || typeof f["paused"] !== "boolean") return null;
+    out.push({ id: f["id"], name: plainName(f["label"]) || "Unnamed folder", paused: f["paused"] });
+  }
   return out;
 }
 
@@ -4485,9 +4542,14 @@ const stBusy = {
   cleaning: "scanning", "clean-waiting": "scanning", error: "stopped",
 };
 
+/** the older name of the same count. */
+const stFailed = (s) => s["pullErrors"] ?? s["errors"];
+/** all that a folder's phase is judged by. */
+const stWhole = (s) =>
+  isRecord(s) && typeof s["state"] === "string" && [s["needTotalItems"], s["needBytes"], s["globalBytes"], stFailed(s)].every((n) => typeof n === "number");
 function stFolder(f, s) {
   const items = stCount(s["needTotalItems"]);
-  const failed = stCount(s["errors"]);
+  const failed = stCount(stFailed(s));
   const need = stCount(s["needBytes"]);
   const size = stCount(s["globalBytes"]);
   const state = s["state"];
@@ -4499,7 +4561,7 @@ function stFolder(f, s) {
   return { id: opaqueId("f", [f.id]), key: f.id, name: f.name, phase, percent: stPercent(need, size), items: phase === "failed" ? failed : items, error: plainName(s["error"]), need, size };
 }
 
-/** `text`: the parts, as JSON. null: not something Syncthing says. */
+/** `text`: the parts, as JSON. null: not something Syncthing says, or not all of it: a device left out could be the paused one. */
 function stParse(text) {
   const parts = stJson(text);
   if (!isRecord(parts)) return null;
@@ -4509,12 +4571,13 @@ function stParse(text) {
   if (folders === null || !isRecord(devices) || !isRecord(devices["connections"])) return null;
   const out = [];
   for (const f of folders) {
-    const s = f.paused ? {} : get(stStatus(f.id));
-    if (!isRecord(s)) return null;
-    out.push(stFolder(f, s));
+    const s = f.paused ? undefined : get(stStatus(f.id));
+    if (!f.paused && !stWhole(s)) return null;
+    out.push(stFolder(f, isRecord(s) ? s : {}));
   }
   const known = devices["connections"];
   const list = Object.keys(known).map((k) => known[k]).filter(isRecord);
+  if (list.length !== Object.keys(known).length || list.some((d) => typeof d["paused"] !== "boolean" || typeof d["connected"] !== "boolean")) return null;
   return { devices: list.length, held: list.filter((d) => d["paused"] === true).length, online: list.filter((d) => d["connected"] === true).length, folders: out };
 }
 
@@ -4526,8 +4589,8 @@ const stPollSeconds = 4;
 const stSilenceMs = 5500;
 const stReadSeconds = 2.5;
 const stWaitSeconds = stPollSeconds + stReadSeconds;
-/** a scan answers when it's over, and goes on when we no longer wait. */
 const stPauseSeconds = 8;
+/** a scan answers when it's over, and goes on when we no longer wait: which is the request's to say, and ends the curl. */
 const stScanSeconds = 60;
 /** where we are in its events. a restart counts them from 1 again, so `started` says of which run `since` is. */
 
@@ -4535,12 +4598,12 @@ const stScanSeconds = 60;
 const stFirst = { since: -1, started: "" };
 const stEventsPath = (since) =>
   `events?events=${stEventNames}&` + (since < 0 ? "limit=1&timeout=0" : `since=${since}&timeout=${stPollSeconds}`);
-/** one long poll; what runs is asked after it. */
-const stPoll = (since) => [stEventsPath(since), "system/status"];
+/** one long poll. what runs is asked before it: a restart between the two then shows at the next one, never as an old number of the new run. */
+const stPoll = (since) => ["system/status", stEventsPath(since)];
 /** `answers`: to stPoll. null: not something Syncthing says. */
 function stEvents(answers, from) {
-  const list = stJson(answers[0]);
-  const status = stJson(answers[1]);
+  const status = stJson(answers[0]);
+  const list = stJson(answers[1]);
   const started = isRecord(status) ? status["startTime"] : undefined;
   if (!Array.isArray(list) || typeof started !== "string" || started === "") return null;
   const since = from.since;
@@ -4555,11 +4618,16 @@ function stDown(code, answers, asked) {
   if (answers.some((a) => a.status === 401 || a.status === 403)) return "refused";
   return answers.length === asked && answers.every((a) => a.status === 200) ? "" : "odd";
 }
+/** what became of a change, for watch.ts: an http status, 0: no answer, -1: it never got there. */
+function stWrote(code, answers, asked) {
+  const down = stDown(code, answers, asked);
+  return down === "" ? 200 : down === "refused" ? 403 : down === "gone" ? -1 : code === 0 && answers.length === asked ? 500 : 0;
+}
 
 // ---- what a request does (watch.ts runs it): what to POST, as JSON.
 
 const stWrite = (seconds, paths) => ({ body: JSON.stringify({ seconds, paths }) });
-/** a scan shows nothing that is only ours: that every folder answered is the proof, and watch.ts waits for it. */
+/** a scan shows nothing that is only ours: that every folder answered is the proof (`traced`). */
 const stShows = (op, value, s) => op !== "setPaused" || stPaused(s) === (value === true ? "all" : "none");
 function stPlan(op, value, s) {
   if (op === "setPaused") {
@@ -4568,10 +4636,10 @@ function stPlan(op, value, s) {
   }
   // one by one: "scan all" fails as a whole when any folder is paused.
   const paths = s.folders.filter((f) => f.phase !== "paused").map((f) => `db/scan?folder=${encodeURIComponent(f.key)}`);
-  return paths.length > 0 ? stWrite(stScanSeconds, paths) : { fail: "disappeared" };
+  return paths.length > 0 ? stWrite(0, paths) : { fail: "disappeared" };
 }
 
-const stRules = { parse: stParse, plan: stPlan, shows: stShows, silenceMs: stSilenceMs };
+const stRules = { parse: stParse, plan: stPlan, shows: stShows, traced: (op) => op === "setPaused", silenceMs: stSilenceMs };
 const stInit = watchInit;
 const stStep = (s, e) => watchStep(stRules, s, e);
 
@@ -4593,7 +4661,7 @@ function stReadback(s) {
     live: s.live, phase, percent: stPercent(sum((f) => f.need), sum((f) => f.size)),
     failed: folders.reduce((n, f) => n + (f.phase === "failed" ? f.items : 0), 0),
     devices: snap ? snap.devices : 0, held: snap ? snap.held : 0, online: snap ? snap.online : 0,
-    folders, at: s.at, done: s.done,
+    folders, at: s.at, done: s.done, so: watchSo(stRules, s),
   };
 }
 
@@ -4677,7 +4745,9 @@ const syncthing = {
   toggle: (s) => (s.live && stUp(s) && s.devices > 0 ? Object.assign({ change: (next) => stPause(!next) }, stSwitch(s)) : null),
   explain(op, reason, s) {
     if ((reason === "unavailable" || reason === "driver") && s && !stUp(s) && s.phase !== "unknown") return stSummary(s).toLowerCase();
-    if (op === "rescan" && reason === "timeout") return "still looking";
+    if ((reason === "driver" || reason === "timeout") && s && s.so === op) return "";
+    // only while one is seen to: it went on without us.
+    if (op === "rescan" && reason === "timeout") return s && s.live && s.folders.some((f) => f.phase === "scanning") ? "still looking" : "";
     if (op === "rescan" && reason === "driver") return "couldn't look in every folder";
     if (reason === "disappeared" || reason === "unavailable") return op === "rescan" ? "no folders to look in" : "no other devices";
     return undefined;

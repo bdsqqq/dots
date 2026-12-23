@@ -9,7 +9,7 @@
  * then waits for it.
  */
 import { isRecord, opaqueId, plainName } from "./ids.ts";
-import { watchInit, watchStep, type WatchDo, type WatchDown, type WatchEvent, type WatchFail, type WatchRules, type WatchState } from "./watch.ts";
+import { watchInit, watchSo, watchStep, type WatchDo, type WatchDown, type WatchEvent, type WatchFail, type WatchRules, type WatchState } from "./watch.ts";
 import type { Call, Face, Op, Row, Section, Vertical } from "./vertical.ts";
 
 // ---- what one read says.
@@ -30,7 +30,7 @@ const tsString = (v: unknown): string => (typeof v === "string" ? v : "");
 /** "box.example.ts.net." → "box": unique in the tailnet, which HostName isn't. */
 const tsLabel = (p: Record<string, unknown>): string => plainName(tsString(p["DNSName"]).split(".")[0] || p["HostName"]) || "Unnamed device";
 
-/** status, `tsMark`, prefs. null: not something tailscaled says. */
+/** status, `tsMark`, prefs. null: not something tailscaled says, or not all of it: half an answer mustn't pass for "None". */
 export function tsParse(text: string): TsSnap | null {
   const parts = text.split(tsMark);
   let status: unknown;
@@ -42,21 +42,24 @@ export function tsParse(text: string): TsSnap | null {
     return null;
   }
   if (!isRecord(status) || !isRecord(prefs) || typeof status["BackendState"] !== "string") return null;
-  const peers = isRecord(status["Peer"]) ? status["Peer"] : {};
+  // null: a tailnet with nobody else. Go leaves out only AutoExitNode, when it's off.
+  if (status["Peer"] !== null && !isRecord(status["Peer"])) return null;
+  if (typeof prefs["ExitNodeID"] !== "string" || typeof prefs["ExitNodeIP"] !== "string" || (prefs["AutoExitNode"] !== undefined && typeof prefs["AutoExitNode"] !== "string")) return null;
+  const peers = status["Peer"] ?? {};
   // "auto:any" stands for a pick that isn't made yet (unresolvedExitNodeID in tailscaled).
-  const id = tsString(prefs["ExitNodeID"]);
+  const id = prefs["ExitNodeID"];
   const unpicked = id.indexOf("auto:") === 0;
-  const auto = unpicked || tsString(prefs["AutoExitNode"]) !== "";
+  const auto = unpicked || (prefs["AutoExitNode"] ?? "") !== "";
   const chosen = unpicked ? "" : id;
   const nodes: TsNode[] = [];
   for (const k of Object.keys(peers)) {
     const p = peers[k];
-    if (!isRecord(p) || typeof p["ID"] !== "string" || p["ID"] === "") continue;
-    if (p["ExitNodeOption"] !== true && p["ID"] !== chosen) continue;
-    nodes.push({ id: opaqueId("x", [p["ID"]]), key: p["ID"], name: tsLabel(p), online: p["Online"] === true });
+    if (!isRecord(p) || typeof p["ID"] !== "string" || p["ID"] === "" || typeof p["Online"] !== "boolean" || typeof p["ExitNodeOption"] !== "boolean") return null;
+    if (!p["ExitNodeOption"] && p["ID"] !== chosen) continue;
+    nodes.push({ id: opaqueId("x", [p["ID"]]), key: p["ID"], name: tsLabel(p), online: p["Online"] });
   }
   // the one in use left the tailnet, or it was set by an address nobody has.
-  const by = chosen || tsString(prefs["ExitNodeIP"]);
+  const by = chosen || prefs["ExitNodeIP"];
   if (by !== "" && !nodes.some((n) => n.key === by)) nodes.push({ id: opaqueId("x", [by]), key: by, name: "Missing device", online: false });
   nodes.sort((a, b) => (a.online !== b.online ? (a.online ? -1 : 1) : a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
   const tailnet = isRecord(status["CurrentTailnet"]) ? status["CurrentTailnet"] : {};
@@ -129,16 +132,21 @@ export function tsPlan(op: string, value: unknown, s: TsSnap): { body: string } 
   // that has no pick yet makes tailscaled drop our node (adjustEditPrefsLocked).
   return { body: JSON.stringify({ ExitNodeID: node ? node.key : "", ExitNodeIDSet: true, ExitNodeIP: "", ExitNodeIPSet: true }) };
 }
+/** it says what it is, and takes changes. */
+const tsUsable = (s: { phase: Tailscale["phase"] }): boolean => s.phase === "on" || s.phase === "off" || s.phase === "connecting";
 export function tsShows(op: string, value: unknown, s: TsSnap): boolean | { fail: WatchFail } {
-  if (op === "setConnected" ? s.phase === (value ? "on" : "off") : tsUses(s, value)) return true;
+  // signed out it has no exit node either, but that isn't what was asked.
+  if (op === "setConnected" ? s.phase === (value ? "on" : "off") : tsUsable(s) && tsUses(s, value)) return true;
   return s.phase === "login" || s.phase === "approval" ? { fail: "credentials" } : false;
 }
 
-const tsRules: WatchRules<TsSnap> = { parse: tsParse, plan: tsPlan, shows: tsShows, silenceMs: tsSilenceMs };
+const tsRules: WatchRules<TsSnap> = { parse: tsParse, plan: tsPlan, shows: tsShows, traced: () => true, silenceMs: tsSilenceMs };
 export const tsInit: WatchState<TsSnap> = watchInit;
 export const tsStep = (s: WatchState<TsSnap>, e: WatchEvent): WatchDo<TsSnap> => watchStep(tsRules, s, e);
 /** curl's exit code, -1 if it didn't start or was killed. */
 export const tsDown = (code: number): "" | WatchDown => (code === 0 ? "" : code === 7 ? "gone" : code === 28 ? "silent" : "odd");
+/** what became of a change, for watch.ts: `text` is the http status it got. */
+export const tsWrote = (code: number, text: string): number => (code === 0 ? Number(text) || 0 : code === 7 ? -1 : 0);
 
 // ---- the vertical.
 
@@ -151,6 +159,8 @@ export type Tailscale = {
   nodes: readonly TsNode[];
   at: number;
   done: string;
+  /** `watchSo`. */
+  so: string;
 };
 /** `setExitNode`: a row's id, "" for none, "auto" to leave it to tailscaled where it already is. */
 export type TailscaleOps = { setConnected: boolean; setExitNode: string };
@@ -166,6 +176,7 @@ export function tsReadback(s: WatchState<TsSnap>): Tailscale {
     nodes: snap ? snap.nodes : [],
     at: s.at,
     done: s.done,
+    so: watchSo(tsRules, s),
   };
 }
 
@@ -181,7 +192,6 @@ function tsSummary(s: Tailscale): string {
   if (!via) return s.auto ? "No exit node yet" : tsWords.on;
   return via.online ? `${s.auto ? "auto " : ""}via ${via.name}` : "Exit node offline";
 }
-const tsUsable = (s: Tailscale): boolean => s.phase === "on" || s.phase === "off" || s.phase === "connecting";
 
 const tsSettle = (s: Tailscale, id: string, is: boolean) => (s.done === id && is ? "applied" : "pending");
 const tsSetConnected: Op<boolean, Tailscale> = {
@@ -225,7 +235,7 @@ function tsSections(s: Tailscale): Section<TailscaleOps>[] {
   if (s.phase === "on") {
     const via = tsExit(s);
     const first: Row<TailscaleOps>[] = [{ key: "none", kind: "choice", label: "None", checked: tsUses(s, ""), action: { op: "setExitNode", input: "" } }];
-    if (s.auto) first.unshift({ key: tsAuto, kind: "choice", label: "Automatic", detail: via ? via.name : "None found yet", checked: true, action: { op: "setExitNode", input: tsAuto } });
+    if (s.auto) first.push({ key: tsAuto, kind: "choice", label: "Automatic", detail: via ? via.name : "None found yet", checked: true, action: { op: "setExitNode", input: tsAuto } });
     out.push({ title: "Exit node", rows: first.concat(s.nodes.map((n) => ({
       key: n.id, kind: "choice" as const, label: n.name, detail: n.online ? "Online" : "Offline", checked: tsUses(s, n.id), action: { op: "setExitNode" as const, input: n.id },
     }))) });
@@ -255,6 +265,7 @@ export const tailscale = {
     return { on: true, pending: s.phase === "connecting", change: tsPower, confirm: tsOffAsks };
   },
   explain(op: string, reason: string, s: Tailscale | undefined): string | undefined {
+    if ((reason === "driver" || reason === "timeout") && s && s.so === op) return "";
     if (reason === "denied") return "no permission";
     if (reason === "credentials") return s && s.phase === "approval" ? "approval needed" : "sign-in needed";
     if (reason === "timeout") return op === "setConnected" ? "no connection yet" : "no answer · tap to retry";
@@ -263,8 +274,8 @@ export const tailscale = {
     return undefined;
   },
   choices: (s: Tailscale) => (s.live && s.phase === "on"
-    ? (s.auto ? [{ id: tsAuto, title: `automatic · ${tsExit(s)?.name ?? "none found yet"}`, current: true }] : [])
-      .concat([{ id: "", title: "none", current: tsUses(s, "") }], s.nodes.map((n) => ({ id: n.id, title: n.online ? n.name : `${n.name} · offline`, current: tsUses(s, n.id) })))
+    ? [{ id: "", title: "none", current: tsUses(s, "") }]
+      .concat(s.auto ? [{ id: tsAuto, title: `automatic · ${tsExit(s)?.name ?? "none found yet"}`, current: true }] : [], s.nodes.map((n) => ({ id: n.id, title: n.online ? n.name : `${n.name} · offline`, current: tsUses(s, n.id) })))
     : []),
   sections: tsSections,
   commands: [

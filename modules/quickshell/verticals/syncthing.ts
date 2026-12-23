@@ -10,17 +10,51 @@
  * what a request fails with. folder names and errors come from other machines.
  */
 import { isRecord, opaqueId, plainName } from "./ids.ts";
-import { watchInit, watchStep, type WatchDo, type WatchDown, type WatchEvent, type WatchFail, type WatchRules, type WatchState } from "./watch.ts";
+import { watchInit, watchSo, watchStep, type WatchDo, type WatchDown, type WatchEvent, type WatchFail, type WatchRules, type WatchState } from "./watch.ts";
 import type { Call, Confirm, Face, Op, Row, Section, Vertical } from "./vertical.ts";
 
 // ---- where it is, and the key.
 
-/** what the one `<name …>…</name>` holds. null: there are several, or none. */
-function stOnly(xml: string, name: string): { attributes: string; inside: string } | null {
-  if ((xml.match(new RegExp(`<(?:[\\w.-]+:)?${name}(?![\\w.-])`, "g")) ?? []).length !== 1) return null;
-  const m = new RegExp(`<${name}(\\s[^>]*)?>([\\s\\S]*?)</${name}\\s*>`).exec(xml);
-  return m ? { attributes: m[1] ?? "", inside: m[2]! } : null;
+type StElement = { name: string; attributes: string; text: string; children: StElement[] };
+/**
+ * the elements of a plain XML file: what holds them all. null: it isn't well
+ * formed, or has what this doesn't read (CDATA, a doctype, any instruction but
+ * the first line's). a comment leaves a space, so a value it cuts isn't one.
+ */
+function stElements(xml: string): StElement | null {
+  const top: StElement = { name: "", attributes: "", text: "", children: [] };
+  const open = [top];
+  const token = /<!--([\s\S]*?)-->|<(\/?)([\w.:-]+)((?:\s+[\w.:-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|([^<]+)/g;
+  let at = (/^\s*<\?xml\s[^<>?]*\?>/.exec(xml) ?? [""])[0].length;
+  while (at < xml.length) {
+    token.lastIndex = at;
+    const m = token.exec(xml);
+    // it skips what it can't read.
+    if (m === null || m.index !== at) return null;
+    at = token.lastIndex;
+    const here = open[open.length - 1]!;
+    if (m[6] !== undefined) here.text += m[6];
+    else if (m[3] === undefined) {
+      if (`${m[1]}-`.indexOf("--") >= 0) return null;
+      here.text += " ";
+    } else if (m[2]) {
+      if (open.length < 2 || here.name !== m[3] || m[4] || m[5]) return null;
+      open.pop();
+    } else {
+      const next: StElement = { name: m[3], attributes: m[4] ?? "", text: "", children: [] };
+      here.children.push(next);
+      if (!m[5]) open.push(next);
+    }
+  }
+  return open.length === 1 && top.children.length === 1 && top.text.trim() === "" ? top.children[0]! : null;
 }
+/** the one of that name in there, whatever its prefix or depth. null: there are several or none, or it isn't a plain, direct child. */
+function stOnly(inside: StElement, name: string): StElement | null {
+  const count = (e: StElement): number => e.children.reduce((n, c) => n + (c.name.replace(/^.*:/, "") === name ? 1 : 0) + count(c), 0);
+  return count(inside) === 1 ? inside.children.find((c) => c.name === name) ?? null : null;
+}
+/** its text, if that's all there is in it. */
+const stText = (e: StElement | null): string => (e && e.children.length === 0 ? e.text : "");
 /** by name, each once and all of them understood; else null. */
 function stAttributes(text: string): { [name: string]: string } | null {
   const out: { [name: string]: string } = {};
@@ -34,17 +68,16 @@ function stAttributes(text: string): { [name: string]: string } | null {
 /**
  * from its config.xml. null: no key there, or anything but a GUI that is
  * clearly on, on this device and plain http: the key travels in the clear, and
- * https there is self-signed. this is no XML parser, so what one would read
- * otherwise (CDATA, entities, anything twice) counts as not clear.
+ * https there is self-signed. anything twice, in the wrong place or with
+ * entities counts as not clear.
  */
 export function stConfig(xml: string): { base: string; key: string } | null {
-  const plain = xml.replace(/<!--[\s\S]*?-->/g, " ");
-  if (plain.indexOf("<!") >= 0) return null;
-  const gui = stOnly(plain, "gui");
+  const all = stElements(xml);
+  const gui = all && all.name === "configuration" ? stOnly(all, "gui") : null;
   const is = gui ? stAttributes(gui.attributes) : null;
   if (gui === null || is === null || is["enabled"] !== "true" || is["tls"] !== "false") return null;
-  const key = /^\s*([^<\s&]+)\s*$/.exec(stOnly(gui.inside, "apikey")?.inside ?? "");
-  const at = /^\s*(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1?\]|):(\d{1,5})\s*$/.exec(stOnly(gui.inside, "address")?.inside ?? "");
+  const key = /^\s*([^<\s&]+)\s*$/.exec(stText(stOnly(gui, "apikey")));
+  const at = /^\s*(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1?\]|):(\d{1,5})\s*$/.exec(stText(stOnly(gui, "address")));
   if (key === null || at === null || Number(at[2]) < 1 || Number(at[2]) > 65535) return null;
   return { base: `http://${at[1] === "[::1]" ? "[::1]" : "127.0.0.1"}:${at[2]}/rest/`, key: key[1]! };
 }
@@ -58,7 +91,7 @@ export const stCurl: readonly string[] = ["curl", "-q", "-K", "-"];
 const stQuote = (v: string): string => `"${v.replace(/[\\"]/g, "\\$&")}"`;
 /** bytes, for one answer: a full read of many folders is far below. */
 const stMost = 8 * 1024 * 1024;
-/** `seconds`: for each answer. a POST may take minutes, and one mustn't wait for another. */
+/** `seconds`: for each answer, 0: however long it takes. a POST may take minutes, and one mustn't wait for another. */
 export function stRequest(to: { base: string; key: string }, method: "GET" | "POST", paths: readonly string[], seconds: number): string {
   const lines = ["silent", "globoff", "fail-early", 'noproxy = "*"', `max-time = ${seconds}`, `max-filesize = ${stMost}`, `request = ${method}`, `header = ${stQuote(`X-API-Key: ${to.key}`)}`, 'write-out = "\\n=== %{http_code}\\n"'];
   if (method === "POST") lines.push("parallel", "parallel-immediate");
@@ -91,7 +124,10 @@ type StFolderConfig = { id: string; name: string; paused: boolean };
 function stFolderConfigs(raw: unknown): StFolderConfig[] | null {
   if (!Array.isArray(raw)) return null;
   const out: StFolderConfig[] = [];
-  for (const f of raw) if (isRecord(f) && typeof f["id"] === "string") out.push({ id: f["id"], name: plainName(f["label"]) || "Unnamed folder", paused: f["paused"] === true });
+  for (const f of raw) {
+    if (!isRecord(f) || typeof f["id"] !== "string" || typeof f["paused"] !== "boolean") return null;
+    out.push({ id: f["id"], name: plainName(f["label"]) || "Unnamed folder", paused: f["paused"] });
+  }
   return out;
 }
 
@@ -117,9 +153,14 @@ const stBusy: { readonly [state: string]: StFolderPhase } = {
   cleaning: "scanning", "clean-waiting": "scanning", error: "stopped",
 };
 
+/** the older name of the same count. */
+const stFailed = (s: Record<string, unknown>): unknown => s["pullErrors"] ?? s["errors"];
+/** all that a folder's phase is judged by. */
+const stWhole = (s: unknown): s is Record<string, unknown> =>
+  isRecord(s) && typeof s["state"] === "string" && [s["needTotalItems"], s["needBytes"], s["globalBytes"], stFailed(s)].every((n) => typeof n === "number");
 function stFolder(f: StFolderConfig, s: Record<string, unknown>): StFolder {
   const items = stCount(s["needTotalItems"]);
-  const failed = stCount(s["errors"]);
+  const failed = stCount(stFailed(s));
   const need = stCount(s["needBytes"]);
   const size = stCount(s["globalBytes"]);
   const state = s["state"];
@@ -131,7 +172,7 @@ function stFolder(f: StFolderConfig, s: Record<string, unknown>): StFolder {
   return { id: opaqueId("f", [f.id]), key: f.id, name: f.name, phase, percent: stPercent(need, size), items: phase === "failed" ? failed : items, error: plainName(s["error"]), need, size };
 }
 
-/** `text`: the parts, as JSON. null: not something Syncthing says. */
+/** `text`: the parts, as JSON. null: not something Syncthing says, or not all of it: a device left out could be the paused one. */
 export function stParse(text: string): StSnap | null {
   const parts = stJson(text);
   if (!isRecord(parts)) return null;
@@ -141,12 +182,13 @@ export function stParse(text: string): StSnap | null {
   if (folders === null || !isRecord(devices) || !isRecord(devices["connections"])) return null;
   const out: StFolder[] = [];
   for (const f of folders) {
-    const s = f.paused ? {} : get(stStatus(f.id));
-    if (!isRecord(s)) return null;
-    out.push(stFolder(f, s));
+    const s = f.paused ? undefined : get(stStatus(f.id));
+    if (!f.paused && !stWhole(s)) return null;
+    out.push(stFolder(f, isRecord(s) ? s : {}));
   }
   const known = devices["connections"];
   const list = Object.keys(known).map((k) => known[k]).filter(isRecord);
+  if (list.length !== Object.keys(known).length || list.some((d) => typeof d["paused"] !== "boolean" || typeof d["connected"] !== "boolean")) return null;
   return { devices: list.length, held: list.filter((d) => d["paused"] === true).length, online: list.filter((d) => d["connected"] === true).length, folders: out };
 }
 
@@ -158,8 +200,8 @@ const stPollSeconds = 4;
 export const stSilenceMs = 5500;
 export const stReadSeconds = 2.5;
 export const stWaitSeconds = stPollSeconds + stReadSeconds;
-/** a scan answers when it's over, and goes on when we no longer wait. */
 const stPauseSeconds = 8;
+/** a scan answers when it's over, and goes on when we no longer wait: which is the request's to say, and ends the curl. */
 const stScanSeconds = 60;
 /** where we are in its events. a restart counts them from 1 again, so `started` says of which run `since` is. */
 export type StCursor = { since: number; started: string };
@@ -167,12 +209,12 @@ export type StCursor = { since: number; started: string };
 export const stFirst: StCursor = { since: -1, started: "" };
 const stEventsPath = (since: number): string =>
   `events?events=${stEventNames}&` + (since < 0 ? "limit=1&timeout=0" : `since=${since}&timeout=${stPollSeconds}`);
-/** one long poll; what runs is asked after it. */
-export const stPoll = (since: number): string[] => [stEventsPath(since), "system/status"];
+/** one long poll. what runs is asked before it: a restart between the two then shows at the next one, never as an old number of the new run. */
+export const stPoll = (since: number): string[] => ["system/status", stEventsPath(since)];
 /** `answers`: to stPoll. null: not something Syncthing says. */
 export function stEvents(answers: readonly string[], from: StCursor): (StCursor & { news: boolean }) | null {
-  const list = stJson(answers[0]);
-  const status = stJson(answers[1]);
+  const status = stJson(answers[0]);
+  const list = stJson(answers[1]);
   const started = isRecord(status) ? status["startTime"] : undefined;
   if (!Array.isArray(list) || typeof started !== "string" || started === "") return null;
   const since = from.since;
@@ -187,12 +229,17 @@ export function stDown(code: number, answers: readonly { status: number }[], ask
   if (answers.some((a) => a.status === 401 || a.status === 403)) return "refused";
   return answers.length === asked && answers.every((a) => a.status === 200) ? "" : "odd";
 }
+/** what became of a change, for watch.ts: an http status, 0: no answer, -1: it never got there. */
+export function stWrote(code: number, answers: readonly { status: number }[], asked: number): number {
+  const down = stDown(code, answers, asked);
+  return down === "" ? 200 : down === "refused" ? 403 : down === "gone" ? -1 : code === 0 && answers.length === asked ? 500 : 0;
+}
 
 // ---- what a request does (watch.ts runs it): what to POST, as JSON.
 
 export type StWrite = { seconds: number; paths: readonly string[] };
 const stWrite = (seconds: number, paths: readonly string[]): { body: string } => ({ body: JSON.stringify({ seconds, paths } satisfies StWrite) });
-/** a scan shows nothing that is only ours: that every folder answered is the proof, and watch.ts waits for it. */
+/** a scan shows nothing that is only ours: that every folder answered is the proof (`traced`). */
 export const stShows = (op: string, value: unknown, s: StSnap): boolean => op !== "setPaused" || stPaused(s) === (value === true ? "all" : "none");
 export function stPlan(op: string, value: unknown, s: StSnap): { body: string } | { fail: WatchFail } {
   if (op === "setPaused") {
@@ -201,10 +248,10 @@ export function stPlan(op: string, value: unknown, s: StSnap): { body: string } 
   }
   // one by one: "scan all" fails as a whole when any folder is paused.
   const paths = s.folders.filter((f) => f.phase !== "paused").map((f) => `db/scan?folder=${encodeURIComponent(f.key)}`);
-  return paths.length > 0 ? stWrite(stScanSeconds, paths) : { fail: "disappeared" };
+  return paths.length > 0 ? stWrite(0, paths) : { fail: "disappeared" };
 }
 
-const stRules: WatchRules<StSnap> = { parse: stParse, plan: stPlan, shows: stShows, silenceMs: stSilenceMs };
+const stRules: WatchRules<StSnap> = { parse: stParse, plan: stPlan, shows: stShows, traced: (op) => op === "setPaused", silenceMs: stSilenceMs };
 export const stInit: WatchState<StSnap> = watchInit;
 export const stStep = (s: WatchState<StSnap>, e: WatchEvent): WatchDo<StSnap> => watchStep(stRules, s, e);
 
@@ -224,6 +271,8 @@ export type Syncthing = {
   folders: readonly StFolder[];
   at: number;
   done: string;
+  /** `watchSo`. */
+  so: string;
 };
 export type SyncthingOps = { setPaused: boolean; rescan: null };
 
@@ -243,7 +292,7 @@ export function stReadback(s: WatchState<StSnap>): Syncthing {
     live: s.live, phase, percent: stPercent(sum((f) => f.need), sum((f) => f.size)),
     failed: folders.reduce((n, f) => n + (f.phase === "failed" ? f.items : 0), 0),
     devices: snap ? snap.devices : 0, held: snap ? snap.held : 0, online: snap ? snap.online : 0,
-    folders, at: s.at, done: s.done,
+    folders, at: s.at, done: s.done, so: watchSo(stRules, s),
   };
 }
 
@@ -327,7 +376,9 @@ export const syncthing = {
   toggle: (s: Syncthing) => (s.live && stUp(s) && s.devices > 0 ? Object.assign({ change: (next: boolean) => stPause(!next) }, stSwitch(s)) : null),
   explain(op: string, reason: string, s: Syncthing | undefined): string | undefined {
     if ((reason === "unavailable" || reason === "driver") && s && !stUp(s) && s.phase !== "unknown") return stSummary(s).toLowerCase();
-    if (op === "rescan" && reason === "timeout") return "still looking";
+    if ((reason === "driver" || reason === "timeout") && s && s.so === op) return "";
+    // only while one is seen to: it went on without us.
+    if (op === "rescan" && reason === "timeout") return s && s.live && s.folders.some((f) => f.phase === "scanning") ? "still looking" : "";
     if (op === "rescan" && reason === "driver") return "couldn't look in every folder";
     if (reason === "disappeared" || reason === "unavailable") return op === "rescan" ? "no folders to look in" : "no other devices";
     return undefined;

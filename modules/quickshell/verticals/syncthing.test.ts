@@ -9,9 +9,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { adoptIn, detailOf, failText, invokeIn, observeIn, readOut, slotOf } from "./registry.ts";
 import { opaqueId } from "./ids.ts";
-import { stAnswers, stConfig, stCurl, stDown, stEvents, stFirst, stInit, stParse, stPaths, stPlan, stPoll, stReadback, stRequest, stStep, syncthing, type StParts, type Syncthing } from "./syncthing.ts";
+import { stAnswers, stConfig, stCurl, stDown, stEvents, stFirst, stInit, stParse, stPaths, stPlan, stPoll, stReadback, stRequest, stStep, stWrote, syncthing, type StParts, type Syncthing } from "./syncthing.ts";
 import type { WatchEvent } from "./watch.ts";
-import { emptyBook, pendingOf, statusOf } from "./vertical.ts";
+import { emptyBook, failRequest, pendingOf, statusOf } from "./vertical.ts";
 
 const xml = (gui: string, attributes = 'enabled="true" tls="false"') => `<configuration version="52">
     <folder id="made-up" label="notes" path="/tmp/notes"><device id="MADEUP-1"></device></folder>
@@ -46,6 +46,18 @@ test("S10: only a GUI that is clearly on and plain http gets the key", () => {
     xml("<address>127.0.0.1:8384</address><apikey>a&amp;b</apikey>"), xml(address("127.0.0.1:0")), xml(address("127.0.0.1:99999"))]) assert.equal(stConfig(bad), null, bad.slice(0, 60));
 });
 
+test("S14: the address and key are the GUI's own, where Syncthing would look for them", () => {
+  const key = "<apikey>made-up-key</apikey>";
+  const good = "<address>127.0.0.1:8384</address>";
+  for (const gui of [`<other>${good}</other>${key}`, `<other>${address("127.0.0.1:1")}</other>`, `${good}<other>${key}</other>`, `<other>${good}</other>${good}${key}`, `<?x ${good} ?>${key}`, `<?x ${good}?>${good}${key}`,
+    `<address>127.0.0.1:8384<x/></address>${key}`, `<address><x>127.0.0.1:8384</x></address>${key}`, `<x:address>127.0.0.1:8384</x:address>${key}`, `${good}${key}<x:address>192.0.2.4:1</x:address>`,
+    `<other a="${good}"/>${key}`, `<other>${good}${key}`, `${good}${key}</other>`, `<address>127.0.0.1:8384</apikey></address>${key}`, `${good}${key}<!-- a -- b -->`, `${good}${key} < x`]) assert.equal(stConfig(xml(gui)), null, gui);
+  const inner = `<gui enabled="true" tls="false">${good}${key}</gui>`;
+  for (const all of [`<configuration><other>${inner}</other></configuration>`, `<other>${inner}</other>`, inner, `<configuration><?x ${inner} ?></configuration>`, `<configuration><?x <!-- ?>${inner}<?y --> ?></configuration>`,
+    `<configuration>${inner}<other>${inner}</other></configuration>`, `<configuration>${inner}</configuration>x`, `<configuration>${inner}</configuration><configuration/>`, `<configuration>${inner}`]) assert.equal(stConfig(all), null, all);
+  assert.ok(stConfig(`<?xml version="1.0" encoding="UTF-8"?>\n<configuration a='x > "y"'><ldap><address>192.0.2.4:1</address></ldap>${inner}<empty/></configuration>\n`));
+});
+
 test("the key and the folders are in what curl reads, not in its arguments", () => {
   assert.deepEqual(stCurl, ["curl", "-q", "-K", "-"]);
   const text = stRequest({ base: "http://127.0.0.1:1/rest/", key: 'a"b\\c' }, "GET", ["x?folder=1", "y"], 2.5);
@@ -69,7 +81,7 @@ function parts(folders: Fake[], devices: Device[] = near): StParts {
     "system/connections": JSON.stringify({ total: {}, connections: Object.fromEntries(devices.map((d, i) => [`MADEUP-${i}`, { connected: d.connected === true, paused: d.paused === true }])) }),
   };
   for (const f of folders) if (!f.paused) out[`db/status?folder=${encodeURIComponent(f.id)}`] = JSON.stringify({
-    state: f.state ?? "idle", errors: f.errors ?? 0, pullErrors: f.errors ?? 0, needBytes: f.need ?? 0, globalBytes: f.size ?? 1000, needTotalItems: f.items ?? 0, error: f.error ?? "", watchError: "",
+    state: f.state ?? "idle", errors: 0, pullErrors: f.errors ?? 0, needBytes: f.need ?? 0, globalBytes: f.size ?? 1000, needTotalItems: f.items ?? 0, error: f.error ?? "", watchError: "",
   });
   return out;
 }
@@ -161,19 +173,40 @@ test("anything else at the port is no state at all", () => {
   for (const text of ["", "null", "[]", "{}"]) assert.equal(stParse(text), null);
 });
 
+test("S21: a device or folder that can't be read makes the whole read unread", () => {
+  const all = parts([{ id: "a" }, { id: "p", paused: true }], [{ paused: false }, { paused: false }]) as Record<string, string>;
+  assert.ok(stParse(JSON.stringify(all)));
+  const bad = (path: string, change: (v: any) => void) => { const v = JSON.parse(all[path]!); change(v); return stParse(JSON.stringify({ ...all, [path]: JSON.stringify(v) })); };
+  // the one left out could be the paused one: "none paused" would confirm a resume.
+  for (const d of [null, 5, {}, { connected: true }, { paused: false }, { connected: true, paused: "true" }]) assert.equal(bad("system/connections", (v) => { v.connections["MADEUP-1"] = d; }), null, JSON.stringify(d));
+  for (const f of [null, {}, { id: 5, paused: false }, { id: "b" }, { id: "b", paused: 1 }]) assert.equal(bad("config/folders", (v) => { v.push(f); }), null, JSON.stringify(f));
+  for (const field of ["state", "needTotalItems", "needBytes", "globalBytes"]) assert.equal(bad("db/status?folder=a", (v) => { delete v[field]; }), null, field);
+  assert.equal(bad("db/status?folder=a", (v) => { delete v.errors; delete v.pullErrors; }), null);
+  assert.ok(bad("db/status?folder=a", (v) => { delete v.pullErrors; }));
+});
+
 test("events: the last one first, then only newer; a restart starts over", () => {
-  assert.match(stPoll(-1)[0]!, /&limit=1&timeout=0$/);
-  assert.match(stPoll(7)[0]!, /&since=7&timeout=4$/);
+  assert.match(stPoll(-1)[1]!, /&limit=1&timeout=0$/);
+  assert.match(stPoll(7)[1]!, /&since=7&timeout=4$/);
   const run = (started: string) => JSON.stringify({ startTime: started, uptime: 5 });
   const at = (since: number, started = "monday") => ({ since, started });
-  assert.deepEqual(stEvents(['[{"id":41,"globalID":900,"type":"StateChanged"}]', run("monday")], stFirst), { ...at(41), news: true });
-  assert.deepEqual(stEvents(["[]", run("monday")], stFirst), { ...at(0), news: true });
-  assert.deepEqual(stEvents(["[]", run("monday")], at(41)), { ...at(41), news: false });
-  assert.deepEqual(stEvents(['[{"id":43},{"id":42}]', run("monday")], at(41)), { ...at(43), news: true });
-  for (const bad of ["", "null", "{}", "nope"]) assert.equal(stEvents([bad, run("monday")], at(3)), null);
-  for (const bad of ["", "null", "[]", "{}", '{"startTime":""}', undefined]) assert.equal(stEvents(["[]", bad!], at(3)), null);
+  const got = (events: string, ran: string | undefined, from: typeof stFirst) => stEvents(stPoll(from.since).map((p) => (p === "system/status" ? ran! : events)), from);
+  assert.deepEqual(got('[{"id":41,"globalID":900,"type":"StateChanged"}]', run("monday"), stFirst), { ...at(41), news: true });
+  assert.deepEqual(got("[]", run("monday"), stFirst), { ...at(0), news: true });
+  assert.deepEqual(got("[]", run("monday"), at(41)), { ...at(41), news: false });
+  assert.deepEqual(got('[{"id":43},{"id":42}]', run("monday"), at(41)), { ...at(43), news: true });
+  for (const bad of ["", "null", "{}", "nope"]) assert.equal(got(bad, run("monday"), at(3)), null);
+  for (const bad of ["", "null", "[]", "{}", '{"startTime":""}', undefined]) assert.equal(got("[]", bad, at(3)), null);
   // S11: it restarted between two polls. it has nothing past 41 to tell yet, or tells of another 42.
-  for (const said of ["[]", '[{"id":42}]']) assert.deepEqual(stEvents([said, run("tuesday")], at(41)), { since: -1, started: "tuesday", news: true });
+  for (const said of ["[]", '[{"id":42}]']) assert.deepEqual(got(said, run("tuesday"), at(41)), { since: -1, started: "tuesday", news: true });
+  // S20: it restarts between the two answers of any poll, the first too; the next one tells.
+  for (const from of [stFirst, at(41)]) {
+    let runs = "monday";
+    const each = stPoll(from.since).map((p) => { const said = p === "system/status" ? run(runs) : runs === "monday" ? '[{"id":41}]' : "[]"; runs = "tuesday"; return said; });
+    const next = stEvents(each, from)!;
+    assert.ok(next.since === -1 || next.started === "monday", JSON.stringify(next));
+    assert.equal(got('[{"id":3}]', run("tuesday"), next)!.since, next.since === -1 ? 3 : -1);
+  }
 });
 
 test("requests: which paths, and when there's nothing to send", () => {
@@ -186,7 +219,7 @@ test("requests: which paths, and when there's nothing to send", () => {
   assert.deepEqual(bodyOf(stPlan("setPaused", true, some)), { seconds: 8, paths: ["system/pause"] });
   assert.deepEqual(bodyOf(stPlan("setPaused", false, some)), { seconds: 8, paths: ["system/resume"] });
   assert.deepEqual(stPlan("setPaused", true, snap([{ id: "a" }], [{ paused: true }, { paused: true }])), { body: "" });
-  assert.deepEqual(bodyOf(stPlan("rescan", null, snap([{ id: "a&b" }, { id: "p", paused: true }]))), { seconds: 60, paths: ["db/scan?folder=a%26b"] });
+  assert.deepEqual(bodyOf(stPlan("rescan", null, snap([{ id: "a&b" }, { id: "p", paused: true }]))), { seconds: 0, paths: ["db/scan?folder=a%26b"] });
   assert.deepEqual(stPlan("rescan", null, snap([{ id: "p", paused: true }])), { fail: "disappeared" });
   for (const bad of ["true", 1, null, {}]) assert.deepEqual(invokeIn(emptyBook, "syncthing", "setPaused", bad, ready(view([{ id: "a" }])), 0).start, { error: "invalid" });
   assert.deepEqual(invokeIn(emptyBook, "syncthing", "rescan", true, ready(view([{ id: "a" }])), 0).start, { error: "invalid" });
@@ -209,12 +242,12 @@ test("S2: some paused is neither all nor none, in what it says and in when a req
   // the whole way: resume all, with one of two paused.
   const said = (devices: Device[]) => JSON.stringify(parts([{ id: "a" }], devices));
   let o = stStep(stInit, { kind: "request", request: "r1", op: "setPaused", value: false });
-  o = stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said([{ paused: true }, {}]), at: 1 });
+  o = stStep(o.state, { kind: "reply", ask: o.state.ask, down: "", text: said([{ paused: true }, {}]), at: 1 });
   assert.deepEqual([JSON.parse(o.write!.body).paths, stReadback(o.state).done], [["system/resume"], ""]);
   o = stStep(o.state, { kind: "wrote", request: "r1", status: 200 });
-  const still = stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said([{ paused: true }, {}]), at: 1 });
+  const still = stStep(o.state, { kind: "reply", ask: o.state.ask, down: "", text: said([{ paused: true }, {}]), at: 1 });
   assert.equal(stReadback(still.state).done, "");
-  assert.equal(stReadback(stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said([{}, {}]), at: 1 }).state).done, "r1");
+  assert.equal(stReadback(stStep(o.state, { kind: "reply", ask: o.state.ask, down: "", text: said([{}, {}]), at: 1 }).state).done, "r1");
 });
 
 test("S3: a scan is done once every folder answered, not when one is seen running", () => {
@@ -222,9 +255,9 @@ test("S3: a scan is done once every folder answered, not when one is seen runnin
   const book = invokeIn(emptyBook, "syncthing", "rescan", null, ready(view([{ id: "a", state: "scanning" }, { id: "b" }])), 0).book;
   const phase = (s: typeof stInit) => (statusOf(observeIn(book, "syncthing", ready(stReadback(s), 2)), "syncthing-1") as { phase: string }).phase;
   let o = stStep(stInit, { kind: "hold", on: true });
-  o = stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said, at: 1 });
+  o = stStep(o.state, { kind: "reply", ask: o.state.ask, down: "", text: said, at: 1 });
   o = stStep(o.state, { kind: "request", request: "syncthing-1", op: "rescan", value: null });
-  o = stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said, at: 1 });
+  o = stStep(o.state, { kind: "reply", ask: o.state.ask, down: "", text: said, at: 1 });
   assert.equal(JSON.parse(o.write!.body).paths.length, 2);
   assert.equal(phase(o.state), "pending", "somebody else's scan");
   const refused = stStep(o.state, { kind: "wrote", request: "syncthing-1", status: 403 });
@@ -232,14 +265,52 @@ test("S3: a scan is done once every folder answered, not when one is seen runnin
   assert.equal(phase(refused.state), "pending");
   o = stStep(o.state, { kind: "wrote", request: "syncthing-1", status: 200 });
   assert.equal(phase(o.state), "pending");
-  o = stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said, at: 1 });
+  o = stStep(o.state, { kind: "reply", ask: o.state.ask, down: "", text: said, at: 1 });
   assert.equal(phase(o.state), "applied");
   // one of two folders refused is a refusal; an answer missing is no answer.
   assert.deepEqual([stDown(0, [{ status: 200 }, { status: 403 }], 2), stDown(0, [{ status: 200 }], 2)], ["refused", "odd"]);
   // a long one doesn't keep anyone from pausing.
   assert.ok("accepted" in invokeIn(book, "syncthing", "setPaused", true, ready(view([{ id: "a" }])), 1).start);
   assert.deepEqual(invokeIn(book, "syncthing", "rescan", null, ready(view([{ id: "a" }])), 1).start, { error: "busy" });
-  assert.equal(failText("syncthing", "rescan", "timeout", view([{ id: "a" }])), "still looking");
+});
+
+test("S15, S16: an answer that was lost: a pause is looked for, a scan can't be", () => {
+  const said = (paused: boolean) => JSON.stringify(parts([{ id: "a" }], [{ paused }]));
+  const sent = (op: string, value: unknown) => {
+    let o = stStep(stInit, { kind: "hold", on: true });
+    o = stStep(o.state, { kind: "reply", ask: o.state.ask, down: "", text: said(false), at: 1 });
+    o = stStep(o.state, { kind: "request", request: "r1", op, value });
+    return stStep(o.state, { kind: "reply", ask: o.state.ask, down: "", text: said(false), at: 1 });
+  };
+  const reply = (o: ReturnType<typeof sent>, paused: boolean) => stStep(o.state, { kind: "reply", ask: o.state.ask, down: "", text: said(paused), at: 1 });
+  let o = stStep(sent("setPaused", true).state, { kind: "wrote", request: "r1", status: 0 });
+  assert.equal(o.failed, null);
+  assert.equal(stReadback(reply(o, true).state).done, "r1");
+  // not yet, then out of time, then it's there.
+  o = reply(o, false);
+  assert.deepEqual([o.failed, stReadback(o.state).done], [null, ""]);
+  o = stStep(o.state, { kind: "settled", request: "r1" });
+  assert.equal(failText("syncthing", "setPaused", "timeout", stReadback(o.state)), "timed out · tap to retry");
+  o = stStep(o.state, { kind: "line", stream: o.state.stream, news: true, at: 1 });
+  assert.equal(failText("syncthing", "setPaused", "timeout", stReadback(reply(o, true).state)), "");
+  // nothing shows that every folder was looked in.
+  const scan = stStep(sent("rescan", null).state, { kind: "wrote", request: "r1", status: 0 });
+  assert.deepEqual([scan.failed, stReadback(reply(scan, false).state).so], [{ request: "r1", reason: "driver" }, ""]);
+  const ok = { status: 200 };
+  assert.deepEqual([stWrote(0, [ok, ok], 2), stWrote(0, [ok, { status: 403 }], 2), stWrote(0, [ok, { status: 500 }], 2), stWrote(28, [], 1), stWrote(52, [ok], 2), stWrote(-1, [], 1), stWrote(7, [], 1)], [200, 403, 500, 0, 0, 0, -1]);
+});
+
+test("S16: only the request limits a scan; 'still looking' lasts while a folder is", () => {
+  const plan = bodyOf(stPlan("rescan", null, stParse(JSON.stringify(parts([{ id: "a" }])))!)) as { seconds: number; paths: string[] };
+  assert.ok(stRequest({ base: "b", key: "k" }, "POST", plan.paths, plan.seconds).includes("max-time = 0\n"));
+  const says = (s: Syncthing) => failText("syncthing", "rescan", "timeout", s);
+  const two = (state: string) => view([{ id: "a" }, { id: "b", state }]);
+  assert.deepEqual([says(two("scanning")), says(two("scan-waiting")), says(two("idle")), says(two("syncing")), says({ ...two("scanning"), live: false })], ["still looking", "still looking", "", "", ""]);
+  assert.equal(failText("syncthing", "rescan", "driver", two("idle")), "couldn't look in every folder");
+  // in the card: under the button, then gone.
+  const book = failRequest(invokeIn(emptyBook, "syncthing", "rescan", null, ready(two("idle")), 0).book, "syncthing-1", "timeout");
+  const button = (s: Syncthing) => { const d = detailOf(book, "syncthing", ready(s, 2), null, ""); const r = d.sections[1]!.rows.find((x) => x.key === "rescan")!; return [r.detail, r.error, d.note]; };
+  assert.deepEqual([button(two("scanning")), button(two("idle"))], [["still looking", true, ""], ["", false, ""]]);
 });
 
 test("pausing asks, on a tile, in the card and in the launcher; resuming doesn't", () => {
@@ -297,7 +368,8 @@ test("any order of answers, polls and requests ends in the last read, and at res
       const o = stStep(s, e);
       s = o.state;
       if (o.timer >= 0) timer = o.timer > 0;
-      if (o.read) reading = { ask: o.read, text: states[now]! };
+      if (reading && reading.ask !== s.ask) reading = null;
+      if (!reading && s.ask) reading = { ask: s.ask, text: states[now]! };
     };
     const deliver = (): void => { const a = reading!; reading = null; step({ kind: "reply", ask: a.ask, down: "", text: a.text, at: 1 }); };
     for (let i = 0; i < 40; i++) {

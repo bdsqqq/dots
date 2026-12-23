@@ -8,7 +8,9 @@
  * a missed or misread event can't leave a wrong state behind. it runs while a
  * view holds the vertical or a request waits; one that goes quiet or talks
  * nonsense is replaced. a request looks before it writes, and only a good read
- * begun after the write, showing what was asked, confirms it.
+ * begun after the write, showing what was asked, confirms it: also when the
+ * write's answer was lost, as it may have happened. a read that nobody waits
+ * for any more is dropped.
  */
 export type WatchRules<S> = {
   /** one read's text; null: not something this daemon says. */
@@ -17,6 +19,8 @@ export type WatchRules<S> = {
   plan(op: string, value: unknown, snap: S): { body: string } | { fail: WatchFail };
   /** whether that is so now, or why it never will be. */
   shows(op: string, value: unknown, snap: S): boolean | { fail: WatchFail };
+  /** whether a read can show that this was done; else only the daemon's answer says so. */
+  traced(op: string): boolean;
   /** the stream's lines are never further apart than this, unless it hangs. */
   silenceMs: number;
 };
@@ -26,8 +30,12 @@ export type WatchJob = {
   request: string;
   op: string;
   value: unknown;
-  /** look at the state first, change it, then look again. */
-  step: "look" | "write" | "confirm";
+  /**
+   * look at the state first, change it, then look again: "confirm" after a yes;
+   * "unsure" without an answer, which takes what comes; "refused" after a no,
+   * where one good read decides.
+   */
+  step: "look" | "write" | "confirm" | "unsure" | "refused";
   /** the first read begun late enough to count. */
   from: number;
 };
@@ -48,11 +56,15 @@ export type WatchState<S> = {
   heard: number;
   tries: number;
   wait: "" | "silence" | "retry";
-  /** the read that's out, 0 for none; `again`: another right after it. */
+  /** the read that should be out, 0 for none: any other is ended. `again`: another right after it. */
   ask: number;
   asks: number;
   again: boolean;
+  /** the last read that someone asked for by itself (`peek`): letting go doesn't drop it. */
+  peeked: number;
   job: WatchJob | null;
+  /** the last request there was, however it went. */
+  asked: { op: string; value: unknown } | null;
   /** the request whose change should be out, "" for none: one still running for another is ended. */
   write: string;
   /** the request that a read has shown to be done. */
@@ -69,13 +81,11 @@ export type WatchEvent =
   | { kind: "line"; stream: number; news: boolean | null; at: number }
   | { kind: "ended"; stream: number }
   | { kind: "reply"; ask: number; down: "" | WatchDown; text: string; at: number }
-  /** `status`: http's, 0 without one. */
+  /** `status`: http's, 0: no answer, so who knows, -1: it never got there. */
   | { kind: "wrote"; request: string; status: number }
   | { kind: "timer" };
 export type WatchDo<S> = {
   state: WatchState<S>;
-  /** start this read; 0 for none. */
-  read: number;
   /** send this change. */
   write: { request: string; body: string } | null;
   failed: { request: string; reason: WatchFail } | null;
@@ -85,24 +95,27 @@ export type WatchDo<S> = {
 
 export const watchInit: WatchState<never> = {
   held: false, live: false, snap: null, down: "", at: 0, stream: 0, streams: 0, since: 0, heard: 0, tries: 0,
-  wait: "", ask: 0, asks: 0, again: false, job: null, write: "", done: "",
+  wait: "", ask: 0, asks: 0, again: false, peeked: 0, job: null, asked: null, write: "", done: "",
 };
 
 /** a stream that dropped or went bad is tried again after 1, 2, 4, then every 5 s, while someone looks. */
 export const watchRetryMs = (tries: number): number => Math.min(5000, 1000 * Math.pow(2, tries));
+/** the last request's op if it is so now, whatever became of the request: a failure said earlier is over. */
+export function watchSo<S>(rules: WatchRules<S>, s: WatchState<S>): string {
+  return s.live && s.snap && s.asked && rules.traced(s.asked.op) && rules.shows(s.asked.op, s.asked.value, s.snap) === true ? s.asked.op : "";
+}
 /** our clock jumped this far between two lines: we slept. */
 const watchSleptMs = 10000;
 
 export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: WatchEvent): WatchDo<S> {
   // a heartbeat changes nothing but the clock.
   const s: WatchState<S> = Object.assign({}, before);
-  const out: WatchDo<S> = { state: s, read: 0, write: null, failed: null, timer: -1 };
+  const out: WatchDo<S> = { state: s, write: null, failed: null, timer: -1 };
   const wait = (what: WatchState<S>["wait"], ms: number): void => { s.wait = what; out.timer = ms; };
   /** a read begun from now on; its number. */
   const read = (): number => {
     if (s.ask !== 0) { s.again = true; return s.asks + 1; }
-    s.ask = s.asks = s.asks + 1;
-    return (out.read = s.ask);
+    return (s.ask = s.asks = s.asks + 1);
   };
   const listen = (): void => {
     s.stream = s.streams = s.streams + 1;
@@ -123,6 +136,7 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
   const rest = (): void => {
     if (wanted()) return;
     s.stream = 0; s.live = false; s.again = false;
+    if (s.ask !== s.peeked) s.ask = 0;
     wait("", 0);
   };
   const fail = (reason: WatchFail): void => {
@@ -137,10 +151,13 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
     if (e.on) { start(); read(); }
     else rest();
   } else if (e.kind === "peek") {
-    if (!s.live && s.ask === 0) read();
+    if (s.live) return out;
+    if (s.ask === 0) read();
+    s.peeked = s.ask;
   } else if (e.kind === "request") {
     start();
     s.write = "";
+    s.asked = { op: e.op, value: e.value };
     s.job = { request: e.request, op: e.op, value: e.value, step: "look", from: read() };
   } else if (e.kind === "settled") {
     if (s.job && s.job.request === e.request) { s.job = null; s.write = ""; rest(); }
@@ -166,8 +183,11 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
   } else if (e.kind === "wrote") {
     if (!s.job || s.job.request !== e.request || s.job.step !== "write") return out;
     s.write = "";
-    if (e.status === 200) s.job = Object.assign({}, s.job, { step: "confirm", from: read() });
-    else { read(); fail(e.status === 403 ? "denied" : "driver"); }
+    const from = read();
+    if (e.status === 200) s.job = Object.assign({}, s.job, { step: "confirm", from });
+    else if (e.status === 403) fail("denied");
+    else if (e.status < 0 || !rules.traced(s.job.op)) fail("driver");
+    else s.job = Object.assign({}, s.job, { step: e.status === 0 ? "unsure" : "refused", from });
   } else if (e.kind === "reply") {
     if (e.ask !== s.ask || s.ask === 0) return out;
     s.ask = 0;
@@ -184,10 +204,11 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
         if ("fail" in plan) fail(plan.fail);
         else if (plan.body === "") { s.done = s.job.request; s.job = Object.assign({}, s.job, { step: "confirm" }); }
         else { s.job = Object.assign({}, s.job, { step: "write" }); s.write = s.job.request; out.write = { request: s.job.request, body: plan.body }; }
-      } else if (s.job.step === "confirm" && snap) {
+      } else if (s.job.step !== "write" && snap) {
         const shows = rules.shows(s.job.op, s.job.value, snap);
         if (shows === true) s.done = s.job.request;
         else if (shows !== false) fail(shows.fail);
+        else if (s.job.step === "refused") fail("driver");
       }
     }
     if (s.again) { s.again = false; read(); }

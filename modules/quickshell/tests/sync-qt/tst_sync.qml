@@ -171,14 +171,20 @@ Item {
         property var stream: null
         property var reader: null
         property var writer: null
+        property var config: null
+        function gui(port, key, enabled) {
+            return `<configuration><gui enabled="${enabled ?? true}" tls="false"><address>127.0.0.1:${port}</address><apikey>${key}</apikey></gui></configuration>`
+        }
 
         function make(type) {
             p = createTemporaryObject(type, scene)
             const found = []
             for (let i = 0; i < p.data.length; i++) {
                 if (p.data[i].starts !== undefined) found.push(p.data[i])
-                if (p.data[i].content !== undefined)
-                    p.data[i].content = '<configuration><gui enabled="true" tls="false"><address>127.0.0.1:1</address><apikey>made-up-key</apikey></gui></configuration>'
+                if (p.data[i].content !== undefined) {
+                    config = p.data[i]
+                    config.content = gui(1, "made-up-key")
+                }
             }
             [stream, reader, writer] = found
         }
@@ -189,8 +195,211 @@ Item {
             curl.end(0, 0)
         }
         function look() {
-            answer(reader, '[{"id":"made-up-id","label":""}]\n=== 200\n{"connections":{"D":{"paused":false}}}\n=== 200\n')
-            answer(reader, '{"state":"idle"}\n=== 200\n')
+            answer(reader, folders)
+            answer(reader, folder)
+        }
+        readonly property string folders: '[{"id":"made-up-id","label":"","paused":false}]\n=== 200\n{"connections":{"D":{"paused":false,"connected":true}}}\n=== 200\n'
+        readonly property string folder: '{"state":"idle","errors":0,"needBytes":0,"globalBytes":1,"needTotalItems":0}\n=== 200\n'
+        readonly property string polled: '{"startTime":"monday"}\n=== 200\n[]\n=== 200\n'
+        // what this curl was told last: "<port> <key>", "" for nothing.
+        function told(curl) {
+            const text = curl.lines.join("")
+            curl.lines = []
+            const urls = text.match(/127\.0\.0\.1:\d+/g) ?? []
+            verify(urls.every(u => u === urls[0]), "one curl, two addresses")
+            return urls.length === 0 ? "" : urls[0].split(":")[1] + " " + /X-API-Key: ([^"]*)"/.exec(text)[1]
+        }
+
+        // S13
+        function test_settings_changed_between_two_openings() {
+            make(syncthingType)
+            p.hold("card:test", true)
+            stream.started()
+            reader.started()
+            compare([told(stream), told(reader)], ["1 made-up-key", "1 made-up-key"])
+            look()
+            p.hold("card:test", false)
+            stream.end(15, 1)
+            config.content = gui(2, "another-key")
+            told(reader)
+            p.hold("card:test", true)
+            stream.started()
+            reader.started()
+            compare([told(stream), told(reader)], ["2 another-key", "2 another-key"])
+            p.hold("card:test", false)
+            stream.end(15, 1)
+            reader.end(15, 1)
+            const starts = stream.starts + reader.starts
+            for (const gone of [gui(2, "another-key", false), "", "<configuration>"]) {
+                config.content = gone
+                p.hold("card:test", true)
+                p.dispatch("a", "setPaused", true)
+                p.settled("a")
+                p.hold("card:test", false)
+                p.refresh()
+                compare(p.readback.phase, "refused")
+                compare([stream.starts + reader.starts, writer.starts], [starts, 0])
+            }
+        }
+
+        // S13: while it's open: the next poll, the second half of a read, a change.
+        function test_settings_changed_while_open() {
+            make(syncthingType)
+            p.hold("card:test", true)
+            answer(stream, polled)
+            told(stream)
+            answer(reader, folders)
+            told(reader)
+            config.content = gui(2, "another-key")
+            answer(stream, polled)
+            told(stream)
+            stream.started()
+            compare(told(stream), "2 another-key")
+            // half of this read came from the old one: it starts over.
+            answer(reader, folder)
+            told(reader)
+            reader.started()
+            verify(/config\/folders/.test(reader.lines.join("")))
+            config.content = gui(2, "another-key", false)
+            answer(stream, polled)
+            verify(!stream.running)
+            // between a curl's start and its telling.
+            config.content = gui(3, "third-key")
+            p.dispatch("a", "setPaused", true)
+            config.content = ""
+            told(reader)
+            p.access()
+            reader.started()
+            compare(told(reader), "")
+        }
+
+        // S15
+        function test_a_pause_whose_answer_was_lost() {
+            make(syncthingType)
+            const failures = []
+            p.failed.connect((request, reason) => failures.push(request + " " + reason))
+            p.hold("card:test", true)
+            look()
+            p.dispatch("a", "setPaused", true)
+            look()
+            writer.started()
+            writer.end(52, 0)
+            compare([failures.length, p.readback.done], [0, ""])
+            answer(reader, folders.replace('"paused":false,"connected"', '"paused":true,"connected"'))
+            answer(reader, folder)
+            compare([failures.length, p.readback.done], [0, "a"])
+            p.settled("a")
+            // nobody was there to pause: said at once.
+            p.dispatch("b", "setPaused", false)
+            look()
+            answer(reader, folders.replace('"paused":false,"connected"', '"paused":true,"connected"'))
+            compare(writer.running, false, "resumed by somebody else already")
+            p.settled("b")
+            p.dispatch("c", "setPaused", true)
+            answer(reader, folder)
+            look()
+            writer.started()
+            writer.end(7, 0)
+            compare(failures, ["c driver"])
+        }
+
+        // S18
+        function test_let_go_during_the_first_get() {
+            for (const type of [syncthingType, tailscaleType]) {
+                make(type)
+                p.hold("card:test", true)
+                reader.started()
+                p.hold("card:test", false)
+                verify(reader.stopped)
+                // its answer was already here.
+                reader.stdout.text = folders
+                reader.end(0, 0)
+                compare([reader.starts, reader.running, p.readback.at], [1, false, 0])
+                // ended before it began: it asks nothing.
+                p.hold("card:test", true)
+                p.hold("card:test", false)
+                reader.lines = []
+                reader.started()
+                if (type === syncthingType) compare(told(reader), "")
+                // opened again before it's gone: the next one waits for that.
+                p.hold("card:test", true)
+                compare(reader.starts, 2)
+                reader.end(15, 1)
+                compare([reader.starts, reader.running], [3, true])
+                p.hold("card:test", false)
+                reader.end(15, 1)
+                stream.end(15, 1)
+            }
+        }
+        function test_controls_read_completes() {
+            make(syncthingType)
+            p.hold("card:test", true)
+            p.refresh()
+            p.hold("card:test", false)
+            verify(!reader.stopped)
+            look()
+            compare([p.readback.phase, p.readback.live, reader.running], ["synced", false, false])
+            p.refresh()
+            look()
+            compare(reader.starts, 4)
+        }
+
+        // S13, S18: whatever happens in whatever order, a curl is told what the
+        // last look at the settings found, and nothing once it's obsolete.
+        function test_any_order() {
+            for (let seed = 1; seed <= 150; seed++) {
+                let r = seed * 7919
+                const random = n => { r = (r * 48271) % 2147483647; return r % n }
+                make(syncthingType)
+                let held = false
+                let asked = 0
+                const curls = [stream, reader, writer]
+                const begun = [0, 0, 0]
+                let port = 1
+                // the file as it was when a curl last started: it's looked at right before.
+                let latest = "1 made-up-key"
+                const starts = () => stream.starts + reader.starts + writer.starts
+                for (let i = 0; i < 60; i++) {
+                    const was = starts()
+                    const now = config.content === "" ? "" : /enabled="false"/.test(config.content) ? "" : `${port} key-${port}`.replace(/^1 key-1$/, "1 made-up-key")
+                    const k = random(8)
+                    if (k === 0) p.hold("card:test", held = !held)
+                    else if (k === 1) {
+                        port++
+                        config.content = random(4) === 0 ? "" : gui(port, "key-" + port, random(4) > 0)
+                        continue
+                    } else if (k === 2) p.dispatch("r" + ++asked, random(3) ? "setPaused" : "rescan", random(2) === 0)
+                    else if (k === 3) p.settled("r" + asked)
+                    else if (k === 4) p.refresh()
+                    else {
+                        const n = random(3)
+                        const curl = curls[n]
+                        if (!curl.running) continue
+                        if (begun[n] !== curl.starts) {
+                            begun[n] = curl.starts
+                            const over = curl.stopped
+                            curl.started()
+                            const said = told(curl)
+                            verify(over ? said === "" : said === "" || said === latest, `seed ${seed}: told ${said}, the last look found ${latest}`)
+                            verify(over || said !== "" || p.to === null, `seed ${seed}: told nothing`)
+                        } else if (random(4) === 0) curl.end([7, 28, 52][random(3)], 0)
+                        else {
+                            curl.stdout.text = curl === stream ? polled : curl === writer ? "\n=== 200\n" : reader.paths.length === 2 ? folders : folder
+                            curl.end(curl.stopped ? 15 : 0, curl.stopped ? 1 : 0)
+                        }
+                    }
+                    if (p.to !== null) latest = `${/:(\d+)\//.exec(p.to.base)[1]} ${p.to.key}`
+                    if (starts() !== was) compare(latest, now, `seed ${seed}: a curl started on settings that are over`)
+                }
+                if (held) p.hold("card:test", false)
+                p.settled("r" + asked)
+                for (let i = 0; i < 20; i++) for (const curl of curls) if (curl.running) {
+                    verify(curl.stopped || curl === reader, `seed ${seed}: still wanted`)
+                    curl.end(15, 1)
+                }
+                verify(curls.every(c => !c.running), `seed ${seed}: something still runs`)
+                p.destroy()
+            }
         }
 
         function test_a_pause_that_hangs_ends_with_its_request() {
@@ -200,6 +409,7 @@ Item {
             look() // the hold's own
             look()
             verify(writer.running)
+            writer.lines = []
             writer.started()
             const text = writer.lines.join("")
             verify(text.indexOf("system/pause") > 0 && text.indexOf("made-up-key") > 0)
@@ -218,7 +428,7 @@ Item {
             p.dispatch("a", "rescan", null)
             look()
             writer.started()
-            compare(/max-time = (\d+)/.exec(writer.lines.join(""))[1], "60")
+            compare(/max-time = (\d+)/.exec(writer.lines.join(""))[1], "0", "only its request ends it")
             p.dispatch("b", "setPaused", true)
             verify(writer.stopped)
             look()
@@ -236,7 +446,7 @@ Item {
         function test_a_device_is_named_on_stdin_only() {
             make(tailscaleType)
             p.dispatch("a", "setExitNode", Logic.opaqueId("x", ["nFakeLamp"]))
-            answer(reader, '{"BackendState":"Running","Peer":{"k":{"ID":"nFakeLamp","DNSName":"lamp.x.","Online":true,"ExitNodeOption":true}}}' + Logic.tsMark + '{"ExitNodeID":"auto:any","AutoExitNode":"any"}' + Logic.tsMark)
+            answer(reader, '{"BackendState":"Running","Peer":{"k":{"ID":"nFakeLamp","DNSName":"lamp.x.","Online":true,"ExitNodeOption":true}}}' + Logic.tsMark + '{"ExitNodeID":"auto:any","ExitNodeIP":"","AutoExitNode":"any"}' + Logic.tsMark)
             verify(writer.running)
             writer.started()
             verify(JSON.stringify(writer.command).indexOf("nFakeLamp") < 0)

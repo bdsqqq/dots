@@ -13,6 +13,9 @@ SOCKET = "/var/run/tailscale/tailscaled.sock"
 PREFS = "http://local-tailscaled.sock/localapi/v0/prefs"
 # the api keys, one a line. they stay in the guest and out of every argv, ours too.
 SECRETS = "/run/st-keys"
+# made up here, no key of anything: what shows that the argv check sees.
+SENTINEL = "/run/argv-sentinel"
+MADE_UP = "sentinel-that-opens-nothing-0123456789"
 results: list[tuple[str, str, str]] = []
 said: list[str] = []
 
@@ -137,13 +140,14 @@ def _():
 
 # two of them, on one machine: ours where the shell looks, and another.
 A, B = "/home/tester/.config/syncthing", "/home/tester/other"
+PORTS = {A: 8384, B: 8385}
 FIND_KEY = "s#.*<apikey>\\(.*\\)</apikey>.*#%s#p"
 JUST_KEY = FIND_KEY % "\\1"
 KEY_HEADER = FIND_KEY % 'header = "X-API-Key: \\1"'
 
 
 def rest(home: str, method: str, path: str, body=None) -> object:
-    port = 8384 if home == A else 8385
+    port = PORTS[home]
     data = f"-d '{json.dumps(body)}'" if body is not None else ""
     out = sh(f"sed -n '{KEY_HEADER}' {home}/config.xml | curl -sf -K - -X {method} {data} 'http://127.0.0.1:{port}/rest/{path}'")
     return json.loads(out) if method == "GET" else None
@@ -166,8 +170,11 @@ def _():
         sh(f"as-user mkdir -p {home} /home/tester/files-{port}; as-user syncthing generate --home={home} --no-port-probing")
         sh(f"sed -i 's#<address>127.0.0.1:[0-9]*</address>#<address>127.0.0.1:{port}</address>#; s#<listenAddress>.*</listenAddress>#<listenAddress>tcp://127.0.0.1:{listen}</listenAddress>#; s#<globalAnnounceEnabled>true#<globalAnnounceEnabled>false#; s#<localAnnounceEnabled>true#<localAnnounceEnabled>false#; s#<relaysEnabled>true#<relaysEnabled>false#; s#<natEnabled>true#<natEnabled>false#' {home}/config.xml")
         sh(f"umask 077; sed -n '{JUST_KEY}' {home}/config.xml >> {SECRETS}; test -s {SECRETS}")
+    sh(f"echo {MADE_UP} > {SENTINEL}")
+    # the shell that wrote it had it in its argv: gone before anyone looks.
+    until(lambda: machine.execute(f"grep -alF -f {SENTINEL} /proc/[0-9]*/cmdline")[1] == "", 5, "the sentinel's writer gone")
     # from here on: any process with a key in its argv, looked for as fast as the machine can.
-    sh(f"systemd-run --unit=argv-watch --setenv=PATH=$PATH $(command -v sh) -c 'while sleep .01; do grep -asqFf {SECRETS} /proc/[0-9]*/cmdline && echo seen >> /run/argv-leaks; done'")
+    sh(f"systemd-run --unit=argv-watch --setenv=PATH=$PATH $(command -v sh) -c 'while sleep .01; do grep -asqF -f {SECRETS} -f {SENTINEL} /proc/[0-9]*/cmdline && echo seen >> /run/argv-leaks; done'")
     shows("syncthing", "gone", 10)
     for home in (A, B):
         start(home)
@@ -271,6 +278,60 @@ def _():
     until(lambda: state("syncthing")["phase"] in ("synced", "alone"), 12, "back again")
 
 
+def close() -> None:
+    sh("as-user qs ipc call control-center toggleControlCenter")
+    until(lambda: machine.execute("pgrep -u tester -x curl")[1] == "", 8, "no curl")
+
+
+def decoy(port: int) -> str:
+    # whatever is sent there, which may be a key: only its size leaves the guest.
+    heard = f"/run/decoy-{port}"
+    sh(f"systemd-run --unit=decoy-{port} --property=UMask=0077 $(command -v socat) -u TCP-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork OPEN:{heard},creat,append")
+    until(lambda: machine.execute(f"ss -Hltn 'sport = :{port}' | grep -q .")[0] == 0, 5, "the decoy")
+    return heard
+
+
+def heard(file: str) -> bool:
+    return machine.execute(f"test -s {file}")[0] == 0
+
+
+@scenario("syncthing: another port and key, or no GUI, between two openings: the old ones are never used again")
+def _():
+    config = f"{A}/config.xml"
+    close()
+    sh("systemctl stop st-a")
+    # the new key goes by files and builtins only.
+    sh(f"umask 077; {{ printf 's#<apikey>.*</apikey>#<apikey>'; tr -dc A-Za-z0-9 < /dev/urandom | head -c 32 | tee -a {SECRETS}; printf '</apikey>#\n'; }} > /run/st.sed; echo >> {SECRETS}; sed -i -f /run/st.sed -e 's#<address>127.0.0.1:8384</address>#<address>127.0.0.1:8386</address>#' {config}")
+    assert sh(f"grep -c 127.0.0.1:8386 {config}").strip() == "1"
+    PORTS[A] = 8386
+    old = decoy(8384)
+    start(A)
+    ipc("detail", "syncthing")
+    until(lambda: (lambda s: s["live"] and s["phase"] in ("synced", "alone"))(state("syncthing")), 20, f"the new one, now {state('syncthing')}")
+    applied("syncthing", "setPaused", True)
+    assert paused() == [True]
+    applied("syncthing", "setPaused", False)
+    assert not heard(old), "the old address was asked"
+    # its GUI off, and somebody else at the port.
+    close()
+    sh("systemctl stop st-a")
+    sh(f"sed -i 's#<gui enabled=\"true\"#<gui enabled=\"false\"#' {config}; grep -q '<gui enabled=\"false\"' {config}")
+    new = decoy(8386)
+    ipc("detail", "syncthing")
+    shows("syncthing", "refused", 10)
+    assert ipc("invoke", "syncthing", "setPaused", "true") == {"error": "unavailable"}
+    time.sleep(8)
+    assert not heard(new) and not heard(old), "asked with the GUI off"
+    # on again while it's open; and the decoys do hear.
+    for port, file in ((8384, old), (8386, new)):
+        machine.execute(f"curl -s -m 1 http://127.0.0.1:{port}/")
+        assert heard(file), "the decoy is deaf"
+        sh(f"systemctl stop decoy-{port}")
+    sh(f"sed -i 's#<gui enabled=\"false\"#<gui enabled=\"true\"#' {config}")
+    start(A)
+    shows("syncthing", "synced", 40)
+
+
 @scenario("closed, nothing runs; the keys and ids are in no log, answer or argv")
 def _():
     shell = sh("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service")
@@ -284,11 +345,13 @@ def _():
     # any process at all since there are keys, ours included; and that this would have seen one.
     assert machine.execute("test -e /run/argv-leaks")[0] != 0, "a key was in an argv"
     assert sh(f"journalctl -b --no-pager | grep -acFf {SECRETS} || true").strip() == "0", "a key is in the journal"
-    sh(f"bash -c 'exec -a \"$(head -1 {SECRETS})\" bash -c \"sleep 1; :\"'")
-    sh("test -s /run/argv-leaks && systemctl stop argv-watch")
+    # the sentinel, and never a key, to show that it looks: also at the second file of two.
+    sh(f"bash -c 'exec -a {MADE_UP} bash -c \"sleep 1; :\"'")
+    until(lambda: machine.execute("test -s /run/argv-leaks")[0] == 0, 5, "the sentinel seen")
+    sh("systemctl stop argv-watch")
     # last, as it brings them here: nothing the driver ran or got back had one.
     keys = machine.execute(f"cat {SECRETS}")[1].split()
-    assert len(keys) == 2 and all(len(k) > 20 for k in keys)
+    assert len(keys) == 3 and all(len(k) > 20 for k in keys)
     assert not [1 for k in keys for line in said if k in line], "a key went through the driver"
     sh("as-user qs ipc call control-center toggleControlCenter")
     until(lambda: machine.execute("pgrep -x curl")[1] == "", 5, "no curl")

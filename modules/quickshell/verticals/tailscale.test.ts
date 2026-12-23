@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { adoptIn, choicesOf, detailOf, failText, invokeIn, observeIn, readOut, slotOf } from "./registry.ts";
 import { results } from "../launcher/results.ts";
 import { opaqueId } from "./ids.ts";
-import { tailscale, tsDown, tsInit, tsMark, tsNews, tsParse, tsPlan, tsReadback, tsReadCommand, tsSilenceMs, tsStep, tsWatchCommand, tsWriteCommand, type Tailscale, type TsSnap } from "./tailscale.ts";
+import { tailscale, tsDown, tsInit, tsMark, tsNews, tsParse, tsPlan, tsReadback, tsReadCommand, tsSilenceMs, tsStep, tsWatchCommand, tsWriteCommand, tsWrote, type Tailscale, type TsSnap } from "./tailscale.ts";
 import type { WatchDown, WatchEvent, WatchState } from "./watch.ts";
 import { emptyBook, failRequest, pendingOf, statusOf } from "./vertical.ts";
 
@@ -30,7 +30,7 @@ const on: Fake = { backend: "Running", peers: [attic, desk, lamp] };
 
 const view = (d: Fake): Tailscale => {
   const snap = tsParse(said(d))!;
-  return { live: true, phase: snap.phase, tailnet: snap.tailnet, auto: snap.auto, exit: snap.exit, nodes: snap.nodes, at: 1000, done: "" };
+  return { live: true, phase: snap.phase, tailnet: snap.tailnet, auto: snap.auto, exit: snap.exit, nodes: snap.nodes, at: 1000, done: "", so: "" };
 };
 const ready = (s: Tailscale, generation = 1) => adoptIn("tailscale", s, generation);
 
@@ -65,7 +65,26 @@ test("names from elsewhere are one line of plain text", () => {
 
 test("anything else at the socket is no state at all", () => {
   for (const text of ["", "null", "[]", "{", "{}" + tsMark + "{}", said(on).split(tsMark)[0]!, tsMark, `{"BackendState":5}${tsMark}{}`]) assert.equal(tsParse(text), null, text.slice(0, 30));
-  assert.equal(tsParse(`{"BackendState":"Running","Peer":{"a":null,"b":3,"c":{"ID":7}}}${tsMark}{}`)!.nodes.length, 0);
+});
+
+test("S21: half an answer is no state, so it can't pass for None", () => {
+  const [status, prefs] = said({ ...on, exit: "nLamp" }).split(tsMark).map((t) => (t.trim() === "" ? {} : JSON.parse(t))) as [any, any];
+  const read = (st: object, pr: object) => tsParse(JSON.stringify(st) + tsMark + JSON.stringify(pr) + tsMark);
+  assert.equal(read(status, prefs)!.exit, x("nLamp"));
+  assert.equal(read({ ...status, Peer: null }, prefs)!.nodes.length, 1);
+  for (const field of ["ExitNodeID", "ExitNodeIP"]) for (const bad of [undefined, null, 5]) assert.equal(read(status, { ...prefs, [field]: bad }), null, `${field} ${bad}`);
+  assert.equal(read(status, { ...prefs, AutoExitNode: 1 }), null);
+  for (const Peer of [undefined, [], "x"]) assert.equal(read({ ...status, Peer }, prefs), null);
+  for (const bad of [null, 3, { ID: 7 }, { ID: "n1" }, { ID: "n1", Online: true }, { ID: "n1", ExitNodeOption: true }]) assert.equal(read({ ...status, Peer: { ...status.Peer, bad } }, prefs), null, JSON.stringify(bad));
+  // clearing it isn't done by one.
+  const w = new World();
+  w.d.exit = "nLamp";
+  w.step({ kind: "request", request: "r1", op: "setExitNode", value: "" });
+  while (w.s.job?.step !== "confirm") assert.ok(w.tick(0));
+  w.answered({ down: "", text: JSON.stringify(status) + tsMark + "{}" + tsMark });
+  assert.equal(tsReadback(w.s).done, "");
+  w.pass(3000);
+  assert.equal(tsReadback(w.s).done, "r1");
 });
 
 test("the stream says when to read again; traffic and moving addresses don't", () => {
@@ -101,14 +120,15 @@ test("S6: automatic choice shows as that, with its pick, and any other choice en
   assert.deepEqual([auto.auto, auto.exit], [true, x("nLamp")]);
   assert.equal(slotOf(emptyBook, "tailscale", ready(auto))!.summary, "auto via lamp");
   const rows = (s: Tailscale) => detailOf(emptyBook, "tailscale", ready(s), null, "").sections[2]!.rows.map((r) => [r.label, r.detail, r.checked]);
-  assert.deepEqual(rows(auto), [["Automatic", "lamp", true], ["None", "", false], ["lamp", "Online", false], ["attic", "Offline", false]]);
+  // S17: none stays first, in the card and in the launcher.
+  assert.deepEqual(rows(auto), [["None", "", false], ["Automatic", "lamp", true], ["lamp", "Online", false], ["attic", "Offline", false]]);
   assert.deepEqual(choicesOf("tailscale", ready(auto)).map((c) => [c.id, c.title, c.current]),
-    [["auto", "automatic · lamp", true], ["", "none", false], [x("nLamp"), "lamp", false], [x("nAttic"), "attic · offline", false]]);
+    [["", "none", false], ["auto", "automatic · lamp", true], [x("nLamp"), "lamp", false], [x("nAttic"), "attic · offline", false]]);
   // no pick yet: not a device, and not "None" either.
   const none = view({ ...on, auto: "any", exit: "auto:any" });
   assert.deepEqual([none.auto, none.exit, none.nodes.length], [true, "", 2]);
   assert.equal(slotOf(emptyBook, "tailscale", ready(none))!.summary, "No exit node yet");
-  assert.deepEqual(rows(none).slice(0, 2), [["Automatic", "None found yet", true], ["None", "", false]]);
+  assert.deepEqual(rows(none).slice(0, 2), [["None", "", false], ["Automatic", "None found yet", true]]);
   const out = (readOut(emptyBook, "tailscale", ready(none)) as { state: { exitNodeAuto: boolean } }).state;
   assert.equal(out.exitNodeAuto, true);
   // only listed while it's on, so nothing here turns it on.
@@ -194,6 +214,11 @@ class World {
   d: Daemon = { up: true, hangs: false, auto: "", operator: true, backend: "Running", exit: "" };
   now = 1_000_000;
   timer = 0; // when it fires, 0: not set
+  /** answers to changes that never arrive, though the change may: "after" it happened, "late": it happens later, "never": it doesn't. */
+  lost: "" | "after" | "late" | "never" = "";
+  late: string[] = [];
+  /** requests whose change the daemon made. */
+  landed = new Set<string>();
   /** connections that say nothing more, though the daemon answers reads. */
   mute = 0;
   stream = 0; // the process running, by number
@@ -213,7 +238,7 @@ class World {
     this.s = o.state;
     if (e.kind === "request") { this.wants.set(e.request, e); this.proof.set(e.request, was.asks + 1); }
     if (o.write) this.proof.set(o.write.request, Infinity);
-    if (e.kind === "wrote" && e.status === 200) this.proof.set(e.request, was.asks + 1);
+    if (e.kind === "wrote" && e.status !== 403) this.proof.set(e.request, was.asks + 1);
     if (!(was.held || was.job) && (this.s.held || this.s.job)) this.from = was.asks + 1;
     if (this.s.done !== was.done) {
       // applied only by a good read that shows it and began after the write.
@@ -224,13 +249,39 @@ class World {
       assert.ok(op === "setConnected" ? snap.phase === (value ? "on" : "off") : !snap.auto && snap.exit === value, "done by a read that shows something else");
     }
     if (this.s.live && (!was.live || e.kind === "reply")) assert.ok(e.kind === "reply" && e.ask >= this.from, "live on a reply from an older hold");
-    if (o.failed) this.failures.set(o.failed.request, o.failed.reason);
+    if (o.failed) {
+      this.failures.set(o.failed.request, o.failed.reason);
+      assert.ok(o.failed.reason !== "driver" || !this.landed.has(o.failed.request), "a change that happened is called failed");
+    }
+    // S15: nor is it called that, or out of time, once a read shows it.
+    const latest = Array.from(this.wants.values()).pop();
+    if (e.kind === "reply" && this.s.live && this.s.snap && latest) {
+      const snap = this.s.snap;
+      const usable = ["on", "off", "connecting"].indexOf(snap.phase) >= 0;
+      if (latest.op === "setConnected" ? snap.phase === (latest.value ? "on" : "off") : usable && !snap.auto && snap.exit === latest.value)
+        for (const reason of ["driver", "timeout"]) assert.equal(failText("tailscale", latest.op, reason, tsReadback(this.s)), "", `${latest.op} is shown, and said to have failed`);
+    }
     if (o.timer > 0) this.timer = this.now + o.timer;
     else if (o.timer === 0) this.timer = 0;
-    if (o.read) { assert.equal(this.read, null, "one read at a time"); this.read = { ask: o.read, answer: null }; this.reads++; }
+    // one that nobody waits for any more is ended.
+    if (this.read && this.read.ask !== this.s.ask) this.read = null;
+    if (this.s.ask !== was.ask && this.s.ask) { assert.equal(this.read, null, "one read at a time"); this.read = { ask: this.s.ask, answer: null }; this.reads++; }
     if (o.write) { assert.equal(this.write, null, "one change at a time"); this.write = o.write; }
     if (this.write && this.write.request !== this.s.write) this.write = null;
     if (this.stream !== this.s.stream) { if (this.stream) this.old.push(this.stream); this.stream = this.s.stream; this.sent = this.stream && this.d.up && !this.d.hangs ? 1 : 0; }
+  }
+  /** the read that's out ends with this. */
+  answered(a: { down: "" | WatchDown; text: string }): void {
+    const { ask } = this.read!;
+    this.read = null;
+    this.step({ kind: "reply", ask, at: this.now, ...a });
+  }
+  /** ipnlocal's adjustEditPrefsLocked, and what follows. */
+  apply(request: string, body: string): void {
+    this.landed.add(request);
+    const p = JSON.parse(body);
+    if (p.WantRunningSet) this.change({ backend: p.WantRunning ? "Running" : "Stopped" });
+    if (p.ExitNodeIDSet) this.change({ exit: p.AutoExitNodeSet && p.AutoExitNode === "" && this.d.exit === "auto:any" ? "" : p.ExitNodeID, auto: "" });
   }
   peers = [attic, desk, lamp];
   answer(): { down: "" | WatchDown; text: string } {
@@ -245,18 +296,18 @@ class World {
   /** one thing that is due happens; false when nothing is. `pick` in 0..1. */
   tick(pick: number): boolean {
     const due: (() => void)[] = [];
+    if (this.late.length && this.d.up && !this.d.hangs) due.push(() => this.apply("late", this.late.shift()!));
     if (this.read && !this.read.answer) due.push(() => { this.read!.answer = this.answer(); });
     if (this.read && this.read.answer) due.push(() => { const r = this.read!; this.read = null; this.step({ kind: "reply", ask: r.ask, at: this.now, ...r.answer! }); });
     if (this.write) due.push(() => {
       const w = this.write!;
       this.write = null;
-      let status = 0;
+      let status = this.d.up ? 0 : -1;
       if (this.d.up && !this.d.hangs) {
         status = this.d.operator ? 200 : 403;
-        const p = JSON.parse(w.body);
-        if (status === 200 && p.WantRunningSet) this.change({ backend: p.WantRunning ? "Running" : "Stopped" });
-        // ipnlocal's adjustEditPrefsLocked.
-        if (status === 200 && p.ExitNodeIDSet) this.change({ exit: p.AutoExitNodeSet && p.AutoExitNode === "" && this.d.exit === "auto:any" ? "" : p.ExitNodeID, auto: "" });
+        if (status === 200 && this.lost !== "") status = 0;
+        if (this.d.operator && (this.lost === "" || this.lost === "after")) this.apply(w.request, w.body);
+        if (this.d.operator && this.lost === "late") { this.landed.add(w.request); this.late.push(w.body); }
       }
       this.step({ kind: "wrote", request: w.request, status });
     });
@@ -396,12 +447,79 @@ test("S1: a failed read after the change settles nothing; the next good one does
     const phase = () => (statusOf(observeIn(book, "tailscale", ready(tsReadback(w.s), 2)), "tailscale-1") as { phase: string }).phase;
     w.step({ kind: "request", request: "tailscale-1", op, value });
     while (w.s.job?.step !== "confirm") assert.ok(w.tick(0));
-    const ask = w.read!.ask;
-    w.read = null;
-    w.step({ kind: "reply", ask, at: w.now, ...answer });
+    w.answered(answer);
     assert.deepEqual([tsReadback(w.s).done, phase()], ["", "pending"], `${op} ${value} ${JSON.stringify(answer)}`);
     w.pass(3000);
     assert.equal(phase(), "applied");
+  }
+});
+
+test("S15: a change whose answer was lost is looked at before it's called failed", () => {
+  const start = (lost: World["lost"], op: string, value: unknown) => {
+    const w = new World();
+    w.lost = lost;
+    w.d.exit = "nLamp";
+    w.step({ kind: "hold", on: true });
+    w.pass(3000);
+    w.step({ kind: "request", request: "r1", op, value });
+    w.pass(1000);
+    return w;
+  };
+  for (const [op, value] of [["setConnected", false], ["setExitNode", ""]] as const) {
+    for (const lost of ["after", "late"] as const) {
+      const w = start(lost, op, value);
+      assert.deepEqual([tsReadback(w.s).done, w.failures.size], ["r1", 0], `${op} ${lost}`);
+    }
+    // it never happened: nobody can say, until time is up; then it does after all.
+    const w = start("never", op, value);
+    assert.deepEqual([tsReadback(w.s).done, w.failures.size, w.s.job?.step], ["", 0, "unsure"]);
+    w.step({ kind: "settled", request: "r1" });
+    assert.notEqual(failText("tailscale", op, "timeout", tsReadback(w.s)), "");
+    w.change(op === "setConnected" ? { backend: "Stopped" } : { exit: "" });
+    w.pass(500);
+    assert.equal(failText("tailscale", op, "timeout", tsReadback(w.s)), "");
+  }
+  // it said no: one look decides. it wasn't there to be asked: nothing to look for.
+  for (const [status, reads] of [[500, 1], [-1, 0]] as const) for (const was of ["Running", "Stopped"]) {
+    const w = new World();
+    w.step({ kind: "request", request: "r1", op: "setConnected", value: false });
+    while (!w.write) w.tick(0);
+    w.write = null;
+    w.d.backend = was;
+    w.step({ kind: "wrote", request: "r1", status });
+    assert.equal(w.failures.get("r1"), reads === 0 ? "driver" : undefined);
+    w.pass(500);
+    assert.deepEqual([w.failures.get("r1"), tsReadback(w.s).done], was === "Running" || reads === 0 ? ["driver", ""] : [undefined, "r1"], `${status} ${was}`);
+  }
+  assert.deepEqual([tsWrote(0, "200"), tsWrote(0, "403"), tsWrote(0, "000"), tsWrote(52, "000"), tsWrote(28, "000"), tsWrote(-1, ""), tsWrote(7, "000")], [200, 403, 0, 0, 0, 0, -1]);
+});
+
+test("S18: a read that nobody waits for any more is dropped, one asked for by itself isn't", () => {
+  for (const [peek, first] of [[false, false], [true, true], [true, false]] as const) {
+    const w = new World();
+    if (peek && first) w.step({ kind: "peek" });
+    w.step({ kind: "hold", on: true });
+    if (peek && !first) w.step({ kind: "peek" });
+    w.step({ kind: "hold", on: false });
+    assert.deepEqual([w.read !== null, w.s.again], [peek, false]);
+    w.pass(200);
+    assert.equal(tsReadback(w.s).phase, peek ? "on" : "unknown");
+    assert.ok(w.resting() && !w.s.live);
+    // the next one is another read.
+    w.step({ kind: "hold", on: true });
+    assert.equal(w.s.ask, 2);
+  }
+});
+
+test("S19: signed out while an exit node is cleared: it fails, not the machine alone says done", () => {
+  for (const [backend, reason] of [["NeedsLogin", "credentials"], ["NeedsMachineAuth", "credentials"], ["NoState", undefined]] as const) {
+    const w = new World();
+    w.d.exit = "nLamp";
+    w.step({ kind: "request", request: "r1", op: "setExitNode", value: "" });
+    while (w.s.job?.step !== "confirm") assert.ok(w.tick(0));
+    w.change({ backend });
+    w.pass(500);
+    assert.deepEqual([tsReadback(w.s).done, w.failures.get("r1")], ["", reason], backend);
   }
 });
 
@@ -413,7 +531,6 @@ test("S7: a read begun before it was closed doesn't make it live when it's opene
   w.step({ kind: "hold", on: false });
   w.d.backend = "Stopped";
   w.step({ kind: "hold", on: true });
-  w.read = null;
   w.step({ kind: "reply", ask: late.ask, at: w.now, ...late.answer! });
   assert.equal(w.shows(), "…");
   w.pass(500);
@@ -471,7 +588,7 @@ test("any order of events: it ends true, and at rest when let go", () => {
     let held = false;
     let asked = 0;
     for (let i = 0; i < 60; i++) {
-      const k = Math.floor(random() * 16);
+      const k = Math.floor(random() * 17);
       if (k < 5) w.tick(random());
       else if (k === 5) w.step({ kind: "hold", on: (held = !held) });
       else if (k === 6) w.change({ backend: ["Running", "Stopped", "NeedsLogin", "Starting"][Math.floor(random() * 4)]! });
@@ -485,6 +602,7 @@ test("any order of events: it ends true, and at rest when let go", () => {
       else if (k === 11) w.step({ kind: "peek" });
       else if (k === 13) w.mute = random() < 0.5 ? w.s.streams : 0;
       else if (k === 14 && w.stream) w.step({ kind: "line", stream: w.stream, news: null, at: w.now });
+      else if (k === 16) w.lost = (["", "after", "late", "never"] as const)[Math.floor(random() * 4)]!;
       else if (k === 15) w.change({ auto: "any", exit: random() < 0.5 ? "auto:any" : "nLamp" });
       else w.pass(Math.floor(random() * 50) * 100, random);
     }

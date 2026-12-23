@@ -25,7 +25,35 @@ const stubs: Record<string, Record<string, string>> = {
     Quickshell: 'pragma Singleton\nimport QtQml\nQtObject { property var screens: []; function env(name: string): var { return "" } }\n',
   },
   "Quickshell/Io": {
-    FileView: "import QtQml\nQtObject { property string path; property bool preload; property bool blockLoading; property bool blockWrites; property bool watchChanges; property bool printErrors; signal loaded(); signal loadFailed(); signal fileChanged(); function reload(): void {} property string content; function text(): string { return content } }\n",
+    // `content`: the file, "" for none. like the real one (0.3.2, fileview.cpp),
+    // text() after a reload is the old text unless blockAllReads.
+    FileView: `import QtQml
+QtObject {
+    property string path
+    property bool preload
+    property bool blockLoading
+    property bool blockAllReads
+    property bool blockWrites
+    property bool watchChanges
+    property bool printErrors
+    signal loaded()
+    signal loadFailed()
+    signal fileChanged()
+    property string content
+    property string had
+    property bool fresh: false
+    function reload(): void { fresh = false }
+    function text(): string {
+        if (!fresh && (blockAllReads || (blockLoading && had === ""))) {
+            fresh = true
+            had = content
+            if (content === "") loadFailed()
+            else loaded()
+        }
+        return had
+    }
+}
+`,
     StdioCollector: "import QtQml\nQtObject { property string text }\n",
     Socket: "import QtQml\nQtObject { property string path; property bool connected; property var parser; signal error(var e); function write(s: string): void {} function flush(): void {} }\n",
     SplitParser: "import QtQml\nQtObject { signal read(string data) }\n",

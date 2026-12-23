@@ -39,9 +39,9 @@ Scope {
             if (next.failed !== null) failed(next.failed.request, next.failed.reason)
             if (next.timer > 0) { wait.interval = next.timer; wait.restart() }
             else if (next.timer === 0) wait.stop()
-            if (next.read !== 0) reader.make(next.read)
             if (next.write !== null) writer.send(next.write.request, next.write.body)
             stream.follow()
+            reader.follow()
             writer.follow()
         }
         stepping = false
@@ -90,7 +90,14 @@ Scope {
         id: reader
         property int ask: 0
         property int code: -1
-        function make(n: int): void {
+        // one that nobody waits for any more is ended; the next starts when it's gone.
+        function follow(): void {
+            const n = provider.machine.ask
+            if (running) {
+                if (ask !== n) running = false
+                return
+            }
+            if (n === 0 || ask === n) return
             ask = n
             code = -1
             command = Logic.tsReadCommand(provider.socket)
@@ -98,7 +105,11 @@ Scope {
         }
         stdout: StdioCollector { id: answer }
         onExited: (code, status) => reader.code = status === 0 ? code : -1
-        onRunningChanged: if (!running) provider.step({ kind: "reply", ask: ask, down: Logic.tsDown(code), text: code === 0 ? answer.text : "", at: Date.now() })
+        onRunningChanged: {
+            if (running) return
+            if (ask !== provider.machine.ask) follow()
+            else provider.step({ kind: "reply", ask: ask, down: Logic.tsDown(code), text: code === 0 ? answer.text : "", at: Date.now() })
+        }
     }
 
     // it ends with its request.
@@ -132,7 +143,7 @@ Scope {
         onRunningChanged: {
             if (running) return
             if (next !== null) launch()
-            else provider.step({ kind: "wrote", request: request, status: code === 0 ? Number(status.text) : 0 })
+            else provider.step({ kind: "wrote", request: request, status: Logic.tsWrote(code, status.text) })
         }
     }
 }
