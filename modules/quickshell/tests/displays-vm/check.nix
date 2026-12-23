@@ -43,6 +43,23 @@ lib.optionalAttrs (system == "x86_64-linux") {
       ];
     extraConfig = ../record-vm/machine.nix;
   };
+  # the shell's panels in recordings and screenshots, and never in their own glass.
+  quickshell-capture-vm =
+    let z2e = self.nixosConfigurations.lgo-z2e; in
+    import ./test.nix {
+      inherit pkgs lib self;
+      name = "quickshell-capture-vm";
+      rules = ../night-vm/displays.json;
+      # STRICT = False to get the stills and logs of a run that fails.
+      script = "STRICT = False\nHELPERS = \"${../capture-vm}\"\n" + builtins.readFile ../capture-vm/test.py;
+      extraPackages = [
+        (z2e.pkgs.callPackage ../../../niri/cleanshot-niri.nix { niri = z2e.config.programs.niri.package; })
+        pkgs.foot
+        pkgs.libnotify
+        (pkgs.python3.withPackages (p: [ p.numpy p.pillow ]))
+      ];
+      extraConfig = import ../capture-vm/machine.nix { inherit z2e; };
+    };
   # tailscale and syncthing on the same machine: real daemons, no network.
   quickshell-sync-vm = import ./test.nix {
     inherit pkgs lib self;

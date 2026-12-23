@@ -1,0 +1,299 @@
+# the shell's panels in recordings and screenshots, on real niri (tty backend,
+# vkms) with lgo-z2e's niri.service config: everybody's captures show them, the
+# shell's own, which its glass refracts, never do. each window with glass draws
+# a magenta marker and can save its backdrop (./mark.py); a green window stands
+# for the desktop. any FAIL fails the build, after every scenario ran.
+import json
+import os
+import shlex
+import time
+from pathlib import Path
+
+OUT = Path(os.environ.get("out", "."))
+OUT.mkdir(parents=True, exist_ok=True)
+STILLS = "/tmp/stills"
+SHOTS = "/home/bdsqqq/commonplace/01_files/_utilities/screenshots"
+SESSION = "/home/tester/.config/niri/session.kdl"
+results: list[tuple[str, str, str]] = []
+
+
+def sh(cmd: str) -> str:
+    return machine.succeed(cmd)
+
+
+def quiet(cmd: str) -> str:
+    return machine.execute(cmd)[1].strip()
+
+
+def user(cmd: str) -> str:
+    return sh("as-user " + cmd)
+
+
+def until(pred, timeout: float, what: str):
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        try:
+            last = pred()
+            if last:
+                return last
+        except Exception as e:  # noqa: BLE001
+            last = e
+        time.sleep(0.3)
+    raise AssertionError(f"timed out after {timeout}s waiting for {what} (last: {last!r})")
+
+
+def scenario(title: str):
+    def wrap(fn):
+        machine.log(f"=== {title}")
+        try:
+            result, note = "PASS", fn() or ""
+        except Exception as e:  # noqa: BLE001
+            result, note = "FAIL", f"{type(e).__name__}: {e}"
+        machine.log(f"=== {result} {note}")
+        results.append((result, title, str(note)))
+        return fn
+
+    return wrap
+
+
+def count(*paths: str) -> dict:
+    return json.loads(sh("python3 /tmp/t/count.py " + " ".join(shlex.quote(p) for p in paths)))
+
+
+def keep(path: str) -> None:
+    machine.copy_from_machine(path)
+
+
+def grim(name: str) -> dict:
+    path = f"{STILLS}/{name}.png"
+    user(f"grim -o Virtual-1 {path}")
+    keep(path)
+    return count(path)[f"{name}.png"]
+
+
+def record(name: str, seconds: float, during=None) -> dict:
+    """cleanshot-niri's own recording; its last picture, and how many it has."""
+    user("cleanshot-niri record-output Virtual-1")
+    if during:
+        during()
+    time.sleep(seconds)
+    f = user("cleanshot-niri record-stop").strip()
+    n = int(sh(f"ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 {shlex.quote(f)}").strip().strip(","))
+    path = f"{STILLS}/{name}.png"
+    sh(f"ffmpeg -nostdin -v error -y -i {shlex.quote('file:' + f)} -vf select='eq(n\\,{n - 1})' -fps_mode passthrough -frames:v 1 {path}")
+    keep(path)
+    return {**count(path)[f"{name}.png"], "frames": n}
+
+
+def backdrops(name: str) -> dict:
+    """what each mapped window's glass refracts."""
+    sh(f"find {STILLS} -name 'backdrop-*' -delete; as-user sh -c 'date +%N > {STILLS}/grab'")
+    until(lambda: quiet(f"ls {STILLS}/backdrop-*"), 10, "a backdrop")
+    time.sleep(1.5)
+    files = quiet(f"ls {STILLS}/backdrop-*").split()
+    got = count(*files)
+    for f in files:
+        to = f"{STILLS}/glass-{name}-{f.rsplit('/', 1)[-1].removeprefix('backdrop-')}"
+        sh(f"cp {f} {to}")
+        keep(to)
+    return got
+
+
+def log() -> str:
+    return quiet("journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service")
+
+
+def pid(unit: str) -> int:
+    return int(sh(f"systemctl --user -M tester@ show -p MainPID --value {unit}").strip())
+
+
+def ticks(pids: list[int], seconds: int = 10) -> list[int]:
+    t = "; ".join(f"awk '{{print $14+$15}}' /proc/{p}/stat" for p in pids)
+    v = [int(x) for x in sh(f"{t}; sleep {seconds}; {t}").split()]
+    return [b - a for a, b in zip(v, v[len(pids):])]
+
+
+def ipc(*args: str) -> str:
+    return user("qs ipc call " + " ".join(args)).strip()
+
+
+def center() -> None:
+    ipc("control-center", "toggleControlCenter")
+
+
+def terminal(what: str) -> None:
+    machine.execute("systemctl stop desktop")
+    sh("systemd-run --quiet --collect --unit=desktop -p User=tester -E HOME=/home/tester -E XDG_RUNTIME_DIR=/run/user/1000 "
+       "-E WAYLAND_DISPLAY=$(cd /run/user/1000; ls wayland-[0-9] | head -1) -E PATH=/run/current-system/sw/bin -- "
+       f"foot -o colors-dark.background=00c000 -o colors.background=00c000 -o cursor.blink=no sh -c {shlex.quote(what)}")
+    time.sleep(2)
+    user("niri msg action maximize-column")
+    time.sleep(1)
+
+
+STILL = "printf '\\033[?25l'; sleep 100000"
+MOVING = "while :; do date +%N; sleep 0.1; done"
+PANELS = {
+    "control-center": (center, center),
+    "record-card": (lambda: ipc("controls", "detail", "record"), center),
+    "notification-center": (lambda: ipc("notifications", "toggleCenter"), lambda: ipc("notifications", "toggleCenter")),
+    "launcher": (lambda: ipc("launcher", "toggle"), lambda: ipc("launcher", "toggle")),
+    "notification": (lambda: user("notify-send -t 60000 Title 'a message'"), lambda: None),
+    "osd": (lambda: ipc("volume", "showOsd"), lambda: None),
+}
+
+start_all()
+machine.wait_until_succeeds("ls /run/user/1000/niri.wayland-*.sock", timeout=120)
+machine.wait_for_unit("quickshell.service", "tester", timeout=120)
+sh(f"install -d /tmp/t; install -d -o tester {STILLS}; install -o tester /dev/null {STILLS}/grab")
+machine.copy_from_host(str(Path(HELPERS) / "count.py"), "/tmp/t/count.py")
+until(lambda: "glass: " in log(), 60, "the glass's first answer")
+sh("systemctl --user -M tester@ restart quickshell.service")  # it watches the grab file from its start.
+time.sleep(8)
+terminal(STILL)
+
+
+@scenario("niri took the session's config, and the shell knows its panels are recorded")
+def _():
+    line = [x for x in log().splitlines() if "glass: live" in x][-1]
+    assert "from this shell's captures only" in line, line
+    assert quiet("journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=niri.service | grep -i 'error.*config'") == ""
+    return line
+
+
+base = {}
+
+
+@scenario("the bar alone")
+def _():
+    base["grim"] = grim("shot-bar")
+    base["video"] = record("video-bar", 2)
+    glass = backdrops("bar")
+    assert base["grim"]["marker"] > 200 and base["video"]["marker"] > 200, base
+    assert all(g["marker"] == 0 and g["desktop"] > 100000 for g in glass.values()), glass
+    return base, glass
+
+
+for panel, (show, hide) in PANELS.items():
+
+    @scenario(f"{panel}: in a screenshot and a recording, not in any glass")
+    def _():
+        show()
+        time.sleep(1 if panel == "osd" else 2)
+        shot = grim(f"shot-{panel}")
+        if panel == "osd":
+            show()
+        glass = backdrops(panel)
+        video = record(f"video-{panel}", 0.5 if panel == "osd" else 2, show if panel == "osd" else None)
+        hide()
+        time.sleep(1.5)
+        assert shot["marker"] > base["grim"]["marker"] + 200, (shot, base)
+        assert video["marker"] > base["video"]["marker"] + 200, (video, base)
+        assert len(glass) >= 2 and all(g["marker"] == 0 and g["desktop"] > 100000 for g in glass.values()), glass
+        return shot, video, glass
+
+
+def costs(name: str) -> dict:
+    """cpu ticks in 10 s of the shell and niri, and what a recording of that long holds."""
+    out = {}
+    pids = [pid("quickshell.service"), pid("niri.service")]
+    for desktop, run in (("still", STILL), ("moving", MOVING)):
+        terminal(run)
+        for panel in ("closed", "open"):
+            if panel == "open":
+                center()
+            time.sleep(4)
+            off = ticks(pids)
+            on = []
+            v = record(f"cost-{name}-{desktop}-{panel}", 1, lambda: (time.sleep(3), on.extend(ticks(pids))))
+            out[f"{desktop}, panel {panel}"] = {"not recording": off, "recording": on, "frames": v["frames"], "marker": v["marker"]}
+            if panel == "open":
+                center()
+                time.sleep(2)
+    return out
+
+
+cost = {}
+
+
+@scenario("cost with the panels recorded")
+def _():
+    cost["self"] = costs("self")
+    for k, v in cost["self"].items():
+        if k.startswith("still"):
+            assert v["not recording"][0] <= 2 and v["recording"][0] <= 2, (k, v)
+            assert v["frames"] < 40, (k, v)
+    assert ipc("fluid", "active") == "0"
+    return json.dumps(cost["self"], indent=1)
+
+
+@scenario("two shells with their panels open: neither feeds the other")
+def _():
+    terminal(STILL)
+    sh("systemd-run --quiet --collect --unit=second -p User=tester -E HOME=/home/tester -E XDG_RUNTIME_DIR=/run/user/1000 "
+       "-E WAYLAND_DISPLAY=$(cd /run/user/1000; ls wayland-[0-9] | head -1) -E NIRI_SOCKET=$(ls /run/user/1000/niri.*.sock | head -1) "
+       "-E QT_QPA_PLATFORM=wayland -E PATH=/run/current-system/sw/bin -- qs -p /home/tester/.config/quickshell-second")
+    time.sleep(10)
+    try:
+        center()
+        user("qs -p /home/tester/.config/quickshell-second ipc call control-center toggleControlCenter")
+        time.sleep(5)
+        second = int(sh("systemctl show -p MainPID --value second").strip())
+        t = ticks([pid("quickshell.service"), second, pid("niri.service")])
+        shot, glass = grim("shot-two-shells"), backdrops("two-shells")
+        center()
+        assert t[0] <= 2 and t[1] <= 2, t
+        assert len(glass) >= 4 and all(g["marker"] == 0 and g["desktop"] > 100000 for g in glass.values()), glass
+        return t, shot, glass
+    finally:
+        machine.execute("systemctl stop second")
+        time.sleep(2)
+
+
+@scenario("editing config.kdl keeps the glass live and the panels recorded")
+def _():
+    before = log().count("glass: ")
+    sh("echo '// edited' >> /home/tester/.config/niri/config.kdl")
+    until(lambda: log().count("reloaded, reprobing") >= 1, 15, "the reload")
+    time.sleep(3)
+    new = log().split("glass: ")[before + 1:]
+    assert not any(x.startswith("frozen") for x in new), new
+    s = grim("shot-after-edit")
+    assert s["marker"] > 200, s
+    return new
+
+
+@scenario("without the session's rule (a niri from before): as today, and the card says so")
+def _():
+    sh(f"sed -i '/^layer-rule/,$d' {SESSION}")
+    time.sleep(5)
+    s = grim("shot-old")
+    assert s["marker"] == 0, s
+    PANELS["record-card"][0]()
+    time.sleep(2)
+    old = record("video-old", 1)
+    glass = backdrops("old")
+    center()
+    time.sleep(2)
+    assert old["marker"] == 0 and all(g["marker"] == 0 and g["desktop"] > 100000 for g in glass.values()), (old, glass)
+    assert not [x for x in log().split("glass: ")[-2:] if x.startswith("frozen")], log().split("glass: ")[-2:]
+    return s, old, glass
+
+
+@scenario("cost as today, for comparison")
+def _():
+    cost["old"] = costs("old")
+    return json.dumps(cost["old"], indent=1)
+
+
+text = log()
+bad = [x for x in text.splitlines() if "launcher/Launcher.qml" not in x and "overlays/OsdVolume.qml" not in x and any(k in x for k in ("Failed to load", "is not a type", "Binding loop", "ReferenceError", "TypeError"))]
+results.append(("FAIL" if bad else "PASS", "the shell's log", "; ".join(bad[:5]) or f"Configuration Loaded x{text.count('Configuration Loaded')}"))
+report = "\n".join(f"{r}  {t}\n      {n}" for r, t, n in results) + "\n"
+(OUT / "results.txt").write_text(report)
+(OUT / "quickshell.log").write_text(text)
+(OUT / "niri.log").write_text(quiet("journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=niri.service"))
+print(report)
+failed = [t for r, t, _ in results if r == "FAIL"]
+assert not (STRICT and failed), failed

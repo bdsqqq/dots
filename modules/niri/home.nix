@@ -58,6 +58,7 @@ let
     // never refract themselves. "screen-capture" also drops them from niri's
     // own screenshots, so keep the match to glass surfaces only. needs niri
     // after 689c1e91 (niri-wm/niri#4800); niri-flake's schema lacks `kind`.
+    // lgo-z2e's session loosens this to the shell's own captures (./default.nix).
     layer-rule {
         match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher)$"
 

@@ -93,7 +93,8 @@ tokens. paths below are on that branch, or in the package's `src/output.css`
   wlr-screencopy, ext-image-copy-capture and niri's screenshots, which is what
   live glass now relies on. quickshell prefers ext-image-copy-capture and, with
   `live`, asks for a frame on each paint; niri answers only on damage outside
-  the hidden layers.
+  the hidden layers. on lgo-z2e only the shell's own captures leave them out
+  ([DESIGN.md](./DESIGN.md#panels-in-recordings)).
   measured on lgo-z2e (2026-12-17, niri 1c42182 nested as a winit window,
   bar and launcher mapped live, `/proc/<pid>/stat` over 5-10s): a client
   animating under the glass costs niri ~7% and the shell ~5-9% of a core;

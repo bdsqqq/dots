@@ -22,6 +22,8 @@ export type RecordReadback = {
   labels: Record<string, string>;
   /** record sound next time. */
   sound: boolean;
+  /** design/Compositor.qml panelsRecorded. */
+  panels: string;
 };
 /** `since`: ms. `output`: "" for an area (the keybind's). `sound`: what it really records. */
 export type RecordSeen = {
@@ -45,6 +47,8 @@ export type RecordState = {
   sound: boolean;
   last: string;
   broke: "" | "early" | "broken";
+  /** whether the shell's own panels are in a recording. "": not known. */
+  panels: "" | "shown" | "hidden";
 };
 export type RecordOps = { setRecording: boolean; stopRecording: null; setSound: boolean };
 
@@ -105,6 +109,7 @@ export function adoptRecord(raw: unknown): { state: RecordState } | { unavailabl
       sound: r.sound !== false,
       last: seen.last && broke !== "broken" ? recordName(seen.last.path) : "",
       broke: phase === "off" ? broke : "",
+      panels: r.panels === "shown" || r.panels === "hidden" ? r.panels : "",
     },
   };
 }
@@ -158,7 +163,7 @@ function recordRows(s: RecordState): Row<RecordOps>[] {
     rows.push({ key: "screen", kind: "status", label: "Screen", detail: s.output === "" ? "none" : s.outputLabel });
   }
   rows.push({ key: "sound", kind: "toggle", label: "System sound", detail: s.phase === "off" ? "" : "next time", checked: s.sound, action: { op: "setSound", input: !s.sound } });
-  rows.push({ key: "hidden", kind: "status", label: "", detail: "Panels like this one aren't recorded" });
+  if (s.panels !== "") rows.push({ key: "panels", kind: "status", label: "", detail: s.panels === "shown" ? "Includes panels and notifications" : "Panels like this one aren't recorded" });
   return rows;
 }
 

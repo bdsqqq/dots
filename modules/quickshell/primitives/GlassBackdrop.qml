@@ -6,8 +6,7 @@
 //
 // live (design/Compositor.qml liveCapture: Tokens.liveBackdrop, and the
 // running niri carries and accepts the hide rule): niri hides the glass layers
-// from screen capture (../../niri/home.nix, `block-out-from "screen-capture"
-// kind="hide"`), so the
+// from this shell's screen captures (../../niri/{home,default}.nix), so the
 // capture is the desktop behind the glass and follows it as it changes. the
 // view asks for the next frame on each paint; niri sends one only when the
 // output takes damage outside the hidden layers, so a still desktop is idle

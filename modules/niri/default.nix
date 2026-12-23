@@ -12,6 +12,7 @@
       (pkgs.niri.override { libdisplay-info_0_3 = pkgs.libdisplay-info; }).overrideAttrs (old: {
         version = "26.04-unstable-${src.shortRev}";
         inherit src;
+        patches = (old.patches or [ ]) ++ [ ./niri-self-capture.patch ];
         cargoDeps = pkgs.rustPlatform.importCargoLock {
           lockFile = "${src}/Cargo.lock";
           allowBuiltinFetchGit = true;
@@ -25,6 +26,35 @@
         preVersionCheck = ''version="26.04 (${src.shortRev})"'';
       })
     else pkgs.niri;
+
+  # the shell's panels in recordings and screenshots: hidden only from its own
+  # captures, which its glass refracts. a niri without ./niri-self-capture.patch
+  # rejects a config with that rule, and the one running during an activation is
+  # that niri, watching ~/.config/niri/config.kdl. so the rule is in a file of its
+  # own, which only a niri started by this generation's niri.service reads: the
+  # panels appear from the next login on. notifications are then recorded too.
+  environment.etc."niri/self-capture.kdl" = lib.mkIf (config.networking.hostName == "lgo-z2e") {
+    text = ''
+      include "/home/bdsqqq/.config/niri/config.kdl"
+
+      // after home.nix's rule, so it wins.
+      layer-rule {
+          match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher)$"
+
+          block-out-from "self-capture" kind="hide"
+      }
+    '';
+  };
+  systemd.user.services.niri = lib.mkIf (config.networking.hostName == "lgo-z2e") {
+    environment.NIRI_CONFIG = "/etc/niri/self-capture.kdl";
+    # as nixpkgs's niri module, which niri-flake's replaces: an activation must
+    # not restart the session, nor NixOS's default PATH replace niri-session's.
+    restartIfChanged = false;
+    enableDefaultPath = false;
+    # the unit itself is the package's, from the system profile: without this,
+    # NixOS writes a whole niri.service with no ExecStart, and it wins.
+    overrideStrategy = "asDropin";
+  };
   programs.dconf.enable = true;
 
   boot.kernelModules = lib.mkIf (config.networking.hostName == "lgo-z2e") [ "uinput" ];
