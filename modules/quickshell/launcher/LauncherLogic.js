@@ -810,6 +810,167 @@ const verticalCommands = [
         "{id}"
       ]
     ]
+  },
+  {
+    "id": "tailscale-on",
+    "kind": "run",
+    "title": "turn on tailscale",
+    "icon": "network",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "vpn",
+      "tailnet",
+      "connect"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "tailscale",
+        "setConnected",
+        "true"
+      ]
+    ]
+  },
+  {
+    "id": "tailscale-off",
+    "kind": "confirm",
+    "title": "turn off tailscale",
+    "icon": "network.slash",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "vpn",
+      "tailnet",
+      "disconnect"
+    ],
+    "confirm": "turn off tailscale · remote access and file sync stop",
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "tailscale",
+        "setConnected",
+        "false"
+      ]
+    ]
+  },
+  {
+    "id": "tailscale-exit-node",
+    "kind": "choose",
+    "title": "exit node",
+    "icon": "network",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "tailscale",
+      "vpn",
+      "route"
+    ],
+    "source": {
+      "provider": "vertical:tailscale"
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "tailscale",
+        "setExitNode",
+        "\"{id}\""
+      ]
+    ]
+  },
+  {
+    "id": "syncthing-pause",
+    "kind": "confirm",
+    "confirm": "pause all syncing · it stays paused after a restart",
+    "title": "pause syncing",
+    "icon": "pause.circle.fill",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "syncthing",
+      "files",
+      "stop"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "syncthing",
+        "setPaused",
+        "true"
+      ]
+    ]
+  },
+  {
+    "id": "syncthing-resume",
+    "kind": "run",
+    "title": "resume syncing",
+    "icon": "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "syncthing",
+      "files",
+      "start"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "syncthing",
+        "setPaused",
+        "false"
+      ]
+    ]
+  },
+  {
+    "id": "syncthing-rescan",
+    "kind": "run",
+    "title": "look for file changes now",
+    "icon": "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
+    "tags": [
+      "system"
+    ],
+    "keywords": [
+      "syncthing",
+      "rescan",
+      "sync now"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "syncthing",
+        "rescan",
+        ""
+      ]
+    ]
   }
 ];
 

@@ -20,3 +20,10 @@ export function handlePattern(prefix: string): RegExp {
 
 export const isRecord = (raw: unknown): raw is Record<string, unknown> => typeof raw === "object" && raw !== null && !Array.isArray(raw);
 export const clampPercent = (n: number, min = 0, max = 100): number => Math.max(min, Math.min(max, Math.round(n)));
+
+/**
+ * a name another machine chose, as one line of plain text: no control
+ * characters, nothing that turns the text around it (bidi), not endless.
+ */
+export const plainName = (raw: unknown): string =>
+  typeof raw === "string" ? raw.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g, " ").trim().slice(0, 64) : "";
