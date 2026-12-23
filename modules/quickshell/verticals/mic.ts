@@ -61,19 +61,29 @@ export type Ear = {
    * its end as well, so "Muted" could outlive it. a press sets both right.
    */
   unsure: boolean;
-  asks: readonly { request: string; muted: boolean }[];
+  /** `sent` false: waits for quickshell to read the mute anew (`rebind`). */
+  asks: readonly { request: string; muted: boolean; sent: boolean }[];
   confirmed: readonly string[];
 };
 export type EarEvent =
   | { type: "cue"; cue: MicCue }
   | { type: "write"; request: string; key: number; muted: boolean }
-  /** wpctl ended; `late`: it was killed for taking too long. */
-  | { type: "read"; text: string; late: boolean }
+  /** wpctl ended; `ok`: by itself, with 0. `late`: it was killed for taking too long. what it printed counts only if `ok` and not `late`. */
+  | { type: "read"; text: string; ok: boolean; late: boolean }
   | { type: "retry" }
+  /** answers `resume`. */
+  | { type: "fresh" }
   | { type: "drop"; request: string };
 export type EarEffect =
-  /** `twice`: write the opposite first; quickshell drops a write of what it believes already. */
-  | { do: "write"; key: number; muted: boolean; twice: boolean }
+  /** only ever what a request asked for: the opposite, even for a moment, could open a muted microphone. */
+  | { do: "write"; key: number; muted: boolean }
+  /**
+   * let go of the node and take it again. quickshell drops a write of what it
+   * believes already, and only this makes it look: `ready` goes and comes back.
+   */
+  | { do: "rebind" }
+  /** `fresh`, but not from within the change of the cue: a write changes it again. */
+  | { do: "resume" }
   | { do: "read" }
   | { do: "kill" }
   | { do: "retry"; ms: number }
@@ -111,6 +121,10 @@ function micListen(e: Ear, fx: EarEffect[]): Ear {
   return Object.assign({}, e, { reading: e.gen });
 }
 
+const micSent = (e: Ear): Ear["asks"] => e.asks.map((a) => (a.sent ? a : Object.assign({}, a, { sent: true })));
+
+const micWaits = (e: Ear): boolean => e.asks.length > 0 && !e.asks[e.asks.length - 1]!.sent;
+
 /** the provider keeps `ear` and carries out `effects` in order, after storing it. */
 export function micStep(e: Ear, ev: EarEvent): { ear: Ear; effects: EarEffect[] } {
   const effects: EarEffect[] = [];
@@ -120,28 +134,48 @@ export function micStep(e: Ear, ev: EarEvent): { ear: Ear; effects: EarEffect[] 
         if (sameCue(e.cue, ev.cue)) return e;
         const moved = (e.cue ? e.cue.key : 0) !== (ev.cue ? ev.cue.key : 0);
         if (moved) for (const a of e.asks) effects.push({ do: "fail", request: a.request, reason: "disappeared" });
-        return micListen(micMoveOn(e, moved ? { cue: ev.cue, asks: [] } : { cue: ev.cue }), effects);
+        const back = !moved && e.cue !== null && !e.cue.ready && ev.cue !== null && ev.cue.ready;
+        const next = micMoveOn(e, moved ? { cue: ev.cue, asks: [] } : { cue: ev.cue });
+        if (!back || !micWaits(next)) return micListen(next, effects);
+        effects.push({ do: "resume" });
+        return next;
       }
       case "write": {
         const fail = (reason: FailReason): Ear => (effects.push({ do: "fail", request: ev.request, reason }), e);
         if (e.cue === null || e.cue.key !== ev.key) return fail("disappeared");
         if (!e.cue.ready) return fail("driver");
-        // muting never starts with an unmute unless it was read to be live.
-        const twice = e.cue.muted === ev.muted && (ev.muted ? e.heard === false : e.heard !== false);
-        effects.push({ do: "write", key: ev.key, muted: ev.muted, twice });
+        // quickshell believes it's so already and no reading agrees: it would drop the write.
+        const sent = e.cue.muted !== ev.muted || e.heard === ev.muted;
         const cue = { key: ev.key, ready: true, muted: ev.muted };
-        return micListen(micMoveOn(e, { cue, asks: e.asks.concat([{ request: ev.request, muted: ev.muted }]) }), effects);
+        const asked = micMoveOn(e, { cue, asks: micSent(e).concat([{ request: ev.request, muted: ev.muted, sent }]) });
+        if (sent) {
+          effects.push({ do: "write", key: ev.key, muted: ev.muted });
+          return micListen(asked, effects);
+        }
+        effects.push({ do: "rebind" });
+        if (asked.reading !== 0) return micListen(asked, effects);
+        // should something else hold the node, `ready` stays: then only a reading can tell.
+        effects.push({ do: "retry", ms: 40 });
+        return asked;
       }
       case "read": {
         const idle = Object.assign({}, e, { reading: 0 });
         if (e.reading !== e.gen || e.cue === null) return micListen(idle, effects);
-        const v = wpctlVolume(ev.text);
+        const v = ev.ok && !ev.late ? wpctlVolume(ev.text) : null;
         if (!v) return micMissed(Object.assign(idle, { heard: null }), ev.late ? micLateCost : 1, false, effects);
         // muted takes both: a cache that says live has news this reading hasn't.
         if (v.muted && !e.cue.muted) return micMissed(Object.assign(idle, { heard: null }), 1, true, effects);
         const confirmed = e.asks.filter((a) => a.muted === v.muted).map((a) => a.request);
-        const heard = Object.assign(idle, { heard: v.muted, confirmed });
+        // one that turned out so already needs no write any more.
+        const heard = Object.assign(idle, { heard: v.muted, confirmed, asks: e.asks.map((a) => (a.muted === v.muted && !a.sent ? Object.assign({}, a, { sent: true }) : a)) });
         return confirmed.length < e.asks.length ? micMissed(heard, 1, false, effects) : Object.assign(heard, { tries: 0 });
+      }
+      case "fresh": {
+        // the source was read anew: what waited for that is written, unless it's so already.
+        if (e.cue === null || !e.cue.ready || !micWaits(e)) return e;
+        const muted = e.asks[e.asks.length - 1]!.muted;
+        if (muted !== e.cue.muted) effects.push({ do: "write", key: e.cue.key, muted });
+        return micListen(micMoveOn(e, { cue: { key: e.cue.key, ready: true, muted }, asks: micSent(e) }), effects);
       }
       case "retry":
         return e.heard === null || e.confirmed.length < e.asks.length ? micListen(e, effects) : e;

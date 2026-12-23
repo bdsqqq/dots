@@ -3077,6 +3077,10 @@ function micListen(e, fx) {
   return Object.assign({}, e, { reading: e.gen });
 }
 
+const micSent = (e) => e.asks.map((a) => (a.sent ? a : Object.assign({}, a, { sent: true })));
+
+const micWaits = (e) => e.asks.length > 0 && !e.asks[e.asks.length - 1] .sent;
+
 /** the provider keeps `ear` and carries out `effects` in order, after storing it. */
 function micStep(e, ev) {
   const effects = [];
@@ -3086,28 +3090,48 @@ function micStep(e, ev) {
         if (sameCue(e.cue, ev.cue)) return e;
         const moved = (e.cue ? e.cue.key : 0) !== (ev.cue ? ev.cue.key : 0);
         if (moved) for (const a of e.asks) effects.push({ do: "fail", request: a.request, reason: "disappeared" });
-        return micListen(micMoveOn(e, moved ? { cue: ev.cue, asks: [] } : { cue: ev.cue }), effects);
+        const back = !moved && e.cue !== null && !e.cue.ready && ev.cue !== null && ev.cue.ready;
+        const next = micMoveOn(e, moved ? { cue: ev.cue, asks: [] } : { cue: ev.cue });
+        if (!back || !micWaits(next)) return micListen(next, effects);
+        effects.push({ do: "resume" });
+        return next;
       }
       case "write": {
         const fail = (reason) => (effects.push({ do: "fail", request: ev.request, reason }), e);
         if (e.cue === null || e.cue.key !== ev.key) return fail("disappeared");
         if (!e.cue.ready) return fail("driver");
-        // muting never starts with an unmute unless it was read to be live.
-        const twice = e.cue.muted === ev.muted && (ev.muted ? e.heard === false : e.heard !== false);
-        effects.push({ do: "write", key: ev.key, muted: ev.muted, twice });
+        // quickshell believes it's so already and no reading agrees: it would drop the write.
+        const sent = e.cue.muted !== ev.muted || e.heard === ev.muted;
         const cue = { key: ev.key, ready: true, muted: ev.muted };
-        return micListen(micMoveOn(e, { cue, asks: e.asks.concat([{ request: ev.request, muted: ev.muted }]) }), effects);
+        const asked = micMoveOn(e, { cue, asks: micSent(e).concat([{ request: ev.request, muted: ev.muted, sent }]) });
+        if (sent) {
+          effects.push({ do: "write", key: ev.key, muted: ev.muted });
+          return micListen(asked, effects);
+        }
+        effects.push({ do: "rebind" });
+        if (asked.reading !== 0) return micListen(asked, effects);
+        // should something else hold the node, `ready` stays: then only a reading can tell.
+        effects.push({ do: "retry", ms: 40 });
+        return asked;
       }
       case "read": {
         const idle = Object.assign({}, e, { reading: 0 });
         if (e.reading !== e.gen || e.cue === null) return micListen(idle, effects);
-        const v = wpctlVolume(ev.text);
+        const v = ev.ok && !ev.late ? wpctlVolume(ev.text) : null;
         if (!v) return micMissed(Object.assign(idle, { heard: null }), ev.late ? micLateCost : 1, false, effects);
         // muted takes both: a cache that says live has news this reading hasn't.
         if (v.muted && !e.cue.muted) return micMissed(Object.assign(idle, { heard: null }), 1, true, effects);
         const confirmed = e.asks.filter((a) => a.muted === v.muted).map((a) => a.request);
-        const heard = Object.assign(idle, { heard: v.muted, confirmed });
+        // one that turned out so already needs no write any more.
+        const heard = Object.assign(idle, { heard: v.muted, confirmed, asks: e.asks.map((a) => (a.muted === v.muted && !a.sent ? Object.assign({}, a, { sent: true }) : a)) });
         return confirmed.length < e.asks.length ? micMissed(heard, 1, false, effects) : Object.assign(heard, { tries: 0 });
+      }
+      case "fresh": {
+        // the source was read anew: what waited for that is written, unless it's so already.
+        if (e.cue === null || !e.cue.ready || !micWaits(e)) return e;
+        const muted = e.asks[e.asks.length - 1] .muted;
+        if (muted !== e.cue.muted) effects.push({ do: "write", key: e.cue.key, muted });
+        return micListen(micMoveOn(e, { cue: { key: e.cue.key, ready: true, muted }, asks: micSent(e) }), effects);
       }
       case "retry":
         return e.heard === null || e.confirmed.length < e.asks.length ? micListen(e, effects) : e;

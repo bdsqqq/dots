@@ -263,9 +263,10 @@ PanelWindow {
         }
     }
 
-    // keep the sink list live while the output-device step is open.
+    // keep the sink list live while the output-device step is open. sinks only:
+    // an input held here could not be read anew (verticals/MicProvider.qml).
     PwObjectTracker {
-        objects: Pipewire.nodes.values
+        objects: Pipewire.nodes.values.filter(n => n && n.isSink && !n.isStream)
     }
 
     onIsOpenChanged: {

@@ -147,8 +147,8 @@ test("the launcher's rows run exactly these checked ops", () => {
 // ---- the ear: mic.ts's bookkeeping, driven event by event.
 
 const cue = (muted: boolean, key = 1, ready = true): MicCue => ({ key, ready, muted });
-const says = (muted: boolean, late = false): EarEvent => ({ type: "read", text: muted ? "Volume: 1.00 [MUTED]\n" : "Volume: 1.00\n", late });
-const hung: EarEvent = { type: "read", text: "", late: true };
+const says = (muted: boolean, late = false): EarEvent => ({ type: "read", text: muted ? "Volume: 1.00 [MUTED]\n" : "Volume: 1.00\n", ok: !late, late });
+const hung: EarEvent = { type: "read", text: "", ok: false, late: true };
 /** feeds events; the effects of the last one. */
 const feed = (e: Ear, ...events: EarEvent[]): { ear: Ear; did: string[]; effects: EarEffect[] } => {
   let effects: EarEffect[] = [];
@@ -169,7 +169,7 @@ test("an outside unmute ends Muted at once, before any reading", () => {
 });
 
 test("a wpctl that hangs, fails or never starts is given up, not repeated for ever", () => {
-  for (const [ev, most] of [[hung, 3], [{ type: "read", text: "", late: false }, 10]] as [EarEvent, number][]) {
+  for (const [ev, most] of [[hung, 3], [{ type: "read", text: "", ok: false, late: false }, 10]] as [EarEvent, number][]) {
     let e = feed(mutedEar, { type: "cue", cue: cue(false) }).ear;
     let n = 0;
     for (; !e.unread; n++) {
@@ -206,12 +206,12 @@ test("muted takes both quickshell and wpctl", () => {
   for (let i = 0; i < 9; i++) u = feed(u, { type: "retry" }, says(true)).ear;
   assert.deepEqual([u.heard, u.unread, u.unsure, feed(u, { type: "retry" }).did], [null, false, true, ["read"]]);
   const write = (e: Ear, muted: boolean): EarEffect | undefined => feed(e, { type: "write", request: "r", key: 1, muted }).effects[0];
-  assert.deepEqual(write(u, true), { do: "write", key: 1, muted: true, twice: false });
-  assert.deepEqual(write(u, false), { do: "write", key: 1, muted: false, twice: true });
+  assert.deepEqual(write(u, true), { do: "write", key: 1, muted: true });
+  assert.deepEqual(write(u, false), { do: "rebind" });
   assert.equal(feed(u, { type: "write", request: "r", key: 1, muted: true }, says(true)).ear.heard, true);
 });
 
-test("a write that doesn't take: live is shown, it fails, and the next press gets past quickshell's belief", () => {
+test("a write that doesn't take: live is shown, it fails, and the next press has quickshell look again", () => {
   let r = feed(micEar, { type: "cue", cue: cue(false) }, says(false), { type: "write", request: "r", key: 1, muted: true });
   const did: string[] = [];
   for (let i = 0; i < 10; i++) {
@@ -222,9 +222,49 @@ test("a write that doesn't take: live is shown, it fails, and the next press get
   }
   assert.deepEqual(did.slice(9), ["fail r driver"]);
   assert.deepEqual(feed(r.ear, { type: "retry" }).did, []);
-  assert.deepEqual(feed(r.ear, { type: "write", request: "s", key: 1, muted: true }).effects[0], { do: "write", key: 1, muted: true, twice: true });
-  // one known to be muted is never unmuted on the way.
-  assert.deepEqual(feed(mutedEar, { type: "write", request: "s", key: 1, muted: true }).effects[0], { do: "write", key: 1, muted: true, twice: false });
+  // quickshell holds "muted", wpctl read live: S8.
+  const again = feed(r.ear, { type: "write", request: "s", key: 1, muted: true });
+  assert.deepEqual(again.did, ["rebind", "retry"]);
+  const away = feed(again.ear, { type: "cue", cue: cue(true, 1, false) });
+  assert.deepEqual(away.did, ["retry"]);
+  // muted by someone else meanwhile: nothing is written, a reading confirms.
+  assert.deepEqual(feed(away.ear, { type: "cue", cue: cue(true) }).did, ["resume"]);
+  const already = feed(away.ear, { type: "cue", cue: cue(true) }, { type: "fresh" });
+  assert.deepEqual([already.did, feed(already.ear, says(true)).ear.confirmed], [["read"], ["s"]]);
+  // still live: once, and what was asked.
+  const live = feed(away.ear, { type: "cue", cue: cue(false, 1, false) }, { type: "cue", cue: cue(false) }, { type: "fresh" });
+  assert.deepEqual([live.effects[0], live.did], [{ do: "write", key: 1, muted: true }, ["write", "read"]]);
+  assert.deepEqual(feed(live.ear, says(true)).ear.confirmed, ["s"]);
+  assert.deepEqual(feed(mutedEar, { type: "write", request: "s", key: 1, muted: true }).effects[0], { do: "write", key: 1, muted: true });
+});
+
+test("a node that can't be read anew: nothing is written, it fails, and nothing is written later", () => {
+  // `ready` never goes (something else holds it), or never comes back.
+  for (const gone of [false, true]) {
+    let e = feed(mutedEar, { type: "write", request: "r", key: 1, muted: true }, says(false)).ear;
+    for (let i = 0; i < 9; i++) e = feed(e, { type: "retry" }, says(false)).ear;
+    const did: string[] = [];
+    let r = feed(e, { type: "write", request: "s", key: 1, muted: true });
+    if (gone) r = feed(r.ear, { type: "cue", cue: cue(true, 1, false) });
+    for (let i = 0; i < 12 && !did.includes("fail s driver"); i++) {
+      r = feed(r.ear, { type: "retry" });
+      did.push(...r.did);
+      if (r.did.includes("read")) { r = feed(r.ear, says(false)); did.push(...r.did); }
+    }
+    assert.ok(did.includes("fail s driver"), did.join());
+    if (!gone) r = feed(r.ear, { type: "cue", cue: cue(false, 1, false) });
+    r = feed(r.ear, { type: "cue", cue: cue(false) });
+    did.push(...r.did, ...feed(r.ear, { type: "fresh" }).did);
+    assert.ok(!did.includes("write"), did.join());
+  }
+});
+
+test("a reader that was killed or failed says nothing, whatever it printed", () => {
+  const asked = feed(micEar, { type: "cue", cue: cue(false) }, says(false), { type: "write", request: "r", key: 1, muted: true }).ear;
+  for (const [ok, late] of [[false, true], [true, true], [false, false]] as const) {
+    const r = feed(asked, { type: "read", text: "Volume: 1.00 [MUTED]\n", ok, late });
+    assert.deepEqual([r.ear.heard, r.ear.confirmed, r.did], [null, [], ["retry"]], `ok ${ok} late ${late}`);
+  }
 });
 
 test("another default fails what was asked of the last, also from A to B to A, or unplugged", () => {
@@ -243,24 +283,28 @@ test("another default fails what was asked of the last, also from A to B to A, o
  * pipewire, wpctl and quickshell's cache in any order. truth changes on the
  * server and its signal is queued; wpctl answers with the truth at some moment
  * of its run, looked up by node id, which is reused; our own write shows in
- * the cache at once and on the server later.
+ * the cache at once and on the server later, or is rejected there; a rebind
+ * takes the server's word again, after the writes before it.
  */
-test("random interleavings: never Muted on a live microphone, never a write to another", () => {
+test("random interleavings: never Muted on a live microphone, never a write to another, nor one nobody asked for", () => {
   let seed = 7;
   const rnd = (n: number): number => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) >>> 8) % n;
-  type Node = { key: number; id: number; muted: boolean; cache: boolean; signals: boolean[]; writes: { muted: boolean; pressed: number }[] };
-  let shownMuted = 0, applied = 0, landed = 0, failed = 0, hangs = 0;
-  for (let run = 0; run < 400; run++) {
+  type Node = { key: number; id: number; muted: boolean; cache: boolean; ready: boolean; signals: boolean[]; writes: { muted: boolean; pressed: number }[] };
+  let shownMuted = 0, applied = 0, landed = 0, failed = 0, hangs = 0, rebinds = 0, rejected = 0, afterRebind = 0;
+  for (let run = 0; run < 800; run++) {
     let keys = 0;
-    const fresh = (): Node => ({ key: ++keys, id: 49 + keys, muted: rnd(2) === 0, cache: false, signals: [], writes: [] });
+    const fresh = (): Node => ({ key: ++keys, id: 49 + keys, muted: rnd(2) === 0, cache: false, ready: true, signals: [], writes: [] });
     let nodes = [fresh(), fresh()];
     let current: Node | null = null;
     let ear = micEar;
     let book: Book = emptyBook;
     let retry = false;
+    let resume = false;
+    let wanted: { request: string; muted: boolean } | null = null; // the press under way
+    let rebound = false;
     let wpctl: { id: number; saw: boolean | null | undefined } | null = null;
     let g = 0;
-    const now = (): MicCue => (current ? { key: current.key, ready: true, muted: current.cache } : null);
+    const now = (): MicCue => (current ? { key: current.key, ready: current.ready, muted: current.cache } : null);
     const avail = (): Availability<unknown> =>
       adoptIn("mic", { backend: true, sources: nodes.map((n) => ({ node: n.id, name: "n", gen: n.key, label: "L" })), current: current ? current.key : 0, known: micKnown(ear, now()) }, ++g);
     const step = (ev: EarEvent): void => {
@@ -269,11 +313,19 @@ test("random interleavings: never Muted on a live microphone, never a write to a
       for (const x of r.effects) {
         if (x.do === "write") {
           assert.equal(x.key, current!.key);
-          for (const m of x.twice ? [!x.muted, x.muted] : [x.muted])
-            if (current!.cache !== m) { current!.cache = m; current!.writes.push({ muted: m, pressed: x.key }); step({ type: "cue", cue: now() }); }
+          const w = wanted as { request: string; muted: boolean } | null;
+          assert.ok(w && w.muted === x.muted, `run ${run}: wrote ${x.muted}, asked ${w && w.muted}`);
+          assert.equal(phase(book, w.request), "pending", `run ${run}: written after it was over`);
+          if (rebound) afterRebind++;
+          if (current!.cache !== x.muted) { current!.cache = x.muted; current!.writes.push({ muted: x.muted, pressed: x.key }); step({ type: "cue", cue: now() }); }
+        } else if (x.do === "rebind") {
+          rebinds++;
+          rebound = true;
+          if (rnd(8) > 0) { current!.ready = false; current!.signals = []; step({ type: "cue", cue: now() }); } // else something holds it
         } else if (x.do === "read") wpctl = { id: current!.id, saw: undefined };
         else if (x.do === "kill") wpctl = { id: -1, saw: null };
         else if (x.do === "retry") retry = true;
+        else if (x.do === "resume") resume = true;
         else if (x.do === "fail") { book = failRequest(book, x.request, x.reason); failed++; }
       }
       check();
@@ -291,14 +343,24 @@ test("random interleavings: never Muted on a live microphone, never a write to a
     };
     for (let i = 0; i < 120; i++) {
       const n = nodes[rnd(nodes.length)];
+      if (resume && rnd(2) === 0) { resume = false; step({ type: "fresh" }); }
       switch (rnd(10)) {
-        case 0: if (n) { n.muted = !n.muted; n.signals.push(n.muted); } break; // someone else
+        case 0: if (n && !n.ready) { // a rebind comes back
+          for (const w of n.writes.splice(0)) n.muted = w.muted;
+          n.cache = n.muted;
+          if (n === current) step({ type: "cue", cue: now() });
+          n.ready = true;
+          if (n === current) step({ type: "cue", cue: now() });
+        } else if (n) { n.muted = !n.muted; n.signals.push(n.muted); } break; // someone else
         case 1: case 2: if (n && n.signals.length > 0) { n.cache = n.signals.shift()!; if (n === current) step({ type: "cue", cue: now() }); } break;
         case 3: if (n && n.writes.length > 0) {
           const w = n.writes.shift()!;
           assert.equal(w.pressed, n.key);
-          landed++;
-          if (n.muted !== w.muted) { n.muted = w.muted; n.signals.push(w.muted); }
+          if (rnd(3) === 0) rejected++;
+          else {
+            landed++;
+            if (n.muted !== w.muted) { n.muted = w.muted; if (n.ready) n.signals.push(w.muted); }
+          }
         } break;
         case 4: { // wpctl looks at the server
           const w = wpctl as { id: number; saw: boolean | null | undefined } | null;
@@ -306,7 +368,7 @@ test("random interleavings: never Muted on a live microphone, never a write to a
         } break;
         case 5: { // and later its output arrives, or it hung and was killed
           const w = wpctl as { id: number; saw: boolean | null | undefined } | null;
-          if (w && w.saw !== undefined) { wpctl = null; step(w.saw === null ? { type: "read", text: "", late: false } : says(w.saw)); }
+          if (w && w.saw !== undefined) { wpctl = null; step(w.saw === null ? { type: "read", text: "", ok: false, late: false } : says(w.saw)); }
           else if (w && rnd(6) === 0) { wpctl = null; hangs++; step(hung); }
         } break;
         case 6: if (retry) { retry = false; step({ type: "retry" }); } break;
@@ -325,13 +387,17 @@ test("random interleavings: never Muted on a live microphone, never a write to a
           book = b.book;
           if (b.dispatch) {
             const d = b.dispatch.target as { gen: number; muted: boolean };
+            wanted = { request: b.dispatch.request, muted: d.muted };
+            rebound = false;
             step({ type: "write", request: b.dispatch.request, key: d.gen, muted: d.muted });
           }
         } break;
       }
       check();
+      const w = wanted as { request: string; muted: boolean } | null;
+      if (w && phase(book, w.request) !== "pending") { wanted = null; step({ type: "drop", request: w.request }); }
     }
     applied += book.requests.filter((r) => r.phase === "applied").length;
   }
-  for (const [what, n] of Object.entries({ shownMuted, applied, landed, failed, hangs })) assert.ok(n > 100, `${what}: ${n}`);
+  for (const [what, n] of Object.entries({ shownMuted, applied, landed, failed, hangs, rebinds, rejected, afterRebind })) assert.ok(n > 100, `${what}: ${n}`);
 });
