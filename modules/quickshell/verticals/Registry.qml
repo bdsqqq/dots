@@ -35,6 +35,8 @@ Scope {
     id: registry
 
     property var supplied: null
+    // niri's focused output (shell.qml), "" while unknown: what record takes.
+    property string focusedOutput: ""
     readonly property var providers: supplied ?? ({
         wifi: wifiLoader.item,
         bluetooth: bluetoothProvider,

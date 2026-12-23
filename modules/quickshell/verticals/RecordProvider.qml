@@ -1,22 +1,22 @@
 // RecordProvider.qml
 // the record vertical's provider (record.ts), over `cleanshot-niri
-// record-output <name> [--sound]` and `record-stop` (modules/niri). the script
-// leaves its state in ~/.local/state/cleanshot-niri: recording.pid, .path and
-// .info ("<pid> <sound|silent> <encoder>"); the keybind writes the first two.
+// record-output <name> [--sound]`, `record-stop` and `record-state`
+// (modules/niri). a recording is one systemd user unit, screen-recording,
+// whoever started it; it doesn't run under this shell, so it outlives a
+// restart, and the next shell finds it with its first look.
 //
-// nothing polls. FileView's inotify says when recording.pid changes; then one
-// `watcher` checks that the pid is a live recorder, prints it, and becomes
-// `waitpid`, which sleeps until that process exits. so a recording is on
-// exactly while its encoder runs, whoever started it, and the pid file an
-// encoder leaves behind when it dies reads as off.
+// nothing polls. the unit touches one file whenever its state may have
+// changed; FileView's inotify sees that, and `state` asks systemd. the file
+// holds nothing: what is shown always comes from the unit.
 //
-// the script never notifies, so this does: the file once the shell's stop
-// saved it, and every failure. a recording the keybind stops is the keybind's
-// to announce.
+// the unit announces a recording that ended by itself. this announces what
+// this shell asked for: a file saved, a start or a stop that failed.
 //
-// @prop registry - Registry.qml: the primary display, and what's saved ({ sound })
-// readback: record.ts RecordReadback, null until the script was looked for
-// dispatch(request, "setRecording", { on, output, sound }) | ("setSound", on)
+// @prop registry - Registry.qml: niri's focused output, the displays' names,
+//   and what's saved ({ sound })
+// readback: record.ts RecordReadback, null until systemd was asked
+// dispatch(request, "setRecording", { on, output, sound }) |
+//   ("stopRecording", { on: false }) | ("setSound", on)
 // failed(request, "driver")
 
 import QtQuick
@@ -31,42 +31,53 @@ Scope {
     property var registry: null
     signal failed(string request, string reason)
 
-    readonly property string dir: Quickshell.env("HOME") + "/.local/state/cleanshot-niri"
     // null until looked for.
     property var backend: null
-    // the running encoder, record.ts recordLine's.
-    property var live: null
-    property string last: ""
-    property bool broke: false
+    // record.ts recordSeen's, null before the first answer.
+    property var seen: null
+    // the requests in flight, "" for none. a stop takes a start's place.
+    property string starting: ""
+    property string stopping: ""
 
-    // where the panel opens (shell.qml popupScreen): the primary display. with
-    // several and no primary known, none: never guess whose picture to take.
+    // never guess whose picture to take: the focused output, or the only one.
     readonly property string output: {
         const names = Quickshell.screens.map(s => s.name)
-        const primary = registry ? registry.displaysPrimary : ""
-        if (names.indexOf(primary) >= 0) return primary
+        const focus = registry ? registry.focusedOutput : ""
+        if (names.indexOf(focus) >= 0) return focus
         return names.length === 1 ? names[0] : ""
     }
-    readonly property var readback: backend === null || !registry || !registry.savedReady ? null : ({
+    // later, not a binding: the registry's lists change with every readback,
+    // this one's too.
+    property var labels: ({})
+    readonly property var displays: registry ? registry.displaysList : null
+    onDisplaysChanged: Qt.callLater(relabel)
+    function relabel(): void {
+        const out = {}
+        for (const o of displays ?? []) out[o.output] = o.label
+        if (JSON.stringify(out) !== JSON.stringify(labels)) labels = out
+    }
+    readonly property var readback: backend === null || (backend && seen === null) || !registry || !registry.savedReady ? null : ({
         backend: backend,
-        live: live,
+        seen: seen,
+        asked: stopping !== "" ? "stop" : starting !== "" ? "start" : "",
         output: output,
-        sound: registry.saved("record").sound !== false,
-        last: last,
-        broke: broke
+        labels: labels,
+        sound: registry.saved("record").sound !== false
     })
 
     function dispatch(request: string, op: string, target: var): void {
         if (op === "setSound") { registry.save("record", { sound: target === true }); return }
-        if (op !== "setRecording") return
-        // the last one is still finishing: record.ts can't see that.
-        if (starter.request !== "" || stopper.request !== "") { failed(request, "driver"); return }
+        if (op !== "setRecording" && op !== "stopRecording") return
         if (target.on) {
-            starter.request = request
+            // an earlier press is still finishing.
+            if (starter.running || stopper.running) { failed(request, "driver"); return }
+            starting = request
             starter.command = ["cleanshot-niri", "record-output", target.output].concat(target.sound ? ["--sound"] : [])
             starter.running = true
         } else {
-            stopper.request = request
+            stopping = request
+            starting = ""
+            stopper.path = ""
             stopper.running = true
         }
     }
@@ -74,139 +85,107 @@ Scope {
     function notify(title: string, body: string): void {
         Quickshell.execDetached(["notify-send", "--app-name=Screen Recording", "--", title, body])
     }
-    function fileName(path: string): string {
-        return path.slice(path.lastIndexOf("/") + 1)
-    }
     function fail(request: string, title: string, why: string): void {
         console.warn("record: " + title + ": " + why.trim())
         failed(request, "driver")
         notify(title, "")
     }
 
-    // ---- is something recording?
-    property bool watching: false
-    // the pid file changed while a watcher or the script was at it: look again after.
+    // ---- what is recording?
     property bool again: false
-    function check(): void {
-        if (watching || starter.running || stopper.running) { again = true; return }
+    property bool watching: false
+    function look(): void {
+        if (state.running) { again = true; return }
         again = false
-        watching = true
-        watcher.running = true
+        state.running = true
     }
-    function checkAgain(): void { if (again) check() }
+    Component.onCompleted: look()
 
     Process {
-        running: true
-        command: ["sh", "-c", 'mkdir -p "$1"; command -v cleanshot-niri >/dev/null', "sh", provider.dir]
+        id: state
+        command: ["sh", "-c", "command -v cleanshot-niri >/dev/null || exit 127; exec cleanshot-niri record-state"]
+        stdout: StdioCollector { id: stateText }
         onExited: code => {
-            provider.backend = code === 0
-            if (code !== 0) return
-            // now that its directory exists, inotify can wait for the file.
-            pidFile.path = provider.dir + "/recording.pid"
-            provider.check()
+            if (code === 127) { provider.backend = false; return }
+            const got = code === 0 ? Logic.recordSeen(stateText.text) : null
+            if (got === null) {
+                // unknown, so never "off": loading, or what was last seen.
+                console.warn("record: can't tell whether something records: " + code)
+            } else {
+                provider.seen = got
+                provider.backend = true
+                provider.settle()
+            }
+            if (!provider.watching) {
+                provider.watching = true
+                // the file exists from the first answer on. what happened
+                // between that and the watch, a second look finds.
+                changed.path = Quickshell.env("XDG_RUNTIME_DIR") + "/cleanshot-niri/changed"
+                provider.again = true
+            }
+            if (provider.again) Qt.callLater(provider.look)
         }
     }
     FileView {
-        id: pidFile
+        id: changed
         preload: false
         printErrors: false
         watchChanges: true
-        onFileChanged: provider.check()
+        onFileChanged: provider.look()
     }
-    // a pid outlives its process, and a reboot, so its name has to match too:
-    // wf-recorder, under nix's wrapper name, or the script about to become it.
-    // the keybind writes the path after the pid.
-    Process {
-        id: watcher
-        command: ["sh", "-c", `cd "$1" || exit
-pid=$(cat recording.pid 2>/dev/null)
-[ -n "$pid" ] || exit
-case "$(cat "/proc/$pid/comm" 2>/dev/null)" in
-  wf-recorder*|.wf-recorder*|cleanshot-niri*) ;;
-  *) exit ;;
-esac
-[ -s recording.path ] || sleep 0.2
-sound=
-read -r of sound encoder 2>/dev/null < recording.info
-[ "$of" = "$pid" ] || sound=
-printf '%s\\t%s\\t%s\\t%s\\n' "$pid" "$(stat -c %Y recording.pid)" "$sound" "$(cat recording.path)"
-exec waitpid --exited "$pid"`, "sh", provider.dir]
-        stdout: SplitParser {
-            onRead: line => {
-                const got = Logic.recordLine(line)
-                if (got === null) return
-                provider.broke = false
-                provider.live = got
-                starter.request = ""
-            }
+
+    // after a look: is what was asked for there? while a script still runs,
+    // its exit looks again; with another look due, this one may be too old.
+    function settle(): void {
+        if (again) return
+        if (starting !== "" && !starter.running) {
+            const request = starting
+            starting = ""
+            if (seen.phase === "off") fail(request, "Recording failed", "it ended right after it started")
         }
-        onExited: {
-            provider.watching = false
-            const was = provider.live
-            if (starter.request !== "" && !starter.running) {
-                const request = starter.request
-                starter.request = ""
-                provider.fail(request, "Recording failed", "the encoder was gone right after it started")
-            } else if (was !== null && !stopper.running) {
-                provider.live = null
-                provider.last = was.path
-                aftermath.pid = was.pid
-                aftermath.path = was.path
-                aftermath.running = true
-            }
-            Qt.callLater(provider.checkAgain)
-        }
-    }
-    // the encoder ended and this shell didn't ask. whoever stopped it clears
-    // the pid file around then; still there, the encoder died by itself, and
-    // record-stop only cleans up.
-    Process {
-        id: aftermath
-        property string pid: ""
-        property string path: ""
-        command: ["sh", "-c", 'sleep 0.5; [ "$(cat "$1/recording.pid" 2>/dev/null)" = "$2" ] && { cleanshot-niri record-stop >/dev/null 2>&1; exit 9; }; exit 0', "sh", provider.dir, pid]
-        onExited: code => {
-            if (code !== 9) return
-            provider.broke = provider.live === null
-            console.warn("record: the encoder ended by itself: " + path)
-            provider.notify("Recording stopped early", provider.fileName(path) + " may not play")
-        }
+        if (stopping !== "" && !starter.running && !stopper.running) stopping = ""
     }
 
     // ---- start and stop
     Process {
         id: starter
-        property string request: ""
         stderr: StdioCollector { id: startError }
-        // its request stays pending until the watcher has seen the encoder.
         onExited: code => {
-            if (code !== 0) {
-                const asked = request
-                request = ""
-                provider.fail(asked, "Recording failed", startError.text)
+            // stopped meanwhile. that stop may have come before there was a
+            // unit to stop, so it goes again now that there is one, or none.
+            if (provider.stopping !== "") {
+                if (!stopper.running) Qt.callLater(stopper.go)
+                return
             }
-            provider.again = true
-            Qt.callLater(provider.checkAgain)
+            if (code !== 0 && provider.starting !== "") {
+                const request = provider.starting
+                provider.starting = ""
+                // 75: the keybind called it off.
+                if (code === 75) provider.failed(request, "replaced")
+                else provider.fail(request, "Recording failed", startError.text)
+            }
+            provider.look()
         }
     }
     Process {
         id: stopper
-        property string request: ""
+        property string path: ""
+        function go(): void { running = true }
         command: ["cleanshot-niri", "record-stop"]
         stdout: StdioCollector { id: stopped }
         stderr: StdioCollector { id: stopError }
         onExited: code => {
-            const asked = request
-            const path = stopped.text.trim()
-            request = ""
-            if (code !== 0) provider.fail(asked, provider.watching ? "Recording didn't stop" : "Recording failed", stopError.text)
-            // no path: it had ended before the script looked.
-            else if (path !== "") {
-                provider.last = path
-                provider.notify("Recording saved", provider.fileName(path))
+            if (stopped.text.trim() !== "") path = stopped.text.trim()
+            if (code !== 0) {
+                const request = provider.stopping
+                provider.stopping = ""
+                provider.fail(request, "Recording failed", stopError.text)
+            } else if (starter.running) {
+                return // the start's exit runs this again.
+            } else if (path !== "") {
+                provider.notify("Recording saved", path.slice(path.lastIndexOf("/") + 1))
             }
-            if (code === 0 || !provider.watching) provider.live = null
-            Qt.callLater(provider.checkAgain)
+            provider.look()
         }
     }
 }

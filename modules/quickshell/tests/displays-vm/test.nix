@@ -12,8 +12,9 @@
 #
 # run: nix build -L .#checks.x86_64-linux.quickshell-displays-vm
 # $out: results.txt, quickshell.log, niri.log, rec-*.{mp4,gif}.
-# ../night-vm runs its own script on the same machine, through the arguments.
-{ pkgs, lib, self, name ? "quickshell-displays-vm", rules ? ./displays.json, script ? "STRICT = False\n" + builtins.readFile ./test.py, extraPackages ? [ ] }:
+# ../night-vm and ../record-vm run their own scripts on the same machine,
+# through the arguments.
+{ pkgs, lib, self, name ? "quickshell-displays-vm", rules ? ./displays.json, script ? "STRICT = False\n" + builtins.readFile ./test.py, extraPackages ? [ ], extraConfig ? { } }:
 let
   z2e = self.nixosConfigurations.lgo-z2e;
   zpkgs = z2e.pkgs;
@@ -54,6 +55,7 @@ pkgs.testers.runNixOSTest {
   inherit name;
 
   nodes.machine = { config, ... }: {
+    imports = [ extraConfig ];
     virtualisation = {
       cores = 6;
       memorySize = 4096;
