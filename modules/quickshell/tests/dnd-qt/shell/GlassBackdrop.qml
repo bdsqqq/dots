@@ -1,0 +1,10 @@
+// a capture that lands as soon as the window maps.
+import QtQuick
+Item {
+    property var screen
+    property bool mapped: false
+    property point outputOrigin
+    property Item texture: null
+    property real pixelRatio: 1
+    readonly property bool revealed: mapped
+}

@@ -48,9 +48,14 @@ PanelWindow {
 
     signal closeRequested
 
-    // snapshot of DesktopEntries as plain objects, rebuilt when entries change.
+    // snapshot of DesktopEntries as plain objects, rebuilt when entries change
+    // while open, else on the next open.
     // why: results.ts is plain js and must not depend on qml object types.
     property var apps: []
+    // entries changed while closed. quickshell rescans them on any create,
+    // delete or rename in a parent of an app dir (/nix/store, ~), and a rebuild
+    // costs 50-70 ms on lgo-z2e, so a closed launcher only takes note.
+    property bool appsStale: false
     property string query: ""
     // the steps entered so far, root first. each is { scope, title }.
     property var trail: [{ scope: { kind: "root" }, title: "" }]
@@ -79,6 +84,17 @@ PanelWindow {
             else if (name.indexOf("vertical:") === 0 && registry !== null) out[name] = registry.choices(name.slice(9))
         }
         return out
+    }
+    // the vertical whose choices this step lists, held (Registry.hold) while it does.
+    readonly property string choosing: isOpen ? Logic.providersFor(current.scope, Logic.commands).filter(name => name.indexOf("vertical:") === 0).join() : ""
+    property var held: null // { id, key }: the screen can be gone by the release
+    onChoosingChanged: holdChoices(choosing)
+    Component.onDestruction: holdChoices("")
+    function holdChoices(next) {
+        if (registry === null) return
+        if (held !== null) registry.hold(held.id, held.key, false)
+        held = next === "" ? null : { id: next.slice(9), key: "card:launcher-" + (screen ? screen.name : "") }
+        if (held !== null) registry.hold(held.id, held.key, true)
     }
     readonly property var rows: Logic.results({
         query: query,
@@ -111,6 +127,7 @@ PanelWindow {
             if (!e || e.noDisplay || !e.name) continue
             next.push({ id: e.id, name: e.name, genericName: e.genericName, keywords: e.keywords, icon: e.icon })
         }
+        appsStale = false
         apps = next
     }
 
@@ -246,13 +263,15 @@ PanelWindow {
         }
     }
 
-    // keep the sink list live while the output-device step is open.
+    // keep the sink list live while the output-device step is open. sinks only:
+    // an input held here could not be read anew (verticals/MicProvider.qml).
     PwObjectTracker {
-        objects: Pipewire.nodes.values
+        objects: Pipewire.nodes.values.filter(n => n && n.isSink && !n.isStream)
     }
 
     onIsOpenChanged: {
         if (isOpen) {
+            if (appsStale) rebuildApps()
             reset()
             query = requestedQuery
             search.forceActiveFocus()
@@ -276,7 +295,10 @@ PanelWindow {
     }
     Connections {
         target: DesktopEntries.applications
-        function onValuesChanged(): void { root.rebuildApps() }
+        function onValuesChanged(): void {
+            if (root.isOpen) root.rebuildApps()
+            else root.appsStale = true
+        }
     }
 
     anchors {

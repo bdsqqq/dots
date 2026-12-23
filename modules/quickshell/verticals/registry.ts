@@ -82,13 +82,13 @@ export function statusIn(book: Book, request: string): unknown {
   return statusOf(book, request);
 }
 
-/** the launcher's rows for a "vertical:<id>" source; none until the vertical is ready. */
-export function choicesOf(id: string, avail: Availability<unknown> | undefined): readonly Choice[] {
+/** the launcher's rows for a "vertical:<id>" source ("vertical:<id>:<list>" with `list`); none until the vertical is ready. */
+export function choicesOf(id: string, avail: Availability<unknown> | undefined, list = ""): readonly Choice[] {
   const v = verticalOf(id);
-  return v ? choicesIn(v, avail) : [];
+  return v ? choicesIn(v, avail, list) : [];
 }
-export function choicesIn(v: AnyVertical, avail: Availability<unknown> | undefined): readonly Choice[] {
-  return v.choices && avail && avail.status === "ready" ? v.choices(avail.state) : [];
+export function choicesIn(v: AnyVertical, avail: Availability<unknown> | undefined, list = ""): readonly Choice[] {
+  return v.choices && avail && avail.status === "ready" ? v.choices(avail.state, list) : [];
 }
 
 /** for views: whether a published wi-fi row can't be joined without credentials. */
@@ -283,7 +283,7 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
   if (t && !t.confirm) {
     const c = t.change(!t.on) as { op: unknown; input: unknown };
     const action = { op: String(c.op), input: c.input };
-    toggle = { on: t.on, busy: pending !== undefined && pending.op === action.op, action };
+    toggle = { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === action.op), action };
     const err = errorFor(action.op, action.input);
     if (err) { claimed = true; base.note = err; }
     const first = sections[0];
@@ -353,7 +353,7 @@ export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefin
     symbol: typeof f.symbol === "string" ? f.symbol : model.symbol,
     value: f.value ?? -1,
     ready: true,
-    toggle: t && change ? { on: t.on, busy: pending !== undefined && pending.op === change.op, asks: t.confirm !== undefined, action: change } : null,
+    toggle: t && change ? { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === change.op), asks: t.confirm !== undefined, action: change } : null,
     range: r ? { percent: r.percent, min: r.min, max: r.max, target: rangeTarget(r) } : null,
     actions: (v.actions ? v.actions(s) : []).slice(0, 3).map((a) => {
       const action = plainCall(a.action);

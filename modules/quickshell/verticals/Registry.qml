@@ -199,17 +199,27 @@ Scope {
         return begun.start
     }
 
+    // a provider that rests while nobody looks (media) catches up first.
+    // before reading `book`, never inside a binding: this may write both.
+    function catchUp(id: string): void {
+        const p = providers[id]
+        if (p && p.refresh) p.refresh()
+    }
+
     // views: a plain JS value as input. returns { accepted } | { error }.
     function invoke(id: string, op: string, input: var): var {
+        catchUp(id)
         return finish(Logic.invokeIn(book, id, op, input, avail[id] ?? { status: "loading" }, Date.now()))
     }
 
     // ipc: JSON text in, JSON text out.
     function invokeJson(id: string, op: string, text: string): string {
+        catchUp(id)
         return JSON.stringify(finish(Logic.invokeJson(book, id, op, text, avail[id] ?? { status: "loading" }, Date.now())))
     }
 
     function read(id: string): string {
+        catchUp(id)
         return JSON.stringify(Logic.readOut(book, id, avail[id]))
     }
 
@@ -370,8 +380,10 @@ Scope {
         return Logic.rangeCall(id, key, avail[id], fraction, typeof scope === "string" ? scope : "")
     }
     // the launcher's live options for a vertical's "choose" command.
-    function choices(id: string): var {
-        return Logic.choicesOf(id, avail[id])
+    // `source`: "<id>", or "<id>:<list>" for a vertical with several.
+    function choices(source: string): var {
+        const id = source.split(":")[0]
+        return Logic.choicesOf(id, avail[id], source.slice(id.length + 1))
     }
     function face(id: string): var {
         return Logic.faceOf(id, avail[id])

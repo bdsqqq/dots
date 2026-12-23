@@ -112,7 +112,6 @@ in
     (lib.mkIf cfg.hub.enable (lib.optionalAttrs isDarwin {
       home-manager.users.${config.my.primaryUser}.launchd.agents.cli-proxy-api = {
         enable = true;
-        domain = "user";
         config = {
           Label = "dev.cli-proxy-api.broker";
           ProgramArguments = [ "${broker}/bin/inference-broker" "serve" ];

@@ -12,6 +12,8 @@
 // @prop outer - metrics of the card the row sits in; the highlight nests in it
 //   at margin -rowBleed (a 20 / 16 card gives 12)
 // @prop ink - colours for label, symbol and highlight (the card's Frame.ink)
+// @prop target - what a click acts on, as text: if it changes during a press,
+//   the release does nothing. optional.
 // @signal selected - emitted when activated
 
 import QtQuick
@@ -31,6 +33,8 @@ Item {
     property bool hovered: false
     property var outer: null
     property var ink: Design.Theme.t.ink
+    property string target: ""
+    property string pressTarget: ""
 
     signal selected
 
@@ -98,6 +102,7 @@ Item {
 
         onEntered: root.hovered = true
         onExited: root.hovered = false
-        onClicked: root.selected()
+        onPressed: root.pressTarget = root.target
+        onClicked: if (root.target === root.pressTarget) root.selected()
     }
 }

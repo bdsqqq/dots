@@ -111,6 +111,7 @@ ColumnLayout {
                 text: section.modelData.title
                 size: "footnote"
                 tone: "muted"
+                elide: Text.ElideRight
                 Layout.fillWidth: true
                 Layout.preferredHeight: 28
                 verticalAlignment: Text.AlignBottom
@@ -150,6 +151,7 @@ ColumnLayout {
                                 symbol: rowLoader.modelData.symbol
                                 symbolValue: rowLoader.modelData.value
                                 opacity: rowLoader.modelData.busy ? 0.6 : 1
+                                target: JSON.stringify(rowLoader.modelData.action)
                                 anchors.leftMargin: rowLoader.modelData.kind === "choice" ? 24 : 0
                                 onSelected: {
                                     if (rowLoader.modelData.busy) return
@@ -333,10 +335,14 @@ ColumnLayout {
                         RowLayout {
                             spacing: Design.Theme.t.space2
                             Primitives.T {
+                                visible: text !== ""
                                 ink: root.ink
                                 text: rowLoader.modelData.label
                                 size: "headline"
-                                numeric: true
+                                // a level ("64%") in fixed-width digits, a name (a track) in the text face.
+                                numeric: /^\d+%$/.test(text)
+                                elide: Text.ElideRight
+                                Layout.maximumWidth: parent.width * (rowLoader.modelData.detail !== "" ? 0.65 : 1)
                             }
                             Primitives.T {
                                 ink: root.ink
@@ -344,7 +350,8 @@ ColumnLayout {
                                 size: "footnote"
                                 tone: "muted"
                                 elide: Text.ElideRight
-                                horizontalAlignment: Text.AlignRight
+                                // without a label it's a sentence, not a value.
+                                horizontalAlignment: rowLoader.modelData.label === "" ? Text.AlignLeft : Text.AlignRight
                                 Layout.fillWidth: true
                             }
                         }

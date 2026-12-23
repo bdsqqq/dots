@@ -20,7 +20,7 @@
 // front's edge.
 //
 // while the launcher owns focus, or the left slot can't fit, notices park:
-// unmapped, no mask, expiry paused, the server and the sender-close path
+// unmapped, no mask, expiry paused, arrivals and the sender-close path
 // still live. the shell parks the stack while it moves between slots, so each
 // slot maps on its own fresh capture.
 //
@@ -34,9 +34,18 @@
 //   never between two mapped slots
 // @prop history - the shell's NotificationHistory (NotificationCenter.qml
 //   lists it): every arrival is recorded there; an expiry keeps it, a
-//   dismissal or the sender's close forgets it. null: no history
+//   dismissal or the sender's close forgets it. it also remembers which live
+//   notices are muted. null: no history
+// @prop server - the shell's one NotificationServer (shell.qml): this lists
+//   what it already tracks, then its arrivals. null: a test harness feeds
+//   add() with stand-ins instead
 // @prop reserve - another surface's bounds on the output (the volume OSD with
 //   its shadow) or null: the stack stops short of it where they share columns
+// @prop quiet - do not disturb: true, false, or null while its saved state is
+//   still being read (verticals/dnd.ts dndGate). it only decides who has a
+//   row here (NotifWrapper `standing`), never who is closed: a notice without
+//   one keeps its clock, its actions and its place in the center. asked again
+//   when the sender updates it. turning it off pops nothing it muted
 
 import QtQuick
 import Quickshell
@@ -47,6 +56,7 @@ import "primitives" as Primitives
 import "symbols" as Symbols
 import "primitives/FrameLogic.js" as Logic
 import "primitives/ScrollEdgeLogic.js" as EdgeLogic
+import "verticals/Logic.js" as Verticals
 
 PanelWindow {
     id: popup
@@ -56,6 +66,20 @@ PanelWindow {
     property string mode: "right"
     property var reserve: null
     property QtObject history: null
+    property var quiet: false
+    // oldest first. a held notice takes its row late, so what came after it
+    // and already shows goes back on top: rows stay in arrival order.
+    onQuietChanged: {
+        let late = false
+        for (const uid of Object.keys(wrappers)) {
+            const w = wrappers[uid]
+            const shown = w.listed
+            w.review()
+            if (!w.listed) continue
+            if (!shown) late = true
+            else if (late) rekey(w, w.key)
+        }
+    }
     readonly property bool floating: mode === "left"
     readonly property bool parked: mode === "parked"
     property int popupWidth: 320
@@ -194,6 +218,38 @@ PanelWindow {
         // its row's group slot when it left: an exit keeps its last look
         // while the list has already moved on (index −1).
         property var lastSlot: null
+        // where a live notice shows: "shown" (a row here and the center),
+        // "hushed" (the center only) or "held" (the center, until `quiet` is
+        // known). closing it is `removing`, never this.
+        property string standing: "held"
+        // its exit stops painting: do not disturb came on halfway through it.
+        property bool cut: false
+        readonly property bool listed: standing === "shown"
+        function isCritical(): bool {
+            return !!notification && notification.urgency === NotificationUrgency.Critical
+        }
+        function ask(): void {
+            if (removing) return
+            const gate = Verticals.dndGate(popup.quiet, isCritical())
+            const next = gate === "pop" ? "shown" : gate === "hush" ? "hushed" : "held"
+            if (next === standing) return
+            // no exit: the row may already hold a replacement's private text.
+            if (listed) {
+                notificationList.leaving(this)
+                popup.dropRow(this)
+            }
+            standing = next
+            if (popup.history) popup.history.setMuted(historyId, next === "hushed")
+            if (listed) popup.addRow(this)
+        }
+        // ask again without a new arrival or update: a muted one stays muted.
+        function review(): void {
+            if (removing) {
+                if (popup.quiet === true && !isCritical()) cut = true
+                return
+            }
+            if (standing !== "hushed" || isCritical()) ask()
+        }
         // its entry in the center's history (0: none).
         property int historyId: 0
         // the server object stays alive until this wrapper is released: an
@@ -201,7 +257,7 @@ PanelWindow {
         // qsimage icon borrows its bytes (Quickshell Retainable). a test
         // harness's stand-ins are plain objects and skip it.
         readonly property RetainableLock retain: RetainableLock {
-            object: popup.serve ? wrapper.notification : null
+            object: popup.server ? wrapper.notification : null
             locked: true
         }
 
@@ -210,6 +266,7 @@ PanelWindow {
         // parked, it holds and resumes with what was left (surfaces.ts
         // ExpiryClock), so handoffs never extend a notice.
         readonly property int expireMs: notification && notification.expireTimeout > 0 ? notification.expireTimeout : 5000
+        // with or without a row: the center may be showing it.
         readonly property bool paused: popup.parked
         property var clock: null
         function syncExpiry(): void {
@@ -234,22 +291,31 @@ PanelWindow {
         readonly property Connections closedWatch: Connections {
             target: wrapper.notification
             ignoreUnknownSignals: true
-            function onClosed() {
+            // expired by another screen's popups: the center keeps it.
+            function onClosed(reason) {
                 wrapper.serverClosed = true
-                wrapper.leave("closed")
+                wrapper.leave(reason === NotificationCloseReason.Expired ? "expired" : "closed")
             }
             // a replacement (same id, updated in place; no new arrival):
             // fresh clock, and a new key if the sender changed.
-            function onSummaryChanged() { wrapper.resync.restart() }
-            function onBodyChanged() { wrapper.resync.restart() }
-            function onExpireTimeoutChanged() { wrapper.resync.restart() }
-            function onDesktopEntryChanged() { wrapper.resync.restart() }
-            function onAppNameChanged() { wrapper.resync.restart() }
-            function onActionsChanged() { wrapper.resync.restart() }
-            function onHintsChanged() { wrapper.resync.restart() }
+            function onSummaryChanged() { wrapper.updated() }
+            function onBodyChanged() { wrapper.updated() }
+            function onExpireTimeoutChanged() { wrapper.updated() }
+            function onDesktopEntryChanged() { wrapper.updated() }
+            function onAppNameChanged() { wrapper.updated() }
+            function onActionsChanged() { wrapper.updated() }
+            function onHintsChanged() { wrapper.updated() }
+            function onUrgencyChanged() { wrapper.updated() }
             // the server sets the image (and appIcon) apart from the rest.
-            function onImageChanged() { wrapper.resync.restart() }
-            function onAppIconChanged() { wrapper.resync.restart() }
+            function onImageChanged() { wrapper.updated() }
+            function onAppIconChanged() { wrapper.updated() }
+        }
+        // its standing is decided at once, by do not disturb as it is now: a
+        // critical one turned normal must not draw a frame, and one muted here
+        // must not pop if the switch goes off before the resync.
+        function updated(): void {
+            ask()
+            resync.restart()
         }
         // one resync per replacement, after all its fields have landed.
         readonly property Timer resync: Timer {
@@ -275,12 +341,15 @@ PanelWindow {
             // the rows that stay hold still through the collapse, and an exit
             // nobody can see (a hidden group member, a parked stack) doesn't
             // hold the wrapper (stack.ts anchorHandoff, exitPlays).
-            notificationList.leaving(this)
-            exitAnimated = notificationList.exitShows(this)
-            lastSlot = notificationList.slotOf(this)
+            if (listed) {
+                notificationList.leaving(this)
+                exitAnimated = notificationList.exitShows(this)
+                lastSlot = notificationList.slotOf(this)
+            }
             // an expired notice stays in the center (as a snapshot: the
             // server is done with it); a dismissed or withdrawn one is gone.
             if (popup.history && historyId !== 0) {
+                popup.history.setMuted(historyId, false)
                 if (reason === "expired") popup.history.detach(historyId)
                 else popup.history.forget(historyId)
             }
@@ -290,16 +359,7 @@ PanelWindow {
                 if (call === "dismiss") notification.dismiss()
                 else notification.expire()
             }
-            popup.notifications = popup.notifications.filter(n => n !== this)
-            // one row out, not a new model: the list keeps its delegates and
-            // its scroll (rowModel).
-            for (let i = 0; i < rowModel.count; i++) {
-                if (rowModel.get(i).uid === uid) {
-                    rowModel.remove(i)
-                    break
-                }
-            }
-            popup.syncKeys()
+            popup.dropRow(this)
             if (!exitAnimated) release()
         }
         function remove(): void { leave("dismissed") }
@@ -320,21 +380,39 @@ PanelWindow {
     // or a removal never resets the delegates or the scroll position.
     ListModel { id: rowModel }
     property var wrappers: Object.create(null)
-    // live wrappers, for a test harness: equals notificationCount at rest.
+    // live wrappers, for a test harness: equals notificationCount at rest,
+    // plus the live ones without a row.
     property int wrapperCount: 0
     property int nextUid: 0
 
-    // newest first.
     function add(notification): void {
-        notification.tracked = true
         const uid = nextUid++
         const key = Logic.groupKey(notification.desktopEntry, notification.appName, uid)
-        const historyId = popup.history ? popup.history.record(notification) : 0
-        const wrapper = wrapperComponent.createObject(popup, { notification: notification, uid: uid, key: key, historyId: historyId })
+        const historyId = popup.history ? popup.history.idOf(notification) || popup.history.record(notification) : 0
+        const muted = !!popup.history && popup.history.isMuted(historyId)
+        const wrapper = wrapperComponent.createObject(popup, { notification: notification, uid: uid, key: key, historyId: historyId, standing: muted ? "hushed" : "held" })
         wrappers[uid] = wrapper
         wrapperCount = Object.keys(wrappers).length
+        wrapper.review()
+    }
+
+    // a wrapper gets its row, newest first.
+    function addRow(wrapper): void {
         popup.notifications = [wrapper, ...popup.notifications]
-        place(uid, key, -1)
+        place(wrapper.uid, wrapper.key, -1)
+    }
+
+    // one row out, not a new model: the list keeps its delegates and its
+    // scroll (rowModel). a wrapper without a row has nothing to drop.
+    function dropRow(wrapper): void {
+        popup.notifications = popup.notifications.filter(n => n !== wrapper)
+        for (let i = 0; i < rowModel.count; i++) {
+            if (rowModel.get(i).uid === wrapper.uid) {
+                rowModel.remove(i)
+                break
+            }
+        }
+        syncKeys()
     }
 
     // rows for `uid` at the top (inserted, or moved from `from`), with its
@@ -396,18 +474,16 @@ PanelWindow {
         for (const n of notifications.slice()) n.leave("dismissed")
     }
 
-    // the session's notification daemon; a test harness turns it off and
-    // feeds add() instead, leaving the live one alone.
-    property bool serve: true
-    LazyLoader {
-        active: popup.serve
-        NotificationServer {
-            bodySupported: true
-            actionsSupported: true
-            imageSupported: true
-            onNotification: notification => popup.add(notification)
-        }
+    property var server: null
+    Connections {
+        target: popup.server
+        function onNotification(notification) { popup.add(notification) }
     }
+    // an output added later lists what is still live, muted ones aside. at
+    // startup and on a reload nothing is tracked yet: that arrives above.
+    // accepted: their clocks start over, and one the history has already
+    // evicted is recorded again.
+    Component.onCompleted: if (server) for (const n of server.trackedNotifications.values) add(n)
 
     Component {
         id: wrapperComponent
@@ -625,7 +701,7 @@ PanelWindow {
 
                     width: notificationList.width
                     height: contentH + gap
-                    visible: shown
+                    visible: shown && !(modelData && modelData.cut)
                     x: 0
                     // expand / collapse in place.
                     Behavior on height {
