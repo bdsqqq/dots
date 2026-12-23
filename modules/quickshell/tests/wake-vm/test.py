@@ -315,9 +315,9 @@ def _():
 @scenario("a held key is one press, and the waking press is none")
 def _():
     n = fall_asleep()
-    hold("volumeup", 4000)
+    hold("volumeup", 2500)
     until(lambda: slept() == n + 1 and asking(), 8, "a gate")
-    time.sleep(3)
+    time.sleep(2.2)  # the gate lasts 5 s
     assert black(), "the held key opened it"
     three()
     desktop()
