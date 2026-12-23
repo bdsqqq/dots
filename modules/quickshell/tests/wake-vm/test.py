@@ -4,6 +4,7 @@
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -49,17 +50,24 @@ def slept() -> int:
 
 def volume() -> int:
     """volume presses niri has heard (its bind writes a line each)."""
-    return int(sh("cat /tmp/volume 2>/dev/null | wc -l"))
+    return int(sh("touch /tmp/volume; wc -l < /tmp/volume"))
 
 
 def power() -> None:
     machine.send_monitor_command("system_powerdown")
 
 
+# a wake that never comes fails its scenario instead of hanging the run: the
+# vm's shell only answers again once something wakes it.
+rescue = threading.Timer(0, lambda: None)
+
+
 def fall_asleep() -> int:
     before = slept()
-    # a wake that never comes fails a scenario instead of hanging the run.
-    sh("rtcwake -m no -s 90")
+    global rescue
+    rescue.cancel()
+    rescue = threading.Timer(90, power)
+    rescue.start()
     # as the launcher and the power key do: from inside the session.
     sh("as-user niri msg action spawn -- systemctl suspend")
     time.sleep(6)
@@ -109,6 +117,7 @@ def scenario(title: str):
             note, status = fn() or "", "PASS"
         except Exception as e:  # noqa: BLE001
             note, status = f"{type(e).__name__}: {e}", "FAIL"
+        rescue.cancel()
         machine.log(f"=== {status} {title} {note}")
         results.append((status, title, str(note)))
         # an awake niri would suspend on it.
@@ -209,11 +218,8 @@ def _():
 def _():
     n = fall_asleep()
     wake_by_key(n + 1)
-    sh("systemctl mask --runtime systemd-suspend.service suspend.target")
-    try:
-        until(lambda: gate()["mode"] == "awake", 30, "the desktop")
-    finally:
-        sh("systemctl unmask --runtime systemd-suspend.service suspend.target")
+    machine.execute("systemd-inhibit --what=sleep --mode=block sleep 15 >/dev/null 2>&1 &")
+    until(lambda: gate()["mode"] == "awake", 9, "the desktop")
     assert slept() == n + 1 and not black()
 
 
