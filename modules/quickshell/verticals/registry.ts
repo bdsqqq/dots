@@ -491,7 +491,7 @@ export function displaysTile(avail: Availability<unknown> | undefined): unknown 
  */
 export function rotateHold(ready: boolean, app: string, covers: boolean, recorder?: Availability<unknown>): RotateHold {
   if (recorder && recorder.status === "ready" && (recorder.state as RecordState).phase !== "off") return "record";
-  return !ready || (recorder && recorder.status === "loading") ? "wait" : isGameApp(app) ? "game" : covers ? "fullscreen" : "";
+  return !ready ? "wait" : recorder && recorder.status === "loading" ? "recorder" : isGameApp(app) ? "game" : covers ? "fullscreen" : "";
 }
 export function rotatePanel(avail: Availability<unknown> | undefined): RotatePanel {
   if (!avail || avail.status === "loading") return "";

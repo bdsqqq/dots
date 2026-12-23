@@ -1549,6 +1549,7 @@ test("random: a request is applied only by a read that started after its own las
       if (a.on !== sim.ctl.auto.on || a.to !== sim.ctl.auto.to) simFeed(sim, { kind: "auto", now: 0, on: a.on, to: a.to });
     };
     turn({ kind: "hold", hold: "" });
+    turn({ kind: "panel", panel: "on" });
     turn({ kind: "restore", saved: { on: true } });
     /** requests in flight: when their last step ran, 0 before. */
     const open: { a: Asked; ranAt: number }[] = [];

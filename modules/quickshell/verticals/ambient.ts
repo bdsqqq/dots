@@ -7,14 +7,20 @@
  * is the goal for the light there is, and the difference becomes the offset.
  * a level somebody else set (keys) counts the same.
  *
+ * it starts from the level there is, on, restarted, or the built-in back on:
+ * the first light has to last like any other. the sensor's first word is often
+ * 0 lux, a second before it has measured any, so a level by hand is compared
+ * with a second word, or with one that lasted.
+ *
  * nothing hunts: light that moves the goal by less than `ambientBand` is
  * ignored; more has to stay on one side for a while, and then counts only as
  * far as it always went (`edge`). the way there is small steps, and ends early
  * where the light no longer asks for more, or at once when the sensor goes.
  *
- * every write is read back before the next. a level that is neither what was
- * just written nor what was there before is somebody else's; one that stays
- * what it was is a write that didn't take.
+ * every write is read back before the next. a level other than the last one
+ * read is somebody else's, by however little, unless it's what was just written
+ * (give or take the point a coarse backlight rounds); one that stays what it
+ * was is a write that didn't take.
  */
 import { clampPercent, isRecord } from "./ids.ts";
 import type { SensorStatus } from "./sensors.ts";
@@ -28,6 +34,7 @@ export const ambientBand = 4;
 /** how long more light, or less, has to last: a flash is short, and so is a hand's shadow. the sensor speaks about once a second. */
 export const ambientBrighterMs = 2000;
 export const ambientDarkerMs = 3000;
+/** between two steps, after the one before was read back: so never more than 600 a minute. */
 export const ambientStepMs = 100;
 /** writes in a row that change nothing. */
 const ambientTries = 5;
@@ -65,6 +72,8 @@ export type AmbientState = {
   readonly status: SensorStatus;
   readonly curve: AmbientCurve;
   readonly lux: number | null;
+  /** `lux` is the light there is, not just the first thing the sensor said. */
+  readonly sure: boolean;
   readonly offset: number;
   /** the last level read back; null: none. */
   readonly level: number | null;
@@ -74,15 +83,15 @@ export type AmbientState = {
   readonly drift: { readonly up: boolean; readonly edge: number } | null;
   /** on the way: the last step written, and the level before it. */
   readonly ramp: { readonly from: number; readonly at: number } | null;
-  /** a level chosen by hand: being written; or chosen while there was no light to compare. */
+  /** a level chosen by hand: being written; or chosen while there was no sure light to compare. */
   readonly hand: number | null;
   readonly chosen: number | null;
   /** a step still being written though its ramp is over. */
-  readonly stray: number | null;
-  /** a level somebody set while a step was being written, which may land on top of it. */
+  readonly stray: { readonly from: number; readonly at: number } | null;
+  /** a level somebody set while one of ours was being written, which may land on top of it. */
   readonly over: number | null;
-  /** "write": the writer runs, no timer. "step": between two steps. */
-  readonly wait: "" | "drift" | "write" | "step";
+  /** "write": the writer runs, no timer. "step": between two steps. "light": `chosen` waits for a sure one. */
+  readonly wait: "" | "drift" | "write" | "step" | "light";
   readonly tries: number;
   /** the built-in is off: nothing is written for the light. */
   readonly paused: boolean;
@@ -113,10 +122,11 @@ export type AmbientDo = {
   failed: string;
 };
 export const ambientInit: AmbientState = {
-  wanted: false, status: "off", curve: ambientCurve, lux: null, offset: 0, level: null, goal: null, drift: null, ramp: null,
+  wanted: false, status: "off", curve: ambientCurve, lux: null, sure: false, offset: 0, level: null, goal: null, drift: null, ramp: null,
   hand: null, chosen: null, stray: null, over: null, wait: "", tries: 0, paused: false, request: "", note: "", told: false, saved: false,
 };
 
+/** whether a level read is the one written: for our own writes only. */
 const ambientNear = (a: number, b: number): boolean => Math.abs(a - b) <= 1;
 
 export function ambientStep(before: AmbientState, e: AmbientEvent): AmbientDo {
@@ -125,12 +135,12 @@ export function ambientStep(before: AmbientState, e: AmbientEvent): AmbientDo {
   const wait = (what: AmbientState["wait"], ms: number): void => { s.wait = what; out.timer = ms; };
   const save = (what: { auto?: boolean; offset?: number }): void => { out.save = Object.assign({}, out.save, what); };
   const rest = (): void => {
-    if (s.wait === "write") s.stray = s.ramp!.at;
+    if (s.wait === "write") s.stray = s.ramp;
     s.drift = null; s.ramp = null; s.over = null; s.tries = 0;
     if (s.wait !== "") wait("", 0);
   };
   const stop = (note: string): void => {
-    s.wanted = false; s.status = "off"; s.lux = null; s.goal = null; s.chosen = null;
+    s.wanted = false; s.status = "off"; s.lux = null; s.sure = false; s.goal = null; s.chosen = null;
     rest();
     s.note = note; s.told = s.request !== "" && note !== "";
     if (note !== "") out.failed = s.request;
@@ -140,12 +150,14 @@ export function ambientStep(before: AmbientState, e: AmbientEvent): AmbientDo {
   const rebase = (percent: number): void => {
     rest();
     s.goal = percent;
-    if (s.lux === null || s.status !== "live") { s.chosen = percent; return; }
+    if (s.lux === null || s.status !== "live" || !s.sure) { s.chosen = percent; return; }
     s.chosen = null;
     const offset = Math.round(percent - ambientAt(s.curve, s.lux));
     if (offset !== s.offset) { s.offset = offset; save({ offset }); }
   };
-  const put = (at: number): void => {
+  const put = (to: number): void => {
+    // what the writer will write: `wrote` has to name the same.
+    const at = clampPercent(to, ambientFloor);
     s.ramp = { from: s.level ?? at, at };
     out.write = at;
     wait("write", 0);
@@ -166,6 +178,21 @@ export function ambientStep(before: AmbientState, e: AmbientEvent): AmbientDo {
     s.ramp = { from: s.level, at: s.level };
     step();
   };
+  /** our write is over and `got` was read after it. whether somebody else set a level meanwhile: that one stands. */
+  const theirs = (at: number, from: number, got: number): boolean => {
+    const over = s.over;
+    s.over = null;
+    if (over !== null && over !== got && ambientNear(got, at)) {
+      // ours came after theirs: theirs goes back.
+      rebase(over);
+      put(over);
+      s.goal = s.ramp!.at;
+      return true;
+    }
+    if (ambientNear(got, at) || (got === from && over === null)) return false;
+    rebase(got);
+    return true;
+  };
   /** what the light asks for now. never against a level still being set. */
   const look = (): void => {
     if (!s.wanted || s.status !== "live" || s.paused || s.lux === null || s.level === null || s.hand !== null || s.stray !== null || s.over !== null) return;
@@ -177,8 +204,12 @@ export function ambientStep(before: AmbientState, e: AmbientEvent): AmbientDo {
       if (to === at || Math.abs(was - to) >= ambientBand) s.goal = to;
       return;
     }
-    if (s.chosen !== null) { rebase(s.chosen); return; }
-    if (s.goal === null) { go(goal); return; }
+    if (s.chosen !== null) {
+      if (s.sure) rebase(s.chosen);
+      else if (s.wait !== "light") wait("light", ambientDarkerMs);
+      return;
+    }
+    if (s.goal === null) s.goal = s.level;
     if (Math.abs(goal - s.goal) < ambientBand) { if (s.drift !== null) rest(); return; }
     const up = goal > s.goal;
     if (s.drift === null || s.drift.up !== up) {
@@ -201,56 +232,66 @@ export function ambientStep(before: AmbientState, e: AmbientEvent): AmbientDo {
   } else if (e.kind === "sensor") {
     if (!s.wanted) return out;
     if (e.status === "failed") { stop(e.note); return out; }
+    const first = s.status !== "live" || s.lux === null;
     s.status = e.status;
+    if (first) s.sure = false;
     if (e.status === "live") {
+      if (!first && e.lux !== null && e.lux !== s.lux) s.sure = true;
       if (e.lux !== null) { s.lux = e.lux; s.request = ""; }
       look();
     }
     // what the light was doing when the sensor went says nothing now: it stays where it is.
-    else if (s.ramp !== null) s.goal = s.ramp.at;
-    else if (s.drift !== null) rest();
+    // a step being written lands first; one that didn't take isn't tried again.
+    else if (s.wait === "write") s.goal = s.ramp!.at;
+    else if (s.wait !== "") {
+      if (s.ramp !== null) s.goal = s.level;
+      rest();
+    }
   } else if (e.kind === "level") {
+    const was = s.level;
     s.level = e.percent;
-    // while a level by hand, or a step whose ramp is over, is being written: `wrote` tells.
-    if (!s.wanted || s.paused || e.percent === null || s.hand !== null || s.stray !== null) return out;
-    if (s.wait === "write") {
-      if (!ambientNear(e.percent, s.ramp!.at) && !ambientNear(e.percent, s.ramp!.from)) s.over = e.percent;
+    if (!s.wanted || s.paused || e.percent === null) return out;
+    // BrightnessModule.qml lifts a level under the floor up to it: nobody's choice.
+    const lifted = was !== null && was < ambientFloor && e.percent === ambientFloor;
+    const writing = s.hand ?? s.stray?.at ?? (s.wait === "write" ? s.ramp!.at : null);
+    if (writing !== null) {
+      // `wrote` tells which came last.
+      if (was !== null && e.percent !== was && !lifted && e.percent !== writing) s.over = e.percent;
       return out;
     }
     const ours = s.ramp !== null ? s.ramp.at : s.goal;
-    // not while a step is about to be written again: then it's where it was.
-    if (ours !== null && !ambientNear(e.percent, ours) && !(s.tries > 0 && s.ramp !== null && ambientNear(e.percent, s.ramp.from))) rebase(e.percent);
+    // read again after it couldn't be: only the level it should have is known.
+    if (was !== null ? e.percent !== was && !lifted : ours !== null && !ambientNear(e.percent, ours)) rebase(e.percent);
     look();
   } else if (e.kind === "hand") {
-    out.write = e.percent;
     rest();
-    s.hand = e.percent;
+    s.hand = out.write = clampPercent(e.percent, ambientFloor);
   } else if (e.kind === "wrote") {
     const was = s.level;
     s.level = e.level;
     if (e.hand) {
       if (s.hand !== e.percent) return out;
-      s.hand = null;
+      const got = e.ok ? e.level : null, over = s.over;
+      s.hand = null; s.over = null;
       if (!s.wanted) return out;
-      const got = e.ok ? e.level : null;
       if (got !== null && ambientNear(got, e.percent)) rebase(e.percent);
-      else if (got !== null && was !== null && !ambientNear(got, was)) rebase(got);
+      else if (got !== null && (over !== null || (was !== null && got !== was))) rebase(got);
       // it didn't take, so it wasn't chosen: on from where it is.
       else if (s.goal !== null) s.goal = s.level;
       look();
     } else if (s.stray !== null) {
-      if (s.stray === e.percent) s.stray = null;
+      const stray = s.stray;
+      if (stray.at !== e.percent) return out;
+      s.stray = null;
+      if (!s.wanted || s.paused || !e.ok || e.level === null) s.over = null;
+      else theirs(stray.at, stray.from, e.level);
       look();
     } else if (s.wait === "write" && s.ramp!.at === e.percent) {
-      const ramp = s.ramp!, over = s.over, got = e.level;
-      s.wait = ""; s.over = null;
+      const ramp = s.ramp!, got = e.level;
+      s.wait = "";
       if (!e.ok || got === null) stop("Couldn't set the brightness");
-      else if (over !== null) {
-        // ours came after theirs: theirs goes back.
-        const undo = ambientNear(got, ramp.at) && !ambientNear(got, over);
-        rebase(undo ? over : got);
-        if (undo) put(over); else look();
-      } else if (!ambientNear(got, ramp.at) && !ambientNear(got, ramp.from)) { rebase(got); look(); }
+      else if (theirs(ramp.at, ramp.from, got)) look();
+      else if (s.status !== "live") { rest(); s.goal = got; }
       else {
         s.tries = got === ramp.from ? s.tries + 1 : 0;
         if (s.tries >= ambientTries) stop("The brightness didn't change");
@@ -270,7 +311,9 @@ export function ambientStep(before: AmbientState, e: AmbientEvent): AmbientDo {
   } else {
     const was = s.wait;
     s.wait = "";
+    if (was === "drift" || was === "light") s.sure = true;
     if (was === "drift" && s.drift !== null) go(s.drift.edge);
+    else if (was === "light") look();
     else if (was === "step") { step(); if (s.ramp === null) look(); }
   }
   return out;

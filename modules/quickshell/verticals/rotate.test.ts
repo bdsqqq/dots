@@ -209,7 +209,7 @@ test("a recording holds it from the press to the saved file, whatever is focused
   assert.equal(rotateHold(true, "ghostty", false, rec("", "off")), "");
   assert.equal(rotateHold(true, "ghostty", false, rec("start", "off")), "record");
   for (const phase of ["starting", "on", "stopping"]) assert.equal(rotateHold(true, "steam_app_1", true, rec("", phase)), "record");
-  assert.equal(rotateHold(true, "ghostty", false, { status: "loading" }), "wait");
+  assert.equal(rotateHold(true, "ghostty", false, { status: "loading" }), "recorder");
   assert.equal(rotateHold(true, "ghostty", false, { status: "unavailable", reason: "Not installed" }), "");
   const h = new Held();
   h.is("normal"); h.run(rotateSettleMs);
@@ -220,6 +220,43 @@ test("a recording holds it from the press to the saved file, whatever is focused
   assert.equal(h.to, null);
   h.run(rotateSettleMs);
   assert.deepEqual(h.asks, ["normal", "90"]);
+});
+
+test("S17: the built-in off drops the turn; on again, the way it is held settles afresh", () => {
+  for (const panel of ["off", ""] as const) {
+    const h = new Held();
+    h.is("left-up"); h.run(rotateSettleMs);
+    h.feed({ kind: "panel", panel });
+    assert.equal(h.to, null);
+    h.run(60000);
+    h.feed({ kind: "panel", panel: "on" });
+    assert.equal(h.to, null);
+    h.run(rotateSettleMs - 1);
+    assert.equal(h.to, null);
+    h.run(1);
+    assert.equal(h.to, "90");
+  }
+});
+
+test("S17: a tilt the sensor can't tell isn't upright", () => {
+  const h = new Held();
+  h.is("left-up", "undefined"); h.run(60000);
+  assert.equal(h.to, null);
+  h.is("left-up"); h.run(rotateSettleMs - 1);
+  assert.equal(h.to, null);
+  h.run(1);
+  assert.equal(h.to, "90");
+  h.is("left-up", "undefined");
+  assert.equal(h.to, null);
+});
+
+test("S21: held for want of an answer, it says whose", () => {
+  const h = new Held();
+  h.is("normal"); h.run(rotateSettleMs);
+  const says = (hold: RotateHold): string => { h.feed({ kind: "hold", hold }); return rotate.face(rotateReadback(h.s, "")).summary; };
+  assert.equal(says(rotateHold(true, "ghostty", false, { status: "loading" })), "Waiting for the recorder");
+  assert.equal(says(rotateHold(false, "ghostty", false)), "Waiting for niri");
+  assert.equal(says(""), "On");
 });
 
 test("S12: off after a failure reaches the file, keeps the reason in sight and is applied; off again is nothing", () => {
@@ -245,21 +282,27 @@ test("S13: an orientation picked while it is still turning on fails that request
   assert.deepEqual(h.saves, [{ on: true }, { on: false }]);
 });
 
-test("random streams: a way is asked for only if it held, upright, for the whole settling time; never while flat, unknown or held", () => {
+test("random streams: a way is asked for only if it held, upright, for the whole settling time; never while flat, unknown, held or off", () => {
   let seed = 11;
   const r = (n: number): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
   const ways = ["normal", "left-up", "right-up", "bottom-up", "undefined"], tilts = ["vertical", "tilted-up", "tilted-down", "face-up", "face-down", "undefined"];
   for (let run = 0; run < 300; run++) {
     const h = new Held();
-    let way: string | null = null, since = 0, hold: RotateHold = "", o = "undefined", t = "undefined";
+    let way: string | null = null, since = 0, hold: RotateHold = "", panel = true, o = "undefined", t = "undefined";
     for (let i = 0; i < 80; i++) {
-      const what = r(10);
+      const what = r(11);
       let now: string | null;
       if (what === 0) {
-        const next = (["", "game", "record", "wait"] as const)[r(4)]!;
+        const next = (["", "game", "record", "wait", "recorder"] as const)[r(5)]!;
         if (next === "" && hold !== "") since = h.now;
         hold = next;
         h.feed({ kind: "hold", hold });
+        now = way;
+      } else if (what === 10) {
+        const was = panel;
+        panel = r(2) === 1;
+        if (panel && !was) since = h.now;
+        h.feed({ kind: "panel", panel: panel ? "on" : "off" });
         now = way;
       } else if (what === 1) {
         h.feed({ kind: "sensor", status: "starting", note: "", orientation: o, tilt: t });
@@ -267,10 +310,10 @@ test("random streams: a way is asked for only if it held, upright, for the whole
       } else {
         o = ways[r(5)]!; t = tilts[r(6)]!;
         h.is(o, t);
-        now = t === "face-up" || t === "face-down" ? null : rotateTable[o] ?? null;
+        now = t === "face-up" || t === "face-down" || t === "undefined" ? null : rotateTable[o] ?? null;
       }
       if (now !== way) { way = now; since = h.now; }
-      const right = (): void => assert.equal(h.to, way !== null && hold === "" && h.now - since >= rotateSettleMs ? way : null, `run ${run}, step ${i}`);
+      const right = (): void => assert.equal(h.to, way !== null && hold === "" && panel && h.now - since >= rotateSettleMs ? way : null, `run ${run}, step ${i}`);
       right();
       h.run(r(1200));
       right();

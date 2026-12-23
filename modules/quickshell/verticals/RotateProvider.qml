@@ -29,6 +29,9 @@ Scope {
     property bool stepping: false
     function step(event: var): void {
         events.push(event)
+        drain()
+    }
+    function drain(): void {
         if (stepping || !ready) return
         stepping = true
         while (events.length > 0) {
@@ -40,6 +43,8 @@ Scope {
             if (next.failed !== "") failed(next.failed, "driver")
             if (next.save !== null) registry.save("rotate", next.save)
             sensors.want("accel", machine.wanted)
+            // what is still to be heard may take the turn back.
+            if (events.length > 0) continue
             const ask = Logic.rotateAsk(machine)
             if (ask.on !== asked.on || ask.to !== asked.to) {
                 asked = ask
@@ -56,17 +61,29 @@ Scope {
 
     Timer {
         id: settle
-        onTriggered: provider.step({ kind: "timer" })
+        onTriggered: {
+            // news not heard yet may have started it over.
+            provider.drain()
+            if (!running) provider.step({ kind: "timer" })
+        }
     }
 
     // each is heard a turn of the event loop later: what a step changes comes
-    // back through these very bindings.
+    // back through these very bindings. a turn it takes back goes at once,
+    // though: what the displays queue does next may be to run it.
+    function hear(event: var): void {
+        if (displays && asked.to !== null && Logic.rotateAsk(Logic.rotateStep(machine, event).state).to === null) {
+            asked = { on: asked.on, to: null }
+            displays.autoTurn(asked.on, null)
+        }
+        events.push(event)
+        Qt.callLater(drain)
+    }
     readonly property string accel: {
         const s = sensors ? sensors.state : Logic.sensorsInit
         return JSON.stringify({ kind: "sensor", status: s.status.accel, note: s.note.accel, orientation: s.orientation, tilt: s.tilt })
     }
-    onAccelChanged: Qt.callLater(hearAccel)
-    function hearAccel(): void { if (restored) step(JSON.parse(accel)) }
+    onAccelChanged: if (restored) hear(JSON.parse(accel))
 
     readonly property string holding: {
         const n = registry?.niriState ?? null
@@ -74,11 +91,9 @@ Scope {
         const screen = Quickshell.screens.find(s => s.name === n.focusedOutput) ?? null
         return Logic.rotateHold(n.ready, n.activeApp, n.fullscreenOn(screen), registry.avail["record"])
     }
-    onHoldingChanged: Qt.callLater(hearHolding)
-    function hearHolding(): void { step({ kind: "hold", hold: holding }) }
+    onHoldingChanged: if (restored) hear({ kind: "hold", hold: holding })
     readonly property string panel: registry ? Logic.rotatePanel(registry.avail["displays"]) : ""
-    onPanelChanged: Qt.callLater(hearPanel)
-    function hearPanel(): void { step({ kind: "panel", panel: panel }) }
+    onPanelChanged: if (restored) hear({ kind: "panel", panel: panel })
 
     Connections {
         target: provider.displays
@@ -91,10 +106,10 @@ Scope {
     Component.onCompleted: Qt.callLater(restore)
     function restore(): void {
         if (!ready || restored) return
-        hearHolding()
-        hearPanel()
-        step({ kind: "restore", saved: registry.saved("rotate") })
         restored = true
-        hearAccel()
+        step({ kind: "hold", hold: holding })
+        step({ kind: "panel", panel: panel })
+        step({ kind: "restore", saved: registry.saved("rotate") })
+        step(JSON.parse(accel))
     }
 }

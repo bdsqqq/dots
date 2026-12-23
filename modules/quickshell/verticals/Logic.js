@@ -979,14 +979,20 @@ const sensorsIncomplete = (s) => s.present.accel !== true || s.present.light !==
  * is the goal for the light there is, and the difference becomes the offset.
  * a level somebody else set (keys) counts the same.
  *
+ * it starts from the level there is, on, restarted, or the built-in back on:
+ * the first light has to last like any other. the sensor's first word is often
+ * 0 lux, a second before it has measured any, so a level by hand is compared
+ * with a second word, or with one that lasted.
+ *
  * nothing hunts: light that moves the goal by less than `ambientBand` is
  * ignored; more has to stay on one side for a while, and then counts only as
  * far as it always went (`edge`). the way there is small steps, and ends early
  * where the light no longer asks for more, or at once when the sensor goes.
  *
- * every write is read back before the next. a level that is neither what was
- * just written nor what was there before is somebody else's; one that stays
- * what it was is a write that didn't take.
+ * every write is read back before the next. a level other than the last one
+ * read is somebody else's, by however little, unless it's what was just written
+ * (give or take the point a coarse backlight rounds); one that stays what it
+ * was is a write that didn't take.
  */
 
 /** [lux, percent], both rising. */
@@ -998,6 +1004,7 @@ const ambientBand = 4;
 /** how long more light, or less, has to last: a flash is short, and so is a hand's shadow. the sensor speaks about once a second. */
 const ambientBrighterMs = 2000;
 const ambientDarkerMs = 3000;
+/** between two steps, after the one before was read back: so never more than 600 a minute. */
 const ambientStepMs = 100;
 /** writes in a row that change nothing. */
 const ambientTries = 5;
@@ -1031,10 +1038,11 @@ function ambientAt(curve, lux) {
 }
 
 const ambientInit = {
-  wanted: false, status: "off", curve: ambientCurve, lux: null, offset: 0, level: null, goal: null, drift: null, ramp: null,
+  wanted: false, status: "off", curve: ambientCurve, lux: null, sure: false, offset: 0, level: null, goal: null, drift: null, ramp: null,
   hand: null, chosen: null, stray: null, over: null, wait: "", tries: 0, paused: false, request: "", note: "", told: false, saved: false,
 };
 
+/** whether a level read is the one written: for our own writes only. */
 const ambientNear = (a, b) => Math.abs(a - b) <= 1;
 
 function ambientStep(before, e) {
@@ -1043,12 +1051,12 @@ function ambientStep(before, e) {
   const wait = (what, ms) => { s.wait = what; out.timer = ms; };
   const save = (what) => { out.save = Object.assign({}, out.save, what); };
   const rest = () => {
-    if (s.wait === "write") s.stray = s.ramp .at;
+    if (s.wait === "write") s.stray = s.ramp;
     s.drift = null; s.ramp = null; s.over = null; s.tries = 0;
     if (s.wait !== "") wait("", 0);
   };
   const stop = (note) => {
-    s.wanted = false; s.status = "off"; s.lux = null; s.goal = null; s.chosen = null;
+    s.wanted = false; s.status = "off"; s.lux = null; s.sure = false; s.goal = null; s.chosen = null;
     rest();
     s.note = note; s.told = s.request !== "" && note !== "";
     if (note !== "") out.failed = s.request;
@@ -1058,12 +1066,14 @@ function ambientStep(before, e) {
   const rebase = (percent) => {
     rest();
     s.goal = percent;
-    if (s.lux === null || s.status !== "live") { s.chosen = percent; return; }
+    if (s.lux === null || s.status !== "live" || !s.sure) { s.chosen = percent; return; }
     s.chosen = null;
     const offset = Math.round(percent - ambientAt(s.curve, s.lux));
     if (offset !== s.offset) { s.offset = offset; save({ offset }); }
   };
-  const put = (at) => {
+  const put = (to) => {
+    // what the writer will write: `wrote` has to name the same.
+    const at = clampPercent(to, ambientFloor);
     s.ramp = { from: s.level ?? at, at };
     out.write = at;
     wait("write", 0);
@@ -1084,6 +1094,21 @@ function ambientStep(before, e) {
     s.ramp = { from: s.level, at: s.level };
     step();
   };
+  /** our write is over and `got` was read after it. whether somebody else set a level meanwhile: that one stands. */
+  const theirs = (at, from, got) => {
+    const over = s.over;
+    s.over = null;
+    if (over !== null && over !== got && ambientNear(got, at)) {
+      // ours came after theirs: theirs goes back.
+      rebase(over);
+      put(over);
+      s.goal = s.ramp .at;
+      return true;
+    }
+    if (ambientNear(got, at) || (got === from && over === null)) return false;
+    rebase(got);
+    return true;
+  };
   /** what the light asks for now. never against a level still being set. */
   const look = () => {
     if (!s.wanted || s.status !== "live" || s.paused || s.lux === null || s.level === null || s.hand !== null || s.stray !== null || s.over !== null) return;
@@ -1095,8 +1120,12 @@ function ambientStep(before, e) {
       if (to === at || Math.abs(was - to) >= ambientBand) s.goal = to;
       return;
     }
-    if (s.chosen !== null) { rebase(s.chosen); return; }
-    if (s.goal === null) { go(goal); return; }
+    if (s.chosen !== null) {
+      if (s.sure) rebase(s.chosen);
+      else if (s.wait !== "light") wait("light", ambientDarkerMs);
+      return;
+    }
+    if (s.goal === null) s.goal = s.level;
     if (Math.abs(goal - s.goal) < ambientBand) { if (s.drift !== null) rest(); return; }
     const up = goal > s.goal;
     if (s.drift === null || s.drift.up !== up) {
@@ -1119,56 +1148,66 @@ function ambientStep(before, e) {
   } else if (e.kind === "sensor") {
     if (!s.wanted) return out;
     if (e.status === "failed") { stop(e.note); return out; }
+    const first = s.status !== "live" || s.lux === null;
     s.status = e.status;
+    if (first) s.sure = false;
     if (e.status === "live") {
+      if (!first && e.lux !== null && e.lux !== s.lux) s.sure = true;
       if (e.lux !== null) { s.lux = e.lux; s.request = ""; }
       look();
     }
     // what the light was doing when the sensor went says nothing now: it stays where it is.
-    else if (s.ramp !== null) s.goal = s.ramp.at;
-    else if (s.drift !== null) rest();
+    // a step being written lands first; one that didn't take isn't tried again.
+    else if (s.wait === "write") s.goal = s.ramp .at;
+    else if (s.wait !== "") {
+      if (s.ramp !== null) s.goal = s.level;
+      rest();
+    }
   } else if (e.kind === "level") {
+    const was = s.level;
     s.level = e.percent;
-    // while a level by hand, or a step whose ramp is over, is being written: `wrote` tells.
-    if (!s.wanted || s.paused || e.percent === null || s.hand !== null || s.stray !== null) return out;
-    if (s.wait === "write") {
-      if (!ambientNear(e.percent, s.ramp .at) && !ambientNear(e.percent, s.ramp .from)) s.over = e.percent;
+    if (!s.wanted || s.paused || e.percent === null) return out;
+    // BrightnessModule.qml lifts a level under the floor up to it: nobody's choice.
+    const lifted = was !== null && was < ambientFloor && e.percent === ambientFloor;
+    const writing = s.hand ?? s.stray?.at ?? (s.wait === "write" ? s.ramp .at : null);
+    if (writing !== null) {
+      // `wrote` tells which came last.
+      if (was !== null && e.percent !== was && !lifted && e.percent !== writing) s.over = e.percent;
       return out;
     }
     const ours = s.ramp !== null ? s.ramp.at : s.goal;
-    // not while a step is about to be written again: then it's where it was.
-    if (ours !== null && !ambientNear(e.percent, ours) && !(s.tries > 0 && s.ramp !== null && ambientNear(e.percent, s.ramp.from))) rebase(e.percent);
+    // read again after it couldn't be: only the level it should have is known.
+    if (was !== null ? e.percent !== was && !lifted : ours !== null && !ambientNear(e.percent, ours)) rebase(e.percent);
     look();
   } else if (e.kind === "hand") {
-    out.write = e.percent;
     rest();
-    s.hand = e.percent;
+    s.hand = out.write = clampPercent(e.percent, ambientFloor);
   } else if (e.kind === "wrote") {
     const was = s.level;
     s.level = e.level;
     if (e.hand) {
       if (s.hand !== e.percent) return out;
-      s.hand = null;
+      const got = e.ok ? e.level : null, over = s.over;
+      s.hand = null; s.over = null;
       if (!s.wanted) return out;
-      const got = e.ok ? e.level : null;
       if (got !== null && ambientNear(got, e.percent)) rebase(e.percent);
-      else if (got !== null && was !== null && !ambientNear(got, was)) rebase(got);
+      else if (got !== null && (over !== null || (was !== null && got !== was))) rebase(got);
       // it didn't take, so it wasn't chosen: on from where it is.
       else if (s.goal !== null) s.goal = s.level;
       look();
     } else if (s.stray !== null) {
-      if (s.stray === e.percent) s.stray = null;
+      const stray = s.stray;
+      if (stray.at !== e.percent) return out;
+      s.stray = null;
+      if (!s.wanted || s.paused || !e.ok || e.level === null) s.over = null;
+      else theirs(stray.at, stray.from, e.level);
       look();
     } else if (s.wait === "write" && s.ramp .at === e.percent) {
-      const ramp = s.ramp, over = s.over, got = e.level;
-      s.wait = ""; s.over = null;
+      const ramp = s.ramp, got = e.level;
+      s.wait = "";
       if (!e.ok || got === null) stop("Couldn't set the brightness");
-      else if (over !== null) {
-        // ours came after theirs: theirs goes back.
-        const undo = ambientNear(got, ramp.at) && !ambientNear(got, over);
-        rebase(undo ? over : got);
-        if (undo) put(over); else look();
-      } else if (!ambientNear(got, ramp.at) && !ambientNear(got, ramp.from)) { rebase(got); look(); }
+      else if (theirs(ramp.at, ramp.from, got)) look();
+      else if (s.status !== "live") { rest(); s.goal = got; }
       else {
         s.tries = got === ramp.from ? s.tries + 1 : 0;
         if (s.tries >= ambientTries) stop("The brightness didn't change");
@@ -1188,7 +1227,9 @@ function ambientStep(before, e) {
   } else {
     const was = s.wait;
     s.wait = "";
+    if (was === "drift" || was === "light") s.sure = true;
     if (was === "drift" && s.drift !== null) go(s.drift.edge);
+    else if (was === "light") look();
     else if (was === "step") { step(); if (s.ramp === null) look(); }
   }
   return out;
@@ -3815,10 +3856,11 @@ const dnd = {
  * which way that is; the turn itself is an "auto" job on the displays queue
  * (displays.ts ctlStep), so nothing here talks to niri.
  *
- * - a way counts once it held for `rotateSettleMs` and the device isn't lying
- * flat, where gravity says nothing about it. it stops counting the moment
- * the sensor says anything else: a turn put off (a pause, a prompt, a
- * sensor that was gone) never comes while the device lies flat.
+ * - a way counts once it held for `rotateSettleMs` with the panel on and the
+ * device upright: lying flat, gravity says nothing about it, and an unknown
+ * tilt may be flat. it stops counting the moment the sensor says anything
+ * else: a turn put off (a pause, a prompt, a sensor that was gone) never
+ * comes while the device lies flat.
  * - paused while a game or a fullscreen window is focused, and while the
  * screen is recorded: a turn would leave the rest of the video sideways. it
  * keeps listening; once that's over the way it is held settles again first.
@@ -3839,9 +3881,9 @@ const rotateTable = {
   "right-up": "270",
 };
 const rotateSettleMs = 700;
-const rotateFlat = ["face-up", "face-down"];
+const rotateUpright = ["vertical", "tilted-up", "tilted-down"];
 
-/** why it isn't turning although it is on; "wait": what is focused, or whether something records, isn't known. */
+/** why it isn't turning although it is on; "wait", "recorder": what is focused, or whether something records, isn't known. */
 
 /** the built-in panel: "" while the displays haven't been read. */
 
@@ -3866,7 +3908,7 @@ function rotateStep(before, e) {
     s.request = "";
   };
   const hears = () => {
-    const way = s.status === "live" && rotateFlat.indexOf(s.tilt) < 0 ? rotateTable[s.orientation] ?? null : null;
+    const way = s.status === "live" && s.panel === "on" && rotateUpright.indexOf(s.tilt) >= 0 ? rotateTable[s.orientation] ?? null : null;
     if (way !== null && way === s.to) return;
     s.to = null;
     settle(way);
@@ -3889,7 +3931,7 @@ function rotateStep(before, e) {
     s.hold = e.hold;
     hears();
   }
-  else if (e.kind === "panel") s.panel = e.panel;
+  else if (e.kind === "panel") { s.panel = e.panel; hears(); }
   else if (e.kind === "picked") {
     if (!s.wanted) return out;
     save(false);
@@ -3909,7 +3951,8 @@ function rotateAsk(s) {
 /** `missing`: why there's no sensor to use (sensors.ts sensorMissing). */
 function rotateReadback(s, missing) {
   const on = s.wanted && s.status === "live";
-  const paused = s.hold === "record" ? "Paused: recording" : s.hold === "game" ? "Paused: game open" : s.hold === "fullscreen" ? "Paused: full screen" : s.panel === "off" ? "Paused: built-in display off" : "";
+  const paused = s.hold === "record" ? "Paused: recording" : s.hold === "game" ? "Paused: game open" : s.hold === "fullscreen" ? "Paused: full screen" : s.panel === "off" ? "Paused: built-in display off"
+    : s.hold === "wait" ? "Waiting for niri" : s.hold === "recorder" ? "Waiting for the recorder" : "";
   return {
     missing: s.panel === "none" ? "No built-in display" : s.wanted || s.note !== "" ? "" : missing,
     on, busy: s.wanted && !on, paused: on ? paused : "", note: s.note, told: s.told, saved: s.saved,
@@ -5039,7 +5082,7 @@ function displaysTile(avail) {
  */
 function rotateHold(ready, app, covers, recorder) {
   if (recorder && recorder.status === "ready" && (recorder.state).phase !== "off") return "record";
-  return !ready || (recorder && recorder.status === "loading") ? "wait" : isGameApp(app) ? "game" : covers ? "fullscreen" : "";
+  return !ready ? "wait" : recorder && recorder.status === "loading" ? "recorder" : isGameApp(app) ? "game" : covers ? "fullscreen" : "";
 }
 function rotatePanel(avail) {
   if (!avail || avail.status === "loading") return "";

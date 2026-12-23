@@ -3,10 +3,11 @@
  * which way that is; the turn itself is an "auto" job on the displays queue
  * (displays.ts ctlStep), so nothing here talks to niri.
  *
- * - a way counts once it held for `rotateSettleMs` and the device isn't lying
- *   flat, where gravity says nothing about it. it stops counting the moment
- *   the sensor says anything else: a turn put off (a pause, a prompt, a
- *   sensor that was gone) never comes while the device lies flat.
+ * - a way counts once it held for `rotateSettleMs` with the panel on and the
+ *   device upright: lying flat, gravity says nothing about it, and an unknown
+ *   tilt may be flat. it stops counting the moment the sensor says anything
+ *   else: a turn put off (a pause, a prompt, a sensor that was gone) never
+ *   comes while the device lies flat.
  * - paused while a game or a fullscreen window is focused, and while the
  *   screen is recorded: a turn would leave the rest of the video sideways. it
  *   keeps listening; once that's over the way it is held settles again first.
@@ -31,10 +32,10 @@ export const rotateTable: Readonly<Record<string, Transform>> = {
   "right-up": "270",
 };
 export const rotateSettleMs = 700;
-const rotateFlat: readonly string[] = ["face-up", "face-down"];
+const rotateUpright: readonly string[] = ["vertical", "tilted-up", "tilted-down"];
 
-/** why it isn't turning although it is on; "wait": what is focused, or whether something records, isn't known. */
-export type RotateHold = "" | "record" | "game" | "fullscreen" | "wait";
+/** why it isn't turning although it is on; "wait", "recorder": what is focused, or whether something records, isn't known. */
+export type RotateHold = "" | "record" | "game" | "fullscreen" | "wait" | "recorder";
 /** the built-in panel: "" while the displays haven't been read. */
 export type RotatePanel = "" | "on" | "off" | "none";
 export type RotateState = {
@@ -92,7 +93,7 @@ export function rotateStep(before: RotateState, e: RotateEvent): RotateDo {
     s.request = "";
   };
   const hears = (): void => {
-    const way = s.status === "live" && rotateFlat.indexOf(s.tilt) < 0 ? rotateTable[s.orientation] ?? null : null;
+    const way = s.status === "live" && s.panel === "on" && rotateUpright.indexOf(s.tilt) >= 0 ? rotateTable[s.orientation] ?? null : null;
     if (way !== null && way === s.to) return;
     s.to = null;
     settle(way);
@@ -115,7 +116,7 @@ export function rotateStep(before: RotateState, e: RotateEvent): RotateDo {
     s.hold = e.hold;
     hears();
   }
-  else if (e.kind === "panel") s.panel = e.panel;
+  else if (e.kind === "panel") { s.panel = e.panel; hears(); }
   else if (e.kind === "picked") {
     if (!s.wanted) return out;
     save(false);
@@ -139,7 +140,8 @@ export type RotateOps = { setEnabled: boolean };
 /** `missing`: why there's no sensor to use (sensors.ts sensorMissing). */
 export function rotateReadback(s: RotateState, missing: string): RotateReadback {
   const on = s.wanted && s.status === "live";
-  const paused = s.hold === "record" ? "Paused: recording" : s.hold === "game" ? "Paused: game open" : s.hold === "fullscreen" ? "Paused: full screen" : s.panel === "off" ? "Paused: built-in display off" : "";
+  const paused = s.hold === "record" ? "Paused: recording" : s.hold === "game" ? "Paused: game open" : s.hold === "fullscreen" ? "Paused: full screen" : s.panel === "off" ? "Paused: built-in display off"
+    : s.hold === "wait" ? "Waiting for niri" : s.hold === "recorder" ? "Waiting for the recorder" : "";
   return {
     missing: s.panel === "none" ? "No built-in display" : s.wanted || s.note !== "" ? "" : missing,
     on, busy: s.wanted && !on, paused: on ? paused : "", note: s.note, told: s.told, saved: s.saved,

@@ -100,7 +100,8 @@ Item {
             compare(Procs.live[0].command.slice(4), ["47%", "/sys/class/backlight/test/brightness"])
             Procs.live[0].end("470\n", 0)
             tryVerify(() => phase(r) === "applied")
-            compare(p.registry.file.display.offset, 1)
+            // the light said one thing so far: compared once that has lasted.
+            tryVerify(() => p.registry.file.display.offset === 1, 5000)
         }
         function test_a_write_that_fails_is_never_applied() {
             lit(46)
@@ -141,6 +142,57 @@ Item {
             compare(shell.displays.turns.indexOf("90"), -1)
             shell.sensors.say("accel", { tilt: "vertical" })
             tryVerify(() => shell.displays.turns.indexOf("90") >= 0)
+        }
+
+        // S19: whatever the displays queue does in the same turn of the event
+        // loop (Keep on its prompt) may run the turn asked for last.
+        function test_news_takes_a_turn_back_at_once() {
+            const last = shell => shell.displays.turns[shell.displays.turns.length - 1]
+            const news = {
+                flat: shell => shell.sensors.say("accel", { tilt: "face-up" }),
+                unknown: shell => shell.sensors.say("accel", { tilt: "undefined" }),
+                game: shell => { shell.niriState = Object.assign({}, shell.niriState, { activeApp: "steam_app_1" }) },
+                recording: shell => { shell.avail = Object.assign({}, shell.avail, { record: shell.record("starting") }) }
+            }
+            for (const name in news) {
+                const shell = createTemporaryObject(shellOf, root)
+                createTemporaryObject(rotateOf, root, { registry: shell })
+                wait(20)
+                shell.sensors.say("accel", { orientation: "left-up", tilt: "vertical" })
+                tryVerify(() => last(shell) === "90")
+                news[name](shell)
+                compare(last(shell), null, name)
+                wait(50)
+                compare(last(shell), null, name)
+            }
+        }
+        // flat and up again before anything is heard: it settles afresh.
+        function test_news_that_comes_and_goes_in_one_turn_counts() {
+            const shell = createTemporaryObject(shellOf, root)
+            createTemporaryObject(rotateOf, root, { registry: shell })
+            wait(20)
+            shell.sensors.say("accel", { orientation: "left-up", tilt: "vertical" })
+            tryVerify(() => shell.displays.turns.indexOf("90") >= 0)
+            const n = shell.displays.turns.length
+            shell.sensors.say("accel", { tilt: "face-up" })
+            shell.sensors.say("accel", { tilt: "vertical" })
+            wait(400)
+            compare(shell.displays.turns.slice(n), [null])
+            tryVerify(() => shell.displays.turns.length === n + 2)
+            compare(shell.displays.turns[n + 1], "90")
+        }
+
+        // S14, through the provider: the first 0 lux, then the light there is.
+        function test_the_first_0_lux_writes_nothing() {
+            const shell = createTemporaryObject(shellOf, root)
+            const module = createTemporaryObject(moduleOf, root, { readPercent: 46 })
+            p = createTemporaryObject(displayOf, root, { source: module, registry: shell })
+            wait(20)
+            shell.sensors.say("light", { lux: 0 })
+            wait(1000)
+            shell.sensors.say("light", { lux: 200 })
+            wait(3500)
+            compare(Procs.live.length, 0)
         }
 
         // S2.
