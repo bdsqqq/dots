@@ -895,7 +895,8 @@ const verticalCommands = [
   },
   {
     "id": "syncthing-pause",
-    "kind": "run",
+    "kind": "confirm",
+    "confirm": "pause all syncing · it stays paused after a restart",
     "title": "pause syncing",
     "icon": "pause.circle.fill",
     "tags": [

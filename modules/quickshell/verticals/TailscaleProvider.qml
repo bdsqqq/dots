@@ -42,6 +42,7 @@ Scope {
             if (next.read !== 0) reader.make(next.read)
             if (next.write !== null) writer.send(next.write.request, next.write.body)
             stream.follow()
+            writer.follow()
         }
         stepping = false
     }
@@ -100,18 +101,38 @@ Scope {
         onRunningChanged: if (!running) provider.step({ kind: "reply", ask: ask, down: Logic.tsDown(code), text: code === 0 ? answer.text : "", at: Date.now() })
     }
 
+    // it ends with its request.
     Process {
         id: writer
         property string request: ""
+        property var next: null
+        property string body: ""
         property int code: -1
+        command: Logic.tsWriteCommand(provider.socket)
         function send(id: string, body: string): void {
-            request = id
+            next = { request: id, body: body }
+            if (!running) launch()
+        }
+        function follow(): void {
+            if (running && request !== provider.machine.write) running = false
+        }
+        function launch(): void {
+            request = next.request
+            body = next.body
+            next = null
+            if (request !== provider.machine.write) return
             code = -1
-            command = Logic.tsWriteCommand(provider.socket, body)
+            stdinEnabled = true
             running = true
         }
+        // closing stdin ends the body.
+        onStarted: { write(body); stdinEnabled = false }
         stdout: StdioCollector { id: status }
         onExited: (code, status) => writer.code = status === 0 ? code : -1
-        onRunningChanged: if (!running) provider.step({ kind: "wrote", request: request, status: code === 0 ? Number(status.text) : 0 })
+        onRunningChanged: {
+            if (running) return
+            if (next !== null) launch()
+            else provider.step({ kind: "wrote", request: request, status: code === 0 ? Number(status.text) : 0 })
+        }
     }
 }

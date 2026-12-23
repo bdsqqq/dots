@@ -9,9 +9,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { adoptIn, detailOf, failText, invokeIn, observeIn, readOut, slotOf } from "./registry.ts";
 import { opaqueId } from "./ids.ts";
-import { stAnswers, stConfig, stCurl, stDown, stEvents, stEventsPath, stInit, stParse, stPaths, stPlan, stReadback, stRequest, stStep, syncthing, type StParts, type Syncthing } from "./syncthing.ts";
+import { stAnswers, stConfig, stCurl, stDown, stEvents, stFirst, stInit, stParse, stPaths, stPlan, stPoll, stReadback, stRequest, stStep, syncthing, type StParts, type Syncthing } from "./syncthing.ts";
 import type { WatchEvent } from "./watch.ts";
-import { emptyBook, statusOf } from "./vertical.ts";
+import { emptyBook, pendingOf, statusOf } from "./vertical.ts";
 
 const xml = (gui: string, attributes = 'enabled="true" tls="false"') => `<configuration version="52">
     <folder id="made-up" label="notes" path="/tmp/notes"><device id="MADEUP-1"></device></folder>
@@ -29,11 +29,28 @@ test("the key goes to this device only, never over a network", () => {
   for (const none of ["", "<gui", xml("<address>127.0.0.1:8384</address>"), xml("<address>127.0.0.1:8384</address><apikey></apikey>")]) assert.equal(stConfig(none), null);
 });
 
+test("S10: only a GUI that is clearly on and plain http gets the key", () => {
+  const to = address("127.0.0.1:8384");
+  const base = "http://127.0.0.1:8384/rest/";
+  // comments are nothing, wherever they are and whatever they say.
+  const other = '<gui enabled="true" tls="false"><address>127.0.0.1:1</address><apikey>made-up-key</apikey></gui>';
+  assert.equal(stConfig(`<!-- ${other} -->${xml(to)}`)?.base, base);
+  assert.equal(stConfig(xml(`<!-- <address>127.0.0.1:1</address> -->${to}`))?.base, base);
+  assert.equal(stConfig(xml(`<address>127.0.0.1:<!-- 1 -->8384</address><apikey>made-up-key</apikey>`)), null);
+  // off, https however it is quoted, or not said.
+  for (const a of ['enabled="false" tls="false"', "enabled='false' tls='false'", 'enabled="true" tls="1"', "enabled='true' tls='true'", 'enabled="true" tls = "true"', 'enabled="true" x:tls="true"',
+    'enabled="true" tls="false" tls="true"', 'enabled="true"', 'tls="false"', "", 'enabled="true" tls="&#116;rue"', 'enabled="true" tls="false" /']) assert.equal(stConfig(xml(to, a)), null, a);
+  assert.equal(stConfig(xml(to, "tls = 'false'\n enabled='true' sendBasicAuthPrompt=\"false\""))?.base, base);
+  // twice, hidden or half: a parser could take the other one.
+  for (const bad of [other + xml(to), xml(to + to), xml(to + "<address>127.0.0.1:1</address>"), xml(`${to}<address x="1">127.0.0.1:1</address>`), xml(`<![CDATA[${to}]]>`), `<!DOCTYPE x>${xml(to)}`, `<!-- ${xml(to)}`,
+    xml("<address>127.0.0.1:8384</address><apikey>a&amp;b</apikey>"), xml(address("127.0.0.1:0")), xml(address("127.0.0.1:99999"))]) assert.equal(stConfig(bad), null, bad.slice(0, 60));
+});
+
 test("the key and the folders are in what curl reads, not in its arguments", () => {
   assert.deepEqual(stCurl, ["curl", "-q", "-K", "-"]);
   const text = stRequest({ base: "http://127.0.0.1:1/rest/", key: 'a"b\\c' }, "GET", ["x?folder=1", "y"], 2.5);
   assert.ok(text.includes('header = "X-API-Key: a\\"b\\\\c"\n'), text);
-  assert.ok(text.includes('noproxy = "*"\n') && text.includes("max-time = 2.5\n"));
+  assert.ok(text.includes('noproxy = "*"\n') && text.includes("max-time = 2.5\n") && /\nmax-filesize = \d{7}\n/.test(text));
   assert.deepEqual(text.split("\n").filter((l) => l.startsWith("url")), ['url = "http://127.0.0.1:1/rest/x?folder=1"', 'url = "http://127.0.0.1:1/rest/y"']);
   assert.ok(!text.includes("parallel") && stRequest({ base: "b", key: "k" }, "POST", ["x"], 9).includes("parallel-immediate"));
 });
@@ -62,6 +79,7 @@ const view = (folders: Fake[], devices: Device[] = near): Syncthing => {
   return stReadback({ ...stInit, held: true, live: true, snap, at: 1000 });
 };
 const ready = (s: Syncthing, generation = 1) => adoptIn("syncthing", s, generation);
+const bodyOf = (plan: ReturnType<typeof stPlan>): unknown => ("body" in plan && plan.body !== "" ? JSON.parse(plan.body) : plan);
 const says = (folders: Fake[], devices: Device[] = near) => slotOf(emptyBook, "syncthing", ready(view(folders, devices)))!.summary;
 
 test("a read asks for the folders and devices, then each folder that runs", () => {
@@ -104,10 +122,10 @@ test("paused is its own look, on every size", () => {
   assert.deepEqual([m.symbol, m.summary, m.toggle!.on, m.toggle!.action], ["pause.circle.fill", "Paused", false, { op: "setPaused", input: false }]);
   assert.equal(detailOf(emptyBook, "syncthing", ready(paused), null, "").sections[0]!.rows[0]!.detail, "Nothing syncs until you resume");
   // one of two isn't all of them.
-  assert.equal(view([{ id: "a" }], [{ paused: true }, { connected: true }]).paused, false);
+  assert.equal((readOut(emptyBook, "syncthing", ready(view([{ id: "a" }], [{ paused: true }, { connected: true }]))) as unknown as { state: { paused: string } }).state.paused, "some");
   // folders paused one by one: nothing syncs either, but resuming devices won't help.
   const folders = view([{ id: "a", paused: true }]);
-  assert.deepEqual([folders.phase, folders.paused], ["paused", false]);
+  assert.deepEqual([folders.phase, folders.held], ["paused", 0]);
 });
 
 test("not running, hanging, no key or not looked yet is neither on nor paused", () => {
@@ -127,8 +145,8 @@ test("not running, hanging, no key or not looked yet is neither on nor paused", 
 });
 
 test("names and errors from elsewhere are one line of plain text", () => {
-  const s = view([{ id: "a", label: "<img src=x>\n\u202eevil" }, { id: "b\u0000", state: "error", error: "open /x:\nno such file" }]);
-  assert.deepEqual(s.folders.map((f) => [f.name, f.error]), [["<img src=x> evil", ""], ["b", "open /x: no such file"]]);
+  const s = view([{ id: "a", label: "<img src=x>\n\u202eevil" }, { id: "raw-id", state: "error", error: "open /x:\nno such file" }]);
+  assert.deepEqual(s.folders.map((f) => [f.name, f.error]), [["<img src=x> evil", ""], ["Unnamed folder", "open /x: no such file"]]);
 });
 
 test("nothing published names a folder or device by Syncthing's own id", () => {
@@ -144,29 +162,104 @@ test("anything else at the port is no state at all", () => {
 });
 
 test("events: the last one first, then only newer; a restart starts over", () => {
-  assert.match(stEventsPath(-1), /&limit=1&timeout=0$/);
-  assert.match(stEventsPath(7), /&since=7&timeout=4$/);
-  assert.deepEqual(stEvents('[{"id":41,"globalID":900,"type":"StateChanged"}]', -1), { since: 41, news: true });
-  assert.deepEqual(stEvents("[]", -1), { since: 0, news: true });
-  assert.deepEqual(stEvents("[]", 41), { since: 41, news: false });
-  assert.deepEqual(stEvents('[{"id":43},{"id":42}]', 41), { since: 43, news: true });
-  for (const bad of ["", "null", "{}", "nope"]) assert.equal(stEvents(bad, 3), null);
+  assert.match(stPoll(-1)[0]!, /&limit=1&timeout=0$/);
+  assert.match(stPoll(7)[0]!, /&since=7&timeout=4$/);
+  const run = (started: string) => JSON.stringify({ startTime: started, uptime: 5 });
+  const at = (since: number, started = "monday") => ({ since, started });
+  assert.deepEqual(stEvents(['[{"id":41,"globalID":900,"type":"StateChanged"}]', run("monday")], stFirst), { ...at(41), news: true });
+  assert.deepEqual(stEvents(["[]", run("monday")], stFirst), { ...at(0), news: true });
+  assert.deepEqual(stEvents(["[]", run("monday")], at(41)), { ...at(41), news: false });
+  assert.deepEqual(stEvents(['[{"id":43},{"id":42}]', run("monday")], at(41)), { ...at(43), news: true });
+  for (const bad of ["", "null", "{}", "nope"]) assert.equal(stEvents([bad, run("monday")], at(3)), null);
+  for (const bad of ["", "null", "[]", "{}", '{"startTime":""}', undefined]) assert.equal(stEvents(["[]", bad!], at(3)), null);
+  // S11: it restarted between two polls. it has nothing past 41 to tell yet, or tells of another 42.
+  for (const said of ["[]", '[{"id":42}]']) assert.deepEqual(stEvents([said, run("tuesday")], at(41)), { since: -1, started: "tuesday", news: true });
 });
 
 test("requests: which paths, and when there's nothing to send", () => {
   const snap = (folders: Fake[], devices?: Device[]) => stParse(JSON.stringify(parts(folders, devices)))!;
-  assert.deepEqual(stPlan("setPaused", true, snap([{ id: "a" }])), { body: '["system/pause"]' });
+  assert.deepEqual(bodyOf(stPlan("setPaused", true, snap([{ id: "a" }]))), { seconds: 8, paths: ["system/pause"] });
   assert.deepEqual(stPlan("setPaused", false, snap([{ id: "a" }])), { body: "" });
   assert.deepEqual(stPlan("setPaused", true, snap([{ id: "a" }], [])), { fail: "disappeared" });
-  // some paused: finish the job either way.
-  assert.deepEqual(stPlan("setPaused", true, snap([{ id: "a" }], [{ paused: true }, {}])), { body: '["system/pause"]' });
-  assert.deepEqual(stPlan("rescan", null, snap([{ id: "a&b" }, { id: "p", paused: true }])), { body: '["db/scan?folder=a%26b"]' });
+  // S2: some paused: finish the job either way.
+  const some = snap([{ id: "a" }], [{ paused: true }, {}]);
+  assert.deepEqual(bodyOf(stPlan("setPaused", true, some)), { seconds: 8, paths: ["system/pause"] });
+  assert.deepEqual(bodyOf(stPlan("setPaused", false, some)), { seconds: 8, paths: ["system/resume"] });
+  assert.deepEqual(stPlan("setPaused", true, snap([{ id: "a" }], [{ paused: true }, { paused: true }])), { body: "" });
+  assert.deepEqual(bodyOf(stPlan("rescan", null, snap([{ id: "a&b" }, { id: "p", paused: true }]))), { seconds: 60, paths: ["db/scan?folder=a%26b"] });
   assert.deepEqual(stPlan("rescan", null, snap([{ id: "p", paused: true }])), { fail: "disappeared" });
   for (const bad of ["true", 1, null, {}]) assert.deepEqual(invokeIn(emptyBook, "syncthing", "setPaused", bad, ready(view([{ id: "a" }])), 0).start, { error: "invalid" });
   assert.deepEqual(invokeIn(emptyBook, "syncthing", "rescan", true, ready(view([{ id: "a" }])), 0).start, { error: "invalid" });
 });
 
-test("a pause applies when a later read shows every device paused; a scan once it's seen", () => {
+test("S2: some paused is neither all nor none, in what it says and in when a request is done", () => {
+  const some = view([{ id: "a" }], [{ paused: true }, { connected: true }]);
+  const m = slotOf(emptyBook, "syncthing", ready(some))!;
+  assert.deepEqual([m.summary, m.toggle!.on, m.toggle!.asks], ["1 of 2 paused", true, true]);
+  // what needs somebody still comes first.
+  assert.equal(says([{ id: "a", errors: 2, items: 2 }], [{ paused: true }, {}]), "2 items failed");
+  const d = detailOf(emptyBook, "syncthing", ready(some), null, "");
+  const resume = d.sections[1]!.rows.find((r) => r.label === "Resume all")!;
+  assert.deepEqual([resume.detail, resume.action], ["1 of 2 paused", { op: "setPaused", input: false }]);
+  for (const s of [view([{ id: "a" }]), view([{ id: "a" }], [{ paused: true }, { paused: true }])]) assert.ok(!detailOf(emptyBook, "syncthing", ready(s), null, "").sections.some((x) => x.rows.some((r) => r.label === "Resume all")));
+  for (const on of [true, false]) {
+    const book = invokeIn(emptyBook, "syncthing", "setPaused", on, ready(some), 0).book;
+    assert.equal(pendingOf(observeIn(book, "syncthing", ready({ ...some, done: "syncthing-1" }, 2)), "syncthing")?.id, "syncthing-1");
+  }
+  // the whole way: resume all, with one of two paused.
+  const said = (devices: Device[]) => JSON.stringify(parts([{ id: "a" }], devices));
+  let o = stStep(stInit, { kind: "request", request: "r1", op: "setPaused", value: false });
+  o = stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said([{ paused: true }, {}]), at: 1 });
+  assert.deepEqual([JSON.parse(o.write!.body).paths, stReadback(o.state).done], [["system/resume"], ""]);
+  o = stStep(o.state, { kind: "wrote", request: "r1", status: 200 });
+  const still = stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said([{ paused: true }, {}]), at: 1 });
+  assert.equal(stReadback(still.state).done, "");
+  assert.equal(stReadback(stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said([{}, {}]), at: 1 }).state).done, "r1");
+});
+
+test("S3: a scan is done once every folder answered, not when one is seen running", () => {
+  const said = JSON.stringify(parts([{ id: "a", state: "scanning" }, { id: "b" }]));
+  const book = invokeIn(emptyBook, "syncthing", "rescan", null, ready(view([{ id: "a", state: "scanning" }, { id: "b" }])), 0).book;
+  const phase = (s: typeof stInit) => (statusOf(observeIn(book, "syncthing", ready(stReadback(s), 2)), "syncthing-1") as { phase: string }).phase;
+  let o = stStep(stInit, { kind: "hold", on: true });
+  o = stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said, at: 1 });
+  o = stStep(o.state, { kind: "request", request: "syncthing-1", op: "rescan", value: null });
+  o = stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said, at: 1 });
+  assert.equal(JSON.parse(o.write!.body).paths.length, 2);
+  assert.equal(phase(o.state), "pending", "somebody else's scan");
+  const refused = stStep(o.state, { kind: "wrote", request: "syncthing-1", status: 403 });
+  assert.deepEqual(refused.failed, { request: "syncthing-1", reason: "denied" });
+  assert.equal(phase(refused.state), "pending");
+  o = stStep(o.state, { kind: "wrote", request: "syncthing-1", status: 200 });
+  assert.equal(phase(o.state), "pending");
+  o = stStep(o.state, { kind: "reply", ask: o.read, down: "", text: said, at: 1 });
+  assert.equal(phase(o.state), "applied");
+  // one of two folders refused is a refusal; an answer missing is no answer.
+  assert.deepEqual([stDown(0, [{ status: 200 }, { status: 403 }], 2), stDown(0, [{ status: 200 }], 2)], ["refused", "odd"]);
+  // a long one doesn't keep anyone from pausing.
+  assert.ok("accepted" in invokeIn(book, "syncthing", "setPaused", true, ready(view([{ id: "a" }])), 1).start);
+  assert.deepEqual(invokeIn(book, "syncthing", "rescan", null, ready(view([{ id: "a" }])), 1).start, { error: "busy" });
+  assert.equal(failText("syncthing", "rescan", "timeout", view([{ id: "a" }])), "still looking");
+});
+
+test("pausing asks, on a tile, in the card and in the launcher; resuming doesn't", () => {
+  const card = (s: Syncthing) => detailOf(emptyBook, "syncthing", ready(s), null, "");
+  const on = view([{ id: "a" }]);
+  const t = slotOf(emptyBook, "syncthing", ready(on))!.toggle!;
+  assert.deepEqual([t.on, t.asks, t.action], [true, true, { op: "setPaused", input: true }]);
+  assert.equal(card(on).toggle, null);
+  assert.deepEqual(card(on).sections[0]!.rows.map((r) => [r.kind, r.label, r.checked, r.confirm!.title]), [["toggle", "Syncing", true, "Pause all syncing?"]]);
+  assert.match(card(on).sections[0]!.rows[0]!.confirm!.detail, /stays paused after a restart/);
+  const paused = view([{ id: "a" }], [{ paused: true }]);
+  assert.equal(slotOf(emptyBook, "syncthing", ready(paused))!.toggle!.asks, false);
+  assert.deepEqual(card(paused).toggle!.action, { op: "setPaused", input: false });
+  const kinds = syncthing.commands.map((c) => [c.id, c.kind]);
+  assert.deepEqual(kinds, [["syncthing-pause", "confirm"], ["syncthing-resume", "run"], ["syncthing-rescan", "run"]]);
+  // nobody to sync with: nothing to switch.
+  assert.ok(!card(view([{ id: "a" }], [])).sections.some((x) => x.rows.some((r) => r.kind === "toggle")));
+});
+
+test("a pause applies when a later read shows every device paused", () => {
   const before = view([{ id: "a" }]);
   const after = view([{ id: "a" }], [{ paused: true }, { paused: true }]);
   const b = invokeIn(emptyBook, "syncthing", "setPaused", true, ready(before), 0).book;
@@ -174,18 +267,16 @@ test("a pause applies when a later read shows every device paused; a scan once i
   assert.equal(phase(after), "pending");
   assert.equal(phase({ ...before, done: "syncthing-1" }), "pending");
   assert.equal(phase({ ...after, done: "syncthing-1" }), "applied");
-  const scan = invokeIn(emptyBook, "syncthing", "rescan", null, ready(before), 0).book;
-  const scanning = view([{ id: "a", state: "scanning" }]);
-  assert.equal(phase(scanning, scan), "pending");
-  assert.equal(phase({ ...scanning, sent: "syncthing-1" }, scan), "applied");
-  assert.equal(phase({ ...before, done: "syncthing-1" }, scan), "applied");
+  // S1: a read that failed says nothing about pauses.
+  const resume = invokeIn(emptyBook, "syncthing", "setPaused", false, ready(after), 0).book;
+  for (const down of ["silent", "refused", "gone", "odd"] as const) assert.equal(phase(stReadback({ ...stInit, held: true, live: true, down, done: "syncthing-1" }), resume), "pending", down);
 });
 
 test("the card: folders with their state, the scan button, plain words for a refusal", () => {
   const s = view([{ id: "a", label: "notes" }, { id: "b", label: "music", paused: true }, { id: "c", label: "photos", errors: 2, items: 2 }]);
   const d = detailOf(emptyBook, "syncthing", ready(s), null, "");
-  assert.deepEqual(d.sections[0]!.rows.map((r) => [r.kind, r.label, r.detail]), [["status", "2 items failed", "1 of 2 devices online"], ["button", "Look for changes now", ""]]);
-  assert.deepEqual(d.sections[1]!.rows.map((r) => [r.label, r.detail]), [["notes", "Up to date"], ["music", "Paused"], ["photos", "2 items failed"]]);
+  assert.deepEqual(d.sections[1]!.rows.map((r) => [r.kind, r.label, r.detail]), [["status", "2 items failed", "1 of 2 devices online"], ["button", "Look for changes now", ""]]);
+  assert.deepEqual(d.sections[2]!.rows.map((r) => [r.label, r.detail]), [["notes", "Up to date"], ["music", "Paused"], ["photos", "2 items failed"]]);
   assert.equal(failText("syncthing", "setPaused", "driver", { ...s, phase: "gone" }), "not running");
   assert.equal(failText("syncthing", "rescan", "disappeared", s), "no folders to look in");
 });

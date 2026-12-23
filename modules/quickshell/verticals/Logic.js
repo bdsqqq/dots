@@ -256,16 +256,17 @@ const plainName = (raw) =>
  *
  * the stream never says what the state is, only that it's time to read it, so
  * a missed or misread event can't leave a wrong state behind. it runs while a
- * view holds the vertical or a request waits. a request looks before it writes,
- * and only a read begun after the write can confirm it.
+ * view holds the vertical or a request waits; one that goes quiet or talks
+ * nonsense is replaced. a request looks before it writes, and only a good read
+ * begun after the write, showing what was asked, confirms it.
  */
 
 const watchInit = {
-  held: false, live: false, snap: null, down: "", at: 0, stream: 0, streams: 0, heard: 0, tries: 0,
-  wait: "", ask: 0, asks: 0, again: false, job: null, sent: "", done: "",
+  held: false, live: false, snap: null, down: "", at: 0, stream: 0, streams: 0, since: 0, heard: 0, tries: 0,
+  wait: "", ask: 0, asks: 0, again: false, job: null, write: "", done: "",
 };
 
-/** a stream that dropped is tried again after 1, 2, 4, then every 5 s, while someone looks. */
+/** a stream that dropped or went bad is tried again after 1, 2, 4, then every 5 s, while someone looks. */
 const watchRetryMs = (tries) => Math.min(5000, 1000 * Math.pow(2, tries));
 /** our clock jumped this far between two lines: we slept. */
 const watchSleptMs = 10000;
@@ -294,7 +295,7 @@ function watchStep(rules, before, e) {
   const wanted = () => s.held || s.job !== null;
   const start = () => {
     if (s.stream !== 0 || s.wait === "retry") return;
-    s.live = false; s.tries = 0;
+    s.live = false; s.tries = 0; s.since = s.asks + 1;
     listen();
   };
   const rest = () => {
@@ -304,7 +305,7 @@ function watchStep(rules, before, e) {
   };
   const fail = (reason) => {
     if (s.job) out.failed = { request: s.job.request, reason };
-    s.job = null;
+    s.job = null; s.write = "";
     rest();
   };
 
@@ -317,11 +318,13 @@ function watchStep(rules, before, e) {
     if (!s.live && s.ask === 0) read();
   } else if (e.kind === "request") {
     start();
+    s.write = "";
     s.job = { request: e.request, op: e.op, value: e.value, step: "look", from: read() };
   } else if (e.kind === "settled") {
-    if (s.job && s.job.request === e.request) { s.job = null; rest(); }
+    if (s.job && s.job.request === e.request) { s.job = null; s.write = ""; rest(); }
   } else if (e.kind === "line") {
     if (e.stream !== s.stream || s.stream === 0) return out;
+    if (e.news === null) { retry(); read(); return out; }
     // the second line on: one that greets and hangs up still counts as a failed try.
     if (s.heard !== 0) s.tries = 0;
     if (e.news || (s.heard !== 0 && e.at - s.heard > watchSleptMs)) read();
@@ -335,11 +338,11 @@ function watchStep(rules, before, e) {
     const was = s.wait;
     s.wait = "";
     if (was === "retry" && wanted()) { listen(); read(); }
-    // silent: a read tells hanging from having nothing to say. not armed again
-    // until the next line, or a daemon that says nothing would be polled.
-    else if (was === "silence") read();
+    // it hangs, or only this connection does: a read tells which.
+    else if (was === "silence") { retry(); read(); }
   } else if (e.kind === "wrote") {
     if (!s.job || s.job.request !== e.request || s.job.step !== "write") return out;
+    s.write = "";
     if (e.status === 200) s.job = Object.assign({}, s.job, { step: "confirm", from: read() });
     else { read(); fail(e.status === 403 ? "denied" : "driver"); }
   } else if (e.kind === "reply") {
@@ -349,15 +352,19 @@ function watchStep(rules, before, e) {
     s.snap = snap;
     s.down = snap ? "" : e.down || "odd";
     s.at = e.at;
-    s.live = wanted();
-    if (!snap && s.stream !== 0) retry();
+    s.live = wanted() && e.ask >= s.since;
+    if (!snap && s.stream !== 0 && s.live) retry();
     if (s.job && e.ask >= s.job.from) {
       if (s.job.step === "look") {
         const plan = snap ? rules.plan(s.job.op, s.job.value, snap) : ({ fail: "driver" });
         if ("fail" in plan) fail(plan.fail);
         else if (plan.body === "") { s.done = s.job.request; s.job = Object.assign({}, s.job, { step: "confirm" }); }
-        else { s.job = Object.assign({}, s.job, { step: "write" }); s.sent = s.job.request; out.write = { request: s.job.request, body: plan.body }; }
-      } else if (s.job.step === "confirm") s.done = s.job.request;
+        else { s.job = Object.assign({}, s.job, { step: "write" }); s.write = s.job.request; out.write = { request: s.job.request, body: plan.body }; }
+      } else if (s.job.step === "confirm" && snap) {
+        const shows = rules.shows(s.job.op, s.job.value, snap);
+        if (shows === true) s.done = s.job.request;
+        else if (shows !== false) fail(shows.fail);
+      }
     }
     if (s.again) { s.again = false; read(); }
   }
@@ -4117,6 +4124,8 @@ const record = {
 
 /** `key`: tailscale's id for the device, for the driver only. */
 
+/** `auto`: tailscaled picks the exit node, and `exit` is its pick, "" while it has none: nothing gets out then. */
+
 /** between the two answers of one read; JSON can't hold it. */
 const tsMark = "\n===\n";
 const tsPhases = {
@@ -4140,7 +4149,11 @@ function tsParse(text) {
   }
   if (!isRecord(status) || !isRecord(prefs) || typeof status["BackendState"] !== "string") return null;
   const peers = isRecord(status["Peer"]) ? status["Peer"] : {};
-  const chosen = tsString(prefs["ExitNodeID"]);
+  // "auto:any" stands for a pick that isn't made yet (unresolvedExitNodeID in tailscaled).
+  const id = tsString(prefs["ExitNodeID"]);
+  const unpicked = id.indexOf("auto:") === 0;
+  const auto = unpicked || tsString(prefs["AutoExitNode"]) !== "";
+  const chosen = unpicked ? "" : id;
   const nodes = [];
   for (const k of Object.keys(peers)) {
     const p = peers[k];
@@ -4156,20 +4169,21 @@ function tsParse(text) {
   return {
     phase: tsPhases[status["BackendState"]] ?? "starting",
     tailnet: plainName(tailnet["Name"]),
+    auto,
     exit: by === "" ? "" : opaqueId("x", [by]),
     nodes,
   };
 }
 
-/** a line of the event stream: whether what we show may have changed. */
+/** a line of the event stream: whether what we show may have changed. null: not something tailscaled says. */
 function tsNews(line) {
   let n;
   try {
     n = JSON.parse(line);
   } catch (_) {
-    return false;
+    return null;
   }
-  if (!isRecord(n)) return false;
+  if (!isRecord(n)) return null;
   const told = (k) => n[k] !== undefined && n[k] !== null;
   if (told("State") || told("Prefs") || told("SelfChange") || told("PeersChanged") || told("PeersRemoved")) return true;
   // most patches are a peer's addresses moving.
@@ -4188,31 +4202,45 @@ const tsMask = 1 | 2 | (1 << 12) | (1 << 15);
 /** no sign of life for this long, then this long for a read: it hangs. */
 const tsSilenceMs = 4500;
 const tsReadSeconds = 2.5;
+/** bytes; a big tailnet's status is some MB. the event stream starts over when it gets there, after hours. */
+const tsMost = 8 * 1024 * 1024;
 const tsCurl = (socket, seconds) =>
-  ["curl", "-q", "-s", "--noproxy", "*", "--unix-socket", socket].concat(seconds > 0 ? ["--max-time", String(seconds)] : []);
+  ["curl", "-q", "-s", "--noproxy", "*", "--unix-socket", socket, "--max-filesize", String(tsMost)].concat(seconds > 0 ? ["--max-time", String(seconds)] : []);
 const tsUrl = "http://local-tailscaled.sock/localapi/v0/";
 
 const tsWatchCommand = (socket) => tsCurl(socket, 0).concat(["-N", "--fail", `${tsUrl}watch-ipn-bus?mask=${tsMask}`]);
 const tsReadCommand = (socket) =>
   tsCurl(socket, tsReadSeconds).concat(["--fail", "--fail-early", "-w", tsMark, `${tsUrl}status`, `${tsUrl}prefs`]);
-const tsWriteCommand = (socket, body) =>
-  tsCurl(socket, 5).concat(["-o", "/dev/null", "-w", "%{http_code}", "-X", "PATCH", "-d", body, `${tsUrl}prefs`]);
+/** the edit comes on stdin: it can name a device, and anyone here can read an argv. */
+const tsWriteCommand = (socket) =>
+  tsCurl(socket, 5).concat(["-o", "/dev/null", "-w", "%{http_code}", "-X", "PATCH", "-d", "@-", `${tsUrl}prefs`]);
 
 // ---- what a request does (watch.ts runs it).
+
+/** the row for automatic choice: listed while that's on. */
+const tsAuto = "auto";
+/** `value`: what setExitNode takes. */
+const tsUses = (s, value) => (s.auto ? value === tsAuto : s.exit === value);
 
 function tsPlan(op, value, s) {
   if (s.phase === "login" || s.phase === "approval") return { fail: "credentials" };
   if (s.phase === "taken" || s.phase === "starting") return { fail: "driver" };
   if (op === "setConnected") return { body: (value ? s.phase === "on" : s.phase === "off") ? "" : JSON.stringify({ WantRunning: value, WantRunningSet: true }) };
-  if (s.exit === value) return { body: "" };
+  if (tsUses(s, value)) return { body: "" };
   const node = s.nodes.find((n) => n.id === value);
   if (value !== "" && !node) return { fail: "disappeared" };
   // through a device that's off, nothing gets out.
   if (s.phase !== "on" || (node && !node.online)) return { fail: "driver" };
-  return { body: JSON.stringify({ ExitNodeID: node ? node.key : "", ExitNodeIDSet: true, ExitNodeIP: "", ExitNodeIPSet: true, AutoExitNode: "", AutoExitNodeSet: true }) };
+  // not AutoExitNode: this ends automatic choice by itself, and saying so while
+  // that has no pick yet makes tailscaled drop our node (adjustEditPrefsLocked).
+  return { body: JSON.stringify({ ExitNodeID: node ? node.key : "", ExitNodeIDSet: true, ExitNodeIP: "", ExitNodeIPSet: true }) };
+}
+function tsShows(op, value, s) {
+  if (op === "setConnected" ? s.phase === (value ? "on" : "off") : tsUses(s, value)) return true;
+  return s.phase === "login" || s.phase === "approval" ? { fail: "credentials" } : false;
 }
 
-const tsRules = { parse: tsParse, plan: tsPlan, silenceMs: tsSilenceMs };
+const tsRules = { parse: tsParse, plan: tsPlan, shows: tsShows, silenceMs: tsSilenceMs };
 const tsInit = watchInit;
 const tsStep = (s, e) => watchStep(tsRules, s, e);
 /** curl's exit code, -1 if it didn't start or was killed. */
@@ -4220,7 +4248,7 @@ const tsDown = (code) => (code === 0 ? "" : code === 7 ? "gone" : code === 28 ? 
 
 // ---- the vertical.
 
-/** `setExitNode`: a row's id, "" for none. */
+/** `setExitNode`: a row's id, "" for none, "auto" to leave it to tailscaled where it already is. */
 
 function tsReadback(s) {
   const snap = s.snap;
@@ -4228,6 +4256,7 @@ function tsReadback(s) {
     live: s.live,
     phase: snap ? snap.phase : s.down === "" ? "unknown" : s.down,
     tailnet: snap ? snap.tailnet : "",
+    auto: snap !== null && snap.auto,
     exit: snap ? snap.exit : "",
     nodes: snap ? snap.nodes : [],
     at: s.at,
@@ -4242,13 +4271,14 @@ const tsWords = {
 const tsExit = (s) => s.nodes.find((n) => n.id === s.exit);
 function tsSummary(s) {
   if (!s.live) return "…";
-  const via = s.phase === "on" ? tsExit(s) : undefined;
-  return via ? (via.online ? `via ${via.name}` : "Exit node offline") : tsWords[s.phase];
+  if (s.phase !== "on") return tsWords[s.phase];
+  const via = tsExit(s);
+  if (!via) return s.auto ? "No exit node yet" : tsWords.on;
+  return via.online ? `${s.auto ? "auto " : ""}via ${via.name}` : "Exit node offline";
 }
 const tsUsable = (s) => s.phase === "on" || s.phase === "off" || s.phase === "connecting";
 
-const tsSettle = (s, id, is) =>
-  s.done !== id ? "pending" : is ? "applied" : s.live && (s.phase === "login" || s.phase === "approval") ? ({ failed: "credentials" }) : "pending";
+const tsSettle = (s, id, is) => (s.done === id && is ? "applied" : "pending");
 const tsSetConnected = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   // not live: the provider looks before it writes.
@@ -4257,14 +4287,15 @@ const tsSetConnected = {
   timeoutMs: 20000,
 };
 const tsSetExitNode = {
-  parse: (raw) => (typeof raw === "string" && /^(x[0-9a-z]{1,7})?$/.test(raw) ? raw : undefined),
+  parse: (raw) => (typeof raw === "string" && /^(auto|x[0-9a-z]{1,7})?$/.test(raw) ? raw : undefined),
   check(id, s) {
     if (s.live && s.phase !== "on") return "unavailable";
+    if (id === tsAuto) return s.live && !s.auto ? "stale" : undefined;
     const node = s.nodes.find((n) => n.id === id);
     if (id !== "" && !node) return "stale";
-    return s.live && node && !node.online && s.exit !== id ? "unavailable" : undefined;
+    return s.live && node && !node.online && !tsUses(s, id) ? "unavailable" : undefined;
   },
-  settle: (id, s, r) => tsSettle(s, r.id, s.exit === id),
+  settle: (id, s, r) => tsSettle(s, r.id, tsUsable(s) && tsUses(s, id)),
   timeoutMs: 10000,
 };
 
@@ -4287,9 +4318,11 @@ function tsSections(s) {
     { title: "", rows: [{ key: "tailnet", kind: "status", label: "Tailnet", detail: s.tailnet || (off ? "Off" : "…") }] },
   ];
   if (s.phase === "on") {
-    const none = { key: "none", kind: "choice", label: "None", checked: s.exit === "", action: { op: "setExitNode", input: "" } };
-    out.push({ title: "Exit node", rows: [none].concat(s.nodes.map((n) => ({
-      key: n.id, kind: "choice", label: n.name, detail: n.online ? "Online" : "Offline", checked: n.id === s.exit, action: { op: "setExitNode", input: n.id },
+    const via = tsExit(s);
+    const first = [{ key: "none", kind: "choice", label: "None", checked: tsUses(s, ""), action: { op: "setExitNode", input: "" } }];
+    if (s.auto) first.unshift({ key: tsAuto, kind: "choice", label: "Automatic", detail: via ? via.name : "None found yet", checked: true, action: { op: "setExitNode", input: tsAuto } });
+    out.push({ title: "Exit node", rows: first.concat(s.nodes.map((n) => ({
+      key: n.id, kind: "choice", label: n.name, detail: n.online ? "Online" : "Offline", checked: tsUses(s, n.id), action: { op: "setExitNode", input: n.id },
     }))) });
   }
   return out;
@@ -4308,7 +4341,7 @@ const tailscale = {
   // not live: true when it was read, which `checked` says.
   publish: (s) => ({
     live: s.live, checked: s.at > 0 ? new Date(s.at).toISOString() : null, phase: s.phase, connected: s.live && tsUsable(s) ? s.phase === "on" : null,
-    tailnet: s.tailnet, exitNode: s.exit, exitNodes: s.nodes.map((n) => ({ id: n.id, name: n.name, online: n.online })),
+    tailnet: s.tailnet, exitNodeAuto: s.auto, exitNode: s.exit, exitNodes: s.nodes.map((n) => ({ id: n.id, name: n.name, online: n.online })),
   }),
   face: (s) => ({ symbol: s.live && (s.phase === "off" || s.phase === "gone") ? "network.slash" : "network", summary: tsSummary(s) }),
   toggle: (s) => {
@@ -4325,7 +4358,8 @@ const tailscale = {
     return undefined;
   },
   choices: (s) => (s.live && s.phase === "on"
-    ? [{ id: "", title: "none", current: s.exit === "" }].concat(s.nodes.map((n) => ({ id: n.id, title: n.online ? n.name : `${n.name} · offline`, current: n.id === s.exit })))
+    ? (s.auto ? [{ id: tsAuto, title: `automatic · ${tsExit(s)?.name ?? "none found yet"}`, current: true }] : [])
+      .concat([{ id: "", title: "none", current: tsUses(s, "") }], s.nodes.map((n) => ({ id: n.id, title: n.online ? n.name : `${n.name} · offline`, current: tsUses(s, n.id) })))
     : []),
   sections: tsSections,
   commands: [
@@ -4351,16 +4385,37 @@ const tailscale = {
 
 // ---- where it is, and the key.
 
+/** what the one `<name …>…</name>` holds. null: there are several, or none. */
+function stOnly(xml, name) {
+  if ((xml.match(new RegExp(`<(?:[\\w.-]+:)?${name}(?![\\w.-])`, "g")) ?? []).length !== 1) return null;
+  const m = new RegExp(`<${name}(\\s[^>]*)?>([\\s\\S]*?)</${name}\\s*>`).exec(xml);
+  return m ? { attributes: m[1] ?? "", inside: m[2] } : null;
+}
+/** by name, each once and all of them understood; else null. */
+function stAttributes(text) {
+  const out = {};
+  const rest = text.replace(/\s+([\w-]+)\s*=\s*(?:"([^"<&]*)"|'([^'<&]*)')/g, (_, name, a, b) => {
+    if (out[name] !== undefined) return "?";
+    out[name] = a ?? b ?? "";
+    return "";
+  });
+  return rest.trim() === "" ? out : null;
+}
 /**
- * from its config.xml. null: no key there, or an address we don't take: the
- * key travels in the clear, so only to this device, and https there is self-signed.
+ * from its config.xml. null: no key there, or anything but a GUI that is
+ * clearly on, on this device and plain http: the key travels in the clear, and
+ * https there is self-signed. this is no XML parser, so what one would read
+ * otherwise (CDATA, entities, anything twice) counts as not clear.
  */
 function stConfig(xml) {
-  const gui = /<gui\b([^>]*)>([\s\S]*?)<\/gui>/.exec(xml);
-  if (gui === null || /\btls="true"/.test(gui[1])) return null;
-  const key = /<apikey>\s*([^<\s]+)\s*<\/apikey>/.exec(gui[2]);
-  const at = /<address>\s*(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1?\]|):(\d{1,5})\s*<\/address>/.exec(gui[2]);
-  if (key === null || at === null) return null;
+  const plain = xml.replace(/<!--[\s\S]*?-->/g, " ");
+  if (plain.indexOf("<!") >= 0) return null;
+  const gui = stOnly(plain, "gui");
+  const is = gui ? stAttributes(gui.attributes) : null;
+  if (gui === null || is === null || is["enabled"] !== "true" || is["tls"] !== "false") return null;
+  const key = /^\s*([^<\s&]+)\s*$/.exec(stOnly(gui.inside, "apikey")?.inside ?? "");
+  const at = /^\s*(127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1?\]|):(\d{1,5})\s*$/.exec(stOnly(gui.inside, "address")?.inside ?? "");
+  if (key === null || at === null || Number(at[2]) < 1 || Number(at[2]) > 65535) return null;
   return { base: `http://${at[1] === "[::1]" ? "[::1]" : "127.0.0.1"}:${at[2]}/rest/`, key: key[1] };
 }
 
@@ -4371,9 +4426,11 @@ function stConfig(xml) {
  */
 const stCurl = ["curl", "-q", "-K", "-"];
 const stQuote = (v) => `"${v.replace(/[\\"]/g, "\\$&")}"`;
+/** bytes, for one answer: a full read of many folders is far below. */
+const stMost = 8 * 1024 * 1024;
 /** `seconds`: for each answer. a POST may take minutes, and one mustn't wait for another. */
 function stRequest(to, method, paths, seconds) {
-  const lines = ["silent", "globoff", "fail-early", 'noproxy = "*"', `max-time = ${seconds}`, `request = ${method}`, `header = ${stQuote(`X-API-Key: ${to.key}`)}`, 'write-out = "\\n=== %{http_code}\\n"'];
+  const lines = ["silent", "globoff", "fail-early", 'noproxy = "*"', `max-time = ${seconds}`, `max-filesize = ${stMost}`, `request = ${method}`, `header = ${stQuote(`X-API-Key: ${to.key}`)}`, 'write-out = "\\n=== %{http_code}\\n"'];
   if (method === "POST") lines.push("parallel", "parallel-immediate");
   for (const p of paths) lines.push(`url = ${stQuote(to.base + p)}`);
   return lines.join("\n") + "\n";
@@ -4403,7 +4460,7 @@ function stJson(text) {
 function stFolderConfigs(raw) {
   if (!Array.isArray(raw)) return null;
   const out = [];
-  for (const f of raw) if (isRecord(f) && typeof f["id"] === "string") out.push({ id: f["id"], name: plainName(f["label"]) || plainName(f["id"]) || "Unnamed folder", paused: f["paused"] === true });
+  for (const f of raw) if (isRecord(f) && typeof f["id"] === "string") out.push({ id: f["id"], name: plainName(f["label"]) || "Unnamed folder", paused: f["paused"] === true });
   return out;
 }
 
@@ -4415,6 +4472,9 @@ function stPaths(parts) {
 
 /** `key`: its id, for the driver only. `items`: failed ones, or ones still to get. */
 
+/** `devices`: the others; `held`: how many of them are paused. */
+
+const stPaused = (s) => (s.held === 0 ? "none" : s.held < s.devices ? "some" : "all");
 const stCount = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 /** done, of `size`; never 100 while something is missing. */
 const stPercent = (need, size) => (size > need ? Math.min(99, Math.floor((100 * (size - need)) / size)) : size > 0 ? 0 : 99);
@@ -4453,7 +4513,7 @@ function stParse(text) {
   }
   const known = devices["connections"];
   const list = Object.keys(known).map((k) => known[k]).filter(isRecord);
-  return { paused: list.length > 0 && list.every((d) => d["paused"] === true), devices: list.length, online: list.filter((d) => d["connected"] === true).length, folders: out };
+  return { devices: list.length, held: list.filter((d) => d["paused"] === true).length, online: list.filter((d) => d["connected"] === true).length, folders: out };
 }
 
 // ---- its events: only a cue to read again.
@@ -4464,17 +4524,28 @@ const stPollSeconds = 4;
 const stSilenceMs = 5500;
 const stReadSeconds = 2.5;
 const stWaitSeconds = stPollSeconds + stReadSeconds;
-/** a scan answers when it's over. */
-const stWriteSeconds = 600;
-/** `since` -1: the last event there is, at once. a restart counts from 1 again. */
+/** a scan answers when it's over, and goes on when we no longer wait. */
+const stPauseSeconds = 8;
+const stScanSeconds = 60;
+/** where we are in its events. a restart counts them from 1 again, so `started` says of which run `since` is. */
+
+/** `since` -1: the last event there is, at once. */
+const stFirst = { since: -1, started: "" };
+/** one long poll; what runs is asked after it. */
+const stPoll = (since) => [stEventsPath(since), "system/status"];
 const stEventsPath = (since) =>
   `events?events=${stEventNames}&` + (since < 0 ? "limit=1&timeout=0" : `since=${since}&timeout=${stPollSeconds}`);
-function stEvents(text, since) {
-  const list = stJson(text);
-  if (!Array.isArray(list)) return null;
+/** `answers`: to stPoll. null: not something Syncthing says. */
+function stEvents(answers, from) {
+  const list = stJson(answers[0]);
+  const status = stJson(answers[1]);
+  const started = isRecord(status) ? status["startTime"] : undefined;
+  if (!Array.isArray(list) || typeof started !== "string" || started === "") return null;
+  const since = from.since;
+  if (since >= 0 && started !== from.started) return { since: -1, started, news: true };
   let last = Math.max(0, since);
   for (const e of list) if (isRecord(e) && typeof e["id"] === "number") last = Math.max(last, e["id"]);
-  return { since: last, news: since < 0 || list.length > 0 };
+  return { since: last, started, news: since < 0 || list.length > 0 };
 }
 /** `code`: curl's exit code, -1 if it didn't start or was killed; `asked`: how many answers there should be. */
 function stDown(code, answers, asked) {
@@ -4483,19 +4554,22 @@ function stDown(code, answers, asked) {
   return answers.length === asked && answers.every((a) => a.status === 200) ? "" : "odd";
 }
 
-// ---- what a request does (watch.ts runs it): paths to POST, as JSON.
+// ---- what a request does (watch.ts runs it): what to POST, as JSON.
 
+const stWrite = (seconds, paths) => ({ body: JSON.stringify({ seconds, paths }) });
 function stPlan(op, value, s) {
   if (op === "setPaused") {
     if (s.devices === 0) return { fail: "disappeared" };
-    return { body: s.paused === value ? "" : JSON.stringify([value === true ? "system/pause" : "system/resume"]) };
+    return stShows(op, value, s) ? { body: "" } : stWrite(stPauseSeconds, [value === true ? "system/pause" : "system/resume"]);
   }
   // one by one: "scan all" fails as a whole when any folder is paused.
   const paths = s.folders.filter((f) => f.phase !== "paused").map((f) => `db/scan?folder=${encodeURIComponent(f.key)}`);
-  return paths.length > 0 ? { body: JSON.stringify(paths) } : { fail: "disappeared" };
+  return paths.length > 0 ? stWrite(stScanSeconds, paths) : { fail: "disappeared" };
 }
+/** a scan shows nothing that is only ours: that every folder answered is the proof, and watch.ts waits for it. */
+const stShows = (op, value, s) => op !== "setPaused" || stPaused(s) === (value === true ? "all" : "none");
 
-const stRules = { parse: stParse, plan: stPlan, silenceMs: stSilenceMs };
+const stRules = { parse: stParse, plan: stPlan, shows: stShows, silenceMs: stSilenceMs };
 const stInit = watchInit;
 const stStep = (s, e) => watchStep(stRules, s, e);
 
@@ -4510,14 +4584,14 @@ function stReadback(s) {
   let phase = s.down === "" ? "unknown" : s.down;
   if (snap) {
     // stopped folders need somebody; failed items wait until what moves is done.
-    phase = snap.paused || (folders.length > 0 && folders.every((f) => f.phase === "paused")) ? "paused" : folders.length === 0 ? "empty" : any("stopped") ? "stopped" : any("syncing") ? "syncing"
+    phase = stPaused(snap) === "all" || (folders.length > 0 && folders.every((f) => f.phase === "paused")) ? "paused" : folders.length === 0 ? "empty" : any("stopped") ? "stopped" : any("syncing") ? "syncing"
       : any("failed") ? "failed" : any("scanning") ? "scanning" : any("starting") ? "starting" : snap.online === 0 ? "alone" : any("waiting") ? "waiting" : "synced";
   }
   return {
     live: s.live, phase, percent: stPercent(sum((f) => f.need), sum((f) => f.size)),
     failed: folders.reduce((n, f) => n + (f.phase === "failed" ? f.items : 0), 0),
-    paused: snap !== null && snap.paused, devices: snap ? snap.devices : 0, online: snap ? snap.online : 0,
-    folders, at: s.at, sent: s.sent, done: s.done,
+    devices: snap ? snap.devices : 0, held: snap ? snap.held : 0, online: snap ? snap.online : 0,
+    folders, at: s.at, done: s.done,
   };
 }
 
@@ -4526,10 +4600,13 @@ const stWords = {
   synced: "Up to date", stopped: "A folder stopped", scanning: "Looking for changes", starting: "Starting", waiting: "Waiting for devices", paused: "Paused",
   alone: "No devices online", empty: "No folders", gone: "Not running", silent: "Not answering", refused: "No access", odd: "Can't read its state", unknown: "…",
 };
+const stSome = (s) => `${s.held} of ${s.devices} paused`;
 function stSummary(s) {
   if (!s.live) return "…";
   if (s.phase === "syncing") return `Syncing ${s.percent}%`;
   if (s.phase === "failed") return `${stItems(s.failed)} failed`;
+  // "up to date" would only be about the others.
+  if (stPaused(s) === "some" && (s.phase === "synced" || s.phase === "alone" || s.phase === "waiting")) return stSome(s);
   return stWords[s.phase];
 }
 function stFolderWord(f) {
@@ -4544,24 +4621,33 @@ const stSetPaused = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   // not live: the provider looks before it writes.
   check: (_, s) => (s.live && (!stUp(s) || s.devices === 0) ? "unavailable" : undefined),
-  settle: (on, s, r) => (s.done === r.id && s.paused === on ? "applied" : "pending"),
+  settle: (on, s, r) => (s.done === r.id && stUp(s) && stPaused(s) === (on ? "all" : "none") ? "applied" : "pending"),
+  // the scan goes on without us.
+  replaces: (_, pending) => pending.op === "rescan",
   timeoutMs: 10000,
 };
 const stRescan = {
   parse: (raw) => (raw === null ? null : undefined),
   check: (_, s) => (s.live && !stUp(s) ? "unavailable" : undefined),
-  // it answers once the scans are over, which can take minutes: seeing one is enough.
-  settle: (_, s, r) => (s.done === r.id || (s.sent === r.id && s.folders.some((f) => f.phase === "scanning")) ? "applied" : "pending"),
-  timeoutMs: 15000,
+  settle: (_, s, r) => (s.done === r.id && stUp(s) ? "applied" : "pending"),
+  timeoutMs: stScanSeconds * 1000,
 };
 const stPause = (on) => ({ op: "setPaused", input: on });
+/** pausing asks, like turning Tailscale off. to undo: `confirm` in stSwitch and on the launcher's command. */
+const stPauseAsks = { title: "Pause all syncing?", detail: "It stays paused after a restart, until you resume.", action: "Pause" };
+/** what the switch shows and does; paused only for some is still on. */
+const stSwitch = (s) => (stPaused(s) === "all" ? { on: false } : { on: true, confirm: stPauseAsks });
 
 function stSections(s) {
   if (!s.live) return [{ title: "", rows: [{ key: "state", kind: "status", label: "", detail: "Checking…" }] }];
   if (!stUp(s)) return [{ title: "", rows: [{ key: "state", kind: "status", label: stSummary(s), detail: "" }] }];
-  const rows = [{ key: "state", kind: "status", label: stSummary(s), detail: s.paused ? "Nothing syncs until you resume" : `${s.online} of ${s.devices} devices online` }];
+  const paused = stPaused(s);
+  const rows = [{ key: "state", kind: "status", label: stSummary(s), detail: paused === "all" ? "Nothing syncs until you resume" : `${s.online} of ${s.devices} devices online` }];
+  if (paused === "some") rows.push({ key: "resume", kind: "button", label: "Resume all", detail: stSome(s), action: stPause(false) });
   if (s.folders.some((f) => f.phase !== "paused")) rows.push({ key: "rescan", kind: "button", label: "Look for changes now", action: { op: "rescan", input: null } });
-  return [{ title: "", rows }, { title: "Folders", rows: s.folders.map((f) => ({ key: f.id, kind: "status", label: f.name, detail: stFolderWord(f) })) }];
+  const { on, confirm } = stSwitch(s);
+  const power = s.devices === 0 ? [] : [Object.assign({ key: "power", kind: "toggle", label: "Syncing", checked: on, action: stPause(on) }, confirm ? { confirm } : {})];
+  return [{ title: "", rows: power }, { title: "", rows }, { title: "Folders", rows: s.folders.map((f) => ({ key: f.id, kind: "status", label: f.name, detail: stFolderWord(f) })) }];
 }
 
 const stInvoke = (op, input) => ["qs", "ipc", "call", "controls", "invoke", "syncthing", op, input];
@@ -4577,7 +4663,7 @@ const syncthing = {
   // not live: true when it was read, which `checked` says.
   publish: (s) => ({
     live: s.live, checked: s.at > 0 ? new Date(s.at).toISOString() : null, phase: s.phase, percent: s.phase === "syncing" ? s.percent : null,
-    paused: s.live && stUp(s) ? s.paused : null, devices: s.devices, online: s.online,
+    paused: s.live && stUp(s) ? stPaused(s) : null, devices: s.devices, devicesPaused: s.held, online: s.online,
     folders: s.folders.map((f) => ({ id: f.id, name: f.name, phase: f.phase, percent: f.phase === "syncing" ? f.percent : null, items: f.items })),
   }),
   face: (s) => ({
@@ -4586,15 +4672,17 @@ const syncthing = {
       : "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
     summary: stSummary(s),
   }),
-  toggle: (s) => (s.live && stUp(s) && s.devices > 0 ? { on: !s.paused, change: (next) => stPause(!next) } : null),
+  toggle: (s) => (s.live && stUp(s) && s.devices > 0 ? Object.assign({ change: (next) => stPause(!next) }, stSwitch(s)) : null),
   explain(op, reason, s) {
     if ((reason === "unavailable" || reason === "driver") && s && !stUp(s) && s.phase !== "unknown") return stSummary(s).toLowerCase();
+    if (op === "rescan" && reason === "timeout") return "still looking";
+    if (op === "rescan" && reason === "driver") return "couldn't look in every folder";
     if (reason === "disappeared" || reason === "unavailable") return op === "rescan" ? "no folders to look in" : "no other devices";
     return undefined;
   },
   sections: stSections,
   commands: [
-    { id: "syncthing-pause", kind: "run", title: "pause syncing", icon: "pause.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "stop"], steps: [stInvoke("setPaused", "true")] },
+    { id: "syncthing-pause", kind: "confirm", confirm: "pause all syncing · it stays paused after a restart", title: "pause syncing", icon: "pause.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "stop"], steps: [stInvoke("setPaused", "true")] },
     { id: "syncthing-resume", kind: "run", title: "resume syncing", icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "start"], steps: [stInvoke("setPaused", "false")] },
     { id: "syncthing-rescan", kind: "run", title: "look for file changes now", icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill", tags: ["system"], keywords: ["syncthing", "rescan", "sync now"], steps: [stInvoke("rescan", "")] },
   ],

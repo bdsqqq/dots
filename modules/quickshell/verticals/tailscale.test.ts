@@ -13,13 +13,13 @@ import { tailscale, tsDown, tsInit, tsMark, tsNews, tsParse, tsPlan, tsReadback,
 import type { WatchDown, WatchEvent, WatchState } from "./watch.ts";
 import { emptyBook, failRequest, pendingOf, statusOf } from "./vertical.ts";
 
-type Fake = { backend: string; exit?: string; ip?: string; peers?: { id: string; name: string; online: boolean; option?: boolean; host?: string }[]; tailnet?: string | null };
+type Fake = { backend: string; exit?: string; auto?: string; ip?: string; peers?: { id: string; name: string; online: boolean; option?: boolean; host?: string }[]; tailnet?: string | null };
 /** what the two answers look like, indented as the daemon does. */
 function said(d: Fake): string {
   const peer: Record<string, unknown> = {};
   for (const p of d.peers ?? []) peer[`nodekey:${p.id}`] = { ID: p.id, HostName: p.host ?? "localhost", DNSName: p.name === "" ? "" : `${p.name}.made-up.ts.net.`, Online: p.online, ExitNode: false, ExitNodeOption: p.option !== false, TailscaleIPs: ["192.0.2.7"] };
   const status = { Version: "1.104.6", BackendState: d.backend, AuthURL: "", Self: { ID: "nself", HostName: "me", Online: true }, Health: [], CurrentTailnet: d.tailnet === null ? null : { Name: d.tailnet ?? "made-up.example", MagicDNSSuffix: "made-up.ts.net" }, Peer: d.peers ? peer : null };
-  const prefs = { WantRunning: d.backend === "Running", ExitNodeID: d.exit ?? "", ExitNodeIP: d.ip ?? "", OperatorUser: "tester" };
+  const prefs = { WantRunning: d.backend === "Running", ExitNodeID: d.exit ?? "", ExitNodeIP: d.ip ?? "", ...(d.auto ? { AutoExitNode: d.auto } : {}), OperatorUser: "tester" };
   return JSON.stringify(status, null, "\t") + "\n" + tsMark + JSON.stringify(prefs, null, "\t") + "\n" + tsMark;
 }
 const lamp = { id: "nLamp", name: "lamp", online: true };
@@ -30,7 +30,7 @@ const on: Fake = { backend: "Running", peers: [attic, desk, lamp] };
 
 const view = (d: Fake): Tailscale => {
   const snap = tsParse(said(d))!;
-  return { live: true, phase: snap.phase, tailnet: snap.tailnet, exit: snap.exit, nodes: snap.nodes, at: 1000, done: "" };
+  return { live: true, phase: snap.phase, tailnet: snap.tailnet, auto: snap.auto, exit: snap.exit, nodes: snap.nodes, at: 1000, done: "" };
 };
 const ready = (s: Tailscale, generation = 1) => adoptIn("tailscale", s, generation);
 
@@ -72,25 +72,58 @@ test("the stream says when to read again; traffic and moving addresses don't", (
   const news = (o: unknown) => tsNews(JSON.stringify({ Version: "1.104.6", ...(o as object) }));
   for (const o of [{ State: 6, SessionID: "s" }, { State: 0 }, { Prefs: {} }, { SelfChange: {} }, { PeersChanged: [{}] }, { PeersRemoved: [1] }, { PeerChangedPatch: [{ NodeID: 1 }, { NodeID: 2, Online: false }] }]) assert.equal(news(o), true, JSON.stringify(o));
   for (const o of [{}, { Engine: { RBytes: 1 } }, { State: null }, { PeerChangedPatch: [{ NodeID: 1, DERPRegion: 3 }] }]) assert.equal(news(o), false, JSON.stringify(o));
-  assert.equal(tsNews("not json"), false);
+  for (const bad of ["not json", "", "[]", "5", "null"]) assert.equal(tsNews(bad), null, bad);
 });
 
 test("the commands reach only the socket, and a change is the one pref", () => {
-  for (const c of [tsWatchCommand("/s"), tsReadCommand("/s"), tsWriteCommand("/s", "{}")]) {
+  for (const c of [tsWatchCommand("/s"), tsReadCommand("/s"), tsWriteCommand("/s")]) {
     assert.deepEqual(c.slice(0, 7), ["curl", "-q", "-s", "--noproxy", "*", "--unix-socket", "/s"]);
+    assert.ok(Number(c[c.indexOf("--max-filesize") + 1]) > 1e6);
     for (const a of c) if (a.startsWith("http")) assert.match(a, /^http:\/\/local-tailscaled\.sock\/localapi\/v0\//);
   }
+  // what it changes comes on stdin: an argv can be read by anyone here.
+  assert.equal(tsWriteCommand("/s")[tsWriteCommand("/s").indexOf("-d") + 1], "@-");
   const s = tsParse(said(on))!;
   assert.deepEqual(tsPlan("setConnected", false, s), { body: '{"WantRunning":false,"WantRunningSet":true}' });
   assert.deepEqual(tsPlan("setConnected", true, s), { body: "" });
   const set = tsPlan("setExitNode", x("nLamp"), s) as { body: string };
   assert.equal(JSON.parse(set.body).ExitNodeID, "nLamp");
   const clear = tsPlan("setExitNode", "", tsParse(said({ ...on, exit: "nGone" }))!) as { body: string };
-  assert.deepEqual(JSON.parse(clear.body), { ExitNodeID: "", ExitNodeIDSet: true, ExitNodeIP: "", ExitNodeIPSet: true, AutoExitNode: "", AutoExitNodeSet: true });
+  assert.deepEqual(JSON.parse(clear.body), { ExitNodeID: "", ExitNodeIDSet: true, ExitNodeIP: "", ExitNodeIPSet: true });
   assert.deepEqual(tsPlan("setExitNode", x("nAttic"), s), { fail: "driver" });
   assert.deepEqual(tsPlan("setExitNode", x("nNever"), s), { fail: "disappeared" });
   // never a write that could start a login.
   for (const v of [true, false]) assert.deepEqual(tsPlan("setConnected", v, tsParse(said({ backend: "NeedsLogin" }))!), { fail: "credentials" });
+});
+
+test("S6: automatic choice shows as that, with its pick, and any other choice ends it", () => {
+  const auto = view({ ...on, auto: "any", exit: "nLamp" });
+  assert.deepEqual([auto.auto, auto.exit], [true, x("nLamp")]);
+  assert.equal(slotOf(emptyBook, "tailscale", ready(auto))!.summary, "auto via lamp");
+  const rows = (s: Tailscale) => detailOf(emptyBook, "tailscale", ready(s), null, "").sections[2]!.rows.map((r) => [r.label, r.detail, r.checked]);
+  assert.deepEqual(rows(auto), [["Automatic", "lamp", true], ["None", "", false], ["lamp", "Online", false], ["attic", "Offline", false]]);
+  assert.deepEqual(choicesOf("tailscale", ready(auto)).map((c) => [c.id, c.title, c.current]),
+    [["auto", "automatic · lamp", true], ["", "none", false], [x("nLamp"), "lamp", false], [x("nAttic"), "attic · offline", false]]);
+  // no pick yet: not a device, and not "None" either.
+  const none = view({ ...on, auto: "any", exit: "auto:any" });
+  assert.deepEqual([none.auto, none.exit, none.nodes.length], [true, "", 2]);
+  assert.equal(slotOf(emptyBook, "tailscale", ready(none))!.summary, "No exit node yet");
+  assert.deepEqual(rows(none).slice(0, 2), [["Automatic", "None found yet", true], ["None", "", false]]);
+  const out = (readOut(emptyBook, "tailscale", ready(none)) as { state: { exitNodeAuto: boolean } }).state;
+  assert.equal(out.exitNodeAuto, true);
+  // only listed while it's on, so nothing here turns it on.
+  assert.equal(rows(view(on))[0]![0], "None");
+  assert.deepEqual(invokeIn(emptyBook, "tailscale", "setExitNode", "auto", ready(view(on)), 0).start, { error: "stale" });
+});
+
+test("S6: by hand, over automatic choice, against tailscaled's own rules for an edit", () => {
+  for (const [exit, wanted] of [["auto:any", x("nLamp")], ["nLamp", x("nLamp")], ["nLamp", ""], ["auto:any", ""]] as const) {
+    const w = new World();
+    Object.assign(w.d, { auto: "any", exit });
+    w.step({ kind: "request", request: "r1", op: "setExitNode", value: wanted });
+    w.pass(500);
+    assert.deepEqual([w.d.auto, w.d.exit, tsReadback(w.s).done], ["", wanted === "" ? "" : "nLamp", "r1"], `${exit} → ${wanted}`);
+  }
 });
 
 test("turning off asks, on a tile and in the card; turning on doesn't", () => {
@@ -154,35 +187,56 @@ test("a refusal says why", () => {
 
 // ---- the machine against a daemon that restarts, hangs and changes by itself.
 
-type Daemon = { up: boolean; hangs: boolean; operator: boolean; backend: string; exit: string };
+type Daemon = { up: boolean; hangs: boolean; auto: string; operator: boolean; backend: string; exit: string };
 /** everything the provider would have out, and the daemon behind it. */
 class World {
   s: WatchState<TsSnap> = tsInit;
-  d: Daemon = { up: true, hangs: false, operator: true, backend: "Running", exit: "" };
+  d: Daemon = { up: true, hangs: false, auto: "", operator: true, backend: "Running", exit: "" };
   now = 1_000_000;
   timer = 0; // when it fires, 0: not set
+  /** connections that say nothing more, though the daemon answers reads. */
+  mute = 0;
   stream = 0; // the process running, by number
   old: number[] = []; // killed ones whose end hasn't been told yet
   sent = 0; // news not yet delivered to it
   read: { ask: number; answer: { down: "" | WatchDown; text: string } | null } | null = null;
+  /** of each request, the first read that may confirm it; `from`: the first of this time of listening. */
+  proof = new Map<string, number>();
+  from = 0;
+  wants = new Map<string, { op: string; value: unknown }>();
   write: { request: string; body: string } | null = null;
   reads = 0;
   failures = new Map<string, string>();
   step(e: WatchEvent): void {
-    const o = tsStep(this.s, e);
+    const was = this.s;
+    const o = tsStep(was, e);
     this.s = o.state;
+    if (e.kind === "request") { this.wants.set(e.request, e); this.proof.set(e.request, was.asks + 1); }
+    if (o.write) this.proof.set(o.write.request, Infinity);
+    if (e.kind === "wrote" && e.status === 200) this.proof.set(e.request, was.asks + 1);
+    if (!(was.held || was.job) && (this.s.held || this.s.job)) this.from = was.asks + 1;
+    if (this.s.done !== was.done) {
+      // applied only by a good read that shows it and began after the write.
+      assert.ok(e.kind === "reply" && e.down === "", "done by something else than a good read");
+      assert.ok(e.ask >= this.proof.get(this.s.done)!, "done by a read begun before the change");
+      const snap = tsParse(e.text)!;
+      const { op, value } = this.wants.get(this.s.done)!;
+      assert.ok(op === "setConnected" ? snap.phase === (value ? "on" : "off") : !snap.auto && snap.exit === value, "done by a read that shows something else");
+    }
+    if (this.s.live && (!was.live || e.kind === "reply")) assert.ok(e.kind === "reply" && e.ask >= this.from, "live on a reply from an older hold");
     if (o.failed) this.failures.set(o.failed.request, o.failed.reason);
     if (o.timer > 0) this.timer = this.now + o.timer;
     else if (o.timer === 0) this.timer = 0;
     if (o.read) { assert.equal(this.read, null, "one read at a time"); this.read = { ask: o.read, answer: null }; this.reads++; }
     if (o.write) { assert.equal(this.write, null, "one change at a time"); this.write = o.write; }
+    if (this.write && this.write.request !== this.s.write) this.write = null;
     if (this.stream !== this.s.stream) { if (this.stream) this.old.push(this.stream); this.stream = this.s.stream; this.sent = this.stream && this.d.up && !this.d.hangs ? 1 : 0; }
   }
   peers = [attic, desk, lamp];
   answer(): { down: "" | WatchDown; text: string } {
     if (!this.d.up) return { down: tsDown(7), text: "" };
     if (this.d.hangs) return { down: tsDown(28), text: "" };
-    return { down: tsDown(0), text: said({ backend: this.d.backend, exit: this.d.exit, peers: this.peers }) };
+    return { down: tsDown(0), text: said({ backend: this.d.backend, exit: this.d.exit, auto: this.d.auto, peers: this.peers }) };
   }
   change(d: Partial<Daemon>): void {
     Object.assign(this.d, d);
@@ -201,12 +255,13 @@ class World {
         status = this.d.operator ? 200 : 403;
         const p = JSON.parse(w.body);
         if (status === 200 && p.WantRunningSet) this.change({ backend: p.WantRunning ? "Running" : "Stopped" });
-        if (status === 200 && p.ExitNodeIDSet) this.change({ exit: p.ExitNodeID });
+        // ipnlocal's adjustEditPrefsLocked.
+        if (status === 200 && p.ExitNodeIDSet) this.change({ exit: p.AutoExitNodeSet && p.AutoExitNode === "" && this.d.exit === "auto:any" ? "" : p.ExitNodeID, auto: "" });
       }
       this.step({ kind: "wrote", request: w.request, status });
     });
     if (this.stream && !this.d.up) due.push(() => { const n = this.stream; this.stream = 0; this.step({ kind: "ended", stream: n }); });
-    if (this.stream && this.d.up && !this.d.hangs && this.sent) due.push(() => { this.sent--; this.step({ kind: "line", stream: this.stream, news: true, at: this.now }); });
+    if (this.stream && this.d.up && !this.d.hangs && this.mute < this.stream && this.sent) due.push(() => { this.sent--; this.step({ kind: "line", stream: this.stream, news: true, at: this.now }); });
     if (this.old.length) due.push(() => this.step({ kind: "ended", stream: this.old.shift()! }));
     if (due.length === 0) return false;
     due[Math.min(due.length - 1, Math.floor(pick * due.length))]!();
@@ -220,7 +275,7 @@ class World {
       while (this.tick(random())) assert.ok(++n < 500, "it never comes to rest");
       this.now += 100;
       if (this.timer && this.now >= this.timer) { this.timer = 0; this.step({ kind: "timer" }); }
-      if (this.now % 2000 === 0 && this.stream && this.d.up && !this.d.hangs) this.step({ kind: "line", stream: this.stream, news: false, at: this.now });
+      if (this.now % 2000 === 0 && this.stream && this.mute < this.stream && this.d.up && !this.d.hangs) this.step({ kind: "line", stream: this.stream, news: false, at: this.now });
     }
     while (this.tick(random())) { /* what the last moment started */ }
   }
@@ -292,13 +347,77 @@ test("a daemon that restarts, hangs or slept through reads true within seconds, 
   assert.equal(w.shows(), "off");
 });
 
-test("a daemon that never sends a heartbeat isn't polled", () => {
+test("S5: a connection that hangs, or talks nonsense, while the daemon is fine is replaced", () => {
+  for (const bad of ["mute", "nonsense"]) {
+    const w = new World();
+    w.step({ kind: "hold", on: true });
+    w.pass(3000);
+    const first = w.stream;
+    if (bad === "mute") w.mute = w.stream;
+    const nonsense = (ms: number): void => { for (let i = 0; i < ms / 1000; i++) { if (w.stream) w.step({ kind: "line", stream: w.stream, news: null, at: w.now }); w.pass(1000); } };
+    w.d.backend = "Stopped"; // told to nobody
+    if (bad === "mute") w.pass(tsSilenceMs + 2000);
+    else nonsense(3000);
+    assert.equal(w.shows(), "off", bad);
+    assert.ok(w.s.streams > first, bad);
+    // every one of them like that: tried again and again, but not in a hurry.
+    w.mute = Infinity;
+    const [streams, reads] = [w.s.streams, w.reads];
+    if (bad === "mute") w.pass(60_000);
+    else nonsense(60_000);
+    assert.ok(w.s.streams - streams > 3 && w.s.streams - streams <= 20 && w.reads - reads <= 40, `${bad}: ${w.s.streams - streams} streams, ${w.reads - reads} reads a minute`);
+    w.step({ kind: "hold", on: false });
+    w.pass(100);
+    assert.ok(w.resting(), bad);
+  }
+});
+
+test("S1: a failed read after the change settles nothing; the next good one does", () => {
+  const cases = [["setConnected", false, "Running"], ["setConnected", true, "Stopped"], ["setExitNode", "", "Running"]] as const;
+  const bad = [{ down: "silent", text: "" }, { down: "refused", text: "" }, { down: "gone", text: "" }, { down: "odd", text: "" }, { down: "", text: "{" }] as const;
+  for (const [op, value, backend] of cases) for (const answer of bad) {
+    const w = new World();
+    Object.assign(w.d, { backend, exit: "nLamp" });
+    const book = invokeIn(emptyBook, "tailscale", op, value, ready(tsReadback(w.s)), 0).book;
+    const phase = () => (statusOf(observeIn(book, "tailscale", ready(tsReadback(w.s), 2)), "tailscale-1") as { phase: string }).phase;
+    w.step({ kind: "request", request: "tailscale-1", op, value });
+    while (w.s.job?.step !== "confirm") assert.ok(w.tick(0));
+    const ask = w.read!.ask;
+    w.read = null;
+    w.step({ kind: "reply", ask, at: w.now, ...answer });
+    assert.deepEqual([tsReadback(w.s).done, phase()], ["", "pending"], `${op} ${value} ${JSON.stringify(answer)}`);
+    w.pass(3000);
+    assert.equal(phase(), "applied");
+  }
+});
+
+test("S7: a read begun before it was closed doesn't make it live when it's opened again", () => {
   const w = new World();
   w.step({ kind: "hold", on: true });
-  while (w.tick(0)) { /* until read */ }
-  for (let i = 0; i < 5; i++) if (w.timer) { w.now = w.timer; w.timer = 0; w.step({ kind: "timer" }); while (w.tick(0)) { /* its read */ } }
-  assert.equal(w.timer, 0);
-  assert.equal(w.shows(), "on");
+  w.tick(0); // answered "on", still on its way
+  const late = w.read!;
+  w.step({ kind: "hold", on: false });
+  w.d.backend = "Stopped";
+  w.step({ kind: "hold", on: true });
+  w.read = null;
+  w.step({ kind: "reply", ask: late.ask, at: w.now, ...late.answer! });
+  assert.equal(w.shows(), "…");
+  w.pass(500);
+  assert.equal(w.shows(), "off");
+});
+
+test("S8: a change whose request ran out of time is ended, not left running", () => {
+  const w = new World();
+  w.step({ kind: "request", request: "r1", op: "setConnected", value: false });
+  while (!w.write) w.tick(0);
+  assert.equal(w.s.write, "r1");
+  w.step({ kind: "settled", request: "r1" });
+  assert.equal(w.s.write, "");
+  // nor does the next request wait behind it.
+  w.step({ kind: "request", request: "r2", op: "setConnected", value: false });
+  assert.equal(w.s.write, "");
+  while (!w.write) w.tick(0);
+  assert.equal(w.s.write, "r2");
 });
 
 test("a request from a script, nobody looking: looks, changes, confirms, rests", () => {
@@ -330,32 +449,41 @@ test("a request that can't: no operator, signed out, daemon gone, exit node gone
 });
 
 test("any order of events: it ends true, and at rest when let go", () => {
-  for (let seed = 1; seed <= 600; seed++) {
+  let applied = 0;
+  for (let seed = 1; seed <= 3000; seed++) {
     let r = seed;
     const random = (): number => { r = (r * 48271) % 2147483647; return r / 2147483647; };
     const w = new World();
     let held = false;
     let asked = 0;
     for (let i = 0; i < 60; i++) {
-      const k = Math.floor(random() * 13);
+      const k = Math.floor(random() * 16);
       if (k < 5) w.tick(random());
       else if (k === 5) w.step({ kind: "hold", on: (held = !held) });
       else if (k === 6) w.change({ backend: ["Running", "Stopped", "NeedsLogin", "Starting"][Math.floor(random() * 4)]! });
       else if (k === 7) w.change({ up: random() < 0.7 });
       else if (k === 8) w.change({ hangs: random() < 0.3 });
-      else if (k === 9 && !w.s.job && !w.write) w.step({ kind: "request", request: `r${++asked}`, op: random() < 0.5 ? "setConnected" : "setExitNode", value: random() < 0.5 });
-      else if (k === 10 && w.s.job && w.s.job.step !== "write") w.step({ kind: "settled", request: w.s.job.request });
+      // one request may replace another, whatever that is doing.
+      else if (k === 9 && (!w.s.job || random() < 0.2)) {
+        const power = random() < 0.5;
+        w.step({ kind: "request", request: `r${++asked}`, op: power ? "setConnected" : "setExitNode", value: power ? random() < 0.5 : random() < 0.5 ? "" : x("nLamp") });
+      } else if (k === 10 && w.s.job) w.step({ kind: "settled", request: w.s.job.request });
       else if (k === 11) w.step({ kind: "peek" });
+      else if (k === 13) w.mute = random() < 0.5 ? w.s.streams : 0;
+      else if (k === 14 && w.stream) w.step({ kind: "line", stream: w.stream, news: null, at: w.now });
+      else if (k === 15) w.change({ auto: "any", exit: random() < 0.5 ? "auto:any" : "nLamp" });
       else w.pass(Math.floor(random() * 50) * 100, random);
     }
-    w.d.operator = true;
+    w.mute = 0;
     if (w.s.job) { w.pass(6000, random); if (w.s.job) w.step({ kind: "settled", request: w.s.job.request }); }
     w.pass(tsSilenceMs + 8000, random);
+    applied += w.s.done === "" ? 0 : 1;
     if (held) assert.equal(w.shows(), phaseNow(w.d), `seed ${seed}`);
     w.step({ kind: "hold", on: false });
     w.pass(3000, random);
     assert.ok(w.resting(), `seed ${seed}: something still runs`);
   }
+  assert.ok(applied > 500, `only ${applied} runs got a change through`);
 });
 
 test("a read begun before the request decides nothing for it", () => {

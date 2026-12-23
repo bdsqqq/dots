@@ -43,6 +43,7 @@ Scope {
             if (next.read !== 0) reader.make(next.read)
             if (next.write !== null) writer.send(next.write.request, next.write.body)
             poll.follow()
+            writer.follow()
         }
         stepping = false
     }
@@ -89,7 +90,8 @@ Scope {
     Process {
         id: poll
         property int number: 0
-        property int since: -1
+        property var cursor: Logic.stFirst
+        property var paths: []
         property var to: null
         property int code: -1
         command: Logic.stCurl
@@ -99,19 +101,20 @@ Scope {
                 if (number !== n) running = false
             } else if (n !== 0 && number !== n) {
                 number = n
-                since = -1
+                cursor = Logic.stFirst
                 to = provider.access()
                 if (to) go()
                 else provider.step({ kind: "ended", stream: n })
             }
         }
         function go(): void {
+            paths = Logic.stPoll(cursor.since)
             code = -1
             stdinEnabled = true
             running = true
         }
         stdout: StdioCollector { id: happened }
-        onStarted: provider.tell(poll, Logic.stRequest(to, "GET", [Logic.stEventsPath(since)], Logic.stWaitSeconds))
+        onStarted: provider.tell(poll, Logic.stRequest(to, "GET", paths, Logic.stWaitSeconds))
         onExited: (code, status) => poll.code = status === 0 ? code : -1
         // not `exited`: one that couldn't be started never exits.
         onRunningChanged: {
@@ -119,9 +122,9 @@ Scope {
             const mine = number
             if (mine !== provider.machine.stream) { follow(); return }
             const answers = code === 0 ? Logic.stAnswers(happened.text) : []
-            const got = Logic.stDown(code, answers, 1) === "" ? Logic.stEvents(answers[0].body, since) : null
+            const got = Logic.stDown(code, answers, paths.length) === "" ? Logic.stEvents(answers.map(a => a.body), cursor) : null
             if (got === null) { provider.step({ kind: "ended", stream: mine }); return }
-            since = got.since
+            cursor = got
             go()
             provider.step({ kind: "line", stream: mine, news: got.news, at: Date.now() })
         }
@@ -167,25 +170,27 @@ Scope {
         }
     }
 
-    // a change. a scan answers when it's over, long after its request settled:
-    // left alone, unless another change comes.
+    // a change. it ends with its request: a scan goes on in the daemon anyway.
     Process {
         id: writer
         property string request: ""
         property var next: null
         property var to: null
-        property var paths: []
+        property var change: null
         property int code: -1
         command: Logic.stCurl
         function send(id: string, body: string): void {
-            next = { request: id, paths: JSON.parse(body) }
-            if (running) running = false
-            else launch()
+            next = { request: id, change: JSON.parse(body) }
+            if (!running) launch()
+        }
+        function follow(): void {
+            if (running && request !== provider.machine.write) running = false
         }
         function launch(): void {
             request = next.request
-            paths = next.paths
+            change = next.change
             next = null
+            if (request !== provider.machine.write) return
             to = provider.access()
             if (!to) { provider.step({ kind: "wrote", request: request, status: 403 }); return }
             code = -1
@@ -193,13 +198,13 @@ Scope {
             running = true
         }
         stdout: StdioCollector { id: written }
-        onStarted: provider.tell(writer, Logic.stRequest(to, "POST", paths, Logic.stWriteSeconds))
+        onStarted: provider.tell(writer, Logic.stRequest(to, "POST", change.paths, change.seconds))
         onExited: (code, status) => writer.code = status === 0 ? code : -1
         onRunningChanged: {
             if (running) return
             if (next !== null) { launch(); return }
             const answers = code === 0 ? Logic.stAnswers(written.text) : []
-            const down = Logic.stDown(code, answers, paths.length)
+            const down = Logic.stDown(code, answers, change.paths.length)
             provider.step({ kind: "wrote", request: request, status: down === "" ? 200 : down === "refused" ? 403 : 0 })
         }
     }

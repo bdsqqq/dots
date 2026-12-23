@@ -17,7 +17,8 @@ import type { Call, Face, Op, Row, Section, Vertical } from "./vertical.ts";
 /** `key`: tailscale's id for the device, for the driver only. */
 export type TsNode = { id: string; key: string; name: string; online: boolean };
 export type TsPhase = "on" | "connecting" | "off" | "login" | "approval" | "taken" | "starting";
-export type TsSnap = { phase: TsPhase; tailnet: string; exit: string; nodes: readonly TsNode[] };
+/** `auto`: tailscaled picks the exit node, and `exit` is its pick, "" while it has none: nothing gets out then. */
+export type TsSnap = { phase: TsPhase; tailnet: string; auto: boolean; exit: string; nodes: readonly TsNode[] };
 
 /** between the two answers of one read; JSON can't hold it. */
 export const tsMark = "\n===\n";
@@ -42,7 +43,11 @@ export function tsParse(text: string): TsSnap | null {
   }
   if (!isRecord(status) || !isRecord(prefs) || typeof status["BackendState"] !== "string") return null;
   const peers = isRecord(status["Peer"]) ? status["Peer"] : {};
-  const chosen = tsString(prefs["ExitNodeID"]);
+  // "auto:any" stands for a pick that isn't made yet (unresolvedExitNodeID in tailscaled).
+  const id = tsString(prefs["ExitNodeID"]);
+  const unpicked = id.indexOf("auto:") === 0;
+  const auto = unpicked || tsString(prefs["AutoExitNode"]) !== "";
+  const chosen = unpicked ? "" : id;
   const nodes: TsNode[] = [];
   for (const k of Object.keys(peers)) {
     const p = peers[k];
@@ -58,20 +63,21 @@ export function tsParse(text: string): TsSnap | null {
   return {
     phase: tsPhases[status["BackendState"]] ?? "starting",
     tailnet: plainName(tailnet["Name"]),
+    auto,
     exit: by === "" ? "" : opaqueId("x", [by]),
     nodes,
   };
 }
 
-/** a line of the event stream: whether what we show may have changed. */
-export function tsNews(line: string): boolean {
+/** a line of the event stream: whether what we show may have changed. null: not something tailscaled says. */
+export function tsNews(line: string): boolean | null {
   let n: unknown;
   try {
     n = JSON.parse(line);
   } catch (_) {
-    return false;
+    return null;
   }
-  if (!isRecord(n)) return false;
+  if (!isRecord(n)) return null;
   const told = (k: string): boolean => n[k] !== undefined && n[k] !== null;
   if (told("State") || told("Prefs") || told("SelfChange") || told("PeersChanged") || told("PeersRemoved")) return true;
   // most patches are a peer's addresses moving.
@@ -90,31 +96,45 @@ const tsMask = 1 | 2 | (1 << 12) | (1 << 15);
 /** no sign of life for this long, then this long for a read: it hangs. */
 export const tsSilenceMs = 4500;
 const tsReadSeconds = 2.5;
+/** bytes; a big tailnet's status is some MB. the event stream starts over when it gets there, after hours. */
+const tsMost = 8 * 1024 * 1024;
 const tsCurl = (socket: string, seconds: number): string[] =>
-  ["curl", "-q", "-s", "--noproxy", "*", "--unix-socket", socket].concat(seconds > 0 ? ["--max-time", String(seconds)] : []);
+  ["curl", "-q", "-s", "--noproxy", "*", "--unix-socket", socket, "--max-filesize", String(tsMost)].concat(seconds > 0 ? ["--max-time", String(seconds)] : []);
 const tsUrl = "http://local-tailscaled.sock/localapi/v0/";
 
 export const tsWatchCommand = (socket: string): string[] => tsCurl(socket, 0).concat(["-N", "--fail", `${tsUrl}watch-ipn-bus?mask=${tsMask}`]);
 export const tsReadCommand = (socket: string): string[] =>
   tsCurl(socket, tsReadSeconds).concat(["--fail", "--fail-early", "-w", tsMark, `${tsUrl}status`, `${tsUrl}prefs`]);
-export const tsWriteCommand = (socket: string, body: string): string[] =>
-  tsCurl(socket, 5).concat(["-o", "/dev/null", "-w", "%{http_code}", "-X", "PATCH", "-d", body, `${tsUrl}prefs`]);
+/** the edit comes on stdin: it can name a device, and anyone here can read an argv. */
+export const tsWriteCommand = (socket: string): string[] =>
+  tsCurl(socket, 5).concat(["-o", "/dev/null", "-w", "%{http_code}", "-X", "PATCH", "-d", "@-", `${tsUrl}prefs`]);
 
 // ---- what a request does (watch.ts runs it).
+
+/** the row for automatic choice: listed while that's on. */
+const tsAuto = "auto";
+/** `value`: what setExitNode takes. */
+const tsUses = (s: { auto: boolean; exit: string }, value: unknown): boolean => (s.auto ? value === tsAuto : s.exit === value);
 
 export function tsPlan(op: string, value: unknown, s: TsSnap): { body: string } | { fail: WatchFail } {
   if (s.phase === "login" || s.phase === "approval") return { fail: "credentials" };
   if (s.phase === "taken" || s.phase === "starting") return { fail: "driver" };
   if (op === "setConnected") return { body: (value ? s.phase === "on" : s.phase === "off") ? "" : JSON.stringify({ WantRunning: value, WantRunningSet: true }) };
-  if (s.exit === value) return { body: "" };
+  if (tsUses(s, value)) return { body: "" };
   const node = s.nodes.find((n) => n.id === value);
   if (value !== "" && !node) return { fail: "disappeared" };
   // through a device that's off, nothing gets out.
   if (s.phase !== "on" || (node && !node.online)) return { fail: "driver" };
-  return { body: JSON.stringify({ ExitNodeID: node ? node.key : "", ExitNodeIDSet: true, ExitNodeIP: "", ExitNodeIPSet: true, AutoExitNode: "", AutoExitNodeSet: true }) };
+  // not AutoExitNode: this ends automatic choice by itself, and saying so while
+  // that has no pick yet makes tailscaled drop our node (adjustEditPrefsLocked).
+  return { body: JSON.stringify({ ExitNodeID: node ? node.key : "", ExitNodeIDSet: true, ExitNodeIP: "", ExitNodeIPSet: true }) };
+}
+export function tsShows(op: string, value: unknown, s: TsSnap): boolean | { fail: WatchFail } {
+  if (op === "setConnected" ? s.phase === (value ? "on" : "off") : tsUses(s, value)) return true;
+  return s.phase === "login" || s.phase === "approval" ? { fail: "credentials" } : false;
 }
 
-const tsRules: WatchRules<TsSnap> = { parse: tsParse, plan: tsPlan, silenceMs: tsSilenceMs };
+const tsRules: WatchRules<TsSnap> = { parse: tsParse, plan: tsPlan, shows: tsShows, silenceMs: tsSilenceMs };
 export const tsInit: WatchState<TsSnap> = watchInit;
 export const tsStep = (s: WatchState<TsSnap>, e: WatchEvent): WatchDo<TsSnap> => watchStep(tsRules, s, e);
 /** curl's exit code, -1 if it didn't start or was killed. */
@@ -126,12 +146,13 @@ export type Tailscale = {
   live: boolean;
   phase: TsPhase | WatchDown | "unknown";
   tailnet: string;
+  auto: boolean;
   exit: string;
   nodes: readonly TsNode[];
   at: number;
   done: string;
 };
-/** `setExitNode`: a row's id, "" for none. */
+/** `setExitNode`: a row's id, "" for none, "auto" to leave it to tailscaled where it already is. */
 export type TailscaleOps = { setConnected: boolean; setExitNode: string };
 
 export function tsReadback(s: WatchState<TsSnap>): Tailscale {
@@ -140,6 +161,7 @@ export function tsReadback(s: WatchState<TsSnap>): Tailscale {
     live: s.live,
     phase: snap ? snap.phase : s.down === "" ? "unknown" : s.down,
     tailnet: snap ? snap.tailnet : "",
+    auto: snap !== null && snap.auto,
     exit: snap ? snap.exit : "",
     nodes: snap ? snap.nodes : [],
     at: s.at,
@@ -154,13 +176,14 @@ const tsWords: { readonly [K in Tailscale["phase"]]: string } = {
 const tsExit = (s: Tailscale): TsNode | undefined => s.nodes.find((n) => n.id === s.exit);
 function tsSummary(s: Tailscale): string {
   if (!s.live) return "…";
-  const via = s.phase === "on" ? tsExit(s) : undefined;
-  return via ? (via.online ? `via ${via.name}` : "Exit node offline") : tsWords[s.phase];
+  if (s.phase !== "on") return tsWords[s.phase];
+  const via = tsExit(s);
+  if (!via) return s.auto ? "No exit node yet" : tsWords.on;
+  return via.online ? `${s.auto ? "auto " : ""}via ${via.name}` : "Exit node offline";
 }
 const tsUsable = (s: Tailscale): boolean => s.phase === "on" || s.phase === "off" || s.phase === "connecting";
 
-const tsSettle = (s: Tailscale, id: string, is: boolean) =>
-  s.done !== id ? "pending" : is ? "applied" : s.live && (s.phase === "login" || s.phase === "approval") ? ({ failed: "credentials" } as const) : "pending";
+const tsSettle = (s: Tailscale, id: string, is: boolean) => (s.done === id && is ? "applied" : "pending");
 const tsSetConnected: Op<boolean, Tailscale> = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   // not live: the provider looks before it writes.
@@ -169,14 +192,15 @@ const tsSetConnected: Op<boolean, Tailscale> = {
   timeoutMs: 20000,
 };
 const tsSetExitNode: Op<string, Tailscale> = {
-  parse: (raw) => (typeof raw === "string" && /^(x[0-9a-z]{1,7})?$/.test(raw) ? raw : undefined),
+  parse: (raw) => (typeof raw === "string" && /^(auto|x[0-9a-z]{1,7})?$/.test(raw) ? raw : undefined),
   check(id, s) {
     if (s.live && s.phase !== "on") return "unavailable";
+    if (id === tsAuto) return s.live && !s.auto ? "stale" : undefined;
     const node = s.nodes.find((n) => n.id === id);
     if (id !== "" && !node) return "stale";
-    return s.live && node && !node.online && s.exit !== id ? "unavailable" : undefined;
+    return s.live && node && !node.online && !tsUses(s, id) ? "unavailable" : undefined;
   },
-  settle: (id, s, r) => tsSettle(s, r.id, s.exit === id),
+  settle: (id, s, r) => tsSettle(s, r.id, tsUsable(s) && tsUses(s, id)),
   timeoutMs: 10000,
 };
 
@@ -199,9 +223,11 @@ function tsSections(s: Tailscale): Section<TailscaleOps>[] {
     { title: "", rows: [{ key: "tailnet", kind: "status", label: "Tailnet", detail: s.tailnet || (off ? "Off" : "…") }] },
   ];
   if (s.phase === "on") {
-    const none: Row<TailscaleOps> = { key: "none", kind: "choice", label: "None", checked: s.exit === "", action: { op: "setExitNode", input: "" } };
-    out.push({ title: "Exit node", rows: [none].concat(s.nodes.map((n) => ({
-      key: n.id, kind: "choice" as const, label: n.name, detail: n.online ? "Online" : "Offline", checked: n.id === s.exit, action: { op: "setExitNode" as const, input: n.id },
+    const via = tsExit(s);
+    const first: Row<TailscaleOps>[] = [{ key: "none", kind: "choice", label: "None", checked: tsUses(s, ""), action: { op: "setExitNode", input: "" } }];
+    if (s.auto) first.unshift({ key: tsAuto, kind: "choice", label: "Automatic", detail: via ? via.name : "None found yet", checked: true, action: { op: "setExitNode", input: tsAuto } });
+    out.push({ title: "Exit node", rows: first.concat(s.nodes.map((n) => ({
+      key: n.id, kind: "choice" as const, label: n.name, detail: n.online ? "Online" : "Offline", checked: tsUses(s, n.id), action: { op: "setExitNode" as const, input: n.id },
     }))) });
   }
   return out;
@@ -220,7 +246,7 @@ export const tailscale = {
   // not live: true when it was read, which `checked` says.
   publish: (s: Tailscale) => ({
     live: s.live, checked: s.at > 0 ? new Date(s.at).toISOString() : null, phase: s.phase, connected: s.live && tsUsable(s) ? s.phase === "on" : null,
-    tailnet: s.tailnet, exitNode: s.exit, exitNodes: s.nodes.map((n) => ({ id: n.id, name: n.name, online: n.online })),
+    tailnet: s.tailnet, exitNodeAuto: s.auto, exitNode: s.exit, exitNodes: s.nodes.map((n) => ({ id: n.id, name: n.name, online: n.online })),
   }),
   face: (s: Tailscale): Face => ({ symbol: s.live && (s.phase === "off" || s.phase === "gone") ? "network.slash" : "network", summary: tsSummary(s) }),
   toggle: (s: Tailscale) => {
@@ -237,7 +263,8 @@ export const tailscale = {
     return undefined;
   },
   choices: (s: Tailscale) => (s.live && s.phase === "on"
-    ? [{ id: "", title: "none", current: s.exit === "" }].concat(s.nodes.map((n) => ({ id: n.id, title: n.online ? n.name : `${n.name} · offline`, current: n.id === s.exit })))
+    ? (s.auto ? [{ id: tsAuto, title: `automatic · ${tsExit(s)?.name ?? "none found yet"}`, current: true }] : [])
+      .concat([{ id: "", title: "none", current: tsUses(s, "") }], s.nodes.map((n) => ({ id: n.id, title: n.online ? n.name : `${n.name} · offline`, current: tsUses(s, n.id) })))
     : []),
   sections: tsSections,
   commands: [
