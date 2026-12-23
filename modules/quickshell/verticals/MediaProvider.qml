@@ -10,10 +10,16 @@
 //
 // a player that doesn't answer its first property read is never listed.
 //
+// `readback` is kept current only while a view holds it or a request waits,
+// at most once a frame. otherwise only the recency clock and the hand pick
+// follow the players, and whoever reads calls `refresh` first.
+//
 // provider contract (what Registry.qml uses; a stub implements the same):
 //   readback: media.ts MediaReadback
 //   dispatch(request, op, target)          target: { id, gen, playing?, … }, media.ts Sent
 //   settled(request)                       that request no longer waits
+//   hold(key, on)                          a view shows this
+//   refresh()                              bring `readback` up to date now
 //   failed(request, reason)                "disappeared"
 //
 // @prop registry - Registry.qml: other verticals' state and `invoke`
@@ -36,12 +42,12 @@ Scope {
 
     property var entries: []
     property var chosen: null // { gen, at }
-    property var waits: ({}) // request id → gen
+    property var waits: ({}) // request id → gen; replaced, never changed in place
     property int asked: 0 // gen of the last request's player
 
     // after anything that can end a hand pick: a player starts, stops or quits.
     function reviewChoice(): void {
-        if (chosen && !Logic.mediaKept(readback.players, chosen)) chosen = null
+        if (chosen && !Logic.mediaKept(read().players, chosen)) chosen = null
     }
 
     function freeSeat(): int {
@@ -81,9 +87,7 @@ Scope {
             readonly property Connections heard: Connections {
                 target: entry.modelData
                 function onPlaybackStateChanged() {
-                    // always written: `readback` may not have heard of the new state yet, and this updates it.
-                    entry.changed = provider.tick()
-                    if (entry.modelData.playbackState === MprisPlaybackState.Playing) entry.started = entry.changed
+                    if (entry.modelData.playbackState === MprisPlaybackState.Playing) entry.started = provider.tick()
                     provider.reviewChoice()
                 }
             }
@@ -111,7 +115,34 @@ Scope {
         }
     }
 
-    readonly property var readback: {
+    property var holds: ({})
+    readonly property bool live: Object.keys(holds).length > 0 || Object.keys(waits).length > 0
+    function hold(key: string, on: bool): void {
+        if (!!holds[key] === on) return
+        const next = Object.assign({}, holds)
+        if (on) next[key] = true
+        else delete next[key]
+        holds = next
+        // now, not next frame: the view opens on what is true.
+        if (on) refresh()
+    }
+
+    property var readback: ({ players: [], chosen: null, asked: 0 })
+    function refresh(): void {
+        const next = read()
+        if (JSON.stringify(next) !== JSON.stringify(readback)) readback = next
+    }
+
+    // waits on every player's properties, only while live.
+    readonly property var latest: live ? read() : null
+    onLatestChanged: if (latest) frame.start()
+    Timer {
+        id: frame
+        interval: 16
+        onTriggered: if (provider.live) provider.refresh()
+    }
+
+    function read(): var {
         const players = []
         for (const e of entries) {
             const p = e ? e.modelData : null
@@ -119,9 +150,10 @@ Scope {
             players.push({
                 gen: e.gen,
                 name: p.dbusName,
-                identity: p.identity,
-                title: p.trackTitle,
-                artist: p.trackArtist,
+                // cut here too: a change past the cut is none.
+                identity: Logic.mediaText(p.identity),
+                title: Logic.mediaText(p.trackTitle),
+                artist: Logic.mediaText(p.trackArtist),
                 status: p.playbackState === MprisPlaybackState.Playing ? "playing" : p.playbackState === MprisPlaybackState.Paused ? "paused" : "stopped",
                 canPlay: p.canPlay,
                 canPause: p.canPause,
@@ -141,8 +173,12 @@ Scope {
         const e = target ? entries.find(x => x.gen === target.gen) : undefined
         if (!e || !e.modelData) { failed(request, "disappeared"); return }
         asked = e.gen
-        if (op === "selectPlayer") { chosen = { gen: e.gen, at: tick() }; return }
-        waits[request] = e.gen
+        if (op === "selectPlayer") {
+            chosen = { gen: e.gen, at: tick() }
+            refresh()
+            return
+        }
+        waits = Object.assign({}, waits, { [request]: e.gen })
         const p = e.modelData
         if (op === "setPlaying") {
             if (target.playing) p.play()
@@ -158,6 +194,8 @@ Scope {
     function settled(request: string): void {
         const e = entries.find(x => x.gen === waits[request])
         if (e) e.skippedAt = -1
-        delete waits[request]
+        const next = Object.assign({}, waits)
+        delete next[request]
+        waits = next
     }
 }

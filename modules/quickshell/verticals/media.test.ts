@@ -99,7 +99,7 @@ test("recency: anything the card shows counts, an artist alone too; nothing else
   for (const over of [{ canPlay: false }, { restarts: 4 }, { title: "Song 1\n" }] as Partial<Raw>[]) assert.ok(!moved(over), JSON.stringify(over));
 });
 
-test("players of one name are told apart by title, then by number, in the card and the launcher", () => {
+test("players of one name are told apart by number, before the title, in the card and the launcher", () => {
   const names = (list: readonly Raw[]) => {
     const a = see(list);
     const card = detailOf(emptyBook, "media", a, null, "").sections[1]!.rows.map((r) => r.label);
@@ -108,11 +108,16 @@ test("players of one name are told apart by title, then by number, in the card a
     return card.map((t) => t!.replace(/\u200e/g, ""));
   };
   const fox = (gen: number, title: string) => player(gen, { identity: "Firefox", title });
-  assert.deepEqual(names([fox(1, "News"), fox(2, "Song"), player(3)]), ["Firefox · News", "Firefox · Song", "Player 3"]);
+  assert.deepEqual(names([fox(1, "News"), fox(2, "Song"), player(3)]), ["Firefox (1) · News", "Firefox (2) · Song", "Player 3"]);
   assert.deepEqual(names([fox(1, "News"), fox(2, "News"), fox(3, "")]), ["Firefox (1) · News", "Firefox (2) · News", "Firefox (3)"]);
   // the number is the player's own: another one quitting doesn't move it.
   assert.deepEqual(names([fox(2, ""), fox(3, "")]), ["Firefox (2)", "Firefox (3)"]);
   assert.deepEqual(names([fox(3, "")]), ["Firefox"]);
+  // a row shows the start only: that alone has to differ, long titles or long names.
+  const starts = (list: readonly Raw[]) => new Set(names(list).map((t) => t.slice(0, 26))).size;
+  const lecture = "Introduction to Distributed Systems, Autumn 2026, Lecture ";
+  assert.equal(starts([1, 2, 3].map((n) => fox(n, lecture + n))), 3);
+  assert.equal(starts([1, 2, 3].map((n) => player(n, { identity: "A Media Player With A Very Long Name " + (n % 2), title: lecture + n }))), 3);
 });
 
 test("a press goes to the player it was made for, whoever is shown by then", () => {
@@ -136,6 +141,53 @@ test("without a player the request takes the one shown, and keeps it", () => {
   assert.equal(phase(observeIn(r.book, "media", see([player(1), player(2, { status: "playing", started: 9 })])), "media-1"), "pending");
   const next = invokeJson(emptyBook, "media", "next", "", see([player(1)]), 0);
   assert.equal((next.dispatch!.target as { gen: number }).gen, 1);
+});
+
+test("in any order of events, the player shown is the one a press reaches", () => {
+  // mulberry32: the same orders every run.
+  const random = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let pressed = 0;
+  for (let seed = 1; seed <= 200; seed++) {
+    const next = random(seed);
+    const below = (n: number) => Math.floor(next() * n);
+    let clock = 0;
+    let list: Raw[] = [];
+    let chosen: MediaReadback["chosen"] = null;
+    for (let step = 0; step < 40; step++) {
+      const at = below(list.length);
+      const was = list[at];
+      const kind = below(6);
+      if (!was || (kind === 0 && list.length < 5)) list = [...list, player(++clock, { identity: "Firefox", title: "Same", changed: clock })];
+      else if (kind === 1) list = list.filter((p) => p !== was);
+      else if (kind === 2) chosen = { gen: was.gen, at: ++clock };
+      else {
+        const status = (["playing", "paused", "stopped"] as const)[below(3)]!;
+        const now = kind === 3 ? { title: `Song ${below(3)}` } : { status, started: status === "playing" && was.status !== "playing" ? ++clock : was.started };
+        list = list.map((p) => (p === was ? { ...p, ...now, changed: ++clock } : p));
+      }
+      chosen = mediaKept(list, chosen);
+      if (list.length === 0) continue;
+      const a = see(list, chosen);
+      const current = state(a).current;
+      const real = list.find((p) => p.gen === current.gen)!;
+      const why = `seed ${seed}, step ${step}`;
+      const tile = slotOf(emptyBook, "media", a)!;
+      assert.deepEqual([tile.title, tile.toggle!.on], [real.title, real.status === "playing"], why);
+      const rows = detailOf(emptyBook, "media", a, null, "").sections[1]!.rows;
+      assert.deepEqual(rows.flatMap((r, i) => (r.checked ? [list[i]!.gen] : [])), [real.gen], why);
+      for (const press of [...tile.actions.map((x) => x.action), { op: "setPlaying", input: real.status !== "playing" }, { op: "next", input: null }]) {
+        const r = invokeIn(emptyBook, "media", press.op, press.input, a, 0);
+        assert.equal((r.dispatch!.target as { gen: number }).gen, real.gen, why);
+        pressed++;
+      }
+    }
+  }
+  assert.ok(pressed > 10_000);
 });
 
 test("already so: applied without asking the player", () => {

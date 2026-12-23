@@ -71,6 +71,11 @@ const mediaBusPrefix = "org.mpris.MediaPlayer2.";
 /** playerctl's daemon repeats another player as one of its own. */
 const mediaProxy = mediaBusPrefix + "playerctld";
 const mediaTextMax = 200;
+/** what's left of a name several players share. */
+const mediaNameMax = 20;
+
+const mediaCut = (line: string, max: number): string =>
+  line.length > max ? line.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "") + "…" : line;
 
 /**
  * another app's text on one line, at most 200 characters, without the
@@ -85,7 +90,7 @@ export function mediaText(raw: unknown): string {
     .replace(/[\u202a-\u202e\u2066-\u2069]/g, "")
     .replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, " ")
     .trim();
-  return line.length > mediaTextMax ? line.slice(0, mediaTextMax - 1).replace(/[\ud800-\udbff]$/, "") + "…" : line;
+  return mediaCut(line, mediaTextMax);
 }
 
 const mediaPattern = handlePattern("p");
@@ -110,17 +115,17 @@ export function mediaKept(players: readonly MediaRaw[], chosen: Chosen): { gen: 
 }
 
 /**
- * the name to choose each player by: the app's; with the title when several
- * players share it; with the seat number when that doesn't settle it either.
+ * the name to choose each player by: the app's; when several share it, with
+ * the seat number and the title. rows cut long text at the end, so names count
+ * as shared by their start and are cut to it, which keeps the number in view.
  */
 function mediaChoices(list: readonly { label: string; title: string; seat: number }[]): string[] {
-  // the mark (LRM) keeps two right-to-left names from running into each other.
-  const titled = (name: string, title: string): string => (title ? `${name}\u200e · ${title}` : name);
+  const start = (label: string): string => mediaCut(label, mediaNameMax);
   return list.map((p) => {
-    const same = list.filter((x) => x.label === p.label);
-    if (same.length === 1) return p.label;
-    const clear = p.title !== "" && same.filter((x) => x.title === p.title).length === 1;
-    return titled(clear ? p.label : `${p.label} (${p.seat})`, p.title);
+    const name = start(p.label);
+    if (list.filter((x) => start(x.label) === name).length === 1) return p.label;
+    // the mark (LRM) keeps two right-to-left names from running into each other.
+    return `${name} (${p.seat})` + (p.title ? `\u200e · ${p.title}` : "");
   });
 }
 

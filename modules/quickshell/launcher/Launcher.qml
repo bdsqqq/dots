@@ -80,6 +80,17 @@ PanelWindow {
         }
         return out
     }
+    // the vertical whose choices this step lists, held (Registry.hold) while it does.
+    readonly property string choosing: isOpen ? Logic.providersFor(current.scope, Logic.commands).filter(name => name.indexOf("vertical:") === 0).join() : ""
+    property var held: null // { id, key }: the screen can be gone by the release
+    onChoosingChanged: holdChoices(choosing)
+    Component.onDestruction: holdChoices("")
+    function holdChoices(next) {
+        if (registry === null) return
+        if (held !== null) registry.hold(held.id, held.key, false)
+        held = next === "" ? null : { id: next.slice(9), key: "card:launcher-" + (screen ? screen.name : "") }
+        if (held !== null) registry.hold(held.id, held.key, true)
+    }
     readonly property var rows: Logic.results({
         query: query,
         scope: current.scope,
