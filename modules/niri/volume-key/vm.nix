@@ -41,6 +41,8 @@ pkgs.testers.runNixOSTest {
     };
     boot.kernelPackages = z2e.config.boot.kernelPackages;
     boot.kernelModules = [ "vkms" "uinput" ];
+    # qemu types on its virtio keyboard once a driver binds it, else on PS/2.
+    boot.blacklistedKernelModules = [ "virtio_input" ];
     hardware.graphics.enable = true;
 
     users.users.tester = {

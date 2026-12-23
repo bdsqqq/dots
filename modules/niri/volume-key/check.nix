@@ -9,7 +9,8 @@ lib.optionalAttrs (system == "x86_64-linux") {
     } ''
     # the config lgo-z2e gets.
     niri validate -c ${self.nixosConfigurations.lgo-z2e.config.home-manager.users.bdsqqq.xdg.configFile.niri-config.source}
-    node --experimental-strip-types --test ${./volume-key.test.ts} | tee $out
+    node --experimental-strip-types --test ${./volume-key.test.ts}
+    touch $out
   '';
   niri-volume-key-vm = import ./vm.nix { inherit pkgs lib self; };
 }
