@@ -58,6 +58,8 @@ def power() -> None:
 
 def fall_asleep() -> int:
     before = slept()
+    # a wake that never comes fails a scenario instead of hanging the run.
+    sh("rtcwake -m no -s 90")
     # as the launcher and the power key do: from inside the session.
     sh("as-user niri msg action spawn -- systemctl suspend")
     time.sleep(6)
@@ -109,8 +111,9 @@ def scenario(title: str):
             note, status = f"{type(e).__name__}: {e}", "FAIL"
         machine.log(f"=== {status} {title} {note}")
         results.append((status, title, str(note)))
-        # whatever state it was left in: up, and past niri's 3 s of ignoring the power key.
-        power()
+        # an awake niri would suspend on it.
+        if machine.execute("as-user qs ipc call wake read | grep -q '\"mode\":\"awake\"'")[0] != 0:
+            power()
         time.sleep(4)
         machine.execute("as-user niri msg action power-on-monitors")
         machine.execute(f"{USER} start quickshell.service")
