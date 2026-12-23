@@ -310,7 +310,8 @@ TestCase {
         const t = touchEvent(strip.contentItem)
         down(t, 0, 300)
         drag(t, 0, 300, -4, -340, 10)
-        drag(t, 0, 300, -340, -300, 4)
+        // longer than the 80ms its speed is measured over.
+        drag(t, 0, 300, -340, -300, 8)
         backdrop().landed = true
         t.move(0, strip.contentItem, 8 - 299, 300).commit()
         up(t, 0, -299, 300)

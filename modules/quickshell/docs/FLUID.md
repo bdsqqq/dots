@@ -104,7 +104,7 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 
 | surface | finger | travel | release | at the bounds |
 | --- | --- | --- | --- | --- |
-| notification center | right strip in; drag the column out ([existing handler](../NotificationCenter.qml:317)) | column width | `snapTarget`, closing past a third (`centerDismiss` in [center.ts](../primitives/center.ts)) | rubber-bands left of open |
+| notification center | right strip in; drag the column out ([SlideDrag](../primitives/SlideDrag.qml)) | column width | `snapTarget`, closing past a third (`centerDismiss` in [center.ts](../primitives/center.ts)) | rubber-bands left of open |
 | control center | top-right zone down; drag up on the panel | its own height, so its lower edge sits under the finger | `snapTarget`, opening from 160px out and closing from 160px back (`edgeOpenFrom`) | rubber-bands below open; tiles, glass and an open card ride whole, no fade, like the [center's](../NotificationCenter.qml) |
 | launcher | droplet, below; drag the field up to close | 96 to detach | detach test, below | field rubber-bands around rest |
 | bar | top-left zone down; drag up on the bar | 32 | `snapTarget` | none |
