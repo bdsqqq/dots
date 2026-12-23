@@ -390,6 +390,13 @@ in
         scale = 1.5;
         variable-refresh-rate = true;
       };
+      # the volume buttons turn with the screen (modules/niri/volume-key).
+      programs.niri.settings.binds =
+        let volumeKey = lib.getExe (pkgs.callPackage ../../modules/niri/volume-key/package.nix { });
+        in {
+          "XF86AudioRaiseVolume".action = lib.mkForce { spawn = [ volumeKey "up" ]; };
+          "XF86AudioLowerVolume".action = lib.mkForce { spawn = [ volumeKey "down" ]; };
+        };
 
       fonts.fontconfig = {
         enable = true;
