@@ -7,7 +7,8 @@
 // taken on its way in, the surface may be below closeFrom already: then only a
 // move toward the bezel from there closes it.
 //
-// @prop slide - the Slide
+// @prop slide - the Slide. a window with layers sets it as a finger lands, to the
+//   one that finger moves until it lifts (../ControlCenter.qml `grip`)
 // @prop upward - it leaves over the top edge; false: over the right one
 
 import QtQuick
@@ -32,6 +33,8 @@ DragHandler {
     // not once a close, or the strip, took it from the finger.
     readonly property bool dragging: slide.swipe.phase === "dragging" && slide.holder === "drag"
 
+    // where a loose one was as it was taken.
+    property real strayFrom: 0
     onCentroidChanged: if (active) follow()
     onActiveChanged: {
         if (active) {
@@ -39,6 +42,8 @@ DragHandler {
             slide.swipe = Logic.swipeDrag(slide.swipe, along(), slide.position, dragThreshold)
             if (slide.swipe.phase !== "dragging") return
             slide.grab("drag", slide.swipe.t)
+            strayFrom = slide.stray.position
+            if (slide.loose) slide.stray.grab("drag", slide.swipe.t)
             follow()
         } else {
             // a release reports its ungrab next, in this same event; what is
@@ -56,13 +61,19 @@ DragHandler {
     function follow(): void {
         if (!dragging) return
         const u = along()
-        const at = (du) => Logic.dragPosition(slide.swipe.from, du, slide.travel)
-        slide.drag("drag", at(Logic.swipeShown(slide.swipe, u)), at(u - slide.swipe.x))
+        const shown = Logic.swipeShown(slide.swipe, u), raw = u - slide.swipe.x
+        const at = (du) => Logic.dragPosition(slide.swipe.from, slide.loose ? Math.abs(du) : du, slide.travel)
+        slide.drag("drag", at(shown), at(raw))
+        if (slide.loose) slide.stray.drag("drag", strayFrom + shown / slide.travel, strayFrom + raw / slide.travel)
     }
     function commit(): void {
-        if (dragging && slide.release("drag", Design.Theme.t.fluidRelease, Math.min(slide.swipe.from, slide.closeFrom)) === 0) slide.closeRequested()
+        if (!dragging) return
+        // one caught on its way out goes on.
+        const to = slide.release("drag", slide.back, slide.isOpen ? Math.min(slide.swipe.from, slide.closeFrom) : Infinity)
+        if (slide.loose) slide.stray.drop("drag", 0, slide.back)
+        if (to === 0 && slide.isOpen) slide.closeRequested()
     }
     function abandon(): void {
-        if (!active) slide.drop("drag", 1, Design.Theme.t.fluidRelease)
+        if (!active) slide.letBack()
     }
 }

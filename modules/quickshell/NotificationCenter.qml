@@ -14,9 +14,11 @@
 //
 // the window covers the output (its coordinates are the capture's) and maps
 // only while open or animating: closed, nothing captures, paints or ticks.
-// the column slides on one Fluid, which a drag takes over and releases with
-// its velocity, and its cards ride it whole: a fade on top of the slide ran
-// out before the backdrop did and read as a flash. the backdrop is one
+// under a finger the column slides whole, 1:1. opened or closed by a tap it moves
+// the last bit only and clears up as it does, the backdrop with it, all on one
+// Fluid; by a key or IPC it is there, or gone, at once (primitives/Slide.qml
+// `near`, `keyed`). a group opens in the list, not over it, so a drag on one is
+// the column's. the backdrop is one
 // ShaderEffect over the live capture's mipmapped texture, only as wide as the
 // band.
 //
@@ -24,6 +26,7 @@
 // the refs) are out of scope for now.
 //
 // @prop isOpen - controlled by the shell
+// @prop keyed - a key or IPC asked for the last change of `isOpen`
 // @prop history - the shell's NotificationHistory
 // @prop holes - what others take on this output (primitives/Cover.qml)
 // @prop keyboardYield - the display revert prompt has the keyboard (../shell.qml)
@@ -50,6 +53,8 @@ PanelWindow {
 
     required screen
     property bool isOpen: false
+    property bool keyed: false
+    property bool escaping: false
     required property QtObject history
     property real topInset: 0
     property var holes: []
@@ -89,7 +94,7 @@ PanelWindow {
     readonly property alias position: motion.position
     readonly property alias mapped: motion.mapped
     readonly property alias usable: motion.usable
-    readonly property real progress: motion.progress
+    readonly property real progress: motion.progress * motion.there.progress
     readonly property alias following: watch.following
     function forceUnmap(): void { motion.forceUnmap() }
     Primitives.Slide {
@@ -98,6 +103,9 @@ PanelWindow {
         revealed: snapshot.revealed
         travel: center.columnWidth
         closeFrom: 1 - Logic.centerDismiss
+        near: Design.Theme.t.layerNear
+        keyed: center.keyed || center.escaping
+        back: Design.Theme.t.layerBack
         onOpening: {
             // each opening starts at the newest, like macOS.
             list.positionViewAtBeginning()
@@ -115,7 +123,7 @@ PanelWindow {
         // revealed without a capture, the first showing doesn't animate. only
         // here: a reopening mid-exit turns around, capture or not.
         function onRevealedChanged(): void {
-            if (center.isOpen && motion.pull === null && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
+            if (center.isOpen && motion.pull === null && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.arrive()
         }
     }
     // lisgd's edge is deeper than the strip: this watches the rest of it for
@@ -223,7 +231,11 @@ PanelWindow {
         anchors.fill: parent
         opacity: snapshot.revealed ? 1 : 0
         focus: true
-        Keys.onEscapePressed: center.closeRequested()
+        Keys.onEscapePressed: {
+            center.escaping = true
+            center.closeRequested()
+            center.escaping = false
+        }
 
         // a tap outside the cards closes: left of the column, or below its list.
         TapHandler {
@@ -332,12 +344,14 @@ PanelWindow {
         }
 
         // the column: title row, then the cards. slides from the bezel.
-        Item {
+        Primitives.Arriving {
             id: column
+            slide: motion
+            edge: Item.Right
             // a touch that is down stays with the window past the mask: closing,
             // a held button lets go.
             enabled: center.usable
-            x: center.width - center.columnWidth + Logic.slideOffset(motion.position, center.columnWidth)
+            x: center.width - center.columnWidth + motion.offset
             y: center.topInset
             width: center.columnWidth
             height: center.height - center.topInset

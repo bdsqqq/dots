@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { catcherTap, contentInteractive, gooInputSlack, gooField, gooFrame, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
+import { catcherTap, contentInteractive, gooInputSlack, gooField, gooFrame, gooLean, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
 import { springSettled, springStep } from "../primitives/knob.ts";
 import { renderLogic } from "./build.ts";
 import { rect } from "./grid.ts";
@@ -34,6 +34,27 @@ test("the spring is the reference's: period .46s, underdamped, settles in under 
   const xs = run(0, 1);
   assert.ok(Math.max(...xs) > 1.01, "overshoots");
   assert.ok(xs.length < 60, `settles in ${xs.length} frames`);
+});
+
+test("under a finger the card moves by it, the tile it came from doesn't", () => {
+  for (const dy of [-120, 80]) {
+    const f = gooFrame(source, target, 44, 32, 0.8);
+    const g = gooLean(f, dy);
+    assert.equal(g.card.y, f.card.y + dy);
+    assert.equal(g.card.height, f.card.height);
+    assert.deepEqual(g.source, f.source);
+    const reach = f.merge / 4;
+    assert.ok(g.bounds.y <= Math.min(g.card.y, source.y) - reach + 1e-9);
+    assert.ok(g.bounds.y + g.bounds.height >= Math.max(g.card.y + g.card.height, source.y + source.height) + reach - 1e-9);
+    // it lands in its slot whatever is left of the drag, without a step.
+    assert.deepEqual(gooLean(gooFrame(source, target, 44, 32, 0), dy).card, source);
+    let last = gooLean(gooFrame(source, target, 44, 32, 1), dy).card.y;
+    for (let m = 1; m >= 0; m -= 0.01) {
+      const y = gooLean(gooFrame(source, target, 44, 32, m), dy).card.y;
+      assert.ok(Math.abs(y - last) < 8, `at ${m}: ${last} to ${y}`);
+      last = y;
+    }
+  }
 });
 
 test("endpoints: the card is the source at 0 and the target at 1, no merge at either", () => {

@@ -17,20 +17,22 @@
 // opens one expansion above the grid (controlcenter/ExpansionLayer.qml,
 // docs/CONTROLS.md "place it"); the slot stays put and nothing reflows.
 //
-// slides down from the top bezel, or from under the bar, on one spring
-// (primitives/Slide.qml) however it opens and closes: a pull from the edge's
-// right quarter (EdgeStrips.qml, Bar.qml), a tap, a key, `qs ipc call
-// control-center`. tiles, their glass and an open card are one object: they
-// move whole, 1:1 under a finger, and nothing fades. closes on a drag up, a
-// tap outside the tiles, Escape or the toggle.
+// a pull from the edge's right quarter (EdgeStrips.qml, Bar.qml) brings it down
+// from the top bezel, or from under the bar, whole and 1:1; a drag up takes it
+// back. opened or closed by a tap it moves the last bit only and clears up as it
+// does; by a key or `qs ipc call control-center` it is there, or gone, at once
+// (primitives/Slide.qml `near`, `keyed`).
 //
-// the drag up wins over a press on whatever is under it, but not over a
-// slider being set, a hold that opened a card, or a list that scrolls: with a
-// grid or card taller than the window, that scrolls and no drag closes. an open
-// card rides along, and is still open if the panel comes back; its state goes
-// once the panel has left. a tap outside or Escape closes the card first.
+// a drag moves the top layer under the finger, never one below it: with a card
+// open that is the card, from anywhere on this window, and the panel holds
+// still. dragged off, the card goes back into its tile; `grip` is settled as the
+// finger lands. it wins over a press on whatever is under it, but not over a
+// slider being set, a hold that opened a card, or a list that scrolls: on a card
+// or a grid taller than the window, that scrolls. a tap outside or Escape closes
+// the card first.
 //
 // @prop isOpen - controlled by the shell
+// @prop keyed - a key or IPC asked for the last change of `isOpen`
 // @prop slide - read-only: its primitives/Slide.qml, for the edge to pull
 // @prop mapped - read-only: open, or playing its exit
 // @prop following, ended() - a downward swipe from the edge lisgd watches, on the
@@ -60,6 +62,7 @@ PanelWindow {
     // window's own, so the snapshot could sample another output.
     required screen
     property bool isOpen: false
+    property bool keyed: false
     // px to keep clear at the top: the bar's height while it shows, else 0.
     property real topInset: 0
     property var holes: []
@@ -138,6 +141,9 @@ PanelWindow {
         travel: Math.max(controlCenter.restBottom, expansion.cardRect ? expansion.cardRect.y + expansion.cardRect.height : 0) + lead
         openFrom: Logic.edgeOpenFrom(travel)
         closeFrom: 1 - Logic.edgeOpenFrom(travel)
+        near: Design.Theme.t.layerNear
+        keyed: controlCenter.keyed || controlCenter.escaping
+        back: Design.Theme.t.layerBack
         onUnmapped: {
             controlCenter.forget()
             controlCenter.unmapped()
@@ -150,6 +156,7 @@ PanelWindow {
     // the value that stands. what a finger let go of before this was set then,
     // also a volume still waiting for the last one's answer (volumeQueued).
     function letGo() {
+        expansion.sheet.yieldSwipe()
         for (const item of [stack, expansion]) {
             // disabled, qt takes its grabs; at once enabled again, or its
             // buttons would leave dimmed.
@@ -302,10 +309,14 @@ PanelWindow {
         navigate(slot || slotFor(id) || Grid.unplacedKey, [id])
     }
     function openGroup() { navigate("connectivity", ["group"]) }
+    // a hold that opened a card or a page still has its finger down: that one
+    // drags nothing too.
+    function settle() {
+        motion.yieldSwipe()
+        expansion.sheet.yieldSwipe()
+    }
     function navigate(key, next) {
-        // a hold that opened it still has its finger down: that one doesn't
-        // drag the panel too.
-        motion.swipe = Logic.swipeCancel(motion.swipe)
+        settle()
         wantedRoute = next
         if (expanded === key) syncRoute()
         else expanded = key
@@ -330,8 +341,7 @@ PanelWindow {
     }
     function push(view) {
         if (expanded === "") return
-        // held open, as in `navigate`.
-        motion.swipe = Logic.swipeCancel(motion.swipe)
+        settle()
         wantedRoute = route.concat([view])
         syncRoute()
     }
@@ -490,7 +500,13 @@ PanelWindow {
     Shortcut {
         sequences: ["Escape", "Back"]
         enabled: motion.usable
-        onActivated: if (expansion.shown) controlCenter.goBack(); else controlCenter.closeRequested()
+        onActivated: if (expansion.shown) controlCenter.goBack(); else controlCenter.escaped()
+    }
+    property bool escaping: false
+    function escaped() {
+        escaping = true
+        closeRequested()
+        escaping = false
     }
 
     // anchored right, below the bar (topInset) and any reserved strip: its
@@ -556,13 +572,13 @@ PanelWindow {
         id: stage
         anchors.fill: parent
         Primitives.SlideDrag {
-            slide: motion
+            slide: controlCenter.grip
             upward: true
-            enabled: motion.usable && !flickable.interactive && !expansion.scrolls
+            enabled: motion.usable && !controlCenter.lent && (slide === motion || expansion.active)
         }
         // below the grid as it is drawn now, moving or not; beside it is
-        // `outside`'s. an open card's own catcher rides with it, and leaves this
-        // what it uncovers.
+        // `outside`'s. an open card's own catcher moves with the panel, and
+        // leaves this what it uncovers.
         TapHandler {
             onTapped: (point) => {
                 if (motion.swipe.phase === "cancelled") return
@@ -570,12 +586,30 @@ PanelWindow {
             }
         }
     }
-    // tiles and card move as one.
-    readonly property real slideY: -Logic.slideOffset(motion.position, motion.travel)
+    // the layer the finger that is down moves, card or panel, until it lifts;
+    // `lent`: it is on something that scrolls, and moves neither.
+    property var grip: motion
+    property bool lent: false
+    function gripAt(x, y) {
+        const on = expansion.covers(x, y - whole.y)
+        const card = expansion.active && (expansion.shown || on)
+        lent = card ? on && expansion.scrolls : flickable.interactive
+        grip = card ? expansion.sheet : motion
+    }
+    // the panel, its tiles and card in one.
+    readonly property real slideY: -motion.offset
+    Primitives.Arriving {
+        id: whole
+        slide: motion
+        y: controlCenter.slideY
+        width: controlCenter.width
+        height: controlCenter.height
+        edge: Item.Top
+    }
 
     Item {
         id: stack
-        y: controlCenter.slideY
+        parent: whole
         width: controlCenter.width
         height: controlCenter.height
         // hidden, not invisible, while the snapshot is taken.
@@ -936,7 +970,9 @@ PanelWindow {
     // ── the one expansion: lifts out of its slot, over the grid.
     Controlcenter.ExpansionLayer {
         id: expansion
-        y: controlCenter.slideY
+        parent: whole
+        // said, as items given a parent this way come in any order.
+        z: 1
         width: controlCenter.width
         height: controlCenter.height
         opacity: stack.opacity
@@ -967,6 +1003,7 @@ PanelWindow {
         content: expansionContent
         // Esc/back pop one level (the Shortcut above usually wins).
         onDismissed: controlCenter.goBack()
+        onThrown: controlCenter.closeExpansion()
         // a tap outside the card: on another exposed disclosure it queues
         // that one, on the source's own it toggles (collapsing: reverses);
         // anywhere else it closes (goo.ts catcherTap).
@@ -980,7 +1017,8 @@ PanelWindow {
             { key: "sound", item: soundDisclosure },
             { key: "sound", item: soundChevron }
         ].concat(controlCenter.slotDisclosures(slotTiles.count))
-        onRequested: function(key) { controlCenter.request(key) }
+        // of two fingers the second still clicks: neither is a tap.
+        onRequested: function(key) { if (motion.swipe.phase !== "cancelled") controlCenter.request(key) }
         onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
     }
 
@@ -989,15 +1027,19 @@ PanelWindow {
         showing: motion.mapped
         onReset: {
             motion.cleared()
+            expansion.sheet.cleared()
             watch.reset()
         }
         onLanded: (x, y) => {
+            if (motion.swipe.fingers === 0) controlCenter.gripAt(x, y)
             watch.landed(x, y)
             motion.landed(-y)
+            expansion.sheet.landed(-y)
         }
         onMoved: (x, y) => watch.moved(x, y)
         onLifted: (released) => {
             motion.lifted()
+            expansion.sheet.lifted()
             watch.lifted(released)
         }
     }

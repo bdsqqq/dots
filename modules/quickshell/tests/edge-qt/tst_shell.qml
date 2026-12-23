@@ -328,6 +328,67 @@ TestCase {
         open("controls")
         compare(at(640, 60), "overlay-host", "the prompt")
     }
+    // ── a drag moves the layer it lands on, whatever is under it.
+    function test_a_drag_on_a_notice_or_the_prompt_leaves_the_panel() {
+        send()
+        wait(400)
+        open("controls")
+        const still = (what) => {
+            compare(panel().slideY + 0, 0, what)
+            compare(panel().slide.holder, null, what)
+            verify(shell.controlCenterOpen, what)
+        }
+        const n = host("notifications"), o = place(n), r = n.hitRects[0]
+        const x = o.x + r.x + r.width / 2, y = o.y + r.y + r.height / 2
+        const f = finger(0, x, y).to(x, y - 60).to(x + 200, y - 60)
+        compare(f.on, "notifications")
+        still("a notice")
+        f.up()
+        still("a notice, let go")
+        const p = prompt()
+        const g = finger(1, p.x + 20, p.y + p.height / 2).to(1000, 300).to(1000, 20)
+        compare(g.on, "overlay-host")
+        still("the prompt")
+        g.up()
+        still("the prompt, let go")
+    }
+    // a group opens in its list, not over it: a drag on its cards is the column's.
+    function test_a_drag_on_an_expanded_group_is_the_centers() {
+        send(); send(); send()
+        wait(400)
+        open("center")
+        const c = host("notification-center")
+        c.setExpanded(c.slots[0].key, true)
+        wait(300)
+        verify(c.slots[0].header)
+        const f = finger(0, 1100, 200).to(1160, 200)
+        compare(f.on, "notification-center")
+        verify(c.slide.offset > 30, "the column: " + c.slide.offset)
+        wait(100)
+        f.up()
+        rest()
+        verify(shell.centerOpen)
+        verify(c.slots[0].header, "still open")
+    }
+    // a key doesn't animate, a tap does; the shell says which it was.
+    function test_who_asked() {
+        for (const [target, name] of [["control-center", "control-center"], ["notifications", "notification-center"]]) {
+            const owner = target === "notifications" ? "center" : "controls"
+            ipc(target, "open")
+            tryVerify(() => host(name).visible, 1000)
+            verify(host(name).slide.still && host(name).slide.position === 1, name)
+            ipc(target, "close")
+            verify(!host(name).visible, name)
+            rest()
+            shell.request(owner, true)
+            tryVerify(() => host(name).visible, 1000)
+            verify(!host(name).slide.still, name)
+            rest()
+            shell.request(owner, false)
+            verify(host(name).visible, name)
+            rest()
+        }
+    }
     // ── S6
     function test_a_tap_below_the_moving_panel() {
         open("controls")
@@ -339,10 +400,10 @@ TestCase {
         open("controls")
         tap(1000, bottom - 6)
         verify(shell.controlCenterOpen)
-        ipc("control-center", "close")
-        wait(60)
-        ipc("control-center", "open")
-        verify(panel().slideY < -20 && panel().slide.usable, "on its way: " + panel().slideY)
+        shell.request("controls", false)
+        wait(30)
+        shell.request("controls", true)
+        verify(panel().slideY < -4 && panel().slide.usable, "on its way: " + panel().slideY)
         tap(1000, bottom + panel().slideY + 8)
         verify(!shell.controlCenterOpen, "below them as they are now")
         rest()
@@ -350,10 +411,10 @@ TestCase {
         open("controls")
         panel().openDetail("wifi")
         rest()
-        ipc("control-center", "close")
-        wait(60)
-        ipc("control-center", "open")
-        verify(panel().slideY < -20 && panel().slide.usable, "on its way: " + panel().slideY)
+        shell.request("controls", false)
+        wait(30)
+        shell.request("controls", true)
+        verify(panel().slideY < -4 && panel().slide.usable, "on its way: " + panel().slideY)
         compare(panel().expanded, "connectivity")
         tap(1000, 797)
         compare(panel().expanded, "", "the card first")
@@ -379,8 +440,8 @@ TestCase {
         ipc("controls", "detail", "displays")
         rest()
         compare(panel().shownView, "displays")
-        ipc("control-center", "close")
-        wait(90)
+        shell.request("controls", false)
+        wait(60)
         ipc("control-center", "open")
         rest()
         compare(panel().shownView, "displays")
@@ -509,7 +570,7 @@ TestCase {
         for (const n of ["bar", "control-center"]) verify(host(n).visible && !above(n), n)
         verify(!host("notifications").visible, "the notices step aside")
         // on its way out it turns around, under it still.
-        ipc("control-center", "close")
+        shell.request("controls", false)
         wait(60)
         ipc("control-center", "open")
         rest()
@@ -813,13 +874,13 @@ TestCase {
         rest()
         if (owned !== "controls") return
         // the panel turning around: its window takes the same all along.
-        ipc("control-center", "close")
+        shell.request("controls", false)
         d.owner = "none"
         wait(40)
         sweep(now(), "the panel leaving", true)
         ipc("control-center", "open")
         d.owner = "controls"
-        for (let i = 0; i < 40 && panel().slide.active; i++) { sweep(now(), "the panel at " + panel().slideY, true); wait(8) }
+        for (let i = 0; i < 40 && !panel().slide.still; i++) { sweep(now(), "the panel at " + panel().slideY, true); wait(8) }
     }
     function test_nothing_undrawn_takes_a_point() {
         Quickshell.captures = false

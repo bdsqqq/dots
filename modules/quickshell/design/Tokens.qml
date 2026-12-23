@@ -243,6 +243,19 @@ Item {
     property var fluidRelease: Logic.spring(0.40, 0.15)
     property var fluidPress: Logic.spring(0.25, 0.30)
     property var fluidTrack: Logic.spring(0.10, 0)
+    // layers: the panels over the desktop (primitives/Slide.qml `near`).
+    // opened by a tap one starts layerNear px short of home, at layerScale about
+    // the edge it belongs to, transparent and blurred by layerBlur px, and all of
+    // it resolves on one spring: 95% in 125 ms, 85 ms to leave. layerBack: the
+    // rest of the way home from a finger. layerThrow: the most px one thrown out
+    // still moves as it goes.
+    property real layerNear: 24
+    property real layerScale: 0.95
+    property int layerBlur: 16
+    property var layerEnter: Logic.spring(0.26, 0)
+    property var layerExit: Logic.spring(0.18, 0)
+    property var layerBack: Logic.spring(0.28, 0.10)
+    property real layerThrow: 96
     // px a pressed control grows on its short side: it swells under the
     // finger. negative (-4) shrinks it instead; this is the only switch.
     property real pressSwell: 4

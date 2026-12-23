@@ -31,6 +31,8 @@ ShellRoot {
     // a volume change while surfaces settle back to none; shown after, never
     // once an owner is requested again.
     property bool osdPending: false
+    // a key or IPC made the last request: its surface doesn't animate.
+    property bool keyed: false
     property string launcherQuery: ""
     // the latest `controls detail <id>` request; a navigation, not a write.
     // ControlCenter shows it; superseded by the next request.
@@ -45,7 +47,8 @@ ShellRoot {
             sliding: anyVisible(centerHosts.instances) ? "center" : anyVisible(controlCenters.instances) ? "controls" : "none" }
     }
 
-    function request(which: string, open: bool): void {
+    function request(which: string, open: bool, byKey: var): void {
+        keyed = byKey === true
         const was = surfaces.wanted
         const next = Logic.requestOwner(surfaces, which, open, occupancy())
         if (next.wanted !== "none") {
@@ -72,8 +75,8 @@ ShellRoot {
             controlsDetail = { id: "", output: "", seq: controlsDetail.seq + 1 }
     }
 
-    function toggle(which: string): void {
-        request(which, surfaces.wanted !== which)
+    function toggle(which: string, byKey: var): void {
+        request(which, surfaces.wanted !== which, byKey)
     }
 
     // the surfaces that play an exit: the notification and the control center.
@@ -309,15 +312,15 @@ ShellRoot {
         target: "notifications"
 
         function toggleCenter(): void {
-            root.toggle("center")
+            root.toggle("center", true)
         }
 
         function open(): void {
-            root.request("center", true)
+            root.request("center", true, true)
         }
 
         function close(): void {
-            root.request("center", false)
+            root.request("center", false, true)
         }
     }
 
@@ -328,6 +331,7 @@ ShellRoot {
         NotificationCenter {
             required property var modelData
             screen: modelData
+            keyed: root.keyed
             isOpen: root.centerOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             keyboardYield: root.displaysPromptOwner !== ""
             history: notificationHistory
@@ -468,15 +472,15 @@ ShellRoot {
         target: "control-center"
 
         function toggleControlCenter(): void {
-            root.toggle("controls")
+            root.toggle("controls", true)
         }
 
         function open(): void {
-            root.request("controls", true)
+            root.request("controls", true, true)
         }
 
         function close(): void {
-            root.request("controls", false)
+            root.request("controls", false, true)
         }
     }
 
@@ -530,7 +534,7 @@ ShellRoot {
         // navigation only: opens the control center at that vertical.
         function detail(id: string): string {
             if (!verticals.has(id)) return JSON.stringify({ error: "unknown" })
-            root.request("controls", true)
+            root.request("controls", true, true)
             // one output answers: the popup screen (the primary display). the
             // others never take keyboard focus.
             const output = root.popupScreen
@@ -629,6 +633,7 @@ ShellRoot {
         ControlCenter {
             required property var modelData
             screen: modelData
+            keyed: root.keyed
             isOpen: root.controlCenterOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             registry: verticals
             detailRequest: root.controlsDetail
