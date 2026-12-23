@@ -77,7 +77,7 @@ export type Confirm = { title: string; detail: string; action: string };
 export type Section<A> = { title: string; rows: readonly Row<A>[]; fold?: boolean };
 /** `title` replaces the vertical's own where a tile has room for one (a track). */
 export type Face = { symbol: SymbolName | { mark: string }; value?: number; summary: string; title?: string };
-/** a glyph button a card draws trailing: media's transport. */
+/** a glyph button a tile or a detail card's header draws trailing: media's transport. */
 export type GlyphAction<A> = { key: string; label: string; symbol: SymbolName; disabled?: boolean; action: Call<A> };
 
 export type Vertical<S, A> = {
@@ -99,7 +99,7 @@ export type Vertical<S, A> = {
    */
   toggle?: (s: S) => { on: boolean; pending?: boolean; change(next: boolean): Call<A>; confirm?: Confirm };
   range?: (s: S) => RangeControl<A>;
-  /** up to three, in drawing order; a card draws them instead of its switch, a pill only the first. */
+  /** up to three, in drawing order; a card and the detail card's header draw them instead of the switch, a pill only the first. */
   actions?: (s: S) => readonly GlyphAction<A>[];
   /** the glyph while there's no state to draw a face from (loading, unavailable). */
   symbol?: SymbolName;

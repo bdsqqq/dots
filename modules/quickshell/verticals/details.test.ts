@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { adoptIn, detailOf, faceOf, invokeIn, invokeJson, observeIn, rangeCall, readOut, statusIn } from "./registry.ts";
+import { adoptIn, allVerticals, detailOf, faceOf, invokeIn, invokeJson, observeIn, rangeCall, readOut, statusIn } from "./registry.ts";
 import { emptyBook, expire, type Availability } from "./vertical.ts";
 import { deviceId } from "./bluetooth.ts";
 import { sinkId, wpctlVolume } from "./sound.ts";
@@ -134,6 +134,22 @@ test("detailOf: header toggle replaces the power section; pending, failure and r
   assert.deepEqual([detailOf(emptyBook, "sound", at("sound", { backend: false }), null, "").status, detailOf(emptyBook, "sound", at("sound", { backend: false }), null, "").reason], ["unavailable", "no pipewire"]);
   assert.equal(detailOf(emptyBook, "bluetooth", at("bluetooth", bt({ devices: [] })), null, "").empty, "", "the scan row still lists");
   assert.equal(detailOf(emptyBook, "sound", at("sound", snd({ sinks: [], current: -1 })), null, "").empty, "empty");
+});
+
+test("detailOf: glyph buttons are media's alone; every other header keeps its own switch", () => {
+  assert.deepEqual(allVerticals.filter((v) => v.actions).map((v) => v.id), ["media"]);
+  const cases: [string, unknown, unknown][] = [
+    ["bluetooth", bt(), { op: "setEnabled", input: false }],
+    ["wifi", { backend: true, device: true, enabled: true, hardware: true, scanning: false, networks: [] }, { op: "setEnabled", input: false }],
+    ["sound", snd(), { op: "setMuted", input: true }],
+    ["dnd", { on: false }, { op: "setEnabled", input: true }],
+    ["display", { backend: true, percent: 60 }, null],
+  ];
+  for (const [id, raw, action] of cases) {
+    const d = detailOf(emptyBook, id, at(id, raw), null, "");
+    assert.equal(d.status, "ready", id);
+    assert.deepEqual([d.toggle ? d.toggle.action : null, d.actions], [action, []], id);
+  }
 });
 
 test("detailOf: wifi — current first, lock text, toggle note, password refusal", () => {

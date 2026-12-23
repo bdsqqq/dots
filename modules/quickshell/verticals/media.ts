@@ -14,7 +14,7 @@
  * to one short line, once, here; T.qml never reads them as markup. album art isn't drawn, and `trackArtUrl` is never read.
  */
 import { handlePattern, isRecord, opaqueId } from "./ids.ts";
-import type { Call, Face, GlyphAction, Op, Row, Section, Settle, StartError, Vertical } from "./vertical.ts";
+import type { Call, Face, GlyphAction, Op, Section, Settle, StartError, Vertical } from "./vertical.ts";
 
 export type MediaStatus = "playing" | "paused" | "stopped";
 export type MediaReadback = {
@@ -306,11 +306,8 @@ export const media = {
   ],
   sections(s: Media, _view: "detail" | "settings"): readonly Section<MediaOps>[] {
     const p = s.current;
-    const track: Row<MediaOps>[] = [{ key: "track", kind: "status", label: p.title || mediaWord(p), detail: p.artist }];
-    if (p.canGoPrevious) track.push({ key: "previous", kind: "button", label: "Previous track", action: mediaCall("previous", { player: p.id }) });
-    if (p.canGoNext) track.push({ key: "next", kind: "button", label: "Next track", action: mediaCall("next", { player: p.id }) });
     return [
-      { title: p.label, rows: track },
+      { title: p.label, rows: [{ key: "track", kind: "status", label: p.title || mediaWord(p), detail: p.artist }] },
       { title: "Players", rows: s.players.map((x) => ({ key: x.id, kind: "choice", label: x.choice, detail: mediaWord(x), checked: x.id === p.id, action: mediaCall("selectPlayer", x.id) })) },
     ];
   },
