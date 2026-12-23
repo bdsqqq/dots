@@ -1,7 +1,7 @@
 /**
  * runs tst_*.qml against the real EdgeStrips.qml, NotificationCenter.qml,
- * ControlCenter.qml, Bar.qml and NiriState.qml offscreen, tst_shell.qml against
- * the real shell.qml, with stubs for Quickshell's types (stubs/), the capture,
+ * ControlCenter.qml, Bar.qml and NiriState.qml offscreen, tst_shell.qml and
+ * tst_droplet.qml against the real shell.qml (ShellCase.qml), with stubs for Quickshell's types (stubs/), the capture,
  * what reads the machine and the parts no touch reaches (shell/).
  *
  *   QMLTESTRUNNER=<qtdeclarative>/bin/qmltestrunner node --experimental-strip-types run.ts [shell dir] [tst_….qml]
@@ -36,8 +36,8 @@ try {
   copyFileSync(join(here, "shell/LayoutFile.qml"), join(dir, "controlcenter/LayoutFile.qml"));
   for (const file of ["NotificationItem.qml", "BatteryModule.qml", "BrightnessModule.qml", "BluetoothModule.qml", "NiriWorkspacesLoader.qml", "Registry.qml"]) copyFileSync(join(here, "shell", file), join(dir, file));
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
-  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml"];
-  for (const file of tests) copyFileSync(join(here, file), join(dir, file));
+  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml", "tst_droplet.qml"];
+  for (const file of ["ShellCase.qml", ...tests]) copyFileSync(join(here, file), join(dir, file));
   // all at once: they mostly wait for springs.
   const runs = tests.map((file) => {
     const child = spawn(runner, ["-input", join(dir, file), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {

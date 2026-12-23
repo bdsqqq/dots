@@ -595,7 +595,7 @@ function noticeSlotFor(owner) {
  */
 function requestOwner(s, which, open, occ) {
   const wanted = open ? which : s.wanted === which ? "none" : s.wanted;
-  if (wanted === which && wanted !== "launcher" && s.granted === "none" && s.slot === noticeSlotFor(wanted) && occ.sliding === wanted && !occ.noticesMapped && !occ.osdMapped) {
+  if (wanted === which && s.granted === "none" && s.slot === noticeSlotFor(wanted) && occ.sliding === wanted && !occ.noticesMapped && !occ.osdMapped) {
     return { wanted, granted: wanted, slot: s.slot, moving: false, settling: false };
   }
   return plan(s, wanted, occ);

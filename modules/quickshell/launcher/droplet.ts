@@ -1,0 +1,126 @@
+/**
+ * the droplet that opens the launcher: a black bead pulled out of the top
+ * bezel under the finger, which tears off and becomes the panel. Launcher.qml
+ * calls these through LauncherLogic.js (build.ts); droplet.test.ts pins them;
+ * ../primitives/shaders/droplet.frag mirrors `dropField`. see ../docs/FLUID.md
+ * "the droplet".
+ *
+ * two springs drive it: `position`, the finger's depth over `dropTravel`
+ * (primitives/Slide.qml), and `m`, 0 a drop, 1 the panel (controlcenter/goo.ts
+ * gooFrame between their rects). all lengths are logical px on the output.
+ */
+
+/** the finger's depth at which the drop tears off. */
+export const dropTravel = 96;
+/** torn off, it is taken back above this position: under 1, so it can't flicker at the threshold. */
+export const dropBack = 0.75;
+/** the panel's travel per position past 1: about 1:1 with the finger right after the tear (center.ts dragPosition slows it by .55). */
+const floatRate = 170;
+/** and the furthest it goes. */
+const floatMax = 72;
+
+function dropSmooth(t: number): number {
+  const u = Math.min(Math.max(t, 0), 1);
+  return u * u * (3 - 2 * u);
+}
+
+/** whether the drop is off the bezel. `held`: a finger has it; let go, it goes where the shell wants it. */
+export function dropTorn(torn: boolean, open: boolean, held: boolean, position: number): boolean {
+  if (!open || !held) return open;
+  return position >= (torn ? dropBack : 1);
+}
+
+/** the position a release must reach, projected, to open. */
+export function dropOpenFrom(torn: boolean): number {
+  return torn ? dropBack : 1;
+}
+
+/** how far the panel hangs from its place, px: it follows the finger, ever more slowly. 0 at position 1. */
+export function dropFloat(position: number): number {
+  const x = (position - 1) * floatRate;
+  const over = Math.abs(x);
+  return Math.sign(x) * (1 - 1 / (over / floatMax + 1)) * floatMax;
+}
+
+/** the drop with the finger `d` px deep: centre y and radius. at 0 it is wholly behind the bezel, from 48 on under the finger. */
+export function dropBlob(d: number): { readonly y: number; readonly r: number } {
+  const r = 10 + 12 * dropSmooth(d / dropTravel);
+  return { y: d - (r + 2) * (1 - dropSmooth(d / 48)), r };
+}
+
+/** what droplet.frag draws. */
+export type Drop = {
+  /** where the neck meets the bezel. */
+  readonly root: number;
+  /** the drop, or the top of the panel it is turning into. */
+  readonly x: number;
+  readonly y: number;
+  readonly r: number;
+  /** the neck's half width; -1, it is gone: a line of none would still draw a hair. */
+  readonly neck: number;
+  /** how far the neck has gone back to both ends, 0..1. */
+  readonly tear: number;
+  /** smooth-min k where the neck meets the bezel, and the drop. */
+  readonly foot: number;
+  readonly shoulder: number;
+};
+
+/** the drawing for a finger `d` px deep, with the morph at `m` and the panel's top cap at (x, y, r). */
+export function dropShape(d: number, m: number, root: number, x: number, y: number, r: number): Drop {
+  const swell = dropSmooth(d / 24);
+  const tear = dropSmooth(m / 0.45);
+  const has = swell * (1 - tear);
+  return {
+    root, x, y, r, tear,
+    neck: (14 * (1 - dropSmooth(d / dropTravel)) + 2.5) * has - 1,
+    foot: 28 * has,
+    shoulder: 16 * has,
+  };
+}
+
+function dropMin(a: number, b: number, k: number): number {
+  if (!(k > 0)) return Math.min(a, b);
+  const h = Math.max(k - Math.abs(a - b), 0);
+  return Math.min(a, b) - (h * h) / (4 * k);
+}
+
+function dropSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 > 1e-6 ? Math.min(Math.max(((px - ax) * dx + (py - ay) * dy) / len2, 0), 1) : 0;
+  return Math.hypot(px - ax - dx * t, py - ay - dy * t);
+}
+
+/** signed distance to the black, negative inside: the bezel (from 1px off screen, so its edge isn't drawn), the neck, the drop. */
+export function dropField(px: number, py: number, s: Drop): number {
+  const half = (1 - s.tear) / 2;
+  const mx = (s.x - s.root) * half;
+  const my = s.y * half;
+  const neck = Math.min(dropSegment(px, py, s.root, 0, s.root + mx, my), dropSegment(px, py, s.x, s.y, s.x - mx, s.y - my)) - s.neck;
+  return dropMin(dropMin(py + 1, neck, s.foot), Math.hypot(px - s.x, py - s.y) - s.r, s.shoulder);
+}
+
+/** black while it hangs from the bezel, the launcher's own clear glass once it is the panel. */
+export function dropVeil(m: number, clear: number): number {
+  return 1 + (clear - 1) * dropSmooth(m);
+}
+
+/** the panel's ink: none before the outline has room for it. it follows the morph, so it never runs ahead of it. */
+export function dropInk(m: number): number {
+  return dropSmooth((m - 0.4) / 0.5);
+}
+
+export type DropLobe = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+
+/**
+ * the panel's outline at any size: the header down to `seam`, then the results
+ * below it. `merge` grows with the second one, so that one starts from nothing
+ * instead of bulging in.
+ */
+export function dropLobes(width: number, height: number, seam: number, merge: number): { readonly lobes: readonly DropLobe[]; readonly merge: number } {
+  const rest = height - seam;
+  const lobes: DropLobe[] = [{ x: 0, y: 0, width, height: Math.min(seam, height) }];
+  if (rest > 0) lobes.push({ x: 0, y: seam, width, height: rest });
+  return { lobes, merge: Math.max(0, Math.min(merge, rest * 2)) };
+}

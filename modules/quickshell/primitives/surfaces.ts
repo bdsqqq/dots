@@ -38,8 +38,8 @@ export type Surfaces = {
 export type Occupancy = {
   readonly noticesMapped: boolean;
   readonly osdMapped: boolean;
-  /** the sliding surface that is mapped, open or playing its exit. at most one: the next waits for it to leave. */
-  readonly sliding?: "controls" | "center" | "none";
+  /** the owner that is mapped, open or playing its exit. at most one: the next waits for it to leave. */
+  readonly sliding?: Owner;
 };
 
 export const initialSurfaces: Surfaces = { wanted: "none", granted: "none", slot: "right", moving: false, settling: false };
@@ -60,7 +60,7 @@ export function noticeSlotFor(owner: Owner): NoticeSlot {
  */
 export function requestOwner(s: Surfaces, which: Exclude<Owner, "none">, open: boolean, occ: Occupancy): Surfaces {
   const wanted: Owner = open ? which : s.wanted === which ? "none" : s.wanted;
-  if (wanted === which && wanted !== "launcher" && s.granted === "none" && s.slot === noticeSlotFor(wanted) && occ.sliding === wanted && !occ.noticesMapped && !occ.osdMapped) {
+  if (wanted === which && s.granted === "none" && s.slot === noticeSlotFor(wanted) && occ.sliding === wanted && !occ.noticesMapped && !occ.osdMapped) {
     return { wanted, granted: wanted, slot: s.slot, moving: false, settling: false };
   }
   return plan(s, wanted, occ);

@@ -42,7 +42,7 @@ ShellRoot {
             return false
         }
         return { noticesMapped: anyVisible(noticeHosts.instances), osdMapped: anyVisible(overlayHosts.instances),
-            sliding: anyVisible(centerHosts.instances) ? "center" : anyVisible(controlCenters.instances) ? "controls" : "none" }
+            sliding: anyVisible(centerHosts.instances) ? "center" : anyVisible(controlCenters.instances) ? "controls" : anyVisible(launcherHosts.instances) ? "launcher" : "none" }
     }
 
     function request(which: string, open: bool): void {
@@ -61,7 +61,7 @@ ShellRoot {
         takePulls(next.wanted)
         // a press from before isn't one beside it.
         if (next.wanted !== was) {
-            for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, barHosts])
+            for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, topHosts, barHosts])
                 for (let i = 0; i < hosts.instances.length; i++) hosts.instances[i]?.untap()
         }
         if (next.settling) settleTimer.restart()
@@ -76,9 +76,9 @@ ShellRoot {
         request(which, surfaces.wanted !== which)
     }
 
-    // the surfaces that play an exit: the notification and the control center.
+    // the surfaces that play an exit: all the owners.
     function unmapSliding(): void {
-        for (const list of [centerHosts.instances, controlCenters.instances])
+        for (const list of [centerHosts.instances, controlCenters.instances, launcherHosts.instances])
             for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) list[i].forceUnmap()
     }
 
@@ -104,7 +104,7 @@ ShellRoot {
     // owners', leaves out all of them.
     function claimsOver(screen, hosts): var {
         const out = []
-        for (const list of [promptHosts, noticeHosts, barHosts, edgeHosts, topRightHosts, topLeftHosts]) {
+        for (const list of [promptHosts, noticeHosts, barHosts, edgeHosts, topRightHosts, topLeftHosts, topHosts]) {
             if (list === hosts) break
             for (const r of hostOn(list, screen)?.claims ?? []) out.push(r)
         }
@@ -122,6 +122,11 @@ ShellRoot {
         if (surfaces.wanted === "controls") hostOn(controlCenters, screen)?.tappedOutside()
         else if (surfaces.wanted === "launcher") closeLauncher()
         else if (surfaces.wanted === "center") request("center", false)
+    }
+    // open/close/toggle start empty; only `launcher search` prefills.
+    function openLauncher(): void {
+        launcherQuery = ""
+        request("launcher", true)
     }
     function closeLauncher(): void {
         request("launcher", false)
@@ -145,7 +150,7 @@ ShellRoot {
         id: settleTimer
         interval: 200
         onTriggered: {
-            // the two centers play their exit mapped (~450ms): keep ticking until
+            // the owners play their exit mapped (~450ms): keep ticking until
             // it unmaps (its unmapped() or its host's removal also restart
             // this), or the next owner would capture the exit. past the
             // watchdog, unmap it and grant anyway.
@@ -342,7 +347,7 @@ ShellRoot {
         }
     }
 
-    // the right edge and the top's outer quarters: a strip per output that
+    // the right edge and the top's three parts: a strip per output that
     // follows the finger (EdgeStrips.qml), or the bar while it covers the top
     // ones, and lisgd's report on release wherever neither caught it: over a
     // fullscreen window, or a first sample past 8px. both only open. an open
@@ -351,33 +356,32 @@ ShellRoot {
     // end the pulls of the surfaces that aren't `wanted`; the bar shares the
     // screen with any.
     function takePulls(wanted: string): void {
-        for (const hosts of [edgeHosts, topRightHosts, barHosts]) {
+        for (const hosts of [edgeHosts, topRightHosts, topHosts, barHosts]) {
             const list = hosts.instances
-            for (let i = 0; i < list.length; i++) {
-                const pull = list[i] ? list[i].controlsPull ?? list[i] : null
-                if (pull && pull.owner !== wanted) pull.take()
-            }
+            for (let i = 0; i < list.length; i++)
+                for (const pull of list[i] ? list[i].pulls ?? [list[i]] : []) if (pull.owner !== wanted) pull.take()
         }
     }
     function edgeFollowing(): bool {
-        for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, barHosts, centerHosts, controlCenters]) {
+        for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, topHosts, barHosts, centerHosts, controlCenters, launcherHosts]) {
             const list = hosts.instances
             for (let i = 0; i < list.length; i++) if (list[i] && list[i].following) return true
         }
         return false
     }
-    // lisgd can't say where along the top a swipe was, only that it wasn't in
-    // the corner: "top" toggles the bar wherever no pull was followed.
+    // lisgd can't say where along the top a swipe was, only which corner it was
+    // in or that it wasn't: "top" is the launcher's wherever no pull was followed.
     function edgeFallback(zone: string): void {
-        const owner = { right: "center", topRight: "controls", top: "bar" }[zone]
+        const owner = { right: "center", topRight: "controls", topLeft: "bar", top: "launcher" }[zone]
         if (!owner) {
             console.warn("edge: no such zone", zone)
             return
         }
-        const to = Logic.edgeFallback(edgeFollowing(), edgeEndedAt, surfaces.wanted === owner, Date.now())
-        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: to === "open" && owner === "bar" ? "toggle" : to }))
+        const to = Logic.edgeFallback(edgeFollowing(), edgeEndedAt, owner === "bar" ? barVisible : surfaces.wanted === owner, Date.now())
+        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: to }))
         if (to !== "open") return
-        if (owner === "bar") barVisible = !barVisible
+        if (owner === "bar") barVisible = true
+        else if (owner === "launcher") openLauncher()
         else request(owner, true)
     }
     Variants {
@@ -441,6 +445,26 @@ ShellRoot {
                 if (to === "open") root.barVisible = true
                 root.barPulled = ""
             }
+            onEnded: root.edgeEndedAt = Date.now()
+        }
+    }
+    Variants {
+        id: topHosts
+        model: Quickshell.screens
+
+        EdgeStrips {
+            required property var modelData
+            readonly property var bar: root.hostOn(barHosts, modelData)
+            screen: modelData
+            zone: "top"
+            shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
+            live: following || !bar || !bar.usable
+            owner: "launcher"
+            surface: root.hostOn(launcherHosts, modelData)?.slide ?? null
+            opened: root.surfaces.wanted === "launcher"
+            holes: root.claimsOver(modelData, edgeHosts)
+            onTapped: root.tappedBeside(modelData, owner)
+            onRequested: (open) => open ? root.openLauncher() : root.closeLauncher()
             onEnded: root.edgeEndedAt = Date.now()
         }
     }
@@ -560,15 +584,13 @@ ShellRoot {
     IpcHandler {
         target: "launcher"
 
-        // open/close/toggle start empty; only `search` prefills.
         function toggle(): void {
             root.launcherQuery = ""
             root.toggle("launcher")
         }
 
         function open(): void {
-            root.launcherQuery = ""
-            root.request("launcher", true)
+            root.openLauncher()
         }
 
         function close(): void {
@@ -608,6 +630,9 @@ ShellRoot {
             controls: root.popupOn(modelData) ? root.hostOn(controlCenters, modelData)?.slide ?? null : null
             controlsOpened: root.surfaces.wanted === "controls"
             onControlsRequested: (open) => root.request("controls", open)
+            launcher: root.popupOn(modelData) ? root.hostOn(launcherHosts, modelData)?.slide ?? null : null
+            launcherOpened: root.surfaces.wanted === "launcher"
+            onLauncherRequested: (open) => open ? root.openLauncher() : root.closeLauncher()
             holes: root.claimsOver(modelData, barHosts)
             onTapped: root.tappedBeside(modelData, "")
             onEnded: root.edgeEndedAt = Date.now()
@@ -683,17 +708,21 @@ ShellRoot {
 
     // one launcher per screen, all driven by the same open state.
     Variants {
+        id: launcherHosts
         model: Quickshell.screens
 
         Launcher.Launcher {
             required property var modelData
             screen: modelData
-            isOpen: root.launcherOpen && root.popupOn(modelData) && (!root.prompted(modelData) || visible)
+            isOpen: root.launcherOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             keyboardYield: root.displaysPromptOwner !== ""
             requestedQuery: root.launcherQuery
             registry: verticals
             holes: visible ? root.claimsOver(modelData) : []
             onCloseRequested: root.closeLauncher()
+            onUnmapped: if (root.surfaces.settling) settleTimer.restart()
+            onEnded: root.edgeEndedAt = Date.now()
+            Component.onDestruction: if (root.surfaces.settling) settleTimer.restart()
         }
     }
 
