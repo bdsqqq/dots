@@ -2817,13 +2817,120 @@ const awake = stub("awake", "Keep Awake", "cup.and.saucer");
 // --- record.ts
 
 /**
- * Record: not built yet. its slice replaces this file with the definition
- * (../docs/CONTROLS-2.md, "contracts"), keeping the export's name; dropping
- * `built: false` is what puts it in the registry, the grid and the launcher.
- * top-level names are shared across Logic.js, so prefix the private ones.
+ * the record vertical: one output's picture into an mp4, with what the
+ * speakers play unless that's switched off. RecordProvider.qml runs
+ * `cleanshot-niri record-output` / `record-stop` and follows the encoder's
+ * process; this file never does I/O. a recording the keybind started is the
+ * same state: whoever started it, `live` is an encoder that runs now.
  */
 
-const record = stub("record", "Record", "record.circle");
+const recordName = (path) => (typeof path === "string" ? path.slice(path.lastIndexOf("/") + 1) : "");
+
+function adoptRecord(raw) {
+  if (!isRecord(raw)) return undefined;
+  const r = raw;
+  if (!r.backend) return { unavailable: "Not installed" };
+  const live = isRecord(r.live) ? r.live : null;
+  const hears = live && (live.sound === "sound" || live.sound === "silent") ? live.sound : "";
+  return {
+    state: {
+      on: live !== null,
+      since: live && Number.isFinite(live.since) ? live.since : 0,
+      file: live ? recordName(live.path) : "",
+      hears,
+      output: typeof r.output === "string" ? r.output : "",
+      sound: r.sound !== false,
+      last: recordName(r.last),
+      broke: live === null && r.broke === true,
+    },
+  };
+}
+
+/** one line of the provider's watcher: pid, start in seconds, sound, path. null: not one. */
+function recordLine(line) {
+  const m = /^([0-9]+)\t([0-9]+)\t([a-z]*)\t(.*)$/.exec(String(line ?? ""));
+  return m ? { pid: m[1], since: Number(m[2]) * 1000, sound: m[3], path: m[4] } : null;
+}
+
+/** "14:02", in local time. */
+function recordClock(ms) {
+  const d = new Date(ms);
+  const two = (n) => (n < 10 ? "0" : "") + n;
+  return `${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+const recordSet = (input) => ({ op: "setRecording", input });
+const recordBool = (raw) => (typeof raw === "boolean" ? raw : undefined);
+
+const setRecording = {
+  parse: recordBool,
+  check: (on, s) => (on && !s.on && s.output === "" ? "unavailable" : undefined),
+  // the output and the sound as they were when pressed.
+  target: (on, s) => ({ on, output: s.output, sound: s.sound }),
+  noop: (on, s) => s.on === on,
+  settle: (on, s) => (s.on === on ? "applied" : "pending"),
+  // past the slowest answer of the script: another start's lock, then its own tries.
+  timeoutMs: 30000,
+};
+const setSound = {
+  parse: recordBool,
+  noop: (on, s) => s.sound === on,
+  settle: (on, s) => (s.sound === on ? "applied" : "pending"),
+  timeoutMs: 2000,
+};
+
+function recordRows(s) {
+  const rows = [];
+  if (s.on) rows.push({ key: "since", kind: "status", label: `Since ${recordClock(s.since)}`, detail: s.hears === "sound" ? "with sound" : s.hears === "silent" ? "no sound" : "" });
+  else if (s.broke) rows.push({ key: "broke", kind: "status", label: "", detail: "The last one stopped early and may not play" });
+  rows.push({ key: "sound", kind: "toggle", label: "System sound", detail: s.on ? "next time" : "", checked: s.sound, action: { op: "setSound", input: !s.sound } });
+  rows.push({ key: "hidden", kind: "status", label: "", detail: "Panels like this one aren't recorded" });
+  return rows;
+}
+
+const record = {
+  id: "record",
+  title: "Record",
+  symbol: "record.circle",
+  keywords: ["screen", "recording", "capture", "video", "screencast"],
+  supports: ["disc", "pill", "member", "card"],
+  ops: { setRecording, setSound },
+  adopt: adoptRecord,
+  publish: (s) => ({ on: s.on, since: s.on ? s.since : null, file: s.file, hears: s.hears, output: s.output, sound: s.sound, last: s.last, broke: s.broke }),
+  face: (s) => ({
+    symbol: s.on ? "stop.circle.fill" : "record.circle",
+    summary: s.on ? `since ${recordClock(s.since)}` : s.broke ? "stopped early" : "off",
+  }),
+  toggle: (s) => ({ on: s.on, change: recordSet }),
+  explain: (op, reason, s) => {
+    if (op !== "setRecording") return undefined;
+    if (reason === "unavailable" && s && s.output === "") return "no display to record";
+    if (reason === "driver") return s && s.on ? "couldn't stop" : "couldn't record";
+    return undefined;
+  },
+  sections: (s) => {
+    const out = [{ title: s.on ? "Recording" : "Next recording", rows: recordRows(s) }];
+    if (s.last !== "") out.push({ title: "Last file", rows: [{ key: "last", kind: "status", label: "", detail: s.last }] });
+    return out;
+  },
+  commands: [
+    {
+      id: "screen-recording",
+      kind: "choose",
+      title: "screen recording",
+      icon: "record.circle",
+      tags: ["shell", "system"],
+      keywords: ["record screen", "capture", "video"],
+      source: {
+        options: [
+          { id: "true", title: "start recording", icon: "record.circle" },
+          { id: "false", title: "stop recording", icon: "stop.circle.fill" },
+        ],
+      },
+      steps: [["qs", "ipc", "call", "controls", "invoke", "record", "setRecording", "{id}"]],
+    },
+  ],
+};
 
 // --- tailscale.ts
 
