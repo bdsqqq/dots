@@ -12,7 +12,6 @@
       (pkgs.niri.override { libdisplay-info_0_3 = pkgs.libdisplay-info; }).overrideAttrs (old: {
         version = "26.04-unstable-${src.shortRev}";
         inherit src;
-        patches = (old.patches or [ ]) ++ [ ./niri-self-capture.patch ];
         cargoDeps = pkgs.rustPlatform.importCargoLock {
           lockFile = "${src}/Cargo.lock";
           allowBuiltinFetchGit = true;
@@ -24,6 +23,10 @@
         env = old.env // { NIRI_BUILD_COMMIT = src.shortRev; };
         # `niri --version` prints "26.04 (<rev>)", not the nix version.
         preVersionCheck = ''version="26.04 (${src.shortRev})"'';
+      } // lib.optionalAttrs (config.networking.hostName == "lgo-z2e") {
+        # only here: another niri is another ExecStart, and htz-lab's activation
+        # restarts niri-headless, and its session, for one.
+        patches = (old.patches or [ ]) ++ [ ./niri-self-capture.patch ];
       })
     else pkgs.niri;
 

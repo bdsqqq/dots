@@ -5,6 +5,8 @@ let
   niri = osConfig.programs.niri.package or pkgs.niri;
   toggleTheme = import ../e-ink-glass/toggle-theme.nix { inherit pkgs; };
 
+  # on lgo-z2e ./default.nix loosens the glass rule below to the shell's own captures.
+  # keep that note out of the KDL: its text is every host's activation.
   # raw KDL bridge for niri 26.04 background effects. niri-flake still validates
   # the generated base config; activation validates this by making it the live config.
   niriBackgroundEffects = pkgs.writeText "niri-background-effects.kdl" ''
@@ -58,7 +60,6 @@ let
     // never refract themselves. "screen-capture" also drops them from niri's
     // own screenshots, so keep the match to glass surfaces only. needs niri
     // after 689c1e91 (niri-wm/niri#4800); niri-flake's schema lacks `kind`.
-    // lgo-z2e's session loosens this to the shell's own captures (./default.nix).
     layer-rule {
         match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher)$"
 
