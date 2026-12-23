@@ -64,6 +64,7 @@ in
     ./steamos-manager.nix
     ./legion-wmi-fan.nix
     ./legion-metrics.nix
+    ./wake.nix
 
     ../../modules/primary-user.nix
     ../../modules/agent-decoy
