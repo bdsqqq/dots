@@ -4531,10 +4531,10 @@ const stScanSeconds = 60;
 
 /** `since` -1: the last event there is, at once. */
 const stFirst = { since: -1, started: "" };
-/** one long poll; what runs is asked after it. */
-const stPoll = (since) => [stEventsPath(since), "system/status"];
 const stEventsPath = (since) =>
   `events?events=${stEventNames}&` + (since < 0 ? "limit=1&timeout=0" : `since=${since}&timeout=${stPollSeconds}`);
+/** one long poll; what runs is asked after it. */
+const stPoll = (since) => [stEventsPath(since), "system/status"];
 /** `answers`: to stPoll. null: not something Syncthing says. */
 function stEvents(answers, from) {
   const list = stJson(answers[0]);
@@ -4557,6 +4557,8 @@ function stDown(code, answers, asked) {
 // ---- what a request does (watch.ts runs it): what to POST, as JSON.
 
 const stWrite = (seconds, paths) => ({ body: JSON.stringify({ seconds, paths }) });
+/** a scan shows nothing that is only ours: that every folder answered is the proof, and watch.ts waits for it. */
+const stShows = (op, value, s) => op !== "setPaused" || stPaused(s) === (value === true ? "all" : "none");
 function stPlan(op, value, s) {
   if (op === "setPaused") {
     if (s.devices === 0) return { fail: "disappeared" };
@@ -4566,8 +4568,6 @@ function stPlan(op, value, s) {
   const paths = s.folders.filter((f) => f.phase !== "paused").map((f) => `db/scan?folder=${encodeURIComponent(f.key)}`);
   return paths.length > 0 ? stWrite(stScanSeconds, paths) : { fail: "disappeared" };
 }
-/** a scan shows nothing that is only ours: that every folder answered is the proof, and watch.ts waits for it. */
-const stShows = (op, value, s) => op !== "setPaused" || stPaused(s) === (value === true ? "all" : "none");
 
 const stRules = { parse: stParse, plan: stPlan, shows: stShows, silenceMs: stSilenceMs };
 const stInit = watchInit;

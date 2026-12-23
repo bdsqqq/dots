@@ -165,10 +165,10 @@ const stScanSeconds = 60;
 export type StCursor = { since: number; started: string };
 /** `since` -1: the last event there is, at once. */
 export const stFirst: StCursor = { since: -1, started: "" };
-/** one long poll; what runs is asked after it. */
-export const stPoll = (since: number): string[] => [stEventsPath(since), "system/status"];
 const stEventsPath = (since: number): string =>
   `events?events=${stEventNames}&` + (since < 0 ? "limit=1&timeout=0" : `since=${since}&timeout=${stPollSeconds}`);
+/** one long poll; what runs is asked after it. */
+export const stPoll = (since: number): string[] => [stEventsPath(since), "system/status"];
 /** `answers`: to stPoll. null: not something Syncthing says. */
 export function stEvents(answers: readonly string[], from: StCursor): (StCursor & { news: boolean }) | null {
   const list = stJson(answers[0]);
@@ -192,6 +192,8 @@ export function stDown(code: number, answers: readonly { status: number }[], ask
 
 export type StWrite = { seconds: number; paths: readonly string[] };
 const stWrite = (seconds: number, paths: readonly string[]): { body: string } => ({ body: JSON.stringify({ seconds, paths } satisfies StWrite) });
+/** a scan shows nothing that is only ours: that every folder answered is the proof, and watch.ts waits for it. */
+export const stShows = (op: string, value: unknown, s: StSnap): boolean => op !== "setPaused" || stPaused(s) === (value === true ? "all" : "none");
 export function stPlan(op: string, value: unknown, s: StSnap): { body: string } | { fail: WatchFail } {
   if (op === "setPaused") {
     if (s.devices === 0) return { fail: "disappeared" };
@@ -201,8 +203,6 @@ export function stPlan(op: string, value: unknown, s: StSnap): { body: string } 
   const paths = s.folders.filter((f) => f.phase !== "paused").map((f) => `db/scan?folder=${encodeURIComponent(f.key)}`);
   return paths.length > 0 ? stWrite(stScanSeconds, paths) : { fail: "disappeared" };
 }
-/** a scan shows nothing that is only ours: that every folder answered is the proof, and watch.ts waits for it. */
-export const stShows = (op: string, value: unknown, s: StSnap): boolean => op !== "setPaused" || stPaused(s) === (value === true ? "all" : "none");
 
 const stRules: WatchRules<StSnap> = { parse: stParse, plan: stPlan, shows: stShows, silenceMs: stSilenceMs };
 export const stInit: WatchState<StSnap> = watchInit;

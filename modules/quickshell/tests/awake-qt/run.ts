@@ -25,7 +25,8 @@ const stubs: Record<string, Record<string, string>> = {
     Quickshell: 'pragma Singleton\nimport QtQml\nQtObject { property var screens: []; function env(name: string): var { return "" } }\n',
   },
   "Quickshell/Io": {
-    FileView: "import QtQml\nQtObject { property string path; property bool blockLoading; property bool blockWrites; property bool watchChanges; property bool printErrors; signal loaded(); signal loadFailed(); signal fileChanged(); function reload(): void {} function text(): string { return \"\" } }\n",
+    FileView: "import QtQml\nQtObject { property string path; property bool preload; property bool blockLoading; property bool blockWrites; property bool watchChanges; property bool printErrors; signal loaded(); signal loadFailed(); signal fileChanged(); function reload(): void {} property string content; function text(): string { return content } }\n",
+    StdioCollector: "import QtQml\nQtObject { property string text }\n",
     Socket: "import QtQml\nQtObject { property string path; property bool connected; property var parser; signal error(var e); function write(s: string): void {} function flush(): void {} }\n",
     SplitParser: "import QtQml\nQtObject { signal read(string data) }\n",
     // a stop is only asked for; `end` is the process going.

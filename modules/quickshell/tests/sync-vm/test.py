@@ -11,11 +11,17 @@ OUT = Path(os.environ.get("out", "."))
 OUT.mkdir(parents=True, exist_ok=True)
 SOCKET = "/var/run/tailscale/tailscaled.sock"
 PREFS = "http://local-tailscaled.sock/localapi/v0/prefs"
+# the api keys, one a line. they stay in the guest and out of every argv, ours too.
+SECRETS = "/run/st-keys"
 results: list[tuple[str, str, str]] = []
+said: list[str] = []
 
 
 def sh(cmd: str) -> str:
-    return machine.succeed(cmd)
+    out = machine.succeed(cmd)
+    # all that the driver's log or a failure could quote.
+    said.extend((cmd, out))
+    return out
 
 
 def ipc(*args: str) -> dict:
@@ -75,11 +81,27 @@ def _():
     assert ipc("invoke", "tailscale", "setConnected", "true") == {"error": "unavailable"}
 
 
+WATCH = "pgrep -u tester -f '[w]atch-ipn-bus'"
+
+
+@scenario("tailscale: a connection that works stays, one that goes quiet is replaced")
+def _():
+    first = until(lambda: sh(WATCH).strip(), 5, "the event stream")
+    time.sleep(12)
+    assert sh(WATCH).strip() == first, "replaced for nothing"
+    # only this curl hangs; the daemon is fine. a stopped process dies once it may run.
+    sh(f"kill -STOP {first}")
+    time.sleep(8)
+    sh(f"kill -CONT {first}")
+    until(lambda: (lambda now: now and now != first)(machine.execute(WATCH)[1].strip()), 8, "another one")
+    shows("tailscale", "login", 5)
+
+
 # signed out, the shell sends no change: the ones tailscale.ts tsPlan makes, by hand.
 @scenario("tailscale: the daemon takes these edits from its operator, and only from them")
 def _():
     def edit(body: dict) -> str:
-        return sh(f"as-user curl -s -o /tmp/said -w '%{{http_code}}' --unix-socket {SOCKET} -X PATCH -d '{json.dumps(body)}' {PREFS}")
+        return sh(f"echo '{json.dumps(body)}' | as-user curl -s -o /tmp/said -w '%{{http_code}}' --unix-socket {SOCKET} -X PATCH -d @- {PREFS}")
     def prefs() -> dict:
         return json.loads(sh(f"curl -s --unix-socket {SOCKET} {PREFS}"))
     run = {"WantRunning": True, "WantRunningSet": True}
@@ -87,9 +109,17 @@ def _():
     sh("tailscale set --operator=tester")
     assert edit(run) == "200" and prefs()["WantRunning"] is True
     assert edit({**run, "WantRunning": False}) == "200" and prefs()["WantRunning"] is False
-    node = {"ExitNodeID": "nMadeUp", "ExitNodeIDSet": True, "ExitNodeIP": "", "ExitNodeIPSet": True, "AutoExitNode": "", "AutoExitNodeSet": True}
-    assert edit(node) == "200" and prefs()["ExitNodeID"] == "nMadeUp"
-    assert edit({**node, "ExitNodeID": ""}) == "200" and prefs()["ExitNodeID"] == ""
+    node = {"ExitNodeID": "nMadeUp", "ExitNodeIDSet": True, "ExitNodeIP": "", "ExitNodeIPSet": True}
+    auto = {"AutoExitNode": "any", "AutoExitNodeSet": True}
+    chosen = lambda: (prefs().get("AutoExitNode", ""), prefs()["ExitNodeID"])
+    assert edit(node) == "200" and chosen() == ("", "nMadeUp"), chosen()
+    assert edit({**node, "ExitNodeID": ""}) == "200" and chosen() == ("", ""), chosen()
+    # with automatic choice on and nothing picked yet, naming that too loses our node.
+    for body, wanted in ((node, "nMadeUp"), ({**node, "AutoExitNode": "", "AutoExitNodeSet": True}, ""), ({**node, "ExitNodeID": ""}, "")):
+        assert edit({**auto, "ExitNodeID": "auto:any", "ExitNodeIDSet": True}) == "200" and chosen() == ("any", "auto:any"), chosen()
+        until(lambda: state("tailscale")["exitNodeAuto"] is True, 5, "automatic choice shown")
+        assert edit(body) == "200" and chosen() == ("", wanted), (body, chosen())
+    until(lambda: state("tailscale")["exitNodeAuto"] is False, 5, "automatic choice over")
 
 
 @scenario("tailscale: a stop, a start and a hang show within seconds")
@@ -107,13 +137,15 @@ def _():
 
 # two of them, on one machine: ours where the shell looks, and another.
 A, B = "/home/tester/.config/syncthing", "/home/tester/other"
-KEYS: dict[str, str] = {}
+FIND_KEY = "s#.*<apikey>\\(.*\\)</apikey>.*#%s#p"
+JUST_KEY = FIND_KEY % "\\1"
+KEY_HEADER = FIND_KEY % 'header = "X-API-Key: \\1"'
 
 
 def rest(home: str, method: str, path: str, body=None) -> object:
     port = 8384 if home == A else 8385
     data = f"-d '{json.dumps(body)}'" if body is not None else ""
-    out = sh(f"curl -sf -X {method} -H 'X-API-Key: {KEYS[home]}' {data} 'http://127.0.0.1:{port}/rest/{path}'")
+    out = sh(f"sed -n '{KEY_HEADER}' {home}/config.xml | curl -sf -K - -X {method} {data} 'http://127.0.0.1:{port}/rest/{path}'")
     return json.loads(out) if method == "GET" else None
 
 
@@ -133,7 +165,9 @@ def _():
     for home, port, listen in ((A, 8384, 22000), (B, 8385, 22001)):
         sh(f"as-user mkdir -p {home} /home/tester/files-{port}; as-user syncthing generate --home={home} --no-port-probing")
         sh(f"sed -i 's#<address>127.0.0.1:[0-9]*</address>#<address>127.0.0.1:{port}</address>#; s#<listenAddress>.*</listenAddress>#<listenAddress>tcp://127.0.0.1:{listen}</listenAddress>#; s#<globalAnnounceEnabled>true#<globalAnnounceEnabled>false#; s#<localAnnounceEnabled>true#<localAnnounceEnabled>false#; s#<relaysEnabled>true#<relaysEnabled>false#; s#<natEnabled>true#<natEnabled>false#' {home}/config.xml")
-        KEYS[home] = sh(f"sed -n 's#.*<apikey>\\(.*\\)</apikey>.*#\\1#p' {home}/config.xml").strip()
+        sh(f"umask 077; sed -n '{JUST_KEY}' {home}/config.xml >> {SECRETS}; test -s {SECRETS}")
+    # from here on: any process with a key in its argv, looked for as fast as the machine can.
+    sh(f"systemd-run --unit=argv-watch sh -c 'while sleep .01; do grep -aqFf {SECRETS} /proc/[0-9]*/cmdline 2>/dev/null && echo seen >> /run/argv-leaks; done'")
     shows("syncthing", "gone", 10)
     for home in (A, B):
         start(home)
@@ -144,13 +178,32 @@ def _():
     until(lambda: state("syncthing")["phase"] == "synced" and any(f["name"] == "<b>files</b>" for f in state("syncthing")["folders"]), 60, f"synced, now {state('syncthing')}")
 
 
+def paused() -> list[bool]:
+    return [d["paused"] for d in rest(A, "GET", "config/devices") if d["deviceID"] != ids[A]]
+
+
 @scenario("syncthing: pause and resume land in its own config")
 def _():
-    paused = lambda: [d["paused"] for d in rest(A, "GET", "config/devices") if d["deviceID"] != ids[A]]
     applied("syncthing", "setPaused", True)
-    assert paused() == [True] and state("syncthing")["phase"] == "paused"
+    assert paused() == [True] and state("syncthing")["phase"] == "paused" and state("syncthing")["paused"] == "all"
     applied("syncthing", "setPaused", False)
-    assert paused() == [False] and state("syncthing")["paused"] is False
+    assert paused() == [False] and state("syncthing")["paused"] == "none"
+
+
+@scenario("syncthing: with one of two devices paused, resume all and pause all both still do something")
+def _():
+    # one that is never there.
+    sh("as-user syncthing generate --home=/home/tester/third --no-port-probing")
+    third = sh("as-user syncthing device-id --home=/home/tester/third").strip()
+    rest(A, "POST", "config/devices", {"deviceID": third, "name": "third"})
+    for op in (False, True):
+        rest(A, "POST", f"system/pause?device={third}")
+        until(lambda: state("syncthing")["paused"] == "some" and state("syncthing")["devicesPaused"] == 1, 8, f"some, now {state('syncthing')}")
+        applied("syncthing", "setPaused", op)
+        assert paused() == [op, op] and state("syncthing")["paused"] == ("all" if op else "none"), (paused(), state("syncthing"))
+        rest(A, "POST", "system/resume")
+    rest(A, "DELETE", f"config/devices/{third}")
+    until(lambda: state("syncthing")["phase"] == "synced", 30, "synced again")
 
 
 @scenario("syncthing: a rescan finds what the watcher was told to miss, and what comes in is shown")
@@ -172,6 +225,37 @@ def _():
     shows("syncthing", "synced", 60)
 
 
+def activations() -> list[dict]:
+    lines = sh("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service | grep -a 'launcher: {' || true").splitlines()
+    return [json.loads(line[line.index("launcher: ") + 10:].split("\x1b")[0]) for line in lines]
+
+
+# a question opened and answered by one long press isn't one.
+@scenario("the launcher: holding return opens a question, only another press answers it")
+def _():
+    # displays' command stands for all the others.
+    for words, id in (("turn off tailscale", "tailscale-off"), ("turn off built-in display", "builtin-display-off"), ("pause syncing", "syncthing-pause")):
+        seen = len(activations())
+        sh("as-user qs ipc call launcher open")
+        time.sleep(2)
+        machine.send_chars(words)
+        time.sleep(1.5)
+        machine.send_monitor_command("sendkey ret 2500")
+        time.sleep(4)
+        got = [(a["outcome"], a["target"]) for a in activations()[seen:]]
+        assert got == [("entered", id)], got
+        assert paused() == [False], "one long press paused everything"
+        if id == "syncthing-pause":
+            machine.send_key("ret")
+            until(lambda: paused() == [True], 10, "paused by a second press")
+            until(lambda: ipc("read", "syncthing")["pending"] is None, 10, "settled")
+            applied("syncthing", "setPaused", False)
+        machine.execute("as-user qs ipc call launcher close")
+        time.sleep(1)
+    ipc("detail", "syncthing")
+    shows("syncthing", "synced", 20)
+
+
 @scenario("syncthing: a stop, a start and a hang show within seconds")
 def _():
     sh("systemctl stop st-a")
@@ -184,15 +268,23 @@ def _():
     until(lambda: state("syncthing")["phase"] in ("synced", "alone"), 12, "back again")
 
 
-@scenario("closed, nothing runs; the key and ids are in no log, answer or argv")
+@scenario("closed, nothing runs; the keys and ids are in no log, answer or argv")
 def _():
-    said = json.dumps(ipc("read", "syncthing")) + sh("journalctl -b --no-pager _UID=1000 -o cat | grep -v '^\\[' || true")
     shell = sh("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service")
-    for _ in range(40):
-        said += sh("for p in $(pgrep -x curl); do tr '\\0' ' ' < /proc/$p/cmdline || true; done")
-    for secret in (KEYS[A], ids[A], ids[B]):
-        assert secret not in shell and secret not in json.dumps(ipc("read", "syncthing")), "in the shell's words"
-    assert KEYS[A] not in said, "the key is out"
+    answers = json.dumps(ipc("read", "syncthing"))
+    argvs = "".join(sh("for p in $(pgrep -u tester -x curl); do tr '\\0' ' ' < /proc/$p/cmdline || true; done") for _ in range(40))
+    assert "-K" in argvs, "never saw a curl"
+    for id in ids.values():
+        assert id not in shell + answers + argvs, "an id is out"
+    # any process at all since there are keys, ours included; and that this would have seen one.
+    assert machine.execute("test -e /run/argv-leaks")[0] != 0, "a key was in an argv"
+    assert sh(f"journalctl -b --no-pager | grep -acFf {SECRETS} || true").strip() == "0", "a key is in the journal"
+    sh(f"bash -c 'exec -a \"$(head -1 {SECRETS})\" sleep 1'")
+    sh("test -s /run/argv-leaks; systemctl stop argv-watch")
+    # last, as it brings them here: nothing the driver ran or got back had one.
+    keys = machine.execute(f"cat {SECRETS}")[1].split()
+    assert len(keys) == 2 and all(len(k) > 20 for k in keys)
+    assert not [1 for k in keys for line in said if k in line], "a key went through the driver"
     sh("as-user qs ipc call control-center toggleControlCenter")
     until(lambda: machine.execute("pgrep -x curl")[1] == "", 5, "no curl")
     time.sleep(5)
