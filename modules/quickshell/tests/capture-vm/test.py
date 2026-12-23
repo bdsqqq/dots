@@ -100,7 +100,7 @@ def backdrops(name: str) -> dict:
     return got
 
 
-def log() -> str:
+def shell_log() -> str:
     return quiet("journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service")
 
 
@@ -148,7 +148,7 @@ machine.wait_until_succeeds("ls /run/user/1000/niri.wayland-*.sock", timeout=120
 machine.wait_for_unit("quickshell.service", "tester", timeout=120)
 sh(f"install -d /tmp/t; install -d -o tester {STILLS}; install -o tester /dev/null {STILLS}/grab")
 machine.copy_from_host(str(Path(HELPERS) / "count.py"), "/tmp/t/count.py")
-until(lambda: "glass: " in log(), 60, "the glass's first answer")
+until(lambda: "glass: " in shell_log(), 60, "the glass's first answer")
 sh("systemctl --user -M tester@ restart quickshell.service")  # it watches the grab file from its start.
 time.sleep(8)
 terminal(STILL)
@@ -156,7 +156,7 @@ terminal(STILL)
 
 @scenario("niri took the session's config, and the shell knows its panels are recorded")
 def _():
-    line = [x for x in log().splitlines() if "glass: live" in x][-1]
+    line = [x for x in shell_log().splitlines() if "glass: live" in x][-1]
     assert "from this shell's captures only" in line, line
     assert quiet("journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=niri.service | grep -i 'error.*config'") == ""
     return line
@@ -253,11 +253,11 @@ def _():
 
 @scenario("editing config.kdl keeps the glass live and the panels recorded")
 def _():
-    before = log().count("glass: ")
+    before = shell_log().count("glass: ")
     sh("echo '// edited' >> /home/tester/.config/niri/config.kdl")
-    until(lambda: log().count("reloaded, reprobing") >= 1, 15, "the reload")
+    until(lambda: shell_log().count("reloaded, reprobing") >= 1, 15, "the reload")
     time.sleep(3)
-    new = log().split("glass: ")[before + 1:]
+    new = shell_log().split("glass: ")[before + 1:]
     assert not any(x.startswith("frozen") for x in new), new
     s = grim("shot-after-edit")
     assert s["marker"] > 200, s
@@ -277,7 +277,7 @@ def _():
     center()
     time.sleep(2)
     assert old["marker"] == 0 and all(g["marker"] == 0 and g["desktop"] > 100000 for g in glass.values()), (old, glass)
-    assert not [x for x in log().split("glass: ")[-2:] if x.startswith("frozen")], log().split("glass: ")[-2:]
+    assert not [x for x in shell_log().split("glass: ")[-2:] if x.startswith("frozen")], shell_log().split("glass: ")[-2:]
     return s, old, glass
 
 
@@ -287,7 +287,7 @@ def _():
     return json.dumps(cost["old"], indent=1)
 
 
-text = log()
+text = shell_log()
 bad = [x for x in text.splitlines() if "launcher/Launcher.qml" not in x and "overlays/OsdVolume.qml" not in x and any(k in x for k in ("Failed to load", "is not a type", "Binding loop", "ReferenceError", "TypeError"))]
 results.append(("FAIL" if bad else "PASS", "the shell's log", "; ".join(bad[:5]) or f"Configuration Loaded x{text.count('Configuration Loaded')}"))
 report = "\n".join(f"{r}  {t}\n      {n}" for r, t, n in results) + "\n"
