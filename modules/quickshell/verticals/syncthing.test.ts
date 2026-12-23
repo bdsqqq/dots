@@ -198,9 +198,9 @@ test("S2: some paused is neither all nor none, in what it says and in when a req
   assert.deepEqual([m.summary, m.toggle!.on, m.toggle!.asks], ["1 of 2 paused", true, true]);
   // what needs somebody still comes first.
   assert.equal(says([{ id: "a", errors: 2, items: 2 }], [{ paused: true }, {}]), "2 items failed");
-  const d = detailOf(emptyBook, "syncthing", ready(some), null, "");
-  const resume = d.sections[1]!.rows.find((r) => r.label === "Resume all")!;
-  assert.deepEqual([resume.detail, resume.action], ["1 of 2 paused", { op: "setPaused", input: false }]);
+  const resume = (s: Syncthing) => detailOf(emptyBook, "syncthing", ready(s), null, "").sections[1]!.rows.find((r) => r.label === "Resume all")!;
+  assert.deepEqual([resume(some).detail, resume(some).action], ["", { op: "setPaused", input: false }]);
+  assert.equal(resume(view([{ id: "a", errors: 2, items: 2 }], [{ paused: true }, {}])).detail, "1 of 2 paused");
   for (const s of [view([{ id: "a" }]), view([{ id: "a" }], [{ paused: true }, { paused: true }])]) assert.ok(!detailOf(emptyBook, "syncthing", ready(s), null, "").sections.some((x) => x.rows.some((r) => r.label === "Resume all")));
   for (const on of [true, false]) {
     const book = invokeIn(emptyBook, "syncthing", "setPaused", on, ready(some), 0).book;

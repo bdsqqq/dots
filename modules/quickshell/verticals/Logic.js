@@ -4643,7 +4643,7 @@ function stSections(s) {
   if (!stUp(s)) return [{ title: "", rows: [{ key: "state", kind: "status", label: stSummary(s), detail: "" }] }];
   const paused = stPaused(s);
   const rows = [{ key: "state", kind: "status", label: stSummary(s), detail: paused === "all" ? "Nothing syncs until you resume" : `${s.online} of ${s.devices} devices online` }];
-  if (paused === "some") rows.push({ key: "resume", kind: "button", label: "Resume all", detail: stSome(s), action: stPause(false) });
+  if (paused === "some") rows.push({ key: "resume", kind: "button", label: "Resume all", detail: stSummary(s) === stSome(s) ? "" : stSome(s), action: stPause(false) });
   if (s.folders.some((f) => f.phase !== "paused")) rows.push({ key: "rescan", kind: "button", label: "Look for changes now", action: { op: "rescan", input: null } });
   const { on, confirm } = stSwitch(s);
   const power = s.devices === 0 ? [] : [Object.assign({ key: "power", kind: "toggle", label: "Syncing", checked: on, action: stPause(on) }, confirm ? { confirm } : {})];
