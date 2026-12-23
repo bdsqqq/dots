@@ -1,0 +1,122 @@
+// EdgePull.qml
+// one edge zone's finger: tells a pull into the screen from the rest, moves a
+// Slide with it, and says when lisgd's report of that same finger is due. the
+// window it lands on feeds it (Fingers.qml): an edge strip (../EdgeStrips.qml),
+// the bar while it covers the top strips (../Bar.qml), or an open surface that
+// covers its own strip and only watches. the maths is edge.ts.
+//
+// it only opens: a pull on a surface that is already open moves nothing.
+//
+// @prop zone, by - what the log calls the zone and the window it landed on
+// @prop owner - what it opens: primitives/surfaces.ts Owner, or "bar"
+// @prop top - the top edge, pulled down; false: the right one, pulled left
+// @prop bezel - the scene x (y) the surface comes out from under
+// @prop reach - only fingers that land this close to `bezel` count; 0: all
+// @prop showing - the window is mapped
+// @prop surface - the Slide it moves, or null
+// @prop opened - it is open or asked for
+// @prop pulling - read-only: a finger is dragging the surface in
+// @prop following - read-only: a finger that pulled is still down, also on an
+//   open surface, or after a second finger or another surface ended the pull
+// @signal requested(open) - ask the shell for the surface, or give it back
+// @signal finished(to) - the pull is over: open | closed | cancelled | taken
+// @signal ended() - that finger lifted, or the window went away under it
+// @fn landed(x, y), moved(x, y), lifted(released), reset() - Fingers.qml's
+// @fn take() - the surface isn't wanted any more: the finger lets go, and a pull
+//   let go before the surface was drawn is forgotten
+
+import QtQml
+import "FrameLogic.js" as Logic
+
+QtObject {
+    id: root
+
+    required property string zone
+    property string by: "strip"
+    property string owner: ""
+    property bool top: false
+    property real bezel: 0
+    property real reach: 0
+    property bool showing: true
+    property var surface: null
+    property bool opened: false
+    readonly property bool pulling: pull.swipe.phase === "dragging" && pull.swipe.fingers > 0
+    property bool following: false
+    // the one followed pulled on an open surface.
+    property bool idle: false
+    // primitives/edge.ts EdgePull.
+    property var pull: Logic.noPull
+
+    signal requested(bool open)
+    signal finished(string to)
+    signal ended()
+
+    Component.onDestruction: reset()
+    // the surface may be another output's now: a throw this one's still waits
+    // to draw must not come out on a later opening.
+    onShowingChanged: {
+        if (showing) return
+        reset()
+        if (surface) surface.pullEnd(pull, false)
+    }
+
+    // px from the bezel, ≤ 0 on the screen, and px along it.
+    function out(x: real, y: real): real { return top ? bezel - y : x - bezel }
+    function side(x: real, y: real): real { return top ? x : y }
+
+    // unmapped or its output gone (the panel turned off) under a finger: no
+    // release will come.
+    function reset(): void {
+        while (pull.swipe.fingers > 0) lifted(false)
+    }
+    function landed(x: real, y: real): void {
+        const was = pulling
+        const now = Date.now()
+        pull = reach > 0 ? Logic.edgeDownWithin(pull, out(x, y), side(x, y), now, reach) : Logic.edgeDown(pull, out(x, y), side(x, y), now)
+        if (was) finish("cancelled")
+    }
+    function moved(x: real, y: real): void {
+        if (pull.swipe.fingers === 0 || (!surface && !opened)) return
+        const began = !pulling
+        pull = Logic.edgeMove(pull, out(x, y), side(x, y), Date.now(), surface && surface.mapped ? surface.position : 0, surface ? surface.travel : 1)
+        if (!pulling) return
+        following = true
+        if (began && opened) {
+            pull = Logic.edgeCancel(pull)
+            idle = true
+            return
+        }
+        surface.pullTo(pull)
+        if (began) requested(true)
+    }
+    function lifted(released: bool): void {
+        if (pull.swipe.fingers === 0) return
+        const was = pulling
+        const now = Date.now()
+        pull = Logic.edgeUp(released ? pull : Logic.edgeCancel(pull), now)
+        const opens = was && surface !== null && Logic.edgeOpens(pull, now, surface.openFrom)
+        if (was) finish(opens ? "open" : "closed")
+        if (!following || pull.swipe.fingers > 0) return
+        following = false
+        if (idle) log("already")
+        idle = false
+        ended()
+    }
+    function take(): void {
+        if (pulling) {
+            pull = Logic.edgeCancel(pull)
+            finish("taken")
+        }
+        else if (surface) surface.pullEnd(pull, false)
+    }
+    function finish(to: string): void {
+        // closed before the pull ends, or the surface would take input between.
+        if (to === "closed" || to === "cancelled") requested(false)
+        if (surface) surface.pullEnd(pull, to === "open")
+        finished(to)
+        log(to)
+    }
+    function log(to: string): void {
+        console.info("edge", JSON.stringify({ zone: zone, by: by, to: to, at: Math.round(pull.at * 100) / 100, dx: Math.round(top ? pull.dy : pull.dx), dy: Math.round(top ? -pull.dx : pull.dy), ms: Date.now() - pull.swipe.t }))
+    }
+}

@@ -1,8 +1,9 @@
 /**
- * pulls that start on a touch strip at a screen edge (../EdgeStrips.qml): the
- * axis lock, what a release does, and which of lisgd's fallback opens to
+ * pulls that start at a screen edge (EdgePull.qml, ../EdgeStrips.qml): the
+ * axis lock, what a release does, and which of lisgd's fallback reports to
  * ignore. all pure; the finger itself is fluid.ts Swipe. see ../docs/FLUID.md
- * "edge input".
+ * "edge input". written for the right edge: x runs out of the screen, y along
+ * the edge. the top edge passes its -y as x and its x as y.
  *
  * lisgd reads the same touchscreen beside niri and fires on release, so one
  * finger can reach the shell twice: as a strip pull, and as lisgd's open.
@@ -23,6 +24,19 @@ export const lisgdEdge = 50;
 /** lisgd's degree leniency (its -r default): a swipe this close to vertical switches workspace. */
 export const lisgdLeniency = 15;
 
+/** how long each of the top edge's outer zones is on an output `width` wide: the bar's on the left, the control center's on the right. */
+export function edgeQuarter(width: number): number {
+  return Math.round(width / 4);
+}
+
+/** px a slow pull must bring a surface out, and a slow drag push it back, whatever its size. */
+export const edgeCommit = 160;
+
+/** the position a surface `travel` px long opens from: `edgeCommit` px, or half way on a short one. a drag back closes from as far under home. */
+export function edgeOpenFrom(travel: number): number {
+  return travel > 0 ? Math.min(0.5, edgeCommit / travel) : 0.5;
+}
+
 /** which way a right-edge touch went: `pull` toward the centre, `other` along or off the edge, `wait` inside the slop. a tie pulls. */
 export function edgeAxis(dx: number, dy: number, slop: number = edgeSlop): "wait" | "pull" | "other" {
   if (Math.max(Math.abs(dx), Math.abs(dy)) < slop) return "wait";
@@ -35,7 +49,7 @@ export function edgeVertical(dx: number, dy: number, leniency: number = lisgdLen
 }
 
 /**
- * one finger on the right strip. `swipe` is its phase: pressed inside the
+ * one finger on an edge. `swipe` is its phase: pressed inside the
  * slop, dragging once it pulls, cancelled when it went another way, a second
  * finger landed or the surface was taken. `at` is where the finger's whole move puts the surface
  * (0 gone, 1 open, unclamped), from the bezel rather than from the landing
@@ -62,7 +76,7 @@ export function edgeDown(p: EdgePull, x: number, y: number, t: number): EdgePull
   return { swipe, y, dx: 0, dy: 0, at: 0, samples: [], thrown: null };
 }
 
-/** edgeDown for a surface that covers the strip (../NotificationCenter.qml, open), to tell the swipes lisgd reports from the rightmost `reach` px from the rest. */
+/** edgeDown for an open surface that covers its strip, to tell the swipes lisgd reports, from the outer `reach` px, from the rest. */
 export function edgeDownWithin(p: EdgePull, x: number, y: number, t: number, reach: number): EdgePull {
   const next = edgeDown(p, x, y, t);
   return x < -reach ? edgeCancel(next) : next;
@@ -107,18 +121,19 @@ export function edgeVelocity(p: EdgePull, t: number): number {
   return p.samples.length === 0 ? 0 : flick(p.samples, t);
 }
 
-/** whether a released pull opens: projected past half way, unless the whole move ended up vertical, where niri switches workspace instead. */
-export function edgeOpens(p: EdgePull, t: number): boolean {
+/** whether a released pull opens: projected past `openFrom`, unless the whole move ended up along the edge: on the right one niri switches workspace instead. */
+export function edgeOpens(p: EdgePull, t: number, openFrom: number = 0.5): boolean {
   if (p.swipe.phase !== "dragging" || edgeVertical(p.dx, p.dy)) return false;
-  return snapTarget(p.at, edgeVelocity(p, t)) === 1;
+  return snapTarget(p.at, edgeVelocity(p, t), openFrom) === 1;
 }
 
 /**
- * what lisgd's open does. `ignored`: it is the finger a strip, or the open
- * center over it, already followed, still down (`following`) or lifted at `endedAt` (ms). also after a pull that
- * opened: the report may come after the user closed the center again, or gave
- * the screen to the launcher. `already`: the center is open or asked for, and
- * asking again would restart the shell's settling.
+ * what lisgd's report does. `ignored`: it is the finger a strip, the bar or an
+ * open surface over the strip already followed, still down (`following`) or
+ * lifted at `endedAt` (ms). also after a pull that opened: the report may come
+ * after the user closed the surface again, or gave the screen to the launcher.
+ * `already`: it is open or asked for, and asking again would restart the
+ * shell's settling.
  */
 export function edgeFallback(following: boolean, endedAt: number, wanted: boolean, now: number): "ignored" | "already" | "open" {
   if (following || (now >= endedAt && now - endedAt < edgeDedupe)) return "ignored";

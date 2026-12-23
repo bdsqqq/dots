@@ -245,7 +245,7 @@ test("final S2: a settle grants once no closing center is mapped, waits on one, 
 });
 
 test("a closing center asked for again turns around while still mapped", () => {
-  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, centerMapped: true };
+  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, sliding: "center" };
   const closing = close(open(initialSurfaces, "center"), "center", exiting);
   assert.equal(closing.granted, "none");
   assert.ok(closing.settling);
@@ -256,8 +256,23 @@ test("a closing center asked for again turns around while still mapped", () => {
   assert.equal(open(closing, "center").granted, "none");
 });
 
+test("closing controls asked for again turn around too, once their notices are off the screen", () => {
+  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, sliding: "controls" };
+  const closing = close(open(initialSurfaces, "controls"), "controls", { ...exiting, noticesMapped: true });
+  assert.equal(closing.granted, "none");
+  assert.deepEqual(open(closing, "controls", exiting), at("controls", "left"));
+  assert.equal(open(closing, "controls", { ...exiting, noticesMapped: true }).granted, "none", "a stack still there would be in the way");
+  for (const other of ["launcher", "center"] as const) {
+    const waiting = open(closing, other, exiting);
+    assert.equal(waiting.granted, "none", `${other} waits for the exit`);
+    assert.equal(settle(waiting).granted, other);
+  }
+  // the exit on screen is the center's: its capture is no use to the controls.
+  assert.equal(open(closing, "controls", { ...exiting, sliding: "center" }).granted, "none");
+});
+
 test("a closing center still holds every other owner off the screen", () => {
-  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, centerMapped: true };
+  const exiting: Occupancy = { noticesMapped: false, osdMapped: false, sliding: "center" };
   for (const other of ["launcher", "controls"] as const) {
     const waiting = open(open(initialSurfaces, "center"), other, exiting);
     assert.equal(waiting.granted, "none", `${other} waits for the exit`);

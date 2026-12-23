@@ -13,7 +13,7 @@
 // @signal reset() - none is down: the surface just came or went
 // @signal landed(x, y) - a finger came down, at this scene point
 // @signal moved(x, y) - one that is down moved there
-// @signal lifted() - one went up, or its touch was cancelled
+// @signal lifted(released) - one went up; false: its touch was cancelled
 
 import QtQuick
 
@@ -24,16 +24,42 @@ Item {
     signal reset()
     signal landed(real x, real y)
     signal moved(real x, real y)
-    signal lifted()
+    signal lifted(bool released)
+
+    // the root's: a handler may be gone, with its window, by the time it runs.
+    function sweep(): void {
+        for (let i = 0; i < handlers.count; i++) {
+            const finger = handlers.objectAt(i)
+            if (finger && !finger.active) finger.up(false)
+        }
+    }
 
     Instantiator {
+        id: handlers
         model: 10
         active: root.showing
         onActiveChanged: root.reset()
         delegate: PointHandler {
+            property bool down: false
             parent: root
-            onActiveChanged: if (active) root.landed(point.scenePosition.x, point.scenePosition.y); else root.lifted()
-            onPointChanged: if (active) root.moved(point.scenePosition.x, point.scenePosition.y)
+            onActiveChanged: {
+                if (active) {
+                    down = true
+                    root.landed(point.scenePosition.x, point.scenePosition.y)
+                }
+                // a release reports its ungrab next, in this same event.
+                else Qt.callLater(root.sweep)
+            }
+            onPointChanged: if (active && down) root.moved(point.scenePosition.x, point.scenePosition.y)
+            onGrabChanged: (transition, point) => {
+                if (transition === PointerDevice.UngrabPassive || transition === PointerDevice.UngrabExclusive) up(point.state === EventPoint.Released)
+                else if (transition === PointerDevice.CancelGrabPassive || transition === PointerDevice.CancelGrabExclusive) up(false)
+            }
+            function up(released: bool): void {
+                if (!down) return
+                down = false
+                root.lifted(released)
+            }
         }
     }
 }

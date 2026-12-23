@@ -27,17 +27,11 @@
 // @prop history - the shell's NotificationHistory
 // @prop topInset - px to keep clear at the top (the bar), 0 for none
 // @signal closeRequested - Escape, a tap outside, or a swipe back
-// @prop following - read-only: a finger is down that swiped inward from the edge
-//   lisgd watches. nothing comes of it here, but lisgd reports it too
-// @signal ended() - that finger lifted, or the window went away under it
+// @prop following, ended() - an inward swipe from the edge lisgd watches, on the
+//   open center (primitives/EdgePull.qml): nothing comes of it here, but lisgd
+//   reports it too
 // @signal unmapped - the window left the screen (the shell's settle waits for it)
-// @fn pullTo(pull) - the edge strip's finger (primitives/edge.ts EdgePull) has
-//   the column at `pull.at`. may come before the shell opens it:
-//   nothing is drawn until the first capture (GlassBackdrop `revealed`), then
-//   the column catches up with the finger. input and focus wait for the end
-// @fn pullEnd(pull, open) - it let go; not drawn yet, the column leaves with its
-//   velocity once it is. `open` false: nothing comes of it, or of one still
-//   waiting to be drawn. to close, the shell drops isOpen first
+// @prop slide - read-only: its primitives/Slide.qml, for the edge strip to pull
 // @prop position - read-only: the column's, 0 out past the bezel, 1 home
 // @fn forceUnmap() - unmap a closing center now (the shell's settle watchdog)
 
@@ -86,107 +80,51 @@ PanelWindow {
     readonly property real spill: spec.spill
     readonly property real band: Logic.edgeBand(width, columnWidth)
 
-    // mapped from open until the close has played out.
-    property bool mapped: false
-    // the edge strip's pull, or null: under a finger, or let go (`thrown`)
-    // before the reveal and waiting for it.
-    property var pull: null
-    // takes input and focus: not under a finger, nor while nothing is drawn.
-    readonly property bool usable: isOpen && pull === null && snapshot.revealed
+    // open, close, the edge pull and the drag back all move this.
+    readonly property alias slide: motion
     readonly property alias position: motion.position
-    // the open center covers the strip: this watches for its swipes, as a
-    // pull that moves nothing (primitives/edge.ts EdgePull).
-    property var edge: Logic.noPull
-    property bool following: false
-    function edgeMoved(x: real, y: real): void {
-        if (following || edge.swipe.fingers === 0 || edge.swipe.phase !== "pressed") return
-        edge = Logic.edgeMove(edge, x - width, y, Date.now(), 1, columnWidth)
-        following = edge.swipe.phase === "dragging"
-    }
-    function edgeEnded(): void {
-        if (!following) return
-        following = false
-        console.info("edge", JSON.stringify({ zone: "right", by: "center", to: "already", ms: Date.now() - edge.swipe.t }))
-        ended()
-    }
-    function pullTo(next: var): void {
-        pull = next
-        materialize()
-    }
-    function pullEnd(last: var, open: bool): void {
-        if (pull === null) return
-        pull = open ? last : null
-        if (open) materialize()
-    }
-    onIsOpenChanged: {
-        // the speed is the finger's own: the column may still be catching up.
-        const thrown = pull !== null && motion.holder === "strip" ? Logic.edgeVelocity(pull, Date.now()) : undefined
-        if (!isOpen) pull = null
-        if (isOpen) {
-            // reopened mid-exit it turns around as it was, scroll and all.
-            if (!mapped) {
-                mapped = true
-                // each opening starts at the newest, like macOS.
-                list.positionViewAtBeginning()
-                // positionViewAtBeginning lands at 0, not past the top margin.
-                list.contentY = list.start
-            }
-            materialize()
-            return
+    readonly property alias mapped: motion.mapped
+    readonly property alias usable: motion.usable
+    readonly property real progress: motion.progress
+    readonly property alias following: watch.following
+    function forceUnmap(): void { motion.forceUnmap() }
+    Primitives.Slide {
+        id: motion
+        isOpen: center.isOpen
+        revealed: snapshot.revealed
+        travel: center.columnWidth
+        closeFrom: 1 - Logic.centerDismiss
+        onOpening: {
+            // each opening starts at the newest, like macOS.
+            list.positionViewAtBeginning()
+            // positionViewAtBeginning lands at 0, not past the top margin.
+            list.contentY = list.start
         }
-        // a finger still down doesn't carry over into a reopening.
-        stage.swipe = Logic.swipeCancel(stage.swipe)
-        if (snapshot.revealed) {
-            motion.to(0, null, thrown)
-        } else {
-            // never revealed: nothing to play out. snap(0) from rest at 0
-            // emits no rested(), so unmap here (or the capture stays on).
-            motion.snap(0)
-            if (mapped) unmap()
+        onUnmapped: {
+            center.expanded = Object.create(null)
+            center.unmapped()
         }
-    }
-    function materialize(): void {
-        if (!isOpen || !snapshot.revealed) return
-        if (pull === null) {
-            motion.to(1)
-            return
-        }
-        if (pull.thrown === null) {
-            if (motion.holder !== "strip") motion.grab("strip", pull.swipe.t, pull.at)
-            motion.drag("strip", pull.at)
-            return
-        }
-        // out past the bezel there is nothing to throw back.
-        const thrown = motion.holder === "strip" ? pull.thrown : Math.max(0, pull.thrown)
-        pull = null
-        motion.to(1, Design.Theme.t.fluidRelease, thrown)
+        onCloseRequested: center.closeRequested()
     }
     Connections {
         target: snapshot
         // revealed without a capture, the first showing doesn't animate. only
         // here: a reopening mid-exit turns around, capture or not.
         function onRevealedChanged(): void {
-            center.materialize()
-            if (center.isOpen && center.pull === null && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
+            if (center.isOpen && motion.pull === null && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
         }
     }
-    // 0 out past the bezel, 1 home: open, close and the swipe all move this.
-    // held by the edge "strip"'s finger or the column's own "drag".
-    Primitives.Fluid {
-        id: motion
-        onRested: (at) => { if (at <= 0 && !center.isOpen && center.mapped) center.unmap() }
-    }
-    readonly property real progress: motion.progress
-    // the shell's settle watchdog: drop a close that never finished.
-    function forceUnmap(): void {
-        if (!mapped || isOpen) return
-        motion.snap(0)
-        if (mapped) unmap()
-    }
-    function unmap(): void {
-        mapped = false
-        expanded = Object.create(null)
-        center.unmapped()
+    // the open center covers the strip: this watches for its swipes, which
+    // move nothing.
+    Primitives.EdgePull {
+        id: watch
+        zone: "right"
+        by: "center"
+        bezel: center.width
+        reach: Logic.lisgdEdge / snapshot.pixelRatio
+        showing: center.mapped
+        opened: true
+        onEnded: center.ended()
     }
 
     anchors {
@@ -287,14 +225,10 @@ PanelWindow {
         focus: true
         Keys.onEscapePressed: center.closeRequested()
 
-        // the finger sequence on this window (fluid.ts SwipePhase): the
-        // column's drag and the tap outside both ask it.
-        property var swipe: Logic.noSwipe
-
         // a tap outside the cards closes: left of the column, or below its list.
         TapHandler {
             onTapped: (point) => {
-                if (stage.swipe.phase === "cancelled") return
+                if (motion.swipe.phase === "cancelled") return
                 const p = point.position
                 if (p.x < column.x || p.y > column.y + list.y + list.height + Design.Theme.t.space2) center.closeRequested()
             }
@@ -378,27 +312,22 @@ PanelWindow {
             fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
         }
 
-        // counts stage.swipe's fingers.
         Primitives.Fingers {
             anchors.fill: parent
             z: 1
             showing: center.mapped
             onReset: {
-                stage.swipe = Logic.noSwipe
-                center.edgeEnded()
-                center.edge = Logic.noPull
+                motion.cleared()
+                watch.reset()
             }
-            onLifted: {
-                stage.swipe = Logic.swipeUp(stage.swipe)
-                center.edge = Logic.edgeUp(center.edge, Date.now())
-                if (center.edge.swipe.fingers === 0) center.edgeEnded()
+            onLifted: (released) => {
+                motion.lifted()
+                watch.lifted(released)
             }
-            onMoved: (x, y) => center.edgeMoved(x, y)
+            onMoved: (x, y) => watch.moved(x, y)
             onLanded: (x, y) => {
-                center.edge = Logic.edgeDownWithin(center.edge, x - center.width, y, Date.now(), Logic.lisgdEdge / snapshot.pixelRatio)
-                stage.swipe = Logic.swipeDown(stage.swipe, x, Date.now())
-                // a second finger off the column leaves the drag its grab.
-                if (stage.swipe.phase === "cancelled") motion.drop("drag", 1, Design.Theme.t.fluidRelease)
+                watch.landed(x, y)
+                motion.landed(x)
             }
         }
 
@@ -411,52 +340,8 @@ PanelWindow {
             height: center.height - center.topInset
 
             // a swipe back toward the bezel closes; the list keeps vertical
-            // drags. this only recognises the drag and holds the grab: whether
-            // it counts, and from where, is stage.swipe's.
-            DragHandler {
-                id: swiper
-                target: null
-                xAxis.enabled: true
-                yAxis.enabled: false
-                enabled: center.usable
-                onCentroidChanged: if (active) follow()
-                onActiveChanged: {
-                    if (active) {
-                        if (stage.swipe.phase !== "pressed") return
-                        stage.swipe = Logic.swipeDrag(stage.swipe, centroid.scenePosition.x, motion.position, dragThreshold)
-                        if (stage.swipe.phase !== "dragging") return
-                        motion.grab("drag", stage.swipe.t)
-                        follow()
-                    } else {
-                        // a release reports its ungrab next, in this same
-                        // event; what is still held after it was not let go.
-                        Qt.callLater(swiper.abandon)
-                    }
-                }
-                onGrabChanged: (transition, point) => {
-                    if (transition === PointerDevice.CancelGrabExclusive) abandon()
-                    else if (transition === PointerDevice.UngrabExclusive) {
-                        if (point.state === EventPoint.Released) commit()
-                        else abandon()
-                    }
-                }
-                // not once a close, or the strip, took it from the finger.
-                readonly property bool dragging: stage.swipe.phase === "dragging" && motion.holder === "drag"
-                function follow(): void {
-                    if (!dragging) return
-                    const x = centroid.scenePosition.x
-                    const at = (dx) => Logic.dragPosition(stage.swipe.from, dx, center.columnWidth)
-                    motion.drag("drag", at(Logic.swipeShown(stage.swipe, x)), at(x - stage.swipe.x))
-                }
-                // taken on its way in, it may be below the threshold already:
-                // then only a move toward the bezel from there closes.
-                function commit(): void {
-                    if (dragging && motion.release("drag", Design.Theme.t.fluidRelease, Math.min(stage.swipe.from, 1 - Logic.centerDismiss)) === 0) center.closeRequested()
-                }
-                function abandon(): void {
-                    if (!active) motion.drop("drag", 1, Design.Theme.t.fluidRelease)
-                }
-            }
+            // drags.
+            Primitives.SlideDrag { slide: motion }
 
             Item {
                 id: titleRow

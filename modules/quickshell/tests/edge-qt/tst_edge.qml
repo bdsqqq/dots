@@ -45,7 +45,7 @@ TestCase {
         wanted = false
         settling = false
         center = centerType.createObject(null, { screen: screen, history: log })
-        strip = stripType.createObject(null, { screen: screen, center: center })
+        strip = stripType.createObject(null, { screen: screen, surface: center.slide, owner: "center" })
         endedAt = -Infinity
         strip.requested.connect(set)
         strip.ended.connect(lifted)
@@ -64,7 +64,7 @@ TestCase {
         for (let i = 0; i < all.length; i++) if (property in all[i]) return all[i]
         return null
     }
-    function backdrop() { return child("landed") }
+    function backdrop() { return child("mipmap") }
     function hasInput() {
         return center.wlr_keyboardFocus !== WlrKeyboardFocus.None || (center.mask.item !== null && center.mask.item.width > 0)
     }

@@ -587,14 +587,15 @@ function noticeSlotFor(owner) {
 
 /**
  * open (`open`) or close one owner. opening replaces the other owner; closing
- * an owner that isn't the latest request changes nothing. a center asked for
+ * an owner that isn't the latest request changes nothing. a surface asked for
  * again while it plays its exit is granted at once: nobody else has mapped (a
  * settle waits for its unmap), its capture is still its own and notices are
- * still parked, so it turns around with the velocity it had.
+ * where it left them or on their way back unmapped, so it turns around with
+ * the velocity it had.
  */
 function requestOwner(s, which, open, occ) {
   const wanted = open ? which : s.wanted === which ? "none" : s.wanted;
-  if (wanted === "center" && s.granted === "none" && s.slot === noticeSlotFor("center") && occ.centerMapped && !occ.noticesMapped && !occ.osdMapped) {
+  if (wanted === which && wanted !== "launcher" && s.granted === "none" && s.slot === noticeSlotFor(wanted) && occ.sliding === wanted && !occ.noticesMapped && !occ.osdMapped) {
     return { wanted, granted: wanted, slot: s.slot, moving: false, settling: false };
   }
   return plan(s, wanted, occ);
@@ -627,18 +628,18 @@ function settle(s) {
   return { wanted: s.wanted, granted: s.wanted, slot: noticeSlotFor(s.wanted), moving: false, settling: false };
 }
 
-/** the longest a settle waits for a closing center to play its exit, ms. */
+/** the longest a settle waits for a closing surface to play its exit, ms. */
 const settleWatchdog = 1000;
 
 /**
  * a settle tick, `waited` ms after the settle began: `grant` once no closing
- * center is mapped, `wait` (tick again) while one still plays its exit, and
- * `force` past `settleWatchdog`: unmap the closing centers, then grant. so a
- * center whose unmapped() never comes (its screen left mid-exit) can't hold
+ * surface is mapped, `wait` (tick again) while one still plays its exit, and
+ * `force` past `settleWatchdog`: unmap the closing ones, then grant. so a
+ * surface whose unmapped() never comes (its screen left mid-exit) can't hold
  * the next owner off the screen.
  */
-function settleAction(closingCenterMapped, waited) {
-  if (!closingCenterMapped) return "grant";
+function settleAction(closingMapped, waited) {
+  if (!closingMapped) return "grant";
   return waited >= settleWatchdog ? "force" : "wait";
 }
 
@@ -2100,10 +2101,11 @@ function cornerCover(x, y, w, h, radius, scale = 1) {
 // --- edge.ts
 
 /**
- * pulls that start on a touch strip at a screen edge (../EdgeStrips.qml): the
- * axis lock, what a release does, and which of lisgd's fallback opens to
+ * pulls that start at a screen edge (EdgePull.qml, ../EdgeStrips.qml): the
+ * axis lock, what a release does, and which of lisgd's fallback reports to
  * ignore. all pure; the finger itself is fluid.ts Swipe. see ../docs/FLUID.md
- * "edge input".
+ * "edge input". written for the right edge: x runs out of the screen, y along
+ * the edge. the top edge passes its -y as x and its x as y.
  *
  * lisgd reads the same touchscreen beside niri and fires on release, so one
  * finger can reach the shell twice: as a strip pull, and as lisgd's open.
@@ -2120,6 +2122,19 @@ const lisgdEdge = 50;
 /** lisgd's degree leniency (its -r default): a swipe this close to vertical switches workspace. */
 const lisgdLeniency = 15;
 
+/** how long each of the top edge's outer zones is on an output `width` wide: the bar's on the left, the control center's on the right. */
+function edgeQuarter(width) {
+  return Math.round(width / 4);
+}
+
+/** px a slow pull must bring a surface out, and a slow drag push it back, whatever its size. */
+const edgeCommit = 160;
+
+/** the position a surface `travel` px long opens from: `edgeCommit` px, or half way on a short one. a drag back closes from as far under home. */
+function edgeOpenFrom(travel) {
+  return travel > 0 ? Math.min(0.5, edgeCommit / travel) : 0.5;
+}
+
 /** which way a right-edge touch went: `pull` toward the centre, `other` along or off the edge, `wait` inside the slop. a tie pulls. */
 function edgeAxis(dx, dy, slop = edgeSlop) {
   if (Math.max(Math.abs(dx), Math.abs(dy)) < slop) return "wait";
@@ -2132,7 +2147,7 @@ function edgeVertical(dx, dy, leniency = lisgdLeniency) {
 }
 
 /**
- * one finger on the right strip. `swipe` is its phase: pressed inside the
+ * one finger on an edge. `swipe` is its phase: pressed inside the
  * slop, dragging once it pulls, cancelled when it went another way, a second
  * finger landed or the surface was taken. `at` is where the finger's whole move puts the surface
  * (0 gone, 1 open, unclamped), from the bezel rather than from the landing
@@ -2150,7 +2165,7 @@ function edgeDown(p, x, y, t) {
   return { swipe, y, dx: 0, dy: 0, at: 0, samples: [], thrown: null };
 }
 
-/** edgeDown for a surface that covers the strip (../NotificationCenter.qml, open), to tell the swipes lisgd reports from the rightmost `reach` px from the rest. */
+/** edgeDown for an open surface that covers its strip, to tell the swipes lisgd reports, from the outer `reach` px, from the rest. */
 function edgeDownWithin(p, x, y, t, reach) {
   const next = edgeDown(p, x, y, t);
   return x < -reach ? edgeCancel(next) : next;
@@ -2195,18 +2210,19 @@ function edgeVelocity(p, t) {
   return p.samples.length === 0 ? 0 : flick(p.samples, t);
 }
 
-/** whether a released pull opens: projected past half way, unless the whole move ended up vertical, where niri switches workspace instead. */
-function edgeOpens(p, t) {
+/** whether a released pull opens: projected past `openFrom`, unless the whole move ended up along the edge: on the right one niri switches workspace instead. */
+function edgeOpens(p, t, openFrom = 0.5) {
   if (p.swipe.phase !== "dragging" || edgeVertical(p.dx, p.dy)) return false;
-  return snapTarget(p.at, edgeVelocity(p, t)) === 1;
+  return snapTarget(p.at, edgeVelocity(p, t), openFrom) === 1;
 }
 
 /**
- * what lisgd's open does. `ignored`: it is the finger a strip, or the open
- * center over it, already followed, still down (`following`) or lifted at `endedAt` (ms). also after a pull that
- * opened: the report may come after the user closed the center again, or gave
- * the screen to the launcher. `already`: the center is open or asked for, and
- * asking again would restart the shell's settling.
+ * what lisgd's report does. `ignored`: it is the finger a strip, the bar or an
+ * open surface over the strip already followed, still down (`following`) or
+ * lifted at `endedAt` (ms). also after a pull that opened: the report may come
+ * after the user closed the surface again, or gave the screen to the launcher.
+ * `already`: it is open or asked for, and asking again would restart the
+ * shell's settling.
  */
 function edgeFallback(following, endedAt, wanted, now) {
   if (following || (now >= endedAt && now - endedAt < edgeDedupe)) return "ignored";
