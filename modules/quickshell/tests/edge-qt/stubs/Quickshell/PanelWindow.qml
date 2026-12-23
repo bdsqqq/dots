@@ -19,5 +19,7 @@ Window {
     property int wlr_keyboardFocus: 0
     width: anchors.left && anchors.right ? 1280 - (margins.left || 0) - (margins.right || 0) : implicitWidth
     height: anchors.top && anchors.bottom ? 800 - (margins.top || 0) - (margins.bottom || 0) : implicitHeight
+    // mapped unless it says otherwise, as quickshell's.
+    visible: true
     flags: Qt.FramelessWindowHint
 }
