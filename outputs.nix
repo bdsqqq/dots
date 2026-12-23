@@ -91,7 +91,8 @@ inputs@{ self, flake-parts, stylix, ... }:
               // scoped ./modules/backup/check.nix
               // scoped ./modules/hue-control/checks.nix
               // scoped ./modules/transcription/checks.nix
-              // scoped ./modules/quickshell/tests/displays-vm/check.nix;
+              // scoped ./modules/quickshell/tests/displays-vm/check.nix
+              // scoped ./modules/quickshell/tests/edge-vm/check.nix;
           };
       }];
 
@@ -387,10 +388,11 @@ inputs@{ self, flake-parts, stylix, ... }:
         # { lib } and optionally { pkgs }, and fails evaluation on a broken
         # assert. rex's suite takes the whole flake, which can't be evaluated
         # inside the flake's own checks; hosts/lgo-z2e/activation.test.ts runs it.
+        # the displays VM test takes it too, and is its own check.
         checks.nix-tests =
           let
             lib = pkgs.lib;
-            ownCaller = [ ./modules/rex/test.nix ];
+            ownCaller = [ ./modules/rex/test.nix ./modules/quickshell/tests/displays-vm/test.nix ];
             files = lib.filter
               (path:
                 let name = baseNameOf path; in

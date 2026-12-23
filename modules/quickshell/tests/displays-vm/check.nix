@@ -4,4 +4,25 @@
 { pkgs, system, lib, self, ... }:
 lib.optionalAttrs (system == "x86_64-linux") {
   quickshell-displays-vm = import ./test.nix { inherit pkgs lib self; };
+  # night shift on the same machine: the ramp the kernel holds (libdrm's
+  # modetest) against what the shell says.
+  quickshell-night-vm = import ./test.nix {
+    inherit pkgs lib self;
+    name = "quickshell-night-vm";
+    rules = ../night-vm/displays.json;
+    # STRICT = False to get the stills and logs of a run that fails.
+    script = "STRICT = True\n" + builtins.readFile ../night-vm/test.py;
+    extraPackages = [ pkgs.libdrm.bin pkgs.wl-gammarelay-rs pkgs.dbus ];
+  };
+  # keep awake on the same machine: real logind, real niri.
+  quickshell-awake-vm = import ./test.nix {
+    inherit pkgs lib self;
+    name = "quickshell-awake-vm";
+    script = builtins.readFile ../awake-vm/test.py;
+    # it suspends, which virtio-fs refuses: no shared directories.
+    extraConfig.virtualisation = {
+      useNixStoreImage = true;
+      sharedDirectories = lib.mkForce { };
+    };
+  };
 }

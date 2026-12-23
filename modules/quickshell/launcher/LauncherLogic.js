@@ -356,6 +356,142 @@ function providersFor(scope, commands) {
 
 const verticalCommands = [
   {
+    "id": "media-play",
+    "kind": "run",
+    "title": "play",
+    "icon": "play.fill",
+    "tags": [
+      "sound"
+    ],
+    "keywords": [
+      "music",
+      "media",
+      "resume",
+      "unpause"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "media",
+        "setPlaying",
+        "true"
+      ]
+    ]
+  },
+  {
+    "id": "media-pause",
+    "kind": "run",
+    "title": "pause",
+    "icon": "pause.fill",
+    "tags": [
+      "sound"
+    ],
+    "keywords": [
+      "music",
+      "media",
+      "stop"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "media",
+        "setPlaying",
+        "false"
+      ]
+    ]
+  },
+  {
+    "id": "media-next",
+    "kind": "run",
+    "title": "next track",
+    "icon": "forward.fill",
+    "tags": [
+      "sound"
+    ],
+    "keywords": [
+      "music",
+      "media",
+      "skip",
+      "song"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "media",
+        "next",
+        ""
+      ]
+    ]
+  },
+  {
+    "id": "media-previous",
+    "kind": "run",
+    "title": "previous track",
+    "icon": "backward.fill",
+    "tags": [
+      "sound"
+    ],
+    "keywords": [
+      "music",
+      "media",
+      "back",
+      "song"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "media",
+        "previous",
+        ""
+      ]
+    ]
+  },
+  {
+    "id": "media-player",
+    "kind": "choose",
+    "title": "media player",
+    "icon": "music.note",
+    "tags": [
+      "sound"
+    ],
+    "keywords": [
+      "now playing",
+      "music",
+      "source"
+    ],
+    "source": {
+      "provider": "vertical:media"
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "media",
+        "selectPlayer",
+        "\"{id}\""
+      ]
+    ]
+  },
+  {
     "id": "mic-mute",
     "kind": "choose",
     "title": "mute microphone",
@@ -414,6 +550,223 @@ const verticalCommands = [
         "mic",
         "selectInput",
         "\"{id}\""
+      ]
+    ]
+  },
+  {
+    "id": "do-not-disturb",
+    "kind": "choose",
+    "title": "do not disturb",
+    "icon": "moon.fill",
+    "tags": [
+      "shell",
+      "system"
+    ],
+    "keywords": [
+      "dnd",
+      "focus",
+      "quiet",
+      "silence",
+      "notifications",
+      "mute notifications"
+    ],
+    "source": {
+      "options": [
+        {
+          "id": "true",
+          "title": "on",
+          "icon": "moon.fill"
+        },
+        {
+          "id": "false",
+          "title": "off",
+          "icon": "moon"
+        }
+      ]
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "dnd",
+        "setEnabled",
+        "{id}"
+      ]
+    ]
+  },
+  {
+    "id": "night-on",
+    "kind": "run",
+    "title": "turn on night shift",
+    "icon": "sun.horizon.fill",
+    "tags": [
+      "display"
+    ],
+    "keywords": [
+      "night light",
+      "warm",
+      "blue light"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "night",
+        "setEnabled",
+        "true"
+      ]
+    ]
+  },
+  {
+    "id": "night-off",
+    "kind": "run",
+    "title": "turn off night shift",
+    "icon": "sun.horizon",
+    "tags": [
+      "display"
+    ],
+    "keywords": [
+      "night light",
+      "warm",
+      "blue light"
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "night",
+        "setEnabled",
+        "false"
+      ]
+    ]
+  },
+  {
+    "id": "night-warmth",
+    "kind": "percent",
+    "title": "night shift warmth",
+    "icon": "sun.horizon.fill",
+    "tags": [
+      "display"
+    ],
+    "keywords": [
+      "color temperature",
+      "tint"
+    ],
+    "min": 10,
+    "max": 100,
+    "presets": [
+      25,
+      50,
+      75,
+      100
+    ],
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "night",
+        "setWarmth",
+        "{percent}"
+      ]
+    ]
+  },
+  {
+    "id": "keep-awake",
+    "kind": "choose",
+    "title": "keep awake",
+    "icon": "cup.and.saucer.fill",
+    "tags": [
+      "power",
+      "system"
+    ],
+    "keywords": [
+      "caffeine",
+      "don't sleep",
+      "stay on",
+      "idle",
+      "inhibit"
+    ],
+    "source": {
+      "options": [
+        {
+          "id": "true",
+          "title": "on",
+          "icon": "cup.and.saucer.fill"
+        },
+        {
+          "id": "false",
+          "title": "off",
+          "icon": "cup.and.saucer"
+        }
+      ]
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "awake",
+        "setEnabled",
+        "{id}"
+      ]
+    ]
+  },
+  {
+    "id": "keep-awake-for",
+    "kind": "choose",
+    "title": "keep awake for",
+    "icon": "cup.and.saucer.fill",
+    "tags": [
+      "power",
+      "system"
+    ],
+    "keywords": [
+      "caffeine",
+      "don't sleep",
+      "timer",
+      "15 minutes",
+      "1 hour"
+    ],
+    "source": {
+      "options": [
+        {
+          "id": "15",
+          "title": "15 minutes"
+        },
+        {
+          "id": "60",
+          "title": "1 hour"
+        },
+        {
+          "id": "180",
+          "title": "3 hours"
+        }
+      ]
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "awake",
+        "setFor",
+        "{id}"
       ]
     ]
   }

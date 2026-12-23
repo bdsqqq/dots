@@ -2751,13 +2751,265 @@ const displays = {
 // --- media.ts
 
 /**
- * Now Playing: not built yet. its slice replaces this file with the definition
- * (../docs/CONTROLS-2.md, "contracts"), keeping the export's name; dropping
- * `built: false` is what puts it in the registry, the grid and the launcher.
- * top-level names are shared across Logic.js, so prefix the private ones.
+ * the media vertical: what's playing, over MPRIS (the D-Bus interface media
+ * players and browsers expose). MediaProvider.qml reads
+ * Quickshell.Services.Mpris into a `MediaReadback` and calls the player; this
+ * file never does I/O.
+ *
+ * every action the views send names its player, so a press never lands on
+ * whichever one took over meanwhile. ipc and the launcher may leave it out:
+ * that means the player shown when the request is made. a handle hashes the
+ * bus name and the provider's per-appearance `gen`, so a player that quit and
+ * came back is a different one.
+ *
+ * titles, artists and player names are other apps' text: `mediaText` keeps them
+ * to one short line, once, here; T.qml never reads them as markup. album art isn't drawn, and `trackArtUrl` is never read.
  */
 
-const media = stub("media", "Now Playing", "music.note");
+const mediaBusPrefix = "org.mpris.MediaPlayer2.";
+/** playerctl's daemon repeats another player as one of its own. */
+const mediaProxy = mediaBusPrefix + "playerctld";
+const mediaTextMax = 200;
+/** what's left of a name several players share. */
+const mediaNameMax = 20;
+
+const mediaCut = (line, max) =>
+  line.length > max ? line.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "") + "…" : line;
+
+/**
+ * another app's text on one line, at most 200 characters, without the
+ * characters that force a direction on what follows them. arabic and hebrew
+ * need none of those: letters carry their own.
+ */
+function mediaText(raw) {
+  if (typeof raw !== "string") return "";
+  // cut first: a player can send megabytes.
+  const line = raw
+    .slice(0, mediaTextMax * 4)
+    .replace(/[\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, " ")
+    .trim();
+  return mediaCut(line, mediaTextMax);
+}
+
+const mediaPattern = handlePattern("p");
+const playerId = (name, gen) => opaqueId("p", [name, String(gen)]);
+
+/** what a card shows of a player, as one string: another string is a change. */
+const mediaMark = (p) =>
+  JSON.stringify([p.status, p.track, mediaText(p.identity), mediaText(p.title), mediaText(p.artist)]);
+
+/**
+ * the hand pick, or null once it's over: its player quit, or another started
+ * after the pick and the picked one isn't playing. the provider stores the
+ * null, so a pick that lost doesn't return when the winner quits.
+ */
+function mediaKept(players, chosen) {
+  const pick = chosen ? players.find((p) => p.gen === chosen.gen) : undefined;
+  if (!chosen || !pick) return null;
+  return pick.status === "playing" || !players.some((p) => p !== pick && p.name !== mediaProxy && p.started > chosen.at) ? chosen : null;
+}
+
+/**
+ * the name to choose each player by: the app's; when several share it, with
+ * the seat number and the title. rows cut long text at the end, so names count
+ * as shared by their start and are cut to it, which keeps the number in view.
+ */
+function mediaChoices(list) {
+  const start = (label) => mediaCut(label, mediaNameMax);
+  return list.map((p) => {
+    const name = start(p.label);
+    if (list.filter((x) => start(x.label) === name).length === 1) return p.label;
+    // the mark (LRM) keeps two right-to-left names from running into each other.
+    return `${name} (${p.seat})` + (p.title ? `\u200e · ${p.title}` : "");
+  });
+}
+
+/**
+ * the one to show: the hand pick while it's kept. else the playing one (of several, the last to
+ * start), else the last to change.
+ */
+function mediaPick(list, chosen) {
+  const kept = mediaKept(list, chosen);
+  const pick = kept ? list.find((p) => p.gen === kept.gen) : undefined;
+  if (pick) return { player: pick, chosen: true };
+  const playing = list.filter((p) => p.status === "playing");
+  const player = playing.length > 0
+    ? playing.reduce((a, b) => (b.started > a.started ? b : a))
+    : list.reduce((a, b) => (b.changed > a.changed ? b : a));
+  return { player, chosen: false };
+}
+
+function adoptMedia(raw) {
+  if (!isRecord(raw)) return undefined;
+  const r = raw;
+  const list = (Array.isArray(r.players) ? (r.players) : []).filter((p) => isRecord(p) && p.name !== mediaProxy);
+  if (list.length === 0) return { unavailable: "Not playing" };
+  const names = list.map((p) => ({
+    label: mediaText(p.identity) || mediaText(p.name.slice(mediaBusPrefix.length)) || "Unknown player",
+    title: mediaText(p.title),
+    seat: p.seat,
+  }));
+  const choices = mediaChoices(names);
+  const seen = (p, i) => ({
+    id: playerId(p.name, p.gen),
+    gen: p.gen,
+    label: names[i] .label,
+    choice: choices[i],
+    title: names[i] .title,
+    artist: mediaText(p.artist),
+    status: p.status,
+    canPlay: p.canPlay === true,
+    canPause: p.canPause === true,
+    canGoNext: p.canGoNext === true,
+    canGoPrevious: p.canGoPrevious === true,
+    track: p.track,
+    restarts: p.restarts,
+  });
+  const picked = mediaPick(list, r.chosen);
+  const players = list.map(seen);
+  return { state: { players, current: players[list.indexOf(picked.player)], chosen: picked.chosen, elsewhere: typeof r.asked === "number" && r.asked > 0 && r.asked !== picked.player.gen } };
+}
+
+/** "" names the player shown. */
+const mediaFind = (id, s) => (id === "" ? s.current : s.players.find((p) => p.id === id));
+const mediaAim = (raw) => {
+  if (raw === null) return { player: "" };
+  return isRecord(raw) && typeof raw["player"] === "string" && mediaPattern.test(raw["player"]) ? { player: raw["player"] } : undefined;
+};
+
+const mediaSent = (p) => (p ? { id: p.id, gen: p.gen, track: p.track, restarts: p.restarts, status: p.status } : undefined);
+
+const setPlaying = {
+  parse(raw) {
+    if (typeof raw === "boolean") return { player: "", playing: raw };
+    const aim = raw === null ? undefined : mediaAim(raw);
+    const playing = isRecord(raw) ? raw["playing"] : undefined;
+    return aim && typeof playing === "boolean" ? { player: aim.player, playing } : undefined;
+  },
+  check(input, s) {
+    const p = mediaFind(input.player, s);
+    if (!p) return "stale";
+    if ((p.status === "playing") === input.playing) return undefined;
+    return (input.playing ? p.canPlay : p.canPause) ? undefined : "denied";
+  },
+  target(input, s) {
+    const sent = mediaSent(mediaFind(input.player, s));
+    return sent ? Object.assign(sent, { playing: input.playing }) : undefined;
+  },
+  noop: (input, s) => (mediaFind(input.player, s)?.status === "playing") === input.playing,
+  settle(input, s, r) {
+    const p = s.players.find((x) => x.id === (r.target)?.id);
+    if (!p) return { failed: "disappeared" };
+    return (p.status === "playing") === input.playing ? "applied" : "pending";
+  },
+  timeoutMs: 3000,
+};
+
+/**
+ * applied on another track, on the same one from its start ("previous" a few
+ * seconds in, or one song on repeat), or on a stop ("next" on the last track).
+ */
+const mediaSkip = (can) => ({
+  parse: mediaAim,
+  check(input, s) {
+    const p = mediaFind(input.player, s);
+    if (!p) return "stale";
+    return can(p) ? undefined : "denied";
+  },
+  target: (input, s) => mediaSent(mediaFind(input.player, s)),
+  settle(_, s, r) {
+    const sent = r.target;
+    const p = s.players.find((x) => x.id === sent?.id);
+    if (!sent || !p) return { failed: "disappeared" };
+    return p.track !== sent.track || p.restarts !== sent.restarts || (p.status === "stopped" && sent.status !== "stopped") ? "applied" : "pending";
+  },
+  timeoutMs: 5000,
+});
+
+const selectPlayer = {
+  parse: (raw) => (typeof raw === "string" && mediaPattern.test(raw) ? raw : undefined),
+  check: (id, s) => (s.players.some((p) => p.id === id) ? undefined : "stale"),
+  target: (id, s) => mediaSent(mediaFind(id, s)),
+  noop: (id, s) => s.chosen && s.current.id === id,
+  settle: (id, s) => (s.current.id === id ? "applied" : s.players.some((p) => p.id === id) ? "pending" : { failed: "disappeared" }),
+  timeoutMs: 3000,
+};
+
+const mediaCall = (op, input) => ({ op, input });
+const mediaWord = (p) => (p.status === "playing" ? "Playing" : p.status === "paused" ? "Paused" : "Not playing");
+
+const mediaStep = (id, title, icon, keywords, op, input) =>
+  ({ id, kind: "run", title, icon, tags: ["sound"], keywords, steps: [["qs", "ipc", "call", "controls", "invoke", "media", op, input]] });
+
+const media = {
+  id: "media",
+  title: "Now Playing",
+  symbol: "music.note",
+  keywords: ["media", "music", "song", "track", "player", "play", "pause", "video", "podcast"],
+  supports: ["disc", "pill", "member", "card"],
+  ops: { setPlaying, next: mediaSkip((p) => p.canGoNext), previous: mediaSkip((p) => p.canGoPrevious), selectPlayer },
+  adopt: adoptMedia,
+  publish: (s) => ({
+    current: s.current.id,
+    title: s.current.title,
+    artist: s.current.artist,
+    playing: s.current.status === "playing",
+    players: s.players.map((p) => ({ id: p.id, label: p.label, status: p.status })),
+  }),
+  face(s) {
+    const p = s.current;
+    const face = { symbol: "music.note", summary: p.artist || (p.title ? p.label : mediaWord(p)) };
+    // playing with no title (a call, a web page): say which app it is.
+    if (p.title || p.status !== "stopped") face.title = p.title || p.label;
+    return face;
+  },
+  toggle: (s) => ({ on: s.current.status === "playing", change: (next) => mediaCall("setPlaying", { player: s.current.id, playing: next }) }),
+  actions(s) {
+    const p = s.current;
+    const playing = p.status === "playing";
+    return [
+      { key: "previous", label: "Previous track", symbol: "backward.fill", disabled: !p.canGoPrevious, action: mediaCall("previous", { player: p.id }) },
+      { key: "play", label: playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill", disabled: !(playing ? p.canPause : p.canPlay), action: mediaCall("setPlaying", { player: p.id, playing: !playing }) },
+      { key: "next", label: "Next track", symbol: "forward.fill", disabled: !p.canGoNext, action: mediaCall("next", { player: p.id }) },
+    ];
+  },
+  explain(op, reason, s) {
+    if (reason === "denied" && op === "setPlaying") return s && s.current.status === "playing" ? "this player can't pause" : "nothing to play";
+    if (reason === "denied") return "no track to skip to";
+    if ((reason === "timeout" || reason === "disappeared") && s && s.elsewhere) return "";
+    if (reason === "timeout") return "no answer · tap to retry";
+    if (reason === "stale" || reason === "disappeared") return "player closed";
+    return undefined;
+  },
+  choices: (s) => s.players.map((p) => ({ id: p.id, title: p.choice, current: p.id === s.current.id })),
+  commands: [
+    mediaStep("media-play", "play", "play.fill", ["music", "media", "resume", "unpause"], "setPlaying", "true"),
+    mediaStep("media-pause", "pause", "pause.fill", ["music", "media", "stop"], "setPlaying", "false"),
+    mediaStep("media-next", "next track", "forward.fill", ["music", "media", "skip", "song"], "next", ""),
+    mediaStep("media-previous", "previous track", "backward.fill", ["music", "media", "back", "song"], "previous", ""),
+    {
+      id: "media-player",
+      kind: "choose",
+      title: "media player",
+      icon: "music.note",
+      tags: ["sound"],
+      keywords: ["now playing", "music", "source"],
+      source: { provider: "vertical:media" },
+      steps: [["qs", "ipc", "call", "controls", "invoke", "media", "selectPlayer", '"{id}"']],
+    },
+  ],
+  sections(s, _view) {
+    const p = s.current;
+    const track = [{ key: "track", kind: "status", label: p.title || mediaWord(p), detail: p.artist }];
+    if (p.canGoPrevious) track.push({ key: "previous", kind: "button", label: "Previous track", action: mediaCall("previous", { player: p.id }) });
+    if (p.canGoNext) track.push({ key: "next", kind: "button", label: "Next track", action: mediaCall("next", { player: p.id }) });
+    return [
+      { title: p.label, rows: track },
+      { title: "Players", rows: s.players.map((x) => ({ key: x.id, kind: "choice", label: x.choice, detail: mediaWord(x), checked: x.id === p.id, action: mediaCall("selectPlayer", x.id) })) },
+    ];
+  },
+};
 
 // --- mic.ts
 
@@ -2991,13 +3243,70 @@ const mic = {
 // --- dnd.ts
 
 /**
- * Do Not Disturb: not built yet. its slice replaces this file with the definition
- * (../docs/CONTROLS-2.md, "contracts"), keeping the export's name; dropping
- * `built: false` is what puts it in the registry, the grid and the launcher.
- * top-level names are shared across Logic.js, so prefix the private ones.
+ * the do not disturb vertical: whether an arrival pops up or only goes to the
+ * notification center. DndProvider.qml keeps the switch; NotificationPopups.qml
+ * asks `dndGate` once per arrival and per update. this file never does I/O.
  */
 
-const dnd = stub("dnd", "Do Not Disturb", "moon");
+/** null until the saved switch has been read: loading, never a guess. */
+function adoptDnd(raw) {
+  return isRecord(raw) && typeof raw["on"] === "boolean" ? { state: { on: raw["on"] } } : undefined;
+}
+
+/**
+ * what an arrival does. "pop": a popup. "hush": the center only. "hold": the
+ * switch isn't known yet, so ask again once it is. critical never waits.
+ */
+function dndGate(on, critical) {
+  if (critical || on === false) return "pop";
+  return on === true ? "hush" : "hold";
+}
+
+const dndSet = (input) => ({ op: "setEnabled", input });
+
+const setDnd = {
+  parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
+  noop: (on, s) => s.on === on,
+  settle: (on, s) => (s.on === on ? "applied" : "pending"),
+  timeoutMs: 2000,
+};
+
+const dnd = {
+  id: "dnd",
+  title: "Do Not Disturb",
+  symbol: "moon",
+  keywords: ["focus", "quiet", "silence", "notifications"],
+  supports: ["disc", "pill", "member", "card"],
+  ops: { setEnabled: setDnd },
+  adopt: adoptDnd,
+  publish: (s) => ({ on: s.on }),
+  // the full name wraps in a pill; the detail card and the launcher have it.
+  face: (s) => ({ title: "Quiet", symbol: s.on ? "moon.fill" : "moon", summary: s.on ? "on" : "off" }),
+  toggle: (s) => ({ on: s.on, change: dndSet }),
+  sections: () => [
+    {
+      title: "",
+      rows: [{ key: "critical", kind: "status", label: "", detail: "When on, only critical alerts pop up" }],
+    },
+  ],
+  commands: [
+    {
+      id: "do-not-disturb",
+      kind: "choose",
+      title: "do not disturb",
+      icon: "moon.fill",
+      tags: ["shell", "system"],
+      keywords: ["dnd", "focus", "quiet", "silence", "notifications", "mute notifications"],
+      source: {
+        options: [
+          { id: "true", title: "on", icon: "moon.fill" },
+          { id: "false", title: "off", icon: "moon" },
+        ],
+      },
+      steps: [["qs", "ipc", "call", "controls", "invoke", "dnd", "setEnabled", "{id}"]],
+    },
+  ],
+};
 
 // --- rotate.ts
 
@@ -3013,24 +3322,457 @@ const rotate = stub("rotate", "Auto-Rotate", "lock.rotation");
 // --- night.ts
 
 /**
- * Night Shift: not built yet. its slice replaces this file with the definition
- * (../docs/CONTROLS-2.md, "contracts"), keeping the export's name; dropping
- * `built: false` is what puts it in the registry, the grid and the launcher.
- * top-level names are shared across Logic.js, so prefix the private ones.
+ * Night Shift: a warm tint on every display, one warmth, no schedule
+ * (../docs/CONTROLS-2.md). NightProvider.qml runs `wl-gammarelay-rs` only
+ * while on; `nightStep` below decides everything it does.
+ *
+ * what 1.0.1 of the relay does, which shapes the checks:
+ * - a display that refuses gamma is dropped, and the relay stays up. setting
+ * the temperature then still signals the new value, but a read says 6500. so
+ * "on" takes a read of the temperature and a gamma ramp on a screen we have.
+ * - a display that appears while others are tinted gets their temperature; one
+ * that appears alone gets 6500. so every new ramp sets the temperature again.
+ * - `watch` beside another instance only follows it, and never exits. it asks
+ * for the bus name before it says anything, so from its first line on, the
+ * name's owner is our process or somebody else's.
  */
 
-const night = stub("night", "Night Shift", "sun.horizon");
+const nightMin = 10;
+const nightDefault = 50;
+const nightNeutral = 6500;
+const nightWarmest = 2700;
+
+/** 10–100% warmth → 6120–2700 K. */
+function nightKelvin(warmth) {
+  return Math.round(nightNeutral - ((nightNeutral - nightWarmest) * warmth) / 100);
+}
+
+// ---- the relay's output, stdout and stderr in one stream.
+
+const nightRelayEmpty = { outputs: {}, spoke: false, unsupported: false };
+
+function nightLine(relay, line) {
+  const put = (id, change) => {
+    const outputs = Object.assign({}, relay.outputs);
+    if (change === null) delete outputs[id];
+    else outputs[id] = Object.assign({ name: "", ramp: false }, outputs[id], change);
+    return Object.assign({}, relay, { outputs, spoke: true });
+  };
+  let m = /^T(\d+)$/.exec(line);
+  if (m) return { relay: Object.assign({}, relay, { spoke: true }), kelvin: Number(m[1]) };
+  m = /^New output: (\d+)$/.exec(line);
+  if (m) return { relay: put(m[1], {}) };
+  m = /^Output (\d+): ramp_size = (\d+)$/.exec(line);
+  if (m) return { relay: put(m[1], { ramp: m[2] !== "0" }), ramp: true };
+  m = /^Output (\d+): name = "(.*)"$/.exec(line);
+  if (m) return { relay: put(m[1], { name: m[2] }) };
+  m = /^Output (\d+): gamma_control::Event::Failed$/.exec(line);
+  if (m) return { relay: put(m[1], null), refused: true };
+  m = /^Output (\d+) removed$/.exec(line);
+  if (m) return { relay: put(m[1], null) };
+  if (line.indexOf("does not implement the wlr-gamma-control") >= 0) return { relay: Object.assign({}, relay, { unsupported: true }) };
+  return { relay };
+}
+
+/** the screens without a gamma ramp. */
+function nightMissing(relay, screens) {
+  const lit = Object.keys(relay.outputs).map((k) => relay.outputs[k]).filter((o) => o.ramp).map((o) => o.name);
+  return screens.filter((s) => lit.indexOf(s) < 0);
+}
+
+// ---- the machine.
+
+/** bus "": who owns rs.wl-gammarelay, and its pid. else: set this temperature there and read it back. */
+
+function nightCommand(c) {
+  const bus = "busctl --user --timeout=2";
+  const ask = `${bus} call org.freedesktop.DBus / org.freedesktop.DBus`;
+  const temperature = '"$1" / rs.wl.gammarelay Temperature';
+  return c.bus === ""
+    ? ["sh", "-c", `own=$(${ask} GetNameOwner s rs.wl-gammarelay | cut -d'"' -f2) && [ -n "$own" ] && echo "$own" && ${ask} GetConnectionUnixProcessID s "$own"`]
+    // set, then read: the relay signals a new temperature even when no display took it.
+    : ["sh", "-c", `${bus} set-property ${temperature} q "$2" && ${bus} get-property ${temperature}`, "sh", c.bus, String(c.kelvin)];
+}
+
+const nightTries = 3;
+const nightAttemptMs = 4000;
+const nightRetryMs = 500;
+/** to end after being asked, and again after being killed. */
+const nightStopMs = 1000;
+/** a relay that dies with the whole session must not be saved as off: by then we're gone too. */
+const nightForgetMs = 1000;
+/** another program's writes put back within any such window; one more and Night Shift stops. */
+const nightFixes = 5;
+const nightFixWindowMs = 30000;
+
+const nightInit = {
+  phase: "off", gen: 0, bus: "", ask: 0, asked: 0, wanted: false, leaving: false,
+  warmth: nightDefault, want: nightDefault, kelvin: 0, relay: nightRelayEmpty, screens: [],
+  tries: 0, fixes: [], wait: "", forget: false, request: "", note: "", told: false, unsupported: false,
+};
+
+const nightWarmth = (raw) =>
+  typeof raw === "number" && Number.isFinite(raw) && raw >= nightMin && raw <= 100 ? Math.round(raw) : undefined;
+
+/** the last temperature read is the one wanted, and a screen shows it. */
+const nightShown = (s) =>
+  s.kelvin === nightKelvin(s.want) && nightMissing(s.relay, s.screens).length < s.screens.length;
+
+function nightStep(before, e) {
+  const s = Object.assign({}, before);
+  const out = { state: s, run: false, kill: false, call: null, timer: -1, save: null, failed: "" };
+
+  const wait = (what, ms) => { s.wait = what; out.timer = ms; };
+  const call = (bus, kelvin) => {
+    s.ask = s.asked = s.asked + 1;
+    out.call = { ask: s.ask, bus, kelvin };
+  };
+  const start = () => {
+    s.phase = "starting"; s.gen += 1; s.relay = nightRelayEmpty; s.kelvin = 0; s.fixes = [];
+    wait("attempt", nightAttemptMs);
+  };
+  const stop = (leaving) => {
+    s.phase = "stopping"; s.leaving = leaving; s.bus = ""; s.ask = 0;
+    wait("term", nightStopMs);
+  };
+  const kill = () => { out.kill = true; wait("kill", nightStopMs); };
+  const ramped = () => Object.keys(s.relay.outputs).some((k) => s.relay.outputs[k] .ramp);
+  // a display takes a temperature only once it has a ramp; until the relay is
+  // proven ours there's nowhere to send it. either one arriving comes back here.
+  const apply = () => {
+    if (s.bus === "" || (s.phase === "starting" && !ramped())) return;
+    s.kelvin = 0;
+    call(s.bus, nightKelvin(s.want));
+  };
+  const giveUp = (note) => {
+    s.wanted = false; s.forget = true;
+    s.note = note; s.told = s.request !== "";
+    s.want = s.warmth;
+    out.failed = s.request; s.request = "";
+    if (s.phase === "off") wait("forget", nightForgetMs);
+    else stop(false);
+  };
+  const attemptFailed = (note) => {
+    s.tries += 1;
+    if (s.tries >= nightTries) giveUp(note);
+    else if (s.phase === "off") wait("retry", nightRetryMs);
+    else stop(false);
+  };
+  // with every screen gone there's nothing to confirm on: it stays pending,
+  // without a timer, until one is back.
+  const check = () => {
+    if (s.phase !== "starting" && s.phase !== "confirmed") return;
+    if (nightShown(s)) {
+      if (s.phase === "starting" || s.warmth !== s.want) out.save = { on: true, warmth: s.want };
+      s.phase = "confirmed"; s.warmth = s.want; s.note = ""; s.told = false; s.request = "";
+      if (s.wait !== "") wait("", 0);
+    } else if (s.phase === "confirmed") {
+      if (s.screens.length === 0) { if (s.wait !== "") wait("", 0); }
+      else if (s.wait === "") wait("loss", nightAttemptMs);
+    }
+  };
+
+  if (e.kind === "restore") {
+    const saved = isRecord(e.saved) ? e.saved : {};
+    s.warmth = s.want = nightWarmth(saved["warmth"]) ?? nightDefault;
+    if (saved["on"] === true) {
+      s.wanted = true;
+      if (s.screens.length > 0) start();
+      else s.wait = "screen";
+    }
+  } else if (e.kind === "enable") {
+    s.wanted = e.on; s.request = e.request; s.note = ""; s.told = false; s.forget = false; s.tries = 0;
+    if (!e.on) out.save = { on: false, warmth: s.want };
+    if (s.phase === "stopping") {
+      // it wouldn't die the last time.
+      if (s.wait === "") kill();
+    } else if (e.on) {
+      if (s.phase === "off") start();
+      else check();
+    } else if (s.phase === "off") { s.request = ""; wait("", 0); }
+    else stop(s.phase === "confirmed");
+  } else if (e.kind === "warm") {
+    s.want = e.percent;
+    if (s.phase === "confirmed") { s.request = e.request; apply(); check(); }
+    else {
+      out.save = { warmth: e.percent };
+      // a relay on its way out may still show the old one.
+      if (s.phase !== "stopping") s.warmth = e.percent;
+      apply();
+    }
+  } else if (e.kind === "screens") {
+    s.screens = e.names;
+    if (s.wait === "screen" && e.names.length > 0) start();
+    else check();
+  } else if (e.kind === "line") {
+    const live = s.phase === "starting" || s.phase === "confirmed";
+    // the reason it ended can come after the end.
+    if (e.gen === s.gen && (live || (s.phase === "off" && s.wanted))) {
+      const got = nightLine(s.relay, e.line);
+      const first = got.relay.spoke && !s.relay.spoke;
+      if (got.relay.unsupported) { s.unsupported = true; giveUp("Not supported here"); }
+      else if (live) {
+        s.relay = got.relay;
+        if (!ramped()) s.kelvin = 0;
+        const theirs = s.bus !== "" && got.kelvin !== undefined && got.kelvin !== nightKelvin(s.want);
+        if (theirs) s.fixes = s.fixes.filter((t) => t <= e.at && e.at - t < nightFixWindowMs).concat([e.at]);
+        if (first) call("", 0);
+        if (s.phase === "starting" && got.refused && Object.keys(got.relay.outputs).length === 0) attemptFailed("The screen refused the tint");
+        else if (s.fixes.length > nightFixes) giveUp("Another app is changing the screen colour");
+        else {
+          // a display just got its ramp, or somebody else wrote to our relay:
+          // an answer still on its way may be from before that.
+          if (got.ramp || theirs) apply();
+          check();
+        }
+      }
+    }
+  } else if (e.kind === "reply") {
+    if (e.ask === s.ask && s.ask !== 0) {
+      s.ask = 0;
+      if (s.bus === "") {
+        const m = /^(:\S+)\s+u (\d+)\s*$/.exec(e.text);
+        if (m === null) attemptFailed("Night Shift couldn't start");
+        else if (Number(m[2]) !== e.child) attemptFailed("Another app is tinting the screen");
+        else { s.bus = m[1]; apply(); }
+      } else {
+        const m = /^q (\d+)\s*$/.exec(e.text);
+        s.kelvin = m === null ? 0 : Number(m[1]);
+        check();
+      }
+    }
+  } else if (e.kind === "exit") {
+    if (e.gen === s.gen && s.phase !== "off") {
+      const was = s.phase;
+      s.phase = "off"; s.bus = ""; s.ask = 0; s.relay = nightRelayEmpty; s.kelvin = 0; s.leaving = false;
+      if (was === "confirmed") giveUp("Night Shift stopped");
+      else if (was === "starting") attemptFailed("Night Shift couldn't start");
+      else {
+        s.warmth = s.want;
+        if (s.wanted) wait("retry", nightRetryMs);
+        else {
+          s.request = "";
+          if (s.forget) wait("forget", nightForgetMs);
+          else { wait("", 0); s.note = ""; }
+        }
+      }
+    }
+  } else if (e.kind === "timer") {
+    const was = s.wait;
+    s.wait = "";
+    if (was === "attempt") attemptFailed("The screen refused the tint");
+    else if (was === "retry") start();
+    else if (was === "loss") giveUp("The screen dropped the tint");
+    else if (was === "forget") { s.forget = false; out.save = { on: false }; }
+    else if (was === "term") kill();
+    else if (was === "kill") {
+      // nothing left to try: say so, and wait for its exit without a timer.
+      s.wanted = false; s.forget = false; s.note = "Night Shift won't stop"; s.told = s.request !== "";
+      out.failed = s.request; s.request = "";
+      out.save = { on: false };
+    }
+  }
+  out.run = s.phase === "starting" || s.phase === "confirmed";
+  return out;
+}
+
+// ---- the vertical.
+
+/** `on` with `busy`: it was confirmed, and now it's going, or being confirmed again. */
+
+function nightReadback(s) {
+  const on = s.phase === "confirmed" || s.leaving;
+  const busy = s.phase === "starting" || s.phase === "stopping" || (s.phase === "off" && s.wanted)
+    || (s.phase === "confirmed" && !nightShown(s));
+  return {
+    unsupported: s.unsupported, on, busy, wanted: s.wanted, warmth: s.warmth, kelvin: on ? s.kelvin : 0,
+    missing: s.phase === "confirmed" ? nightMissing(s.relay, s.screens) : [], note: s.note, told: s.told,
+  };
+}
+
+const nightEnable = {
+  parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
+  noop: (on, s) => s.on === on && !s.busy,
+  settle: (on, s) => (s.on === on && !s.busy ? "applied" : "pending"),
+  // the last relay going, then every attempt running out of time, its relay killed, and the pauses between.
+  timeoutMs: 2 * nightStopMs + nightTries * (nightRetryMs + nightAttemptMs + 2 * nightStopMs),
+};
+const nightSetWarmth = {
+  parse: nightWarmth,
+  // off, it's only a setting; on, the screen has to show it.
+  noop: (p, s) => s.warmth === p && !(s.on && s.busy),
+  settle: (p, s) => (s.warmth === p && !(s.on && s.busy) ? "applied" : "pending"),
+  timeoutMs: nightAttemptMs + 1000,
+};
+
+const nightPower = (on) => ({ op: "setEnabled", input: on });
+const nightRange = (s) => ({
+  percent: s.warmth, min: nightMin, max: 100, change: (p) => ({ op: "setWarmth", input: clampPercent(p, nightMin) }),
+});
+
+function nightSections(s) {
+  const rows = [{ key: "warmth", kind: "range", label: "Warmth", detail: `${s.warmth}%`, control: nightRange(s) }];
+  for (const name of s.missing) rows.push({ key: `missing:${name}`, kind: "status", label: name, detail: "Can't be tinted" });
+  if (s.note !== "" && !s.told) rows.push({ key: "note", kind: "status", label: s.note });
+  return [
+    { title: "Night Shift", rows: [{ key: "power", kind: "toggle", label: "Night Shift", checked: s.on, action: nightPower(!s.on) }] },
+    { title: "Warmth", rows },
+  ];
+}
+
+const nightInvoke = (op, input) => ["qs", "ipc", "call", "controls", "invoke", "night", op, input];
+
+const night = {
+  id: "night",
+  title: "Night Shift",
+  symbol: "sun.horizon",
+  keywords: ["night shift", "night light", "warm", "blue light", "color temperature", "tint"],
+  supports: ["disc", "pill", "member", "card"],
+  ops: { setEnabled: nightEnable, setWarmth: nightSetWarmth },
+  adopt: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    return raw["unsupported"] === true ? { unavailable: "Not supported here" } : { state: raw };
+  },
+  publish: (s) => ({ on: s.on, busy: s.busy, warmth: s.warmth, kelvin: s.kelvin, missing: s.missing, note: s.note }),
+  face: (s) => ({
+    symbol: s.on ? "sun.horizon.fill" : "sun.horizon",
+    // a note is why it failed, also while a relay that won't end is still there.
+    summary: s.note !== "" ? s.note : s.busy ? (s.wanted ? "Turning on" : "Turning off") : s.on ? `${s.warmth}% warm` : "Off",
+  }),
+  toggle: (s) => ({ on: s.on, change: nightPower }),
+  explain: (_op, reason, s) => (reason !== "driver" ? undefined : s === undefined ? "Not supported here" : s.note !== "" ? s.note : undefined),
+  sections: nightSections,
+  commands: [
+    { id: "night-on", kind: "run", title: "turn on night shift", icon: "sun.horizon.fill", tags: ["display"], keywords: ["night light", "warm", "blue light"], steps: [nightInvoke("setEnabled", "true")] },
+    { id: "night-off", kind: "run", title: "turn off night shift", icon: "sun.horizon", tags: ["display"], keywords: ["night light", "warm", "blue light"], steps: [nightInvoke("setEnabled", "false")] },
+    { id: "night-warmth", kind: "percent", title: "night shift warmth", icon: "sun.horizon.fill", tags: ["display"], keywords: ["color temperature", "tint"], min: nightMin, max: 100, presets: [25, 50, 75, 100], steps: [nightInvoke("setWarmth", "{percent}")] },
+  ],
+};
 
 // --- awake.ts
 
 /**
- * Keep Awake: not built yet. its slice replaces this file with the definition
- * (../docs/CONTROLS-2.md, "contracts"), keeping the export's name; dropping
- * `built: false` is what puts it in the registry, the grid and the launcher.
- * top-level names are shared across Logic.js, so prefix the private ones.
+ * Keep Awake: nothing puts the device to sleep or dims the screen for being
+ * idle. a sleep someone asks for still works: AwakeProvider.qml holds logind's
+ * `idle` lock, never `sleep`, which would refuse `systemctl suspend` and
+ * niri's power key too.
+ *
+ * `on` is a readback: both locks are held. a time limit is the wall-clock time
+ * the tile shows ("until 15:04"): time spent asleep counts, and it follows a
+ * clock that is set.
  */
 
-const awake = stub("awake", "Keep Awake", "cup.and.saucer");
+/** `setFor`: minutes; 0 for no limit. */
+
+const awakeLimits = [15, 60, 180];
+const awakeMaxMinutes = 24 * 60;
+
+const awakeSpan = (m) => (m % 60 !== 0 ? `${m} minutes` : m === 60 ? "1 hour" : `${m / 60} hours`);
+
+/** "15:04", local time. */
+function awakeClock(ms) {
+  const d = new Date(ms);
+  const two = (n) => (n < 10 ? `0${n}` : String(n));
+  return `${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+function adoptAwake(raw) {
+  if (!isRecord(raw)) return undefined;
+  const count = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  return {
+    state: {
+      on: raw["on"] === true,
+      holding: raw["holding"] === true,
+      minutes: count(raw["minutes"]),
+      until: count(raw["until"]),
+      by: typeof raw["by"] === "string" ? raw["by"] : "",
+      lost: raw["lost"] === true,
+    },
+  };
+}
+
+const awakeSetEnabled = {
+  parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
+  noop: (next, s) => (next ? s.on && s.until === 0 : !s.on && !s.holding),
+  settle: (next, s, r) => ((next ? s.on && s.by === r.id : !s.on && !s.holding) ? "applied" : "pending"),
+  timeoutMs: 5000,
+};
+
+const awakeSetFor = {
+  parse: (raw) => (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= awakeMaxMinutes ? raw : undefined),
+  // asking for an hour again starts a new hour.
+  noop: (m, s) => m === 0 && s.on && s.until === 0,
+  settle: (_, s, r) => (s.on && s.by === r.id ? "applied" : "pending"),
+  timeoutMs: 5000,
+};
+
+const awakeCall = (op, input) => ({ op, input });
+
+const awakeCommands = [
+  {
+    id: "keep-awake",
+    kind: "choose",
+    title: "keep awake",
+    icon: "cup.and.saucer.fill",
+    tags: ["power", "system"],
+    keywords: ["caffeine", "don't sleep", "stay on", "idle", "inhibit"],
+    source: {
+      options: [
+        { id: "true", title: "on", icon: "cup.and.saucer.fill" },
+        { id: "false", title: "off", icon: "cup.and.saucer" },
+      ],
+    },
+    steps: [["qs", "ipc", "call", "controls", "invoke", "awake", "setEnabled", "{id}"]],
+  },
+  {
+    id: "keep-awake-for",
+    kind: "choose",
+    title: "keep awake for",
+    icon: "cup.and.saucer.fill",
+    tags: ["power", "system"],
+    keywords: ["caffeine", "don't sleep", "timer", "15 minutes", "1 hour"],
+    source: { options: awakeLimits.map((m) => ({ id: String(m), title: awakeSpan(m) })) },
+    steps: [["qs", "ipc", "call", "controls", "invoke", "awake", "setFor", "{id}"]],
+  },
+];
+
+const awake = {
+  id: "awake",
+  title: "Keep Awake",
+  symbol: "cup.and.saucer",
+  keywords: ["awake", "caffeine", "sleep", "idle", "dim", "stay on"],
+  supports: ["disc", "pill", "member", "card"],
+  ops: { setEnabled: awakeSetEnabled, setFor: awakeSetFor },
+  adopt: adoptAwake,
+  publish: (s) => ({ enabled: s.on, until: s.on && s.until > 0 ? new Date(s.until).toISOString() : null }),
+  face: (s) => ({
+    symbol: s.on ? "cup.and.saucer.fill" : "cup.and.saucer",
+    summary: s.on ? (s.until > 0 ? `until ${awakeClock(s.until)}` : "on") : s.lost ? "stopped" : "off",
+  }),
+  toggle: (s) => ({ on: s.on, change: (next) => awakeCall("setEnabled", next) }),
+  // the shared wording doesn't fit beside "Until I turn it off".
+  explain: (_op, reason) => (reason === "driver" || reason === "timeout" ? "didn't work · retry" : undefined),
+  commands: awakeCommands,
+  sections: (s) => [
+    {
+      title: "Keep awake",
+      rows: [
+        // not the header switch's own call, or a failure of either shows on both.
+        { key: "always", kind: "choice", label: "Until I turn it off", checked: s.on && s.until === 0, action: awakeCall("setFor", 0) },
+        ...awakeLimits.map((m) => {
+          const checked = s.on && s.until > 0 && s.minutes === m;
+          return { key: `for-${m}`, kind: "choice", label: `For ${awakeSpan(m)}`, checked, detail: checked ? `until ${awakeClock(s.until)}` : "", action: awakeCall("setFor", m) };
+        }),
+      ],
+    },
+    {
+      title: "No sleep or dimming when idle",
+      rows: [
+        { key: "allows", kind: "status", label: "The power button and Sleep still work" },
+      ],
+    },
+  ],
+};
 
 // --- record.ts
 

@@ -171,7 +171,7 @@ ColumnLayout {
             ink: root.ink
             checked: root.model.toggle !== null && root.model.toggle.on
             disabled: root.model.toggle === null || root.model.toggle.busy
-            target: JSON.stringify(root.model.toggle)
+            target: root.model.toggle !== null ? JSON.stringify(root.model.toggle.action) : ""
             onToggled: function(next) {
                 const t = root.model.toggle
                 if (t && next !== t.on) root.run(t.action, false)
