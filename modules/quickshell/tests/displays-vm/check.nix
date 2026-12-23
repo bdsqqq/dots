@@ -23,6 +23,10 @@ lib.optionalAttrs (system == "x86_64-linux") {
     extraPackages = [ pkgs.python3 ];
     # virtio-fs refuses to suspend, and niri owns the power button as on lgo-z2e.
     extraConfig = {
+      # the kernel lets a ps/2 keyboard wake it only where s2idle is the
+      # default, as on lgo-z2e; a virtio one never does.
+      boot.kernelParams = [ "mem_sleep_default=s2idle" ];
+      virtualisation.qemu.virtioKeyboard = false;
       services.logind.settings.Login.HandlePowerKey = "ignore";
       environment.etc."touchd.py".source = ../edge-vm/touchd.py;
       virtualisation = {

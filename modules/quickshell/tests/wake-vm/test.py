@@ -121,7 +121,7 @@ def scenario(title: str):
 start_all()
 machine.wait_until_succeeds("ls /run/user/1000/niri.wayland-*.sock", timeout=120)
 machine.wait_for_unit("quickshell.service", "tester", timeout=120)
-sh("echo s2idle > /sys/power/mem_sleep")
+assert "[s2idle]" in sh("cat /sys/power/mem_sleep")
 sh("mkdir -p /run/systemd/user/quickshell.service.d && printf '[Service]\\nKillMode=process\\n' > /run/systemd/user/quickshell.service.d/kill.conf")
 sh(f"{USER} daemon-reload && {USER} restart quickshell.service")
 config = sh("readlink -f /home/tester/.config/niri/config.kdl").strip()
