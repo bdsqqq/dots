@@ -167,7 +167,7 @@ def _():
         sh(f"sed -i 's#<address>127.0.0.1:[0-9]*</address>#<address>127.0.0.1:{port}</address>#; s#<listenAddress>.*</listenAddress>#<listenAddress>tcp://127.0.0.1:{listen}</listenAddress>#; s#<globalAnnounceEnabled>true#<globalAnnounceEnabled>false#; s#<localAnnounceEnabled>true#<localAnnounceEnabled>false#; s#<relaysEnabled>true#<relaysEnabled>false#; s#<natEnabled>true#<natEnabled>false#' {home}/config.xml")
         sh(f"umask 077; sed -n '{JUST_KEY}' {home}/config.xml >> {SECRETS}; test -s {SECRETS}")
     # from here on: any process with a key in its argv, looked for as fast as the machine can.
-    sh(f"systemd-run --unit=argv-watch sh -c 'while sleep .01; do grep -aqFf {SECRETS} /proc/[0-9]*/cmdline 2>/dev/null && echo seen >> /run/argv-leaks; done'")
+    sh(f"systemd-run --unit=argv-watch --setenv=PATH=$PATH $(command -v sh) -c 'while sleep .01; do grep -asqFf {SECRETS} /proc/[0-9]*/cmdline && echo seen >> /run/argv-leaks; done'")
     shows("syncthing", "gone", 10)
     for home in (A, B):
         start(home)
@@ -283,7 +283,7 @@ def _():
     assert machine.execute("test -e /run/argv-leaks")[0] != 0, "a key was in an argv"
     assert sh(f"journalctl -b --no-pager | grep -acFf {SECRETS} || true").strip() == "0", "a key is in the journal"
     sh(f"bash -c 'exec -a \"$(head -1 {SECRETS})\" bash -c \"sleep 1; :\"'")
-    sh("test -s /run/argv-leaks; systemctl stop argv-watch")
+    sh("test -s /run/argv-leaks && systemctl stop argv-watch")
     # last, as it brings them here: nothing the driver ran or got back had one.
     keys = machine.execute(f"cat {SECRETS}")[1].split()
     assert len(keys) == 2 and all(len(k) > 20 for k in keys)
