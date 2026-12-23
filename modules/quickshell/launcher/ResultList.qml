@@ -99,6 +99,9 @@ ListView {
                 width: parent.width
                 text: item.modelData.title
                 ink: root.ink
+                // a device's own name can carry line breaks.
+                maximumLineCount: 1
+                wrapMode: Text.NoWrap
                 elide: Text.ElideRight
             }
 

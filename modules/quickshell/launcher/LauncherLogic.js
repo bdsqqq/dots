@@ -492,6 +492,68 @@ const verticalCommands = [
     ]
   },
   {
+    "id": "mic-mute",
+    "kind": "choose",
+    "title": "mute microphone",
+    "icon": "microphone.slash.fill",
+    "tags": [
+      "sound",
+      "system"
+    ],
+    "keywords": [
+      "mic",
+      "unmute",
+      "input",
+      "silence"
+    ],
+    "source": {
+      "provider": "vertical:mic:mute"
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "mic",
+        "setMuted",
+        "{id}"
+      ]
+    ]
+  },
+  {
+    "id": "mic-input",
+    "kind": "choose",
+    "title": "input device",
+    "icon": "microphone.fill",
+    "tags": [
+      "sound",
+      "system"
+    ],
+    "keywords": [
+      "mic",
+      "microphone",
+      "audio",
+      "recording"
+    ],
+    "source": {
+      "provider": "vertical:mic"
+    },
+    "steps": [
+      [
+        "qs",
+        "ipc",
+        "call",
+        "controls",
+        "invoke",
+        "mic",
+        "selectInput",
+        "\"{id}\""
+      ]
+    ]
+  },
+  {
     "id": "do-not-disturb",
     "kind": "choose",
     "title": "do not disturb",

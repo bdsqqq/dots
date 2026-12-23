@@ -94,6 +94,7 @@ Primitives.Frame {
             symbol: root.view.symbol
             checked: root.on
             pending: root.busy
+            dimmed: !root.view.ready
             holdEnabled: true
             onHeld: root.held()
             target: root.aim
