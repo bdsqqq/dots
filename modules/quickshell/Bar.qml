@@ -9,6 +9,13 @@ import "primitives/FrameLogic.js" as Logic
 import "symbols" as Symbols
 import QtQuick.Layouts
 
+// slides down from the top bezel on one spring (primitives/Slide.qml): the
+// content rides it and the blur's band grows with it, their lower edges
+// together. opened by a pull from the edge's left quarter (EdgeStrips.qml), a
+// swipe in its middle or `qs ipc call bar`; closed by a drag up on it, or
+// either of the last two. while it shows it covers the top strips, and takes
+// their pulls itself: a pull or drag cancels the press under it, so taps are
+// still taps.
 PanelWindow {
     id: bar
 
@@ -27,14 +34,82 @@ PanelWindow {
     // the center draws its band below the strip itself (NotificationCenter.qml
     // seamShown): the veil leaves it to it.
     property bool centerSeam: false
+    // open or asked for, on every output; `pulled`: a finger has this one.
     property bool barVisible: false
+    property bool pulled: false
     // do not disturb is on: a moon beside the clock.
     property bool quiet: false
     signal controlCenterToggled()
+    signal closeRequested()
+    // the pulls that land on it: the bar's own, which it is already open for,
+    // and the control center's (`controls`, this output's Slide, or null).
+    property var controls: null
+    property bool controlsOpened: false
+    readonly property alias controlsPull: rightPull
+    readonly property bool following: leftPull.following || rightPull.following
+    signal controlsRequested(bool open)
+    signal ended()
+    // a tap beside the launcher's button and the clock, which open and close
+    // by themselves.
+    signal tapped()
+    readonly property alias slide: motion
+    // it takes input: until then, and once it leaves, the top is the strips'.
+    readonly property alias usable: motion.usable
+    // what others take of it, and what it takes, as rects on the output (primitives/Cover.qml).
+    property var holes: []
+    readonly property var claims: usable ? [{ x: 0, y: strip.y, width: width, height: barHeight }] : []
+    // a press on it is no tap any more: something else opened meanwhile.
+    function untap(): void { fingers.untap() }
+    // a finger that pulled down is the pull's until it lifts, back up too.
+    onFollowingChanged: if (following) motion.yieldSwipe()
+    readonly property alias mapped: motion.mapped
+    Primitives.Slide {
+        id: motion
+        isOpen: bar.barVisible || bar.pulled
+        revealed: wallpaper.revealed
+        travel: bar.barHeight
+        onCloseRequested: bar.closeRequested()
+        // the mask stops new touches; one that is down stays with the window.
+        // its content lets go by `enabled`, the rest here.
+        onUsableChanged: if (!usable) {
+            leftPull.cancel(true)
+            rightPull.cancel(true)
+            fingers.untap()
+        }
+    }
+    Primitives.EdgePull {
+        id: leftPull
+        zone: "topLeft"
+        by: "bar"
+        owner: "bar"
+        top: true
+        showing: bar.mapped
+        opened: true
+        to: Logic.edgeQuarter(bar.width)
+        onEnded: bar.ended()
+    }
+    Primitives.EdgePull {
+        id: rightPull
+        zone: "topRight"
+        by: "bar"
+        owner: "controls"
+        top: true
+        // it comes out from under the bar.
+        bezel: bar.barHeight - (surface ? surface.lead : 0)
+        showing: bar.mapped
+        from: bar.width - Logic.edgeQuarter(bar.width)
+        surface: bar.controls
+        opened: bar.controlsOpened
+        onRequested: (open) => bar.controlsRequested(open)
+        onEnded: bar.ended()
+    }
 
     // the band the edge blur covers from the top bezel: the bar plus a short
     // fade below it (primitives/center.ts barBand), so it ends without a seam.
     readonly property real band: Logic.barBand(barHeight)
+    // how much of it is painted: it grows from the bezel as the bar comes in.
+    // the notification center leaves the whole of it to the bar.
+    readonly property real shownBand: band * (centerProgress > 0 ? 1 : motion.progress)
 
     anchors {
         top: true
@@ -48,14 +123,15 @@ PanelWindow {
     // it stays reachable over fullscreen games (niri covers the top layer).
     exclusionMode: ExclusionMode.Ignore
     implicitHeight: band
-    visible: barVisible
+    visible: mapped
     color: "transparent"
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-bar"
 
     // taps land only on the bar's strip; the fade below it passes through.
-    mask: Region { item: strip }
+    mask: Primitives.Cover { item: motion.usable ? strip : nothing; holes: bar.holes }
+    Item { id: nothing; width: 0; height: 0 }
 
     // the live output (niri hides the bar from capture), mipmapped for the
     // blur. the wallpaper stands in when no capture lands, and always with
@@ -85,7 +161,7 @@ PanelWindow {
     ShaderEffect {
         readonly property Item source: wallpaper.texture
         width: bar.width
-        height: bar.band
+        height: bar.shownBand
         visible: source !== null && !bar.isFullscreen
         readonly property size size: Qt.size(width, height)
         readonly property point origin: Qt.point(0, 0)
@@ -95,7 +171,7 @@ PanelWindow {
         readonly property real blurMax: Logic.edgeBlurMax
         readonly property real veilMax: Logic.edgeVeilMax
         readonly property real texelScale: wallpaper.pixelRatio
-        readonly property real topBand: bar.band
+        readonly property real topBand: bar.band * motion.progress
         readonly property real topBlurMax: Logic.barBlurMax
         readonly property real topVeilMax: Logic.barVeilMax
         readonly property real seamFade: 0
@@ -111,7 +187,7 @@ PanelWindow {
     // either surface on top composites the same (center.ts seamComposite).
     ShaderEffect {
         width: bar.width
-        height: bar.band
+        height: bar.shownBand
         visible: bar.isFullscreen
         readonly property size size: Qt.size(width, height)
         readonly property point origin: Qt.point(0, 0)
@@ -120,7 +196,7 @@ PanelWindow {
         readonly property real progress: bar.centerProgress
         readonly property real veilMax: Logic.edgeVeilMax
         readonly property real texelScale: wallpaper.pixelRatio
-        readonly property real topBand: bar.band
+        readonly property real topBand: bar.band * motion.progress
         readonly property real topVeilMax: Logic.barVeilMax
         readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
         readonly property real seamFade: 0
@@ -131,7 +207,7 @@ PanelWindow {
     // the black fallback (no capture or wallpaper yet): the veil alone.
     Rectangle {
         width: bar.width
-        height: bar.band
+        height: bar.band * motion.progress
         visible: wallpaper.texture === null && !bar.isFullscreen
         gradient: Gradient {
             GradientStop { position: 0; color: Qt.rgba(0, 0, 0, Logic.barVeilMax) }
@@ -142,11 +218,14 @@ PanelWindow {
     // the strip the bar's content and taps occupy; the fade hangs below it.
     Item {
         id: strip
+        y: -Logic.slideOffset(motion.progress, bar.barHeight)
         width: bar.width
         height: bar.barHeight
+        Primitives.SlideDrag { slide: motion; upward: true }
     }
 
     RowLayout {
+        enabled: motion.usable
         anchors.fill: strip
         anchors.leftMargin: Design.Theme.t.space2
         anchors.rightMargin: Design.Theme.t.space3
@@ -276,6 +355,43 @@ PanelWindow {
                 cursorShape: Qt.PointingHandCursor
                 onClicked: bar.controlCenterToggled()
             }
+        }
+    }
+
+    // the top edge's zones, as the strips have them, and the bar's own drag.
+    // all see every finger: a second one ends either.
+    Primitives.Fingers {
+        id: fingers
+        width: bar.width
+        height: bar.barHeight
+        showing: bar.mapped
+        onReset: {
+            motion.cleared()
+            leftPull.reset()
+            rightPull.reset()
+        }
+        onLanded: (x, y) => {
+            motion.landed(-y)
+            leftPull.landed(x, y)
+            rightPull.landed(x, y)
+            // landed before niri had the empty mask: lisgd answers for it.
+            if (motion.usable) return
+            leftPull.cancel(false)
+            rightPull.cancel(false)
+            fingers.untap()
+        }
+        onMoved: (x, y) => {
+            leftPull.moved(x, y)
+            rightPull.moved(x, y)
+        }
+        onLifted: (released) => {
+            motion.lifted()
+            leftPull.lifted(released)
+            rightPull.lifted(released)
+        }
+        onTapped: (x, y) => {
+            const on = (item) => item.contains(item.mapFromItem(null, x, y))
+            if (!on(launcherMouse) && !on(clockMouse)) bar.tapped()
         }
     }
 

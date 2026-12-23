@@ -48,6 +48,7 @@
 // @prop active - read-only: the layer exists (shown or still collapsing)
 // @prop progress - read-only: the spring, clamped to 0..1
 // @prop cardRect - read-only: the card's current rect, or null
+// @prop scrolls - read-only: the card's content is taller than the card
 // @prop metrics - read-only: the card's open radii as Frame metrics, the
 //   `outer` for rows inside the content, or null
 // @fn snapClosed() - drop the layer now, no collapse (the panel hid)
@@ -66,6 +67,7 @@ import QtQuick
 import QtQuick.Window
 import "../design" as Design
 import "../primitives" as Primitives
+import "../primitives/FrameLogic.js" as Logic
 import "GridLogic.js" as Grid
 
 Item {
@@ -89,6 +91,7 @@ Item {
     readonly property real progress: motion.progress
     readonly property var cardRect: loader.item ? loader.item.frame.card : null
     readonly property var metrics: loader.item ? loader.item.metrics : null
+    readonly property bool scrolls: loader.item !== null && loader.item.scrolls
     readonly property var ink: Design.Theme.t.glassInk
 
     function snapClosed(): void {
@@ -131,6 +134,7 @@ Item {
             readonly property var spec: Design.Theme.t.liquidGlass
             readonly property real m: motion.position
             readonly property bool moving: !motion.settled
+            readonly property alias scrolls: list.interactive
             readonly property var fade: Grid.crossfade(Math.min(Math.max(m, 0), 1))
             readonly property var target: Grid.expandRect(root.source, {
                 width: root.preferredWidth,
@@ -204,6 +208,8 @@ Item {
                 readonly property real optical: xp.frame.optical
                 readonly property point origin: {
                     if (!root.backdrop) return Qt.point(0, 0)
+                    // mapToItem isn't tracked: re-map as the panel slides.
+                    void Logic.placementKey(root, root.backdrop)
                     const o = root.mapToItem(root.backdrop, 0, 0)
                     return Qt.point(o.x + xp.area.x, o.y + xp.area.y)
                 }

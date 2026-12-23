@@ -38,8 +38,8 @@ export type Surfaces = {
 export type Occupancy = {
   readonly noticesMapped: boolean;
   readonly osdMapped: boolean;
-  /** a notification center is mapped: open, or playing its exit. */
-  readonly centerMapped?: boolean;
+  /** the sliding surface that is mapped, open or playing its exit. at most one: the next waits for it to leave. */
+  readonly sliding?: "controls" | "center" | "none";
 };
 
 export const initialSurfaces: Surfaces = { wanted: "none", granted: "none", slot: "right", moving: false, settling: false };
@@ -52,14 +52,15 @@ export function noticeSlotFor(owner: Owner): NoticeSlot {
 
 /**
  * open (`open`) or close one owner. opening replaces the other owner; closing
- * an owner that isn't the latest request changes nothing. a center asked for
+ * an owner that isn't the latest request changes nothing. a surface asked for
  * again while it plays its exit is granted at once: nobody else has mapped (a
  * settle waits for its unmap), its capture is still its own and notices are
- * still parked, so it turns around with the velocity it had.
+ * where it left them or on their way back unmapped, so it turns around with
+ * the velocity it had.
  */
 export function requestOwner(s: Surfaces, which: Exclude<Owner, "none">, open: boolean, occ: Occupancy): Surfaces {
   const wanted: Owner = open ? which : s.wanted === which ? "none" : s.wanted;
-  if (wanted === "center" && s.granted === "none" && s.slot === noticeSlotFor("center") && occ.centerMapped && !occ.noticesMapped && !occ.osdMapped) {
+  if (wanted === which && wanted !== "launcher" && s.granted === "none" && s.slot === noticeSlotFor(wanted) && occ.sliding === wanted && !occ.noticesMapped && !occ.osdMapped) {
     return { wanted, granted: wanted, slot: s.slot, moving: false, settling: false };
   }
   return plan(s, wanted, occ);
@@ -92,18 +93,18 @@ export function settle(s: Surfaces): Surfaces {
   return { wanted: s.wanted, granted: s.wanted, slot: noticeSlotFor(s.wanted), moving: false, settling: false };
 }
 
-/** the longest a settle waits for a closing center to play its exit, ms. */
+/** the longest a settle waits for a closing surface to play its exit, ms. */
 export const settleWatchdog = 1000;
 
 /**
  * a settle tick, `waited` ms after the settle began: `grant` once no closing
- * center is mapped, `wait` (tick again) while one still plays its exit, and
- * `force` past `settleWatchdog`: unmap the closing centers, then grant. so a
- * center whose unmapped() never comes (its screen left mid-exit) can't hold
+ * surface is mapped, `wait` (tick again) while one still plays its exit, and
+ * `force` past `settleWatchdog`: unmap the closing ones, then grant. so a
+ * surface whose unmapped() never comes (its screen left mid-exit) can't hold
  * the next owner off the screen.
  */
-export function settleAction(closingCenterMapped: boolean, waited: number): "grant" | "wait" | "force" {
-  if (!closingCenterMapped) return "grant";
+export function settleAction(closingMapped: boolean, waited: number): "grant" | "wait" | "force" {
+  if (!closingMapped) return "grant";
   return waited >= settleWatchdog ? "force" : "wait";
 }
 
@@ -236,4 +237,28 @@ export function resumeExpiry(c: ExpiryClock, now: number): ExpiryClock {
 /** ms until it expires at `now`, or null while parked. */
 export function expiryDue(c: ExpiryClock, now: number): number | null {
   return c.since === null ? null : expiryLeft(c.remaining, c.since, now);
+}
+
+/** `rects` without what `holes` cover: a rect a hole reaches into is split into what is left around it. */
+export function cutRects(rects: readonly Rect[], holes: readonly Rect[]): Rect[] {
+  let out = rects.slice();
+  for (const h of holes) {
+    const next: Rect[] = [];
+    for (const r of out) {
+      const left = Math.max(r.x, h.x);
+      const top = Math.max(r.y, h.y);
+      const right = Math.min(r.x + r.width, h.x + h.width);
+      const bottom = Math.min(r.y + r.height, h.y + h.height);
+      if (right <= left || bottom <= top) {
+        next.push(r);
+        continue;
+      }
+      if (top > r.y) next.push({ x: r.x, y: r.y, width: r.width, height: top - r.y });
+      if (left > r.x) next.push({ x: r.x, y: top, width: left - r.x, height: bottom - top });
+      if (right < r.x + r.width) next.push({ x: right, y: top, width: r.x + r.width - right, height: bottom - top });
+      if (bottom < r.y + r.height) next.push({ x: r.x, y: bottom, width: r.width, height: r.y + r.height - bottom });
+    }
+    out = next;
+  }
+  return out;
 }
