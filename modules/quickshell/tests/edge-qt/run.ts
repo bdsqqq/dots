@@ -6,7 +6,7 @@
  *
  *   QMLTESTRUNNER=<qtdeclarative>/bin/qmltestrunner node --experimental-strip-types run.ts [shell dir] [tst_….qml]
  */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -24,7 +24,9 @@ try {
     // stubs/ shadows never sees it bound.
     writeFileSync(join(dir, file), readFileSync(join(shell, file), "utf8").replace(/\bWlrLayershell\.(\w+):/g, "wlr_$1:").replace(/^ +required screen$/gm, ""));
   }
-  copyFileSync(join(shell, "shell.qml"), join(dir, "Shell.qml"));
+  // its niri says what the test wants (shell/TestNiri.qml).
+  writeFileSync(join(dir, "Shell.qml"), readFileSync(join(shell, "shell.qml"), "utf8").replace(/\bNiriState \{/, "TestNiri {"));
+  copyFileSync(join(here, "shell/TestNiri.qml"), join(dir, "TestNiri.qml"));
   mkdirSync(join(dir, "verticals"));
   copyFileSync(join(shell, "verticals/Logic.js"), join(dir, "verticals/Logic.js"));
   copyFileSync(join(here, "shell/Registry.qml"), join(dir, "verticals/Registry.qml"));
@@ -36,17 +38,24 @@ try {
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
   const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml"];
   for (const file of tests) copyFileSync(join(here, file), join(dir, file));
-  for (const file of tests) {
-    // the shell makes its own, and the test says what niri has.
-    if (file === "tst_shell.qml") copyFileSync(join(here, "shell/NiriState.qml"), join(dir, "NiriState.qml"));
-    const run = spawnSync(runner, ["-input", join(dir, file), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
-      stdio: "inherit",
+  // all at once: they mostly wait for springs.
+  const runs = tests.map((file) => {
+    const child = spawn(runner, ["-input", join(dir, file), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
       env: Object.assign({}, process.env, { QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }),
       timeout: 110_000,
     });
-    if (run.error) console.error(String(run.error));
-    process.exitCode ||= run.status ?? 1;
-  }
+    let log = "";
+    for (const out of [child.stdout, child.stderr]) out.on("data", (d) => (log += d));
+    return new Promise<void>((done) => {
+      child.on("error", (e) => (log += String(e)));
+      child.on("close", (code) => {
+        console.log(log);
+        process.exitCode ||= code ?? 1;
+        done();
+      });
+    });
+  });
+  await Promise.all(runs);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

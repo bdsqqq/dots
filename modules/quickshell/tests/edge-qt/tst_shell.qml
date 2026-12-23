@@ -64,7 +64,12 @@ TestCase {
         }
         // what is mapped from the start: strips after the corners, as niri answers late.
         windows = all.map(w => ({ w: w, name: w.wlr_namespace.replace("quickshell-", "") + (w.zone ? ":" + w.zone : ""), order: w.wlr_namespace === "quickshell-corners" ? 0 : ++serial }))
-        for (const e of windows) e.w.visibleChanged.connect(() => { if (e.w.visible) e.order = ++test.serial })
+        // a window that changes layers lands on top of its new one.
+        for (const e of windows) {
+            const raise = () => { if (e.w.visible) e.order = ++test.serial }
+            e.w.visibleChanged.connect(raise)
+            e.w.wlr_layerChanged.connect(raise)
+        }
         wait(50)
     }
     function cleanup() {
@@ -293,6 +298,15 @@ TestCase {
             verify(!shell.controlCenterOpen, "beside it is outside")
             rest()
         }
+        // a game goes fullscreen under both: the catcher comes up over the notice.
+        open("controls")
+        _niri().fullscreen = true
+        wait(20)
+        const n = host("notifications"), o = place(n), r = n.hitRects[0]
+        compare(at(o.x + r.x + 20, o.y + r.y + r.height / 2), "notifications", "under the catcher")
+        compare(at(600, 400), "outside")
+        ipc("control-center", "close")
+        rest()
         registry.displaysPrompt = { output: "eDP-1", label: "scale" }
         open("controls")
         compare(at(640, 60), "overlay-host", "the prompt")
@@ -499,7 +513,6 @@ TestCase {
             d.bar = false
             sweep(gone(), "the bar leaving")
         }
-        rest()
     }
     function test_nothing_undrawn_takes_a_point() {
         Quickshell.captures = false
