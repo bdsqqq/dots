@@ -12,6 +12,8 @@
 // @prop top - the top edge, pulled down; false: the right one, pulled left
 // @prop bezel - the scene x (y) the surface comes out from under
 // @prop reach - only fingers that land this close to `bezel` count; 0: all
+// @prop from, to - and only those that land between these, px along the edge in
+//   the scene. a finger beside them still ends a pull, as any second one does
 // @prop showing - the window is mapped
 // @prop surface - the Slide it moves, or null
 // @prop opened - it is open or asked for
@@ -37,6 +39,8 @@ QtObject {
     property bool top: false
     property real bezel: 0
     property real reach: 0
+    property real from: -Infinity
+    property real to: Infinity
     property bool showing: true
     property var surface: null
     property bool opened: false
@@ -81,6 +85,7 @@ QtObject {
         const was = pulling
         const now = Date.now()
         pull = reach > 0 ? Logic.edgeDownWithin(pull, out(x, y), side(x, y), now, reach) : Logic.edgeDown(pull, out(x, y), side(x, y), now)
+        if (side(x, y) < from || side(x, y) > to) pull = Logic.edgeCancel(pull)
         if (was) finish("cancelled")
     }
     function moved(x: real, y: real): void {

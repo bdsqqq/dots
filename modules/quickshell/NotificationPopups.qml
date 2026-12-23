@@ -41,6 +41,7 @@
 //   add() with stand-ins instead
 // @prop reserve - another surface's bounds on the output (the volume OSD with
 //   its shadow) or null: the stack stops short of it where they share columns
+// @prop claims - read-only: what it takes, as rects on the output (primitives/Cover.qml)
 // @prop quiet - do not disturb: true, false, or null while its saved state is
 //   still being read (verticals/dnd.ts dndGate). it only decides who has a
 //   row here (NotifWrapper `standing`), never who is closed: a notice without
@@ -170,6 +171,8 @@ PanelWindow {
         ? Logic.hitRects(notificationList.paintedSpans(), cardX, surface.y + notificationList.y, popupWidth, notificationList.height, 26,
             titled ? { x: cardX, y: surface.y, width: popupWidth, height: titleHeight } : null)
         : []
+    readonly property var claims: visible
+        ? hitRects.map(r => ({ x: r.x + snapshot.outputOrigin.x, y: r.y + originY, width: r.width, height: r.height })) : []
     component HitRegion: Region {
         required property int slot
         readonly property var r: popup.hitRects[slot] ?? null

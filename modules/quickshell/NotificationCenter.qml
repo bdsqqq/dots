@@ -25,6 +25,7 @@
 //
 // @prop isOpen - controlled by the shell
 // @prop history - the shell's NotificationHistory
+// @prop holes - what others take on this output (primitives/Cover.qml)
 // @prop topInset - px to keep clear at the top (the bar), 0 for none
 // @signal closeRequested - Escape, a tap outside, or a swipe back
 // @prop following, ended() - an inward swipe from the edge lisgd watches, on the
@@ -50,6 +51,7 @@ PanelWindow {
     property bool isOpen: false
     required property QtObject history
     property real topInset: 0
+    property var holes: []
     // the bar shows above this output: the center leaves its strip to it (no
     // paint, no input there) and carries the bar's fade below it.
     readonly property bool barShown: topInset > 0
@@ -114,8 +116,8 @@ PanelWindow {
             if (center.isOpen && motion.pull === null && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.snap(1)
         }
     }
-    // the open center covers the strip: this watches for its swipes, which
-    // move nothing.
+    // lisgd's edge is deeper than the strip: this watches the rest of it for
+    // its swipes, which move nothing.
     Primitives.EdgePull {
         id: watch
         zone: "right"
@@ -142,14 +144,9 @@ PanelWindow {
     WlrLayershell.keyboardFocus: usable ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     // closing: input drops at once, the exit plays under it.
-    // the bar's strip stays the bar's: taps there reach it.
-    mask: Region {
+    mask: Primitives.Cover {
         item: center.usable ? stage : emptyMask
-        Region {
-            width: center.width
-            height: center.topInset
-            intersection: Intersection.Subtract
-        }
+        holes: center.holes
     }
     Item { id: emptyMask; width: 0; height: 0 }
 

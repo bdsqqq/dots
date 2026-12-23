@@ -90,6 +90,33 @@ ShellRoot {
     // the control center's width on `screen`, for the left slot's fit.
     function controlsWidthOn(screen): real { return hostOn(controlCenters, screen)?.implicitWidth ?? 0 }
 
+    // who takes which part of an output, topmost first: the display prompt, the
+    // notices, the bar, the strips, then whoever owns the screen. windows on a
+    // layer stack in the order they mapped, which says nothing, so each leaves
+    // out of its mask (primitives/Cover.qml) what those before it take:
+    // `claims`, as rects on the output. `hosts` is its own list; none, the
+    // owners', leaves out all of them.
+    function claimsOver(screen, hosts): var {
+        const out = []
+        for (const list of [promptHosts, noticeHosts, barHosts, edgeHosts, topRightHosts, topLeftHosts]) {
+            if (list === hosts) break
+            for (const r of hostOn(list, screen)?.claims ?? []) out.push(r)
+        }
+        return out
+    }
+    // a tap on a strip or the bar's bare parts is one outside whatever is open;
+    // on the open surface's own strip (`owner`), it is a tap on its margin.
+    function tappedBeside(screen, owner: string): void {
+        if (!popupOn(screen) || surfaces.wanted === owner) return
+        if (surfaces.wanted === "controls") hostOn(controlCenters, screen)?.tappedOutside()
+        else if (surfaces.wanted === "launcher") closeLauncher()
+        else if (surfaces.wanted === "center") request("center", false)
+    }
+    function closeLauncher(): void {
+        request("launcher", false)
+        launcherQuery = ""
+    }
+
     // the osd's reserved bounds on `screen`, or null.
     function osdReserveOn(screen): var {
         const list = overlayHosts.instances
@@ -293,6 +320,7 @@ ShellRoot {
             isOpen: root.centerOpen && root.popupOn(modelData)
             history: notificationHistory
             topInset: root.barInset
+            holes: root.claimsOver(modelData)
             barVeiled: root.niriState.fullscreenOn(modelData)
             onCloseRequested: root.request("center", false)
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
@@ -352,6 +380,8 @@ ShellRoot {
             surface: root.centerOn(modelData)?.slide ?? null
             opened: root.surfaces.wanted === "center"
             onRequested: (open) => root.request("center", open)
+            holes: root.claimsOver(modelData, edgeHosts)
+            onTapped: root.tappedBeside(modelData, owner)
             onEnded: root.edgeEndedAt = Date.now()
         }
     }
@@ -364,11 +394,14 @@ ShellRoot {
             readonly property var bar: root.hostOn(barHosts, modelData)
             screen: modelData
             zone: "topRight"
-            // under the bar it is the bar's, once this finger has lifted.
-            shown: root.popupOn(modelData) && root.niriState.clearOn(modelData) && (following || !bar || !bar.mapped)
+            // under the bar it is the bar's, once this finger has lifted, and
+            // for as long as the bar takes any.
+            shown: root.popupOn(modelData) && root.niriState.clearOn(modelData) && (following || !bar || !bar.usable)
             owner: "controls"
             surface: root.hostOn(controlCenters, modelData)?.slide ?? null
             opened: root.surfaces.wanted === "controls"
+            holes: root.claimsOver(modelData, edgeHosts)
+            onTapped: root.tappedBeside(modelData, owner)
             onRequested: (open) => root.request("controls", open)
             onEnded: root.edgeEndedAt = Date.now()
         }
@@ -382,10 +415,12 @@ ShellRoot {
             readonly property var bar: root.hostOn(barHosts, modelData)
             screen: modelData
             zone: "topLeft"
-            shown: root.niriState.clearOn(modelData) && (following || !bar || !bar.mapped)
+            shown: root.niriState.clearOn(modelData) && (following || !bar || !bar.usable)
             owner: "bar"
             surface: bar ? bar.slide : null
             opened: root.barVisible
+            holes: root.claimsOver(modelData, edgeHosts)
+            onTapped: root.tappedBeside(modelData, owner)
             onRequested: (open) => root.barPulled = open ? modelData.name : ""
             // the bar is every output's, so the others wait for the release.
             onFinished: (to) => {
@@ -502,6 +537,8 @@ ShellRoot {
 
         function hide(): void {
             root.barVisible = false
+            // a finger still pulling it out would show it again as it lifts.
+            for (const strip of topLeftHosts.instances) strip.take()
         }
     }
 
@@ -520,8 +557,7 @@ ShellRoot {
         }
 
         function close(): void {
-            root.request("launcher", false)
-            root.launcherQuery = ""
+            root.closeLauncher()
         }
 
         // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.
@@ -556,6 +592,8 @@ ShellRoot {
             controls: root.popupOn(modelData) ? root.hostOn(controlCenters, modelData)?.slide ?? null : null
             controlsOpened: root.surfaces.wanted === "controls"
             onControlsRequested: (open) => root.request("controls", open)
+            holes: root.claimsOver(modelData, barHosts)
+            onTapped: root.tappedBeside(modelData, "")
             onEnded: root.edgeEndedAt = Date.now()
             quiet: root.quiet === true
             // the center leaves the strip to the bar, which draws its band there.
@@ -579,6 +617,7 @@ ShellRoot {
             registry: verticals
             detailRequest: root.controlsDetail
             topInset: root.barInset
+            holes: root.claimsOver(modelData)
             overFullscreen: !root.niriState.clearOn(modelData)
             // the revert prompt owns the keyboard while it's up.
             keyboardYield: root.displaysPromptOwner !== ""
@@ -605,6 +644,7 @@ ShellRoot {
     // "keep this display setting?": on the output a display change touched
     // and the focused one (verticals/DisplaysProvider.qml owns the clock).
     Variants {
+        id: promptHosts
         model: Quickshell.screens
 
         Overlays.DisplayRevert {
@@ -635,10 +675,8 @@ ShellRoot {
             isOpen: root.launcherOpen && root.popupOn(modelData)
             requestedQuery: root.launcherQuery
             registry: verticals
-            onCloseRequested: {
-                root.request("launcher", false)
-                root.launcherQuery = ""
-            }
+            holes: root.claimsOver(modelData)
+            onCloseRequested: root.closeLauncher()
         }
     }
 

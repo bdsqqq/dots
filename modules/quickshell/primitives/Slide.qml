@@ -32,6 +32,8 @@
 //   still waiting to be drawn. to close, the shell drops isOpen first
 // @fn landed(u), lifted(), cleared() - the window's fingers (Fingers.qml); u is
 //   px along the slide, growing toward the bezel
+// @fn yieldSwipe() - that finger is somebody else's until it lifts: it drags
+//   nothing here, and what it dragged comes back
 // @fn forceUnmap() - unmap a closing surface now (the shell's settle watchdog)
 
 import QtQuick
@@ -69,7 +71,11 @@ Fluid {
     function landed(u: real): void {
         swipe = Logic.swipeDown(swipe, u, Date.now())
         // a second finger off the surface leaves the drag its grab.
-        if (swipe.phase === "cancelled") drop("drag", 1, Design.Theme.t.fluidRelease)
+        if (swipe.phase === "cancelled") yieldSwipe()
+    }
+    function yieldSwipe(): void {
+        swipe = Logic.swipeCancel(swipe)
+        drop("drag", 1, Design.Theme.t.fluidRelease)
     }
     function lifted(): void { swipe = Logic.swipeUp(swipe) }
     function cleared(): void { swipe = Logic.noSwipe }

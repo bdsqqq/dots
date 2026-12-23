@@ -36,6 +36,7 @@
 // @prop following, ended() - a downward swipe from the edge lisgd watches, on the
 //   open panel (primitives/EdgePull.qml): nothing comes of it here
 // @signal closeRequested - dragged up, a tap outside, or Escape
+// @prop holes - what others take on this output (primitives/Cover.qml)
 // @signal unmapped - the window left the screen (the shell's settle waits for it)
 // @fn forceUnmap() - unmap a closing panel now (the shell's settle watchdog)
 
@@ -61,6 +62,7 @@ PanelWindow {
     property bool isOpen: false
     // px to keep clear at the top: the bar's height while it shows, else 0.
     property real topInset: 0
+    property var holes: []
     // a fullscreen window may be under it (NiriState clearOn).
     property bool overFullscreen: false
     // verticals/Registry.qml, shared by every screen. wi-fi reads and writes
@@ -91,6 +93,8 @@ PanelWindow {
         // nor before layout.json's first read says where tiles are.
         if (!isOpen || layoutFile.revision === 0 || r.seq <= consumedSeq) return
         consumedSeq = r.seq
+        // a cancelled one: the panel left, or is leaving, with its card.
+        if (r.id === "") return
         if (ownsDetail(r)) openDetail(r.id)
         else closeExpansion()
     }
@@ -139,15 +143,29 @@ PanelWindow {
             controlCenter.unmapped()
         }
         onCloseRequested: controlCenter.closeRequested()
+        onUsableChanged: if (!usable) controlCenter.letGo()
     }
-    // the open panel covers the strip: this watches for its swipes, which move
-    // nothing.
+    // the mask stops new touches; one that is down stays with the window, so a
+    // press or hold under it ends here and sets nothing. a slider goes back to
+    // the value that stands. what a finger let go of before this was set then,
+    // also a volume still waiting for the last one's answer (volumeQueued).
+    function letGo() {
+        for (const item of [stack, expansion]) {
+            // disabled, qt takes its grabs; at once enabled again, or its
+            // buttons would leave dimmed.
+            item.enabled = false
+            item.enabled = true
+        }
+    }
+    // lisgd's edge is deeper than the strip: this watches the rest of it for
+    // its swipes, which move nothing. only in the strip's quarter.
     Primitives.EdgePull {
         id: watch
         zone: "topRight"
         by: "controls"
         top: true
         bezel: -controlCenter.topInset
+        from: controlCenter.width - Logic.edgeQuarter(controlCenter.screen.width)
         reach: Logic.lisgdEdge / snapshot.pixelRatio
         showing: motion.mapped
         opened: true
@@ -312,6 +330,8 @@ PanelWindow {
     }
     function push(view) {
         if (expanded === "") return
+        // held open, as in `navigate`.
+        motion.swipe = Logic.swipeCancel(motion.swipe)
         wantedRoute = route.concat([view])
         syncRoute()
     }
@@ -403,24 +423,20 @@ PanelWindow {
 
     // the whole window: a tap outside the tiles closes rather than reaching the
     // app below. nothing under a pulling finger, before the glass shows, or
-    // while it leaves. the right edge's strip stays the notification center's.
-    mask: Region {
+    // while it leaves.
+    mask: Primitives.Cover {
         item: motion.usable ? stage : nothing
-        Region {
-            x: controlCenter.width - Logic.edgeWidth
-            width: Logic.edgeWidth
-            height: controlCenter.height
-            intersection: Intersection.Subtract
-        }
+        holes: controlCenter.holes
+        origin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.topInset)
     }
     // Esc/back closes a card, then the panel.
     WlrLayershell.keyboardFocus: !motion.usable ? WlrKeyboardFocus.None
         : keyboardYield ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
     // the rest of the output, for a tap outside. its own window, so the panel's
-    // stays as small as the panel; a layer down, so the notices beside the
-    // panel, the bar and the edge strips keep their touches. niri draws a
-    // fullscreen window over that layer, so there it comes up.
+    // stays as small as the panel; a layer down, under everything else of the
+    // shell's. niri draws a fullscreen window over that layer, so there it comes
+    // up, over the notices: `holes` keeps their touches theirs.
     PanelWindow {
         id: outside
         screen: controlCenter.screen
@@ -440,7 +456,13 @@ PanelWindow {
         WlrLayershell.layer: controlCenter.overFullscreen ? WlrLayer.Overlay : WlrLayer.Top
         WlrLayershell.namespace: "quickshell-outside"
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        mask: Primitives.Cover {
+            item: elsewhere
+            holes: controlCenter.holes
+            origin: Qt.point(0, controlCenter.topInset)
+        }
         Item {
+            id: elsewhere
             anchors.fill: parent
             TapHandler { onTapped: controlCenter.tappedOutside() }
         }
@@ -448,6 +470,9 @@ PanelWindow {
     function tappedOutside() {
         // a finger is on the panel, or two were.
         if (motion.swipe.fingers > 0) return
+        dismiss()
+    }
+    function dismiss() {
         if (expansion.shown) closeExpansion()
         else closeRequested()
     }
@@ -533,11 +558,13 @@ PanelWindow {
             upward: true
             enabled: motion.usable && !flickable.interactive && !expansion.scrolls
         }
-        // below the grid; beside it is `outside`'s.
+        // below the grid as it is drawn now, moving or not; beside it is
+        // `outside`'s. an open card's own catcher rides with it, and leaves this
+        // what it uncovers.
         TapHandler {
-            enabled: !expansion.active
             onTapped: (point) => {
-                if (motion.swipe.phase !== "cancelled" && point.position.y > controlCenter.glassBottom) controlCenter.closeRequested()
+                if (motion.swipe.phase === "cancelled") return
+                if (expansion.active || point.position.y > controlCenter.glassBottom + controlCenter.slideY) controlCenter.dismiss()
             }
         }
     }
@@ -591,7 +618,8 @@ PanelWindow {
                 id: gridArea
                 cursorShape: Qt.ArrowCursor
                 width: flickable.contentWidth
-                height: flickable.contentHeight
+                // not the padding below them: a tap there is outside.
+                height: flickable.contentHeight - Grid.padding
                 onHeld: {
                     const tile = Grid.tileAt(controlCenter.panelGrid, pressX, pressY)
                     if (tile) controlCenter.request(tile.key)

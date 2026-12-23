@@ -3,3 +3,4 @@ FileView 1.0 FileView.qml
 Process 1.0 Process.qml
 Socket 1.0 Socket.qml
 SplitParser 1.0 SplitParser.qml
+IpcHandler 1.0 IpcHandler.qml

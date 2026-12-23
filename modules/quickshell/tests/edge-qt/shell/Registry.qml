@@ -7,7 +7,13 @@ QtObject {
     property var avail: ({ wifi: { status: "ready" }, bluetooth: { status: "ready" } })
     property var supplied: ({})
     property var displaysList: null
+    property string displaysPrimary: "eDP-1"
+    property var displaysPrompt: null
+    property int displaysPromptLeft: 15
+    function has(id) { return ids.indexOf(id) >= 0 || id === "displays" }
+    function choices(source) { return [] }
     readonly property var states: ({
+        dnd: { on: false },
         wifi: { enabled: true, networks: [], current: null },
         sound: { bound: true, muted: false, volume: 50, current: "s", sinks: [{ id: "s", label: "speakers" }] }
     })

@@ -23,6 +23,7 @@
 //
 // @prop isOpen - controlled by the shell; the launcher never opens itself
 // @prop requestedQuery - prefilled search text (ipc `launcher search`)
+// @prop holes - what others take on this output (../primitives/Cover.qml)
 // @prop registry - verticals/Registry.qml, for the choices verticals supply
 // @signal closeRequested - escape at the root, backdrop tap, or after an action ran
 
@@ -43,6 +44,7 @@ PanelWindow {
     property bool isOpen: false
     // text to start with when opened (or changed while open), from ipc.
     property string requestedQuery: ""
+    property var holes: []
     // ../verticals/Registry.qml: verticals' choices for their own commands.
     property var registry: null
 
@@ -317,8 +319,10 @@ PanelWindow {
     WlrLayershell.keyboardFocus: isOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     // no taps until the glass shows: an invisible panel mustn't eat them.
-    mask: Region {
+    mask: Primitives.Cover {
         item: snapshot.revealed ? everything : nothing
+        holes: root.holes
+        origin: snapshot.outputOrigin
     }
 
     Item {

@@ -17,6 +17,10 @@
 // @prop shown - map it. false over a fullscreen window: a game keeps its edge,
 //   and lisgd's report on release is the way in (`qs ipc call edge fallback`).
 //   the top ones also hide under the bar, which takes these pulls itself
+// @prop holes - what others take of it (primitives/Cover.qml)
+// @prop claims - read-only: what it takes, as rects on the output (primitives/Cover.qml)
+// @signal tapped() - a tap landed on it. nothing is under it, but it may close
+//   what is open
 // @prop owner, surface, opened, following, requested(open), finished(to), ended(),
 //   take() - EdgePull's
 
@@ -44,6 +48,21 @@ PanelWindow {
     signal requested(bool open)
     signal finished(string to)
     signal ended()
+    signal tapped()
+
+    property var holes: []
+    mask: Primitives.Cover {
+        item: all
+        holes: strip.holes
+        origin: Qt.point(strip.zone === "topLeft" ? 0 : strip.screen.width - strip.width, strip.margins.top)
+    }
+
+    readonly property var claims: visible ? [{
+        x: mask.origin.x,
+        y: margins.top,
+        width: width,
+        height: top ? implicitHeight : screen.height - margins.top - margins.bottom
+    }] : []
 
     anchors {
         top: true
@@ -78,11 +97,13 @@ PanelWindow {
         onEnded: strip.ended()
     }
     Primitives.Fingers {
+        id: all
         anchors.fill: parent
         showing: strip.visible
         onReset: puller.reset()
         onLanded: (x, y) => puller.landed(x, y)
         onMoved: (x, y) => puller.moved(x, y)
         onLifted: (released) => puller.lifted(released)
+        onTapped: strip.tapped()
     }
 }

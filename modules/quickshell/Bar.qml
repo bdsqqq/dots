@@ -49,7 +49,17 @@ PanelWindow {
     readonly property bool following: leftPull.following || rightPull.following
     signal controlsRequested(bool open)
     signal ended()
+    // a tap beside the launcher's button and the clock, which open and close
+    // by themselves.
+    signal tapped()
     readonly property alias slide: motion
+    // it takes input: until then, and once it leaves, the top is the strips'.
+    readonly property alias usable: motion.usable
+    // what others take of it, and what it takes, as rects on the output (primitives/Cover.qml).
+    property var holes: []
+    readonly property var claims: usable ? [{ x: 0, y: strip.y, width: width, height: barHeight }] : []
+    // a finger that pulled down is the pull's until it lifts, back up too.
+    onFollowingChanged: if (following) motion.yieldSwipe()
     readonly property alias mapped: motion.mapped
     Primitives.Slide {
         id: motion
@@ -66,6 +76,7 @@ PanelWindow {
         top: true
         showing: bar.mapped
         opened: true
+        to: Logic.edgeQuarter(bar.width)
         onEnded: bar.ended()
     }
     Primitives.EdgePull {
@@ -77,6 +88,7 @@ PanelWindow {
         // it comes out from under the bar.
         bezel: bar.barHeight - (surface ? surface.lead : 0)
         showing: bar.mapped
+        from: bar.width - Logic.edgeQuarter(bar.width)
         surface: bar.controls
         opened: bar.controlsOpened
         onRequested: (open) => bar.controlsRequested(open)
@@ -109,7 +121,7 @@ PanelWindow {
     WlrLayershell.namespace: "quickshell-bar"
 
     // taps land only on the bar's strip; the fade below it passes through.
-    mask: Region { item: motion.usable ? strip : nothing }
+    mask: Primitives.Cover { item: motion.usable ? strip : nothing; holes: bar.holes }
     Item { id: nothing; width: 0; height: 0 }
 
     // the live output (niri hides the bar from capture), mipmapped for the
@@ -336,34 +348,35 @@ PanelWindow {
         }
     }
 
-    // the top edge's zones, as the strips have them.
-    Primitives.Fingers {
-        width: Logic.edgeQuarter(bar.width)
-        height: bar.barHeight
-        showing: bar.mapped
-        onReset: leftPull.reset()
-        onLanded: (x, y) => leftPull.landed(x, y)
-        onMoved: (x, y) => leftPull.moved(x, y)
-        onLifted: (released) => leftPull.lifted(released)
-    }
-    Primitives.Fingers {
-        x: bar.width - width
-        width: Logic.edgeQuarter(bar.width)
-        height: bar.barHeight
-        showing: bar.mapped
-        onReset: rightPull.reset()
-        onLanded: (x, y) => rightPull.landed(x, y)
-        onMoved: (x, y) => rightPull.moved(x, y)
-        onLifted: (released) => rightPull.lifted(released)
-    }
-    // the bar's own drag.
+    // the top edge's zones, as the strips have them, and the bar's own drag.
+    // all see every finger: a second one ends either.
     Primitives.Fingers {
         width: bar.width
         height: bar.barHeight
         showing: bar.mapped
-        onReset: motion.cleared()
-        onLanded: (x, y) => motion.landed(-y)
-        onLifted: motion.lifted()
+        onReset: {
+            motion.cleared()
+            leftPull.reset()
+            rightPull.reset()
+        }
+        onLanded: (x, y) => {
+            motion.landed(-y)
+            leftPull.landed(x, y)
+            rightPull.landed(x, y)
+        }
+        onMoved: (x, y) => {
+            leftPull.moved(x, y)
+            rightPull.moved(x, y)
+        }
+        onLifted: (released) => {
+            motion.lifted()
+            leftPull.lifted(released)
+            rightPull.lifted(released)
+        }
+        onTapped: (x, y) => {
+            const on = (item) => item.contains(item.mapFromItem(null, x, y))
+            if (!on(launcherMouse) && !on(clockMouse)) bar.tapped()
+        }
     }
 
     Component {

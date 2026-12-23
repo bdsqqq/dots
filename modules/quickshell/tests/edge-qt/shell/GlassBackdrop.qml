@@ -1,5 +1,6 @@
 // a capture that lands when the test says.
 import QtQuick
+import Quickshell
 Item {
     property var screen
     property bool mapped: false
@@ -11,6 +12,6 @@ Item {
     property bool timedOut: false
     property Item texture: null
     property real pixelRatio: 1
-    readonly property bool revealed: mapped && landed
+    readonly property bool revealed: mapped && (landed || Quickshell.captures)
     onMappedChanged: if (!mapped) landed = false
 }

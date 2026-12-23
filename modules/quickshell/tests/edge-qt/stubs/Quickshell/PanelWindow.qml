@@ -3,6 +3,8 @@
 import QtQuick
 import QtQuick.Window
 Window {
+    // not the platform's: the test says how big the output is.
+    property var screen: null
     property Edges anchors: Edges {}
     property Edges margins: Edges {}
     property real implicitWidth: 1280
@@ -13,7 +15,7 @@ Window {
     property int wlr_layer: 0
     property string wlr_namespace: ""
     property int wlr_keyboardFocus: 0
-    width: anchors.left && anchors.right ? 1280 : implicitWidth
-    height: anchors.top && anchors.bottom ? 800 : implicitHeight
+    width: anchors.left && anchors.right ? 1280 - (margins.left || 0) - (margins.right || 0) : implicitWidth
+    height: anchors.top && anchors.bottom ? 800 - (margins.top || 0) - (margins.bottom || 0) : implicitHeight
     flags: Qt.FramelessWindowHint
 }
