@@ -162,8 +162,10 @@ Item {
                 symbol: brightnessModule.shownLevel < 0.5 ? "sun.min.fill" : "sun.max.fill"
                 title: brightnessModule.tile && brightnessModule.tile.count >= 2 ? "display · " + brightnessModule.tile.count + " displays" : "display"
                 // a refused write says so here for a few seconds.
+                // auto-brightness (the built-in's) says so; its switch is in the card this opens.
                 detail: brightnessModule.headerText !== "" ? brightnessModule.headerText
-                    : brightnessModule.external && !brightnessModule.externalLevel ? "no brightness control" : ""
+                    : brightnessModule.external ? (brightnessModule.externalLevel ? "" : "no brightness control")
+                    : brightnessModule.vertical && brightnessModule.vertical.auto && brightnessModule.vertical.auto.on ? "auto" : ""
 
                 Primitives.T {
                     ink: card.ink
