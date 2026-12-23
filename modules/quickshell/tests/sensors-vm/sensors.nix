@@ -36,21 +36,5 @@
       chmod 666 brightness
     '';
   };
-  # what the shell asks about recordings (../../verticals/RecordProvider.qml);
-  # `record-fake <phase>` is the test's. a real one: ../record-vm.
-  environment.systemPackages = [
-    (pkgs.writeShellScriptBin "cleanshot-niri" ''
-      dir="$XDG_RUNTIME_DIR/cleanshot-niri"
-      mkdir -p "$dir"
-      [ -e "$dir/changed" ] || : > "$dir/changed"
-      [ "$1" = record-state ] || exit 1
-      printf '{"phase":"%s","since":1,"path":"/tmp/a.mp4","output":"Virtual-1","sound":"silent","last":null}\n' "$(cat "$dir/phase" 2>/dev/null || echo off)"
-    '')
-    (pkgs.writeShellScriptBin "record-fake" ''
-      dir="$XDG_RUNTIME_DIR/cleanshot-niri"
-      echo "$1" > "$dir/phase"
-      echo >> "$dir/changed"
-    '')
-  ];
   environment.etc."window.qml".source = ../edge-vm/window.qml;
 }

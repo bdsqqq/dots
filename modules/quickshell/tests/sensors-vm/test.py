@@ -72,6 +72,14 @@ def claims() -> str:
     return sh("busctl call net.hadess.SensorProxy /net/hadess/SensorProxy org.test.Sensors Claims")
 
 
+def recorder(on: bool) -> None:
+    """the unit `cleanshot-niri record-state` asks about, without an encoder; a real recording: ../record-vm."""
+    user = "XDG_RUNTIME_DIR=/run/user/1000 "
+    do = "systemd-run --user --unit=screen-recording sleep infinity" if on else "systemctl --user stop screen-recording"
+    sh(f"runuser -u tester -- env {user}{do}")
+    sh("runuser -u tester -- touch /run/user/1000/cleanshot-niri/changed")
+
+
 def monitors() -> list[str]:
     return [l for l in machine.execute("pgrep -af '^monitor-sensor'")[1].splitlines() if l]
 
@@ -86,7 +94,8 @@ def turned(name: str = B) -> str | None:
 
 
 def level() -> int:
-    return round(int(sh(f"cat {LEVEL}")) / 10)
+    # not a real sysfs: a write empties the file first.
+    return until(lambda: round(int(sh(f"cat {LEVEL}")) / 10), 2, "a level")
 
 
 def writes() -> str:
@@ -250,14 +259,12 @@ def _():
 
 @scenario("a recording holds it; saved, it turns")
 def _():
-    sh("as-user record-fake on")
+    recorder(True)
     paused = until(lambda: state("rotate")["paused"], 5, "paused")
     sense(orientation="left-up")
     time.sleep(3)
-    sh("as-user record-fake stopping")
-    time.sleep(2)
     assert turned() == "Normal", turned()
-    sh("as-user record-fake off")
+    recorder(False)
     until(lambda: turned() == "90", 6, "turned after")
     sense(orientation="normal")
     until(lambda: turned() == "Normal", 6, "normal")
