@@ -15,6 +15,8 @@
   geom_file="$state_dir/last-area"
   recorder_pid_file="$state_dir/recording.pid"
   recorder_file="$state_dir/recording.path"
+  # record-output only: "<pid> <sound|silent> <encoder>", what it really got.
+  recorder_info="$state_dir/recording.info"
   mkdir -p "$screenshot_dir" "$state_dir"
 
   sanitize() {
@@ -66,7 +68,81 @@
   }
 
   clear_recording() {
-    ${pkgs.coreutils}/bin/rm -f "$recorder_pid_file" "$recorder_file"
+    ${pkgs.coreutils}/bin/rm -f "$recorder_pid_file" "$recorder_file" "$recorder_info"
+  }
+
+  # the default sink's name, once its monitor is known to deliver: with audio
+  # on, wf-recorder drops every video frame until the first sound buffer, so a
+  # sink that never delivers would record nothing at all. "Audio/Sink" exactly:
+  # wf-recorder captures any other class as a source, which could be a mic.
+  sounding_sink() {
+    info="$(${pkgs.coreutils}/bin/timeout 2 ${pkgs.wireplumber}/bin/wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null)" || return 1
+    ${pkgs.gnugrep}/bin/grep -q 'media\.class = "Audio/Sink"' <<<"$info" || return 1
+    sink="$(${pkgs.gnused}/bin/sed -n 's/.*node\.name = "\(.*\)"$/\1/p' <<<"$info" | ${pkgs.coreutils}/bin/head -n 1)"
+    [ -n "$sink" ] || return 1
+    heard="$( (${pkgs.coreutils}/bin/timeout 2 ${pkgs.pipewire}/bin/pw-cat --record --raw \
+      -P '{ stream.capture.sink=true }' --target "$sink" - 2>/dev/null || true) \
+      | ${pkgs.coreutils}/bin/head -c 1024 | ${pkgs.coreutils}/bin/wc -c)"
+    [ "$heard" -eq 1024 ] || return 1
+    ${pkgs.coreutils}/bin/printf '%s' "$sink"
+  }
+
+  # wf-recorder turns a rotated output upright with software filters, which do
+  # nothing to frames on the GPU: the same turns, as VAAPI's.
+  vaapi_filter() {
+    transform="$(${niri}/bin/niri msg --json outputs 2>/dev/null \
+      | ${pkgs.jq}/bin/jq -r --arg o "$1" '.[$o].logical.transform // "Normal"')" || transform=Normal
+    turn=""
+    case "$transform" in
+      90) turn=clock ;;
+      180) turn=reversal ;;
+      270) turn=cclock ;;
+      Flipped) turn=hflip ;;
+      Flipped90) turn=cclock_flip ;;
+      Flipped180) turn=vflip ;;
+      Flipped270) turn=clock_flip ;;
+    esac
+    ${pkgs.coreutils}/bin/printf 'scale_vaapi=format=nv12:out_range=full%s' "''${turn:+,transpose_vaapi=dir=$turn}"
+  }
+
+  # wf-recorder sleeps until the output changes, signals included: on a still
+  # screen it neither writes a first frame nor stops. a transition between two
+  # equal pictures is a change nobody sees; niri starts it at its next redraw,
+  # which a capture (thrown away) asks for.
+  nudge_screen() {
+    ${niri}/bin/niri msg action do-screen-transition --delay-ms 0 >/dev/null 2>&1 || true
+    ${pkgs.coreutils}/bin/timeout 2 ${pkgs.grim}/bin/grim -t ppm - >/dev/null 2>&1 || true
+  }
+
+  # start_recorder <encoder> <wf-recorder args…>: true once a first frame has
+  # opened the file and the recorder has outlived the next half second; a wrong
+  # output, a refused capture or a refused encoder exits before that.
+  start_recorder() {
+    encoder="$1"
+    shift
+    # detached from the caller's pipes and from the lock.
+    ${pkgs.wf-recorder}/bin/wf-recorder "$@" </dev/null >"$log" 2>&1 9>&- &
+    recorder_pid=$!
+    # pid last: whoever sees the pid file can already read the others.
+    ${pkgs.coreutils}/bin/printf '%s' "$file" > "$recorder_file"
+    ${pkgs.coreutils}/bin/printf '%s %s %s' "$recorder_pid" "$sound" "$encoder" > "$recorder_info"
+    ${pkgs.coreutils}/bin/printf '%s' "$recorder_pid" > "$recorder_pid_file"
+    outlived=0
+    for tick in $(${pkgs.coreutils}/bin/seq 30); do
+      ${pkgs.coreutils}/bin/sleep 0.1
+      kill -0 "$recorder_pid" 2>/dev/null || break
+      if [ -e "$file" ]; then
+        outlived=$((outlived + 1))
+        [ "$outlived" -lt 5 ] || return 0
+      elif [ $((tick % 5)) -eq 3 ]; then
+        nudge_screen
+      fi
+    done
+    # gone, or never got a frame: nothing in the file is worth keeping.
+    kill -KILL "$recorder_pid" 2>/dev/null || true
+    clear_recording
+    ${pkgs.coreutils}/bin/rm -f "$file"
+    return 1
   }
 
   # one start or stop at a time: a second start would orphan the first encoder.
@@ -169,10 +245,13 @@
       ;;
     # absolute state for the shell (modules/quickshell): no toggle, no slurp and
     # no notification (its actions would block the caller). both print the path.
+    # --sound adds what the default sink plays, never a microphone; without a
+    # working sink the video is recorded anyway, silent.
     record-output)
       output="''${2:-}"
-      if [ -z "$output" ]; then
-        echo "usage: cleanshot-niri record-output <name>" >&2
+      want="''${3:-}"
+      if [ -z "$output" ] || { [ -n "$want" ] && [ "$want" != "--sound" ]; }; then
+        echo "usage: cleanshot-niri record-output <name> [--sound]" >&2
         exit 64
       fi
       lock_recording
@@ -183,22 +262,21 @@
       clear_recording
       file="$(output_path mp4)"
       log="$state_dir/recording.log"
-      # detached from the caller's pipes and from the lock.
-      ${pkgs.wf-recorder}/bin/wf-recorder -o "$output" -f "$file" </dev/null >"$log" 2>&1 9>&- &
-      recorder_pid=$!
-      # path first: whoever sees the pid file can already read the path.
-      ${pkgs.coreutils}/bin/printf '%s' "$file" > "$recorder_file"
-      ${pkgs.coreutils}/bin/printf '%s' "$recorder_pid" > "$recorder_pid_file"
-      # a wrong output name or a refused capture exits within this second.
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
-        ${pkgs.coreutils}/bin/sleep 0.1
-        if ! kill -0 "$recorder_pid" 2>/dev/null; then
-          clear_recording
-          echo "cleanshot-niri: the recorder exited at start" >&2
-          ${pkgs.coreutils}/bin/tail -n 5 "$log" >&2
-          exit 1
-        fi
-      done
+      args=(-o "$output" -f "$file")
+      sound=silent
+      if [ "$want" = "--sound" ] && sink="$(sounding_sink)"; then
+        sound=sound
+        args+=(--audio="$sink" --audio-backend=pipewire)
+      fi
+      # the GPU's encoder first: at 1920x1200 and 60 fps on lgo-z2e it takes 3%
+      # of a core, x264 150%, which a game would feel.
+      gpu=/dev/dri/renderD128
+      if ! { [ -e "$gpu" ] && start_recorder vaapi "''${args[@]}" -c h264_vaapi -d "$gpu" -F "$(vaapi_filter "$output")"; } \
+        && ! start_recorder x264 "''${args[@]}"; then
+        echo "cleanshot-niri: the recorder exited at start" >&2
+        ${pkgs.coreutils}/bin/tail -n 5 "$log" >&2
+        exit 1
+      fi
       ${pkgs.coreutils}/bin/printf '%s\n' "$file"
       ;;
     record-stop)
@@ -211,7 +289,10 @@
       kill -INT "$recorder_pid" 2>/dev/null || true
       # not our child, so `wait` can't: the mp4 is only playable once the
       # encoder has written its index and exited.
-      if ! ${pkgs.coreutils}/bin/timeout 10 ${pkgs.coreutils}/bin/tail --pid="$recorder_pid" -s 0.1 -f /dev/null; then
+      stopped() {
+        ${pkgs.coreutils}/bin/timeout "$1" ${pkgs.coreutils}/bin/tail --pid="$recorder_pid" -s 0.1 -f /dev/null
+      }
+      if ! stopped 0.5 && ! { nudge_screen; stopped 10; }; then
         echo "cleanshot-niri: the recorder ($recorder_pid) did not stop" >&2
         exit 1
       fi
@@ -223,7 +304,7 @@
       ${pkgs.coreutils}/bin/printf '%s\n' "$file"
       ;;
     *)
-      echo "usage: cleanshot-niri {window|area|repeat-area|record|record-output <name>|record-stop}" >&2
+      echo "usage: cleanshot-niri {window|area|repeat-area|record|record-output <name> [--sound]|record-stop}" >&2
       exit 64
       ;;
   esac

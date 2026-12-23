@@ -64,6 +64,7 @@ inputs: final: prev: {
       curl # the tailscaled socket's event stream (tailscale)
       wf-recorder # screen recording's encoder (record)
       cleanshot-niri # cleanshot-niri record-output/record-stop (record)
+      util-linux # waitpid (RecordProvider: the encoder's exit, without polling)
     ];
   in final.symlinkJoin {
     name = "quickshell-wrapped";
