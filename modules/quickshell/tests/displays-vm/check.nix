@@ -14,23 +14,17 @@ lib.optionalAttrs (system == "x86_64-linux") {
     script = "STRICT = True\n" + builtins.readFile ../night-vm/test.py;
     extraPackages = [ pkgs.libdrm.bin pkgs.wl-gammarelay-rs pkgs.dbus ];
   };
-  # the wake gate on the same machine: real suspends, ended by qemu's own
-  # keyboard and power button.
+  # the wake gate and niri's power key on the same machine, with real suspends.
   quickshell-wake-vm = import ./test.nix {
     inherit pkgs lib self;
     name = "quickshell-wake-vm";
-    # STRICT = False to get the stills and logs of a run that fails.
-    script = "STRICT = True\n" + builtins.readFile ../wake-vm/test.py;
-    extraPackages = [ pkgs.python3 pkgs.libnotify ];
-    # virtio-fs refuses to suspend, and niri owns the power button as on lgo-z2e.
+    script = builtins.readFile ../wake-vm/test.py;
+    extraPackages = [ pkgs.python3 ];
+    # it suspends, which virtio-fs refuses: no shared directories.
     extraConfig = {
-      # the kernel lets a ps/2 keyboard wake it only where s2idle is the
-      # default, as on lgo-z2e; a virtio one never does.
       boot.kernelParams = [ "mem_sleep_default=s2idle" ];
-      virtualisation.qemu.virtioKeyboard = false;
       services.logind.settings.Login.HandlePowerKey = "ignore";
       environment.etc."touchd.py".source = ../edge-vm/touchd.py;
-      environment.etc."plug.py".source = ../wake-vm/plug.py;
       virtualisation = {
         useNixStoreImage = true;
         sharedDirectories = lib.mkForce { };

@@ -110,7 +110,7 @@ export type DisplaysOps = {
   setBrightness: { output: OutputRef; percent: number };
   sendGames: { output: OutputRef };
   setVrr: { output: OutputRef; on: boolean };
-  /** every screen to sleep (overlays/WakeGate.qml); a key wakes them, a touch asks first. */
+  /** every screen to sleep (wake-gate.c); the power button or a key wakes them, a touch or a volume button asks first. */
   sleep: null;
 };
 

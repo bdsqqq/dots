@@ -1,0 +1,45 @@
+Input that powers on the monitors also starts the time niri ignores the power
+key for after waking up: the press that lights the screen doesn't suspend.
+Upstreamable; drop it once niri does this.
+
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index e2c5f094..dfb5cf5c 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -194,6 +194,9 @@ impl State {
+             if should_activate_monitors(&event) {
+                 self.niri.activate_monitors(&mut self.backend);
+ 
++                // If this is a power key press, it was meant to do just that.
++                self.niri.ignore_power_key_after_monitors_on();
++
+                 // Notify the idle-notifier of activity only if we're also powering on the
+                 // monitors.
+                 self.niri.notify_activity();
+diff --git a/src/niri.rs b/src/niri.rs
+index 7a446e9f..07d534a2 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -206,7 +206,6 @@ const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
+ ///
+ /// Same as GNOME, which found 1 second to be too short on some devices:
+ /// https://mail.gnome.org/archives/commits-list/2018-October/msg05157.html
+-#[cfg(feature = "dbus")]
+ const POWER_KEY_IGNORE_AFTER_WAKE: Duration = Duration::from_secs(3);
+ 
+ /// Parts of the seat keyboard state that get reset when its keymap is replaced.
+@@ -7275,6 +7274,14 @@ impl Niri {
+         self.key_repeat.stop();
+     }
+ 
++    /// Ignores the power key for a bit after input powered on the monitors.
++    ///
++    /// Never shortens the time set while going to sleep.
++    pub fn ignore_power_key_after_monitors_on(&mut self) {
++        let until = get_monotonic_time() + POWER_KEY_IGNORE_AFTER_WAKE;
++        self.ignore_power_key_until = self.ignore_power_key_until.max(Some(until));
++    }
++
+     pub fn should_ignore_power_key(&self) -> bool {
+         self.ignore_power_key_until
+             .is_some_and(|until| get_monotonic_time() < until)

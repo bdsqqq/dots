@@ -17,8 +17,7 @@
 # quickshell-screencopy-output.patch, quickshell-icc-buffer-constraints.patch,
 # quickshell-screencopy-frame-interval.patch and
 # quickshell-ipc-subcommand-fallthrough.patch apply everywhere; hosts can add more
-# through inputs.quickshellPatches (modules/headless-desktop does), and leave
-# out the wake gate with inputs.quickshellWakeGate = false.
+# through inputs.quickshellPatches (modules/headless-desktop does).
 inputs: final: prev: {
   quickshellWrapped = let
     upstream =
@@ -48,28 +47,22 @@ inputs: final: prev: {
       mkdir -p $out/bin
       $CC -std=gnu17 -O2 -Wall -Wextra -Werror ${./verticals/awake-hold.c} -lsystemd -o $out/bin/quickshell-awake
     '';
-    # one blocked process while the shell runs: it holds logind's delay lock,
-    # and draws the black itself around a suspend.
+    # turns the screens off and draws the prompt; runs only while they are off.
     quickshell-wake = final.runCommandCC "quickshell-wake" {
       nativeBuildInputs = [ final.pkg-config final.wayland-scanner ];
-      buildInputs = [ final.systemd final.wayland final.pango final.cairo ];
+      buildInputs = [ final.wayland final.pango final.cairo ];
     } ''
-      cp ${./verticals/wake-gate.c} wake-gate.c
-      cp ${./verticals/wake-screen.c} wake-screen.c
-      cp ${./verticals/wake-gate.h} wake-gate.h
-      cp ${./verticals/wake-rules.h} wake-rules.h
       protocol() {
         wayland-scanner client-header "$2" "$1.h"
         wayland-scanner private-code "$2" "$1.c"
       }
       p=${final.wayland-protocols}/share/wayland-protocols
       protocol xdg-shell $p/stable/xdg-shell/xdg-shell.xml
-      protocol presentation $p/stable/presentation-time/presentation-time.xml
       protocol shortcuts-inhibit $p/unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml
       protocol layer-shell ${final.wlr-protocols}/share/wlr-protocols/unstable/wlr-layer-shell-unstable-v1.xml
       mkdir -p $out/bin
-      $CC -std=gnu17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers *.c \
-        $(pkg-config --cflags --libs libsystemd wayland-client pangocairo) -o $out/bin/quickshell-wake
+      $CC -std=gnu17 -D_GNU_SOURCE -DINHIBIT='"${final.systemd}/bin/systemd-inhibit"' -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare \
+        -I. ${./verticals/wake-gate.c} *.c $(pkg-config --cflags --libs wayland-client pangocairo) -o $out/bin/quickshell-wake
     '';
     runtimeDeps = with final; [
       bluez # bluetoothctl (BluetoothModule.qml)
@@ -93,8 +86,7 @@ inputs: final: prev: {
       curl # the tailscaled socket's event stream (tailscale)
       cleanshot-niri # cleanshot-niri record-output/record-stop/record-state, with its own encoder (record)
       quickshell-awake # quickshell-awake (keep awake)
-    ] ++ final.lib.optionals (inputs.quickshellWakeGate or true) [
-      quickshell-wake # quickshell-wake (overlays/WakeGate.qml)
+      quickshell-wake # quickshell-wake (turn off screen)
     ];
   in final.symlinkJoin {
     name = "quickshell-wrapped";

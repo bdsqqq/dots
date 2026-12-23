@@ -27,9 +27,9 @@ in
     ../fonts
   ];
 
-  # the shared quickshell wrapper, with the dmabuf patch added. this host never sleeps.
+  # the shared quickshell wrapper, with the dmabuf patch added.
   nixpkgs.overlays = [
-    (import ../quickshell/package.nix (inputs // { inherit quickshellPatches; quickshellWakeGate = false; }))
+    (import ../quickshell/package.nix (inputs // { inherit quickshellPatches; }))
   ];
 
   # mesa (llvmpipe) at /run/opengl-driver.

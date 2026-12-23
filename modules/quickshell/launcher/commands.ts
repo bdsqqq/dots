@@ -126,15 +126,15 @@ export const commands: readonly Command[] = [
     steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setTransform", '{"output":"main","transform":"{id}"}']],
   },
   {
-    // every screen to sleep; niri wakes them on any touch or key.
+    // every screen to sleep (verticals/wake-gate.c); a touch or a volume button asks first.
     id: "screen-off",
     kind: "confirm",
     title: "turn off screen",
     icon: "display",
     tags: ["display", "power"],
     keywords: ["sleep display", "screen off", "blank", "dpms", "power off monitors"],
-    confirm: "turn off screen now · touch or press a key to wake",
-    steps: [["qs", "ipc", "call", "wake", "dark"]],
+    confirm: "turn off screen now · press the power button to wake",
+    steps: [["quickshell-wake"]],
   },
   {
     // games (gamescope, steam) to the primary display (verticals/displays.ts primaryOf).

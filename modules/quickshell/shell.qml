@@ -741,8 +741,4 @@ ShellRoot {
         }
     }
 
-    // black over everything after an accidental wake, until it's meant.
-    Overlays.WakeGate {
-        server: notificationServer
-    }
 }

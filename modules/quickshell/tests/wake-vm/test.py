@@ -1,11 +1,10 @@
-# the wake gate on real logind, real niri and real suspends (s2idle), ended by
-# qemu's keyboard and power button. machine: ../displays-vm/test.nix. any FAIL
-# fails the build, after every scenario has run.
+# the wake gate (verticals/wake-gate.c) and niri's power key, on real logind,
+# real niri and real suspends (s2idle). machine: ../displays-vm/test.nix. any
+# FAIL fails the build, after every scenario has run.
 #
-# the rule under test: whatever is stopped, killed or held, the desktop is back
-# within LIFE seconds of awake time, with the monitors on.
+# the rule under test: with the screens off, one press of the power button
+# lights the desktop, whatever hangs, and nothing but a later press suspends.
 import base64
-import json
 import os
 import random
 import re
@@ -16,7 +15,7 @@ from pathlib import Path
 OUT = Path(os.environ.get("out", "."))
 OUT.mkdir(parents=True, exist_ok=True)
 USER = "systemctl --user -M tester@"
-LIFE = 12  # wake-screen.c COVER_LIFE
+TAP = "0:0.5,0.5@0 0:up@60"
 results: list[tuple[str, str, str]] = []
 
 
@@ -26,91 +25,50 @@ def sh(cmd: str) -> str:
 
 def until(pred, timeout: float, what: str):
     end = time.time() + timeout
-    last = None
     while time.time() < end:
-        try:
-            last = pred()
-            if last:
-                return last
-        except Exception as e:  # noqa: BLE001
-            last = e
-        time.sleep(0.2)
-    raise AssertionError(f"timed out after {timeout}s waiting for {what} (last: {last!r})")
+        if pred():
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"timed out after {timeout}s waiting for {what}")
+
+
+def gate() -> str:
+    return machine.execute("pgrep -x quickshell-wake")[1].strip()
 
 
 def black() -> bool:
     return "quickshell-wake" in sh("as-user niri msg --json layers")
 
 
-def watcher() -> list[str]:
-    return machine.execute("pgrep -f 'quickshell-wake$'")[1].split()
+def lit() -> bool:
+    """the crtc's atomic `active`, which power-off-monitors clears."""
+    state = sh("cat /sys/kernel/debug/dri/0/state")
+    return "1" in re.findall(r"crtc\[\d+\]: \S+\n\s+enable=1\n\s+active=(\d)", state)
 
 
-def gates() -> list[str]:
-    return machine.execute("pgrep -f 'quickshell-wake (cover|dark)$'")[1].split()
-
-
-def signal(name: str, pids: list[str]) -> None:
-    if pids:
-        machine.execute(f"kill -{name} {' '.join(pids)}")
-
-
-def shell_signal(name: str) -> None:
-    machine.execute(f"{USER} kill --kill-whom=main -s {name} quickshell.service")
-
-
-def locks() -> list[str]:
-    return [x["mode"] for x in json.loads(sh("systemd-inhibit --list --json=short")) if x["who"] == "Wake gate"]
-
-
-def asking() -> bool:
-    """the gate holds its block lock from just before the prompt."""
-    return "block" in locks() and black()
+def volume() -> int:
+    """volume presses niri has acted on (its bind writes a line each)."""
+    return int(sh("cat /tmp/volume 2>/dev/null | wc -l"))
 
 
 def slept() -> int:
     return int(sh("cat /sys/power/suspend_stats/success"))
 
 
-def volume() -> int:
-    """volume presses niri has acted on (its bind writes a line each)."""
-    return int(sh("if [ -e /tmp/volume ]; then wc -l < /tmp/volume; else echo 0; fi"))
+def signal(name: str, what: str = "quickshell-wake") -> None:
+    machine.execute(f"pkill -{name} -x {what}")
 
 
-def crtc() -> str:
-    """"On"/"Off": the crtc's atomic `active`, which power-off-monitors clears."""
-    machine.execute("mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug")
-    st = machine.execute("cat /sys/kernel/debug/dri/0/state")[1]
-    return "On" if "1" in re.findall(r"crtc\[\d+\]: \S+\n\s+enable=1\n\s+active=(\d)", st) else "Off"
+def shell_signal(name: str) -> None:
+    machine.execute(f"{USER} kill --kill-whom=main -s {name} quickshell.service")
 
 
 def power() -> None:
     machine.send_monitor_command("system_powerdown")
 
 
-def hold(key: str, ms: int) -> None:
-    machine.send_monitor_command(f"sendkey {key} {ms}")
-
-
-def journal(since: str) -> str:
-    return sh(f"journalctl -q --no-pager --since '{since}' | grep quickshell-wake: || true")
-
-
-# a wake that never comes fails its scenario instead of hanging the run: the
-# vm's shell only answers again once something wakes it.
-rescue = threading.Timer(0, lambda: None)
-
-
-def fall_asleep(limit: float = 60) -> int:
-    before = slept()
-    global rescue
-    rescue.cancel()
-    rescue = threading.Timer(limit, power)
-    rescue.start()
-    # as the launcher and the power key do: from inside the session.
-    sh("as-user niri msg action spawn -- systemctl suspend")
-    time.sleep(7)
-    return before
+def touch(line: str = TAP) -> None:
+    sh(f"echo '{line}' > /tmp/touch")
 
 
 def open_eyes() -> None:
@@ -121,26 +79,29 @@ def open_eyes() -> None:
     t.cancel()
 
 
-def desktop(within: float = 4) -> None:
-    until(lambda: not black() and crtc() == "On", within, "the desktop, lit")
-    until(lambda: "block" not in locks(), 4, "no block lock")
+def suspends(count: int, since: int) -> None:
+    time.sleep(6)
+    open_eyes()
+    time.sleep(1)
+    assert slept() - since == count, f"{slept() - since} suspends, not {count}"
 
 
-def wake_by_key(count: int) -> None:
-    """`count`: suspends so far, with this one."""
-    machine.send_key("volumeup")
-    until(lambda: slept() == count and asking(), 8, f"a gate after suspend {count}")
+def dark() -> None:
+    assert "accepted" in sh("as-user qs ipc call controls invoke displays sleep ''")
+    until(lambda: not lit(), 5, "dark")
     time.sleep(0.5)
+    assert gate() and black() and not lit()
 
 
-def ready() -> None:
-    until(lambda: json.loads(sh("as-user qs ipc call wake read"))["ready"] and locks() == ["delay"], 60, "the helper")
+def desktop(within: float = 2) -> None:
+    until(lambda: not black() and lit(), within, "the desktop, lit")
+    until(lambda: not gate(), 1, "no gate")
 
 
-def three(key: str = "volumeup") -> None:
-    for _ in range(3):
-        machine.send_key(key)
-        time.sleep(0.3)
+def prompt() -> None:
+    until(lit, 3, "lit")
+    time.sleep(0.7)
+    assert black(), "no prompt"
 
 
 def keys_work() -> None:
@@ -149,60 +110,28 @@ def keys_work() -> None:
     until(lambda: volume() == had + 1, 5, "niri to hear a volume key")
 
 
-def dark() -> None:
-    sh("as-user qs ipc call wake dark")
-    until(lambda: crtc() == "Off", 5, "dark")
-
-
-def touch(line: str) -> None:
-    sh(f"echo '{line}' > /tmp/touch")
-
-
-TAP = "0:0.5,0.5@0 0:up@60"
-
-
-def dock(on: bool) -> None:
-    """mains power, beside vkms's own external connectors."""
-    if on:
-        sh("mount -t tmpfs none /sys/class/power_supply && mkdir /sys/class/power_supply/AC && cd /sys/class/power_supply/AC && echo Mains > type && echo 1 > online")
-        sh("bash -c 'grep -l ^connected /sys/class/drm/*/status'")
-    else:
-        machine.execute("umount /sys/class/power_supply")
-
-
-def alarm_on() -> None:
-    sh("as-user notify-send -u critical Battery 'about to run out'")
-    until(lambda: json.loads(sh("as-user qs ipc call wake read"))["critical"], 5, "a critical notification")
-
-
-def reset() -> None:
-    rescue.cancel()
-    open_eyes()
-    signal("CONT", watcher() + gates())
-    shell_signal("CONT")
-    machine.execute("pkill -x systemd-inhibit")
-    dock(False)
-    machine.execute(f"{USER} restart quickshell.service")
-    time.sleep(3)
-    signal("KILL", gates())
-    machine.execute("as-user niri msg action power-on-monitors")
-
-
 def scenario(title: str):
     def wrap(fn):
         machine.log(f"=== {title}")
-        started = sh("date '+%F %T'").strip()
+        n = slept()
+        sh("rm -f /tmp/volume")
         try:
-            ready()
-            sh("rm -f /tmp/volume")
-            note, status = fn() or "", "PASS"
+            assert not gate() and not black() and lit(), "not at rest"
+            fn(n)
+            results.append(("PASS", title, ""))
         except Exception as e:  # noqa: BLE001
-            note, status = f"{type(e).__name__}: {e}", "FAIL"
-        rescue.cancel()
+            results.append(("FAIL", title, f"{type(e).__name__}: {e}"))
         open_eyes()
-        machine.log(f"=== {status} {title} {note}\n{journal(started)}")
-        results.append((status, title, str(note)))
-        reset()
+        machine.log("=== " + " ".join(results[-1]))
+        for what in ("quickshell-wake", "systemd-inhibit", "timeout"):
+            signal("CONT", what)
+        shell_signal("CONT")
+        signal("KILL")
+        machine.execute("as-user niri msg action power-on-monitors")
+        # niri's own 3 s after input lit the screens, and a lock's last second.
+        until(lambda: "Wake gate" not in sh("systemd-inhibit --list"), 12, "no lock")
+        time.sleep(3)
+        machine.wait_until_succeeds("as-user qs ipc call controls read displays", timeout=30)
 
     return wrap
 
@@ -210,403 +139,268 @@ def scenario(title: str):
 start_all()
 machine.wait_until_succeeds("ls /run/user/1000/niri.wayland-*.sock", timeout=120)
 machine.wait_for_unit("quickshell.service", "tester", timeout=120)
-assert "[s2idle]" in sh("cat /sys/power/mem_sleep")
-sh("mkdir -p /run/systemd/user/quickshell.service.d && printf '[Service]\\nKillMode=process\\nTimeoutStopSec=3\\n' > /run/systemd/user/quickshell.service.d/kill.conf")
-sh(f"{USER} daemon-reload && {USER} restart quickshell.service")
+machine.execute("mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug")
 config = sh("readlink -f /home/tester/.config/niri/config.kdl").strip()
 sh(f"sed -i 's|^binds {{|binds {{\\n    XF86AudioRaiseVolume {{ spawn \"sh\" \"-c\" \"echo up >> /tmp/volume\"; }}|' {config}")
-ready()
-time.sleep(2)
 machine.execute("modprobe uinput; mkfifo /tmp/touch")
 machine.execute("python3 /etc/touchd.py /tmp/touch >/tmp/touchd.log 2>&1 &")
-time.sleep(2)
+time.sleep(5)
 
 
-@scenario("awake: one watcher, a delay lock, no gate, no device open, volume keys work")
-def _():
-    assert len(watcher()) == 1 and not gates() and not black()
-    assert "/dev/input" not in sh(f"ls -l /proc/{watcher()[0]}/fd")
+@scenario("screens on: nothing runs, volume works, the power button suspends once")
+def _(n):
     keys_work()
+    power()
+    suspends(1, n)
+    desktop()
+    suspends(1, n)
 
 
-@scenario("volume wakes it: black and asking, three presses open it, none reach niri")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    sh("as-user grim -o Virtual-1 /tmp/gate.png")
+@scenario("power lights the screens and does not suspend; a later press does")
+def _(n):
+    dark()
+    power()
+    desktop()
+    suspends(0, n)
+    assert lit()
+    power()
+    suspends(1, n)
+
+
+@scenario("power, five times in a row: lit, no suspend")
+def _(n):
+    dark()
+    for _ in range(5):
+        power()
+        time.sleep(0.2)
+    desktop()
+    suspends(0, n)
+
+
+@scenario("power twice, a second apart: lit, no suspend")
+def _(n):
+    dark()
+    power()
+    time.sleep(1)
+    power()
+    desktop()
+    suspends(0, n)
+
+
+for wait in (0.1, 1, 4):
+
+    @scenario(f"power {wait} s into the prompt: lit, no suspend; a later press does")
+    def _(n, wait=wait):
+        dark()
+        touch()
+        time.sleep(wait)
+        power()
+        desktop()
+        suspends(0, n)
+        power()
+        suspends(1, n)
+
+
+@scenario("volume: a prompt, another button starts over, three presses light it, none reach niri")
+def _(n):
+    dark()
     machine.send_key("volumeup")
-    time.sleep(0.3)
-    machine.send_key("volumedown")
-    time.sleep(0.3)
-    machine.send_key("volumedown")
-    time.sleep(0.3)
-    sh("as-user grim -o Virtual-1 /tmp/gate-2.png")
+    prompt()
+    sh("as-user grim -o Virtual-1 /tmp/volume.png")
+    machine.send_key("volumeup")
+    time.sleep(0.2)
+    for _ in range(2):
+        machine.send_key("volumedown")
+        time.sleep(0.2)
+    sh("as-user grim -o Virtual-1 /tmp/volume-2.png")
     assert black(), "another button did not start over"
     machine.send_key("volumedown")
     desktop()
-    assert volume() == 0, "the presses reached niri"
-    keys_work()
-    time.sleep(6)
-    assert slept() == n + 1 and not black(), "slept again"
-
-
-@scenario("nobody answers: it suspends again, and the power button wakes it straight away")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    time.sleep(12)
-    power()
-    until(lambda: slept() == n + 2, 10, "a second suspend")
-    desktop()
-
-
-@scenario("the power button wakes without a gate")
-def _():
-    n = fall_asleep()
-    power()
-    until(lambda: slept() == n + 1, 10, "a suspend that ended")
-    desktop()
-
-
-@scenario("the power button opens a gate that is asking, and does not suspend")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    time.sleep(2.5)  # past niri's own guard: only the block lock keeps it from suspending.
-    power()
-    desktop(3)
-    time.sleep(4)
-    assert slept() == n + 1
-
-
-@scenario("the power button in a gate's last moments: never a third state")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    time.sleep(4.2)
-    power()
-    time.sleep(8)
-    open_eyes()
-    desktop(LIFE)
-    return f"{slept() - n} suspends"
-
-
-@scenario("three gates in a row nobody answers: it stays awake")
-def _():
-    n = fall_asleep(90)
-    for i in (1, 2, 3):
-        wake_by_key(n + i)
-        if i < 3:
-            time.sleep(12)
-    desktop(9)
-    time.sleep(6)
-    assert slept() == n + 3 and not black()
-
-
-@scenario("a suspend that is refused leaves the desktop")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    machine.execute("systemd-inhibit --what=sleep --mode=block sleep 25 >/dev/null 2>&1 &")
-    desktop(LIFE)
-    assert slept() == n + 1
-
-
-@scenario("a held key is one press, and the waking press is none")
-def _():
-    n = fall_asleep()
-    hold("volumeup", 2500)
-    until(lambda: slept() == n + 1 and asking(), 8, "a gate")
-    time.sleep(2.2)  # the gate lasts 5 s
-    assert black(), "the held key opened it"
-    three()
-    desktop()
     assert volume() == 0
-
-
-@scenario("a keyboard unplugged while asking: the other one still opens it")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    sh("python3 /etc/plug.py")
-    three()
-    desktop()
-
-
-@scenario("the gate killed while asking: the desktop, and keys work")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    signal("KILL", gates())
-    desktop()
     keys_work()
-    assert locks() == ["delay"]
+    suspends(0, n)
 
 
-@scenario("the gate stopped while asking: the kernel ends it")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    signal("STOP", gates())
-    desktop(LIFE + 1)
-    keys_work()
-    time.sleep(3)
-    assert slept() == n + 1
-
-
-@scenario("the watcher stopped while asking: the presses still open it")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    signal("STOP", watcher())
-    three()
-    desktop()
-
-
-@scenario("the watcher stopped while asking, nobody there: the kernel ends the gate")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    signal("STOP", watcher())
-    desktop(LIFE + 1)
-    keys_work()
-    assert slept() == n + 1
-
-
-@scenario("the watcher and the gate both stopped: the kernel ends the gate")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    signal("STOP", watcher() + gates())
-    desktop(LIFE + 1)
-    keys_work()
-
-
-@scenario("the watcher killed while asking: the desktop, and a new one")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    signal("KILL", watcher())
-    desktop()
-    ready()
-
-
-@scenario("the shell killed while asking: the desktop, keys work, nothing left")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    had = watcher() + gates()
-    shell_signal("KILL")
-    desktop()
-    keys_work()
-    assert not set(had) & set(watcher() + gates())
-
-
-@scenario("the shell stopped while asking: presses open it; nobody there, it wakes")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    shell_signal("STOP")
-    desktop(LIFE + 1)
-    keys_work()
-    time.sleep(3)
-    assert slept() == n + 1, "suspended without the shell's word"
-
-
-@scenario("the shell stopped before the suspend: it wakes normally")
-def _():
-    shell_signal("STOP")
-    n = fall_asleep()
-    machine.send_key("volumeup")
-    until(lambda: slept() == n + 1, 8, "awake")
-    desktop(5)
-
-
-@scenario("docked: no gate")
-def _():
-    dock(True)
-    n = fall_asleep()
-    machine.send_key("volumeup")
-    until(lambda: slept() == n + 1, 8, "awake")
-    desktop()
-
-
-@scenario("docked while asking: no suspend")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    dock(True)
-    desktop(LIFE)
-    time.sleep(3)
-    assert slept() == n + 1
-
-
-@scenario("a critical notification: no gate, and none stays")
-def _():
-    alarm_on()
-    n = fall_asleep()
-    machine.send_key("volumeup")
-    until(lambda: slept() == n + 1, 8, "awake")
-    desktop()
-
-
-@scenario("a critical notification while asking: the desktop")
-def _():
-    n = fall_asleep()
-    wake_by_key(n + 1)
-    alarm_on()
-    desktop(3)
-    assert slept() == n + 1
-
-
-@scenario("screens off, after a suspend: a touch asks, three taps light the desktop")
-def _():
-    n = fall_asleep()
-    power()
-    until(lambda: slept() == n + 1, 10, "awake")
-    desktop()
+@scenario("volume held down is one press; nobody answers: dark again, twice, no suspend")
+def _(n):
     dark()
-    touch(TAP)
-    until(lambda: crtc() == "On", 5, "lit")
-    time.sleep(0.7)
-    assert black()
-    sh("as-user grim -o Virtual-1 /tmp/gate-touch.png")
+    for _ in range(2):
+        machine.send_monitor_command("sendkey volumeup 3000")
+        prompt()
+        until(lambda: not lit(), 8, "dark again")
+        assert gate() and black()
+    suspends(0, n)
+    assert volume() == 0 and not lit()
+
+
+@scenario("touch: taps beside the circle don't count, three on it light the desktop")
+def _(n):
+    dark()
+    touch()
+    prompt()
+    sh("as-user grim -o Virtual-1 /tmp/touch.png")
     for _ in range(3):
         touch("0:0.05,0.05@0 0:up@60")
         time.sleep(0.2)
     assert black(), "taps at the edge counted"
     for _ in range(3):
-        touch(TAP)
+        touch()
         time.sleep(0.2)
     desktop()
-    assert slept() == n + 1
+    suspends(0, n)
 
 
-@scenario("screens off: a brush goes dark again, and again; a key lights them and goes no further")
-def _():
-    n = slept()
+@scenario("another key lights the desktop at once, from the dark and from the prompt")
+def _(n):
     dark()
-    for _ in range(2):
-        touch("0:0.5,0.2@0 0:0.5,0.8@200 0:up@60")
-        until(lambda: crtc() == "On", 5, "lit")
-        until(lambda: crtc() == "Off", 9, "dark again")
-    machine.send_key("volumeup")
-    desktop()
-    assert slept() == n and volume() == 0
-    keys_work()
-
-
-@scenario("screens off, asking: a key opens it and does not reach the app under it")
-def _():
-    dark()
-    touch(TAP)
-    until(lambda: crtc() == "On", 5, "lit")
-    time.sleep(0.7)
-    machine.send_key("volumeup")
-    desktop()
-    assert volume() == 0
-
-
-@scenario("screens off, three fast taps: lit")
-def _():
-    dark()
-    for _ in range(3):
-        touch("0:0.5,0.5@0 0:up@30")
-    time.sleep(12)
-    # too early to count, they leave it dark; a key must light it either way.
     machine.send_key("shift")
     desktop()
-
-
-@scenario("screens off with a critical notification up: a touch lights the desktop")
-def _():
-    alarm_on()
     dark()
-    touch(TAP)
+    touch()
+    prompt()
+    machine.send_key("shift")
     desktop()
+    suspends(0, n)
 
 
-@scenario("screens off, then a suspend: lit once awake")
-def _():
+@scenario("the gate killed: any input lights the desktop, power does not suspend")
+def _(n):
     dark()
-    n = fall_asleep()
+    signal("KILL")
+    time.sleep(1)
+    touch()
+    desktop()
+    dark()
+    signal("KILL")
+    time.sleep(1)
     power()
-    until(lambda: slept() == n + 1, 10, "awake")
+    desktop()
+    suspends(0, n)
+
+
+@scenario("the gate stopped in the dark: power lights the desktop")
+def _(n):
+    dark()
+    signal("STOP")
+    power()
+    desktop()
+    suspends(0, n)
+
+
+@scenario("the gate stopped in the dark, then touched: black, until power")
+def _(n):
+    dark()
+    signal("STOP")
+    touch()
+    time.sleep(5)
+    power()
     desktop()
 
 
-@scenario("screens off, the gate stopped: a touch gets the desktop")
-def _():
+@scenario("the gate stopped at the prompt: the kernel ends it")
+def _(n):
     dark()
-    signal("STOP", gates())
-    touch(TAP)
-    desktop(11)
+    touch()
+    prompt()
+    signal("STOP")
+    desktop(9)
+    keys_work()
+    suspends(0, n)
 
 
-@scenario("screens off, the gate, the watcher or the shell killed: lit")
-def _():
+@scenario("the shell stopped: volume and power still work")
+def _(n):
     dark()
-    signal("KILL", gates())
+    shell_signal("STOP")
+    machine.send_key("volumeup")
+    prompt()
+    power()
     desktop()
-    dark()
-    signal("KILL", watcher())
-    desktop()
-    ready()
+    suspends(0, n)
+
+
+@scenario("the shell killed: power lights the desktop")
+def _(n):
     dark()
     shell_signal("KILL")
+    time.sleep(1)
+    power()
     desktop()
+    suspends(0, n)
 
 
-# random orders of everything above, on one line each.
+@scenario("everything stopped at once, in the dark and at the prompt: power lights the desktop")
+def _(n):
+    for asking in (False, True):
+        dark()
+        if asking:
+            touch()
+            prompt()
+            signal("STOP", "systemd-inhibit")
+            signal("STOP", "timeout")
+        signal("STOP")
+        shell_signal("STOP")
+        power()
+        desktop()
+        suspends(0, n)
+        shell_signal("CONT")
+
+
+@scenario("systemctl suspend in the dark suspends once; power wakes it, lit")
+def _(n):
+    dark()
+    threading.Timer(12, power).start()
+    sh("systemctl suspend")
+    time.sleep(14)
+    assert slept() == n + 1
+    desktop(5)
+    suspends(1, n)
+
+
+@scenario("the built-in off beside a TV: no gate, a volume button lights the desktop")
+def _(n):
+    sh("mount -t tmpfs none /sys/class/drm && mkdir /sys/class/drm/card0-eDP-1 && echo disabled > /sys/class/drm/card0-eDP-1/enabled")
+    try:
+        sh("as-user qs ipc call controls invoke displays sleep ''")
+        until(lambda: not lit(), 5, "dark")
+        assert not gate() and not black()
+        machine.send_key("volumeup")
+        desktop()
+    finally:
+        sh("umount /sys/class/drm")
+
+
+# whatever happened before it, one press of power ends in the desktop.
 ACTS = {
-    "press": lambda: machine.send_key("volumeup"),
-    "other": lambda: machine.send_key("volumedown"),
-    "hold": lambda: hold("volumeup", 1500),
-    "power": power,
-    "stop gate": lambda: signal("STOP", gates()),
-    "kill gate": lambda: signal("KILL", gates()),
-    "stop watcher": lambda: signal("STOP", watcher()),
-    "kill watcher": lambda: signal("KILL", watcher()),
+    "volume up": lambda: machine.send_key("volumeup"),
+    "volume down": lambda: machine.send_key("volumedown"),
+    "touch": touch,
+    "stop": lambda: signal("STOP"),
+    "continue": lambda: signal("CONT"),
+    "kill": lambda: signal("KILL"),
     "stop shell": lambda: shell_signal("STOP"),
-    "touch": lambda: touch(TAP),
-    "plug": lambda: machine.execute("python3 /etc/plug.py"),
 }
 for seed in range(12):
     rng = random.Random(seed)
-    from_dark = rng.random() < 0.3
-    acts = [(rng.choice(sorted(ACTS)), round(rng.random() * 1.5, 1)) for _ in range(rng.randint(1, 4))]
+    acts = [(rng.choice(sorted(ACTS)), round(rng.random() * 3, 1)) for _ in range(rng.randint(2, 6))]
 
-    @scenario(f"random {seed}: {'dark, ' if from_dark else ''}{acts}")
-    def _():
-        if from_dark:
-            dark()
-        n = fall_asleep(120)
-        machine.send_key("volumeup")
-        time.sleep(1.5)
+    @scenario(f"random {seed}: {acts}, power")
+    def _(n, acts=acts):
+        dark()
         for name, wait in acts:
-            t = threading.Timer(6, power)  # it may be asleep again
-            t.start()
             ACTS[name]()
-            t.cancel()
             time.sleep(wait)
-        time.sleep(LIFE + 2)
-        open_eyes()
-        desktop(LIFE + 1)
-        count = slept() - n
-        # one asked for, two of its own; a power press may add its own.
-        assert count <= 3 + sum(a == "power" for a, _ in acts), count
-        signal("CONT", watcher())
-        shell_signal("CONT")
-        ready()
-        keys_work()
-        return f"{count} suspends"
+        if gate() or not lit():
+            power()
+        desktop()
+        suspends(0, n)
 
 
-for name in ("gate", "gate-2", "gate-touch"):
+for name in ("volume", "volume-2", "touch"):
     # no shared directory to copy through.
     (OUT / f"{name}.png").write_bytes(base64.b64decode(machine.execute(f"base64 -w0 /tmp/{name}.png")[1]))
 text = "\n".join(f"{s} {t} {n}".rstrip() for s, t, n in results) + "\n"
 (OUT / "results.txt").write_text(text)
-(OUT / "quickshell.log").write_text(sh("journalctl -q --no-pager | grep -E 'quickshell|niri' | tail -4000 || true"))
 machine.log("\n" + text)
-assert not STRICT or not [r for r in results if r[0] == "FAIL"], text
+machine.log(sh("journalctl -q --no-pager | grep -E 'quickshell-wake|will suspend|suspend requested|error suspending' | tail -80 || true"))
+assert not [r for r in results if r[0] == "FAIL"], text
