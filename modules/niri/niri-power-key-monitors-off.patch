@@ -1,5 +1,7 @@
 With the monitors off, a press of the power key only powers them on. Upstream
-powers them on and then also suspends. The next press suspends as usual.
+powers them on and then also suspends. The next press suspends as usual. One
+press that two devices report counts once, and a request over IPC to power off
+the monitors can't undo a press that came after it.
 Upstreamable; drop it once niri does this.
 
 diff --git a/src/backend/headless.rs b/src/backend/headless.rs
@@ -44,43 +46,258 @@ index 06389584..27cb3e81 100644
      }
  
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index e2c5f094..1f760fbf 100644
+index e2c5f094..97be0110 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -184,6 +184,8 @@ impl State {
+@@ -58,6 +58,7 @@ use crate::dbus::freedesktop_a11y::KbMonBlock;
+ use crate::dbus::gnome_shell::GlobalShortcutsPortalBinds;
+ use crate::input::click_grab::ClickGrab;
+ use crate::layout::scrolling::ScrollDirection;
++use crate::ipc::server::IpcServer;
+ use crate::layout::{ActivateWindow, LayoutElement as _};
+ use crate::niri::{CastTarget, Niri, PointerVisibility, State};
+ use crate::ui::mru::{WindowMru, WindowMruUi};
+@@ -184,6 +185,9 @@ impl State {
          // Make sure some logic like workspace clean-up has a chance to run before doing actions.
          self.niri.advance_animations();
  
 +        self.niri.event_powered_on_monitors = false;
++        self.niri.event_power_key = physical_power_key_press(&event);
 +
          if self.niri.monitors_active {
              // Notify the idle-notifier of activity.
              if should_notify_activity(&event) {
-@@ -193,6 +195,7 @@ impl State {
+@@ -193,6 +197,14 @@ impl State {
              // Power on monitors if they were off.
              if should_activate_monitors(&event) {
                  self.niri.activate_monitors(&mut self.backend);
 +                self.niri.event_powered_on_monitors = true;
++
++                // Do this here since the press may not make it to its bind, e.g. when the previous
++                // release was lost.
++                if self.niri.event_power_key.is_some() {
++                    self.niri.is_duplicate_power_key();
++                    IpcServer::mark_requests_as_stale(self);
++                }
  
                  // Notify the idle-notifier of activity only if we're also powering on the
                  // monitors.
-@@ -991,6 +994,11 @@ impl State {
+@@ -991,6 +1003,12 @@ impl State {
                  self.backend.suspend();
              }
              Action::PowerKeySuspend => {
-+                // Don't suspend with the key press that was meant to power on the monitors.
-+                if self.niri.power_key_powers_on_monitors(time) {
++                // Don't suspend with the key press that was meant to power on the monitors, nor twice
++                // with the same press. The next press, however soon, is a deliberate one.
++                if self.niri.event_powered_on_monitors || self.niri.is_duplicate_power_key() {
 +                    return;
 +                }
 +
                  // Don't let the key press that woke the system up put it right back to sleep.
                  if self.niri.should_ignore_power_key() {
                      return;
+@@ -5628,6 +5646,23 @@ fn should_activate_monitors<I: InputBackend>(event: &InputEvent<I>) -> bool {
+     }
+ }
+ 
++/// Returns the time of the event if it's a press of the power key on a physical device.
++fn physical_power_key_press<I: InputBackend>(event: &InputEvent<I>) -> Option<InputTime>
++where
++    I::Device: 'static,
++{
++    // evdev KEY_POWER, offset by 8 in XKB.
++    const KEY_POWER: u32 = 116 + 8;
++
++    let InputEvent::Keyboard { event } = event else {
++        return None;
++    };
++    let device = event.device();
++    let is_virtual = (&device as &dyn Any).is::<VirtualKeyboardDevice>();
++    let is_press = event.state() == KeyState::Pressed && event.key_code().raw() == KEY_POWER;
++    (is_press && !is_virtual).then(|| event.time())
++}
++
+ fn should_hide_hotkey_overlay<I: InputBackend>(event: &InputEvent<I>) -> bool {
+     match event {
+         InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => true,
 diff --git a/src/ipc/server.rs b/src/ipc/server.rs
-index f1655554..65b4f3ec 100644
+index f1655554..fb0d6c1c 100644
 --- a/src/ipc/server.rs
 +++ b/src/ipc/server.rs
-@@ -390,9 +390,14 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
+@@ -1,9 +1,9 @@
+-use std::cell::RefCell;
++use std::cell::{Cell, RefCell};
+ use std::collections::HashSet;
+ use std::ffi::OsStr;
+ use std::os::unix::net::{UnixListener, UnixStream};
+ use std::path::{Path, PathBuf};
+-use std::rc::Rc;
++use std::rc::{Rc, Weak};
+ use std::sync::{Arc, Mutex};
+ use std::{env, io, process};
+ 
+@@ -28,6 +28,7 @@ use smithay::input::pointer::{
+ use smithay::reexports::calloop::generic::Generic;
+ use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction};
+ use smithay::reexports::rustix::fs::unlink;
++use smithay::reexports::rustix::io::ioctl_fionread;
+ use smithay::utils::SERIAL_COUNTER;
+ use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
+ 
+@@ -50,9 +51,24 @@ pub struct IpcServer {
+     pub socket_path: Option<PathBuf>,
+     event_streams: Rc<RefCell<Vec<EventStreamSender>>>,
+     event_stream_state: Rc<RefCell<EventStreamState>>,
++    listener: Option<UnixListener>,
++    requests: RefCell<Vec<Weak<ClientRequests>>>,
++    /// How many times `mark_requests_as_stale()` was called.
++    stale_marks: Rc<Cell<usize>>,
++}
++
++/// Lets us know which requests a client had sent by some moment, even if we haven't read them.
++struct ClientRequests {
++    stream: UnixStream,
++    /// How many bytes we've read past the current request.
++    buffered: Cell<usize>,
++    /// How many of the next bytes from the client had been sent by the last stale mark.
++    stale_bytes: Cell<usize>,
+ }
+ 
+ struct ClientCtx {
++    requests: Rc<ClientRequests>,
++    stale_marks: Rc<Cell<usize>>,
+     event_loop: LoopHandle<'static, State>,
+     scheduler: Scheduler<()>,
+     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
+@@ -78,6 +94,7 @@ impl IpcServer {
+     ) -> anyhow::Result<Self> {
+         let _span = tracy_client::span!("Ipc::start");
+ 
++        let mut listener_dup = None;
+         let socket_path = if let Some(wayland_socket_name) = wayland_socket_name {
+             let wayland_socket_name = wayland_socket_name.to_string_lossy();
+             let socket_name = format!("niri.{wayland_socket_name}.{}.sock", process::id());
+@@ -89,6 +106,8 @@ impl IpcServer {
+                 .set_nonblocking(true)
+                 .context("error setting socket to non-blocking")?;
+ 
++            listener_dup = Some(listener.try_clone().context("error cloning socket")?);
++
+             let source = Generic::new(listener, Interest::READ, Mode::Level);
+             event_loop
+                 .insert_source(source, |_, socket, state| {
+@@ -111,9 +130,39 @@ impl IpcServer {
+             socket_path,
+             event_streams: Rc::new(RefCell::new(Vec::new())),
+             event_stream_state: Rc::new(RefCell::new(EventStreamState::default())),
++            listener: listener_dup,
++            requests: RefCell::new(Vec::new()),
++            stale_marks: Rc::new(Cell::new(0)),
+         })
+     }
+ 
++    /// Marks all requests that were sent by now, but not processed yet, as stale.
++    ///
++    /// Input has priority: a stale request to power off the monitors must not undo a power key
++    /// press that came after it.
++    pub fn mark_requests_as_stale(state: &mut State) {
++        // Some clients may still be waiting to be accepted.
++        loop {
++            let server = state.niri.ipc_server.as_ref();
++            let Some(listener) = server.and_then(|server| server.listener.as_ref()) else {
++                return;
++            };
++            let Ok((stream, _)) = listener.accept() else {
++                break;
++            };
++            on_new_ipc_client(state, stream);
++        }
++
++        let server = state.niri.ipc_server.as_ref().unwrap();
++        server.stale_marks.set(server.stale_marks.get() + 1);
++        for requests in server.requests.borrow().iter().filter_map(Weak::upgrade) {
++            let unread = ioctl_fionread(&requests.stream).unwrap_or(0) as usize;
++            requests
++                .stale_bytes
++                .set(requests.buffered.get() + unread);
++        }
++    }
++
+     fn send_event(&self, event: Event) {
+         let mut streams = self.event_streams.borrow_mut();
+         let mut to_remove = Vec::new();
+@@ -158,6 +207,18 @@ fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
+     let _span = tracy_client::span!("on_new_ipc_client");
+     trace!("new IPC client connected");
+ 
++    let requests = match stream.try_clone() {
++        Ok(stream) => Rc::new(ClientRequests {
++            stream,
++            buffered: Cell::new(0),
++            stale_bytes: Cell::new(0),
++        }),
++        Err(err) => {
++            warn!("error cloning IPC stream: {err:?}");
++            return;
++        }
++    };
++
+     let stream = match state.niri.event_loop.adapt_io(stream) {
+         Ok(stream) => stream,
+         Err(err) => {
+@@ -167,8 +228,15 @@ fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
+     };
+ 
+     let ipc_server = state.niri.ipc_server.as_ref().unwrap();
++    {
++        let mut all = ipc_server.requests.borrow_mut();
++        all.retain(|requests| requests.strong_count() > 0);
++        all.push(Rc::downgrade(&requests));
++    }
+ 
+     let ctx = ClientCtx {
++        requests,
++        stale_marks: ipc_server.stale_marks.clone(),
+         event_loop: state.niri.event_loop.clone(),
+         scheduler: state.niri.scheduler.clone(),
+         ipc_outputs: state.backend.ipc_outputs(),
+@@ -204,6 +272,16 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+             }
+         }
+ 
++        ctx.requests.buffered.set(read.buffer().len());
++
++        // A mark after this point makes this request stale, too.
++        let stale_bytes = ctx.requests.stale_bytes.get();
++        let stale_marks = ctx.stale_marks.get();
++        let fresh_at_mark = (stale_bytes == 0).then_some(stale_marks);
++        ctx.requests
++            .stale_bytes
++            .set(stale_bytes.saturating_sub(buf.len()));
++
+         let request = serde_json::from_slice(&buf)
+             .context("error parsing request")
+             .map_err(|err| err.to_string());
+@@ -211,7 +289,7 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+         let requested_event_stream = matches!(request, Ok(Request::EventStream));
+ 
+         let reply = match request {
+-            Ok(request) => process(&ctx, request).await,
++            Ok(request) => process(&ctx, request, fresh_at_mark).await,
+             Err(err) => Err(err),
+         };
+ 
+@@ -270,7 +348,9 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+     }
+ }
+ 
+-async fn process(ctx: &ClientCtx, request: Request) -> Reply {
++/// `fresh_at_mark` is the number of stale marks when the request was read, or `None` if it was
++/// already stale.
++async fn process(ctx: &ClientCtx, request: Request, fresh_at_mark: Option<usize>) -> Reply {
+     let response = match request {
+         Request::ReturnError => return Err(String::from("example compositor error")),
+         Request::Version => Response::Version(version()),
+@@ -390,9 +470,16 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
                  // Make sure some logic like workspace clean-up has a chance to run before doing
                  // actions.
                  state.niri.advance_animations();
@@ -88,9 +305,11 @@ index f1655554..65b4f3ec 100644
 -                let time = InputTime::now();
 -                state.do_action(action, false, time);
 +                // Don't undo a power key press with a request that was sent before it.
-+                let ignore = matches!(action, niri_config::Action::PowerOffMonitors)
-+                    && state.niri.should_ignore_ipc_monitors_off();
-+                if !ignore {
++                let server = state.niri.ipc_server.as_ref().unwrap();
++                let is_stale = fresh_at_mark != Some(server.stale_marks.get());
++                if is_stale && matches!(action, niri_config::Action::PowerOffMonitors) {
++                    debug!("ignoring a request to power off monitors from before a key press");
++                } else {
 +                    // This action didn't come from an input, so just use the current time.
 +                    let time = InputTime::now();
 +                    state.do_action(action, false, time);
@@ -99,10 +318,10 @@ index f1655554..65b4f3ec 100644
              });
  
 diff --git a/src/niri.rs b/src/niri.rs
-index 7a446e9f..a8611265 100644
+index 7a446e9f..3c895d8d 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -209,6 +209,15 @@ const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
+@@ -209,6 +209,13 @@ const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
  #[cfg(feature = "dbus")]
  const POWER_KEY_IGNORE_AFTER_WAKE: Duration = Duration::from_secs(3);
  
@@ -110,63 +329,59 @@ index 7a446e9f..a8611265 100644
 +/// device (e.g. both the ACPI button, which releases right away, and a keyboard).
 +const POWER_KEY_DUPLICATE_INTERVAL: Duration = Duration::from_millis(200);
 +
-+/// How long to ignore IPC requests to power off the monitors after the power key powered them on.
-+///
-+/// Such a request was likely sent before the key press, but reached us after it.
-+const IGNORE_IPC_MONITORS_OFF_AFTER_POWER_KEY: Duration = Duration::from_secs(1);
++/// For how long a power key press can have duplicates, whatever the devices say the time is.
++const POWER_KEY_DUPLICATE_EXPIRY: Duration = Duration::from_secs(5);
 +
  /// Parts of the seat keyboard state that get reset when its keymap is replaced.
  #[derive(Debug, Clone, Copy, Default)]
  pub struct SavedKeyboardState {
-@@ -294,6 +303,12 @@ pub struct Niri {
+@@ -294,6 +301,12 @@ pub struct Niri {
      /// Power key presses before this time get ignored. Set while asleep, and for a bit after
      /// waking up since the press that woke the system up may arrive after logind says it's awake.
      pub ignore_power_key_until: Option<Duration>,
 +    /// Whether the input event that is being processed powered on the monitors.
 +    pub event_powered_on_monitors: bool,
-+    /// Input time of the last power key press that powered on the monitors.
-+    pub power_key_powered_on_monitors_at: Option<InputTime>,
-+    /// IPC requests to power off the monitors before this time get ignored.
-+    pub ignore_ipc_monitors_off_until: Option<Duration>,
++    /// Input time of the power key press on a physical device that is being processed, if any.
++    pub event_power_key: Option<InputTime>,
++    /// Input time of the last such press that did something, and when we processed it.
++    pub last_power_key: Option<(InputTime, Duration)>,
  
      /// Runtime toggle for touchpad disabled state (combined with config.touchpad.off).
      pub touchpad_disabled_by_toggle: bool,
-@@ -2963,6 +2978,9 @@ impl Niri {
+@@ -2963,6 +2976,9 @@ impl Niri {
              monitors_active: true,
              is_lid_closed: false,
              ignore_power_key_until: None,
 +            event_powered_on_monitors: false,
-+            power_key_powered_on_monitors_at: None,
-+            ignore_ipc_monitors_off_until: None,
++            event_power_key: None,
++            last_power_key: None,
              touchpad_disabled_by_toggle: false,
  
              devices: HashSet::new(),
-@@ -7280,6 +7298,30 @@ impl Niri {
+@@ -7280,6 +7296,28 @@ impl Niri {
              .is_some_and(|until| get_monotonic_time() < until)
      }
  
-+    /// Returns whether this power key press is the one that powered on the monitors.
++    /// Returns whether the power key press being processed is the same physical press as the last
++    /// one, coming from another device. If not, remembers it as the last one.
 +    ///
-+    /// The next press, however soon, is a deliberate one, unless it's the same physical press
-+    /// coming from another device.
-+    pub fn power_key_powers_on_monitors(&mut self, time: InputTime) -> bool {
-+        if self.event_powered_on_monitors {
-+            self.power_key_powered_on_monitors_at = Some(time);
-+            self.ignore_ipc_monitors_off_until =
-+                Some(get_monotonic_time() + IGNORE_IPC_MONITORS_OFF_AFTER_POWER_KEY);
-+            return true;
-+        }
++    /// Virtual keyboards don't have duplicates, and may have a clock of their own.
++    pub fn is_duplicate_power_key(&mut self) -> bool {
++        let Some(time) = self.event_power_key else {
++            return false;
++        };
 +
-+        self.power_key_powered_on_monitors_at.is_some_and(|at| {
++        let now = get_monotonic_time();
++        let is_duplicate = self.last_power_key.is_some_and(|(last, processed)| {
 +            // The devices don't necessarily deliver their events in order.
-+            let between = time.micros().abs_diff(at.micros());
-+            Duration::from_micros(between) < POWER_KEY_DUPLICATE_INTERVAL
-+        })
-+    }
-+
-+    pub fn should_ignore_ipc_monitors_off(&self) -> bool {
-+        self.ignore_ipc_monitors_off_until
-+            .is_some_and(|until| get_monotonic_time() < until)
++            let between = Duration::from_micros(time.micros().abs_diff(last.micros()));
++            between < POWER_KEY_DUPLICATE_INTERVAL
++                && now.saturating_sub(processed) < POWER_KEY_DUPLICATE_EXPIRY
++        });
++        if !is_duplicate {
++            self.last_power_key = Some((time, now));
++        }
++        is_duplicate
 +    }
 +
      pub fn is_locked(&self) -> bool {
@@ -186,10 +401,13 @@ index 3d725bc6..f2d6ba6a 100644
  mod virtual_pointer;
 diff --git a/src/tests/power_key.rs b/src/tests/power_key.rs
 new file mode 100644
-index 00000000..74b4c723
+index 00000000..d12fcbf5
 --- /dev/null
 +++ b/src/tests/power_key.rs
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,290 @@
++use std::ffi::OsStr;
++use std::io::Write as _;
++use std::os::unix::net::UnixStream;
 +use std::time::Duration;
 +
 +use niri_config::{Action, Config};
@@ -197,6 +415,7 @@ index 00000000..74b4c723
 +
 +use super::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
 +use super::*;
++use crate::ipc::server::IpcServer;
 +use crate::utils::get_monotonic_time;
 +
 +// evdev codes, offset by 8 like in XKB.
@@ -272,7 +491,53 @@ index 00000000..74b4c723
 +        key(&mut f, 1000, POWER, KeyState::Released);
 +        tap(&mut f, second, POWER);
 +        assert_eq!(state(&mut f), (true, 0), "second press at {second}");
++
++        // The same with the monitors on.
++        key(&mut f, 5000, POWER, KeyState::Pressed);
++        key(&mut f, 5000, POWER, KeyState::Released);
++        tap(&mut f, second + 4000, POWER);
++        assert_eq!(state(&mut f), (true, 1), "second press at {second}");
 +    }
++}
++
++#[test]
++fn same_press_from_two_devices_when_first_is_intercepted() {
++    // The release of an earlier press was lost, so the keyboard ignores the first press.
++    let mut f = set_up();
++    key(&mut f, 1000, POWER, KeyState::Pressed);
++    assert_eq!(state(&mut f), (true, 1));
++    action(&mut f, Action::PowerOffMonitors);
++    tap(&mut f, 9000, POWER);
++    tap(&mut f, 9010, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++    tap(&mut f, 9500, POWER);
++    assert_eq!(state(&mut f), (true, 2));
++
++    // The exit confirm dialog takes the first press.
++    let mut f = set_up();
++    action(&mut f, Action::Quit(false));
++    assert!(f.niri().exit_confirm_dialog.is_open());
++    action(&mut f, Action::PowerOffMonitors);
++    key(&mut f, 1000, POWER, KeyState::Pressed);
++    key(&mut f, 1000, POWER, KeyState::Released);
++    assert!(!f.niri().exit_confirm_dialog.is_open());
++    tap(&mut f, 1010, POWER);
++    assert_eq!(state(&mut f), (true, 0));
++    tap(&mut f, 1500, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++}
++
++#[test]
++fn stuck_clock_does_not_block_suspending() {
++    let mut f = set_up();
++    tap(&mut f, 0, POWER);
++    tap(&mut f, 0, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++
++    let (_, processed) = f.niri().last_power_key.as_mut().unwrap();
++    *processed = processed.saturating_sub(Duration::from_secs(5));
++    tap(&mut f, 0, POWER);
++    assert_eq!(state(&mut f), (true, 2));
 +}
 +
 +#[test]
@@ -349,21 +614,84 @@ index 00000000..74b4c723
 +    assert_eq!(state(&mut f), (true, 1));
 +}
 +
++fn start_ipc(f: &mut Fixture, name: &str) {
++    let niri = f.niri();
++    let server = IpcServer::start(&niri.event_loop, Some(OsStr::new(name))).unwrap();
++    niri.ipc_server = Some(server);
++    f.niri_state().ipc_keyboard_layouts_changed();
++}
++
++fn connect(f: &mut Fixture) -> UnixStream {
++    let server = f.niri().ipc_server.as_ref().unwrap();
++    UnixStream::connect(server.socket_path.as_ref().unwrap()).unwrap()
++}
++
++fn send_off(stream: &mut UnixStream) {
++    let request = "{\"Action\":{\"PowerOffMonitors\":{}}}\n";
++    stream.write_all(request.as_bytes()).unwrap();
++}
++
++fn settle(f: &mut Fixture) {
++    for _ in 0..20 {
++        f.dispatch();
++    }
++}
++
 +#[test]
-+fn ignores_ipc_monitors_off_sent_before_the_press() {
++fn ipc_monitors_off_from_before_the_press_does_not_undo_it() {
 +    let mut f = set_up();
-+    assert!(!f.niri().should_ignore_ipc_monitors_off());
++    start_ipc(&mut f, "test-power-key-before");
 +
-+    // Only after the power key.
-+    action(&mut f, Action::PowerOffMonitors);
-+    tap(&mut f, 1000, SHIFT);
-+    assert!(!f.niri().should_ignore_ipc_monitors_off());
++    // Make sure that it works at all.
++    let mut known = connect(&mut f);
++    send_off(&mut known);
++    settle(&mut f);
++    assert_eq!(state(&mut f), (false, 0));
 +
-+    action(&mut f, Action::PowerOffMonitors);
-+    tap(&mut f, 2000, POWER);
-+    assert!(f.niri().should_ignore_ipc_monitors_off());
++    // One client that we know about, and one that we don't.
++    let mut new = connect(&mut f);
++    send_off(&mut known);
++    send_off(&mut new);
++    tap(&mut f, 1000, POWER);
++    settle(&mut f);
++    assert_eq!(state(&mut f), (true, 0));
 +
-+    // Binds come from input, so they are always in order.
-+    action(&mut f, Action::PowerOffMonitors);
++    // Stopping halfway through processing the request makes no difference.
++    for dispatches in 0..10 {
++        action(&mut f, Action::PowerOffMonitors);
++        send_off(&mut new);
++        for _ in 0..dispatches {
++            f.dispatch();
++        }
++        tap(&mut f, 2000 + dispatches * 1000, POWER);
++        settle(&mut f);
++        assert_eq!(state(&mut f), (true, 0), "after {dispatches} dispatches");
++    }
++}
++
++#[test]
++fn ipc_monitors_off_right_after_the_press_works() {
++    let mut f = set_up();
++    start_ipc(&mut f, "test-power-key-after");
++    let mut known = connect(&mut f);
++    settle(&mut f);
++
++    // Including from a client that also sent one before.
++    for i in 0..3 {
++        action(&mut f, Action::PowerOffMonitors);
++        if i == 1 {
++            send_off(&mut known);
++        }
++        tap(&mut f, 1000 + i * 1000, POWER);
++        assert_eq!(state(&mut f), (true, 0));
++        send_off(&mut known);
++        settle(&mut f);
++        assert_eq!(state(&mut f), (false, 0));
++    }
++
++    tap(&mut f, 9000, POWER);
++    let mut new = connect(&mut f);
++    send_off(&mut new);
++    settle(&mut f);
 +    assert_eq!(state(&mut f), (false, 0));
 +}

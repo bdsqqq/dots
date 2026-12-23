@@ -210,8 +210,7 @@ def _(n):
     sh("systemctl suspend")
     time.sleep(14)
     assert slept() == n + 1
-    if not lit():
-        power()
+    # that press alone, before anything else is tried.
     shows("desktop", 5)
     suspends(1, n)
 

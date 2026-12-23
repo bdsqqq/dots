@@ -103,10 +103,10 @@ index d15baca0..8afb66f7 100644
                  self.set_monitors_active(true);
                  niri.queue_redraw_all();
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 1f760fbf..62ea3fec 100644
+index 97be0110..698dcf2f 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -62,6 +62,7 @@ use crate::layout::{ActivateWindow, LayoutElement as _};
+@@ -63,6 +63,7 @@ use crate::layout::{ActivateWindow, LayoutElement as _};
  use crate::niri::{CastTarget, Niri, PointerVisibility, State};
  use crate::ui::mru::{WindowMru, WindowMruUi};
  use crate::ui::screenshot_ui::ScreenshotUi;
@@ -114,7 +114,7 @@ index 1f760fbf..62ea3fec 100644
  use crate::utils::{center, get_monotonic_time, with_toplevel_role, CastSessionId, ResizeEdge};
  use crate::window::mapped::MappedId;
  use crate::window::Mapped;
-@@ -143,6 +144,9 @@ impl<D: SeatHandler + TabletSeatHandler> AnyStartData<D> {
+@@ -144,6 +145,9 @@ impl<D: SeatHandler + TabletSeatHandler> AnyStartData<D> {
  }
  
  /// What to do with a key event that the keyboard filter looked at.
@@ -124,9 +124,9 @@ index 1f760fbf..62ea3fec 100644
  #[derive(Debug)]
  enum ShouldInterceptResult {
      /// Forward the event to the focused client.
-@@ -186,7 +190,11 @@ impl State {
- 
+@@ -188,7 +192,11 @@ impl State {
          self.niri.event_powered_on_monitors = false;
+         self.niri.event_power_key = physical_power_key_press(&event);
  
 -        if self.niri.monitors_active {
 +        if self.on_wake_prompt_input(&event) {
@@ -137,7 +137,7 @@ index 1f760fbf..62ea3fec 100644
              // Notify the idle-notifier of activity.
              if should_notify_activity(&event) {
                  self.niri.notify_activity();
-@@ -264,6 +272,118 @@ impl State {
+@@ -273,6 +281,118 @@ impl State {
          }
      }
  
@@ -257,7 +257,7 @@ index 1f760fbf..62ea3fec 100644
          let _span = tracy_client::span!("process_libinput_event");
  
 diff --git a/src/niri.rs b/src/niri.rs
-index a8611265..027de87a 100644
+index 3c895d8d..e5d2fc41 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
 @@ -187,6 +187,7 @@ use crate::ui::hotkey_overlay::HotkeyOverlay;
@@ -268,23 +268,23 @@ index a8611265..027de87a 100644
  use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
  use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
  use crate::utils::vblank_throttle::VBlankThrottle;
-@@ -309,6 +310,7 @@ pub struct Niri {
-     pub power_key_powered_on_monitors_at: Option<InputTime>,
-     /// IPC requests to power off the monitors before this time get ignored.
-     pub ignore_ipc_monitors_off_until: Option<Duration>,
+@@ -307,6 +308,7 @@ pub struct Niri {
+     pub event_power_key: Option<InputTime>,
+     /// Input time of the last such press that did something, and when we processed it.
+     pub last_power_key: Option<(InputTime, Duration)>,
 +    pub wake_prompt: WakePrompt,
  
      /// Runtime toggle for touchpad disabled state (combined with config.touchpad.off).
      pub touchpad_disabled_by_toggle: bool,
-@@ -2981,6 +2983,7 @@ impl Niri {
+@@ -2979,6 +2981,7 @@ impl Niri {
              event_powered_on_monitors: false,
-             power_key_powered_on_monitors_at: None,
-             ignore_ipc_monitors_off_until: None,
+             event_power_key: None,
+             last_power_key: None,
 +            wake_prompt: WakePrompt::Off,
              touchpad_disabled_by_toggle: false,
  
              devices: HashSet::new(),
-@@ -3530,9 +3533,19 @@ impl Niri {
+@@ -3528,9 +3531,19 @@ impl Niri {
  
          self.monitors_active = false;
          backend.set_monitors_active(false);
@@ -304,7 +304,7 @@ index a8611265..027de87a 100644
          if self.monitors_active {
              return;
          }
-@@ -3543,6 +3556,32 @@ impl Niri {
+@@ -3541,6 +3554,32 @@ impl Niri {
          self.queue_redraw_all();
      }
  
@@ -337,7 +337,7 @@ index a8611265..027de87a 100644
      pub fn output_under(&self, pos: Point<f64, Logical>) -> Option<(&Output, Point<f64, Logical>)> {
          let output = self.global_space.output_under(pos).next()?;
          let pos_within_output = pos
-@@ -4852,6 +4891,18 @@ impl Niri {
+@@ -4850,6 +4889,18 @@ impl Niri {
              push
          };
  
@@ -356,7 +356,7 @@ index a8611265..027de87a 100644
          // The pointer goes on the top.
          if include_pointer && self.pointer_visibility.is_visible() {
              self.render_pointer(ctx.renderer, output, &mut |elem| push(elem.into()));
-@@ -7286,7 +7337,11 @@ impl Niri {
+@@ -7284,7 +7335,11 @@ impl Niri {
          self.pending_mouse_release_binds.clear();
          self.pending_tablet_release_binds.clear();
  

@@ -4,7 +4,6 @@
 #
 # the rule under test: with the monitors off, a press of the power button only
 # lights them. with them on, a press suspends, exactly once.
-
 # several monitors, that light together.
 machine.execute("for s in /sys/kernel/config/vkms/*/connectors/*/status; do echo 1 > $s; done")
 time.sleep(3)
@@ -84,7 +83,7 @@ def _(n):
     machine.execute("(as-user niri msg action power-off-monitors >/tmp/off.log 2>&1; echo $? >/tmp/off.rc) >/dev/null 2>&1 &")
     time.sleep(1)
     power()
-    time.sleep(0.5)
+    time.sleep(3)
     sh("pkill -CONT -x niri")
     machine.wait_until_succeeds("test -s /tmp/off.rc", timeout=10)
     assert sh("cat /tmp/off.rc").strip() == "0"
@@ -94,6 +93,18 @@ def _(n):
     dark()
 
 
+@scenario("an off request right after the press: dark, and power lights it again")
+def _(n):
+    dark()
+    power()
+    msg("power-off-monitors")
+    time.sleep(1)
+    assert not lit(), "the request was lost"
+    power()
+    light()
+    suspends(0, n)
+
+
 @scenario("asleep with the monitors off: one press wakes it and lights them")
 def _(n):
     dark()
@@ -101,9 +112,7 @@ def _(n):
     sh("systemctl suspend")
     time.sleep(14)
     assert slept() == n + 1
-    if not lit():
-        machine.log("woken dark: the press that wakes is not seen by niri")
-        power()
+    # that press alone, before anything else is tried.
     light()
     suspends(1, n)
 

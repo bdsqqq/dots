@@ -12,12 +12,6 @@
       (pkgs.niri.override { libdisplay-info_0_3 = pkgs.libdisplay-info; }).overrideAttrs (old: {
         version = "26.04-unstable-${src.shortRev}";
         inherit src;
-        # with the monitors off, the power button only lights them (upstreamable),
-        # and touches and volume buttons can ask first (home.nix turns it on).
-        patches = (old.patches or [ ]) ++ [
-          ./niri-power-key-monitors-off.patch
-          ./niri-wake-prompt.patch
-        ];
         cargoDeps = pkgs.rustPlatform.importCargoLock {
           lockFile = "${src}/Cargo.lock";
           allowBuiltinFetchGit = true;
@@ -29,6 +23,15 @@
         env = old.env // { NIRI_BUILD_COMMIT = src.shortRev; };
         # `niri --version` prints "26.04 (<rev>)", not the nix version.
         preVersionCheck = ''version="26.04 (${src.shortRev})"'';
+      } // lib.optionalAttrs (config.networking.hostName == "lgo-z2e") {
+        # a new niri restarts the headless ones (modules/headless-desktop), so
+        # only the host with a power button and screens gets these.
+        patches = (old.patches or [ ]) ++ [
+          # with the monitors off, the power button only lights them. upstreamable.
+          ./niri-power-key-monitors-off.patch
+          # and a touch or a volume button can ask first (home.nix turns it on).
+          ./niri-wake-prompt.patch
+        ];
       })
     else pkgs.niri;
   programs.dconf.enable = true;
