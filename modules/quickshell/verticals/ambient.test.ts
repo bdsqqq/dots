@@ -2,11 +2,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ambientAt, ambientCurve, ambientInit, ambientParse, ambientReadback, ambientStep, type AmbientEvent, type AmbientState } from "./ambient.ts";
+import { ambientAt, ambientBand, ambientBrighterMs, ambientCurve, ambientDarkerMs, ambientInit, ambientParse, ambientReadback, ambientStep, type AmbientEvent, type AmbientState } from "./ambient.ts";
 import { adoptIn, detailOf, invokeIn, observeIn, slotOf, statusIn } from "./registry.ts";
 import { emptyBook } from "./vertical.ts";
 
-/** the provider and the panel: a writer that runs one level at a time, 20 ms each, and a reading 5 ms after. */
+/** the provider and the panel: a writer that runs one level at a time, 20 ms each, and reads it back; the watched file's reading comes 5 ms after a change. */
 class Panel {
   s: AmbientState = ambientInit;
   now = 0;
@@ -21,6 +21,8 @@ class Panel {
   failed: string[] = [];
   refuse = false;
   deaf = false;
+  /** it goes no higher than this, as if stuck. */
+  top = 100;
   constructor(level = 50, saved: unknown = { auto: true }) {
     this.real = level;
     this.feed({ kind: "level", percent: level });
@@ -47,8 +49,8 @@ class Panel {
     this.later(20, () => {
       this.writing = false;
       this.writes.push({ at: this.now, p: w.p, hand: w.hand });
-      if (!this.refuse && !this.deaf) this.set(w.p);
-      this.feed({ kind: "wrote", hand: w.hand, ok: !this.refuse });
+      if (!this.refuse && !this.deaf) this.set(Math.min(w.p, this.top));
+      this.feed({ kind: "wrote", hand: w.hand, percent: w.p, ok: !this.refuse, level: this.refuse ? this.s.level : this.real });
       this.launch();
     });
   }
@@ -69,6 +71,16 @@ class Panel {
       due.what();
     }
     this.now = end;
+  }
+  sensor(status: "starting" | "failed"): void { this.feed({ kind: "sensor", status, note: status === "failed" ? "gone" : "", lux: status === "failed" ? null : this.s.lux }); }
+  /** the most writes in any minute. */
+  busiest(): number {
+    let most = 0;
+    for (let i = 0, j = 0; j < this.writes.length; j++) {
+      while (this.writes[j]!.at - this.writes[i]!.at >= 60_000) i++;
+      most = Math.max(most, j - i + 1);
+    }
+    return most;
   }
   auto(): number[] { return this.writes.filter((w) => !w.hand).map((w) => w.p); }
 }
@@ -118,7 +130,7 @@ test("light that flickers across the band, or a passing shadow, writes nothing; 
 test("light still changing counts only as far as it always went", () => {
   const h = new Panel(at(100));
   h.lux(100); h.run(100);
-  h.lux(400); h.run(500); h.lux(9000); h.run(400); h.lux(9000); h.run(110);
+  h.lux(400); h.run(ambientBrighterMs - 500); h.lux(9000); h.run(400); h.lux(9000); h.run(110);
   assert.equal(h.s.goal, at(400));
   h.run(20000);
 });
@@ -172,7 +184,7 @@ test("never under the floor, whatever the offset", () => {
 test("the built-in off: nothing written; on again, straight to the light there is", () => {
   const h = new Panel(at(200));
   h.lux(200); h.run(100);
-  h.lux(5000); h.run(1100);
+  h.lux(5000); h.run(ambientBrighterMs + 100);
   h.feed({ kind: "paused", paused: true });
   h.run(50);
   const n = h.writes.length;
@@ -225,6 +237,163 @@ test("chosen before the first light: that light is what it was chosen for", () =
   assert.equal(h.saved.offset, 64 - at(50));
 });
 
+test("S5: a flash in the dark writes nothing; one just long enough ends its ramp where it is", () => {
+  const h = new Panel(8);
+  h.lux(0); h.run(1000);
+  h.lux(15000); h.run(1100); h.lux(0); h.run(60000);
+  assert.deepEqual(h.writes, []);
+  h.lux(15000); h.run(ambientBrighterMs + 500); h.lux(0); h.run(60000);
+  const w = h.auto();
+  assert.ok(w.length <= 10 && Math.max(...w) <= 13, String(w));
+  assert.ok(Math.abs(h.real - 8) < ambientBand, String(h.real));
+  assert.deepEqual(h.q, []);
+});
+
+test("S5: a ramp ends early where the light no longer asks for more, and goes on if it does again", () => {
+  const h = new Panel(8);
+  h.lux(15000); h.run(1500);
+  h.lux(200); h.run(1);
+  const at0 = h.s.ramp!.at;
+  assert.ok(at0 < at(200));
+  h.run(20000);
+  assert.equal(h.real, at(200));
+  const w = h.auto();
+  for (let i = 1; i < w.length; i++) assert.ok(w[i]! > w[i - 1]!, String(w));
+  h.lux(15000); h.run(20000);
+  assert.equal(h.real, 100);
+});
+
+test("S5: the sensor goes in the middle of a ramp: it stays there, whether the sensor dies or comes back", () => {
+  for (const when of [5, 30, 90, 200, 1000]) for (const end of ["failed", "back"] as const) {
+    const h = new Panel(10);
+    h.lux(15000); h.run(when);
+    h.sensor("starting"); h.run(25);
+    const here = h.real, n = h.writes.length;
+    assert.ok(here < 40);
+    h.run(60000);
+    assert.deepEqual([h.real, h.writes.length, h.q], [here, n, []], `after ${when} ms`);
+    if (end === "failed") { h.sensor("failed"); h.run(60000); assert.equal(h.real, here); }
+    else { h.lux(15000); h.run(ambientBrighterMs - 1); assert.equal(h.real, here); h.run(20000); assert.equal(h.real, 100); }
+  }
+});
+
+test("S6: a level by hand inside the ramp's own range stands, whenever it comes; a level by the ramp never counts as one", () => {
+  let stood = 0;
+  for (const [from, lux, to] of [[10, 15000, 100], [100, 0, 8]] as const)
+    for (let when = 300; when < 1600; when += 7) {
+      const h = new Panel(from);
+      h.lux(lux); h.run(when);
+      // back over levels the ramp has passed, or ahead of it.
+      const key = when % 2 ? Math.round((from + h.real) / 2) : Math.round((h.real + to) / 2);
+      if (Math.abs(key - h.real) <= 4) continue;
+      h.set(key); h.run(5);
+      // a step that landed on it before anyone could read it: nobody can know.
+      if (h.real !== key) continue;
+      stood++;
+      h.run(20000);
+      assert.ok(Math.abs(h.real - key) <= 1, `${from}→${to}, ${key} after ${when} ms: ${h.real}`);
+      assert.equal(h.saved.offset, h.real - at(lux));
+      assert.deepEqual(h.q, []);
+    }
+  assert.ok(stood > 250, String(stood));
+  for (const [from, lux] of [[10, 15000], [100, 0]] as const) {
+    const h = new Panel(from);
+    h.lux(lux); h.run(30000);
+    assert.equal(h.real, at(lux));
+    assert.equal(h.saved.offset, undefined);
+  }
+});
+
+test("S8: a ramp that stalls half way turns off and says so; the offset is as it was", () => {
+  for (const top of [11, 20, 46, 99]) {
+    const h = new Panel(8, { auto: true, offset: 3 });
+    h.top = top;
+    h.feed({ kind: "sensor", status: "live", note: "", lux: 15000 }); h.run(60000);
+    if (top === 99) { assert.equal(h.s.wanted, true); assert.equal(h.saved.offset, undefined); continue; }
+    assert.equal(ambientReadback(h.s, "")!.note, "The brightness didn't change", String(top));
+    assert.equal(h.s.offset, 3);
+    assert.equal(h.saved.offset, undefined);
+    assert.deepEqual(h.q, []);
+  }
+});
+
+test("a level by hand that isn't taken changes no offset, before or after", () => {
+  for (const how of ["refuse", "deaf"] as const) {
+    const h = new Panel(at(50));
+    h.lux(50); h.run(1000);
+    h[how] = true;
+    h.feed({ kind: "hand", percent: 90 }); h.run(5000);
+    assert.deepEqual([h.s.hand, h.saved.offset, h.real, h.s.wanted], [null, undefined, at(50), true]);
+    assert.deepEqual(h.q, []);
+  }
+});
+
+test("S11: the built-in going off while a level by hand is being written blocks nothing after", () => {
+  for (const when of [0, 10, 21, 40]) {
+    const h = new Panel(at(50));
+    h.lux(50); h.run(1000);
+    h.feed({ kind: "hand", percent: at(50) + 10 }); h.run(when);
+    h.feed({ kind: "paused", paused: true }); h.run(5000);
+    h.feed({ kind: "paused", paused: false }); h.run(5000);
+    h.lux(5000); h.run(30000);
+    assert.equal(h.real, 100, `after ${when} ms`);
+  }
+});
+
+test("S3: a level by hand is applied by its own read, not by an offset or a level that happens to be there", () => {
+  const h = new Panel(50);
+  h.lux(200); h.run(20000);
+  let writing = "";
+  const avail = (gen: number) => adoptIn("display", { backend: true, percent: h.real, auto: ambientReadback(h.s, ""), writing }, gen);
+  const b = invokeIn(emptyBook, "display", "setBrightness", h.real + 1, avail(1), 0);
+  writing = "display-1";
+  h.feed({ kind: "hand", percent: h.real + 1 });
+  assert.equal(h.saved.offset, undefined);
+  let book = observeIn(b.book, "display", avail(2));
+  assert.equal((statusIn(book, "display-1") as { phase: string }).phase, "pending");
+  h.run(1000); writing = "";
+  book = observeIn(book, "display", avail(3));
+  assert.equal((statusIn(book, "display-1") as { phase: string }).phase, "applied");
+  assert.equal(h.saved.offset, 1);
+});
+
+test("S12: off after a failure reaches the file and is applied", () => {
+  const h = new Panel(50);
+  h.sensor("failed");
+  const avail = (gen: number) => adoptIn("display", { backend: true, percent: 50, auto: ambientReadback(h.s, "No light sensor") }, gen);
+  const b = invokeIn(emptyBook, "display", "setAuto", false, avail(1), 0);
+  assert.ok(b.dispatch);
+  h.feed({ kind: "enable", request: "display-1", on: false });
+  assert.deepEqual(h.saved, { auto: false });
+  assert.equal((statusIn(observeIn(b.book, "display", avail(2)), "display-1") as { phase: string }).phase, "applied");
+});
+
+test("writes a minute: none for light that never holds, bounded for any other", () => {
+  let seed = 21;
+  const r = (n: number): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  const any = (): number => Math.pow(10, r(42) / 10) - 1;
+  // jumps across the whole range faster than either wait: at most the odd run of one side.
+  let quick = 0, slow = 0, square = 0;
+  for (let run = 0; run < 60; run++) {
+    const h = new Panel(50);
+    h.lux(50); h.run(20000); h.writes = [];
+    for (let i = 0; i < 1500; i++) { h.lux(any()); h.run(100 + r(900)); }
+    quick = Math.max(quick, h.busiest());
+    const g = new Panel(50);
+    g.lux(50); g.run(20000); g.writes = [];
+    for (let i = 0; i < 300; i++) { g.lux(any()); g.run(r(10000)); }
+    slow = Math.max(slow, g.busiest());
+  }
+  // the worst there is: from dark to sun and back, each held exactly until it's reached.
+  for (let hold = 1000; hold < 15000; hold += 250) {
+    const h = new Panel(8);
+    for (let i = 0; i < 40; i++) { h.lux(i % 2 ? 15000 : 0); h.run(hold); }
+    square = Math.max(square, h.busiest());
+  }
+  console.log("ambient: most writes in a minute:", JSON.stringify({ quick, slow, square }));
+  assert.ok(quick <= 60 && slow <= 360 && square <= 360, `${quick} ${slow} ${square}`);
+});
+
 test("off: the slider writes as ever, no offset, no timer; turning off mid-ramp stops there", () => {
   const h = new Panel(50, {});
   h.feed({ kind: "hand", percent: 20 }); h.run(1000);
@@ -267,7 +436,7 @@ test("random light, hands, keys, screens off: in bounds, always at rest in the e
       if (what === 0) h.feed({ kind: "hand", percent: 3 + r(98) });
       else if (what === 1) h.set(3 + r(98));
       else if (what === 2) { off = !off; h.feed({ kind: "paused", paused: off }); }
-      else if (what === 3) h.feed({ kind: "sensor", status: "starting", note: "", lux });
+      else if (what === 3) h.sensor("starting");
       else { lux = Math.pow(10, r(45) / 10) - 1; h.lux(lux); }
       h.run(r(3000));
     }

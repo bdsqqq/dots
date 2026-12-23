@@ -9,7 +9,8 @@
 // text.
 //
 // provider contract (what Registry.qml uses; a stub implements the same):
-//   readback: null (loading: no module, not probed, or not read yet)
+//   readback, with `writing`, the request being written, "" for none:
+//             null (loading: no module, not probed, or not read yet)
 //           | { backend: false }                 no backlight
 //           | { backend: true, percent: int, auto }    last sysfs read, 0..100;
 //             auto: ambient.ts ambientReadback, null without a light sensor
@@ -35,36 +36,47 @@ Scope {
     // as text: light that changes nothing to show is no news.
     readonly property string shown: restored && sensors ? JSON.stringify(Logic.ambientReadback(machine, Logic.sensorMissing(sensors.state, "light"))) : "null"
     readonly property var auto: JSON.parse(shown)
-    // a level written again reads the same: this makes that a new reading.
-    property int written: 0
+    // the request whose write hasn't been read back: until then a readback
+    // says nothing about it, whatever its level.
+    property string writing: ""
     readonly property var readback: {
-        void written
         const m = source
         if (!m || !m.probed) return null
         if (!m.hasBacklight) return { backend: false }
-        return m.readPercent >= 0 ? { backend: true, percent: m.readPercent, auto: auto } : null
+        return m.readPercent >= 0 ? { backend: true, percent: m.readPercent, auto: auto, writing: writing } : null
     }
     signal failed(string request, string reason)
 
     // ---- the writer. a level by hand has the request it settles; a newer
-    // level replaces the one waiting.
+    // level replaces the one waiting. each write reads the level back itself:
+    // that one, unlike the module's, is known to have started after it.
     property string active: ""
     property var next: null
+    // kept: the control center whose module this is may go while a step runs.
+    property string levelPath: ""
+    property int levelMax: 0
+    readonly property string sourceDir: source ? source.sysfsDir : ""
+    onSourceDirChanged: {
+        if (sourceDir === "") return
+        levelPath = sourceDir + "brightness"
+        levelMax = source.maxBrightness
+    }
     Process {
         id: setter
         property int percent: 50
         property bool ok: false
-        command: ["brightnessctl", "set", percent + "%"]
+        command: ["sh", "-c", "brightnessctl -q set \"$1\" && cat \"$2\"", "sh", percent + "%", provider.levelPath]
+        stdout: StdioCollector { id: setterOut }
         onStarted: ok = false
         onExited: function(code) { ok = code === 0 }
         // not onExited: a binary that can't start never exits.
         onRunningChanged: {
             if (running) return
             const request = provider.active
-            const ok = setter.ok
+            const raw = setter.ok ? parseInt(setterOut.text) : NaN
             setter.ok = false
             provider.active = ""
-            Qt.callLater(provider.wrote, request, ok)
+            Qt.callLater(provider.wrote, request, setter.percent, raw)
         }
     }
     function write(percent: int, request: string): void {
@@ -79,12 +91,13 @@ Scope {
         setter.percent = what.percent
         setter.running = true
     }
-    function wrote(request: string, ok: bool): void {
-        if (request !== "") {
-            if (ok) written += 1
-            else failed(request, "driver")
-        }
-        step({ kind: "wrote", hand: request !== "", ok: ok })
+    // the level first, then that it was read, or the failure first.
+    function wrote(request: string, percent: int, raw: real): void {
+        const ok = !isNaN(raw)
+        if (ok && source) source.adopt(raw)
+        if (!ok && request !== "") failed(request, "driver")
+        step({ kind: "wrote", hand: request !== "", percent: percent, ok: ok, level: ok ? Math.round(raw * 100 / levelMax) : level < 0 ? null : level })
+        if (request === writing) writing = ""
         launch()
     }
 
@@ -113,6 +126,7 @@ Scope {
         if (op === "setAuto") { step({ kind: "enable", request: request, on: target }); return }
         if (op !== "setBrightness") return
         if (!source) { failed(request, "disappeared"); return }
+        writing = request
         step({ kind: "hand", percent: target }, request)
     }
     function hold(key: string, on: bool): void { if (on && sensors) sensors.look() }

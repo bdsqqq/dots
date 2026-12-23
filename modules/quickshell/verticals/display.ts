@@ -8,9 +8,9 @@ import { clampPercent, isRecord } from "./ids.ts";
 import type { AmbientReadback } from "./ambient.ts";
 import type { Call, Face, Op, RangeControl, Row, Section, Settle, Vertical } from "./vertical.ts";
 
-export type DisplayReadback = { backend: boolean; percent: number | null; auto?: AmbientReadback | null };
-/** `auto` null: no light sensor. */
-export type Display = { percent: number; auto: AmbientReadback | null };
+export type DisplayReadback = { backend: boolean; percent: number | null; auto?: AmbientReadback | null; writing?: string };
+/** `auto` null: no light sensor. `writing`: the request whose level is being written and hasn't been read back; "" for none. */
+export type Display = { percent: number; auto: AmbientReadback | null; writing: string };
 export type DisplayOps = { setBrightness: number; setAuto: boolean };
 
 export const minBrightness = 3;
@@ -20,7 +20,7 @@ export function adoptDisplay(raw: unknown): { state: Display } | { unavailable: 
   const r = raw as DisplayReadback;
   if (!r.backend) return { unavailable: "no backlight" };
   if (typeof r.percent !== "number" || !Number.isFinite(r.percent)) return undefined;
-  return { state: { percent: clampPercent(r.percent, minBrightness), auto: r.auto ?? null } };
+  return { state: { percent: clampPercent(r.percent, minBrightness), auto: r.auto ?? null, writing: r.writing ?? "" } };
 }
 
 const setBrightness: Op<number, Display> = {
@@ -28,15 +28,17 @@ const setBrightness: Op<number, Display> = {
   // auto may be on its way past this very level: then it still has to hear of it.
   noop: (p, s) => s.percent === p && !(s.auto !== null && s.auto.on),
   // brightnessctl rounds through raw steps: ±1 is the same setting.
-  settle: (p, s): Settle => (Math.abs(s.percent - p) <= 1 ? "applied" : "pending"),
+  settle: (p, s, r): Settle => (s.writing !== r.id && Math.abs(s.percent - p) <= 1 ? "applied" : "pending"),
   timeoutMs: 5000,
 };
 
+/** off by a failure but saved as on isn't off yet: off still has to reach the file. */
+const autoIs = (on: boolean, a: AmbientReadback | null): boolean => (a === null ? !on : a.on === on && !a.busy && (on || !a.saved));
 const setAuto: Op<boolean, Display> = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   check: (_on, s) => (s.auto === null ? "unavailable" : undefined),
-  noop: (on, s) => s.auto !== null && s.auto.on === on && !s.auto.busy,
-  settle: (on, s): Settle => (s.auto !== null && s.auto.on === on && !s.auto.busy ? "applied" : "pending"),
+  noop: (on, s) => autoIs(on, s.auto),
+  settle: (on, s): Settle => (autoIs(on, s.auto) ? "applied" : "pending"),
   // sensors.ts gives up well before.
   timeoutMs: 25000,
 };

@@ -838,7 +838,7 @@ const sensorsSettledMs = 30000;
 
 const sensorsInit = {
   want: { accel: false, light: false }, status: { accel: "off", light: "off" }, note: { accel: "", light: "" },
-  present: { accel: null, light: null }, probed: false, args: "", gen: 0, ending: false, wait: "", tries: 0, since: 0,
+  present: { accel: null, light: null }, probed: false, args: "", gen: 0, ending: false, wait: "", tries: 0, since: 0, seen: false,
   orientation: "undefined", tilt: "undefined", lux: null,
 };
 
@@ -862,6 +862,9 @@ function sensorsStep(before, e) {
   const starting = () => wanted().some((k) => s.status[k] === "starting");
   const start = () => {
     s.args = wanted().map((k) => "--" + k).join(" ");
+    s.since = 0;
+    // what the last process said, this one has to say again.
+    for (const k of wanted()) if (s.status[k] === "live") mark(k, "starting");
     s.gen += 1;
     s.ending = false;
     out.start = s.args;
@@ -883,13 +886,13 @@ function sensorsStep(before, e) {
   const failAll = (why) => {
     for (const k of wanted()) if (s.status[k] === "starting") mark(k, "failed", s.note[k] || why);
   };
-  const serviceNote = () => (s.since > 0 ? "The sensor service stopped" : "The sensor service isn't running");
+  const serviceNote = () => (s.seen ? "The sensor service stopped" : "The sensor service isn't running");
 
   if (e.kind === "want") {
     if (s.want[e.sensor] === e.on) return out;
     s.want = set(s.want, e.sensor, e.on);
     mark(e.sensor, e.on ? "starting" : "off");
-    if (e.on && !s.want[e.sensor === "accel" ? "light" : "accel"]) { s.tries = 0; s.since = 0; }
+    if (e.on && !s.want[e.sensor === "accel" ? "light" : "accel"]) { s.tries = 0; s.seen = false; }
     sync();
   } else if (e.kind === "probe") {
     const m = /^b (true|false)\s+b (true|false)\s*$/.exec(e.text);
@@ -899,9 +902,10 @@ function sensorsStep(before, e) {
   } else if (e.kind === "exit") {
     if (e.gen !== s.gen || s.args === "") return out;
     s.args = "";
+    if (s.since > 0 && e.at - s.since > sensorsSettledMs) s.tries = 0;
+    s.since = 0;
     if (s.ending) { s.ending = false; sync(); return out; }
     for (const k of wanted()) mark(k, "starting");
-    if (s.since > 0 && e.at - s.since > sensorsSettledMs) s.tries = 0;
     s.tries += 1;
     if (s.tries >= sensorsTries) { failAll(serviceNote()); wait("", 0); }
     else wait("retry", sensorsRetryMs * s.tries);
@@ -917,7 +921,7 @@ function sensorsStep(before, e) {
       if (!s.want[k] || s.status[k] === "failed") return false;
       const was = starting();
       if (s.status[k] !== "live") { mark(k, "live"); s.present = set(s.present, k, true); }
-      if (was && !starting()) s.since = Math.max(1, e.at);
+      if (was && !starting()) { s.since = Math.max(1, e.at); s.seen = true; }
       return true;
     };
     const lux = (value, unit) => {
@@ -977,7 +981,12 @@ const sensorsIncomplete = (s) => s.present.accel !== true || s.present.light !==
  *
  * nothing hunts: light that moves the goal by less than `ambientBand` is
  * ignored; more has to stay on one side for a while, and then counts only as
- * far as it always went (`edge`). the way there is small steps.
+ * far as it always went (`edge`). the way there is small steps, and ends early
+ * where the light no longer asks for more, or at once when the sensor goes.
+ *
+ * every write is read back before the next. a level that is neither what was
+ * just written nor what was there before is somebody else's; one that stays
+ * what it was is a write that didn't take.
  */
 
 /** [lux, percent], both rising. */
@@ -986,11 +995,12 @@ const sensorsIncomplete = (s) => s.present.accel !== true || s.present.light !==
 const ambientCurve = [[0, 8], [10, 20], [50, 32], [200, 46], [1000, 68], [5000, 90], [15000, 100]];
 const ambientFloor = 3;
 const ambientBand = 4;
-/** how long more light, or less, has to last: a hand's shadow is short. */
-const ambientBrighterMs = 1000;
+/** how long more light, or less, has to last: a flash is short, and so is a hand's shadow. the sensor speaks about once a second. */
+const ambientBrighterMs = 2000;
 const ambientDarkerMs = 3000;
 const ambientStepMs = 100;
-const ambientConfirms = 15;
+/** writes in a row that change nothing. */
+const ambientTries = 5;
 
 /** the curve in ambient.json's text, or null if it isn't one. */
 function ambientParse(text) {
@@ -1022,7 +1032,7 @@ function ambientAt(curve, lux) {
 
 const ambientInit = {
   wanted: false, status: "off", curve: ambientCurve, lux: null, offset: 0, level: null, goal: null, drift: null, ramp: null,
-  hand: null, chosen: null, wait: "", tries: 0, paused: false, request: "", note: "", told: false,
+  hand: null, chosen: null, stray: null, over: null, wait: "", tries: 0, paused: false, request: "", note: "", told: false, saved: false,
 };
 
 const ambientNear = (a, b) => Math.abs(a - b) <= 1;
@@ -1031,9 +1041,14 @@ function ambientStep(before, e) {
   const s = Object.assign({}, before);
   const out = { state: s, write: null, timer: -1, save: null, failed: "" };
   const wait = (what, ms) => { s.wait = what; out.timer = ms; };
-  const rest = () => { s.drift = null; s.ramp = null; s.tries = 0; if (s.wait !== "") wait("", 0); };
+  const save = (what) => { out.save = Object.assign({}, out.save, what); };
+  const rest = () => {
+    if (s.wait === "write") s.stray = s.ramp .at;
+    s.drift = null; s.ramp = null; s.over = null; s.tries = 0;
+    if (s.wait !== "") wait("", 0);
+  };
   const stop = (note) => {
-    s.wanted = false; s.status = "off"; s.lux = null; s.goal = null; s.hand = null; s.chosen = null;
+    s.wanted = false; s.status = "off"; s.lux = null; s.goal = null; s.chosen = null;
     rest();
     s.note = note; s.told = s.request !== "" && note !== "";
     if (note !== "") out.failed = s.request;
@@ -1043,32 +1058,44 @@ function ambientStep(before, e) {
   const rebase = (percent) => {
     rest();
     s.goal = percent;
-    if (s.lux === null) { s.chosen = percent; return; }
+    if (s.lux === null || s.status !== "live") { s.chosen = percent; return; }
     s.chosen = null;
     const offset = Math.round(percent - ambientAt(s.curve, s.lux));
-    if (offset !== s.offset) { s.offset = offset; out.save = Object.assign({}, out.save, { offset }); }
+    if (offset !== s.offset) { s.offset = offset; save({ offset }); }
   };
-  const step = () => {
-    const goal = s.goal, ramp = s.ramp;
-    if (ramp.at === goal) { wait("confirm", ambientStepMs); return; }
-    // the same change shows more in the dark.
-    const most = Math.min(ramp.at, goal) < 20 ? 1 : 2;
-    const at = goal > ramp.at ? Math.min(goal, ramp.at + most) : Math.max(goal, ramp.at - most);
-    s.ramp = { from: ramp.from, at, moved: ramp.moved };
+  const put = (at) => {
+    s.ramp = { from: s.level ?? at, at };
     out.write = at;
     wait("write", 0);
   };
+  const step = () => {
+    const goal = s.goal, at = s.ramp .at;
+    // the last one didn't take: once more.
+    if (s.level !== null && !ambientNear(s.level, at)) { put(at); return; }
+    if (at === goal) { rest(); return; }
+    // the same change shows more in the dark.
+    const most = Math.min(at, goal) < 20 ? 1 : 2;
+    put(goal > at ? Math.min(goal, at + most) : Math.max(goal, at - most));
+  };
   const go = (goal) => {
-    s.goal = goal; s.drift = null; s.tries = 0;
-    if (ambientNear(goal, s.level)) { if (s.wait !== "") wait("", 0); return; }
-    s.ramp = { from: s.level, at: s.level, moved: false };
+    rest();
+    s.goal = goal;
+    if (s.level === null || ambientNear(goal, s.level)) return;
+    s.ramp = { from: s.level, at: s.level };
     step();
   };
-  /** what the light asks for now. never mid-way, nor against a level still being set by hand. */
+  /** what the light asks for now. never against a level still being set. */
   const look = () => {
-    if (!s.wanted || s.paused || s.lux === null || s.level === null || s.ramp !== null || s.hand !== null) return;
-    if (s.chosen !== null) { rebase(s.chosen); return; }
+    if (!s.wanted || s.status !== "live" || s.paused || s.lux === null || s.level === null || s.hand !== null || s.stray !== null || s.over !== null) return;
     const goal = clampPercent(ambientAt(s.curve, s.lux) + s.offset, ambientFloor);
+    if (s.ramp !== null) {
+      // no further than the light still asks for; back, or further, only once it's there.
+      const at = s.ramp.at, was = s.goal;
+      const to = was > at ? Math.max(at, Math.min(was, goal)) : Math.min(at, Math.max(was, goal));
+      if (to === at || Math.abs(was - to) >= ambientBand) s.goal = to;
+      return;
+    }
+    if (s.chosen !== null) { rebase(s.chosen); return; }
     if (s.goal === null) { go(goal); return; }
     if (Math.abs(goal - s.goal) < ambientBand) { if (s.drift !== null) rest(); return; }
     const up = goal > s.goal;
@@ -1081,48 +1108,77 @@ function ambientStep(before, e) {
   if (e.kind === "restore") {
     const saved = isRecord(e.saved) ? e.saved : {};
     const offset = saved["offset"];
-    s.wanted = saved["auto"] === true;
+    s.wanted = s.saved = saved["auto"] === true;
     s.offset = typeof offset === "number" && Number.isFinite(offset) ? Math.max(-100, Math.min(100, Math.round(offset))) : 0;
   } else if (e.kind === "enable") {
-    out.save = { auto: e.on };
+    save({ auto: e.on });
+    s.saved = e.on;
     if (e.on) { s.wanted = true; s.request = e.request; s.note = ""; s.told = false; }
-    else { s.request = ""; stop(""); }
+    // off already, by a failure: why stays readable.
+    else { s.request = ""; stop(s.wanted ? "" : s.note); }
   } else if (e.kind === "sensor") {
     if (!s.wanted) return out;
     if (e.status === "failed") { stop(e.note); return out; }
     s.status = e.status;
-    if (e.lux !== null) { s.lux = e.lux; s.request = ""; }
-    if (e.status === "live") look();
-    // what the light was doing when the sensor went says nothing now.
+    if (e.status === "live") {
+      if (e.lux !== null) { s.lux = e.lux; s.request = ""; }
+      look();
+    }
+    // what the light was doing when the sensor went says nothing now: it stays where it is.
+    else if (s.ramp !== null) s.goal = s.ramp.at;
     else if (s.drift !== null) rest();
   } else if (e.kind === "level") {
     s.level = e.percent;
-    if (!s.wanted || s.paused || e.percent === null) return out;
-    if (s.hand !== null) {
-      if (!ambientNear(e.percent, s.hand)) return out;
-      s.hand = null;
-      if (s.wait === "hand") wait("", 0);
-    } else if (s.ramp !== null) {
-      const lo = Math.min(s.ramp.from, s.ramp.at) - 1, hi = Math.max(s.ramp.from, s.ramp.at) + 1;
-      if (e.percent < lo || e.percent > hi) rebase(e.percent);
-      else s.ramp = { from: s.ramp.from, at: s.ramp.at, moved: true };
-    } else if (s.goal !== null && !ambientNear(e.percent, s.goal)) rebase(e.percent);
+    // while a level by hand, or a step whose ramp is over, is being written: `wrote` tells.
+    if (!s.wanted || s.paused || e.percent === null || s.hand !== null || s.stray !== null) return out;
+    if (s.wait === "write") {
+      if (!ambientNear(e.percent, s.ramp .at) && !ambientNear(e.percent, s.ramp .from)) s.over = e.percent;
+      return out;
+    }
+    const ours = s.ramp !== null ? s.ramp.at : s.goal;
+    // not while a step is about to be written again: then it's where it was.
+    if (ours !== null && !ambientNear(e.percent, ours) && !(s.tries > 0 && s.ramp !== null && ambientNear(e.percent, s.ramp.from))) rebase(e.percent);
     look();
   } else if (e.kind === "hand") {
     out.write = e.percent;
-    if (s.wanted) { rebase(e.percent); s.hand = e.percent; }
+    rest();
+    s.hand = e.percent;
   } else if (e.kind === "wrote") {
+    const was = s.level;
+    s.level = e.level;
     if (e.hand) {
-      if (s.hand === null) return out;
-      if (e.ok) wait("hand", 1000);
-      else { s.hand = null; if (s.level !== null) rebase(s.level); }
-    } else if (s.wait === "write") {
-      if (e.ok) wait("step", ambientStepMs);
-      else stop("Couldn't set the brightness");
+      if (s.hand !== e.percent) return out;
+      s.hand = null;
+      if (!s.wanted) return out;
+      const got = e.ok ? e.level : null;
+      if (got !== null && ambientNear(got, e.percent)) rebase(e.percent);
+      else if (got !== null && was !== null && !ambientNear(got, was)) rebase(got);
+      // it didn't take, so it wasn't chosen: on from where it is.
+      else if (s.goal !== null) s.goal = s.level;
+      look();
+    } else if (s.stray !== null) {
+      if (s.stray === e.percent) s.stray = null;
+      look();
+    } else if (s.wait === "write" && s.ramp .at === e.percent) {
+      const ramp = s.ramp, over = s.over, got = e.level;
+      s.wait = ""; s.over = null;
+      if (!e.ok || got === null) stop("Couldn't set the brightness");
+      else if (over !== null) {
+        // ours came after theirs: theirs goes back.
+        const undo = ambientNear(got, ramp.at) && !ambientNear(got, over);
+        rebase(undo ? over : got);
+        if (undo) put(over); else look();
+      } else if (!ambientNear(got, ramp.at) && !ambientNear(got, ramp.from)) { rebase(got); look(); }
+      else {
+        s.tries = got === ramp.from ? s.tries + 1 : 0;
+        if (s.tries >= ambientTries) stop("The brightness didn't change");
+        else if (ramp.at === s.goal && ambientNear(got, ramp.at)) { rest(); look(); }
+        else wait("step", ambientStepMs);
+      }
     }
   } else if (e.kind === "curve") {
     s.curve = e.curve;
-    if (s.goal !== null && s.ramp === null) look();
+    look();
   } else if (e.kind === "paused") {
     if (s.paused === e.paused) return out;
     s.paused = e.paused;
@@ -1133,19 +1189,7 @@ function ambientStep(before, e) {
     const was = s.wait;
     s.wait = "";
     if (was === "drift" && s.drift !== null) go(s.drift.edge);
-    else if (was === "step") step();
-    else if (was === "confirm") {
-      if (s.level !== null && ambientNear(s.level, s.goal)) { s.ramp = null; s.tries = 0; look(); }
-      else if (s.tries < ambientConfirms) { s.tries += 1; wait("confirm", ambientStepMs); }
-      // it moves, but not to where we put it: someone else put it there.
-      else if (s.ramp .moved && s.level !== null) { rebase(s.level); look(); }
-      else stop("The brightness didn't change");
-    } else if (was === "hand") {
-      // its reading never came: what there is counts.
-      s.hand = null;
-      if (s.level !== null) rebase(s.level);
-      look();
-    }
+    else if (was === "step") { step(); if (s.ramp === null) look(); }
   }
   return out;
 }
@@ -1155,7 +1199,7 @@ function ambientStep(before, e) {
 function ambientReadback(s, missing) {
   if (missing !== "" && !s.wanted && s.note === "") return null;
   const on = s.wanted && s.status === "live" && s.lux !== null;
-  return { on, busy: s.wanted && !on, paused: on && s.paused, note: s.note, told: s.told, offset: s.offset };
+  return { on, busy: s.wanted && !on, paused: on && s.paused, note: s.note, told: s.told, saved: s.saved, offset: s.offset };
 }
 
 // --- display.ts
@@ -1167,7 +1211,7 @@ function ambientReadback(s, missing) {
  * `brightness` and runs `brightnessctl set <n>%` with a parsed integer.
  */
 
-/** `auto` null: no light sensor. */
+/** `auto` null: no light sensor. `writing`: the request whose level is being written and hasn't been read back; "" for none. */
 
 const minBrightness = 3;
 
@@ -1176,7 +1220,7 @@ function adoptDisplay(raw) {
   const r = raw;
   if (!r.backend) return { unavailable: "no backlight" };
   if (typeof r.percent !== "number" || !Number.isFinite(r.percent)) return undefined;
-  return { state: { percent: clampPercent(r.percent, minBrightness), auto: r.auto ?? null } };
+  return { state: { percent: clampPercent(r.percent, minBrightness), auto: r.auto ?? null, writing: r.writing ?? "" } };
 }
 
 const setBrightness = {
@@ -1184,15 +1228,17 @@ const setBrightness = {
   // auto may be on its way past this very level: then it still has to hear of it.
   noop: (p, s) => s.percent === p && !(s.auto !== null && s.auto.on),
   // brightnessctl rounds through raw steps: ±1 is the same setting.
-  settle: (p, s) => (Math.abs(s.percent - p) <= 1 ? "applied" : "pending"),
+  settle: (p, s, r) => (s.writing !== r.id && Math.abs(s.percent - p) <= 1 ? "applied" : "pending"),
   timeoutMs: 5000,
 };
 
+/** off by a failure but saved as on isn't off yet: off still has to reach the file. */
+const autoIs = (on, a) => (a === null ? !on : a.on === on && !a.busy && (on || !a.saved));
 const setAuto = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   check: (_on, s) => (s.auto === null ? "unavailable" : undefined),
-  noop: (on, s) => s.auto !== null && s.auto.on === on && !s.auto.busy,
-  settle: (on, s) => (s.auto !== null && s.auto.on === on && !s.auto.busy ? "applied" : "pending"),
+  noop: (on, s) => autoIs(on, s.auto),
+  settle: (on, s) => (autoIs(on, s.auto) ? "applied" : "pending"),
   // sensors.ts gives up well before.
   timeoutMs: 25000,
 };
@@ -1369,7 +1415,10 @@ const emptyRules = { monitors: [] };
 
 /** auto-rotate, as the built-in's page tells it: on, or just turned off by picking an orientation there. */
 
-/** `confirming`: a change awaits keep/revert (or a restart's rollback): changes that would open another prompt are busy. */
+/**
+ * `confirming`: a change awaits keep/revert (or a restart's rollback): changes that would open another prompt are busy.
+ * `unread`: requests whose steps haven't all run and been read back: `outputs` says nothing about them yet.
+ */
 
 const num = (v, d = 0) => (typeof v === "number" && Number.isFinite(v) ? v : d);
 const str = (v) => (typeof v === "string" ? v.trim() : "");
@@ -1477,7 +1526,7 @@ function adoptDisplays(raw) {
   if (!r.backend) return { unavailable: r.error ? r.error : "no niri" };
   if (r.outputs === undefined || r.outputs === null) return undefined;
   const rules = parseRules(r.rules);
-  return { state: { outputs: parseOutputs(r.outputs, rules.builtin), rules, confirming: r.confirming === true, ddc: parseDdcState(r.ddc), auto: r.auto === "on" || r.auto === "picked" ? r.auto : "" } };
+  return { state: { outputs: parseOutputs(r.outputs, rules.builtin), rules, confirming: r.confirming === true, ddc: parseDdcState(r.ddc), auto: r.auto === "on" || r.auto === "picked" ? r.auto : "", unread: Array.isArray(r.unread) ? (r.unread) : [] } };
 }
 
 const scalePresets = [1, 1.25, 1.5, 1.75, 2];
@@ -1532,6 +1581,8 @@ function positionSteps(s) {
   return steps;
 }
 
+/** an op done by steps settles only on a read begun after its own last one. */
+const stepSettle = (settle) => (i, s, r) => (s.unread && s.unread.indexOf(r.id) >= 0 ? "pending" : settle(i, s, r));
 const targetName = (ref, s) => resolve(ref, s)?.name;
 
 /** the output a submitted step list named, as the readback has it now. */
@@ -1562,11 +1613,11 @@ const dispSetEnabled = {
   },
   target: (i, s) => [{ output: targetName(i.output, s), action: i.on ? "on" : "off" }],
   noop: (i, s) => resolve(i.output, s)?.enabled === i.on,
-  settle: (i, s, r) => {
+  settle: stepSettle((i, s, r) => {
     const o = targetOutput(s, r.target);
     if (!o) return { failed: "disappeared" };
     return o.enabled === i.on ? "applied" : "pending";
-  },
+  }),
   timeoutMs: 8000,
 };
 
@@ -1590,7 +1641,7 @@ const dispSetTransform = {
   target: (i, s) => [{ output: targetName(i.output, s), action: "transform", value: i.transform }],
   // with auto-rotate on, picking the way it is now still turns that off.
   noop: (i, s) => enabledMatches(i.output, s, (o) => o.transform === i.transform && !(o.builtin && s.auto === "on")),
-  settle: (i, s, r) => settleOn(s, r.target, (o) => o.transform === i.transform),
+  settle: stepSettle((i, s, r) => settleOn(s, r.target, (o) => o.transform === i.transform)),
   timeoutMs: 8000,
 };
 
@@ -1605,7 +1656,7 @@ const dispSetScale = {
   check: (i, s) => offRefused(i.output, s) ?? promptBusy("setScale", i, s),
   target: (i, s) => [{ output: targetName(i.output, s), action: "scale", value: String(i.scale) }],
   noop: (i, s) => enabledMatches(i.output, s, (o) => sameScale(o.scale, i.scale)),
-  settle: (i, s, r) => settleOn(s, r.target, (o) => sameScale(o.scale, i.scale)),
+  settle: stepSettle((i, s, r) => settleOn(s, r.target, (o) => sameScale(o.scale, i.scale))),
   timeoutMs: 8000,
 };
 
@@ -1622,7 +1673,7 @@ const dispSetMode = {
   },
   target: (i, s) => [{ output: targetName(i.output, s), action: "mode", value: modeArg(i.mode) }],
   noop: (i, s) => enabledMatches(i.output, s, (o) => currentMode(o) === i.mode),
-  settle: (i, s, r) => settleOn(s, r.target, (o) => currentMode(o) === i.mode),
+  settle: stepSettle((i, s, r) => settleOn(s, r.target, (o) => currentMode(o) === i.mode)),
   timeoutMs: 10000,
 };
 
@@ -1644,7 +1695,7 @@ const dispSetVrr = {
   },
   target: (i, s) => [{ output: targetName(i.output, s), action: "vrr", value: i.on ? "on" : "off" }],
   noop: (i, s) => enabledMatches(i.output, s, (o) => o.vrr === i.on),
-  settle: (i, s, r) => settleOn(s, r.target, (o) => o.vrr === i.on),
+  settle: stepSettle((i, s, r) => settleOn(s, r.target, (o) => o.vrr === i.on)),
   timeoutMs: 8000,
 };
 
@@ -1667,14 +1718,14 @@ const dispSwap = {
   parse: (raw) => (raw === null ? null : undefined),
   check: (_i, s) => (swapPlan(s) ? promptBusy("swap", null, s) : "unavailable"),
   target: (_i, s) => swapPlan(s) .steps,
-  settle: (_i, s, r) => {
+  settle: stepSettle((_i, s, r) => {
     for (const step of r.target) {
       const o = s.outputs.find((x) => x.name === step.output);
       if (!o) return { failed: "disappeared" };
       if (o.enabled !== (step.action === "on")) return "pending";
     }
     return "applied";
-  },
+  }),
   timeoutMs: 10000,
 };
 
@@ -1989,6 +2040,7 @@ function ctlInit() {
     ddcWant: {},
     ddcSeen: [],
     auto: { on: false, to: null, tried: null, told: false, picked: false },
+    unread: [],
   };
 }
 
@@ -2056,7 +2108,7 @@ function ctlReadback(c) {
   if (c.outputs === null) return c.error !== "" ? { backend: false, outputs: null, error: c.error } : null;
   const ddc = {};
   for (const k of Object.keys(c.ddc)) ddc[k] = { percent: c.ddc[k] .percent };
-  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0, ddc, auto: c.auto.on ? "on" : c.auto.picked ? "picked" : "" };
+  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0, ddc, auto: c.auto.on ? "on" : c.auto.picked ? "picked" : "", unread: c.unread };
 }
 
 const stepPattern = /^[A-Za-z0-9-]{1,32}$/;
@@ -2269,6 +2321,8 @@ function ctlStep(prev, e) {
   c.ddcWant = Object.assign({}, prev.ddcWant);
   c.ddcSeen = prev.ddcSeen.slice();
   const fx = [];
+  /** this event is a read, and it counts. */
+  let looked = false;
   const log = (text) => {
     fx.push({ kind: "log", text });
   };
@@ -2318,7 +2372,11 @@ function ctlStep(prev, e) {
 
   /** the prompt a job opens when it starts, from the readback it starts on. */
   const promptFor = (job, s, now) => {
-    if (job.kind === "user") return revertFor(job.op, job.input, s, job.request, now);
+    if (job.kind === "user") {
+      // the output its steps name: while it waited, "main" may have become another one.
+      const input = isRecord(job.input) && typeof job.input["output"] === "string" ? Object.assign({}, job.input, { output: job.steps[0] .output }) : job.input;
+      return revertFor(job.op, input, s, job.request, now);
+    }
     if (job.kind === "rule" && job.promptOn !== "") {
       const r = revertFor("setEnabled", { output: "builtin", on: false }, s, "", now);
       if (r) r.output = job.promptOn;
@@ -2546,6 +2604,7 @@ function ctlStep(prev, e) {
       c.error = "";
       c.outputs = e.outputs;
       c.state = adopted.state;
+      looked = true;
       c.fresh = !c.running && !c.rescuing;
       if (c.followups > 0) {
         const delay = settleReadsMs[settleReadsMs.length - c.followups];
@@ -2743,6 +2802,7 @@ function ctlStep(prev, e) {
         c.queue = c.queue.filter((j) => j.kind !== "auto");
         fx.push({ kind: "auto", news: "picked" });
       }
+      if (e.request !== "") c.unread = c.unread.concat([e.request]);
       c.queue.push(newJob("user", steps, e.request, e.op, e.input));
       pump(e.now);
       break;
@@ -2869,6 +2929,12 @@ function ctlStep(prev, e) {
       c.waking = false;
       break;
   }
+  // a request leaves `unread` with a read that finds its job done. one that
+  // failed waits for the next: its failure is told after this readback.
+  const over = c.unread.filter((r) => !(c.job && c.job.request === r) && !c.queue.some((j) => j.request === r));
+  const failing = (r) => fx.some((x) => x.kind === "failed" && x.request === r);
+  if (looked) c.unread = c.unread.filter((r) => over.indexOf(r) < 0 || failing(r));
+  else if (over.length > 0 && e.kind !== "read" && !c.reading) requestRead();
   // tap-to-wake follows the last readback.
   const wanted = wakeWanted(c.state, c.touch);
   if (wanted && !c.waking && !c.wakeHold) {
@@ -3053,6 +3119,8 @@ function outputSections(s, o) {
             action: dispCall("setTransform", { output: o.name, transform: t }),
             symbol: "display",
             symbolRotation: rotationDegrees[t],
+            // the way it is now: picking it turns auto-rotate off.
+            again: o.builtin && s.auto === "on",
           })),
         },
         ...(o.builtin && (s.auto === "on" || s.auto === "picked")
@@ -3748,9 +3816,12 @@ const dnd = {
  * (displays.ts ctlStep), so nothing here talks to niri.
  *
  * - a way counts once it held for `rotateSettleMs` and the device isn't lying
- * flat, where gravity says nothing about it.
- * - paused while a game or a fullscreen window is focused; it keeps listening,
- * and turns to the way it is held once that's over.
+ * flat, where gravity says nothing about it. it stops counting the moment
+ * the sensor says anything else: a turn put off (a pause, a prompt, a
+ * sensor that was gone) never comes while the device lies flat.
+ * - paused while a game or a fullscreen window is focused, and while the
+ * screen is recorded: a turn would leave the rest of the video sideways. it
+ * keeps listening; once that's over the way it is held settles again first.
  * - an orientation picked by hand turns it off.
  * - a sensor that fails turns it off with the reason. that isn't saved: the
  * next start of the shell tries again.
@@ -3770,13 +3841,13 @@ const rotateTable = {
 const rotateSettleMs = 700;
 const rotateFlat = ["face-up", "face-down"];
 
-/** why it isn't turning although it is on; "wait": niri hasn't said what is focused. */
+/** why it isn't turning although it is on; "wait": what is focused, or whether something records, isn't known. */
 
 /** the built-in panel: "" while the displays haven't been read. */
 
 const rotateInit = {
   wanted: false, status: "off", orientation: "undefined", tilt: "undefined", to: null, next: null,
-  hold: "wait", panel: "", request: "", note: "", told: false,
+  hold: "wait", panel: "", request: "", note: "", told: false, saved: false,
 };
 
 function rotateStep(before, e) {
@@ -3794,26 +3865,35 @@ function rotateStep(before, e) {
     if (note !== "") out.failed = s.request;
     s.request = "";
   };
-  if (e.kind === "restore") s.wanted = isRecord(e.saved) && e.saved["on"] === true;
+  const hears = () => {
+    const way = s.status === "live" && rotateFlat.indexOf(s.tilt) < 0 ? rotateTable[s.orientation] ?? null : null;
+    if (way !== null && way === s.to) return;
+    s.to = null;
+    settle(way);
+  };
+  const save = (on) => { out.save = { on }; s.saved = on; };
+  if (e.kind === "restore") s.wanted = s.saved = isRecord(e.saved) && e.saved["on"] === true;
   else if (e.kind === "enable") {
-    out.save = { on: e.on };
+    save(e.on);
     if (e.on) { s.wanted = true; s.request = e.request; s.note = ""; s.told = false; }
-    else { s.request = ""; stop(""); }
+    // off already, by a failure: why stays readable.
+    else { s.request = ""; stop(s.wanted ? "" : s.note); }
   } else if (e.kind === "sensor") {
     if (!s.wanted) return out;
     if (e.status === "failed") { stop(e.note); return out; }
     s.status = e.status; s.orientation = e.orientation; s.tilt = e.tilt;
     if (e.status === "live") s.request = "";
-    const way = e.status === "live" && rotateFlat.indexOf(e.tilt) < 0 ? rotateTable[e.orientation] ?? null : null;
-    settle(way === s.to ? null : way);
-  } else if (e.kind === "hold") s.hold = e.hold;
+    hears();
+  } else if (e.kind === "hold") {
+    if (s.hold !== "" && e.hold === "") { s.to = null; settle(null); }
+    s.hold = e.hold;
+    hears();
+  }
   else if (e.kind === "panel") s.panel = e.panel;
   else if (e.kind === "picked") {
     if (!s.wanted) return out;
-    out.save = { on: false };
-    s.request = "";
+    save(false);
     stop("Turned off: you picked an orientation");
-    s.told = false;
   } else if (e.kind === "stuck") { if (s.wanted) s.note = "The screen didn't turn"; }
   else if (s.next !== null) { s.to = s.next; s.next = null; s.note = ""; }
   return out;
@@ -3829,17 +3909,19 @@ function rotateAsk(s) {
 /** `missing`: why there's no sensor to use (sensors.ts sensorMissing). */
 function rotateReadback(s, missing) {
   const on = s.wanted && s.status === "live";
-  const paused = s.hold === "game" ? "Paused: game open" : s.hold === "fullscreen" ? "Paused: full screen" : s.panel === "off" ? "Paused: built-in display off" : "";
+  const paused = s.hold === "record" ? "Paused: recording" : s.hold === "game" ? "Paused: game open" : s.hold === "fullscreen" ? "Paused: full screen" : s.panel === "off" ? "Paused: built-in display off" : "";
   return {
     missing: s.panel === "none" ? "No built-in display" : s.wanted || s.note !== "" ? "" : missing,
-    on, busy: s.wanted && !on, paused: on ? paused : "", note: s.note, told: s.told,
+    on, busy: s.wanted && !on, paused: on ? paused : "", note: s.note, told: s.told, saved: s.saved,
   };
 }
 
+const rotateIs = (on, s) => s.on === on && !s.busy && (on || !s.saved);
 const rotateEnable = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
-  noop: (on, s) => s.on === on && !s.busy,
-  settle: (on, s) => (s.on === on && !s.busy ? "applied" : "pending"),
+  // off by a failure but saved as on: off still has to reach the file.
+  noop: (on, s) => rotateIs(on, s),
+  settle: (on, s) => (rotateIs(on, s) ? "applied" : "pending"),
   // sensors.ts gives up well before.
   timeoutMs: 25000,
 };
@@ -4728,7 +4810,7 @@ function detailOf(book, id, avail, note, seen, scope = "") {
         r.kind === "segments"
           ? r.options.map((o) => {
               const a = { op: String(o.action.op), input: o.action.input };
-              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a, symbol: o.symbol ?? "", symbolRotation: o.symbolRotation ?? 0 };
+              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a, symbol: o.symbol ?? "", symbolRotation: o.symbolRotation ?? 0, again: o.again === true };
             })
           : null;
       const segErr = options ? options.map((o) => errorFor(o.action.op, o.action.input)).filter((e) => e !== "")[0] ?? "" : "";
@@ -4950,9 +5032,14 @@ function displaysTile(avail) {
 
 // ---- the sensors, auto-rotate and auto-brightness: their providers' entry points.
 
-/** what is focused, for auto-rotate: the active window's app, whether it covers the output, and whether niri has said. */
-function rotateHold(ready, app, covers) {
-  return !ready ? "wait" : isGameApp(app) ? "game" : covers ? "fullscreen" : "";
+/**
+ * what holds auto-rotate: a recording, from its start being asked for to its
+ * file being closed; or what is focused: the active window's app, whether it
+ * covers the output, and whether niri has said.
+ */
+function rotateHold(ready, app, covers, recorder) {
+  if (recorder && recorder.status === "ready" && (recorder.state).phase !== "off") return "record";
+  return !ready || (recorder && recorder.status === "loading") ? "wait" : isGameApp(app) ? "game" : covers ? "fullscreen" : "";
 }
 function rotatePanel(avail) {
   if (!avail || avail.status === "loading") return "";
