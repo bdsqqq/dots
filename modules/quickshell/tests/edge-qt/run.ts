@@ -2,8 +2,7 @@
  * runs tst_*.qml against the real EdgeStrips.qml, NotificationCenter.qml,
  * ControlCenter.qml, Bar.qml and NiriState.qml offscreen, tst_shell.qml against
  * the real shell.qml, with stubs for Quickshell's types (stubs/), the capture,
- * what reads the machine and the parts no touch reaches (shell/). touch.ts builds
- * the one thing qml has no word for, a cancelled touch, with c++.
+ * what reads the machine and the parts no touch reaches (shell/).
  *
  *   QMLTESTRUNNER=<qtdeclarative>/bin/qmltestrunner node --experimental-strip-types run.ts [shell dir] [tst_….qml]
  */
@@ -21,6 +20,7 @@ const dir = mkdtempSync(join(tmpdir(), "edge-qt-"));
 try {
   for (const part of ["design", "primitives", "controls", "controlcenter", "launcher", "overlays"]) cpSync(join(shell, part), join(dir, part), { recursive: true });
   cpSync(join(here, "stubs"), join(dir, "stubs"), { recursive: true });
+  buildTouch(runner, join(dir, "stubs"));
   for (const file of ["EdgeStrips.qml", "NotificationCenter.qml", "ControlCenter.qml", "Bar.qml", "NiriState.qml", "NotificationPopups.qml", "NotificationHistory.qml", "ScreenCorners.qml", "launcher/Launcher.qml", "overlays/DisplayRevert.qml", "overlays/OverlayHost.qml"]) {
     // an attached property can't be stubbed in qml, and requiring one that
     // stubs/ shadows never sees it bound.
@@ -40,7 +40,6 @@ try {
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
   const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml", "tst_osd.qml"];
   for (const file of tests) copyFileSync(join(here, file), join(dir, file));
-  buildTouch(runner, join(dir, "stubs"));
   // all at once: they mostly wait for springs.
   const runs = tests.map((file) => {
     const child = spawn(runner, ["-input", join(dir, file), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
