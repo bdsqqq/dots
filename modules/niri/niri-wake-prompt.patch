@@ -39,7 +39,7 @@ index f8289de7..35762344 100644
  
  Makes the mouse warp to newly focused windows.
 diff --git a/niri-config/src/input.rs b/niri-config/src/input.rs
-index fd049b21..a977f199 100644
+index fd049b21..d2b73912 100644
 --- a/niri-config/src/input.rs
 +++ b/niri-config/src/input.rs
 @@ -24,6 +24,7 @@ pub struct Input {
@@ -59,23 +59,34 @@ index fd049b21..a977f199 100644
      #[knuffel(child)]
      pub warp_mouse_to_focus: Option<WarpMouseToFocus>,
      #[knuffel(child)]
-@@ -78,6 +81,7 @@ impl MergeWith<InputPart> for Input {
-             trackball,
-             tablet,
+@@ -80,6 +83,8 @@ impl MergeWith<InputPart> for Input {
              touch,
-+            wake_prompt_output,
          );
  
++        merge_clone_opt!((self, part), wake_prompt_output);
++
          merge_clone_opt!(
+             (self, part),
+             warp_mouse_to_focus,
 diff --git a/niri-config/src/lib.rs b/niri-config/src/lib.rs
-index 9f4933ce..b1443812 100644
+index 9f4933ce..fc96236b 100644
 --- a/niri-config/src/lib.rs
 +++ b/niri-config/src/lib.rs
-@@ -1633,6 +1633,7 @@ mod tests {
+@@ -1221,6 +1221,7 @@ mod tests {
+                 }
+ 
+                 disable-power-key-handling
++                wake-prompt-output "eDP-1"
+ 
+                 warp-mouse-to-focus
+                 focus-follows-mouse
+@@ -1633,6 +1634,9 @@ mod tests {
                      ),
                  },
                  disable_power_key_handling: true,
-+                wake_prompt_output: None,
++                wake_prompt_output: Some(
++                    "eDP-1",
++                ),
                  warp_mouse_to_focus: Some(
                      WarpMouseToFocus {
                          mode: None,
@@ -246,17 +257,17 @@ index 1f760fbf..62ea3fec 100644
          let _span = tracy_client::span!("process_libinput_event");
  
 diff --git a/src/niri.rs b/src/niri.rs
-index a8611265..ad84613c 100644
+index a8611265..027de87a 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -186,6 +186,7 @@ use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderE
- use crate::ui::hotkey_overlay::HotkeyOverlay;
+@@ -187,6 +187,7 @@ use crate::ui::hotkey_overlay::HotkeyOverlay;
  use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
  use crate::ui::screen_transition::{self, ScreenTransition};
-+use crate::ui::wake_prompt::{self, WakePrompt};
  use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
++use crate::ui::wake_prompt::{self, WakePrompt};
  use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
  use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
+ use crate::utils::vblank_throttle::VBlankThrottle;
 @@ -309,6 +310,7 @@ pub struct Niri {
      pub power_key_powered_on_monitors_at: Option<InputTime>,
      /// IPC requests to power off the monitors before this time get ignored.
@@ -767,7 +778,7 @@ index c194a247..a36464da 100644
 +pub mod wake_prompt;
 diff --git a/src/ui/wake_prompt.rs b/src/ui/wake_prompt.rs
 new file mode 100644
-index 00000000..624a4fc3
+index 00000000..87db060c
 --- /dev/null
 +++ b/src/ui/wake_prompt.rs
 @@ -0,0 +1,201 @@
@@ -844,7 +855,7 @@ index 00000000..624a4fc3
 +        let buffer = render(scale, radius(output), *pressed)
 +            .map_err(|err| warn!("error drawing the wake prompt: {err:?}"))
 +            .ok()?;
-+        let location = (output_size(output).to_point() - buffer.logical_size().to_point())
++        let location: Point<f64, Logical> = (output_size(output).to_point() - buffer.logical_size().to_point())
 +            .downscale(2.)
 +            .to_physical_precise_round(scale)
 +            .to_logical(scale);
