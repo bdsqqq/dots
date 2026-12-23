@@ -306,7 +306,7 @@ assert controls()
 machine.send_key("esc")
 time.sleep(1.5)
 assert not controls(), "Escape closes it"
-expect("put back", in_time("put back", lambda: touch(f"0:0.85,{TOP}@50 0:0.85,0.4@300 0:0.85,0.03@250 0:up@10"), ("strip", "closed")), [("strip", "closed"), IGNORED])
+expect("put back", in_time("put back", lambda: touch(f"0:0.85,{TOP}@50 0:0.85,0.4@300 0:0.85,0.09@250 0:up@10"), ("strip", "closed")), [("strip", "closed"), IGNORED])
 assert not controls() and not bar()
 expect("a flick", touch(f"0:0.85,{TOP}@50 0:0.85,0.14@70 0:up@5"), [("strip", "open"), IGNORED])
 assert controls()
