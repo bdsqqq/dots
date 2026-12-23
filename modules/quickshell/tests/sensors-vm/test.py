@@ -313,7 +313,7 @@ def _():
     until(lambda: level() == 20, 15, "the curve's 20%")
     seen = []
     sense(lux=1000.0)
-    end = time.time() + 10
+    end = time.time() + 12
     while time.time() < end:
         seen.append(level())
         time.sleep(0.1)
@@ -366,6 +366,43 @@ def _():
     assert abs(resting() - was - 6) <= 1, (was, level())
     invoke("display", "setBrightness", 40)
     return f"mid-ramp at {mid}"
+
+
+@scenario("turned on, or the built-in back on: the sensor's first 0 lux, and a flash, write nothing")
+def _():
+    # 40% is what 5000 lux asks for by now.
+    assert resting() == 40, level()
+    w = writes()
+    invoke("display", "setAuto", False)
+    until(lambda: "light=0" in claims(), 5, "let go")
+    invoke("display", "setAuto", True)
+    time.sleep(6)
+    assert writes() == w and auto()["on"], (writes(), w, level())
+    sh(f"as-user niri msg output {B} off")
+    until(lambda: auto()["paused"], 10, "paused")
+    sh(f"as-user niri msg output {B} on")
+    until(lambda: not auto()["paused"], 10, "back")
+    sense(lux=0.0)
+    time.sleep(1)
+    sense(lux=5000.0)
+    time.sleep(5)
+    assert writes() == w, (writes(), w, level())
+
+
+@scenario("a brightness key in the middle of a ramp, a point at a time: it stops there")
+def _():
+    sense(lux=10.0)
+    until(lambda: level() <= 20, 20, "under 20")
+    low = resting()
+    sense(lux=5000.0)
+    until(lambda: level() >= low + 6, 20, "on the way")
+    before = level()
+    # up to three: one within a point of a step being written can't be told from it.
+    sh("as-user sh -c 'for i in 1 2 3; do brightnessctl -q set 1%-; sleep 0.25; done'")
+    here = resting()
+    assert here < 35, (low, before, here)
+    invoke("display", "setBrightness", 40)
+    return f"{low} -> {before}, stopped at {here}; the light asked for 40"
 
 
 @scenario("a service restart keeps both on")

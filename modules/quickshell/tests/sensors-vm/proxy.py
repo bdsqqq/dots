@@ -1,6 +1,7 @@
 """iio-sensor-proxy's D-Bus side with sensors the test sets, for the real
 monitor-sensor. like the real one it speaks of a sensor only while claimed, and
-lets go of a client that left. `org.test.Sensors.Set` is the test's."""
+lets go of a client that left, and like the handheld's it says 0 lux to the first who
+claims the light, and what there is a second later. `org.test.Sensors.Set` is the test's."""
 import dbus
 import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
@@ -15,6 +16,7 @@ class Proxy(dbus.service.Object):
         super().__init__(dbus.service.BusName(NAME, bus), PATH)
         self.bus = bus
         self.claims = {"accel": set(), "light": set()}
+        self.lux = 100.0
         self.values = {
             "HasAccelerometer": True, "AccelerometerOrientation": "normal", "AccelerometerTilt": "vertical",
             "HasAmbientLight": True, "LightLevelUnit": "lux", "LightLevel": 100.0,
@@ -35,7 +37,17 @@ class Proxy(dbus.service.Object):
     def ReleaseAccelerometer(self, who=None): self.hold("accel", who, False)
 
     @dbus.service.method(NAME, sender_keyword="who")
-    def ClaimLight(self, who=None): self.hold("light", who, True)
+    def ClaimLight(self, who=None):
+        if not self.claims["light"]:
+            self.values["LightLevel"] = 0.0
+            GLib.timeout_add(1000, self.measured)
+        self.hold("light", who, True)
+
+    def measured(self):
+        if self.values["LightLevel"] != self.lux:
+            self.values["LightLevel"] = self.lux
+            self.PropertiesChanged(NAME, {"LightLevel": self.lux}, [])
+        return False
 
     @dbus.service.method(NAME, sender_keyword="who")
     def ReleaseLight(self, who=None): self.hold("light", who, False)
@@ -51,6 +63,7 @@ class Proxy(dbus.service.Object):
 
     @dbus.service.method("org.test.Sensors", in_signature="ssd")
     def Set(self, orientation, tilt, lux):
+        self.lux = lux
         new = {"AccelerometerOrientation": orientation, "AccelerometerTilt": tilt, "LightLevel": lux}
         claimed = {"AccelerometerOrientation": "accel", "AccelerometerTilt": "accel", "LightLevel": "light"}
         changed = {k: v for k, v in new.items() if self.values[k] != v}
