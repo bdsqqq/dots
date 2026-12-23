@@ -448,7 +448,8 @@ for name, over in (
     assert launcher() and not is_open() and not controls(), f"over {name}: {layers()}"
     expect(f"the keyboard, held over {name}", keyboard(), "none")
     time.sleep(4)
-    expect(f"pulled over {name}", [(e["by"], e["to"]) for e in lines()[seen:]], DROP_OPEN)
+    # no report: lisgd drops a gesture longer than its 1500 ms (niri/home.nix).
+    expect(f"pulled over {name}", [(e["by"], e["to"]) for e in lines()[seen:]], [("strip", "open")])
     assert launcher() and keyboard() == "exclusive", name
     close_launcher()
     time.sleep(3)
