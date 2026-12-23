@@ -107,6 +107,7 @@ TestCase {
         press(0.3)
         drag(0.5)
         const seen = slider().visualValue
+        verify(find(osd(), i => i.text === Math.round(seen * 100) + "%"), "the number is the knob's")
         wait(1500)
         audio.volume = 0.35
         wait(1500)
@@ -304,6 +305,24 @@ TestCase {
         other.hide()
         Quickshell.screens = [Quickshell.screen]
         wait(50)
+        rest()
+    }
+
+    function test_a_hanging_panel_leaves_into_the_bezel() {
+        turn("normal", 1280, 800)
+        button(0.5)
+        press(0.5)
+        rest_held()
+        compare(osd().away, 0)
+        lift(0.5)
+        tryVerify(() => host.closing, 3000)
+        let away = 0
+        while (host.visible) { away = Math.max(away, osd().away); wait(4) }
+        verify(away > 75, "went " + away)
+        // the slider alone just fades.
+        button(0.55)
+        tryVerify(() => host.closing, 3000)
+        while (host.visible) { compare(osd().away, 0); wait(4) }
         rest()
     }
 }

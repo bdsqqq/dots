@@ -151,8 +151,9 @@ PanelWindow {
     // topInset; still below any other exclusive zone (exclusiveZone 0).
     // topInset, and the volume OSD where that was up as the window mapped.
     margins.top: Logic.stackTop(stackX, topInset + edgeGap, popupWidth, Logic.osdNoticeRoom, reserveAtMap, wmGap) - edgeGap
-    // what the volume OSD keeps clear of (primitives/osd.ts).
-    readonly property var column: visible ? [Logic.noticeColumn(stackX, stackTop, popupWidth)] : []
+    // what the volume OSD keeps clear of (primitives/osd.ts). not by stackTop:
+    // the window gets its new height, so its place, later than the margin.
+    readonly property var column: visible ? [Logic.noticeColumn(stackX, margins.top + edgeGap, popupWidth)] : []
 
     // room for the cards' shadows on the open side(s).
     implicitWidth: floating ? edgeGap + popupWidth + spill : spill + popupWidth + edgeGap
