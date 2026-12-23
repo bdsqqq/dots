@@ -227,6 +227,43 @@ def _():
     return paused
 
 
+@scenario("a fullscreen window closes while the device lies flat: no turn until it's upright again")
+def _():
+    machine.succeed("as-user bash -c 'EDGE_TITLE=window nohup quickshell -p /etc/window.qml >/dev/null 2>&1 &' >/dev/null 2>&1")
+    until(lambda: json.loads(sh("as-user niri msg --json windows")), 20, "a window")
+    sh("as-user niri msg action fullscreen-window")
+    until(lambda: state("rotate")["paused"], 5, "paused")
+    sense(orientation="left-up")
+    time.sleep(2)
+    sense(tilt="face-up")
+    time.sleep(1)
+    sh("as-user niri msg action fullscreen-window")
+    sh("as-user niri msg action close-window")
+    until(lambda: not state("rotate")["paused"], 5, "not paused")
+    time.sleep(3)
+    assert turned() == "Normal", turned()
+    sense(tilt="vertical")
+    until(lambda: turned() == "90", 6, "turned once upright")
+    sense(orientation="normal")
+    until(lambda: turned() == "Normal", 6, "normal")
+
+
+@scenario("a recording holds it; saved, it turns")
+def _():
+    sh("as-user record-fake on")
+    paused = until(lambda: state("rotate")["paused"], 5, "paused")
+    sense(orientation="left-up")
+    time.sleep(3)
+    sh("as-user record-fake stopping")
+    time.sleep(2)
+    assert turned() == "Normal", turned()
+    sh("as-user record-fake off")
+    until(lambda: turned() == "90", 6, "turned after")
+    sense(orientation="normal")
+    until(lambda: turned() == "Normal", 6, "normal")
+    return paused
+
+
 @scenario("an external connected: only the built-in turns, the external moves beside it")
 def _():
     sh(f"echo 1 > {VKMS}/c2/status")
@@ -285,6 +322,11 @@ def _():
     time.sleep(1)
     sense(lux=1000.0)
     time.sleep(4)
+    # and a flash.
+    sense(lux=15000.0)
+    time.sleep(1)
+    sense(lux=1000.0)
+    time.sleep(4)
     assert writes() == w
     t = ticks()
     assert t <= 1, f"{t} ticks/10 s on"
@@ -302,10 +344,20 @@ def _():
     until(lambda: saved()["display"] == {"auto": True, "offset": 10}, 5, "saved")
     # in the middle of a ramp.
     sense(lux=5000.0)
-    time.sleep(1.6)
+    time.sleep(3)
     mid = level()
     invoke("display", "setBrightness", 40)
     assert resting() == 40, level()
+    # keys in the middle of one, to a level it has passed.
+    sense(lux=10.0)
+    until(lambda: level() <= 20, 20, "under 20")
+    resting()
+    was = level()
+    sense(lux=5000.0)
+    until(lambda: level() >= was + 12, 20, "on the way")
+    sh(f"as-user brightnessctl set {was + 6}%")
+    assert abs(resting() - was - 6) <= 1, (was, level())
+    invoke("display", "setBrightness", 40)
     return f"mid-ramp at {mid}"
 
 
@@ -355,6 +407,30 @@ def _():
     invoke("display", "setAuto", True)
     until(lambda: turned() == "90", 6, "turns again")
     return notes[0]
+
+
+@scenario("the daemon goes in the middle of a ramp: the level stays where it is")
+def _():
+    invoke("display", "setBrightness", 20)
+    sense(lux=0.0)
+    resting()
+    low = level()
+    sense(lux=15000.0)
+    until(lambda: level() >= low + 5, 20, "on the way")
+    sh("systemctl stop sensor-proxy")
+    time.sleep(0.5)
+    here, w = level(), writes()
+    assert here < 90, here
+    until(lambda: not auto()["on"] and not auto()["busy"], 15, "off")
+    assert writes() == w and level() == here, (here, level())
+    assert auto()["note"] == "The sensor service stopped", auto()
+    sh("systemctl start sensor-proxy")
+    now["lux"] = 100.0
+    sense()
+    invoke("rotate", "setEnabled", True)
+    invoke("display", "setAuto", True)
+    until(lambda: turned() == "90", 6, "90")
+    return f"{low} -> {here}"
 
 
 @scenario("a killed monitor-sensor is started again; a killed shell leaves none behind")
