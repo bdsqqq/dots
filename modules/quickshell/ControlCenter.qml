@@ -27,8 +27,8 @@
 // open that is the card, from anywhere on this window, and the panel holds
 // still. dragged off, the card goes back into its tile; `grip` is settled as the
 // finger lands. it wins over a press on whatever is under it, but not over a
-// slider being set, a hold that opened a card, or a list that scrolls: on a card
-// or a grid taller than the window, that scrolls. a tap outside or Escape closes
+// slider being set, a hold that opened a card, or a list that scrolls: a card or
+// a grid too tall for its place scrolls, and such a card is dragged by its header. a tap outside or Escape closes
 // the top card first; what a row in a card opens is another card, over it
 // (controlcenter/Pages.qml).
 //
@@ -611,11 +611,13 @@ PanelWindow {
     // moves neither.
     property var grip: motion
     property bool lent: false
+    function unpin() { for (const card of pages.layers) card.pinned = false }
     function gripAt(x, y) {
+        unpin()
         for (const card of pages.layers) {
-            const on = card.covers(x, y - whole.y)
-            if (!card.active || !card.shown && !on) continue
-            lent = on && card.scrolls
+            if (!card.active || !card.shown && !card.covers(x, y - whole.y)) continue
+            lent = card.scrollsAt(x, y - whole.y)
+            card.pinned = !lent
             grip = card.sheet
             return
         }
@@ -1079,6 +1081,7 @@ PanelWindow {
         showing: motion.mapped
         onReset: {
             motion.cleared()
+            controlCenter.unpin()
             for (const card of pages.layers) card.sheet.cleared()
             watch.reset()
         }
@@ -1091,6 +1094,7 @@ PanelWindow {
         onMoved: (x, y) => watch.moved(x, y)
         onLifted: (released) => {
             motion.lifted()
+            if (motion.swipe.fingers === 0) controlCenter.unpin()
             for (const card of pages.layers) card.sheet.lifted()
             watch.lifted(released)
         }

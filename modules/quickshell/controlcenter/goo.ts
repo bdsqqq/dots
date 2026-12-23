@@ -115,6 +115,20 @@ export const gooTravel = 480;
 /** px a slow drag must take the card from its place to dismiss it; its content is whole until there (crossfade). */
 export const gooCommit = 96;
 
+/** a card's header, px: its back row (../controls/DetailCard.qml). */
+export const gooHeader = 56;
+/** px of a card that stay in view above one stacked on it: its title, or the two read as one that changed. */
+export const gooPeek = 48;
+/** a stacked card this tall, or its whole content if shorter, comes before that. */
+export const gooStackMin = 360;
+
+/** the part of `panel` a card stacked on `below` may take: under that one's title while there's room. taller than that, it scrolls. */
+export function stackPanel(panel: Rect, below: Rect, contentHeight: number): Rect {
+  const bottom = panel.y + panel.height;
+  const top = Math.max(panel.y, Math.min(below.y + gooPeek, bottom - Math.min(contentHeight, gooStackMin)));
+  return rect(panel.x, top, panel.width, bottom - top);
+}
+
 /** the frame with its card `dy` px off its path, under a finger. it fades out near the slot, where the card must land. */
 export function gooLean(f: GooFrame, dy: number): GooFrame {
   const by = dy * clamp(f.optical * 5, 0, 1);

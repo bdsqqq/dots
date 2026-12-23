@@ -6,6 +6,7 @@ import Quickshell
 import Quickshell.Wayland
 import "design" as Design
 import "primitives/FrameLogic.js" as Logic
+import "controlcenter/GridLogic.js" as Grid
 
 TestCase {
     id: test
@@ -683,7 +684,7 @@ TestCase {
         const r = row("HDMI-A-1").mapToItem(card(), 0, 0)
         compare(page.source.y, r.y)
         verify(page.cardRect.width < list.cardRect.width && page.cardRect.x > list.cardRect.x)
-        verify(page.cardRect.y > list.cardRect.y, "the list's header shows")
+        verify(page.cardRect.y >= list.cardRect.y + Grid.gooPeek, "the list's title shows")
         const was = JSON.stringify(list.cardRect)
         panel.goBack()
         compare(panel.topView, "displays")
@@ -964,6 +965,39 @@ TestCase {
         compare(panel.slide.position, 1)
         up(more, 1, panel, 200, 300)
         verify(wanted)
+    }
+    // too tall for the room under the list's title, a page scrolls; its header drags it.
+    function test_a_tall_page_is_dragged_by_its_header() {
+        registry.cardHeight = 900
+        openStack()
+        const [page, list] = layers()
+        compare(page.cardRect.y, list.cardRect.y + Grid.gooPeek)
+        verify(page.scrolls)
+        const flick = find(page, i => "flickableDirection" in i)
+        const y = page.cardRect.y + 20
+        let t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, y)
+        drag(t, 0, panel, 200, y, y + 60, 6)
+        compare(page.sheet.holder, "drag")
+        compare(flick.contentY, 0)
+        wait(120)
+        up(t, 0, panel, 200, y + 60)
+        tryVerify(settled)
+        verify(page.shown)
+        // below it, the list; and it scrolls again.
+        t = touchEvent(panel.contentItem)
+        down(t, 1, panel, 200, y + 300)
+        drag(t, 1, panel, 200, y + 300, y + 150, 8)
+        compare(page.sheet.holder, null)
+        verify(flick.contentY > 60, "scrolled: " + flick.contentY)
+        up(t, 1, panel, 200, y + 150)
+        tryVerify(() => !flick.moving)
+        // its header is gone from there now.
+        t = touchEvent(panel.contentItem)
+        down(t, 2, panel, 200, y)
+        drag(t, 2, panel, 200, y, y + 40, 6)
+        compare(page.sheet.holder, null)
+        up(t, 2, panel, 200, y + 40)
     }
     function test_a_scrolling_grid_keeps_the_finger() {
         open()

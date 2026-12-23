@@ -66,6 +66,11 @@
 // @prop progress - read-only: the spring, clamped to 0..1
 // @prop cardRect - read-only: the card's current rect, or null
 // @prop scrolls - read-only: the card's content is taller than the card
+// @prop pinned - a finger has the card by its header: its content doesn't scroll
+// @fn scrollsAt(x, y) - a drag from that point of the card scrolls it: anywhere on
+//   one that scrolls but its header
+// @prop under - the open rect of the card it is stacked on, whose title stays in
+//   view (goo.ts stackPanel), or null
 // @prop metrics - read-only: the card's open radii as Frame metrics, the
 //   `outer` for rows inside the content, or null
 // @fn snapClosed() - drop the layer now, no collapse (the panel hid)
@@ -105,6 +110,11 @@ Item {
     property string sourceKey: ""
     property var disclosures: []
     property bool bare: false
+    property bool pinned: false
+    property var under: null
+    function scrollsAt(x: real, y: real): bool {
+        return scrolls && covers(x, y) && !(loader.item.atTop && y < cardRect.y + Grid.gooHeader)
+    }
     property var anchor: null
     readonly property var target: loader.item ? loader.item.target : null
     readonly property Item body: loader.item ? loader.item.bodyItem : null
@@ -168,13 +178,14 @@ Item {
             readonly property bool moving: !motion.still
             // px below its path, under a finger or springing back from one.
             readonly property real lean: -motion.stray.position * motion.travel
-            readonly property alias scrolls: list.interactive
+            readonly property bool scrolls: list.contentHeight > list.height
+            readonly property bool atTop: list.contentY <= 0
             readonly property alias bodyItem: body.item
             readonly property var fade: Grid.crossfade(Math.min(Math.max(m, 0), 1))
             readonly property var target: Grid.expandRect(root.anchor ?? root.source, {
                 width: root.preferredWidth,
                 height: list.contentHeight
-            }, root.panel)
+            }, root.under ? Grid.stackPanel(root.panel, root.under, list.contentHeight) : root.panel)
             readonly property var frame: Grid.gooLean(Grid.gooFrame(root.source, target, root.sourceRadius, root.radius, m), lean)
             readonly property real openRadius: Math.min(root.radius, target.width / 2, target.height / 2)
             readonly property var metrics: ({ topLeft: openRadius, topRight: openRadius, bottomRight: openRadius, bottomLeft: openRadius, padding: 0, border: 0 })
@@ -371,9 +382,9 @@ Item {
                         enabled: parent.interactive
                         contentWidth: width
                         contentHeight: body.item ? body.item.implicitHeight : root.source.height
-                        interactive: contentHeight > height
+                        interactive: xp.scrolls && !root.pinned
                         boundsBehavior: Flickable.StopAtBounds
-                        clip: interactive
+                        clip: xp.scrolls
 
                         Loader {
                             id: body

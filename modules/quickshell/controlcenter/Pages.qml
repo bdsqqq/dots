@@ -15,7 +15,8 @@
 // @prop registry, holdKey, deaf - deaf: a tap now is none (two fingers)
 // @prop host - the panel's item; everything here shares its coordinates
 // @prop base - the first card's ExpansionLayer
-// @prop panel - its usable rect; each card is `step` px further in
+// @prop panel - its usable rect; each card is `step` px further in than the one
+//   below, whose title stays in view (goo.ts stackPanel)
 // @prop layers - read-only: every card's ExpansionLayer, topmost first, base last
 // @prop views - read-only: what they show, bottom first, without the base's
 // @prop topmost - read-only: the top open one's view, or ""
@@ -30,6 +31,7 @@
 import QtQuick
 import "../controls" as Controls
 import "../design" as Design
+import "GridLogic.js" as Grid
 
 Item {
     id: root
@@ -166,7 +168,7 @@ Item {
                 } else if (from === null && below && below.target) {
                     // nothing there opens it (IPC): from under the header.
                     const t = below.target, pad = Design.Theme.t.space4
-                    from = { x: t.x + pad, y: t.y + 56, width: Math.max(1, t.width - pad * 2), height: 44 }
+                    from = { x: t.x + pad, y: t.y + Grid.gooHeader, width: Math.max(1, t.width - pad * 2), height: 44 }
                 }
             }
             Component.onCompleted: {
@@ -202,6 +204,7 @@ Item {
                         const p = root.panel, by = root.step * (page.index + 1)
                         return { x: p.x + by, y: p.y + by, width: p.width - by * 2, height: p.height - by * 2 }
                     }
+                    under: page.below ? page.below.target : null
                     preferredWidth: panel.width
                     wanted: page.open ? "page" : ""
                     sourceKey: "page"

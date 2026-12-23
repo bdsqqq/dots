@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { catcherTap, contentInteractive, gooInputSlack, gooField, gooFrame, gooLean, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
+import { catcherTap, contentInteractive, gooInputSlack, gooField, gooFrame, gooLean, gooPeek, gooStackMin, stackPanel, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
 import { springSettled, springStep } from "../primitives/knob.ts";
 import { renderLogic } from "./build.ts";
 import { rect } from "./grid.ts";
@@ -55,6 +55,19 @@ test("under a finger the card moves by it, the tile it came from doesn't", () =>
       last = y;
     }
   }
+});
+
+test("a stacked card leaves the title of the one below in view, while there's room", () => {
+  const panel = rect(24, 16, 372, 760);
+  const list = rect(16, 208, 388, 300);
+  const p = stackPanel(panel, list, 570);
+  assert.equal(p.y, list.y + gooPeek);
+  assert.equal(p.y + p.height, 776);
+  assert.deepEqual([p.x, p.width], [24, 372]);
+  // at the bottom there isn't: it still gets a usable height, or all it needs.
+  assert.equal(stackPanel(panel, rect(16, 700, 388, 84), 570).height, gooStackMin);
+  assert.equal(stackPanel(panel, rect(16, 700, 388, 84), 200).height, 200);
+  assert.ok(stackPanel(rect(24, 16, 372, 200), list, 570).y >= 16, "never past the panel");
 });
 
 test("endpoints: the card is the source at 0 and the target at 1, no merge at either", () => {

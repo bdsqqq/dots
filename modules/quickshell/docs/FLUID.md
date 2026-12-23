@@ -119,7 +119,7 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 | buttons, discs, tiles, rows | press | — | `press` spring | — |
 | slider, switch | [as today](../primitives/knob.ts) | — | — | slider knob rubber-bands 0–8px past either end |
 
-**what wins under the control center's drag.** a slider locked to its axis, a hold that opened a card or a page, and any list that scrolls, for a finger on it (a grid or a card taller than the window; beside such a card a drag still takes the card). otherwise a drag that starts on a control cancels its press.
+**what wins under the control center's drag.** a slider locked to its axis, a hold that opened a card or a page, and any list that scrolls, for a finger on it (a grid or a card too tall for its place; such a card is still dragged by its header while it is at its top, or from beside it). otherwise a drag that starts on a control cancels its press.
 
 ### layers under one finger
 
@@ -134,12 +134,12 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 
 the card is a [Slide](../primitives/Slide.qml) as the panel is, so catching, second fingers and release are the same code; `loose` lets it leave either way.
 
-**a card opened from inside a card is another card, over it** ([Pages](../controlcenter/Pages.qml)): a display out of its row in the list, a member out of its cell in the connectivity group. it grows out of that row, 8px further in on each side, and goes back into it; the card under it keeps its place, size and scroll. a drag, a tap beside it, Escape and the back chevron each take the top one only; closing the panel takes all. confirm steps are not layers: they are part of the card that asks.
+**a card opened from inside a card is another card, over it** ([Pages](../controlcenter/Pages.qml)): a display out of its row in the list, a member out of its cell in the connectivity group. it grows out of that row, 8px further in on each side, and goes back into it; the title of the one below stays in view above it ([`stackPanel`](../controlcenter/goo.ts)), so a tall one scrolls; the card under it keeps its place, size and scroll. a drag, a tap beside it, Escape and the back chevron each take the top one only; closing the panel takes all. confirm steps are not layers: they are part of the card that asks.
 
 - a row or cell names what it opens (`opens: "displays:DP-1"`), nothing else: the card finds it by that when it opens and again when it closes, so a list may have changed meanwhile.
 - a display unplugged closes its page and what is over it, not the list. one turned off is still listed, so its page stays.
 - IPC for another tile's detail collapses everything, then opens that one; for the list under an open page, it goes down to the list; for another member of an open group, the first goes in, then the other comes out.
-- each card refracts one half-res capture of everything under it. what is under it holds still, so that is drawn once, not per frame, and at rest nothing is drawn.
+- each card refracts one half-res capture of everything under it. what is under it holds still, so that is drawn once, not per frame, and at rest nothing is drawn. on lgo-z2e's GPU at 1920×1200, median per frame: a morph 1.1 to 1.2ms with one card under it or two; with the desktop moving behind (~35 fps), 1.0, 1.3 and 1.7ms for one, two and three cards. the blur of an open or close costs 0.3ms at most (the control center: .8 against .5).
 
 ### opened and closed without a finger
 
