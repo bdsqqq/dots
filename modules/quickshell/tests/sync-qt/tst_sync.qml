@@ -204,6 +204,94 @@ Item {
             wait(50)
             compare(button("Turn off"), null, "nor is the old question back")
         }
+        // S8: alone, turning the built-in off is another action.
+        function test_a_question_goes_with_its_action() {
+            const both = displays(["eDP-1", "DP-1"]), alone = displays(["eDP-1"])
+            card.vertical = "displays"
+            card.scope = "eDP-1"
+            const ask = () => {
+                show({ displays: both })
+                wait(50)
+                const switches = all(card, isSwitch, [])
+                mouseClick(switches[switches.length - 1])
+                wait(50)
+                verify(button("Turn off"))
+            }
+            ask()
+            pressed(button("Turn off"), () => show({ displays: alone }))
+            compare(registry.sent, [])
+            show({ displays: both })
+            wait(50)
+            compare(button("Turn off"), null, "plugged in again, it isn't asked again")
+            ask()
+            show({ displays: both })
+            wait(50)
+            mouseClick(button("Turn off"))
+            compare(registry.sent, ['setEnabled {"on":false,"output":"eDP-1"}'])
+            card.scope = ""
+        }
+        Component {
+            id: displaysCard
+            Controls.DisplaysList {
+                width: 360
+                registry: QtObject {
+                    property var sent: []
+                    property var displaysList: [{ output: "eDP-1" }, { output: "DP-1" }].map(r => Object.assign(r, { label: r.output, enabled: true, brightness: "none", percent: -1, detail: "" }))
+                    property var displaysSwapConfirm: null
+                    function stateOf(id) { return null }
+                    function displaysRefreshDdc() {}
+                    function hold(id, key, on) {}
+                    function invoke(id, op, input) { sent = sent.concat([op]); return { accepted: "x" } }
+                }
+            }
+        }
+        function test_the_swaps_question_goes_with_what_it_would_turn_off() {
+            const c = createTemporaryObject(displaysCard, scene, { y: 450 })
+            const reg = c.registry
+            const off = () => all(c, i => i.picked !== undefined && i.label === "Turn off", [])[0]
+            const question = () => ({ title: "Turn off Built-in?", detail: "", action: "Turn off" })
+            const ask = () => {
+                reg.displaysSwapConfirm = question()
+                c.asking = reg.displaysSwapConfirm
+                wait(50)
+            }
+            ask()
+            pressed(off(), () => reg.displaysSwapConfirm = null)
+            compare([reg.sent, c.asking], [[], null])
+            ask()
+            pressed(off(), () => reg.displaysSwapConfirm = question())
+            compare(reg.sent, ["swap"], "the same one, read again")
+        }
+        // S9
+        function test_a_second_finger_ends_the_press_data() {
+            return [{ tag: "at once", at: 0 }, { tag: "after", at: 1 }, { tag: "lifted first", at: 2 }]
+        }
+        function test_a_second_finger_ends_the_press(data) {
+            show({ tailscale: tailscale })
+            card.vertical = "tailscale"
+            wait(50)
+            mouseClick(all(card, isSwitch, [])[0])
+            wait(50)
+            const b = button("Turn off")
+            const t = touchEvent(b)
+            t.press(0, b, 20, 18)
+            if (data.at > 0) { t.commit(); wait(20); t.stationary(0) }
+            t.press(1, scene, 380, 880).commit()
+            wait(20)
+            if (data.at === 2) {
+                t.stationary(0).release(1, scene, 380, 880).commit()
+                wait(20)
+                t.release(0, b, 20, 18).commit()
+            } else t.release(0, b, 20, 18).release(1, scene, 380, 880).commit()
+            wait(50)
+            compare(registry.sent, [])
+            verify(button("Turn off"), "still asking")
+            const alone = touchEvent(b)
+            alone.press(2, b, 20, 18).commit()
+            alone.release(2, b, 20, 18).commit()
+            wait(50)
+            compare(registry.sent, ["setConnected false"])
+        }
         function test_two_switches_with_the_same_call() {
             const night = { unsupported: false, on: false, busy: false, wanted: false, warmth: 50, kelvin: 0, missing: [], note: "", told: false }
             show({ dnd: { on: false }, night: night })

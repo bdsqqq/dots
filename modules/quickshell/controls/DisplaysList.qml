@@ -31,8 +31,10 @@ ColumnLayout {
 
     readonly property var rows: registry.displaysList
     readonly property var display: registry.stateOf("display")
-    // the swap's question, open while non-null.
+    // the swap's question, open while non-null and what a swap would still ask.
     property var asking: null
+    readonly property string wouldAsk: JSON.stringify(registry.displaysSwapConfirm ?? null)
+    onWouldAskChanged: if (asking !== null && JSON.stringify(asking) !== wouldAsk) asking = null
     property string note: ""
     Timer { id: noteClear; interval: 4000; onTriggered: root.note = "" }
 
@@ -193,7 +195,7 @@ ColumnLayout {
                 ink: root.ink
                 label: root.asking ? root.asking.action : ""
                 destructive: true
-                target: JSON.stringify(root.registry.displaysSwapConfirm ?? null)
+                target: root.wouldAsk
                 onPicked: {
                     root.asking = null
                     root.invoke("displays", "swap", null)
