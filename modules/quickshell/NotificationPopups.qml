@@ -222,6 +222,8 @@ PanelWindow {
         // "hushed" (the center only) or "held" (the center, until `quiet` is
         // known). closing it is `removing`, never this.
         property string standing: "held"
+        // its exit stops painting: do not disturb came on halfway through it.
+        property bool cut: false
         readonly property bool listed: standing === "shown"
         function isCritical(): bool {
             return !!notification && notification.urgency === NotificationUrgency.Critical
@@ -242,6 +244,10 @@ PanelWindow {
         }
         // ask again without a new arrival or update: a muted one stays muted.
         function review(): void {
+            if (removing) {
+                if (popup.quiet === true && !isCritical()) cut = true
+                return
+            }
             if (standing !== "hushed" || isCritical()) ask()
         }
         // its entry in the center's history (0: none).
@@ -260,7 +266,8 @@ PanelWindow {
         // parked, it holds and resumes with what was left (surfaces.ts
         // ExpiryClock), so handoffs never extend a notice.
         readonly property int expireMs: notification && notification.expireTimeout > 0 ? notification.expireTimeout : 5000
-        readonly property bool paused: popup.parked && listed
+        // with or without a row: the center may be showing it.
+        readonly property bool paused: popup.parked
         property var clock: null
         function syncExpiry(): void {
             const now = Date.now()
@@ -291,21 +298,24 @@ PanelWindow {
             }
             // a replacement (same id, updated in place; no new arrival):
             // fresh clock, and a new key if the sender changed.
-            function onSummaryChanged() { wrapper.resync.restart() }
-            function onBodyChanged() { wrapper.resync.restart() }
-            function onExpireTimeoutChanged() { wrapper.resync.restart() }
-            function onDesktopEntryChanged() { wrapper.resync.restart() }
-            function onAppNameChanged() { wrapper.resync.restart() }
-            function onActionsChanged() { wrapper.resync.restart() }
-            function onHintsChanged() { wrapper.resync.restart() }
-            // at once: a critical one turned normal must not draw a frame.
-            function onUrgencyChanged() {
-                wrapper.ask()
-                wrapper.resync.restart()
-            }
+            function onSummaryChanged() { wrapper.updated() }
+            function onBodyChanged() { wrapper.updated() }
+            function onExpireTimeoutChanged() { wrapper.updated() }
+            function onDesktopEntryChanged() { wrapper.updated() }
+            function onAppNameChanged() { wrapper.updated() }
+            function onActionsChanged() { wrapper.updated() }
+            function onHintsChanged() { wrapper.updated() }
+            function onUrgencyChanged() { wrapper.updated() }
             // the server sets the image (and appIcon) apart from the rest.
-            function onImageChanged() { wrapper.resync.restart() }
-            function onAppIconChanged() { wrapper.resync.restart() }
+            function onImageChanged() { wrapper.updated() }
+            function onAppIconChanged() { wrapper.updated() }
+        }
+        // its standing is decided at once, by do not disturb as it is now: a
+        // critical one turned normal must not draw a frame, and one muted here
+        // must not pop if the switch goes off before the resync.
+        function updated(): void {
+            ask()
+            resync.restart()
         }
         // one resync per replacement, after all its fields have landed.
         readonly property Timer resync: Timer {
@@ -319,7 +329,6 @@ PanelWindow {
             if (popup.history) historyId = popup.history.record(notification)
             const next = Logic.groupKey(notification.desktopEntry, notification.appName, uid)
             if (next !== key) popup.rekey(this, next)
-            ask()
         }
 
         // leaving the stack: `reason` is "dismissed" (the user), "expired"
@@ -472,6 +481,8 @@ PanelWindow {
     }
     // an output added later lists what is still live, muted ones aside. at
     // startup and on a reload nothing is tracked yet: that arrives above.
+    // accepted: their clocks start over, and one the history has already
+    // evicted is recorded again.
     Component.onCompleted: if (server) for (const n of server.trackedNotifications.values) add(n)
 
     Component {
@@ -690,7 +701,7 @@ PanelWindow {
 
                     width: notificationList.width
                     height: contentH + gap
-                    visible: shown
+                    visible: shown && !(modelData && modelData.cut)
                     x: 0
                     // expand / collapse in place.
                     Behavior on height {

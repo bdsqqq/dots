@@ -1,0 +1,3 @@
+module Quickshell.Services.Notifications
+NotificationUrgency 1.0 NotificationUrgency.qml
+NotificationCloseReason 1.0 NotificationCloseReason.qml
