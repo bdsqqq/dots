@@ -56,7 +56,8 @@ lib.optionalAttrs (system == "x86_64-linux") {
         (z2e.pkgs.callPackage ../../../niri/cleanshot-niri.nix { niri = z2e.config.programs.niri.package; })
         pkgs.foot
         pkgs.libnotify
-        (pkgs.python3.withPackages (p: [ p.numpy p.pillow ]))
+        (pkgs.python3.withPackages (p: [ p.numpy p.pillow p.dbus-python p.pygobject3 ]))
+        pkgs.gst_all_1.gstreamer
       ];
       extraConfig = import ../capture-vm/machine.nix { inherit z2e; };
     };

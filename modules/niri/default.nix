@@ -30,26 +30,14 @@
       })
     else pkgs.niri;
 
-  # the shell's panels in recordings and screenshots: hidden only from its own
-  # captures, which its glass refracts. a niri without ./niri-self-capture.patch
-  # rejects a config with that rule, and the one running during an activation is
-  # that niri, watching ~/.config/niri/config.kdl. so the rule is in a file of its
-  # own, which only a niri started by this generation's niri.service reads: the
-  # panels appear from the next login on. notifications are then recorded too.
-  environment.etc."niri/self-capture.kdl" = lib.mkIf (config.networking.hostName == "lgo-z2e") {
-    text = ''
-      include "/home/bdsqqq/.config/niri/config.kdl"
-
-      // after home.nix's rule, so it wins.
-      layer-rule {
-          match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher)$"
-
-          block-out-from "self-capture" kind="hide"
-      }
-    '';
-  };
+  # settings only the patched niri accepts, in a file of the store: the generation
+  # that starts niri pins it, and a running niri keeps it through a rollback and gc.
   systemd.user.services.niri = lib.mkIf (config.networking.hostName == "lgo-z2e") {
-    environment.NIRI_CONFIG = "/etc/niri/self-capture.kdl";
+    serviceConfig = import ./session-config.nix {
+      inherit pkgs;
+      niri = config.programs.niri.package;
+      config = ./lgo-z2e.kdl;
+    };
     # as nixpkgs's niri module, which niri-flake's replaces: an activation must
     # not restart the session, nor NixOS's default PATH replace niri-session's.
     restartIfChanged = false;

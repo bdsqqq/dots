@@ -58,10 +58,7 @@ test("a self-capture rule hides the glass from this shell only, and says so", ()
 });
 
 test("the session's own config carries both", () => {
-  const nix = readFileSync(new URL("../../niri/default.nix", import.meta.url), "utf8");
-  const m = /niri\/self-capture\.kdl" = [^\n]*\n\s*text = ''([\s\S]*?)'';/.exec(nix);
-  assert.ok(m, "self-capture.kdl missing from niri/default.nix");
-  const text = m[1] as string;
+  const text = readFileSync(new URL("../../niri/lgo-z2e.kdl", import.meta.url), "utf8");
   assert.match(text, /^\s*include "\//m);
   assert.deepEqual([check(text).ok, check(text.replace(/^\s*include.*$/m, rule)).panels], [false, "shown"]);
 });

@@ -121,11 +121,16 @@ def center() -> None:
     ipc("control-center", "toggleControlCenter")
 
 
-def terminal(what: str) -> None:
+def layers() -> list[str]:
+    """every mapped layer surface: what else could draw, or ask niri to."""
+    return sorted(x["namespace"] for x in json.loads(user("niri msg --json layers")))
+
+
+def terminal(what: str, app: str = "foot", color: str = "00c000") -> None:
     machine.execute("systemctl stop desktop")
     sh("systemd-run --quiet --collect --unit=desktop -p User=tester -E HOME=/home/tester -E XDG_RUNTIME_DIR=/run/user/1000 "
        "-E WAYLAND_DISPLAY=$(cd /run/user/1000; ls wayland-[0-9] | head -1) -E PATH=/run/current-system/sw/bin -- "
-       f"foot -o colors-dark.background=00c000 -o cursor.blink=no sh -c {shlex.quote(what)}")
+       f"foot -a {app} -o colors-dark.background={color} -o cursor.blink=no sh -c {shlex.quote(what)}")
     time.sleep(2)
     user("niri msg action maximize-column")
     time.sleep(1)
@@ -147,11 +152,13 @@ start_all()
 machine.wait_until_succeeds("ls /run/user/1000/niri.wayland-*.sock", timeout=120)
 machine.wait_for_unit("quickshell.service", "tester", timeout=120)
 sh(f"install -d /tmp/t; install -d -o tester {STILLS}; install -o tester /dev/null {STILLS}/grab")
-machine.copy_from_host(str(Path(HELPERS) / "count.py"), "/tmp/t/count.py")
+for helper in ("count.py", "cast.py"):
+    machine.copy_from_host(str(Path(HELPERS) / helper), f"/tmp/t/{helper}")
 until(lambda: "glass: " in shell_log(), 60, "the glass's first answer")
 sh("systemctl --user -M tester@ restart quickshell.service")  # it watches the grab file from its start.
 time.sleep(8)
 terminal(STILL)
+IDLE = layers()
 
 
 @scenario("niri took the session's config, and the shell knows its panels are recorded")
@@ -189,7 +196,7 @@ for panel, (show, hide) in PANELS.items():
 
 def costs(name: str) -> dict:
     """cpu ticks in 10 s of [the shell, niri], and what a recording of that long holds."""
-    until(lambda: grim("gone")["marker"] == 0, 30, "every panel gone")
+    until(lambda: layers() == IDLE, 60, f"only {IDLE}")
     out = {}
     pids = [pid("quickshell.service"), pid("niri.service")]
     for desktop, run in (("still", STILL), ("moving", MOVING)):
@@ -198,9 +205,15 @@ def costs(name: str) -> dict:
             if panel == "open":
                 center()
             time.sleep(4)
+            # the same surfaces from before the first sample to after the last: a
+            # notification that comes or goes costs what this doesn't measure.
+            shown = layers()
+            extra = {x.removeprefix("quickshell-") for x in shown if x not in IDLE}
+            assert len(shown) == len(IDLE) if panel == "closed" else "control-center" in extra and extra <= {"control-center", "outside", "backdrop"}, (panel, shown)
             off = [ticks(pids), ticks(pids)]
             on = []
             v = record(f"cost-{name}-{desktop}-{panel}", 1, lambda: (time.sleep(3), on.extend(ticks(pids))))
+            assert layers() == shown, (shown, layers())
             out[f"{desktop}, panel {panel}"] = {"not recording": off, "recording": on, "frames": v["frames"], "marker": v["marker"]}
             if panel == "open":
                 center()
@@ -218,6 +231,46 @@ def cheap(name: str) -> str:
         assert (v["marker"] > 200) == (k.endswith("open") and name != "old"), text
     assert ipc("fluid", "active") == "0"
     return text
+
+
+@scenario("a window protected from screencasts: not in a cast, nor through any glass")
+def _():
+    terminal(STILL, "secret", "0000d0")
+    center()
+    time.sleep(2)
+    try:
+        shot, glass = grim("shot-secret"), backdrops("secret")
+        video = record("video-secret", 2)
+        user(f"python3 /tmp/t/cast.py Virtual-1 {STILLS}/cast.png")
+        keep(f"{STILLS}/cast.png")
+        cast = count(f"{STILLS}/cast.png")["cast.png"]
+    finally:
+        center()
+        terminal(STILL)
+    # niri protects it from casts only: it is on the screenshot, around the panel.
+    assert shot["secret"] > 100000 and shot["marker"] > 200 and video["marker"] > 200, (shot, video)
+    assert cast["marker"] > 200 and cast["secret"] == 0, cast
+    assert glass and all(g["secret"] == 0 and g["marker"] == 0 for g in glass.values()), glass
+    return shot, video, cast, glass
+
+
+@scenario("the screenshot UI open: its picture has the panels, the glass still not")
+def _():
+    PANELS["bar"][0]()
+    time.sleep(2)
+    user("niri msg action screenshot")
+    time.sleep(2)
+    try:
+        shot, glass = grim("shot-ui"), backdrops("ui")
+    finally:
+        machine.send_key("esc")
+        time.sleep(1)
+        PANELS["bar"][1]()
+        time.sleep(1.5)
+    assert shot["dim"] > 200, shot
+    assert glass and all(g["dim"] == 0 and g["desktop"] < 2000000 for g in glass.values()), glass
+    assert grim("shot-ui-closed")["desktop"] > shot["desktop"], "the UI wasn't open"
+    return shot, glass
 
 
 @scenario("cost with the panels recorded")
@@ -292,6 +345,25 @@ def _():
     sh(f"cat /tmp/session.kdl > {SESSION}")
     time.sleep(5)
     return cheap("self-again")
+
+
+@scenario("a session config that is wrong or gone: the user's own config, not niri's defaults")
+def _():
+    out = []
+    for broken in (f"echo 'no-such-setting' >> {SESSION}", f"mv {SESSION} /tmp/gone.kdl"):
+        sh(broken)
+        # a real logout and login: greetd's first session is once per boot.
+        old, seen = pid("niri.service"), shell_log().count("glass: ")
+        sh("systemctl --user -M tester@ stop niri.service")
+        time.sleep(3)
+        sh("rm -f /run/greetd.run; systemctl restart greetd")
+        until(lambda: pid("niri.service") not in (0, old) and shell_log().count("glass: ") > seen, 90, "the next session's glass")
+        env = sh(f"tr '\\0' '\\n' < /proc/{pid('niri.service')}/environ")
+        assert "NIRI_CONFIG" not in env, env
+        line = [x for x in shell_log().splitlines() if "glass: " in x][-1]
+        assert "glass: live" in line and "/.config/niri/config.kdl" in line and "captures only" not in line, line
+        out.append(line)
+    return out
 
 
 text = shell_log()

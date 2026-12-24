@@ -1,5 +1,5 @@
 diff --git a/docs/wiki/Configuration:-Layer-Rules.md b/docs/wiki/Configuration:-Layer-Rules.md
-index 747cbdfe..6a21fd26 100644
+index 747cbdfe..f93a022d 100644
 --- a/docs/wiki/Configuration:-Layer-Rules.md
 +++ b/docs/wiki/Configuration:-Layer-Rules.md
 @@ -21,6 +21,7 @@ layer-rule {
@@ -10,29 +10,18 @@ index 747cbdfe..6a21fd26 100644
  
      shadow {
          on
-diff --git a/docs/wiki/Configuration:-Window-Rules.md b/docs/wiki/Configuration:-Window-Rules.md
-index 703d0c31..e6793578 100644
---- a/docs/wiki/Configuration:-Window-Rules.md
-+++ b/docs/wiki/Configuration:-Window-Rules.md
-@@ -55,6 +55,7 @@ window-rule {
-     block-out-from "screencast"
-     // block-out-from "screen-capture"
-     // block-out-from "screen-capture" kind="hide"
-+    // block-out-from "self-capture" kind="hide"
-     variable-refresh-rate true
-     default-column-display "tabbed"
-     default-floating-position x=100 y=200 relative-to="bottom-left"
-@@ -632,6 +633,23 @@ window-rule {
+@@ -134,6 +135,24 @@ layer-rule {
  }
  ```
  
 +<sup>Since: next release</sup>
-+You can block out surfaces from `"self-capture"`: screen captures made by a client which itself has a mapped surface with this rule.
++You can block out layer surfaces from `"self-capture"`: screen captures made by a client which itself has a layer surface with this rule.
 +Every other capture, including screencasts, screenshots and third-party tools, will show them normally.
 +
 +This is for desktop shells that capture the output to draw their own background effects.
 +Without the rule, the capture would contain the shell itself, and every redraw of the shell would cause a new capture.
 +All surfaces with this rule are hidden from all clients that have one, so running several such shells at once also works.
++Since screencasts show what the shell draws, anything blocked out from `"screencast"` or `"screen-capture"` is also blocked out from these captures.
 +
 +```kdl
 +// Keep the shell's panels out of the backdrop that it captures for them.
@@ -43,24 +32,48 @@ index 703d0c31..e6793578 100644
 +}
 +```
 +
- #### `on-xdg-activate`
+ #### `opacity`
  
- <sup>Since: next release</sup>
+ Set the opacity of the surface.
 diff --git a/niri-config/src/appearance.rs b/niri-config/src/appearance.rs
-index 870d5f5c..89b7503a 100644
+index 870d5f5c..ff7fe824 100644
 --- a/niri-config/src/appearance.rs
 +++ b/niri-config/src/appearance.rs
 @@ -628,6 +628,8 @@ pub struct BlockOutFrom {
  pub enum BlockOutTarget {
      Screencast,
      ScreenCapture,
-+    /// Captures made by a client that itself has a surface with this rule.
++    /// Captures made by a client that itself has a layer surface with this rule. Layer rules only.
 +    SelfCapture,
  }
  
  #[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
+diff --git a/niri-config/src/lib.rs b/niri-config/src/lib.rs
+index 9f4933ce..159ce9ee 100644
+--- a/niri-config/src/lib.rs
++++ b/niri-config/src/lib.rs
+@@ -215,7 +215,18 @@ where
+                 }
+                 "spawn-at-startup" => m_push!(spawn_at_startup),
+                 "spawn-sh-at-startup" => m_push!(spawn_sh_at_startup),
+-                "window-rule" => m_push!(window_rules),
++                "window-rule" => {
++                    let part: WindowRule = knuffel::Decode::decode_node(node, ctx)?;
++                    let block_out = part.block_out_from.map(|rule| rule.target);
++                    if block_out == Some(BlockOutTarget::SelfCapture) {
++                        ctx.emit_error(DecodeError::unexpected(
++                            &node.node_name,
++                            "node",
++                            "block-out-from \"self-capture\" only works in a layer-rule",
++                        ));
++                    }
++                    config.borrow_mut().window_rules.push(part);
++                }
+                 "layer-rule" => m_push!(layer_rules),
+                 "workspace" => m_push!(workspaces),
+ 
 diff --git a/src/niri.rs b/src/niri.rs
-index 7a446e9f..b6369e96 100644
+index 7a446e9f..44e3ccba 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
 @@ -18,8 +18,8 @@ use niri_config::input::XkbFile;
@@ -69,37 +82,48 @@ index 7a446e9f..b6369e96 100644
  use niri_config::{
 -    Bind, Config, FloatOrInt, Key, Modifiers, OutputName, TrackLayout, WarpMouseToFocusMode,
 -    WorkspaceReference, Xkb,
-+    Bind, BlockOutFrom, BlockOutTarget, Config, FloatOrInt, Key, Modifiers, OutputName,
-+    TrackLayout, WarpMouseToFocusMode, WorkspaceReference, Xkb,
++    Bind, BlockOutTarget, Config, FloatOrInt, Key, Modifiers, OutputName, TrackLayout,
++    WarpMouseToFocusMode, WorkspaceReference, Xkb,
  };
  use smithay::backend::allocator::Fourcc;
  use smithay::backend::input::{InputTime, Keycode};
-@@ -6163,6 +6163,34 @@ impl Niri {
+@@ -154,7 +154,7 @@ use crate::input::{
+ };
+ use crate::ipc::server::IpcServer;
+ use crate::layer::mapped::LayerSurfaceRenderElement;
+-use crate::layer::MappedLayer;
++use crate::layer::{MappedLayer, ResolvedLayerRules};
+ use crate::layout::tile::TileRenderElement;
+ use crate::layout::workspace::{Workspace, WorkspaceId};
+ use crate::layout::{
+@@ -6163,6 +6163,36 @@ impl Niri {
          feedback
      }
  
 +    /// What to render for when `client` captures the screen.
 +    pub fn capture_target(&self, client: Option<Client>) -> RenderTarget {
-+        let Some(client) = client else {
-+            return RenderTarget::ScreenCapture;
-+        };
-+
 +        // All surfaces blocked out from self-capture are hidden from every client that has one,
 +        // rather than each client's surfaces only from itself. Otherwise, two such clients would
 +        // show up in each other's captures, and by redrawing on every capture never settle.
-+        let has_blocked_out = |rule: Option<BlockOutFrom>, surface: &WlSurface| {
-+            rule.is_some_and(|rule| rule.target == BlockOutTarget::SelfCapture)
-+                && surface.client().as_ref() == Some(&client)
-+        };
++        //
++        // This includes surfaces that aren't mapped yet: a client may capture right before.
++        let config = self.config.borrow();
++        let is_self_capture = client.is_some_and(|client| {
++            self.global_space.outputs().any(|output| {
++                layer_map_for_output(output).layers().any(|layer| {
++                    layer.wl_surface().client().as_ref() == Some(&client)
++                        && ResolvedLayerRules::compute(
++                            &config.layer_rules,
++                            layer,
++                            self.is_at_startup,
++                        )
++                        .block_out_from
++                        .is_some_and(|rule| rule.target == BlockOutTarget::SelfCapture)
++                })
++            })
++        });
 +
-+        let layers = self.mapped_layer_surfaces.iter();
-+        let mut layers = layers.map(|(s, mapped)| (mapped.rules().block_out_from, s.wl_surface()));
-+        let windows = self.layout.windows();
-+        let mut windows =
-+            windows.map(|(_, m)| (m.rules().block_out_from, m.toplevel().wl_surface()));
-+        if layers.any(|(rule, s)| has_blocked_out(rule, s))
-+            || windows.any(|(rule, s)| has_blocked_out(rule, s))
-+        {
++        if is_self_capture {
 +            RenderTarget::SelfCapture
 +        } else {
 +            RenderTarget::ScreenCapture
@@ -109,7 +133,7 @@ index 7a446e9f..b6369e96 100644
      pub fn render_for_screencopy_with_damage(
          &mut self,
          renderer: &mut GlesRenderer,
-@@ -6178,7 +6206,7 @@ impl Niri {
+@@ -6178,7 +6208,7 @@ impl Niri {
                  if screencopy.output() == output {
                      let ctx = RenderCtx {
                          renderer,
@@ -118,7 +142,7 @@ index 7a446e9f..b6369e96 100644
                          xray: None,
                      };
                      let offset = screencopy.region_loc().upscale(-1);
-@@ -6253,7 +6281,7 @@ impl Niri {
+@@ -6253,7 +6283,7 @@ impl Niri {
  
          let ctx = RenderCtx {
              renderer,
@@ -127,7 +151,7 @@ index 7a446e9f..b6369e96 100644
              xray: None,
          };
          let offset = screencopy.region_loc().upscale(-1);
-@@ -6343,9 +6371,9 @@ impl Niri {
+@@ -6343,9 +6373,9 @@ impl Niri {
          let transform = output.current_transform();
  
          // Sessions with a single output only differ by whether they capture the
@@ -140,7 +164,7 @@ index 7a446e9f..b6369e96 100644
  
          let mut sessions = mem::take(&mut self.image_copy_sessions);
          for s in &mut sessions {
-@@ -6365,11 +6393,14 @@ impl Niri {
+@@ -6365,11 +6395,14 @@ impl Niri {
              reset_damage_tracker_if_changed(&mut s.damage_tracker, size, scale, transform);
  
              let draw_cursor = s.session.draw_cursor();
@@ -157,7 +181,7 @@ index 7a446e9f..b6369e96 100644
                      xray: None,
                  };
                  let mut elements = Vec::new();
-@@ -6469,7 +6500,7 @@ impl Niri {
+@@ -6469,7 +6502,7 @@ impl Niri {
              let ctx = RenderCtx {
                  renderer,
                  // Consistent with outputs and wlr-screencopy.
@@ -166,7 +190,24 @@ index 7a446e9f..b6369e96 100644
                  xray: None,
              };
              mapped.render_for_screen_cast(ctx, scale, &mut |elem| {
-@@ -7735,6 +7766,7 @@ impl Niri {
+@@ -6839,7 +6872,7 @@ impl Niri {
+     pub fn capture_screenshots<'a>(
+         &'a self,
+         renderer: &'a mut GlesRenderer,
+-    ) -> impl Iterator<Item = (Output, [OutputScreenshot; 3])> + 'a {
++    ) -> impl Iterator<Item = (Output, [OutputScreenshot; RenderTarget::COUNT])> + 'a {
+         self.global_space.outputs().cloned().filter_map(|output| {
+             let size = output.current_mode().unwrap().size;
+             let transform = output.current_transform();
+@@ -6850,6 +6883,7 @@ impl Niri {
+                 RenderTarget::Output,
+                 RenderTarget::Screencast,
+                 RenderTarget::ScreenCapture,
++                RenderTarget::SelfCapture,
+             ];
+             let screenshot = targets.map(|target| {
+                 let ctx = RenderCtx {
+@@ -7735,6 +7769,7 @@ impl Niri {
                      RenderTarget::Output,
                      RenderTarget::Screencast,
                      RenderTarget::ScreenCapture,
@@ -190,7 +231,7 @@ index 9911cf67..2094d2a9 100644
          self.info.overlay_cursor
      }
 diff --git a/src/render_helpers/mod.rs b/src/render_helpers/mod.rs
-index 4caf50e2..1b8161c1 100644
+index 4caf50e2..e1d47b9f 100644
 --- a/src/render_helpers/mod.rs
 +++ b/src/render_helpers/mod.rs
 @@ -91,6 +91,8 @@ pub enum RenderTarget {
@@ -202,7 +243,7 @@ index 4caf50e2..1b8161c1 100644
  }
  
  /// Buffer with location, src and dst.
-@@ -123,13 +125,14 @@ pub trait ToRenderElement {
+@@ -123,13 +125,17 @@ pub trait ToRenderElement {
  }
  
  impl RenderTarget {
@@ -212,98 +253,96 @@ index 4caf50e2..1b8161c1 100644
      pub fn should_block_out(self, block_out_from: Option<BlockOutFrom>) -> bool {
          match block_out_from.map(|rule| rule.target) {
              None => false,
-             Some(BlockOutTarget::Screencast) => self == RenderTarget::Screencast,
+-            Some(BlockOutTarget::Screencast) => self == RenderTarget::Screencast,
++            // Clients draw what they self-capture on surfaces that screencasts show.
++            Some(BlockOutTarget::Screencast) => {
++                matches!(self, RenderTarget::Screencast | RenderTarget::SelfCapture)
++            }
              Some(BlockOutTarget::ScreenCapture) => self != RenderTarget::Output,
 +            Some(BlockOutTarget::SelfCapture) => self == RenderTarget::SelfCapture,
          }
      }
  
-@@ -504,3 +507,41 @@ impl CaptureBuffer {
-         }
-     }
- }
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+
-+    #[test]
-+    fn block_out_targets() {
-+        let blocked = |target| {
-+            let rule = Some(BlockOutFrom {
-+                target,
-+                kind: BlockOutKind::Hide,
-+            });
-+            [
-+                RenderTarget::Output,
-+                RenderTarget::Screencast,
-+                RenderTarget::ScreenCapture,
-+                RenderTarget::SelfCapture,
-+            ]
-+            .map(|render| {
-+                assert_eq!(render.should_hide(rule), render.should_block_out(rule));
-+                render.should_block_out(rule)
-+            })
-+        };
-+
-+        assert_eq!(
-+            blocked(BlockOutTarget::Screencast),
-+            [false, true, false, false]
-+        );
-+        assert_eq!(
-+            blocked(BlockOutTarget::ScreenCapture),
-+            [false, true, true, true]
-+        );
-+        assert_eq!(
-+            blocked(BlockOutTarget::SelfCapture),
-+            [false, false, false, true]
-+        );
-+    }
-+}
 diff --git a/src/tests/layer_shell.rs b/src/tests/layer_shell.rs
-index 8f817402..886bd9a7 100644
+index 8f817402..4358d068 100644
 --- a/src/tests/layer_shell.rs
 +++ b/src/tests/layer_shell.rs
-@@ -5,9 +5,12 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_lay
+@@ -1,13 +1,20 @@
+ use insta::assert_snapshot;
+ use niri_config::Config;
++use smithay::backend::allocator::Fourcc;
+ use smithay::backend::input::{InputEvent, InputTime, KeyState};
++use smithay::backend::renderer::gles::GlesRenderer;
++use smithay::desktop::layer_map_for_output;
+ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
  use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
      Anchor, KeyboardInteractivity,
  };
 +use smithay::reexports::wayland_server::Resource as _;
++use smithay::utils::{Scale, Size, Transform};
 +use wayland_client::protocol::wl_surface::WlSurface;
  
  use super::*;
 -use crate::tests::client::{LayerConfigureProps, LayerMargin};
-+use crate::render_helpers::RenderTarget;
++use crate::render_helpers::{render_to_vec, RenderCtx, RenderTarget};
 +use crate::tests::client::{ClientId, LayerConfigureProps, LayerMargin};
  use crate::tests::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
  
  #[test]
-@@ -538,3 +541,72 @@ fn focus_on_type_in_overview() {
+@@ -538,3 +545,130 @@ fn focus_on_type_in_overview() {
      key released: 16
      ");
  }
 +
-+fn map_layer(f: &mut Fixture, id: ClientId, namespace: &str) -> WlSurface {
++fn map_layer(f: &mut Fixture, id: ClientId, namespace: &str, anchor: Anchor) -> WlSurface {
 +    let layer = f.client(id).create_layer(None, Layer::Top, namespace);
 +    let surface = layer.surface.clone();
 +    layer.set_configure_props(LayerConfigureProps {
 +        size: Some((100, 100)),
++        anchor: Some(anchor),
 +        ..Default::default()
 +    });
 +    layer.commit();
 +    f.roundtrip(id);
 +
 +    let layer = f.client(id).layer(&surface);
-+    layer.attach_new_buffer();
++    let red = (layer.spbm).create_u32_rgba_buffer(u32::MAX, 0, 0, u32::MAX, &layer.qh, ());
++    layer.surface.attach(Some(&red), 0, 0);
 +    layer.set_size(100, 100);
 +    layer.ack_last_and_commit();
 +    f.double_roundtrip(id);
 +    surface
 +}
 +
++/// Whether a red surface is visible at the left, top and right edges of the output.
++fn visible(f: &mut Fixture, target: RenderTarget) -> [bool; 3] {
++    let state = f.niri_state();
++    let output = state.niri.global_space.outputs().next().unwrap().clone();
++    state.niri.update_render_elements(Some(&output));
++    let render = |renderer: &mut GlesRenderer| {
++        let ctx = RenderCtx {
++            renderer: &mut *renderer,
++            target,
++            xray: None,
++        };
++        let elements = state.niri.render_to_vec(ctx, &output, false);
++        let size = Size::from((1920, 1080));
++        let elements = elements.iter().rev();
++        let (scale, format) = (Scale::from(1.), Fourcc::Abgr8888);
++        render_to_vec(renderer, size, scale, Transform::Normal, format, elements).unwrap()
++    };
++    let pixels = state.backend.with_primary_renderer(render).unwrap();
++    [(50, 540), (960, 50), (1870, 540)].map(|(x, y)| {
++        let pixel = &pixels[(y * 1920 + x) * 4..][..4];
++        pixel[0] > pixel[1] + 50
++    })
++}
++
 +#[test]
 +fn block_out_from_self_capture() {
 +    let config = r##"
++        animations { off; }
++
 +        layer-rule {
 +            match namespace="^panel$"
 +            block-out-from "self-capture" kind="hide"
@@ -311,45 +350,75 @@ index 8f817402..886bd9a7 100644
 +
 +        layer-rule {
 +            match namespace="^secret$"
-+            block-out-from "screen-capture" kind="hide"
++            block-out-from "screencast"
 +        }
 +    "##;
 +    let mut f = Fixture::with_config(Config::parse_mem(config).unwrap());
++    f.niri_state().backend.headless().add_renderer().unwrap();
 +    f.add_output(1, (1920, 1080));
 +
-+    // The render target for a capture by the client owning the mapped layer surface with this
-+    // namespace.
 +    let target = |f: &mut Fixture, namespace: &str| {
 +        let niri = f.niri();
-+        let mut layers = niri.mapped_layer_surfaces.keys();
-+        let layer = layers.find(|s| s.namespace() == namespace).unwrap();
-+        niri.capture_target(layer.wl_surface().client())
++        let output = niri.global_space.outputs().next().unwrap();
++        let client = layer_map_for_output(output)
++            .layers()
++            .find(|layer| layer.namespace() == namespace)
++            .and_then(|layer| layer.wl_surface().client());
++        niri.capture_target(Some(client.unwrap()))
 +    };
 +
-+    let shell = f.add_client();
-+    map_layer(&mut f, shell, "bar");
 +    let recorder = f.add_client();
-+    map_layer(&mut f, recorder, "recorder");
++    map_layer(&mut f, recorder, "recorder", Anchor::Left);
 +    let password_manager = f.add_client();
-+    map_layer(&mut f, password_manager, "secret");
++    map_layer(&mut f, password_manager, "secret", Anchor::Top);
++    let shell = f.add_client();
++    f.client(shell).create_layer(None, Layer::Top, "wallpaper");
++    f.roundtrip(shell);
++    assert_eq!(target(&mut f, "wallpaper"), RenderTarget::ScreenCapture);
 +
-+    // No client has a surface blocked out from self-capture yet.
-+    assert_eq!(target(&mut f, "bar"), RenderTarget::ScreenCapture);
++    // The rule applies to all captures by the client, even before it maps the surface.
++    let panel = f.client(shell).create_layer(None, Layer::Top, "panel");
++    let panel = panel.surface.clone();
++    f.roundtrip(shell);
++    assert_eq!(target(&mut f, "wallpaper"), RenderTarget::SelfCapture);
++    f.client(shell).layer(&panel).layer_surface.destroy();
++    f.roundtrip(shell);
++    assert_eq!(target(&mut f, "wallpaper"), RenderTarget::ScreenCapture);
++    map_layer(&mut f, shell, "panel", Anchor::Right);
++    assert_eq!(target(&mut f, "wallpaper"), RenderTarget::SelfCapture);
 +
-+    // The rule applies to all captures by the client, but not to other clients' captures.
-+    let panel = map_layer(&mut f, shell, "panel");
-+    assert_eq!(target(&mut f, "bar"), RenderTarget::SelfCapture);
-+    assert_eq!(target(&mut f, "panel"), RenderTarget::SelfCapture);
++    // Other clients' captures remain regular ones.
 +    assert_eq!(target(&mut f, "recorder"), RenderTarget::ScreenCapture);
 +    assert_eq!(target(&mut f, "secret"), RenderTarget::ScreenCapture);
 +    assert_eq!(f.niri().capture_target(None), RenderTarget::ScreenCapture);
 +
-+    // Unmapping the surface returns the client to regular captures.
-+    let layer = f.client(shell).layer(&panel);
-+    layer.attach_null();
-+    layer.commit();
-+    f.double_roundtrip(shell);
-+    assert_eq!(target(&mut f, "bar"), RenderTarget::ScreenCapture);
++    // The shell draws its self-captures on the panel, so what a screencast mustn't show can't be in
++    // them. The screenshot UI has its own textures for every target.
++    for screenshot_ui in [false, true] {
++        if screenshot_ui {
++            f.niri_state().open_screenshot_ui(false, None);
++        }
++        assert_eq!(f.niri().screenshot_ui.is_open(), screenshot_ui);
++        assert_eq!(visible(&mut f, RenderTarget::Output), [true, true, true]);
++        assert_eq!(
++            visible(&mut f, RenderTarget::Screencast),
++            [true, false, true]
++        );
++        assert_eq!(
++            visible(&mut f, RenderTarget::ScreenCapture),
++            [true, true, true]
++        );
++        assert_eq!(
++            visible(&mut f, RenderTarget::SelfCapture),
++            [true, false, false]
++        );
++    }
++}
++
++#[test]
++fn block_out_from_self_capture_is_for_layers_only() {
++    let config = r##"window-rule { block-out-from "self-capture"; }"##;
++    assert!(Config::parse_mem(config).is_err());
 +}
 diff --git a/src/ui/screen_transition.rs b/src/ui/screen_transition.rs
 index 7d26f85f..3a2d5f9f 100644
@@ -382,16 +451,36 @@ index 7d26f85f..3a2d5f9f 100644
  
          PrimaryGpuTextureRenderElement(TextureRenderElement::from_texture_buffer(
 diff --git a/src/ui/screenshot_ui.rs b/src/ui/screenshot_ui.rs
-index da0d9922..9fd5a674 100644
+index da0d9922..fc1a6fcc 100644
 --- a/src/ui/screenshot_ui.rs
 +++ b/src/ui/screenshot_ui.rs
-@@ -682,7 +682,8 @@ impl ScreenshotUi {
-         let index = match target {
+@@ -90,8 +90,8 @@ pub struct OutputData {
+     size: Size<i32, Physical>,
+     scale: f64,
+     transform: Transform,
+-    // Output, screencast, screen capture.
+-    screenshot: [OutputScreenshot; 3],
++    // Output, screencast, screen capture, self-capture.
++    screenshot: [OutputScreenshot; RenderTarget::COUNT],
+     buffers: [SolidColorBuffer; 8],
+     locations: [Point<i32, Physical>; 8],
+     panel: Option<(TextureBuffer<GlesTexture>, TextureBuffer<GlesTexture>)>,
+@@ -138,8 +138,8 @@ impl ScreenshotUi {
+     pub fn open(
+         &mut self,
+         renderer: &mut GlesRenderer,
+-        // Output, screencast, screen capture.
+-        screenshots: HashMap<Output, [OutputScreenshot; 3]>,
++        // Output, screencast, screen capture, self-capture.
++        screenshots: HashMap<Output, [OutputScreenshot; RenderTarget::COUNT]>,
+         default_output: Output,
+         show_pointer: bool,
+         path: Option<String>,
+@@ -683,6 +683,7 @@ impl ScreenshotUi {
              RenderTarget::Output => 0,
              RenderTarget::Screencast => 1,
--            RenderTarget::ScreenCapture => 2,
-+            // The screenshot UI covers all surfaces, so there's nothing to block out here.
-+            RenderTarget::ScreenCapture | RenderTarget::SelfCapture => 2,
+             RenderTarget::ScreenCapture => 2,
++            RenderTarget::SelfCapture => 3,
          };
          let screenshot = &output_data.screenshot[index];
  
