@@ -200,6 +200,7 @@ TestCase {
         mouseMove(host.contentItem, 1100, 20)
         mouseMove(host.contentItem, 1110, 22)
         verify(osd().held)
+        verify(!host.holdsBar, "hover keeps the OSD open without blocking the bar")
         compare(osd().opened, false)
         wait(2600)
         verify(host.visible && !host.closing)

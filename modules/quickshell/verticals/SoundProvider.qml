@@ -91,7 +91,15 @@ Scope {
         const d = Pipewire.defaultAudioSink
         return hearGen && d?.audio && d.ready !== false ? { gen: hearGen, node: d.id, muted: d.audio.muted, volume: d.audio.volume } : null
     }
+    Timer {
+        id: retry
+        property int failures: 0
+        interval: Logic.soundConfirmEveryMs
+        onTriggered: provider.hear()
+    }
     onHearCueChanged: {
+        retry.stop()
+        retry.failures = 0
         if (!hearCue || heard?.gen !== hearGen) heard = null
         hear()
     }
@@ -103,9 +111,15 @@ Scope {
         hearer.command = ["wpctl", "get-volume", String(hearCue.node)]
         hearer.running = true
     }
-    function listen(gen: int, v: var): void {
+    function listen(gen: int, v: var, confirming = false): void {
         if (!hearCue || gen !== hearGen) return
-        if (!v) { heard = null; return }
+        if (!v) {
+            heard = null
+            if (!confirming && ++retry.failures < Logic.soundConfirmTries) retry.start()
+            return
+        }
+        retry.stop()
+        retry.failures = 0
         if (heard && heard.gen === gen && heard.muted === v.muted && heard.volume === v.volume) return
         heard = { gen, node: hearCue.node, muted: v.muted, volume: v.volume }
     }
@@ -117,8 +131,9 @@ Scope {
         stdout: StdioCollector { onStreamFinished: hearer.got = text }
         onExited: (code, status) => ok = code === 0 && status === 0
         onRunningChanged: if (!running) {
+            const v = ok ? Logic.soundWpctlVolume(got) : null
+            if (cue && (v || cue === provider.hearCue)) provider.listen(cue.gen, v)
             if (cue !== provider.hearCue) Qt.callLater(provider.hear)
-            else if (cue) provider.listen(cue.gen, ok ? Logic.soundWpctlVolume(got) : null)
         }
     }
 
@@ -186,7 +201,7 @@ Scope {
         const final = c.tries >= Logic.soundConfirmTries
         const v = Logic.soundWpctlVolume(text)
         if (c.gen !== hearGen) { failed(c.request, "disappeared"); return }
-        listen(c.gen, v)
+        listen(c.gen, v, !final)
         if (v) put(c.request, { node: c.node, muted: v.muted, volume: v.volume, final: final })
         else if (final) { failed(c.request, "driver"); return }
         if (!final) c.again.start()

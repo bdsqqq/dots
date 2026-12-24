@@ -346,6 +346,42 @@ ShellCase {
         reader.exited(d.code, 0)
         reader.running = false
         verify(!registry.stateOf("sound").bound)
+        Quickshell.run = wpctl
+        tryVerify(() => registry.stateOf("sound").bound, 1500)
+        compare(registry.stateOf("sound").volume, 60)
+        Quickshell.run = null
+    }
+    function test_a_refresh_slower_than_the_buttons() {
+        pipewire()
+        let reader = null
+        Quickshell.run = p => { if (p.command[1] === "get-volume") reader = p }
+        sinks[0].audio.volume = 0.6
+        sinks[0].audio.volume = 0.7
+        reader.stdout.text = "Volume: 0.60"
+        reader.stdout.streamFinished()
+        reader.exited(0, 0)
+        reader.running = false
+        compare(registry.stateOf("sound").volume, 60, "show progress before the next read")
+        Quickshell.run = wpctl
+        tryVerify(() => registry.stateOf("sound").volume === 70, 1000)
+        Quickshell.run = null
+    }
+    function test_failed_refreshes_stop() {
+        pipewire()
+        let reads = 0
+        Quickshell.run = p => {
+            if (p.command[1] !== "get-volume") return
+            reads++
+            Qt.callLater(() => { p.exited(1, 0); p.running = false })
+        }
+        sinks[0].audio.volume = 0.6
+        tryVerify(() => reads === 10, 4000)
+        wait(500)
+        compare(reads, 10)
+        verify(!registry.stateOf("sound").bound)
+        Quickshell.run = wpctl
+        sinks[0].audio.volume = 0.7
+        tryVerify(() => registry.stateOf("sound").volume === 70, 1000)
         Quickshell.run = null
     }
     function test_an_amplified_volume() {

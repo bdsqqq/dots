@@ -48,7 +48,7 @@ PanelWindow {
     // read-only: the bounds the loaded osd may grow to, including its shadow,
     // or null. notices coexist with it only while disjoint (shell.qml).
     readonly property var reserved: osdLoader.item ? osdLoader.item.reserved : null
-    readonly property bool holdsBar: !!osdLoader.item?.held && !Logic.osdClear({ width, height }, place, Design.Theme.t.barHeight, [], spill)
+    readonly property bool holdsBar: !!osdLoader.item?.down && !Logic.osdClear({ width, height }, place, Design.Theme.t.barHeight, [], spill)
 
     // where it is. kept for a whole showing, so it doesn't wander with the
     // notices, unless the output turns or something comes up over it; under a
