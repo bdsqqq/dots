@@ -14,7 +14,7 @@ CIRCLE = "0:0.5,0.5@0 0:up@60"
 
 def volume() -> int:
     """volume presses niri has acted on (its bind writes a line each)."""
-    return int(sh("touch /tmp/volume; wc -l < /tmp/volume"))
+    return int(sh("(cat /tmp/volume 2>/dev/null || true) | wc -l"))
 
 
 def heard(count: int, why: str) -> None:
