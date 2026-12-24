@@ -243,14 +243,16 @@ PanelWindow {
         onEnded: root.ended()
     }
 
-    // snapshot of DesktopEntries as plain objects, rebuilt when entries change
-    // while open, else on the next open.
-    // why: results.ts is plain js and must not depend on qml object types.
+    // DesktopEntries as plain objects for results.ts. quickshell rescans on
+    // changes even in a parent of an app dir (/nix/store, ~). copying costs
+    // 50-70 ms on lgo-z2e: preview the cache while the finger can put it back.
+    // taking the keys commits the open, even on a throw before the capture.
     property var apps: []
-    // entries changed while closed. quickshell rescans them on any create,
-    // delete or rename in a parent of an app dir (/nix/store, ~), and a rebuild
-    // costs 50-70 ms on lgo-z2e, so a closed launcher only takes note.
     property bool appsStale: false
+    property int appsRevision: 0
+    property bool appsPrimed: false
+    readonly property bool canPrimeApps: !appsPrimed && !isOpen && motion.pull === null
+    onTypingChanged: if (typing && appsStale) rebuildApps()
     property string query: ""
     // the steps entered so far, root first. each is { scope, title }.
     property var trail: [{ scope: { kind: "root" }, title: "" }]
@@ -314,7 +316,14 @@ PanelWindow {
         return sinks
     }
 
+    // DesktopEntries can finish its first scan after Component.onCompleted.
+    // coalesce that burst, but never start a copy under a new finger.
+    function primeApps(): void {
+        if (canPrimeApps && DesktopEntries.applications.values.length > 0) rebuildApps()
+    }
+
     function rebuildApps(): void {
+        const revision = appsRevision
         const entries = DesktopEntries.applications.values
         const next = []
         for (let i = 0; i < entries.length; i++) {
@@ -322,6 +331,9 @@ PanelWindow {
             if (!e || e.noDisplay || !e.name) continue
             next.push({ id: e.id, name: e.name, genericName: e.genericName, keywords: e.keywords, icon: e.icon })
         }
+        // a valuesChanged during the copy supersedes this snapshot.
+        if (revision !== appsRevision) return
+        if (entries.length > 0) appsPrimed = true
         appsStale = false
         apps = next
     }
@@ -480,7 +492,9 @@ PanelWindow {
         motion.isOpen = isOpen
         tear()
         if (isOpen) {
-            if (appsStale) rebuildApps()
+            // a prefilled search must select the best match in the fresh rows,
+            // not keep the old match by key when typing changes afterwards.
+            if (appsStale && motion.pull === null) rebuildApps()
             reset()
             query = requestedQuery
             search.forceActiveFocus()
@@ -506,8 +520,12 @@ PanelWindow {
     Connections {
         target: DesktopEntries.applications
         function onValuesChanged(): void {
-            if (root.isOpen) root.rebuildApps()
-            else root.appsStale = true
+            root.appsRevision++
+            if (root.typing) root.rebuildApps()
+            else {
+                root.appsStale = true
+                if (root.canPrimeApps) Qt.callLater(root.primeApps)
+            }
         }
     }
 
