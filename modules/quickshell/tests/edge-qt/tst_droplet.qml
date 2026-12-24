@@ -40,7 +40,7 @@ ShellCase {
         verify(!takes() && !keys(), "not under the finger")
         sweep(none, "hanging", true)
         wait(200)
-        verify(Math.abs(l.slide.position * 96 - 60) < 1.5, "the drop is under the finger: " + l.slide.position * 96)
+        verify(Math.abs(l.slide.position * 100 - 60) < 1.5, "the drop follows the finger: " + l.slide.position * 100)
         f.to(700, 60)
         wait(20)
         verify(Math.abs(l.dropX - 700) < 1, "sideways too: " + l.dropX)
@@ -296,7 +296,7 @@ ShellCase {
         compare(f.on, "bar")
         verify(launcher().visible && !takes())
         wait(200)
-        verify(Math.abs(launcher().slide.position * 96 - 60) < 1.5)
+        verify(Math.abs(launcher().slide.position * 100 - 60) < 1.5)
         f.to(640, 130).up()
         ipc("edge", "fallback", "top")
         opened("over the bar")
@@ -485,24 +485,25 @@ ShellCase {
         f.to(640, 50)
         wait(350)
         const drop = look()
-        verify(drop.width < 60 && drop.height < 60 && drop.there > 0.98, "a drop at 50px: " + JSON.stringify(drop))
+        verify(drop.width < 104 && drop.height < 104 && drop.there > 0.98, "a drop at 50px: " + JSON.stringify(drop))
         verify(Math.abs(drop.x + drop.width / 2 - 640) < 2)
         verify(!takes() && !keys())
         f.to(640, 140).up()
         opened("and it opens")
     }
     function test_a_pull_catches_a_drop_going_back_in() {
-        finger(0, 500, 4).to(500, 80).up()
+        const first = finger(0, 500, 4).to(500, 80)
+        // let go at speed it would open.
+        wait(150)
+        first.up()
         const l = launcher()
         wait(30)
-        verify(l.visible && l.poured)
+        verify(l.visible && l.poured && !shell.launcherOpen)
         const centre = () => { const k = look(); return k.x + k.width / 2 }
         const seen = [centre()]
-        const note = () => seen.push(centre())
-        l.cardChanged.connect(note)
-        const f = finger(1, 640, 4).to(640, 60)
-        wait(200)
-        l.cardChanged.disconnect(note)
+        const f = finger(1, 640, 4)
+        for (let y = 8; y <= 60; y += 4) { f.to(640, y, 1); seen.push(centre()) }
+        for (const end = Date.now() + 200; Date.now() < end;) { seen.push(centre()); wait(4) }
         verify(Math.abs(centre() - 640) < 2, centre())
         for (let i = 1; i < seen.length; i++) verify(Math.abs(seen[i] - seen[i - 1]) < 110, "jumped " + seen[i - 1] + " to " + seen[i])
         f.up()
@@ -582,8 +583,8 @@ ShellCase {
         verify(panel().visible && !both)
     }
     // ── a pull while the launcher is still leaving and another one has the screen.
-    // a drop is 44px at most; the glass it is drawn with, a little under that.
-    readonly property int widest: 46
+    // a drop is 102px wide.
+    readonly property int widest: 104
     function pulled_during_the_overlap() {
         const l = launcher()
         verify(l.visible && !shell.launcherOpen, "still leaving")
@@ -603,7 +604,7 @@ ShellCase {
         verify(shell.launcherOpen && l.visible && l.slide.holder === "strip")
         verify(grown === 0, "wider than the drop: " + grown)
         verify(l.poured && !l.torn && look().width <= widest, "a drop: " + JSON.stringify(look()))
-        verify(Math.abs(l.slide.position * 96 - 44) < 1.5 && Math.abs(l.dropX - 640) < 1, "under the finger")
+        verify(Math.abs(l.slide.position * 100 - 44) < 1.5 && Math.abs(l.dropX - 640) < 1, "under the finger")
         f.to(640, 140).up()
         opened("and it opens")
     }
@@ -753,7 +754,7 @@ ShellCase {
         const random = n => { r = (r * 48271) % 2147483647; return r % n }
         const l = launcher(), did = []
         let f = null, least = Infinity, since = 0
-        // a held pull that never went past 72px.
+        // a held pull that never went past 75px.
         const held = () => {
             if (!l.visible) { least = 0; since = Date.now(); return }
             if (f === null || !shell.launcherOpen || l.slide.holder !== "strip") { least = l.visible ? look().width : 0; since = Date.now(); return }
