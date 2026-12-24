@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { catcherTap, contentInteractive, gooInputSlack, gooField, gooFrame, gooLean, gooPeek, gooReach, gooShrink, gooStretch, gooStackMin, stackPanel, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
+import { catcherTap, contentInteractive, gooInputSlack, gooFrame, gooLean, gooPeek, gooReach, gooShrink, gooStretch, gooStackMin, stackPanel, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
 import { springSettled, springStep } from "../primitives/knob.ts";
 import { renderLogic } from "./build.ts";
 import { rect } from "./grid.ts";
@@ -106,16 +106,6 @@ test("the width leads the height: a pill stretches out of the tile, then drops o
   const wx = (f.card.width - source.width) / (target.width - source.width);
   const hy = (f.card.height - source.height) / (target.height - source.height);
   assert.ok(wx > hy + 0.1, `w ${wx} vs h ${hy}`);
-});
-
-test("the smooth min fills the neck: points outside both shapes are inside the union", () => {
-  const f = gooFrame(source, target, 44, 32, 0.35);
-  const plain = (x: number, y: number): number => Math.min(roundedRectDistance(x, y, f.source, f.sourceRadius), roundedRectDistance(x, y, f.card, f.cardRadius));
-  let webbed = 0;
-  for (let y = 0; y < 360; y += 2) for (let x = 100; x < 420; x += 2) if (plain(x, y) > 0 && gooField(x, y, f) < 0) webbed++;
-  assert.ok(webbed > 10, `${webbed} px of web`);
-  // far from both, the field is the plain distance.
-  assert.equal(gooField(0, 700, f), plain(0, 700));
 });
 
 test("overshoot: geometry runs a few px past, optics stay clamped", () => {

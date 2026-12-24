@@ -1,10 +1,9 @@
 #version 440
 // googlass.frag
 // level-3 glass for one expansion (../../docs/MATERIAL.md, "surfaces and
-// stacks" and "materialize vs morph"): one field, the slot's rounded rect
-// smooth-min'd with the moving card's (../../controlcenter/goo.ts gooField,
-// which goo.test.ts pins; change them together), so the tile stretches into
-// the card like liquid and one rim follows the whole outline. it refracts a
+// stacks" and "materialize vs morph"): the card's rounded rect as it is now,
+// from the slot's to the open one (../../controlcenter/goo.ts gooFrame), and
+// nothing where it came from. it refracts a
 // live, blurred composite of the grid under it (`gridSource`, a
 // ShaderEffectSource of levels 1-2 without the card) over the frozen
 // backdrop, darkens only what's under the lens (`dim`), and drops a soft
@@ -24,10 +23,8 @@ layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
     vec2 size;          // item size, logical px
-    vec4 tail;          // the slot's rect in item coordinates
-    vec4 card;          // the moving card's rect
-    vec2 radii;         // tail radius, card radius (each capped at half its short side)
-    float merge;        // smooth-min k between them; 0 = two separate outlines
+    vec4 card;          // the moving card's rect in item coordinates
+    float radius;       // its radius, capped at half its short side
     float optical;      // spring position clamped to 0..1: blur, dim
     vec2 origin;        // item's top-left in backdrop coordinates
     vec2 backdropSize;
@@ -66,31 +63,14 @@ float sdBox(vec2 p, vec4 r, float rad) {
     return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - rad;
 }
 
-float smin(float a, float b, float k) {
-    if (k <= 0.0) return min(a, b);
-    float h = max(k - abs(a - b), 0.0);
-    return min(a, b) - h * h / (4.0 * k);
-}
-
 float field(vec2 p) {
-    return smin(sdBox(p, tail, radii.x), sdBox(p, card, radii.y), merge);
+    return sdBox(p, card, radius);
 }
 
 vec2 grad(vec2 p) {
     float e = 0.75;
     return vec2(field(p + vec2(e, 0.0)) - field(p - vec2(e, 0.0)),
                 field(p + vec2(0.0, e)) - field(p - vec2(0.0, e)));
-}
-
-// the bevel width: the nearer outline's, softly (liquidglass.frag bevelAt)
-float bevelAt(vec2 p) {
-    float dt = sdBox(p, tail, radii.x);
-    float dc = sdBox(p, card, radii.y);
-    float bt = min(bevel.x, bevel.y * min(tail.z, tail.w));
-    float bc = min(bevel.x, bevel.y * min(card.z, card.w));
-    float lo = min(dt, dc);
-    float wt = exp(-(dt - lo) / 4.0), wc = exp(-(dc - lo) / 4.0);
-    return max((wt * bt + wc * bc) / (wt + wc), 1.0);
 }
 
 vec3 backAt(vec2 p) {
@@ -142,7 +122,7 @@ float prof(float x) {
 
 vec3 shade(vec2 p, float dU, float v) {
     float dIn = max(-dU, 0.0);
-    float w = bevelAt(p);
+    float w = max(min(bevel.x, bevel.y * min(card.z, card.w)), 1.0);
     float thickness = bevel.z * w;
 
     vec2 n2 = vec2(0.0);

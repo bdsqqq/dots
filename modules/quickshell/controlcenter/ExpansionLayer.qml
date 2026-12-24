@@ -3,11 +3,10 @@
 // it"): the source slot keeps its rect, nothing reflows. a level-3 glass card
 // (../docs/MATERIAL.md, "surfaces and stacks") lifts into this layer, above
 // the grid, and grows from the source rect to expandRect(source, preferred,
-// panel) as liquid: one distance field, the slot's rounded rect smooth-min'd
-// with the moving card's (goo.ts gooFrame), on an underdamped spring
-// (gooSpring, ω 2π/.46, ζ .68). the tile stretches into the card, the neck
-// thins as it opens and the card settles with a few px of overshoot; collapse
-// runs the same spring back. one rim follows the whole field.
+// panel). it is the tile itself: one rounded rect on an underdamped spring
+// (goo.ts gooFrame, gooSpring, ω 2π/.46, ζ .68) that settles with a few px of
+// overshoot; collapse runs the same spring back. where it came from nothing is
+// drawn until it has landed there.
 //
 // glass on glass: the card refracts a blurred, live capture of `grid` (the
 // tiles and their glass, levels 1-2, without this layer: no recursion) over
@@ -18,7 +17,7 @@
 // source's and the open rect, and drawn onto the card's rect as it is now: moved,
 // scaled and stretched with it, blurred and faded by grid.ts crossfade. while
 // anything moves each is a texture, made once, and goomask.frag rounds them off
-// at the field's outline; settled, the content draws straight, at scale 1.
+// at the card's outline; settled, the content draws straight, at scale 1.
 //
 // nothing here exists while collapsed: the loader, the glass, the grid
 // capture and the face's ShaderEffectSource load when `shown` turns on and
@@ -49,7 +48,7 @@
 //   half the short side
 // @prop sourceItem - the slot's face, drawn into the card while it morphs and
 //   hidden in the grid meanwhile (its glass outline is the caller's to drop)
-// @prop bare - the source has no glass of its own (a row in a card): the field's
+// @prop bare - the source has no glass of its own (a row in a card): the card's
 //   glass comes and goes with the morph
 // @prop anchor - what the open rect is placed by, if not where `source` is now
 // @prop target - read-only: the card's open rect, or null
@@ -194,11 +193,11 @@ Item {
             readonly property real openRadius: Math.min(root.radius, target.width / 2, target.height / 2)
             readonly property var metrics: ({ topLeft: openRadius, topRight: openRadius, bottomRight: openRadius, bottomLeft: openRadius, padding: 0, border: 0 })
             // everything this expansion can touch, fixed while it lasts: both
-            // endpoints, the overshoot, a finger's pull and the smooth min's
-            // reach, the shadow and the blur's taps. the glass, the grid capture
-            // and the ink's clip all size to it, so nothing reallocates per frame.
+            // endpoints, the overshoot, a finger's pull, the shadow and the
+            // blur's taps. the glass, the grid capture and the ink's clip all
+            // size to it, so nothing reallocates per frame.
             readonly property var area: {
-                const r = Grid.growRect(Grid.unionRect(root.source, target), spec.spill + Grid.gooOvershoot + Grid.gooReach + Grid.gooMerge / 4)
+                const r = Grid.growRect(Grid.unionRect(root.source, target), spec.spill + Grid.gooOvershoot + Grid.gooReach)
                 return { x: Math.floor(r.x), y: Math.floor(r.y), width: Math.ceil(r.width), height: Math.ceil(r.height) }
             }
             readonly property real pixelRatio: Window.window ? Window.window.devicePixelRatio : 1
@@ -248,7 +247,7 @@ Item {
                 sourceItem: Rectangle { width: 1; height: 1; color: "black" }
             }
 
-            // the glass: one field, one rim, shadow and local dim
+            // the glass: one outline, rim, shadow and local dim
             // (googlass.frag; uniforms named as there).
             ShaderEffect {
                 x: xp.area.x
@@ -258,10 +257,8 @@ Item {
 
                 opacity: root.bare ? Math.min(1, xp.frame.optical * 5) : 1
                 readonly property size size: Qt.size(width, height)
-                readonly property vector4d tail: xp.local(xp.frame.source)
                 readonly property vector4d card: xp.local(xp.frame.card)
-                readonly property point radii: Qt.point(xp.frame.sourceRadius, xp.frame.cardRadius)
-                readonly property real merge: xp.frame.merge
+                readonly property real radius: xp.frame.cardRadius
                 readonly property real optical: xp.frame.optical
                 readonly property point origin: {
                     if (!root.backdrop) return Qt.point(0, 0)
@@ -312,7 +309,7 @@ Item {
                 }
             }
 
-            // the ink, clipped to the field while it moves.
+            // the ink, clipped to the card while it moves.
             Item {
                 id: inkArea
                 x: xp.area.x
@@ -322,10 +319,8 @@ Item {
                 layer.enabled: xp.moving
                 layer.effect: ShaderEffect {
                     readonly property size size: Qt.size(inkArea.width, inkArea.height)
-                    readonly property vector4d tail: xp.local(xp.frame.source)
                     readonly property vector4d card: xp.local(xp.frame.card)
-                    readonly property point radii: Qt.point(xp.frame.sourceRadius, xp.frame.cardRadius)
-                    readonly property real merge: xp.frame.merge
+                    readonly property real radius: xp.frame.cardRadius
                     fragmentShader: Qt.resolvedUrl("../primitives/shaders/goomask.frag.qsb")
                 }
 
