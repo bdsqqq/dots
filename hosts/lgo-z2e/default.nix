@@ -236,6 +236,9 @@ in
 
   users.users.bdsqqq = {
     isNormalUser = true;
+    openssh.authorizedKeys.keys = [
+      ''restrict,from="100.98.252.85" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPq+T2ZdifrUvp9JPCk1yLWLLYj04Y2mxMvs8l7RgEYe htz-lab-to-lgo-z2e''
+    ];
     extraGroups = [ "wheel" "networkmanager" "audio" "video" "input" ];
     shell = pkgs.zsh;
   };

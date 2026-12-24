@@ -103,6 +103,12 @@ in
     };
   };
   security.sudo.wheelNeedsPassword = false;
+  programs.ssh.extraConfig = ''
+    Match originalhost lgo-z2e localuser bdsqqq
+      IdentityFile ~/.ssh/htz-lab-to-lgo-z2e
+      IdentitiesOnly yes
+    Host *
+  '';
   services.openssh = {
     enable = true;
     settings = {

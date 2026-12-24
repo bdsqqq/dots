@@ -62,6 +62,11 @@
 			"dst": ["autogroup:owner", "tag:service-host", "tag:ssh-accept"],
 			"ip":  ["5252", "22000"],
 		},
+		{
+			"src": ["htz-lab"],
+			"dst": ["lgo-z2e"],
+			"ip":  ["tcp:22"],
+		},
 		// Personal inference clients need the broker, not general access to home.
 		{
 			"src": ["htz-lab", "htz-xfs-lab", "htz-relay"],
@@ -111,6 +116,22 @@
 	],
 
 	"tests": [
+		{
+			"src":    "htz-lab",
+			"proto":  "tcp",
+			"accept": ["lgo-z2e:22"],
+			"deny":   ["lgo-z2e:19988", "mbp-m2:22"],
+		},
+		{
+			"src":   "htz-lab",
+			"proto": "udp",
+			"deny":  ["lgo-z2e:22"],
+		},
+		{
+			"src":   "htz-xfs-lab",
+			"proto": "tcp",
+			"deny":  ["lgo-z2e:22"],
+		},
 		{
 			"src": "100.98.252.85",
 			"accept": ["mmn-m4:8317"],
