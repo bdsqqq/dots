@@ -115,7 +115,7 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 | control center | top-right zone down; drag up on the panel | its own height, so its lower edge sits under the finger | `snapTarget`, opening from 160px out and closing from 160px back (`edgeOpenFrom`) | rubber-bands below open; under a finger tiles and glass move whole, no fade, like the [center's](../NotificationCenter.qml); an open card takes the drag first, below |
 | launcher | droplet, below. no drag back: a tap outside, Escape or its toggle closes it | 100 to detach | detach test, below | the panel hangs on after the finger, at most 72px from its place |
 | bar | top-left zone down; drag up on the bar | 32 | `snapTarget` | none |
-| expansion card | drag up or down, on it or beside it ([layers](#layers-under-one-finger)) | its content 1:1; the morph runs back over 480px (`gooTravel`) | past 96px (`gooCommit`), projected, into its tile; else home, both on the [goo spring](../controlcenter/goo.ts:19) with the finger's speed | — |
+| expansion card | drag up or down, on it or beside it ([layers](#layers-under-one-finger)) | rubber-bands, at most 16px (`gooReach`), out of shape | the finger past 96px (`gooCommit`), projected, into its tile; else home, both on the [goo spring](../controlcenter/goo.ts:19) | — |
 | toasts | horizontal swipe on a card | card width | projected past half → dismiss with its velocity | rubber-band toward the screen centre |
 | lists (center, grid, picker) | Flickable | — | Flickable's own | overshoot drawn through `rubberband`, layout extent unchanged |
 | buttons, discs, tiles, rows | press | — | `press` spring | — |
@@ -134,7 +134,11 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 | notices over the control center, the display prompt | themselves: each is its own window and takes what is drawn on top, so the panel never sees that finger |
 | a group opened in the notification center | the center: the group opens in the list, not over it |
 
-the card is a [Slide](../primitives/Slide.qml) as the panel is, so catching, second fingers and release are the same code; `loose` lets it leave either way.
+the card is a [Slide](../primitives/Slide.qml) as the panel is, so catching, second fingers and release are the same code, but with `give`: drawn, it hardly leaves its place.
+
+**a finger pulls a card out of shape, it doesn't carry it.** any way it goes the card follows by at most 16px, rubber-banded, up to 4% longer along the pull and narrower across it and 6% smaller ([`gooLean`](../controlcenter/goo.ts)). the morph waits where it was. what a release does goes by the finger alone, its distance and speed, never by what is drawn. iOS 26's control center, measured in a 60 fps recording of an iPad: 13pt down, 6.5 up and 7 sideways at the most, 2.4% longer and narrower at 12.5pt; home in some 200ms with 2pt of overshoot. there a drag never dismisses; the shrinking is ours, to say that here it does.
+
+**what a card shows is part of it**: its content, and the face of the tile or row it comes out of, are each laid out once and drawn onto the card's rect as it is that instant, moved, scaled and stretched alike. the face is gone by m .45, the content comes from .35, whole at .75 and sharp at .85 ([`crossfade`](../controlcenter/grid.ts)), both blurred by up to `layerBlur`. at rest it is scale 1 and nothing is drawn offscreen.
 
 **a press belongs to the layer it began on.** when a card covers that layer, what was pressed or held in it lets go and does nothing, also once it is uncovered again; its controls stay off until then. nothing takes input before a frame of it has arrived ([`Slide.usable`](../primitives/Slide.qml)).
 
@@ -143,7 +147,7 @@ the card is a [Slide](../primitives/Slide.qml) as the panel is, so catching, sec
 - a row or cell names what it opens (`opens: "displays:DP-1"`), nothing else: the card finds it by that when it opens and again when it closes, so a list may have changed meanwhile.
 - a display unplugged closes its page and what is over it, not the list. one turned off is still listed, so its page stays.
 - IPC for another tile's detail collapses everything, then opens that one; for the list under an open page, it goes down to the list; for another member of an open group, the first goes in, then the other comes out.
-- each card refracts one half-res capture of everything under it. what is under it holds still, so that is drawn once, not per frame, and at rest nothing is drawn. on lgo-z2e's GPU at 1920×1200, median per frame: a morph 1.1 to 1.2ms with one card under it or two; with the desktop moving behind (~35 fps), 1.0, 1.3 and 1.7ms for one, two and three cards. the blur of an open or close costs 0.3ms at most (the control center: .8 against .5).
+- each card refracts one half-res capture of everything under it. what is under it holds still, so that is drawn once, not per frame, and at rest nothing is drawn. on lgo-z2e's GPU at 1920×1200, median per frame: a morph 1.1 to 1.2ms with one card under it or two; with the desktop moving behind (~35 fps), 1.0, 1.3 and 1.7ms for one, two and three cards. drawing the content with the card adds up to .03ms to its median. the blur of an open or close costs 0.3ms at most (the control center: .8 against .5).
 
 ### opened and closed without a finger
 

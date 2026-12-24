@@ -29,11 +29,14 @@
 // @prop keyed - a key or IPC asked for the next change of `isOpen`: from rest it
 //   happens at once. one in flight turns around on its spring instead
 // @prop back - the tuning a finger's release brings it home with
-// @prop loose - a drag leaves home either way along its axis (`stray`), not only
-//   toward the bezel
+// @prop give - px a drag may take it off home, any way: it rubber-bands toward
+//   that and `position` stays where it was taken. 0: it goes along the slide with
+//   the finger. either way `travel` px of finger are the whole way out for the
+//   release
 // @prop there - read-only: the Fluid above, 1 where `near` is 0
-// @prop stray - read-only: the Fluid a loose drag is off by, in travels, growing
-//   toward the bezel as `landed` does
+// @prop stray, sway - read-only: the Fluids it is off home by with `give`, 1 being
+//   that: along the slide, growing toward the bezel as `landed` does; and across
+//   it, growing right or down
 // @prop offset - read-only: px out from home, toward the bezel
 // @prop still - read-only: none of its fluids moves or is held
 // @prop mapped - read-only: the window's visibility
@@ -76,11 +79,12 @@ Fluid {
     property real near: 0
     property bool keyed: false
     property var back: Design.Theme.t.fluidRelease
-    property bool loose: false
+    property real give: 0
     readonly property alias there: presence
     readonly property alias stray: lean
+    readonly property alias sway: across
     readonly property real offset: Logic.slideOffset(position, travel) + (1 - there.position) * away
-    readonly property bool still: settled && there.settled && stray.settled
+    readonly property bool still: settled && there.settled && stray.settled && sway.settled
     // px `there` covers. a throw goes further, so it leaves as fast as the finger.
     property real away: near
     // mapped and not yet placed: nothing of it has been drawn.
@@ -117,12 +121,20 @@ Fluid {
     }
     // a drag gives up: home, or on out if it was leaving.
     function letBack(): void {
-        drop("drag", isOpen ? 1 : 0, back)
+        const home = isOpen ? 1 : 0
+        // with `give` it stood still, whatever the finger's speed.
+        if (give > 0 && holder === "drag") to(home, back, 0)
+        else drop("drag", home, back)
+        settleStray()
+    }
+    function settleStray(): void {
         stray.drop("drag", 0, back)
+        sway.drop("drag", 0, back)
     }
     function arrive(): void {
         fresh = false
         stray.snap(0)
+        sway.snap(0)
         there.snap(1)
         snap(1)
     }
@@ -140,6 +152,7 @@ Fluid {
             there.snap(0)
         }
         stray.snap(0)
+        sway.snap(0)
         unmapped()
     }
     // leave from right here, with the speed it has. `there` decays by
@@ -174,7 +187,7 @@ Fluid {
         pull = null
         // a finger still down doesn't carry over into a reopening.
         swipe = Logic.swipeCancel(swipe)
-        stray.drop("drag", 0, back)
+        settleStray()
         if (revealed && near > 0) {
             leave(thrown)
         } else if (revealed) {
@@ -195,6 +208,7 @@ Fluid {
         onRested: (at) => { if (at <= 0 && !root.isOpen && root.mapped) root.unmap() }
     }
     Fluid { id: lean }
+    Fluid { id: across }
 
     function materialize(): void {
         if (!isOpen || !revealed) return

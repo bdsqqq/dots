@@ -182,20 +182,17 @@ test("morphRect: the source at 0, the expandRect at 1, linear between, clamped o
   assert.equal(mix(32, 44, 0.25), 35);
 });
 
-test("crossfade: ink swaps between m .25 and .75 on the smoothstep", () => {
-  assert.deepEqual(crossfade(0), { from: { opacity: 1, scale: 1, y: -0 }, to: { opacity: 0, scale: 0.96, y: 4 } });
-  assert.deepEqual(crossfade(0.25), crossfade(0));
-  assert.deepEqual(crossfade(1), { from: { opacity: 0, scale: 0.96, y: -4 }, to: { opacity: 1, scale: 1, y: 0 } });
-  assert.deepEqual(crossfade(0.75), crossfade(1));
-  const mid = crossfade(0.5);
-  assert.equal(mid.from.opacity, 0.5);
-  assert.equal(mid.to.opacity, 0.5);
-  // monotonic: the new ink never dips.
-  let last = -1;
-  for (let m = 0; m <= 1; m += 0.05) {
-    const a = crossfade(m).to.opacity;
-    assert.ok(a >= last);
-    last = a;
+test("crossfade: the face is gone as the content comes, which is whole before it has arrived", () => {
+  assert.deepEqual(crossfade(0), { from: { opacity: 1, blur: 0 }, to: { opacity: 0, blur: 1 } });
+  assert.deepEqual(crossfade(1), { from: { opacity: 0, blur: 1 }, to: { opacity: 1, blur: 0 } });
+  assert.deepEqual(crossfade(0.85), crossfade(1));
+  assert.equal(crossfade(0.75).to.opacity, 1);
+  let last = crossfade(0);
+  for (let m = 0; m <= 1; m += 0.01) {
+    const c = crossfade(m);
+    assert.ok(c.from.opacity * c.to.opacity < 0.01, `never both, at ${m}`);
+    assert.ok(c.from.opacity <= last.from.opacity && c.to.opacity >= last.to.opacity && c.to.blur <= last.to.blur);
+    last = c;
   }
 });
 
