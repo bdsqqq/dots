@@ -23,6 +23,13 @@
         env = old.env // { NIRI_BUILD_COMMIT = src.shortRev; };
         # `niri --version` prints "26.04 (<rev>)", not the nix version.
         preVersionCheck = ''version="26.04 (${src.shortRev})"'';
+      } // lib.optionalAttrs (config.networking.hostName == "lgo-z2e") {
+        # a new niri restarts the headless ones (modules/headless-desktop), so
+        # only the host with a power button and screens gets these.
+        patches = (old.patches or [ ]) ++ [
+          # with the monitors off, the power button only lights them. upstreamable.
+          ./niri-power-key-monitors-off.patch
+        ];
       })
     else pkgs.niri;
   programs.dconf.enable = true;
