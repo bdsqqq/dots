@@ -88,6 +88,7 @@
       "./dist/extensions/github.js",
       "./dist/extensions/inference-broker.js",
       "./dist/extensions/librarian.js",
+      "./dist/extensions/model-dial.js",
       "./dist/extensions/mymind.js",
       "./dist/extensions/nested-agents.js",
       "./dist/extensions/oracle.js",
