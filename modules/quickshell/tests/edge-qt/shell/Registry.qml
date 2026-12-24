@@ -3,6 +3,8 @@ import QtQml
 QtObject {
     property var calls: []
     property real cardHeight: 300
+    // of every detail card there was.
+    property var cardKeys: []
     property var ids: ["wifi", "bluetooth", "sound", "battery", "display", "mic", "night"]
     property var avail: ({ wifi: { status: "ready" }, bluetooth: { status: "ready" } })
     property var supplied: ({})

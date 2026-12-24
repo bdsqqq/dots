@@ -999,6 +999,8 @@ PanelWindow {
 
                         Controls.Switch {
                             id: soundSwitch
+                            // not known yet, or no output: neither on nor off.
+                            visible: soundHeader.bound
                             ink: soundCard.ink
                             target: soundHeader.st === null ? "" : JSON.stringify([soundHeader.st.current, soundHeader.muted])
                             checked: soundHeader.bound && !soundHeader.muted
@@ -1044,7 +1046,7 @@ PanelWindow {
                 Item {
                     id: soundDisclosure
                     x: controlCenter.tileInset
-                    width: Math.max(0, soundHeader.x + soundSwitch.parent.x + soundSwitch.x - Design.Theme.t.space2)
+                    width: Math.max(0, soundHeader.x + soundSwitch.parent.x + (soundSwitch.visible ? soundSwitch : soundChevron).x - Design.Theme.t.space2)
                     height: 44
                 }
             }
@@ -1230,7 +1232,7 @@ PanelWindow {
                 width: page.width
                 registry: controlCenter.registry
                 ids: Grid.guestsOf(controlCenter.panelGrid, controlCenter.lifted, controlCenter.shownView)
-                holdKey: controlCenter.newHoldKey()
+                newHoldKey: controlCenter.newHoldKey
                 wanted: controlCenter.asked
                 live: expansion.shown
                 ink: expansion.ink

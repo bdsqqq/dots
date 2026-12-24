@@ -51,13 +51,21 @@ test("never muted, and never off, without a reading that says so", () => {
     assert.deepEqual(invokeIn(emptyBook, "mic", "setMuted", true, a, 0).start, { error: "unavailable" });
   }
   assert.equal(adoptIn("mic", null, 1).status, "loading");
+  // R4: nor on. no switch, which would be one or the other.
   const t = tile(at(known(null)));
-  assert.deepEqual([t.summary, t.symbol, t.toggle?.on, t.toggle?.busy], ["Checking…", "microphone.fill", true, true]);
-  assert.equal(detailOf(emptyBook, "mic", at(known(null)), null, "").toggle?.busy, true);
-  assert.equal(tile(at()).toggle?.busy, false);
-  // not known and nothing more to wait for: still never "Muted", and a press works.
-  const u = tile(at({ known: { muted: null, unread: false, unsure: true, confirmed: [] } }));
-  assert.deepEqual([u.summary, u.symbol, u.toggle?.on, u.toggle?.busy], ["Can't tell", "microphone.fill", true, false]);
+  assert.deepEqual([t.summary, t.symbol, t.toggle, t.unset], ["Checking…", "microphone.fill", null, true]);
+  assert.equal(detailOf(emptyBook, "mic", at(known(null)), null, "").toggle, null);
+  assert.deepEqual([tile(at()).toggle?.busy, tile(at()).unset], [false, false]);
+  // a press of ours on its way: still on, until a reading says otherwise.
+  const asked = { muted: null, asked: true, unread: false, unsure: false, confirmed: [] };
+  assert.deepEqual([tile(at({ known: asked })).toggle?.on, tile(at({ known: asked })).toggle?.busy], [true, true]);
+  // not known and nothing more to wait for: still never "Muted", and it can be muted.
+  const unsure = at({ known: { muted: null, unread: false, unsure: true, confirmed: [] } });
+  assert.deepEqual([tile(unsure).summary, tile(unsure).symbol, tile(unsure).toggle], ["Can't tell", "microphone.fill", null]);
+  const mute = detailOf(emptyBook, "mic", unsure, null, "").sections[0]!.rows;
+  assert.deepEqual(mute.map((r) => [r.kind, r.label, r.action]), [["button", "Mute", { op: "setMuted", input: { id: built, muted: true } }]]);
+  assert.ok("accepted" in invokeIn(emptyBook, "mic", "setMuted", mute[0]!.action!.input, unsure, 0).start);
+  for (const k of [known(null), known(false), { known: asked }]) assert.equal(detailOf(emptyBook, "mic", at(k), null, "").sections.length, 1);
 });
 
 test("a mute applies only when a reading confirms that very request", () => {

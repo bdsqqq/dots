@@ -339,6 +339,8 @@ export type SlotModel = {
   symbol: string;
   value: number;
   ready: boolean;
+  /** it has a toggle, but not now: which way it is isn't known, or there is nothing to switch. */
+  unset: boolean;
   /** null: no toggle (or no state yet); a tap opens the detail. */
   toggle: { on: boolean; busy: boolean; asks: boolean; target: string; action: { op: string; input: unknown } } | null;
   range: { percent: number; min: number; max: number; target: string } | null;
@@ -356,7 +358,7 @@ function actionsOf(v: AnyVertical, s: unknown, pending: Request | undefined): Sl
 }
 
 export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefined, pending: Request | undefined): SlotModel {
-  const model: SlotModel = { title: v.title, summary: "…", short: "…", symbol: v.symbol ?? "", value: -1, ready: false, toggle: null, range: null, actions: [] };
+  const model: SlotModel = { title: v.title, summary: "…", short: "…", symbol: v.symbol ?? "", value: -1, ready: false, unset: false, toggle: null, range: null, actions: [] };
   if (!avail || avail.status === "loading") return model;
   if (avail.status === "unavailable") return Object.assign(model, { summary: avail.reason, short: avail.reason });
   const s = avail.state;
@@ -371,6 +373,7 @@ export function slotModel(v: AnyVertical, avail: Availability<unknown> | undefin
     symbol: typeof f.symbol === "string" ? f.symbol : model.symbol,
     value: f.value ?? -1,
     ready: true,
+    unset: v.toggle !== undefined && t === null,
     toggle: t && change ? { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === change.op), asks: t.confirm !== undefined, target: toggleTarget(v.id, change, t.of), action: change } : null,
     range: r ? { percent: r.percent, min: r.min, max: r.max, target: rangeTarget(r) } : null,
     actions: actionsOf(v, s, pending),

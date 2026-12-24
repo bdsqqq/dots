@@ -45,6 +45,7 @@ Item {
             width: 360
             registry: reg
             ids: ["mic", "night"]
+            newHoldKey: scene.newKey
         }
     }
     Controls.Signs {
@@ -61,6 +62,8 @@ Item {
         return found
     }
     readonly property var isSwitch: i => i.toggled !== undefined && i.checked !== undefined
+    property int keys: 0
+    function newKey() { return "key-" + ++keys }
     // the hosted cards, in order.
     function card(n) { return all(loader.item, i => i.hosted === true, [])[n] }
     function switchOf(n) { return all(card(n), isSwitch, [])[0] }
@@ -112,17 +115,26 @@ Item {
         }
         function test_unknown_is_never_muted_data() {
             return [
-                { tag: "checking", known: {}, word: "Checking…", dead: true },
-                { tag: "can't tell", known: { unsure: true }, word: "Can't tell", dead: false }
+                { tag: "checking", known: {}, word: "Checking…", mutes: 0 },
+                { tag: "can't tell", known: { unsure: true }, word: "Can't tell", mutes: 1 }
             ]
         }
         function test_unknown_is_never_muted(data) {
             mic(data.known)
             verify(says(0, data.word))
             verify(!says(0, "Muted"))
-            verify(switchOf(0).checked)
-            compare(switchOf(0).disabled, data.dead)
+            // R4: nor on.
+            compare(all(card(0), isSwitch, []).length, 0)
             compare(signs.shown.length, 0)
+            compare(row(0, "Mute") !== null, data.mutes === 1)
+            if (data.mutes === 0) return
+            wait(50)
+            mouseClick(row(0, "Mute"))
+            compare(reg.sent, ["mic setMuted " + JSON.stringify({ id: reg.avail.mic.state.current.id, muted: true })])
+        }
+        function test_a_mute_on_its_way_keeps_its_switch() {
+            mic({ asked: true })
+            verify(switchOf(0).checked && switchOf(0).disabled)
         }
         function test_no_microphone_says_so() {
             reg.show("mic", { backend: true, sources: [], current: 0, known: {} })
@@ -168,6 +180,21 @@ Item {
             verify(!switchOf(1).checked)
             verify(says(1, "The screen refused the tint"))
         }
+        // R1: the next card's guests come before the last one's go.
+        function test_each_holds_for_itself() {
+            loader.active = false
+            tryVerify(() => reg.held.length === 0)
+            reg.keys = []
+            const one = guests.createObject(scene, { registry: reg, ids: ["mic"], newHoldKey: scene.newKey })
+            const two = createTemporaryObject(guests, scene, { registry: reg, ids: ["mic", "night"], newHoldKey: scene.newKey })
+            one.destroy()
+            wait(50)
+            compare(reg.keys.map(k => k.split(" ")[0]), ["mic", "night"])
+            two.ids = ["night"]
+            wait(50)
+            compare(reg.keys.map(k => k.split(" ")[0]), ["night"])
+        }
+        Component { id: guests; Controls.Guests { width: 360 } }
         // S2: the screen a key names can be gone by the release.
         function test_released_with_the_key_it_was_taken_with() {
             reg.keys = []

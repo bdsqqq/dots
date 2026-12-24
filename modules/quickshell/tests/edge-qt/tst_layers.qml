@@ -273,8 +273,9 @@ TestCase {
         for (const card of l) if (card.active) return card
         return panel
     }
-    // the cards asked for, one still waiting for its place included.
-    function views() { return panel.wantedRoute.join() + "|" + (layers().filter(l => l.shown).length + (panel.cards.next === "" ? 0 : 1)) }
+    // the cards asked for, one still waiting for its place included, also the first:
+    // that comes by itself once the last one is back in its tile.
+    function views() { return panel.wantedRoute.join() + "|" + (layers().filter(l => l === panel.expansionLayer ? panel.expanded !== "" : l.shown).length + (panel.cards.next === "" ? 0 : 1)) }
     function state() { return [wanted, registry.calls.length, panel.expanded, views()].join(" ") }
     function rules(what) {
         if (hasInput()) verify(whole().opacity > 0, what + ": input at zero opacity")
