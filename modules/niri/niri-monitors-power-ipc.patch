@@ -1,0 +1,130 @@
+--- a/niri-ipc/src/lib.rs
++++ b/niri-ipc/src/lib.rs
+@@ -2018,6 +2018,11 @@
+         /// Index of the newly active layout.
+         idx: u8,
+     },
++    /// Sent on connection and when the desktop turns on or off.
++    MonitorsPowerChanged {
++        /// False while powered off or showing only the wake prompt.
++        on: bool,
++    },
+     /// The overview was opened or closed.
+     OverviewOpenedOrClosed {
+         /// The new state of the overview.
+--- a/niri-ipc/src/state.rs
++++ b/niri-ipc/src/state.rs
+@@ -41,6 +41,9 @@
+     /// State of the keyboard layouts.
+     pub keyboard_layouts: KeyboardLayoutsState,
+ 
++    /// Whether the desktop is powered on.
++    pub monitors_power: MonitorsPowerState,
++
+     /// State of the overview.
+     pub overview: OverviewState,
+ 
+@@ -73,6 +76,19 @@
+ pub struct KeyboardLayoutsState {
+     /// Configured keyboard layouts.
+     pub keyboard_layouts: Option<KeyboardLayouts>,
++}
++
++/// Desktop power, independent of whether a wake prompt is lit.
++#[derive(Debug)]
++pub struct MonitorsPowerState {
++    /// Whether the desktop is powered on.
++    pub on: bool,
++}
++
++impl Default for MonitorsPowerState {
++    fn default() -> Self {
++        Self { on: true }
++    }
+ }
+ 
+ /// The overview state communicated over the event stream.
+@@ -114,6 +130,7 @@
+         events.extend(self.workspaces.replicate());
+         events.extend(self.windows.replicate());
+         events.extend(self.keyboard_layouts.replicate());
++        events.extend(self.monitors_power.replicate());
+         events.extend(self.overview.replicate());
+         events.extend(self.config.replicate());
+         events.extend(self.casts.replicate());
+@@ -125,6 +142,7 @@
+         let event = self.workspaces.apply(event)?;
+         let event = self.windows.apply(event)?;
+         let event = self.keyboard_layouts.apply(event)?;
++        let event = self.monitors_power.apply(event)?;
+         let event = self.overview.apply(event)?;
+         let event = self.config.apply(event)?;
+         let event = self.casts.apply(event)?;
+@@ -279,6 +297,20 @@
+     }
+ }
+ 
++impl EventStreamStatePart for MonitorsPowerState {
++    fn replicate(&self) -> Vec<Event> {
++        vec![Event::MonitorsPowerChanged { on: self.on }]
++    }
++
++    fn apply(&mut self, event: Event) -> Option<Event> {
++        match event {
++            Event::MonitorsPowerChanged { on } => self.on = on,
++            event => return Some(event),
++        }
++        None
++    }
++}
++
+ impl EventStreamStatePart for OverviewState {
+     fn replicate(&self) -> Vec<Event> {
+         vec![Event::OverviewOpenedOrClosed {
+--- a/src/ipc/client.rs
++++ b/src/ipc/client.rs
+@@ -493,6 +493,9 @@
+                     Event::KeyboardLayoutSwitched { idx } => {
+                         println!("Keyboard layout switched: {idx}");
+                     }
++                    Event::MonitorsPowerChanged { on } => {
++                        println!("Monitors power changed: {on}");
++                    }
+                     Event::OverviewOpenedOrClosed { is_open: opened } => {
+                         println!("Overview toggled: {opened}");
+                     }
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -985,6 +985,22 @@
+         }
+ 
+         for event in events {
++            state.apply(event.clone());
++            server.send_event(event);
++        }
++    }
++
++    pub fn ipc_refresh_monitors_power(&mut self) {
++        let Some(server) = &self.niri.ipc_server else {
++            return;
++        };
++
++        // Opening the prompt temporarily activates the outputs before installing
++        // the prompt. Publish only the settled state, never that intermediate on.
++        let on = self.niri.monitors_active && !self.niri.wake_prompt.is_open();
++        let mut state = server.event_stream_state.borrow_mut();
++        if state.monitors_power.on != on {
++            let event = Event::MonitorsPowerChanged { on };
+             state.apply(event.clone());
+             server.send_event(event);
+         }
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -917,6 +917,7 @@
+         self.refresh_ipc_outputs();
+         self.ipc_refresh_layout();
+         self.ipc_refresh_keyboard_layout_index();
++        self.ipc_refresh_monitors_power();
+         self.ipc_refresh_touchpad();
+ 
+         // Needs to be called after updating the keyboard focus.

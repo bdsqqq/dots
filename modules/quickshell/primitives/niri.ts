@@ -295,27 +295,41 @@ export function ruleApplies(rule: KdlNode, namespace: string): Tri {
   return state;
 }
 
-export type HideCheck = { ok: boolean; why: string };
+/** "": not known. */
+export type PanelsRecorded = "" | "shown" | "hidden";
+export type HideCheck = { ok: boolean; why: string; panels: PanelsRecorded };
 
-/** every namespace's effective layer rules end in `block-out-from "screen-capture" kind="hide"`. */
+/**
+ * every namespace's effective layer rules end in a rule that hides it from this
+ * shell's own captures. `panels`: what everybody else's captures make of them.
+ * `"screen-capture"`: hidden there too. `"self-capture"` (../../niri/
+ * niri-self-capture.patch): shown.
+ */
 export function hidesFromCapture(config: string, namespaces: readonly string[]): HideCheck {
   const top = parseKdl(config);
-  if (top.some((nd) => nd.name === "include")) return { ok: false, why: "config uses include; rules there aren't checked" };
+  if (top.some((nd) => nd.name === "include")) return { ok: false, why: "config uses include; rules there aren't checked", panels: "" };
   const rules = top.filter((nd) => nd.name === "layer-rule");
+  const targets: string[] = [];
   for (const ns of namespaces) {
-    let hidden = false;
+    // the target of the hide rule in force, "" for none.
+    let hidden = "";
     for (const rule of rules) {
       const blocks = rule.children.filter((c) => c.name === "block-out-from");
       const last = blocks[blocks.length - 1];
       if (!last) continue;
-      const hides = last.args[0] === "screen-capture" && last.props["kind"] === "hide";
+      const target = last.args[0] as string;
+      const hides = (target === "screen-capture" || target === "self-capture") && last.props["kind"] === "hide";
       const applies = ruleApplies(rule, ns);
-      if (applies === "yes") hidden = hides;
-      else if (applies === "maybe" && !hides) hidden = false;
+      if (applies === "yes") hidden = hides ? target : "";
+      else if (applies === "maybe" && !hides) hidden = "";
+      else if (applies === "maybe" && hidden !== "" && hidden !== target) hidden = "either";
     }
-    if (!hidden) return { ok: false, why: `no active hide rule for ${ns}` };
+    if (hidden === "") return { ok: false, why: `no active hide rule for ${ns}`, panels: "" };
+    targets.push(hidden);
   }
-  return { ok: true, why: `hide rule covers ${namespaces.length} glass namespaces` };
+  const all = (target: string): boolean => targets.length > 0 && targets.every((t) => t === target);
+  const panels = all("self-capture") ? "shown" : all("screen-capture") ? "hidden" : "";
+  return { ok: true, why: `hide rule covers ${namespaces.length} glass namespaces${panels === "shown" ? ", from this shell's captures only" : ""}`, panels };
 }
 
 /**

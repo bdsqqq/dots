@@ -42,6 +42,33 @@ test("home.nix carries the rule this check accepts", () => {
   assert.equal(check(nix.slice(start, end + 6)).ok, true);
 });
 
+test("a self-capture rule hides the glass from this shell only, and says so", () => {
+  const own = rule.replace("screen-capture", "self-capture");
+  const got = (cfg: string) => [check(cfg).ok, check(cfg).panels];
+  assert.deepEqual(got(rule), [true, "hidden"]);
+  assert.deepEqual(got(own), [true, "shown"]);
+  // as the session's config has them: the old rule, then the new.
+  assert.deepEqual(got(`${rule}\n${own}`), [true, "shown"]);
+  assert.deepEqual(got(`${own}\n${rule}`), [true, "hidden"]);
+  // one surface still hidden from everybody: neither.
+  assert.deepEqual(got(`${own}\nlayer-rule { match namespace="^quickshell-bar$"; block-out-from "screen-capture" kind="hide"; }`), [true, ""]);
+  assert.deepEqual(got(`${rule}\nlayer-rule { match at-startup=true; block-out-from "self-capture" kind="hide"; }`), [true, ""]);
+  assert.deepEqual(got(own.replace(' kind="hide"', "")), [false, ""]);
+  assert.deepEqual(got(""), [false, ""]);
+});
+
+test("the installed wake and capture session starts with live glass and records panels", () => {
+  const text = readFileSync(new URL("../../niri/lgo-z2e.kdl", import.meta.url), "utf8");
+  assert.match(text, /wake-prompt-output "eDP-1"/);
+  assert.equal(check(text).ok, false); // unresolved includes are unsafe
+  // Compositor.qml expands only a whole line with an absolute path before checking.
+  const expanded = text.replace(/^include "\/home\/bdsqqq\/\.config\/niri\/config\.kdl"$/m, rule);
+  const { ok, why, panels } = check(expanded);
+  const up = { streamUp: true, stamp: null, foreign: false };
+  assert.equal(glassVerdict(up, { trigger: "start", stamp: "1:2 10 5", ok, why }).live, true, why);
+  assert.equal(panels, "shown");
+});
+
 test("commented-out rules don't count", () => {
   assert.equal(check(rule.replace(/^/gm, "// ")).ok, false);
   assert.equal(check(`/* ${rule} */`).ok, false);
