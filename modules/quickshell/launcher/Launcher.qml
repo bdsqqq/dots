@@ -32,6 +32,8 @@
 // @prop following, ended() - a finger swiping down lisgd's edge on the open
 //   launcher (primitives/EdgePull.qml): nothing comes of it here
 // @fn forceUnmap() - unmap a closing launcher now (the shell's settle watchdog)
+// @fn renew() - about to open: unmap one still leaving that this one can't turn
+//   around (one from the edge, with no finger on it)
 // @signal unmapped - the window left the screen (the shell's settle waits for it)
 // @prop asked - the bar's icon that asked for it, as a rect on the output, or
 //   null: any other way
@@ -78,6 +80,9 @@ PanelWindow {
     readonly property alias mapped: motion.mapped
     readonly property alias following: watch.following
     function forceUnmap(): void { motion.forceUnmap() }
+    // the drop's place and glass are not for one asked for by name: what is left
+    // of either is finished.
+    function renew(): void { if (dropped && motion.pull === null) motion.forceUnmap() }
 
     // it came out of the edge: it stays where it tore off, in the drop's glass.
     property bool dropped: false
@@ -463,8 +468,7 @@ PanelWindow {
 
     onIsOpenChanged: {
         if (isOpen) {
-            // the drop's place is no place for one asked for by name.
-            if (dismissed && dropped) motion.forceUnmap()
+            renew()
             dismissed = false
             if (motion.mapped) {
                 leftHeight = tall
@@ -574,13 +578,14 @@ PanelWindow {
         Primitives.LiquidGlass {
             readonly property var rest: Design.Theme.t.liquidGlass
             // out of the edge it is one body with the bezel: from the output's top,
-            // and as wide as the feet, 109px to either side of the root.
+            // and as wide as the feet, 109px to either side of the root, or of the drop
+            // that has run ahead of it.
             readonly property rect box: {
                 const c = root.card
                 if (!root.poured) return Qt.rect(c.x, c.y, c.width, c.height)
                 const h = root.hang
-                const left = h ? Math.min(c.x, h.root - 112 - stack.x) : c.x
-                const right = h ? Math.max(c.x + c.width, h.root + 112 - stack.x) : c.x + c.width
+                const left = h ? Math.min(c.x, Math.min(h.root, h.x) - 112 - stack.x) : c.x
+                const right = h ? Math.max(c.x + c.width, Math.max(h.root, h.x) + 112 - stack.x) : c.x + c.width
                 const bottom = h ? Math.max(c.y + c.height, h.y + h.r + 8 - stack.y) : c.y + c.height
                 return Qt.rect(left, -stack.y, right - left, Math.max(1, bottom + stack.y))
             }

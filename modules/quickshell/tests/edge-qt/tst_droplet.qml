@@ -5,6 +5,7 @@ import QtTest
 import Quickshell
 import Quickshell.Wayland
 import "design" as Design
+import "launcher/LauncherLogic.js" as Drops
 
 ShellCase {
     id: test
@@ -689,6 +690,72 @@ ShellCase {
         const both = launcher().visible
         Design.Compositor.liveCapture = true
         verify(panel().visible && !both)
+    }
+    // a drop on its way back in is no place for one asked for by name.
+    function test_opened_by_name_as_a_drop_goes_back_in_data() { return [{ tag: "by key" }, { tag: "by its icon" }] }
+    function test_opened_by_name_as_a_drop_goes_back_in(d) {
+        const l = launcher(), icon = { x: 8, y: 0, width: 32, height: 32 }
+        const f = finger(0, 900, 4).to(900, 60)
+        wait(150)
+        f.up()
+        verify(l.visible && l.dropped && !shell.launcherOpen, "going back in")
+        if (d.tag === "by key") ipc("launcher", "open")
+        else shell.openLauncher(icon)
+        verify(l.visible && !l.dropped, "at once, and another one")
+        compare(l.trigger !== null, d.tag === "by its icon")
+        opened(d.tag)
+        compare(look().x, d.tag === "by key" ? 410 : 8)
+        compare(glass().tint, "clear")
+    }
+    // its window goes and comes back: with frozen glass, only once what was
+    // there has left the screen.
+    function test_opened_by_key_as_a_pulled_one_fades_data() { return [{ tag: "live", live: true }, { tag: "frozen", live: false }] }
+    function test_opened_by_key_as_a_pulled_one_fades(d) {
+        const l = launcher()
+        finger(0, 900, 4).to(900, 130).up()
+        opened("pulled")
+        let left = 0, came = 0
+        const note = () => { if (!l.visible) left = Date.now(); else came = Date.now() }
+        Design.Compositor.liveCapture = d.live
+        ipc("launcher", "close")
+        wait(30)
+        const fading = l.visible
+        l.visibleChanged.connect(note)
+        ipc("launcher", "open")
+        tryVerify(() => came > 0, 1500)
+        l.visibleChanged.disconnect(note)
+        Design.Compositor.liveCapture = true
+        verify(fading && left > 0)
+        verify(d.live ? came - left < 20 : came - left > 150, "back after " + (came - left))
+        opened("by key")
+        compare(look().x, 410)
+    }
+    // its foot trails it: the glass has room for both.
+    function test_pulled_sideways_it_is_not_cut_off() {
+        const l = launcher(), g = glass()
+        const spare = () => {
+            const h = l.hang, at = g.mapToItem(null, 0, 0).x + g.spill, end = at + g.width - g.spill * 2
+            let least = Infinity
+            for (let y = 1; y < 60; y++) least = Math.min(least, Drops.dropField(at, y, h), Drops.dropField(end, y, h))
+            return least
+        }
+        const f = finger(0, 640, 4).to(640, 50)
+        wait(400)
+        verify(spare() > 0.5, "hanging straight: " + spare())
+        verify(Math.abs(g.width - g.spill * 2 - 224) < 1, "and no wider than it was: " + g.width)
+        for (const x of [740, 600]) {
+            let least = Infinity, trail = 0
+            for (let i = 0; i < 4; i++) {
+                f.to(f.x + (x - f.x) / (4 - i), 50, 1)
+                least = Math.min(least, spare())
+                trail = Math.max(trail, Math.abs(l.hang.x - l.hang.root))
+            }
+            verify(trail > 40, "the foot trails: " + trail)
+            verify(least > 0.5, "cut off toward " + x + ": " + least)
+            wait(300)
+        }
+        f.to(640, 10).up()
+        gone("put back")
     }
     // ── a pull while the launcher is still leaving and another one is on its way.
     // a drop is 102px wide.

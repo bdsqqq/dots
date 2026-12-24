@@ -59,6 +59,9 @@ ShellRoot {
         keyed = byKey === true
         const was = surfaces.wanted
         if (surfaces.granted !== "none") lastOwner = surfaces.granted
+        // before it is planned: one that has to go can't lend its capture, so
+        // with frozen glass the next waits for a clean one.
+        if (which === "launcher" && open) for (let i = 0; i < launcherHosts.instances.length; i++) launcherHosts.instances[i]?.renew()
         const next = Logic.requestOwner(surfaces, which, open, occupancy())
         if (next.wanted !== "none") {
             // an owner takes the screen: cancel the osd, never replay it.
