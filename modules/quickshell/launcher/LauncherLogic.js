@@ -1493,13 +1493,13 @@ function dropField(px, py, s) {
   return dropMin(py + 1, dropMin(neck, Math.hypot(px - s.x, py - s.y) - s.r, s.shoulder), s.foot);
 }
 
-/** out of the bar's icon: black as it leaves the bar, the launcher's own clear glass once it is the panel. */
-function dropVeil(m, clear) {
-  return 1 + (clear - 1) * dropSmooth(m);
+/** the veil at the lower edge of one out of the bar's icon: black as it leaves the bar, the panel's own once it is that. */
+function dropVeil(m) {
+  return 1 + (dropClear - 1) * dropSmooth(m);
 }
 
 /**
- * what is left of the black at the panel's lower edge, out of the edge. .1 at a
+ * what is left of the black at the panel's lower edge. .1 at a
  * hanging drop's end, where nothing is written; white ink over a white window
  * needs this much for 4.5:1 on the lowest row, and its muted ink 3:1.
  */

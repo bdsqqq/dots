@@ -234,13 +234,13 @@ test("dismissed, it is gone in 120ms, sooner than it comes, whatever the frame r
 });
 
 test("black to clear and the ink ride the morph", () => {
-  assert.equal(dropVeil(0, 0.1), 1);
-  assert.ok(Math.abs(dropVeil(1, 0.1) - 0.1) < 1e-12);
-  assert.equal(dropVeil(1.05, 0.1), dropVeil(1, 0.1));
+  assert.equal(dropVeil(0), 1);
+  assert.ok(Math.abs(dropVeil(1) - dropClear) < 1e-12);
+  assert.equal(dropVeil(1.05), dropVeil(1));
   assert.equal(dropInk(0.4), 0);
   assert.equal(dropInk(1), 1);
   for (let m = 0; m < 1; m += 0.01) {
-    assert.ok(dropVeil(m + 0.01, 0.1) <= dropVeil(m, 0.1));
+    assert.ok(dropVeil(m + 0.01) <= dropVeil(m));
     assert.ok(dropInk(m + 0.01) >= dropInk(m));
   }
 });

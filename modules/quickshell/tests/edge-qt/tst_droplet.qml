@@ -514,9 +514,9 @@ ShellCase {
             const s = g.shapes[0]
             compare(JSON.stringify([s.x, s.y, s.width, s.height]), JSON.stringify([0, 0, l.card.width, l.card.height]))
             compare(s.metrics.topLeft, s.metrics.bottomRight)
-            // the drop's glass over its whole height, or the even one.
-            if (d.tag === "pulled") compare(JSON.stringify([g.tint.attached.top, g.tint.overscan, g.tint.startVeil]), JSON.stringify([l.card.height, 0, 1]))
-            else compare(g.tint, "clear")
+            // the drop's glass over its whole height, and its light.
+            compare(JSON.stringify([g.tint.attached.top, g.tint.overscan, g.tint.startVeil, g.tint.endVeil]), JSON.stringify([l.card.height, 0, 1, Drops.dropClear]))
+            verify(g.spec.edgeLight > 0)
         }
     }
     // ── dismissed, it is gone, and the next pull is another one.
@@ -705,7 +705,32 @@ ShellCase {
         compare(l.trigger !== null, d.tag === "by its icon")
         opened(d.tag)
         compare(look().x, d.tag === "by key" ? 410 : 8)
-        compare(glass().tint, "clear")
+        compare(glass().tint.overscan, 0)
+    }
+    // out of the icon and back: it only clears on its way in, only darkens on
+    // its way out, and never in a step.
+    function test_the_icons_darkness_does_not_jump() {
+        const l = launcher(), g = glass()
+        let seen = []
+        const note = () => seen.push({ end: g.tint.endVeil, there: g.opacity, at: l.grown })
+        const steady = (way, what) => {
+            verify(seen.length > 4, what + ": " + seen.length)
+            for (let i = 1; i < seen.length; i++) {
+                const a = seen[i - 1], c = seen[i], by = Math.abs(c.at - a.at)
+                verify(way * (a.end - c.end) >= -1e-6 && way * (c.there - a.there) >= -1e-6, what + " turned: " + JSON.stringify([a, c]))
+                verify(Math.abs(c.end - a.end) <= by + 1e-6, what + " jumped: " + JSON.stringify([a, c]))
+            }
+        }
+        shell.openLauncher({ x: 8, y: 0, width: 32, height: 32 })
+        l.slide.positionChanged.connect(note)
+        rest()
+        steady(1, "in")
+        seen = []
+        ipc("launcher", "close")
+        tryVerify(() => l.slide.position < 0.02, 1000)
+        l.slide.positionChanged.disconnect(note)
+        steady(-1, "out")
+        rest()
     }
     // its window goes and comes back: with frozen glass, only once what was
     // there has left the screen.

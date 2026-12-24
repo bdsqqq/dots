@@ -9,10 +9,8 @@
 // the results in it. pulled out of the top edge it is a droplet under the finger,
 // black at the bezel and glass at its end, which tears off and grows into the
 // card around where it is (droplet.ts): one body, one pass and one glass all
-// along, black at its top and see-through at its bottom. opened any other way it
-// floats, touching no screen edge, so it has no black to bleed in
-// (../docs/MATERIAL.md, "bezel bleed"): the shared `clear` tint
-// (../docs/refs/3-home-clear.jpg), growing in place. dismissed, it is gone in
+// along. opened any other way it grows in place, or out of the bar's icon, in
+// that same glass: black at its top, see-through at its bottom. dismissed, it is gone in
 // 120ms, and a pull never waits for that. the field
 // and back button are flat light fills on it, never a second glass: apple
 // avoids glass on glass (wwdc25 219). until the snapshot lands the panel
@@ -589,12 +587,12 @@ PanelWindow {
                 const bottom = h ? Math.max(c.y + c.height, h.y + h.r + 8 - stack.y) : c.y + c.height
                 return Qt.rect(left, -stack.y, right - left, Math.max(1, bottom + stack.y))
             }
-            // the tint's, black at the bezel, or as it leaves the bar.
-            readonly property var fade: root.dropped ? Logic.dropFade(root.depth * Logic.dropTravel, root.whole ? 1 : morph.position, seen.position, stack.y + root.card.y, root.card.height) : null
-            readonly property real veil: Logic.dropVeil(root.trigger ? root.grown : 1, rest.clearVeil)
-            // black fades as it is: glass that thins would light up under it.
-            readonly property bool black: !snapshot.texture || root.trigger !== null || root.dropped
-            opacity: black ? root.shownInPlace : 1
+            // black at its top, however it was opened, down to the drop's end or
+            // the card's; out of the icon all black as it leaves the bar.
+            readonly property var fade: root.poured ? Logic.dropFade(root.depth * Logic.dropTravel, morph.position, seen.position, stack.y + root.card.y, root.card.height)
+                : { from: stack.y + root.card.y, length: root.card.height, end: Logic.dropVeil(root.trigger ? root.grown : 1) }
+            // it fades whole: glass that thins would light up under its black.
+            opacity: root.shownInPlace
             x: box.x - spec.spill
             y: box.y - spec.spill
             width: box.width + spec.spill * 2
@@ -605,10 +603,7 @@ PanelWindow {
                 rimDamp: 1 + (rest.rimDamp - 1) * morph.progress
             }) : rest
             backdrop: snapshot.texture
-            // clear resolves against spec, so it follows the token's clear veil.
-            tint: fade ? { attached: { top: fade.length }, overscan: fade.from - stack.y - box.y, startVeil: 1, endVeil: fade.end }
-                : root.trigger && root.grown < 1 ? { from: [0, 0], to: [0, 0], startVeil: veil, endVeil: veil } : "clear"
-            progress: black ? 1 : root.shownInPlace
+            tint: ({ attached: { top: fade.length }, overscan: fade.from - stack.y - box.y, startVeil: 1, endVeil: fade.end })
             shapes: [{ x: root.card.x - box.x, y: root.card.y - box.y, width: root.card.width, height: root.card.height, metrics: root.corners }]
             pour: root.hang ? { drop: root.hang, x: -stack.x - box.x, y: 0 } : null
         }

@@ -51,7 +51,7 @@ source pixels and mean RGB (0–255), not alpha. settings below are proposed fit
 | [screen corners](../ScreenCorners.qml:11) † | solid bezel cutouts, not glass; no rim |
 | [bar](../Bar.qml:22) † | top + flush ends → clear inward over wallpaper; rim only along the exposed bottom |
 | [notifications](../NotificationPopups.qml:162) † | top through the bar + flush right → fade down and left across one stack, including both arcs |
-| [launcher](../launcher/Launcher.qml:272) † | one card, search above the results. out of the edge: black at its top fading to .47 at its bottom, over its whole height ([the droplet](./FLUID.md#the-droplet)). opened any other way: `none`, clear |
+| [launcher](../launcher/Launcher.qml:272) † | one card, search above the results, black at its top fading to .47 at its bottom over its whole height ([the droplet](./FLUID.md#the-droplet)), however it was opened |
 | [control center](../ControlCenter.qml:87) † | `none`: five inset clear cards, one snapshot, open gaps; no edge strip |
 | [volume OSD](../overlays/OsdVolume.qml) | a bare clear slider at the volume buttons; touched, it opens into a panel that hangs from that edge, black → clear. floating (under the bar, or on another display) the panel is clear |
 | search, back, buttons, switch tracks † | flat lighter fills for launcher search and back; clear inset lenses elsewhere. preserve focus, pressed, checked and disabled cues |
