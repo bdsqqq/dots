@@ -83,6 +83,7 @@
       "./dist/extensions/delegate.js",
       "./dist/extensions/done-marker.js",
       "./dist/extensions/editor.js",
+      "./dist/extensions/explicit-delegation.js",
       "./dist/extensions/finder.js",
       "./dist/extensions/git.js",
       "./dist/extensions/github.js",
