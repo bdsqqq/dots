@@ -14,6 +14,8 @@
 // @prop travel - px it moves between 0 and 1
 // @prop lead - px of that hidden past its visible edge (a shadow), so the visible
 //   edge is what sits under a pulling finger
+// @prop underFinger - a pull that finds it on its way out brings it under the
+//   finger, instead of moving it on from where it is
 // @prop openFrom - a pull let go opens from this position, projected
 // @prop closeFrom - a drag back closes from under this one
 // @prop mapped - read-only: the window's visibility
@@ -25,11 +27,13 @@
 // @signal opening() - about to show, from closed
 // @signal unmapped() - the exit has played and the window left
 // @signal closeRequested() - dragged back
-// @fn pullTo(pull) - the edge finger has the surface at `pull.at`. may come
-//   before the shell opens it
-// @fn pullEnd(pull, open) - it let go; not drawn yet, the surface leaves with
+// @fn pullTo(pull, by) - the edge finger has the surface at `pull.at`. may come
+//   before the shell opens it. `by`: the EdgePull it is, whose pull this is
+//   from here on
+// @fn pullEnd(pull, open, by) - it let go; not drawn yet, the surface leaves with
 //   its velocity once it is. `open` false: nothing comes of it, or of one
-//   still waiting to be drawn. to close, the shell drops isOpen first
+//   still waiting to be drawn. to close, the shell drops isOpen first. does
+//   nothing to a pull that isn't `by`'s
 // @fn landed(u), lifted(), cleared() - the window's fingers (Fingers.qml); u is
 //   px along the slide, growing toward the bezel
 // @fn yieldSwipe() - that finger is somebody else's until it lifts: it drags
@@ -47,10 +51,12 @@ Fluid {
     property bool revealed: true
     property real travel: 1
     property real lead: 0
+    property bool underFinger: false
     property real openFrom: 0.5
     property real closeFrom: 0.5
     property bool mapped: false
     property var pull: null
+    property var puller: null
     property var swipe: Logic.noSwipe
     readonly property bool usable: isOpen && pull === null && revealed
 
@@ -58,12 +64,13 @@ Fluid {
     signal unmapped()
     signal closeRequested()
 
-    function pullTo(next: var): void {
+    function pullTo(next: var, by: var): void {
+        puller = by
         pull = next
         materialize()
     }
-    function pullEnd(last: var, open: bool): void {
-        if (pull === null) return
+    function pullEnd(last: var, open: bool, by: var): void {
+        if (pull === null || puller !== by) return
         pull = open ? last : null
         // still open though this finger didn't open it (`bar show` mid-pull).
         materialize()
