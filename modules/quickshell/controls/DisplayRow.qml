@@ -76,11 +76,12 @@ ColumnLayout {
                 text: "Turn on"
                 size: "footnote"
             }
-            MouseArea {
+            HoldArea {
                 id: onArea
                 anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: if (dr.row) dr.invoked("displays", "setEnabled", { output: dr.row.output, on: true })
+                holdEnabled: false
+                target: dr.row ? dr.row.output : ""
+                onClicked: if (aimed && dr.row) dr.invoked("displays", "setEnabled", { output: dr.row.output, on: true })
             }
         }
         Item {
