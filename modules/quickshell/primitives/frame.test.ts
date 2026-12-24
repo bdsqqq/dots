@@ -378,8 +378,9 @@ test("a stained bevel stays black over white while it still refracts", () => {
   assert.equal(finishGlass(0, 0, 0.03, false), 0);
 });
 
-// Tokens.qml's edgeLit, edgeFrom, edgeFull and edgeGlow.
-const edgeSpec: Quad = [0.74, 0.68, 0.97, 0.16];
+// Tokens.qml's, the default of all glass.
+const tokens = readFileSync(new URL("../design/Tokens.qml", import.meta.url), "utf8");
+const edgeSpec = ["edgeLight", "edgeFrom", "edgeFull", "edgeGlow"].map((name) => Number(new RegExp(`^ +${name}: ([\\d.]+),`, "m").exec(tokens)?.[1])) as unknown as Quad;
 test("the edge light is siri's: a line along the bottom, none at 45 degrees or on black", () => {
   const at = (deg: number, veil = 0.1) => edgeLightAlpha(-0.5, Math.cos((deg * Math.PI) / 180), veil, edgeSpec);
   // slanted, the line falls between pixels and a capture shows less of it: over
@@ -388,7 +389,7 @@ test("the edge light is siri's: a line along the bottom, none at 45 degrees or o
   assert.ok(Math.abs(at(0) - 0.73) < 0.01 && at(30) > 0.4 && at(30) < 0.6 && at(45) > 0 && at(45) < 0.08);
   for (const deg of [60, 90, 180]) assert.equal(at(deg), 0);
   assert.equal(at(0, 1), 0, "none on black");
-  assert.equal(edgeLightAlpha(-0.5, 1, 0, [0, 0.68, 0.97, 0.16]), 0, "none by default");
+  assert.equal(edgeLightAlpha(-0.5, 1, 0, [0, 0.68, 0.97, 0.16]), 0, "none when it is off");
   for (let d = 0; d < 90; d++) assert.ok(at(d + 1) <= at(d));
 });
 
@@ -408,6 +409,10 @@ test("the edge light doesn't shimmer: as much light wherever the line falls betw
 test("liquidglass.frag has the same edge light", () => {
   const src = readFileSync(new URL("./shaders/liquidglass.frag", import.meta.url), "utf8");
   for (const line of ["smoothstep(edgeLight.y, edgeLight.z, n2.y)", "max(clamp(dU + 1.5, 0.0, 1.0), edgeLight.w * exp(-max(-dU, 0.0) / 1.5))", "edgeLight.x * below * line * (1.0 - v * v) * m"]) assert.ok(src.includes(line), line);
+  // an open card's has it as constants.
+  const goo = readFileSync(new URL("./shaders/googlass.frag", import.meta.url), "utf8");
+  assert.deepEqual(/vec4 edgeLight = vec4\(([^)]*)\)/.exec(goo)?.[1]?.split(", ").map(Number), edgeSpec);
+  for (const line of ["smoothstep(edgeLight.y, edgeLight.z, n2.y)", "max(clamp(dU + 1.5, 0.0, 1.0), edgeLight.w * exp(-max(-dU, 0.0) / 1.5))", "edgeLight.x * below * line * (1.0 - v * v);"]) assert.ok(goo.includes(line), line);
 });
 
 test("clear glass lifts toward white and keeps a white rim, strongest top-left and bottom", () => {

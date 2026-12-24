@@ -54,6 +54,10 @@ layout(std140, binding = 0) uniform buf {
 layout(binding = 1) uniform sampler2D backdropSource;
 layout(binding = 2) uniform sampler2D gridSource;
 
+// Tokens.qml's edgeLight, edgeFrom, edgeFull and edgeGlow; frame.test.ts holds
+// them to it.
+const vec4 edgeLight = vec4(0.74, 0.68, 0.97, 0.16);
+
 float sdBox(vec2 p, vec4 r, float rad) {
     vec2 h = r.zw * 0.5;
     vec2 q = p - r.xy - h;
@@ -190,8 +194,14 @@ vec3 shade(vec2 p, float dU, float v) {
 
     float rimM = 1.0 - smoothstep(0.5, 1.0, max(-dU, 0.0));
     float rimA = max(rim.z, max(rim.x * pow(max(nl, 0.0), 4.0), rim.y * pow(max(n2.y, 0.0), 2.0)));
+    vec3 face = c;
     c = mix(c, vec3(1.0), clamp(rimM * rimA * (1.0 - rim.w * v), 0.0, 1.0));
-    return c;
+    // liquidglass.frag's edge light.
+    float below = smoothstep(edgeLight.y, edgeLight.z, n2.y);
+    float line = max(clamp(dU + 1.5, 0.0, 1.0), edgeLight.w * exp(-max(-dU, 0.0) / 1.5));
+    float a = edgeLight.x * below * line * (1.0 - v * v);
+    c = max(c, face + a * (1.0 - dot(face, vec3(0.2126, 0.7152, 0.0722))));
+    return clamp(c, 0.0, 1.0);
 }
 
 void main() {
