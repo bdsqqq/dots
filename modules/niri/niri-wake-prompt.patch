@@ -103,18 +103,18 @@ index d15baca0..8afb66f7 100644
                  self.set_monitors_active(true);
                  niri.queue_redraw_all();
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 97be0110..bc0787f0 100644
+index 3bf73624..f537a803 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -63,6 +63,7 @@ use crate::layout::{ActivateWindow, LayoutElement as _};
- use crate::niri::{CastTarget, Niri, PointerVisibility, State};
+@@ -62,6 +62,7 @@ use crate::layout::{ActivateWindow, LayoutElement as _};
+ use crate::niri::{CastTarget, Niri, PointerVisibility, PowerKeyPress, State};
  use crate::ui::mru::{WindowMru, WindowMruUi};
  use crate::ui::screenshot_ui::ScreenshotUi;
 +use crate::ui::wake_prompt::{self, WakeButton, WakePrompt};
  use crate::utils::{center, get_monotonic_time, with_toplevel_role, CastSessionId, ResizeEdge};
  use crate::window::mapped::MappedId;
  use crate::window::Mapped;
-@@ -144,6 +145,9 @@ impl<D: SeatHandler + TabletSeatHandler> AnyStartData<D> {
+@@ -143,6 +144,9 @@ impl<D: SeatHandler + TabletSeatHandler> AnyStartData<D> {
  }
  
  /// What to do with a key event that the keyboard filter looked at.
@@ -124,7 +124,7 @@ index 97be0110..bc0787f0 100644
  #[derive(Debug)]
  enum ShouldInterceptResult {
      /// Forward the event to the focused client.
-@@ -188,7 +192,11 @@ impl State {
+@@ -187,7 +191,11 @@ impl State {
          self.niri.event_powered_on_monitors = false;
          self.niri.event_power_key = physical_power_key_press(&event);
  
@@ -137,7 +137,7 @@ index 97be0110..bc0787f0 100644
              // Notify the idle-notifier of activity.
              if should_notify_activity(&event) {
                  self.niri.notify_activity();
-@@ -273,6 +281,127 @@ impl State {
+@@ -271,6 +279,127 @@ impl State {
          }
      }
  
@@ -266,7 +266,7 @@ index 97be0110..bc0787f0 100644
          let _span = tracy_client::span!("process_libinput_event");
  
 diff --git a/src/niri.rs b/src/niri.rs
-index 3c895d8d..e5d2fc41 100644
+index 29ad68bb..1a784d4d 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
 @@ -187,6 +187,7 @@ use crate::ui::hotkey_overlay::HotkeyOverlay;
@@ -277,15 +277,15 @@ index 3c895d8d..e5d2fc41 100644
  use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
  use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
  use crate::utils::vblank_throttle::VBlankThrottle;
-@@ -307,6 +308,7 @@ pub struct Niri {
-     pub event_power_key: Option<InputTime>,
-     /// Input time of the last such press that did something, and when we processed it.
-     pub last_power_key: Option<(InputTime, Duration)>,
+@@ -330,6 +331,7 @@ pub struct Niri {
+     pub event_power_key: Option<PowerKeyPress>,
+     /// The last power key press that powered on the monitors or suspended.
+     pub last_power_key: Option<PowerKeyPress>,
 +    pub wake_prompt: WakePrompt,
  
      /// Runtime toggle for touchpad disabled state (combined with config.touchpad.off).
      pub touchpad_disabled_by_toggle: bool,
-@@ -2979,6 +2981,7 @@ impl Niri {
+@@ -3002,6 +3004,7 @@ impl Niri {
              event_powered_on_monitors: false,
              event_power_key: None,
              last_power_key: None,
@@ -293,7 +293,7 @@ index 3c895d8d..e5d2fc41 100644
              touchpad_disabled_by_toggle: false,
  
              devices: HashSet::new(),
-@@ -3528,9 +3531,19 @@ impl Niri {
+@@ -3551,9 +3554,19 @@ impl Niri {
  
          self.monitors_active = false;
          backend.set_monitors_active(false);
@@ -313,7 +313,7 @@ index 3c895d8d..e5d2fc41 100644
          if self.monitors_active {
              return;
          }
-@@ -3541,6 +3554,32 @@ impl Niri {
+@@ -3564,6 +3577,32 @@ impl Niri {
          self.queue_redraw_all();
      }
  
@@ -346,7 +346,7 @@ index 3c895d8d..e5d2fc41 100644
      pub fn output_under(&self, pos: Point<f64, Logical>) -> Option<(&Output, Point<f64, Logical>)> {
          let output = self.global_space.output_under(pos).next()?;
          let pos_within_output = pos
-@@ -4850,6 +4889,18 @@ impl Niri {
+@@ -4873,6 +4912,18 @@ impl Niri {
              push
          };
  
@@ -365,7 +365,7 @@ index 3c895d8d..e5d2fc41 100644
          // The pointer goes on the top.
          if include_pointer && self.pointer_visibility.is_visible() {
              self.render_pointer(ctx.renderer, output, &mut |elem| push(elem.into()));
-@@ -7284,7 +7335,11 @@ impl Niri {
+@@ -7307,7 +7358,11 @@ impl Niri {
          self.pending_mouse_release_binds.clear();
          self.pending_tablet_release_binds.clear();
  
@@ -389,7 +389,7 @@ index f2d6ba6a..24ccea90 100644
 +mod wake_prompt;
  mod window_opening;
 diff --git a/src/tests/test_input_backend.rs b/src/tests/test_input_backend.rs
-index c62e7f9e..569add98 100644
+index af7625cf..7f055661 100644
 --- a/src/tests/test_input_backend.rs
 +++ b/src/tests/test_input_backend.rs
 @@ -1,6 +1,7 @@
@@ -402,7 +402,7 @@ index c62e7f9e..569add98 100644
  };
  use smithay::output::Output;
  
-@@ -18,6 +19,13 @@ pub struct TestKeyboardKeyEvent {
+@@ -19,6 +20,13 @@ pub struct TestKeyboardKeyEvent {
      pub count: u32,
  }
  
@@ -416,7 +416,7 @@ index c62e7f9e..569add98 100644
  impl InputBackend for TestInputBackend {
      type Device = TestInputDevice;
  
-@@ -36,9 +44,9 @@ impl InputBackend for TestInputBackend {
+@@ -37,9 +45,9 @@ impl InputBackend for TestInputBackend {
      type GestureHoldBeginEvent = UnusedEvent;
      type GestureHoldEndEvent = UnusedEvent;
  
@@ -429,7 +429,7 @@ index c62e7f9e..569add98 100644
      type TouchCancelEvent = UnusedEvent;
      type TouchFrameEvent = UnusedEvent;
      type TabletToolAxisEvent = UnusedEvent;
-@@ -105,3 +113,41 @@ impl KeyboardKeyEvent<TestInputBackend> for TestKeyboardKeyEvent {
+@@ -106,3 +114,41 @@ impl KeyboardKeyEvent<TestInputBackend> for TestKeyboardKeyEvent {
          self.count
      }
  }
@@ -440,7 +440,7 @@ index c62e7f9e..569add98 100644
 +    }
 +
 +    fn device(&self) -> <TestInputBackend as InputBackend>::Device {
-+        TestInputDevice
++        TestInputDevice("test")
 +    }
 +}
 +
@@ -473,10 +473,10 @@ index c62e7f9e..569add98 100644
 +impl TouchUpEvent<TestInputBackend> for TestTouchEvent {}
 diff --git a/src/tests/wake_prompt.rs b/src/tests/wake_prompt.rs
 new file mode 100644
-index 00000000..31d2c742
+index 00000000..9c25445f
 --- /dev/null
 +++ b/src/tests/wake_prompt.rs
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,300 @@
 +use niri_config::{Action, BoundAction, Config};
 +use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
 +
@@ -529,6 +529,7 @@ index 00000000..31d2c742
 +
 +fn key(f: &mut Fixture, ms: u32, code: Keycode, state: KeyState) {
 +    let event = TestKeyboardKeyEvent {
++        device: "test",
 +        time: InputTime::from_millis(ms),
 +        code,
 +        state,
