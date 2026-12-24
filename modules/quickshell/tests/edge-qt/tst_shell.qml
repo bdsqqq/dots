@@ -2,6 +2,7 @@
 // shell.qml (./ShellCase.qml). ./run.ts runs it.
 import QtQuick
 import QtTest
+import Touch
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Services.Notifications
@@ -364,6 +365,46 @@ ShellCase {
         rest()
         open("controls")
         compare(panel().expanded, "")
+    }
+    Touch { id: touch }
+    function test_delayed_launcher_lift_data() {
+        return [
+            { tag: "strip", opens: true },
+            { tag: "bar", opens: true },
+            { tag: "120ms", opens: true, step: 35, delay: 35, up: 120 },
+            { tag: "batched", step: 200, delay: 5, up: 610 },
+            { tag: "held", up: 200 },
+            { tag: "cancelled" },
+            { tag: "no press time" },
+            { tag: "no movement" },
+            { tag: "other zone" }
+        ]
+    }
+    function test_delayed_launcher_lift(d) {
+        if (d.tag === "bar") {
+            ipc("bar", "show")
+            rest()
+        }
+        const x = d.tag === "other zone" ? 1100 : 640
+        compare(at(x, 4), d.tag === "bar" ? "bar" : d.tag === "other zone" ? "edge:topRight" : "edge:top")
+        const w = host(at(x, 4))
+        const start = d.tag === "no press time" ? 0 : 10000
+        const send = (state, y, ms) => touch.send(w, state, x - place(w).x, y, start + ms)
+        send(EventPoint.Pressed, 4, 0)
+        const moved = d.tag !== "no movement"
+        if (moved) {
+            for (let i = 1; i <= 3; i++) {
+                wait(d.delay ?? 15)
+                send(EventPoint.Updated, 4 + 20 * i, i * (d.step ?? 16))
+            }
+        }
+        // a real hold delivered quickly, or a short flick delivered late.
+        wait(d.tag === "held" ? 20 : 120)
+        if (moved) compare(shell.surfaces.wanted, d.tag === "other zone" ? "controls" : "launcher")
+        if (d.tag === "cancelled") touch.cancel(w)
+        else send(EventPoint.Released, moved ? 64 : 4, d.up ?? 60)
+        compare(shell.surfaces.wanted, d.opens ? "launcher" : "none")
+        if (d.opens && !d.up) fuzzyCompare(host("launcher").slide.velocity, 10, 0.001)
     }
     // ── S10
     function test_a_pull_on_the_bar_keeps_the_finger() {

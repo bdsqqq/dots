@@ -115,7 +115,7 @@ PanelWindow {
         readonly property real along: strip.top ? strip.mask.origin.x : 0
         onLanded: (x, y) => puller.landed(x + along, y)
         onMoved: (x, y) => puller.moved(x + along, y)
-        onLifted: (released) => puller.lifted(released)
+        onLifted: (released, point) => puller.lifted(released, strip.owner === "launcher" ? point : null)
         onTapped: strip.tapped()
     }
 }

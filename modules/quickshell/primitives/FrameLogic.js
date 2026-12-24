@@ -2266,9 +2266,32 @@ function edgeMove(p, x, y, t, position, travel) {
   return { swipe, y: p.y, dx, dy, at, samples: trackSample(samples, { t, x: at }), thrown: p.thrown };
 }
 
+// only the grab change carries event times. if the whole pull fits in the
+// flick window we know both endpoints, even if mapping delayed delivery.
+function releaseSpeed(p, t, point, travel) {
+  const { pressTimestamp: down, lastTimestamp: last, timestamp: up } = point;
+  if (!(down > 0 && down <= last && last <= up && up > down)) return edgeVelocity(p, t);
+  const idle = up - last;
+  const elapsed = up - down;
+  if (idle >= flickWindowMs) return 0;
+  if (elapsed <= flickWindowMs) return ((p.at - edgePosition(p.swipe.from, p.swipe.x, travel)) * 1000) / elapsed;
+
+  // revive an expired window only for a continuous run of moves. count the
+  // actual pause after the last one, but never shorten the whole gesture:
+  // a slow drag can arrive in a batch too.
+  const end = p.samples[p.samples.length - 1];
+  if (!end || t - end.t < flickWindowMs) return edgeVelocity(p, t);
+  for (let i = 1; i < p.samples.length; i++) {
+    const dt = p.samples[i] .t - p.samples[i - 1] .t;
+    if (dt <= 0 || dt >= flickWindowMs) return 0;
+  }
+  return edgeVelocity(p, Math.max(end.t + idle, p.swipe.t + elapsed));
+}
+
 /** a finger lifted at `t`; the phase stays for edgeOpens. */
-function edgeUp(p, t) {
-  return { swipe: swipeUp(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown: edgeVelocity(p, t) };
+function edgeUp(p, t, point, travel) {
+  const thrown = point && travel && p.swipe.phase === "dragging" ? releaseSpeed(p, t, point, travel) : edgeVelocity(p, t);
+  return { swipe: swipeUp(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown };
 }
 
 /** nothing more comes of this touch. */

@@ -459,11 +459,11 @@ PanelWindow {
             rightPull.moved(x, y)
             midPull.moved(x, y)
         }
-        onLifted: (released) => {
+        onLifted: (released, point) => {
             motion.lifted()
             leftPull.lifted(released)
             rightPull.lifted(released)
-            midPull.lifted(released)
+            midPull.lifted(released, point)
         }
         onTapped: (x, y) => {
             const on = (item) => item.contains(item.mapFromItem(null, x, y))

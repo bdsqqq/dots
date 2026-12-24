@@ -23,7 +23,7 @@
 // @signal requested(open) - ask the shell for the surface, or give it back
 // @signal finished(to) - the pull is over: open | closed | cancelled | taken
 // @signal ended() - that finger lifted, or the window went away under it
-// @fn landed(x, y), moved(x, y), lifted(released), reset() - Fingers.qml's
+// @fn landed(x, y), moved(x, y), lifted(released, point), reset() - Fingers.qml's
 // @fn take() - the surface isn't wanted any more: the finger lets go, and a pull
 //   let go before the surface was drawn is forgotten
 // @fn cancel(kept) - the window it landed on takes no input any more: nothing
@@ -111,11 +111,15 @@ QtObject {
         surface.pullTo(pull, root)
         if (began) requested(true)
     }
-    function lifted(released: bool): void {
+    function lifted(released: bool, point = null): void {
         if (pull.swipe.fingers === 0) return
         const was = pulling
         const now = Date.now()
-        pull = Logic.edgeUp(released ? pull : Logic.edgeCancel(pull), now)
+        // wl_touch.up carries no position: the last move can be the previous
+        // scene point, or the current one when Qt repeats it at release.
+        const atLastMove = pos => out(pos.x, pos.y) - pull.swipe.x === pull.dx
+        const timed = point && (atLastMove(point.sceneLastPosition) || atLastMove(point.scenePosition))
+        pull = Logic.edgeUp(released ? pull : Logic.edgeCancel(pull), now, timed ? point : null, surface?.travel)
         const opens = was && surface !== null && Logic.edgeOpens(pull, now, surface.openFrom)
         if (was) finish(opens ? "open" : "closed")
         if (!following || pull.swipe.fingers > 0) return
