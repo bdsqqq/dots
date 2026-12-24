@@ -36,7 +36,7 @@
 // @prop still - read-only: none of its fluids moves or is held
 // @prop mapped - read-only: the window's visibility
 // @prop usable - read-only: takes input and focus: not under a pulling finger,
-//   nor while nothing is drawn
+//   nor while nothing is drawn, or none of it has arrived yet
 // @prop pull - read-only: the edge finger's primitives/edge.ts EdgePull, or
 //   null: held, or let go (`thrown`) before the reveal and waiting for it
 // @prop swipe - read-only: the fingers on the surface's own window (fluid.ts Swipe)
@@ -83,7 +83,7 @@ Fluid {
     property bool mapped: false
     property var pull: null
     property var swipe: Logic.noSwipe
-    readonly property bool usable: isOpen && pull === null && revealed
+    readonly property bool usable: isOpen && pull === null && revealed && there.position > 0
 
     signal opening()
     signal unmapped()

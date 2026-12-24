@@ -12,7 +12,8 @@
 // each card refracts everything below it, so what is below is one item: `holder`
 // of a page holds the floor or the page before it, and its own card.
 //
-// @prop registry, holdKey, deaf - deaf: a tap now is none (two fingers)
+// @prop registry, deaf - deaf: a tap now is none (two fingers)
+// @prop newHoldKey - a function: a DetailCard's `holdKey`, another each time
 // @prop host - the panel's item; everything here shares its coordinates
 // @prop base - the first card's ExpansionLayer
 // @prop panel - its usable rect; each card is `step` px further in than the one
@@ -22,7 +23,8 @@
 // @prop topmost - read-only: the top open one's view, or ""
 // @fn holderAt(i) - the item page i draws in, or the host past the last one: the
 //   floor (grid and base card) is in 0
-// @fn push(view) - open it over the top card; with others on their way in, after
+// @fn push(view) - open it over the top card; with others on their way in, after.
+//   not one whose display is gone
 // @fn close(i) - close page i and any over it
 // @fn pop() - close the top one; false if there is none
 // @fn clear() - drop them all now (the panel hid)
@@ -37,7 +39,7 @@ Item {
     id: root
 
     required property var registry
-    property string holdKey: ""
+    required property var newHoldKey
     property bool deaf: false
     required property Item host
     required property var base
@@ -84,6 +86,7 @@ Item {
     }
     function push(view: string): void {
         next = ""
+        if (gone(view)) return
         const on = topOpen()
         if (on >= 0 && model.get(on).view === view) return
         if (on + 1 < model.count) {
@@ -196,6 +199,7 @@ Item {
                     source: page.from
                     anchor: page.first
                     bare: true
+                    covered: root.layers[0] !== over
                     // the delegate may show another view by now.
                     sourceItem: page.origin && page.origin.opens === page.view ? page.origin : null
                     sourceRadius: page.origin && "radius" in page.origin ? page.origin.radius : 14
@@ -218,7 +222,7 @@ Item {
                             readonly property bool scoped: page.view.indexOf("displays:") === 0
                             vertical: scoped ? "displays" : page.view
                             scope: scoped ? page.view.slice(9) : ""
-                            holdKey: root.holdKey + "-" + page.index
+                            holdKey: root.newHoldKey()
                             live: over.shown
                             ink: over.ink
                             outer: Object.assign({ topLeft: 32, topRight: 32, bottomRight: 32, bottomLeft: 32, border: 0 }, over.metrics ?? {}, { padding: Design.Theme.t.space4 })

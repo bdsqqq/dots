@@ -68,6 +68,22 @@ TestCase {
     function hasInput() {
         return center.wlr_keyboardFocus !== WlrKeyboardFocus.None || (center.mask.item !== null && center.mask.item.width > 0)
     }
+    // opened by a tap: not a frame of it is there yet.
+    function test_nothing_undrawn_takes_input() {
+        set(true)
+        backdrop().landed = true
+        compare(motion().there.position, 0)
+        verify(!hasInput())
+        tryVerify(hasInput, 200)
+        verify(motion().there.position > 0 && motion().there.position < 0.9)
+        tryVerify(() => motion().still)
+        // by a key it is all there.
+        center.keyed = true
+        set(false)
+        set(true)
+        backdrop().landed = true
+        verify(hasInput() && motion().there.position === 1)
+    }
     // finger `id` to x px from the bezel, in 16ms steps.
     function drag(t, id, y, from, to, steps) {
         for (let i = 1; i <= steps; i++) {
@@ -263,7 +279,7 @@ TestCase {
     function test_outward_drag_during_the_entry_closes() {
         set(true)
         backdrop().landed = true
-        wait(20)
+        tryVerify(hasInput, 200)
         verify(!motion().there.settled)
         const t = touchEvent(center.contentItem)
         t.press(0, center.contentItem, center.width - 50, 300).commit()

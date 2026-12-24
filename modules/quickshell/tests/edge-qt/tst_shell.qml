@@ -865,7 +865,9 @@ TestCase {
         _niri().fullscreen = d.full
         const bar = host("bar")
         let card = d.when === "first" ? prompt() : null
-        const now = () => ({ bar: bar.usable, shown: bar.usable ? 32 + bar.claims[0].y : 0, full: d.full, owner: d.owner, prompt: card, notices: [] })
+        // the panel and the center from their first frame on.
+        const there = () => d.owner === "controls" ? panel().slide.usable : d.owner !== "center" || host("notification-center").usable
+        const now = () => ({ bar: bar.usable, shown: bar.usable ? 32 + bar.claims[0].y : 0, full: d.full, owner: there() ? d.owner : "none", prompt: card, notices: [] })
         const owned = d.owner
         if (owned !== "none") shell.request(owned, true)
         tryVerify(() => !shell.surfaces.settling, 1000)
@@ -893,6 +895,7 @@ TestCase {
         }
         verify(moving > 0, "seen on its way")
         rest()
+        verify(there())
         sweep(now(), "at rest", true)
         ipc("bar", "hide")
         for (let i = 0; i < 40 && bar.slide.active; i++) { sweep(now(), "the bar leaving", true); wait(8) }

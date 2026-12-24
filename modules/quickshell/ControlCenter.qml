@@ -162,6 +162,7 @@ PanelWindow {
         // would leave dimmed.
         whole.enabled = false
         whole.enabled = true
+        outsideTap.on = ""
     }
     // lisgd's edge is deeper than the strip: this watches the rest of it for
     // its swipes, which move nothing. only in the strip's quarter.
@@ -278,9 +279,12 @@ PanelWindow {
         return wifi.current !== null ? wifiName(wifi.current) : "not connected"
     }
 
-    // a detail card listing rows holds its vertical's discovery (wi-fi's
-    // scanner) under this key while it exists.
+    // the panel's own holds (holdShown).
     readonly property string holdKey: "controlcenter-" + (screen ? screen.name : "")
+    // a card listing rows holds its vertical's discovery (wi-fi's scanner) under
+    // a key of its own: one on its way out may go after the next one came. it
+    // reads no property, so as a binding it is worked out once.
+    function newHoldKey(): string { return "controlcenter-" + Math.random().toString(36).slice(2) }
 
     // the one open expansion, by tile (grid.ts PanelTile.key): "" |
     // "connectivity" | "output" | "battery" | "display" | "sound" |
@@ -327,8 +331,11 @@ PanelWindow {
         navigate(slot || slotFor(id) || Grid.unplacedKey, [id])
     }
     function openGroup() { navigate("connectivity", ["group"]) }
+    // what is asked for: a tap outside that began before it changed is no answer to it.
+    readonly property string asked: [isOpen, expanded, wantedRoute.join(), pages.topmost].join(" ")
     // a hold that opened a card or a page still has its finger down: that one
-    // drags nothing too.
+    // drags nothing too. what it had pressed lets go as its layer is covered
+    // (`flickable`, ExpansionLayer `covered`).
     function settle() {
         motion.yieldSwipe()
         for (const card of pages.layers) card.sheet.yieldSwipe()
@@ -496,7 +503,12 @@ PanelWindow {
         Item {
             id: elsewhere
             anchors.fill: parent
-            TapHandler { onTapped: controlCenter.tappedOutside() }
+            TapHandler {
+                id: outsideTap
+                property string on: ""
+                onPressedChanged: if (pressed) on = controlCenter.asked
+                onTapped: if (on === controlCenter.asked) controlCenter.tappedOutside()
+            }
         }
     }
     function tappedOutside() {
@@ -681,6 +693,8 @@ PanelWindow {
             contentHeight: controlCenter.grid.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds
+            // disabled, qt takes the grab of what is pressed or held in it.
+            enabled: !expansion.active
             // the grid holds still under a card, collapsing too; closing ends
             // a flick or drag, which would never report its own end. one that
             // fits doesn't scroll: a drag moves the panel.
@@ -1038,6 +1052,7 @@ PanelWindow {
         // detail cards and the group want the panel's width.
         preferredWidth: width - Grid.padding * 2
         content: expansionContent
+        covered: pages.layers[0] !== expansion
         // Esc/back pop one level (the Shortcut above usually wins).
         onDismissed: controlCenter.goBack()
         onThrown: controlCenter.closeExpansion()
@@ -1066,7 +1081,7 @@ PanelWindow {
     Controlcenter.Pages {
         id: pages
         registry: controlCenter.registry
-        holdKey: controlCenter.holdKey
+        newHoldKey: controlCenter.newHoldKey
         deaf: motion.swipe.phase === "cancelled"
         host: whole
         floorItem: floor
@@ -1153,7 +1168,7 @@ PanelWindow {
         Controls.DetailCard {
             registry: controlCenter.registry
             vertical: controlCenter.shownView
-            holdKey: controlCenter.holdKey
+            holdKey: controlCenter.newHoldKey()
             // discovery only while it's the card shown, not collapsing or
             // waiting for another slot's card.
             live: expansion.shown
@@ -1172,6 +1187,7 @@ PanelWindow {
         id: displaysCard
         Controls.DisplaysList {
             registry: controlCenter.registry
+            holdKey: controlCenter.newHoldKey()
             ink: expansion.ink
             outer: controlCenter.rowOuter
             onOpened: function(output) { controlCenter.push("displays:" + output) }

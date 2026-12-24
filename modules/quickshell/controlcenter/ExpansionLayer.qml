@@ -74,6 +74,8 @@
 // @prop metrics - read-only: the card's open radii as Frame metrics, the
 //   `outer` for rows inside the content, or null
 // @fn snapClosed() - drop the layer now, no collapse (the panel hid)
+// @prop covered - another card is over this one: its rows are off until it's gone,
+//   and what a finger had pressed in them lets go
 // @prop wanted - the caller's requested key ("" none), for routing taps
 // @prop sourceKey - the lifted key: a tap on a collapsing card over its own
 //   slot asks for it again (reverse)
@@ -106,6 +108,7 @@ Item {
     property real preferredWidth: 0
     property Component content: null
     property Item backdrop: null
+    property bool covered: false
     property string wanted: ""
     property string sourceKey: ""
     property var disclosures: []
@@ -379,7 +382,7 @@ Item {
                         // opacity doesn't stop input: until the card has arrived
                         // (within a px of the open rect) and faded in, and while
                         // collapsing, the rows can't be tapped.
-                        enabled: parent.interactive
+                        enabled: parent.interactive && !root.covered
                         contentWidth: width
                         contentHeight: body.item ? body.item.implicitHeight : root.source.height
                         interactive: xp.scrolls && !root.pinned

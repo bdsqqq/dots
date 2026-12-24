@@ -134,6 +134,8 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 
 the card is a [Slide](../primitives/Slide.qml) as the panel is, so catching, second fingers and release are the same code; `loose` lets it leave either way.
 
+**a press belongs to the layer it began on.** when a card covers that layer, what was pressed or held in it lets go and does nothing, also once it is uncovered again; its controls stay off until then. nothing takes input before a frame of it has arrived ([`Slide.usable`](../primitives/Slide.qml)).
+
 **a card opened from inside a card is another card, over it** ([Pages](../controlcenter/Pages.qml)): a display out of its row in the list, a member out of its cell in the connectivity group. it grows out of that row, 8px further in on each side, and goes back into it; the title of the one below stays in view above it ([`stackPanel`](../controlcenter/goo.ts)), so a tall one scrolls; the card under it keeps its place, size and scroll. a drag, a tap beside it, Escape and the back chevron each take the top one only; closing the panel takes all. confirm steps are not layers: they are part of the card that asks.
 
 - a row or cell names what it opens (`opens: "displays:DP-1"`), nothing else: the card finds it by that when it opens and again when it closes, so a list may have changed meanwhile.

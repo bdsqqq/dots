@@ -204,7 +204,9 @@ TestCase {
         set(true)
         compare(look()[1], 0, "nothing drawn before the capture")
         backdrop(panel).landed = true
-        verify(hasInput(panel), "input doesn't wait for it")
+        verify(!hasInput(panel), "nor touched")
+        tryVerify(() => hasInput(panel), 200)
+        verify(there.position < 0.9, "but input doesn't wait for all of it")
         watch()
         verify(seen.length > 4, "in steps: " + seen.length)
         // one progress: each is the same line of `shown`.
@@ -228,7 +230,7 @@ TestCase {
     function test_a_tap_lands_while_it_arrives() {
         set(true)
         backdrop(panel).landed = true
-        wait(16)
+        tryVerify(() => hasInput(panel), 200)
         verify(there.position < 0.8)
         // on the wi-fi disc as it is drawn.
         const p = whole().mapToItem(null, 64, 58)
