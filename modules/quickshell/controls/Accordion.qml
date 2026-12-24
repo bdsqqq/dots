@@ -6,6 +6,7 @@
 // @prop title - trigger label
 // @prop detail - muted text after the title, or under it when `stacked`
 // @prop symbol, symbolValue - optional leading SF Symbol (a pill's glyph)
+// @prop known - symbol and symbolValue are read, not stand-ins (primitives/Settled.qml)
 // @prop stacked - title over detail, like a control center pill (refs/12)
 // @prop rowHeight - the trigger's height; 44 for touch targets
 // @prop expanded - external open state
@@ -39,8 +40,11 @@ Item {
     property var ink: Design.Theme.t.ink
     property string symbol: ""
     property real symbolValue: -1
+    property bool known: true
     property bool stacked: false
     property int rowHeight: Design.Theme.t.rowHeight
+
+    Primitives.Settled { id: settled; item: root }
 
     signal toggled(bool expanded)
     signal held()
@@ -83,6 +87,7 @@ Item {
             visible: root.symbol.length > 0
             name: root.symbol
             value: root.symbolValue
+            known: root.known
             pointSize: 17
             color: root.ink.fg
             Layout.preferredWidth: 24
@@ -131,6 +136,7 @@ Item {
             Layout.alignment: Qt.AlignVCenter
 
             Behavior on rotation {
+                enabled: settled.on
                 NumberAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutCubic }
             }
         }
@@ -147,6 +153,7 @@ Item {
         clip: true
 
         Behavior on height {
+            enabled: settled.on
             NumberAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutCubic }
         }
 

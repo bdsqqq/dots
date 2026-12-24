@@ -11,6 +11,8 @@
 //   own (Frame.ink) so the switch stays legible on glass in both modes
 // test hooks: beginPress(x), movePress(x, ms), endPress(ms) drive a drag
 //   without a pointer (x in the switch's px).
+// @prop known - `checked` is read, not a stand-in: the first reading is there
+//   at once, later ones travel (primitives/Settled.qml)
 // @prop target - what a toggle acts on, as text: if it changes during a
 //   press, the release does nothing. optional.
 // @prop holdEnabled - opt-in long press: 450ms without passing `holdSlop`
@@ -28,6 +30,7 @@ Item {
 
     property bool checked: false
     property bool disabled: false
+    property bool known: true
     property string label: ""
     property bool hovered: false
     property bool pressed: false
@@ -50,7 +53,7 @@ Item {
     readonly property int minHitHeight: 44
 
     // position: 0 off .. 1 on, a spring (or the finger while dragging).
-    property real position: checked ? 1 : 0
+    property real position: 0
     property real positionVelocity: 0
     property real dragPosition: 0
     // glass: 0 white knob .. 1 lens, a spring toward pressed-or-travelling.
@@ -84,6 +87,23 @@ Item {
     function trackHold(x, y) {
         if (holdTimer.running && !Logic.holdSurvives(x - holdX, y - holdY, holdSlop)) holdTimer.stop()
     }
+
+    Primitives.Settled {
+        id: settled
+        item: root
+        known: root.known
+        onOnChanged: if (!on) root.settle()
+    }
+    // where it stands, without the travel.
+    function settle() {
+        if (pressed) return
+        position = checked ? 1 : 0
+        positionVelocity = 0
+        glass = 0
+        glassVelocity = 0
+    }
+    onCheckedChanged: if (!settled.on) settle()
+    Component.onCompleted: settle()
 
     implicitWidth: trackWidth + (label.length > 0 ? labelText.implicitWidth + 10 : 0)
     implicitHeight: 32
@@ -200,6 +220,7 @@ Item {
                     border.color: root.ink.line
 
                     Behavior on color {
+                        enabled: settled.on
                         ColorAnimation { duration: Design.Theme.t.durationFast }
                     }
                 }

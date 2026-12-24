@@ -662,6 +662,8 @@ PanelWindow {
     readonly property real slideY: -motion.offset
     Primitives.Arriving {
         id: whole
+        // nothing shows yet: what comes in meanwhile is no change (primitives/Settled.qml).
+        readonly property bool settling: !snapshot.revealed
         slide: motion
         parent: page.body
         y: inset.position + controlCenter.slideY
@@ -794,6 +796,7 @@ PanelWindow {
                                 symbol: "wifi"
                                 offSymbol: "wifi.slash"
                                 checked: controlCenter.wifiOn
+                                known: controlCenter.wifi !== null
                                 target: String(checked)
                                 pending: controlCenter.wifiPending !== null && controlCenter.wifiPending.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.wifiInvoke("power", "setEnabled", next) }
@@ -820,6 +823,7 @@ PanelWindow {
                                 readonly property var face: controlCenter.registry.face("bluetooth")
                                 readonly property var pend: controlCenter.registry.pendingFor("bluetooth")
                                 checked: face !== null && face.on === true
+                                known: face !== null
                                 target: String(checked)
                                 pending: pend !== null && pend.op === "setEnabled"
                                 onToggled: function(next) { controlCenter.registry.invoke("bluetooth", "setEnabled", next) }
@@ -966,6 +970,7 @@ PanelWindow {
                         readonly property bool muted: bound && st.muted
                         symbol: muted || !bound ? "speaker.slash.fill" : "speaker.wave.3.fill"
                         symbolValue: level
+                        known: bound
                         title: "sound"
                         readonly property string fault: controlCenter.gridText("sound")
                         readonly property var sink: st === null ? undefined : st.sinks.find(x => x.id === st.current)
@@ -992,6 +997,7 @@ PanelWindow {
                             ink: soundCard.ink
                             target: soundHeader.st === null ? "" : JSON.stringify([soundHeader.st.current, soundHeader.muted])
                             checked: soundHeader.bound && !soundHeader.muted
+                            known: soundHeader.bound
                             disabled: !soundHeader.bound || (soundHeader.pend !== null && soundHeader.pend.op === "setMuted")
                             holdEnabled: true
                             onHeld: controlCenter.openDetail("sound", "sound")
@@ -1019,6 +1025,7 @@ PanelWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 44
                         value: soundHeader.level
+                        known: soundHeader.bound
                         enabled: soundHeader.bound && (!soundHeader.pend || soundHeader.pend.op === "setVolume")
                         target: soundHeader.st !== null ? soundHeader.st.current ?? "" : ""
                         holdEnabled: true
@@ -1356,6 +1363,7 @@ PanelWindow {
                             checked: cell.view.toggle !== null && cell.view.toggle.on
                             pending: cell.view.toggle !== null && cell.view.toggle.busy
                             enabled: cell.view.ready
+                            known: cell.view.ready
                             target: JSON.stringify(cell.view.toggle)
                             onToggled: {
                                 const t = cell.view.toggle

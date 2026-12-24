@@ -111,6 +111,7 @@ ColumnLayout {
         minimumValue: dr.backlight ? 0.03 : 0
         value: Math.max(0, dr.level)
         enabled: dr.level >= 0
+        known: dr.level >= 0
         target: dr.row ? JSON.stringify([dr.row.output, dr.backlight]) : ""
         onChangeEnd: function(v) {
             if (!dr.row) return
