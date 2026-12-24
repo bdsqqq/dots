@@ -30,6 +30,7 @@ Item {
         function invoke(id, op, input) { sent = sent.concat([op + " " + JSON.stringify(input)]); return { accepted: id + "-1" } }
         function detailRun(prev, action, choice, result, prior) { return Logic.detailRun(prev, action, choice, result, prior) }
         function detailSettled(phase, live) { return Logic.detailSettled(phase, live) }
+        function rangeCall(id, key, fraction, scope) { return Logic.rangeCall(id, key, avail[id], fraction, scope) }
     }
 
     Controls.DetailCard {
@@ -159,6 +160,208 @@ Item {
                 compare(all(card, isSwitch, []).length, 0, phase)
                 compare(row("Look for changes now"), null, phase)
             }
+        }
+    }
+
+    // a card stays while ipc turns it to another vertical, and a state changes
+    // whenever it likes: a press runs only what it began on.
+    TestCase {
+        name: "Press"
+        when: windowShown
+        readonly property var tailscale: ({ live: true, phase: "on", tailnet: "made-up.example", auto: false, exit: "", at: 1, done: "",
+            nodes: [{ id: "x1", key: "nFakeLamp", name: "lamp", online: true }] })
+        readonly property var syncthing: ({ live: true, phase: "synced", percent: 40, failed: 0, held: 0, devices: 2, online: 1, at: 1, done: "",
+            folders: [{ id: "f1", key: "fake", name: "notes", phase: "synced", percent: 99, items: 0, error: "", need: 0, size: 1 }] })
+        function sound(current) {
+            return { backend: true, current: current, heard: { node: current, muted: false, volume: 0.4 },
+                sinks: [{ node: 41, name: "a", gen: 1, label: "Speakers" }, { node: 52, name: "b", gen: 2, label: "Headphones" }] }
+        }
+        function show(states) {
+            const next = {}
+            for (const id in states) next[id] = Logic.adoptIn(id, states[id], 1)
+            registry.avail = next
+            registry.sent = []
+        }
+        function pressed(item, change) {
+            mousePress(item)
+            change()
+            wait(50)
+            mouseRelease(item)
+            wait(50)
+        }
+
+        // S6
+        function test_a_question_is_its_own_verticals() {
+            show({ tailscale: tailscale, syncthing: syncthing })
+            card.vertical = "tailscale"
+            wait(50)
+            mouseClick(all(card, isSwitch, [])[0])
+            wait(50)
+            pressed(button("Turn off"), () => card.vertical = "syncthing")
+            compare(registry.sent, [])
+            compare(button("Pause"), null, "nobody asked to pause")
+            card.vertical = "tailscale"
+            wait(50)
+            compare(button("Turn off"), null, "nor is the old question back")
+        }
+        // S8: alone, turning the built-in off is another action.
+        function test_a_question_goes_with_its_action() {
+            const both = displays(["eDP-1", "DP-1"]), alone = displays(["eDP-1"])
+            card.vertical = "displays"
+            card.scope = "eDP-1"
+            const ask = () => {
+                show({ displays: both })
+                wait(50)
+                const switches = all(card, isSwitch, [])
+                mouseClick(switches[switches.length - 1])
+                wait(50)
+                verify(button("Turn off"))
+            }
+            ask()
+            pressed(button("Turn off"), () => show({ displays: alone }))
+            compare(registry.sent, [])
+            show({ displays: both })
+            wait(50)
+            compare(button("Turn off"), null, "plugged in again, it isn't asked again")
+            ask()
+            show({ displays: both })
+            wait(50)
+            mouseClick(button("Turn off"))
+            compare(registry.sent, ['setEnabled {"on":false,"output":"eDP-1"}'])
+            card.scope = ""
+        }
+        Component {
+            id: displaysCard
+            Controls.DisplaysList {
+                width: 360
+                registry: QtObject {
+                    property var sent: []
+                    property var displaysList: [{ output: "eDP-1" }, { output: "DP-1" }].map(r => Object.assign(r, { label: r.output, enabled: true, brightness: "none", percent: -1, detail: "" }))
+                    property var displaysSwapConfirm: null
+                    function stateOf(id) { return null }
+                    function displaysRefreshDdc() {}
+                    function hold(id, key, on) {}
+                    function invoke(id, op, input) { sent = sent.concat([op]); return { accepted: "x" } }
+                }
+            }
+        }
+        function test_the_swaps_question_goes_with_what_it_would_turn_off() {
+            const c = createTemporaryObject(displaysCard, scene, { y: 450 })
+            const reg = c.registry
+            const off = () => all(c, i => i.picked !== undefined && i.label === "Turn off", [])[0]
+            const question = () => ({ title: "Turn off Built-in?", detail: "", action: "Turn off" })
+            const ask = () => {
+                reg.displaysSwapConfirm = question()
+                c.asking = reg.displaysSwapConfirm
+                wait(50)
+            }
+            ask()
+            pressed(off(), () => reg.displaysSwapConfirm = null)
+            compare([reg.sent, c.asking], [[], null])
+            ask()
+            pressed(off(), () => reg.displaysSwapConfirm = question())
+            compare(reg.sent, ["swap"], "the same one, read again")
+        }
+        // S9
+        function test_a_second_finger_ends_the_press_data() {
+            return [{ tag: "at once", at: 0 }, { tag: "after", at: 1 }, { tag: "lifted first", at: 2 }]
+        }
+        function test_a_second_finger_ends_the_press(data) {
+            show({ tailscale: tailscale })
+            card.vertical = "tailscale"
+            wait(50)
+            mouseClick(all(card, isSwitch, [])[0])
+            wait(50)
+            const b = button("Turn off")
+            const t = touchEvent(b)
+            t.press(0, b, 20, 18)
+            if (data.at > 0) { t.commit(); wait(20); t.stationary(0) }
+            t.press(1, scene, 380, 880).commit()
+            wait(20)
+            if (data.at === 2) {
+                t.stationary(0).release(1, scene, 380, 880).commit()
+                wait(20)
+                t.release(0, b, 20, 18).commit()
+            } else t.release(0, b, 20, 18).release(1, scene, 380, 880).commit()
+            wait(50)
+            compare(registry.sent, [])
+            verify(button("Turn off"), "still asking")
+            const alone = touchEvent(b)
+            alone.press(2, b, 20, 18).commit()
+            alone.release(2, b, 20, 18).commit()
+            wait(50)
+            compare(registry.sent, ["setConnected false"])
+        }
+        function test_two_switches_with_the_same_call() {
+            const night = { unsupported: false, on: false, busy: false, wanted: false, warmth: 50, kelvin: 0, missing: [], note: "", told: false }
+            show({ dnd: { on: false }, night: night })
+            compare([registry.avail.dnd.status, registry.avail.night.status], ["ready", "ready"])
+            card.vertical = "dnd"
+            wait(50)
+            pressed(all(card, isSwitch, [])[0], () => card.vertical = "night")
+            compare(registry.sent, [])
+            mouseClick(all(card, isSwitch, [])[0])
+            compare(registry.sent, ["setEnabled true"])
+        }
+
+        // S7
+        function test_mute_is_for_the_output_it_was_pressed_on() {
+            card.vertical = "sound"
+            show({ sound: sound(41) })
+            wait(50)
+            const s = all(card, isSwitch, [])[0]
+            pressed(s, () => show({ sound: sound(52) }))
+            compare(registry.sent, [])
+            pressed(s, () => show({ sound: sound(52) }))
+            compare(registry.sent, ["setMuted true"], "a readback of the same one changes nothing")
+        }
+        function test_volume_is_for_the_output_it_was_pressed_on() {
+            card.vertical = "sound"
+            show({ sound: sound(41) })
+            wait(50)
+            pressed(all(card, i => i.changeEnd !== undefined, [])[0], () => show({ sound: sound(52) }))
+            compare(registry.sent, [])
+        }
+
+        // the same, on what has no switch: a segment, and a display that is off.
+        function displays(names) {
+            const outputs = {}
+            for (const n of names) outputs[n] = { name: n, make: "Made up", model: n, modes: [], logical: { x: 0, y: 0, width: 800, height: 500, scale: 1, transform: "Normal" } }
+            return { backend: true, outputs: outputs, auto: "" }
+        }
+        function test_a_segment_is_for_the_display_it_was_pressed_on() {
+            show({ displays: displays(["DP-1", "DP-2"]) })
+            card.vertical = "displays"
+            card.scope = "DP-1"
+            wait(50)
+            const named = i => i.Accessible && i.Accessible.name === "Scale 2×"
+            const option = all(card, named, [])[0]
+            verify(option)
+            pressed(option, () => card.scope = "DP-2")
+            compare(registry.sent, [])
+            mouseClick(all(card, named, [])[0])
+            compare(registry.sent.length, 1)
+            card.scope = ""
+        }
+        Component {
+            id: displayRow
+            Controls.DisplayRow {
+                width: 360
+                y: 700
+                registry: ({ stateOf: () => null })
+                row: ({ output: "DP-1", label: "One", enabled: false, brightness: "none", percent: -1, detail: "off" })
+            }
+        }
+        function test_turn_on_is_for_the_display_it_was_pressed_on() {
+            const r = createTemporaryObject(displayRow, scene)
+            const calls = []
+            r.invoked.connect((id, op, input) => calls.push(input.output))
+            waitForRendering(r)
+            const b = all(r, i => i.Accessible && i.Accessible.name === "Turn on One", [])[0]
+            pressed(b, () => r.row = Object.assign({}, r.row, { output: "DP-2" }))
+            compare(calls, [])
+            mouseClick(b)
+            compare(calls, ["DP-2"])
         }
     }
 
