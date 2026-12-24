@@ -58,8 +58,8 @@ TestCase {
                 process.stdout.text = sink ? "Volume: " + sink.truth.toFixed(2) + (sink.audio.muted ? " [MUTED]" : "") + "\n" : ""
                 process.stdout.streamFinished()
             }
+            process.exited(0, 0)
             process.running = false
-            process.exited(0)
         })
     }
     Touch { id: fingers }

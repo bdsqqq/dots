@@ -52,10 +52,10 @@ Scope {
 
     // request id → { node, muted, volume, final }, from wpctl only.
     property var confirmed: ({})
-    // the default node as wpctl last read it: { node, muted, volume } or null.
+    // the default node as wpctl last read it: { gen, node, muted, volume } or null.
     property var heard: null
 
-    // node object → gen. mutated inside `readback` without notifying: it only
+    // node object → gen. mutated inside `inventory` without notifying: it only
     // remembers which objects were already seen.
     property var gens: ({ seen: [], next: 0 })
     function genOf(n: var, live: var): int {
@@ -66,7 +66,7 @@ Scope {
         return e.g
     }
 
-    readonly property var readback: {
+    readonly property var inventory: {
         const sinks = []
         const live = []
         const nodes = Pipewire.nodes.values
@@ -77,47 +77,49 @@ Scope {
         }
         gens.seen = live // a removed node's entry goes; re-adding it mints a new gen.
         const d = Pipewire.defaultAudioSink
-        return {
-            backend: true,
-            sinks: sinks,
-            current: d ? d.id : -1,
-            heard: heard,
-            confirmed: confirmed
-        }
+        const gen = d ? live.find(e => e.o === d)?.g ?? 0 : 0
+        return { sinks, current: gen ? d.id : -1, gen }
     }
+    readonly property var readback: ({
+        backend: true, sinks: inventory.sinks, current: inventory.current,
+        heard: heard?.gen === inventory.gen ? heard : null, confirmed
+    })
 
     // ---- hearing: reread the default node when it, or Quickshell's view of it, changes.
-    readonly property int hearNode: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.id : -1
+    readonly property int hearGen: inventory.gen
     readonly property var hearCue: {
         const d = Pipewire.defaultAudioSink
-        return d && d.audio && d.ready !== false ? [d.id, d.audio.muted, d.audio.volume] : null
+        return hearGen && d?.audio && d.ready !== false ? { gen: hearGen, node: d.id, muted: d.audio.muted, volume: d.audio.volume } : null
     }
-    // the node itself: another one can come up under the same id.
-    readonly property var hearSink: Pipewire.defaultAudioSink
-    onHearSinkChanged: { heard = null; hear() }
-    // not ready: what was heard says nothing of it any more.
-    onHearCueChanged: { if (hearCue === null) heard = null; else hear() }
-    property bool hearAgain: false
+    onHearCueChanged: {
+        if (!hearCue || heard?.gen !== hearGen) heard = null
+        hear()
+    }
     function hear(): void {
-        if (hearNode < 0 || hearCue === null) return
-        if (hearer.running) { hearAgain = true; return }
-        hearer.node = hearNode
-        hearer.command = ["wpctl", "get-volume", String(hearNode)]
+        if (!hearCue || hearer.running) return
+        hearer.cue = hearCue
+        hearer.got = ""
+        hearer.ok = false
+        hearer.command = ["wpctl", "get-volume", String(hearCue.node)]
         hearer.running = true
     }
-    function heardText(node: int, text: string): void {
-        const v = Logic.soundWpctlVolume(text)
-        if (!v || node !== hearNode || hearCue === null) return
-        if (heard && heard.node === node && heard.muted === v.muted && heard.volume === v.volume) return
-        heard = { node: node, muted: v.muted, volume: v.volume }
+    function listen(gen: int, v: var): void {
+        if (!hearCue || gen !== hearGen) return
+        if (!v) { heard = null; return }
+        if (heard && heard.gen === gen && heard.muted === v.muted && heard.volume === v.volume) return
+        heard = { gen, node: hearCue.node, muted: v.muted, volume: v.volume }
     }
     Process {
         id: hearer
-        property int node: -1
-        stdout: StdioCollector {
-            onStreamFinished: provider.heardText(hearer.node, text)
+        property var cue: null
+        property string got: ""
+        property bool ok: false
+        stdout: StdioCollector { onStreamFinished: hearer.got = text }
+        onExited: (code, status) => ok = code === 0 && status === 0
+        onRunningChanged: if (!running) {
+            if (cue !== provider.hearCue) Qt.callLater(provider.hear)
+            else if (cue) provider.listen(cue.gen, ok ? Logic.soundWpctlVolume(got) : null)
         }
-        onExited: if (provider.hearAgain) { provider.hearAgain = false; Qt.callLater(provider.hear) }
     }
 
     function nodeOf(id: int): var {
@@ -142,6 +144,7 @@ Scope {
             id: c
             property string request: ""
             property int node: -1
+            property int gen: 0
             property var write: []
             property int tries: 0
             // false once its request settled: output is ignored.
@@ -153,8 +156,13 @@ Scope {
             }
             property Process proc: Process {
                 command: ["wpctl", "get-volume", String(c.node)]
-                stdout: StdioCollector {
-                    onStreamFinished: provider.onConfirmText(c, text)
+                property string got: ""
+                property bool ok: false
+                stdout: StdioCollector { onStreamFinished: c.proc.got = text }
+                onExited: (code, status) => ok = code === 0 && status === 0
+                onRunningChanged: {
+                    if (running) { got = ""; ok = false }
+                    else provider.onConfirmText(c, ok ? got : "")
                 }
             }
             property Timer again: Timer {
@@ -165,7 +173,7 @@ Scope {
     }
 
     function confirm(request: string, node: int, write: var): void {
-        const c = confirmer.createObject(provider, { request: request, node: node, write: write })
+        const c = confirmer.createObject(provider, { request: request, node: node, gen: hearGen, write: write })
         const next = Object.assign({}, runs)
         next[request] = c
         runs = next
@@ -177,7 +185,9 @@ Scope {
         c.tries += 1
         const final = c.tries >= Logic.soundConfirmTries
         const v = Logic.soundWpctlVolume(text)
-        if (v) { put(c.request, { node: c.node, muted: v.muted, volume: v.volume, final: final }); heardText(c.node, text) }
+        if (c.gen !== hearGen) { failed(c.request, "disappeared"); return }
+        listen(c.gen, v)
+        if (v) put(c.request, { node: c.node, muted: v.muted, volume: v.volume, final: final })
         else if (final) { failed(c.request, "driver"); return }
         if (!final) c.again.start()
     }

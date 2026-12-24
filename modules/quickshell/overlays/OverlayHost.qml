@@ -48,6 +48,7 @@ PanelWindow {
     // read-only: the bounds the loaded osd may grow to, including its shadow,
     // or null. notices coexist with it only while disjoint (shell.qml).
     readonly property var reserved: osdLoader.item ? osdLoader.item.reserved : null
+    readonly property bool holdsBar: !!osdLoader.item?.held && !Logic.osdClear({ width, height }, place, Design.Theme.t.barHeight, [], spill)
 
     // where it is. kept for a whole showing, so it doesn't wander with the
     // notices, unless the output turns or something comes up over it; under a
@@ -87,7 +88,7 @@ PanelWindow {
     // ignores visibility, so gate on it or that blank rect eats clicks.
     mask: Primitives.Cover {
         holes: root.holes
-        item: osdLoader.visible && osdLoader.item && !root.closing ? osdLoader.item.hit : emptyMask
+        item: osdLoader.enabled && osdLoader.item ? osdLoader.item.hit : emptyMask
     }
 
     // the output, captured live while the host is mapped; the osd stays
@@ -175,6 +176,7 @@ PanelWindow {
         id: osdLoader
         anchors.fill: parent
         visible: backdrop.revealed
+        enabled: visible && motion.progress > 0 && !root.closing
         active: false
         sourceComponent: null
     }
