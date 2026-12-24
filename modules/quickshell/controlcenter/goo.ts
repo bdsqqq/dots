@@ -110,10 +110,16 @@ export function gooFrame(source: Rect, target: Rect, sourceRadius: number, radiu
   };
 }
 
-/** px a finger drags an open card for the morph to run all the way back: slower than the finger, so the card stays a card while it is held. */
+/** px of a finger's move that count as the whole way back: what a release is judged by, never drawn. */
 export const gooTravel = 480;
-/** px a slow drag must take the card from its place to dismiss it; its content is whole until there (crossfade). */
+/** px a finger must have gone, slowly, for its release to dismiss the card. */
 export const gooCommit = 96;
+/** the furthest a finger takes a card off its place, px each way: it rubber-bands toward this (iOS 26's control center: 13pt at most seen). */
+export const gooReach = 16;
+/** out there it is this much longer along the pull and narrower across (iOS 26: 2.4% at 12.5pt, nothing yet at 6.5: with the square)… */
+export const gooStretch = 0.04;
+/** …and this much smaller, toward leaving. */
+export const gooShrink = 0.06;
 
 /** a card's header, px: its back row (../controls/DetailCard.qml). */
 export const gooHeader = 56;
@@ -129,16 +135,23 @@ export function stackPanel(panel: Rect, below: Rect, contentHeight: number): Rec
   return rect(panel.x, top, panel.width, bottom - top);
 }
 
-/** the frame with its card `dy` px off its path, under a finger. it fades out near the slot, where the card must land. */
-export function gooLean(f: GooFrame, dy: number): GooFrame {
-  const by = dy * clamp(f.optical * 5, 0, 1);
-  if (by === 0) return f;
-  const card = rect(f.card.x, f.card.y + by, f.card.width, f.card.height);
+/** the frame with its card pulled `dx`, `dy` px off its path by a finger, and out of shape by it. that fades out near the slot, where the card must land. */
+export function gooLean(f: GooFrame, dx: number, dy: number): GooFrame {
+  const near = clamp(f.optical * 5, 0, 1);
+  const x = dx * near;
+  const y = dy * near;
+  if (x === 0 && y === 0) return f;
+  const xx = Math.min((x / gooReach) ** 2, 1);
+  const yy = Math.min((y / gooReach) ** 2, 1);
+  const size = 1 - gooShrink * Math.min(xx + yy, 1);
+  const width = f.card.width * size * (1 + gooStretch * (xx - yy));
+  const height = f.card.height * size * (1 + gooStretch * (yy - xx));
+  const card = rect(f.card.x + x + (f.card.width - width) / 2, f.card.y + y + (f.card.height - height) / 2, width, height);
   return {
     source: f.source,
     sourceRadius: f.sourceRadius,
     card,
-    cardRadius: f.cardRadius,
+    cardRadius: Math.min(f.cardRadius, width / 2, height / 2),
     merge: f.merge,
     optical: f.optical,
     bounds: growRect(unionRect(f.source, card), f.merge / 4),

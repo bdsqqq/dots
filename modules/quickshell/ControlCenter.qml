@@ -1077,7 +1077,6 @@ PanelWindow {
         z: 1
         width: floor.width
         height: floor.height
-        headroom: inset.position
         opacity: stack.opacity
         shown: Grid.expansionShown(controlCenter.mapped, controlCenter.lifted, controlCenter.expanded) && controlCenter.asWanted
         backdrop: snapshot.texture
@@ -1140,7 +1139,6 @@ PanelWindow {
         base: expansion
         onDropping: (card) => { if (controlCenter.grip === card.sheet) controlCenter.grip = null }
         panel: expansion.panel
-        headroom: inset.position
         backdrop: snapshot.texture
     }
 

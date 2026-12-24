@@ -14,9 +14,11 @@
 // the frozen backdrop, and darkens only what's under the lens (the shader's
 // `dim`), with its own soft shadow. no panel-wide fill.
 //
-// ink: the source's face and the card's content are separate sprites at
-// fixed anchors (grid.ts crossfade), clipped to the field's outline by
-// goomask.frag while the spring runs; settled, by nothing.
+// ink: the source's face and the card's content are each laid out once, at the
+// source's and the open rect, and drawn onto the card's rect as it is now: moved,
+// scaled and stretched with it, blurred and faded by grid.ts crossfade. while
+// anything moves each is a texture, made once, and goomask.frag rounds them off
+// at the field's outline; settled, the content draws straight, at scale 1.
 //
 // nothing here exists while collapsed: the loader, the glass, the grid
 // capture and the face's ShaderEffectSource load when `shown` turns on and
@@ -25,13 +27,13 @@
 // re-renders only when the grid's scene changes (a static desktop: never).
 //
 // a finger may take it either way along y, also mid-morph (`sheet`, dragged by
-// the window's SlideDrag): the card and its content follow 1:1 (goo.ts gooLean)
-// while the morph runs slowly back, and a release springs both, home or into
-// the slot, with the finger's speed.
+// the window's SlideDrag): the card gives a few px and gets out of shape (goo.ts
+// gooLean), the morph waiting where it was. how far and fast the finger went
+// decides whether a release springs it home or into the slot.
 //
 // input: the rows wait until the card has arrived (goo.ts
-// contentInteractive) and sit in a clip the size of the live card rect, so
-// a partly open card never takes a tap outside its outline.
+// contentInteractive) and fill the live card rect, so a partly open card never
+// takes a tap outside it.
 //
 // cards stack: one that opens out of a row in another is a layer of its own
 // over it, whose `grid` is everything below, that card included
@@ -55,8 +57,6 @@
 // @prop grid - the item holding levels 1-2 (tiles and their glass), sharing
 //   this item's coordinates; captured live while the card moves
 // @prop panel - the rect the card stays inside, this item's coordinates
-// @prop headroom - px above this item a finger may still take the card over (the
-//   bar's height)
 // @prop preferredWidth - the card's width open; its height is the content's
 // @prop content - a Component: the card's body, laid out once at the open
 //   width; its implicitHeight sizes the card (scrolls past the panel). the
@@ -91,6 +91,7 @@
 // @signal closed - settled back in the slot; the caller may drop the source
 
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Window
 import "../design" as Design
 import "../primitives" as Primitives
@@ -107,7 +108,6 @@ Item {
     property Item sourceItem: null
     property Item grid: null
     property var panel: null
-    property real headroom: 0
     property real preferredWidth: 0
     property Component content: null
     property Item backdrop: null
@@ -166,7 +166,7 @@ Item {
         back: Grid.gooSpring
         travel: Grid.gooTravel
         closeFrom: 1 - Grid.gooCommit / Grid.gooTravel
-        loose: true
+        give: Grid.gooReach
         onUnmapped: root.closed()
         onCloseRequested: root.thrown()
     }
@@ -182,8 +182,6 @@ Item {
             readonly property var spec: Design.Theme.t.liquidGlass
             readonly property real m: motion.position
             readonly property bool moving: !motion.still
-            // px below its path, under a finger or springing back from one.
-            readonly property real lean: -motion.stray.position * motion.travel
             readonly property bool scrolls: list.contentHeight > list.height
             readonly property bool atTop: list.contentY <= 0
             readonly property alias bodyItem: body.item
@@ -192,25 +190,25 @@ Item {
                 width: root.preferredWidth,
                 height: list.contentHeight
             }, root.under ? Grid.stackPanel(root.panel, root.under, list.contentHeight) : root.panel)
-            readonly property var frame: Grid.gooLean(Grid.gooFrame(root.source, target, root.sourceRadius, root.radius, m), lean)
+            readonly property var frame: Grid.gooLean(Grid.gooFrame(root.source, target, root.sourceRadius, root.radius, m), motion.sway.position * motion.give, -motion.stray.position * motion.give)
             readonly property real openRadius: Math.min(root.radius, target.width / 2, target.height / 2)
             readonly property var metrics: ({ topLeft: openRadius, topRight: openRadius, bottomRight: openRadius, bottomLeft: openRadius, padding: 0, border: 0 })
             // everything this expansion can touch, fixed while it lasts: both
-            // endpoints, the overshoot and smooth-min reach, the shadow and the
-            // blur's taps. the glass, the grid capture and the ink's clip all
-            // size to it, so nothing reallocates per frame. a finger may take it
-            // anywhere: all of the window, while it does.
-            readonly property bool roaming: motion.stray.active
+            // endpoints, the overshoot, a finger's pull and the smooth min's
+            // reach, the shadow and the blur's taps. the glass, the grid capture
+            // and the ink's clip all size to it, so nothing reallocates per frame.
             readonly property var area: {
-                if (roaming) {
-                    const over = Math.ceil(root.headroom)
-                    return { x: 0, y: -over, width: Math.ceil(root.width), height: Math.ceil(root.height) + over }
-                }
-                const r = Grid.growRect(Grid.unionRect(root.source, target), spec.spill + Grid.gooOvershoot + Grid.gooMerge / 4)
+                const r = Grid.growRect(Grid.unionRect(root.source, target), spec.spill + Grid.gooOvershoot + Grid.gooReach + Grid.gooMerge / 4)
                 return { x: Math.floor(r.x), y: Math.floor(r.y), width: Math.ceil(r.width), height: Math.ceil(r.height) }
             }
             readonly property real pixelRatio: Window.window ? Window.window.devicePixelRatio : 1
             function local(r) { return Qt.vector4d(r.x - area.x, r.y - area.y, r.width, r.height) }
+
+            // what draws something of that size at 0, 0 of `inkArea` over the card.
+            function onCard(w: real, h: real): matrix4x4 {
+                const c = frame.card
+                return Qt.matrix4x4(c.width / w, 0, 0, c.x - area.x, 0, c.height / h, 0, c.y - area.y, 0, 0, 1, 0, 0, 0, 0, 1)
+            }
 
             // the tap-outside catcher; it and the grid's scroll lock hold
             // through the collapse. the window's mask bounds it. a tap on an
@@ -314,8 +312,7 @@ Item {
                 }
             }
 
-            // the ink: each endpoint laid out once at its own rect, clipped to
-            // the field while it moves; settled, drawn straight.
+            // the ink, clipped to the field while it moves.
             Item {
                 id: inkArea
                 x: xp.area.x
@@ -335,40 +332,34 @@ Item {
                 // the slot's face, leaving: hidden in the grid while the card
                 // carries it; static once it's faded.
                 ShaderEffectSource {
-                    x: root.source.x - xp.area.x
-                    y: root.source.y - xp.area.y + xp.fade.from.y
+                    id: face
                     width: root.source.width
                     height: root.source.height
+                    visible: false
                     sourceItem: root.sourceItem
                     hideSource: true
                     live: xp.fade.from.opacity > 0
-                    visible: xp.fade.from.opacity > 0
+                }
+                MultiEffect {
+                    width: face.width
+                    height: face.height
+                    source: face
+                    visible: root.sourceItem !== null && xp.fade.from.opacity > 0
                     opacity: xp.fade.from.opacity
-                    scale: xp.fade.from.scale
-                    transformOrigin: Item.Top
+                    autoPaddingEnabled: false
+                    blurEnabled: true
+                    blurMax: Design.Theme.t.layerBlur
+                    blur: xp.fade.from.blur
+                    transform: Matrix4x4 { matrix: xp.onCard(face.width, face.height) }
                 }
 
-                // input never reaches past the card's live outline: the goo
-                // shader masks pixels, not hits, so the content sits in a
-                // clip the size of the current card rect.
-                Item {
-                    id: inputClip
-                    x: xp.frame.card.x - xp.area.x
-                    y: xp.frame.card.y - xp.area.y
-                    width: xp.frame.card.width
-                    height: xp.frame.card.height
-                    clip: true
-
-                // the card's content, arriving, at the open rect.
+                // the card's content, arriving.
                 FocusScope {
                     id: open
-                    x: xp.target.x - xp.frame.card.x
-                    y: xp.target.y + xp.lean - xp.frame.card.y + xp.fade.to.y
                     width: xp.target.width
                     height: xp.target.height
                     opacity: xp.fade.to.opacity
-                    scale: xp.fade.to.scale
-                    transformOrigin: Item.Top
+                    transform: Matrix4x4 { matrix: xp.onCard(open.width, open.height) }
                     focus: true
                     // the scope stays enabled so Esc/back work mid-morph; only
                     // the rows below are gated (goo.ts contentInteractive).
@@ -394,6 +385,14 @@ Item {
                         interactive: xp.scrolls && !root.pinned
                         boundsBehavior: Flickable.StopAtBounds
                         clip: xp.scrolls
+                        layer.enabled: xp.moving
+                        layer.smooth: true
+                        layer.effect: MultiEffect {
+                            autoPaddingEnabled: false
+                            blurEnabled: xp.fade.to.blur > 0
+                            blurMax: Design.Theme.t.layerBlur
+                            blur: xp.fade.to.blur
+                        }
 
                         Loader {
                             id: body
@@ -401,7 +400,6 @@ Item {
                             sourceComponent: root.content
                         }
                     }
-                }
                 }
             }
 

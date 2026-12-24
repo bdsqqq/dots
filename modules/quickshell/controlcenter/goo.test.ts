@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { catcherTap, contentInteractive, gooInputSlack, gooField, gooFrame, gooLean, gooPeek, gooStackMin, stackPanel, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
+import { catcherTap, contentInteractive, gooInputSlack, gooField, gooFrame, gooLean, gooPeek, gooReach, gooShrink, gooStretch, gooStackMin, stackPanel, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
 import { springSettled, springStep } from "../primitives/knob.ts";
 import { renderLogic } from "./build.ts";
 import { rect } from "./grid.ts";
@@ -36,25 +36,32 @@ test("the spring is the reference's: period .46s, underdamped, settles in under 
   assert.ok(xs.length < 60, `settles in ${xs.length} frames`);
 });
 
-test("under a finger the card moves by it, the tile it came from doesn't", () => {
-  for (const dy of [-120, 80]) {
+test("under a finger the card gives, stretched along the pull and smaller; the tile it came from doesn't", () => {
+  const middle = (r: { x: number; y: number; width: number; height: number }) => [r.x + r.width / 2, r.y + r.height / 2];
+  const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a}, ${b}`);
+  for (const [dx, dy] of [[0, -12], [0, 12], [-12, 0], [9, 9], [-gooReach, gooReach]] as const) {
     const f = gooFrame(source, target, 44, 32, 0.8);
-    const g = gooLean(f, dy);
-    assert.equal(g.card.y, f.card.y + dy);
-    assert.equal(g.card.height, f.card.height);
+    const g = gooLean(f, dx, dy);
+    near(middle(g.card)[0]!, middle(f.card)[0]! + dx, "x");
+    near(middle(g.card)[1]!, middle(f.card)[1]! + dy, "y");
+    const w = g.card.width / f.card.width, h = g.card.height / f.card.height;
+    assert.ok(w < 1 && h < 1 && Math.min(w, h) >= (1 - gooShrink) * (1 - gooStretch) - 1e-9, `${w}, ${h}`);
+    assert.equal(Math.sign(+(h - w).toFixed(9)) + 0, Math.sign(Math.abs(dy) - Math.abs(dx)) + 0, "longer the way it is pulled");
     assert.deepEqual(g.source, f.source);
     const reach = f.merge / 4;
     assert.ok(g.bounds.y <= Math.min(g.card.y, source.y) - reach + 1e-9);
     assert.ok(g.bounds.y + g.bounds.height >= Math.max(g.card.y + g.card.height, source.y + source.height) + reach - 1e-9);
     // it lands in its slot whatever is left of the drag, without a step.
-    assert.deepEqual(gooLean(gooFrame(source, target, 44, 32, 0), dy).card, source);
-    let last = gooLean(gooFrame(source, target, 44, 32, 1), dy).card.y;
+    assert.deepEqual(gooLean(gooFrame(source, target, 44, 32, 0), dx, dy).card, source);
+    let last = gooLean(gooFrame(source, target, 44, 32, 1), dx, dy).card.y;
     for (let m = 1; m >= 0; m -= 0.01) {
-      const y = gooLean(gooFrame(source, target, 44, 32, m), dy).card.y;
+      const y = gooLean(gooFrame(source, target, 44, 32, m), dx, dy).card.y;
       assert.ok(Math.abs(y - last) < 8, `at ${m}: ${last} to ${y}`);
       last = y;
     }
   }
+  const f = gooFrame(source, target, 44, 32, 1);
+  assert.equal(gooLean(f, 0, 0), f, "at rest nothing is changed");
 });
 
 test("a stacked card leaves the title of the one below in view, while there's room", () => {

@@ -18,7 +18,6 @@
 // @prop base - the first card's ExpansionLayer
 // @prop panel - its usable rect; each card is `step` px further in than the one
 //   below, whose title stays in view (goo.ts stackPanel)
-// @prop headroom - each card's (ExpansionLayer.qml)
 // @prop layers - read-only: every card's ExpansionLayer, topmost first, base last
 // @prop views - read-only: what they show, bottom first, without the base's
 // @prop topmost - read-only: the top open one's view, or ""
@@ -45,7 +44,6 @@ Item {
     required property Item host
     required property var base
     property var panel: null
-    property real headroom: 0
     property Item backdrop: null
     property int step: Design.Theme.t.space2
 
@@ -194,7 +192,6 @@ Item {
                     z: 1
                     width: parent.width
                     height: parent.height
-                    headroom: root.headroom
                     shown: page.open && page.below !== null && page.below.shown
                     // all of it going at once, this one is off the card it sat on.
                     opacity: page.below === null ? 0 : page.below.shown ? 1 : Math.min(1, page.below.progress * 2)
