@@ -331,8 +331,8 @@ PanelWindow {
         navigate(slot || slotFor(id) || Grid.unplacedKey, [id])
     }
     function openGroup() { navigate("connectivity", ["group"]) }
-    // what is asked for: a tap outside that began before it changed is no answer to it.
-    readonly property string asked: [isOpen, expanded, wantedRoute.join(), pages.topmost].join(" ")
+    // the request that stands: a tap outside that began before it changed is no answer to it.
+    readonly property string standing: [isOpen, expanded, wantedRoute.join(), pages.topmost].join(" ")
     // a hold that opened a card or a page still has its finger down: that one
     // drags nothing too. what it had pressed lets go as its layer is covered
     // (`flickable`, ExpansionLayer `covered`).
@@ -506,8 +506,8 @@ PanelWindow {
             TapHandler {
                 id: outsideTap
                 property string on: ""
-                onPressedChanged: if (pressed) on = controlCenter.asked
-                onTapped: if (on === controlCenter.asked) controlCenter.tappedOutside()
+                onPressedChanged: if (pressed) on = controlCenter.standing
+                onTapped: if (on === controlCenter.standing) controlCenter.tappedOutside()
             }
         }
     }
