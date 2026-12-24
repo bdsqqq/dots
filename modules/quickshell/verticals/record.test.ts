@@ -52,6 +52,12 @@ test("a start takes the focused output and the sound of the press, and applies o
   assert.equal(observeIn(still, "record", avail(live, {}, 3)).requests[0]!.phase, "applied");
 });
 
+test("a press to start is for the output shown, a press to stop for the recording", () => {
+  const target = (seen: object, output: string): string => slotOf(emptyBook, "record", avail(seen, { output }))!.toggle!.target;
+  assert.notEqual(target({}, "eDP-1"), target({}, "DP-1"));
+  assert.equal(target(live, "eDP-1"), target(live, "DP-1"));
+});
+
 test("a stop applies once nothing records", () => {
   const b = press(emptyBook, false, avail(live));
   assert.equal(observeIn(b.book, "record", avail(live, { asked: "stop" }, 2)).requests[0]!.phase, "pending");
