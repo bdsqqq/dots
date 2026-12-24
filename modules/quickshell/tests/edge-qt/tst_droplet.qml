@@ -170,6 +170,7 @@ ShellCase {
         old.up()
         const f = finger(1, 640, 4).to(640, 50)
         compare(shell.surfaces.wanted, "launcher")
+        wait(50)
         compare(launcher().slide.holder, "strip")
         f.to(640, 130).up()
         opened("the new one's")
@@ -394,16 +395,15 @@ ShellCase {
     }
     function test_no_row_takes_a_tap_on_its_way() {
         const l = launcher()
-        let tapped = 0, above = 0
+        let tapped = 0
         for (let k = 0; k < 12; k++) {
             finger(0, 640, 4).to(640, 70, 3).up()
             wait(16 * k)
             const r = row(i => i.height > 20)
             if (morph().position < 0.9 && r) {
-                const p = middle(r), c = l.card, stack = l.contentItem.children.find(i => "seam" in i)
+                const p = middle(r), c = l.card, stack = l.contentItem.children.find(i => "maxHeight" in i)
                 if (p.x > stack.x + c.x && p.x < stack.x + c.x + c.width && p.y > stack.y + c.y && p.y < stack.y + c.y + c.height) {
                     tapped++
-                    if (p.y < stack.y) above++
                     const m = morph().position
                     tap(p.x, p.y)
                     verify(shell.launcherOpen && l.trail.length === 1 && Quickshell.launched.length === 0, "ran at " + m)
@@ -413,7 +413,6 @@ ShellCase {
             rest()
         }
         verify(tapped > 2, "tapped " + tapped)
-        verify(above > 0, "over the resting panel's top")
         // the keys do not wait for it.
         finger(0, 640, 4).to(640, 70, 3).up()
         verify(morph().position < 0.5)
@@ -459,37 +458,148 @@ ShellCase {
     }
     // what is drawn of the launcher: where, and how much.
     function look() {
-        const l = launcher(), stack = l.contentItem.children.find(i => "seam" in i)
+        const l = launcher(), stack = l.contentItem.children.find(i => "maxHeight" in i)
         const glass = find(stack, i => "shapes" in i && "backdrop" in i)
         return { x: stack.x + l.card.x, y: stack.y + l.card.y, width: l.card.width, height: l.card.height, there: glass.progress * glass.opacity }
     }
-    function test_a_pull_catches_the_exit_data() { return [{ tag: "at once", ms: 0 }, { tag: "early", ms: 30 }, { tag: "half", ms: 90 }, { tag: "late", ms: 170 }] }
-    function test_a_pull_catches_the_exit(d) {
-        open("launcher")
+    // ── it is the drop: where that tore off, there it stays.
+    function test_it_stays_where_it_tore_off_data() { return [{ tag: "left", x: 340 }, { tag: "middle", x: 640 }, { tag: "right", x: 940 }] }
+    function test_it_stays_where_it_tore_off(d) {
+        const f = finger(0, d.x, 4).to(d.x, 90)
+        wait(150)
         const l = launcher()
-        let last = look(), caught = null
-        const before = () => { if (!l.poured) last = look() }
-        // the launcher's own handler has run, and no frame yet.
-        const after = () => { if (caught === null && l.poured) caught = look() }
-        l.slide.positionChanged.connect(before)
-        l.slide.holderChanged.connect(after)
+        verify(!l.torn)
+        f.to(d.x, 104, 4)
+        verify(l.torn)
+        const top = look().y
+        f.up()
+        const off = () => { const k = look(); return Math.abs(k.x + k.width / 2 - d.x) }
+        let worst = 0, high = Infinity, low = 0
+        while (l.poured) {
+            worst = Math.max(worst, off())
+            high = Math.min(high, look().y)
+            low = Math.max(low, look().y)
+            wait(4)
+        }
+        opened("open")
+        verify(worst < 2 && off() < 1, "its middle strayed by " + worst)
+        verify(Math.abs(look().y - 54) < 1 && high > 54 - 12 && low < 54 + 12, "its top went " + top + ", " + high + " to " + low)
+        const at = look()
+        type("zzzzqqqq")
+        verify(look().height < at.height - 200)
+        compare(look().x, at.x)
+        compare(look().y, at.y, "grown and shrunk down")
+        type("")
+        compare(JSON.stringify(look()), JSON.stringify(at))
         ipc("launcher", "close")
+        wait(30)
+        verify(l.visible && off() < 1, "and there it leaves")
+        rest()
+        ipc("launcher", "open")
+        opened("by key")
+        compare(look().x, 410, "asked for by name, it is in the middle")
+    }
+    function glass() { return find(launcher().contentItem, i => "shapes" in i && "backdrop" in i) }
+    function test_one_card_data() { return [{ tag: "pulled" }, { tag: "by key" }, { tag: "by its icon" }] }
+    function test_one_card(d) {
+        if (d.tag === "pulled") finger(0, 640, 4).to(640, 130).up()
+        else if (d.tag === "by key") ipc("launcher", "open")
+        else shell.openLauncher({ x: 8, y: 0, width: 32, height: 32 })
+        opened(d.tag)
+        const g = glass(), l = launcher()
+        for (const query of ["", "zzzzqqqq"]) {
+            type(query)
+            compare(g.shapes.length, 1)
+            const s = g.shapes[0]
+            compare(JSON.stringify([s.x, s.y, s.width, s.height]), JSON.stringify([0, 0, l.card.width, l.card.height]))
+            compare(s.metrics.topLeft, s.metrics.bottomRight)
+            // the drop's glass over its whole height, or the even one.
+            if (d.tag === "pulled") compare(JSON.stringify([g.tint.attached.top, g.tint.overscan, g.tint.startVeil]), JSON.stringify([l.card.height, 0, 1]))
+            else compare(g.tint, "clear")
+        }
+    }
+    // ── dismissed, it is gone, and the next pull is another one.
+    function test_the_exit_is_quick_data() {
+        const out = []
+        for (const from of ["pull", "key", "icon"]) for (const how of ["outside", "escape", "toggle", "launch"]) out.push({ tag: from + ", " + how, from: from, how: how })
+        return out
+    }
+    function test_the_exit_is_quick(d) {
+        const l = launcher()
+        let start = Date.now(), came = 0
+        if (d.from === "pull") { const f = finger(0, 640, 4).to(640, 130); start = Date.now(); f.up() }
+        else if (d.from === "key") ipc("launcher", "open")
+        else shell.openLauncher({ x: 8, y: 0, width: 32, height: 32 })
+        tryVerify(() => l.visible && l.arrived, 1000)
+        came = Date.now() - start
+        opened("open")
+        start = Date.now()
+        if (d.how === "outside") tap(100, 700)
+        else if (d.how === "escape") l.back()
+        else if (d.how === "toggle") ipc("launcher", "toggle")
+        else l.activate({ key: "x", action: { kind: "exec", steps: [["true"]] } })
+        let faint = 0
+        while (l.visible && Date.now() - start < 2000) {
+            if (!faint && look().there < 0.05) faint = Date.now() - start
+            wait(1)
+        }
+        const left = Date.now() - start
+        console.info("exit:", d.tag, "arrived after", came, "ms, 5% left after", faint || left, "ms, unmapped after", left)
+        verify((faint || left) < 120, "5% left after " + faint)
+        verify(left < 220, "unmapped after " + left)
+        rest()
+    }
+    function test_a_pull_after_a_dismissal_data() {
+        const out = []
+        for (const from of ["pull", "key"]) for (const ms of [0, 50, 150, 400]) out.push({ tag: from + " " + ms, from: from, ms: ms })
+        return out
+    }
+    function test_a_pull_after_a_dismissal(d) {
+        const l = launcher()
+        if (d.from === "pull") finger(0, 500, 4).to(500, 130).up()
+        else ipc("launcher", "open")
+        rest()
+        const all = l.shown.length, full = l.card.height
+        type("zzzzqqqq")
+        compare(l.shown.length, 0)
+        tap(100, 700)
+        verify(!shell.launcherOpen)
         wait(d.ms)
-        const f = finger(0, 640, 4).to(640, 25, 3)
-        verify(l.visible)
-        verify(l.poured && caught !== null, "a drop")
-        l.slide.positionChanged.disconnect(before)
-        l.slide.holderChanged.disconnect(after)
-        for (const k of ["x", "y", "width", "height"]) verify(Math.abs(caught[k] - last[k]) < 0.5, k + " jumped: " + JSON.stringify(last) + " to " + JSON.stringify(caught))
-        verify(Math.abs(caught.there - last.there) < 0.01, "flashed: " + last.there + " to " + caught.there)
-        f.to(640, 50)
-        wait(350)
-        const drop = look()
-        verify(drop.width < 104 && drop.height < 104 && drop.there > 0.98, "a drop at 50px: " + JSON.stringify(drop))
-        verify(Math.abs(drop.x + drop.width / 2 - 640) < 2)
-        verify(!takes() && !keys())
-        f.to(640, 140).up()
+        const f = finger(1, 700, 4)
+        let widest = 0, deepest = 0
+        const note = () => { if (shell.launcherOpen && l.visible) { const k = look(); widest = Math.max(widest, k.width); deepest = Math.max(deepest, k.y + k.height) } }
+        l.slide.positionChanged.connect(note)
+        f.to(700, 24, 3)
+        const asked = Date.now()
+        tryVerify(() => shell.launcherOpen && l.visible && l.slide.position > 0, 1000)
+        verify(Date.now() - asked < 60, "it comes at once, not after " + (Date.now() - asked))
+        f.to(700, 44, 3)
+        for (const end = Date.now() + 300; Date.now() < end;) { note(); wait(4) }
+        l.slide.positionChanged.disconnect(note)
+        verify(l.poured && !l.torn && l.slide.holder === "strip", "a drop, held")
+        verify(widest > 0 && widest <= 104 && deepest < 110, "nothing but a drop: " + widest + ", down to " + deepest)
+        verify(Math.abs(l.slide.position * 100 - 44) < 1.5 && Math.abs(look().x + look().width / 2 - 700) < 2, "under the finger")
+        compare(l.query, "")
+        compare(l.shown.length, all)
+        f.to(700, 140).up()
         opened("and it opens")
+        compare(l.card.height, full)
+        verify(Math.abs(look().x + look().width / 2 - 700) < 1, "around it")
+    }
+    // dismissed while it still grows, it fades from what it is.
+    function test_dismissed_mid_morph() {
+        for (const ms of [0, 40, 120, 250]) {
+            const l = launcher(), f = finger(0, 640, 4).to(640, 70, 3).up()
+            wait(ms)
+            const was = look()
+            ipc("launcher", "close")
+            const now = look()
+            for (const k of ["x", "y", "width", "height", "there"]) verify(Math.abs(now[k] - was[k]) < 0.5, ms + ", " + k + " jumped: " + was[k] + " to " + now[k])
+            const start = Date.now()
+            tryVerify(() => !l.visible, 1000)
+            verify(Date.now() - start < 220, "gone after " + (Date.now() - start))
+            rest()
+        }
     }
     function test_a_pull_catches_a_drop_going_back_in() {
         const first = finger(0, 500, 4).to(500, 80)
@@ -552,11 +662,10 @@ ShellCase {
         ipc("control-center", "open")
         verify(!takes() && !keys())
         while (!panel().visible && Date.now() - press < 1500) wait(4)
-        const came = Date.now() - press, over = l.visible
+        const came = Date.now() - press
         tryVerify(() => !l.visible, 1500)
         console.info("exit: the controls map after", came, "ms, the launcher has gone after", Date.now() - press)
         verify(came < 300, came + "ms")
-        verify(over, "the exit still plays")
         rest()
         verify(shell.controlCenterOpen && panel().visible)
         sweep({ bar: false, full: false, owner: "controls", prompt: null, notices: [] }, "the controls'", true)
@@ -566,7 +675,6 @@ ShellCase {
         open("launcher")
         ipc("control-center", "open")
         tryVerify(() => panel().visible, 1000)
-        verify(l.visible)
         ipc("launcher", "open")
         verify(!panel().slide.usable)
         opened("the last one asked for")
@@ -582,44 +690,36 @@ ShellCase {
         Design.Compositor.liveCapture = true
         verify(panel().visible && !both)
     }
-    // ── a pull while the launcher is still leaving and another one has the screen.
+    // ── a pull while the launcher is still leaving and another one is on its way.
     // a drop is 102px wide.
     readonly property int widest: 104
-    function pulled_during_the_overlap() {
+    function pulled_on_its_way_out() {
         const l = launcher()
-        verify(l.visible && !shell.launcherOpen, "still leaving")
+        verify(!shell.launcherOpen)
         const f = finger(0, 640, 4).to(640, 44, 3)
         compare(f.on, "edge:top")
-        let grown = 0, left = false, least = Infinity
-        for (const end = Date.now() + 1500; Date.now() < end;) {
-            if (!l.visible) { left = true; least = Infinity }
-            else {
-                const k = look()
-                // what it was as it left may still be there, smaller and smaller.
-                if (k.width > Math.max(widest, left ? 0 : least + 1)) grown = Math.max(grown, k.width)
-                least = Math.min(least, k.width)
-            }
+        let grown = 0
+        for (const end = Date.now() + 1000; Date.now() < end;) {
+            if (l.visible) grown = Math.max(grown, look().width)
             wait(4)
         }
         verify(shell.launcherOpen && l.visible && l.slide.holder === "strip")
-        verify(grown === 0, "wider than the drop: " + grown)
-        verify(l.poured && !l.torn && look().width <= widest, "a drop: " + JSON.stringify(look()))
+        verify(grown <= widest, "wider than the drop: " + grown)
+        verify(l.poured && !l.torn, "a drop")
         verify(Math.abs(l.slide.position * 100 - 44) < 1.5 && Math.abs(l.dropX - 640) < 1, "under the finger")
         f.to(640, 140).up()
         opened("and it opens")
     }
     function test_a_pull_during_the_overlap_data() {
         const out = []
-        for (const owner of ["center", "controls"]) for (const ms of [0, 60, 120]) out.push({ tag: owner + " " + ms, owner: owner, ms: ms })
+        for (const owner of ["center", "controls"]) for (const ms of [0, 60, 120, 220]) out.push({ tag: owner + " " + ms, owner: owner, ms: ms })
         return out
     }
     function test_a_pull_during_the_overlap(d) {
         open("launcher")
         ipc(d.owner === "center" ? "notifications" : "control-center", "open")
-        tryVerify(() => shell.surfaces.granted === d.owner, 1000)
         wait(d.ms)
-        if (!launcher().visible) skip("it had left")
-        pulled_during_the_overlap()
+        pulled_on_its_way_out()
     }
     function test_a_notice_arrives_under_the_pull() {
         // the first one ever is slow to draw.
@@ -630,17 +730,14 @@ ShellCase {
         send()
         for (const end = Date.now() + 1000; !host("notifications").visible && Date.now() < end;) wait(2)
         verify(host("notifications").visible)
-        // so that the exit is over before the settle the notice costs.
-        wait(105)
-        pulled_during_the_overlap()
+        pulled_on_its_way_out()
     }
     // let go before its turn: it opens, from wherever it is.
     function test_let_go_during_the_overlap() {
         for (const depth of [70, 40]) {
             open("launcher")
             ipc("notifications", "open")
-            tryVerify(() => shell.centerOpen, 1000)
-            verify(launcher().visible)
+            wait(60)
             finger(0, 640, 4).to(640, depth, 3).up()
             if (shell.surfaces.wanted === "launcher") opened("let go at " + depth)
             else gone("let go at " + depth)
@@ -687,12 +784,9 @@ ShellCase {
         last = null
         frames.running = watched
     }
-    function test_the_caught_panel_keeps_its_size_data() {
-        const out = []
-        for (const how of ["pull", "key"]) for (const ms of [0, 50, 125, 200]) out.push({ tag: how + " " + ms, pull: how === "pull", ms: ms })
-        return out
-    }
-    function test_the_caught_panel_keeps_its_size(d) {
+    // asked for again on its way out.
+    function test_turned_around_it_keeps_its_size_data() { return [0, 50, 100].map(ms => ({ tag: ms + "ms", ms: ms })) }
+    function test_turned_around_it_keeps_its_size(d) {
         open("launcher")
         const l = launcher(), full = l.card.height
         type("zzzzqqqq")
@@ -706,16 +800,10 @@ ShellCase {
         const note = () => { if (caught === null && shell.launcherOpen) caught = look() }
         l.queryChanged.connect(note)
         watch_size(true)
-        const f = d.pull ? finger(0, 640, 4).to(640, 44, 3) : null
-        if (!d.pull) ipc("launcher", "open")
+        ipc("launcher", "open")
         l.queryChanged.disconnect(note)
         verify(caught !== null)
         verify(caught.height <= was.height + 1, "at once: " + was.height + " to " + caught.height)
-        wait(600)
-        if (f) {
-            verify(look().width <= widest)
-            f.to(640, 140).up()
-        }
         rest()
         watch_size(false)
         compare(jumps.join(), "")

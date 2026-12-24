@@ -14,11 +14,9 @@
 // @prop bandTop - effect depth at the top: header depth + 12 under a header,
 //   32 at a bare edge (scrolledge.ts), 0 for none
 // @prop bandBottom - same, at the bottom
-// @prop clipShapes - optional: up to two { x, y, width, height, metrics }
-//   in the target's coordinates, joined by `clipMerge` as LiquidGlass joins
-//   its lobes; rows are clipped to their outline, so content scrolled behind
-//   a header stays inside the glass
-// @prop clipMerge - the shapes' smooth-min k (Tokens liquidGlass.merge)
+// @prop clipShape - optional: { x, y, width, height, metrics } in the target's
+//   coordinates; rows are clipped to its outline, so content scrolled behind a
+//   header stays inside the glass
 // @prop rows - optional: up to two { top, bottom, radius } in viewport px,
 //   rows that blur on their own (a receding notification, stack.ts); a pixel
 //   in one blurs by max(radius, 10b), never both stacked (scrolledge.ts
@@ -37,8 +35,7 @@ ShaderEffect {
     required property Flickable target
     property real bandTop: Logic.bareBand
     property real bandBottom: Logic.bareBand
-    property var clipShapes: []
-    property real clipMerge: 0
+    property var clipShape: null
     property var rows: []
     property real bottomInset: 0
 
@@ -72,19 +69,12 @@ ShaderEffect {
     readonly property point band: Qt.point(bandTop, bandBottom)
     readonly property real texelScale: Window.window ? Window.window.devicePixelRatio : 1
     readonly property ShaderEffectSource source: layer
-    readonly property real clipCount: Math.min(2, clipShapes.length)
-    function clipRect(i) {
-        const s = clipShapes[i]
-        return s ? Qt.vector4d(s.x, s.y, s.width, s.height) : Qt.vector4d(0, 0, 0, 0)
-    }
-    function clipRadii(i) {
-        const m = clipShapes[i] ? clipShapes[i].metrics : null
+    readonly property real clipOn: clipShape ? 1 : 0
+    readonly property vector4d clipRect: clipShape ? Qt.vector4d(clipShape.x, clipShape.y, clipShape.width, clipShape.height) : Qt.vector4d(0, 0, 0, 0)
+    readonly property vector4d clipRadii: {
+        const m = clipShape ? clipShape.metrics : null
         return m ? Qt.vector4d(m.topLeft, m.topRight, m.bottomRight, m.bottomLeft) : Qt.vector4d(0, 0, 0, 0)
     }
-    readonly property vector4d clipRect0: clipRect(0)
-    readonly property vector4d clipRect1: clipRect(1)
-    readonly property vector4d clipRadii0: clipRadii(0)
-    readonly property vector4d clipRadii1: clipRadii(1)
     readonly property real rowCount: Math.min(Logic.maxRows, rows.length)
     function row(i) {
         const r = rows[i]

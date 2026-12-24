@@ -1420,7 +1420,7 @@ function dropOpenFrom(torn) {
   return torn ? dropBack : 1;
 }
 
-/** how far the panel hangs from its place, px: it follows the finger, ever more slowly. 0 at position 1. */
+/** how far the panel hangs from its place under a finger that holds on, px: it follows the finger, ever more slowly. 0 at position 1. */
 function dropFloat(position) {
   const x = (position - 1) * floatRate;
   const over = Math.abs(x);
@@ -1499,18 +1499,31 @@ function dropVeil(m, clear) {
 }
 
 /**
- * the drop's veil down the output: `start` as far as `from`, then to `end` over
+ * what is left of the black at the panel's lower edge, out of the edge. .1 at a
+ * hanging drop's end, where nothing is written; white ink over a white window
+ * needs this much for 4.5:1 on the lowest row, and its muted ink 3:1.
+ */
+const dropClear = 0.47;
+
+/**
+ * the drop's veil down the output: black as far as `from`, then to `end` over
  * `length` px, the bezel bleed of ../primitives/glass.ts (t^2.5). black at the
  * bezel and see-through below, over the same px however deep it hangs; the
  * waist takes the black further down with it. `seen` 0..1, how much of the
- * capture has come: before it, black. the morph at `m` takes both ends to the
- * panel's own even veil, `clear`.
+ * capture has come: before it, black. the morph at `m` stretches it over the
+ * panel, from `top` down its `height`: the same glass, whatever it holds.
  */
-function dropFade(d, m, seen, clear) {
+function dropFade(d, m, seen, top, height) {
   const down = Math.min(Math.max((dropBlob(d).y - 60) / 35, 0), 1);
+  const s = dropSmooth(m);
+  const from = 32 * down;
+  const length = 97 + 13 * down;
   const end = 1 - 0.9 * Math.min(Math.max(seen, 0), 1);
-  return { from: 32 * down, length: 97 + 13 * down, start: dropVeil(m, clear), end: end + (clear - end) * dropSmooth(m) };
+  return { from: from + (top - from) * s, length: length + (height - length) * s, end: end + (dropClear - end) * s };
 }
+
+/** a dismissed panel leaves on this: 5% left after 60ms, 1% after 85, still at 135. */
+const dropExit = { omega: 80, zeta: 1 };
 
 /** the panel's shadow: none until the neck has gone, or the bezel would cast one. */
 function dropShadow(m) {
@@ -1522,29 +1535,22 @@ function dropInk(m) {
   return dropSmooth((m - 0.4) / 0.5);
 }
 
+/** the panel's place out of the drop that tore off at `x`: around it and down from its top, `gap` px off the output's edges. */
+function dropPlace(x, screenWidth, screenHeight, width, gap) {
+  const drop = dropBlob(dropTravel);
+  const y = Math.round(drop.y - drop.r);
+  return {
+    x: Math.round(Math.max(gap, Math.min(x - width / 2, screenWidth - width - gap))),
+    y,
+    maxHeight: Math.min(screenHeight - y - gap, 480),
+  };
+}
+
 /** the panel's place when a control in the bar opened it: from its left edge, `top` px down, `gap` px off the output's edges. */
 function iconPlace(from, top, screenWidth, screenHeight, width, gap) {
   return {
     x: Math.max(gap, Math.min(from, screenWidth - width - gap)),
     y: top + gap,
     maxHeight: Math.min(screenHeight - top - gap * 2, 480),
-  };
-}
-
-/**
- * the panel's two lobes, the header down to `seam` and the results below it.
- * on its way out of the drop it is one rounded body: both start as all of it
- * and draw apart late in the morph, so the waist sinks in and nothing bulges.
- */
-function dropLobes(width, height, seam, merge, m) {
-  const apart = dropSmooth((m - 0.5) / 0.5);
-  const top = Math.min(seam, height) * apart;
-  return {
-    lobes: [
-      { x: 0, y: 0, width, height: height + (Math.min(seam, height) - height) * apart },
-      { x: 0, y: top, width, height: height - top },
-    ],
-    // where they overlap by more than their corners, it would swell the sides.
-    merge: merge * apart * dropSmooth(1 - (height * (1 - apart)) / 48),
   };
 }
