@@ -107,9 +107,17 @@ def pid(unit: str) -> int:
     return int(sh(f"systemctl --user -M tester@ show -p MainPID --value {unit}").strip())
 
 
-def ticks(pids: list[int], seconds: int = 10) -> list[int]:
+def ticks(pids: list[int], seconds: int = 10, label: str = "") -> list[int]:
     t = "; ".join(f"awk '{{print $14+$15}}' /proc/{p}/stat" for p in pids)
-    v = [int(x) for x in sh(f"{t}; sleep {seconds}; {t}").split()]
+    cmd = f"{t}; sleep {seconds}; {t}"
+    if label:
+        stamp = "read up rest < /proc/uptime; echo $up"
+        cmd = f"{stamp}; {cmd} && {{ {stamp}; }}"
+    values = sh(cmd).split()
+    if label:
+        start, *values, end = values
+        machine.log(f"{label} guest uptime {start}–{end}s")
+    v = [int(x) for x in values]
     return [b - a for a, b in zip(v, v[len(pids):])]
 
 
@@ -210,9 +218,23 @@ def costs(name: str) -> dict:
             shown = layers()
             extra = {x.removeprefix("quickshell-") for x in shown if x not in IDLE}
             assert len(shown) == len(IDLE) if panel == "closed" else "control-center" in extra and extra <= {"control-center", "outside", "backdrop"}, (panel, shown)
-            off = [ticks(pids), ticks(pids)]
+
+            def boundary(label: str) -> None:
+                if desktop == "still":
+                    state = quiet("as-user qs ipc call fluid active; as-user niri msg --json layers")
+                    machine.log(f"still {name}/{panel}/{label} fluid, layers: {state}")
+
+            def sample(label: str) -> list[int]:
+                return ticks(pids, label=f"still {name}/{panel}/{label}" if desktop == "still" else "")
+
+            boundary("before off-1")
+            off = [sample("off-1")]
+            boundary("between off samples")
+            off.append(sample("off-2"))
+            boundary("before recording")
             on = []
-            v = record(f"cost-{name}-{desktop}-{panel}", 1, lambda: (time.sleep(3), on.extend(ticks(pids))))
+            v = record(f"cost-{name}-{desktop}-{panel}", 1, lambda: (time.sleep(3), on.extend(sample("on"))))
+            boundary("after recording")
             assert layers() == shown, (shown, layers())
             out[f"{desktop}, panel {panel}"] = {"not recording": off, "recording": on, "frames": v["frames"], "marker": v["marker"]}
             if panel == "open":
@@ -227,7 +249,9 @@ def cheap(name: str) -> str:
     text = "\n      ".join(f"{k}: {v}" for k, v in got.items())
     for k, v in got.items():
         if k.startswith("still"):
-            assert all(shell <= 2 and niri <= 10 for shell, niri in [*v["not recording"], v["recording"]]) and v["frames"] < 40, text
+            assert all(shell <= 2 and niri <= 10 for shell, niri in [*v["not recording"], v["recording"]]) and v["frames"] < 40, (
+                text + "\n" + quiet("journalctl -q --no-pager -o short-monotonic _SYSTEMD_USER_UNIT=quickshell.service _SYSTEMD_USER_UNIT=niri.service")
+            )
         assert (v["marker"] > 200) == (k.endswith("open") and name != "old"), text
     assert ipc("fluid", "active") == "0"
     return text
