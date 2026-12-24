@@ -169,6 +169,11 @@ Item {
         rimBottom: 0.42,     // ... along the bottom
         rimQuiet: 0.10,      // ... on the quiet sides
         rimDamp: 0.88,       // rim × (1 − rimDamp × veil)
+        edgeLight: 0,        // siri's bright line along the bottom, white added over the content. off: only the launcher pulled out as a drop has it
+        edgeLit: 0.74,       // ... its strength there (launcher/Launcher.qml)
+        edgeFrom: 0.68,      // ... from where the outline faces this far down (the normal's y)
+        edgeFull: 0.97,      // ... full from here
+        edgeGlow: 0.16,      // ... and a glow just inside it, × the line
         fresnel: 0.35,
         contact: 1.2,        // darker ring just inside the edge
         glare: 0.25,

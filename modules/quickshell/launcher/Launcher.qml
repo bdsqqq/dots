@@ -594,7 +594,12 @@ PanelWindow {
             y: box.y - spec.spill
             width: box.width + spec.spill * 2
             height: box.height + spec.spill * 2
-            spec: root.poured ? Object.assign({}, rest, { shadow: rest.shadow * Logic.dropShadow(morph.position) }) : rest
+            // out of the edge it keeps the drop's light, and has no rim on the black until it is whole.
+            spec: root.dropped ? Object.assign({}, rest, {
+                shadow: rest.shadow * (root.poured ? Logic.dropShadow(morph.position) : 1),
+                rimDamp: root.poured ? 1 + (rest.rimDamp - 1) * morph.progress : rest.rimDamp,
+                edgeLight: rest.edgeLit
+            }) : rest
             backdrop: snapshot.texture
             // clear resolves against spec, so it follows the token's clear veil.
             tint: fade ? { attached: { top: fade.length }, overscan: fade.from - stack.y - box.y, startVeil: 1, endVeil: fade.end }
