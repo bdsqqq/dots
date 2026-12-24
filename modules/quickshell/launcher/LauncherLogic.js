@@ -1387,7 +1387,7 @@ function settle(s) {
  * the droplet that opens the launcher: a black bead pulled out of the top
  * bezel under the finger, which tears off and becomes the panel. Launcher.qml
  * calls these through LauncherLogic.js (build.ts); droplet.test.ts pins them;
- * ../primitives/shaders/droplet.frag mirrors `dropField`. see ../docs/FLUID.md
+ * ../primitives/shaders/liquidglass.frag mirrors `dropField`. see ../docs/FLUID.md
  * "the droplet". its outline is fitted to siri's on an ipad, row by row.
  *
  * two springs drive it: `position`, the finger's depth over `dropTravel`
@@ -1444,7 +1444,7 @@ function dropBlob(d) {
   return { y, r: dropRadius - 4.5 * dropWaist(y) };
 }
 
-/** what droplet.frag draws. */
+/** what liquidglass.frag draws with the panel (LiquidGlass.qml `pour`). */
 
 /**
  * the drawing for a finger `d` px deep, with the morph at `m` and the panel's
@@ -1493,9 +1493,28 @@ function dropField(px, py, s) {
   return dropMin(py + 1, dropMin(neck, Math.hypot(px - s.x, py - s.y) - s.r, s.shoulder), s.foot);
 }
 
-/** black while it hangs from the bezel, the launcher's own clear glass once it is the panel. */
+/** out of the bar's icon: black as it leaves the bar, the launcher's own clear glass once it is the panel. */
 function dropVeil(m, clear) {
   return 1 + (clear - 1) * dropSmooth(m);
+}
+
+/**
+ * the drop's veil down the output: `start` as far as `from`, then to `end` over
+ * `length` px, the bezel bleed of ../primitives/glass.ts (t^2.5). black at the
+ * bezel and see-through below, over the same px however deep it hangs; the
+ * waist takes the black further down with it. `seen` 0..1, how much of the
+ * capture has come: before it, black. the morph at `m` takes both ends to the
+ * panel's own even veil, `clear`.
+ */
+function dropFade(d, m, seen, clear) {
+  const down = Math.min(Math.max((dropBlob(d).y - 60) / 35, 0), 1);
+  const end = 1 - 0.9 * Math.min(Math.max(seen, 0), 1);
+  return { from: 32 * down, length: 97 + 13 * down, start: dropVeil(m, clear), end: end + (clear - end) * dropSmooth(m) };
+}
+
+/** the panel's shadow: none until the neck has gone, or the bezel would cast one. */
+function dropShadow(m) {
+  return dropSmooth((m - 0.45) / 0.55);
 }
 
 /** the panel's ink: none before the outline has room for it. it follows the morph, so it never runs ahead of it. */

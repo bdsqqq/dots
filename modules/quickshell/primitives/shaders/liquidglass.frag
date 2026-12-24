@@ -85,6 +85,11 @@ layout(std140, binding = 0) uniform buf {
     float shadowRadius;
     vec2 shadowOffset;
     float progress;     // materialize 0..1: lens, highlights, rim, shadow and veil ramp from none to full
+    // a drop hanging from the top bezel, joined to the shapes by a plain min
+    // (../../launcher/droplet.ts; pourFrom.z = 0: none, and nothing else changes)
+    vec4 pourDrop;      // x, y, radius, the neck's half width, in output px
+    vec4 pourNeck;      // root x, tear, smooth-min k at the bezel, and at the drop
+    vec3 pourFrom;      // the output's origin in item px, on
 };
 layout(binding = 1) uniform sampler2D backdropSource;
 
@@ -117,6 +122,23 @@ float smin(float a, float b, float k) {
     return min(a, b) - h * h / (4.0 * k);
 }
 
+float segment(vec2 p, vec2 a, vec2 b) {
+    vec2 d = b - a;
+    float len2 = dot(d, d);
+    float t = len2 > 1e-6 ? clamp(dot(p - a, d) / len2, 0.0, 1.0) : 0.0;
+    return length(p - a - d * t);
+}
+
+// the bezel (from 1px off screen, so its edge isn't drawn), the neck and the
+// drop. droplet.ts `dropField` is the same field, and its tests pin it; change
+// them together.
+float pourField(vec2 p) {
+    vec2 a = vec2(pourNeck.x, 0.0);
+    vec2 part = (pourDrop.xy - a) * ((1.0 - pourNeck.y) * 0.5);
+    float n = min(segment(p, a, a + part), segment(p, pourDrop.xy, pourDrop.xy - part)) - pourDrop.w;
+    return smin(p.y + 1.0, smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w), pourNeck.z);
+}
+
 // one field for the whole stack: fill, normals, contact, shadow and rim all
 // read it, so merged shapes share one outline. unrolled: no uniform arrays.
 float mapAll(vec2 p) {
@@ -125,6 +147,7 @@ float mapAll(vec2 p) {
     if (count > 2.5) d = smin(d, sdShape(p, rect2, radii2), merge);
     if (count > 3.5) d = smin(d, sdShape(p, rect3, radii3), merge);
     if (count > 4.5) d = smin(d, sdShape(p, rect4, radii4), merge);
+    if (pourFrom.z > 0.5) d = min(d, pourField(p - pourFrom.xy));
     return d;
 }
 

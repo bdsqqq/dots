@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dropBack, dropBlob, dropField, dropFloat, dropInk, dropLobes, dropOpenFrom, dropShape, dropTorn, dropTravel, dropVeil, type Drop } from "./droplet.ts";
+import { dropBack, dropBlob, dropFade, dropField, dropFloat, dropInk, dropLobes, dropOpenFrom, dropShadow, dropShape, dropTorn, dropTravel, dropVeil, type Drop } from "./droplet.ts";
 import { gooFrame, roundedRectDistance } from "../controlcenter/goo.ts";
 import { rect } from "../controlcenter/grid.ts";
 import { spring, type Tuning } from "../primitives/fluid.ts";
-import { smoothMin } from "../primitives/glass.ts";
+import { edgeVeilAt, smoothMin } from "../primitives/glass.ts";
 
 const at = (d: number, m = 0, x = 640, root = 640): Drop => {
   const b = dropBlob(d);
@@ -139,7 +139,7 @@ test("pulled, reversed and let go in any order, the outline never jumps", () => 
       const now: number[] = [];
       for (let y = 1; y < 260; y += 16) for (let x = 340; x <= 940; x += 24) {
         const glass = morph.x > 0 ? roundedRectDistance(x, y, f.card, f.cardRadius) : Infinity;
-        // droplet.frag's own drop goes with the neck, under the glass.
+        // the drop at the neck's end goes with it, under the panel's.
         now.push(Math.min(dropField(x, y, { ...s, r: s.r * (1 - s.tear) }), glass));
       }
       // only near the outline: far off it is no distance.
@@ -240,7 +240,40 @@ test("black to clear and the ink ride the morph", () => {
   }
 });
 
-test("droplet.frag has the same field", () => {
-  const src = readFileSync(new URL("../primitives/shaders/droplet.frag", import.meta.url), "utf8");
-  for (const line of ["h * h / (4.0 * k)", "p.y + 1.0", "length(p - drop.xy) - drop.z", "- drop.z, shoulder), foot)", "(1.0 - tear) * 0.5"]) assert.ok(src.includes(line), line);
+// siri's: how much of what is behind it shows, down the drop's middle.
+test("the glass opens where siri's does", () => {
+  const through = (bottom: number, y: number) => {
+    let d = 0;
+    while (reach(at(d)) < bottom && d < dropTravel) d += 0.25;
+    const f = dropFade(d, 0, 1, 0.38);
+    return 1 - edgeVeilAt(0, y, [0, f.from, 0, 0], [0, f.length, 0, 0], f.start, f.end);
+  };
+  for (const [bottom, rows] of [
+    [61, [[18, 0.01], [30, 0.04], [42, 0.13], [54, 0.28]]],
+    [89.5, [[18, 0.01], [30, 0.05], [42, 0.13], [54, 0.24], [66, 0.38], [78, 0.59]]],
+    [124.5, [[30, 0.01], [48, 0.07], [66, 0.23], [84, 0.44], [102, 0.74], [114, 0.89]]],
+    [151, [[48, 0], [66, 0.02], [84, 0.14], [102, 0.31], [120, 0.57], [138, 0.9]]],
+  ] as const) for (const [y, light] of rows) assert.ok(Math.abs(through(bottom, y) - light) < 0.12, `${bottom} deep, at ${y}: ${through(bottom, y)}, not ${light}`);
+});
+
+test("black until there is something to see, and never a jump into the panel's veil", () => {
+  for (const d of [10, 60, 100]) assert.deepEqual([dropFade(d, 0, 0, 0.38).start, dropFade(d, 0, 0, 0.38).end], [1, 1]);
+  assert.ok(Math.abs(dropFade(100, 0, 1, 0.38).end - 0.1) < 1e-9);
+  for (const seen of [0, 0.5, 1]) {
+    const f = dropFade(100, 1, seen, 0.38);
+    assert.ok(Math.abs(f.start - 0.38) < 1e-9 && Math.abs(f.end - 0.38) < 1e-9);
+  }
+  let was = dropFade(0, 0, 0, 0.38);
+  for (let d = 1; d <= 130; d++) {
+    const f = dropFade(d, 0, 1, 0.38);
+    assert.ok(Math.abs(f.from - was.from) < 2 && Math.abs(f.length - was.length) < 1, `at ${d}`);
+    was = f;
+  }
+  assert.equal(dropShadow(0.45), 0);
+  assert.equal(dropShadow(1), 1);
+});
+
+test("liquidglass.frag has the same field", () => {
+  const src = readFileSync(new URL("../primitives/shaders/liquidglass.frag", import.meta.url), "utf8");
+  for (const line of ["h * h / (4.0 * k)", "smin(p.y + 1.0, smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w), pourNeck.z)", "(1.0 - pourNeck.y) * 0.5", "- pourDrop.w;"]) assert.ok(src.includes(line), line);
 });
