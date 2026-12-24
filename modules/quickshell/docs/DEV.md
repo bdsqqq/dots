@@ -53,6 +53,29 @@ id=$(niri msg --json windows | jq '.[] | select(.title == "niri") | .id')
 niri msg action screenshot-window --id "$id" --path /tmp/shot.png
 ```
 
+## checking a live activation on lgo-z2e
+
+over ssh, target the service pid rather than relying on the ssh session's
+config search path. `active` alone doesn't mean the latest qml loaded. check
+for `Configuration Loaded` after the edit and the expected ipc targets:
+
+```sh
+pid=$(systemctl --user show -P MainPID quickshell.service)
+journalctl --user -b _PID="$pid" -n 50
+qs ipc --pid "$pid" show
+readlink /proc/$(systemctl --user show -P MainPID niri.service)/exe
+readlink -f /run/current-system/sw/bin/niri
+```
+
+a shell reload doesn't replace niri. compare the running and installed store
+paths above before testing compositor changes. if the session still runs the
+old build, recheck after a fresh login.
+
+for missed gestures, note the time of each attempt. `edge {` logs recognized
+pulls and fallbacks, not every touch. `ms` measures shell handling time, not
+finger speed: batched events can have distinct input timestamps. test the first
+launcher pull separately; it uses the cached app list rather than rebuilding mid-drag.
+
 ## nested niri on lgo-z2e
 
 a scratch niri as a winit window inside the running session, with a scratch
