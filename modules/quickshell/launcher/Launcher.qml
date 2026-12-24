@@ -182,6 +182,13 @@ PanelWindow {
     readonly property real inkInPlace: trigger ? Logic.dropInk(grown) : grown
     // the panel's outline now, in `stack`.
     readonly property var drop: Logic.dropBlob(motion.position * Logic.dropTravel)
+    // a drop is round, the panel's corners are its own.
+    readonly property var corners: {
+        const m = poured ? Math.min(Math.max(morph.position, 0), 1) : 1
+        if (m === 1) return panel.metrics
+        const r = drop.r + (panel.metrics.topLeft - drop.r) * m
+        return { topLeft: r, topRight: r, bottomRight: r, bottomLeft: r }
+    }
     readonly property var card: {
         const inset = trigger ? 0 : out * 14
         let place = { x: inset, y: inset, width: stack.width - inset * 2, height: tall - inset * 2 }
@@ -524,8 +531,9 @@ PanelWindow {
         readonly property real cap: Math.min(root.drop.r, root.card.height / 2)
         readonly property var shape: Logic.dropShape(motion.position * Logic.dropTravel, morph.position, anchor.position, stack.x + root.card.x + root.card.width / 2, stack.y + root.card.y + cap, cap)
         visible: root.poured && motion.revealed && shape.tear < 1
-        x: Math.min(shape.root, shape.x) - 80
-        width: Math.abs(shape.root - shape.x) + 160
+        // the feet reach 107px to either side of the root.
+        x: Math.min(shape.root, shape.x) - 112
+        width: Math.abs(shape.root - shape.x) + 224
         height: Math.max(1, shape.y + shape.r + 8)
         readonly property size size: Qt.size(width, height)
         readonly property point origin: Qt.point(x, y)
@@ -580,7 +588,7 @@ PanelWindow {
             // clear resolves against spec, so it follows the token's clear veil.
             tint: root.poured || root.trigger && root.grown < 1 ? { from: [0, 0], to: [0, 0], startVeil: veil, endVeil: veil } : "clear"
             progress: root.trigger ? 1 : root.shownInPlace
-            shapes: root.lobes.lobes.map(l => Object.assign({ metrics: panel.metrics }, l))
+            shapes: root.lobes.lobes.map(l => Object.assign({ metrics: root.corners }, l))
         }
 
         // the panel's content, hung from the top of the outline and cut to it.

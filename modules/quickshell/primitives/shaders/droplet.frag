@@ -39,7 +39,8 @@ float field(vec2 p) {
     vec2 a = vec2(root, 0.0);
     vec2 part = (drop.xy - a) * ((1.0 - tear) * 0.5);
     float n = min(segment(p, a, a + part), segment(p, drop.xy, drop.xy - part)) - neck;
-    return smin(smin(p.y + 1.0, n, foot), length(p - drop.xy) - drop.z, shoulder);
+    float k = shoulder * smoothstep(0.0, 0.6 * max(drop.z, 1.0), drop.y - p.y);
+    return smin(p.y + 1.0, smin(n, length(p - drop.xy) - drop.z, k), foot);
 }
 
 void main() {
