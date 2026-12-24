@@ -38,8 +38,10 @@ no pipewire, so the volume OSD shows without a sink.
 
 ## screenshots of live glass
 
-with the hide rule (../../niri/home.nix) niri drops the glass layers from every
-screen capture, its own screenshots and grim included, so a capture taken
+on lgo-z2e grim and niri's own screenshots show the glass, once niri was started
+with ../../niri/lgo-z2e.kdl. with only the hide rule
+of ../../niri/home.nix, as on htz-lab and in a scratch niri, niri drops the glass
+layers from every screen capture, those included, so a capture taken
 inside the niri that runs the shell shows the desktop without bar, launcher,
 OSD or notifications. photograph that niri from outside: on htz-lab, `grim`
 against weston (`WAYLAND_DISPLAY=wayland-headless`,

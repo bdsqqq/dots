@@ -25,6 +25,7 @@ import Quickshell
 import Quickshell.Io
 
 import "Logic.js" as Logic
+import "../design" as Design
 
 Scope {
     id: provider
@@ -64,7 +65,8 @@ Scope {
         asked: stopping !== "" ? "stop" : starting !== "" ? "start" : "",
         output: output,
         labels: labels,
-        sound: registry.saved("record").sound !== false
+        sound: registry.saved("record").sound !== false,
+        panels: Design.Compositor.panelsRecorded
     })
 
     function dispatch(request: string, op: string, target: var): void {

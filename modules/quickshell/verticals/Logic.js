@@ -4717,6 +4717,7 @@ function adoptRecord(raw) {
       sound: r.sound !== false,
       last: seen.last && broke !== "broken" ? recordName(seen.last.path) : "",
       broke: phase === "off" ? broke : "",
+      panels: r.panels === "shown" || r.panels === "hidden" ? r.panels : "",
     },
   };
 }
@@ -4770,7 +4771,7 @@ function recordRows(s) {
     rows.push({ key: "screen", kind: "status", label: "Screen", detail: s.output === "" ? "none" : s.outputLabel });
   }
   rows.push({ key: "sound", kind: "toggle", label: "System sound", detail: s.phase === "off" ? "" : "next time", checked: s.sound, action: { op: "setSound", input: !s.sound } });
-  rows.push({ key: "hidden", kind: "status", label: "", detail: "Panels like this one aren't recorded" });
+  if (s.panels !== "") rows.push({ key: "panels", kind: "status", label: "", detail: s.panels === "shown" ? "Includes panels and notifications" : "Panels like this one aren't recorded" });
   return rows;
 }
 

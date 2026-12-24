@@ -42,6 +42,27 @@ test("home.nix carries the rule this check accepts", () => {
   assert.equal(check(nix.slice(start, end + 6)).ok, true);
 });
 
+test("a self-capture rule hides the glass from this shell only, and says so", () => {
+  const own = rule.replace("screen-capture", "self-capture");
+  const got = (cfg: string) => [check(cfg).ok, check(cfg).panels];
+  assert.deepEqual(got(rule), [true, "hidden"]);
+  assert.deepEqual(got(own), [true, "shown"]);
+  // as the session's config has them: the old rule, then the new.
+  assert.deepEqual(got(`${rule}\n${own}`), [true, "shown"]);
+  assert.deepEqual(got(`${own}\n${rule}`), [true, "hidden"]);
+  // one surface still hidden from everybody: neither.
+  assert.deepEqual(got(`${own}\nlayer-rule { match namespace="^quickshell-bar$"; block-out-from "screen-capture" kind="hide"; }`), [true, ""]);
+  assert.deepEqual(got(`${rule}\nlayer-rule { match at-startup=true; block-out-from "self-capture" kind="hide"; }`), [true, ""]);
+  assert.deepEqual(got(own.replace(' kind="hide"', "")), [false, ""]);
+  assert.deepEqual(got(""), [false, ""]);
+});
+
+test("the session's own config carries both", () => {
+  const text = readFileSync(new URL("../../niri/lgo-z2e.kdl", import.meta.url), "utf8");
+  assert.match(text, /^\s*include "\//m);
+  assert.deepEqual([check(text).ok, check(text.replace(/^\s*include.*$/m, rule)).panels], [false, "shown"]);
+});
+
 test("commented-out rules don't count", () => {
   assert.equal(check(rule.replace(/^/gm, "// ")).ok, false);
   assert.equal(check(`/* ${rule} */`).ok, false);

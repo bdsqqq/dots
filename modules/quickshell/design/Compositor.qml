@@ -6,7 +6,8 @@ pragma Singleton
 //
 // live glass (primitives/GlassBackdrop.qml) needs niri to hide the glass
 // layers from screen capture (../../niri/home.nix, `block-out-from
-// "screen-capture" kind="hide"`); without it the glass captures itself and
+// "screen-capture" kind="hide"`, or "self-capture" where niri has it:
+// ../../niri/default.nix); without it the glass captures itself and
 // repaints forever. the QML reloads straight from the checkout while the rule
 // and the niri that parses it only arrive with an activation and a re-login,
 // so a token alone can turn live capture on under a compositor that can't
@@ -15,7 +16,8 @@ pragma Singleton
 //
 // 1. its pid from $NIRI_SOCKET (niri names it niri.<display>.<pid>.sock),
 // 2. its config: `-c`/`--config` on its command line, else its NIRI_CONFIG,
-//    else $XDG_CONFIG_HOME/niri/config.kdl,
+//    else $XDG_CONFIG_HOME/niri/config.kdl. a line `include "/absolute"` in it
+//    is read in its place; any other include fails 4,
 // 3. the running binary (/proc/<pid>/exe, not whatever `niri` is on PATH)
 //    validates it: niri 26.04 rejects `kind`, and an invalid config never
 //    becomes the live one,
@@ -45,6 +47,8 @@ pragma Singleton
 // @readonly probed - a first answer is in (or timed out)
 // @readonly liveCapture - Tokens.liveBackdrop and the compositor hides glass
 //   from capture. can change while glass is mapped
+// @readonly panelsRecorded - "shown" or "hidden": whether other programs'
+//   recordings and screenshots have the glass surfaces in them. "" if not known
 // @readonly reason - why, for the log
 
 import QtQuick
@@ -61,14 +65,17 @@ Item {
     property bool probed: false
     property bool supported: false
     property string reason: "probing"
+    property string panels: ""
+    readonly property string panelsRecorded: probed && supported ? panels : ""
     readonly property bool liveCapture: probed && supported && Tokens.liveBackdrop
 
     // niri.ts GlassState, minus streamUp (events.connected).
     property var stamp: null
     property bool foreign: false
 
-    function settle(stampNow: var, ok: bool, why: string): void {
+    function settle(stampNow: var, ok: bool, why: string, shown: string): void {
         probeTimer.stop()
+        panels = shown
         const v = Logic.glassVerdict({ streamUp: events.connected, stamp: root.stamp, foreign: root.foreign },
                                      { trigger: inflight ?? "start", stamp: stampNow, ok: ok, why: why })
         inflight = null
@@ -125,10 +132,16 @@ Item {
             fi
             [[ -n $cfg ]] || cfg=\${XDG_CONFIG_HOME:-$HOME/.config}/niri/config.kdl
             [[ -r $cfg ]] || { echo "frozen unreadable $cfg"; exit; }
-            stamp=$(stat -L -c '%d:%i %s %.9Y' -- "$cfg") || { echo "frozen can't stat $cfg"; exit; }
+            files=("$cfg")
+            whole='^include "(/[^"]+)"$'
+            while IFS= read -r line; do [[ $line =~ $whole ]] && files+=("\${BASH_REMATCH[1]}"); done < "$cfg"
+            stamp=$(stat -L -c '%d:%i %s %.9Y' -- "\${files[@]}") || { echo "frozen can't stat \${files[*]}"; exit; }
+            stamp=\${stamp//$'\\n'/, }
             /proc/$pid/exe validate -c "$cfg" >/dev/null 2>&1 || { echo "frozen niri $pid rejects $cfg"; exit; }
             echo "ok $stamp|niri $pid ($cfg)"
-            cat -- "$cfg"
+            while IFS= read -r line || [[ -n $line ]]; do
+                if [[ $line =~ $whole ]]; then cat -- "\${BASH_REMATCH[1]}"; echo; else printf '%s\\n' "$line"; fi
+            done < "$cfg"
         `]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -136,22 +149,22 @@ Item {
                 const head = (nl < 0 ? text : text.slice(0, nl)).trim()
                 const bar = head.indexOf("|")
                 if (!head.startsWith("ok ") || bar < 0) {
-                    root.settle(null, false, head.replace(/^frozen ?/, "") || "probe printed nothing")
+                    root.settle(null, false, head.replace(/^frozen ?/, "") || "probe printed nothing", "")
                     return
                 }
                 const check = Logic.hidesFromCapture(text.slice(nl + 1), Logic.glassNamespaces)
-                root.settle(head.slice(3, bar), check.ok, head.slice(bar + 1) + ": " + check.why)
+                root.settle(head.slice(3, bar), check.ok, head.slice(bar + 1) + ": " + check.why, check.panels)
             }
         }
         onExited: (code, status) => {
-            if (code !== 0) root.settle(null, false, "probe exited " + code)
+            if (code !== 0) root.settle(null, false, "probe exited " + code, "")
         }
     }
 
     Timer {
         id: probeTimer
         interval: root.probeTimeoutMs
-        onTriggered: root.settle(null, false, "probe timed out")
+        onTriggered: root.settle(null, false, "probe timed out", "")
     }
 
     // niri replays ConfigLoaded on connect and sends it on every reload.
