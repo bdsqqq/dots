@@ -3,8 +3,8 @@
 // snapshot of the output taken as the window maps (primitives/GlassBackdrop.qml).
 // four 88px columns, 12px gaps, 16px padding (420). controlcenter/layout.json
 // says what sits where (controlcenter/grid.ts layoutPanel packs it): a 2×2
-// connectivity tile (wi-fi and bluetooth radios, status), two 2×1 pills
-// (output, battery) and 4×1 display and sound slider cards have their own qml
+// connectivity tile (wi-fi and bluetooth radios, status), 2×1 pills
+// (battery; output, not placed by default) and 4×1 display and sound slider cards have their own qml
 // here; any other slot draws through controlcenter/Slot.qml, and one whose
 // vertical isn't built isn't drawn. narrow screens get two columns. see
 // docs/MATERIAL.md, "control center · 1280×800 landscape".
@@ -324,6 +324,8 @@ PanelWindow {
     function slotFor(id) {
         return Grid.detailTile(panelGrid, id, expanded)
     }
+    // the last detail asked for: a hosted one is scrolled to (controls/Guests.qml).
+    property var asked: null
     function openDetail(id, slot) {
         // a member of the group that is open: over it.
         if (expanded === "connectivity" && expansion.shown && shownView === "group" && groupMembers.includes(id)) {
@@ -332,7 +334,9 @@ PanelWindow {
             push(id)
             return
         }
-        navigate(slot || slotFor(id) || Grid.unplacedKey, [id])
+        asked = { id: id }
+        const key = slot || slotFor(id) || Grid.unplacedKey
+        navigate(key, [Grid.detailView(panelGrid, key, id)])
     }
     function openGroup() { navigate("connectivity", ["group"]) }
     // the request that stands: a tap outside that began before it changed is no answer to it.
@@ -436,11 +440,13 @@ PanelWindow {
         return out
     }
     property var heldIds: []
+    // the screen can be gone by the release.
+    property string heldKey: ""
     onShownIdsChanged: holdShown(shownIds)
     function holdShown(ids) {
-        const key = "card:" + holdKey
-        for (const id of heldIds) if (ids.indexOf(id) < 0) registry.hold(id, key, false)
-        for (const id of ids) if (heldIds.indexOf(id) < 0) registry.hold(id, key, true)
+        if (heldIds.length === 0) heldKey = "card:" + holdKey
+        for (const id of heldIds) if (ids.indexOf(id) < 0) registry.hold(id, heldKey, false)
+        for (const id of ids) if (heldIds.indexOf(id) < 0) registry.hold(id, heldKey, true)
         heldIds = ids
     }
 
@@ -974,7 +980,14 @@ PanelWindow {
                         symbolValue: level
                         title: "sound"
                         readonly property string fault: controlCenter.gridText("sound")
-                        detail: fault !== "" ? fault : muted ? "muted" : ""
+                        readonly property var sink: st === null ? undefined : st.sinks.find(x => x.id === st.current)
+                        detail: fault !== "" ? fault : (muted ? "muted · " : "") + (sink ? sink.label : st === null ? "…" : "no output")
+
+                        Controls.Signs {
+                            registry: controlCenter.registry
+                            ids: controlCenter.panelGrid.own.sound ? controlCenter.panelGrid.own.sound.with : []
+                            ink: soundCard.ink
+                        }
 
                         Primitives.T {
                             ink: soundCard.ink
@@ -1200,7 +1213,7 @@ PanelWindow {
     Component {
         id: expansionContent
         Item {
-            implicitHeight: page.item ? page.item.implicitHeight : 0
+            implicitHeight: (page.item ? page.item.implicitHeight : 0) + (guests.ids.length > 0 ? guests.implicitHeight : 0)
             // a Loader sizes its item to itself: the inset lives here.
             Loader {
                 id: page
@@ -1209,6 +1222,19 @@ PanelWindow {
                 sourceComponent: controlCenter.shownView === "group" ? groupCard
                     : controlCenter.shownView === "displays" ? displaysCard
                     : controlCenter.shownView !== "" ? detailCard : null
+            }
+            Controls.Guests {
+                id: guests
+                x: page.x
+                y: page.item ? page.item.implicitHeight : 0
+                width: page.width
+                registry: controlCenter.registry
+                ids: Grid.guestsOf(controlCenter.panelGrid, controlCenter.lifted, controlCenter.shownView)
+                holdKey: controlCenter.newHoldKey()
+                wanted: controlCenter.asked
+                live: expansion.shown
+                ink: expansion.ink
+                outer: controlCenter.rowOuter
             }
         }
     }
@@ -1227,6 +1253,7 @@ PanelWindow {
             // the settings window is a later slice: no footer yet.
             openSettings: null
             more: null
+            asked: controlCenter.asked
             onBack: controlCenter.goBack()
         }
     }
@@ -1302,7 +1329,10 @@ PanelWindow {
                     model: controlCenter.groupMembers
                     Item {
                         id: cell
+                        required property int index
                         required property string modelData
+                        // an odd last one takes the row.
+                        Layout.columnSpan: index % 2 === 0 && index === controlCenter.groupMembers.length - 1 ? 2 : 1
                         // the card that grows out of it (controlcenter/Pages.qml).
                         readonly property string opens: modelData
                         readonly property real radius: 28

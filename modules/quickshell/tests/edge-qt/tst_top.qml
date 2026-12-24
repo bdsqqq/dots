@@ -423,6 +423,89 @@ TestCase {
         tryVerify(() => panel.slide.position === 1)
     }
 
+    function test_a_hosted_control_opens_its_hosts_card() {
+        open()
+        const layer = panel.expansionLayer
+        panel.openDetail("night")
+        compare(panel.expanded, "display")
+        tryVerify(() => layer.progress === 1)
+        compare(panel.shownView, "displays")
+        const parts = []
+        const look = item => { if (item.hosted === true) parts.push(item.vertical); for (const c of item.children) look(c) }
+        look(layer)
+        compare(parts, ["night"])
+        // its own tile, where it has one, and a card without it.
+        panel.goBack()
+        tryVerify(() => !layer.active)
+        panel.openDetail("mic")
+        compare(panel.expanded, "slot:mic")
+        tryVerify(() => layer.progress === 1)
+        compare(panel.shownView, "mic")
+        parts.length = 0
+        look(layer)
+        compare(parts, [])
+    }
+    // S1
+    function test_a_hosted_control_is_scrolled_to() {
+        registry.cardHeight = 700
+        open()
+        panel.height = 400
+        const layer = panel.expansionLayer
+        const parts = () => {
+            const found = []
+            const look = item => { if (item.hosted !== undefined) found.push(item); for (const c of item.children) look(c) }
+            look(layer)
+            return found
+        }
+        const list = () => find(layer, i => "flickableDirection" in i)
+        const top = () => parts()[1].mapToItem(list(), 0, 0).y
+        const seen = () => top() >= 0 && top() + 44 <= list().height
+        panel.openDetail("mic", "sound")
+        tryVerify(() => layer.progress === 1 && layer.scrolls)
+        compare(parts().map(p => p.vertical), ["sound", "mic"])
+        tryVerify(seen, 1000, "asked for")
+        parts()[0].implicitHeight = 900
+        wait(50)
+        verify(seen(), "rows that come in above it: " + top())
+        // a finger's scroll stands, until it is asked for again.
+        tryCompare(Design.Motion, "active", 0)
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 150)
+        drag(t, 0, panel, 200, 150, 380, 10)
+        up(t, 0, panel, 200, 380)
+        tryVerify(() => !list().moving)
+        verify(!seen())
+        parts()[0].implicitHeight = 910
+        wait(50)
+        verify(!seen(), "left there")
+        const before = parts()[0].asked
+        panel.openDetail("mic", "sound")
+        tryVerify(seen)
+        verify(parts()[0].asked !== before)
+        panel.goBack()
+        tryVerify(() => !layer.active)
+        panel.openDetail("sound", "sound")
+        tryVerify(() => layer.progress === 1 && layer.scrolls)
+        wait(50)
+        compare(list().contentY, 0, "its host alone")
+        panel.goBack()
+        tryVerify(() => !layer.active)
+        panel.openDetail("night")
+        tryVerify(() => layer.progress === 1)
+        const night = find(layer, i => i.vertical === "night")
+        tryVerify(() => { const y = night.mapToItem(list(), 0, 0).y; return y >= 0 && y + 44 <= list().height })
+    }
+    // S2: quickshell gives a window whose output went another one, then destroys it.
+    function test_holds_go_with_the_screen_they_were_taken_for() {
+        const p = panelType.createObject(null, { screen: Qt.application.screens[0], registry: registry })
+        p.isOpen = true
+        backdrop(p).landed = true
+        tryVerify(() => registry.held.length > 0)
+        p.screen = { name: "another", width: 1280, height: 800 }
+        p.destroy()
+        wait(50)
+        compare(registry.held, [])
+    }
     function test_output_switched_under_a_pull_from_the_bar() {
         openBar()
         const t = touchEvent(bar.contentItem)

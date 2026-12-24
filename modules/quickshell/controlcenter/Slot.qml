@@ -48,7 +48,7 @@ Primitives.Frame {
     // the last view drawn, for while the panel is hidden.
     property var kept: null
     onFreshChanged: if (fresh !== null) kept = fresh
-    readonly property var view: fresh ?? kept ?? ({ title: vertical, summary: "", symbol: "", value: -1, ready: false, toggle: null, range: null, actions: [] })
+    readonly property var view: fresh ?? kept ?? ({ title: vertical, summary: "", short: "", symbol: "", value: -1, ready: false, toggle: null, range: null, actions: [] })
     readonly property bool on: view.toggle !== null && view.toggle.on
     // live: the kept view of a toggle in flight never sees it settle.
     readonly property bool busy: live && view.toggle !== null && view.toggle.busy
@@ -150,7 +150,7 @@ Primitives.Frame {
             Primitives.T {
                 visible: root.line !== ""
                 ink: root.ink
-                text: root.line
+                text: root.family === "pill" && root.fault === "" ? root.view.short ?? root.line : root.line
                 size: "footnote"
                 tone: "muted"
                 width: parent.width
@@ -208,7 +208,8 @@ Primitives.Frame {
                 anchors.leftMargin: root.view.toggle !== null ? Design.Theme.t.space3 : Design.Theme.t.space4
                 spacing: 0
                 Loader { sourceComponent: glyph; Layout.rightMargin: Design.Theme.t.space2 }
-                Loader { sourceComponent: words; Layout.fillWidth: true }
+                // into the empty side of the chevron's 44px.
+                Loader { sourceComponent: words; Layout.fillWidth: true; Layout.rightMargin: pillChevron.visible ? -10 : 0 }
                 Loader {
                     readonly property int index: 0
                     visible: active

@@ -258,7 +258,7 @@ export const tailscale = {
     live: s.live, checked: s.at > 0 ? new Date(s.at).toISOString() : null, phase: s.phase, connected: s.live && tsUsable(s) ? s.phase === "on" : null,
     tailnet: s.tailnet, exitNodeAuto: s.auto, exitNode: s.exit, exitNodes: s.nodes.map((n) => ({ id: n.id, name: n.name, online: n.online })),
   }),
-  face: (s: Tailscale): Face => ({ symbol: s.live && (s.phase === "off" || s.phase === "gone") ? "network.slash" : "network", summary: tsSummary(s) }),
+  face: (s: Tailscale): Face => ({ symbol: s.live && (s.phase === "off" || s.phase === "gone") ? "network.slash" : "network", summary: tsSummary(s), short: s.live && s.phase === "taken" ? "Other account" : s.live && s.phase === "odd" ? "Can't read it" : tsSummary(s) }),
   toggle: (s: Tailscale) => {
     if (!s.live || !tsUsable(s)) return null;
     if (s.phase === "off") return { on: false, change: tsPower };

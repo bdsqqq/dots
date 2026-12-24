@@ -49,17 +49,18 @@ edit tracked `modules/quickshell/controlcenter/layout.json` through the [live di
 ```json
 {
   "slots": [
-    { "key": "links", "size": "2x2", "group": "connectivity", "ids": ["wifi", "bluetooth", "network", "tailscale", "syncthing"] },
-    { "key": "output", "size": "2x1", "id": "sound" },
-    { "key": "power", "size": "2x1", "id": "battery" },
-    { "key": "screen", "size": "4x1", "id": "display" },
-    { "key": "volume", "size": "4x1", "id": "sound" }
+    { "key": "links", "size": "2x2", "group": "connectivity", "ids": ["wifi", "bluetooth", "network"] },
+    { "key": "tailnet", "size": "2x1", "id": "tailscale" },
+    { "key": "sync", "size": "2x1", "id": "syncthing" },
+    { "key": "screen", "size": "4x1", "id": "display", "with": ["night"] },
+    { "key": "volume", "size": "4x1", "id": "sound", "with": ["mic"] }
   ]
 }
 ```
 
 to get a Wi-Fi title that unfolds, add `{ "key": "nearby", "size": "4x1", "id": "wifi" }`. change just `size` to `1x1` for the disc. both can coexist with the group.
 
+- **`with`: one card, several verticals.** a slot with one `id` may host others: their switch and rows sit under its own in its card ([`Guests.qml`](../controls/Guests.qml), each the hosted vertical's own [detail card](../controls/DetailCard.qml) without the back chevron), and `controls detail mic` opens that card. definition, ops, checks, launcher entries and ipc don't change, only the place. a vertical that also has a tile opens from its tile. one with a `sign` leaves a small mark on the host's tile: the sound tile shows a struck-out microphone, only while the default one is known to be muted. to give the microphone its tile back, add `{ "key": "mic", "size": "1x1", "id": "mic" }` and drop the `with`.
 - ordered, nonempty `slots`. unique nonempty string `key` identifies a **placement**, not a provider. one `id` for `1x1`, `2x1`, `4x1`; only `2x2` takes a `group` label and 2–7 distinct `ids`; the one keyed `links` draws the Wi-Fi and Bluetooth radios, so it must name both. repeating a vertical across slots is intentional. all verticals below support all four families, detail and settings. reject unknown fields, unsupported pairs and mixed shapes. a known vertical that isn't built yet is valid and isn't drawn ([ten more](./CONTROLS-2.md#layout)).
 - one [FileView](https://quickshell.org/docs/v0.3.2/types/Quickshell.Io/FileView/) at `Quickshell.shellPath("controlcenter/layout.json")`: `watchChanges`, debounce `fileChanged` → `reload()`. validate the latest complete read in TS, then swap atomically after active gestures finish. test rename saves. log path, offending value and rule (`slots[2].id: unknown "wfi"`); keep last good, or start with a safe Wi-Fi disc. never write back. no rebuild for JSON edits.
 - generalize [grid.ts](../controlcenter/grid.ts) from named rectangles to `key → rect`. first free contiguous footprint in row-major order, starting at the previous origin's next cell; no backfill ahead of earlier slots. 4 × 88, gap 12, padding 16 (420); below 420 use two flexible columns, cap spans at two. center discs at ≤88. below 220 use single-column rows. wrap controls before shrinking hits.

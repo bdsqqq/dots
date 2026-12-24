@@ -186,8 +186,12 @@ export type PanelTile = {
   readonly key: string;
   /** the vertical, "" for a group. */
   readonly id: string;
-  /** every vertical whose detail opens from here, the group's members in order. */
+  /** every vertical whose detail opens from here, the group's members in order; `with` last. */
   readonly ids: readonly string[];
+  /** the ones its card hosts under its own rows (layout.ts `with`). */
+  readonly with: readonly string[];
+  /** the view its card starts with: the vertical, "displays" for the brightness tile, "group". */
+  readonly card: string;
   readonly family: Family;
   /** the glass outline (a disc's circle, not its cell) and its radius. */
   readonly rect: Rect;
@@ -248,11 +252,14 @@ export function layoutPanel(input: PanelInput): PanelGrid {
   slots.forEach((slot, i) => {
     const name = ownTileOf(slot);
     const family = familyOf[slot.size];
-    const ids: readonly string[] = slot.size === "2x2" ? slot.ids : name === "display" ? ["display", "displays"] : [slot.id];
+    const guests: readonly string[] = (slot.size === "2x2" ? undefined : slot.with) ?? [];
+    const ids: readonly string[] = slot.size === "2x2" ? slot.ids : (name === "display" ? ["display", "displays"] : [slot.id]).concat(guests);
     const tile: PanelTile = {
       key: name ?? "slot:" + slot.key,
       id: slot.size === "2x2" ? "" : slot.id,
       ids,
+      with: guests,
+      card: slot.size === "2x2" ? "group" : name === "display" ? "displays" : slot.id,
       family,
       rect: packed.placements[i]!.shape,
       radius: familyRadius[family],
@@ -275,13 +282,28 @@ export function tileOfKey(grid: PanelGrid, key: string): PanelTile | null {
 }
 
 /**
- * which tile lifts for a vertical's detail: the one already out if it shows
- * this vertical, else the first placed; "" when nothing placed does.
+ * which tile lifts for a vertical's detail: its own before a card that hosts
+ * it; of several the one already out, else the first placed; "" when nothing
+ * placed does.
  */
 export function detailTile(grid: PanelGrid, id: string, expanded: string): string {
   const all = grid.tiles.filter((t) => t.ids.includes(id));
-  const out = all.find((t) => t.key === expanded) ?? all[0];
+  const own = all.filter((t) => !t.with.includes(id));
+  const from = own.length > 0 ? own : all;
+  const out = from.find((t) => t.key === expanded) ?? from[0];
   return out ? out.key : "";
+}
+
+/** what the card out of tile `key` shows for a vertical: the host's own card for one it hosts, else its detail. */
+export function detailView(grid: PanelGrid, key: string, id: string): string {
+  const tile = tileOfKey(grid, key);
+  return tile && tile.with.includes(id) ? tile.card : id;
+}
+
+/** the verticals drawn under `view` in the card out of tile `key`: the hosted ones, under the tile's own rows only. */
+export function guestsOf(grid: PanelGrid, key: string, view: string): readonly string[] {
+  const tile = tileOfKey(grid, key);
+  return tile && tile.id !== "" && (view === tile.card || view === tile.id) ? tile.with : [];
 }
 
 /** the tile under a point of the grid, or null for a gap. */
