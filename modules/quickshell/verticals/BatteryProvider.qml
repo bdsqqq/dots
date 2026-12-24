@@ -1,6 +1,9 @@
 // BatteryProvider.qml
 // the battery vertical's provider (verticals/battery.ts): reads an attached
 // BatteryModule's public state and calls its `setProfile`. no polling here.
+// the power button's light is PowerLight.qml's.
+//
+// @prop registry - Registry.qml, for the light; null: no light
 
 import QtQuick
 import Quickshell
@@ -9,12 +12,18 @@ Scope {
     id: provider
 
     property var source: null
+    property alias registry: light.registry
+    PowerLight {
+        id: light
+        onFailed: (request, reason) => provider.failed(request, reason)
+    }
     readonly property var readback: source ? {
         backend: true,
         percent: source.batteryPercent,
         status: source.batteryStatus,
         watts: source.powerDraw,
-        profile: source.currentPowerProfile
+        profile: source.currentPowerProfile,
+        light: light.readback
     } : null
     signal failed(string request, string reason)
 
@@ -42,9 +51,10 @@ Scope {
     }
     onSourceChanged: drive()
     onWatchedChanged: drive()
-    onDrawWatchedChanged: drive()
+    onDrawWatchedChanged: { drive(); if (drawWatched) light.look() }
 
     function dispatch(request: string, op: string, target: var): void {
+        if (op === "setPowerLight") { light.set(request, target); return }
         if (!source) { failed(request, "disappeared"); return }
         if (op === "setMode") source.setProfile(target)
     }

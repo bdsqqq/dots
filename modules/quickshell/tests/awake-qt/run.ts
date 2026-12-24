@@ -86,6 +86,7 @@ QtObject {
 const dir = mkdtempSync(join(tmpdir(), "awake-qt-"));
 try {
   for (const part of ["design", "primitives", "controls", "verticals"]) cpSync(join(shell, part), join(dir, part), { recursive: true });
+  copyFileSync(join(shell, "NiriState.qml"), join(dir, "NiriState.qml"));
   mkdirSync(join(dir, "symbols"));
   writeFileSync(join(dir, "symbols/Symbol.qml"), "import QtQuick\nItem { property string name; property real pointSize; property real value; property color color }\n");
   writeFileSync(join(dir, "design/Compositor.qml"), "pragma Singleton\nimport QtQml\nQtObject { property bool liveCapture: false; property bool probed: true }\n");

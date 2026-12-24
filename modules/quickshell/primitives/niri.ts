@@ -369,11 +369,11 @@ export type NiriWorkspace = { id: number; output?: string | null; is_active?: bo
 /** `tile_pos_in_workspace_view`: null for a tile scrolled out of view; an older niri says null for every tiled one. */
 export type NiriLayout = { tile_size?: [number, number]; tile_pos_in_workspace_view?: [number, number] | null; pos_in_scrolling_layout?: [number, number] | null };
 export type NiriWindow = { id: number; app_id?: string | null; workspace_id?: number | null; is_focused?: boolean; layout?: NiriLayout | null | undefined };
-/** `hasWorkspaces`, `hasWindows`: the full list came; niri replays both on connect, one after the other. */
-export type NiriModel = { workspaces: Record<string, NiriWorkspace>; windows: Record<string, NiriWindow>; hasWorkspaces: boolean; hasWindows: boolean };
+/** `hasWorkspaces`, `hasWindows`: the full list came; niri replays both on connect, one after the other. `monitorsOn`: its monitors are powered (`power-off-monitors` ends that), null when it never said: a niri without MonitorsPowerChanged. */
+export type NiriModel = { workspaces: Record<string, NiriWorkspace>; windows: Record<string, NiriWindow>; hasWorkspaces: boolean; hasWindows: boolean; monitorsOn: boolean | null };
 
 export function emptyNiriModel(): NiriModel {
-  return { workspaces: {}, windows: {}, hasWorkspaces: false, hasWindows: false };
+  return { workspaces: {}, windows: {}, hasWorkspaces: false, hasWindows: false, monitorsOn: null };
 }
 
 /** whether the replay is in, so an output without a fullscreen tile really has none. */
@@ -383,7 +383,11 @@ export function niriReplayed(m: NiriModel): boolean {
 
 /** applies one event-stream message; true if it can change what covers an output. */
 export function applyNiriEvent(m: NiriModel, ev: Record<string, any>): boolean {
-  if (ev["WorkspacesChanged"]) {
+  if (ev["MonitorsPowerChanged"]) {
+    const on = ev["MonitorsPowerChanged"].on;
+    m.monitorsOn = typeof on === "boolean" ? on : null;
+    return false;
+  } else if (ev["WorkspacesChanged"]) {
     m.workspaces = {};
     m.hasWorkspaces = true;
     for (const ws of ev["WorkspacesChanged"].workspaces as NiriWorkspace[]) m.workspaces[ws.id] = ws;
