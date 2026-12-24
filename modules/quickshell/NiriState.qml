@@ -30,6 +30,8 @@ QtObject {
     // the app id of the active window there.
     property string activeApp: ""
     property bool ready: false
+    // niri's monitors are powered; null while the stream is down or never said.
+    property var monitorsOn: null
 
     function fullscreenOn(screen): bool {
         if (!screen) return false
@@ -49,6 +51,7 @@ QtObject {
         // workspaces and windows on connect, so the model starts over.
         onConnectedChanged: {
             root.ready = false
+            root.monitorsOn = null
             if (!connected) {
                 root.retry()
                 return
@@ -70,7 +73,9 @@ QtObject {
                     console.error("NiriState: parse error", e)
                     return
                 }
-                if (!Logic.applyNiriEvent(root._model, parsed)) return
+                const covers = Logic.applyNiriEvent(root._model, parsed)
+                root.monitorsOn = root._model.monitorsOn
+                if (!covers) return
                 const focus = Logic.focusedOutput(root._model)
                 if (focus !== root.focusedOutput) root.focusedOutput = focus
                 root.activeApp = Logic.activeApp(root._model)

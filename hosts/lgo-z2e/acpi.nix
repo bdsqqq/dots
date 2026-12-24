@@ -64,6 +64,22 @@ let
       exec ${applyPowerProfile}/bin/apply-legion-power-profile "$profile"
     '';
   };
+  # acpi_call has one result buffer for the whole machine. Hold this across
+  # the entire transaction, including the LED readback, not just each write.
+  acpiLock = "${pkgs.util-linux}/bin/flock -F -w 2 /run/legion-acpi.lock";
+  ledHelper = pkgs.writeShellScript "go-power-led-helper" ''
+    set -eu
+    cd /
+    umask 077
+    exec ${pkgs.coreutils}/bin/env -i ${acpiLock} \
+      ${pkgs.nodejs}/bin/node --experimental-strip-types ${./go-power-led.ts} "$@"
+  '';
+  powerLed = pkgs.writeShellScriptBin "go-power-led" ''
+    case "$#:$1" in
+      1:get|1:on|1:off) exec /run/wrappers/bin/sudo -n -- ${ledHelper} "$1" ;;
+      *) echo 'usage: go-power-led get|on|off' >&2; exit 64 ;;
+    esac
+  '';
   legionAcpiSource = pkgs.writeText "legion-acpi.ts" ''
     import { readFileSync, writeFileSync } from "node:fs";
 
@@ -196,7 +212,11 @@ let
     name = "legion-acpi";
     runtimeInputs = [ pkgs.bun ];
     text = ''
-      exec bun ${legionAcpiSource} "$@"
+      if [[ "''${1-}" == validate ]]; then
+        exec bun ${legionAcpiSource} "$@"
+      fi
+      umask 077
+      exec ${acpiLock} bun ${legionAcpiSource} "$@"
     '';
   };
 in
@@ -210,7 +230,18 @@ in
   boot.extraModulePackages = [ config.boot.kernelPackages.acpi_call ];
   boot.kernelModules = [ "acpi_call" ];
 
-  environment.systemPackages = [ legionAcpi ];
+  environment.systemPackages = [ legionAcpi powerLed ];
+
+  security.sudo.extraRules = [
+    {
+      users = [ "bdsqqq" ];
+      runAs = "root:root";
+      commands = map (verb: {
+        command = "${ledHelper} ${verb}";
+        options = [ "NOPASSWD" "NOSETENV" ];
+      }) [ "get" "on" "off" ];
+    }
+  ];
 
   systemd.services.legion-fan-curve-apply = {
     description = "Apply Legion Go fan curve";

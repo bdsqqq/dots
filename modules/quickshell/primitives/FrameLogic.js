@@ -1556,10 +1556,10 @@ function reconnectDelay(prev) {
 
 /** `tile_pos_in_workspace_view`: null for a tile scrolled out of view; an older niri says null for every tiled one. */
 
-/** `hasWorkspaces`, `hasWindows`: the full list came; niri replays both on connect, one after the other. */
+/** `hasWorkspaces`, `hasWindows`: the full list came; niri replays both on connect, one after the other. `monitorsOn`: its monitors are powered (`power-off-monitors` ends that), null when it never said: a niri without MonitorsPowerChanged. */
 
 function emptyNiriModel() {
-  return { workspaces: {}, windows: {}, hasWorkspaces: false, hasWindows: false };
+  return { workspaces: {}, windows: {}, hasWorkspaces: false, hasWindows: false, monitorsOn: null };
 }
 
 /** whether the replay is in, so an output without a fullscreen tile really has none. */
@@ -1569,7 +1569,11 @@ function niriReplayed(m) {
 
 /** applies one event-stream message; true if it can change what covers an output. */
 function applyNiriEvent(m, ev) {
-  if (ev["WorkspacesChanged"]) {
+  if (ev["MonitorsPowerChanged"]) {
+    const on = ev["MonitorsPowerChanged"].on;
+    m.monitorsOn = typeof on === "boolean" ? on : null;
+    return false;
+  } else if (ev["WorkspacesChanged"]) {
     m.workspaces = {};
     m.hasWorkspaces = true;
     for (const ws of ev["WorkspacesChanged"].workspaces) m.workspaces[ws.id] = ws;
