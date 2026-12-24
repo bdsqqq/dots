@@ -103,7 +103,7 @@ index d15baca0..8afb66f7 100644
                  self.set_monitors_active(true);
                  niri.queue_redraw_all();
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 97be0110..698dcf2f 100644
+index 97be0110..bc0787f0 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
 @@ -63,6 +63,7 @@ use crate::layout::{ActivateWindow, LayoutElement as _};
@@ -137,7 +137,7 @@ index 97be0110..698dcf2f 100644
              // Notify the idle-notifier of activity.
              if should_notify_activity(&event) {
                  self.niri.notify_activity();
-@@ -273,6 +281,118 @@ impl State {
+@@ -273,6 +281,127 @@ impl State {
          }
      }
  
@@ -230,6 +230,11 @@ index 97be0110..698dcf2f 100644
 +        }
 +
 +        // Open the prompt. If anything here fails, we're left with the desktop.
++        //
++        // Skip the usual reset, which would let go of the touchscreens for a moment.
++        if let WakePrompt::Armed = self.niri.wake_prompt {
++            self.niri.wake_prompt = WakePrompt::Off;
++        }
 +        self.niri.activate_monitors(&mut self.backend);
 +
 +        let timer = Timer::from_duration(WAKE_PROMPT_TIMEOUT);
@@ -247,9 +252,13 @@ index 97be0110..698dcf2f 100644
 +                    pressed: None,
 +                    tap: None,
 +                };
++                // After an expired prompt, they aren't grabbed anymore.
 +                self.niri.grab_touchscreens(true);
 +            }
-+            Err(err) => warn!("error starting the wake prompt timer: {err:?}"),
++            Err(err) => {
++                warn!("error starting the wake prompt timer: {err:?}");
++                self.niri.grab_touchscreens(false);
++            }
 +        }
 +    }
 +
@@ -778,7 +787,7 @@ index c194a247..a36464da 100644
 +pub mod wake_prompt;
 diff --git a/src/ui/wake_prompt.rs b/src/ui/wake_prompt.rs
 new file mode 100644
-index 00000000..87db060c
+index 00000000..b9dbfead
 --- /dev/null
 +++ b/src/ui/wake_prompt.rs
 @@ -0,0 +1,201 @@
@@ -976,10 +985,10 @@ index 00000000..87db060c
 +                continue;
 +            };
 +            // SAFETY: EVIOCGRAB takes its argument by value.
-+            if unsafe { libc::ioctl(fd, EVIOCGRAB as _, libc::c_int::from(grab)) } < 0 {
-+                let err = std::io::Error::last_os_error();
-+                debug!("error setting grab of {path} to {grab}: {err:?}");
-+            }
++            let res = unsafe { libc::ioctl(fd, EVIOCGRAB as _, libc::c_int::from(grab)) };
++            // Fails when there's nothing to change.
++            let err = (res < 0).then(std::io::Error::last_os_error);
++            debug!("grabbing {path}: {grab}, error: {err:?}");
 +        }
 +    }
 +}

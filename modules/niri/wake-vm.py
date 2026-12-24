@@ -14,7 +14,12 @@ CIRCLE = "0:0.5,0.5@0 0:up@60"
 
 def volume() -> int:
     """volume presses niri has acted on (its bind writes a line each)."""
-    return int(sh("cat /tmp/volume 2>/dev/null | wc -l"))
+    return int(sh("touch /tmp/volume; wc -l < /tmp/volume"))
+
+
+def heard(count: int, why: str) -> None:
+    """the bind's process takes a moment."""
+    until(lambda: volume() == count, 3, why)
 
 
 def touch(line: str = CIRCLE) -> None:
@@ -68,8 +73,9 @@ time.sleep(2)
 
 @scenario("volume: a prompt; another button starts over; three presses light it; none turn the volume")
 def _(n):
+    sh("rm -f /tmp/volume")
     key("volumeup")
-    assert volume() == 1, "the bind does not work"
+    heard(1, "the bind to work")
     sh("rm /tmp/volume")
     dark()
     key("volumeup")
@@ -84,8 +90,10 @@ def _(n):
     key("volumedown")
     shows("desktop")
     assert volume() == 0
+    time.sleep(0.5)
+    assert volume() == 0, "a press reached the bind"
     key("volumeup")
-    assert volume() == 1, "the bind does not work after"
+    heard(1, "the bind to work after")
     suspends(0, n)
 
 
@@ -123,7 +131,7 @@ def _(n):
     assert had > 1, "it did not repeat"
     time.sleep(1)
     assert volume() == had, "it kept repeating in the dark"
-    time.sleep(3.5)
+    time.sleep(6)
     assert not lit()
     machine.send_monitor_command("sendkey volumeup 3000")
     shows("prompt")
@@ -159,16 +167,33 @@ def _(n):
     suspends(1, n)
 
 
-@scenario("another key and the mouse light the desktop at once, from the dark and the prompt")
-def _(n):
-    for act in (lambda: key("shift"), lambda: machine.send_monitor_command("mouse_move 40 40")):
+MOUSE = """
+import fcntl, os, struct, time
+fd = os.open("/dev/uinput", os.O_WRONLY)
+io = lambda nr, arg: fcntl.ioctl(fd, 1 << 30 | 4 << 16 | ord("U") << 8 | nr, arg)
+io(100, 1); io(100, 2); io(101, 0x110); io(102, 0); io(102, 1)
+fcntl.ioctl(fd, 1 << 30 | 92 << 16 | ord("U") << 8 | 3, struct.pack("4H80sI", 3, 1, 2, 1, b"wake test mouse", 0))
+fcntl.ioctl(fd, ord("U") << 8 | 1)
+while True:
+    open("/tmp/mouse").read()
+    for t, c, v in ((2, 0, 9), (0, 0, 0)):
+        os.write(fd, struct.pack("qqHHi", 0, 0, t, c, v))
+"""
+sh(f"echo {base64.b64encode(MOUSE.encode()).decode()} | base64 -d > /tmp/mouse.py; mkfifo /tmp/mouse")
+machine.execute("python3 /tmp/mouse.py >/tmp/mouse.log 2>&1 &")
+time.sleep(2)
+
+for what, act in (("another key", lambda: key("shift")), ("the mouse", lambda: sh("echo > /tmp/mouse"))):
+
+    @scenario(f"{what} lights the desktop at once, from the dark and the prompt")
+    def _(n, act=act):
         dark()
         act()
         shows("desktop")
         ask()
         act()
         shows("desktop")
-    suspends(0, n)
+        suspends(0, n)
 
 
 @scenario("off and on over IPC during the prompt")
@@ -187,19 +212,24 @@ def _(n):
 
 @scenario("another reader of the touchscreen gets nothing in the dark and at the prompt, all after")
 def _(n):
-    had = raw_touches()
-    touch()
-    assert raw_touches() > had, "the reader does not work"
+    def leaks(act) -> int:
+        had = raw_touches()
+        act()
+        return raw_touches() - had
+
+    swipe = lambda: touch("0:0.99,0.5@0 0:0.5,0.5@200 0:up@10")
+    assert leaks(swipe) > 0, "the reader does not work"
     dark()
-    had = raw_touches()
-    touch("0:0.99,0.5@0 0:0.5,0.5@200 0:up@10")
+    opening = leaks(swipe)
     shows("prompt")
-    touch("0:0.5,0.99@0 0:0.5,0.3@200 0:up@10")
-    assert raw_touches() == had, "it saw a swipe"
+    during = leaks(swipe)
+    until(lambda: not lit(), 7, "dark again")
+    again = leaks(swipe)
+    shows("prompt")
+    assert (opening, during, again) == (0, 0, 0), f"it saw bytes of a swipe: opening {opening}, during {during}, again {again}"
     power()
     shows("desktop")
-    touch()
-    assert raw_touches() > had, "it was not given back"
+    assert leaks(swipe) > 0, "it was not given back"
     suspends(0, n)
 
 
@@ -220,7 +250,7 @@ def _(n):
     c2 = "/sys/kernel/config/vkms/qs/connectors/c2/status"
     sh(f"echo 1 > {c2}")
     time.sleep(3)
-    sh("as-user niri msg output Virtual-1 off")
+    sh("as-user niri msg output Virtual-1 off; rm -f /tmp/volume")
     try:
         time.sleep(1)
         dark()
@@ -228,7 +258,7 @@ def _(n):
         until(lit, 3, "lit")
         time.sleep(6)
         assert lit(), "it went dark again"
-        assert volume() == 1, "the press was swallowed"
+        heard(1, "the press, which is not swallowed")
     finally:
         machine.execute("as-user niri msg output Virtual-1 on")
         machine.execute(f"echo 2 > {c2}; rm -f /tmp/volume")
