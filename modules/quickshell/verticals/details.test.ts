@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { adoptIn, allVerticals, detailOf, faceOf, invokeIn, invokeJson, observeIn, rangeCall, readOut, statusIn } from "./registry.ts";
+import { adoptIn, allVerticals, detailOf, faceOf, invokeIn, invokeJson, observeIn, rangeCall, readOut, slotOf, statusIn } from "./registry.ts";
 import { emptyBook, expire, type Availability } from "./vertical.ts";
 import { deviceId } from "./bluetooth.ts";
 import { sinkId, wpctlVolume } from "./sound.ts";
@@ -117,7 +117,7 @@ test("detailOf: header toggle replaces the power section; pending, failure and r
   const id = deviceId("AA:BB:CC:00:11:22");
   const a = at("bluetooth", bt());
   let d = detailOf(emptyBook, "bluetooth", a, null, "");
-  assert.deepEqual(d.toggle, { on: true, busy: false, action: { op: "setEnabled", input: false } });
+  assert.deepEqual(d.toggle, { on: true, busy: false, target: d.toggle!.target, action: { op: "setEnabled", input: false } });
   assert.deepEqual(d.sections.map((s) => s.title), ["Devices", ""]);
   assert.equal(d.sections[0]!.rows[1]!.detail, "80%");
   const b = invokeIn(emptyBook, "bluetooth", "setConnected", { id, connected: true }, a, 0);
@@ -356,4 +356,13 @@ test("S4: a grid header's accepted write that later fails reads like a refusal",
   assert.equal(gridText(failed, "sound", "sound-99", "", a), "");
   const timedOut = expire(mute.book, Date.now() + 3_600_000);
   assert.equal(gridText(timedOut, "sound", id, "", a), "timed out · tap to retry");
+});
+
+test("a switch's target says whose it is, and which output it means", () => {
+  const target = (id: string, avail: ReturnType<typeof at>): string => detailOf(emptyBook, id, avail, null, "").toggle!.target;
+  const sink = (current: number, volume = 0.4) => target("sound", at("sound", snd({ current, volume })));
+  assert.notEqual(sink(41), sink(52));
+  assert.equal(sink(41), sink(41, 0.6));
+  assert.equal(slotOf(emptyBook, "sound", at("sound", snd({ current: 41 })))!.toggle!.target, sink(41));
+  assert.notEqual(target("bluetooth", at("bluetooth", bt())), target("wifi", { status: "ready", generation: 1, state: { enabled: true, hardware: true, current: null, scanning: false, networks: [] } }));
 });

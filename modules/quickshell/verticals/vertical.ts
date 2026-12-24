@@ -98,8 +98,9 @@ export type Vertical<S, A> = {
    * confirm (the card's header then draws no switch of its own).
    * `pending`: which way it is isn't known yet; drawn like a change in flight.
    * null: nothing to switch right now (signed out, not running); a tap opens the detail.
+   * `of`: what the change acts on, where its input doesn't say (the default output): a press doesn't outlive it.
    */
-  toggle?: (s: S) => { on: boolean; pending?: boolean; change(next: boolean): Call<A>; confirm?: Confirm } | null;
+  toggle?: (s: S) => { on: boolean; pending?: boolean; change(next: boolean): Call<A>; confirm?: Confirm; of?: string } | null;
   range?: (s: S) => RangeControl<A>;
   /** up to three, in drawing order; a card and the detail card's header draw them instead of the switch, a pill only the first. */
   actions?: (s: S) => readonly GlyphAction<A>[];
