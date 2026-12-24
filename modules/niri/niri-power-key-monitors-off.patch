@@ -45,29 +45,24 @@ index 06389584..27cb3e81 100644
      }
  
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index e2c5f094..3bf73624 100644
+index e2c5f094..d8449704 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -59,7 +59,7 @@ use crate::dbus::gnome_shell::GlobalShortcutsPortalBinds;
- use crate::input::click_grab::ClickGrab;
- use crate::layout::scrolling::ScrollDirection;
- use crate::layout::{ActivateWindow, LayoutElement as _};
--use crate::niri::{CastTarget, Niri, PointerVisibility, State};
-+use crate::niri::{CastTarget, Niri, PointerVisibility, PowerKeyPress, State};
- use crate::ui::mru::{WindowMru, WindowMruUi};
- use crate::ui::screenshot_ui::ScreenshotUi;
- use crate::utils::{center, get_monotonic_time, with_toplevel_role, CastSessionId, ResizeEdge};
-@@ -184,6 +184,9 @@ impl State {
+@@ -184,6 +184,13 @@ impl State {
          // Make sure some logic like workspace clean-up has a chance to run before doing actions.
          self.niri.advance_animations();
  
 +        self.niri.event_powered_on_monitors = false;
-+        self.niri.event_power_key = physical_power_key_press(&event);
++        self.niri.event_is_power_key = false;
++        if let Some((device, time)) = physical_power_key_press(&event) {
++            self.niri.event_is_power_key = true;
++            self.niri.on_power_key_press(device, time);
++        }
 +
          if self.niri.monitors_active {
              // Notify the idle-notifier of activity.
              if should_notify_activity(&event) {
-@@ -193,6 +196,13 @@ impl State {
+@@ -193,6 +200,13 @@ impl State {
              // Power on monitors if they were off.
              if should_activate_monitors(&event) {
                  self.niri.activate_monitors(&mut self.backend);
@@ -75,13 +70,13 @@ index e2c5f094..3bf73624 100644
 +
 +                // Do this here since the press may not make it to its bind, e.g. when the previous
 +                // release was lost.
-+                if let Some(press) = &self.niri.event_power_key {
-+                    self.niri.last_power_key = Some(press.clone());
++                if self.niri.event_is_power_key {
++                    self.niri.power_key_already_handled();
 +                }
  
                  // Notify the idle-notifier of activity only if we're also powering on the
                  // monitors.
-@@ -991,6 +1001,11 @@ impl State {
+@@ -991,6 +1005,11 @@ impl State {
                  self.backend.suspend();
              }
              Action::PowerKeySuspend => {
@@ -93,11 +88,11 @@ index e2c5f094..3bf73624 100644
                  // Don't let the key press that woke the system up put it right back to sleep.
                  if self.niri.should_ignore_power_key() {
                      return;
-@@ -5628,6 +5643,30 @@ fn should_activate_monitors<I: InputBackend>(event: &InputEvent<I>) -> bool {
+@@ -5628,6 +5647,26 @@ fn should_activate_monitors<I: InputBackend>(event: &InputEvent<I>) -> bool {
      }
  }
  
-+fn physical_power_key_press<I: InputBackend>(event: &InputEvent<I>) -> Option<PowerKeyPress>
++fn physical_power_key_press<I: InputBackend>(event: &InputEvent<I>) -> Option<(String, InputTime)>
 +where
 +    I::Device: 'static,
 +{
@@ -114,101 +109,108 @@ index e2c5f094..3bf73624 100644
 +    if (&device as &dyn Any).is::<VirtualKeyboardDevice>() {
 +        return None;
 +    }
-+    Some(PowerKeyPress {
-+        device: device.id(),
-+        time: event.time(),
-+        processed: get_monotonic_time(),
-+    })
++    Some((device.id(), event.time()))
 +}
 +
  fn should_hide_hotkey_overlay<I: InputBackend>(event: &InputEvent<I>) -> bool {
      match event {
          InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => true,
 diff --git a/src/niri.rs b/src/niri.rs
-index 7a446e9f..29ad68bb 100644
+index 7a446e9f..31d5c1df 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -209,6 +209,36 @@ const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
+@@ -209,6 +209,29 @@ const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
  #[cfg(feature = "dbus")]
  const POWER_KEY_IGNORE_AFTER_WAKE: Duration = Duration::from_secs(3);
  
 +/// Input time during which a power key press on another device is the same physical press.
 +///
 +/// Some laptops report it from both the ACPI button, which releases right away, and a keyboard.
++/// A report that comes later than this counts as a new press, and can suspend.
 +const POWER_KEY_DUPLICATE_INTERVAL: Duration = Duration::from_millis(200);
 +
 +/// For how long a power key press can have duplicates, whatever the devices say the time is.
++///
++/// A report that we process later than this also counts as a new press.
 +const POWER_KEY_DUPLICATE_EXPIRY: Duration = Duration::from_secs(5);
 +
-+/// Power key press on a physical device.
-+#[derive(Debug, Clone)]
++/// Physical press of the power key, reported by one or more devices.
++#[derive(Debug)]
 +pub struct PowerKeyPress {
-+    pub device: String,
++    /// Devices that reported it. When one of them reports a press again, that's a new one.
++    pub devices: Vec<String>,
 +    pub time: InputTime,
-+    /// When we processed it, on our own clock.
++    /// When we processed the first report, on our own clock.
 +    pub processed: Duration,
-+}
-+
-+impl PowerKeyPress {
-+    /// Whether this is the same physical press as the `last` one.
-+    ///
-+    /// Two presses on the same device are always different, however close.
-+    fn is_duplicate_of(&self, last: &Self) -> bool {
-+        // The devices don't necessarily deliver their events in order.
-+        let between = Duration::from_micros(self.time.micros().abs_diff(last.time.micros()));
-+        self.device != last.device
-+            && between < POWER_KEY_DUPLICATE_INTERVAL
-+            && self.processed.saturating_sub(last.processed) < POWER_KEY_DUPLICATE_EXPIRY
-+    }
++    /// Whether it powered on the monitors or suspended.
++    pub handled: bool,
 +}
 +
  /// Parts of the seat keyboard state that get reset when its keymap is replaced.
  #[derive(Debug, Clone, Copy, Default)]
  pub struct SavedKeyboardState {
-@@ -294,6 +324,12 @@ pub struct Niri {
+@@ -294,6 +317,12 @@ pub struct Niri {
      /// Power key presses before this time get ignored. Set while asleep, and for a bit after
      /// waking up since the press that woke the system up may arrive after logind says it's awake.
      pub ignore_power_key_until: Option<Duration>,
 +    /// Whether the input event that is being processed powered on the monitors.
 +    pub event_powered_on_monitors: bool,
-+    /// The power key press that is being processed, if any.
-+    pub event_power_key: Option<PowerKeyPress>,
-+    /// The last power key press that powered on the monitors or suspended.
++    /// Whether the input event that is being processed is a press of a physical power key.
++    pub event_is_power_key: bool,
++    /// The last press of a physical power key.
 +    pub last_power_key: Option<PowerKeyPress>,
  
      /// Runtime toggle for touchpad disabled state (combined with config.touchpad.off).
      pub touchpad_disabled_by_toggle: bool,
-@@ -2963,6 +2999,9 @@ impl Niri {
+@@ -2963,6 +2992,9 @@ impl Niri {
              monitors_active: true,
              is_lid_closed: false,
              ignore_power_key_until: None,
 +            event_powered_on_monitors: false,
-+            event_power_key: None,
++            event_is_power_key: false,
 +            last_power_key: None,
              touchpad_disabled_by_toggle: false,
  
              devices: HashSet::new(),
-@@ -7280,6 +7319,25 @@ impl Niri {
+@@ -7280,6 +7312,43 @@ impl Niri {
              .is_some_and(|until| get_monotonic_time() < until)
      }
  
-+    /// Returns whether the power key press that is being processed must not suspend.
-+    pub fn power_key_already_handled(&mut self) -> bool {
-+        // It was meant to power on the monitors.
-+        if self.event_powered_on_monitors {
-+            return true;
++    /// Records a power key press on a physical device, before anything can intercept it.
++    pub fn on_power_key_press(&mut self, device: String, time: InputTime) {
++        let processed = get_monotonic_time();
++
++        if let Some(last) = &mut self.last_power_key {
++            // The devices don't necessarily deliver their events in order.
++            let between = Duration::from_micros(time.micros().abs_diff(last.time.micros()));
++            // With the monitors off, any press is a new one, since it powers them on.
++            if self.monitors_active
++                && !last.devices.contains(&device)
++                && between < POWER_KEY_DUPLICATE_INTERVAL
++                && processed.saturating_sub(last.processed) < POWER_KEY_DUPLICATE_EXPIRY
++            {
++                last.devices.push(device);
++                return;
++            }
 +        }
 +
++        self.last_power_key = Some(PowerKeyPress {
++            devices: vec![device],
++            time,
++            processed,
++            handled: false,
++        });
++    }
++
++    /// Returns whether the power key press that is being processed must not suspend.
++    pub fn power_key_already_handled(&mut self) -> bool {
 +        // Virtual keyboards have no duplicates, and may have a clock of their own.
-+        let Some(press) = &self.event_power_key else {
-+            return false;
-+        };
-+        let last = self.last_power_key.as_ref();
-+        if last.is_some_and(|last| press.is_duplicate_of(last)) {
-+            return true;
++        let last = self.last_power_key.as_mut();
++        match last.filter(|_| self.event_is_power_key) {
++            Some(press) => mem::replace(&mut press.handled, true),
++            // It was meant to power on the monitors.
++            None => self.event_powered_on_monitors,
 +        }
-+        self.last_power_key = Some(press.clone());
-+        false
 +    }
 +
      pub fn is_locked(&self) -> bool {
