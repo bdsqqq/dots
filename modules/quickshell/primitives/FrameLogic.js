@@ -562,9 +562,9 @@ function holdSurvives(dx, dy, slop) {
  * the notification center owns the right (they are in it anyway). the volume OSD sits bottom
  * centre and only shows while neither owns the screen.
  *
- * every surface freezes one capture as it maps (GlassBackdrop.qml), so a
- * surface must never map while the one it replaces is still on screen: the
- * capture would photograph its exit. `requestOwner` unmaps what leaves first
+ * a surface captures the output as it maps (GlassBackdrop.qml), so it must not
+ * map while the one it replaces is still on screen: the capture would
+ * photograph its exit (`exitHolds` has the exception). `requestOwner` unmaps what leaves first
  * and holds the rest (`settling`) until the shell reports `settle`, a short
  * timer after the unmaps; then the new owner maps and notices remap in their
  * new slot with a fresh capture.
@@ -595,7 +595,7 @@ function noticeSlotFor(owner) {
  */
 function requestOwner(s, which, open, occ) {
   const wanted = open ? which : s.wanted === which ? "none" : s.wanted;
-  if (wanted === which && wanted !== "launcher" && s.granted === "none" && s.slot === noticeSlotFor(wanted) && occ.sliding === wanted && !occ.noticesMapped && !occ.osdMapped) {
+  if (wanted === which && s.granted === "none" && s.slot === noticeSlotFor(wanted) && occ.sliding === wanted && !occ.noticesMapped && !occ.osdMapped) {
     return { wanted, granted: wanted, slot: s.slot, moving: false, settling: false };
   }
   return plan(s, wanted, occ);
@@ -626,6 +626,16 @@ function plan(s, wanted, occ) {
 function settle(s) {
   if (!s.settling) return s;
   return { wanted: s.wanted, granted: s.wanted, slot: noticeSlotFor(s.wanted), moving: false, settling: false };
+}
+
+/**
+ * whether the next owner waits for `leaving`, still mapped, to play its exit.
+ * not for the launcher's while the compositor keeps glass out of captures
+ * (`hidden`): it takes no input and no keys from the moment it is closed, and
+ * what comes maps over it.
+ */
+function exitHolds(leaving, hidden) {
+  return leaving !== "none" && !(leaving === "launcher" && hidden);
 }
 
 /** the longest a settle waits for a closing surface to play its exit, ms. */

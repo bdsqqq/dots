@@ -33,8 +33,9 @@ a subagent sees only its task. each brief carries:
 ## jobs
 
 requires the "models" section of the global guidance, which maps these jobs
-to models and effort. use the cheapest pick that can do the job. if a model
-or provider is unavailable, say so; do not substitute silently.
+to models and effort. use the cheapest pick that can do the job, and name the
+model and effort on every delegation: a child does not inherit yours. if a
+model or provider is unavailable, say so; do not substitute silently.
 
 | job | brief |
 | --- | --- |
@@ -75,6 +76,26 @@ its evidence.
   out probes on the issue, fix, ship.
 - keep research notes and the current design in the repo (e.g.
   `docs/DESIGN.md`) so no later agent redoes them.
+
+## your own context
+
+every call you make re-sends your whole context. while the provider has it
+cached that is cheap; after about an hour without a call the cache lapses and
+the next call re-bills all of it at the write rate, tens of times the cached
+price. at 400k tokens one such wake costs about as much as an entire child.
+
+- take a child's reply, not its transcript. diffs, logs, and file contents
+  stay in its worktree or the repo; ask for `file:line` and a verdict.
+- collect replies in batches. one wake that reads five replies is one pass
+  over your context; five wakes are five.
+- load the tools you will need before the first delegation. a tool that
+  loads mid-thread can invalidate the cached context.
+- before a wait longer than an hour, put the state in the repo doc, so the
+  work does not depend on your context surviving.
+- at a milestone (a slice merged and reported), or past ~200k tokens (about
+  three slices if you cannot see the count), write the state to the repo doc
+  and tell the user the thread is due for a handoff, with the brief the next
+  coordinator needs. starting a new top-level thread is the user's call.
 
 ## report after EACH slice, ≤12 lines
 

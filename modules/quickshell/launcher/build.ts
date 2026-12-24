@@ -1,6 +1,6 @@
 /**
  * writes LauncherLogic.js, the qml-loadable bundle of match.ts, results.ts,
- * commands.ts and selection.ts.
+ * commands.ts, selection.ts and droplet.ts.
  *
  * qml only imports plain `.pragma library` scripts: one file, no modules, no
  * types. so the sources are concatenated in dependency order, node strips the
@@ -24,7 +24,7 @@ import { verticalCommands } from "../verticals/commands.ts";
 const here = new URL(".", import.meta.url);
 /** dependency order: a file may only use what an earlier file declares. */
 const asData = "../verticals/commands.ts";
-export const sources = ["match.ts", "results.ts", asData, "commands.ts", "selection.ts"] as const;
+export const sources = ["match.ts", "results.ts", asData, "commands.ts", "selection.ts", "droplet.ts"] as const;
 const outputPath = new URL("LauncherLogic.js", here);
 
 function tidy(stripped: string): string {
