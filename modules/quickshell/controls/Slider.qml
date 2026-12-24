@@ -208,6 +208,13 @@ Item {
         changeEnd(dragValue)
     }
 
+    // what was let go of was for another one: not this one's value.
+    onTargetChanged: if (pendingExternalSync) {
+        pendingExternalSync = false
+        syncTimeout.stop()
+        dragValue = clamp(value)
+    }
+
     onValueChanged: {
         if (pressed) return
 
@@ -355,6 +362,9 @@ Item {
         // at least 44px tall without changing the slider's layout height.
         anchors.topMargin: -Math.max(0, (root.minHitHeight - root.height) / 2)
         anchors.bottomMargin: anchors.topMargin
+        // an item leaves out its far edge: turned round, that is the first
+        // pixel of whatever is as wide around it.
+        anchors.rightMargin: -1
         enabled: root.enabled
         hoverEnabled: true
         cursorShape: Qt.SizeHorCursor

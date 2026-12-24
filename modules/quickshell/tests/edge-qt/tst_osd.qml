@@ -7,6 +7,7 @@ import Quickshell
 import Quickshell.Services.Pipewire
 import Touch
 import "design" as Design
+import "verticals" as Verticals
 
 TestCase {
     id: test
@@ -21,21 +22,56 @@ TestCase {
     property var touch: null
 
     Component { id: shellType; Shell {} }
+    // `volume` is quickshell's word, which is whatever was last written to it;
+    // `truth` is pipewire's, and a `deaf` one takes no write. a `fixed` one doesn't
+    // even seem to.
     Component {
         id: sinkType
         QtObject {
             property int id: 7
+            property string name: "sink"
+            property bool isSink: true
+            property bool isStream: false
             property bool ready: true
-            property QtObject audio: QtObject { property real volume: 0.4; property bool muted: false }
+            property bool deaf: false
+            property bool fixed: false
+            property real truth: 0.4
+            property QtObject audio: QtObject { property real volume: 0.4; property bool muted: false; onVolumeChanged: if (fixed) volume = truth; else if (!deaf) truth = volume }
         }
+    }
+    Component { id: soundType; Verticals.Sound {} }
+    Component { id: laterType; Timer { interval: 8; running: true } }
+    function use(sink) { Pipewire.nodes.values = sink ? [sink] : []; Pipewire.defaultAudioSink = sink }
+    // wpctl, some ms later, unless it was killed.
+    function wpctl(process) {
+        if (process.command[0] !== "wpctl") return
+        const later = laterType.createObject(test)
+        later.triggered.connect(() => {
+            later.destroy()
+            let alive = false
+            try { alive = process.running } catch (e) {}
+            if (!alive) return
+            const cmd = process.command
+            const sink = Pipewire.nodes.values.find(n => String(n.id) === cmd[2])
+            if (sink && cmd[1] === "set-volume" && !sink.deaf) sink.audio.volume = Number(cmd[3])
+            if (process.stdout) {
+                process.stdout.text = sink ? "Volume: " + sink.truth.toFixed(2) + (sink.audio.muted ? " [MUTED]" : "") + "\n" : ""
+                process.stdout.streamFinished()
+            }
+            process.running = false
+            process.exited(0)
+        })
     }
     Touch { id: fingers }
     readonly property var audio: Pipewire.defaultAudioSink ? Pipewire.defaultAudioSink.audio : null
 
     function init() {
         Quickshell.captures = true
-        Pipewire.defaultAudioSink = sinkType.createObject(test)
+        Quickshell.run = wpctl
+        use(sinkType.createObject(test))
         shell = shellType.createObject(test)
+        const registry = shell.data.find(d => "displaysPrimary" in d)
+        registry.sound = soundType.createObject(shell)
         for (const v of shell.data) {
             if (!("instances" in v)) continue
             for (const w of v.instances) if ("placedOn" in w) host = w
@@ -47,7 +83,8 @@ TestCase {
         fingers.cancel(host)
         Quickshell.screens = [Quickshell.screen]
         shell.destroy()
-        Pipewire.defaultAudioSink = null
+        use(null)
+        Quickshell.run = null
         Quickshell.screen.width = 1280
         Quickshell.screen.height = 800
         wait(30)
@@ -70,7 +107,7 @@ TestCase {
         touch.press(0, host.contentItem, p.x, p.y).commit()
     }
     function drag(f) { const p = on(f); touch.move(0, host.contentItem, p.x, p.y).commit(); wait(16) }
-    function lift(f) { const p = on(f); touch.release(0, host.contentItem, p.x, p.y).commit() }
+    function lift(f) { const p = on(f); touch.release(0, host.contentItem, p.x, p.y).commit(); wait(60) }
     // a press of a volume button, as pipewire tells of it.
     function button(volume) { audio.volume = volume; tryVerify(() => host.visible, 500); wait(100) }
 
@@ -95,7 +132,7 @@ TestCase {
         tryVerify(() => !host.visible, 2000)
     }
 
-    function osd() { return find(host.contentItem, i => "sink" in i && "opened" in i) }
+    function osd() { return find(host.contentItem, i => "reserved" in i && "opened" in i) }
     function middle() { const p = on(0.5); return Math.round(p.x) + "," + Math.round(p.y) }
     function turn(transform, width, height) {
         Quickshell.screen.width = width
@@ -409,6 +446,7 @@ TestCase {
         const q = on(0.8)
         mouseMove(host.contentItem, q.x, q.y)
         mouseRelease(host.contentItem, q.x, q.y)
+        wait(60)
         fuzzyCompare(audio.volume, 0.8, 0.06)
         mouseMove(host.contentItem, 300, 400)
         goes("after it left")
@@ -422,8 +460,8 @@ TestCase {
             { tag: "muted and back", spoil: () => { audio.muted = true; audio.muted = false } },
             { tag: "not ready", spoil: () => { Pipewire.defaultAudioSink.ready = false } },
             { tag: "not ready and back", spoil: () => { Pipewire.defaultAudioSink.ready = false; Pipewire.defaultAudioSink.ready = true } },
-            { tag: "another sink, same id", spoil: () => { Pipewire.defaultAudioSink = sinkType.createObject(test) } },
-            { tag: "gone", spoil: () => { Pipewire.defaultAudioSink = null } }
+            { tag: "another sink, same id", spoil: () => use(sinkType.createObject(test)) },
+            { tag: "gone", spoil: () => use(null) }
         ]
     }
     function test_a_drag_is_over_once_it_cant_be_set(row) {
@@ -448,7 +486,7 @@ TestCase {
 
     function test_no_value_no_number_data() {
         return [
-            { tag: "gone", lose: () => { Pipewire.defaultAudioSink = null } },
+            { tag: "gone", lose: () => use(null) },
             { tag: "not ready", lose: () => { Pipewire.defaultAudioSink.ready = false } }
         ]
     }
@@ -471,13 +509,95 @@ TestCase {
         compare(sink.audio.volume, 0.5)
         // back: its own number, and it can be set.
         sink.ready = true
-        Pipewire.defaultAudioSink = sink
+        use(sink)
         wait(50)
         verify(find(osd(), i => i.visible && i.text === "50%"))
         press(0.5)
         drag(0.8)
         lift(0.8)
         fuzzyCompare(audio.volume, 0.8, 0.06)
+    }
+
+    function text() { return find(osd(), i => i.visible && /^(–|\d+%)$/.test(i.text ?? ""))?.text ?? "" }
+
+    function test_a_write_that_does_not_take_is_not_shown() {
+        turn("normal", 1280, 800)
+        button(0.5)
+        Pipewire.defaultAudioSink.deaf = true
+        press(0.5)
+        for (const f of [0.6, 0.7, 0.75]) drag(f)
+        lift(0.75)
+        wait(540)
+        compare(text(), "50%")
+        fuzzyCompare(slider().visualValue, 0.5, 0.001)
+    }
+
+    function test_another_sink_shows_its_own_value() {
+        turn("normal", 1280, 800)
+        button(0.5)
+        touch = touchEvent(host.contentItem)
+        put(0, 0.5)
+        for (const f of [0.6, 0.7, 0.75]) move(0, f)
+        // nothing has told of the write yet.
+        Pipewire.defaultAudioSink.deaf = true
+        Pipewire.defaultAudioSink.fixed = true
+        const p = on(0.75)
+        touch.release(0, host.contentItem, p.x, p.y).commit()
+        use(sinkType.createObject(test, { id: 8 }))
+        verify(text() !== "75%")
+        wait(100)
+        compare(text(), "40%")
+        fuzzyCompare(slider().visualValue, 0.4, 0.001)
+        compare(audio.volume, 0.4)
+    }
+
+    function test_the_latest_of_two_drags_wins() {
+        turn("normal", 1280, 800)
+        button(0.3)
+        press(0.3)
+        for (const f of [0.5, 0.6]) drag(f)
+        lift(0.6)
+        press(0.6)
+        for (const f of [0.7, 0.8]) drag(f)
+        lift(0.8)
+        fuzzyCompare(audio.volume, 0.8, 0.06)
+        wait(700)
+        fuzzyCompare(audio.volume, 0.8, 0.06)
+        const sound = shell.data.find(d => "displaysPrimary" in d).sound
+        compare(sound.pending, null)
+        compare(Object.keys(sound.provider.runs).length, 0, "and nothing still reads for the first")
+    }
+
+    function test_called_back_mid_leave_it_takes_a_finger_where_it_is() {
+        turn("normal", 1280, 800)
+        button(0.5)
+        press(0.5)
+        rest_held()
+        fingers.cancel(host)
+        tryVerify(() => { hurry(); return host.visible && osd().away > 40 }, 2000)
+        shell.showVolumeOsd()
+        touch = touchEvent(host.contentItem)
+        touch.press(0, host.contentItem, 1144, 20).commit()
+        compare(osd().away, 0)
+        compare(osd().opened, true)
+        verify(slider().pressed, "and it sets what it opens")
+        fingers.cancel(host)
+        rest()
+    }
+
+    function test_out_of_its_window_nothing_is_on_it() {
+        turn("normal", 1280, 800)
+        button(0.5)
+        const o = osd(), home = o.parent, p = on(0.5)
+        press(0.5)
+        drag(0.6)
+        o.parent = null
+        touch.release(0, host.contentItem, p.x, p.y).commit()
+        wait(30)
+        o.parent = home
+        compare(o.held, false)
+        compare(audio.volume, 0.5)
+        goes("after it")
     }
 
     function test_the_number_is_what_the_release_sets() {
@@ -496,12 +616,12 @@ TestCase {
     }
     function test_what_opens_it_also_sets_it(row) {
         turn(row.turned[0], row.turned[1], row.turned[2])
-        // a pixel inside each corner of what takes a finger.
+        // the first and the last pixel of what takes a finger, both ways.
         for (const c of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
             button(audio.volume === 0.5 ? 0.45 : 0.5)
             compare(osd().opened, false)
             const h = osd().hit
-            const p = h.mapToItem(null, 1 + c[0] * (h.width - 2), 1 + c[1] * (h.height - 2))
+            const p = Qt.point(h.x + c[0] * (h.width - 1), h.y + c[1] * (h.height - 1))
             touch = touchEvent(host.contentItem)
             touch.press(0, host.contentItem, p.x, p.y).commit()
             compare(osd().opened, true)
@@ -618,8 +738,8 @@ TestCase {
             } else if (what === 9) {
                 trail += " sink"
                 spoil()
-                if (sink() && dice(3) === 0) Pipewire.defaultAudioSink = null
-                else { const s = sinkType.createObject(test); sinks.push(s); set.push(s.audio.volume); Pipewire.defaultAudioSink = s }
+                if (sink() && dice(3) === 0) use(null)
+                else { const s = sinkType.createObject(test); sinks.push(s); set.push(s.audio.volume); use(s) }
             } else if (what === 10) {
                 trail += " ready"
                 if (sink()) { sink().ready = !sink().ready; spoil() }
@@ -635,6 +755,8 @@ TestCase {
                 if ("mouse" in downs) { trail += " mouseup"; letGo = downs.mouse; delete downs.mouse; mouseRelease(host.contentItem, p.x, p.y) }
                 else if (usable()) { trail += " mousedown"; downs.mouse = began(); mousePress(host.contentItem, p.x, p.y) }
             }
+            // wpctl's time to write it.
+            if (letGo) wait(40)
             written(letGo)
             for (let left = dice(3) * 3; left >= 0; left--) { hurry(); wait(20) }
             written(null)

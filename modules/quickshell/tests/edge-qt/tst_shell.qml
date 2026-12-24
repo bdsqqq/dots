@@ -217,7 +217,11 @@ TestCase {
         compare(at(1277, 400), "edge:right")
     }
     // ── the volume OSD at the buttons, in the control center's quarter
-    Component { id: sinkType; QtObject { property int id: 7; property QtObject audio: QtObject { property real volume: 0.4; property bool muted: false } } }
+    Component { id: sinkType; QtObject { property int id: 7; property bool ready: true; property QtObject audio: QtObject { property real volume: 0.4; property bool muted: false } } }
+    function osdSlider() {
+        const find = i => { if ("tickSnapShare" in i) return i; for (const c of i.children) { const got = find(c); if (got) return got } return null }
+        return find(windows.find(e => "placedOn" in e.w && e.w.visible).w.contentItem)
+    }
     function test_the_volume_osd_leaves_the_pulls_alone() {
         registry.states = Object.assign({}, registry.states, { displays: { outputs: [{ name: "eDP-1", builtin: true, enabled: true, transform: "normal" }] } })
         const sink = sinkType.createObject(shell)
@@ -230,7 +234,11 @@ TestCase {
             for (let x = 970; x < 1280; x += 10) compare(at(x, 3), bar ? "bar" : "edge:topRight")
             if (bar) for (let y = 4; y < 32; y += 4) compare(at(1144, y), "bar")
             // one that lands on the slider and goes down isn't a drag of it.
-            finger(1, 1100, bar ? 60 : 20).to(1100, 200).up()
+            const slider = osdSlider()
+            const down = finger(1, 1100, bar ? 60 : 20)
+            verify(slider.pressed)
+            down.to(1100, 200).up()
+            verify(!registry.calls.some(c => c.op === "setVolume"))
             compare(sink.audio.volume, 0.5)
             const f = finger(0, 1144, 3).to(1144, 260)
             compare(shell.surfaces.wanted, "controls")

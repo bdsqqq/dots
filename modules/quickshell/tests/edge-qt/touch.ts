@@ -1,12 +1,19 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** the runner itself: found through PATH if it has no path of its own, and past any profile's links, since its qt is found beside it. */
+export function findRunner(name: string): string {
+  const found = name.includes("/") ? name : (process.env["PATH"] ?? "").split(delimiter).map((d) => join(d, name)).find((f) => existsSync(f));
+  if (!found || !existsSync(found)) throw new Error(`${name}: not found; set QMLTESTRUNNER`);
+  return realpathSync(found);
+}
+
 /**
  * builds touch/touch.cpp, the one thing here no qml can do, as the module
  * `Touch` in `dir`, with the qt `runner` itself was built against.
  */
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
 export function buildTouch(runner: string, dir: string): void {
   const [base, version] = /\/nix\/store\/[a-z0-9]{32}-qtbase-(\d+\.\d+\.\d+)/.exec(readFileSync(runner, "latin1")) ?? [];
   if (!base) throw new Error(`${runner}: no qtbase from nix in it, so touch.cpp can't be built`);

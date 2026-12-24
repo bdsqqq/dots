@@ -11,16 +11,16 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildTouch } from "./touch.ts";
+import { buildTouch, findRunner } from "./touch.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const shell = resolve(process.argv[2] ?? join(here, "../.."));
-const runner = process.env["QMLTESTRUNNER"] ?? "qmltestrunner";
+const runner = findRunner(process.env["QMLTESTRUNNER"] ?? "qmltestrunner");
 const dir = mkdtempSync(join(tmpdir(), "edge-qt-"));
 try {
   for (const part of ["design", "primitives", "controls", "controlcenter", "launcher", "overlays"]) cpSync(join(shell, part), join(dir, part), { recursive: true });
   cpSync(join(here, "stubs"), join(dir, "stubs"), { recursive: true });
-  buildTouch(runner, join(dir, "stubs"));
+  if (!process.argv[3] || readFileSync(join(here, process.argv[3]), "utf8").includes("import Touch")) buildTouch(runner, join(dir, "stubs"));
   for (const file of ["EdgeStrips.qml", "NotificationCenter.qml", "ControlCenter.qml", "Bar.qml", "NiriState.qml", "NotificationPopups.qml", "NotificationHistory.qml", "ScreenCorners.qml", "launcher/Launcher.qml", "overlays/DisplayRevert.qml", "overlays/OverlayHost.qml"]) {
     // an attached property can't be stubbed in qml, and requiring one that
     // stubs/ shadows never sees it bound.
@@ -31,6 +31,8 @@ try {
   copyFileSync(join(here, "shell/TestNiri.qml"), join(dir, "TestNiri.qml"));
   mkdirSync(join(dir, "verticals"));
   copyFileSync(join(shell, "verticals/Logic.js"), join(dir, "verticals/Logic.js"));
+  copyFileSync(join(shell, "verticals/SoundProvider.qml"), join(dir, "verticals/SoundProvider.qml"));
+  copyFileSync(join(here, "shell/Sound.qml"), join(dir, "verticals/Sound.qml"));
   copyFileSync(join(here, "shell/Registry.qml"), join(dir, "verticals/Registry.qml"));
   copyFileSync(join(here, "shell/Compositor.qml"), join(dir, "design/Compositor.qml"));
   copyFileSync(join(here, "shell/GlassBackdrop.qml"), join(dir, "primitives/GlassBackdrop.qml"));

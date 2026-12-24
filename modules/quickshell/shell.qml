@@ -197,7 +197,7 @@ ShellRoot {
     Component {
         id: volumeOsdComponent
 
-        Overlays.OsdVolume {}
+        Overlays.OsdVolume { registry: verticals }
     }
 
     NiriState {

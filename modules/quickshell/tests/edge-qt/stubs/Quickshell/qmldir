@@ -10,3 +10,4 @@ PersistentProperties 1.0 PersistentProperties.qml
 RetainableLock 1.0 RetainableLock.qml
 Variants 1.0 Variants.qml
 singleton DesktopEntries 1.0 DesktopEntries.qml
+Scope 1.0 Scope.qml

@@ -20,12 +20,14 @@ QtObject {
         wifi: { enabled: true, networks: [], current: null },
         sound: { bound: true, muted: false, volume: 50, current: "s", sinks: [{ id: "s", label: "speakers" }] }
     })
-    function stateOf(id) { return states[id] ?? null }
-    function pendingFor(id) { return null }
+    // the real one (Sound.qml), for a test that gives it.
+    property var sound: null
+    function stateOf(id) { return id === "sound" && sound ? sound.state : states[id] ?? null }
+    function pendingFor(id) { return id === "sound" && sound ? sound.pending : null }
     function failureFor(id) { return null }
     function face(id) { return { on: true, summary: "on" } }
     function slot(id) { return { ready: true, symbol: "mic", title: id, summary: "on", on: true, toggle: { on: true, busy: false, asks: false, action: { op: "toggle", input: true } }, range: null, actions: [], action: null } }
-    function invoke(id, op, input) { calls = calls.concat([{ id: id, op: op, input: input }]); return { accepted: "x" } }
+    function invoke(id, op, input) { calls = calls.concat([{ id: id, op: op, input: input }]); return id === "sound" && sound ? sound.invoke(op, input) : { accepted: "x" } }
     function rangeCall(id, key, fraction) { return { op: "set", input: fraction } }
     function slotRangeCall(id, fraction) { return null }
     function hold(id, key, on) {}

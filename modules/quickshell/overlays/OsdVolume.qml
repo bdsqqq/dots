@@ -12,6 +12,7 @@
 // end is how far above. no sink, or one pipewire hasn't told of yet: an empty
 // track, no number, and it takes nothing.
 //
+// @prop registry - the shell's verticals (../verticals/Registry.qml)
 // @prop place - osd.ts OsdPlace, on a window that covers the output
 // @prop backdrop - what the glass refracts (GlassBackdrop's texture), or null
 // @prop progress - materialize, 0..1
@@ -35,6 +36,7 @@ import "../symbols" as Symbols
 Item {
     id: root
 
+    property var registry: null
     property var place: Logic.osdHome(out, 0, 0)
     property Item backdrop: null
     property real progress: 1
@@ -47,13 +49,15 @@ Item {
     readonly property real spill: Design.Theme.t.liquidGlass.spill
     readonly property var reserved: Logic.inflate(Logic.osdBounds(out, place), spill)
 
-    readonly property var sink: Pipewire.defaultAudioSink
-    // `ready`: bound, and pipewire's own values are in. quickshell says 0% and
-    // not muted before that.
-    readonly property bool known: !!sink?.audio && sink.ready
-    readonly property real volume: known ? sink.audio.volume : 0
-    readonly property bool muted: known && sink.audio.muted
-    readonly property bool settable: known && !muted
+    // what wpctl read (../verticals/sound.ts): quickshell's node says what was
+    // last written to it, whether or not it took.
+    readonly property var sound: registry?.stateOf("sound") ?? null
+    readonly property bool known: sound !== null && sound.bound
+    readonly property real volume: known ? sound.volume / 100 : 0
+    readonly property bool muted: known && sound.muted
+    // the node tells of a mute a reading sooner: it may end a press, no more.
+    readonly property var node: Pipewire.defaultAudioSink
+    readonly property bool settable: known && !muted && !!node?.audio && node.ready && !node.audio.muted
     readonly property real over: Math.max(0, volume - 1)
 
     readonly property var ink: Design.Theme.t.glassInk
@@ -62,24 +66,20 @@ Item {
     readonly property var middle: Logic.osdSlider(out, place)
 
     function letGo(): void { slider.cancelPress() }
-    // a press is for the sink it began on, as long as that can be set.
-    property var pressSink: null
+    // a press is for the sink it began on (the slider's `target`, a handle no
+    // other sink gets), as long as that can be set.
     onSettableChanged: if (!settable) letGo()
-    onSinkChanged: letGo()
+    onNodeChanged: letGo()
     function commit(value: real): void {
-        if (settable && sink === pressSink) sink.audio.volume = value
-    }
-
-    PwObjectTracker {
-        objects: root.sink ? [root.sink] : []
+        if (settable) registry.invoke("sound", "setVolume", { id: sound.current, percent: Math.round(value * 100) })
     }
 
     // 0 the slider alone, 1 the panel. it stays open until it leaves.
     property bool opened: false
     onDownChanged: if (down && !closing) opened = true
     onClosingChanged: {
-        if (closing) leaving = true
-        else opened = down
+        leaving = closing
+        if (!closing) opened = down
     }
     onOpenedChanged: open.to(opened ? 1 : 0)
     Primitives.Fluid {
@@ -87,10 +87,9 @@ Item {
         tuning: Design.Theme.t.fluidRelease
     }
 
-    // px a hanging panel has gone back into the bezel. a leave turned around
-    // keeps on from where it is.
+    // px a hanging panel has gone back into the bezel. a leave turned around is
+    // back at once: it takes fingers again, where it is.
     property bool leaving: false
-    onProgressChanged: if (progress >= 1 && !closing) leaving = false
     readonly property real away: leaving ? (1 - Math.min(Math.max(progress, 0), 1)) * outline.black * Logic.osdSize.open : 0
 
     Item {
@@ -181,10 +180,10 @@ Item {
             value: Math.min(1, root.volume)
             showTicks: root.opened
             ink: Object.assign({}, root.ink, { fill: root.over > 0 ? "#A8620A" : "#8E8E93", preview: root.over > 0 ? "#7A4708" : root.ink.preview, fillDisabled: "transparent" })
+            target: root.sound?.current ?? ""
             enabled: root.settable
             // as deep as `hit`: what opens it also sets it.
-            minHitHeight: Logic.osdSize.rest + (44 - Logic.osdSize.rest) * 2
-            onPressedChanged: if (pressed) root.pressSink = root.sink
+            minHitHeight: Logic.osdSize.rest + (44 - Logic.osdSize.rest) * 2 + 2
             onChangeEnd: value => root.commit(value)
 
             // how far above 100%.
@@ -208,6 +207,7 @@ Item {
         y: r.y
         width: r.width
         height: r.height
+        Window.onWindowChanged: presses.none()
         // what is down on it, by its grabs: they begin and end once per point,
         // a cancel too. `active` won't do: any event without its point, a mouse
         // beside a still finger, drops it. a handler follows one finger, and
@@ -220,6 +220,13 @@ Item {
             function finger(change: int, id: int): void {
                 const rest = fingers.filter(f => f !== id)
                 fingers = begins(change) ? rest.concat([id]) : rest
+            }
+            // out of its window no grab is told of any more.
+            function none(): void {
+                root.letGo()
+                fingers = []
+                button = false
+                pointer.moved = false
             }
         }
         Instantiator {
