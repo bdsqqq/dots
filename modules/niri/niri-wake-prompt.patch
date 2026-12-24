@@ -137,7 +137,7 @@ index d8449704..11d4c329 100644
              // Notify the idle-notifier of activity.
              if should_notify_activity(&event) {
                  self.niri.notify_activity();
-@@ -275,6 +283,127 @@ impl State {
+@@ -275,6 +283,133 @@ impl State {
          }
      }
  
@@ -188,6 +188,12 @@ index d8449704..11d4c329 100644
 +                    tap.take_if(|slot| *slot == event.slot() && !inside);
 +                }
 +                return true;
++            }
++            InputEvent::TouchCancel { .. } => {
++                if let WakePrompt::Open { tap, .. } = &mut self.niri.wake_prompt {
++                    *tap = None;
++                }
++                return false;
 +            }
 +            InputEvent::TouchUp { event } => {
 +                let WakePrompt::Open { tap, .. } = &mut self.niri.wake_prompt else {
@@ -265,7 +271,7 @@ index d8449704..11d4c329 100644
      pub fn process_libinput_event(&mut self, event: &mut InputEvent<LibinputInputBackend>) {
          let _span = tracy_client::span!("process_libinput_event");
  
-@@ -310,6 +439,9 @@ impl State {
+@@ -310,6 +445,9 @@ impl State {
  
                  if device.has_capability(input::DeviceCapability::Touch) {
                      self.niri.touch.insert(device.clone());
@@ -436,10 +442,11 @@ index af7625cf..7f055661 100644
 +    type TouchDownEvent = TestTouchEvent;
 +    type TouchUpEvent = TestTouchEvent;
 +    type TouchMotionEvent = TestTouchEvent;
-     type TouchCancelEvent = UnusedEvent;
+-    type TouchCancelEvent = UnusedEvent;
++    type TouchCancelEvent = TestTouchEvent;
      type TouchFrameEvent = UnusedEvent;
      type TabletToolAxisEvent = UnusedEvent;
-@@ -106,3 +114,41 @@ impl KeyboardKeyEvent<TestInputBackend> for TestKeyboardKeyEvent {
+@@ -106,3 +114,42 @@ impl KeyboardKeyEvent<TestInputBackend> for TestKeyboardKeyEvent {
          self.count
      }
  }
@@ -481,12 +488,13 @@ index af7625cf..7f055661 100644
 +impl TouchDownEvent<TestInputBackend> for TestTouchEvent {}
 +impl TouchMotionEvent<TestInputBackend> for TestTouchEvent {}
 +impl TouchUpEvent<TestInputBackend> for TestTouchEvent {}
++impl smithay::backend::input::TouchCancelEvent<TestInputBackend> for TestTouchEvent {}
 diff --git a/src/tests/wake_prompt.rs b/src/tests/wake_prompt.rs
 new file mode 100644
 index 00000000..9c25445f
 --- /dev/null
 +++ b/src/tests/wake_prompt.rs
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,315 @@
 +use niri_config::{Action, BoundAction, Config};
 +use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
 +
@@ -636,6 +644,21 @@ index 00000000..9c25445f
 +    down(&mut f, 2500, 0, CENTER);
 +    check(&mut f, PROMPT);
 +    up(&mut f, 2550, 0);
++    check(&mut f, DESKTOP);
++}
++
++#[test]
++fn cancelled_touch_does_not_cost_the_next_tap() {
++    let mut f = set_up();
++    tap(&mut f, 1000, CENTER);
++    down(&mut f, 1100, 0, CENTER);
++    let event = touch(1150, 0, CENTER);
++    f.niri_state()
++        .process_input_event(InputEvent::<TestInputBackend>::TouchCancel { event });
++    tap(&mut f, 1200, CENTER);
++    tap(&mut f, 1300, CENTER);
++    check(&mut f, PROMPT);
++    tap(&mut f, 1400, CENTER);
 +    check(&mut f, DESKTOP);
 +}
 +

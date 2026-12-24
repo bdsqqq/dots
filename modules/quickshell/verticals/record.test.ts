@@ -130,10 +130,12 @@ test("one that ended by itself reads as off, and says whether it plays", () => {
 test("the card: which screen, sound switch, what isn't recorded, the last file", () => {
   const d = detailOf(emptyBook, "record", avail({ last: { path, outcome: "saved" } }), null, "");
   assert.equal(d.toggle!.on, false);
-  assert.deepEqual(d.sections.map((s) => s.rows.map((r) => r.key)), [["screen", "sound"], ["last"]]);
-  // what recordings make of the shell's panels: nothing is claimed until niri's rules were read.
+  assert.deepEqual(d.sections.map((s) => s.rows.map((r) => r.key)), [["screen", "sound", "panels"], ["last"]]);
+  // Mixed rules and incomplete probes must not suppress the privacy warning.
   const panels = (p: string) => detailOf(emptyBook, "record", avail({}, { panels: p }), null, "").sections[0]!.rows.filter((r) => r.key === "panels").map((r) => r.detail);
-  assert.deepEqual([panels("shown"), panels("hidden"), panels(""), panels("either")], [["Includes panels and notifications"], ["Panels like this one aren't recorded"], [], []]);
+  assert.deepEqual(panels("shown"), ["Includes panels and notifications"]);
+  assert.deepEqual(panels("hidden"), ["Panels like this one aren't recorded"]);
+  for (const p of ["", "either"]) assert.deepEqual(panels(p), ["May include panels and notifications"]);
   assert.equal(d.sections[0]!.rows[0]!.detail, "Built-in");
   assert.deepEqual(d.sections[0]!.rows[1]!.action, { op: "setSound", input: false });
   assert.equal(d.sections[1]!.rows[0]!.detail, "2026-12-22 Game.mp4");

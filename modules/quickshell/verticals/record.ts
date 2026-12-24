@@ -163,7 +163,10 @@ function recordRows(s: RecordState): Row<RecordOps>[] {
     rows.push({ key: "screen", kind: "status", label: "Screen", detail: s.output === "" ? "none" : s.outputLabel });
   }
   rows.push({ key: "sound", kind: "toggle", label: "System sound", detail: s.phase === "off" ? "" : "next time", checked: s.sound, action: { op: "setSound", input: !s.sound } });
-  if (s.panels !== "") rows.push({ key: "panels", kind: "status", label: "", detail: s.panels === "shown" ? "Includes panels and notifications" : "Panels like this one aren't recorded" });
+  const notice = s.panels === "shown" ? "Includes panels and notifications"
+    : s.panels === "hidden" ? "Panels like this one aren't recorded"
+    : "May include panels and notifications";
+  rows.push({ key: "panels", kind: "status", label: "", detail: notice });
   return rows;
 }
 
