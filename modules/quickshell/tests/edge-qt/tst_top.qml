@@ -678,6 +678,278 @@ TestCase {
         tryVerify(() => card().sheet.still && card().progress === 1)
         wait(20)
     }
+    // how far the middle of a card is off where it was.
+    function off(l, home) {
+        const c = l.cardRect
+        return { x: c.x + c.width / 2 - home.x - home.width / 2, y: c.y + c.height / 2 - home.y - home.height / 2 }
+    }
+    // what a card shows is drawn over exactly its rect, laid out at the open one's size.
+    function onCard(l) {
+        const c = l.cardRect, t = l.target
+        if (!c) return
+        compare(l.body.width, t.width)
+        const r = l.body.mapToItem(l, 0, 0, t.width, t.height)
+        for (const k of ["x", "y", "width", "height"]) verify(Math.abs(r[k] - c[k]) < 0.01, k + ": " + r[k] + " on " + c[k] + " at " + l.sheet.position)
+    }
+    // runs `move`, a finger that takes the card: where it was then, and
+    // how many px off that the next move put it, which is no more than the finger's own.
+    function taken(move) {
+        let from = null, by = -1
+        const moved = () => {
+            if (from === null || by >= 0) return
+            const c = card().cardRect
+            by = Math.max(Math.abs(c.x - from.x), Math.abs(c.y - from.y), Math.abs(c.width - from.width), Math.abs(c.height - from.height))
+        }
+        const held = () => { if (from === null && card().sheet.holder === "drag") from = card().cardRect; else moved() }
+        const sheet = card().sheet
+        sheet.holderChanged.connect(held)
+        sheet.stray.positionChanged.connect(moved)
+        move()
+        sheet.holderChanged.disconnect(held)
+        sheet.stray.positionChanged.disconnect(moved)
+        compare(sheet.holder, "drag")
+        return { from: from, by: by }
+    }
+    // the same, a frame at a time until it rests.
+    function followed(l) {
+        let n = 0
+        for (; l.active && !l.sheet.still && n < 400; n++) { onCard(l); wait(4) }
+        verify(n > 10, "frames: " + n)
+        if (l.active) onCard(l)
+    }
+    function test_the_content_goes_with_the_card() {
+        open()
+        panel.openDetail("displays", "display")
+        followed(card())
+        registry.displaysList = [{ output: "eDP-1", label: "built-in", builtin: true, enabled: true, brightness: null, detail: "" }, { output: "HDMI-A-1", label: "desk", builtin: false, enabled: true, brightness: null, detail: "" }]
+        wait(20)
+        panel.push("displays:HDMI-A-1")
+        followed(layers()[0])
+        // held by a finger, going back, and into its row.
+        for (const l of layers()) {
+            for (const far of [50, 150]) {
+                const y = l.cardRect.y + 20
+                const t = touchEvent(panel.contentItem)
+                down(t, far, panel, 200, y)
+                for (let i = 1; i <= 8; i++) {
+                    wait(16)
+                    t.move(far, panel.contentItem, 200 + i * 6, y + far * i / 8).commit()
+                    onCard(l)
+                }
+                compare(l.sheet.holder, "drag")
+                wait(120)
+                up(t, far, panel, 248, y + far)
+                compare(l.shown, far < 96)
+                followed(l)
+            }
+            tryVerify(() => !l || !l.active)
+            wait(20)
+        }
+    }
+    // however far the finger goes, and whichever way.
+    function test_a_card_stays_near_its_place() {
+        openCard()
+        const home = card().cardRect, y = home.y + home.height / 2
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, y)
+        let most = 0
+        for (let i = 1; i <= 12; i++) {
+            wait(16)
+            t.move(0, panel.contentItem, 200 - i * 12, y + i * 25).commit()
+            const o = off(card(), home)
+            most = Math.max(most, Math.abs(o.x), Math.abs(o.y))
+        }
+        const o = off(card(), home)
+        verify(o.y > 12 && o.x < -8, "both ways: " + o.x + ", " + o.y)
+        verify(most < Grid.gooReach, "at most " + most)
+        verify(card().cardRect.width > home.width * 0.9)
+        t.stationary(0).press(1, panel.contentItem, 300, 600).commit()
+        for (let n = 0; !card().sheet.still && n < 400; n++) {
+            const p = off(card(), home)
+            most = Math.max(most, Math.abs(p.x), Math.abs(p.y))
+            wait(4)
+        }
+        verify(most < Grid.gooReach + 1, "nor springing back: " + most)
+        compare(JSON.stringify(card().cardRect), JSON.stringify(home))
+        t.release(0, panel.contentItem, 56, y + 300).release(1, panel.contentItem, 300, 600).commit()
+    }
+    // every item under `item` for which `is` holds.
+    function all(item, is) {
+        let out = is(item) ? [item] : []
+        for (let i = 0; i < item.children.length; i++) out = out.concat(all(item.children[i], is))
+        return out
+    }
+    // the outlines the grid's painters draw, as "x,y,width,height" in the panel.
+    function tilesDrawn() {
+        const out = []
+        for (const glass of all(card().grid, i => "shapes" in i && "draw" in i))
+            for (const s of glass.shapes) out.push([s.x, s.y + glass.draw.y, s.width, s.height].join())
+        return out.sort()
+    }
+    // a card out is all there is of what it came from: its glass is one outline, its
+    // own rect, and the item it lifted draws nothing itself.
+    function alone(l) {
+        const glass = all(l, i => "card" in i && "bevel" in i)
+        compare(glass.length, 1)
+        verify(!("tail" in glass[0]), "no second outline")
+        const c = l.cardRect, at = glass[0].mapToItem(l, glass[0].card.x, glass[0].card.y)
+        verify(Math.abs(at.x - c.x) < 0.01 && Math.abs(at.y - c.y) < 0.01 && Math.abs(glass[0].card.z - c.width) < 0.01 && Math.abs(glass[0].card.w - c.height) < 0.01, "the card's rect")
+        if (l.sourceItem) compare(all(l, i => "hideSource" in i && i.hideSource && i.sourceItem === l.sourceItem).length, 1)
+    }
+    // a tile is in the grid or it is the card: never both, never neither, however the card goes.
+    function test_the_card_is_the_tile_data() {
+        return [{ tag: "back" }, { tag: "beside" }, { tag: "flick" }, { tag: "caught" }, { tag: "reopened" }, { tag: "another" }, { tag: "group" }, { tag: "panel" }]
+    }
+    function test_the_card_is_the_tile(d) {
+        open()
+        const whole = tilesDrawn()
+        const key = d.tag === "group" ? "connectivity" : "display"
+        let frames = 0
+        const look = () => {
+            const now = tilesDrawn()
+            if (!card().active) return compare(now.join(" "), whole.join(" "), "all of them")
+            const r = panel.slotOf(panel.lifted).rect
+            compare(now.join(" "), whole.filter(t => t !== [r.x, r.y, r.width, r.height].join()).join(" "), "all but the card's, where they were")
+            compare(now.length, whole.length - 1)
+            alone(card())
+            frames++
+        }
+        const rest = () => { for (let n = 0; n < 400 && (n === 0 || layers().some(l => !l.sheet.still)); n++) { look(); wait(4) } look() }
+        if (d.tag === "group") panel.openGroup()
+        else panel.openDetail("displays", "display")
+        verify(card().active)
+        rest()
+        const c = card().cardRect, y = c.y + 20
+        const t = touchEvent(panel.contentItem)
+        if (d.tag === "beside") tap(panel, 4, 780)
+        else if (d.tag === "flick") {
+            down(t, 0, panel, 200, y)
+            for (let i = 1; i <= 4; i++) { wait(16); t.move(0, panel.contentItem, 200, y + i * 20).commit(); look() }
+            up(t, 0, panel, 200, y + 80)
+        } else if (d.tag === "panel") {
+            set(false)
+            for (let n = 0; n < 400 && panel.visible; n++) { if (panel.lifted !== "") look(); wait(4) }
+            verify(!panel.visible)
+            open()
+        } else panel.goBack()
+        if (d.tag === "caught") {
+            tryVerify(() => card().progress < 0.7)
+            const at = card().cardRect
+            down(t, 1, panel, 200, at.y + 20)
+            for (let i = 1; i <= 6; i++) { wait(8); t.move(1, panel.contentItem, 200, at.y + 20 + i * 5).commit(); look() }
+            up(t, 1, panel, 200, at.y + 50)
+        }
+        if (d.tag === "reopened") {
+            tryVerify(() => card().progress < 0.4)
+            panel.openDetail("displays", "display")
+            rest()
+            verify(card().shown && card().progress === 1)
+            panel.goBack()
+        }
+        if (d.tag === "another") {
+            panel.openDetail("sound", "sound")
+            tryVerify(() => { look(); return panel.lifted === "sound" })
+            rest()
+            panel.goBack()
+        }
+        rest()
+        tryVerify(() => { look(); return !card().active })
+        look()
+        verify(frames > 10, "frames: " + frames)
+    }
+    // the same one card up: the row is the page, and the list keeps all else.
+    function test_a_page_is_its_row() {
+        openStack()
+        const [page, list] = layers()
+        const r = row("HDMI-A-1")
+        verify(r && page.sourceItem === r)
+        const was = JSON.stringify(list.cardRect)
+        alone(page)
+        alone(list)
+        panel.goBack()
+        let frames = 0
+        for (; layers().length === 2; frames++) {
+            alone(page)
+            compare(JSON.stringify(list.cardRect), was)
+            wait(4)
+        }
+        verify(frames > 5)
+        alone(list)
+    }
+    // what is left of the last pull and a new one the same way are no more than one.
+    function test_pulled_again_on_its_way_home_it_stays_near() {
+        openCard()
+        const home = card().cardRect, y = home.y + home.height / 2
+        let t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, y)
+        drag(t, 0, panel, 200, y, y + 80, 6)
+        wait(120)
+        up(t, 0, panel, 200, y + 80)
+        t = touchEvent(panel.contentItem)
+        down(t, 1, panel, 200, y)
+        let most = 0
+        for (let i = 1; i <= 10; i++) {
+            t.move(1, panel.contentItem, 200, y + i * 8).commit()
+            most = Math.max(most, off(card(), home).y)
+            wait(4)
+        }
+        compare(card().sheet.holder, "drag")
+        verify(most > 8 && most <= Grid.gooReach + 0.01, "at most " + most)
+        wait(120)
+        up(t, 1, panel, 200, y + 80)
+        tryVerify(() => card().sheet.still)
+        verify(card().shown)
+    }
+    // the morph stood still under the finger: called off, however fast that was, it doesn't start.
+    function test_a_fast_pull_called_off_leaves_the_card_open() {
+        openCard()
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 340)
+        drag(t, 0, panel, 200, 340, 580, 4)
+        compare(card().sheet.holder, "drag")
+        t.stationary(0).press(1, panel.contentItem, 300, 600).commit()
+        compare(card().sheet.holder, null)
+        let least = 1
+        for (let n = 0; !card().sheet.still && n < 400; n++) { least = Math.min(least, card().sheet.position); wait(4) }
+        verify(least > 0.99, "back to " + least)
+        verify(card().shown)
+        t.release(0, panel.contentItem, 200, 580).release(1, panel.contentItem, 300, 600).commit()
+    }
+    // a tall card's header takes a drag as far down as it is drawn, also while it opens.
+    function test_the_header_is_where_it_is_drawn() {
+        registry.cardHeight = 1500
+        open()
+        panel.openDetail("wifi")
+        const l = card()
+        let n = 0
+        for (; !l.sheet.still; wait(4)) {
+            const k = l.cardRect.height / l.target.height, end = l.cardRect.y + Grid.gooHeader * k
+            if (k > 0.9 || k < 0.2) continue
+            n++
+            verify(!l.scrollsAt(200, end - 1), "the header, at " + k)
+            verify(l.scrollsAt(200, end + 1), "the list, at " + k)
+        }
+        verify(n > 2, "frames: " + n)
+    }
+    // caught again on its way home, it goes on from where it is.
+    function test_a_card_is_caught_on_its_way_home() {
+        openCard()
+        const home = card().cardRect, y = home.y + home.height / 2
+        let t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, y)
+        drag(t, 0, panel, 200, y, y + 80, 6)
+        wait(120)
+        up(t, 0, panel, 200, y + 80)
+        t = touchEvent(panel.contentItem)
+        down(t, 1, panel, 200, y)
+        const jump = taken(() => { for (let i = 1; i <= 20; i++) { wait(4); t.move(1, panel.contentItem, 200, y - i * 2).commit() } })
+        verify(jump.by >= 0 && jump.by < 4, "moves by " + jump.by)
+        wait(200)
+        verify(off(card(), home).y < -4, "and it is where the finger has it")
+        up(t, 1, panel, 200, y - 40)
+        tryVerify(() => card().sheet.still)
+        verify(card().shown)
+    }
     function panelStill(what) {
         compare(panel.slideY + 0, 0, what)
         compare(panel.slide.holder, null, what)
@@ -692,10 +964,10 @@ TestCase {
         drag(t, 0, panel, 200, y, y + 60 * d.way, 10)
         wait(20)
         compare(card().sheet.holder, "drag")
-        const slop = Application.styleHints.startDragDistance
-        const lean = -card().sheet.stray.position * card().sheet.travel
-        verify(Math.abs(lean - (60 - slop) * d.way) < 2, "its content 1:1: " + lean)
-        verify((card().cardRect.y - home.y) * d.way > 0, "the way the finger went: " + home.y + " to " + card().cardRect.y)
+        const went = off(card(), home).y * d.way
+        verify(went > 6 && went < 13, "a few px, the way the finger went: " + went)
+        verify(card().cardRect.width < home.width && card().cardRect.height < home.height, "smaller")
+        onCard(card())
         panelStill("under it")
         wait(120)
         up(t, 0, panel, 200, y + 60 * d.way)
@@ -709,6 +981,7 @@ TestCase {
         drag(t, 1, panel, 200, y, y + 130 * d.way, 10)
         wait(120)
         const at = card().cardRect
+        verify(Math.abs(off(card(), home).y) < Grid.gooReach)
         up(t, 1, panel, 200, y + 130 * d.way)
         compare(panel.expanded, "", "dismissed")
         verify(Math.abs(card().cardRect.y - at.y) < 1, "from where it was")
@@ -730,7 +1003,7 @@ TestCase {
         drag(t, 0, panel, 200, y, y + 60, 4)
         up(t, 0, panel, 200, y + 60)
         compare(panel.expanded, "")
-        verify(card().sheet.velocity < -1 && card().sheet.stray.velocity < -1, card().sheet.velocity + ", " + card().sheet.stray.velocity)
+        verify(card().sheet.velocity < -1, "as fast as the finger: " + card().sheet.velocity)
         panelStill("a flick")
         tryVerify(() => !card().active)
         panelStill("done")
@@ -957,9 +1230,11 @@ TestCase {
         tryVerify(() => card().sheet.position > 0.4)
         const t = touchEvent(panel.contentItem)
         down(t, 0, panel, 200, 340)
-        for (let y = 342; y <= 354; y += 4) { wait(8); t.move(0, panel.contentItem, 200, y).commit() }
+        const caught = taken(() => { for (let y = 342; y <= 354; y += 4) { wait(8); t.move(0, panel.contentItem, 200, y).commit() } })
+        verify(caught.by >= 0 && caught.by < 4, "taken where it is: " + caught.by)
         wait(20)
         compare(card().sheet.holder, "drag")
+        onCard(card())
         const at = card().sheet.position
         wait(150)
         verify(Math.abs(card().sheet.position - at) < 0.001, "held there")

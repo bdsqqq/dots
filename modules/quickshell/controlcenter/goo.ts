@@ -1,16 +1,12 @@
 /**
  * the expansion's gooey morph and its one-at-a-time queue. ExpansionLayer.qml
  * calls these through GridLogic.js (build.ts); goo.test.ts pins them;
- * ../primitives/shaders/googlass.frag and goomask.frag mirror `gooField`.
+ * ../primitives/shaders/googlass.frag and goomask.frag draw its `card`.
  *
- * one distance field for the whole transition (the-best-liquid-glass's js/app.js
- * at 6ee84fc, L769-772 and its droplet pass): the source tile's rounded rect
- * smooth-min'd with the moving card's. the card's x/y/w/h follow an
- * underdamped spring (L369: ω = 2π/.46), its radii swell toward a blob
- * mid-flight, so the tile's square-ish corners poke out of it and the smooth
- * minimum pulls necks between them: the tile stretches into the card, then
- * the necks thin as k shrinks toward m = 1 and the card settles with a few px
- * of overshoot. optical progress stays clamped to 0..1 (../docs/MATERIAL.md,
+ * the card is the tile: one rounded rect all the way, nothing left where it was.
+ * its x/y/w/h follow an underdamped spring (the-best-liquid-glass's js/app.js at
+ * 6ee84fc, L369: ω = 2π/.46), its radii swell toward a blob mid-flight, and it
+ * settles with a few px of overshoot. optical progress stays clamped to 0..1 (../docs/MATERIAL.md,
  * "materialize vs morph").
  */
 import { mix, rect, type Rect } from "./grid.ts";
@@ -110,10 +106,16 @@ export function gooFrame(source: Rect, target: Rect, sourceRadius: number, radiu
   };
 }
 
-/** px a finger drags an open card for the morph to run all the way back: slower than the finger, so the card stays a card while it is held. */
+/** px of a finger's move that count as the whole way back: what a release is judged by, never drawn. */
 export const gooTravel = 480;
-/** px a slow drag must take the card from its place to dismiss it; its content is whole until there (crossfade). */
+/** px a finger must have gone, slowly, for its release to dismiss the card. */
 export const gooCommit = 96;
+/** the furthest a finger takes a card off its place, px each way: it rubber-bands toward this (iOS 26's control center: 13pt at most seen). */
+export const gooReach = 16;
+/** out there it is this much longer along the pull and narrower across (iOS 26: 2.4% at 12.5pt, nothing yet at 6.5: with the square)… */
+export const gooStretch = 0.04;
+/** …and this much smaller, toward leaving. */
+export const gooShrink = 0.06;
 
 /** a card's header, px: its back row (../controls/DetailCard.qml). */
 export const gooHeader = 56;
@@ -129,16 +131,24 @@ export function stackPanel(panel: Rect, below: Rect, contentHeight: number): Rec
   return rect(panel.x, top, panel.width, bottom - top);
 }
 
-/** the frame with its card `dy` px off its path, under a finger. it fades out near the slot, where the card must land. */
-export function gooLean(f: GooFrame, dy: number): GooFrame {
-  const by = dy * clamp(f.optical * 5, 0, 1);
-  if (by === 0) return f;
-  const card = rect(f.card.x, f.card.y + by, f.card.width, f.card.height);
+/** the frame with its card pulled `dx`, `dy` px off its path by a finger, and out of shape by it. that fades out near the slot, where the card must land. */
+export function gooLean(f: GooFrame, dx: number, dy: number): GooFrame {
+  const near = clamp(f.optical * 5, 0, 1);
+  // caught springing back, what is left of one pull adds to the next.
+  const x = clamp(dx, -gooReach, gooReach) * near;
+  const y = clamp(dy, -gooReach, gooReach) * near;
+  if (x === 0 && y === 0) return f;
+  const xx = (x / gooReach) ** 2;
+  const yy = (y / gooReach) ** 2;
+  const size = 1 - gooShrink * Math.min(xx + yy, 1);
+  const width = f.card.width * size * (1 + gooStretch * (xx - yy));
+  const height = f.card.height * size * (1 + gooStretch * (yy - xx));
+  const card = rect(f.card.x + x + (f.card.width - width) / 2, f.card.y + y + (f.card.height - height) / 2, width, height);
   return {
     source: f.source,
     sourceRadius: f.sourceRadius,
     card,
-    cardRadius: f.cardRadius,
+    cardRadius: Math.min(f.cardRadius, width / 2, height / 2),
     merge: f.merge,
     optical: f.optical,
     bounds: growRect(unionRect(f.source, card), f.merge / 4),
@@ -153,18 +163,6 @@ export function roundedRectDistance(px: number, py: number, r: Rect, radius: num
   const dx = Math.abs(px - r.x - hx) - hx + rad;
   const dy = Math.abs(py - r.y - hy) - hy + rad;
   return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - rad;
-}
-
-/** polynomial smooth minimum, k ≤ 0 the plain one (glass.ts smoothMin, the shaders' smin). */
-export function gooMin(a: number, b: number, k: number): number {
-  if (!(k > 0)) return Math.min(a, b);
-  const h = Math.max(k - Math.abs(a - b), 0);
-  return Math.min(a, b) - (h * h) / (4 * k);
-}
-
-/** the one field the glass, its rim and the ink's clip all read. */
-export function gooField(px: number, py: number, f: GooFrame): number {
-  return gooMin(roundedRectDistance(px, py, f.source, f.sourceRadius), roundedRectDistance(px, py, f.card, f.cardRadius), f.merge);
 }
 
 /**

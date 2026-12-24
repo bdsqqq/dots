@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dropBack, dropBlob, dropField, dropFloat, dropInk, dropLobes, dropOpenFrom, dropShape, dropTorn, dropTravel, dropVeil, type Drop } from "./droplet.ts";
+import { dropBack, dropBlob, dropClear, dropExit, dropFade, dropField, dropFloat, dropInk, dropOpenFrom, dropPlace, dropShadow, dropShape, dropTorn, dropTravel, dropVeil, type Drop } from "./droplet.ts";
 import { gooFrame, roundedRectDistance } from "../controlcenter/goo.ts";
 import { rect } from "../controlcenter/grid.ts";
 import { spring, type Tuning } from "../primitives/fluid.ts";
-import { smoothMin } from "../primitives/glass.ts";
+import { edgeVeilAt } from "../primitives/glass.ts";
+import { springSettled, springStep } from "../primitives/knob.ts";
 
 const at = (d: number, m = 0, x = 640, root = 640): Drop => {
   const b = dropBlob(d);
@@ -104,7 +105,7 @@ test("no waist until it is deep, and it never becomes a thread", () => {
 });
 
 test("pulled, reversed and let go in any order, the outline never jumps", () => {
-  const place = rect(410, 160, 460, 480);
+  const at = dropPlace(640, 1280, 800, 460, 32), place = rect(at.x, at.y, 460, at.maxHeight);
   for (let seed = 1; seed <= 12; seed++) {
     let k = seed * 7919;
     const random = (n: number) => (k = (k * 48271) % 2147483647) % n;
@@ -139,7 +140,7 @@ test("pulled, reversed and let go in any order, the outline never jumps", () => 
       const now: number[] = [];
       for (let y = 1; y < 260; y += 16) for (let x = 340; x <= 940; x += 24) {
         const glass = morph.x > 0 ? roundedRectDistance(x, y, f.card, f.cardRadius) : Infinity;
-        // droplet.frag's own drop goes with the neck, under the glass.
+        // the drop at the neck's end goes with it, under the panel's.
         now.push(Math.min(dropField(x, y, { ...s, r: s.r * (1 - s.tear) }), glass));
       }
       // only near the outline: far off it is no distance.
@@ -191,10 +192,7 @@ test("the panel hangs from its place and never goes far", () => {
 test("the glass starts as the very drop the black one ends as", () => {
   const b = dropBlob(dropTravel);
   const source = rect(640 - b.r, b.y - b.r, b.r * 2, b.r * 2);
-  const f = gooFrame(source, rect(410, 160, 460, 480), b.r, 24, 0);
-  const { lobes, merge } = dropLobes(f.card.width, f.card.height, 62, 24, 0);
-  for (const l of lobes) assert.deepEqual(l, { x: 0, y: 0, width: f.card.width, height: f.card.height });
-  assert.equal(merge, 0);
+  const f = gooFrame(source, rect(410, 54, 460, 480), b.r, 24, 0);
   for (let a = 0; a < 6.28; a += 0.1) {
     const x = 640 + Math.cos(a) * b.r;
     const y = b.y + Math.sin(a) * b.r;
@@ -204,43 +202,105 @@ test("the glass starts as the very drop the black one ends as", () => {
   }
 });
 
-test("at rest it is the launcher's own two lobes", () => {
-  assert.deepEqual(dropLobes(460, 480, 61, 24, 1), { lobes: [{ x: 0, y: 0, width: 460, height: 61 }, { x: 0, y: 61, width: 460, height: 419 }], merge: 24 });
+test("the panel is around the drop and down from its top, on any output", () => {
+  const top = dropBlob(dropTravel).y - dropBlob(dropTravel).r;
+  // an output, each way up, and a short one.
+  for (const [w, h] of [[1280, 800], [800, 1280], [1280, 360], [480, 270]] as const) {
+    const width = Math.min(w - 64, 460);
+    for (let x = w / 4 - 60; x <= (w * 3) / 4 + 60; x += 7) {
+      const p = dropPlace(x, w, h, width, 32);
+      assert.ok(Math.abs(p.y - top) <= 0.5, `${p.y}, not ${top}`);
+      assert.ok(p.x >= 32 && p.x + width <= w - 32 && p.y + p.maxHeight <= h - 32, `${w}x${h} at ${x}: off the output`);
+      const off = Math.abs(p.x + width / 2 - x);
+      // moved only where it would not fit, and then no further than it has to.
+      if (x - width / 2 >= 32 && x + width / 2 <= w - 32) assert.ok(off <= 0.5, `${w}x${h} at ${x}: ${off} off`);
+      else assert.ok(p.x === 32 || p.x + width === w - 32, `${w}x${h} at ${x}: clamped to ${p.x}`);
+    }
+  }
+  assert.equal(dropPlace(640, 1280, 800, 460, 32).maxHeight, 480);
 });
 
-test("one rounded body until late, never swelling past its box", () => {
-  const card = (m: number) => gooFrame(rect(618, 74, 44, 44), rect(410, 160, 460, 480), 22, 24, m).card;
-  let waist = -Infinity;
-  for (let m = 0; m <= 1.0001; m += 0.01) {
-    const c = card(m);
-    const { lobes, merge } = dropLobes(c.width, c.height, 61, 24, m);
-    const field = (x: number, y: number) => {
-      const d = lobes.map((l) => (l.height > 0 ? roundedRectDistance(x, y, rect(l.x, l.y, l.width, l.height), 24) : Infinity));
-      return smoothMin(d[0]!, d[1]!, merge);
-    };
-    let out = 0;
-    for (let y = 0; y <= c.height; y += 2) while (field(-out, y) < 0) out += 0.1;
-    assert.ok(out < 1, `m ${m}: ${out}px past its side`);
-    const side = field(0, Math.min(61, c.height / 2));
-    if (m <= 0.5) assert.ok(Math.abs(side) < 1e-9, `m ${m}: a waist already, ${side}`);
-    waist = Math.max(waist, side);
+test("dismissed, it is gone in 120ms, sooner than it comes, whatever the frame rate", () => {
+  const until = (k: Tuning, left: number, hz: number) => {
+    let s = { x: 1, v: 0 }, n = 0;
+    while (left > 0 ? s.x > left : !springSettled(s, 0, 0.002)) { s = springStep(s, 0, k.omega, k.zeta, 1 / hz); n++; }
+    return (n * 1000) / hz;
+  };
+  for (const hz of [60, 144]) {
+    assert.ok(until(dropExit, 0.01, hz) <= 120, `1% left after ${until(dropExit, 0.01, hz)}ms`);
+    assert.ok(until(dropExit, 0, hz) <= 170, `unmapped after ${until(dropExit, 0, hz)}ms`);
+    assert.ok(until(dropExit, 0.05, hz) < until(spring(0.35), 0.05, hz) / 2);
   }
-  assert.ok(waist > 2, `and it ends with one: ${waist}`);
 });
 
 test("black to clear and the ink ride the morph", () => {
-  assert.equal(dropVeil(0, 0.1), 1);
-  assert.ok(Math.abs(dropVeil(1, 0.1) - 0.1) < 1e-12);
-  assert.equal(dropVeil(1.05, 0.1), dropVeil(1, 0.1));
+  assert.equal(dropVeil(0), 1);
+  assert.ok(Math.abs(dropVeil(1) - dropClear) < 1e-12);
+  assert.equal(dropVeil(1.05), dropVeil(1));
   assert.equal(dropInk(0.4), 0);
   assert.equal(dropInk(1), 1);
   for (let m = 0; m < 1; m += 0.01) {
-    assert.ok(dropVeil(m + 0.01, 0.1) <= dropVeil(m, 0.1));
+    assert.ok(dropVeil(m + 0.01) <= dropVeil(m));
     assert.ok(dropInk(m + 0.01) >= dropInk(m));
   }
 });
 
-test("droplet.frag has the same field", () => {
-  const src = readFileSync(new URL("../primitives/shaders/droplet.frag", import.meta.url), "utf8");
-  for (const line of ["h * h / (4.0 * k)", "p.y + 1.0", "length(p - drop.xy) - drop.z", "- drop.z, shoulder), foot)", "(1.0 - tear) * 0.5"]) assert.ok(src.includes(line), line);
+// siri's: how much of what is behind it shows, down the drop's middle.
+test("the glass opens where siri's does", () => {
+  const through = (bottom: number, y: number) => {
+    let d = 0;
+    while (reach(at(d)) < bottom && d < dropTravel) d += 0.25;
+    const f = dropFade(d, 0, 1, 54, 480);
+    return 1 - edgeVeilAt(0, y, [0, f.from, 0, 0], [0, f.length, 0, 0], 1, f.end);
+  };
+  for (const [bottom, rows] of [
+    [61, [[18, 0.01], [30, 0.04], [42, 0.13], [54, 0.28]]],
+    [89.5, [[18, 0.01], [30, 0.05], [42, 0.13], [54, 0.24], [66, 0.38], [78, 0.59]]],
+    [124.5, [[30, 0.01], [48, 0.07], [66, 0.23], [84, 0.44], [102, 0.74], [114, 0.89]]],
+    [151, [[48, 0], [66, 0.02], [84, 0.14], [102, 0.31], [120, 0.57], [138, 0.9]]],
+  ] as const) for (const [y, light] of rows) assert.ok(Math.abs(through(bottom, y) - light) < 0.12, `${bottom} deep, at ${y}: ${through(bottom, y)}, not ${light}`);
+});
+
+test("black until there is something to see, and the drop's own glass over the panel's height", () => {
+  for (const d of [10, 60, 100]) assert.equal(dropFade(d, 0, 0, 54, 480).end, 1);
+  assert.ok(Math.abs(dropFade(100, 0, 1, 54, 480).end - 0.1) < 1e-9);
+  // whatever it holds: black at its top, clearest at its bottom.
+  for (const seen of [0, 1]) for (const height of [112, 300, 480]) {
+    const f = dropFade(100, 1, seen, 54, height);
+    assert.ok(Math.abs(f.from - 54) < 1e-9 && Math.abs(f.length - height) < 1e-9 && Math.abs(f.end - dropClear) < 1e-9);
+  }
+  // and never a jump on the way, wherever on it: over the drop, then the card it is.
+  const veil = (m: number, y: number) => {
+    const b = dropBlob(100), c = gooFrame(rect(640 - b.r, b.y - b.r, b.r * 2, b.r * 2), rect(410, 54, 460, 480), b.r, 24, m).card;
+    const f = dropFade(100, m, 1, c.y, c.height);
+    return edgeVeilAt(0, y, [0, f.from, 0, 0], [0, f.length, 0, 0], 1, f.end);
+  };
+  for (let m = 0; m < 1.05; m += 0.01) {
+    assert.ok(veil(m, 60) > 0.96, `m ${m}: not black at its top, ${veil(m, 60)}`);
+    for (let y = 56; y < 530; y += 6) assert.ok(Math.abs(veil(m + 0.01, y) - veil(m, y)) < 0.05, `m ${m}, at ${y}: ${veil(m, y)} to ${veil(m + 0.01, y)}`);
+  }
+  let was = dropFade(0, 0, 0, 54, 480);
+  for (let d = 1; d <= 130; d++) {
+    const f = dropFade(d, 0, 1, 54, 480);
+    assert.ok(Math.abs(f.from - was.from) < 2 && Math.abs(f.length - was.length) < 1, `at ${d}`);
+    was = f;
+  }
+  assert.equal(dropShadow(0.45), 0);
+  assert.equal(dropShadow(1), 1);
+});
+
+test("light ink reads over a white window, the lowest row too", () => {
+  const lum = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  // the last row's middle is 34px off the panel's bottom, its ink 7px to either side.
+  for (const height of [112, 200, 300, 480]) for (const y of [height - 41, height - 34, height - 27]) {
+    const f = dropFade(100, 1, 1, 0, height);
+    const behind = lum(1 - edgeVeilAt(0, y, [0, f.from, 0, 0], [0, f.length, 0, 0], 1, f.end));
+    const ratio = (ink: number) => (lum(ink) + 0.05) / (behind + 0.05);
+    assert.ok(ratio(1) >= 4.5 && ratio(0xd6 / 255) >= 3, `${height} tall, at ${y}: ${ratio(1)}, muted ${ratio(0xd6 / 255)}`);
+  }
+});
+
+test("liquidglass.frag has the same field", () => {
+  const src = readFileSync(new URL("../primitives/shaders/liquidglass.frag", import.meta.url), "utf8");
+  for (const line of ["h * h / (4.0 * k)", "smin(p.y + 1.0, smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w), pourNeck.z)", "(1.0 - pourNeck.y) * 0.5", "- pourDrop.w;"]) assert.ok(src.includes(line), line);
 });

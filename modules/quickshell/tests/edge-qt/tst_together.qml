@@ -29,8 +29,16 @@ ShellCase {
     }
     readonly property var icon: ({ x: 20, y: 16 })
 
+    function cleanup() {
+        Quickshell.screen.height = 800
+        shell.destroy()
+        windows = []
+        wait(30)
+        compare(Design.Motion.active, 0)
+    }
+
     // ── the bar and a stack
-    function test_a_stack_clears_the_bar_and_goes_under_it() {
+    function test_a_stack_clears_the_bar() {
         ipc("bar", "show")
         rest()
         stacked(["mic"])
@@ -42,13 +50,40 @@ ShellCase {
         compare(f.on, "control-center")
         f.to(1070, 20, 16)
         wait(300)
-        // taken after the drag's own threshold, then 1:1.
+        verify(topOf(over) < was - 8 && topOf(over) >= was - 20, "a little way after the finger: " + topOf(over))
+        verify(!page().crossed, "never as far as the bar")
+        compare(topOf(base), below, "only the top one")
+        f.to(1070, was + 20, 16).up()
+        rest()
+        fuzzyCompare(topOf(over), was, 0.01)
+    }
+    // one that rests right below the bar still reaches under it, by a drag: on
+    // the panel's first row, or any too tall for a low output. one stacked on
+    // another can't: it rests 8px further down, and gives 13 at most.
+    function test_a_card_goes_under_the_bar_data() { return [{ tag: "first row", low: false }, { tag: "low output", low: true }] }
+    function test_a_card_goes_under_the_bar(d) {
+        if (d.low) {
+            Quickshell.screen.height = 360
+            const p = panel()
+            p.height = Qt.binding(() => 360 - (p.margins.top || 0))
+        }
+        ipc("bar", "show")
+        rest()
+        if (d.low) stacked([])
+        else { open("controls"); panel().openGroup(); rest() }
+        const over = cards()[0], was = topOf(over)
+        compare(was, 40, "clear of it")
+        verify(!page().crossed, "at rest nothing is under it")
+        const f = finger(1, 1070, was + 20)
+        compare(f.on, "control-center")
+        f.to(1070, 25, 12)
+        wait(300)
+        const at = topOf(over)
+        f.to(1070, 6, 8)
+        wait(300)
+        verify(topOf(over) < at && at < was, "after the finger, all the way")
         verify(topOf(over) < 32, "under the strip: " + topOf(over))
         verify(page().crossed)
-        compare(topOf(base), below, "only the top one")
-        const at = topOf(over)
-        f.to(1070, 10, 1)
-        tryVerify(() => Math.abs(at - topOf(over) - 10) < 0.5, 500)
         // what draws it reaches where it is.
         const glass = find(over, i => "optical" in i && "gridOrigin" in i)
         verify(glass.mapToItem(null, 0, 0).y <= 0, "the glass is not cut at the strip's lower edge")

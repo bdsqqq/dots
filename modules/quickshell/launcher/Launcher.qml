@@ -5,14 +5,13 @@
 //      the shell's own frames and tokens so it looks like the rest of it.
 //
 // liquid glass over a snapshot of the output, taken as the window maps
-// (../primitives/GlassBackdrop.qml): two lobes, header and results, drawn as
-// one body that pinches where they meet. it floats, touching no screen edge,
-// so it has no black to bleed in (../docs/MATERIAL.md, "bezel bleed"): both
-// lobes are the shared `clear` tint (../docs/refs/3-home-clear.jpg). only on
-// its way out of the top edge is it black: a droplet under the finger, which
-// tears off and clears into the panel (droplet.ts). opened any other way it
-// grows in place, and so it leaves; a pull that catches it leaving draws it
-// into the drop from what is left of it. the field
+// (../primitives/GlassBackdrop.qml): one rounded card with the search field and
+// the results in it. pulled out of the top edge it is a droplet under the finger,
+// black at the bezel and glass at its end, which tears off and grows into the
+// card around where it is (droplet.ts): one body, one pass and one glass all
+// along. opened any other way it grows in place, or out of the bar's icon, in
+// that same glass: black at its top, see-through at its bottom. dismissed, it is gone in
+// 120ms, and a pull never waits for that. the field
 // and back button are flat light fills on it, never a second glass: apple
 // avoids glass on glass (wwdc25 219). until the snapshot lands the panel
 // is transparent and takes no taps, but it already has keyboard focus, so
@@ -31,6 +30,8 @@
 // @prop following, ended() - a finger swiping down lisgd's edge on the open
 //   launcher (primitives/EdgePull.qml): nothing comes of it here
 // @fn forceUnmap() - unmap a closing launcher now (the shell's settle watchdog)
+// @fn renew() - about to open: unmap one still leaving that this one can't turn
+//   around (one from the edge, with no finger on it)
 // @signal unmapped - the window left the screen (the shell's settle waits for it)
 // @prop asked - the bar's icon that asked for it, as a rect on the output, or
 //   null: any other way
@@ -77,23 +78,36 @@ PanelWindow {
     readonly property alias mapped: motion.mapped
     readonly property alias following: watch.following
     function forceUnmap(): void { motion.forceUnmap() }
+    // the drop's place and glass are not for one asked for by name: what is left
+    // of either is finished.
+    function renew(): void { if (dropped && motion.pull === null) motion.forceUnmap() }
 
-    // out of the edge, until it has settled as the panel or gone back.
-    property bool poured: false
+    // it came out of the edge: it stays where it tore off, in the drop's glass.
+    property bool dropped: false
+    // and has settled there as the panel; until then it is poured.
+    property bool whole: false
+    readonly property bool poured: dropped && !whole
     property bool torn: false
-    // the glass and the rows cost a first drawing (~100ms on lgo-z2e): the first
-    // drop has it while it hangs, black on black, not as it tears off.
+    // closed as a panel, not put back as a drop: it fades where it is.
+    property bool dismissed: false
+    // the rows cost a first drawing (with the glass ~100ms on lgo-z2e): the first
+    // drop has it while it hangs, unseen, not as it tears off.
     property bool warm: false
     // where the finger has the drop.
     property real dropX: 0
     readonly property bool pouring: poured && torn && snapshot.revealed
     onPouringChanged: if (poured) morph.to(pouring ? 1 : 0, pouring ? Design.Theme.t.fluidDroplet : null)
+    onTornChanged: if (torn) {
+        // torn off again before it was a drop again, it doesn't jump there.
+        if (morph.position === 0) home.snap(dropX)
+        else home.to(dropX)
+    }
     function tear(): void {
-        torn = Logic.dropTorn(torn, isOpen, motion.pull !== null && motion.pull.thrown === null, motion.position)
+        if (!dismissed) torn = Logic.dropTorn(torn, isOpen, motion.pull !== null && motion.pull.thrown === null, motion.position)
     }
     // all come to rest exactly there, so the panel takes over as it is.
     function landed(): void {
-        if (poured && torn && motion.settled && morph.settled && carry.settled && motion.position === 1 && morph.position === 1) poured = false
+        if (poured && torn && motion.settled && morph.settled && home.settled && motion.position === 1 && morph.position === 1) whole = true
         if (!poured && motion.position === 1) warm = true
     }
     Primitives.Slide {
@@ -103,17 +117,17 @@ PanelWindow {
         // capture would have it in.
         revealed: snapshot.revealed || root.poured && mapped && snapshot.live && snapshot.probed
         travel: Logic.dropTravel
-        tuning: root.trigger && root.isOpen ? Design.Theme.t.fluidRelease : Design.Theme.t.fluidSurface
+        tuning: root.dismissed ? Logic.dropExit : root.trigger && root.isOpen ? Design.Theme.t.fluidRelease : Design.Theme.t.fluidSurface
         underFinger: true
         openFrom: Logic.dropOpenFrom(root.torn)
         onOpening: root.trigger = root.asked
         onPullChanged: {
             if (pull !== null) {
+                // the last panel is over: this one starts from the edge.
+                if (root.dismissed) forceUnmap()
                 const quarter = Frames.edgeQuarter(root.screen.width)
                 const x = Frames.resist(pull.y + pull.dy, quarter, root.screen.width - quarter, 60)
-                // one leaving in place goes on until this pull is granted
-                // (catchLeaving); gone by then, the drop starts from the edge.
-                if (!mapped || !root.poured) anchor.snap(x)
+                if (!mapped) anchor.snap(x)
                 else {
                     if (!root.pulled) {
                         aside.snap(root.dropX + aside.position - x)
@@ -125,7 +139,7 @@ PanelWindow {
             }
             root.pulled = pull !== null
             // may be asked for, and let go, before it is its turn to map.
-            if (!mapped) root.poured = pull !== null
+            if (!mapped) root.dropped = pull !== null
             root.tear()
         }
         onPositionChanged: root.tear()
@@ -134,10 +148,13 @@ PanelWindow {
         onUsableChanged: if (!usable) fingers.untap()
         onUnmapped: {
             // a pull that waits for its turn, another one having the screen.
-            root.poured = pull !== null
+            root.dismissed = false
+            root.whole = false
+            root.dropped = pull !== null
+            root.tear()
             morph.snap(0)
-            carry.snap(0)
             aside.snap(0)
+            seen.snap(0)
             reflow.snap(0)
             anchor.snap(root.dropX)
             root.unmapped()
@@ -154,18 +171,8 @@ PanelWindow {
     Primitives.Fluid { id: morph; onRested: root.landed() }
     // the neck's foot on the bezel, trailing the finger.
     Primitives.Fluid { id: anchor }
-    // a pull caught it leaving in place, `caught` of the way out: 1 as it was
-    // then, 0 none of that is left.
-    property real caught: 0
-    Primitives.Fluid { id: carry; onRested: root.landed() }
-    function catchLeaving(): void {
-        caught = 1 - motion.position
-        carry.snap(1)
-        carry.to(0, null, caught > 0 ? -motion.velocity / caught : 0)
-        morph.snap(1)
-        morph.to(0)
-        poured = true
-    }
+    // where it tore off, which is where the panel stays.
+    Primitives.Fluid { id: home; onRested: root.landed() }
     // asked for again mid-exit its rows start over at once, its height from what
     // it was: 1 `leftHeight`, 0 its own.
     property real leftHeight: 0
@@ -174,14 +181,17 @@ PanelWindow {
     // a new finger caught a drop going back in: how far beside it that was.
     property bool pulled: false
     Primitives.Fluid { id: aside; tuning: Design.Theme.t.fluidTrack }
+    // the finger's depth; dismissed on its way out of the drop, what it was then.
+    property real leftAt: 1
+    readonly property real depth: poured && dismissed ? leftAt : motion.position
     // how much of its place it is out of, and what is left to see of it there.
-    readonly property real out: poured ? caught * carry.position : 1 - motion.position
+    readonly property real out: poured ? dismissed ? 1 - motion.position / leftAt : 0 : 1 - motion.position
     readonly property real grown: Math.min(Math.max(1 - out, 0), 1)
     // out of the icon it is there early, and its ink once it has room.
     readonly property real shownInPlace: trigger ? Math.min(grown * 4, 1) : grown
     readonly property real inkInPlace: trigger ? Logic.dropInk(grown) : grown
     // the panel's outline now, in `stack`.
-    readonly property var drop: Logic.dropBlob(motion.position * Logic.dropTravel)
+    readonly property var drop: Logic.dropBlob(depth * Logic.dropTravel)
     // a drop is round, the panel's corners are its own.
     readonly property var corners: {
         const m = poured ? Math.min(Math.max(morph.position, 0), 1) : 1
@@ -197,7 +207,20 @@ PanelWindow {
         const r = drop.r
         return Goo.gooFrame({ x: dropX + aside.position - r - stack.x, y: drop.y - r - stack.y, width: r * 2, height: r * 2 }, place, r, panel.metrics.topLeft, morph.position).card
     }
-    readonly property var lobes: Logic.dropLobes(card.width, card.height, stack.seam, Design.Theme.t.liquidGlass.merge, Math.min(poured ? morph.position : 1, trigger ? grown : 1))
+    // while it hangs, and what is left of its neck once it is torn: the same body
+    // of glass as the panel, on the output.
+    readonly property var hang: {
+        if (!poured) return null
+        const cap = Math.min(drop.r, card.height / 2)
+        const shape = Logic.dropShape(depth * Logic.dropTravel, morph.position, anchor.position, stack.x + card.x + card.width / 2, stack.y + card.y + cap, cap)
+        // the panel has the drop from the first of it: this one goes with the neck.
+        return shape.tear < 1 ? Object.assign({}, shape, { r: shape.r * (1 - shape.tear) }) : null
+    }
+    // black until there is a live capture to see through, then clear from the
+    // bottom up. a frozen one stays black until it is the panel.
+    readonly property bool sees: poured && snapshot.live && snapshot.texture !== null
+    onSeesChanged: if (sees) seen.to(1)
+    Primitives.Fluid { id: seen }
     // the rows are there to see, about where they will stay: before that they,
     // and the way back, take no tap. the keys don't wait for it.
     readonly property bool arrived: grown > (trigger ? 0.9 : 0.5) && (!poured || morph.position > 0.9)
@@ -442,12 +465,17 @@ PanelWindow {
     }
 
     onIsOpenChanged: {
-        if (isOpen && motion.mapped) {
-            leftHeight = tall
-            reflow.snap(1)
-            reflow.to(0)
-            // before the finger has it, while its speed is still the exit's.
-            if (!poured && motion.pull !== null && motion.pull.thrown === null) catchLeaving()
+        if (isOpen) {
+            renew()
+            dismissed = false
+            if (motion.mapped) {
+                leftHeight = tall
+                reflow.snap(1)
+                reflow.to(0)
+            }
+        } else if (motion.mapped && motion.revealed && (!poured || torn && motion.position > 0)) {
+            leftAt = motion.position
+            dismissed = true
         }
         motion.isOpen = isOpen
         tear()
@@ -526,43 +554,19 @@ PanelWindow {
         outputOrigin: Qt.point(0, root.screen.height - root.height)
     }
 
-    // the droplet, and what is left of its neck once the glass has the rest.
-    ShaderEffect {
-        readonly property real cap: Math.min(root.drop.r, root.card.height / 2)
-        readonly property var shape: Logic.dropShape(motion.position * Logic.dropTravel, morph.position, anchor.position, stack.x + root.card.x + root.card.width / 2, stack.y + root.card.y + cap, cap)
-        visible: root.poured && motion.revealed && shape.tear < 1
-        // the feet reach 107px to either side of the root.
-        x: Math.min(shape.root, shape.x) - 112
-        width: Math.abs(shape.root - shape.x) + 224
-        height: Math.max(1, shape.y + shape.r + 8)
-        readonly property size size: Qt.size(width, height)
-        readonly property point origin: Qt.point(x, y)
-        readonly property real root: shape.root
-        // under the glass it goes with the neck, or it would edge it.
-        readonly property vector3d drop: Qt.vector3d(shape.x, shape.y, shape.r * (1 - shape.tear))
-        readonly property real neck: shape.neck
-        readonly property real tear: shape.tear
-        readonly property real foot: shape.foot
-        readonly property real shoulder: shape.shoulder
-        // the glass's own under a black veil.
-        readonly property real rim: Design.Theme.t.liquidGlass.rimBottom * (1 - Design.Theme.t.liquidGlass.rimDamp)
-        fragmentShader: Qt.resolvedUrl("../primitives/shaders/droplet.frag.qsb")
-    }
-
     Item {
         id: stack
         // macos spotlight scale: compact, and only as tall as its rows. the top
         // edge stays put while the list grows or shrinks, so typing doesn't
         // make the search field jump.
-        readonly property var place: root.trigger ? Logic.iconPlace(root.trigger.x, Design.Theme.t.barHeight, root.screen.width, root.screen.height, width, Design.Theme.t.space2) : null
+        readonly property var place: root.trigger ? Logic.iconPlace(root.trigger.x, Design.Theme.t.barHeight, root.screen.width, root.screen.height, width, Design.Theme.t.space2)
+            : root.dropped ? Logic.dropPlace(home.position, root.screen.width, root.screen.height, width, Design.Theme.t.space8) : null
         readonly property int maxHeight: place ? place.maxHeight : Math.min(root.screen.height - Design.Theme.t.space8 * 2, 480)
         readonly property int chromeHeight: panel.inset * 2 + header.height + column.spacing
         readonly property int emptyHeight: 44
-        // where the lobes meet: halfway through the gap under the header.
-        readonly property real seam: panel.inset + header.height + column.spacing / 2
 
         x: place ? place.x : (parent.width - width) / 2
-        y: (place ? place.y : Math.round((root.screen.height - maxHeight) / 2)) + (root.poured ? Logic.dropFloat(motion.position) * (1 - carry.progress) : 0)
+        y: (place ? place.y : Math.round((root.screen.height - maxHeight) / 2)) + (root.poured ? Logic.dropFloat(root.depth) : 0)
         width: Math.min(root.screen.width - Design.Theme.t.space8 * 2, 460)
         height: Math.min(maxHeight, chromeHeight + Math.max(emptyHeight, list.contentHeight))
         // hidden, not invisible, while the snapshot is taken: the search field
@@ -571,25 +575,37 @@ PanelWindow {
 
         Primitives.LiquidGlass {
             readonly property var rest: Design.Theme.t.liquidGlass
-            // it leaves the bar as the bar's black, too.
-            readonly property real veil: Logic.dropVeil(Math.min(root.poured ? morph.position : 1, root.trigger ? root.grown : 1), rest.clearVeil)
-            // until it tears off, droplet.frag has all of it.
-            visible: !root.poured || morph.position > 0 || !root.warm
-            // no picture to see through yet: black, but not all at once.
-            // nor out of the icon: glass that thins would light up on the bar.
-            opacity: snapshot.texture && !root.trigger ? 1 : root.shownInPlace
-            x: root.card.x - spec.spill
-            y: root.card.y - spec.spill
-            width: root.card.width + spec.spill * 2
-            height: root.card.height + spec.spill * 2
-            // its rim would show on the neck's black.
-            spec: root.poured ? Object.assign({}, rest, { shadow: rest.shadow * morph.progress, rimLit: rest.rimLit * morph.progress, rimQuiet: rest.rimQuiet * morph.progress, rimBottom: rest.rimBottom * morph.progress }) : rest
-            merge: root.lobes.merge
+            // out of the edge it is one body with the bezel: from the output's top,
+            // and as wide as the feet, 109px to either side of the root, or of the drop
+            // that has run ahead of it.
+            readonly property rect box: {
+                const c = root.card
+                if (!root.poured) return Qt.rect(c.x, c.y, c.width, c.height)
+                const h = root.hang
+                const left = h ? Math.min(c.x, Math.min(h.root, h.x) - 112 - stack.x) : c.x
+                const right = h ? Math.max(c.x + c.width, Math.max(h.root, h.x) + 112 - stack.x) : c.x + c.width
+                const bottom = h ? Math.max(c.y + c.height, h.y + h.r + 8 - stack.y) : c.y + c.height
+                return Qt.rect(left, -stack.y, right - left, Math.max(1, bottom + stack.y))
+            }
+            // black at its top, however it was opened, down to the drop's end or
+            // the card's; out of the icon all black as it leaves the bar.
+            readonly property var fade: root.poured ? Logic.dropFade(root.depth * Logic.dropTravel, morph.position, seen.position, stack.y + root.card.y, root.card.height)
+                : { from: stack.y + root.card.y, length: root.card.height, end: Logic.dropVeil(root.trigger ? root.grown : 1) }
+            // it fades whole: glass that thins would light up under its black.
+            opacity: root.shownInPlace
+            x: box.x - spec.spill
+            y: box.y - spec.spill
+            width: box.width + spec.spill * 2
+            height: box.height + spec.spill * 2
+            // no rim on the drop's black until it is whole.
+            spec: root.poured ? Object.assign({}, rest, {
+                shadow: rest.shadow * Logic.dropShadow(morph.position),
+                rimDamp: 1 + (rest.rimDamp - 1) * morph.progress
+            }) : rest
             backdrop: snapshot.texture
-            // clear resolves against spec, so it follows the token's clear veil.
-            tint: root.poured || root.trigger && root.grown < 1 ? { from: [0, 0], to: [0, 0], startVeil: veil, endVeil: veil } : "clear"
-            progress: root.trigger ? 1 : root.shownInPlace
-            shapes: root.lobes.lobes.map(l => Object.assign({ metrics: root.corners }, l))
+            tint: ({ attached: { top: fade.length }, overscan: fade.from - stack.y - box.y, startVeil: 1, endVeil: fade.end })
+            shapes: [{ x: root.card.x - box.x, y: root.card.y - box.y, width: root.card.width, height: root.card.height, metrics: root.corners }]
+            pour: root.hang ? { drop: root.hang, x: -stack.x - box.x, y: 0 } : null
         }
 
         // the panel's content, hung from the top of the outline and cut to it.
@@ -614,7 +630,7 @@ PanelWindow {
             scale: ink.width / width
             role: "panel"
             material: "glass"
-            // the LiquidGlass above paints it, split into lobes.
+            // the LiquidGlass above paints it.
             grouped: true
             // content on the launcher's tall face: glassInk pushed to pure
             // white, with muted text closer to it, so subtitles and the
@@ -797,7 +813,7 @@ PanelWindow {
                         }
                     }
 
-                    // the results lobe is drawn once behind this viewport;
+                    // the glass is drawn once behind this viewport;
                     // rows only paint their highlight.
                     ResultList {
                         id: list
@@ -840,19 +856,14 @@ PanelWindow {
 
                     // one effect for the list: header depth + 12 under the
                     // search row, a short bare-edge cue at the bottom. clipped
-                    // to the two lobes (in this item's px), so rows behind
-                    // the field stay inside the glass through the waist.
+                    // to the card (in this item's px), its corners too.
                     Primitives.ScrollEdge {
                         id: edge
                         z: 1
                         target: list
                         bandTop: header.height + 12
                         bandBottom: 32
-                        clipMerge: Design.Theme.t.liquidGlass.merge
-                        clipShapes: [
-                            { x: -panel.inset, y: -panel.inset, width: stack.width, height: stack.seam, metrics: panel.metrics },
-                            { x: -panel.inset, y: stack.seam - panel.inset, width: stack.width, height: stack.height - stack.seam, metrics: panel.metrics }
-                        ]
+                        clipShape: ({ x: -panel.inset, y: -panel.inset, width: stack.width, height: stack.height, metrics: panel.metrics })
                     }
                 }
 

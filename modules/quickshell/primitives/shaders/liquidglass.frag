@@ -85,6 +85,12 @@ layout(std140, binding = 0) uniform buf {
     float shadowRadius;
     vec2 shadowOffset;
     float progress;     // materialize 0..1: lens, highlights, rim, shadow and veil ramp from none to full
+    // a drop hanging from the top bezel, joined to the shapes by a plain min
+    // (../../launcher/droplet.ts; pourFrom.z = 0: none, and nothing else changes)
+    vec4 pourDrop;      // x, y, radius, the neck's half width, in output px
+    vec4 pourNeck;      // root x, tear, smooth-min k at the bezel, and at the drop
+    vec3 pourFrom;      // the output's origin in item px, on
+    vec4 edgeLight;     // siri's line along the bottom: strength (0 = none), the normal's y where it starts and is full, glow inside it
 };
 layout(binding = 1) uniform sampler2D backdropSource;
 
@@ -117,6 +123,23 @@ float smin(float a, float b, float k) {
     return min(a, b) - h * h / (4.0 * k);
 }
 
+float segment(vec2 p, vec2 a, vec2 b) {
+    vec2 d = b - a;
+    float len2 = dot(d, d);
+    float t = len2 > 1e-6 ? clamp(dot(p - a, d) / len2, 0.0, 1.0) : 0.0;
+    return length(p - a - d * t);
+}
+
+// the bezel (from 1px off screen, so its edge isn't drawn), the neck and the
+// drop. droplet.ts `dropField` is the same field, and its tests pin it; change
+// them together.
+float pourField(vec2 p) {
+    vec2 a = vec2(pourNeck.x, 0.0);
+    vec2 part = (pourDrop.xy - a) * ((1.0 - pourNeck.y) * 0.5);
+    float n = min(segment(p, a, a + part), segment(p, pourDrop.xy, pourDrop.xy - part)) - pourDrop.w;
+    return smin(p.y + 1.0, smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w), pourNeck.z);
+}
+
 // one field for the whole stack: fill, normals, contact, shadow and rim all
 // read it, so merged shapes share one outline. unrolled: no uniform arrays.
 float mapAll(vec2 p) {
@@ -125,6 +148,7 @@ float mapAll(vec2 p) {
     if (count > 2.5) d = smin(d, sdShape(p, rect2, radii2), merge);
     if (count > 3.5) d = smin(d, sdShape(p, rect3, radii3), merge);
     if (count > 4.5) d = smin(d, sdShape(p, rect4, radii4), merge);
+    if (pourFrom.z > 0.5) d = min(d, pourField(p - pourFrom.xy));
     return d;
 }
 
@@ -296,8 +320,20 @@ vec3 shade(vec2 p, float dU, float v, float m) {
     // no rim where a hanging panel continues the outline (glass.ts bridgeRim)
     if (tintBridge.w > 0.5) rimM *= 1.0 - smoothstep(tintBridge.x - 0.5, tintBridge.x + 0.5, p.x) * (1.0 - smoothstep(tintBridge.y - 0.5, tintBridge.y + 0.5, p.x));
     float rimA = max(rim.z, max(rim.x * pow(max(nl, 0.0), 4.0), rim.y * pow(max(n2.y, 0.0), 2.0)));
+    vec3 face = c;
     c = mix(c, vec3(1.0), clamp(rimM * rimA * (1.0 - rim.w * v) * m, 0.0, 1.0));
-    return c;
+    // the edge light, glass.ts `edgeLightAlpha`: white added over the content, so
+    // the line keeps its colour, 1px wide with a soft glow inside. both sides of
+    // it ramp over 1px, so it is as bright wherever it falls between pixels.
+    // the veil dims it less than the content, as siri's; none on black.
+    if (edgeLight.x > 0.0) {
+        float below = smoothstep(edgeLight.y, edgeLight.z, n2.y);
+        if (tintBridge.w > 0.5) below *= 1.0 - smoothstep(tintBridge.x - 0.5, tintBridge.x + 0.5, p.x) * (1.0 - smoothstep(tintBridge.y - 0.5, tintBridge.y + 0.5, p.x));
+        float line = max(clamp(dU + 1.5, 0.0, 1.0), edgeLight.w * exp(-max(-dU, 0.0) / 1.5));
+        float a = edgeLight.x * below * line * (1.0 - v * v) * m;
+        c = max(c, face + a * (1.0 - dot(face, vec3(0.2126, 0.7152, 0.0722))));
+    }
+    return clamp(c, 0.0, 1.0);
 }
 
 void main() {

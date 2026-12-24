@@ -18,6 +18,9 @@
 //   { attached: { left, top, right, bottom: fade px }, overscan, startVeil,
 //   endVeil, bridge: { from, to, taper } }, bezel bleed from physical edges
 //   (glass.ts Tint); `bridge` keeps a hanging panel's span black, without rim
+// @prop pour - null (default), or the launcher's drop hanging from the top bezel
+//   (launcher/droplet.ts Drop) as { drop, x, y }: its shape in output px, and
+//   the output's origin in the coordinates of `shapes`. one body with them
 // @prop merge - smooth-min k; 0 (default) keeps shapes apart
 // @prop progress - materialize, 0..1 (default 1): lens, highlights, rim,
 //   shadow and free veil ramp from none; attached seams stay black and a null
@@ -34,6 +37,7 @@ ShaderEffect {
     property Item backdrop: null
     required property var spec
     property var tint: "stained"
+    property var pour: null
     property real merge: 0
     property real progress: 1
 
@@ -76,10 +80,14 @@ ShaderEffect {
     readonly property vector4d tintEdges: slot(resolvedTint.edges)
     readonly property vector4d tintContact: slot(resolvedTint.contact)
     readonly property vector4d tintBridge: slot(resolvedTint.bridge)
+    readonly property vector4d pourDrop: pour ? Qt.vector4d(pour.drop.x, pour.drop.y, pour.drop.r, pour.drop.neck) : Qt.vector4d(0, 0, 0, 0)
+    readonly property vector4d pourNeck: pour ? Qt.vector4d(pour.drop.root, pour.drop.tear, pour.drop.foot, pour.drop.shoulder) : Qt.vector4d(0, 0, 0, 0)
+    readonly property vector3d pourFrom: pour ? Qt.vector3d(pour.x + spill, pour.y + spill, 1) : Qt.vector3d(0, 0, 0)
     readonly property vector4d bevel: Qt.vector4d(spec.bevelMax, spec.bevelShare, spec.bevelDepth, 0)
     readonly property real refraction: spec.refraction
     readonly property real ior: spec.ior
     readonly property vector4d rim: Qt.vector4d(spec.rimLit, spec.rimBottom, spec.rimQuiet, spec.rimDamp)
+    readonly property vector4d edgeLight: Qt.vector4d(spec.edgeLight, spec.edgeFrom, spec.edgeFull, spec.edgeGlow)
     readonly property real fresnel: spec.fresnel
     readonly property real contact: spec.contact
     readonly property real glare: spec.glare

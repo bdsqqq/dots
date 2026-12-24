@@ -42,18 +42,26 @@ ShellRoot {
     // ControlCenter shows it; superseded by the next request.
     property var controlsDetail: ({ id: "", output: "", seq: 0 })
 
+    // who had the screen last. the launcher is in nobody's capture while the
+    // glass is live, its own neither: until another one has mapped it still
+    // counts as leaving, so asked for again it comes at once, not a settle later.
+    property string lastOwner: "none"
     function occupancy(): var {
         const anyVisible = list => {
             for (let i = 0; i < list.length; i++) if (list[i] && list[i].visible) return true
             return false
         }
         return { noticesMapped: anyVisible(noticeHosts.instances), osdMapped: anyVisible(overlayHosts.instances),
-            sliding: anyVisible(centerHosts.instances) ? "center" : anyVisible(controlCenters.instances) ? "controls" : anyVisible(launcherHosts.instances) ? "launcher" : "none" }
+            sliding: anyVisible(centerHosts.instances) ? "center" : anyVisible(controlCenters.instances) ? "controls" : anyVisible(launcherHosts.instances) || lastOwner === "launcher" && Design.Compositor.liveCapture ? "launcher" : "none" }
     }
 
     function request(which: string, open: bool, byKey: var): void {
         keyed = byKey === true
         const was = surfaces.wanted
+        if (surfaces.granted !== "none") lastOwner = surfaces.granted
+        // before it is planned: one that has to go can't lend its capture, so
+        // with frozen glass the next waits for a clean one.
+        if (which === "launcher" && open) for (let i = 0; i < launcherHosts.instances.length; i++) launcherHosts.instances[i]?.renew()
         const next = Logic.requestOwner(surfaces, which, open, occupancy())
         if (next.wanted !== "none") {
             // an owner takes the screen: cancel the osd, never replay it.
@@ -751,7 +759,8 @@ ShellRoot {
             registry: verticals
             holes: visible ? root.claimsOver(modelData) : []
             onCloseRequested: root.closeLauncher()
-            onUnmapped: if (root.surfaces.settling) settleTimer.restart()
+            // nobody waited for it (exitHolds): what comes is not put off again.
+            onUnmapped: if (root.surfaces.settling && Logic.exitHolds("launcher", Design.Compositor.liveCapture)) settleTimer.restart()
             onEnded: root.edgeEndedAt = Date.now()
             Component.onDestruction: if (root.surfaces.settling) settleTimer.restart()
         }

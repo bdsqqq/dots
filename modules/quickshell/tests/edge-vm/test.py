@@ -430,8 +430,8 @@ expect("a swipe down the open launcher", touch("0:0.3,0.025@50 0:0.3,0.4@250 0:u
 assert launcher(), "not a tap outside"
 expect("a tap outside", touch("0:0.1,0.6@50 0:0.1,0.6@30 0:up@30"), [])
 assert not launcher()
-# closed and pulled at once: the drop is the finger's, not the rest of the exit.
-def catch_the_exit() -> list[tuple[str, str]]:
+# closed and pulled at once: a new drop, not the rest of the exit.
+def pull_after_a_close() -> list[tuple[str, str]]:
     ipc("launcher", "open")
     time.sleep(1.5)
     seen = len(lines())
@@ -439,7 +439,7 @@ def catch_the_exit() -> list[tuple[str, str]]:
     return [(e["by"], e["to"]) for e in lines()[seen:]]
 
 
-expect("the exit, caught and put back", in_time("the exit, caught and put back", catch_the_exit, ("strip", "closed")), [("strip", "closed"), IGNORED])
+expect("pulled right after a close, and put back", in_time("pulled right after a close, and put back", pull_after_a_close, ("strip", "closed")), [("strip", "closed"), IGNORED])
 assert not launcher()
 # the same with another surface granted meanwhile, or a notice arriving: the
 # pull waits for its turn, hangs as a drop with no keyboard, and opens.

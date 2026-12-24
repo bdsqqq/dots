@@ -374,20 +374,21 @@ export function morphRect(from: Rect, to: Rect, m: number): Rect {
   return rect(mix(from.x, to.x, t), mix(from.y, to.y, t), mix(from.width, to.width, t), mix(from.height, to.height, t));
 }
 
-/** a layer of ink in the morph: opacity, scale about its anchor, y offset px. */
-export type Ink = { readonly opacity: number; readonly scale: number; readonly y: number };
+/** a layer of ink in the morph. its place and scale are the card's own. */
+export type Ink = { readonly opacity: number; readonly blur: number };
 
 /**
- * the content crossfade over the morph: a = S((m − .25) / .5). the source's
- * ink leaves (opacity 1 − a, scale 1 − .04a, y −4a); the card's arrives
- * (a, .96 + .04a, 4(1 − a)). both stay laid out at their own size, about
- * fixed anchors: no text reflow (../docs/MATERIAL.md, "materialize vs morph").
+ * the inks over the morph: the source's face leaves over m 0 to .45, the
+ * card's content comes over .35 to .75 and is sharp by .85, so the drop is all
+ * but empty in between, as iOS 26's is. `blur` is a share of the most.
  */
 export function crossfade(m: number): { readonly from: Ink; readonly to: Ink } {
-  const u = Math.min(Math.max((m - 0.25) / 0.5, 0), 1);
-  const a = u * u * (3 - 2 * u);
+  const ramp = (lo: number, hi: number) => {
+    const u = Math.min(Math.max((m - lo) / (hi - lo), 0), 1);
+    return u * u * (3 - 2 * u);
+  };
   return {
-    from: { opacity: 1 - a, scale: 1 - 0.04 * a, y: -4 * a },
-    to: { opacity: a, scale: 0.96 + 0.04 * a, y: 4 * (1 - a) },
+    from: { opacity: 1 - ramp(0, 0.45), blur: ramp(0, 0.45) },
+    to: { opacity: ramp(0.35, 0.75), blur: 1 - ramp(0.35, 0.85) },
   };
 }

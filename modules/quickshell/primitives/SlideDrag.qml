@@ -33,8 +33,11 @@ DragHandler {
     // not once a close, or the strip, took it from the finger.
     readonly property bool dragging: slide.swipe.phase === "dragging" && slide.holder === "drag"
 
-    // where a loose one was as it was taken.
-    property real strayFrom: 0
+    // px across the slide, growing right or down.
+    function beside(): real {
+        return upward ? centroid.scenePosition.x : centroid.scenePosition.y
+    }
+    property real besideFrom: 0
     onCentroidChanged: if (active) follow()
     onActiveChanged: {
         if (active) {
@@ -42,8 +45,12 @@ DragHandler {
             slide.swipe = Logic.swipeDrag(slide.swipe, along(), slide.position, dragThreshold)
             if (slide.swipe.phase !== "dragging") return
             slide.grab("drag", slide.swipe.t)
-            strayFrom = slide.stray.position
-            if (slide.loose) slide.stray.grab("drag", slide.swipe.t)
+            besideFrom = beside()
+            if (slide.give > 0) {
+                // caught off home, it catches up with the finger from there.
+                slide.stray.grab("drag", slide.swipe.t, 0)
+                slide.sway.grab("drag", slide.swipe.t, 0)
+            }
             follow()
         } else {
             // a release reports its ungrab next, in this same event; what is
@@ -62,15 +69,18 @@ DragHandler {
         if (!dragging) return
         const u = along()
         const shown = Logic.swipeShown(slide.swipe, u), raw = u - slide.swipe.x
-        const at = (du) => Logic.dragPosition(slide.swipe.from, slide.loose ? Math.abs(du) : du, slide.travel)
-        slide.drag("drag", at(shown), at(raw))
-        if (slide.loose) slide.stray.drag("drag", strayFrom + shown / slide.travel, strayFrom + raw / slide.travel)
+        const at = (du) => Logic.dragPosition(slide.swipe.from, du, slide.travel)
+        if (!(slide.give > 0)) return slide.drag("drag", at(shown), at(raw))
+        // drawn, it hardly moves; the release goes by the finger.
+        slide.drag("drag", slide.swipe.from, at(Math.abs(raw)))
+        slide.stray.drag("drag", Logic.resist(shown / slide.give, 0, 0, 1))
+        slide.sway.drag("drag", Logic.resist((beside() - besideFrom) / slide.give, 0, 0, 1))
     }
     function commit(): void {
         if (!dragging) return
         // one caught on its way out goes on.
         const to = slide.release("drag", slide.back, slide.isOpen ? Math.min(slide.swipe.from, slide.closeFrom) : Infinity)
-        if (slide.loose) slide.stray.drop("drag", 0, slide.back)
+        slide.settleStray()
         if (to === 0 && slide.isOpen) slide.closeRequested()
     }
     function abandon(): void {

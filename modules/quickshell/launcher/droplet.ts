@@ -2,7 +2,7 @@
  * the droplet that opens the launcher: a black bead pulled out of the top
  * bezel under the finger, which tears off and becomes the panel. Launcher.qml
  * calls these through LauncherLogic.js (build.ts); droplet.test.ts pins them;
- * ../primitives/shaders/droplet.frag mirrors `dropField`. see ../docs/FLUID.md
+ * ../primitives/shaders/liquidglass.frag mirrors `dropField`. see ../docs/FLUID.md
  * "the droplet". its outline is fitted to siri's on an ipad, row by row.
  *
  * two springs drive it: `position`, the finger's depth over `dropTravel`
@@ -35,7 +35,7 @@ export function dropOpenFrom(torn: boolean): number {
   return torn ? dropBack : 1;
 }
 
-/** how far the panel hangs from its place, px: it follows the finger, ever more slowly. 0 at position 1. */
+/** how far the panel hangs from its place under a finger that holds on, px: it follows the finger, ever more slowly. 0 at position 1. */
 export function dropFloat(position: number): number {
   const x = (position - 1) * floatRate;
   const over = Math.abs(x);
@@ -59,7 +59,7 @@ export function dropBlob(d: number): { readonly y: number; readonly r: number } 
   return { y, r: dropRadius - 4.5 * dropWaist(y) };
 }
 
-/** what droplet.frag draws. */
+/** what liquidglass.frag draws with the panel (LiquidGlass.qml `pour`). */
 export type Drop = {
   /** where the neck meets the bezel. */
   readonly root: number;
@@ -123,9 +123,41 @@ export function dropField(px: number, py: number, s: Drop): number {
   return dropMin(py + 1, dropMin(neck, Math.hypot(px - s.x, py - s.y) - s.r, s.shoulder), s.foot);
 }
 
-/** black while it hangs from the bezel, the launcher's own clear glass once it is the panel. */
-export function dropVeil(m: number, clear: number): number {
-  return 1 + (clear - 1) * dropSmooth(m);
+/** the veil at the lower edge of one out of the bar's icon: black as it leaves the bar, the panel's own once it is that. */
+export function dropVeil(m: number): number {
+  return 1 + (dropClear - 1) * dropSmooth(m);
+}
+
+/**
+ * what is left of the black at the panel's lower edge. .1 at a
+ * hanging drop's end, where nothing is written; white ink over a white window
+ * needs this much for 4.5:1 on the lowest row, and its muted ink 3:1.
+ */
+export const dropClear = 0.47;
+
+/**
+ * the drop's veil down the output: black as far as `from`, then to `end` over
+ * `length` px, the bezel bleed of ../primitives/glass.ts (t^2.5). black at the
+ * bezel and see-through below, over the same px however deep it hangs; the
+ * waist takes the black further down with it. `seen` 0..1, how much of the
+ * capture has come: before it, black. the morph at `m` stretches it over the
+ * panel, from `top` down its `height`: the same glass, whatever it holds.
+ */
+export function dropFade(d: number, m: number, seen: number, top: number, height: number): { readonly from: number; readonly length: number; readonly end: number } {
+  const down = Math.min(Math.max((dropBlob(d).y - 60) / 35, 0), 1);
+  const s = dropSmooth(m);
+  const from = 32 * down;
+  const length = 97 + 13 * down;
+  const end = 1 - 0.9 * Math.min(Math.max(seen, 0), 1);
+  return { from: from + (top - from) * s, length: length + (height - length) * s, end: end + (dropClear - end) * s };
+}
+
+/** a dismissed panel leaves on this: 5% left after 60ms, 1% after 85, still at 135. */
+export const dropExit = { omega: 80, zeta: 1 };
+
+/** the panel's shadow: none until the neck has gone, or the bezel would cast one. */
+export function dropShadow(m: number): number {
+  return dropSmooth((m - 0.45) / 0.55);
 }
 
 /** the panel's ink: none before the outline has room for it. it follows the morph, so it never runs ahead of it. */
@@ -133,31 +165,24 @@ export function dropInk(m: number): number {
   return dropSmooth((m - 0.4) / 0.5);
 }
 
+export type Place = { readonly x: number; readonly y: number; readonly maxHeight: number };
+
+/** the panel's place out of the drop that tore off at `x`: around it and down from its top, `gap` px off the output's edges. */
+export function dropPlace(x: number, screenWidth: number, screenHeight: number, width: number, gap: number): Place {
+  const drop = dropBlob(dropTravel);
+  const y = Math.round(drop.y - drop.r);
+  return {
+    x: Math.round(Math.max(gap, Math.min(x - width / 2, screenWidth - width - gap))),
+    y,
+    maxHeight: Math.min(screenHeight - y - gap, 480),
+  };
+}
+
 /** the panel's place when a control in the bar opened it: from its left edge, `top` px down, `gap` px off the output's edges. */
-export function iconPlace(from: number, top: number, screenWidth: number, screenHeight: number, width: number, gap: number): { readonly x: number; readonly y: number; readonly maxHeight: number } {
+export function iconPlace(from: number, top: number, screenWidth: number, screenHeight: number, width: number, gap: number): Place {
   return {
     x: Math.max(gap, Math.min(from, screenWidth - width - gap)),
     y: top + gap,
     maxHeight: Math.min(screenHeight - top - gap * 2, 480),
-  };
-}
-
-export type DropLobe = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
-
-/**
- * the panel's two lobes, the header down to `seam` and the results below it.
- * on its way out of the drop it is one rounded body: both start as all of it
- * and draw apart late in the morph, so the waist sinks in and nothing bulges.
- */
-export function dropLobes(width: number, height: number, seam: number, merge: number, m: number): { readonly lobes: readonly DropLobe[]; readonly merge: number } {
-  const apart = dropSmooth((m - 0.5) / 0.5);
-  const top = Math.min(seam, height) * apart;
-  return {
-    lobes: [
-      { x: 0, y: 0, width, height: height + (Math.min(seam, height) - height) * apart },
-      { x: 0, y: top, width, height: height - top },
-    ],
-    // where they overlap by more than their corners, it would swell the sides.
-    merge: merge * apart * dropSmooth(1 - (height * (1 - apart)) / 48),
   };
 }
