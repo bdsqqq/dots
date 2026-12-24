@@ -32,7 +32,8 @@ try {
   writeFileSync(join(dir, "Shell.qml"), readFileSync(join(shell, "shell.qml"), "utf8").replace(/\bNiriState \{/, "TestNiri {"));
   copyFileSync(join(here, "shell/TestNiri.qml"), join(dir, "TestNiri.qml"));
   mkdirSync(join(dir, "verticals"));
-  copyFileSync(join(shell, "verticals/Logic.js"), join(dir, "verticals/Logic.js"));
+  // beside each copy of shell/Registry.qml, which imports it: here and in verticals/.
+  for (const at of ["Logic.js", "verticals/Logic.js"]) copyFileSync(join(shell, "verticals/Logic.js"), join(dir, at));
   copyFileSync(join(shell, "verticals/SoundProvider.qml"), join(dir, "verticals/SoundProvider.qml"));
   copyFileSync(join(here, "shell/Sound.qml"), join(dir, "verticals/Sound.qml"));
   copyFileSync(join(here, "shell/Registry.qml"), join(dir, "verticals/Registry.qml"));
