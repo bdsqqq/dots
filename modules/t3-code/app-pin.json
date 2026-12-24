@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "app": "t3-code",
-  "version": "0.1.17-nightly.20261218.6431",
-  "build": "0.1.17-nightly.20261218.6431",
+  "version": "0.1.18-nightly.20261223.6701",
+  "build": "0.1.18-nightly.20261223.6701",
   "darwin": {
     "arm64": {
-      "url": "https://github.com/pingdotgg/t3code/releases/download/v0.1.17-nightly.20261218.6431/T3-Code-0.1.17-nightly.20261218.6431-arm64.zip",
-      "sha256": "4e8796aaf4272928b5d72b11cc310056e6d0134e601bd49f84a4b8002d698667",
+      "url": "https://github.com/pingdotgg/t3code/releases/download/v0.1.18-nightly.20261223.6701/T3-Code-0.1.18-nightly.20261223.6701-arm64.zip",
+      "sha256": "90cd3cb46024400a7dd54c57e64c9c7208e3cd41758a14ad03c258bc48409761",
       "format": "zip"
     }
   }

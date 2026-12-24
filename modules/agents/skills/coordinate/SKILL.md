@@ -33,8 +33,9 @@ a subagent sees only its task. each brief carries:
 ## jobs
 
 requires the "models" section of the global guidance, which maps these jobs
-to models and effort. use the cheapest pick that can do the job. if a model
-or provider is unavailable, say so; do not substitute silently.
+to models and effort. use the cheapest pick that can do the job, and name the
+model and effort on every delegation: a child does not inherit yours. if a
+model or provider is unavailable, say so; do not substitute silently.
 
 | job | brief |
 | --- | --- |
