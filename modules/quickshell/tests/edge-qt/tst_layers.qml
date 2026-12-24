@@ -6,6 +6,7 @@ import QtTest
 import Quickshell
 import Quickshell.Wayland
 import "design" as Design
+import "verticals/Logic.js" as Verticals
 
 TestCase {
     id: test
@@ -262,6 +263,53 @@ TestCase {
             verify(!wanted, "round " + i)
             wait(i % 4 * 5)
         }
+    }
+
+    // ── how often a vertical is read (../../verticals/watch.ts): seldom for a tile
+    // at rest, often for any card of it, covered or not, and never with nothing up.
+    function pace(id) {
+        const keys = Object.keys(registry.held).filter(k => k.indexOf(id + " ") === 0).map(k => k.slice(id.length + 1))
+        return keys.length === 0 ? "off" : Verticals.watchTiles(keys) ? "seldom" : "often"
+    }
+    function test_a_covered_card_is_read_as_an_open_one() {
+        open()
+        compare(["mic", "battery", "wifi"].map(pace).join(), "seldom,seldom,off")
+        show("mic", panel.slotFor("mic"))
+        compare(pace("mic"), "often")
+        panel.push("battery")
+        tryVerify(settled)
+        compare(["mic", "battery"].map(pace).join(), "often,often", "the one under it too")
+        panel.goBack()
+        tryVerify(settled)
+        compare(["mic", "battery"].map(pace).join(), "often,seldom")
+        panel.goBack()
+        tryVerify(() => settled() && !panel.expansionLayer.active)
+        compare(pace("mic"), "seldom", "its tile again")
+        // in another's card, which is then covered by one of its own.
+        show("sound", "sound")
+        compare(pace("mic"), "often")
+        panel.push("mic")
+        tryVerify(settled)
+        panel.goBack()
+        tryVerify(settled)
+        compare(pace("mic"), "often", "its host's still shows it")
+        panel.push("mic")
+        tryVerify(settled)
+        set(false)
+        tryVerify(() => !panel.visible)
+        wait(50)
+        compare(Object.keys(registry.held).join(), "")
+        // and by a key, mid-way up.
+        panel.keyed = true
+        open()
+        panel.openDetail("mic", panel.slotFor("mic"))
+        panel.push("battery")
+        wait(40)
+        set(false)
+        tryVerify(() => !panel.visible)
+        wait(50)
+        compare(Object.keys(registry.held).join(), "")
+        compare(registry.wrong.join(), "")
     }
 
     // ── any order of all of it.

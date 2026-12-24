@@ -7,7 +7,8 @@ import QtTest
 import Quickshell
 import Quickshell.Services.Pipewire
 import "design" as Design
-import "verticals" as Verticals
+import "verticals" as Shell
+import "verticals/Logic.js" as Verticals
 
 ShellCase {
     id: test
@@ -174,10 +175,12 @@ ShellCase {
             property bool isSink: true
             property bool isStream: false
             property bool ready: true
+            // takes no write.
+            property bool deaf: false
             property QtObject audio: QtObject { property real volume: 0.4; property bool muted: false }
         }
     }
-    Component { id: soundType; Verticals.Sound {} }
+    Component { id: soundType; Shell.Sound {} }
     Component { id: laterType; Timer { interval: 8; running: true } }
     function wpctl(process) {
         if (process.command[0] !== "wpctl") return
@@ -189,8 +192,9 @@ ShellCase {
             if (!alive) return
             const cmd = process.command
             const sink = Pipewire.nodes.values.find(n => String(n.id) === cmd[2])
-            if (sink && cmd[1] === "set-volume") sink.audio.volume = Number(cmd[3])
-            if (sink && cmd[1] === "set-mute") sink.audio.muted = cmd[3] === "1"
+            const heard = sink && !sink.deaf
+            if (heard && cmd[1] === "set-volume") sink.audio.volume = Number(cmd[3])
+            if (heard && cmd[1] === "set-mute") sink.audio.muted = cmd[3] === "1"
             if (process.stdout) {
                 process.stdout.text = sink ? "Volume: " + sink.audio.volume.toFixed(2) + (sink.audio.muted ? " [MUTED]" : "") + "\n" : ""
                 process.stdout.streamFinished()
@@ -259,6 +263,56 @@ ShellCase {
         button(0.85)
         verify(osdSlider().enabled)
         fuzzyCompare(osdSlider().value > 1 ? osdSlider().value / 100 : osdSlider().value, 0.85, 0.02)
+        osdGone()
+        Quickshell.run = null
+    }
+    function soundSwitch() { return find(soundCard(), i => "holdEnabled" in i && "checked" in i) }
+    // unread, neither says on or off, nor takes anything.
+    function test_a_sink_not_read_yet() {
+        pipewire()
+        sinks[0].ready = false
+        ipc("control-center", "open")
+        rest()
+        verify(!soundCard().bound && soundSwitch().disabled && !soundSwitch().checked)
+        compare(Verticals.sound.toggle(registry.stateOf("sound")), null, "nor its card's switch")
+        ipc("control-center", "close")
+        rest()
+        ipc("volume", "showOsd")
+        tryVerify(() => osdHost().visible)
+        verify(!osdSlider().enabled)
+        sinks[0].ready = true
+        tryVerify(() => osdSlider().enabled, 1000)
+        osdGone()
+        ipc("control-center", "open")
+        rest()
+        verify(soundCard().bound && !soundSwitch().disabled && soundSwitch().checked)
+        verify(Verticals.sound.toggle(registry.stateOf("sound")).on)
+        Quickshell.run = null
+    }
+    // a mute that never takes: both go on saying what is, and a drag after it writes.
+    function test_an_unconfirmed_mute() {
+        pipewire()
+        sinks[0].deaf = true
+        ipc("control-center", "open")
+        rest()
+        panel().gridInvoke("sound", "setMuted", true)
+        verify(registry.pendingFor("sound") !== null)
+        verify(soundSwitch().disabled && soundSwitch().checked, "waiting, still on")
+        ipc("control-center", "close")
+        rest()
+        ipc("volume", "showOsd")
+        tryVerify(() => osdHost().visible)
+        wait(100)
+        verify(osdSlider().enabled, "not muted")
+        tryVerify(() => registry.pendingFor("sound") === null, 5000)
+        verify(!registry.stateOf("sound").muted)
+        sinks[0].deaf = false
+        osdGone()
+        button(0.5)
+        const s = osdSlider(), y = s.mapToItem(null, 0, s.height / 2).y
+        finger(1, s.mapToItem(null, s.width * 0.5, 0).x, y).to(s.mapToItem(null, s.width * 0.8, 0).x, y).up()
+        tryVerify(() => sinks[0].audio.volume > 0.7, 1000)
+        verify(!sinks[0].audio.muted)
         osdGone()
         Quickshell.run = null
     }
