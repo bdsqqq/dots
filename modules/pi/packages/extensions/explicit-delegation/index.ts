@@ -2,10 +2,12 @@
  * explicit delegation: a T3 `delegate_task` call must name the child's model
  * and effort.
  *
- * without a `target`, T3 gives the child the parent's model and effort. that
- * made the most expensive setting the default for every subagent. this blocks
- * such a call and tells the agent what to set, so the choice is made per job
- * from the "models" section of the global guidance.
+ * without a `target`, T3 gives the child the parent's model and effort. this
+ * blocks such a call and tells the agent what to set, so the choice is made
+ * per job from the "models" section of the global guidance.
+ *
+ * a backstop, not the main control: across 509 delegations in eight days of
+ * december 2026, 5 named no model. what agents choose is steered by the guidance itself.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
