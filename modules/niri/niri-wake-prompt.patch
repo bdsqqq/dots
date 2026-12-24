@@ -265,6 +265,16 @@ index d8449704..11d4c329 100644
      pub fn process_libinput_event(&mut self, event: &mut InputEvent<LibinputInputBackend>) {
          let _span = tracy_client::span!("process_libinput_event");
  
+@@ -310,6 +439,9 @@ impl State {
+ 
+                 if device.has_capability(input::DeviceCapability::Touch) {
+                     self.niri.touch.insert(device.clone());
++                    if !matches!(self.niri.wake_prompt, WakePrompt::Off) {
++                        wake_prompt::grab_touchscreen(device, true);
++                    }
+                 }
+ 
+                 apply_libinput_settings(
 diff --git a/src/niri.rs b/src/niri.rs
 index 31d5c1df..1d445233 100644
 --- a/src/niri.rs
@@ -791,7 +801,7 @@ new file mode 100644
 index 00000000..b9dbfead
 --- /dev/null
 +++ b/src/ui/wake_prompt.rs
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,200 @@
 +//! Asks to confirm powering on the monitors with something that is easily pressed in a pocket.
 +
 +use std::f64::consts::TAU;
@@ -902,8 +912,7 @@ index 00000000..b9dbfead
 +    };
 +    let button = match button {
 +        WakeButton::Tap => "Tap",
-+        WakeButton::VolumeUp => "Press volume up",
-+        WakeButton::VolumeDown => "Press volume down",
++        WakeButton::VolumeUp | WakeButton::VolumeDown => "Press the same button",
 +    };
 +    let left = if PRESSES - count == 1 {
 +        "one more time"

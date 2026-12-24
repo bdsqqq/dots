@@ -57,10 +57,16 @@ test("a self-capture rule hides the glass from this shell only, and says so", ()
   assert.deepEqual(got(""), [false, ""]);
 });
 
-test("the session's own config carries both", () => {
+test("the installed wake and capture session starts with live glass and records panels", () => {
   const text = readFileSync(new URL("../../niri/lgo-z2e.kdl", import.meta.url), "utf8");
-  assert.match(text, /^\s*include "\//m);
-  assert.deepEqual([check(text).ok, check(text.replace(/^\s*include.*$/m, rule)).panels], [false, "shown"]);
+  assert.match(text, /wake-prompt-output "eDP-1"/);
+  assert.equal(check(text).ok, false); // unresolved includes are unsafe
+  // Compositor.qml expands only a whole line with an absolute path before checking.
+  const expanded = text.replace(/^include "\/home\/bdsqqq\/\.config\/niri\/config\.kdl"$/m, rule);
+  const { ok, why, panels } = check(expanded);
+  const up = { streamUp: true, stamp: null, foreign: false };
+  assert.equal(glassVerdict(up, { trigger: "start", stamp: "1:2 10 5", ok, why }).live, true, why);
+  assert.equal(panels, "shown");
 });
 
 test("commented-out rules don't count", () => {
