@@ -33,6 +33,7 @@ try {
   copyFileSync(join(here, "shell/TestNiri.qml"), join(dir, "TestNiri.qml"));
   mkdirSync(join(dir, "verticals"));
   copyFileSync(join(shell, "verticals/Logic.js"), join(dir, "verticals/Logic.js"));
+  copyFileSync(join(shell, "NetworkModule.qml"), join(dir, "NetworkModule.qml"));
   copyFileSync(join(shell, "verticals/SoundProvider.qml"), join(dir, "verticals/SoundProvider.qml"));
   copyFileSync(join(here, "shell/Sound.qml"), join(dir, "verticals/Sound.qml"));
   copyFileSync(join(here, "shell/Registry.qml"), join(dir, "verticals/Registry.qml"));

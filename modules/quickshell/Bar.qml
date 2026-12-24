@@ -40,7 +40,7 @@ PanelWindow {
     property bool pulled: false
     // the icons beside the clock (verticals/bar.ts barStatus), and whether they
     // are on the output, for what is only read while it shows.
-    property var status: Verticals.barStatus({}, false)
+    property var status: Verticals.barStatus({}, Verticals.noLinks)
     signal statusHeld(bool on)
     signal controlCenterToggled()
     signal closeRequested()

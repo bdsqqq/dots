@@ -30,7 +30,7 @@ Item {
     onIconChanged: if (icon) last = icon
     Component.onCompleted: if (icon) last = icon
 
-    readonly property string symbol: last?.symbol ?? ""
+    readonly property string symbol: (!texted && last?.bare ? last.bare : last?.symbol) ?? ""
     readonly property real symbolValue: last?.value ?? -1
     // a new Symbol starts as it is; one that is renamed morphs.
     onSymbolChanged: if (!animated || opacity === 0) {
