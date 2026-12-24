@@ -178,8 +178,8 @@ export const sound = {
     if (!s.bound) return { symbol: "speaker.slash.fill", summary: name };
     return { symbol: s.muted ? "speaker.slash.fill" : "speaker.wave.3.fill", value: clampPercent(s.volume) / 100, summary: s.muted ? "muted" : `${clampPercent(s.volume)}%` };
   },
-  // the toggle is "sound on": checked while unmuted.
-  toggle: (s: Sound) => ({ on: s.bound && !s.muted, of: s.current ?? "", change: (next: boolean) => soundCall("setMuted", !next) }),
+  // the toggle is "sound on": checked while unmuted. none until that was read.
+  toggle: (s: Sound) => (s.bound ? { on: !s.muted, of: s.current ?? "", change: (next: boolean) => soundCall("setMuted", !next) } : null),
   range: soundRange,
   sections(s: Sound, _view: "detail" | "settings"): readonly Section<SoundOps>[] {
     const out: Section<SoundOps>[] = [];

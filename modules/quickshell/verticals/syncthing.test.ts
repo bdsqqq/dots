@@ -188,6 +188,7 @@ test("S21: a device or folder that can't be read makes the whole read unread", (
 test("events: the last one first, then only newer; a restart starts over", () => {
   assert.match(stPoll(-1)[1]!, /&limit=1&timeout=0$/);
   assert.match(stPoll(7)[1]!, /&since=7&timeout=4$/);
+  assert.match(stPoll(7, true)[1]!, /&since=7&timeout=55$/);
   const run = (started: string) => JSON.stringify({ startTime: started, uptime: 5 });
   const at = (since: number, started = "monday") => ({ since, started });
   const got = (events: string, ran: string | undefined, from: typeof stFirst) => stEvents(stPoll(from.since).map((p) => (p === "system/status" ? ran! : events)), from);

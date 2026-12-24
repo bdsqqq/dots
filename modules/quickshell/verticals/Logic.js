@@ -261,15 +261,25 @@ const plainName = (raw) =>
  * begun after the write, showing what was asked, confirms it: also when the
  * write's answer was lost, as it may have happened. a read that nobody waits
  * for any more is dropped.
+ *
+ * a tile at rest is no reason to hurry (`watchCalm`): it reads once, then waits
+ * for the stream's word, which need give no other sign of life, and tries again
+ * slowly. an open card or a request gets a stream of its own that proves itself
+ * every few seconds.
  */
 
 const watchInit = {
-  held: false, live: false, snap: null, down: "", at: 0, stream: 0, streams: 0, since: 0, heard: 0, tries: 0,
+  held: false, eager: false, live: false, snap: null, down: "", at: 0, stream: 0, streams: 0, since: 0, heard: 0, tries: 0,
   wait: "", ask: 0, asks: 0, again: false, peeked: 0, job: null, asked: null, write: "", done: "",
 };
 
 /** a stream that dropped or went bad is tried again after 1, 2, 4, then every 5 s, while someone looks. */
 const watchRetryMs = (tries) => Math.min(5000, 1000 * Math.pow(2, tries));
+/** and for a tile at rest after 15, 30, then every 60 s. */
+const watchCalmRetryMs = (tries) => Math.min(60000, 15000 * Math.pow(2, tries));
+const watchCalm = (s) => !s.eager && s.job === null;
+/** hold keys that are tiles' only (Registry.qml hold); the launcher's lists choices. */
+const watchTiles = (keys) => keys.every((k) => k.indexOf("card:") === 0 && k.indexOf("card:launcher-") !== 0);
 /** the last request's op if it is so now, whatever became of the request: a failure said earlier is over. */
 function watchSo(rules, s) {
   return s.live && s.snap && s.asked && rules.traced(s.asked.op) && rules.shows(s.asked.op, s.asked.value, s.snap) === true ? s.asked.op : "";
@@ -278,6 +288,25 @@ function watchSo(rules, s) {
 const watchSleptMs = 10000;
 
 function watchStep(rules, before, e) {
+  const out = watchNext(rules, before, e);
+  const s = out.state;
+  const calm = watchCalm(s);
+  if (calm === watchCalm(before) || !(before.held || before.job) || !(s.held || s.job)) return out;
+  // a slow retry isn't waited for by one in a hurry; a quick one is soon over.
+  if (s.stream === 0 && calm) return out;
+  // the other kind of stream. what was read stays true: this one was heard until now.
+  s.stream = s.streams = s.streams + 1;
+  s.heard = 0; s.tries = 0; s.wait = "silence";
+  out.timer = calm ? rules.calmMs : rules.silenceMs;
+  // somebody opened it: now. (a request reads anyway.)
+  if (e.kind === "hold" && !calm) {
+    if (s.ask === 0) s.ask = s.asks = s.asks + 1;
+    else s.again = true;
+  }
+  return out;
+}
+
+function watchNext(rules, before, e) {
   // a heartbeat changes nothing but the clock.
   const s = Object.assign({}, before);
   const out = { state: s, write: null, failed: null, timer: -1 };
@@ -287,14 +316,15 @@ function watchStep(rules, before, e) {
     if (s.ask !== 0) { s.again = true; return s.asks + 1; }
     return (s.ask = s.asks = s.asks + 1);
   };
+  const silence = () => (watchCalm(s) ? rules.calmMs : rules.silenceMs);
   const listen = () => {
     s.stream = s.streams = s.streams + 1;
     s.heard = 0;
-    wait("silence", rules.silenceMs);
+    wait("silence", silence());
   };
   const retry = () => {
     s.stream = 0;
-    wait("retry", watchRetryMs(s.tries));
+    wait("retry", (watchCalm(s) ? watchCalmRetryMs : watchRetryMs)(s.tries));
     s.tries += 1;
   };
   const wanted = () => s.held || s.job !== null;
@@ -316,8 +346,10 @@ function watchStep(rules, before, e) {
   };
 
   if (e.kind === "hold") {
-    if (e.on === s.held) return out;
+    const was = s.held;
     s.held = e.on;
+    s.eager = e.on && e.calm !== true;
+    if (was === e.on) return out;
     if (e.on) { start(); read(); }
     else rest();
   } else if (e.kind === "peek") {
@@ -325,10 +357,11 @@ function watchStep(rules, before, e) {
     if (s.ask === 0) read();
     s.peeked = s.ask;
   } else if (e.kind === "request") {
+    s.job = { request: e.request, op: e.op, value: e.value, step: "look", from: 0 };
     start();
     s.write = "";
     s.asked = { op: e.op, value: e.value };
-    s.job = { request: e.request, op: e.op, value: e.value, step: "look", from: read() };
+    s.job.from = read();
   } else if (e.kind === "settled") {
     if (s.job && s.job.request === e.request) { s.job = null; s.write = ""; rest(); }
   } else if (e.kind === "line") {
@@ -336,9 +369,9 @@ function watchStep(rules, before, e) {
     if (e.news === null) { retry(); read(); return out; }
     // the second line on: one that greets and hangs up still counts as a failed try.
     if (s.heard !== 0) s.tries = 0;
-    if (e.news || (s.heard !== 0 && e.at - s.heard > watchSleptMs)) read();
+    if (e.news || (s.heard !== 0 && e.at - s.heard > watchSleptMs + (watchCalm(s) ? rules.calmMs : 0))) read();
     s.heard = e.at;
-    wait("silence", rules.silenceMs);
+    wait("silence", silence());
   } else if (e.kind === "ended") {
     if (e.stream !== s.stream || s.stream === 0) return out;
     retry();
@@ -367,7 +400,11 @@ function watchStep(rules, before, e) {
     s.at = e.at;
     s.live = wanted() && e.ask >= s.since;
     // `wait` "": silent since before this read.
-    if (s.live && s.stream !== 0 && (!snap || (s.wait === "" && !s.again))) retry();
+    if (s.live && s.stream !== 0 && (!snap || (s.wait === "" && !s.again))) {
+      // a calm stream may have had nothing to say: another, and no waiting.
+      if (snap && watchCalm(s)) listen();
+      else retry();
+    }
     if (s.job && e.ask >= s.job.from) {
       if (s.job.step === "look") {
         const plan = snap ? rules.plan(s.job.op, s.job.value, snap) : ({ fail: "driver" });
@@ -948,8 +985,8 @@ const sound = {
     if (!s.bound) return { symbol: "speaker.slash.fill", summary: name };
     return { symbol: s.muted ? "speaker.slash.fill" : "speaker.wave.3.fill", value: clampPercent(s.volume) / 100, summary: s.muted ? "muted" : `${clampPercent(s.volume)}%` };
   },
-  // the toggle is "sound on": checked while unmuted.
-  toggle: (s) => ({ on: s.bound && !s.muted, of: s.current ?? "", change: (next) => soundCall("setMuted", !next) }),
+  // the toggle is "sound on": checked while unmuted. none until that was read.
+  toggle: (s) => (s.bound ? { on: !s.muted, of: s.current ?? "", change: (next) => soundCall("setMuted", !next) } : null),
   range: soundRange,
   sections(s, _view) {
     const out = [];
@@ -3685,11 +3722,12 @@ const media = {
  * for sinks, so an old handle is stale, never another microphone.
  *
  * on (blue) means apps may hear it. off means muted, and shows only while the
- * latest reading says so. anything less certain is "Checking…" (drawn as a
- * change in flight), "Can't tell" or unavailable: never "Muted".
+ * latest reading says so. anything less certain is "Checking…", "Can't tell" or
+ * unavailable, with no switch: never "Muted". only while a press of ours is on
+ * its way is there one, still on, drawn as a change in flight.
  */
 
-/** `muted` null: not known. `unread`: gave up reading. `unsure`: gave up while quickshell and wpctl disagreed. `confirmed`: requests a reading taken after their write agrees with. */
+/** `muted` null: not known. `asked`: a change of ours is under way. `unread`: gave up reading. `unsure`: gave up while quickshell and wpctl disagreed. `confirmed`: requests a reading taken after their write agrees with. */
 
 /**
  * views and the launcher name the input the press was on, so a default that
@@ -3808,8 +3846,8 @@ function micStep(e, ev) {
 
 /** `cue` is quickshell's present one: an ear that hasn't been told of it yet knows nothing. */
 function micKnown(e, cue) {
-  if (!sameCue(e.cue, cue)) return { muted: null, unread: false, unsure: false, confirmed: [] };
-  return { muted: e.heard, unread: e.unread, unsure: e.unsure, confirmed: e.confirmed };
+  if (!sameCue(e.cue, cue)) return { muted: null, asked: e.asks.length > 0 && cue !== null && e.cue !== null && cue.key === e.cue.key, unread: false, unsure: false, confirmed: [] };
+  return { muted: e.heard, asked: e.asks.length > 0, unread: e.unread, unsure: e.unsure, confirmed: e.confirmed };
 }
 
 const sourceId = (node, name, gen) => opaqueId("m", [String(node), name, String(gen)]);
@@ -3831,7 +3869,7 @@ function adoptMic(raw) {
   if (!isRecord(k)) return undefined;
   if (k["unread"] === true) return { unavailable: "Can't read the microphone" };
   const confirmed = Array.isArray(k["confirmed"]) ? k["confirmed"].filter((x) => typeof x === "string") : [];
-  return { state: { sources, current, muted: typeof k["muted"] === "boolean" ? k["muted"] : null, unsure: k["unsure"] === true, confirmed } };
+  return { state: { sources, current, muted: typeof k["muted"] === "boolean" ? k["muted"] : null, asked: k["asked"] === true, unsure: k["unsure"] === true, confirmed } };
 }
 
 // no noop: "already muted" would be a claim from before the press. the write
@@ -3877,8 +3915,8 @@ const mic = {
   publish: (s) => ({ muted: s.muted, current: s.current.id, inputs: s.sources.map(({ id, label }) => ({ id, label })) }),
   face: (s) => ({ symbol: s.muted ? "microphone.slash.fill" : "microphone.fill", summary: micWord(s) }),
   sign: (s) => (s.muted === true ? { symbol: "microphone.slash.fill", label: "microphone muted" } : null),
-  // the toggle is "microphone on": checked unless known to be muted.
-  toggle: (s) => ({ on: s.muted !== true, pending: s.muted === null && !s.unsure, change: (next) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
+  // the toggle is "microphone on".
+  toggle: (s) => (s.muted === null && !s.asked ? null : { on: s.muted !== true, pending: s.muted === null, change: (next) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
   explain(op, reason) {
     if (reason === "stale" || reason === "disappeared") return op === "selectInput" ? "That microphone is gone" : "The microphone changed, try again";
     if (reason === "timeout" || reason === "driver") return op === "selectInput" ? "Didn't switch, try again" : "Didn't change, try again";
@@ -3918,6 +3956,8 @@ const mic = {
     },
   ],
   sections: (s) => [
+    // no reading will tell, so no switch: this says what it does, whatever it is now.
+    ...(s.muted === null && s.unsure && !s.asked ? [{ title: "", rows: [{ key: "mute", kind: "button", label: "Mute", action: micCall("setMuted", { id: s.current.id, muted: true }) }] }] : []),
     {
       // above the inputs it speaks of: the card's switch is only the default's.
       title: "Other inputs may still be on.",
@@ -4879,6 +4919,10 @@ function tsNews(line) {
  * changes as patches.
  */
 const tsMask = 1 | 2 | (1 << 12) | (1 << 15);
+/** without the engine's: then it only speaks when there's something to say. */
+const tsCalmMask = tsMask & ~1;
+/** so once a minute one read shows that it's still there. */
+const tsCalmMs = 60000;
 /** no sign of life for this long, then this long for a read: it hangs. */
 const tsSilenceMs = 4500;
 const tsReadSeconds = 2.5;
@@ -4888,7 +4932,7 @@ const tsCurl = (socket, seconds) =>
   ["curl", "-q", "-s", "--noproxy", "*", "--unix-socket", socket, "--max-filesize", String(tsMost)].concat(seconds > 0 ? ["--max-time", String(seconds)] : []);
 const tsUrl = "http://local-tailscaled.sock/localapi/v0/";
 
-const tsWatchCommand = (socket) => tsCurl(socket, 0).concat(["-N", "--fail", `${tsUrl}watch-ipn-bus?mask=${tsMask}`]);
+const tsWatchCommand = (socket, calm = false) => tsCurl(socket, 0).concat(["-N", "--fail", `${tsUrl}watch-ipn-bus?mask=${calm ? tsCalmMask : tsMask}`]);
 const tsReadCommand = (socket) =>
   tsCurl(socket, tsReadSeconds).concat(["--fail", "--fail-early", "-w", tsMark, `${tsUrl}status`, `${tsUrl}prefs`]);
 /** the edit comes on stdin: it can name a device, and anyone here can read an argv. */
@@ -4923,7 +4967,7 @@ function tsShows(op, value, s) {
   return s.phase === "login" || s.phase === "approval" ? { fail: "credentials" } : false;
 }
 
-const tsRules = { parse: tsParse, plan: tsPlan, shows: tsShows, traced: () => true, silenceMs: tsSilenceMs };
+const tsRules = { parse: tsParse, plan: tsPlan, shows: tsShows, traced: () => true, silenceMs: tsSilenceMs, calmMs: tsCalmMs };
 const tsInit = watchInit;
 const tsStep = (s, e) => watchStep(tsRules, s, e);
 /** curl's exit code, -1 if it didn't start or was killed. */
@@ -5250,7 +5294,12 @@ const stPollSeconds = 4;
 /** an answer to a long poll is never further away than this, then this long for a read: it hangs. */
 const stSilenceMs = 5500;
 const stReadSeconds = 2.5;
-const stWaitSeconds = stPollSeconds + stReadSeconds;
+/** for a tile at rest: it hears of a change as soon, but at most every `stCalmGapMs`. */
+const stCalmPollSeconds = 55;
+const stCalmGapMs = 10000;
+const stCalmMs = stCalmPollSeconds * 1000 + stCalmGapMs + 5000;
+/** what a long poll may take in all. */
+const stPollSecondsMost = (calm) => (calm ? stCalmPollSeconds : stPollSeconds) + stReadSeconds;
 const stPauseSeconds = 8;
 /** a scan answers when it's over, and goes on when we no longer wait: which is the request's to say, and ends the curl. */
 const stScanSeconds = 60;
@@ -5258,10 +5307,10 @@ const stScanSeconds = 60;
 
 /** `since` -1: the last event there is, at once. */
 const stFirst = { since: -1, started: "" };
-const stEventsPath = (since) =>
-  `events?events=${stEventNames}&` + (since < 0 ? "limit=1&timeout=0" : `since=${since}&timeout=${stPollSeconds}`);
+const stEventsPath = (since, calm) =>
+  `events?events=${stEventNames}&` + (since < 0 ? "limit=1&timeout=0" : `since=${since}&timeout=${calm ? stCalmPollSeconds : stPollSeconds}`);
 /** one long poll. what runs is asked before it: a restart between the two then shows at the next one, never as an old number of the new run. */
-const stPoll = (since) => ["system/status", stEventsPath(since)];
+const stPoll = (since, calm = false) => ["system/status", stEventsPath(since, calm)];
 /** `answers`: to stPoll. null: not something Syncthing says. */
 function stEvents(answers, from) {
   const status = stJson(answers[0]);
@@ -5301,7 +5350,7 @@ function stPlan(op, value, s) {
   return paths.length > 0 ? stWrite(0, paths) : { fail: "disappeared" };
 }
 
-const stRules = { parse: stParse, plan: stPlan, shows: stShows, traced: (op) => op === "setPaused", silenceMs: stSilenceMs };
+const stRules = { parse: stParse, plan: stPlan, shows: stShows, traced: (op) => op === "setPaused", silenceMs: stSilenceMs, calmMs: stCalmMs };
 const stInit = watchInit;
 const stStep = (s, e) => watchStep(stRules, s, e);
 
@@ -5714,7 +5763,7 @@ function actionsOf(v, s, pending) {
 }
 
 function slotModel(v, avail, pending) {
-  const model = { title: v.title, summary: "…", short: "…", symbol: v.symbol ?? "", value: -1, ready: false, toggle: null, range: null, actions: [] };
+  const model = { title: v.title, summary: "…", short: "…", symbol: v.symbol ?? "", value: -1, ready: false, unset: false, toggle: null, range: null, actions: [] };
   if (!avail || avail.status === "loading") return model;
   if (avail.status === "unavailable") return Object.assign(model, { summary: avail.reason, short: avail.reason });
   const s = avail.state;
@@ -5729,6 +5778,7 @@ function slotModel(v, avail, pending) {
     symbol: typeof f.symbol === "string" ? f.symbol : model.symbol,
     value: f.value ?? -1,
     ready: true,
+    unset: v.toggle !== undefined && t === null,
     toggle: t && change ? { on: t.on, busy: t.pending === true || (pending !== undefined && pending.op === change.op), asks: t.confirm !== undefined, target: toggleTarget(v.id, change, t.of), action: change } : null,
     range: r ? { percent: r.percent, min: r.min, max: r.max, target: rangeTarget(r) } : null,
     actions: actionsOf(v, s, pending),

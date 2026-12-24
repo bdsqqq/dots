@@ -355,6 +355,13 @@ TestCase {
         panel.openDetail("mic", "sound")
         tryVerify(seen)
         verify(parts()[0].asked !== before)
+        // R2: then its host is.
+        panel.openDetail("sound", "sound")
+        tryVerify(() => list().contentY === 0)
+        list().contentY = 100
+        parts()[0].implicitHeight = 920
+        wait(50)
+        compare(list().contentY, 100, "only when asked")
         panel.goBack()
         tryVerify(() => !layer.active)
         panel.openDetail("sound", "sound")
@@ -367,6 +374,9 @@ TestCase {
         tryVerify(() => layer.progress === 1)
         const night = find(layer, i => i.vertical === "night")
         tryVerify(() => { const y = night.mapToItem(list(), 0, 0).y; return y >= 0 && y + 44 <= list().height })
+        // R1
+        verify(registry.cardKeys.length >= 5)
+        compare(new Set(registry.cardKeys).size, registry.cardKeys.length)
     }
     // S2: quickshell gives a window whose output went another one, then destroys it.
     function test_holds_go_with_the_screen_they_were_taken_for() {

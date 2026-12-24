@@ -272,9 +272,12 @@ PanelWindow {
         return wifi.current !== null ? wifiName(wifi.current) : "not connected"
     }
 
-    // a detail card listing rows holds its vertical's discovery (wi-fi's
-    // scanner) under this key while it exists.
+    // the panel's own holds (holdShown).
     readonly property string holdKey: "controlcenter-" + (screen ? screen.name : "")
+    // a card listing rows holds its vertical's discovery (wi-fi's scanner) under
+    // a key of its own: one on its way out may go after the next one came. it
+    // reads no property, so as a binding it is worked out once.
+    function newHoldKey(): string { return "controlcenter-" + Math.random().toString(36).slice(2) }
 
     // the one open expansion, by tile (grid.ts PanelTile.key): "" |
     // "connectivity" | "output" | "battery" | "display" | "sound" |
@@ -866,6 +869,8 @@ PanelWindow {
 
                         Controls.Switch {
                             id: soundSwitch
+                            // not known yet, or no output: neither on nor off.
+                            visible: soundHeader.bound
                             ink: soundCard.ink
                             target: soundHeader.st === null ? "" : JSON.stringify([soundHeader.st.current, soundHeader.muted])
                             checked: soundHeader.bound && !soundHeader.muted
@@ -911,7 +916,7 @@ PanelWindow {
                 Item {
                     id: soundDisclosure
                     x: controlCenter.tileInset
-                    width: Math.max(0, soundHeader.x + soundSwitch.parent.x + soundSwitch.x - Design.Theme.t.space2)
+                    width: Math.max(0, soundHeader.x + soundSwitch.parent.x + (soundSwitch.visible ? soundSwitch : soundChevron).x - Design.Theme.t.space2)
                     height: 44
                 }
             }
@@ -1068,7 +1073,7 @@ PanelWindow {
                 width: page.width
                 registry: controlCenter.registry
                 ids: Grid.guestsOf(controlCenter.panelGrid, controlCenter.lifted, controlCenter.shownView)
-                holdKey: controlCenter.holdKey
+                newHoldKey: controlCenter.newHoldKey
                 wanted: controlCenter.asked
                 live: expansion.shown
                 ink: expansion.ink
@@ -1084,7 +1089,7 @@ PanelWindow {
             readonly property bool page: controlCenter.shownView.indexOf("displays:") === 0
             vertical: page ? "displays" : controlCenter.shownView
             scope: page ? controlCenter.shownView.slice(9) : ""
-            holdKey: controlCenter.holdKey
+            holdKey: controlCenter.newHoldKey()
             // discovery only while it's the card shown, not collapsing or
             // waiting for another slot's card.
             live: expansion.shown
@@ -1104,6 +1109,7 @@ PanelWindow {
         id: displaysCard
         Controls.DisplaysList {
             registry: controlCenter.registry
+            holdKey: controlCenter.newHoldKey()
             ink: expansion.ink
             outer: controlCenter.rowOuter
             onOpened: function(output) { controlCenter.push("displays:" + output) }

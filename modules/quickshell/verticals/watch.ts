@@ -11,6 +11,11 @@
  * begun after the write, showing what was asked, confirms it: also when the
  * write's answer was lost, as it may have happened. a read that nobody waits
  * for any more is dropped.
+ *
+ * a tile at rest is no reason to hurry (`watchCalm`): it reads once, then waits
+ * for the stream's word, which need give no other sign of life, and tries again
+ * slowly. an open card or a request gets a stream of its own that proves itself
+ * every few seconds.
  */
 export type WatchRules<S> = {
   /** one read's text; null: not something this daemon says. */
@@ -23,6 +28,8 @@ export type WatchRules<S> = {
   traced(op: string): boolean;
   /** the stream's lines are never further apart than this, unless it hangs. */
   silenceMs: number;
+  /** the same, of a stream started while `watchCalm`. */
+  calmMs: number;
 };
 export type WatchDown = "gone" | "silent" | "refused" | "odd";
 export type WatchFail = "denied" | "credentials" | "disappeared" | "driver";
@@ -41,6 +48,8 @@ export type WatchJob = {
 };
 export type WatchState<S> = {
   held: boolean;
+  /** held by more than a tile at rest. */
+  eager: boolean;
   /** `snap` or `down` was read while we listened: it's true now. */
   live: boolean;
   snap: S | null;
@@ -71,7 +80,8 @@ export type WatchState<S> = {
   done: string;
 };
 export type WatchEvent =
-  | { kind: "hold"; on: boolean }
+  /** `calm`: for tiles at rest only. */
+  | { kind: "hold"; on: boolean; calm?: boolean }
   /** someone reads without holding. */
   | { kind: "peek" }
   | { kind: "request"; request: string; op: string; value: unknown }
@@ -94,12 +104,17 @@ export type WatchDo<S> = {
 };
 
 export const watchInit: WatchState<never> = {
-  held: false, live: false, snap: null, down: "", at: 0, stream: 0, streams: 0, since: 0, heard: 0, tries: 0,
+  held: false, eager: false, live: false, snap: null, down: "", at: 0, stream: 0, streams: 0, since: 0, heard: 0, tries: 0,
   wait: "", ask: 0, asks: 0, again: false, peeked: 0, job: null, asked: null, write: "", done: "",
 };
 
 /** a stream that dropped or went bad is tried again after 1, 2, 4, then every 5 s, while someone looks. */
 export const watchRetryMs = (tries: number): number => Math.min(5000, 1000 * Math.pow(2, tries));
+/** and for a tile at rest after 15, 30, then every 60 s. */
+export const watchCalmRetryMs = (tries: number): number => Math.min(60000, 15000 * Math.pow(2, tries));
+export const watchCalm = <S>(s: WatchState<S>): boolean => !s.eager && s.job === null;
+/** hold keys that are tiles' only (Registry.qml hold); the launcher's lists choices. */
+export const watchTiles = (keys: readonly string[]): boolean => keys.every((k) => k.indexOf("card:") === 0 && k.indexOf("card:launcher-") !== 0);
 /** the last request's op if it is so now, whatever became of the request: a failure said earlier is over. */
 export function watchSo<S>(rules: WatchRules<S>, s: WatchState<S>): string {
   return s.live && s.snap && s.asked && rules.traced(s.asked.op) && rules.shows(s.asked.op, s.asked.value, s.snap) === true ? s.asked.op : "";
@@ -108,6 +123,25 @@ export function watchSo<S>(rules: WatchRules<S>, s: WatchState<S>): string {
 const watchSleptMs = 10000;
 
 export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: WatchEvent): WatchDo<S> {
+  const out = watchNext(rules, before, e);
+  const s = out.state;
+  const calm = watchCalm(s);
+  if (calm === watchCalm(before) || !(before.held || before.job) || !(s.held || s.job)) return out;
+  // a slow retry isn't waited for by one in a hurry; a quick one is soon over.
+  if (s.stream === 0 && calm) return out;
+  // the other kind of stream. what was read stays true: this one was heard until now.
+  s.stream = s.streams = s.streams + 1;
+  s.heard = 0; s.tries = 0; s.wait = "silence";
+  out.timer = calm ? rules.calmMs : rules.silenceMs;
+  // somebody opened it: now. (a request reads anyway.)
+  if (e.kind === "hold" && !calm) {
+    if (s.ask === 0) s.ask = s.asks = s.asks + 1;
+    else s.again = true;
+  }
+  return out;
+}
+
+function watchNext<S>(rules: WatchRules<S>, before: WatchState<S>, e: WatchEvent): WatchDo<S> {
   // a heartbeat changes nothing but the clock.
   const s: WatchState<S> = Object.assign({}, before);
   const out: WatchDo<S> = { state: s, write: null, failed: null, timer: -1 };
@@ -117,14 +151,15 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
     if (s.ask !== 0) { s.again = true; return s.asks + 1; }
     return (s.ask = s.asks = s.asks + 1);
   };
+  const silence = (): number => (watchCalm(s) ? rules.calmMs : rules.silenceMs);
   const listen = (): void => {
     s.stream = s.streams = s.streams + 1;
     s.heard = 0;
-    wait("silence", rules.silenceMs);
+    wait("silence", silence());
   };
   const retry = (): void => {
     s.stream = 0;
-    wait("retry", watchRetryMs(s.tries));
+    wait("retry", (watchCalm(s) ? watchCalmRetryMs : watchRetryMs)(s.tries));
     s.tries += 1;
   };
   const wanted = (): boolean => s.held || s.job !== null;
@@ -146,8 +181,10 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
   };
 
   if (e.kind === "hold") {
-    if (e.on === s.held) return out;
+    const was = s.held;
     s.held = e.on;
+    s.eager = e.on && e.calm !== true;
+    if (was === e.on) return out;
     if (e.on) { start(); read(); }
     else rest();
   } else if (e.kind === "peek") {
@@ -155,10 +192,11 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
     if (s.ask === 0) read();
     s.peeked = s.ask;
   } else if (e.kind === "request") {
+    s.job = { request: e.request, op: e.op, value: e.value, step: "look", from: 0 };
     start();
     s.write = "";
     s.asked = { op: e.op, value: e.value };
-    s.job = { request: e.request, op: e.op, value: e.value, step: "look", from: read() };
+    s.job.from = read();
   } else if (e.kind === "settled") {
     if (s.job && s.job.request === e.request) { s.job = null; s.write = ""; rest(); }
   } else if (e.kind === "line") {
@@ -166,9 +204,9 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
     if (e.news === null) { retry(); read(); return out; }
     // the second line on: one that greets and hangs up still counts as a failed try.
     if (s.heard !== 0) s.tries = 0;
-    if (e.news || (s.heard !== 0 && e.at - s.heard > watchSleptMs)) read();
+    if (e.news || (s.heard !== 0 && e.at - s.heard > watchSleptMs + (watchCalm(s) ? rules.calmMs : 0))) read();
     s.heard = e.at;
-    wait("silence", rules.silenceMs);
+    wait("silence", silence());
   } else if (e.kind === "ended") {
     if (e.stream !== s.stream || s.stream === 0) return out;
     retry();
@@ -197,7 +235,11 @@ export function watchStep<S>(rules: WatchRules<S>, before: WatchState<S>, e: Wat
     s.at = e.at;
     s.live = wanted() && e.ask >= s.since;
     // `wait` "": silent since before this read.
-    if (s.live && s.stream !== 0 && (!snap || (s.wait === "" && !s.again))) retry();
+    if (s.live && s.stream !== 0 && (!snap || (s.wait === "" && !s.again))) {
+      // a calm stream may have had nothing to say: another, and no waiting.
+      if (snap && watchCalm(s)) listen();
+      else retry();
+    }
     if (s.job && e.ask >= s.job.from) {
       if (s.job.step === "look") {
         const plan = snap ? rules.plan(s.job.op, s.job.value, snap) : ({ fail: "driver" } as const);

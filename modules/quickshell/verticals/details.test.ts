@@ -366,3 +366,12 @@ test("a switch's target says whose it is, and which output it means", () => {
   assert.equal(slotOf(emptyBook, "sound", at("sound", snd({ current: 41 })))!.toggle!.target, sink(41));
   assert.notEqual(target("bluetooth", at("bluetooth", bt())), target("wifi", { status: "ready", generation: 1, state: { enabled: true, hardware: true, current: null, scanning: false, networks: [] } }));
 });
+
+test("R4: sound has no switch until its mute was read", () => {
+  for (const over of [{ current: -1 }, { sinks: [], current: -1 }, { muted: null, volume: null }]) {
+    const a = at("sound", snd(over));
+    const tile = slotOf(emptyBook, "sound", a)!;
+    assert.deepEqual([detailOf(emptyBook, "sound", a, null, "").toggle, tile.toggle, tile.unset], [null, null, true], JSON.stringify(over));
+  }
+  assert.equal(detailOf(emptyBook, "sound", at("sound", snd({ muted: true })), null, "").toggle?.on, false);
+});

@@ -350,7 +350,8 @@ Scope {
 
     // keep a vertical's reads on while `key` (a view) needs them. a plain
     // key lists its rows (discovery: wi-fi's scanner); a "card:" one only
-    // shows its state, on a tile or in the group's card.
+    // shows its state, on a tile or in the group's card, and can wait a little
+    // (watch.ts watchTiles).
     function hold(id: string, key: string, on: bool): void {
         const p = providers[id]
         if (p && p.hold) p.hold(key, on)

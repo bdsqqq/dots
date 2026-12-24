@@ -13,5 +13,6 @@ Item {
     property var openSettings
     property var more
     signal back()
+    Component.onCompleted: if (registry) registry.cardKeys.push(holdKey)
     implicitHeight: registry ? registry.cardHeight : 0
 }

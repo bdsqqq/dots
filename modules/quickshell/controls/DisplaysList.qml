@@ -10,6 +10,7 @@
 //
 // @prop registry - verticals/Registry.qml
 // @prop ink - the card's glass ink; @prop outer - its resolved metrics
+// @prop holdKey - what it holds the display vertical under, another for each card
 // @signal back - the back chevron
 // @signal opened(output) - a row's chevron: that display's page
 
@@ -25,6 +26,7 @@ ColumnLayout {
     required property var registry
     property var ink: Design.Theme.t.glassInk
     property var outer: null
+    property string holdKey: "displays-list"
 
     signal back()
     signal opened(string output)
@@ -47,9 +49,9 @@ ColumnLayout {
     spacing: 0
     Component.onCompleted: {
         registry.displaysRefreshDdc()
-        registry.hold("display", "displays-list", true)
+        registry.hold("display", holdKey, true)
     }
-    Component.onDestruction: registry.hold("display", "displays-list", false)
+    Component.onDestruction: registry.hold("display", holdKey, false)
 
     // ── back row
     RowLayout {

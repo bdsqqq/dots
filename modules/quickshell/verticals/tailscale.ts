@@ -96,6 +96,10 @@ export function tsNews(line: string): boolean | null {
  * changes as patches.
  */
 const tsMask = 1 | 2 | (1 << 12) | (1 << 15);
+/** without the engine's: then it only speaks when there's something to say. */
+const tsCalmMask = tsMask & ~1;
+/** so once a minute one read shows that it's still there. */
+export const tsCalmMs = 60000;
 /** no sign of life for this long, then this long for a read: it hangs. */
 export const tsSilenceMs = 4500;
 const tsReadSeconds = 2.5;
@@ -105,7 +109,7 @@ const tsCurl = (socket: string, seconds: number): string[] =>
   ["curl", "-q", "-s", "--noproxy", "*", "--unix-socket", socket, "--max-filesize", String(tsMost)].concat(seconds > 0 ? ["--max-time", String(seconds)] : []);
 const tsUrl = "http://local-tailscaled.sock/localapi/v0/";
 
-export const tsWatchCommand = (socket: string): string[] => tsCurl(socket, 0).concat(["-N", "--fail", `${tsUrl}watch-ipn-bus?mask=${tsMask}`]);
+export const tsWatchCommand = (socket: string, calm = false): string[] => tsCurl(socket, 0).concat(["-N", "--fail", `${tsUrl}watch-ipn-bus?mask=${calm ? tsCalmMask : tsMask}`]);
 export const tsReadCommand = (socket: string): string[] =>
   tsCurl(socket, tsReadSeconds).concat(["--fail", "--fail-early", "-w", tsMark, `${tsUrl}status`, `${tsUrl}prefs`]);
 /** the edit comes on stdin: it can name a device, and anyone here can read an argv. */
@@ -140,7 +144,7 @@ export function tsShows(op: string, value: unknown, s: TsSnap): boolean | { fail
   return s.phase === "login" || s.phase === "approval" ? { fail: "credentials" } : false;
 }
 
-const tsRules: WatchRules<TsSnap> = { parse: tsParse, plan: tsPlan, shows: tsShows, traced: () => true, silenceMs: tsSilenceMs };
+const tsRules: WatchRules<TsSnap> = { parse: tsParse, plan: tsPlan, shows: tsShows, traced: () => true, silenceMs: tsSilenceMs, calmMs: tsCalmMs };
 export const tsInit: WatchState<TsSnap> = watchInit;
 export const tsStep = (s: WatchState<TsSnap>, e: WatchEvent): WatchDo<TsSnap> => watchStep(tsRules, s, e);
 /** curl's exit code, -1 if it didn't start or was killed. */

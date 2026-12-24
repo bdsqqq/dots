@@ -6,8 +6,9 @@
  * for sinks, so an old handle is stale, never another microphone.
  *
  * on (blue) means apps may hear it. off means muted, and shows only while the
- * latest reading says so. anything less certain is "Checking…" (drawn as a
- * change in flight), "Can't tell" or unavailable: never "Muted".
+ * latest reading says so. anything less certain is "Checking…", "Can't tell" or
+ * unavailable, with no switch: never "Muted". only while a press of ours is on
+ * its way is there one, still on, drawn as a change in flight.
  */
 import { handlePattern, isRecord, opaqueId } from "./ids.ts";
 import { wpctlVolume } from "./sound.ts";
@@ -23,10 +24,10 @@ export type MicReadback = {
   /** `micKnown`: what may be shown of the default source right now. */
   known: MicKnown;
 };
-/** `muted` null: not known. `unread`: gave up reading. `unsure`: gave up while quickshell and wpctl disagreed. `confirmed`: requests a reading taken after their write agrees with. */
-export type MicKnown = { muted: boolean | null; unread: boolean; unsure: boolean; confirmed: readonly string[] };
+/** `muted` null: not known. `asked`: a change of ours is under way. `unread`: gave up reading. `unsure`: gave up while quickshell and wpctl disagreed. `confirmed`: requests a reading taken after their write agrees with. */
+export type MicKnown = { muted: boolean | null; asked?: boolean; unread: boolean; unsure: boolean; confirmed: readonly string[] };
 export type MicSource = { id: string; label: string; node: number; gen: number };
-export type Mic = { sources: readonly MicSource[]; current: MicSource; muted: boolean | null; unsure: boolean; confirmed: readonly string[] };
+export type Mic = { sources: readonly MicSource[]; current: MicSource; muted: boolean | null; asked: boolean; unsure: boolean; confirmed: readonly string[] };
 /**
  * views and the launcher name the input the press was on, so a default that
  * changes under the finger is stale. a bare boolean (ipc only) names none: it
@@ -188,8 +189,8 @@ export function micStep(e: Ear, ev: EarEvent): { ear: Ear; effects: EarEffect[] 
 
 /** `cue` is quickshell's present one: an ear that hasn't been told of it yet knows nothing. */
 export function micKnown(e: Ear, cue: MicCue): MicKnown {
-  if (!sameCue(e.cue, cue)) return { muted: null, unread: false, unsure: false, confirmed: [] };
-  return { muted: e.heard, unread: e.unread, unsure: e.unsure, confirmed: e.confirmed };
+  if (!sameCue(e.cue, cue)) return { muted: null, asked: e.asks.length > 0 && cue !== null && e.cue !== null && cue.key === e.cue.key, unread: false, unsure: false, confirmed: [] };
+  return { muted: e.heard, asked: e.asks.length > 0, unread: e.unread, unsure: e.unsure, confirmed: e.confirmed };
 }
 
 export const sourceId = (node: number, name: string, gen: number): string => opaqueId("m", [String(node), name, String(gen)]);
@@ -211,7 +212,7 @@ export function adoptMic(raw: unknown): { state: Mic } | { unavailable: string }
   if (!isRecord(k)) return undefined;
   if (k["unread"] === true) return { unavailable: "Can't read the microphone" };
   const confirmed = Array.isArray(k["confirmed"]) ? k["confirmed"].filter((x): x is string => typeof x === "string") : [];
-  return { state: { sources, current, muted: typeof k["muted"] === "boolean" ? k["muted"] : null, unsure: k["unsure"] === true, confirmed } };
+  return { state: { sources, current, muted: typeof k["muted"] === "boolean" ? k["muted"] : null, asked: k["asked"] === true, unsure: k["unsure"] === true, confirmed } };
 }
 
 // no noop: "already muted" would be a claim from before the press. the write
@@ -257,8 +258,8 @@ export const mic = {
   publish: (s: Mic) => ({ muted: s.muted, current: s.current.id, inputs: s.sources.map(({ id, label }) => ({ id, label })) }),
   face: (s: Mic): Face => ({ symbol: s.muted ? "microphone.slash.fill" : "microphone.fill", summary: micWord(s) }),
   sign: (s: Mic) => (s.muted === true ? { symbol: "microphone.slash.fill" as const, label: "microphone muted" } : null),
-  // the toggle is "microphone on": checked unless known to be muted.
-  toggle: (s: Mic) => ({ on: s.muted !== true, pending: s.muted === null && !s.unsure, change: (next: boolean) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
+  // the toggle is "microphone on".
+  toggle: (s: Mic) => (s.muted === null && !s.asked ? null : { on: s.muted !== true, pending: s.muted === null, change: (next: boolean) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
   explain(op: string, reason: string): string | undefined {
     if (reason === "stale" || reason === "disappeared") return op === "selectInput" ? "That microphone is gone" : "The microphone changed, try again";
     if (reason === "timeout" || reason === "driver") return op === "selectInput" ? "Didn't switch, try again" : "Didn't change, try again";
@@ -298,6 +299,8 @@ export const mic = {
     },
   ],
   sections: (s: Mic): readonly Section<MicOps>[] => [
+    // no reading will tell, so no switch: this says what it does, whatever it is now.
+    ...(s.muted === null && s.unsure && !s.asked ? [{ title: "", rows: [{ key: "mute", kind: "button" as const, label: "Mute", action: micCall("setMuted", { id: s.current.id, muted: true }) }] }] : []),
     {
       // above the inputs it speaks of: the card's switch is only the default's.
       title: "Other inputs may still be on.",

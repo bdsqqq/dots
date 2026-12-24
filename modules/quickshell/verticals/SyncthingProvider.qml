@@ -54,7 +54,8 @@ Scope {
         if (on) next[key] = true
         else delete next[key]
         holds = next
-        step({ kind: "hold", on: Object.keys(next).length > 0 })
+        const keys = Object.keys(next)
+        step({ kind: "hold", on: keys.length > 0, calm: Logic.watchTiles(keys) })
     }
     function refresh(): void { step({ kind: "peek" }) }
     function dispatch(request: string, op: string, target: var): void {
@@ -101,10 +102,12 @@ Scope {
         property int number: 0
         property var cursor: Logic.stFirst
         property var paths: []
+        property real seconds: 0
         property int code: -1
         command: Logic.stCurl
         function follow(): void {
             const n = provider.machine.stream
+            if (number !== n) gap.stop()
             if (running) {
                 if (number !== n) running = false
             } else if (n !== 0 && number !== n) {
@@ -115,14 +118,16 @@ Scope {
         }
         function go(): bool {
             if (!provider.access()) return false
-            paths = Logic.stPoll(cursor.since)
+            const calm = Logic.watchCalm(provider.machine)
+            paths = Logic.stPoll(cursor.since, calm)
+            seconds = Logic.stPollSecondsMost(calm)
             code = -1
             stdinEnabled = true
             running = true
             return true
         }
         stdout: StdioCollector { id: happened }
-        onStarted: provider.tell(poll, number === provider.machine.stream, "GET", paths, Logic.stWaitSeconds)
+        onStarted: provider.tell(poll, number === provider.machine.stream, "GET", paths, seconds)
         onExited: (code, status) => poll.code = status === 0 ? code : -1
         // not `exited`: one that couldn't be started never exits.
         onRunningChanged: {
@@ -133,9 +138,20 @@ Scope {
             const got = Logic.stDown(code, answers, paths.length) === "" ? Logic.stEvents(answers.map(a => a.body), cursor) : null
             if (got === null) { provider.step({ kind: "ended", stream: mine }); return }
             cursor = got
-            if (go()) provider.step({ kind: "line", stream: mine, news: got.news, at: Date.now() })
+            // a sync in progress has news all the time, a tile at rest hears of it
+            // now and then: its events wait for the next poll.
+            if (got.news && Logic.watchCalm(provider.machine)) {
+                gap.restart()
+                provider.step({ kind: "line", stream: mine, news: true, at: Date.now() })
+            } else if (go()) provider.step({ kind: "line", stream: mine, news: got.news, at: Date.now() })
             else provider.step({ kind: "ended", stream: mine })
         }
+    }
+
+    Timer {
+        id: gap
+        interval: Logic.stCalmGapMs
+        onTriggered: if (!poll.go()) provider.step({ kind: "ended", stream: poll.number })
     }
 
     // a read: what stPaths asks for, until it asks for nothing or nobody waits
