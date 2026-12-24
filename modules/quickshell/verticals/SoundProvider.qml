@@ -92,11 +92,14 @@ Scope {
         const d = Pipewire.defaultAudioSink
         return d && d.audio && d.ready !== false ? [d.id, d.audio.muted, d.audio.volume] : null
     }
-    onHearCueChanged: hear()
-    onHearNodeChanged: { if (heard && heard.node !== hearNode) heard = null; hear() }
+    // the node itself: another one can come up under the same id.
+    readonly property var hearSink: Pipewire.defaultAudioSink
+    onHearSinkChanged: { heard = null; hear() }
+    // not ready: what was heard says nothing of it any more.
+    onHearCueChanged: { if (hearCue === null) heard = null; else hear() }
     property bool hearAgain: false
     function hear(): void {
-        if (hearNode < 0) return
+        if (hearNode < 0 || hearCue === null) return
         if (hearer.running) { hearAgain = true; return }
         hearer.node = hearNode
         hearer.command = ["wpctl", "get-volume", String(hearNode)]
@@ -104,7 +107,7 @@ Scope {
     }
     function heardText(node: int, text: string): void {
         const v = Logic.soundWpctlVolume(text)
-        if (!v || node !== hearNode) return
+        if (!v || node !== hearNode || hearCue === null) return
         if (heard && heard.node === node && heard.muted === v.muted && heard.volume === v.volume) return
         heard = { node: node, muted: v.muted, volume: v.volume }
     }
@@ -184,6 +187,8 @@ Scope {
         if (!n) { failed(request, "disappeared"); return }
         if (op === "selectOutput") { Pipewire.preferredDefaultAudioSink = n; return }
         if (!n.audio) { failed(request, "disappeared"); return }
+        // a volume replaces the one before it (sound.ts): never two writers.
+        for (const r of Object.keys(runs)) settled(r)
         const node = String(target.node)
         if (op === "setMuted") confirm(request, target.node, ["wpctl", "set-mute", node, target.muted ? "1" : "0"])
         else if (op === "setVolume") confirm(request, target.node, ["wpctl", "set-volume", node, (target.percent / 100).toFixed(2)])

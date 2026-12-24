@@ -3,8 +3,10 @@
 // Why: OSDs need to appear above all content without taking exclusive zone.
 //      The host stays fullscreen for easy positioning, but the mask restricts
 //      the live layer region to the loaded OSD so it does not steal clicks.
-// the osd sits bottom centre, clear of the control center and notices that
-// own the top right.
+// the osd sits at the volume buttons of the built-in panel and bottom centre
+// elsewhere, clear of the bar, the notices and the display prompt
+// (../primitives/osd.ts). it leaves `timeoutMs` after the last show() or the
+// last finger or pointer on it, never under one.
 // glass OSDs refract a snapshot of the screen taken as the host maps, before
 // the OSD paints (the capture would include it otherwise; ../docs/DESIGN.md).
 // once revealed the glass materializes (GlassMotion drives the osd's
@@ -12,6 +14,13 @@
 // only then unloads, so texture and window stay up while it settles. a black
 // fallback shows at full progress, no ramp. an owner taking the screen
 // (`hide()`) still unmaps at once: never photograph the exit.
+//
+// @prop turned - the built-in panel's transform (verticals/displays.ts), ""
+//   for any other output and while it isn't known
+// @prop topInset - the bar's height while it shows, else 0
+// @prop taken - what it keeps clear of on this output, as rects
+// @prop holes - what others take of a finger there: left out of its mask
+//   (../primitives/Cover.qml), so a pull from the edge above it is still one
 
 import Quickshell
 import Quickshell.Wayland
@@ -28,16 +37,42 @@ PanelWindow {
     // own (as ControlCenter.qml found), so the reservation and snapshot could
     // read another output.
     required screen
-    // the host covers the whole output so its coordinates are the snapshot's.
-    // the osd sits bottom centre, its shadow this far clear of the edge
+    property string turned: ""
+    property real topInset: 0
+    property var taken: []
+    property var holes: []
+    // floating, its shadow this far clear of the edge
     // (docs/MATERIAL.md, "own space, not just z").
     property real bottomClearance: Design.Theme.t.space6
     readonly property real spill: Design.Theme.t.liquidGlass.spill
-    // read-only: the loaded osd's bounds on the output including its shadow,
+    // read-only: the bounds the loaded osd may grow to, including its shadow,
     // or null. notices coexist with it only while disjoint (shell.qml).
-    readonly property var reserved: osdLoader.item
-        ? Logic.inflate(Logic.osdRect({ width: width, height: height }, { width: osdLoader.item.width, height: osdLoader.item.height }, spill, bottomClearance), spill)
-        : null
+    readonly property var reserved: osdLoader.item ? osdLoader.item.reserved : null
+
+    // where it is. kept for a whole showing, so it doesn't wander with the
+    // notices, unless the output turns or something comes up over it; under a
+    // finger only a turn moves it, and ends the press.
+    property var place: null
+    property string placedOn: ""
+    function settle(): void {
+        if (!visible || !osdLoader.item) return
+        const on = [width, height, turned].join(" ")
+        const turn = on !== placedOn
+        if (osdLoader.item.held && !turn) return
+        const out = { width: width, height: height }
+        if (!turn && Logic.osdClear(out, place, topInset, taken, spill)) return
+        if (turn) osdLoader.item.letGo()
+        placeIt()
+    }
+    function placeIt(): void {
+        placedOn = [width, height, turned].join(" ")
+        place = Logic.osdPlace({ width: width, height: height }, turned, Design.Theme.t.volumeButtons, topInset, taken, spill, bottomClearance)
+    }
+    onWidthChanged: Qt.callLater(settle)
+    onHeightChanged: Qt.callLater(settle)
+    onTurnedChanged: Qt.callLater(settle)
+    onTopInsetChanged: Qt.callLater(settle)
+    onTakenChanged: Qt.callLater(settle)
 
     // only materialize when an osd exists.
     // why: an always-visible fullscreen PanelWindow can intercept pointer input
@@ -50,8 +85,9 @@ PanelWindow {
     //      itself should exist as an interactive layer-shell region.
     // the osd is invisible while its snapshot is being taken; region geometry
     // ignores visibility, so gate on it or that blank rect eats clicks.
-    mask: Region {
-        item: osdLoader.visible && osdLoader.item && !root.closing ? osdLoader.item : emptyMask
+    mask: Primitives.Cover {
+        holes: root.holes
+        item: osdLoader.visible && osdLoader.item && !root.closing ? osdLoader.item.hit : emptyMask
     }
 
     // the output, captured live while the host is mapped; the osd stays
@@ -88,6 +124,20 @@ PanelWindow {
         value: motion.progress
     }
 
+    Binding {
+        when: osdLoader.item !== null
+        target: osdLoader.item
+        property: "place"
+        value: root.place
+    }
+
+    Binding {
+        when: osdLoader.item !== null
+        target: osdLoader.item
+        property: "closing"
+        value: root.closing
+    }
+
     // materialize on reveal; a timed-out (black) showing skips the ramp.
     function materialize(): void {
         if (!backdrop.revealed || !osdLoader.item || closing) return
@@ -121,63 +171,62 @@ PanelWindow {
     // covers the bar's zone too, without reserving space.
     exclusionMode: ExclusionMode.Ignore
 
-    property var hideTimer: null
-
-    Item {
+    Loader {
+        id: osdLoader
         anchors.fill: parent
+        visible: backdrop.revealed
+        active: false
+        sourceComponent: null
+    }
 
-        Loader {
-            id: osdLoader
-            anchors.bottom: parent.bottom
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottomMargin: root.bottomClearance + root.spill
-            visible: backdrop.revealed
-            active: false
-            sourceComponent: null
+    // a finger or a pointer on it stops the clock; letting go starts it over.
+    Timer {
+        id: hideTimer
+        onTriggered: root.dismiss()
+    }
+    function linger(): void {
+        if (!osdLoader.item || closing) return
+        if (osdLoader.item.held) hideTimer.stop()
+        else hideTimer.restart()
+    }
+    Connections {
+        target: osdLoader.item
+        function onHeldChanged(): void {
+            root.linger()
+            Qt.callLater(root.settle)
         }
     }
 
-    // show(component, props, {timeoutMs})
+    // show(component, {timeoutMs}): `component` takes `place` and has what
+    // OsdVolume.qml has.
     // why: components are loaded on demand and destroyed after hide to keep
     //      memory usage minimal. timeout ensures ephemeral ui doesn't linger.
-    function show(component, props, options) {
-        const timeoutMs = options?.timeoutMs ?? 2000
-
-        if (hideTimer) {
-            hideTimer.stop()
-            hideTimer.destroy()
-            hideTimer = null
-        }
+    function show(component, options) {
+        hideTimer.interval = options?.timeoutMs ?? 2000
         // a retrigger mid-dismiss turns the spring around with its velocity.
         closing = false
 
-        const shouldReload = osdLoader.sourceComponent !== component || osdLoader.item === null
-
-        if (shouldReload) {
+        if (osdLoader.sourceComponent !== component || osdLoader.item === null) {
             osdLoader.active = false
             motion.shown = false
             motion.snap(0)
+            placeIt()
             osdLoader.sourceComponent = component
             osdLoader.active = true
-        }
-
-        if (osdLoader.item && props) {
-            for (const key in props) {
-                osdLoader.item[key] = props[key]
-            }
-        }
-
-        const timer = Qt.createQmlObject(
-            `import QtQuick; Timer { interval: ${timeoutMs}; running: true; onTriggered: { root.dismiss(); } }`,
-            root
-        )
-        hideTimer = timer
+        } else settle()
+        linger()
         materialize()
+    }
+
+    // another output shows it now: this one goes as soon as nothing is on it.
+    function leave(): void {
+        hideTimer.interval = 0
+        linger()
     }
 
     // the timeout: drop input now, dematerialize, unload once settled.
     function dismiss() {
-        stopTimer()
+        hideTimer.stop()
         if (!osdLoader.item) return
         closing = true
         if (motion.progress <= 0 && motion.settled) unload()
@@ -190,19 +239,11 @@ PanelWindow {
     }
 
     function unload() {
-        stopTimer()
+        hideTimer.stop()
         closing = false
         motion.shown = false
         motion.snap(0)
         osdLoader.active = false
         osdLoader.sourceComponent = null
-    }
-
-    function stopTimer() {
-        if (hideTimer) {
-            hideTimer.stop()
-            hideTimer.destroy()
-            hideTimer = null
-        }
     }
 }

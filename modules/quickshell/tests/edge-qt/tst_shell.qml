@@ -5,6 +5,7 @@ import QtTest
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Services.Notifications
+import Quickshell.Services.Pipewire
 import "design" as Design
 import "primitives/FrameLogic.js" as Logic
 
@@ -58,6 +59,45 @@ ShellCase {
         _niri().fullscreen = false
         wait(20)
         compare(at(1277, 400), "edge:right")
+    }
+    // ── the volume OSD at the buttons, in the control center's quarter
+    Component { id: sinkType; QtObject { property int id: 7; property bool ready: true; property QtObject audio: QtObject { property real volume: 0.4; property bool muted: false } } }
+    function osdSlider() {
+        const find = i => { if ("tickSnapShare" in i) return i; for (const c of i.children) { const got = find(c); if (got) return got } return null }
+        return find(windows.find(e => "placedOn" in e.w && e.w.visible).w.contentItem)
+    }
+    function test_the_volume_osd_leaves_the_pulls_alone() {
+        registry.states = Object.assign({}, registry.states, { displays: { outputs: [{ name: "eDP-1", builtin: true, enabled: true, transform: "normal" }] } })
+        const sink = sinkType.createObject(shell)
+        Pipewire.defaultAudioSink = sink
+        for (const bar of [false, true]) {
+            ipc("bar", bar ? "show" : "hide")
+            rest()
+            sink.audio.volume = 0.5
+            tryVerify(() => at(1144, bar ? 60 : 20) === "overlay-host", 1000)
+            for (let x = 970; x < 1280; x += 10) compare(at(x, 3), bar ? "bar" : "edge:topRight")
+            if (bar) for (let y = 4; y < 32; y += 4) compare(at(1144, y), "bar")
+            // one that lands on the slider and goes down isn't a drag of it.
+            const slider = osdSlider()
+            const down = finger(1, 1100, bar ? 60 : 20)
+            verify(slider.pressed)
+            down.to(1100, 200).up()
+            verify(!registry.calls.some(c => c.op === "setVolume"))
+            compare(sink.audio.volume, 0.5)
+            const f = finger(0, 1144, 3).to(1144, 260)
+            compare(shell.surfaces.wanted, "controls")
+            tryVerify(() => shell.controlCenterOpen, 1000, "once the OSD has left the screen")
+            verify(!windows.some(e => "placedOn" in e.w && e.w.visible))
+            f.up()
+            rest()
+            compare(shell.surfaces.wanted, "controls")
+            compare(sink.audio.volume, 0.5)
+            ipc("control-center", "close")
+            rest()
+            sink.audio.volume = 0.4
+            wait(100)
+        }
+        Pipewire.defaultAudioSink = null
     }
     function _niri() { return shell.data.find(d => "fullscreen" in d) }
     // ── S3

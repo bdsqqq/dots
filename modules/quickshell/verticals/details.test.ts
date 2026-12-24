@@ -81,6 +81,9 @@ test("sound: recycled node ids are stale, volume bounds, mute targets the sink i
   for (const bad of [-1, 101, Number.NaN, "50"]) assert.deepEqual(invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: bad }, a, 0).start, { error: "invalid" });
   assert.deepEqual(invokeIn(emptyBook, "sound", "setVolume", { id: buds, percent: 30 }, a, 0).start, { error: "unavailable" }, "only the default sink");
   const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 30 }, a, 0);
+  const later = invokeIn(v.book, "sound", "setVolume", { id: speakers, percent: 60 }, a, 0);
+  assert.deepEqual(later.dispatch?.input, { id: speakers, percent: 60 }, "the latest volume replaces one not confirmed yet");
+  assert.deepEqual(invokeIn(v.book, "sound", "setMuted", true, a, 0).start, { error: "busy" });
   assert.equal((statusIn(observeIn(v.book, "sound", at("sound", snd({ volume: 0.3, confirmed: { "sound-1": { node: 41, muted: false, volume: 0.3, final: false } } }))), "sound-1") as { phase: string }).phase, "applied");
   const m = invokeIn(emptyBook, "sound", "setMuted", true, a, 0);
   assert.deepEqual(m.dispatch?.target, { id: speakers, node: 41, muted: true });

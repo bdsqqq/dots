@@ -919,6 +919,8 @@ const setVolume = {
   },
   // unclamped: a 140% sink asked for 100% still needs the write.
   noop: (input, s) => s.current === input.id && s.volume === input.percent,
+  // the latest drag wins over one not confirmed yet.
+  replaces: (_, pending) => pending.op === "setVolume",
   settle: (input, s, r) => settleWrite(r.target, s, r.id, (c) => Math.round(c.volume * 100) === input.percent),
   timeoutMs: 3000,
 };

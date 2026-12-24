@@ -236,6 +236,16 @@ Item {
     property int durationMed: 160
     property int durationSlow: 240
 
+    // where the two volume buttons are on the built-in panel, held in native
+    // landscape: the edge ("top" or "bottom"), how far along the screen (0
+    // left, 1 right) the middle between them is, and the end volume up is at.
+    // the volume OSD sits there and primitives/osd.ts works out every other
+    // orientation from it, so if it is off or backwards, change it here.
+    // tapped beside them on the panel: x 1645 and 1790 of 1920. Lenovo's top
+    // view of the Legion Go 2 has the same place, and + on the right:
+    // https://download.lenovo.com/pccbbs/pubs/legion_go_8/user_guide/en/index.html
+    property var volumeButtons: ({ edge: "top", at: 0.894, up: "right" })
+
     // springs for anything a finger moves (primitives/Fluid.qml), as Apple's
     // (response s, bounce); see docs/FLUID.md.
     // surface: open and close. release: a drag let go toward open. droplet: torn
