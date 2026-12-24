@@ -264,7 +264,7 @@ index 4caf50e2..e1d47b9f 100644
      }
  
 diff --git a/src/tests/layer_shell.rs b/src/tests/layer_shell.rs
-index 8f817402..4358d068 100644
+index 8f817402..c5c53ffe 100644
 --- a/src/tests/layer_shell.rs
 +++ b/src/tests/layer_shell.rs
 @@ -1,13 +1,20 @@
@@ -289,7 +289,7 @@ index 8f817402..4358d068 100644
  use crate::tests::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
  
  #[test]
-@@ -538,3 +545,130 @@ fn focus_on_type_in_overview() {
+@@ -538,3 +545,142 @@ fn focus_on_type_in_overview() {
      key released: 16
      ");
  }
@@ -338,23 +338,23 @@ index 8f817402..4358d068 100644
 +    })
 +}
 +
++const SELF_CAPTURE_CONFIG: &str = r##"
++    animations { off; }
++
++    layer-rule {
++        match namespace="^panel$"
++        block-out-from "self-capture" kind="hide"
++    }
++
++    layer-rule {
++        match namespace="^secret$"
++        block-out-from "screencast"
++    }
++"##;
++
 +#[test]
 +fn block_out_from_self_capture() {
-+    let config = r##"
-+        animations { off; }
-+
-+        layer-rule {
-+            match namespace="^panel$"
-+            block-out-from "self-capture" kind="hide"
-+        }
-+
-+        layer-rule {
-+            match namespace="^secret$"
-+            block-out-from "screencast"
-+        }
-+    "##;
-+    let mut f = Fixture::with_config(Config::parse_mem(config).unwrap());
-+    f.niri_state().backend.headless().add_renderer().unwrap();
++    let mut f = Fixture::with_config(Config::parse_mem(SELF_CAPTURE_CONFIG).unwrap());
 +    f.add_output(1, (1920, 1080));
 +
 +    let target = |f: &mut Fixture, namespace: &str| {
@@ -391,6 +391,18 @@ index 8f817402..4358d068 100644
 +    assert_eq!(target(&mut f, "recorder"), RenderTarget::ScreenCapture);
 +    assert_eq!(target(&mut f, "secret"), RenderTarget::ScreenCapture);
 +    assert_eq!(f.niri().capture_target(None), RenderTarget::ScreenCapture);
++}
++
++#[test]
++fn egl_block_out_from_self_capture() {
++    let mut f = Fixture::with_config(Config::parse_mem(SELF_CAPTURE_CONFIG).unwrap());
++    f.niri_state().backend.headless().add_renderer().unwrap();
++    f.add_output(1, (1920, 1080));
++
++    let id = f.add_client();
++    map_layer(&mut f, id, "recorder", Anchor::Left);
++    map_layer(&mut f, id, "secret", Anchor::Top);
++    map_layer(&mut f, id, "panel", Anchor::Right);
 +
 +    // The shell draws its self-captures on the panel, so what a screencast mustn't show can't be in
 +    // them. The screenshot UI has its own textures for every target.
