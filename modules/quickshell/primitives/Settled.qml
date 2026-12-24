@@ -2,7 +2,9 @@
 // whether a change to `item` is one to animate: `on` once a frame has shown it
 // as it is. appearing is no change, so whatever lands before that (a closed
 // window's news as it opens, a first reading, a glass still being taken) is
-// there at once. gate a Behavior's `enabled` with it.
+// there at once. gate a Behavior's `enabled` with it, and set the property anew
+// in its onEnabledChanged: disabled, qt lets a running animation play on until
+// the next write (qquickbehavior.cpp), into the next opening.
 //
 // listens for that one frame only: nothing runs at rest.
 //

@@ -52,8 +52,8 @@ Item {
                     if (!i.visible) return
                     const n = v => Math.round(v * 1000) / 1000
                     if (i.activeFill !== undefined) for (const c of i.children) if (c.radius !== undefined) out.push("disc " + c.color + " " + n(c.opacity))
-                    if (i.elapsed !== undefined) out.push("glyph " + (i.current ? i.current.width : "none") + (i.previous ? " replacing " + n(i.elapsed) : ""))
-                    if (i.strength !== undefined) out.push("layer " + n(i.strength) + " " + n(i.presence))
+                    if (i.elapsed !== undefined) out.push("glyph " + (i.current ? i.current.width : "none") + (i.previous ? " replacing " + n(i.elapsed) : "") + (i.opacity < 1 ? " faded" : ""))
+                    if (i.strength !== undefined) out.push("layer " + n(i.shown ?? i.strength) + " " + n(i.presence))
                     if (i.knobScale !== undefined) out.push("switch " + n(i.position) + " " + n(i.glass))
                     if (i.knobCenterX !== undefined) out.push("slider " + n((i.knobCenterX - i.thumbSize / 2) / i.usableWidth))
                     for (const c of i.children) walk(c)
@@ -119,6 +119,53 @@ Item {
             win.visible = false
             news.say("a", d.on)
             still(win, () => win.visible = true, d.isOn)
+        }
+        // closed mid-change and opened at once: none of it is left to play.
+        function test_reopen_mid_change_data() { return shapes() }
+        function test_reopen_mid_change(d) {
+            const win = make(d.family)
+            news.say("a", d.off)
+            win.visible = true
+            wait(300)
+            news.say("a", d.on)
+            wait(50)
+            win.visible = false
+            wait(10)
+            still(win, () => win.visible = true, d.isOn)
+        }
+        function test_reopen_mid_calm() {
+            const win = make("disc")
+            const busy = viewOf(true)
+            busy.toggle.busy = true
+            news.say("a", busy)
+            win.visible = true
+            wait(400)
+            news.say("a", viewOf(true))
+            wait(30)
+            win.visible = false
+            wait(10)
+            still(win, () => win.visible = true, ["disc #0a84ff 1"])
+            verify(!win.looks[0].includes("faded"), win.looks[0])
+        }
+        // tailscale before its first reading: a state, but no word on the toggle.
+        function test_unset_is_no_reading_data() { return [{ tag: "pill", family: "pill" }, { tag: "card", family: "card" }] }
+        function test_unset_is_no_reading(d) {
+            const unset = symbol => Object.assign(viewOf(false), { unset: true, toggle: null, symbol: symbol })
+            const win = make(d.family)
+            news.say("a", unset("network"))
+            win.visible = true
+            wait(300)
+            still(win, () => news.say("a", unset("network.slash")), ["glyph 13"])
+        }
+        // a glyph that can't be drawn isn't the last one.
+        function test_no_such_symbol_data() { return [{ tag: "missing" }, { tag: "malformed" }] }
+        function test_no_such_symbol(d) {
+            const win = make("disc")
+            news.say("a", viewOf(true))
+            win.visible = true
+            wait(300)
+            during(win, () => news.say("a", Object.assign(viewOf(true), { symbol: d.tag })))
+            verify(win.look().includes("glyph none"), win.look())
         }
         function test_first_reading_data() { return shapes() }
         function test_first_reading(d) {
