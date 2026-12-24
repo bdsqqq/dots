@@ -579,16 +579,12 @@ function crossfade(m) {
 /**
  * the expansion's gooey morph and its one-at-a-time queue. ExpansionLayer.qml
  * calls these through GridLogic.js (build.ts); goo.test.ts pins them;
- * ../primitives/shaders/googlass.frag and goomask.frag mirror `gooField`.
+ * ../primitives/shaders/googlass.frag and goomask.frag draw its `card`.
  *
- * one distance field for the whole transition (the-best-liquid-glass's js/app.js
- * at 6ee84fc, L769-772 and its droplet pass): the source tile's rounded rect
- * smooth-min'd with the moving card's. the card's x/y/w/h follow an
- * underdamped spring (L369: ω = 2π/.46), its radii swell toward a blob
- * mid-flight, so the tile's square-ish corners poke out of it and the smooth
- * minimum pulls necks between them: the tile stretches into the card, then
- * the necks thin as k shrinks toward m = 1 and the card settles with a few px
- * of overshoot. optical progress stays clamped to 0..1 (../docs/MATERIAL.md,
+ * the card is the tile: one rounded rect all the way, nothing left where it was.
+ * its x/y/w/h follow an underdamped spring (the-best-liquid-glass's js/app.js at
+ * 6ee84fc, L369: ω = 2π/.46), its radii swell toward a blob mid-flight, and it
+ * settles with a few px of overshoot. optical progress stays clamped to 0..1 (../docs/MATERIAL.md,
  * "materialize vs morph").
  */
 
@@ -729,18 +725,6 @@ function roundedRectDistance(px, py, r, radius) {
   const dx = Math.abs(px - r.x - hx) - hx + rad;
   const dy = Math.abs(py - r.y - hy) - hy + rad;
   return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - rad;
-}
-
-/** polynomial smooth minimum, k ≤ 0 the plain one (glass.ts smoothMin, the shaders' smin). */
-function gooMin(a, b, k) {
-  if (!(k > 0)) return Math.min(a, b);
-  const h = Math.max(k - Math.abs(a - b), 0);
-  return Math.min(a, b) - (h * h) / (4 * k);
-}
-
-/** the one field the glass, its rim and the ink's clip all read. */
-function gooField(px, py, f) {
-  return gooMin(roundedRectDistance(px, py, f.source, f.sourceRadius), roundedRectDistance(px, py, f.card, f.cardRadius), f.merge);
 }
 
 /**

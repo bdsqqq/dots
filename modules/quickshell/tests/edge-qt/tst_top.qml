@@ -773,6 +773,109 @@ TestCase {
         compare(JSON.stringify(card().cardRect), JSON.stringify(home))
         t.release(0, panel.contentItem, 56, y + 300).release(1, panel.contentItem, 300, 600).commit()
     }
+    // every item under `item` for which `is` holds.
+    function all(item, is) {
+        let out = is(item) ? [item] : []
+        for (let i = 0; i < item.children.length; i++) out = out.concat(all(item.children[i], is))
+        return out
+    }
+    // the outlines the grid's painters draw, as "x,y,width,height" in the panel.
+    function tilesDrawn() {
+        const out = []
+        for (const glass of all(card().grid, i => "shapes" in i && "draw" in i))
+            for (const s of glass.shapes) out.push([s.x, s.y + glass.draw.y, s.width, s.height].join())
+        return out.sort()
+    }
+    // a card out is all there is of what it came from: its glass is one outline, its
+    // own rect, and the item it lifted draws nothing itself.
+    function alone(l) {
+        const glass = all(l, i => "card" in i && "bevel" in i)
+        compare(glass.length, 1)
+        verify(!("tail" in glass[0]), "no second outline")
+        const c = l.cardRect, at = glass[0].mapToItem(l, glass[0].card.x, glass[0].card.y)
+        verify(Math.abs(at.x - c.x) < 0.01 && Math.abs(at.y - c.y) < 0.01 && Math.abs(glass[0].card.z - c.width) < 0.01 && Math.abs(glass[0].card.w - c.height) < 0.01, "the card's rect")
+        if (l.sourceItem) compare(all(l, i => "hideSource" in i && i.hideSource && i.sourceItem === l.sourceItem).length, 1)
+    }
+    // a tile is in the grid or it is the card: never both, never neither, however the card goes.
+    function test_the_card_is_the_tile_data() {
+        return [{ tag: "back" }, { tag: "beside" }, { tag: "flick" }, { tag: "caught" }, { tag: "reopened" }, { tag: "another" }, { tag: "group" }, { tag: "panel" }]
+    }
+    function test_the_card_is_the_tile(d) {
+        open()
+        const whole = tilesDrawn()
+        const key = d.tag === "group" ? "connectivity" : "display"
+        let frames = 0
+        const look = () => {
+            const now = tilesDrawn()
+            if (!card().active) return compare(now.join(" "), whole.join(" "), "all of them")
+            const r = panel.slotOf(panel.lifted).rect
+            compare(now.join(" "), whole.filter(t => t !== [r.x, r.y, r.width, r.height].join()).join(" "), "all but the card's, where they were")
+            compare(now.length, whole.length - 1)
+            alone(card())
+            frames++
+        }
+        const rest = () => { for (let n = 0; n < 400 && (n === 0 || layers().some(l => !l.sheet.still)); n++) { look(); wait(4) } look() }
+        if (d.tag === "group") panel.openGroup()
+        else panel.openDetail("displays", "display")
+        verify(card().active)
+        rest()
+        const c = card().cardRect, y = c.y + 20
+        const t = touchEvent(panel.contentItem)
+        if (d.tag === "beside") tap(panel, 4, 780)
+        else if (d.tag === "flick") {
+            down(t, 0, panel, 200, y)
+            for (let i = 1; i <= 4; i++) { wait(16); t.move(0, panel.contentItem, 200, y + i * 20).commit(); look() }
+            up(t, 0, panel, 200, y + 80)
+        } else if (d.tag === "panel") {
+            set(false)
+            for (let n = 0; n < 400 && panel.visible; n++) { if (panel.lifted !== "") look(); wait(4) }
+            verify(!panel.visible)
+            open()
+        } else panel.goBack()
+        if (d.tag === "caught") {
+            tryVerify(() => card().progress < 0.7)
+            const at = card().cardRect
+            down(t, 1, panel, 200, at.y + 20)
+            for (let i = 1; i <= 6; i++) { wait(8); t.move(1, panel.contentItem, 200, at.y + 20 + i * 5).commit(); look() }
+            up(t, 1, panel, 200, at.y + 50)
+        }
+        if (d.tag === "reopened") {
+            tryVerify(() => card().progress < 0.4)
+            panel.openDetail("displays", "display")
+            rest()
+            verify(card().shown && card().progress === 1)
+            panel.goBack()
+        }
+        if (d.tag === "another") {
+            panel.openDetail("sound", "sound")
+            tryVerify(() => { look(); return panel.lifted === "sound" })
+            rest()
+            panel.goBack()
+        }
+        rest()
+        tryVerify(() => { look(); return !card().active })
+        look()
+        verify(frames > 10, "frames: " + frames)
+    }
+    // the same one card up: the row is the page, and the list keeps all else.
+    function test_a_page_is_its_row() {
+        openStack()
+        const [page, list] = layers()
+        const r = row("HDMI-A-1")
+        verify(r && page.sourceItem === r)
+        const was = JSON.stringify(list.cardRect)
+        alone(page)
+        alone(list)
+        panel.goBack()
+        let frames = 0
+        for (; layers().length === 2; frames++) {
+            alone(page)
+            compare(JSON.stringify(list.cardRect), was)
+            wait(4)
+        }
+        verify(frames > 5)
+        alone(list)
+    }
     // what is left of the last pull and a new one the same way are no more than one.
     function test_pulled_again_on_its_way_home_it_stays_near() {
         openCard()

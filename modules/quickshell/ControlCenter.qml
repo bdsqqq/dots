@@ -592,8 +592,8 @@ PanelWindow {
     readonly property real glassTop: panelTopGap - flickable.contentY
     readonly property real glassBottom: glassTop + grid.height - Grid.padding - panelTopGap
     // one painter's outlines, relative to its strip's top and the window's
-    // left edge. a lifted slot's glass is the expansion card's while it's
-    // out: the hole stays.
+    // left edge. a lifted slot has none: it is the expansion card while
+    // that is out, and its place stays empty.
     function glassShapes(draw) {
         return panelGrid.tiles.filter(tile => draw.keys.includes(tile.key) && !(expansion.active && tile.key === lifted)).map(tile => ({
             x: tile.rect.x,
