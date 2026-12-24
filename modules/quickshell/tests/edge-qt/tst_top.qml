@@ -773,6 +773,61 @@ TestCase {
         compare(JSON.stringify(card().cardRect), JSON.stringify(home))
         t.release(0, panel.contentItem, 56, y + 300).release(1, panel.contentItem, 300, 600).commit()
     }
+    // what is left of the last pull and a new one the same way are no more than one.
+    function test_pulled_again_on_its_way_home_it_stays_near() {
+        openCard()
+        const home = card().cardRect, y = home.y + home.height / 2
+        let t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, y)
+        drag(t, 0, panel, 200, y, y + 80, 6)
+        wait(120)
+        up(t, 0, panel, 200, y + 80)
+        t = touchEvent(panel.contentItem)
+        down(t, 1, panel, 200, y)
+        let most = 0
+        for (let i = 1; i <= 10; i++) {
+            t.move(1, panel.contentItem, 200, y + i * 8).commit()
+            most = Math.max(most, off(card(), home).y)
+            wait(4)
+        }
+        compare(card().sheet.holder, "drag")
+        verify(most > 8 && most <= Grid.gooReach + 0.01, "at most " + most)
+        wait(120)
+        up(t, 1, panel, 200, y + 80)
+        tryVerify(() => card().sheet.still)
+        verify(card().shown)
+    }
+    // the morph stood still under the finger: called off, however fast that was, it doesn't start.
+    function test_a_fast_pull_called_off_leaves_the_card_open() {
+        openCard()
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 340)
+        drag(t, 0, panel, 200, 340, 580, 4)
+        compare(card().sheet.holder, "drag")
+        t.stationary(0).press(1, panel.contentItem, 300, 600).commit()
+        compare(card().sheet.holder, null)
+        let least = 1
+        for (let n = 0; !card().sheet.still && n < 400; n++) { least = Math.min(least, card().sheet.position); wait(4) }
+        verify(least > 0.99, "back to " + least)
+        verify(card().shown)
+        t.release(0, panel.contentItem, 200, 580).release(1, panel.contentItem, 300, 600).commit()
+    }
+    // a tall card's header takes a drag as far down as it is drawn, also while it opens.
+    function test_the_header_is_where_it_is_drawn() {
+        registry.cardHeight = 1500
+        open()
+        panel.openDetail("wifi")
+        const l = card()
+        let n = 0
+        for (; !l.sheet.still; wait(4)) {
+            const k = l.cardRect.height / l.target.height, end = l.cardRect.y + Grid.gooHeader * k
+            if (k > 0.9 || k < 0.2) continue
+            n++
+            verify(!l.scrollsAt(200, end - 1), "the header, at " + k)
+            verify(l.scrollsAt(200, end + 1), "the list, at " + k)
+        }
+        verify(n > 2, "frames: " + n)
+    }
     // caught again on its way home, it goes on from where it is.
     function test_a_card_is_caught_on_its_way_home() {
         openCard()

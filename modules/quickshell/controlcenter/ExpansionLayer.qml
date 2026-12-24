@@ -119,7 +119,7 @@ Item {
     property bool pinned: false
     property var under: null
     function scrollsAt(x: real, y: real): bool {
-        return scrolls && covers(x, y) && !(loader.item.atTop && y < cardRect.y + Grid.gooHeader)
+        return scrolls && covers(x, y) && !(loader.item.atTop && y < cardRect.y + Grid.gooHeader * cardRect.height / target.height)
     }
     property var anchor: null
     readonly property var target: loader.item ? loader.item.target : null

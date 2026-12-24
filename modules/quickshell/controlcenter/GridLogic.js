@@ -700,11 +700,12 @@ function stackPanel(panel, below, contentHeight) {
 /** the frame with its card pulled `dx`, `dy` px off its path by a finger, and out of shape by it. that fades out near the slot, where the card must land. */
 function gooLean(f, dx, dy) {
   const near = clamp(f.optical * 5, 0, 1);
-  const x = dx * near;
-  const y = dy * near;
+  // caught springing back, what is left of one pull adds to the next.
+  const x = clamp(dx, -gooReach, gooReach) * near;
+  const y = clamp(dy, -gooReach, gooReach) * near;
   if (x === 0 && y === 0) return f;
-  const xx = Math.min((x / gooReach) ** 2, 1);
-  const yy = Math.min((y / gooReach) ** 2, 1);
+  const xx = (x / gooReach) ** 2;
+  const yy = (y / gooReach) ** 2;
   const size = 1 - gooShrink * Math.min(xx + yy, 1);
   const width = f.card.width * size * (1 + gooStretch * (xx - yy));
   const height = f.card.height * size * (1 + gooStretch * (yy - xx));

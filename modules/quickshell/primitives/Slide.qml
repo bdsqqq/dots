@@ -121,7 +121,10 @@ Fluid {
     }
     // a drag gives up: home, or on out if it was leaving.
     function letBack(): void {
-        drop("drag", isOpen ? 1 : 0, back)
+        const home = isOpen ? 1 : 0
+        // with `give` it stood still, whatever the finger's speed.
+        if (give > 0 && holder === "drag") to(home, back, 0)
+        else drop("drag", home, back)
         settleStray()
     }
     function settleStray(): void {
