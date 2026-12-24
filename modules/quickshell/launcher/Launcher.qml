@@ -582,7 +582,8 @@ PanelWindow {
             y: root.card.y - spec.spill
             width: root.card.width + spec.spill * 2
             height: root.card.height + spec.spill * 2
-            spec: root.poured ? Object.assign({}, rest, { shadow: rest.shadow * morph.progress }) : rest
+            // its rim would show on the neck's black.
+            spec: root.poured ? Object.assign({}, rest, { shadow: rest.shadow * morph.progress, rimLit: rest.rimLit * morph.progress, rimQuiet: rest.rimQuiet * morph.progress, rimBottom: rest.rimBottom * morph.progress }) : rest
             merge: root.lobes.merge
             backdrop: snapshot.texture
             // clear resolves against spec, so it follows the token's clear veil.

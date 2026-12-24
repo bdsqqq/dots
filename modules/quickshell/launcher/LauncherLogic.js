@@ -1427,13 +1427,21 @@ function dropFloat(position) {
   return Math.sign(x) * (1 - 1 / (over / floatMax + 1)) * floatMax;
 }
 
-/** the drop's radius, all the way: what grows is how much of it is out. */
+/** the drop's radius: what grows is how much of it is out. */
 const dropRadius = 51;
+
+/** how far the waist has formed, 0..1: none until the drop's centre is 62px down. */
+function dropWaist(down) {
+  const t = Math.min(Math.max((down - 62) / (dropTravel - 62), 0), 1);
+  return t * t;
+}
 
 /** the drop with the finger `d` px deep: centre y and radius. at 0 it is wholly behind the bezel; its centre is under the finger as it tears off, and the finger is on it all along. */
 function dropBlob(d) {
   const behind = 1 - Math.min(d / dropTravel, 1);
-  return { y: d - (dropRadius + 2) * behind * behind, r: dropRadius };
+  const y = d - (dropRadius + 2) * behind * behind;
+  // the neck joining it swells it by about that much.
+  return { y, r: dropRadius - 4.5 * dropWaist(y) };
 }
 
 /** what droplet.frag draws. */
@@ -1441,22 +1449,21 @@ function dropBlob(d) {
 /**
  * the drawing for a finger `d` px deep, with the morph at `m` and the panel's
  * top cap at (x, y, r). the neck is as wide as the drop, so there is none to
- * see, until the drop's centre is 54px down; it lets go while still over half
+ * see, until the drop's centre is 62px down; it lets go while still over half
  * as wide, and held past that (no capture yet) it thins no further.
  */
 function dropShape(d, m, root, x, y, r) {
   const down = dropBlob(d).y;
-  const out = Math.min(Math.max((down + dropRadius + 2) / 100, 0), 1);
-  const thin = Math.min(Math.max((down - 54) / (dropTravel - 54), 0), 1);
-  const deep = Math.min(Math.max(down / dropTravel, 0), 1);
+  const out = Math.min(Math.max((down + dropRadius + 2) / 105, 0), 1);
+  const waist = dropWaist(down);
   // as its ends draw away from the middle they no longer widen it.
   const past = dropSmooth((d - dropTravel) / 30);
   const tear = dropSmooth(m / 0.45);
   return {
     root, x, y, r, tear,
-    neck: (Math.min(dropRadius, dropRadius + down) - 27 * thin * thin + 5.5 * past + 1) * (1 - tear) - 1,
-    foot: 56 * out * (2 - out) * (1 - tear),
-    shoulder: 42 * deep * deep * (1 - tear),
+    neck: (Math.min(dropRadius, dropRadius + down) - 31 * waist + 9.5 * past + 1) * (1 - tear) - 1,
+    foot: 57 * out * (2 - out) * (1 - tear),
+    shoulder: (60 * waist - 14 * past) * (1 - tear),
   };
 }
 
@@ -1476,16 +1483,14 @@ function dropSegment(px, py, ax, ay, bx, by) {
 
 /**
  * signed distance to the black, negative inside: the neck, the drop, and the
- * bezel (from 1px off screen, so its edge isn't drawn). the neck joins the drop
- * above its middle only: below that it is a circle, which the glass takes over.
+ * bezel (from 1px off screen, so its edge isn't drawn).
  */
 function dropField(px, py, s) {
   const half = (1 - s.tear) / 2;
   const mx = (s.x - s.root) * half;
   const my = s.y * half;
   const neck = Math.min(dropSegment(px, py, s.root, 0, s.root + mx, my), dropSegment(px, py, s.x, s.y, s.x - mx, s.y - my)) - s.neck;
-  const join = s.shoulder * dropSmooth((s.y - py) / (0.6 * Math.max(s.r, 1)));
-  return dropMin(py + 1, dropMin(neck, Math.hypot(px - s.x, py - s.y) - s.r, join), s.foot);
+  return dropMin(py + 1, dropMin(neck, Math.hypot(px - s.x, py - s.y) - s.r, s.shoulder), s.foot);
 }
 
 /** black while it hangs from the bezel, the launcher's own clear glass once it is the panel. */

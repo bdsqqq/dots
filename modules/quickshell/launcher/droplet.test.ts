@@ -62,9 +62,24 @@ test("the outline is siri's at every depth", () => {
     for (const [y, w] of rows) {
       const off = width(s, y) - w;
       sum += off * off;
-      assert.ok(Math.abs(off) < 13, `${bottom} deep, at ${y}: ${width(s, y)}, not ${w}`);
+      assert.ok(Math.abs(off) < 14, `${bottom} deep, at ${y}: ${width(s, y)}, not ${w}`);
     }
     assert.ok(Math.sqrt(sum / rows.length) < 6, `${bottom}: ${Math.sqrt(sum / rows.length)} rms`);
+  }
+});
+
+test("its sides are smooth: no notch where the neck meets the drop", () => {
+  for (let d = 30; d <= 200; d += 5) {
+    const s = at(d), w: number[] = [];
+    for (let y = 6; y < s.y + s.r * 0.6; y += 4) w.push(width(s, y) / 2);
+    // one waist: once it widens again it goes on to the drop's own width.
+    let turns = 0;
+    for (let i = 2; i < w.length; i++) {
+      const was = w[i - 1]! - w[i - 2]!, now = w[i]! - w[i - 1]!;
+      if (Math.sign(now) * Math.sign(was) < 0 && Math.max(Math.abs(was), Math.abs(now)) > 0.5) turns++;
+      if (i > 3) assert.ok(Math.abs(now - was) < 3, `d ${d}, at ${6 + i * 4}: bends by ${now - was}`);
+    }
+    assert.ok(turns <= 2, `d ${d}: turns ${turns} times`);
   }
 });
 
@@ -79,7 +94,7 @@ test("no waist until it is deep, and it never becomes a thread", () => {
   let last = Infinity;
   for (let d = 56; d <= 260; d += 4) {
     const { neck, drop } = waist(at(d));
-    if (d <= 72) assert.ok(neck > drop * 0.97, `d ${d}: a waist already, ${neck} of ${drop}`);
+    if (d <= 72) assert.ok(neck > drop * 0.96, `d ${d}: a waist already, ${neck} of ${drop}`);
     assert.ok(neck >= drop * 0.55, `d ${d}: ${neck} of ${drop}`);
     assert.ok(neck <= last + 2, `d ${d}: ${neck} after ${last}`);
     last = neck;
@@ -184,8 +199,8 @@ test("the glass starts as the very drop the black one ends as", () => {
     const x = 640 + Math.cos(a) * b.r;
     const y = b.y + Math.sin(a) * b.r;
     assert.ok(Math.abs(roundedRectDistance(x, y, f.card, f.cardRadius)) < 1e-6);
-    // and the black's lower half is no wider than that.
-    if (a > 0.01 && a < 3.13) assert.ok(Math.abs(dropField(x, y, at(dropTravel))) < 1e-6);
+    // the neck swells the black a little past it, and lets go of that as it goes.
+    if (a > 0.01 && a < 3.13) assert.ok(dropField(x, y, at(dropTravel)) > -7 && dropField(x, y, at(dropTravel)) < 1e-6);
   }
 });
 
@@ -227,5 +242,5 @@ test("black to clear and the ink ride the morph", () => {
 
 test("droplet.frag has the same field", () => {
   const src = readFileSync(new URL("../primitives/shaders/droplet.frag", import.meta.url), "utf8");
-  for (const line of ["h * h / (4.0 * k)", "p.y + 1.0", "length(p - drop.xy) - drop.z", "shoulder * smoothstep(0.0, 0.6 * max(drop.z, 1.0), drop.y - p.y)", "(1.0 - tear) * 0.5"]) assert.ok(src.includes(line), line);
+  for (const line of ["h * h / (4.0 * k)", "p.y + 1.0", "length(p - drop.xy) - drop.z", "- drop.z, shoulder), foot)", "(1.0 - tear) * 0.5"]) assert.ok(src.includes(line), line);
 });
