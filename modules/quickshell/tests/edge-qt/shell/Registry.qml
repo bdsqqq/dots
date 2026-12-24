@@ -1,5 +1,6 @@
 // a registry that answers at once and writes down what it is told.
 import QtQml
+import "Logic.js" as Logic
 QtObject {
     property var calls: []
     property real cardHeight: 300
@@ -25,6 +26,12 @@ QtObject {
     // the real one (Sound.qml), for a test that gives it.
     property var sound: null
     function stateOf(id) { return id === "sound" && sound ? sound.state : states[id] ?? null }
+    property bool wired: false
+    readonly property var barStatus: {
+        const avail = {}
+        for (const id of Object.keys(states)) avail[id] = { status: "ready", state: states[id] }
+        return Logic.barStatus(avail, wired)
+    }
     function pendingFor(id) { return id === "sound" && sound ? sound.pending : null }
     function failureFor(id) { return null }
     function face(id) { return { on: true, summary: "on" } }

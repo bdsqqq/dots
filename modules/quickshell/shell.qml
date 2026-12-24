@@ -671,7 +671,9 @@ ShellRoot {
             crossed: [controlCenters, noticeHosts, launcherHosts].some(hosts => root.hostOn(hosts, modelData)?.visible ?? false)
             onTapped: root.tappedBeside(modelData, "")
             onEnded: root.edgeEndedAt = Date.now()
-            quiet: root.quiet === true
+            status: verticals.barStatus
+            // the battery is only read while something shows it.
+            onStatusHeld: (on) => verticals.hold("battery", "card:bar-" + modelData.name, on)
             // the center leaves the strip to the bar, which draws its band there.
             readonly property var center: root.centerOn(modelData)
             centerBand: center && center.visible ? center.band : 0
