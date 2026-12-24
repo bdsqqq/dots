@@ -68,6 +68,22 @@ TestCase {
     function hasInput() {
         return center.wlr_keyboardFocus !== WlrKeyboardFocus.None || (center.mask.item !== null && center.mask.item.width > 0)
     }
+    // opened by a tap: not a frame of it is there yet.
+    function test_nothing_undrawn_takes_input() {
+        set(true)
+        backdrop().landed = true
+        compare(motion().there.position, 0)
+        verify(!hasInput())
+        tryVerify(hasInput, 200)
+        verify(motion().there.position > 0 && motion().there.position < 0.9)
+        tryVerify(() => motion().still)
+        // by a key it is all there.
+        center.keyed = true
+        set(false)
+        set(true)
+        backdrop().landed = true
+        verify(hasInput() && motion().there.position === 1)
+    }
     // finger `id` to x px from the bezel, in 16ms steps.
     function drag(t, id, y, from, to, steps) {
         for (let i = 1; i <= steps; i++) {
@@ -243,16 +259,17 @@ TestCase {
     function test_inward_swipe_during_the_entry() {
         set(true)
         backdrop().landed = true
-        wait(35)
+        wait(20)
         const t = touchEvent(center.contentItem)
         t.press(0, center.contentItem, center.width - 4, 300).commit()
-        let last = center.position
-        verify(last < 0.6, "still entering: " + last)
+        const in_ = () => -motion().offset
+        let last = in_()
+        verify(motion().there.position < 0.8, "still entering: " + motion().there.position)
         for (let x = -10; x >= -69; x -= 6) {
             wait(8)
             t.move(0, center.contentItem, center.width + x, 300).commit()
-            verify(center.position >= last - 0.001, "never lower: " + last + " to " + center.position)
-            last = center.position
+            verify(in_() >= last - 0.001, "never back out: " + last + " to " + in_())
+            last = in_()
         }
         wait(150)
         t.release(0, center.contentItem, center.width - 69, 300).commit()
@@ -262,8 +279,8 @@ TestCase {
     function test_outward_drag_during_the_entry_closes() {
         set(true)
         backdrop().landed = true
-        tryVerify(() => center.position > 0.25, 1000, "the column is under the finger")
-        verify(center.position < 1)
+        tryVerify(hasInput, 200)
+        verify(!motion().there.settled)
         const t = touchEvent(center.contentItem)
         t.press(0, center.contentItem, center.width - 50, 300).commit()
         dragCenter(t, 0, -50, -4, 5)
@@ -351,7 +368,7 @@ TestCase {
     function test_old_center_drag_lets_the_strip_be() {
         set(true)
         backdrop().landed = true
-        tryVerify(() => center.position === 1)
+        tryVerify(() => motion().still)
         const old = touchEvent(center.contentItem)
         old.press(0, center.contentItem, center.width - 300, 300).commit()
         dragCenter(old, 0, -300, -200, 8)
@@ -359,30 +376,33 @@ TestCase {
         verify(center.position < 0.9)
         set(false)
         verify(!motion().held)
-        tryVerify(() => center.position < 0.05)
+        const left = center.position
+        tryVerify(() => motion().there.position < 0.6)
         verify(center.visible, "still leaving, the old finger still down")
+        compare(center.position, left, "from where that one left it")
         const t = touchEvent(strip.contentItem)
         down(t, 1, 300)
-        drag(t, 1, 300, -4, -123, 8)
+        drag(t, 1, 300, -4, -60, 8)
         verify(wanted)
         wait(300)
         const at = center.position
-        verify(at > 0.3 && at < 0.5, "under the strip's finger: " + at)
+        verify(Math.abs(at - left - 60 / center.columnWidth) < 0.02, "1:1 from there: " + left + " to " + at)
+        compare(motion().there.position, 1, "and all there")
         old.release(0, center.contentItem, center.width - 200, 300).commit()
         verify(motion().held, "still the strip's")
         wait(100)
         verify(Math.abs(center.position - at) < 0.001, "left there: " + at + " to " + center.position)
-        drag(t, 1, 300, -123, -250, 5)
+        drag(t, 1, 300, -60, -250, 5)
         up(t, 1, -250, 300)
         verify(wanted)
-        tryVerify(() => center.position === 1)
+        tryVerify(() => motion().still && center.position === 1)
         compare(Design.Motion.active, 0)
     }
     // S15.
     function inward(from) {
         set(true)
         backdrop().landed = true
-        tryVerify(() => center.position === 1)
+        tryVerify(() => motion().still)
         const t = touchEvent(center.contentItem)
         t.press(0, center.contentItem, center.width + from, 300).commit()
         dragCenter(t, 0, from, from - 150, 8)

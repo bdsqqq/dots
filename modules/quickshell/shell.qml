@@ -31,6 +31,8 @@ ShellRoot {
     // a volume change while surfaces settle back to none; shown after, never
     // once an owner is requested again.
     property bool osdPending: false
+    // a key or IPC made the last request: its surface doesn't animate.
+    property bool keyed: false
     property string launcherQuery: ""
     // the bar's icon that asked for the launcher last, or null: the next one to
     // map opens from it (Launcher.qml `asked`).
@@ -49,7 +51,8 @@ ShellRoot {
             sliding: anyVisible(centerHosts.instances) ? "center" : anyVisible(controlCenters.instances) ? "controls" : anyVisible(launcherHosts.instances) ? "launcher" : "none" }
     }
 
-    function request(which: string, open: bool): void {
+    function request(which: string, open: bool, byKey: var): void {
+        keyed = byKey === true
         const was = surfaces.wanted
         const next = Logic.requestOwner(surfaces, which, open, occupancy())
         if (next.wanted !== "none") {
@@ -76,8 +79,8 @@ ShellRoot {
             controlsDetail = { id: "", output: "", seq: controlsDetail.seq + 1 }
     }
 
-    function toggle(which: string): void {
-        request(which, surfaces.wanted !== which)
+    function toggle(which: string, byKey: var): void {
+        request(which, surfaces.wanted !== which, byKey)
     }
 
     // the surfaces that play an exit: all the owners.
@@ -319,7 +322,7 @@ ShellRoot {
         target: "notifications"
 
         function toggleCenter(): void {
-            root.toggle("center")
+            root.toggle("center", true)
         }
 
         function open(): void {
@@ -327,7 +330,7 @@ ShellRoot {
         }
 
         function close(): void {
-            root.request("center", false)
+            root.request("center", false, true)
         }
     }
 
@@ -338,6 +341,7 @@ ShellRoot {
         NotificationCenter {
             required property var modelData
             screen: modelData
+            keyed: root.keyed
             isOpen: root.centerOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             keyboardYield: root.displaysPromptOwner !== ""
             history: notificationHistory
@@ -373,7 +377,7 @@ ShellRoot {
     }
     // asked for by name: a finger still pulling it out no longer decides.
     function openNow(which: string): void {
-        request(which, true)
+        request(which, true, true)
         for (const pull of ownerPulls()) if (pull.owner === which && pull.pulling) pull.take()
     }
     function edgeFollowing(): bool {
@@ -506,7 +510,7 @@ ShellRoot {
         target: "control-center"
 
         function toggleControlCenter(): void {
-            root.toggle("controls")
+            root.toggle("controls", true)
         }
 
         function open(): void {
@@ -514,7 +518,7 @@ ShellRoot {
         }
 
         function close(): void {
-            root.request("controls", false)
+            root.request("controls", false, true)
         }
     }
 
@@ -675,6 +679,7 @@ ShellRoot {
         ControlCenter {
             required property var modelData
             screen: modelData
+            keyed: root.keyed
             isOpen: root.controlCenterOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             registry: verticals
             detailRequest: root.controlsDetail

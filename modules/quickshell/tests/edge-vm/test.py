@@ -338,6 +338,14 @@ assert controls()
 machine.send_key("esc")
 time.sleep(1.5)
 assert not controls(), "Escape closes it"
+# the first Escape after a keyed open, with the panel barely there.
+for _ in range(5):
+    ipc("control-center", "open")
+    time.sleep(0.3)
+    assert controls()
+    machine.send_key("esc")
+    time.sleep(0.5)
+    assert not controls(), "the first Escape after a keyed open"
 expect("put back", in_time("put back", lambda: touch(f"0:0.85,{TOP}@50 0:0.85,0.4@300 0:0.85,0.09@250 0:up@10"), ("strip", "closed")), [("strip", "closed"), IGNORED])
 assert not controls() and not bar()
 # often: its samples fall while the window is still being mapped.

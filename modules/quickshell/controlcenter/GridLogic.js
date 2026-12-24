@@ -632,6 +632,41 @@ function gooFrame(source, target, sourceRadius, radius, m) {
   };
 }
 
+/** px a finger drags an open card for the morph to run all the way back: slower than the finger, so the card stays a card while it is held. */
+const gooTravel = 480;
+/** px a slow drag must take the card from its place to dismiss it; its content is whole until there (crossfade). */
+const gooCommit = 96;
+
+/** a card's header, px: its back row (../controls/DetailCard.qml). */
+const gooHeader = 56;
+/** px of a card that stay in view above one stacked on it: its title, or the two read as one that changed. */
+const gooPeek = 48;
+/** a stacked card this tall, or its whole content if shorter, comes before that. */
+const gooStackMin = 360;
+
+/** the part of `panel` a card stacked on `below` may take: under that one's title while there's room. taller than that, it scrolls. */
+function stackPanel(panel, below, contentHeight) {
+  const bottom = panel.y + panel.height;
+  const top = Math.max(panel.y, Math.min(below.y + gooPeek, bottom - Math.min(contentHeight, gooStackMin)));
+  return rect(panel.x, top, panel.width, bottom - top);
+}
+
+/** the frame with its card `dy` px off its path, under a finger. it fades out near the slot, where the card must land. */
+function gooLean(f, dy) {
+  const by = dy * clamp(f.optical * 5, 0, 1);
+  if (by === 0) return f;
+  const card = rect(f.card.x, f.card.y + by, f.card.width, f.card.height);
+  return {
+    source: f.source,
+    sourceRadius: f.sourceRadius,
+    card,
+    cardRadius: f.cardRadius,
+    merge: f.merge,
+    optical: f.optical,
+    bounds: growRect(unionRect(f.source, card), f.merge / 4),
+  };
+}
+
 /** signed distance to a rounded rect, one radius, negative inside. the shaders' sdRR at equal corners. */
 function roundedRectDistance(px, py, r, radius) {
   const hx = r.width / 2;

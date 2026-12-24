@@ -59,7 +59,8 @@ ShellCase {
         rest()
         verify(!page().crossed, "at rest nothing is under it")
         compare(gridTop(), 32, "and it is where it was")
-        ipc("control-center", "close")
+        // not by a key: that takes it away at once.
+        shell.request("controls", false)
         wait(60)
         verify(page().crossed, "on its way back too")
         rest()
@@ -287,6 +288,7 @@ ShellCase {
         ipc("control-center", "open")
         tryVerify(() => panel().slide.position > 0.3, 1000)
         verify(launcher().visible, "still leaving")
+        tryVerify(() => !launcher().visible, 1000)
         let maps = 0
         launcher().visibleChanged.connect(() => maps += launcher().visible ? 1 : 0)
         d.back()

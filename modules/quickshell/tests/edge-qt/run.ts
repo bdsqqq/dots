@@ -1,13 +1,15 @@
 /**
  * runs tst_*.qml against the real EdgeStrips.qml, NotificationCenter.qml,
- * ControlCenter.qml, Bar.qml and NiriState.qml offscreen, tst_shell.qml and
- * tst_droplet.qml and tst_bar.qml against the real shell.qml (ShellCase.qml), with stubs for Quickshell's types (stubs/), the capture,
- * what reads the machine and the parts no touch reaches (shell/).
+ * ControlCenter.qml, Bar.qml and NiriState.qml offscreen, tst_shell.qml,
+ * tst_droplet.qml and tst_bar.qml against the real shell.qml (ShellCase.qml),
+ * with stubs for Quickshell's types (stubs/), the capture, what reads the
+ * machine and the parts no touch reaches (shell/). tst_layers.qml keeps the real
+ * cards.
  *
  *   QMLTESTRUNNER=<qtdeclarative>/bin/qmltestrunner node --experimental-strip-types run.ts [shell dir] [tst_….qml]
  */
 import { spawn } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,11 +38,19 @@ try {
   copyFileSync(join(here, "shell/LayoutFile.qml"), join(dir, "controlcenter/LayoutFile.qml"));
   for (const file of ["NotificationItem.qml", "BatteryModule.qml", "BrightnessModule.qml", "BluetoothModule.qml", "NiriWorkspacesLoader.qml", "Registry.qml"]) copyFileSync(join(here, "shell", file), join(dir, file));
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
-  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml"];
-  for (const file of ["ShellCase.qml", ...tests]) copyFileSync(join(here, file), join(dir, file));
+  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml", "tst_layers.qml"];
+  const real = join(dir, "real");
+  if (tests.includes("tst_layers.qml")) {
+    cpSync(dir, `${dir}-real`, { recursive: true });
+    renameSync(`${dir}-real`, real);
+    copyFileSync(join(shell, "controls/DetailCard.qml"), join(real, "controls/DetailCard.qml"));
+  }
+  const home = (file: string) => join(file === "tst_layers.qml" ? real : dir, file);
+  copyFileSync(join(here, "ShellCase.qml"), join(dir, "ShellCase.qml"));
+  for (const file of tests) copyFileSync(join(here, file), home(file));
   // all at once: they mostly wait for springs.
   const runs = tests.map((file) => {
-    const child = spawn(runner, ["-input", join(dir, file), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
+    const child = spawn(runner, ["-input", home(file), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
       env: Object.assign({}, process.env, { QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }),
       timeout: 500_000,
     });
