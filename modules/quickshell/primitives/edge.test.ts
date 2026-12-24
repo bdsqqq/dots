@@ -76,6 +76,51 @@ test("release: half way, a short flick, a reversal, a held finger", () => {
   assert.equal(edgeOpens(edgeCancel(pull(line(-200, 0, 400))), 400), false);
 });
 
+test("a short pull uses the event interval even when dispatch drops the press sample", () => {
+  const p = pull([[-4, 400, 0], [-34, 400, 20], [-64, 400, 150]]);
+  assert.notEqual(p.samples[0]?.t, p.swipe.t);
+  const point = { pressTimestamp: 10000, lastTimestamp: 10050, timestamp: 10060 };
+  const up = edgeUp(p, 280, point, travel);
+  assert.ok(Math.abs(edgeVelocity(up, 5000) - 1000 / travel) < 1e-9);
+  assert.equal(edgeOpens(up, 280), true);
+  assert.equal(edgeOpens(edgeUp(edgeCancel(p), 280, point, travel), 280), false);
+  for (const bad of [null, { ...point, timestamp: 10049 }, { ...point, lastTimestamp: 0 }, { ...point, timestamp: 10081 }]) {
+    assert.equal(edgeUp(p, 280, bad, travel).thrown, 0);
+  }
+});
+
+test("a late lift keeps the on-time flick window for a longer pull", () => {
+  for (const [px, ms] of [[60, 85], [60, 120], [70, 150]] as const) {
+    const p = pull(Array.from({ length: 6 }, (_, i) => [-4 - (px * i) / 5, 400, ((ms - 5) * i) / 5]));
+    const point = { pressTimestamp: 10000, lastTimestamp: 10000 + ms - 5, timestamp: 10000 + ms };
+    const late = edgeUp(p, ms + 100, point, travel);
+    assert.equal(late.thrown, edgeVelocity(p, ms));
+    assert.equal(edgeOpens(late, ms + 100), true);
+    assert.equal(edgeOpens(edgeUp(edgeCancel(p), ms + 100, point, travel), ms + 100), false);
+  }
+});
+
+test("a delayed lift cannot turn batched, sparse or stationary moves into a flick", () => {
+  const point = { pressTimestamp: 10000, lastTimestamp: 10600, timestamp: 10610 };
+  for (const p of [
+    pull([[-4, 400, 0], [-34, 400, 5], [-64, 400, 10]]),
+    pull([[-4, 400, 0], [-34, 400, 600], [-64, 400, 600]]),
+    pull([[-4, 400, 0], [-63, 400, 599], [-64, 400, 600]]),
+    pull([...line(-64, 0, 400), [-64, 400, 600]]),
+    pull(line(-64, 0, 600)),
+  ]) {
+    assert.equal(edgeOpens(edgeUp(p, 710, point, travel), 710), false);
+  }
+});
+
+test("a hold lasting the flick window still stops a pull delivered all at once", () => {
+  const p = pull([[-4, 400, 0], [-64, 400, 10]]);
+  const point = { pressTimestamp: 10000, lastTimestamp: 10050, timestamp: 10130 };
+  assert.ok(edgeOpens(edgeUp(p, 15), 15));
+  assert.equal(edgeUp(p, 15, point, travel).thrown, 0);
+  assert.equal(edgeUp(p, 15, { ...point, timestamp: 10129 }, travel).thrown, edgeVelocity(p, 15));
+});
+
 test("a move lisgd calls vertical switches workspace and never opens", () => {
   assert.equal(edgeVertical(0, 300), true);
   assert.equal(edgeVertical(-80, 300), true, "14.9 degrees");
