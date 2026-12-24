@@ -251,3 +251,12 @@ test("a dialog over a tile that fills the output keeps the strip off but no veil
   assert.equal(clearOutput(undefined, 1280, 800), false, "no active workspace known");
   assert.equal(clearOutput([], 0, 0), false);
 });
+
+test("monitorsOn: unknown until niri says, and covers nothing", () => {
+  const m = emptyNiriModel();
+  assert.equal(m.monitorsOn, null);
+  assert.equal(applyNiriEvent(m, { MonitorsPowerChanged: { on: false } }), false);
+  assert.equal(m.monitorsOn, false);
+  applyNiriEvent(m, { MonitorsPowerChanged: { on: true } });
+  assert.equal(m.monitorsOn, true);
+});

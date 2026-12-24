@@ -3,16 +3,18 @@
  * BatteryProvider.qml reads BatteryModule's public state and calls its
  * `setProfile`; this file never does I/O. a mode the readback calls
  * "custom" (something else set the knobs) is shown as no mode checked.
+ * the power button's light (powerlight.ts) is a section of its detail.
  */
 import { isRecord } from "./ids.ts";
 import type { Call, Face, Op, Section, Settle, StartError, Vertical } from "./vertical.ts";
+import { isLightPolicy, lightPolicies, lightProblem, lightSettled, type LightPolicy, type PowerLight } from "./powerlight.ts";
 import type { SymbolName } from "../symbols/names.ts";
 
 export const profiles = ["power-saver", "balanced", "performance"] as const;
 export type Profile = (typeof profiles)[number];
-export type BatteryReadback = { backend: boolean; percent: number; status: string; watts: number; profile: string };
-export type Battery = { percent: number; charging: boolean; full: boolean; status: string; watts: number; profile: Profile | null };
-export type BatteryOps = { setMode: Profile };
+export type BatteryReadback = { backend: boolean; percent: number; status: string; watts: number; profile: string; light?: PowerLight | null };
+export type Battery = { percent: number; charging: boolean; full: boolean; status: string; watts: number; profile: Profile | null; light: PowerLight | null };
+export type BatteryOps = { setMode: Profile; setPowerLight: LightPolicy };
 
 const profileLabels: Record<Profile, string> = { "power-saver": "Low Power", balanced: "Balanced", performance: "Performance" };
 const profileSymbols: Record<Profile, SymbolName> = { "power-saver": "leaf.fill", balanced: "gauge.with.dots.needle.50percent", performance: "bolt.fill" };
@@ -34,6 +36,7 @@ export function adoptBattery(raw: unknown): { state: Battery } | { unavailable: 
       status,
       watts: Number.isFinite(watts) && watts > 0 ? Math.round(watts * 10) / 10 : 0,
       profile: isProfile(r.profile) ? r.profile : null,
+      light: r.light ?? null,
     },
   };
 }
@@ -44,6 +47,26 @@ const setMode: Op<Profile, Battery> = {
   settle: (p, s): Settle => (s.profile === p ? "applied" : "pending"),
   timeoutMs: 15000,
 };
+
+const setPowerLight: Op<LightPolicy, Battery> = {
+  parse: (raw) => (isLightPolicy(raw) ? raw : undefined),
+  check: (_p, s) => (s.light && s.light.present ? undefined : "unavailable"),
+  noop: (p, s) => s.light !== null && lightSettled(s.light, p),
+  settle: (p, s): Settle => (s.light && lightSettled(s.light, p) ? "applied" : "pending"),
+  // the light takes the latest choice; a power mode in flight is another matter.
+  replaces: (_p, pending) => pending.op === "setPowerLight",
+  timeoutMs: 20000,
+};
+
+const lightLabels: Record<LightPolicy, string> = { follow: "Follow Screen", on: "Always On", off: "Always Off" };
+
+function lightSections(l: PowerLight | null): Section<BatteryOps>[] {
+  if (!l) return [];
+  const problem = lightProblem(l);
+  const rows: Section<BatteryOps>["rows"][number][] = problem === "" ? [] : [{ key: "light", kind: "status", label: problem }];
+  if (l.present) for (const p of lightPolicies) rows.push({ key: `light-${p}`, kind: "choice", label: lightLabels[p], checked: l.policy === p, action: { op: "setPowerLight", input: p } });
+  return [{ title: "Power Button Light", rows }];
+}
 
 export function batterySymbol(s: Battery): SymbolName {
   if (s.charging) return "battery.100percent.bolt";
@@ -67,13 +90,14 @@ export const battery = {
   title: "Battery",
   keywords: ["battery", "power", "mode", "profile", "performance", "low power", "charging"],
   supports: ["disc", "pill", "member", "card"],
-  ops: { setMode },
+  ops: { setMode, setPowerLight },
   adopt: adoptBattery,
-  publish: (s: Battery) => ({ percent: s.percent, charging: s.charging, status: s.status, watts: s.watts, mode: s.profile, modes: profiles.slice() }),
+  publish: (s: Battery) => ({ percent: s.percent, charging: s.charging, status: s.status, watts: s.watts, mode: s.profile, modes: profiles.slice(), powerLight: s.light }),
   face: (s: Battery): Face => ({ symbol: batterySymbol(s), value: s.percent / 100, summary: s.profile ? profileLabels[s.profile] : `${s.percent}%` }),
   sections: (s: Battery): readonly Section<BatteryOps>[] => [
     { title: "Battery", rows: [{ key: "level", kind: "status", label: `${s.percent}%`, detail: batteryStatusText(s) }] },
     { title: "Power Mode", rows: profiles.map((p) => ({ key: p, kind: "choice" as const, label: profileLabels[p], checked: s.profile === p, action: batteryCall(p) })) },
+    ...lightSections(s.light),
   ],
 } satisfies Vertical<Battery, BatteryOps>;
 

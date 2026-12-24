@@ -90,7 +90,10 @@ Scope {
         id: sensorsProvider
         driver: registry.supplied === null
     }
-    BatteryProvider { id: batteryProvider }
+    BatteryProvider {
+        id: batteryProvider
+        registry: shared.supplied === null ? shared : null
+    }
     // niri outputs + the rules file; runs nothing with supplied providers.
     DisplaysProvider {
         id: displaysProvider
