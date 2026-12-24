@@ -348,6 +348,16 @@ for _ in range(5):
     assert not controls(), "the first Escape after a keyed open"
 expect("put back", in_time("put back", lambda: touch(f"0:0.85,{TOP}@50 0:0.85,0.4@300 0:0.85,0.09@250 0:up@10"), ("strip", "closed")), [("strip", "closed"), IGNORED])
 assert not controls() and not bar()
+# Keep the peek below lisgd's 50px and both pulls in one replay: the next
+# finger lands 70ms after lift, without waiting for the controls to close.
+seen = len(lines())
+expect("the launcher right after a controls peek", touch(
+    f"0:0.85,{TOP}@50 0:0.85,0.035@250 0:up@900 "
+    f"0:0.5,{TOP}@70 0:0.5,0.3@400 0:0.5,0.45@200 0:up@50"
+), [("strip", "closed"), ("strip", "open"), IGNORED])
+expect("the two strips", [e["zone"] for e in lines()[seen:] if e["by"] == "strip"], ["topRight", "top"])
+assert launcher() and not controls() and not bar()
+close_launcher()
 # often: its samples fall while the window is still being mapped.
 for _ in range(5):
     if controls():
