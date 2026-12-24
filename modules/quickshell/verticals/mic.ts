@@ -259,7 +259,7 @@ export const mic = {
   face: (s: Mic): Face => ({ symbol: s.muted ? "microphone.slash.fill" : "microphone.fill", summary: micWord(s) }),
   sign: (s: Mic) => (s.muted === true ? { symbol: "microphone.slash.fill" as const, label: "microphone muted" } : null),
   // the toggle is "microphone on".
-  toggle: (s: Mic) => (s.muted === null && !s.asked ? null : { on: s.muted !== true, pending: s.muted === null, change: (next: boolean) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
+  toggle: (s: Mic) => (s.muted === null ? null : { on: !s.muted, change: (next: boolean) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
   explain(op: string, reason: string): string | undefined {
     if (reason === "stale" || reason === "disappeared") return op === "selectInput" ? "That microphone is gone" : "The microphone changed, try again";
     if (reason === "timeout" || reason === "driver") return op === "selectInput" ? "Didn't switch, try again" : "Didn't change, try again";

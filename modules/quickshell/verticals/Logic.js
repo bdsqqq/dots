@@ -985,14 +985,14 @@ const sound = {
   face(s) {
     const name = s.sinks.find((x) => x.id === s.current)?.label ?? "no output";
     if (!s.bound) return { symbol: "speaker.slash.fill", summary: name };
-    return { symbol: s.muted ? "speaker.slash.fill" : "speaker.wave.3.fill", value: clampPercent(s.volume) / 100, summary: s.muted ? "muted" : `${clampPercent(s.volume)}%` };
+    return { symbol: s.muted ? "speaker.slash.fill" : "speaker.wave.3.fill", value: clampPercent(s.volume) / 100, summary: s.muted ? "muted" : `${s.volume}%` };
   },
   // the toggle is "sound on": checked while unmuted. none until that was read.
   toggle: (s) => (s.bound ? { on: !s.muted, of: s.current ?? "", change: (next) => soundCall("setMuted", !next) } : null),
   range: soundRange,
   sections(s, _view) {
     const out = [];
-    if (s.bound) out.push({ title: "Volume", rows: [{ key: "volume", kind: "range", label: "Volume", detail: s.muted ? "muted" : `${clampPercent(s.volume)}%`, control: soundRange(s) }] });
+    if (s.bound) out.push({ title: "Volume", rows: [{ key: "volume", kind: "range", label: "Volume", detail: s.muted ? "muted" : `${s.volume}%`, control: soundRange(s) }] });
     out.push({ title: "Output", rows: s.sinks.map((k) => ({ key: k.id, kind: "choice", label: k.label, checked: k.id === s.current, action: soundCall("selectOutput", k.id) })) });
     return out;
   },
@@ -3918,7 +3918,7 @@ const mic = {
   face: (s) => ({ symbol: s.muted ? "microphone.slash.fill" : "microphone.fill", summary: micWord(s) }),
   sign: (s) => (s.muted === true ? { symbol: "microphone.slash.fill", label: "microphone muted" } : null),
   // the toggle is "microphone on".
-  toggle: (s) => (s.muted === null && !s.asked ? null : { on: s.muted !== true, pending: s.muted === null, change: (next) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
+  toggle: (s) => (s.muted === null ? null : { on: !s.muted, change: (next) => micCall("setMuted", { id: s.current.id, muted: !next }) }),
   explain(op, reason) {
     if (reason === "stale" || reason === "disappeared") return op === "selectInput" ? "That microphone is gone" : "The microphone changed, try again";
     if (reason === "timeout" || reason === "driver") return op === "selectInput" ? "Didn't switch, try again" : "Didn't change, try again";

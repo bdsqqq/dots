@@ -211,14 +211,15 @@ test("sound: mute and volume settle only on the request's own wpctl readback (S2
   assert.equal(wpctlVolume("garbage"), null);
 });
 
-test("sound: a 140% sink still dispatches 100%; views clamp (S7)", () => {
+test("sound: a 140% sink still dispatches 100%; clamp the track, not the label (S7)", () => {
   const speakers = sinkId(41, "alsa.speakers", 1);
   const a = at("sound", snd({ volume: 1.4 }));
   const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 100 }, a, 0);
   assert.ok(v.dispatch, "not a noop");
   assert.deepEqual(v.dispatch?.target, { id: speakers, node: 41, percent: 100 });
   assert.equal((readOut(emptyBook, "sound", a) as { state: { volume: number } }).state.volume, 100);
-  assert.deepEqual(faceOf("sound", a), { symbol: "speaker.wave.3.fill", value: 1, summary: "100%", on: true });
+  assert.deepEqual(faceOf("sound", a), { symbol: "speaker.wave.3.fill", value: 1, summary: "140%", on: true });
+  assert.equal(detailOf(emptyBook, "sound", a, null, "").sections[0]!.rows[0]!.detail, "140%");
   const book = observeIn(v.book, "sound", at("sound", snd({ volume: 1, confirmed: { "sound-1": { node: 41, muted: false, volume: 1, final: false } } })));
   assert.equal(phase(book, "sound-1").phase, "applied");
 });
