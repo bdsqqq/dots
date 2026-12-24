@@ -509,6 +509,33 @@ Item {
             p.hold("card:test", false)
             verify(stream.stopped)
         }
+        function test_tile_retry_advances_checked_without_republishing_the_same_failure() {
+            for (const id of ["syncthing", "tailscale"]) {
+                make(id === "syncthing" ? syncthingType : tailscaleType)
+                if (id === "syncthing") config.content = ""
+                const fail = () => {
+                    if (id === "syncthing") return // no config: fails before curl
+                    stream.end(7, 0)
+                    reader.end(7, 0)
+                    if (reader.running) reader.end(7, 0)
+                }
+                p.hold("card:test", true)
+                fail()
+                compare(p.machine.wait, "retry")
+                const adopted = Logic.adoptIn(id, p.readback, 1)
+                const checked = p.machine.at
+                let changes = 0
+                p.readbackChanged.connect(() => { changes++ })
+                wait(5)
+                p.step({ kind: "timer" })
+                fail()
+                compare(changes, 0, "unchanged retry must not invalidate the whole registry")
+                verify(p.machine.at > checked)
+                compare(Logic.readOut(Logic.emptyBook, id, adopted).state.checked, new Date(p.machine.at).toISOString())
+                p.hold("card:test", false)
+                verify(changes > 0, "a real change still publishes")
+            }
+        }
         function test_tailscales_stream_is_quiet_for_a_tile() {
             make(tailscaleType)
             const mask = () => Number(/mask=(\d+)/.exec(JSON.stringify(stream.command))[1])
