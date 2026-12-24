@@ -64,6 +64,103 @@ ShellCase {
         ipc("edge", "fallback", "top")
         compare(shell.surfaces.wanted, "launcher")
     }
+    function test_apps_first_scan_warms_once() {
+        const l = launcher(), entries = DesktopEntries.applications
+        let scans = 0
+        l.appsChanged.connect(() => scans++)
+        try {
+            entries.values = []
+            wait(20)
+            entries.values = [{ id: "first", name: "First" }]
+            entries.values = [{ id: "cached", name: "Cached" }]
+            tryCompare(l, "appsStale", false)
+            compare(scans, 1, "one snapshot of the initial burst")
+            entries.values = [{ id: "later", name: "Later" }]
+            wait(30)
+            const f = finger(0, 640, 4).to(640, 130)
+            compare(scans, 1, "no more copies while closed or pulling")
+            verify(l.shown.some(r => r.key === "app:cached"))
+            f.up()
+            compare(scans, 2)
+        } finally {
+            entries.values = []
+        }
+    }
+    function test_apps_delayed_search_selects_best_match() {
+        const l = launcher(), entries = DesktopEntries.applications
+        try {
+            const old = { id: "foobar", name: "Foobar" }
+            entries.values = [old]
+            ipc("launcher", "open")
+            open("controls")
+            entries.values = [old, { id: "foo", name: "Foo" }]
+            ipc("launcher", "search", "Foo")
+            verify(!l.isOpen && l.requestedQuery === "Foo", "waiting for controls to leave")
+            rest()
+            compare(l.shown[0].key, "app:foo")
+            compare(l.currentIndex, 0, "Enter takes the new best match")
+        } finally {
+            entries.values = []
+        }
+    }
+    function test_apps_refresh_only_on_commit() {
+        const l = launcher(), entries = DesktopEntries.applications
+        const app = id => ({ id: id, name: id })
+        const has = id => l.shown.some(r => r.key === "app:" + id)
+        try {
+            entries.values = [app("cached")]
+            ipc("launcher", "open")
+            verify(keys() && has("cached"), "keyboard open refreshes immediately")
+            ipc("launcher", "close")
+            rest()
+
+            let scans = 0
+            l.appsChanged.connect(() => scans++)
+            entries.values = [app("intermediate")]
+            const first = finger(0, 640, 4).to(640, 130)
+            wait(200)
+            verify(l.torn && has("cached") && !l.tappable)
+            first.to(640, 40)
+            wait(150)
+            first.up()
+            gone("put back")
+            compare(scans, 0)
+
+            const next = finger(1, 640, 4).to(640, 130)
+            entries.values = [app("new")]
+            entries.values = [app("latest")]
+            wait(100)
+            compare(scans, 0, "even changes under the finger wait")
+            next.up()
+            verify(keys() && has("latest") && !has("cached") && !l.appsStale)
+            compare(scans, 1)
+            l.currentIndex = l.shown.findIndex(r => r.key === "app:latest")
+            entries.values = [app("first"), app("latest")]
+            verify(has("first"), "still refreshes while open")
+            compare(l.shown[l.currentIndex].key, "app:latest")
+        } finally {
+            entries.values = []
+        }
+    }
+    function test_apps_change_during_refresh() {
+        const l = launcher(), entries = DesktopEntries.applications
+        try {
+            Quickshell.captures = false
+            backdrop().live = false
+            const f = finger(0, 640, 4).to(640, 130)
+            entries.values = [{ id: "old", name: "old", get noDisplay() {
+                entries.values = [{ id: "new", name: "new" }]
+                return false
+            } }]
+            wait(30)
+            compare(l.apps.length, 0, "the first scan also waits under a finger")
+            f.up()
+            verify(keys() && !l.slide.revealed, "committed before capture")
+            compare(l.apps[0].id, "new")
+        } finally {
+            entries.values = []
+        }
+    }
     function test_let_go_early() {
         let had = false
         const l = launcher()

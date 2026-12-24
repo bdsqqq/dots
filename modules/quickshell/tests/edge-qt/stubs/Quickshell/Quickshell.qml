@@ -11,5 +11,6 @@ QtObject {
     readonly property QtObject screen: QtObject { property string name: "eDP-1"; property real width: 1280; property real height: 800 }
     function env(name: string): var { return "" }
     function shellPath(path: string): string { return path }
+    function iconPath(name: string, fallback: string): string { return "" }
     function execDetached(command: var): void { launched = launched.concat([command]) }
 }
