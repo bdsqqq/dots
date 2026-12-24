@@ -10,6 +10,8 @@ Item {
     property point outputOrigin
     property bool landed: false
     property bool timedOut: false
+    property bool live: true
+    property bool probed: true
     property Item texture: null
     property real pixelRatio: 1
     readonly property bool revealed: mapped && (landed || Quickshell.captures)
