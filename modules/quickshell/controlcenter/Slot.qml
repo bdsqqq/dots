@@ -140,7 +140,7 @@ Primitives.Frame {
                 width: 24; height: 24
                 name: root.view.symbol
                 value: root.view.value
-                known: root.view.ready
+                known: root.known
                 pointSize: 17
                 color: root.ink.fg
             }
@@ -259,7 +259,7 @@ Primitives.Frame {
                     Layout.preferredHeight: 24
                     name: root.view.symbol
                     value: root.view.value
-                    known: root.view.ready
+                    known: root.known
                     pointSize: 17
                     color: root.ink.fg
                 }
@@ -327,7 +327,7 @@ Primitives.Frame {
                     rowHeight: 44
                     symbol: root.view.symbol
                     symbolValue: root.view.value
-                    known: root.view.ready
+                    known: root.known
                     title: root.view.title
                     detail: root.line
                     Repeater {

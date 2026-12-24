@@ -129,6 +129,7 @@ Item {
     property real drawnPercent: visualPercent
     Behavior on drawnPercent {
         enabled: settled.on && !root.pressed
+        onEnabledChanged: if (!settled.on) root.drawnPercent = Qt.binding(() => root.visualPercent)
         NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
     }
 
@@ -305,17 +306,20 @@ Item {
                 model: root.showTicks ? root.tickValues : []
 
                 Rectangle {
+                    id: tick
                     readonly property real tickValue: Number(modelData)
+                    readonly property color paint: root.percentForValue(tickValue) <= root.visualPercent ? root.ink.onFill : root.ink.line
                     width: 3
                     height: 3
                     radius: 1.5
                     x: Math.max(0, Math.min(track.width - width, root.percentForValue(tickValue) * track.width - width / 2))
                     y: Math.round((track.height - height) / 2)
-                    color: root.percentForValue(tickValue) <= root.visualPercent ? root.ink.onFill : root.ink.line
+                    color: paint
                     opacity: root.percentForValue(tickValue) <= root.visualPercent ? 0.9 : 1
 
                     Behavior on color {
                         enabled: settled.on
+                        onEnabledChanged: if (!enabled) tick.color = Qt.binding(() => tick.paint)
                         ColorAnimation { duration: Design.Theme.t.durationFast }
                     }
                 }

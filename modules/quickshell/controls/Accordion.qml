@@ -130,13 +130,15 @@ Item {
             name: "chevron.right"
             pointSize: 11
             color: root.ink.muted
-            rotation: root.expanded ? 90 : 0
+            readonly property real turn: root.expanded ? 90 : 0
+            rotation: turn
             Layout.preferredWidth: Design.Theme.t.iconColumn
             Layout.preferredHeight: Design.Theme.t.iconColumn
             Layout.alignment: Qt.AlignVCenter
 
             Behavior on rotation {
                 enabled: settled.on
+                onEnabledChanged: if (!enabled) chevron.rotation = Qt.binding(() => chevron.turn)
                 NumberAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutCubic }
             }
         }
@@ -149,11 +151,13 @@ Item {
         x: -Design.Theme.t.rowBleed
         y: trigger.height
         width: root.width + Design.Theme.t.rowBleed * 2
-        height: root.expanded ? contentColumn.implicitHeight + Design.Theme.t.space1 : 0
+        readonly property real room: root.expanded ? contentColumn.implicitHeight + Design.Theme.t.space1 : 0
+        height: room
         clip: true
 
         Behavior on height {
             enabled: settled.on
+            onEnabledChanged: if (!enabled) contentFrame.height = Qt.binding(() => contentFrame.room)
             NumberAnimation { duration: Design.Theme.t.durationMed; easing.type: Easing.OutCubic }
         }
 

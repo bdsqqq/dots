@@ -73,6 +73,8 @@ Item {
             }));
         } catch (error) {
             console.warn("Symbol: can't draw", name, "from", directory + ":", error.message);
+            // nothing, not the last one: that says something else.
+            show(null);
         }
     }
 

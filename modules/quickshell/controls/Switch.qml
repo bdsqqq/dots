@@ -213,14 +213,16 @@ Item {
                     width: root.trackWidth
                     height: root.trackHeight
                     radius: root.trackHeight / 2
-                    color: root.checked
+                    readonly property color paint: root.checked
                         ? (root.hovered ? root.ink.preview : root.ink.fill)
                         : (root.hovered ? root.ink.hover : root.ink.well)
+                    color: paint
                     border.width: root.checked ? 0 : 1
                     border.color: root.ink.line
 
                     Behavior on color {
                         enabled: settled.on
+                        onEnabledChanged: if (!enabled) track.color = Qt.binding(() => track.paint)
                         ColorAnimation { duration: Design.Theme.t.durationFast }
                     }
                 }

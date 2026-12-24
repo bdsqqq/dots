@@ -43,8 +43,11 @@ QtObject {
         const css = t => "{-sfsymbols-layer-tags:a;-sfsymbols-variable-threshold:" + t + ";}"
         had = '<svg viewBox="0 0 ' + name.length + ' 10"><defs><style>.hierarchical-0:primary' + css("0.0") + '.hierarchical-1:primary' + css("0.6")
             + '</style></defs><g id="s" transform="matrix(0.01 0 0 0.01 1 9)"><path class="hierarchical-0:primary" d="m100-300h300v300h-300Z"/><path class="hierarchical-1:primary" d="m500-300h300v300h-300Z"/></g></svg>'
+        // no such file, or not a symbol.
+        if (name === "missing" || name === "malformed") had = name === "missing" ? "" : "<svg/>"
         loadedPath = path
-        loaded()
+        if (had === "") loadFailed()
+        else loaded()
     }
     onPathChanged: if (preload && path.endsWith(".svg")) later.restart()
     function text(): string {

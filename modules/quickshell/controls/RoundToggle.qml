@@ -80,7 +80,12 @@ Item {
     Accessible.onToggleAction: if (!pending) toggled(!checked)
     Accessible.onPressAction: if (!pending) toggled(!checked)
 
-    Primitives.Settled { id: settled; item: root; known: root.known }
+    Primitives.Settled {
+        id: settled
+        item: root
+        known: root.known
+        onOnChanged: if (!on && calm.running) { calm.stop(); glyph.opacity = 1 }
+    }
     Primitives.Press { id: press; pressed: root.pressed; w: disc.width; h: disc.height }
 
     Rectangle {
@@ -89,14 +94,24 @@ Item {
         width: Math.min(root.width, root.height)
         height: width
         radius: width / 2
-        color: root.checked ? root.activeFill : Qt.rgba(1, 1, 1, root.hovered ? 0.18 : 0.12)
-        opacity: root.dimmed ? 0.4 : root.pending ? 0.6 : 1
+        readonly property color paint: root.checked ? root.activeFill : Qt.rgba(1, 1, 1, root.hovered ? 0.18 : 0.12)
+        readonly property real shade: root.dimmed ? 0.4 : root.pending ? 0.6 : 1
+        color: paint
+        opacity: shade
         scale: press.scaling
         border.width: root.checked ? 0 : 1
         border.color: root.ink.line
 
-        Behavior on color { enabled: settled.on; ColorAnimation { duration: Design.Theme.t.durationMed } }
-        Behavior on opacity { enabled: settled.on; NumberAnimation { duration: Design.Theme.t.durationMed } }
+        Behavior on color {
+            enabled: settled.on
+            onEnabledChanged: if (!enabled) disc.color = Qt.binding(() => disc.paint)
+            ColorAnimation { duration: Design.Theme.t.durationMed }
+        }
+        Behavior on opacity {
+            enabled: settled.on
+            onEnabledChanged: if (!enabled) disc.opacity = Qt.binding(() => disc.shade)
+            NumberAnimation { duration: Design.Theme.t.durationMed }
+        }
 
         Symbols.Symbol {
             id: glyph
