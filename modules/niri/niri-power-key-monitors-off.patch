@@ -252,10 +252,10 @@ index 3d725bc6..f2d6ba6a 100644
  mod virtual_pointer;
 diff --git a/src/tests/power_key.rs b/src/tests/power_key.rs
 new file mode 100644
-index 00000000..2d6e7c9d
+index 00000000..b1c647fb
 --- /dev/null
 +++ b/src/tests/power_key.rs
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,287 @@
 +use std::time::Duration;
 +
 +use niri_config::{Action, Config};
@@ -372,6 +372,41 @@ index 00000000..2d6e7c9d
 +}
 +
 +#[test]
++fn quick_presses_when_devices_swap_order() {
++    for overlapping in [false, true] {
++        let mut f = set_up();
++        action(&mut f, Action::PowerOffMonitors);
++        key_on(&mut f, BUTTON, 1000, POWER, KeyState::Pressed);
++        if overlapping {
++            // The keyboard's report never makes it to the bind.
++            tap(&mut f, 1010, POWER);
++            key_on(&mut f, BUTTON, 1020, POWER, KeyState::Released);
++        } else {
++            key_on(&mut f, BUTTON, 1000, POWER, KeyState::Released);
++            tap(&mut f, 1010, POWER);
++        }
++        assert_eq!(state(&mut f), (true, 0));
++
++        key(&mut f, 1100, POWER, KeyState::Pressed);
++        tap_on(&mut f, BUTTON, 1110, POWER);
++        key(&mut f, 1120, POWER, KeyState::Released);
++        assert_eq!(state(&mut f), (true, 1), "overlapping: {overlapping}");
++    }
++}
++
++#[test]
++fn report_that_did_nothing_does_not_block_the_other_one() {
++    // The release of an earlier press was lost, so the first report is ignored.
++    let mut f = set_up();
++    key(&mut f, 1000, POWER, KeyState::Pressed);
++    assert_eq!(state(&mut f), (true, 1));
++    tap_on(&mut f, BUTTON, 5000, POWER);
++    assert_eq!(state(&mut f), (true, 1));
++    tap(&mut f, 5010, POWER);
++    assert_eq!(state(&mut f), (true, 2));
++}
++
++#[test]
 +fn every_powering_on_has_its_own_duplicates() {
 +    for device in [BUTTON, KEYBOARD] {
 +        let mut f = set_up();
@@ -422,7 +457,7 @@ index 00000000..2d6e7c9d
 +
 +    let last = f.niri().last_power_key.as_mut().unwrap();
 +    last.processed = last.processed.saturating_sub(Duration::from_secs(5));
-+    tap(&mut f, 0, POWER);
++    tap_on(&mut f, "third", 0, POWER);
 +    assert_eq!(state(&mut f), (true, 2));
 +}
 +
