@@ -3,6 +3,10 @@
 // these, and one is still running, watching config.kdl, when an activation writes it.
 include "/home/bdsqqq/.config/niri/config.kdl"
 
+input {
+    wake-prompt-output "eDP-1"
+}
+
 // niri-self-capture.patch: the shell's panels show in recordings and screenshots,
 // notifications too, and stay out of only the captures its own glass refracts.
 // after home.nix's rule for the same panels, so it wins.

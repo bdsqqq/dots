@@ -346,17 +346,19 @@ def s10():
     # sample (the udevadm monitor is always 1; a spawn loop shows as more).
     out = sh(
         f"p={pid}; t() {{ awk '{{print $14+$15}}' /proc/$p/stat; }}; "
-        "a=$(cat /proc/sys/kernel/ns_last_pid); ta=$(t); kids=0; "
-        "for i in $(seq 100); do sleep 0.1; n=$(pgrep -P $p | wc -l); kids=$((kids + n)); done; "
+        "rm -f /tmp/kids; a=$(cat /proc/sys/kernel/ns_last_pid); ta=$(t); kids=0; "
+        "for i in $(seq 100); do sleep 0.1; n=$(pgrep -lP $p | tee -a /tmp/kids | wc -l); kids=$((kids + n)); done; "
         "b=$(cat /proc/sys/kernel/ns_last_pid); tb=$(t); "
         "echo $((b - a)) $((tb - ta)) $kids"
     ).split()
     pids, ticks, kids = int(out[0]), int(out[1]), int(out[2])
     note = f"{ticks} ticks/10s (CLK_TCK 100), {pids} new pids, quickshell child-samples {kids}/100 (udevadm is 1 per sample)"
+    if kids > 100:
+        note += ": " + sh("sort /tmp/kids | uniq -c").replace("\n", ";")
     assert ticks <= 30, note
     assert kids <= 100, note
-    # the loop itself costs 4 pids per sample (subshell, sleep, pgrep, wc).
-    assert pids - 400 <= 10, note
+    # the loop itself costs 5 pids per sample (subshell, sleep, pgrep, tee, wc).
+    assert pids - 500 <= 10, note
     return note
 
 

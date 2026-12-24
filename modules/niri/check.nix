@@ -1,14 +1,11 @@
-# niri as lgo-z2e runs it: its own test suite with our patches, and the power
-# button against real logind and real suspends. x86_64-linux only (needs kvm).
+# niri as lgo-z2e runs it: its own test suite with our patches, and input with
+# the monitors off against real logind and real suspends. x86_64-linux only
+# (needs kvm).
 { pkgs, system, lib, self, ... }:
-lib.optionalAttrs (system == "x86_64-linux") {
-  # the package's check phase is niri's `cargo test`.
-  niri-package = self.nixosConfigurations.lgo-z2e.config.programs.niri.package;
-
-  niri-power-vm = import ../quickshell/tests/displays-vm/test.nix {
-    inherit pkgs lib self;
-    name = "niri-power-vm";
-    script = builtins.readFile ./power-vm.py;
+let
+  vm = name: script: import ../quickshell/tests/displays-vm/test.nix {
+    inherit pkgs lib self name;
+    script = builtins.readFile ./monitors-off-vm.py + builtins.readFile script;
     extraPackages = [ pkgs.python3 ];
     # it suspends, which virtio-fs refuses: no shared directories.
     extraConfig = {
@@ -20,4 +17,10 @@ lib.optionalAttrs (system == "x86_64-linux") {
       };
     };
   };
+in
+lib.optionalAttrs (system == "x86_64-linux") {
+  # the package's check phase is niri's `cargo test`.
+  niri-package = self.nixosConfigurations.lgo-z2e.config.programs.niri.package;
+  niri-power-vm = vm "niri-power-vm" ./power-vm.py;
+  niri-wake-vm = vm "niri-wake-vm" ./wake-vm.py;
 }
