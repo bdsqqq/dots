@@ -26,11 +26,11 @@ QtObject {
     // the real one (Sound.qml), for a test that gives it.
     property var sound: null
     function stateOf(id) { return id === "sound" && sound ? sound.state : states[id] ?? null }
-    property bool wired: false
+    property var links: Logic.noLinks
     readonly property var barStatus: {
         const avail = {}
         for (const id of Object.keys(states)) avail[id] = { status: "ready", state: states[id] }
-        return Logic.barStatus(avail, wired)
+        return Logic.barStatus(avail, links)
     }
     function pendingFor(id) { return id === "sound" && sound ? sound.pending : null }
     function failureFor(id) { return null }

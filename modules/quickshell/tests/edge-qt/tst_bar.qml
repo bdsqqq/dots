@@ -4,6 +4,7 @@ import QtQuick
 import QtTest
 import Quickshell
 import Quickshell.Wayland
+import Quickshell.Networking
 import "design" as Design
 import "primitives/FrameLogic.js" as Logic
 
@@ -47,6 +48,8 @@ ShellCase {
     function cleanup() {
         Quickshell.screen.width = 1280
         Quickshell.screen.height = 800
+        Quickshell.screen.name = "eDP-1"
+        Quickshell.screens = [Quickshell.screen]
         shell.destroy()
         windows = []
         wait(30)
@@ -513,7 +516,7 @@ ShellCase {
 
     // ── the icons beside the clock (verticals/bar.ts)
     readonly property var allOn: ({
-        dnd: { on: true }, awake: { on: true }, record: { phase: "on" },
+        dnd: { on: true }, awake: { on: true }, record: { phase: "on", picture: "Built-in" },
         wifi: { enabled: true, connecting: null, current: "w", networks: [{ id: "w", signal: 80 }] },
         sound: { bound: true, muted: false, volume: 50, current: "s", sinks: [{ id: "s", label: "speakers" }] },
         battery: { percent: 100, charging: false }
@@ -554,8 +557,59 @@ ShellCase {
         compare(now.name, "battery.0percent")
         verify(now !== made)
     }
+    // quickshell renames a screen that is gone before its windows go.
+    function test_an_unplugged_output_lets_the_battery_go() {
+        known({})
+        const reg = registry()
+        const held = () => reg.held.filter(h => h.startsWith("battery card:bar-"))
+        ipc("bar", "show")
+        rest()
+        compare(held().length, 1)
+        const first = held()[0]
+        ipc("bar", "hide")
+        rest()
+        ipc("bar", "show")
+        rest()
+        compare(held().length, 1)
+        verify(held()[0] !== first, "its own key every time")
+        Quickshell.screen.name = "{ NULL SCREEN }"
+        Quickshell.screens = []
+        tryVerify(() => held().length === 0, 1000, "still held: " + held())
+    }
+    function test_a_charging_battery_without_its_percentage_shows_its_level() {
+        const charging = { battery: { percent: 5, charging: true } }
+        known(charging)
+        ipc("bar", "show")
+        rest()
+        const drawn = () => find(statusIcon("battery"), i => "pointSize" in i).name
+        compare(drawn(), "battery.100percent.bolt")
+        ipc("bar", "hide")
+        rest()
+        Quickshell.screen.width = bar().width = 400
+        ipc("bar", "show")
+        rest()
+        verify(statusIcon("battery").visible && !statusIcon("battery").texted)
+        compare(drawn(), "battery.0percent")
+    }
+    // the real NetworkModule.qml, over two adapters.
+    Component { id: networkType; NetworkModule {} }
+    function test_the_second_adapter_counts() {
+        const apart = { name: "home", signalStrength: 0.9, connected: false, state: 0 }
+        const joined = { name: "home", signalStrength: 0.4, connected: true, state: 2 }
+        Networking.devices = { values: [{ type: 1, name: "wlan0", connected: false, networks: { values: [apart] } }, { type: 1, name: "wlan1", connected: true, networks: { values: [joined] } }] }
+        const module = networkType.createObject(test)
+        compare(module.device.name, "wlan0", "the controls' adapter is as it was")
+        compare(module.links, { wired: false, signal: 40, joining: false })
+        known({ wifi: { enabled: true, connecting: null, current: null, networks: [] } })
+        ipc("bar", "show")
+        const drawn = () => find(statusIcon("wifi"), i => "pointSize" in i)
+        compare(drawn().name, "wifi.slash")
+        registry().links = module.links
+        compare(drawn().name, "wifi")
+        module.destroy()
+    }
     function test_the_icons_change_in_sight() {
-        known({ record: { phase: "off" }, dnd: { on: false } })
+        known({ record: { phase: "off", picture: "" }, dnd: { on: false } })
         ipc("bar", "show")
         rest()
         compare(shownIcons(), ["awake", "sound", "wifi", "battery"])
@@ -567,7 +621,7 @@ ShellCase {
         tryCompare(statusIcon("record"), "opacity", 1, 1000)
         compare(leftOf(statusIcon("wifi")), wifiAt)
         compare(leftOf(clock()), clockAt)
-        known({ record: { phase: "off" } })
+        known({ record: { phase: "off", picture: "" } })
         verify(statusIcon("record").visible, "and goes out")
         tryCompare(statusIcon("record"), "visible", false, 1000)
     }

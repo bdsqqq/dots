@@ -1647,7 +1647,10 @@ function lightSections(l) {
 }
 
 function batterySymbol(s) {
-  if (s.charging) return "battery.100percent.bolt";
+  return s.charging ? "battery.100percent.bolt" : batteryLevelSymbol(s);
+}
+/** the level alone: the bolt's battery is always full. */
+function batteryLevelSymbol(s) {
   if (s.percent >= 88) return "battery.100percent";
   if (s.percent >= 63) return "battery.75percent";
   if (s.percent >= 38) return "battery.50percent";
@@ -5588,7 +5591,10 @@ const syncthing = {
  * "off" one; only Wi-Fi keeps its place while it is joining a network.
  */
 
-/** `value`: Symbol.qml's, -1 for none. `text`: drawn after it. `label`: read aloud. */
+/**
+ * `value`: Symbol.qml's, -1 for none. `text`: drawn after it. `bare`: the
+ * symbol where there is no room for that, "" for the same. `label`: read aloud.
+ */
 
 /** left to right: what comes and goes is furthest from the clock, so the rest stays put. */
 const statusIds = ["record", "awake", "quiet", "sound", "wifi", "battery"];
@@ -5602,7 +5608,7 @@ const statusTextGap = 3;
 /** the first to go where there is no room; what is recording is the last. */
 const statusDrops = ["sound", "quiet", "awake", "battery", "wifi", "record"];
 
-const statusIcon = (symbol, label, value = -1, text = "") => ({ symbol, value, text, label });
+const statusIcon = (symbol, label, value = -1, text = "", bare = "") => ({ symbol, value, text, bare, label });
 
 /** 0..100 as the bars or waves lit, 1 to 3: the middle of apple's thresholds (0, .34, .68), so only another band redraws. */
 function statusBand(percent) {
@@ -5614,34 +5620,55 @@ function statusState(avail, id) {
   return a && a.status === "ready" ? (a.state) : null;
 }
 
+/** a network adapter, as NetworkModule.qml copies it out. `wifi`: whose networks these are, else a cable's. */
+
+/** what all of them come to: the wi-fi vertical has only the first one's networks. `signal`: 0..100, the strongest joined; -1 for none. */
+
+const noLinks = { wired: false, signal: -1, joining: false };
+/** `radio`: Wi-Fi is on. */
+function statusLinks(adapters, radio) {
+  const out = { wired: false, signal: -1, joining: false };
+  for (const a of adapters) {
+    if (!a.wifi) out.wired = out.wired || a.connected;
+    else if (radio)
+      for (const n of a.networks) {
+        if (n.connected) out.signal = Math.max(out.signal, Math.round(Math.max(0, Math.min(1, Number(n.signal) || 0)) * 100));
+        else if (n.connecting) out.joining = true;
+      }
+  }
+  return out;
+}
+
 /** a joined Wi-Fi shows its strength, cable or not; a cable alone the network; neither, that there is none. */
-function wifiStatus(a, wired) {
+function wifiStatus(a, links) {
   const s = a && a.status === "ready" ? (a.state) : null;
   const current = s && s.current !== null ? s.networks.find((n) => n.id === s.current) : undefined;
-  if (current) return statusIcon("wifi", `Wi-Fi, ${current.signal}%`, statusBand(current.signal));
-  if (wired) return statusIcon("network", "Ethernet");
+  const signal = Math.max(links.signal, current ? current.signal : -1);
+  if (signal >= 0) return statusIcon("wifi", `Wi-Fi, ${signal}%`, statusBand(signal));
+  if (links.wired) return statusIcon("network", "Ethernet");
   // no bars lit.
-  if (s && s.connecting !== null) return statusIcon("wifi", "Wi-Fi, connecting", 0);
+  if (links.joining || (s && s.connecting !== null)) return statusIcon("wifi", "Wi-Fi, connecting", 0);
   if (s) return statusIcon("wifi.slash", s.enabled ? "Wi-Fi, not connected" : "Wi-Fi is off");
   return null;
 }
 
-function barStatus(avail, wired) {
+function barStatus(avail, links) {
   const battery = statusState (avail, "battery");
   const sound = statusState (avail, "sound");
   const awake = statusState (avail, "awake");
   const record = statusState (avail, "record");
   const dnd = statusState (avail, "dnd");
   return {
-    // `stopping` still holds a picture of the screen (record.ts recordOn).
-    record: record && (record.phase === "on" || record.phase === "stopping") ? statusIcon("record.circle", "Recording the screen") : null,
+    // `picture` is there only while a recording was seen (record.ts adoptRecord);
+    // `phase` is also what was asked for: a start called off is "stopping".
+    record: record && record.picture !== "" ? statusIcon("record.circle", "Recording the screen") : null,
     awake: awake && awake.on ? statusIcon("cup.and.saucer.fill", "Keep Awake is on") : null,
     quiet: dnd && dnd.on ? statusIcon("moon.fill", "Do Not Disturb is on") : null,
     sound: !sound || !sound.bound ? null
       : sound.muted ? statusIcon("speaker.slash.fill", "Muted")
       : statusIcon("speaker.wave.3.fill", `Volume, ${sound.volume}%`, sound.volume === 0 ? 0 : statusBand(sound.volume)),
-    wifi: wifiStatus(avail["wifi"], wired),
-    battery: battery ? statusIcon(batterySymbol(battery), `Battery, ${battery.percent}%${battery.charging ? ", charging" : ""}`, -1, `${battery.percent}%`) : null,
+    wifi: wifiStatus(avail["wifi"], links),
+    battery: battery ? statusIcon(batterySymbol(battery), `Battery, ${battery.percent}%${battery.charging ? ", charging" : ""}`, -1, `${battery.percent}%`, batteryLevelSymbol(battery)) : null,
   };
 }
 

@@ -251,7 +251,7 @@ Scope {
     }
 
     // the icons beside the bar's clock (bar.ts).
-    readonly property var barStatus: Logic.barStatus(avail, providers.wifi?.wired === true)
+    readonly property var barStatus: Logic.barStatus(avail, providers.wifi?.links ?? Logic.noLinks)
 
     function pendingFor(id: string): var {
         return Logic.pendingOf(book, id) ?? null

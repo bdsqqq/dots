@@ -1,0 +1,6 @@
+module Quickshell.Networking
+singleton Networking 1.0 Networking.qml
+DeviceType 1.0 DeviceType.qml
+ConnectionState 1.0 ConnectionState.qml
+NetworkBackendType 1.0 NetworkBackendType.qml
+ConnectionFailReason 1.0 ConnectionFailReason.qml
