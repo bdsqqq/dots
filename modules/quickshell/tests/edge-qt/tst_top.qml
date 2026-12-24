@@ -711,8 +711,9 @@ TestCase {
             if (d.tag === "back") panel.goBack()
             else if (d.tag === "outside") panel.tappedOutside()
             else if (d.tag === "beside") {
-                verify(!top.covers(200, 780))
-                tap(panel, 200, 780)
+                // the padding, however tall the card.
+                verify(!top.covers(4, 780))
+                tap(panel, 4, 780)
             } else {
                 const y = c.y + c.height / 2
                 const t = touchEvent(panel.contentItem)
