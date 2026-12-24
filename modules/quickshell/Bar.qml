@@ -77,6 +77,9 @@ PanelWindow {
     onMappedChanged: over = mapped && crossed
     onCrossedChanged: if (!crossed) over = false
     property real give: over ? 1 : 0
+    // it fades what is under it, so that doesn't: the veil alone, over a
+    // fullscreen window, or with no backdrop, can't.
+    readonly property bool letsThrough: give > 0 && pass.visible
     Behavior on give {
         enabled: motion.position > 0
         NumberAnimation { duration: Design.Theme.t.durationFast }
@@ -193,6 +196,7 @@ PanelWindow {
     // center leaves to it under the strip. the screen's corner cutouts stay
     // black over it (cornerRadius).
     ShaderEffect {
+        id: pass
         readonly property Item source: wallpaper.texture
         width: bar.width
         height: bar.shownBand

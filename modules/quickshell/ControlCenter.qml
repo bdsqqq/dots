@@ -62,6 +62,8 @@ PanelWindow {
     property bool isOpen: false
     // px to keep clear at the top: the bar's height while it shows, else 0.
     property real topInset: 0
+    // the bar on this output (Bar.qml), or null.
+    property var bar: null
     property var holes: []
     // a fullscreen window may be under it (NiriState clearOn).
     property bool overFullscreen: false
@@ -138,6 +140,9 @@ PanelWindow {
         travel: Math.max(controlCenter.restBottom, expansion.cardRect ? expansion.cardRect.y + expansion.cardRect.height : 0) + lead
         openFrom: Logic.edgeOpenFrom(travel)
         closeFrom: 1 - Logic.edgeOpenFrom(travel)
+        onOpening: controlCenter.keepClear(true)
+        onPullChanged: controlCenter.keepClear(false)
+        onHeldChanged: controlCenter.keepClear(false)
         onUnmapped: {
             controlCenter.forget()
             controlCenter.unmapped()
@@ -164,7 +169,6 @@ PanelWindow {
         zone: "topRight"
         by: "controls"
         top: true
-        bezel: controlCenter.under - controlCenter.topInset
         from: controlCenter.width - Logic.edgeQuarter(controlCenter.screen.width)
         reach: Logic.lisgdEdge / snapshot.pixelRatio
         showing: motion.mapped
@@ -408,11 +412,26 @@ PanelWindow {
         bottom: true
         right: true
     }
-    // the bar reserves nothing (Bar.qml): keep clear of it explicitly, but for
-    // what the panel needs to fade out under it (primitives/UnderBar.qml). that
-    // takes no input: the bar's.
-    readonly property real under: topInset > 0 ? Logic.barUnder / 2 : 0
-    margins.top: topInset - under
+    // the bar reserves nothing (Bar.qml), so the window goes on under it and what
+    // it draws keeps clear, moving over as the bar comes or goes. not from under
+    // a finger: until that lifts it stays, a pulled one where the pull has it.
+    Primitives.Fluid { id: inset }
+    onTopInsetChanged: keepClear(false)
+    function keepClear(fresh) {
+        const pulled = motion.pull !== null && motion.puller !== null
+        if (!pulled && motion.held) return
+        const top = pulled ? motion.puller.bezel + motion.lead : topInset
+        if (fresh || !mapped) inset.snap(top)
+        else if (top !== inset.target) inset.to(top)
+    }
+    // a bar that mapped over the panel fades it (Bar.qml `over`); one below it
+    // leaves that to the panel.
+    property bool beneath: false
+    onMappedChanged: beneath = false
+    Connections {
+        target: controlCenter.bar
+        function onMappedChanged() { controlCenter.beneath = controlCenter.mapped }
+    }
 
     implicitWidth: Grid.panelWidth(screen.width)
 
@@ -430,7 +449,7 @@ PanelWindow {
     mask: Primitives.Cover {
         item: motion.usable ? stage : nothing
         holes: controlCenter.holes
-        origin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.topInset - controlCenter.under)
+        origin: Qt.point(controlCenter.screen.width - controlCenter.width, 0)
     }
     // Esc/back closes a card, then the panel.
     WlrLayershell.keyboardFocus: !motion.usable ? WlrKeyboardFocus.None
@@ -496,7 +515,7 @@ PanelWindow {
         onActivated: if (expansion.shown) controlCenter.goBack(); else controlCenter.closeRequested()
     }
 
-    // anchored right, below the bar (topInset) and any reserved strip: its
+    // anchored right, below any reserved strip: its
     // origin on the output is what it lost on each side.
     Primitives.GlassBackdrop {
         id: snapshot
@@ -520,7 +539,7 @@ PanelWindow {
     // the grid's lower edge at rest, as far as the window shows it. off the
     // screen, not the window: that has no height yet as it maps, and a pull
     // measured against it is a wild throw.
-    readonly property real restBottom: Math.min(screen.height - topInset, grid.height - Grid.padding)
+    readonly property real restBottom: Math.min(screen.height - inset.position, grid.height - Grid.padding)
     // the grid's span in the viewport: scrolling and expansion move it (and
     // the glass with it) over the frozen snapshot; the pixels stay put.
     readonly property real glassTop: panelTopGap - flickable.contentY
@@ -558,7 +577,7 @@ PanelWindow {
     Item {
         id: stage
         anchors.fill: parent
-        anchors.topMargin: controlCenter.under
+        anchors.topMargin: controlCenter.topInset
         Primitives.SlideDrag {
             slide: motion
             upward: true
@@ -580,15 +599,27 @@ PanelWindow {
     Primitives.UnderBar {
         id: page
         anchors.fill: parent
-        crossed: controlCenter.under > 0 && motion.revealed && (controlCenter.slideY < 0 || flickable.contentY > 0)
+        edge: inset.position
+        fades: !(controlCenter.beneath && controlCenter.bar.letsThrough)
+        crossed: inset.position > 0 && motion.revealed && (controlCenter.slideY < 0 || flickable.contentY > 0)
+    }
+
+    // a grid taller than the screen ends where it does at rest, on its way too:
+    // under a pulling finger there is nothing.
+    Item {
+        id: cut
+        parent: page.body
+        width: controlCenter.width
+        height: Math.max(0, controlCenter.height + controlCenter.slideY)
+        clip: true
     }
 
     Item {
         id: stack
-        parent: page
-        y: controlCenter.under + controlCenter.slideY
+        parent: cut
+        y: inset.position + controlCenter.slideY
         width: controlCenter.width
-        height: controlCenter.height - controlCenter.under
+        height: controlCenter.height - inset.position
         // hidden, not invisible, while the snapshot is taken.
         opacity: snapshot.revealed ? 1 : 0
 
@@ -619,7 +650,7 @@ PanelWindow {
             anchors.fill: parent
             contentWidth: width
             contentHeight: controlCenter.grid.height
-            // the window's edges cut it, and `page` where the bar is.
+            // `cut` cuts it, and `page` where the bar is.
             boundsBehavior: Flickable.StopAtBounds
             // the grid holds still under a card, collapsing too; closing ends
             // a flick or drag, which would never report its own end. one that
@@ -947,7 +978,7 @@ PanelWindow {
     // ── the one expansion: lifts out of its slot, over the grid.
     Controlcenter.ExpansionLayer {
         id: expansion
-        parent: page
+        parent: page.body
         // said, as items given a parent this way come in any order.
         z: 1
         y: stack.y

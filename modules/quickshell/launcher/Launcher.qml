@@ -32,9 +32,10 @@
 //   launcher (primitives/EdgePull.qml): nothing comes of it here
 // @fn forceUnmap() - unmap a closing launcher now (the shell's settle watchdog)
 // @signal unmapped - the window left the screen (the shell's settle waits for it)
-// @prop trigger - the bar's icon that opened it, as a rect on the output: it
-//   grows out of it, hangs below it, and goes back into it. null: any other way.
-//   the shell keeps it until the launcher has left
+// @prop asked - the bar's icon that asked for it, as a rect on the output, or
+//   null: any other way
+// @prop trigger - read-only: `asked` as it mapped. it grows out of that, hangs
+//   below it, and goes back into it, also when asked for again on its way out
 // @prop requestedQuery - prefilled search text (ipc `launcher search`)
 // @prop holes - what others take on this output (../primitives/Cover.qml)
 // @prop keyboardYield - the display revert prompt has the keyboard (../shell.qml)
@@ -61,6 +62,7 @@ PanelWindow {
     property bool isOpen: false
     // text to start with when opened (or changed while open), from ipc.
     property string requestedQuery: ""
+    property var asked: null
     property var trigger: null
     property var holes: []
     property bool keyboardYield: false
@@ -104,6 +106,7 @@ PanelWindow {
         tuning: root.trigger && root.isOpen ? Design.Theme.t.fluidRelease : Design.Theme.t.fluidSurface
         underFinger: true
         openFrom: Logic.dropOpenFrom(root.torn)
+        onOpening: root.trigger = root.asked
         onPullChanged: {
             if (pull !== null) {
                 const quarter = Frames.edgeQuarter(root.screen.width)

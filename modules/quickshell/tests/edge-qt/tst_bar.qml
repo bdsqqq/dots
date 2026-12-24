@@ -52,21 +52,21 @@ ShellCase {
         const f = finger(0, 1100, 4).to(1100, 200)
         wait(300)
         verify(above("control-center", "bar"))
-        compare(place(panel()).y, 32 - Logic.barUnder / 2, "its window reaches under the strip")
-        verify(page().layer.enabled, "held under it")
+        compare(place(panel()).y, 0, "its window reaches under the strip")
+        verify(page().crossed, "held under it")
         compare(bar().give, 0, "the bar stays as it is")
         f.to(1100, 500).up()
         rest()
-        verify(!page().layer.enabled, "at rest nothing is under it")
-        compare(find(panel().contentItem, i => "contentY" in i).mapToItem(null, 0, 0).y + place(panel()).y, 32, "and it is where it was")
+        verify(!page().crossed, "at rest nothing is under it")
+        compare(gridTop(), 32, "and it is where it was")
         ipc("control-center", "close")
         wait(60)
-        verify(page().layer.enabled, "on its way back too")
+        verify(page().crossed, "on its way back too")
         rest()
         ipc("bar", "hide")
         rest()
         ipc("control-center", "open")
-        for (let i = 0; i < 20; i++) { verify(!page().layer.enabled, "no bar, nothing to fade under"); wait(8) }
+        for (let i = 0; i < 20; i++) { verify(!page().crossed, "no bar, nothing to fade under"); wait(8) }
     }
     function test_what_takes_the_points_it_fades_over() {
         ipc("bar", "show")
@@ -104,7 +104,251 @@ ShellCase {
         compare(bar().give, 1)
     }
 
+    // ── what is drawn, and where, as the bar and the finger move
+    function grid() { return find(panel().contentItem, i => "contentY" in i) }
+    // where the grid's viewport starts on the output.
+    function gridTop() { return grid().mapToItem(null, 0, 0).y + place(panel()).y }
+    // a screen the grid is too tall for.
+    function low() {
+        Quickshell.screen.height = 400
+        const p = panel()
+        p.height = Qt.binding(() => 400 - (p.margins.top || 0))
+        verify(grid().contentHeight > 440)
+    }
+    // the lowest row with anything in it, on the output. the software renderer
+    // draws no shader, so this is the tiles' content, not their glass.
+    function lowest() {
+        const img = grabImage(panel().contentItem)
+        for (let y = panel().height - 1; y >= 0; y--)
+            for (let x = 0; x < panel().width; x += 2) if (img.alpha(x, y) > 32) return y + place(panel()).y
+        return -1
+    }
+    function test_nothing_below_the_finger() {
+        low()
+        const f = finger(0, 1100, 4).to(1100, 40)
+        wait(300)
+        compare(panel().slide.holder, "strip")
+        const y = lowest()
+        verify(y > 8 && y <= 41, "down to " + y)
+        f.to(1100, 200)
+        wait(300)
+        verify(lowest() <= 201, "down to " + lowest())
+        f.up()
+        rest()
+        verify(lowest() > 380, "all of the screen, at rest")
+    }
+    // what is left of the panel at the strip's lower edge, after both passes.
+    function share() {
+        if (!page().crossed && !page().layer.enabled) return 1
+        const own = page().fades ?? true ? Logic.underBar(32, 32) : 1
+        return own * (pass().under.y > 0 ? 1 - Logic.underBar(32, 32) : 1)
+    }
+    function test_one_of_them_fades_it() {
+        open("controls")
+        ipc("bar", "show")
+        rest()
+        verify(above("bar", "control-center"))
+        compare(share(), 1, "at rest it is clear of both")
+        // the pass draws once it has something to blur.
+        find(bar().contentItem, i => "mipmap" in i).texture = bar().contentItem
+        const f = finger(0, 1100, 300).to(1100, 120)
+        wait(100)
+        compare(panel().slide.holder, "drag")
+        verify(page().crossed, "it still blurs")
+        compare(share(), 0.5, "the bar over it")
+        // a game's window under them: the bar only darkens.
+        shell.niriState.fullscreen = true
+        compare(page().fades, true)
+        shell.niriState.fullscreen = false
+        f.to(1100, 300).up()
+        rest()
+        ipc("control-center", "close")
+        rest()
+        open("controls")
+        const g = finger(0, 1100, 300).to(1100, 120)
+        wait(100)
+        verify(above("control-center", "bar"))
+        compare(share(), 0.5, "over the bar")
+        g.up()
+    }
+    function test_scrolled_and_still() {
+        ipc("bar", "show")
+        low()
+        open("controls")
+        const g = grid()
+        g.contentY = g.contentHeight - g.height
+        rest()
+        const p = page()
+        verify(p.crossed)
+        verify(!p.layer.enabled, "not all of it offscreen")
+        const seam = find(p, i => "fade" in i && "blurMax" in i)
+        verify(seam.height === 16 && seam.source.sourceRect.height === 24)
+        let frames = 0
+        const count = () => frames++
+        panel().frameSwapped.connect(count)
+        wait(600)
+        panel().frameSwapped.disconnect(count)
+        compare(frames, 0, "nothing draws")
+        // the px that fade take touches as ever.
+        for (const y of [90, 36]) {
+            const was = g.contentY
+            const f = finger(0, 1000, y).to(1000, y + 60)
+            verify(g.contentY < was, "a drag from " + y + " scrolls")
+            f.up()
+            rest()
+        }
+    }
+    // the largest step it makes in a frame or so, on its way.
+    function steps(where) {
+        let last = where(), most = 0
+        for (let i = 0; i < 200 && (i < 10 || Design.Motion.active > 0); i++) {
+            wait(4)
+            most = Math.max(most, Math.abs(where() - last))
+            last = where()
+        }
+        return most
+    }
+    function test_the_bar_comes_and_goes() {
+        open("controls")
+        compare(gridTop(), 0)
+        ipc("bar", "show")
+        verify(gridTop() < 16, "not at once: " + gridTop())
+        verify(steps(gridTop) < 16)
+        compare(gridTop(), 32)
+        ipc("bar", "hide")
+        verify(gridTop() > 16, "nor back: " + gridTop())
+        verify(steps(gridTop) < 16)
+        rest()
+        compare(gridTop(), 0)
+        // the end of a scrolled one stays at the screen's.
+        ipc("bar", "show")
+        low()
+        rest()
+        grid().contentY = grid().contentHeight - grid().height
+        const end = () => gridTop() - grid().contentY + grid().contentHeight
+        fuzzyCompare(end(), 400, 0.5)
+        ipc("bar", "hide")
+        verify(steps(end) < 1)
+        fuzzyCompare(end(), 400, 0.5)
+        // closed, it is there before it opens.
+        ipc("control-center", "close")
+        rest()
+        ipc("bar", "show")
+        ipc("control-center", "open")
+        for (let i = 0; i < 30; i++) { compare(gridTop() + Logic.slideOffset(panel().slide.position, panel().slide.travel), 32); wait(4) }
+        rest()
+    }
+    function test_the_bar_under_a_held_pull() {
+        // where the panel ends, the finger's place.
+        const edge = () => panel().slide.position * panel().slide.travel - panel().slide.lead + gridTop() + Logic.slideOffset(panel().slide.position, panel().slide.travel)
+        const f = finger(0, 1100, 4).to(1100, 200)
+        wait(300)
+        fuzzyCompare(edge(), 200, 1)
+        ipc("bar", "show")
+        verify(steps(edge) < 1, "it stays under the finger")
+        fuzzyCompare(edge(), 200, 1)
+        f.to(1100, 260)
+        wait(200)
+        fuzzyCompare(edge(), 260, 1)
+        f.up()
+        verify(steps(gridTop) < 60)
+        rest()
+        compare(gridTop(), 32, "let go, it makes room")
+        // and under one that drags it back.
+        const g = finger(0, 1100, 300).to(1100, 200)
+        wait(200)
+        const was = gridTop()
+        ipc("bar", "hide")
+        const most = steps(gridTop)
+        verify(most < 1, "it moved " + most + " from " + was + " to " + gridTop() + " held by " + panel().slide.holder)
+        g.to(1100, 300).up()
+        rest()
+        compare(gridTop(), 0)
+    }
+
     // ── the launcher from its icon
+    // asked for in turn while the last one is still leaving.
+    function test_whose_place_data() {
+        const key = () => ipc("launcher", "open"), pull = () => finger(0, 640, 4).to(640, 150).up()
+        return [
+            { tag: "icon, controls, key", from: tapIcon, back: key, at: centred },
+            { tag: "icon, controls, pull", from: tapIcon, back: pull, at: centred },
+            { tag: "key, controls, icon", from: key, back: tapIcon, at: hung },
+            { tag: "pull, controls, icon", from: pull, back: tapIcon, at: hung },
+            { tag: "icon asked for, then the key", from: key, back: () => { tapIcon(); key() }, at: centred }
+        ]
+    }
+    function test_whose_place(d) {
+        ipc("bar", "show")
+        rest()
+        d.from()
+        rest()
+        // it maps over the one that leaves.
+        ipc("control-center", "open")
+        tryVerify(() => panel().slide.position > 0.3, 1000)
+        verify(launcher().visible, "still leaving")
+        let maps = 0
+        launcher().visibleChanged.connect(() => maps += launcher().visible ? 1 : 0)
+        d.back()
+        rest()
+        verify(shell.launcherOpen && !panel().visible)
+        compare(maps, 1, "the last one had left")
+        d.at(d.tag)
+    }
+    function test_any_order_data() {
+        const out = []
+        for (let i = 1; i <= 12; i++) out.push({ tag: "seed " + i, seed: i })
+        return out
+    }
+    function test_any_order(d) {
+        low()
+        let n = d.seed * 7919
+        const pick = k => { n = (n * 1103515245 + 12345) % 2147483648; return Math.floor(n / 65536) % k }
+        // who asked last, and for the one on screen.
+        let by = "", mapped = ""
+        launcher().visibleChanged.connect(() => { if (launcher().visible) mapped = by })
+        const wanted = () => shell.surfaces.wanted
+        const ask = (who, how) => {
+            const was = by, had = wanted() === "launcher" && shell.launcherOpen
+            if (!had) by = who
+            how()
+            if (wanted() !== "launcher") by = was
+        }
+        const log = []
+        for (let i = 0; i < 40; i++) {
+            const what = pick(8)
+            log.push(what)
+            const said = "seed " + d.seed + ": " + log.join()
+            if (what === 0) { if (at(icon.x, icon.y) === "bar") ask("icon", tapIcon) }
+            else if (what === 1) ask("key", () => ipc("launcher", "open"))
+            else if (what === 2) ask("key", () => ipc("launcher", "toggle"))
+            else if (what === 3) { if (wanted() !== "launcher") ask("pull", () => finger(1, 640, 4)?.to(640, 150).up()) }
+            else if (what === 4) ipc("control-center", "toggleControlCenter")
+            else if (what === 5) ipc("bar", "toggle")
+            else {
+                // one that catches it leaving moves it on from where it was.
+                const fresh = !panel().visible
+                const f = finger(2, 1100, 4)
+                if (!f) continue
+                const y = 40 + pick(220)
+                f.to(1100, y)
+                for (let k = 0; k < 2; k++) {
+                    wait(260)
+                    if (fresh && panel().slide.holder === "strip") verify(lowest() <= y + 1, said + " held at " + y + ", down to " + lowest())
+                    if (what === 7 && k === 0) ipc("bar", "toggle")
+                }
+                f.up()
+            }
+            if (pick(3) === 0) rest()
+            else wait(pick(160))
+            if (shell.launcherOpen && launcher().slide.settled && launcher().slide.position === 1 && launcher().visible) {
+                rest()
+                if (shell.launcherOpen) compare(look().x, mapped === "icon" ? 8 : (1280 - look().width) / 2, said + " by " + mapped)
+            }
+        }
+        rest()
+        if (panel().visible) compare(gridTop(), shell.barVisible ? 32 : 0, "where the bar leaves it")
+    }
     function test_from_the_icon_and_back() {
         ipc("bar", "show")
         rest()

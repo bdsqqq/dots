@@ -32,13 +32,10 @@ ShellRoot {
     // once an owner is requested again.
     property bool osdPending: false
     property string launcherQuery: ""
-    // the bar's icon that opened the launcher (Launcher.qml trigger), or null.
-    // it stays until no launcher is on screen: one asked for again on its way
-    // out, or on another output, is still the same one.
+    // the bar's icon that asked for the launcher last, or null: the next one to
+    // map opens from it (Launcher.qml `asked`).
     property var launcherTrigger: null
-    function aimLauncher(from): void {
-        if (surfaces.wanted !== "launcher" && !Quickshell.screens.some(s => hostOn(launcherHosts, s)?.visible)) launcherTrigger = from
-    }
+    function aimLauncher(from): void { if (!launcherOpen) launcherTrigger = from }
     // the latest `controls detail <id>` request; a navigation, not a write.
     // ControlCenter shows it; superseded by the next request.
     property var controlsDetail: ({ id: "", output: "", seq: 0 })
@@ -682,6 +679,7 @@ ShellRoot {
             registry: verticals
             detailRequest: root.controlsDetail
             topInset: root.barInsetOn(modelData)
+            bar: root.hostOn(barHosts, modelData)
             holes: mapped ? root.claimsOver(modelData) : []
             overFullscreen: !root.niriState.clearOn(modelData)
             // the revert prompt owns the keyboard while it's up.
@@ -740,7 +738,7 @@ ShellRoot {
             screen: modelData
             isOpen: root.launcherOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             keyboardYield: root.displaysPromptOwner !== ""
-            trigger: root.launcherTrigger
+            asked: root.launcherTrigger
             requestedQuery: root.launcherQuery
             registry: verticals
             holes: visible ? root.claimsOver(modelData) : []
