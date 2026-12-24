@@ -159,8 +159,7 @@ PanelWindow {
     }
     // the mask stops new touches; one that is down stays with the window, so a
     // press or hold under it ends here and sets nothing. a slider goes back to
-    // the value that stands. what a finger let go of before this was set then,
-    // also a volume still waiting for the last one's answer (volumeQueued).
+    // the value that stands. a release before this already submitted its change.
     function letGo() {
         for (const card of pages.layers) card.sheet.yieldSwipe()
         // disabled, qt takes its grabs; at once enabled again, or its buttons
@@ -224,9 +223,7 @@ PanelWindow {
         return ""
     }
     // the grid's own sliders and switches (sound mute/volume, display level):
-    // a refusal says so in the card's header for a few seconds, and a
-    // volume change made while the last one awaits confirmation waits for
-    // it, the latest one winning, instead of being refused as busy.
+    // a refusal says so in the card's header for a few seconds.
     property var gridNote: null // { id, text }
     // the request each grid header sent last, per vertical: its later
     // failure (a write that didn't stick) shows in the same header, worded
@@ -253,17 +250,8 @@ PanelWindow {
         }
         return r
     }
-    property var volumeQueued: null
-    readonly property var soundPending: registry.pendingFor("sound")
-    function setVolume(call) {
-        if (soundPending !== null) { volumeQueued = call; return }
-        volumeQueued = null
-        gridInvoke("sound", call.op, call.input)
-    }
-    onSoundPendingChanged: if (soundPending === null && volumeQueued !== null) {
-        const c = volumeQueued
-        Qt.callLater(() => controlCenter.setVolume(c))
-    }
+    // sound.ts replaces the pending volume on every release, including the OSD's.
+    function setVolume(call) { gridInvoke("sound", call.op, call.input) }
 
     // the rows the list shows: the six strongest. a failure on any other row
     // (gone, or pushed down by signal) shows on the title instead. none while
@@ -340,7 +328,7 @@ PanelWindow {
     }
     function openGroup() { navigate("connectivity", ["group"]) }
     // the request that stands: a tap outside that began before it changed is no answer to it.
-    readonly property string standing: [isOpen, expanded, wantedRoute.join(), pages.topmost].join(" ")
+    readonly property string standing: [isOpen, expanded, wantedRoute.join(), pages.topmost, pages.next].join(" ")
     // a hold that opened a card or a page still has its finger down: that one
     // drags nothing too. what it had pressed lets go as its layer is covered
     // (`flickable`, ExpansionLayer `covered`).
@@ -460,12 +448,14 @@ PanelWindow {
     // a finger: until that lifts it stays, a pulled one where the pull has it.
     Primitives.Fluid { id: inset }
     onTopInsetChanged: keepClear(false)
-    // a card alone, the panel under it still.
-    readonly property bool cardHeld: pages.layers.some(card => card.sheet.held || card.sheet.stray.held)
-    onCardHeldChanged: keepClear(false)
+    readonly property bool pressed: motion.swipe.fingers > 0
+    onPressedChanged: keepClear(false)
     function keepClear(fresh) {
         const pulled = motion.pull !== null && motion.puller !== null
-        if (!pulled && (motion.held || cardHeld)) return
+        if (!pulled && (motion.held || pressed)) {
+            if (inset.active) inset.snap(inset.position)
+            return
+        }
         const top = pulled ? motion.puller.bezel + motion.lead : topInset
         if (fresh || !mapped) inset.snap(top)
         else if (top !== inset.target) inset.to(top)
@@ -968,9 +958,7 @@ PanelWindow {
                         id: soundHeader
                         ink: soundCard.ink
                         rowHeight: 44
-                        // the sound vertical's readback (verticals/sound.ts
-                        // publish clamps 0..100): no Pipewire reads or
-                        // writes here, so supplied providers stay the only driver.
+                        // only the track and symbol stop at 100%; the label shows the reading.
                         readonly property var st: controlCenter.registry.stateOf("sound")
                         readonly property var pend: controlCenter.registry.pendingFor("sound")
                         readonly property bool bound: st !== null && st.bound
@@ -991,7 +979,7 @@ PanelWindow {
 
                         Primitives.T {
                             ink: soundCard.ink
-                            text: soundHeader.bound ? Math.round(soundHeader.level * 100) + "%" : "…"
+                            text: soundHeader.bound ? soundHeader.st.volume + "%" : "…"
                             numeric: true
                             size: "footnote"
                             tone: "muted"
@@ -1031,7 +1019,7 @@ PanelWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 44
                         value: soundHeader.level
-                        enabled: soundHeader.bound
+                        enabled: soundHeader.bound && (!soundHeader.pend || soundHeader.pend.op === "setVolume")
                         target: soundHeader.st !== null ? soundHeader.st.current ?? "" : ""
                         holdEnabled: true
                         onHeld: controlCenter.openDetail("sound", "sound")

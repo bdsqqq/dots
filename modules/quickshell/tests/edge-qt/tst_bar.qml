@@ -272,6 +272,7 @@ ShellCase {
     function test_whose_place_data() {
         const key = () => ipc("launcher", "open"), pull = () => finger(0, 640, 4).to(640, 150).up()
         return [
+            { tag: "icon, controls, key before unmap", from: tapIcon, back: key, at: hung, reuse: true },
             { tag: "icon, controls, key", from: tapIcon, back: key, at: centred },
             { tag: "icon, controls, pull", from: tapIcon, back: pull, at: centred },
             { tag: "key, controls, icon", from: key, back: tapIcon, at: hung },
@@ -288,13 +289,13 @@ ShellCase {
         ipc("control-center", "open")
         tryVerify(() => panel().slide.position > 0.3, 1000)
         verify(launcher().visible, "still leaving")
-        tryVerify(() => !launcher().visible, 1000)
+        if (!d.reuse) tryVerify(() => !launcher().visible, 1000)
         let maps = 0
         launcher().visibleChanged.connect(() => maps += launcher().visible ? 1 : 0)
         d.back()
         rest()
         verify(shell.launcherOpen && !panel().visible)
-        compare(maps, 1, "the last one had left")
+        compare(maps, d.reuse ? 0 : 1, d.tag)
         d.at(d.tag)
     }
     function test_any_order_data() {

@@ -56,9 +56,11 @@ test("never muted, and never off, without a reading that says so", () => {
   assert.deepEqual([t.summary, t.symbol, t.toggle, t.unset], ["Checking…", "microphone.fill", null, true]);
   assert.equal(detailOf(emptyBook, "mic", at(known(null)), null, "").toggle, null);
   assert.deepEqual([tile(at()).toggle?.busy, tile(at()).unset], [false, false]);
-  // a press of ours on its way: still on, until a reading says otherwise.
+  // a pending unmute is no proof that the microphone is on.
   const asked = { muted: null, asked: true, unread: false, unsure: false, confirmed: [] };
-  assert.deepEqual([tile(at({ known: asked })).toggle?.on, tile(at({ known: asked })).toggle?.busy], [true, true]);
+  const unmute = invokeJson(emptyBook, "mic", "setMuted", "false", at(known(true)), 0);
+  assert.equal(tile(at({ known: asked })).toggle, null);
+  assert.equal(detailOf(unmute.book, "mic", at({ known: asked }), null, "").toggle, null);
   // not known and nothing more to wait for: still never "Muted", and it can be muted.
   const unsure = at({ known: { muted: null, unread: false, unsure: true, confirmed: [] } });
   assert.deepEqual([tile(unsure).summary, tile(unsure).symbol, tile(unsure).toggle], ["Can't tell", "microphone.fill", null]);

@@ -58,8 +58,8 @@ TestCase {
                 process.stdout.text = sink ? "Volume: " + sink.truth.toFixed(2) + (sink.audio.muted ? " [MUTED]" : "") + "\n" : ""
                 process.stdout.streamFinished()
             }
+            process.exited(0, 0)
             process.running = false
-            process.exited(0)
         })
     }
     Touch { id: fingers }
@@ -200,6 +200,7 @@ TestCase {
         mouseMove(host.contentItem, 1100, 20)
         mouseMove(host.contentItem, 1110, 22)
         verify(osd().held)
+        verify(!host.holdsBar, "hover keeps the OSD open without blocking the bar")
         compare(osd().opened, false)
         wait(2600)
         verify(host.visible && !host.closing)

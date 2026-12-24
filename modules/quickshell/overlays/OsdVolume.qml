@@ -57,7 +57,8 @@ Item {
     readonly property bool muted: known && sound.muted
     // the node tells of a mute a reading sooner: it may end a press, no more.
     readonly property var node: Pipewire.defaultAudioSink
-    readonly property bool settable: known && !muted && !!node?.audio && node.ready && !node.audio.muted
+    readonly property var pending: registry?.pendingFor("sound") ?? null
+    readonly property bool settable: known && !muted && !!node?.audio && node.ready && !node.audio.muted && (!pending || pending.op === "setVolume")
     readonly property real over: Math.max(0, volume - 1)
 
     readonly property var ink: Design.Theme.t.glassInk

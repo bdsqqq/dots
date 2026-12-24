@@ -105,6 +105,7 @@ Item {
         for (let j = model.count - 1; j >= i; j--) set(j, false)
     }
     function pop(): bool {
+        if (next !== "") { next = ""; return true }
         const i = topOpen()
         if (i < 0) return false
         close(i)

@@ -67,16 +67,18 @@ ShellRoot {
         // one still settling.
         takePulls(next.wanted)
         // a press from before isn't one beside it.
-        if (next.wanted !== was) {
-            for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, topHosts, barHosts])
-                for (let i = 0; i < hosts.instances.length; i++) hosts.instances[i]?.untap()
-        }
+        if (next.wanted !== was) untapOutside()
         if (next.settling) settleTimer.restart()
         else settleTimer.stop()
         // a detail request not yet shown is cancelled with the panel it
         // asked for: it never surfaces on a later open.
         if (next.wanted !== "controls" && controlsDetail.id !== "")
             controlsDetail = { id: "", output: "", seq: controlsDetail.seq + 1 }
+    }
+
+    function untapOutside(): void {
+        for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, topHosts, barHosts])
+            for (let i = 0; i < hosts.instances.length; i++) hosts.instances[i]?.untap()
     }
 
     function toggle(which: string, byKey: var): void {
@@ -646,7 +648,7 @@ ShellRoot {
             screen: modelData
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
-            readonly property bool mayMap: !root.prompted(modelData) || mapped
+            readonly property bool mayMap: (!root.prompted(modelData) || mapped) && !root.hostOn(overlayHosts, modelData)?.holdsBar
             barVisible: root.barVisible && mayMap
             pulled: root.barPulled === modelData.name && mayMap
             onCloseRequested: root.barVisible = false
@@ -683,6 +685,7 @@ ShellRoot {
             isOpen: root.controlCenterOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             registry: verticals
             detailRequest: root.controlsDetail
+            onStandingChanged: if (isOpen) root.untapOutside()
             topInset: root.barInsetOn(modelData)
             bar: root.hostOn(barHosts, modelData)
             holes: mapped ? root.claimsOver(modelData) : []

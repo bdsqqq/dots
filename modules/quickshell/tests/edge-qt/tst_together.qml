@@ -82,6 +82,53 @@ ShellCase {
         fuzzyCompare(topOf(over), over.mapToItem(null, 0, over.target.y).y, 0.01)
         verify(topOf(over) - topOf(base) >= 48)
     }
+    function test_a_press_before_the_bar_moves() {
+        stacked(["mic"])
+        const over = cards()[0], was = topOf(over)
+        const f = finger(1, 1070, was + 20)
+        ipc("bar", "show")
+        wait(120)
+        f.to(1070, was + 70)
+        wait(300)
+        const travel = topOf(over) - was
+        const g = finger(2, 1080, was + 75)
+        f.up()
+        wait(300)
+        const inset = over.mapToItem(null, 0, 0).y
+        g.up()
+        rest()
+        verify(travel > 0 && travel <= 50, "moved " + travel + " for 50px")
+        compare(inset, 0, "one still down")
+        compare(over.mapToItem(null, 0, 0).y, 32)
+    }
+    function test_back_before_the_next_member_opens_data() { return [{ tag: "back" }, { tag: "outside" }] }
+    function test_back_before_the_next_member_opens(d) {
+        open("controls")
+        panel().openGroup()
+        rest()
+        ipc("controls", "detail", "wifi")
+        rest()
+        ipc("controls", "detail", "bluetooth")
+        compare(panel().cards.next, "bluetooth")
+        if (d.tag === "back") panel().goBack()
+        else tap(300, 500)
+        rest()
+        compare(panel().topView, "group")
+        compare(cards().length, 1)
+    }
+    function test_bare_bar_press_before_a_detail() {
+        ipc("bar", "show")
+        open("controls")
+        const f = finger(1, 300, 16)
+        compare(f.on, "bar")
+        ipc("controls", "detail", "wifi")
+        f.up()
+        rest()
+        compare(panel().topView, "wifi")
+        tap(300, 16)
+        rest()
+        compare(panel().topView, "")
+    }
     // the panel's own place, with a card out, is what a finger lands on.
     function test_a_tap_beside_a_stack_under_the_bar() {
         ipc("bar", "show")
@@ -199,8 +246,8 @@ ShellCase {
                 process.stdout.text = sink ? "Volume: " + sink.audio.volume.toFixed(2) + (sink.audio.muted ? " [MUTED]" : "") + "\n" : ""
                 process.stdout.streamFinished()
             }
+            process.exited(0, 0)
             process.running = false
-            process.exited(0)
         })
     }
     property var sinks: []
@@ -220,6 +267,131 @@ ShellCase {
     function button(volume) { Pipewire.defaultAudioSink.audio.volume = volume; tryVerify(() => osdHost().visible, 1000); wait(100) }
     function osdGone() { tryVerify(() => !osdHost().visible, 4000); rest() }
 
+    function test_the_bar_waits_for_a_drag_at_the_buttons() {
+        pipewire()
+        registry.states = Object.assign({}, registry.states, { displays: { outputs: [{ name: "eDP-1", builtin: true, enabled: true, transform: "normal" }] } })
+        button(0.5)
+        const f = finger(1, 1144, 20)
+        compare(f.on, "overlay-host")
+        f.to(1170, 20)
+        ipc("bar", "show")
+        wait(300)
+        const held = !host("bar").visible && at(1144, 20) === "overlay-host" && osdSlider().pressed
+        f.to(1210, 20).up()
+        verify(held, "the slider stays on top until release")
+        tryVerify(() => sinks[0].audio.volume > 0.7)
+        tryVerify(() => at(1144, 20) === "bar" && at(1144, 60) === "overlay-host")
+        Quickshell.run = null
+    }
+    function test_no_hit_before_the_first_frame() {
+        pipewire()
+        Quickshell.captures = false
+        ipc("volume", "showOsd")
+        wait(50)
+        const s = osdSlider(), p = s.mapToItem(null, s.width * 0.8, s.height / 2)
+        Quickshell.captures = true
+        compare(s.opacity, 0)
+        verify(at(p.x, p.y) !== "overlay-host", "the invisible slider has no input region")
+        tap(p.x, p.y)
+        compare(registry.calls.length, 0)
+        tryVerify(() => s.opacity > 0)
+        tap(p.x, p.y)
+        compare(registry.calls.length, 1)
+        Quickshell.run = null
+    }
+    function test_the_osd_replaces_both_card_drags() {
+        pipewire()
+        open("controls")
+        sinks[0].deaf = true
+        for (const percent of [20, 30]) panel().setVolume({ op: "setVolume", input: { id: registry.stateOf("sound").current, percent } })
+        ipc("control-center", "close")
+        rest()
+        sinks[0].deaf = false
+        ipc("volume", "showOsd")
+        tryVerify(() => osdSlider().opacity > 0)
+        verify(registry.pendingFor("sound") !== null)
+        const s = osdSlider(), p = s.mapToItem(null, s.width * 0.5, s.height / 2)
+        finger(1, p.x, p.y).to(p.x + s.width * 0.3, p.y).up()
+        tryVerify(() => sinks[0].audio.volume > 0.7)
+        tryVerify(() => !registry.pendingFor("sound"))
+        wait(350)
+        verify(sinks[0].audio.volume > 0.7, "no older release came back")
+        Quickshell.run = null
+    }
+    function test_a_late_read_of_a_recycled_sink() {
+        pipewire()
+        let reader = null
+        Quickshell.run = p => { if (p.command[1] === "get-volume") reader = p }
+        sinks[0].audio.volume = 0.6
+        verify(reader !== null)
+        const other = sinkType.createObject(test)
+        Pipewire.nodes.values = [other]
+        Pipewire.defaultAudioSink = other
+        reader.stdout.text = "Volume: 0.60 [MUTED]"
+        reader.stdout.streamFinished()
+        reader.exited(0, 0)
+        reader.running = false
+        verify(!registry.stateOf("sound").bound, "the old reading is not this sink's")
+        Quickshell.run = null
+    }
+    function test_a_failed_refresh_data() { return [{ tag: "empty", code: 0, line: "" }, { tag: "failed", code: 1, line: "Volume: 0.65" }] }
+    function test_a_failed_refresh(d) {
+        pipewire()
+        verify(registry.stateOf("sound").bound)
+        let reader = null
+        Quickshell.run = p => { if (p.command[1] === "get-volume") reader = p }
+        sinks[0].audio.volume = 0.6
+        reader.stdout.text = d.line
+        reader.stdout.streamFinished()
+        reader.exited(d.code, 0)
+        reader.running = false
+        verify(!registry.stateOf("sound").bound)
+        Quickshell.run = wpctl
+        tryVerify(() => registry.stateOf("sound").bound, 1500)
+        compare(registry.stateOf("sound").volume, 60)
+        Quickshell.run = null
+    }
+    function test_a_refresh_slower_than_the_buttons() {
+        pipewire()
+        let reader = null
+        Quickshell.run = p => { if (p.command[1] === "get-volume") reader = p }
+        sinks[0].audio.volume = 0.6
+        sinks[0].audio.volume = 0.7
+        reader.stdout.text = "Volume: 0.60"
+        reader.stdout.streamFinished()
+        reader.exited(0, 0)
+        reader.running = false
+        compare(registry.stateOf("sound").volume, 60, "show progress before the next read")
+        Quickshell.run = wpctl
+        tryVerify(() => registry.stateOf("sound").volume === 70, 1000)
+        Quickshell.run = null
+    }
+    function test_failed_refreshes_stop() {
+        pipewire()
+        let reads = 0
+        Quickshell.run = p => {
+            if (p.command[1] !== "get-volume") return
+            reads++
+            Qt.callLater(() => { p.exited(1, 0); p.running = false })
+        }
+        sinks[0].audio.volume = 0.6
+        tryVerify(() => reads === 10, 4000)
+        wait(500)
+        compare(reads, 10)
+        verify(!registry.stateOf("sound").bound)
+        Quickshell.run = wpctl
+        sinks[0].audio.volume = 0.7
+        tryVerify(() => registry.stateOf("sound").volume === 70, 1000)
+        Quickshell.run = null
+    }
+    function test_an_amplified_volume() {
+        pipewire()
+        open("controls")
+        sinks[0].audio.volume = 1.32
+        tryCompare(soundCard(), "level", 1)
+        verify(find(soundCard(), i => i.text === "132%"))
+        Quickshell.run = null
+    }
     function test_the_osd_and_the_sound_card_agree() {
         pipewire()
         button(0.5)
@@ -303,7 +475,8 @@ ShellCase {
         ipc("volume", "showOsd")
         tryVerify(() => osdHost().visible)
         wait(100)
-        verify(osdSlider().enabled, "not muted")
+        verify(registry.pendingFor("sound") !== null)
+        verify(!osdSlider().enabled, "no drag that would be dropped as busy")
         tryVerify(() => registry.pendingFor("sound") === null, 5000)
         verify(!registry.stateOf("sound").muted)
         sinks[0].deaf = false
