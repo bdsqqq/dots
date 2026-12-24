@@ -9,7 +9,9 @@
 
 - design, hard judgment, unblocking: Fable, Astra.
 - frontend design: Fable, Opus. not Astra.
-- implementation, long tasks: Opus, Astra.
+- implementation, ui: Opus.
+- implementation, mechanical or already designed (imports, renames, bumps, review fixes): Astra, Sonnet. not Opus.
+- implementation, long or unclear tasks: Opus, Astra.
 - probes, lookups: Opus at low.
 - bulk mechanical work: a script, not a model.
 - review, at high: Astra for Claude's work, Opus for GPT's.
