@@ -21,7 +21,7 @@ ShellCase {
     }
     // where the launcher's outline is on the output.
     function look() {
-        const l = launcher(), stack = l.contentItem.children.find(i => "seam" in i), c = l.card
+        const l = launcher(), stack = l.contentItem.children.find(i => "maxHeight" in i), c = l.card
         return { x: stack.x + c.x, y: stack.y + c.y, width: c.width, height: c.height }
     }
     readonly property var icon: ({ x: 20, y: 16 })
@@ -35,6 +35,14 @@ ShellCase {
         const at = look()
         compare(at.x, (Quickshell.screen.width - at.width) / 2, what)
         verify(at.y > 100, what)
+    }
+    // a drop pulled off here stays around it: neither the icon's place nor the middle.
+    readonly property int pulledAt: 700
+    function pull() { finger(0, pulledAt, 4).to(pulledAt, 150).up() }
+    function around(what) {
+        const at = look()
+        compare(at.x + at.width / 2, pulledAt, what)
+        compare(at.y, 54, what)
     }
     function cleanup() {
         Quickshell.screen.width = 1280
@@ -268,16 +276,22 @@ ShellCase {
     }
 
     // ── the launcher from its icon
-    // asked for in turn while the last one is still leaving.
+    // the controls are asked for over it, and then it again: while it is still
+    // leaving (`soon`; the controls come 200ms later, it has gone by then), or
+    // once they have come. `maps`: how many windows that takes, none if it turns around.
     function test_whose_place_data() {
-        const key = () => ipc("launcher", "open"), pull = () => finger(0, 640, 4).to(640, 150).up()
+        const key = () => ipc("launcher", "open")
         return [
-            { tag: "icon, controls, key before unmap", from: tapIcon, back: key, at: hung, reuse: true },
-            { tag: "icon, controls, key", from: tapIcon, back: key, at: centred },
-            { tag: "icon, controls, pull", from: tapIcon, back: pull, at: centred },
-            { tag: "key, controls, icon", from: key, back: tapIcon, at: hung },
-            { tag: "pull, controls, icon", from: pull, back: tapIcon, at: hung },
-            { tag: "icon asked for, then the key", from: key, back: () => { tapIcon(); key() }, at: centred }
+            { tag: "icon, controls, key before unmap", from: tapIcon, back: key, at: hung, soon: true, maps: 0 },
+            { tag: "key, controls, icon before unmap", from: key, back: tapIcon, at: centred, soon: true, maps: 0 },
+            { tag: "icon, controls, pull before unmap", from: tapIcon, back: pull, at: around, soon: true, maps: 1 },
+            { tag: "pull, controls, key before unmap", from: pull, back: key, at: centred, soon: true, maps: 1 },
+            { tag: "pull, controls, icon before unmap", from: pull, back: tapIcon, at: hung, soon: true, maps: 1 },
+            { tag: "icon, controls, key", from: tapIcon, back: key, at: centred, maps: 1 },
+            { tag: "icon, controls, pull", from: tapIcon, back: pull, at: around, maps: 1 },
+            { tag: "key, controls, icon", from: key, back: tapIcon, at: hung, maps: 1 },
+            { tag: "pull, controls, icon", from: pull, back: tapIcon, at: hung, maps: 1 },
+            { tag: "icon asked for, then the key", from: key, back: () => { tapIcon(); key() }, at: centred, maps: 1 }
         ]
     }
     function test_whose_place(d) {
@@ -285,17 +299,19 @@ ShellCase {
         rest()
         d.from()
         rest()
-        // it maps over the one that leaves.
         ipc("control-center", "open")
-        tryVerify(() => panel().slide.position > 0.3, 1000)
-        verify(launcher().visible, "still leaving")
-        if (!d.reuse) tryVerify(() => !launcher().visible, 1000)
+        wait(30)
+        verify(launcher().visible && launcher().slide.position < 1 && !shell.launcherOpen, "still leaving")
+        if (!d.soon) {
+            tryVerify(() => panel().slide.position > 0.3, 1000)
+            verify(!launcher().visible, "gone before they came")
+        }
         let maps = 0
         launcher().visibleChanged.connect(() => maps += launcher().visible ? 1 : 0)
         d.back()
         rest()
         verify(shell.launcherOpen && !panel().visible)
-        compare(maps, d.reuse ? 0 : 1, d.tag)
+        compare(maps, d.maps, d.tag)
         d.at(d.tag)
     }
     function test_any_order_data() {
@@ -325,7 +341,7 @@ ShellCase {
             if (what === 0) { if (at(icon.x, icon.y) === "bar") ask("icon", tapIcon) }
             else if (what === 1) ask("key", () => ipc("launcher", "open"))
             else if (what === 2) ask("key", () => ipc("launcher", "toggle"))
-            else if (what === 3) { if (wanted() !== "launcher") ask("pull", () => finger(1, 640, 4)?.to(640, 150).up()) }
+            else if (what === 3) { if (wanted() !== "launcher") ask("pull", () => finger(1, pulledAt, 4)?.to(pulledAt, 150).up()) }
             else if (what === 4) ipc("control-center", "toggleControlCenter")
             else if (what === 5) ipc("bar", "toggle")
             else {
@@ -346,7 +362,7 @@ ShellCase {
             else wait(pick(160))
             if (shell.launcherOpen && launcher().slide.settled && launcher().slide.position === 1 && launcher().visible) {
                 rest()
-                if (shell.launcherOpen) compare(look().x, mapped === "icon" ? 8 : (1280 - look().width) / 2, said + " by " + mapped)
+                if (shell.launcherOpen) compare(look().x, mapped === "icon" ? 8 : mapped === "pull" ? pulledAt - look().width / 2 : (1280 - look().width) / 2, said + " by " + mapped)
             }
         }
         rest()
@@ -396,9 +412,9 @@ ShellCase {
         verify(!shell.launcherOpen, "the icon closes that one too")
         centred("in place")
         rest()
-        finger(0, 640, 4).to(640, 150).up()
+        pull()
         rest()
-        centred("the drop")
+        around("the drop")
         ipc("launcher", "close")
         rest()
         ipc("launcher", "toggle")
@@ -413,11 +429,22 @@ ShellCase {
         // turned around by a key, and by the icon.
         for (const back of [() => ipc("launcher", "open"), tapIcon]) {
             tapIcon()
-            wait(90)
-            const was = look()
-            verify(was.width < 460 && launcher().visible)
+            wait(30)
+            const l = launcher()
+            let last = look(), turned = null
+            verify(l.visible && last.width < 460 && last.width > 40, "half way: " + last.width)
+            // a tap takes a frame or two to arrive, and it leaves meanwhile: what
+            // was drawn last before the turn, and right after it.
+            const moved = () => { if (!l.isOpen) last = look() }
+            const turn = () => turned = look()
+            l.slide.positionChanged.connect(moved)
+            l.isOpenChanged.connect(turn)
             back()
-            verify(Math.abs(look().width - was.width) < 60 && look().x === 8, "no jump")
+            l.slide.positionChanged.disconnect(moved)
+            l.isOpenChanged.disconnect(turn)
+            verify(turned !== null && last.width < 460)
+            for (const k of ["x", "y", "width", "height"]) verify(Math.abs(turned[k] - last[k]) < 0.5, k + " jumped: " + last[k] + " to " + turned[k])
+            compare(turned.x, 8)
             rest()
             hung("turned around")
         }
@@ -433,26 +460,30 @@ ShellCase {
         ipc("bar", "show")
         open("launcher")
         ipc("launcher", "close")
-        wait(60)
+        wait(30)
+        verify(launcher().visible)
         tapIcon()
         rest()
         verify(shell.launcherOpen)
         centred("the one from the key")
     }
-    function test_a_pull_catches_it_leaving() {
+    // going back into the icon, it is not what a pull draws out.
+    function test_a_pull_as_it_leaves_is_a_new_one() {
         ipc("bar", "show")
         rest()
         tapIcon()
         rest()
         tapIcon()
-        wait(60)
-        const was = look()
-        const f = finger(0, 640, 4).to(640, 20, 2)
-        verify(Math.abs(look().width - was.width) < 150, "from what is left: " + was.width + " to " + look().width)
-        f.to(640, 150).up()
+        wait(30)
+        verify(launcher().visible && look().width > 104, "leaving")
+        const f = finger(0, pulledAt, 4).to(pulledAt, 44, 3)
+        wait(100)
+        const at = look()
+        verify(launcher().visible && at.width <= 104 && Math.abs(at.x + at.width / 2 - pulledAt) < 2, "a drop, under the finger: " + JSON.stringify(at))
+        f.to(pulledAt, 150).up()
         rest()
         verify(shell.launcherOpen)
-        hung("the same launcher")
+        around("where it tore off")
     }
     function test_inside_the_screen_data() {
         return [{ tag: "landscape", width: 1280, height: 800 }, { tag: "portrait", width: 800, height: 1280 }, { tag: "narrow", width: 480, height: 640 }, { tag: "low", width: 640, height: 400 }]
