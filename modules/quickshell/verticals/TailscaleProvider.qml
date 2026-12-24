@@ -21,9 +21,17 @@ Scope {
     property string socket: "/var/run/tailscale/tailscaled.sock"
 
     property var machine: Logic.tsInit
-    // as text, which notifies only when it differs: heartbeats change nothing.
+    // Only IPC reads the check time. A retry with the same answer should
+    // advance it without invalidating every tile through Registry.avail.
     readonly property string snapshot: JSON.stringify(Logic.tsReadback(machine))
-    readonly property var readback: JSON.parse(snapshot)
+    property var readback: Logic.tsReadback(Logic.tsInit)
+    onSnapshotChanged: {
+        const next = JSON.parse(snapshot)
+        if (JSON.stringify(Object.assign({}, readback, { at: next.at })) === snapshot)
+            readback.at = next.at
+        else
+            readback = next
+    }
 
     // events that arrive while one is handled (a request settling) wait.
     property var events: []

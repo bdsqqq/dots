@@ -21,9 +21,17 @@ Scope {
     signal failed(string request, string reason)
 
     property var machine: Logic.stInit
-    // as text, which notifies only when it differs: an empty poll changes nothing.
+    // Only IPC reads the check time. A retry with the same answer should
+    // advance it without invalidating every tile through Registry.avail.
     readonly property string snapshot: JSON.stringify(Logic.stReadback(machine))
-    readonly property var readback: JSON.parse(snapshot)
+    property var readback: Logic.stReadback(Logic.stInit)
+    onSnapshotChanged: {
+        const next = JSON.parse(snapshot)
+        if (JSON.stringify(Object.assign({}, readback, { at: next.at })) === snapshot)
+            readback.at = next.at
+        else
+            readback = next
+    }
 
     // events that arrive while one is handled (a request settling, a read
     // that fails at once) wait. not Qt.callLater: it keeps only the last of several.
