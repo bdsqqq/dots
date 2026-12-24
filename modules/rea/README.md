@@ -17,6 +17,12 @@ packet captures and more. This module owns everything REA needs on mbp-m2.
 the only reference outside this directory is the `packages` entry in
 `modules/pi/settings.json` and the import in `hosts/mbp-m2`.
 
+that entry sets `"extensions": []`, so pi loads the skill but not the MCP
+server: pi prints a connecting server's status in the system prompt, and each
+change re-bills the prompt cache of long sessions on the claude-code
+provider. the skill falls back to the `rea` CLI. to get the MCP tools back,
+replace the entry with the bare path and restart pi.
+
 ## why not `npx rea-agents setup`
 
 setup writes absolute, version-specific paths (`~/.npm/_npx/<hash>/...` or

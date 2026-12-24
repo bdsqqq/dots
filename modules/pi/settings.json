@@ -56,7 +56,10 @@
   "fullscreenExitOutput": "resume-hint",
   "packages": [
     "git:github.com/earendil-works/pi-claude-code@53f46bb5f05ac97c01f077b5bc7b6bb765ce415f",
-    "~/commonplace/01_files/nix/modules/rea"
+    {
+      "source": "~/commonplace/01_files/nix/modules/rea",
+      "extensions": []
+    }
   ],
   "@bds_pi/session-recap": {
     "enabled": false
