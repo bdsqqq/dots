@@ -416,29 +416,29 @@ Item {
         // S13
         function test_settings_changed_between_two_openings() {
             make(syncthingType)
-            p.hold("card:test", true)
+            p.hold("test", true)
             stream.started()
             reader.started()
             compare([told(stream), told(reader)], ["1 made-up-key", "1 made-up-key"])
             look()
-            p.hold("card:test", false)
+            p.hold("test", false)
             stream.end(15, 1)
             config.content = gui(2, "another-key")
             told(reader)
-            p.hold("card:test", true)
+            p.hold("test", true)
             stream.started()
             reader.started()
             compare([told(stream), told(reader)], ["2 another-key", "2 another-key"])
-            p.hold("card:test", false)
+            p.hold("test", false)
             stream.end(15, 1)
             reader.end(15, 1)
             const starts = stream.starts + reader.starts
             for (const gone of [gui(2, "another-key", false), "", "<configuration>"]) {
                 config.content = gone
-                p.hold("card:test", true)
+                p.hold("test", true)
                 p.dispatch("a", "setPaused", true)
                 p.settled("a")
-                p.hold("card:test", false)
+                p.hold("test", false)
                 p.refresh()
                 compare(p.readback.phase, "refused")
                 compare([stream.starts + reader.starts, writer.starts], [starts, 0])
@@ -448,7 +448,7 @@ Item {
         // S13: while it's open: the next poll, the second half of a read, a change.
         function test_settings_changed_while_open() {
             make(syncthingType)
-            p.hold("card:test", true)
+            p.hold("test", true)
             answer(stream, polled)
             told(stream)
             answer(reader, folders)
@@ -476,12 +476,55 @@ Item {
             compare(told(reader), "")
         }
 
+        // R3
+        function test_a_tile_at_rest_polls_long() {
+            const news = polled.replace("[]", '[{"id":9}]')
+            const asked = () => { stream.lines = []; stream.started(); return stream.lines.join("") }
+            make(syncthingType)
+            p.hold("card:test", true)
+            stream.started()
+            reader.started()
+            answer(stream, polled)
+            look()
+            compare([p.readback.phase, p.readback.live, stream.running], ["synced", true, false], "read at once, then no hurry")
+            // somebody opens its card.
+            p.hold("test", true)
+            verify(stream.running && reader.running && p.readback.live)
+            answer(stream, polled)
+            look()
+            verify(/timeout=4"/.test(asked()))
+            answer(stream, news)
+            verify(stream.running, "one after another")
+            p.hold("test", false)
+            verify(stream.stopped)
+            stream.end(15, 1)
+            answer(stream, polled)
+            for (const curl of p.data) if (curl.interval === Logic.stCalmGapMs) curl.triggered()
+            const text = asked()
+            verify(/timeout=55"/.test(text) && Number(/max-time = ([\d.]+)/.exec(text)[1]) > 55, text)
+            // nothing happened: the next at once.
+            stream.stdout.text = polled
+            stream.end(0, 0)
+            verify(stream.running)
+            p.hold("card:test", false)
+            verify(stream.stopped)
+        }
+        function test_tailscales_stream_is_quiet_for_a_tile() {
+            make(tailscaleType)
+            const mask = () => Number(/mask=(\d+)/.exec(JSON.stringify(stream.command))[1])
+            p.hold("card:test", true)
+            compare(mask() & 3, 2)
+            p.hold("test", true)
+            stream.end(15, 1)
+            compare(mask() & 3, 3)
+        }
+
         // S15
         function test_a_pause_whose_answer_was_lost() {
             make(syncthingType)
             const failures = []
             p.failed.connect((request, reason) => failures.push(request + " " + reason))
-            p.hold("card:test", true)
+            p.hold("test", true)
             look()
             p.dispatch("a", "setPaused", true)
             look()
@@ -510,35 +553,35 @@ Item {
         function test_let_go_during_the_first_get() {
             for (const type of [syncthingType, tailscaleType]) {
                 make(type)
-                p.hold("card:test", true)
+                p.hold("test", true)
                 reader.started()
-                p.hold("card:test", false)
+                p.hold("test", false)
                 verify(reader.stopped)
                 // its answer was already here.
                 reader.stdout.text = folders
                 reader.end(0, 0)
                 compare([reader.starts, reader.running, p.readback.at], [1, false, 0])
                 // ended before it began: it asks nothing.
-                p.hold("card:test", true)
-                p.hold("card:test", false)
+                p.hold("test", true)
+                p.hold("test", false)
                 reader.lines = []
                 reader.started()
                 if (type === syncthingType) compare(told(reader), "")
                 // opened again before it's gone: the next one waits for that.
-                p.hold("card:test", true)
+                p.hold("test", true)
                 compare(reader.starts, 2)
                 reader.end(15, 1)
                 compare([reader.starts, reader.running], [3, true])
-                p.hold("card:test", false)
+                p.hold("test", false)
                 reader.end(15, 1)
                 stream.end(15, 1)
             }
         }
         function test_controls_read_completes() {
             make(syncthingType)
-            p.hold("card:test", true)
+            p.hold("test", true)
             p.refresh()
-            p.hold("card:test", false)
+            p.hold("test", false)
             verify(!reader.stopped)
             look()
             compare([p.readback.phase, p.readback.live, reader.running], ["synced", false, false])
@@ -555,6 +598,7 @@ Item {
                 const random = n => { r = (r * 48271) % 2147483647; return r % n }
                 make(syncthingType)
                 let held = false
+                let tiled = false
                 let asked = 0
                 const curls = [stream, reader, writer]
                 const begun = [0, 0, 0]
@@ -566,7 +610,9 @@ Item {
                     const was = starts()
                     const now = config.content === "" ? "" : /enabled="false"/.test(config.content) ? "" : `${port} key-${port}`.replace(/^1 key-1$/, "1 made-up-key")
                     const k = random(8)
-                    if (k === 0) p.hold("card:test", held = !held)
+                    if (k === 0) p.hold("test", held = !held)
+                    // R3: and tiles come and go.
+                    else if (k === 4 && random(2)) p.hold("card:test", tiled = !tiled)
                     else if (k === 1) {
                         port++
                         config.content = random(4) === 0 ? "" : gui(port, "key-" + port, random(4) > 0)
@@ -594,7 +640,8 @@ Item {
                     if (p.to !== null) latest = `${/:(\d+)\//.exec(p.to.base)[1]} ${p.to.key}`
                     if (starts() !== was) compare(latest, now, `seed ${seed}: a curl started on settings that are over`)
                 }
-                if (held) p.hold("card:test", false)
+                if (held) p.hold("test", false)
+                if (tiled) p.hold("card:test", false)
                 p.settled("r" + asked)
                 for (let i = 0; i < 20; i++) for (const curl of curls) if (curl.running) {
                     verify(curl.stopped || curl === reader, `seed ${seed}: still wanted`)
@@ -607,7 +654,7 @@ Item {
 
         function test_a_pause_that_hangs_ends_with_its_request() {
             make(syncthingType)
-            p.hold("card:test", true)
+            p.hold("test", true)
             p.dispatch("a", "setPaused", true)
             look() // the hold's own
             look()
@@ -618,7 +665,7 @@ Item {
             verify(text.indexOf("system/pause") > 0 && text.indexOf("made-up-key") > 0)
             compare(/max-time = (\d+)/.exec(text)[1], "8")
             compare(JSON.stringify(writer.command), '["curl","-q","-K","-"]')
-            p.hold("card:test", false)
+            p.hold("test", false)
             verify(!writer.stopped, "the request still waits")
             p.settled("a")
             verify(writer.stopped, "out of time")
@@ -661,7 +708,7 @@ Item {
 
         function test_a_stream_that_talks_nonsense_is_replaced() {
             make(tailscaleType)
-            p.hold("card:test", true)
+            p.hold("test", true)
             stream.stdout.read('{"State":6}')
             verify(!stream.stopped)
             stream.stdout.read("nonsense")

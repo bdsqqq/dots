@@ -199,7 +199,12 @@ const stPollSeconds = 4;
 /** an answer to a long poll is never further away than this, then this long for a read: it hangs. */
 export const stSilenceMs = 5500;
 export const stReadSeconds = 2.5;
-export const stWaitSeconds = stPollSeconds + stReadSeconds;
+/** for a tile at rest: it hears of a change as soon, but at most every `stCalmGapMs`. */
+const stCalmPollSeconds = 55;
+export const stCalmGapMs = 10000;
+export const stCalmMs = stCalmPollSeconds * 1000 + stCalmGapMs + 5000;
+/** what a long poll may take in all. */
+export const stPollSecondsMost = (calm: boolean): number => (calm ? stCalmPollSeconds : stPollSeconds) + stReadSeconds;
 const stPauseSeconds = 8;
 /** a scan answers when it's over, and goes on when we no longer wait: which is the request's to say, and ends the curl. */
 const stScanSeconds = 60;
@@ -207,10 +212,10 @@ const stScanSeconds = 60;
 export type StCursor = { since: number; started: string };
 /** `since` -1: the last event there is, at once. */
 export const stFirst: StCursor = { since: -1, started: "" };
-const stEventsPath = (since: number): string =>
-  `events?events=${stEventNames}&` + (since < 0 ? "limit=1&timeout=0" : `since=${since}&timeout=${stPollSeconds}`);
+const stEventsPath = (since: number, calm: boolean): string =>
+  `events?events=${stEventNames}&` + (since < 0 ? "limit=1&timeout=0" : `since=${since}&timeout=${calm ? stCalmPollSeconds : stPollSeconds}`);
 /** one long poll. what runs is asked before it: a restart between the two then shows at the next one, never as an old number of the new run. */
-export const stPoll = (since: number): string[] => ["system/status", stEventsPath(since)];
+export const stPoll = (since: number, calm = false): string[] => ["system/status", stEventsPath(since, calm)];
 /** `answers`: to stPoll. null: not something Syncthing says. */
 export function stEvents(answers: readonly string[], from: StCursor): (StCursor & { news: boolean }) | null {
   const status = stJson(answers[0]);
@@ -251,7 +256,7 @@ export function stPlan(op: string, value: unknown, s: StSnap): { body: string } 
   return paths.length > 0 ? stWrite(0, paths) : { fail: "disappeared" };
 }
 
-const stRules: WatchRules<StSnap> = { parse: stParse, plan: stPlan, shows: stShows, traced: (op) => op === "setPaused", silenceMs: stSilenceMs };
+const stRules: WatchRules<StSnap> = { parse: stParse, plan: stPlan, shows: stShows, traced: (op) => op === "setPaused", silenceMs: stSilenceMs, calmMs: stCalmMs };
 export const stInit: WatchState<StSnap> = watchInit;
 export const stStep = (s: WatchState<StSnap>, e: WatchEvent): WatchDo<StSnap> => watchStep(stRules, s, e);
 
@@ -301,6 +306,7 @@ const stWords: { readonly [K in Exclude<StPhase, "syncing" | "failed">]: string 
   synced: "Up to date", stopped: "A folder stopped", scanning: "Looking for changes", starting: "Starting", waiting: "Waiting for devices", paused: "Paused",
   alone: "No devices online", empty: "No folders", gone: "Not running", silent: "Not answering", refused: "No access", odd: "Can't read its state", unknown: "…",
 };
+const stShort: { readonly [summary: string]: string } = { [stWords.scanning]: "Scanning", [stWords.waiting]: "Waiting", [stWords.odd]: "Can't read it" };
 const stSome = (s: Syncthing): string => `${s.held} of ${s.devices} paused`;
 function stSummary(s: Syncthing): string {
   if (!s.live) return "…";
@@ -372,6 +378,7 @@ export const syncthing = {
       : s.live && (s.phase === "stopped" || s.phase === "failed" || (!stUp(s) && s.phase !== "unknown")) ? "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90"
       : "arrow.trianglehead.2.clockwise.rotate.90.circle.fill",
     summary: stSummary(s),
+    short: stShort[stSummary(s)] ?? stSummary(s),
   }),
   toggle: (s: Syncthing) => (s.live && stUp(s) && s.devices > 0 ? Object.assign({ change: (next: boolean) => stPause(!next) }, stSwitch(s)) : null),
   explain(op: string, reason: string, s: Syncthing | undefined): string | undefined {

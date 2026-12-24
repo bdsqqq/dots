@@ -3,8 +3,8 @@
 // snapshot of the output taken as the window maps (primitives/GlassBackdrop.qml).
 // four 88px columns, 12px gaps, 16px padding (420). controlcenter/layout.json
 // says what sits where (controlcenter/grid.ts layoutPanel packs it): a 2×2
-// connectivity tile (wi-fi and bluetooth radios, status), two 2×1 pills
-// (output, battery) and 4×1 display and sound slider cards have their own qml
+// connectivity tile (wi-fi and bluetooth radios, status), 2×1 pills
+// (battery; output, not placed by default) and 4×1 display and sound slider cards have their own qml
 // here; any other slot draws through controlcenter/Slot.qml, and one whose
 // vertical isn't built isn't drawn. narrow screens get two columns. see
 // docs/MATERIAL.md, "control center · 1280×800 landscape".
@@ -17,20 +17,23 @@
 // opens one expansion above the grid (controlcenter/ExpansionLayer.qml,
 // docs/CONTROLS.md "place it"); the slot stays put and nothing reflows.
 //
-// slides down from the top bezel, or from under the bar, on one spring
-// (primitives/Slide.qml) however it opens and closes: a pull from the edge's
-// right quarter (EdgeStrips.qml, Bar.qml), a tap, a key, `qs ipc call
-// control-center`. tiles, their glass and an open card are one object: they
-// move whole, 1:1 under a finger, and nothing fades. closes on a drag up, a
-// tap outside the tiles, Escape or the toggle.
+// a pull from the edge's right quarter (EdgeStrips.qml, Bar.qml) brings it down
+// from the top bezel, or from under the bar, whole and 1:1; a drag up takes it
+// back. opened or closed by a tap it moves the last bit only and clears up as it
+// does; by a key or `qs ipc call control-center` it is there, or gone, at once
+// (primitives/Slide.qml `near`, `keyed`).
 //
-// the drag up wins over a press on whatever is under it, but not over a
-// slider being set, a hold that opened a card, or a list that scrolls: with a
-// grid or card taller than the window, that scrolls and no drag closes. an open
-// card rides along, and is still open if the panel comes back; its state goes
-// once the panel has left. a tap outside or Escape closes the card first.
+// a drag moves the top layer under the finger, never one below it: with a card
+// open that is the card, from anywhere on this window, and the panel holds
+// still. dragged off, the card goes back into its tile; `grip` is settled as the
+// finger lands. it wins over a press on whatever is under it, but not over a
+// slider being set, a hold that opened a card, or a list that scrolls: a card or
+// a grid too tall for its place scrolls, and such a card is dragged by its header. a tap outside or Escape closes
+// the top card first; what a row in a card opens is another card, over it
+// (controlcenter/Pages.qml).
 //
 // @prop isOpen - controlled by the shell
+// @prop keyed - a key or IPC asked for the last change of `isOpen`
 // @prop slide - read-only: its primitives/Slide.qml, for the edge to pull
 // @prop mapped - read-only: open, or playing its exit
 // @prop following, ended() - a downward swipe from the edge lisgd watches, on the
@@ -60,8 +63,11 @@ PanelWindow {
     // window's own, so the snapshot could sample another output.
     required screen
     property bool isOpen: false
+    property bool keyed: false
     // px to keep clear at the top: the bar's height while it shows, else 0.
     property real topInset: 0
+    // the bar on this output (Bar.qml), or null.
+    property var bar: null
     property var holes: []
     // a fullscreen window may be under it (NiriState clearOn).
     property bool overFullscreen: false
@@ -138,6 +144,12 @@ PanelWindow {
         travel: Math.max(controlCenter.restBottom, expansion.cardRect ? expansion.cardRect.y + expansion.cardRect.height : 0) + lead
         openFrom: Logic.edgeOpenFrom(travel)
         closeFrom: 1 - Logic.edgeOpenFrom(travel)
+        onOpening: controlCenter.keepClear(true)
+        onPullChanged: controlCenter.keepClear(false)
+        onHeldChanged: controlCenter.keepClear(false)
+        near: Design.Theme.t.layerNear
+        keyed: controlCenter.keyed || controlCenter.escaping
+        back: Design.Theme.t.layerBack
         onUnmapped: {
             controlCenter.forget()
             controlCenter.unmapped()
@@ -147,15 +159,14 @@ PanelWindow {
     }
     // the mask stops new touches; one that is down stays with the window, so a
     // press or hold under it ends here and sets nothing. a slider goes back to
-    // the value that stands. what a finger let go of before this was set then,
-    // also a volume still waiting for the last one's answer (volumeQueued).
+    // the value that stands. a release before this already submitted its change.
     function letGo() {
-        for (const item of [stack, expansion]) {
-            // disabled, qt takes its grabs; at once enabled again, or its
-            // buttons would leave dimmed.
-            item.enabled = false
-            item.enabled = true
-        }
+        for (const card of pages.layers) card.sheet.yieldSwipe()
+        // disabled, qt takes its grabs; at once enabled again, or its buttons
+        // would leave dimmed.
+        whole.enabled = false
+        whole.enabled = true
+        outsideTap.on = ""
     }
     // lisgd's edge is deeper than the strip: this watches the rest of it for
     // its swipes, which move nothing. only in the strip's quarter.
@@ -164,7 +175,6 @@ PanelWindow {
         zone: "topRight"
         by: "controls"
         top: true
-        bezel: -controlCenter.topInset
         from: controlCenter.width - Logic.edgeQuarter(controlCenter.screen.width)
         reach: Logic.lisgdEdge / snapshot.pixelRatio
         showing: motion.mapped
@@ -213,9 +223,7 @@ PanelWindow {
         return ""
     }
     // the grid's own sliders and switches (sound mute/volume, display level):
-    // a refusal says so in the card's header for a few seconds, and a
-    // volume change made while the last one awaits confirmation waits for
-    // it, the latest one winning, instead of being refused as busy.
+    // a refusal says so in the card's header for a few seconds.
     property var gridNote: null // { id, text }
     // the request each grid header sent last, per vertical: its later
     // failure (a write that didn't stick) shows in the same header, worded
@@ -242,17 +250,8 @@ PanelWindow {
         }
         return r
     }
-    property var volumeQueued: null
-    readonly property var soundPending: registry.pendingFor("sound")
-    function setVolume(call) {
-        if (soundPending !== null) { volumeQueued = call; return }
-        volumeQueued = null
-        gridInvoke("sound", call.op, call.input)
-    }
-    onSoundPendingChanged: if (soundPending === null && volumeQueued !== null) {
-        const c = volumeQueued
-        Qt.callLater(() => controlCenter.setVolume(c))
-    }
+    // sound.ts replaces the pending volume on every release, including the OSD's.
+    function setVolume(call) { gridInvoke("sound", call.op, call.input) }
 
     // the rows the list shows: the six strongest. a failure on any other row
     // (gone, or pushed down by signal) shows on the title instead. none while
@@ -272,40 +271,74 @@ PanelWindow {
         return wifi.current !== null ? wifiName(wifi.current) : "not connected"
     }
 
-    // a detail card listing rows holds its vertical's discovery (wi-fi's
-    // scanner) under this key while it exists.
+    // the panel's own holds (holdShown).
     readonly property string holdKey: "controlcenter-" + (screen ? screen.name : "")
+    // a card listing rows holds its vertical's discovery (wi-fi's scanner) under
+    // a key of its own: one on its way out may go after the next one came. it
+    // reads no property, so as a binding it is worked out once.
+    function newHoldKey(): string { return "controlcenter-" + Math.random().toString(36).slice(2) }
 
     // the one open expansion, by tile (grid.ts PanelTile.key): "" |
     // "connectivity" | "output" | "battery" | "display" | "sound" |
     // "slot:<layout key>" | "unplaced" (a detail no tile shows). a tap
-    // outside the card, Esc or the panel closing clears it; back pops `route`.
+    // outside the card, Esc or the panel closing clears it.
     property string expanded: ""
-    // where the card is headed, a stack: ["group"], ["group", "wifi"],
-    // ["sound"]… and what it shows now (`route`). they differ while another
-    // slot's card still collapses (the old content stays until it's in) or
-    // the card is closing (wanted [], route kept). back pops both; popping
-    // the last collapses the card into its slot.
+    // what the card should show, then what to open over it: ["group"],
+    // ["group", "wifi"], ["sound"]… and what it shows now (`route`, one view).
+    // they differ while another slot's card, or this one with another view,
+    // still collapses, or the card is closing (wanted [], route kept). a view
+    // opened from inside a card is a card over it (`pages`), never this one
+    // changed.
     property var wantedRoute: []
     property var route: []
-    readonly property string shownView: route.length > 0 ? route[route.length - 1] : ""
+    readonly property string shownView: route.length > 0 ? route[0] : ""
+    // the top card's.
+    readonly property string topView: pages.topmost !== "" ? pages.topmost : shownView
+    readonly property bool asWanted: wantedRoute.length === 0 || shownView === wantedRoute[0]
     // the displayed route follows the wanted one once its slot is the one out.
     function syncRoute() {
-        if (expanded !== "" && expanded === lifted && wantedRoute.length > 0) route = wantedRoute
+        if (expanded === "" || expanded !== lifted || wantedRoute.length === 0) return
+        if (route.length > 0 && !asWanted) return
+        route = [wantedRoute[0]]
+        const over = wantedRoute.slice(1)
+        if (over.length > 0) Qt.callLater(() => { for (const view of over) controlCenter.push(view) })
     }
-    onLiftedChanged: if (lifted === "") route = []; else syncRoute()
+    onLiftedChanged: {
+        if (lifted !== "") return syncRoute()
+        pages.clear()
+        route = []
+    }
     // which slot lifts for a vertical's detail.
     function slotFor(id) {
         return Grid.detailTile(panelGrid, id, expanded)
     }
+    // the last detail asked for: a hosted one is scrolled to (controls/Guests.qml).
+    property var asked: null
     function openDetail(id, slot) {
-        navigate(slot || slotFor(id) || Grid.unplacedKey, [id])
+        // a member of the group that is open: over it.
+        if (expanded === "connectivity" && expansion.shown && shownView === "group" && groupMembers.includes(id)) {
+            if (pages.topmost === id) return
+            pages.close(0)
+            push(id)
+            return
+        }
+        asked = { id: id }
+        const key = slot || slotFor(id) || Grid.unplacedKey
+        navigate(key, [Grid.detailView(panelGrid, key, id)])
     }
     function openGroup() { navigate("connectivity", ["group"]) }
+    // the request that stands: a tap outside that began before it changed is no answer to it.
+    readonly property string standing: [isOpen, expanded, wantedRoute.join(), pages.topmost, pages.next].join(" ")
+    // a hold that opened a card or a page still has its finger down: that one
+    // drags nothing too. what it had pressed lets go as its layer is covered
+    // (`flickable`, ExpansionLayer `covered`).
+    function settle() {
+        motion.yieldSwipe()
+        for (const card of pages.layers) card.sheet.yieldSwipe()
+    }
     function navigate(key, next) {
-        // a hold that opened it still has its finger down: that one doesn't
-        // drag the panel too.
-        motion.swipe = Logic.swipeCancel(motion.swipe)
+        settle()
+        pages.close(0)
         wantedRoute = next
         if (expanded === key) syncRoute()
         else expanded = key
@@ -328,28 +361,23 @@ PanelWindow {
             if (tile) openDetail(tile.id, key)
         }
     }
+    // a row or cell of the top card opens `view` as a card over it.
     function push(view) {
-        if (expanded === "") return
-        // held open, as in `navigate`.
-        motion.swipe = Logic.swipeCancel(motion.swipe)
-        wantedRoute = route.concat([view])
-        syncRoute()
+        if (!expansion.shown) return
+        settle()
+        pages.push(view)
     }
+    // one layer: the back chevron, Esc, a tap beside the top card.
     function goBack() {
-        if (route.length > 1) {
-            wantedRoute = route.slice(0, route.length - 1)
-            syncRoute()
-        } else closeExpansion()
+        if (!pages.pop()) closeExpansion()
     }
-    // a member opened from the group (["group", "wifi"]) pops to the group;
-    // a detail opened alone collapses. Esc/back do this; a tap outside
-    // dismisses the whole expansion.
 
     // holding (CONTROLS.md "hold any vertical"): 450ms stationary opens the
     // detail and the release does nothing. every control times its own hold
     // (`holdEnabled`, `held()`; controls/HoldArea.qml says why); `gridArea`
     // under them all takes the rest.
     readonly property alias expansionLayer: expansion
+    readonly property alias cards: pages
     // the key whose card is out (open or collapsing), drawn from its slot
     // until it has collapsed back in. another disclosure waits for that
     // (goo.ts liftOnRequest); the same one reverses at once.
@@ -393,13 +421,20 @@ PanelWindow {
 
     // providers read (a status stream, a sensor) only while something here
     // shows them: held by id, whichever tiles they're on.
-    readonly property var shownIds: Grid.shownVerticals(panelGrid, mapped, shownView)
+    readonly property var shownIds: {
+        const out = []
+        for (const view of [shownView].concat(pages.views))
+            for (const id of Grid.shownVerticals(panelGrid, mapped, view)) if (out.indexOf(id) < 0) out.push(id)
+        return out
+    }
     property var heldIds: []
+    // the screen can be gone by the release.
+    property string heldKey: ""
     onShownIdsChanged: holdShown(shownIds)
     function holdShown(ids) {
-        const key = "card:" + holdKey
-        for (const id of heldIds) if (ids.indexOf(id) < 0) registry.hold(id, key, false)
-        for (const id of ids) if (heldIds.indexOf(id) < 0) registry.hold(id, key, true)
+        if (heldIds.length === 0) heldKey = "card:" + holdKey
+        for (const id of heldIds) if (ids.indexOf(id) < 0) registry.hold(id, heldKey, false)
+        for (const id of ids) if (heldIds.indexOf(id) < 0) registry.hold(id, heldKey, true)
         heldIds = ids
     }
 
@@ -408,8 +443,31 @@ PanelWindow {
         bottom: true
         right: true
     }
-    // the bar reserves nothing (Bar.qml): keep clear of it explicitly.
-    margins.top: topInset
+    // the bar reserves nothing (Bar.qml), so the window goes on under it and what
+    // it draws keeps clear, moving over as the bar comes or goes. not from under
+    // a finger: until that lifts it stays, a pulled one where the pull has it.
+    Primitives.Fluid { id: inset }
+    onTopInsetChanged: keepClear(false)
+    readonly property bool pressed: motion.swipe.fingers > 0
+    onPressedChanged: keepClear(false)
+    function keepClear(fresh) {
+        const pulled = motion.pull !== null && motion.puller !== null
+        if (!pulled && (motion.held || pressed)) {
+            if (inset.active) inset.snap(inset.position)
+            return
+        }
+        const top = pulled ? motion.puller.bezel + motion.lead : topInset
+        if (fresh || !mapped) inset.snap(top)
+        else if (top !== inset.target) inset.to(top)
+    }
+    // a bar that mapped over the panel fades it (Bar.qml `over`); one below it
+    // leaves that to the panel.
+    property bool beneath: false
+    onMappedChanged: beneath = false
+    Connections {
+        target: controlCenter.bar
+        function onMappedChanged() { controlCenter.beneath = controlCenter.mapped }
+    }
 
     implicitWidth: Grid.panelWidth(screen.width)
 
@@ -427,7 +485,7 @@ PanelWindow {
     mask: Primitives.Cover {
         item: motion.usable ? stage : nothing
         holes: controlCenter.holes
-        origin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.topInset)
+        origin: Qt.point(controlCenter.screen.width - controlCenter.width, 0)
     }
     // Esc/back closes a card, then the panel.
     WlrLayershell.keyboardFocus: !motion.usable ? WlrKeyboardFocus.None
@@ -466,7 +524,12 @@ PanelWindow {
         Item {
             id: elsewhere
             anchors.fill: parent
-            TapHandler { onTapped: controlCenter.tappedOutside() }
+            TapHandler {
+                id: outsideTap
+                property string on: ""
+                onPressedChanged: if (pressed) on = controlCenter.standing
+                onTapped: if (on === controlCenter.standing) controlCenter.tappedOutside()
+            }
         }
     }
     function tappedOutside() {
@@ -475,7 +538,7 @@ PanelWindow {
         dismiss()
     }
     function dismiss() {
-        if (expansion.shown) closeExpansion()
+        if (expansion.shown) goBack()
         else closeRequested()
     }
 
@@ -490,10 +553,16 @@ PanelWindow {
     Shortcut {
         sequences: ["Escape", "Back"]
         enabled: motion.usable
-        onActivated: if (expansion.shown) controlCenter.goBack(); else controlCenter.closeRequested()
+        onActivated: if (expansion.shown) controlCenter.goBack(); else controlCenter.escaped()
+    }
+    property bool escaping: false
+    function escaped() {
+        escaping = true
+        closeRequested()
+        escaping = false
     }
 
-    // anchored right, below the bar (topInset) and any reserved strip: its
+    // anchored right, below any reserved strip: its
     // origin on the output is what it lost on each side.
     Primitives.GlassBackdrop {
         id: snapshot
@@ -517,7 +586,7 @@ PanelWindow {
     // the grid's lower edge at rest, as far as the window shows it. off the
     // screen, not the window: that has no height yet as it maps, and a pull
     // measured against it is a wild throw.
-    readonly property real restBottom: Math.min(screen.height - topInset, grid.height - Grid.padding)
+    readonly property real restBottom: Math.min(screen.height - inset.position, grid.height - Grid.padding)
     // the grid's span in the viewport: scrolling and expansion move it (and
     // the glass with it) over the frozen snapshot; the pixels stay put.
     readonly property real glassTop: panelTopGap - flickable.contentY
@@ -555,14 +624,15 @@ PanelWindow {
     Item {
         id: stage
         anchors.fill: parent
+        anchors.topMargin: controlCenter.topInset
         Primitives.SlideDrag {
-            slide: motion
+            slide: controlCenter.grip ?? motion
             upward: true
-            enabled: motion.usable && !flickable.interactive && !expansion.scrolls
+            enabled: motion.usable && !controlCenter.lent && controlCenter.grip !== null && slide.mapped
         }
         // below the grid as it is drawn now, moving or not; beside it is
-        // `outside`'s. an open card's own catcher rides with it, and leaves this
-        // what it uncovers.
+        // `outside`'s. an open card's own catcher moves with the panel, and
+        // leaves this what it uncovers.
         TapHandler {
             onTapped: (point) => {
                 if (motion.swipe.phase === "cancelled") return
@@ -570,14 +640,71 @@ PanelWindow {
             }
         }
     }
-    // tiles and card move as one.
-    readonly property real slideY: -Logic.slideOffset(motion.position, motion.travel)
+    // the layer the finger that is down moves, the top card or the panel, until it lifts;
+    // null once that layer is gone. `lent`: it is on something that scrolls, and
+    // moves neither.
+    property var grip: motion
+    property bool lent: false
+    function unpin() { for (const card of pages.layers) card.pinned = false }
+    function gripAt(x, y) {
+        unpin()
+        for (const card of pages.layers) {
+            if (!card.active || !card.shown && !card.covers(x, y - whole.y)) continue
+            lent = card.scrollsAt(x, y - whole.y)
+            card.pinned = !lent
+            grip = card.sheet
+            return
+        }
+        lent = flickable.interactive
+        grip = motion
+    }
+    // the panel, its tiles and card in one.
+    readonly property real slideY: -motion.offset
+    Primitives.Arriving {
+        id: whole
+        slide: motion
+        parent: page.body
+        y: inset.position + controlCenter.slideY
+        width: controlCenter.width
+        height: controlCenter.height - inset.position
+        edge: Item.Top
+    }
+
+    // the grid and the card out of it: all of the panel, or what the cards over
+    // it refract.
+    Item {
+        id: floor
+        parent: pages.holderAt(0)
+        width: whole.width
+        height: whole.height
+    }
+
+    Primitives.UnderBar {
+        id: page
+        anchors.fill: parent
+        edge: inset.position
+        fades: !(controlCenter.beneath && controlCenter.bar.letsThrough)
+        crossed: inset.position > 0 && motion.revealed && (controlCenter.slideY < 0 || flickable.contentY > 0 || pages.layers.some(card => card.cardRect !== null && card.cardRect.y < 0))
+    }
+
+    // a grid taller than the screen ends where it does at rest, on its way too:
+    // under a pulling finger there is nothing. its top is `page`'s to cut.
+    Item {
+        id: cut
+        parent: floor
+        y: -controlCenter.height
+        width: floor.width
+        height: floor.height - y
+        clip: true
+    }
 
     Item {
         id: stack
-        y: controlCenter.slideY
-        width: controlCenter.width
-        height: controlCenter.height
+        parent: cut
+        // back to where `floor` starts.
+        y: -cut.y
+        width: floor.width
+        height: floor.height
         // hidden, not invisible, while the snapshot is taken.
         opacity: snapshot.revealed ? 1 : 0
 
@@ -608,8 +735,10 @@ PanelWindow {
             anchors.fill: parent
             contentWidth: width
             contentHeight: controlCenter.grid.height
-            clip: true
+            // `cut` cuts it, and `page` where the bar is.
             boundsBehavior: Flickable.StopAtBounds
+            // disabled, qt takes the grab of what is pressed or held in it.
+            enabled: !expansion.active
             // the grid holds still under a card, collapsing too; closing ends
             // a flick or drag, which would never report its own end. one that
             // fits doesn't scroll: a drag moves the panel.
@@ -829,9 +958,7 @@ PanelWindow {
                         id: soundHeader
                         ink: soundCard.ink
                         rowHeight: 44
-                        // the sound vertical's readback (verticals/sound.ts
-                        // publish clamps 0..100): no Pipewire reads or
-                        // writes here, so supplied providers stay the only driver.
+                        // only the track and symbol stop at 100%; the label shows the reading.
                         readonly property var st: controlCenter.registry.stateOf("sound")
                         readonly property var pend: controlCenter.registry.pendingFor("sound")
                         readonly property bool bound: st !== null && st.bound
@@ -841,11 +968,18 @@ PanelWindow {
                         symbolValue: level
                         title: "sound"
                         readonly property string fault: controlCenter.gridText("sound")
-                        detail: fault !== "" ? fault : muted ? "muted" : ""
+                        readonly property var sink: st === null ? undefined : st.sinks.find(x => x.id === st.current)
+                        detail: fault !== "" ? fault : (muted ? "muted · " : "") + (sink ? sink.label : st === null ? "…" : "no output")
+
+                        Controls.Signs {
+                            registry: controlCenter.registry
+                            ids: controlCenter.panelGrid.own.sound ? controlCenter.panelGrid.own.sound.with : []
+                            ink: soundCard.ink
+                        }
 
                         Primitives.T {
                             ink: soundCard.ink
-                            text: soundHeader.bound ? Math.round(soundHeader.level * 100) + "%" : "…"
+                            text: soundHeader.bound ? soundHeader.st.volume + "%" : "…"
                             numeric: true
                             size: "footnote"
                             tone: "muted"
@@ -853,6 +987,8 @@ PanelWindow {
 
                         Controls.Switch {
                             id: soundSwitch
+                            // not known yet, or no output: neither on nor off.
+                            visible: soundHeader.bound
                             ink: soundCard.ink
                             target: soundHeader.st === null ? "" : JSON.stringify([soundHeader.st.current, soundHeader.muted])
                             checked: soundHeader.bound && !soundHeader.muted
@@ -883,7 +1019,7 @@ PanelWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 44
                         value: soundHeader.level
-                        enabled: soundHeader.bound
+                        enabled: soundHeader.bound && (!soundHeader.pend || soundHeader.pend.op === "setVolume")
                         target: soundHeader.st !== null ? soundHeader.st.current ?? "" : ""
                         holdEnabled: true
                         onHeld: controlCenter.openDetail("sound", "sound")
@@ -898,7 +1034,7 @@ PanelWindow {
                 Item {
                     id: soundDisclosure
                     x: controlCenter.tileInset
-                    width: Math.max(0, soundHeader.x + soundSwitch.parent.x + soundSwitch.x - Design.Theme.t.space2)
+                    width: Math.max(0, soundHeader.x + soundSwitch.parent.x + (soundSwitch.visible ? soundSwitch : soundChevron).x - Design.Theme.t.space2)
                     height: 44
                 }
             }
@@ -936,11 +1072,14 @@ PanelWindow {
     // ── the one expansion: lifts out of its slot, over the grid.
     Controlcenter.ExpansionLayer {
         id: expansion
-        y: controlCenter.slideY
-        width: controlCenter.width
-        height: controlCenter.height
+        parent: floor
+        // said, as items given a parent this way come in any order.
+        z: 1
+        width: floor.width
+        height: floor.height
+        headroom: inset.position
         opacity: stack.opacity
-        shown: Grid.expansionShown(controlCenter.mapped, controlCenter.lifted, controlCenter.expanded)
+        shown: Grid.expansionShown(controlCenter.mapped, controlCenter.lifted, controlCenter.expanded) && controlCenter.asWanted
         backdrop: snapshot.texture
         // levels 1-2 it refracts, live while it moves: a sibling below this
         // layer, so the capture never holds the card.
@@ -965,8 +1104,10 @@ PanelWindow {
         // detail cards and the group want the panel's width.
         preferredWidth: width - Grid.padding * 2
         content: expansionContent
+        covered: pages.layers[0] !== expansion
         // Esc/back pop one level (the Shortcut above usually wins).
         onDismissed: controlCenter.goBack()
+        onThrown: controlCenter.closeExpansion()
         // a tap outside the card: on another exposed disclosure it queues
         // that one, on the source's own it toggles (collapsing: reverses);
         // anywhere else it closes (goo.ts catcherTap).
@@ -980,8 +1121,27 @@ PanelWindow {
             { key: "sound", item: soundDisclosure },
             { key: "sound", item: soundChevron }
         ].concat(controlCenter.slotDisclosures(slotTiles.count))
-        onRequested: function(key) { controlCenter.request(key) }
-        onClosed: controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
+        // of two fingers the second still clicks: neither is a tap.
+        onRequested: function(key) { if (motion.swipe.phase !== "cancelled") controlCenter.request(key) }
+        onClosed: {
+            // the same tile may be wanted with another view.
+            controlCenter.lifted = ""
+            controlCenter.lifted = Grid.liftOnClosed(controlCenter.expanded)
+        }
+    }
+    // ── and the ones out of rows in it, over it.
+    Controlcenter.Pages {
+        id: pages
+        registry: controlCenter.registry
+        newHoldKey: controlCenter.newHoldKey
+        deaf: motion.swipe.phase === "cancelled"
+        host: whole
+        floorItem: floor
+        base: expansion
+        onDropping: (card) => { if (controlCenter.grip === card.sheet) controlCenter.grip = null }
+        panel: expansion.panel
+        headroom: inset.position
+        backdrop: snapshot.texture
     }
 
     Primitives.Fingers {
@@ -989,15 +1149,21 @@ PanelWindow {
         showing: motion.mapped
         onReset: {
             motion.cleared()
+            controlCenter.unpin()
+            for (const card of pages.layers) card.sheet.cleared()
             watch.reset()
         }
         onLanded: (x, y) => {
+            if (motion.swipe.fingers === 0) controlCenter.gripAt(x, y)
             watch.landed(x, y)
             motion.landed(-y)
+            for (const card of pages.layers) card.sheet.landed(-y)
         }
         onMoved: (x, y) => watch.moved(x, y)
         onLifted: (released) => {
             motion.lifted()
+            if (motion.swipe.fingers === 0) controlCenter.unpin()
+            for (const card of pages.layers) card.sheet.lifted()
             watch.lifted(released)
         }
     }
@@ -1032,21 +1198,33 @@ PanelWindow {
 
     // ── expansion contents (ExpansionLayer's `content`): the group card or
     // the route's detail card, laid out once at the card's open width. back
-    // pops the route; popping the last collapses into the slot.
+    // collapses it into the slot.
     readonly property var groupMembers: panelGrid.own.connectivity ? panelGrid.own.connectivity.ids : []
     Component {
         id: expansionContent
         Item {
-            implicitHeight: page.item ? page.item.implicitHeight : 0
+            implicitHeight: (page.item ? page.item.implicitHeight : 0) + (guests.ids.length > 0 ? guests.implicitHeight : 0)
             // a Loader sizes its item to itself: the inset lives here.
             Loader {
                 id: page
                 x: controlCenter.tileInset
                 width: parent.width - controlCenter.tileInset * 2
-                // "displays": the list; "displays:<connector>": one display's page.
                 sourceComponent: controlCenter.shownView === "group" ? groupCard
                     : controlCenter.shownView === "displays" ? displaysCard
                     : controlCenter.shownView !== "" ? detailCard : null
+            }
+            Controls.Guests {
+                id: guests
+                x: page.x
+                y: page.item ? page.item.implicitHeight : 0
+                width: page.width
+                registry: controlCenter.registry
+                ids: Grid.guestsOf(controlCenter.panelGrid, controlCenter.lifted, controlCenter.shownView)
+                newHoldKey: controlCenter.newHoldKey
+                wanted: controlCenter.asked
+                live: expansion.shown
+                ink: expansion.ink
+                outer: controlCenter.rowOuter
             }
         }
     }
@@ -1055,10 +1233,8 @@ PanelWindow {
         id: detailCard
         Controls.DetailCard {
             registry: controlCenter.registry
-            readonly property bool page: controlCenter.shownView.indexOf("displays:") === 0
-            vertical: page ? "displays" : controlCenter.shownView
-            scope: page ? controlCenter.shownView.slice(9) : ""
-            holdKey: controlCenter.holdKey
+            vertical: controlCenter.shownView
+            holdKey: controlCenter.newHoldKey()
             // discovery only while it's the card shown, not collapsing or
             // waiting for another slot's card.
             live: expansion.shown
@@ -1067,6 +1243,7 @@ PanelWindow {
             // the settings window is a later slice: no footer yet.
             openSettings: null
             more: null
+            asked: controlCenter.asked
             onBack: controlCenter.goBack()
         }
     }
@@ -1077,6 +1254,7 @@ PanelWindow {
         id: displaysCard
         Controls.DisplaysList {
             registry: controlCenter.registry
+            holdKey: controlCenter.newHoldKey()
             ink: expansion.ink
             outer: controlCenter.rowOuter
             onOpened: function(output) { controlCenter.push("displays:" + output) }
@@ -1141,7 +1319,13 @@ PanelWindow {
                     model: controlCenter.groupMembers
                     Item {
                         id: cell
+                        required property int index
                         required property string modelData
+                        // an odd last one takes the row.
+                        Layout.columnSpan: index % 2 === 0 && index === controlCenter.groupMembers.length - 1 ? 2 : 1
+                        // the card that grows out of it (controlcenter/Pages.qml).
+                        readonly property string opens: modelData
+                        readonly property real radius: 28
                         readonly property var face: controlCenter.registry.face(modelData)
                         readonly property var view: controlCenter.registry.slot(modelData)
                         readonly property var avail: controlCenter.registry.avail[modelData] ?? { status: "loading" }

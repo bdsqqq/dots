@@ -28,7 +28,7 @@ import { render } from "../launcher/build.ts";
 
 const shaders = new URL("shaders/", import.meta.url);
 const flake = fileURLToPath(new URL("../../../", import.meta.url));
-export const sources = ["liquidglass.frag", "knoblens.frag", "scrolledge.frag", "edgeblur.frag", "edgeveil.frag", "googlass.frag", "goomask.frag", "droplet.frag"] as const;
+export const sources = ["liquidglass.frag", "knoblens.frag", "scrolledge.frag", "edgeblur.frag", "edgeveil.frag", "googlass.frag", "goomask.frag", "droplet.frag", "underbar.frag"] as const;
 const logic = new URL("ScrollEdgeLogic.js", import.meta.url);
 
 export function renderEdgeLogic(): string {

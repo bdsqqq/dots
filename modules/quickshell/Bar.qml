@@ -51,6 +51,8 @@ PanelWindow {
     readonly property bool following: leftPull.following || rightPull.following || midPull.following
     signal controlsRequested(bool open)
     signal launcherRequested(bool open)
+    // its icon was tapped: that's where the launcher opens from.
+    signal launcherTapped(var icon)
     signal ended()
     // a tap beside the launcher's button and the clock, which open and close
     // by themselves.
@@ -66,6 +68,22 @@ PanelWindow {
     // a finger that pulled down is the pull's until it lifts, back up too.
     onFollowingChanged: if (following) motion.yieldSwipe()
     readonly property alias mapped: motion.mapped
+    // a panel of the shell's that comes up to the strip is on this output. one
+    // mapped after the bar is drawn over it and fades by itself
+    // (primitives/UnderBar.qml); one that was there first is under the pass,
+    // whose capture hasn't got it: that lets it through, until it has left.
+    property bool crossed: false
+    property bool over: false
+    onMappedChanged: over = mapped && crossed
+    onCrossedChanged: if (!crossed) over = false
+    property real give: over ? 1 : 0
+    // it fades what is under it, so that doesn't: the veil alone, over a
+    // fullscreen window, or with no backdrop, can't.
+    readonly property bool letsThrough: give > 0 && pass.visible
+    Behavior on give {
+        enabled: motion.position > 0
+        NumberAnimation { duration: Design.Theme.t.durationFast }
+    }
     Primitives.Slide {
         id: motion
         isOpen: bar.barVisible || bar.pulled
@@ -178,6 +196,7 @@ PanelWindow {
     // center leaves to it under the strip. the screen's corner cutouts stay
     // black over it (cornerRadius).
     ShaderEffect {
+        id: pass
         readonly property Item source: wallpaper.texture
         width: bar.width
         height: bar.shownBand
@@ -194,6 +213,8 @@ PanelWindow {
         readonly property real topBlurMax: Logic.barBlurMax
         readonly property real topVeilMax: Logic.barVeilMax
         readonly property real seamFade: 0
+        // it gives way from the top of the fade down.
+        readonly property point under: Qt.point(strip.y + strip.height + Logic.barUnder * (0.5 - bar.give), bar.give > 0 ? Logic.barUnder : 0)
         readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
     }
@@ -262,8 +283,10 @@ PanelWindow {
                 ColorAnimation { duration: Design.Theme.t.durationFast }
             }
 
+            // where it is on the output once the bar has come to rest.
             function activate() {
-                Quickshell.execDetached(["qs", "ipc", "call", "launcher", "toggle"])
+                const at = mapToItem(strip, 0, 0)
+                bar.launcherTapped({ x: at.x, y: at.y, width: width, height: height })
             }
 
             Accessible.role: Accessible.Button

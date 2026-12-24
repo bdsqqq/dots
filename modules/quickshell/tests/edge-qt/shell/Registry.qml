@@ -3,7 +3,9 @@ import QtQml
 QtObject {
     property var calls: []
     property real cardHeight: 300
-    property var ids: ["wifi", "bluetooth", "sound", "battery", "display", "mic"]
+    // of every detail card there was.
+    property var cardKeys: []
+    property var ids: ["wifi", "bluetooth", "sound", "battery", "display", "mic", "night"]
     property var avail: ({ wifi: { status: "ready" }, bluetooth: { status: "ready" } })
     property var supplied: ({})
     property var displaysList: []
@@ -15,20 +17,25 @@ QtObject {
     function displaysRefreshDdc() {}
     function has(id) { return ids.indexOf(id) >= 0 || id === "displays" }
     function choices(source) { return [] }
-    readonly property var states: ({
+    property var states: ({
         dnd: { on: false },
         wifi: { enabled: true, networks: [], current: null },
         sound: { bound: true, muted: false, volume: 50, current: "s", sinks: [{ id: "s", label: "speakers" }] }
     })
-    function stateOf(id) { return states[id] ?? null }
-    function pendingFor(id) { return null }
+    // the real one (Sound.qml), for a test that gives it.
+    property var sound: null
+    function stateOf(id) { return id === "sound" && sound ? sound.state : states[id] ?? null }
+    function pendingFor(id) { return id === "sound" && sound ? sound.pending : null }
     function failureFor(id) { return null }
     function face(id) { return { on: true, summary: "on" } }
     function slot(id) { return { ready: true, symbol: "mic", title: id, summary: "on", on: true, toggle: { on: true, busy: false, asks: false, action: { op: "toggle", input: true } }, range: null, actions: [], action: null } }
-    function invoke(id, op, input) { calls = calls.concat([{ id: id, op: op, input: input }]); return { accepted: "x" } }
+    function invoke(id, op, input) { calls = calls.concat([{ id: id, op: op, input: input }]); return id === "sound" && sound ? sound.invoke(op, input) : { accepted: "x" } }
     function rangeCall(id, key, fraction) { return { op: "set", input: fraction } }
     function slotRangeCall(id, fraction) { return null }
-    function hold(id, key, on) {}
+    // what is held, "id key".
+    property var held: []
+    function hold(id, key, on) { held = held.filter(h => h !== id + " " + key).concat(on ? [id + " " + key] : []) }
+    function sign(id) { return null }
     function gridText(id, mine, note) { return note }
     function failText(id, op, reason) { return reason }
     function wifiText(op, reason, hardware) { return reason }

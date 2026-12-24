@@ -31,7 +31,13 @@ ShellRoot {
     // a volume change while surfaces settle back to none; shown after, never
     // once an owner is requested again.
     property bool osdPending: false
+    // a key or IPC made the last request: its surface doesn't animate.
+    property bool keyed: false
     property string launcherQuery: ""
+    // the bar's icon that asked for the launcher last, or null: the next one to
+    // map opens from it (Launcher.qml `asked`).
+    property var launcherTrigger: null
+    function aimLauncher(from): void { if (!launcherOpen) launcherTrigger = from }
     // the latest `controls detail <id>` request; a navigation, not a write.
     // ControlCenter shows it; superseded by the next request.
     property var controlsDetail: ({ id: "", output: "", seq: 0 })
@@ -45,7 +51,8 @@ ShellRoot {
             sliding: anyVisible(centerHosts.instances) ? "center" : anyVisible(controlCenters.instances) ? "controls" : anyVisible(launcherHosts.instances) ? "launcher" : "none" }
     }
 
-    function request(which: string, open: bool): void {
+    function request(which: string, open: bool, byKey: var): void {
+        keyed = byKey === true
         const was = surfaces.wanted
         const next = Logic.requestOwner(surfaces, which, open, occupancy())
         if (next.wanted !== "none") {
@@ -60,10 +67,7 @@ ShellRoot {
         // one still settling.
         takePulls(next.wanted)
         // a press from before isn't one beside it.
-        if (next.wanted !== was) {
-            for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, topHosts, barHosts])
-                for (let i = 0; i < hosts.instances.length; i++) hosts.instances[i]?.untap()
-        }
+        if (next.wanted !== was) untapOutside()
         if (next.settling) settleTimer.restart()
         else settleTimer.stop()
         // a detail request not yet shown is cancelled with the panel it
@@ -72,8 +76,13 @@ ShellRoot {
             controlsDetail = { id: "", output: "", seq: controlsDetail.seq + 1 }
     }
 
-    function toggle(which: string): void {
-        request(which, surfaces.wanted !== which)
+    function untapOutside(): void {
+        for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, topHosts, barHosts])
+            for (let i = 0; i < hosts.instances.length; i++) hosts.instances[i]?.untap()
+    }
+
+    function toggle(which: string, byKey: var): void {
+        request(which, surfaces.wanted !== which, byKey)
     }
 
     // the surfaces that play an exit: all the owners.
@@ -124,7 +133,8 @@ ShellRoot {
         else if (surfaces.wanted === "center") request("center", false)
     }
     // open/close/toggle start empty; only `launcher search` prefills.
-    function openLauncher(): void {
+    function openLauncher(from = null): void {
+        aimLauncher(from)
         launcherQuery = ""
         request("launcher", true)
     }
@@ -182,8 +192,8 @@ ShellRoot {
         for (let i = 0; i < hosts.length; i++) {
             const host = hosts[i]
             if (host && host.show && root.popupOn(host.screen)) {
-                host.show(volumeOsdComponent, { availableWidth: host.screen?.width ?? 0 }, { timeoutMs: 2000 })
-            }
+                host.show(volumeOsdComponent, { timeoutMs: 2000 })
+            } else host?.leave()
         }
     }
 
@@ -202,7 +212,7 @@ ShellRoot {
     Component {
         id: volumeOsdComponent
 
-        Overlays.OsdVolume {}
+        Overlays.OsdVolume { registry: verticals }
     }
 
     NiriState {
@@ -314,7 +324,7 @@ ShellRoot {
         target: "notifications"
 
         function toggleCenter(): void {
-            root.toggle("center")
+            root.toggle("center", true)
         }
 
         function open(): void {
@@ -322,7 +332,7 @@ ShellRoot {
         }
 
         function close(): void {
-            root.request("center", false)
+            root.request("center", false, true)
         }
     }
 
@@ -333,6 +343,7 @@ ShellRoot {
         NotificationCenter {
             required property var modelData
             screen: modelData
+            keyed: root.keyed
             isOpen: root.centerOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             keyboardYield: root.displaysPromptOwner !== ""
             history: notificationHistory
@@ -368,7 +379,7 @@ ShellRoot {
     }
     // asked for by name: a finger still pulling it out no longer decides.
     function openNow(which: string): void {
-        request(which, true)
+        request(which, true, true)
         for (const pull of ownerPulls()) if (pull.owner === which && pull.pulling) pull.take()
     }
     function edgeFollowing(): bool {
@@ -501,7 +512,7 @@ ShellRoot {
         target: "control-center"
 
         function toggleControlCenter(): void {
-            root.toggle("controls")
+            root.toggle("controls", true)
         }
 
         function open(): void {
@@ -509,7 +520,7 @@ ShellRoot {
         }
 
         function close(): void {
-            root.request("controls", false)
+            root.request("controls", false, true)
         }
     }
 
@@ -595,11 +606,13 @@ ShellRoot {
         target: "launcher"
 
         function toggle(): void {
+            root.aimLauncher(null)
             root.launcherQuery = ""
             root.toggle("launcher")
         }
 
         function open(): void {
+            root.aimLauncher(null)
             root.launcherQuery = ""
             root.openNow("launcher")
         }
@@ -611,6 +624,7 @@ ShellRoot {
         // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.
         // why: lets keybinds and scripts jump straight to a result.
         function search(query: string): void {
+            root.aimLauncher(null)
             root.openNow("launcher")
             root.launcherQuery = query
         }
@@ -634,7 +648,7 @@ ShellRoot {
             screen: modelData
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen
-            readonly property bool mayMap: !root.prompted(modelData) || mapped
+            readonly property bool mayMap: (!root.prompted(modelData) || mapped) && !root.hostOn(overlayHosts, modelData)?.holdsBar
             barVisible: root.barVisible && mayMap
             pulled: root.barPulled === modelData.name && mayMap
             onCloseRequested: root.barVisible = false
@@ -644,7 +658,9 @@ ShellRoot {
             launcher: root.popupOn(modelData) ? root.hostOn(launcherHosts, modelData)?.slide ?? null : null
             launcherOpened: root.surfaces.wanted === "launcher"
             onLauncherRequested: (open) => open ? root.openLauncher() : root.closeLauncher()
+            onLauncherTapped: (icon) => root.surfaces.wanted === "launcher" ? root.closeLauncher() : root.openLauncher(icon)
             holes: root.claimsOver(modelData, barHosts)
+            crossed: [controlCenters, noticeHosts, launcherHosts].some(hosts => root.hostOn(hosts, modelData)?.visible ?? false)
             onTapped: root.tappedBeside(modelData, "")
             onEnded: root.edgeEndedAt = Date.now()
             quiet: root.quiet === true
@@ -665,10 +681,13 @@ ShellRoot {
         ControlCenter {
             required property var modelData
             screen: modelData
+            keyed: root.keyed
             isOpen: root.controlCenterOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             registry: verticals
             detailRequest: root.controlsDetail
+            onStandingChanged: if (isOpen) root.untapOutside()
             topInset: root.barInsetOn(modelData)
+            bar: root.hostOn(barHosts, modelData)
             holes: mapped ? root.claimsOver(modelData) : []
             overFullscreen: !root.niriState.clearOn(modelData)
             // the revert prompt owns the keyboard while it's up.
@@ -727,6 +746,7 @@ ShellRoot {
             screen: modelData
             isOpen: root.launcherOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             keyboardYield: root.displaysPromptOwner !== ""
+            asked: root.launcherTrigger
             requestedQuery: root.launcherQuery
             registry: verticals
             holes: visible ? root.claimsOver(modelData) : []
@@ -778,6 +798,10 @@ ShellRoot {
         Overlays.OverlayHost {
             required property var modelData
             screen: modelData
+            turned: (verticals.stateOf("displays")?.outputs ?? []).find(o => o.builtin && o.enabled && o.name === modelData.name)?.transform ?? ""
+            topInset: root.barInsetOn(modelData)
+            holes: visible ? root.claimsOver(modelData) : []
+            taken: (root.hostOn(promptHosts, modelData)?.claims ?? []).concat(root.hostOn(noticeHosts, modelData)?.column ?? [])
         }
     }
 

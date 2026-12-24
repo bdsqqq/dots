@@ -9,8 +9,8 @@ import assert from "node:assert/strict";
 import { adoptIn, choicesOf, detailOf, failText, invokeIn, observeIn, readOut, slotOf } from "./registry.ts";
 import { results } from "../launcher/results.ts";
 import { opaqueId } from "./ids.ts";
-import { tailscale, tsDown, tsInit, tsMark, tsNews, tsParse, tsPlan, tsReadback, tsReadCommand, tsSilenceMs, tsStep, tsWatchCommand, tsWriteCommand, tsWrote, type Tailscale, type TsSnap } from "./tailscale.ts";
-import type { WatchDown, WatchEvent, WatchState } from "./watch.ts";
+import { tailscale, tsCalmMs, tsDown, tsInit, tsMark, tsNews, tsParse, tsPlan, tsReadback, tsReadCommand, tsSilenceMs, tsStep, tsWatchCommand, tsWriteCommand, tsWrote, type Tailscale, type TsSnap } from "./tailscale.ts";
+import { watchCalm, watchTiles, type WatchDown, type WatchEvent, type WatchState } from "./watch.ts";
 import { emptyBook, failRequest, pendingOf, statusOf } from "./vertical.ts";
 
 type Fake = { backend: string; exit?: string; auto?: string; ip?: string; peers?: { id: string; name: string; online: boolean; option?: boolean; host?: string }[]; tailnet?: string | null };
@@ -326,7 +326,7 @@ class World {
       while (this.tick(random())) assert.ok(++n < 500, "it never comes to rest");
       this.now += 100;
       if (this.timer && this.now >= this.timer) { this.timer = 0; this.step({ kind: "timer" }); }
-      if (this.now % 2000 === 0 && this.stream && this.mute < this.stream && this.d.up && !this.d.hangs) this.step({ kind: "line", stream: this.stream, news: false, at: this.now });
+      if (this.now % 2000 === 0 && !watchCalm(this.s) && this.stream && this.mute < this.stream && this.d.up && !this.d.hangs) this.step({ kind: "line", stream: this.stream, news: false, at: this.now });
     }
     while (this.tick(random())) { /* what the last moment started */ }
   }
@@ -347,6 +347,64 @@ test("held: true at once, and nothing but heartbeats after", () => {
   w.change({ backend: "Stopped" });
   w.pass(200);
   assert.equal(w.shows(), "off");
+});
+
+test("R3: for a tile at rest one read, then only the stream's word; an open card or a request hurries", () => {
+  const w = new World();
+  const tile = { kind: "hold", on: true, calm: true } as const;
+  const card = { kind: "hold", on: true, calm: false } as const;
+  w.step(tile);
+  w.pass(1000);
+  assert.equal(w.shows(), "on");
+  const first = [w.reads, w.s.streams];
+  w.pass(tsCalmMs * 10);
+  // a minute of silence costs a read, to see it's still there, and a new stream, with its first word.
+  assert.ok(w.reads - first[0]! <= 20 && w.s.streams - first[1]! <= 10, `${w.reads - first[0]!} reads, ${w.s.streams - first[1]!} streams in ten minutes`);
+  w.change({ backend: "Stopped" });
+  w.pass(200);
+  assert.equal(w.shows(), "off", "what the stream says shows as soon");
+  // opened: read at once, another stream, and never "…" meanwhile.
+  let { reads } = w;
+  const { stream } = w.s;
+  w.step(card);
+  assert.deepEqual([w.shows(), w.s.stream !== stream, w.reads > reads || w.read !== null], ["off", true, true]);
+  w.d.hangs = true;
+  w.pass(tsSilenceMs + 3000);
+  assert.equal(w.shows(), "silent");
+  w.d.hangs = false;
+  w.pass(6000);
+  w.step(tile);
+  w.pass(1000);
+  assert.equal(w.shows(), "off");
+  // a request too, and then it rests again.
+  w.step({ kind: "request", request: "r1", op: "setConnected", value: true });
+  assert.equal(watchCalm(w.s), false);
+  w.pass(500);
+  assert.deepEqual([tsReadback(w.s).done, w.shows()], ["r1", "on"]);
+  w.step({ kind: "settled", request: "r1" });
+  assert.equal(watchCalm(w.s), true);
+  w.pass(1000);
+  ({ reads } = w);
+  w.pass(50_000);
+  assert.equal(w.reads, reads);
+  // nobody there: known at once, tried again slowly, but at once by a card.
+  w.d.up = false;
+  w.pass(1000);
+  assert.equal(w.shows(), "gone");
+  const { streams } = w.s;
+  w.pass(300_000);
+  assert.ok(w.s.streams - streams <= 7, `${w.s.streams - streams} tries in five minutes`);
+  w.d.up = true;
+  w.step(card);
+  w.pass(500);
+  assert.equal(w.shows(), "on");
+  w.step({ kind: "hold", on: false });
+  w.pass(100);
+  assert.ok(w.resting());
+});
+
+test("R3: a card's hold isn't a tile's, whoever else holds", () => {
+  assert.deepEqual([[], ["card:controlcenter-a"], ["card:controlcenter-a", "card:controlcenter-b"], ["card:controlcenter-a", "controlcenter-x1"], ["detail"], ["card:launcher-a"]].map(watchTiles), [true, true, true, false, false, false]);
 });
 
 test("let go: no stream, no timer, no read, and what it showed no longer counts", () => {
@@ -590,7 +648,8 @@ test("any order of events: it ends true, and at rest when let go", () => {
     for (let i = 0; i < 60; i++) {
       const k = Math.floor(random() * 17);
       if (k < 5) w.tick(random());
-      else if (k === 5) w.step({ kind: "hold", on: (held = !held) });
+      else if (k === 5) w.step({ kind: "hold", on: (held = !held), calm: random() < 0.5 });
+      else if (k === 4 && held) w.step({ kind: "hold", on: true, calm: random() < 0.5 });
       else if (k === 6) w.change({ backend: ["Running", "Stopped", "NeedsLogin", "Starting"][Math.floor(random() * 4)]! });
       else if (k === 7) w.change({ up: random() < 0.7 });
       else if (k === 8) w.change({ hangs: random() < 0.3 });
@@ -608,7 +667,7 @@ test("any order of events: it ends true, and at rest when let go", () => {
     }
     w.mute = 0;
     if (w.s.job) { w.pass(6000, random); if (w.s.job) w.step({ kind: "settled", request: w.s.job.request }); }
-    w.pass(tsSilenceMs + 8000, random);
+    w.pass(held && watchCalm(w.s) ? tsCalmMs * 2 + 8000 : tsSilenceMs + 8000, random);
     applied += w.s.done === "" ? 0 : 1;
     if (held) assert.equal(w.shows(), phaseNow(w.d), `seed ${seed}`);
     w.step({ kind: "hold", on: false });

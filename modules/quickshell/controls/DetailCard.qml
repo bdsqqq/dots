@@ -14,6 +14,10 @@
 // @prop vertical - the vertical id ("wifi", "sound", …)
 // @prop ink - the card's ink (glass ink), @prop outer - its resolved metrics
 // @prop backLabel - accessible name of the back button
+// @prop hosted - drawn inside another vertical's card (Guests.qml): a 44px
+//   header without the back chevron, and nothing goes back
+// @prop asked - what asked for this card, a new object each time: a choice made
+//   before it no longer closes the card
 // @prop openSettings - optional function(id): shows "{Title} settings…" when set
 // @prop more - optional { label, symbol }: a row below the sections that
 //   leads to a related card (the display card's "Displays")
@@ -36,6 +40,9 @@ ColumnLayout {
     property string holdKey: "detail"
     property var openSettings: null
     property var more: null
+    property bool hosted: false
+    property var asked: null
+    onAskedChanged: submitted = ""
     // a sub-page: displays' one-display page (a connector), "" for the whole vertical.
     property string scope: ""
 
@@ -75,24 +82,27 @@ ColumnLayout {
     // (a radio switched off drops every hold in the provider).
     property bool live: true
     property string heldVertical: ""
+    // the key it was taken with: `holdKey` names the screen, which can be gone by the release.
+    property string heldKey: ""
     readonly property string wantHold: live ? vertical : ""
     readonly property bool radioOn: model.toggle === null || model.toggle.on
     function reconcileHold(): void {
-        if (heldVertical !== "" && heldVertical !== wantHold) registry.hold(heldVertical, holdKey, false)
+        if (heldVertical !== "" && (heldVertical !== wantHold || heldKey !== holdKey)) registry.hold(heldVertical, heldKey, false)
         if (wantHold !== "") registry.hold(wantHold, holdKey, true)
         heldVertical = wantHold
+        heldKey = holdKey
     }
     onWantHoldChanged: reconcileHold()
     onRadioOnChanged: if (radioOn) reconcileHold()
     Component.onCompleted: reconcileHold()
-    Component.onDestruction: if (heldVertical !== "") registry.hold(heldVertical, holdKey, false)
+    Component.onDestruction: if (heldVertical !== "") registry.hold(heldVertical, heldKey, false)
     // wi-fi's holds expire (two minutes): renew only that one, only while
     // held. nothing runs for the other verticals.
     Timer {
         interval: 60000
         repeat: true
         running: root.heldVertical === "wifi"
-        onTriggered: root.registry.hold(root.vertical, root.holdKey, true)
+        onTriggered: root.registry.hold(root.heldVertical, root.heldKey, true)
     }
 
     // a single choice (an output, a power mode, a network) returns to the
@@ -125,11 +135,12 @@ ColumnLayout {
     // ── back row: chevron, title, the buttons or the switch.
     RowLayout {
         Layout.fillWidth: true
-        Layout.preferredHeight: 56
+        Layout.preferredHeight: root.hosted ? 44 : 56
         spacing: Design.Theme.t.space2
 
         Item {
             id: backButton
+            visible: !root.hosted
             Layout.preferredWidth: 44
             Layout.preferredHeight: 44
             Layout.leftMargin: -Design.Theme.t.space2
@@ -162,7 +173,7 @@ ColumnLayout {
         Primitives.T {
             ink: root.ink
             text: root.model.title
-            size: "title"
+            size: root.hosted ? "headline" : "title"
             elide: Text.ElideRight
             Layout.fillWidth: true
         }
@@ -232,5 +243,5 @@ ColumnLayout {
         label: root.model.title + " settings…"
         onSelected: root.openSettings(root.vertical)
     }
-    Item { Layout.preferredHeight: Design.Theme.t.space2 }
+    Item { visible: !root.hosted; Layout.preferredHeight: Design.Theme.t.space2 }
 }

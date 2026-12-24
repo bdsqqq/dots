@@ -81,6 +81,9 @@ test("sound: recycled node ids are stale, volume bounds, mute targets the sink i
   for (const bad of [-1, 101, Number.NaN, "50"]) assert.deepEqual(invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: bad }, a, 0).start, { error: "invalid" });
   assert.deepEqual(invokeIn(emptyBook, "sound", "setVolume", { id: buds, percent: 30 }, a, 0).start, { error: "unavailable" }, "only the default sink");
   const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 30 }, a, 0);
+  const later = invokeIn(v.book, "sound", "setVolume", { id: speakers, percent: 60 }, a, 0);
+  assert.deepEqual(later.dispatch?.input, { id: speakers, percent: 60 }, "the latest volume replaces one not confirmed yet");
+  assert.deepEqual(invokeIn(v.book, "sound", "setMuted", true, a, 0).start, { error: "busy" });
   assert.equal((statusIn(observeIn(v.book, "sound", at("sound", snd({ volume: 0.3, confirmed: { "sound-1": { node: 41, muted: false, volume: 0.3, final: false } } }))), "sound-1") as { phase: string }).phase, "applied");
   const m = invokeIn(emptyBook, "sound", "setMuted", true, a, 0);
   assert.deepEqual(m.dispatch?.target, { id: speakers, node: 41, muted: true });
@@ -208,14 +211,15 @@ test("sound: mute and volume settle only on the request's own wpctl readback (S2
   assert.equal(wpctlVolume("garbage"), null);
 });
 
-test("sound: a 140% sink still dispatches 100%; views clamp (S7)", () => {
+test("sound: a 140% sink still dispatches 100%; clamp the track, not the label (S7)", () => {
   const speakers = sinkId(41, "alsa.speakers", 1);
   const a = at("sound", snd({ volume: 1.4 }));
   const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 100 }, a, 0);
   assert.ok(v.dispatch, "not a noop");
   assert.deepEqual(v.dispatch?.target, { id: speakers, node: 41, percent: 100 });
   assert.equal((readOut(emptyBook, "sound", a) as { state: { volume: number } }).state.volume, 100);
-  assert.deepEqual(faceOf("sound", a), { symbol: "speaker.wave.3.fill", value: 1, summary: "100%", on: true });
+  assert.deepEqual(faceOf("sound", a), { symbol: "speaker.wave.3.fill", value: 1, summary: "140%", on: true });
+  assert.equal(detailOf(emptyBook, "sound", a, null, "").sections[0]!.rows[0]!.detail, "140%");
   const book = observeIn(v.book, "sound", at("sound", snd({ volume: 1, confirmed: { "sound-1": { node: 41, muted: false, volume: 1, final: false } } })));
   assert.equal(phase(book, "sound-1").phase, "applied");
 });
@@ -365,4 +369,13 @@ test("a switch's target says whose it is, and which output it means", () => {
   assert.equal(sink(41), sink(41, 0.6));
   assert.equal(slotOf(emptyBook, "sound", at("sound", snd({ current: 41 })))!.toggle!.target, sink(41));
   assert.notEqual(target("bluetooth", at("bluetooth", bt())), target("wifi", { status: "ready", generation: 1, state: { enabled: true, hardware: true, current: null, scanning: false, networks: [] } }));
+});
+
+test("R4: sound has no switch until its mute was read", () => {
+  for (const over of [{ current: -1 }, { sinks: [], current: -1 }, { muted: null, volume: null }]) {
+    const a = at("sound", snd(over));
+    const tile = slotOf(emptyBook, "sound", a)!;
+    assert.deepEqual([detailOf(emptyBook, "sound", a, null, "").toggle, tile.toggle, tile.unset], [null, null, true], JSON.stringify(over));
+  }
+  assert.equal(detailOf(emptyBook, "sound", at("sound", snd({ muted: true })), null, "").toggle?.on, false);
 });

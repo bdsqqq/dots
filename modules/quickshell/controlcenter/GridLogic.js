@@ -11,7 +11,9 @@
  * a layout is an ordered, nonempty list of slots. a slot's `key` names a
  * placement, not a provider; one vertical may sit in several slots. 1x1, 2x1
  * and 4x1 take one `id`; only 2x2 takes a `group` label and 2–7 distinct
- * `ids`. anything else is rejected with every problem found, each as
+ * `ids`. a slot with one `id` may also host others: `with` lists the verticals
+ * whose rows its card shows under its own (the sound card, the microphone).
+ * their detail opens there, unless they have a tile too. anything else is rejected with every problem found, each as
  * `path: message` (`slots[2].id: unknown "wfi"`), and the caller keeps the
  * last good layout or the safe fallback: one Wi-Fi disc.
  *
@@ -86,7 +88,7 @@ function isSize(size) {
   return typeof size === "string" && (slotSizes).includes(size);
 }
 
-const singleFields = ["key", "size", "id"];
+const singleFields = ["key", "size", "id", "with"];
 const groupFields = ["key", "size", "group", "ids"];
 
 function checkVertical(path, id, size, errors) {
@@ -103,6 +105,19 @@ function checkVertical(path, id, size, errors) {
     return false;
   }
   return true;
+}
+
+/** the verticals a slot's card hosts: known, each once, not the slot's own. */
+function checkWith(at, list, id, errors) {
+  if (!Array.isArray(list) || list.length === 0) {
+    errors.push(`${at}: expected a nonempty list of vertical ids, got ${quote(list)}`);
+    return;
+  }
+  list.forEach((guest, i) => {
+    if (!isVertical(guest)) errors.push(`${at}[${i}]: unknown ${quote(guest)} (known: ${verticalIds.join(", ")})`);
+    else if (guest === id) errors.push(`${at}[${i}]: ${quote(guest)} is the slot's own`);
+    else if (list.indexOf(guest) !== i) errors.push(`${at}[${i}]: repeats ${quote(guest)}`);
+  });
 }
 
 function parseSlot(raw, at, errors) {
@@ -131,6 +146,8 @@ function parseSlot(raw, at, errors) {
     const hint =
       size === "2x2" && field === "id"
         ? `; a 2x2 takes "group" and "ids"`
+        : size === "2x2" && field === "with"
+          ? `; only a slot with one "id" hosts others`
         : size !== "2x2" && (field === "group" || field === "ids")
           ? `; only a 2x2 takes "${field}", ${size} takes one "id"`
           : "";
@@ -140,7 +157,10 @@ function parseSlot(raw, at, errors) {
   if (size !== "2x2") {
     if (!("id" in raw)) errors.push(`${at}.id: missing; a ${size} takes one vertical id`);
     else checkVertical(`${at}.id`, raw["id"], size, errors);
-    return errors.length === before ? { key: key, size, id: raw["id"] } : undefined;
+    if ("with" in raw) checkWith(`${at}.with`, raw["with"], raw["id"], errors);
+    if (errors.length !== before) return undefined;
+    const slot = { key: key, size, id: raw["id"] };
+    return "with" in raw ? Object.assign(slot, { with: raw["with"] }) : slot;
   }
 
   const { group, ids } = raw;
@@ -209,13 +229,14 @@ function readLayout(text, lastGood) {
 /**
  * the slots worth packing: `built` is the registry's ids. a slot whose
  * vertical isn't there is dropped before packing, so it leaves no hole; a
- * group keeps the members that are, and goes with its last one.
+ * group keeps the members that are, and goes with its last one. a card hosts
+ * only those that are, too.
  */
 function visibleSlots(slots, built) {
   const out = [];
   for (const slot of slots) {
     if (slot.size !== "2x2") {
-      if (built.includes(slot.id)) out.push(slot);
+      if (built.includes(slot.id)) out.push(slot.with ? Object.assign({}, slot, { with: slot.with.filter((id) => built.includes(id)) }) : slot);
       continue;
     }
     const ids = slot.ids.filter((id) => built.includes(id));
@@ -415,11 +436,14 @@ function layoutPanel(input) {
   slots.forEach((slot, i) => {
     const name = ownTileOf(slot);
     const family = familyOf[slot.size];
-    const ids = slot.size === "2x2" ? slot.ids : name === "display" ? ["display", "displays"] : [slot.id];
+    const guests = (slot.size === "2x2" ? undefined : slot.with) ?? [];
+    const ids = slot.size === "2x2" ? slot.ids : (name === "display" ? ["display", "displays"] : [slot.id]).concat(guests);
     const tile = {
       key: name ?? "slot:" + slot.key,
       id: slot.size === "2x2" ? "" : slot.id,
       ids,
+      with: guests,
+      card: slot.size === "2x2" ? "group" : name === "display" ? "displays" : slot.id,
       family,
       rect: packed.placements[i] .shape,
       radius: familyRadius[family],
@@ -442,13 +466,28 @@ function tileOfKey(grid, key) {
 }
 
 /**
- * which tile lifts for a vertical's detail: the one already out if it shows
- * this vertical, else the first placed; "" when nothing placed does.
+ * which tile lifts for a vertical's detail: its own before a card that hosts
+ * it; of several the one already out, else the first placed; "" when nothing
+ * placed does.
  */
 function detailTile(grid, id, expanded) {
   const all = grid.tiles.filter((t) => t.ids.includes(id));
-  const out = all.find((t) => t.key === expanded) ?? all[0];
+  const own = all.filter((t) => !t.with.includes(id));
+  const from = own.length > 0 ? own : all;
+  const out = from.find((t) => t.key === expanded) ?? from[0];
   return out ? out.key : "";
+}
+
+/** what the card out of tile `key` shows for a vertical: the host's own card for one it hosts, else its detail. */
+function detailView(grid, key, id) {
+  const tile = tileOfKey(grid, key);
+  return tile && tile.with.includes(id) ? tile.card : id;
+}
+
+/** the verticals drawn under `view` in the card out of tile `key`: the hosted ones, under the tile's own rows only. */
+function guestsOf(grid, key, view) {
+  const tile = tileOfKey(grid, key);
+  return tile && tile.id !== "" && (view === tile.card || view === tile.id) ? tile.with : [];
 }
 
 /** the tile under a point of the grid, or null for a gap. */
@@ -629,6 +668,41 @@ function gooFrame(source, target, sourceRadius, radius, m) {
     merge,
     optical,
     bounds: growRect(unionRect(source, card), merge / 4),
+  };
+}
+
+/** px a finger drags an open card for the morph to run all the way back: slower than the finger, so the card stays a card while it is held. */
+const gooTravel = 480;
+/** px a slow drag must take the card from its place to dismiss it; its content is whole until there (crossfade). */
+const gooCommit = 96;
+
+/** a card's header, px: its back row (../controls/DetailCard.qml). */
+const gooHeader = 56;
+/** px of a card that stay in view above one stacked on it: its title, or the two read as one that changed. */
+const gooPeek = 48;
+/** a stacked card this tall, or its whole content if shorter, comes before that. */
+const gooStackMin = 360;
+
+/** the part of `panel` a card stacked on `below` may take: under that one's title while there's room. taller than that, it scrolls. */
+function stackPanel(panel, below, contentHeight) {
+  const bottom = panel.y + panel.height;
+  const top = Math.max(panel.y, Math.min(below.y + gooPeek, bottom - Math.min(contentHeight, gooStackMin)));
+  return rect(panel.x, top, panel.width, bottom - top);
+}
+
+/** the frame with its card `dy` px off its path, under a finger. it fades out near the slot, where the card must land. */
+function gooLean(f, dy) {
+  const by = dy * clamp(f.optical * 5, 0, 1);
+  if (by === 0) return f;
+  const card = rect(f.card.x, f.card.y + by, f.card.width, f.card.height);
+  return {
+    source: f.source,
+    sourceRadius: f.sourceRadius,
+    card,
+    cardRadius: f.cardRadius,
+    merge: f.merge,
+    optical: f.optical,
+    bounds: growRect(unionRect(f.source, card), f.merge / 4),
   };
 }
 

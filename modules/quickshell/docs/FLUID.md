@@ -5,9 +5,9 @@
 ## bluf
 
 - one spring integrator for everything that moves: the existing [springStep](../primitives/knob.ts:26) behind a new `Fluid.qml`, described by Apple's **response + damping**, never a duration. it carries velocity through every retarget and stops its frame callback when settled.
-- every surface exposes one `position` that is either **held by a finger** or **sprung to a target**. open, close, IPC, keys and gestures all go through it.
+- every surface exposes one `position` that is either **held by a finger** or **sprung to a target**. what no finger carries [stays close by](#opened-and-closed-without-a-finger).
 - the finger reaches the shell through 8px touch strips that sit in niri's [8px outer gap](../../niri/home.nix:360), so they cover no window pixel. lisgd stays as the fallback and as the only path over fullscreen games.
-- the top-centre pull is a black droplet bleeding from the bezel; past 96px it detaches, clears into glass and becomes the launcher's search field.
+- the top-centre pull is a black droplet bleeding from the bezel; past 100px it detaches, clears into glass and becomes the launcher's search field.
 - first slice is no new input at all: springs, press squish and momentum on what already exists.
 
 ## today
@@ -90,6 +90,8 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 - **fullscreen on that output ([NiriState](../NiriState.qml) `clearOn`) unmaps its strips**, also under a focused floating dialog, and whenever niri's answer leaves it open: its IPC reads the same for a window maximized to the edges, so there is no strip over one either. the bar's and center's veil goes by the active window alone (`fullscreenOn`), so a dialog over a maximized window changes nothing. games keep every edge pixel and direct scanout; the shell behaves as it does today there.
 - **one list says who takes what** (`claimsOver` in [shell.qml](../shell.qml)): the display prompt, the notices, the bar, the strips, then the open surface. each window leaves what those before it take out of its mask ([Cover](../primitives/Cover.qml)), since layer windows stack in the order they mapped. so a pull or a tap on a strip works over any open surface: the pull hands over by the usual exclusivity, a tap closes what a tap outside would. [edge-qt](../tests/edge-qt/tst_shell.qml) sweeps the screen for it, moving bar and panel included.
 - **what takes a tap is what is drawn on top.** masks can't raise a window, so while the display prompt is up nothing else maps on its output (`prompted` in [shell.qml](../shell.qml)): the bar, the notices, the launcher and both centers wait for the answer, 15 s at most, then the one still asked for comes. what was open before stays under it, without the keyboard; notices already showing go too, their time held, and come back after it.
+- **nothing ends in a line at the bar's lower edge.** the bar can't blur a panel: niri keeps the shell's glass out of every capture. so a panel over the bar blurs and fades out itself, over the 16px about that edge ([UnderBar](../primitives/UnderBar.qml): those px alone are drawn offscreen, only while something of it is under there), and its window goes on under the strip for it, without input. a bar that mapped over a panel gives way to it over the same px (`under` in [edgeblur.frag](../primitives/shaders/edgeblur.frag)) until the panel has left; the panel then only blurs, or it would fade twice. a panel at rest starts right below them and is drawn as ever.
+- **the control center makes room for the bar on a spring** (`keepClear` in [ControlCenter](../ControlCenter.qml)): its window spans the output and only what it draws moves, so the compositor resizes nothing. under a finger it stays where the finger has it and moves once that lifts.
 - **a tap outside the control center never reaches a game**, also not between the bezel and a bar still on its way: the bar claims only what it covers, the catcher under it the whole output.
 - **a surface that starts to leave lets go of the fingers on it**, the bar and the notification center too: a press or a pull on it comes to nothing, a pressed tile does nothing, a held slider goes back to the value it had (sliders set theirs on release only, so nothing was applied). a value released before that is kept.
 - **opened by IPC on an output that isn't the focused one, the control center gets no keyboard**: Escape does nothing there, a tap outside and the toggle still close it. the shell never moves the focus for it.
@@ -110,16 +112,56 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 | surface | finger | travel | release | at the bounds |
 | --- | --- | --- | --- | --- |
 | notification center | right strip in; drag the column out ([SlideDrag](../primitives/SlideDrag.qml)) | column width | `snapTarget`, closing past a third (`centerDismiss` in [center.ts](../primitives/center.ts)) | rubber-bands left of open |
-| control center | top-right zone down; drag up on the panel | its own height, so its lower edge sits under the finger | `snapTarget`, opening from 160px out and closing from 160px back (`edgeOpenFrom`) | rubber-bands below open; tiles, glass and an open card ride whole, no fade, like the [center's](../NotificationCenter.qml) |
-| launcher | droplet, below. no drag back: a tap outside, Escape or its toggle closes it | 96 to detach | detach test, below | the panel hangs on after the finger, at most 72px from its place |
+| control center | top-right zone down; drag up on the panel | its own height, so its lower edge sits under the finger | `snapTarget`, opening from 160px out and closing from 160px back (`edgeOpenFrom`) | rubber-bands below open; under a finger tiles and glass move whole, no fade, like the [center's](../NotificationCenter.qml); an open card takes the drag first, below |
+| launcher | droplet, below. no drag back: a tap outside, Escape or its toggle closes it | 100 to detach | detach test, below | the panel hangs on after the finger, at most 72px from its place |
 | bar | top-left zone down; drag up on the bar | 32 | `snapTarget` | none |
-| expansion card | none (tap/hold) | — | [goo spring](../controlcenter/goo.ts:19), now retargetable mid-morph | — |
+| expansion card | drag up or down, on it or beside it ([layers](#layers-under-one-finger)) | its content 1:1; the morph runs back over 480px (`gooTravel`) | past 96px (`gooCommit`), projected, into its tile; else home, both on the [goo spring](../controlcenter/goo.ts:19) with the finger's speed | — |
 | toasts | horizontal swipe on a card | card width | projected past half → dismiss with its velocity | rubber-band toward the screen centre |
 | lists (center, grid, picker) | Flickable | — | Flickable's own | overshoot drawn through `rubberband`, layout extent unchanged |
 | buttons, discs, tiles, rows | press | — | `press` spring | — |
 | slider, switch | [as today](../primitives/knob.ts) | — | — | slider knob rubber-bands 0–8px past either end |
 
-**what wins under the control center's drag.** a slider locked to its axis, a hold that opened a card, and any list that scrolls (a grid or a card taller than the window: then only a tap outside, Escape or the toggle closes). otherwise a drag that starts on a control cancels its press. an open card, the displays list included, is dragged with the panel, is still open if the panel comes back, and is dropped once the panel has left; a tap outside or Escape closes the card first.
+**what wins under the control center's drag.** a slider locked to its axis, a hold that opened a card or a page, and any list that scrolls, for a finger on it (a grid or a card too tall for its place; such a card is still dragged by its header while it is at its top, or from beside it). otherwise a drag that starts on a control cancels its press.
+
+### layers under one finger
+
+**a drag moves the topmost layer that a tap in the same place would act on, and never one below it.** the layer is settled as the finger lands and kept until it lifts: if that layer closes meanwhile (Escape, IPC, a second finger), the rest of the drag moves nothing, rather than what was under it.
+
+| stacked | who gets the drag |
+| --- | --- |
+| cards open in the control center, any tile's, any depth | the top one, on it or beside it in the panel's window, as a tap there closes it first. the ones under it and the panel hold still; the panel moves only with no card open ([`gripAt`](../ControlCenter.qml)) |
+| a card on its way in or out | in: that card. out: that card where it is drawn, the next one down elsewhere |
+| notices over the control center, the display prompt | themselves: each is its own window and takes what is drawn on top, so the panel never sees that finger |
+| a group opened in the notification center | the center: the group opens in the list, not over it |
+
+the card is a [Slide](../primitives/Slide.qml) as the panel is, so catching, second fingers and release are the same code; `loose` lets it leave either way.
+
+**a press belongs to the layer it began on.** when a card covers that layer, what was pressed or held in it lets go and does nothing, also once it is uncovered again; its controls stay off until then. nothing takes input before a frame of it has arrived ([`Slide.usable`](../primitives/Slide.qml)).
+
+**a card opened from inside a card is another card, over it** ([Pages](../controlcenter/Pages.qml)): a display out of its row in the list, a member out of its cell in the connectivity group. it grows out of that row, 8px further in on each side, and goes back into it; the title of the one below stays in view above it ([`stackPanel`](../controlcenter/goo.ts)), so a tall one scrolls; the card under it keeps its place, size and scroll. a drag, a tap beside it, Escape and the back chevron each take the top one only; closing the panel takes all. confirm steps are not layers: they are part of the card that asks.
+
+- a row or cell names what it opens (`opens: "displays:DP-1"`), nothing else: the card finds it by that when it opens and again when it closes, so a list may have changed meanwhile.
+- a display unplugged closes its page and what is over it, not the list. one turned off is still listed, so its page stays.
+- IPC for another tile's detail collapses everything, then opens that one; for the list under an open page, it goes down to the list; for another member of an open group, the first goes in, then the other comes out.
+- each card refracts one half-res capture of everything under it. what is under it holds still, so that is drawn once, not per frame, and at rest nothing is drawn. on lgo-z2e's GPU at 1920×1200, median per frame: a morph 1.1 to 1.2ms with one card under it or two; with the desktop moving behind (~35 fps), 1.0, 1.3 and 1.7ms for one, two and three cards. the blur of an open or close costs 0.3ms at most (the control center: .8 against .5).
+
+### opened and closed without a finger
+
+a surface a finger carries travels the whole way. one that a tap opens or closes doesn't: with [`Slide.near`](../primitives/Slide.qml) set it starts `layerNear` (24px) short of home toward its edge, at `layerScale` (.95) about that edge, transparent and blurred by `layerBlur` (16px), and resolves all of it on one spring. closing is the mirror image, shorter. the numbers are [Tokens](../design/Tokens.qml) `layer*`.
+
+| what | motion |
+| --- | --- |
+| a tap: the bar's clock, a tap outside, lisgd's fallback | in: ease-out, 95% in 125ms, done by 260. out: 95% in 85ms, done by 180 |
+| a key or IPC: `qs ipc call`, Escape on the panel | none from rest. in flight it turns around like a tap, so it can't jump |
+| a finger lets go toward open | on from there on `layerBack`, with its speed |
+| a finger throws it out | dissolves from there, going on at the finger's speed for at most `layerThrow` (96px) |
+
+- **two fluids, no hand-over.** `position` is only where a finger put the surface; `there` is how much of it has arrived. everything drawn reads both, always. so any of the above may interrupt any other without a jump, and offset, scale, opacity and blur can't run out one before another (a fade ahead of the slide once read as a flash).
+- a pull that catches a panel on its way out takes it from where it is: it clears up under the finger, and past home it resists.
+- input doesn't wait: mask and focus come with the first drawn frame.
+- the blur is one layer over content and glass ([Arriving](../primitives/Arriving.qml)), there only while `there` moves; at rest and under a finger there is no extra pass.
+
+**the bar and the launcher later.** both would set `near` (the bar less than its 32px, 8 say) and `back`, wrap what they draw in `Arriving` with their edge, place it by `slide.offset`, and multiply what fades with them (the bar's blur band, the launcher's veil) by `there.progress`; the shell hands them `keyed` as it does the two centers. the launcher is opened by a key nearly always, so mostly it would just be there.
 
 **press (interactive glass).** on touch-down the glass springs to scale `1 + min(4 / shortSide, .06)` (small controls swell, cards barely move) and a glare centred on the touch point ramps in (one extra uniform on the existing draw, no new pass). held and dragged, a control that doesn't drag leans toward the finger by `rubberband(distance, 24)` and stretches along the move with [`stretch`](../primitives/knob.ts:48). release springs back on `press` and overshoots once. expansions still never reflow: scale and lean are paint transforms, hits and layout stay put.
 
@@ -127,17 +169,21 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 
 attached, it is **bezel black**: "black belongs to the device" ([MATERIAL](./MATERIAL.md#bezel-bleed)), and a black shape needs no backdrop, so it draws on the first frame while the launcher's capture is still arriving. (with [frozen glass](../primitives/GlassBackdrop.qml) that capture would have the drop in it, so there it waits, as every surface does.)
 
-two springs, both in [Launcher.qml](../launcher/Launcher.qml); the shapes are [droplet.ts](../launcher/droplet.ts), pinned by its tests. `position` is the launcher's [Slide](../primitives/Slide.qml) over `D = 96` px, held by the finger; `m` is the morph, 0 a drop, 1 the panel, and always springs. `d` = position × D, the finger's depth.
+two springs, both in [Launcher.qml](../launcher/Launcher.qml); the shapes are [droplet.ts](../launcher/droplet.ts), pinned by its tests. `position` is the launcher's [Slide](../primitives/Slide.qml) over `D = 100` px, held by the finger; `m` is the morph, 0 a drop, 1 the panel, and always springs. `d` = position × D, the finger's depth.
 
-1. **bead (d < 12).** nothing yet; at 12 the axis locks, the launcher window maps (empty mask, no keyboard) and a bead swells from the edge under the finger.
-2. **attached (d < D).** one black field without samplers, [droplet.frag](../primitives/shaders/droplet.frag): the bezel, a neck and a drop of radius 10 to 22, joined by smooth minimums, 28 at the foot and 16 at the drop. the neck thins to 3px as it stretches. the drop is under the finger, rubber-banded past the middle half; the foot trails it on a spring, so a sideways pull slants the neck.
-3. **tear (d ≥ D while held, or `position + project(v) ≥ 1` on release).** `m` springs to 1 on `droplet`, once there is a capture to see through: the neck goes back to both ends, and the launcher's own glass takes the drop's outline over and grows it into the panel with [`gooFrame`](../controlcenter/goo.ts), veil black → clear. it is one rounded body until late, then the waist between header and results sinks in. the ink scales with the outline and comes in over `m` .4 to .9: nothing fades on a clock of its own.
-4. **still held.** the panel hangs on after the finger, ever more slowly (`dropFloat`). pulled back above 72px `m` turns around and the drop is taken back; between 72 and 96 it stays what it was. let go there, a torn one opens.
+1. **bulge (d < 12).** nothing yet; at 12 the axis locks, the launcher window maps (empty mask, no keyboard) and the edge bulges under the finger.
+2. **attached (d < D).** one black field without samplers, [droplet.frag](../primitives/shaders/droplet.frag): a neck and a drop of radius 51, both joined to the bezel by a smooth minimum of up to 57. the drop starts wholly behind the bezel and comes out at up to twice the finger's speed, slowing to it, so that its centre is under the finger as it tears off. the neck is as wide as the drop until the centre is 62px down: first a bulge with wide feet, then a finger with straight sides. only then does a waist form just under the bezel, and it lets go at 60% of the drop's width; held past that (no capture yet) it never gets under 55%. the drop goes with the finger, rubber-banded past the middle half; the foot trails it on a spring, so a sideways pull slants the neck.
+
+   the numbers are fitted to siri's droplet on an iPad mini, measured row by row in a 60 fps recording (a pt there and a logical px here are about the same size). the outline is within 4px a side of it down the whole pull, but at the feet just before the tear, where ours are up to 7 narrower. [the tests](../launcher/droplet.test.ts) pin five depths of it.
+3. **tear (d ≥ D while held, or `position + project(v) ≥ 1` on release).** `m` springs to 1 on `droplet`, once there is a capture to see through: the neck goes back to both ends, and the launcher's own glass takes the drop's outline over and grows it into the panel with [`gooFrame`](../controlcenter/goo.ts), its corners going from the drop's to the panel's, veil black → clear. it is one rounded body until late, then the waist between header and results sinks in. the ink scales with the outline and comes in over `m` .4 to .9: nothing fades on a clock of its own.
+4. **still held.** the panel hangs on after the finger, ever more slowly (`dropFloat`). pulled back above 75px `m` turns around and the drop is taken back; between 75 and 100 it stays what it was. let go there, a torn one opens.
 5. **let go.** input and keyboard are the launcher's from the release, and never before it. rows and the way back take taps from `m` .9; keys don't wait.
 6. **let go early.** drop and neck go back into the edge on `surface`, then the window unmaps.
 7. **settled.** both springs exactly at 1, it is the resting launcher again, pixel for pixel.
 
-**by key, IPC, tap or over a game** it has nothing to do with the edge: it grows in place by 14px a side as its glass materializes, on `surface`, keyboard at once. however it came, it leaves that way; closed again before it has settled, it goes back into the edge. a pull that catches it leaving in place starts from what is drawn then (`caught`, `carry`), and shrinks that into the drop under the finger; its rows start over at once, its height follows from what it was (`reflow`). while another surface has the screen the pull waits: if the exit is over before the launcher is granted again, it starts as a drop. asked for by name mid-pull (`launcher open`, `launcher search`), it opens and the finger has no more say.
+**from the bar's icon** it grows out of that icon and hangs under it, 8px off the bar and the screen's edge, on `release`; a tap on the icon again takes it back in, on `surface`. outline and ink are the drop's own ([`gooFrame`](../controlcenter/goo.ts), `dropInk`), black where it leaves the bar. the shell hands over who asked last (`launcherTrigger` in [shell.qml](../shell.qml)) and the launcher takes it as its window maps, so one turned around, caught by a pull or left by the bar stays the icon's until it has left, and the next goes where its own opener says; one opened any other way stays where it was, even if the icon closes it. while it grows it is drawn over the icon, which still takes the tap that turns it around.
+
+**by key, IPC or over a game** it has nothing to do with the edge: it grows in place by 14px a side as its glass materializes, on `surface`, keyboard at once. however it came, it leaves that way; closed again before it has settled, it goes back into the edge. a pull that catches it leaving in place starts from what is drawn then (`caught`, `carry`), and shrinks that into the drop under the finger; its rows start over at once, its height follows from what it was (`reflow`). while another surface has the screen the pull waits: if the exit is over before the launcher is granted again, it starts as a drop. asked for by name mid-pull (`launcher open`, `launcher search`), it opens and the finger has no more say.
 
 the launcher plays an exit, but nobody waits for it: with live glass the next surface maps over it after the 200ms settle ([surfaces.ts](../primitives/surfaces.ts) `exitHolds`), as the closed one takes no input and niri keeps it out of captures. as nobody waits, it has its own watchdog: 1s after the close it unmaps, at rest or not. with frozen glass it waits, as for the others.
 

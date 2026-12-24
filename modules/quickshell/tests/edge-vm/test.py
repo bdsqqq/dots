@@ -338,6 +338,14 @@ assert controls()
 machine.send_key("esc")
 time.sleep(1.5)
 assert not controls(), "Escape closes it"
+# the first Escape after a keyed open, with the panel barely there.
+for _ in range(5):
+    ipc("control-center", "open")
+    time.sleep(0.3)
+    assert controls()
+    machine.send_key("esc")
+    time.sleep(0.5)
+    assert not controls(), "the first Escape after a keyed open"
 expect("put back", in_time("put back", lambda: touch(f"0:0.85,{TOP}@50 0:0.85,0.4@300 0:0.85,0.09@250 0:up@10"), ("strip", "closed")), [("strip", "closed"), IGNORED])
 assert not controls() and not bar()
 # often: its samples fall while the window is still being mapped.
@@ -547,6 +555,15 @@ for name, target, shown in (("launcher", "launcher", launcher), ("center", "noti
     close_controls()
     ipc("bar", "hide")
     time.sleep(1.5)
+# its icon opens the launcher, turns it around and closes it.
+ipc("bar", "show")
+time.sleep(1.5)
+for want in (True, False, True, False):
+    expect("the bar's launcher icon", tap(0.019, 0.02), [])
+    time.sleep(1)
+    assert launcher() == want and bar(), f"{want}: {layers()}"
+ipc("bar", "hide")
+time.sleep(1.5)
 # the bar on its way out no longer takes the top; the strip does.
 for _ in range(3):
     ipc("bar", "show")

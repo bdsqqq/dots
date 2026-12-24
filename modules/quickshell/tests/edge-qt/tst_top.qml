@@ -6,6 +6,7 @@ import Quickshell
 import Quickshell.Wayland
 import "design" as Design
 import "primitives/FrameLogic.js" as Logic
+import "controlcenter/GridLogic.js" as Grid
 
 TestCase {
     id: test
@@ -24,6 +25,8 @@ TestCase {
     property bool settling: false
     property bool barVisible: false
     property real endedAt: -Infinity
+    // the next set() must not change what is on screen.
+    property bool probing: false
 
     Component { id: stripType; EdgeStrips {} }
     Component { id: panelType; ControlCenter {} }
@@ -32,6 +35,11 @@ TestCase {
 
     // the shell, without its settling, or with `settling` until grant().
     function set(open) {
+        if (probing) {
+            probing = false
+            same(() => set(open), "caught")
+            return
+        }
         wanted = open
         strip.opened = open
         bar.controlsOpened = open
@@ -103,7 +111,7 @@ TestCase {
     function open() {
         set(true)
         backdrop(panel).landed = true
-        tryVerify(() => panel.slide.settled && panel.slide.position === 1)
+        tryVerify(() => panel.slide.still && panel.slide.position === 1)
         wait(40)
     }
     function openBar() {
@@ -175,42 +183,161 @@ TestCase {
         tryVerify(() => panel.slide.settled)
         compare(panel.slide.position, 1)
     }
-    // the reported fault: it popped in and out.
-    function test_open_and_close_ride_the_spring() {
-        const seen = []
-        const watch = () => seen.push(panel.slide.position)
+    // ── opened and closed without a finger
+    readonly property var there: panel ? panel.slide.there : null
+    // the panel as it is drawn (primitives/Arriving.qml).
+    function whole() { return find(panel.contentItem, i => "shown" in i && "edge" in i) }
+    // what is on screen now, and `do_` changes none of it.
+    function look() { const w = whole(); return [w.y, w.opacity, w.scale, w.shown] }
+    function same(do_, what) {
+        const was = look()
+        do_()
+        const is = look()
+        for (let i = 0; i < was.length; i++) verify(Math.abs(is[i] - was[i]) < 0.001, what + ": " + was + " to " + is)
+    }
+    function until(at, way) { tryVerify(() => way > 0 ? there.position >= at : there.position <= at, 1000) }
+    function test_a_tap_opens_and_closes_close_by() {
+        const near = Design.Theme.t.layerNear
+        const w = whole(), seen = []
+        // between frames: a binding of one move may run before the next one's.
+        const watch = () => { while (!panel.slide.still && panel.visible) { wait(4); if (panel.visible) seen.push(look()) } }
         set(true)
+        compare(look()[1], 0, "nothing drawn before the capture")
         backdrop(panel).landed = true
-        panel.slide.positionChanged.connect(watch)
-        tryVerify(() => panel.slide.settled)
-        verify(seen.length > 5 && seen[0] < 0.2, "in steps: " + seen.length)
-        for (let i = 1; i < seen.length; i++) verify(seen[i] >= seen[i - 1] - 0.001)
+        verify(!hasInput(panel), "nor touched")
+        tryVerify(() => hasInput(panel), 200)
+        verify(there.position < 0.9, "but input doesn't wait for all of it")
+        watch()
+        verify(seen.length > 4, "in steps: " + seen.length)
+        // one progress: each is the same line of `shown`.
+        const line = () => {
+            for (const [y, o, s, p] of seen) {
+                verify(Math.abs(y + (1 - p) * near) < 0.01 && Math.abs(o - p) < 0.001, "one progress: " + [y, o, s, p])
+                verify(Math.abs(s - (Design.Theme.t.layerScale + (1 - Design.Theme.t.layerScale) * p)) < 0.001)
+            }
+        }
+        line()
+        for (let i = 1; i < seen.length; i++) verify(seen[i][3] >= seen[i - 1][3])
+        verify(w.scale === 1 && w.opacity === 1 && !w.layer.enabled, "nothing of it left at rest")
         seen.length = 0
         set(false)
         verify(panel.visible, "the exit plays")
         verify(!hasInput(panel), "without taking input")
-        wait(60)
-        const at = panel.slide.position, v = panel.slide.velocity
-        verify(at > 0 && at < 1 && v < 0)
-        // the same owner back mid-exit turns around with its speed.
-        set(true)
-        compare(panel.slide.position, at)
-        compare(panel.slide.velocity, v)
-        tryVerify(() => panel.slide.settled)
-        compare(panel.slide.position, 1)
-        set(false)
-        tryVerify(() => !panel.visible)
-        // nothing fades: the tiles are drawn whole from the first step.
-        compare(find(panel.contentItem, i => i.y === panel.slideY && i.children.length > 1 && i !== backdrop(panel)).opacity, 0)
+        watch()
+        verify(!panel.visible)
+        line()
     }
-    function test_nothing_fades() {
+    function test_a_tap_lands_while_it_arrives() {
+        set(true)
+        backdrop(panel).landed = true
+        tryVerify(() => hasInput(panel), 200)
+        verify(there.position < 0.8)
+        // on the wi-fi disc as it is drawn.
+        const p = whole().mapToItem(null, 64, 58)
+        tap(panel, p.x, p.y)
+        compare(registry.calls.length, 1)
+    }
+    function test_turning_around_never_jumps_data() { return [0.2, 0.5, 0.8].map(at => ({ tag: at, at: at })) }
+    function test_turning_around_never_jumps(d) {
+        set(true)
+        backdrop(panel).landed = true
+        until(d.at, 1)
+        same(() => set(false), "closed on its way in")
+        until(d.at * 0.9, -1)
+        same(() => set(true), "and back")
+        tryVerify(() => panel.slide.still && there.position === 1)
+        same(() => set(false), "closed")
+        until(d.at, -1)
+        same(() => set(true), "opened on its way out")
+        // a key turns it around too.
+        panel.keyed = true
+        same(() => set(false), "by a key, moving")
+        same(() => set(true), "again")
+        tryVerify(() => panel.slide.still && there.position === 1)
+    }
+    function test_a_key_does_not_wait() {
+        panel.keyed = true
+        set(true)
+        verify(!panel.slide.revealed)
+        backdrop(panel).landed = true
+        verify(panel.slide.still && look()[1] === 1 && look()[0] === 0)
+        set(false)
+        verify(!panel.visible)
+        // so does Escape, however it was opened.
+        panel.keyed = false
+        open()
+        panel.escaped()
+        verify(!wanted && !panel.visible)
+        set(true)
+        backdrop(panel).landed = true
+        verify(there.position < 0.5, "only that once")
+    }
+    function test_a_pull_catches_it_leaving_data() { return [0.7, 0.4, 0.1].map(at => ({ tag: at, at: at })) }
+    function test_a_pull_catches_it_leaving(d) {
+        open()
+        set(false)
+        const t = touchEvent(strip.contentItem)
+        down(t, 0, strip, 100, 4)
+        until(d.at, -1)
+        probing = true
+        t.move(0, strip.contentItem, 100, 20).commit()
+        tryVerify(() => wanted, 100)
+        verify(!probing)
+        let last = look()
+        for (let y = 24; y <= 120; y += 8) {
+            wait(16)
+            t.move(0, strip.contentItem, 100, y).commit()
+            const now = look()
+            verify(now[1] >= last[1] - 0.001 && now[0] >= last[0] - 0.01, "only back: " + last + " to " + now)
+            last = now
+        }
+        compare(panel.slide.holder, "strip")
+        up(t, 0, strip, 100, 120)
+        verify(wanted)
+        tryVerify(() => panel.slide.still && panel.slide.position === 1 && there.position === 1)
+    }
+    // the speed is the finger's, and nothing is played again.
+    function test_a_flick_away_goes_on_from_there() {
+        open()
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 120, 390)
+        drag(t, 0, panel, 120, 390, 250, 5)
+        wait(16)
+        const at = look()
+        verify(at[1] === 1 && at[0] < -80, "whole under the finger")
+        let least = at[0]
+        const w = whole(), watch = () => { if (w.y > least + 0.01) fail("back in: " + least + " to " + w.y); least = w.y }
+        probing = true
+        up(t, 0, panel, 120, 250)
+        verify(!probing)
+        verify(!wanted)
+        verify(panel.slide.away > Design.Theme.t.layerNear, "thrown: " + panel.slide.away)
+        w.yChanged.connect(watch)
+        wait(60)
+        w.yChanged.disconnect(watch)
+        verify(least < at[0] - 25, "on out: " + at[0] + " to " + least)
+        tryVerify(() => !panel.visible)
+        open()
+        compare(look()[0], 0)
+    }
+    function test_a_flick_let_go_before_the_capture_shows_there() {
+        const t = touchEvent(strip.contentItem)
+        down(t, 0, strip, 100, 4)
+        drag(t, 0, strip, 100, 4, 160, 4)
+        up(t, 0, strip, 100, 160)
+        backdrop(panel).landed = true
+        verify(Math.abs(edge() - 160) < 2, "where the finger left it: " + edge())
+        compare(there.position, 1)
+        tryVerify(() => panel.slide.still)
+    }
+    function test_nothing_fades_under_a_finger() {
         const t = touchEvent(strip.contentItem)
         down(t, 0, strip, 100, 4)
         backdrop(panel).landed = true
         drag(t, 0, strip, 100, 4, 40, 4)
-        const tiles = find(panel.contentItem, i => i.y === panel.slideY && i.y !== 0)
-        verify(tiles)
-        compare(tiles.opacity, 1)
+        verify(whole().y < 0)
+        compare(whole().opacity, 1)
+        verify(!whole().layer.enabled)
         up(t, 0, strip, 100, 40)
     }
     function test_second_finger_cancels_the_pull() {
@@ -296,6 +423,99 @@ TestCase {
         tryVerify(() => panel.slide.position === 1)
     }
 
+    function test_a_hosted_control_opens_its_hosts_card() {
+        open()
+        const layer = panel.expansionLayer
+        panel.openDetail("night")
+        compare(panel.expanded, "display")
+        tryVerify(() => layer.progress === 1)
+        compare(panel.shownView, "displays")
+        const parts = []
+        const look = item => { if (item.hosted === true) parts.push(item.vertical); for (const c of item.children) look(c) }
+        look(layer)
+        compare(parts, ["night"])
+        // its own tile, where it has one, and a card without it.
+        panel.goBack()
+        tryVerify(() => !layer.active)
+        panel.openDetail("mic")
+        compare(panel.expanded, "slot:mic")
+        tryVerify(() => layer.progress === 1)
+        compare(panel.shownView, "mic")
+        parts.length = 0
+        look(layer)
+        compare(parts, [])
+    }
+    // S1
+    function test_a_hosted_control_is_scrolled_to() {
+        registry.cardHeight = 700
+        open()
+        panel.height = 400
+        const layer = panel.expansionLayer
+        const parts = () => {
+            const found = []
+            const look = item => { if (item.hosted !== undefined) found.push(item); for (const c of item.children) look(c) }
+            look(layer)
+            return found
+        }
+        const list = () => find(layer, i => "flickableDirection" in i)
+        const top = () => parts()[1].mapToItem(list(), 0, 0).y
+        const seen = () => top() >= 0 && top() + 44 <= list().height
+        panel.openDetail("mic", "sound")
+        tryVerify(() => layer.progress === 1 && layer.scrolls)
+        compare(parts().map(p => p.vertical), ["sound", "mic"])
+        tryVerify(seen, 1000, "asked for")
+        parts()[0].implicitHeight = 900
+        wait(50)
+        verify(seen(), "rows that come in above it: " + top())
+        // a finger's scroll stands, until it is asked for again.
+        tryCompare(Design.Motion, "active", 0)
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 150)
+        drag(t, 0, panel, 200, 150, 380, 10)
+        up(t, 0, panel, 200, 380)
+        tryVerify(() => !list().moving)
+        verify(!seen())
+        parts()[0].implicitHeight = 910
+        wait(50)
+        verify(!seen(), "left there")
+        const before = parts()[0].asked
+        panel.openDetail("mic", "sound")
+        tryVerify(seen)
+        verify(parts()[0].asked !== before)
+        // R2: then its host is.
+        panel.openDetail("sound", "sound")
+        tryVerify(() => list().contentY === 0)
+        list().contentY = 100
+        parts()[0].implicitHeight = 920
+        wait(50)
+        compare(list().contentY, 100, "only when asked")
+        panel.goBack()
+        tryVerify(() => !layer.active)
+        panel.openDetail("sound", "sound")
+        tryVerify(() => layer.progress === 1 && layer.scrolls)
+        wait(50)
+        compare(list().contentY, 0, "its host alone")
+        panel.goBack()
+        tryVerify(() => !layer.active)
+        panel.openDetail("night")
+        tryVerify(() => layer.progress === 1)
+        const night = find(layer, i => i.vertical === "night")
+        tryVerify(() => { const y = night.mapToItem(list(), 0, 0).y; return y >= 0 && y + 44 <= list().height })
+        // R1
+        verify(registry.cardKeys.length >= 5)
+        compare(new Set(registry.cardKeys).size, registry.cardKeys.length)
+    }
+    // S2: quickshell gives a window whose output went another one, then destroys it.
+    function test_holds_go_with_the_screen_they_were_taken_for() {
+        const p = panelType.createObject(null, { screen: Qt.application.screens[0], registry: registry })
+        p.isOpen = true
+        backdrop(p).landed = true
+        tryVerify(() => registry.held.length > 0)
+        p.screen = { name: "another", width: 1280, height: 800 }
+        p.destroy()
+        wait(50)
+        compare(registry.held, [])
+    }
     function test_output_switched_under_a_pull_from_the_bar() {
         openBar()
         const t = touchEvent(bar.contentItem)
@@ -334,15 +554,15 @@ TestCase {
     function test_downward_swipe_during_the_entry() {
         set(true)
         backdrop(panel).landed = true
-        wait(60)
+        wait(20)
         const t = touchEvent(panel.contentItem)
         down(t, 0, panel, 200, 20)
-        let last = panel.slide.position
+        let last = panel.slideY
         for (let y = 20; y <= 90; y += 7) {
             wait(8)
             t.move(0, panel.contentItem, 200, y).commit()
-            verify(panel.slide.position >= last - 0.001, "never back: " + last + " to " + panel.slide.position)
-            last = panel.slide.position
+            verify(panel.slideY >= last - 0.01, "never back: " + last + " to " + panel.slideY)
+            last = panel.slideY
         }
         wait(150)
         up(t, 0, panel, 200, 90)
@@ -370,20 +590,23 @@ TestCase {
         compare(panel.slide.holder, "drag")
         set(false)
         verify(!panel.slide.held)
-        tryVerify(() => panel.slide.position < 0.1)
+        const left = panel.slide.position
+        tryVerify(() => there.position < 0.6)
         verify(panel.visible, "still leaving")
         const t = touchEvent(strip.contentItem)
         down(t, 1, strip, 100, 4)
-        drag(t, 1, strip, 100, 4, 180, 8)
+        drag(t, 1, strip, 100, 4, 60, 8)
         verify(wanted)
         compare(panel.slide.holder, "strip")
         wait(300)
         const at = panel.slide.position
+        // from the bezel, its hidden lead included, as any pull.
+        verify(Math.abs(at - left - (60 + panel.slide.lead) / panel.slide.travel) < 0.02, "1:1 from where it was: " + left + " to " + at)
         old.release(0, panel.contentItem, 120, 300).commit()
         compare(panel.slide.holder, "strip")
         wait(100)
         verify(Math.abs(panel.slide.position - at) < 0.001, "left there")
-        drag(t, 1, strip, 100, 180, 260, 5)
+        drag(t, 1, strip, 100, 60, 260, 5)
         up(t, 1, strip, 100, 260)
         verify(wanted)
         tryVerify(() => panel.slide.position === 1)
@@ -447,31 +670,372 @@ TestCase {
         verify(wanted)
         compare(panel.expanded, "connectivity")
     }
-    function test_the_card_rides_along() {
+    // ── a drag moves the top layer, never one below it
+    function card() { return panel.expansionLayer }
+    function openCard() {
         open()
-        panel.openDetail("wifi")
-        const layer = panel.expansionLayer
-        tryVerify(() => layer.progress === 1)
+        panel.openDetail("sound", "sound")
+        tryVerify(() => card().sheet.still && card().progress === 1)
+        wait(20)
+    }
+    function panelStill(what) {
+        compare(panel.slideY + 0, 0, what)
+        compare(panel.slide.holder, null, what)
+        verify(wanted, what)
+    }
+    function test_a_drag_on_the_card_moves_the_card_data() { return [{ tag: "up", way: -1 }, { tag: "down", way: 1 }] }
+    function test_a_drag_on_the_card_moves_the_card(d) {
+        openCard()
+        const home = card().cardRect, y = home.y + home.height / 2
         let t = touchEvent(panel.contentItem)
-        down(t, 0, panel, 200, 280)
-        drag(t, 0, panel, 200, 280, 200, 8)
-        verify(panel.slide.position < 1)
-        compare(layer.y, panel.slideY)
-        verify(layer.shown)
-        wait(150)
-        up(t, 0, panel, 200, 200)
-        verify(wanted)
-        tryVerify(() => panel.slide.settled)
-        verify(layer.shown, "back home, still open")
+        down(t, 0, panel, 200, y)
+        drag(t, 0, panel, 200, y, y + 60 * d.way, 10)
+        wait(20)
+        compare(card().sheet.holder, "drag")
+        const slop = Application.styleHints.startDragDistance
+        const lean = -card().sheet.stray.position * card().sheet.travel
+        verify(Math.abs(lean - (60 - slop) * d.way) < 2, "its content 1:1: " + lean)
+        verify((card().cardRect.y - home.y) * d.way > 0, "the way the finger went: " + home.y + " to " + card().cardRect.y)
+        panelStill("under it")
+        wait(120)
+        up(t, 0, panel, 200, y + 60 * d.way)
+        verify(card().shown, "let go early")
+        tryVerify(() => card().sheet.still)
+        compare(card().cardRect.y, home.y, "back")
+        panelStill("still")
+        // further, and slowly.
         t = touchEvent(panel.contentItem)
-        down(t, 1, panel, 200, 300)
-        drag(t, 1, panel, 200, 300, 80, 8)
-        up(t, 1, panel, 200, 80)
+        down(t, 1, panel, 200, y)
+        drag(t, 1, panel, 200, y, y + 130 * d.way, 10)
+        wait(120)
+        const at = card().cardRect
+        up(t, 1, panel, 200, y + 130 * d.way)
+        compare(panel.expanded, "", "dismissed")
+        verify(Math.abs(card().cardRect.y - at.y) < 1, "from where it was")
+        panelStill("the panel stays")
+        tryVerify(() => !card().active)
+        panelStill("and after it")
+        // the next one is the panel's.
+        t = touchEvent(panel.contentItem)
+        down(t, 2, panel, 200, 300)
+        drag(t, 2, panel, 200, 300, 200, 6)
+        compare(panel.slide.holder, "drag")
+        up(t, 2, panel, 200, 200)
+    }
+    function test_a_flick_dismisses_the_card_with_its_speed() {
+        openCard()
+        const y = card().cardRect.y + 40
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, y)
+        drag(t, 0, panel, 200, y, y + 60, 4)
+        up(t, 0, panel, 200, y + 60)
+        compare(panel.expanded, "")
+        verify(card().sheet.velocity < -1 && card().sheet.stray.velocity < -1, card().sheet.velocity + ", " + card().sheet.stray.velocity)
+        panelStill("a flick")
+        tryVerify(() => !card().active)
+        panelStill("done")
+    }
+    function test_beside_the_card_is_the_cards_too() {
+        openCard()
+        const c = card().cardRect
+        const y = c.y > 60 ? 30 : c.y + c.height + 60
+        verify(!card().covers(200, y))
+        let t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, y)
+        drag(t, 0, panel, 200, y, y + 50, 6)
+        compare(card().sheet.holder, "drag")
+        panelStill("beside")
+        wait(120)
+        up(t, 0, panel, 200, y + 50)
+        verify(card().shown)
+        tryVerify(() => card().sheet.still)
+        t = touchEvent(panel.contentItem)
+        down(t, 1, panel, 200, y)
+        drag(t, 1, panel, 200, y, y + 160, 8)
+        up(t, 1, panel, 200, y + 160)
+        compare(panel.expanded, "")
+        panelStill("the panel is next")
+    }
+    // ── cards over cards
+    function layers() { return panel.expansionLayer.parent ? panel.cards.layers : [] }
+    function views() { return [panel.shownView].concat(panel.cards.views) }
+    function settled() { return layers().every(l => l.sheet.still) }
+    function openStack() {
+        registry.displaysList = [{ output: "eDP-1", label: "built-in", builtin: true, enabled: true, brightness: null, detail: "" }, { output: "HDMI-A-1", label: "desk", builtin: false, enabled: true, brightness: null, detail: "" }]
+        open()
+        panel.openDetail("displays", "display")
+        tryVerify(settled)
+        panel.push("displays:HDMI-A-1")
+        tryVerify(settled)
+        wait(20)
+    }
+    function row(output) { return find(card(), i => i.opens === "displays:" + output) }
+    function test_a_row_opens_a_card_over_its_own() {
+        openStack()
+        compare(views().join(), "displays,displays:HDMI-A-1")
+        const [page, list] = layers()
+        verify(list === card() && page !== list && list.shown && list.progress === 1, "the list stays")
+        // out of the row, further in than the list.
+        const r = row("HDMI-A-1").mapToItem(card(), 0, 0)
+        compare(page.source.y, r.y)
+        verify(page.cardRect.width < list.cardRect.width && page.cardRect.x > list.cardRect.x)
+        verify(page.cardRect.y >= list.cardRect.y + Grid.gooPeek, "the list's title shows")
+        const was = JSON.stringify(list.cardRect)
+        panel.goBack()
+        compare(panel.topView, "displays")
+        tryVerify(() => layers().length === 1)
+        compare(JSON.stringify(list.cardRect), was)
+        verify(list.shown)
+        panel.goBack()
+        tryVerify(() => !card().active)
+        verify(wanted)
+    }
+    // the panel, the group, a member, a page over that; every way to dismiss one.
+    function test_layers_go_one_at_a_time_data() { return [{ tag: "back" }, { tag: "beside" }, { tag: "drag" }, { tag: "outside" }] }
+    function test_layers_go_one_at_a_time(d) {
+        openStack()
+        panel.push("mic")
+        tryVerify(settled)
+        wait(20)
+        compare(views().length, 3)
+        for (let n = 3; n > 0; n--) {
+            const top = layers()[0]
+            const c = top.cardRect
+            if (d.tag === "back") panel.goBack()
+            else if (d.tag === "outside") panel.tappedOutside()
+            else if (d.tag === "beside") {
+                // the padding, however tall the card.
+                verify(!top.covers(4, 780))
+                tap(panel, 4, 780)
+            } else {
+                const y = c.y + c.height / 2
+                const t = touchEvent(panel.contentItem)
+                down(t, n, panel, 200, y)
+                drag(t, n, panel, 200, y, y + 150, 8)
+                compare(top.sheet.holder, "drag")
+                for (const l of layers().slice(1)) verify(!l.sheet.held && l.progress === 1 && l.sheet.stray.position === 0, "those under it hold still")
+                panelStill("under " + n)
+                up(t, n, panel, 200, y + 150)
+            }
+            panelStill("still open at " + n)
+            compare(top.shown, false)
+            tryVerify(() => n === 1 ? !card().active : layers().length === n - 1)
+            wait(20)
+            compare(card().shown, n > 1)
+        }
+        // then the panel.
+        if (d.tag !== "outside") return
+        panel.tappedOutside()
         verify(!wanted)
-        verify(layer.shown, "leaves with the panel")
+    }
+    function test_a_top_card_let_go_early_comes_back() {
+        openStack()
+        const page = layers()[0], home = page.cardRect.y
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, home + 100)
+        drag(t, 0, panel, 200, home + 100, home + 40, 8)
+        compare(page.sheet.holder, "drag")
+        compare(card().sheet.holder, null)
+        wait(120)
+        up(t, 0, panel, 200, home + 40)
+        tryVerify(settled)
+        compare(page.cardRect.y, home)
+        compare(panel.topView, "displays:HDMI-A-1")
+    }
+    // caught on its way in, turned around on its way out.
+    function test_a_stacked_card_turns_around() {
+        openStack()
+        const page = layers()[0]
+        panel.goBack()
+        tryVerify(() => page.progress < 0.8)
+        const at = page.progress
+        panel.push("displays:HDMI-A-1")
+        verify(layers()[0] === page && Math.abs(page.progress - at) < 0.001)
+        tryVerify(settled)
+        verify(page.shown && page.progress === 1)
+        // another one waits for it.
+        panel.goBack()
+        panel.push("displays:eDP-1")
+        compare(layers().length, 2)
+        tryVerify(() => settled() && panel.topView === "displays:eDP-1")
+        compare(layers().length, 2)
+    }
+    function test_a_display_unplugged_closes_its_page() {
+        openStack()
+        const list = registry.displaysList
+        registry.displaysList = [list[1]]
+        wait(20)
+        compare(panel.topView, "displays:HDMI-A-1", "the other one: it stays, its row elsewhere")
+        const r = row("HDMI-A-1")
+        verify(r)
+        registry.displaysList = [list[0]]
+        compare(panel.topView, "displays")
+        tryVerify(() => layers().length === 1)
+        verify(card().shown)
+        verify(row("eDP-1").visible)
+        compare(card().sheet.holder, null)
+        // turned off is no unplugging.
+        panel.push("displays:eDP-1")
+        registry.displaysList = [Object.assign({}, list[0], { enabled: false })]
+        wait(20)
+        compare(panel.topView, "displays:eDP-1")
+    }
+    function test_a_page_gone_under_the_finger() {
+        openStack()
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 340)
+        registry.displaysList = [registry.displaysList[0]]
+        tryVerify(() => layers().length === 1)
+        drag(t, 0, panel, 200, 340, 200, 8)
+        compare(card().sheet.stray.position, 0, "nor does the list move instead")
+        panelStill("a finger whose layer is gone")
+        up(t, 0, panel, 200, 200)
+        const again = touchEvent(panel.contentItem)
+        down(again, 1, panel, 200, 300)
+        drag(again, 1, panel, 200, 300, 360, 6)
+        compare(card().sheet.holder, "drag", "the next one does")
+        up(again, 1, panel, 200, 360)
+    }
+    function test_a_detail_asked_for_over_a_stack() {
+        openStack()
+        panel.openDetail("sound", "sound")
+        tryVerify(() => panel.topView === "sound" && settled())
+        compare(layers().length, 1)
+        // the list again, with its page open: down to the list.
+        panel.openDetail("displays", "display")
+        tryVerify(() => panel.topView === "displays" && settled())
+        panel.push("displays:eDP-1")
+        tryVerify(settled)
+        panel.openDetail("displays", "display")
+        compare(panel.topView, "displays")
+        verify(card().shown, "it stayed")
+        tryVerify(() => layers().length === 1)
+        // a member while the group is out, then another.
+        panel.openGroup()
+        tryVerify(() => panel.topView === "group" && settled())
+        panel.openDetail("wifi")
+        tryVerify(settled)
+        compare(views().join(), "group,wifi")
+        panel.openDetail("bluetooth")
+        tryVerify(() => settled() && panel.topView === "bluetooth")
+        compare(views().join(), "group,bluetooth")
+        // one tile, two views: in, and out again as the other.
+        panel.closeExpansion()
+        tryVerify(() => !card().active)
+        panel.openDetail("wifi")
+        tryVerify(settled)
+        panel.openDetail("bluetooth")
+        tryVerify(() => settled() && panel.topView === "bluetooth")
+        compare(views().join(), "bluetooth")
+        // both at once.
+        panel.closeExpansion()
+        tryVerify(() => !card().active)
+        panel.navigate("display", ["displays", "displays:eDP-1"])
+        tryVerify(() => settled() && panel.topView === "displays:eDP-1")
+    }
+    function test_closing_the_panel_drops_the_stack() {
+        openStack()
+        set(false)
         tryVerify(() => !panel.visible)
+        compare(layers().length, 1)
+        verify(!card().active)
+        compare(panel.expanded, "")
+        open()
+        compare(panel.topView, "")
+        panel.openDetail("displays", "display")
+        tryVerify(settled)
+        panel.push("displays:eDP-1")
+        tryVerify(settled)
+        panel.keyed = true
+        set(false)
+        verify(!panel.visible && layers().length === 1)
+        verify(!card().active)
+    }
+    function test_the_card_is_caught_mid_morph() {
+        open()
+        panel.openDetail("sound", "sound")
+        tryVerify(() => card().sheet.position > 0.4)
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 340)
+        for (let y = 342; y <= 354; y += 4) { wait(8); t.move(0, panel.contentItem, 200, y).commit() }
+        wait(20)
+        compare(card().sheet.holder, "drag")
+        const at = card().sheet.position
+        wait(150)
+        verify(Math.abs(card().sheet.position - at) < 0.001, "held there")
+        panelStill("opening")
+        up(t, 0, panel, 200, 354)
+        // closing, it is still the top layer where it is drawn.
+        panel.closeExpansion()
+        verify(card().active)
+        const c = card().cardRect
+        const again = touchEvent(panel.contentItem)
+        down(again, 1, panel, 200, c.y + c.height / 2)
+        drag(again, 1, panel, 200, c.y + c.height / 2, c.y + c.height / 2 - 40, 4)
+        panelStill("closing")
+        up(again, 1, panel, 200, c.y + c.height / 2 - 40)
+        tryVerify(() => !card().active)
+        panelStill("closed")
+    }
+    function test_a_second_finger_lets_the_card_go() {
+        openCard()
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 340)
+        drag(t, 0, panel, 200, 340, 500, 8)
+        compare(card().sheet.holder, "drag")
+        t.stationary(0).press(1, panel.contentItem, 300, 600).commit()
+        compare(card().sheet.holder, null)
+        t.release(0, panel.contentItem, 200, 500).release(1, panel.contentItem, 300, 600).commit()
+        wait(50)
+        verify(card().shown, "nor is either a tap")
+        tryVerify(() => card().sheet.still && card().progress === 1)
+        panelStill("two fingers")
+    }
+    // Escape, or a tap elsewhere, takes the card from the finger: it moves nothing more.
+    function test_the_card_closed_under_the_finger_data() { return [{ tag: "Escape" }, { tag: "closed" }] }
+    function test_the_card_closed_under_the_finger(d) {
+        openCard()
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 340)
+        drag(t, 0, panel, 200, 340, 400, 6)
+        compare(card().sheet.holder, "drag")
+        const at = card().cardRect.y
+        if (d.tag === "Escape") panel.goBack()
+        else panel.closeExpansion()
+        verify(Math.abs(card().cardRect.y - at) < 0.01, "from where it was")
+        compare(card().sheet.holder, null)
+        drag(t, 0, panel, 200, 400, 100, 12)
+        panelStill("the finger doesn't take the panel instead")
+        tryVerify(() => !card().active)
+        drag(t, 0, panel, 200, 100, 20, 4)
+        panelStill("nor once it is gone")
+        up(t, 0, panel, 200, 20)
+        panelStill("lifted")
+    }
+    function test_the_panel_closed_under_a_dragged_card() {
+        openCard()
+        const t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 340)
+        drag(t, 0, panel, 200, 340, 400, 6)
+        set(false)
+        compare(card().sheet.holder, null)
+        up(t, 0, panel, 200, 400)
+        tryVerify(() => !panel.visible)
+        verify(!card().active)
         compare(panel.expanded, "", "and is gone for the next one")
-        verify(!layer.active)
+    }
+    function test_beside_a_scrolling_card() {
+        registry.cardHeight = 1500
+        openCard()
+        verify(card().scrolls)
+        const t = touchEvent(panel.contentItem)
+        // the padding beside it.
+        down(t, 0, panel, 4, 300)
+        drag(t, 0, panel, 4, 300, 460, 8)
+        compare(card().sheet.holder, "drag")
+        up(t, 0, panel, 4, 460)
+        compare(panel.expanded, "")
+        panelStill("beside")
     }
     function test_a_scrolling_card_keeps_the_finger() {
         registry.cardHeight = 1500
@@ -497,6 +1061,39 @@ TestCase {
         compare(panel.slide.position, 1)
         up(more, 1, panel, 200, 300)
         verify(wanted)
+    }
+    // too tall for the room under the list's title, a page scrolls; its header drags it.
+    function test_a_tall_page_is_dragged_by_its_header() {
+        registry.cardHeight = 900
+        openStack()
+        const [page, list] = layers()
+        compare(page.cardRect.y, list.cardRect.y + Grid.gooPeek)
+        verify(page.scrolls)
+        const flick = find(page, i => "flickableDirection" in i)
+        const y = page.cardRect.y + 20
+        let t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, y)
+        drag(t, 0, panel, 200, y, y + 60, 6)
+        compare(page.sheet.holder, "drag")
+        compare(flick.contentY, 0)
+        wait(120)
+        up(t, 0, panel, 200, y + 60)
+        tryVerify(settled)
+        verify(page.shown)
+        // below it, the list; and it scrolls again.
+        t = touchEvent(panel.contentItem)
+        down(t, 1, panel, 200, y + 300)
+        drag(t, 1, panel, 200, y + 300, y + 150, 8)
+        compare(page.sheet.holder, null)
+        verify(flick.contentY > 60, "scrolled: " + flick.contentY)
+        up(t, 1, panel, 200, y + 150)
+        tryVerify(() => !flick.moving)
+        // its header is gone from there now.
+        t = touchEvent(panel.contentItem)
+        down(t, 2, panel, 200, y)
+        drag(t, 2, panel, 200, y, y + 40, 6)
+        compare(page.sheet.holder, null)
+        up(t, 2, panel, 200, y + 40)
     }
     function test_a_scrolling_grid_keeps_the_finger() {
         open()
@@ -608,12 +1205,14 @@ TestCase {
         openBar()
         let toggled = 0
         bar.controlCenterToggled.connect(() => toggled++)
+        const icons = []
+        bar.launcherTapped.connect(icon => icons.push(icon))
         const spaces = find(bar.contentItem, i => i.objectName === "workspaces")
         const p = spaces.mapToItem(bar.contentItem, 30, 14)
         tap(bar, 1200, 16)
         compare(toggled, 1, "the clock")
         tap(bar, 20, 16)
-        compare(Quickshell.launched.length, 1, "the launcher button")
+        compare(icons.map(i => [i.x, i.y, i.width, i.height].join()).join(";"), "8,4,32,24", "the launcher button, and where it is")
         tap(bar, p.x, p.y)
         compare(spaces.taps, 1)
         // a drag up closes, and isn't a tap on what it started on.

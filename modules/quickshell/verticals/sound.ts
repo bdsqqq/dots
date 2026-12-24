@@ -24,7 +24,7 @@ export type SoundReadback = {
   /**
    * the latest `wpctl get-volume` of a node, or null; it binds the default
    * sink only when `node` is `current`. volume is 0..1 and may exceed 1
-   * (kept for noop, clamped when shown).
+   * (kept for noop and labels, clamped for the track).
    */
   heard?: { node: number; muted: boolean; volume: number } | null;
   /**
@@ -149,6 +149,8 @@ const setVolume: Op<{ id: string; percent: number }, Sound> = {
   },
   // unclamped: a 140% sink asked for 100% still needs the write.
   noop: (input, s) => s.current === input.id && s.volume === input.percent,
+  // the latest drag wins over one not confirmed yet.
+  replaces: (_, pending) => pending.op === "setVolume",
   settle: (input, s, r): Settle => settleWrite(r.target as NodeTarget | undefined, s, r.id, (c) => Math.round(c.volume * 100) === input.percent),
   timeoutMs: 3000,
 };
@@ -176,14 +178,14 @@ export const sound = {
   face(s: Sound): Face {
     const name = s.sinks.find((x) => x.id === s.current)?.label ?? "no output";
     if (!s.bound) return { symbol: "speaker.slash.fill", summary: name };
-    return { symbol: s.muted ? "speaker.slash.fill" : "speaker.wave.3.fill", value: clampPercent(s.volume) / 100, summary: s.muted ? "muted" : `${clampPercent(s.volume)}%` };
+    return { symbol: s.muted ? "speaker.slash.fill" : "speaker.wave.3.fill", value: clampPercent(s.volume) / 100, summary: s.muted ? "muted" : `${s.volume}%` };
   },
-  // the toggle is "sound on": checked while unmuted.
-  toggle: (s: Sound) => ({ on: s.bound && !s.muted, of: s.current ?? "", change: (next: boolean) => soundCall("setMuted", !next) }),
+  // the toggle is "sound on": checked while unmuted. none until that was read.
+  toggle: (s: Sound) => (s.bound ? { on: !s.muted, of: s.current ?? "", change: (next: boolean) => soundCall("setMuted", !next) } : null),
   range: soundRange,
   sections(s: Sound, _view: "detail" | "settings"): readonly Section<SoundOps>[] {
     const out: Section<SoundOps>[] = [];
-    if (s.bound) out.push({ title: "Volume", rows: [{ key: "volume", kind: "range", label: "Volume", detail: s.muted ? "muted" : `${clampPercent(s.volume)}%`, control: soundRange(s) }] });
+    if (s.bound) out.push({ title: "Volume", rows: [{ key: "volume", kind: "range", label: "Volume", detail: s.muted ? "muted" : `${s.volume}%`, control: soundRange(s) }] });
     out.push({ title: "Output", rows: s.sinks.map((k) => ({ key: k.id, kind: "choice", label: k.label, checked: k.id === s.current, action: soundCall("selectOutput", k.id) })) });
     return out;
   },

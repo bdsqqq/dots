@@ -350,7 +350,8 @@ Scope {
 
     // keep a vertical's reads on while `key` (a view) needs them. a plain
     // key lists its rows (discovery: wi-fi's scanner); a "card:" one only
-    // shows its state, on a tile or in the group's card.
+    // shows its state, on a tile or in the group's card, and can wait a little
+    // (watch.ts watchTiles).
     function hold(id: string, key: string, on: bool): void {
         const p = providers[id]
         if (p && p.hold) p.hold(key, on)
@@ -403,6 +404,10 @@ Scope {
     // and its slider let go at `fraction` of the range, as a call.
     function slot(id: string): var {
         return Logic.slotOf(book, id, avail[id])
+    }
+    // a hosted vertical's mark on its host's tile (controls/Signs.qml).
+    function sign(id: string): var {
+        return Logic.signOf(id, avail[id])
     }
     function slotRangeCall(id: string, fraction: real): var {
         return Logic.slotRangeCall(id, avail[id], fraction)

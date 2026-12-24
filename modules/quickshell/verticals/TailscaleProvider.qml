@@ -53,7 +53,8 @@ Scope {
         if (on) next[key] = true
         else delete next[key]
         holds = next
-        step({ kind: "hold", on: Object.keys(next).length > 0 })
+        const keys = Object.keys(next)
+        step({ kind: "hold", on: keys.length > 0, calm: Logic.watchTiles(keys) })
     }
     function refresh(): void { step({ kind: "peek" }) }
     function dispatch(request: string, op: string, target: var): void {
@@ -75,7 +76,7 @@ Scope {
                 if (number !== n) running = false
             } else if (n !== 0) {
                 number = n
-                command = Logic.tsWatchCommand(provider.socket)
+                command = Logic.tsWatchCommand(provider.socket, Logic.watchCalm(provider.machine))
                 running = true
             }
         }

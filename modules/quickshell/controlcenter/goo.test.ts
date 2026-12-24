@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { catcherTap, contentInteractive, gooInputSlack, gooField, gooFrame, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
+import { catcherTap, contentInteractive, gooInputSlack, gooField, gooFrame, gooLean, gooPeek, gooStackMin, stackPanel, gooMerge, gooOvershoot, gooSpring, expansionShown, leadWarp, liftOnClosed, liftOnRequest, roundedRectDistance } from "./goo.ts";
 import { springSettled, springStep } from "../primitives/knob.ts";
 import { renderLogic } from "./build.ts";
 import { rect } from "./grid.ts";
@@ -34,6 +34,40 @@ test("the spring is the reference's: period .46s, underdamped, settles in under 
   const xs = run(0, 1);
   assert.ok(Math.max(...xs) > 1.01, "overshoots");
   assert.ok(xs.length < 60, `settles in ${xs.length} frames`);
+});
+
+test("under a finger the card moves by it, the tile it came from doesn't", () => {
+  for (const dy of [-120, 80]) {
+    const f = gooFrame(source, target, 44, 32, 0.8);
+    const g = gooLean(f, dy);
+    assert.equal(g.card.y, f.card.y + dy);
+    assert.equal(g.card.height, f.card.height);
+    assert.deepEqual(g.source, f.source);
+    const reach = f.merge / 4;
+    assert.ok(g.bounds.y <= Math.min(g.card.y, source.y) - reach + 1e-9);
+    assert.ok(g.bounds.y + g.bounds.height >= Math.max(g.card.y + g.card.height, source.y + source.height) + reach - 1e-9);
+    // it lands in its slot whatever is left of the drag, without a step.
+    assert.deepEqual(gooLean(gooFrame(source, target, 44, 32, 0), dy).card, source);
+    let last = gooLean(gooFrame(source, target, 44, 32, 1), dy).card.y;
+    for (let m = 1; m >= 0; m -= 0.01) {
+      const y = gooLean(gooFrame(source, target, 44, 32, m), dy).card.y;
+      assert.ok(Math.abs(y - last) < 8, `at ${m}: ${last} to ${y}`);
+      last = y;
+    }
+  }
+});
+
+test("a stacked card leaves the title of the one below in view, while there's room", () => {
+  const panel = rect(24, 16, 372, 760);
+  const list = rect(16, 208, 388, 300);
+  const p = stackPanel(panel, list, 570);
+  assert.equal(p.y, list.y + gooPeek);
+  assert.equal(p.y + p.height, 776);
+  assert.deepEqual([p.x, p.width], [24, 372]);
+  // at the bottom there isn't: it still gets a usable height, or all it needs.
+  assert.equal(stackPanel(panel, rect(16, 700, 388, 84), 570).height, gooStackMin);
+  assert.equal(stackPanel(panel, rect(16, 700, 388, 84), 200).height, 200);
+  assert.ok(stackPanel(rect(24, 16, 372, 200), list, 570).y >= 16, "never past the panel");
 });
 
 test("endpoints: the card is the source at 0 and the target at 1, no merge at either", () => {

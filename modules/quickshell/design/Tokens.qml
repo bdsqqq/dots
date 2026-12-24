@@ -236,6 +236,16 @@ Item {
     property int durationMed: 160
     property int durationSlow: 240
 
+    // where the two volume buttons are on the built-in panel, held in native
+    // landscape: the edge ("top" or "bottom"), how far along the screen (0
+    // left, 1 right) the middle between them is, and the end volume up is at.
+    // the volume OSD sits there and primitives/osd.ts works out every other
+    // orientation from it, so if it is off or backwards, change it here.
+    // tapped beside them on the panel: x 1645 and 1790 of 1920. Lenovo's top
+    // view of the Legion Go 2 has the same place, and + on the right:
+    // https://download.lenovo.com/pccbbs/pubs/legion_go_8/user_guide/en/index.html
+    property var volumeButtons: ({ edge: "top", at: 0.894, up: "right" })
+
     // springs for anything a finger moves (primitives/Fluid.qml), as Apple's
     // (response s, bounce); see docs/FLUID.md.
     // surface: open and close. release: a drag let go toward open. droplet: torn
@@ -245,6 +255,19 @@ Item {
     property var fluidDroplet: Logic.spring(0.45, 0.30)
     property var fluidPress: Logic.spring(0.25, 0.30)
     property var fluidTrack: Logic.spring(0.10, 0)
+    // layers: the panels over the desktop (primitives/Slide.qml `near`).
+    // opened by a tap one starts layerNear px short of home, at layerScale about
+    // the edge it belongs to, transparent and blurred by layerBlur px, and all of
+    // it resolves on one spring: 95% in 125 ms, 85 ms to leave. layerBack: the
+    // rest of the way home from a finger. layerThrow: the most px one thrown out
+    // still moves as it goes.
+    property real layerNear: 24
+    property real layerScale: 0.95
+    property int layerBlur: 16
+    property var layerEnter: Logic.spring(0.26, 0)
+    property var layerExit: Logic.spring(0.18, 0)
+    property var layerBack: Logic.spring(0.28, 0.10)
+    property real layerThrow: 96
     // px a pressed control grows on its short side: it swells under the
     // finger. negative (-4) shrinks it instead; this is the only switch.
     property real pressSwell: 4

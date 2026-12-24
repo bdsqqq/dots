@@ -5,6 +5,7 @@ import QtTest
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Services.Notifications
+import Quickshell.Services.Pipewire
 import "design" as Design
 import "primitives/FrameLogic.js" as Logic
 
@@ -58,6 +59,45 @@ ShellCase {
         _niri().fullscreen = false
         wait(20)
         compare(at(1277, 400), "edge:right")
+    }
+    // ── the volume OSD at the buttons, in the control center's quarter
+    Component { id: sinkType; QtObject { property int id: 7; property bool ready: true; property QtObject audio: QtObject { property real volume: 0.4; property bool muted: false } } }
+    function osdSlider() {
+        const find = i => { if ("tickSnapShare" in i) return i; for (const c of i.children) { const got = find(c); if (got) return got } return null }
+        return find(windows.find(e => "placedOn" in e.w && e.w.visible).w.contentItem)
+    }
+    function test_the_volume_osd_leaves_the_pulls_alone() {
+        registry.states = Object.assign({}, registry.states, { displays: { outputs: [{ name: "eDP-1", builtin: true, enabled: true, transform: "normal" }] } })
+        const sink = sinkType.createObject(shell)
+        Pipewire.defaultAudioSink = sink
+        for (const bar of [false, true]) {
+            ipc("bar", bar ? "show" : "hide")
+            rest()
+            sink.audio.volume = 0.5
+            tryVerify(() => at(1144, bar ? 60 : 20) === "overlay-host", 1000)
+            for (let x = 970; x < 1280; x += 10) compare(at(x, 3), bar ? "bar" : "edge:topRight")
+            if (bar) for (let y = 4; y < 32; y += 4) compare(at(1144, y), "bar")
+            // one that lands on the slider and goes down isn't a drag of it.
+            const slider = osdSlider()
+            const down = finger(1, 1100, bar ? 60 : 20)
+            verify(slider.pressed)
+            down.to(1100, 200).up()
+            verify(!registry.calls.some(c => c.op === "setVolume"))
+            compare(sink.audio.volume, 0.5)
+            const f = finger(0, 1144, 3).to(1144, 260)
+            compare(shell.surfaces.wanted, "controls")
+            tryVerify(() => shell.controlCenterOpen, 1000, "once the OSD has left the screen")
+            verify(!windows.some(e => "placedOn" in e.w && e.w.visible))
+            f.up()
+            rest()
+            compare(shell.surfaces.wanted, "controls")
+            compare(sink.audio.volume, 0.5)
+            ipc("control-center", "close")
+            rest()
+            sink.audio.volume = 0.4
+            wait(100)
+        }
+        Pipewire.defaultAudioSink = null
     }
     function _niri() { return shell.data.find(d => "fullscreen" in d) }
     // ── S3
@@ -119,11 +159,11 @@ ShellCase {
         open("launcher")
         tap(80, 16)
         compare(shell.surfaces.wanted, "none")
-        // the launcher's button asks over ipc: nothing is closed under it first.
+        // the launcher's button closes it once, however it was opened.
         open("launcher")
         tap(20, 16)
-        compare(Quickshell.launched.length, 1)
-        compare(shell.surfaces.wanted, "launcher")
+        compare(shell.surfaces.wanted, "none")
+        compare(Quickshell.launched.length, 0)
     }
     // the open surface's own strip stays above it.
     function test_the_open_surfaces_own_strip() {
@@ -172,6 +212,92 @@ ShellCase {
         open("controls")
         compare(at(640, 60), "overlay-host", "the prompt")
     }
+    // ── a drag moves the layer it lands on, whatever is under it.
+    function test_a_drag_on_a_notice_or_the_prompt_leaves_the_panel() {
+        send()
+        wait(400)
+        open("controls")
+        const still = (what) => {
+            compare(panel().slideY + 0, 0, what)
+            compare(panel().slide.holder, null, what)
+            verify(shell.controlCenterOpen, what)
+        }
+        const n = host("notifications"), o = place(n), r = n.hitRects[0]
+        const x = o.x + r.x + r.width / 2, y = o.y + r.y + r.height / 2
+        const f = finger(0, x, y).to(x, y - 60).to(x + 200, y - 60)
+        compare(f.on, "notifications")
+        still("a notice")
+        f.up()
+        still("a notice, let go")
+        const p = prompt()
+        const g = finger(1, p.x + 20, p.y + p.height / 2).to(1000, 300).to(1000, 20)
+        compare(g.on, "overlay-host")
+        still("the prompt")
+        g.up()
+        still("the prompt, let go")
+    }
+    // the keep / revert question over a stack: it takes its taps, nothing under it goes.
+    function test_the_prompt_over_a_stack() {
+        registry.displaysList = [{ output: "eDP-1", label: "built-in", builtin: true, enabled: true, brightness: null, detail: "" }]
+        ipc("controls", "detail", "displays")
+        rest()
+        compare(panel().topView, "displays")
+        panel().push("displays:eDP-1")
+        rest()
+        const p = prompt()
+        compare(panel().wlr_keyboardFocus, WlrKeyboardFocus.OnDemand)
+        const g = finger(0, p.x + 20, p.y + p.height / 2).to(p.x + 20, p.y + 200)
+        compare(g.on, "overlay-host")
+        g.up()
+        const layers = panel().cards.layers
+        compare(layers.length, 2)
+        for (const l of layers) verify(l.shown && l.sheet.still && l.progress === 1)
+        // beside it, the top card's.
+        tap(1000, 790)
+        compare(panel().topView, "displays")
+        registry.displaysPrompt = null
+        rest()
+        verify(shell.controlCenterOpen)
+        compare(panel().topView, "displays")
+        compare(panel().wlr_keyboardFocus, WlrKeyboardFocus.Exclusive)
+    }
+    // a group opens in its list, not over it: a drag on its cards is the column's.
+    function test_a_drag_on_an_expanded_group_is_the_centers() {
+        send(); send(); send()
+        wait(400)
+        open("center")
+        const c = host("notification-center")
+        c.setExpanded(c.slots[0].key, true)
+        wait(300)
+        verify(c.slots[0].header)
+        const f = finger(0, 1100, 200).to(1160, 200)
+        compare(f.on, "notification-center")
+        verify(c.slide.offset > 30, "the column: " + c.slide.offset)
+        wait(100)
+        f.up()
+        rest()
+        verify(shell.centerOpen)
+        verify(c.slots[0].header, "still open")
+    }
+    // a key doesn't animate, a tap does; the shell says which it was.
+    function test_who_asked() {
+        for (const [target, name] of [["control-center", "control-center"], ["notifications", "notification-center"]]) {
+            const owner = target === "notifications" ? "center" : "controls"
+            ipc(target, "open")
+            tryVerify(() => host(name).visible, 1000)
+            verify(host(name).slide.still && host(name).slide.position === 1, name)
+            ipc(target, "close")
+            verify(!host(name).visible, name)
+            rest()
+            shell.request(owner, true)
+            tryVerify(() => host(name).visible, 1000)
+            verify(!host(name).slide.still, name)
+            rest()
+            shell.request(owner, false)
+            verify(host(name).visible, name)
+            rest()
+        }
+    }
     // ── S6
     function test_a_tap_below_the_moving_panel() {
         open("controls")
@@ -183,10 +309,10 @@ ShellCase {
         open("controls")
         tap(1000, bottom - 6)
         verify(shell.controlCenterOpen)
-        ipc("control-center", "close")
-        wait(60)
-        ipc("control-center", "open")
-        verify(panel().slideY < -20 && panel().slide.usable, "on its way: " + panel().slideY)
+        shell.request("controls", false)
+        for (let i = 0; i < 40 && panel().slideY > -5; i++) wait(2)
+        shell.request("controls", true)
+        verify(panel().slideY < -4 && panel().slide.usable, "on its way: " + panel().slideY)
         tap(1000, bottom + panel().slideY + 8)
         verify(!shell.controlCenterOpen, "below them as they are now")
         rest()
@@ -194,10 +320,10 @@ ShellCase {
         open("controls")
         panel().openDetail("wifi")
         rest()
-        ipc("control-center", "close")
-        wait(60)
-        ipc("control-center", "open")
-        verify(panel().slideY < -20 && panel().slide.usable, "on its way: " + panel().slideY)
+        shell.request("controls", false)
+        for (let i = 0; i < 40 && panel().slideY > -5; i++) wait(2)
+        shell.request("controls", true)
+        verify(panel().slideY < -4 && panel().slide.usable, "on its way: " + panel().slideY)
         compare(panel().expanded, "connectivity")
         tap(1000, 797)
         compare(panel().expanded, "", "the card first")
@@ -212,7 +338,7 @@ ShellCase {
         const disc = find(layer, i => i.label === "wifi" && "holdEnabled" in i)
         const p = disc.mapToItem(null, disc.width / 2, disc.height / 2)
         const f = finger(0, 860 + p.x, p.y)
-        tryVerify(() => panel().shownView === "wifi", 1000)
+        tryVerify(() => panel().topView === "wifi", 1000)
         f.to(860 + p.x, 0, 12)
         compare(panel().slide.position, 1)
         f.up()
@@ -223,8 +349,8 @@ ShellCase {
         ipc("controls", "detail", "displays")
         rest()
         compare(panel().shownView, "displays")
-        ipc("control-center", "close")
-        wait(90)
+        shell.request("controls", false)
+        wait(60)
         ipc("control-center", "open")
         rest()
         compare(panel().shownView, "displays")
@@ -353,7 +479,7 @@ ShellCase {
         for (const n of ["bar", "control-center"]) verify(host(n).visible && !above(n), n)
         verify(!host("notifications").visible, "the notices step aside")
         // on its way out it turns around, under it still.
-        ipc("control-center", "close")
+        shell.request("controls", false)
         wait(60)
         ipc("control-center", "open")
         rest()
@@ -593,7 +719,9 @@ ShellCase {
         _niri().fullscreen = d.full
         const bar = host("bar")
         let card = d.when === "first" ? prompt() : null
-        const now = () => ({ bar: bar.usable, shown: bar.usable ? 32 + bar.claims[0].y : 0, full: d.full, owner: d.owner, prompt: card, notices: [] })
+        // the panel and the center from their first frame on.
+        const there = () => d.owner === "controls" ? panel().slide.usable : d.owner !== "center" || host("notification-center").usable
+        const now = () => ({ bar: bar.usable, shown: bar.usable ? 32 + bar.claims[0].y : 0, full: d.full, owner: there() ? d.owner : "none", prompt: card, notices: [] })
         const owned = d.owner
         if (owned !== "none") shell.request(owned, true)
         tryVerify(() => !shell.surfaces.settling, 1000)
@@ -621,19 +749,20 @@ ShellCase {
         }
         verify(moving > 0, "seen on its way")
         rest()
+        verify(there())
         sweep(now(), "at rest", true)
         ipc("bar", "hide")
         for (let i = 0; i < 40 && bar.slide.active; i++) { sweep(now(), "the bar leaving", true); wait(8) }
         rest()
         if (owned !== "controls") return
         // the panel turning around: its window takes the same all along.
-        ipc("control-center", "close")
+        shell.request("controls", false)
         d.owner = "none"
         wait(40)
         sweep(now(), "the panel leaving", true)
         ipc("control-center", "open")
         d.owner = "controls"
-        for (let i = 0; i < 40 && panel().slide.active; i++) { sweep(now(), "the panel at " + panel().slideY, true); wait(8) }
+        for (let i = 0; i < 40 && !panel().slide.still; i++) { sweep(now(), "the panel at " + panel().slideY, true); wait(8) }
     }
     function test_nothing_undrawn_takes_a_point() {
         Quickshell.captures = false

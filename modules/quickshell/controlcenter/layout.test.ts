@@ -21,12 +21,24 @@ test("the tracked layout.json is the handheld default", () => {
   assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
   assert.deepEqual(
     r.layout.slots.map((s) => [s.key, s.size]),
-    [["links", "2x2"], ["output", "2x1"], ["power", "2x1"], ["screen", "4x1"], ["volume", "4x1"],
-      ["playing", "4x1"], ["rotate", "1x1"], ["mic", "1x1"], ["awake", "1x1"], ["night", "1x1"], ["focus", "2x1"], ["record", "2x1"]],
+    [["links", "2x2"], ["tailnet", "2x1"], ["sync", "2x1"], ["screen", "4x1"], ["volume", "4x1"],
+      ["playing", "4x1"], ["power", "2x1"], ["rotate", "1x1"], ["awake", "1x1"], ["focus", "2x1"], ["record", "2x1"]],
   );
   const links = r.layout.slots[0]!;
   assert.ok(links.size === "2x2");
-  assert.deepEqual(links.ids, ["wifi", "bluetooth", "network", "tailscale", "syncthing"]);
+  assert.deepEqual(links.ids, ["wifi", "bluetooth", "network"]);
+  assert.deepEqual(r.layout.slots.flatMap((s) => (s.size !== "2x2" && s.with ? [[s.id, ...s.with]] : [])), [["display", "night"], ["sound", "mic"]]);
+});
+
+test("a card hosts known verticals, each once, never its own; a group hosts none", () => {
+  const host = (guests: unknown) => one({ key: "v", size: "4x1", id: "sound", with: guests });
+  assert.ok(parseLayout(host(["mic", "night"])).ok);
+  assert.deepEqual(errorsOf(host([])), ["slots[0].with: expected a nonempty list of vertical ids, got []"]);
+  assert.deepEqual(errorsOf(host("mic")), [`slots[0].with: expected a nonempty list of vertical ids, got "mic"`]);
+  assert.match(errorsOf(host(["mik"]))[0]!, /^slots\[0\]\.with\[0\]: unknown "mik" \(known: /);
+  assert.deepEqual(errorsOf(host(["sound"])), [`slots[0].with[0]: "sound" is the slot's own`]);
+  assert.deepEqual(errorsOf(host(["mic", "mic"])), [`slots[0].with[1]: repeats "mic"`]);
+  assert.deepEqual(errorsOf(one({ key: "g", size: "2x2", group: "x", ids: ["wifi", "bluetooth"], with: ["mic"] })), [`slots[0].with: unknown field; only a slot with one "id" hosts others`]);
 });
 
 test("repeating a vertical across slots is allowed; repeating a key isn't", () => {
