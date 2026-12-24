@@ -14,7 +14,14 @@
     "~/.pi/agent/extensions/editor/themes"
   ],
   "compaction": {
-    "enabled": true
+    "enabled": true,
+    "modelOverrides": {
+      "claude-code/default": { "reserveTokens": 600000 },
+      "claude-code/claude-opus-5-6": { "reserveTokens": 600000 },
+      "claude-code/claude-opus-5-5": { "reserveTokens": 600000 },
+      "claude-code/claude-fable-5-2": { "reserveTokens": 600000 },
+      "claude-code/claude-sonnet-5-6": { "reserveTokens": 600000 }
+    }
   },
   "lastChangelogVersion": "1.10.0",
   "defaultModel": "claude-opus-5-6",
