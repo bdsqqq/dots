@@ -52,27 +52,33 @@ QtObject {
     property bool idle: false
     // primitives/edge.ts EdgePull.
     property var pull: Logic.noPull
+    // the Slide it last pulled: `surface` may be another output's by the end.
+    property var pulled: null
 
     signal requested(bool open)
     signal finished(string to)
     signal ended()
 
     Component.onDestruction: reset()
-    // the surface may be another output's now: a throw this one's still waits
-    // to draw must not come out on a later opening.
+    // a throw it still waits to draw must not come out on a later opening.
     onShowingChanged: {
         if (showing) return
         reset()
-        if (surface) surface.pullEnd(pull, false)
+        letGo(false)
     }
 
     // the popups moved to another output under the finger; the old surface
     // closes by itself.
     onSurfaceChanged: {
-        if (!pulling) return
+        if (pulled === surface) return
+        if (!pulling) {
+            letGo(false)
+            return
+        }
         pull = Logic.edgeCancel(pull)
         finish("cancelled")
     }
+    function letGo(open: bool): void { if (pulled) pulled.pullEnd(pull, open, root) }
 
     // px from the bezel, ≤ 0 on the screen, and px along it.
     function out(x: real, y: real): real { return top ? bezel - y : x - bezel }
@@ -93,7 +99,7 @@ QtObject {
     function moved(x: real, y: real): void {
         if (pull.swipe.fingers === 0 || (!surface && !opened)) return
         const began = !pulling
-        pull = Logic.edgeMove(pull, out(x, y), side(x, y), Date.now(), surface && surface.mapped ? surface.position : 0, surface ? surface.travel : 1)
+        pull = Logic.edgeMove(pull, out(x, y), side(x, y), Date.now(), surface && surface.mapped && !surface.underFinger ? surface.position : 0, surface ? surface.travel : 1)
         if (!pulling) return
         following = true
         if (began && opened) {
@@ -101,7 +107,8 @@ QtObject {
             idle = true
             return
         }
-        surface.pullTo(pull)
+        pulled = surface
+        surface.pullTo(pull, root)
         if (began) requested(true)
     }
     function lifted(released: bool): void {
@@ -122,7 +129,7 @@ QtObject {
             pull = Logic.edgeCancel(pull)
             finish("taken")
         }
-        else if (surface) surface.pullEnd(pull, false)
+        else letGo(false)
     }
     function cancel(kept: bool): void {
         if (pull.swipe.fingers === 0) return
@@ -134,7 +141,7 @@ QtObject {
     function finish(to: string): void {
         // closed before the pull ends, or the surface would take input between.
         if (to === "closed" || to === "cancelled") requested(false)
-        if (surface) surface.pullEnd(pull, to === "open")
+        letGo(to === "open")
         finished(to)
         log(to)
     }
