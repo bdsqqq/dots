@@ -6,6 +6,8 @@ import QtQuick
 import "design" as Design
 import "primitives" as Primitives
 import "primitives/FrameLogic.js" as Logic
+import "controls" as Controls
+import "verticals/Logic.js" as Verticals
 import "symbols" as Symbols
 import QtQuick.Layouts
 
@@ -36,8 +38,10 @@ PanelWindow {
     // open or asked for, on every output; `pulled`: a finger has this one.
     property bool barVisible: false
     property bool pulled: false
-    // do not disturb is on: a moon beside the clock.
-    property bool quiet: false
+    // the icons beside the clock (verticals/bar.ts barStatus), and whether they
+    // are on the output, for what is only read while it shows.
+    property var status: Verticals.barStatus({}, Verticals.noLinks)
+    signal statusHeld(bool on)
     signal controlCenterToggled()
     signal closeRequested()
     // the pulls that land on it: the bar's own, which it is already open for,
@@ -74,7 +78,11 @@ PanelWindow {
     // whose capture hasn't got it: that lets it through, until it has left.
     property bool crossed: false
     property bool over: false
-    onMappedChanged: over = mapped && crossed
+    onMappedChanged: {
+        over = mapped && crossed
+        statusHeld(mapped)
+    }
+    Component.onDestruction: if (mapped) statusHeld(false)
     onCrossedChanged: if (!crossed) over = false
     property real give: over ? 1 : 0
     // it fades what is under it, so that doesn't: the veil alone, over a
@@ -317,20 +325,6 @@ PanelWindow {
 
         Item { Layout.fillWidth: true }
 
-        // before the clock, which is pinned right: it never moves.
-        Loader {
-            Layout.alignment: Qt.AlignVCenter
-            active: bar.quiet
-            visible: active
-            sourceComponent: Symbols.Symbol {
-                name: "moon.fill"
-                pointSize: 13
-                color: Design.Theme.t.bezelForeground
-                Accessible.role: Accessible.StaticText
-                Accessible.name: "Do Not Disturb is on"
-            }
-        }
-
         Primitives.T {
             id: clock
             numeric: true
@@ -343,6 +337,41 @@ PanelWindow {
             property date currentTime: new Date()
 
             text: Qt.formatDateTime(currentTime, "yyyy-MM-dd HH:mm")
+
+            // up to the clock from the left, and out of the layout: whatever they do,
+            // the clock stays. they take no input: a press here is one on the bar.
+            Row {
+                id: icons
+                // each icon brings its own gap.
+                anchors.right: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                // what the workspaces leave: a narrow output drops some.
+                readonly property real room: strip.width - Design.Theme.t.space2 - Design.Theme.t.space3 - launcherButton.width
+                    - workspacesLoader.width - clock.implicitWidth - Design.Theme.t.space2 * 2
+                readonly property var fit: Verticals.statusFit(bar.status, room, percent.advanceWidth)
+                // what the bar comes in with is there already; what changes while it stays is seen.
+                readonly property bool animated: motion.usable && motion.still
+
+                TextMetrics {
+                    id: percent
+                    font.family: Design.Theme.t.fontNumeric
+                    font.pixelSize: Design.Theme.t.textFootnote
+                    text: bar.status.battery?.text ?? ""
+                }
+                Repeater {
+                    model: Verticals.statusIds
+                    Controls.StatusIcon {
+                        required property string modelData
+                        objectName: "status-" + modelData
+                        icon: bar.status[modelData]
+                        space: icons.fit[modelData]
+                        cell: Verticals.statusWidth(modelData)
+                        textAt: cell + Verticals.statusTextGap
+                        texted: icons.fit.text
+                        animated: icons.animated
+                    }
+                }
+            }
 
             // the label shows minutes: wake once per minute boundary, and only
             // while the bar is mapped (it catches up on show).

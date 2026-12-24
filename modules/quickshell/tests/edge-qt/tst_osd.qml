@@ -377,6 +377,8 @@ TestCase {
     function off(id) { touch.release(id, host.contentItem, 10, 10).commit(); wait(20) }
     // the time it stays, cut short: whether it is running at all is the shell's.
     function hurry() { const t = host.data.find(d => "triggeredOnStart" in d && d.interval > 60); if (t) t.interval = 60 }
+    // and whole again, for what is done to it next.
+    function unhurry() { host.data.find(d => "triggeredOnStart" in d).interval = 2000 }
     function goes(why) { tryVerify(() => { hurry(); return !host.visible }, 1500, why) }
     function stays(why) { for (let i = 0; i < 5; i++) { hurry(); wait(40) } verify(host.visible && !host.closing, why) }
 
@@ -506,6 +508,7 @@ TestCase {
         verify(!track.visible, "no knob")
         compare(track.pressed, false)
         stays("under a finger all the same")
+        unhurry()
         touch.release(0, host.contentItem, p.x, p.y).commit()
         compare(sink.audio.volume, 0.5)
         // back: its own number, and it can be set.
@@ -696,7 +699,8 @@ TestCase {
         const spoil = () => { for (const k in downs) downs[k].good = false }
         // where it rests: called back mid-leave, the slider is still on its way.
         const spot = f => Qt.point(1144 + (f - 0.5) * 200, 20)
-        const usable = () => host.visible && !host.closing && osd()
+        // mapped but not drawn yet, it takes nothing (OverlayHost.qml osdLoader).
+        const usable = () => host.visible && !host.closing && osd() && osd().enabled
         const sink = () => Pipewire.defaultAudioSink
         // what the test sets itself.
         const say = v => { const i = sinks.indexOf(sink()); if (i < 0) return; set[i] = v; sinks[i].audio.volume = v }

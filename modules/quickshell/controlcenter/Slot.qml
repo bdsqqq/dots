@@ -48,7 +48,16 @@ Primitives.Frame {
     // the last view drawn, for while the panel is hidden.
     property var kept: null
     onFreshChanged: if (fresh !== null) kept = fresh
+    // another vertical is another tile, not a change of this one.
+    onVerticalChanged: {
+        kept = fresh
+        if (!body.item) return
+        body.active = false
+        body.active = true
+    }
     readonly property var view: fresh ?? kept ?? ({ title: vertical, summary: "", short: "", symbol: "", value: -1, ready: false, toggle: null, range: null, actions: [] })
+    // read, not a stand-in: what comes first is there at once (primitives/Settled.qml).
+    readonly property bool known: view.ready && !view.unset
     readonly property bool on: view.toggle !== null && view.toggle.on
     // live: the kept view of a toggle in flight never sees it settle.
     readonly property bool busy: live && view.toggle !== null && view.toggle.busy
@@ -93,6 +102,7 @@ Primitives.Frame {
             label: root.view.title
             symbol: root.view.symbol
             checked: root.on
+            known: root.known
             pending: root.busy
             // nor off, while nobody knows.
             dimmed: !root.view.ready || !!root.view.unset
@@ -117,6 +127,7 @@ Primitives.Frame {
                 label: root.view.title
                 symbol: root.view.symbol
                 checked: root.on
+                known: root.known
                 pending: root.busy
                 holdEnabled: true
                 onHeld: root.held()
@@ -129,6 +140,7 @@ Primitives.Frame {
                 width: 24; height: 24
                 name: root.view.symbol
                 value: root.view.value
+                known: root.known
                 pointSize: 17
                 color: root.ink.fg
             }
@@ -247,6 +259,7 @@ Primitives.Frame {
                     Layout.preferredHeight: 24
                     name: root.view.symbol
                     value: root.view.value
+                    known: root.known
                     pointSize: 17
                     color: root.ink.fg
                 }
@@ -277,6 +290,7 @@ Primitives.Frame {
                     visible: root.view.actions.length === 0 && root.view.toggle !== null
                     ink: root.ink
                     checked: root.on
+                    known: root.known
                     disabled: root.busy
                     holdEnabled: true
                     onHeld: root.held()
@@ -313,6 +327,7 @@ Primitives.Frame {
                     rowHeight: 44
                     symbol: root.view.symbol
                     symbolValue: root.view.value
+                    known: root.known
                     title: root.view.title
                     detail: root.line
                     Repeater {
@@ -326,6 +341,7 @@ Primitives.Frame {
                         visible: root.view.actions.length === 0 && root.view.toggle !== null
                         ink: root.ink
                         checked: root.on
+                        known: root.known
                         disabled: root.busy
                         holdEnabled: true
                         onHeld: root.held()
@@ -341,6 +357,7 @@ Primitives.Frame {
                     Layout.preferredHeight: 44
                     value: (range.percent - range.min) / Math.max(1, range.max - range.min)
                     target: range.target
+                    known: root.view.range !== null
                     holdEnabled: true
                     onHeld: root.held()
                     onChangeEnd: function(val) { root.ranged(val) }

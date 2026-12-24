@@ -42,6 +42,8 @@ Item {
     readonly property real shownLevel: external ? (externalLevel ? tile.percent / 100 : 0)
         : registry ? (vertical ? vertical.percent / 100 : 0) : brightness
 
+    readonly property bool levelKnown: external ? externalLevel : registry === null || vertical !== null
+
     implicitHeight: card.implicitHeight
 
     property string note: ""
@@ -159,6 +161,7 @@ Item {
                 id: header
                 ink: card.ink
                 rowHeight: 44
+                known: brightnessModule.levelKnown
                 symbol: brightnessModule.shownLevel < 0.5 ? "sun.min.fill" : "sun.max.fill"
                 title: brightnessModule.tile && brightnessModule.tile.count >= 2 ? "display · " + brightnessModule.tile.count + " displays" : "display"
                 // a refused write says so here for a few seconds.
@@ -198,6 +201,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 44
                 minimumValue: brightnessModule.external ? 0 : brightnessModule.minimumBrightnessPercent / 100
+                known: brightnessModule.levelKnown
                 value: brightnessModule.shownLevel
                 enabled: brightnessModule.external ? brightnessModule.externalLevel : !brightnessModule.registry || brightnessModule.vertical !== null
                 target: brightnessModule.external ? brightnessModule.tile.output : ""

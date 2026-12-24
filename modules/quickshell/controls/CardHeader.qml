@@ -5,6 +5,7 @@
 //
 // @prop symbol - SF Symbol name
 // @prop symbolValue - variable value for the symbol (volume bars), -1 for none
+// @prop known - symbol and symbolValue are read, not stand-ins (primitives/Settled.qml)
 // @prop title - headline text ("wi-fi")
 // @prop detail - footnote after the title, muted ("Bike", "charging")
 // @prop rowHeight - the row's height; 44 where it's a touch target
@@ -25,6 +26,7 @@ RowLayout {
 
     property string symbol: ""
     property real symbolValue: -1
+    property bool known: true
     property string title: ""
     property string detail: ""
     property var ink: Design.Theme.t.ink
@@ -40,6 +42,7 @@ RowLayout {
         Layout.alignment: Qt.AlignVCenter
         name: root.symbol
         value: root.symbolValue
+        known: root.known
         pointSize: 14
         color: root.ink.fg
     }

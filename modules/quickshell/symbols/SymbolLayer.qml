@@ -19,16 +19,21 @@ Item {
     property real presence: 1
     /** 0..1 from the previous symbol's matching layer to this one's place. */
     property real slide: 1
+    /** a change of `strength` eases; false: it is there at once. */
+    property bool eases: true
 
     readonly property bool draws: Logic.drawsOn(placed.layer)
     readonly property real grow: draws ? 1 : 0.5 + 0.5 * presence
 
-    opacity: strength * (draws ? 1 : presence)
+    /** `strength` as drawn. */
+    property real shown: strength
+    opacity: shown * (draws ? 1 : presence)
 
     // the volume bars ease between lit and unlit as the value moves. not
     // while sliding: that already moves the opacity frame by frame.
-    Behavior on strength {
-        enabled: root.slide >= 1
+    Behavior on shown {
+        enabled: root.eases && root.slide >= 1
+        onEnabledChanged: if (!enabled) root.shown = Qt.binding(() => root.strength)
         NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
     }
 

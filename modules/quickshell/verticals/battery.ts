@@ -69,7 +69,10 @@ function lightSections(l: PowerLight | null): Section<BatteryOps>[] {
 }
 
 export function batterySymbol(s: Battery): SymbolName {
-  if (s.charging) return "battery.100percent.bolt";
+  return s.charging ? "battery.100percent.bolt" : batteryLevelSymbol(s);
+}
+/** the level alone: the bolt's battery is always full. */
+export function batteryLevelSymbol(s: Battery): SymbolName {
   if (s.percent >= 88) return "battery.100percent";
   if (s.percent >= 63) return "battery.75percent";
   if (s.percent >= 38) return "battery.50percent";

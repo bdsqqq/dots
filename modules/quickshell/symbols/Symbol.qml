@@ -2,7 +2,8 @@
 // an SF Symbol drawn from Apple's own vector layers: hierarchical opacity,
 // variable value (volume bars), slash cutouts, and SF Symbols-style replace
 // when `name` changes (shared shapes slide, the rest shrink and fade, slashes
-// draw on). see SymbolLogic.js (parse.ts) for the data and timing.
+// draw on), but only one already on screen: a symbol that appears, or whose
+// first real name comes in, is just there. see SymbolLogic.js (parse.ts) for the data and timing.
 //
 // the SVGs come from the private private-assets repo (extract.swift, nix
 // links them to $XDG_DATA_HOME/sf-symbols). a missing one draws nothing and
@@ -12,11 +13,13 @@
 // @prop pointSize - like a font's: 13 draws the template's own size
 // @prop symbolScale - "small" | "medium" | "large", apple's optical scales
 // @prop value - 0..1 lights variable layers up to it; -1 shows no value
+// @prop known - `name` and `value` are read, not stand-ins (primitives/Settled.qml)
 
 import QtQuick
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
+import "../primitives" as Primitives
 import "SymbolLogic.js" as Logic
 
 Item {
@@ -27,6 +30,14 @@ Item {
     property string symbolScale: "medium"
     property color color: "white"
     property real value: -1
+    property bool known: true
+
+    Primitives.Settled {
+        id: settled
+        item: root
+        known: root.known
+        onOnChanged: if (!on) root.settle()
+    }
 
     readonly property real unit: pointSize / Logic.templatePointSize * Logic.scaleFactor(symbolScale)
     readonly property string directory: (Quickshell.env("XDG_DATA_HOME") || Quickshell.env("HOME") + "/.local/share") + "/sf-symbols"
@@ -42,29 +53,47 @@ Item {
     implicitWidth: current ? current.width * unit : 0
     implicitHeight: current ? current.height * unit : 0
 
-    // async: right after a path change, text() can still hold the previous
-    // file, so the symbol is applied once the new one has loaded.
+    // read in place, so a glyph changes in the same frame as what is around it.
+    // each is a few kB, once per shell (loadSymbol).
     FileView {
         id: file
-        path: root.name.length > 0 ? root.directory + "/" + root.name + ".svg" : ""
+        preload: false
+        blockAllReads: true
         printErrors: false
-        onLoaded: {
-            try {
-                root.show(Logic.loadSymbol(root.name, () => file.text()));
-            } catch (error) {
-                console.warn("Symbol:", root.name, error.message);
-            }
+    }
+    onNameChanged: load()
+    Component.onCompleted: load()
+
+    function load() {
+        if (name.length === 0) return show(null);
+        try {
+            show(Logic.loadSymbol(name, () => {
+                file.path = directory + "/" + name + ".svg";
+                return file.text();
+            }));
+        } catch (error) {
+            console.warn("Symbol: can't draw", name, "from", directory + ":", error.message);
+            // nothing, not the last one: that says something else.
+            show(null);
         }
-        onLoadFailed: console.warn("Symbol: no", root.name, "in", root.directory)
     }
 
     function show(next) {
         if (next === root.current) return;
-        if (root.current && next) {
+        if (root.current && next && settled.on) {
             root.previous = root.current;
             replace.restart();
+        } else {
+            settle();
         }
         root.current = next;
+    }
+
+    // a replace under way is over.
+    function settle() {
+        replace.stop();
+        elapsed = Logic.replaceSeconds;
+        previous = null;
     }
 
     NumberAnimation {
@@ -81,6 +110,7 @@ Item {
         width: root.width
         height: root.height
         color: root.color
+        eases: settled.on
     }
 
     Repeater {

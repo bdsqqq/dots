@@ -9,6 +9,8 @@
 // @prop pending - a toggle is in flight: no taps, pulsing glyph
 // @prop dimmed - there's no state to show (loading, unavailable): faint, and
 //   not a checkbox that is off. taps still arrive.
+// @prop known - `checked` and `symbol` are read, not stand-ins: the first
+//   reading is there at once, later ones animate (primitives/Settled.qml)
 // @prop symbol - glyph while on; offSymbol while off (defaults to symbol)
 // @prop target - what a tap acts on, as text: if it changes during a press,
 //   the release does nothing. optional.
@@ -33,6 +35,7 @@ Item {
     property bool checked: false
     property bool pending: false
     property bool dimmed: false
+    property bool known: !dimmed
     property string symbol: ""
     property string offSymbol: symbol
     property string label: ""
@@ -77,6 +80,12 @@ Item {
     Accessible.onToggleAction: if (!pending) toggled(!checked)
     Accessible.onPressAction: if (!pending) toggled(!checked)
 
+    Primitives.Settled {
+        id: settled
+        item: root
+        known: root.known
+        onOnChanged: if (!on && calm.running) { calm.stop(); glyph.opacity = 1 }
+    }
     Primitives.Press { id: press; pressed: root.pressed; w: disc.width; h: disc.height }
 
     Rectangle {
@@ -85,14 +94,24 @@ Item {
         width: Math.min(root.width, root.height)
         height: width
         radius: width / 2
-        color: root.checked ? root.activeFill : Qt.rgba(1, 1, 1, root.hovered ? 0.18 : 0.12)
-        opacity: root.dimmed ? 0.4 : root.pending ? 0.6 : 1
+        readonly property color paint: root.checked ? root.activeFill : Qt.rgba(1, 1, 1, root.hovered ? 0.18 : 0.12)
+        readonly property real shade: root.dimmed ? 0.4 : root.pending ? 0.6 : 1
+        color: paint
+        opacity: shade
         scale: press.scaling
         border.width: root.checked ? 0 : 1
         border.color: root.ink.line
 
-        Behavior on color { ColorAnimation { duration: Design.Theme.t.durationMed } }
-        Behavior on opacity { enabled: root.shown; NumberAnimation { duration: Design.Theme.t.durationMed } }
+        Behavior on color {
+            enabled: settled.on
+            onEnabledChanged: if (!enabled) disc.color = Qt.binding(() => disc.paint)
+            ColorAnimation { duration: Design.Theme.t.durationMed }
+        }
+        Behavior on opacity {
+            enabled: settled.on
+            onEnabledChanged: if (!enabled) disc.opacity = Qt.binding(() => disc.shade)
+            NumberAnimation { duration: Design.Theme.t.durationMed }
+        }
 
         Symbols.Symbol {
             id: glyph
@@ -102,6 +121,7 @@ Item {
             name: root.checked ? root.symbol : root.offSymbol
             pointSize: 20
             color: root.ink.fg
+            known: root.known
 
             SequentialAnimation on opacity {
                 id: pulse

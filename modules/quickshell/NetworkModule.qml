@@ -46,6 +46,26 @@ QtObject {
         return null
     }
 
+    // every adapter, cables too, for the bar's icon (verticals/bar.ts): `device`
+    // is the one the controls act on.
+    readonly property var links: {
+        const adapters = []
+        const list = Networking.devices.values
+        for (let i = 0; i < list.length; i++) {
+            const d = list[i]
+            if (!d || d.type !== DeviceType.Wifi && d.type !== DeviceType.Wired) continue
+            const wifi = d.type === DeviceType.Wifi
+            const objects = wifi && d.networks ? d.networks.values : []
+            const networks = []
+            for (let k = 0; k < objects.length; k++) {
+                const n = objects[k]
+                if (n) networks.push({ signal: n.signalStrength, connected: n.connected, connecting: n.state === ConnectionState.Connecting })
+            }
+            adapters.push({ wifi: wifi, connected: d.connected, networks: networks })
+        }
+        return Logic.statusLinks(adapters, Networking.wifiEnabled)
+    }
+
     // request id → WirelessEnabled read back after that request's Set.
     property var radio: ({})
     // request id → { before, latest } LastScan, for rescans.
