@@ -25,7 +25,7 @@ Item {
         property var sent: []
         function detail(id, note, seen, scope) {
             return { id: id, title: "Keep Awake", status: "ready", reason: "", note: "", actions: [], sections: [], empty: "",
-                toggle: { on: on, busy: false, action: { op: "setEnabled", input: !on } } }
+                toggle: { on: on, busy: false, target: String(!on), action: { op: "setEnabled", input: !on } } }
         }
         function hold(id, key, on) {}
         function failureFor(id) { return "" }

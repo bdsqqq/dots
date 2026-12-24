@@ -12,8 +12,8 @@
 //
 // the anchors are logical, so they are the edges as seen in any rotation.
 //
-// @prop zone - "right", or a quarter of the top: "topLeft" | "topRight". the
-//   middle half has none: a swipe there is lisgd's, on release
+// @prop zone - "right", or a part of the top: "topLeft" | "topRight", a quarter
+//   each, or "top", the half between them
 // @prop shown - map it. false over a fullscreen window: a game keeps its edge,
 //   and lisgd's report on release is the way in (`qs ipc call edge fallback`)
 // @prop live - it takes input. false under the bar, which takes these pulls
@@ -58,7 +58,7 @@ PanelWindow {
     mask: Primitives.Cover {
         item: strip.live ? all : nothing
         holes: strip.holes
-        origin: Qt.point(strip.zone === "topLeft" ? 0 : strip.screen.width - strip.width, strip.margins.top)
+        origin: Qt.point(strip.zone === "topLeft" ? 0 : (strip.screen.width - strip.width) / (strip.zone === "top" ? 2 : 1), strip.margins.top)
     }
 
     Item { id: nothing; width: 0; height: 0 }
@@ -74,14 +74,14 @@ PanelWindow {
         top: true
         bottom: !strip.top
         left: strip.zone === "topLeft"
-        right: strip.zone !== "topLeft"
+        right: strip.zone === "right" || strip.zone === "topRight"
     }
     // the right one leaves the corners to the top.
     margins {
         top: strip.top ? 0 : Design.Theme.t.screenCornerRadius
         bottom: strip.top ? 0 : Design.Theme.t.screenCornerRadius
     }
-    implicitWidth: top ? Logic.edgeQuarter(screen.width) : Logic.edgeWidth
+    implicitWidth: !top ? Logic.edgeWidth : zone === "top" ? screen.width - Logic.edgeQuarter(screen.width) * 2 : Logic.edgeQuarter(screen.width)
     implicitHeight: Logic.edgeWidth
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
@@ -111,8 +111,10 @@ PanelWindow {
         anchors.fill: parent
         showing: strip.visible
         onReset: puller.reset()
-        onLanded: (x, y) => puller.landed(x, y)
-        onMoved: (x, y) => puller.moved(x, y)
+        // along the top, as on the output: the droplet is under the finger.
+        readonly property real along: strip.top ? strip.mask.origin.x : 0
+        onLanded: (x, y) => puller.landed(x + along, y)
+        onMoved: (x, y) => puller.moved(x + along, y)
         onLifted: (released) => puller.lifted(released)
         onTapped: strip.tapped()
     }

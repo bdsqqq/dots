@@ -238,9 +238,11 @@ Item {
 
     // springs for anything a finger moves (primitives/Fluid.qml), as Apple's
     // (response s, bounce); see docs/FLUID.md.
-    // surface: open and close. release: a drag let go toward open.
+    // surface: open and close. release: a drag let go toward open. droplet: torn
+    // off the edge, into the launcher.
     property var fluidSurface: Logic.spring(0.35, 0)
     property var fluidRelease: Logic.spring(0.40, 0.15)
+    property var fluidDroplet: Logic.spring(0.45, 0.30)
     property var fluidPress: Logic.spring(0.25, 0.30)
     property var fluidTrack: Logic.spring(0.10, 0)
     // px a pressed control grows on its short side: it swells under the

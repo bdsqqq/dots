@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cutRects, expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, settleAction, settleWatchdog, stackMaxHeight,
+  cutRects, exitHolds, expiryDue, expiryLeft, pauseExpiry, resumeExpiry, startExpiry, fitsLeft, inflate, lingerStep, noticeMapped, stackReserve, initialSurfaces, intersects, noticeMode, osdAction, osdRect, plan, requestOwner, settle, settleAction, settleWatchdog, stackMaxHeight,
   type Occupancy, type Owner, type Surfaces,
 } from "./surfaces.ts";
 
@@ -307,4 +307,13 @@ test("cutRects: what a hole covers goes, the rest stays, once", () => {
   }
   assert.deepEqual(cutRects([r], [r]), []);
   assert.deepEqual(cutRects([r], []), [r]);
+});
+
+test("only the launcher's exit holds nobody up, and only while captures leave glass out", () => {
+  for (const hidden of [true, false]) {
+    assert.equal(exitHolds("none", hidden), false);
+    for (const owner of ["controls", "center"] as const) assert.equal(exitHolds(owner, hidden), true, owner);
+  }
+  assert.equal(exitHolds("launcher", true), false);
+  assert.equal(exitHolds("launcher", false), true);
 });
