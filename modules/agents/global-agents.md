@@ -16,6 +16,8 @@
 - bulk mechanical work: a script, not a model.
 - review, at high: Astra for Claude's work, Opus for GPT's.
 - effort, where no line above sets it: Opus at low, Astra at medium. go higher only when that misses details. skip max: a bigger model at lower effort beats it.
+- delegating: name the model and effort on every delegation, picked from this list for that job. a child does not inherit yours.
+- `dial/auto` is Igor's shortcut in the model picker, not a delegation target.
 
 ## voice
 
