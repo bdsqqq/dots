@@ -1,7 +1,7 @@
 /** what the bar shows beside its clock: node --experimental-strip-types --test bar.test.ts */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barStatus, statusFit, statusGap, statusIds, type Status } from "./bar.ts";
+import { barStatus, noLinks, statusLinks, statusFit, statusGap, statusIds, type Status } from "./bar.ts";
 import { adoptIn } from "./registry.ts";
 import type { Availability } from "./vertical.ts";
 
@@ -18,7 +18,7 @@ type Raw = { [K in keyof typeof raw]?: unknown };
 const all = (over: Raw = {}, wired = false): Status => {
   const avail: Record<string, Availability<unknown>> = {};
   for (const [id, r] of Object.entries({ ...raw, ...over })) avail[id] = adoptIn(id, r, 1);
-  return barStatus(avail, wired);
+  return barStatus(avail, { ...noLinks, wired });
 };
 const net = (over: object) => ({ ...raw.wifi, networks: [{ ...raw.wifi.networks[0], ...over }] });
 const look = (i: Status["wifi"]) => (i ? [i.symbol, i.value] : null);
@@ -26,7 +26,7 @@ const look = (i: Status["wifi"]) => (i ? [i.symbol, i.value] : null);
 test("everything on shows everything; nothing read shows nothing", () => {
   const s = all();
   for (const id of statusIds) assert.ok(s[id], id);
-  const none = barStatus({}, false);
+  const none = barStatus({}, noLinks);
   for (const id of statusIds) assert.equal(none[id], null, id);
 });
 
@@ -46,6 +46,22 @@ test("a cable shows where wi-fi isn't joined", () => {
   for (const wifi of [net({ connected: false }), { ...raw.wifi, enabled: false }, { ...raw.wifi, device: false }]) assert.equal(all({ wifi }, true).wifi?.symbol, "network");
 });
 
+test("wi-fi: any adapter's network counts, the strongest of them", () => {
+  const adapter = (...networks: { signal: number; connected: boolean; connecting: boolean }[]) => ({ wifi: true, connected: networks.some((n) => n.connected), networks });
+  const apart = { signal: 0.9, connected: false, connecting: false };
+  const on = (signal: number) => ({ signal, connected: true, connecting: false });
+  const cable = { wifi: false, connected: true, networks: [] };
+  assert.deepEqual(statusLinks([], true), noLinks);
+  assert.deepEqual(statusLinks([adapter(apart), adapter(on(0.4))], true), { wired: false, signal: 40, joining: false });
+  assert.deepEqual(statusLinks([adapter(on(0.2)), cable, adapter(on(0.7))], true), { wired: true, signal: 70, joining: false });
+  assert.deepEqual(statusLinks([adapter(on(0.2)), cable], false), { wired: true, signal: -1, joining: false }, "the radio is off");
+  assert.equal(statusLinks([adapter(apart), adapter({ ...apart, connecting: true })], true).joining, true);
+  // the vertical's own adapter has joined nothing.
+  const avail = { wifi: adoptIn("wifi", net({ connected: false }), 1) };
+  assert.deepEqual(look(barStatus(avail, statusLinks([adapter(apart), adapter(on(0.4))], true)).wifi), ["wifi", 0.5]);
+  assert.deepEqual(look(barStatus(avail, statusLinks([adapter(apart), adapter(apart)], true)).wifi), ["wifi.slash", -1]);
+});
+
 test("volume: silent, three bands, muted, and none until it was heard", () => {
   const at = (volume: number, muted = false) => look(all({ sound: { ...raw.sound, heard: { node: 4, muted, volume } } }).sound);
   assert.deepEqual([0, 0.1, 0.34, 0.68, 1.4].map((v) => at(v)?.[1]), [0, 0.2, 0.5, 1, 1]);
@@ -59,11 +75,14 @@ test("battery: level, percentage, charging", () => {
   assert.equal(at(5)?.symbol, "battery.0percent");
   assert.deepEqual([at(40, "Charging")?.symbol, at(40, "Charging")?.label], ["battery.100percent.bolt", "Battery, 40%, charging"]);
   assert.equal(at(0, "unknown"), null);
+  assert.deepEqual([at(5, "Charging")?.bare, at(40, "Charging")?.bare, at(5)?.bare], ["battery.0percent", "battery.50percent", "battery.0percent"], "without the percentage, the level");
 });
 
 test("recording, awake and quiet show only while they really are on", () => {
   const phase = (p: string, asked = "") => all({ record: { ...raw.record, asked, seen: { ...seen, phase: p } } }).record !== null;
   assert.deepEqual([phase("off"), phase("off", "start"), phase("on"), phase("on", "stop"), phase("stopping")], [false, false, true, true, true]);
+  // a start called off before anything recorded: "stopping", but there is no recording.
+  assert.deepEqual([phase("off", "stop"), phase("starting"), phase("starting", "stop")], [false, false, false]);
   assert.equal(all({ awake: { ...raw.awake, on: false } }).awake, null);
   assert.equal(all({ dnd: { on: false } }).quiet, null);
 });

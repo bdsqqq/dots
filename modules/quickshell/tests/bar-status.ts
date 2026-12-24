@@ -10,7 +10,7 @@
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { barStatus } from "../verticals/bar.ts";
+import { barStatus, noLinks } from "../verticals/bar.ts";
 import { adoptIn } from "../verticals/registry.ts";
 
 const [copy, state = "all"] = process.argv.slice(2);
@@ -41,4 +41,4 @@ const file = join(copy, "shell.qml");
 const text = readFileSync(file, "utf8");
 const line = /^( +)status: (?:verticals\.barStatus|\(\{.*\}\))$/m;
 if (!line.test(text)) throw new Error(`${file}: no bar status to replace`);
-writeFileSync(file, text.replace(line, (_, indent) => `${indent}status: (${JSON.stringify(barStatus(avail, state === "cable"))})`));
+writeFileSync(file, text.replace(line, (_, indent) => `${indent}status: (${JSON.stringify(barStatus(avail, { ...noLinks, wired: state === "cable" }))})`));
