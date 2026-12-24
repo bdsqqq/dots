@@ -254,23 +254,34 @@ def _():
     return shot, video, cast, glass
 
 
-@scenario("the screenshot UI open: its picture has the panels, the glass still not")
+@scenario("the screenshot UI shows the bar; its glass resumes without the bar after Escape")
 def _():
     PANELS["bar"][0]()
     time.sleep(2)
-    user("niri msg action screenshot")
-    time.sleep(2)
     try:
-        shot, glass = grim("shot-ui"), backdrops("ui")
-    finally:
-        machine.send_key("esc")
+        before = backdrops("before-ui")
+        assert before and all(g["marker"] == 0 and g["desktop"] > 100000 for g in before.values()), before
+        user("niri msg action screenshot")
+        try:
+            time.sleep(2)
+            # niri draws a snapshot instead of the layers, so Qt's grabToImage
+            # cannot count on frame callbacks here. egl_block_out_from_self_capture
+            # checks the UI's separate self-capture texture inside niri.
+            shot = grim("shot-ui")
+            assert shot["dim"] > 200, shot
+        finally:
+            machine.send_key("esc")
         time.sleep(1)
+        assert grim("shot-ui-closed")["desktop"] > shot["desktop"], "the UI wasn't open"
+        # Blue pixels (count.py's 'secret'), but a normal, unprotected foot.
+        # The same mapped bar must pick up new content, not its pre-UI frame.
+        terminal(STILL, color="0000d0")
+        glass = backdrops("after-ui")
+        assert glass and all(g["dim"] == 0 and g["secret"] > 100000 for g in glass.values()), glass
+        return shot, glass
+    finally:
         PANELS["bar"][1]()
-        time.sleep(1.5)
-    assert shot["dim"] > 200, shot
-    assert glass and all(g["dim"] == 0 and g["desktop"] < 2000000 for g in glass.values()), glass
-    assert grim("shot-ui-closed")["desktop"] > shot["desktop"], "the UI wasn't open"
-    return shot, glass
+        terminal(STILL)
 
 
 @scenario("cost with the panels recorded")
@@ -353,15 +364,19 @@ def _():
     for broken in (f"echo 'no-such-setting' >> {SESSION}", f"mv {SESSION} /tmp/gone.kdl"):
         sh(broken)
         # a real logout and login: greetd's first session is once per boot.
-        old, seen = pid("niri.service"), shell_log().count("glass: ")
+        old = pid("niri.service")
         sh("systemctl --user -M tester@ stop niri.service")
         time.sleep(3)
         sh("rm -f /run/greetd.run; systemctl restart greetd")
-        until(lambda: pid("niri.service") not in (0, old) and shell_log().count("glass: ") > seen, 90, "the next session's glass")
-        env = sh(f"tr '\\0' '\\n' < /proc/{pid('niri.service')}/environ")
-        assert "NIRI_CONFIG" not in env, env
+        until(lambda: pid("niri.service") not in (0, old), 90, "the next niri")
+        current = pid("niri.service")
+        # The outgoing shell also logs a glass verdict when its event stream dies.
+        expected = f"glass: live backdrop (niri {current} (/home/tester/.config/niri/config.kdl)"
+        until(lambda: expected in shell_log(), 90, "live glass on the new niri's home config")
+        env = sh(f"tr '\\0' '\\n' < /proc/{current}/environ")
+        assert "NIRI_CONFIG=" not in env
         line = [x for x in shell_log().splitlines() if "glass: " in x][-1]
-        assert "glass: live" in line and "/.config/niri/config.kdl" in line and "captures only" not in line, line
+        assert expected in line and "captures only" not in line, line
         out.append(line)
     return out
 

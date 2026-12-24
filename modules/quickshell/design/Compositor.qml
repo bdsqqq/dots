@@ -134,7 +134,7 @@ Item {
             [[ -r $cfg ]] || { echo "frozen unreadable $cfg"; exit; }
             files=("$cfg")
             whole='^include "(/[^"]+)"$'
-            while IFS= read -r line; do [[ $line =~ $whole ]] && files+=("\${BASH_REMATCH[1]}"); done < "$cfg"
+            while IFS= read -r line || [[ -n $line ]]; do [[ $line =~ $whole ]] && files+=("\${BASH_REMATCH[1]}"); done < "$cfg"
             stamp=$(stat -L -c '%d:%i %s %.9Y' -- "\${files[@]}") || { echo "frozen can't stat \${files[*]}"; exit; }
             stamp=\${stamp//$'\\n'/, }
             /proc/$pid/exe validate -c "$cfg" >/dev/null 2>&1 || { echo "frozen niri $pid rejects $cfg"; exit; }

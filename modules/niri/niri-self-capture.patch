@@ -440,7 +440,7 @@ index da0d9922..fc1a6fcc 100644
      buffers: [SolidColorBuffer; 8],
      locations: [Point<i32, Physical>; 8],
      panel: Option<(TextureBuffer<GlesTexture>, TextureBuffer<GlesTexture>)>,
-@@ -138,8 +138,8 @@ impl ScreenshotUi {
+@@ -138,13 +138,13 @@ impl ScreenshotUi {
      pub fn open(
          &mut self,
          renderer: &mut GlesRenderer,
@@ -451,6 +451,12 @@ index da0d9922..fc1a6fcc 100644
          default_output: Output,
          show_pointer: bool,
          path: Option<String>,
+     ) -> bool {
+-        if screenshots.is_empty() {
++        if !screenshots.contains_key(&default_output) {
+             return false;
+         }
+ 
 @@ -683,6 +683,7 @@ impl ScreenshotUi {
              RenderTarget::Output => 0,
              RenderTarget::Screencast => 1,
