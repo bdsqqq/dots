@@ -325,41 +325,6 @@ PanelWindow {
 
         Item { Layout.fillWidth: true }
 
-        // before the clock, which is pinned right: it never moves. it takes no
-        // input: a press here is one on the bar.
-        Row {
-            id: icons
-            Layout.alignment: Qt.AlignVCenter
-            // each icon brings its own gap.
-            Layout.rightMargin: -Design.Theme.t.space2
-            // the row less all else that is in it: a narrow output drops some.
-            readonly property real room: strip.width - Design.Theme.t.space2 - Design.Theme.t.space3 - launcherButton.width
-                - workspacesLoader.width - clock.implicitWidth - Design.Theme.t.space2 * 4
-            readonly property var fit: Verticals.statusFit(bar.status, room, percent.advanceWidth)
-            // what the bar comes in with is there already; what changes while it stays is seen.
-            readonly property bool animated: motion.usable && motion.still
-
-            TextMetrics {
-                id: percent
-                font.family: Design.Theme.t.fontNumeric
-                font.pixelSize: Design.Theme.t.textFootnote
-                text: bar.status.battery?.text ?? ""
-            }
-            Repeater {
-                model: Verticals.statusIds
-                Controls.StatusIcon {
-                    required property string modelData
-                    objectName: "status-" + modelData
-                    icon: bar.status[modelData]
-                    space: icons.fit[modelData]
-                    cell: Verticals.statusWidth(modelData)
-                    textAt: cell + Verticals.statusTextGap
-                    texted: icons.fit.text
-                    animated: icons.animated
-                }
-            }
-        }
-
         Primitives.T {
             id: clock
             numeric: true
@@ -372,6 +337,41 @@ PanelWindow {
             property date currentTime: new Date()
 
             text: Qt.formatDateTime(currentTime, "yyyy-MM-dd HH:mm")
+
+            // up to the clock from the left, and out of the layout: whatever they do,
+            // the clock stays. they take no input: a press here is one on the bar.
+            Row {
+                id: icons
+                // each icon brings its own gap.
+                anchors.right: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                // what the workspaces leave: a narrow output drops some.
+                readonly property real room: strip.width - Design.Theme.t.space2 - Design.Theme.t.space3 - launcherButton.width
+                    - workspacesLoader.width - clock.implicitWidth - Design.Theme.t.space2 * 2
+                readonly property var fit: Verticals.statusFit(bar.status, room, percent.advanceWidth)
+                // what the bar comes in with is there already; what changes while it stays is seen.
+                readonly property bool animated: motion.usable && motion.still
+
+                TextMetrics {
+                    id: percent
+                    font.family: Design.Theme.t.fontNumeric
+                    font.pixelSize: Design.Theme.t.textFootnote
+                    text: bar.status.battery?.text ?? ""
+                }
+                Repeater {
+                    model: Verticals.statusIds
+                    Controls.StatusIcon {
+                        required property string modelData
+                        objectName: "status-" + modelData
+                        icon: bar.status[modelData]
+                        space: icons.fit[modelData]
+                        cell: Verticals.statusWidth(modelData)
+                        textAt: cell + Verticals.statusTextGap
+                        texted: icons.fit.text
+                        animated: icons.animated
+                    }
+                }
+            }
 
             // the label shows minutes: wake once per minute boundary, and only
             // while the bar is mapped (it catches up on show).

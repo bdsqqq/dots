@@ -294,13 +294,18 @@ ShellCase {
             { tag: "icon asked for, then the key", from: key, back: () => { tapIcon(); key() }, at: centred, maps: 1 }
         ]
     }
+    // its exit has begun: the first frame of it, however late that comes.
+    function leaving() {
+        const until = Date.now() + 3000
+        while (launcher().visible && launcher().slide.position >= 1 && Date.now() < until) wait(1)
+    }
     function test_whose_place(d) {
         ipc("bar", "show")
         rest()
         d.from()
         rest()
         ipc("control-center", "open")
-        wait(30)
+        leaving()
         verify(launcher().visible && launcher().slide.position < 1 && !shell.launcherOpen, "still leaving")
         if (!d.soon) {
             tryVerify(() => panel().slide.position > 0.3, 1000)
@@ -577,6 +582,26 @@ ShellCase {
         rest()
         apart(d.tag)
         if (d.width >= 600) compare(shownIcons(), iconIds)
+    }
+    // so narrow that the workspaces and the clock alone are too wide for it: the
+    // icons leave them exactly where they are with no icons in the row at all.
+    function test_no_icon_adds_to_a_row_too_narrow() {
+        Quickshell.screen.width = 300
+        bar().width = 300
+        const spaces = find(bar().contentItem, i => i.objectName === "workspaces"), row = statusIcon("wifi").parent
+        const places = () => [leftOf(spaces), spaces.width, leftOf(clock()), clock().width].map(x => x.toFixed(2)).join()
+        known({})
+        row.visible = false
+        ipc("bar", "show")
+        rest()
+        const bare = places()
+        console.info("workspaces and clock at 300:", bare)
+        verify(leftOf(clock()) < leftOf(spaces) + spaces.width || leftOf(clock()) + clock().width > 300 - 12, "the case this is about: " + bare)
+        row.visible = true
+        wait(50)
+        compare(places(), bare)
+        compare(shownIcons(), [])
+        compare(row.width, 0)
     }
     function test_a_tap_on_an_icon_is_one_on_the_bar() {
         known({})
