@@ -29,6 +29,7 @@
         patches = (old.patches or [ ]) ++ [
           # with the monitors off, the power button only lights them. upstreamable.
           ./niri-power-key-monitors-off.patch
+          ./niri-monitors-power-ipc.patch
         ];
       })
     else pkgs.niri;

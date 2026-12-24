@@ -4,6 +4,7 @@
 #
 # the rule under test: with the monitors off, a press of the power button only
 # lights them. with them on, a press suspends, exactly once.
+import json
 import os
 import re
 import threading
@@ -110,6 +111,33 @@ machine.execute("for s in /sys/kernel/config/vkms/*/connectors/*/status; do echo
 machine.execute("modprobe uinput; mkfifo /tmp/touch")
 machine.execute("python3 /etc/touchd.py /tmp/touch >/tmp/touchd.log 2>&1 &")
 time.sleep(5)
+
+
+@scenario("monitor power IPC: initial state, reconnect while dark, one event per change")
+def _(n):
+    def listen(name):
+        path = f"/tmp/power-{name}"
+        machine.execute(f"as-user timeout 30 niri msg --json event-stream > {path} 2>&1 &")
+
+        def events():
+            lines = sh(f"grep MonitorsPowerChanged {path} || true").splitlines()
+            return [json.loads(line) for line in lines]
+
+        return events
+
+    on = {"MonitorsPowerChanged": {"on": True}}
+    off = {"MonitorsPowerChanged": {"on": False}}
+    first = listen("start")
+    until(lambda: first() == [on], 5, "initial on")
+    dark()
+    until(lambda: first() == [on, off], 5, "off event")
+    second = listen("dark")
+    until(lambda: second() == [off], 5, "initial off")
+    msg("power-off-monitors")
+    msg("power-on-monitors")
+    light()
+    until(lambda: first() == [on, off, on] and second() == [off, on], 5, "one wake event each")
+    assert slept() == n
 
 
 @scenario("monitors on: power suspends once")
