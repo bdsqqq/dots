@@ -15,6 +15,8 @@
 // @prop minHitHeight - how tall it takes a press, past its own height
 // @prop releaseValue - read-only: what letting go now would set
 // @signal changeEnd(value) - emitted when interaction completes
+// @prop known - `value` is read, not a stand-in: the knob is at the first
+//   reading at once and travels to later ones (primitives/Settled.qml)
 // @prop target - what a change acts on, as text: if it changes during a press,
 //   the release emits nothing and the knob returns to `value`. optional.
 // a press commits only as a tap or a horizontal drag: it locks to an axis
@@ -40,6 +42,7 @@ Item {
     property real maximumValue: 1
     property real step: 0.01
     property bool enabled: true
+    property bool known: true
     property bool showTicks: true
     property var tickValues: [0.25, 0.5, 0.75]
     // colours; a glass frame passes its own (Frame.ink).
@@ -119,10 +122,13 @@ Item {
     readonly property var stretch: Logic.stretch(velocity)
     readonly property real knobWidth: (knobRestWidth + (knobLensWidth - knobRestWidth) * glass) * stretch.x
     readonly property real knobHeight: (knobRestHeight + (knobLensHeight - knobRestHeight) * glass) * stretch.y
-    // the drawn centre: follows thumbCenterX, eased when not pressed.
-    property real knobCenterX: thumbCenterX
-    Behavior on knobCenterX {
-        enabled: !root.pressed
+    Primitives.Settled { id: settled; item: root; known: root.known }
+    // the drawn centre: follows the value, eased when not pressed. the share
+    // eases, not the pixels: being laid out isn't a change.
+    readonly property real knobCenterX: drawnPercent * usableWidth + thumbSize / 2
+    property real drawnPercent: visualPercent
+    Behavior on drawnPercent {
+        enabled: settled.on && !root.pressed
         NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
     }
 
@@ -309,6 +315,7 @@ Item {
                     opacity: root.percentForValue(tickValue) <= root.visualPercent ? 0.9 : 1
 
                     Behavior on color {
+                        enabled: settled.on
                         ColorAnimation { duration: Design.Theme.t.durationFast }
                     }
                 }

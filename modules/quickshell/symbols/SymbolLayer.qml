@@ -19,6 +19,8 @@ Item {
     property real presence: 1
     /** 0..1 from the previous symbol's matching layer to this one's place. */
     property real slide: 1
+    /** a change of `strength` eases; false: it is there at once. */
+    property bool eases: true
 
     readonly property bool draws: Logic.drawsOn(placed.layer)
     readonly property real grow: draws ? 1 : 0.5 + 0.5 * presence
@@ -28,7 +30,7 @@ Item {
     // the volume bars ease between lit and unlit as the value moves. not
     // while sliding: that already moves the opacity frame by frame.
     Behavior on strength {
-        enabled: root.slide >= 1
+        enabled: root.eases && root.slide >= 1
         NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
     }
 

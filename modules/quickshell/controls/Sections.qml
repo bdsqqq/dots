@@ -132,6 +132,11 @@ ColumnLayout {
                     id: rowLoader
                     required property int index
                     readonly property var modelData: section.modelData.rows[index] ?? { kind: "status", key: "", label: "", detail: "" }
+                    // another row, not a change of this one: drawn afresh.
+                    readonly property string subject: JSON.stringify([root.model ? root.model.id ?? "" : "", modelData.key])
+                    property bool made: false
+                    Component.onCompleted: made = true
+                    onSubjectChanged: if (made) { active = false; active = true }
                     Layout.fillWidth: true
                     visible: !section.folded
                     readonly property string aim: root.aimOf(modelData.action)

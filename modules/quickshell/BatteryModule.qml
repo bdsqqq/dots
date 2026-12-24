@@ -203,6 +203,7 @@ Item {
             stacked: true
             // the whole pill is the trigger while closed.
             rowHeight: 88
+            known: supplied !== null
             symbol: batterySymbol(shownPercent, shownStatus)
             title: shownPercent + "%"
             detail: profileLabel(shownProfile) + (shownStatus === "charging" ? " · charging" : "")
