@@ -70,6 +70,19 @@ export function barBand(barHeight: number): number {
   return Math.max(0, barHeight) + barFadePast;
 }
 
+/**
+ * what passes under the bar goes out of sight over these px, centred on its
+ * strip's lower edge: a panel above the bar fades over them (UnderBar.qml),
+ * and the bar over a panel gives way to it (edgeblur.frag `under`), so neither
+ * ends in a line. a panel at rest starts at their end (Tokens space2).
+ */
+export const barUnder = 16;
+
+/** how much of a panel shows `y` px below the bezel, the strip's lower edge at `strip`. shaders/underbar.frag and edgeblur.frag mirror it. */
+export function underBar(y: number, strip: number): number {
+  return centerSmooth((y - strip) / barUnder + 0.5);
+}
+
 /** the column's x offset: `travel` px out at 0, home at 1, and a little inward past it while the position overshoots or rubber-bands. */
 export function slideOffset(position: number, travel: number): number {
   return (1 - position) * travel;

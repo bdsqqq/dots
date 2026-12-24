@@ -608,12 +608,14 @@ TestCase {
         openBar()
         let toggled = 0
         bar.controlCenterToggled.connect(() => toggled++)
+        const icons = []
+        bar.launcherTapped.connect(icon => icons.push(icon))
         const spaces = find(bar.contentItem, i => i.objectName === "workspaces")
         const p = spaces.mapToItem(bar.contentItem, 30, 14)
         tap(bar, 1200, 16)
         compare(toggled, 1, "the clock")
         tap(bar, 20, 16)
-        compare(Quickshell.launched.length, 1, "the launcher button")
+        compare(icons.map(i => [i.x, i.y, i.width, i.height].join()).join(";"), "8,4,32,24", "the launcher button, and where it is")
         tap(bar, p.x, p.y)
         compare(spaces.taps, 1)
         // a drag up closes, and isn't a tap on what it started on.

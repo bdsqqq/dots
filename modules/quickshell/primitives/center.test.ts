@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition, centerDismiss } from "./center.ts";
+import { barUnder, underBar, cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition, centerDismiss } from "./center.ts";
 import { snapTarget } from "./fluid.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
@@ -359,5 +359,16 @@ test("under a veiled bar the center's blur fades in below the strip, no step, ei
       last = 1 - a;
       assert.ok(Math.abs((1 - a) * 0.6 - seamComposite(0.6, 0.6, right, barVeil(y), strip)) < 1e-12);
     }
+  }
+});
+
+test("what passes under the bar fades about the strip's lower edge, clear of a panel at rest", () => {
+  assert.equal(underBar(32 - barUnder / 2, 32), 0);
+  assert.equal(underBar(32, 32), 0.5);
+  // a panel rests space2 below the strip.
+  assert.equal(underBar(40, 32), 1);
+  for (let y = 24; y < 40; y += 0.25) {
+    const step = underBar(y + 0.25, 32) - underBar(y, 32);
+    assert.ok(step >= 0 && step < 0.03, "no line at " + y);
   }
 });

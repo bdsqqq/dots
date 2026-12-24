@@ -12,6 +12,11 @@
 // reproduces the bar's top band exactly where it covers the bar. ../center.ts
 // edgeAt/edgeMix are the reference for this math.
 //
+// `under` > 0 (the bar over a panel that passes under it): from the strip's
+// lower edge down the pass gives way to what is really there, darkened as
+// much, so a panel shows up gradually instead of being painted over with the
+// desktop behind it (center.ts underBar).
+//
 // `cornerRadius` > 0: outside the output's rounded corners the pass paints
 // the bezel, opaque black, antialiased like ../../ScreenCorners.qml
 // (center.ts cornerCover), so the blur never tints the cutouts whichever
@@ -48,6 +53,7 @@ layout(std140, binding = 0) uniform buf {
     float topVeilMax;   // its darkening at the top bezel
     float cornerRadius; // the output's corner cutouts, logical px, 0 = off
     float seamFade;     // > 0: the seam under a veiled bar, from the top row
+    vec2 under;         // > 0: a panel under the bar shows through, from this row on, over so many px
 };
 layout(binding = 1) uniform sampler2D source;   // the backdrop, mipmapped
 
@@ -71,7 +77,9 @@ float cornerCover(vec2 q) {
 
 // the last step: the corners, then the dither on the output's own pixels, so
 // the bar's strip and the center below it share one pattern.
-vec4 bezel(vec4 c, vec2 q) {
+// `veil` is this row's: what is let through below the bar still gets it.
+vec4 bezel(vec4 c, vec2 q, float veil) {
+    if (under.y > 0.0) c = mix(c, vec4(0.0, 0.0, 0.0, veil), smoothUnit((q.y - under.x) / under.y));
     return dithered(mix(c, vec4(0.0, 0.0, 0.0, 1.0), cornerCover(q)) * qt_Opacity, q * texelScale);
 }
 
@@ -90,13 +98,13 @@ void main() {
     // in the seam the blur is darkened by the right band alone, and the
     // window under (1 − k) of the pass by the larger of it and the strip's.
     float veil = seamFade > 0.0 ? rv : max(rv, tv);
-    vec4 under = vec4(0.0, 0.0, 0.0, (1.0 - k) * max(rv, sv));
+    vec4 window = vec4(0.0, 0.0, 0.0, (1.0 - k) * max(rv, sv));
     if (r < 0.05 && veil < 0.002) {
         // an explicit level: implicit derivatives are undefined in this
         // branch, and a 2×2 quad straddling the band's end read the top mip
         // (the screen's average) as a one-row line.
         vec4 c = textureLod(source, q / backdropSize, 0.0);
-        fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a) * k + under, q);
+        fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a) * k + window, q, veil);
         return;
     }
     // a vogel disk of r: read a mip as wide as the taps' spacing.
@@ -111,5 +119,5 @@ void main() {
         sum += textureLod(source, at / backdropSize, lod);
     }
     vec4 c = sum / float(taps);
-    fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a) * k + under, q);
+    fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a) * k + window, q, veil);
 }

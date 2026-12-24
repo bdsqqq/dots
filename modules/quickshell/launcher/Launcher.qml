@@ -32,6 +32,10 @@
 //   launcher (primitives/EdgePull.qml): nothing comes of it here
 // @fn forceUnmap() - unmap a closing launcher now (the shell's settle watchdog)
 // @signal unmapped - the window left the screen (the shell's settle waits for it)
+// @prop asked - the bar's icon that asked for it, as a rect on the output, or
+//   null: any other way
+// @prop trigger - read-only: `asked` as it mapped. it grows out of that, hangs
+//   below it, and goes back into it, also when asked for again on its way out
 // @prop requestedQuery - prefilled search text (ipc `launcher search`)
 // @prop holes - what others take on this output (../primitives/Cover.qml)
 // @prop keyboardYield - the display revert prompt has the keyboard (../shell.qml)
@@ -58,6 +62,8 @@ PanelWindow {
     property bool isOpen: false
     // text to start with when opened (or changed while open), from ipc.
     property string requestedQuery: ""
+    property var asked: null
+    property var trigger: null
     property var holes: []
     property bool keyboardYield: false
     // ../verticals/Registry.qml: verticals' choices for their own commands.
@@ -97,8 +103,10 @@ PanelWindow {
         // capture would have it in.
         revealed: snapshot.revealed || root.poured && mapped && snapshot.live && snapshot.probed
         travel: Logic.dropTravel
+        tuning: root.trigger && root.isOpen ? Design.Theme.t.fluidRelease : Design.Theme.t.fluidSurface
         underFinger: true
         openFrom: Logic.dropOpenFrom(root.torn)
+        onOpening: root.trigger = root.asked
         onPullChanged: {
             if (pull !== null) {
                 const quarter = Frames.edgeQuarter(root.screen.width)
@@ -168,20 +176,24 @@ PanelWindow {
     Primitives.Fluid { id: aside; tuning: Design.Theme.t.fluidTrack }
     // how much of its place it is out of, and what is left to see of it there.
     readonly property real out: poured ? caught * carry.position : 1 - motion.position
-    readonly property real shownInPlace: Math.min(Math.max(1 - out, 0), 1)
+    readonly property real grown: Math.min(Math.max(1 - out, 0), 1)
+    // out of the icon it is there early, and its ink once it has room.
+    readonly property real shownInPlace: trigger ? Math.min(grown * 4, 1) : grown
+    readonly property real inkInPlace: trigger ? Logic.dropInk(grown) : grown
     // the panel's outline now, in `stack`.
     readonly property var drop: Logic.dropBlob(motion.position * Logic.dropTravel)
     readonly property var card: {
-        const inset = out * 14
-        const place = { x: inset, y: inset, width: stack.width - inset * 2, height: tall - inset * 2 }
+        const inset = trigger ? 0 : out * 14
+        let place = { x: inset, y: inset, width: stack.width - inset * 2, height: tall - inset * 2 }
+        if (trigger) place = Goo.gooFrame({ x: trigger.x - stack.x, y: trigger.y - stack.y, width: trigger.width, height: trigger.height }, place, trigger.height / 2, panel.metrics.topLeft, 1 - out).card
         if (!poured) return place
         const r = drop.r
         return Goo.gooFrame({ x: dropX + aside.position - r - stack.x, y: drop.y - r - stack.y, width: r * 2, height: r * 2 }, place, r, panel.metrics.topLeft, morph.position).card
     }
-    readonly property var lobes: Logic.dropLobes(card.width, card.height, stack.seam, Design.Theme.t.liquidGlass.merge, poured ? morph.position : 1)
+    readonly property var lobes: Logic.dropLobes(card.width, card.height, stack.seam, Design.Theme.t.liquidGlass.merge, Math.min(poured ? morph.position : 1, trigger ? grown : 1))
     // the rows are there to see, about where they will stay: before that they,
     // and the way back, take no tap. the keys don't wait for it.
-    readonly property bool arrived: shownInPlace > 0.5 && (!poured || morph.position > 0.9)
+    readonly property bool arrived: grown > (trigger ? 0.9 : 0.5) && (!poured || morph.position > 0.9)
     readonly property bool tappable: motion.usable && arrived
     // the keys are its own from the moment it is asked for, but not under a
     // finger that may still put it back.
@@ -534,14 +546,15 @@ PanelWindow {
         // macos spotlight scale: compact, and only as tall as its rows. the top
         // edge stays put while the list grows or shrinks, so typing doesn't
         // make the search field jump.
-        readonly property int maxHeight: Math.min(root.screen.height - Design.Theme.t.space8 * 2, 480)
+        readonly property var place: root.trigger ? Logic.iconPlace(root.trigger.x, Design.Theme.t.barHeight, root.screen.width, root.screen.height, width, Design.Theme.t.space2) : null
+        readonly property int maxHeight: place ? place.maxHeight : Math.min(root.screen.height - Design.Theme.t.space8 * 2, 480)
         readonly property int chromeHeight: panel.inset * 2 + header.height + column.spacing
         readonly property int emptyHeight: 44
         // where the lobes meet: halfway through the gap under the header.
         readonly property real seam: panel.inset + header.height + column.spacing / 2
 
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: Math.round((root.screen.height - maxHeight) / 2) + (root.poured ? Logic.dropFloat(motion.position) * (1 - carry.progress) : 0)
+        x: place ? place.x : (parent.width - width) / 2
+        y: (place ? place.y : Math.round((root.screen.height - maxHeight) / 2)) + (root.poured ? Logic.dropFloat(motion.position) * (1 - carry.progress) : 0)
         width: Math.min(root.screen.width - Design.Theme.t.space8 * 2, 460)
         height: Math.min(maxHeight, chromeHeight + Math.max(emptyHeight, list.contentHeight))
         // hidden, not invisible, while the snapshot is taken: the search field
@@ -550,11 +563,13 @@ PanelWindow {
 
         Primitives.LiquidGlass {
             readonly property var rest: Design.Theme.t.liquidGlass
-            readonly property real veil: Logic.dropVeil(morph.position, rest.clearVeil)
+            // it leaves the bar as the bar's black, too.
+            readonly property real veil: Logic.dropVeil(Math.min(root.poured ? morph.position : 1, root.trigger ? root.grown : 1), rest.clearVeil)
             // until it tears off, droplet.frag has all of it.
             visible: !root.poured || morph.position > 0 || !root.warm
             // no picture to see through yet: black, but not all at once.
-            opacity: snapshot.texture ? 1 : root.shownInPlace
+            // nor out of the icon: glass that thins would light up on the bar.
+            opacity: snapshot.texture && !root.trigger ? 1 : root.shownInPlace
             x: root.card.x - spec.spill
             y: root.card.y - spec.spill
             width: root.card.width + spec.spill * 2
@@ -563,8 +578,8 @@ PanelWindow {
             merge: root.lobes.merge
             backdrop: snapshot.texture
             // clear resolves against spec, so it follows the token's clear veil.
-            tint: root.poured ? { from: [0, 0], to: [0, 0], startVeil: veil, endVeil: veil } : "clear"
-            progress: root.shownInPlace
+            tint: root.poured || root.trigger && root.grown < 1 ? { from: [0, 0], to: [0, 0], startVeil: veil, endVeil: veil } : "clear"
+            progress: root.trigger ? 1 : root.shownInPlace
             shapes: root.lobes.lobes.map(l => Object.assign({ metrics: panel.metrics }, l))
         }
 
@@ -576,7 +591,7 @@ PanelWindow {
             width: root.card.width
             height: root.card.height
             clip: root.poured || motion.position !== 1 || reflow.active
-            opacity: root.shownInPlace * (root.poured ? Math.max(Logic.dropInk(morph.position), root.warm ? 0 : 0.004) : 1)
+            opacity: root.inkInPlace * (root.poured ? Math.max(Logic.dropInk(morph.position), root.warm ? 0 : 0.004) : 1)
         }
 
         Primitives.Frame {
