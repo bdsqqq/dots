@@ -6,6 +6,7 @@
 # lights the desktop, whatever came before it; a touch or a volume button only
 # asks; and none of it suspends, turns the volume or reaches anything else.
 import base64
+import json
 import random
 
 CONFIG = sh("readlink -f /home/tester/.config/niri/config.kdl").strip()
@@ -69,6 +70,39 @@ sh("grep -q wake-prompt-output " + CONFIG)
 node = sh("grep -l 'fluid test touchscreen' /sys/class/input/event*/device/name | head -1 | cut -d/ -f5").strip()
 machine.execute(f"cat /dev/input/{node} > /tmp/raw 2>/dev/null &")
 time.sleep(2)
+
+
+@scenario("IPC replays desktop power on connect, stays off through the prompt, and reports each change once")
+def _(n):
+    def listen(name):
+        path = f"/tmp/power-{name}"
+        machine.execute(f"as-user timeout 40 niri msg --json event-stream > {path} 2>&1 &")
+
+        def events():
+            lines = sh(f"grep MonitorsPowerChanged {path} || true").splitlines()
+            return [json.loads(line) for line in lines]
+
+        return events
+
+    on = {"MonitorsPowerChanged": {"on": True}}
+    off = {"MonitorsPowerChanged": {"on": False}}
+    first = listen("start")
+    until(lambda: first() == [on], 5, "initial desktop")
+    dark()
+    until(lambda: first() == [on, off], 3, "desktop off")
+    touch()
+    shows("prompt")
+    second = listen("prompt")
+    until(lambda: second() == [off], 3, "reconnect during prompt")
+    assert first() == [on, off]
+    for _ in range(3):
+        key("volumeup")
+    shows("desktop")
+    msg("power-on-monitors")
+    third = listen("desktop")
+    until(lambda: third() == [on], 3, "reconnect after waking")
+    assert first() == [on, off, on]
+    assert second() == [off, on]
 
 
 @scenario("volume: a prompt; another button starts over; three presses light it; none turn the volume")

@@ -32,6 +32,7 @@
           ./niri-self-capture.patch
           # and a touch or a volume button can ask first (turned on below).
           ./niri-wake-prompt.patch
+          ./niri-monitors-power-ipc.patch
         ];
       })
     else pkgs.niri;
