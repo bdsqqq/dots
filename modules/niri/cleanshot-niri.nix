@@ -398,6 +398,9 @@ in
     # nothing may record that can't be seen and stopped.
     say_status --ready || give_up "can't tell systemd"
     tell_shell || give_up "can't tell the shell"
+    # A stop can already be in progress even if the trap missed it during
+    # startup. Check once after READY, before waiting indefinitely for the encoder.
+    if [ "$(phase)" = stopping ]; then stopping=1; fi
     [ -z "$stopping" ] || kill -INT "$encoder_pid" 2>/dev/null || true
 
     # a trapped signal ends `wait` too, so until the encoder is really gone.
