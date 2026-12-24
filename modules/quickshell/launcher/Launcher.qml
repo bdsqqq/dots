@@ -8,7 +8,11 @@
 // (../primitives/GlassBackdrop.qml): two lobes, header and results, drawn as
 // one body that pinches where they meet. it floats, touching no screen edge,
 // so it has no black to bleed in (../docs/MATERIAL.md, "bezel bleed"): both
-// lobes are the shared `clear` tint (../docs/refs/3-home-clear.jpg). the field
+// lobes are the shared `clear` tint (../docs/refs/3-home-clear.jpg). only on
+// its way out of the top edge is it black: a droplet under the finger, which
+// tears off and clears into the panel (droplet.ts). opened any other way it
+// grows in place, and so it leaves; a pull that catches it leaving draws it
+// into the drop from what is left of it. the field
 // and back button are flat light fills on it, never a second glass: apple
 // avoids glass on glass (wwdc25 219). until the snapshot lands the panel
 // is transparent and takes no taps, but it already has keyboard focus, so
@@ -22,6 +26,12 @@
 // the top layer with focused fullscreen windows.
 //
 // @prop isOpen - controlled by the shell; the launcher never opens itself
+// @prop slide - read-only: its primitives/Slide.qml, for the edge to pull
+// @prop mapped - read-only: open, or playing its exit
+// @prop following, ended() - a finger swiping down lisgd's edge on the open
+//   launcher (primitives/EdgePull.qml): nothing comes of it here
+// @fn forceUnmap() - unmap a closing launcher now (the shell's settle watchdog)
+// @signal unmapped - the window left the screen (the shell's settle waits for it)
 // @prop requestedQuery - prefilled search text (ipc `launcher search`)
 // @prop holes - what others take on this output (../primitives/Cover.qml)
 // @prop keyboardYield - the display revert prompt has the keyboard (../shell.qml)
@@ -34,7 +44,9 @@ import Quickshell.Io
 import Quickshell.Services.Pipewire
 import Quickshell.Wayland
 import "../design" as Design
+import "../controlcenter/GridLogic.js" as Goo
 import "../primitives" as Primitives
+import "../primitives/FrameLogic.js" as Frames
 import "../symbols" as Symbols
 import "LauncherLogic.js" as Logic
 
@@ -52,6 +64,142 @@ PanelWindow {
     property var registry: null
 
     signal closeRequested
+    signal unmapped
+    signal ended
+
+    readonly property alias slide: motion
+    readonly property alias mapped: motion.mapped
+    readonly property alias following: watch.following
+    function forceUnmap(): void { motion.forceUnmap() }
+
+    // out of the edge, until it has settled as the panel or gone back.
+    property bool poured: false
+    property bool torn: false
+    // the glass and the rows cost a first drawing (~100ms on lgo-z2e): the first
+    // drop has it while it hangs, black on black, not as it tears off.
+    property bool warm: false
+    // where the finger has the drop.
+    property real dropX: 0
+    readonly property bool pouring: poured && torn && snapshot.revealed
+    onPouringChanged: if (poured) morph.to(pouring ? 1 : 0, pouring ? Design.Theme.t.fluidDroplet : null)
+    function tear(): void {
+        torn = Logic.dropTorn(torn, isOpen, motion.pull !== null && motion.pull.thrown === null, motion.position)
+    }
+    // all come to rest exactly there, so the panel takes over as it is.
+    function landed(): void {
+        if (poured && torn && motion.settled && morph.settled && carry.settled && motion.position === 1 && morph.position === 1) poured = false
+        if (!poured && motion.position === 1) warm = true
+    }
+    Primitives.Slide {
+        id: motion
+        // isOpen: root.onIsOpenChanged.
+        // black needs no backdrop: the drop shows at once, unless a frozen
+        // capture would have it in.
+        revealed: snapshot.revealed || root.poured && mapped && snapshot.live && snapshot.probed
+        travel: Logic.dropTravel
+        underFinger: true
+        openFrom: Logic.dropOpenFrom(root.torn)
+        onPullChanged: {
+            if (pull !== null) {
+                const quarter = Frames.edgeQuarter(root.screen.width)
+                const x = Frames.resist(pull.y + pull.dy, quarter, root.screen.width - quarter, 60)
+                // one leaving in place goes on until this pull is granted
+                // (catchLeaving); gone by then, the drop starts from the edge.
+                if (!mapped || !root.poured) anchor.snap(x)
+                else {
+                    if (!root.pulled) {
+                        aside.snap(root.dropX + aside.position - x)
+                        aside.to(0)
+                    }
+                    anchor.to(x)
+                }
+                root.dropX = x
+            }
+            root.pulled = pull !== null
+            // may be asked for, and let go, before it is its turn to map.
+            if (!mapped) root.poured = pull !== null
+            root.tear()
+        }
+        onPositionChanged: root.tear()
+        onRested: root.landed()
+        // closed, a press from before is no tap outside a later one.
+        onUsableChanged: if (!usable) fingers.untap()
+        onUnmapped: {
+            // a pull that waits for its turn, another one having the screen.
+            root.poured = pull !== null
+            morph.snap(0)
+            carry.snap(0)
+            aside.snap(0)
+            reflow.snap(0)
+            anchor.snap(root.dropX)
+            root.unmapped()
+        }
+    }
+    // an exit that never comes to rest: once another surface maps over it, no
+    // settle waits for it, so the shell's watchdog doesn't see it.
+    Timer {
+        interval: Frames.settleWatchdog
+        running: motion.mapped && !motion.isOpen
+        onTriggered: motion.forceUnmap()
+    }
+    // 0 the drop, 1 the panel.
+    Primitives.Fluid { id: morph; onRested: root.landed() }
+    // the neck's foot on the bezel, trailing the finger.
+    Primitives.Fluid { id: anchor }
+    // a pull caught it leaving in place, `caught` of the way out: 1 as it was
+    // then, 0 none of that is left.
+    property real caught: 0
+    Primitives.Fluid { id: carry; onRested: root.landed() }
+    function catchLeaving(): void {
+        caught = 1 - motion.position
+        carry.snap(1)
+        carry.to(0, null, caught > 0 ? -motion.velocity / caught : 0)
+        morph.snap(1)
+        morph.to(0)
+        poured = true
+    }
+    // asked for again mid-exit its rows start over at once, its height from what
+    // it was: 1 `leftHeight`, 0 its own.
+    property real leftHeight: 0
+    Primitives.Fluid { id: reflow }
+    readonly property real tall: stack.height + (leftHeight - stack.height) * reflow.progress
+    // a new finger caught a drop going back in: how far beside it that was.
+    property bool pulled: false
+    Primitives.Fluid { id: aside; tuning: Design.Theme.t.fluidTrack }
+    // how much of its place it is out of, and what is left to see of it there.
+    readonly property real out: poured ? caught * carry.position : 1 - motion.position
+    readonly property real shownInPlace: Math.min(Math.max(1 - out, 0), 1)
+    // the panel's outline now, in `stack`.
+    readonly property var drop: Logic.dropBlob(motion.position * Logic.dropTravel)
+    readonly property var card: {
+        const inset = out * 14
+        const place = { x: inset, y: inset, width: stack.width - inset * 2, height: tall - inset * 2 }
+        if (!poured) return place
+        const r = drop.r
+        return Goo.gooFrame({ x: dropX + aside.position - r - stack.x, y: drop.y - r - stack.y, width: r * 2, height: r * 2 }, place, r, panel.metrics.topLeft, morph.position).card
+    }
+    readonly property var lobes: Logic.dropLobes(card.width, card.height, stack.seam, Design.Theme.t.liquidGlass.merge, poured ? morph.position : 1)
+    // the rows are there to see, about where they will stay: before that they,
+    // and the way back, take no tap. the keys don't wait for it.
+    readonly property bool arrived: shownInPlace > 0.5 && (!poured || morph.position > 0.9)
+    readonly property bool tappable: motion.usable && arrived
+    // the keys are its own from the moment it is asked for, but not under a
+    // finger that may still put it back.
+    readonly property bool typing: isOpen && (motion.pull === null || motion.pull.thrown !== null)
+    // lisgd's edge is deeper than the strip: this watches the rest of it, but
+    // for the corners, which are others'.
+    Primitives.EdgePull {
+        id: watch
+        zone: "top"
+        by: "launcher"
+        top: true
+        reach: Frames.lisgdEdge / snapshot.pixelRatio
+        from: reach
+        to: root.width - reach
+        showing: motion.mapped
+        opened: true
+        onEnded: root.ended()
+    }
 
     // snapshot of DesktopEntries as plain objects, rebuilt when entries change
     // while open, else on the next open.
@@ -196,8 +344,8 @@ PanelWindow {
     }
 
     function activate(row): void {
-        // nothing runs from a panel the user can't see yet.
-        if (!snapshot.revealed) return
+        // nothing runs from a panel the user can't see yet, or any more.
+        if (!snapshot.revealed || !motion.usable) return
         const action = row.action
         if (action.kind === "enter") {
             trail = trail.concat([{ scope: action.scope, title: action.title }])
@@ -275,6 +423,15 @@ PanelWindow {
     }
 
     onIsOpenChanged: {
+        if (isOpen && motion.mapped) {
+            leftHeight = tall
+            reflow.snap(1)
+            reflow.to(0)
+            // before the finger has it, while its speed is still the exit's.
+            if (!poured && motion.pull !== null && motion.pull.thrown === null) catchLeaving()
+        }
+        motion.isOpen = isOpen
+        tear()
         if (isOpen) {
             if (appsStale) rebuildApps()
             reset()
@@ -292,7 +449,8 @@ PanelWindow {
             settle("query")
         }
     }
-    onRowsChanged: settle("")
+    // on its way out it keeps the rows it had: closed, a step has no choices.
+    onRowsChanged: if (isOpen || !motion.mapped) settle("")
 
     Component.onCompleted: {
         rebuildApps()
@@ -312,19 +470,19 @@ PanelWindow {
         left: true
         right: true
     }
-    visible: isOpen
+    visible: motion.mapped
     color: "transparent"
     exclusiveZone: 0
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-launcher"
     // keyboard only while open, so typing goes to the search field.
-    WlrLayershell.keyboardFocus: !isOpen ? WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: !typing ? WlrKeyboardFocus.None
         : keyboardYield ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
     // no taps until the glass shows: an invisible panel mustn't eat them.
     mask: Primitives.Cover {
-        item: snapshot.revealed ? everything : nothing
+        item: motion.usable ? everything : nothing
         holes: root.holes
         origin: snapshot.outputOrigin
     }
@@ -349,10 +507,26 @@ PanelWindow {
         outputOrigin: Qt.point(0, root.screen.height - root.height)
     }
 
-    // tapping outside the panel closes it.
-    MouseArea {
-        anchors.fill: parent
-        onClicked: root.closeRequested()
+    // the droplet, and what is left of its neck once the glass has the rest.
+    ShaderEffect {
+        readonly property real cap: Math.min(root.drop.r, root.card.height / 2)
+        readonly property var shape: Logic.dropShape(motion.position * Logic.dropTravel, morph.position, anchor.position, stack.x + root.card.x + root.card.width / 2, stack.y + root.card.y + cap, cap)
+        visible: root.poured && motion.revealed && shape.tear < 1
+        x: Math.min(shape.root, shape.x) - 80
+        width: Math.abs(shape.root - shape.x) + 160
+        height: Math.max(1, shape.y + shape.r + 8)
+        readonly property size size: Qt.size(width, height)
+        readonly property point origin: Qt.point(x, y)
+        readonly property real root: shape.root
+        // under the glass it goes with the neck, or it would edge it.
+        readonly property vector3d drop: Qt.vector3d(shape.x, shape.y, shape.r * (1 - shape.tear))
+        readonly property real neck: shape.neck
+        readonly property real tear: shape.tear
+        readonly property real foot: shape.foot
+        readonly property real shoulder: shape.shoulder
+        // the glass's own under a black veil.
+        readonly property real rim: Design.Theme.t.liquidGlass.rimBottom * (1 - Design.Theme.t.liquidGlass.rimDamp)
+        fragmentShader: Qt.resolvedUrl("../primitives/shaders/droplet.frag.qsb")
     }
 
     Item {
@@ -367,33 +541,53 @@ PanelWindow {
         readonly property real seam: panel.inset + header.height + column.spacing / 2
 
         anchors.horizontalCenter: parent.horizontalCenter
-        y: Math.round((root.screen.height - maxHeight) / 2)
+        y: Math.round((root.screen.height - maxHeight) / 2) + (root.poured ? Logic.dropFloat(motion.position) * (1 - carry.progress) : 0)
         width: Math.min(root.screen.width - Design.Theme.t.space8 * 2, 460)
         height: Math.min(maxHeight, chromeHeight + Math.max(emptyHeight, list.contentHeight))
         // hidden, not invisible, while the snapshot is taken: the search field
         // keeps focus and takes keys.
-        opacity: snapshot.revealed ? 1 : 0
-
-        // swallow taps on the panel so they don't reach the close backdrop.
-        MouseArea { anchors.fill: parent }
+        opacity: motion.revealed ? 1 : 0
 
         Primitives.LiquidGlass {
-            anchors.fill: parent
-            anchors.margins: -spec.spill
-            spec: Design.Theme.t.liquidGlass
-            merge: spec.merge
+            readonly property var rest: Design.Theme.t.liquidGlass
+            readonly property real veil: Logic.dropVeil(morph.position, rest.clearVeil)
+            // until it tears off, droplet.frag has all of it.
+            visible: !root.poured || morph.position > 0 || !root.warm
+            // no picture to see through yet: black, but not all at once.
+            opacity: snapshot.texture ? 1 : root.shownInPlace
+            x: root.card.x - spec.spill
+            y: root.card.y - spec.spill
+            width: root.card.width + spec.spill * 2
+            height: root.card.height + spec.spill * 2
+            spec: root.poured ? Object.assign({}, rest, { shadow: rest.shadow * morph.progress }) : rest
+            merge: root.lobes.merge
             backdrop: snapshot.texture
             // clear resolves against spec, so it follows the token's clear veil.
-            tint: "clear"
-            shapes: [
-                { x: 0, y: 0, width: stack.width, height: stack.seam, metrics: panel.metrics },
-                { x: 0, y: stack.seam, width: stack.width, height: stack.height - stack.seam, metrics: panel.metrics }
-            ]
+            tint: root.poured ? { from: [0, 0], to: [0, 0], startVeil: veil, endVeil: veil } : "clear"
+            progress: root.shownInPlace
+            shapes: root.lobes.lobes.map(l => Object.assign({ metrics: panel.metrics }, l))
+        }
+
+        // the panel's content, hung from the top of the outline and cut to it.
+        Item {
+            id: ink
+            x: root.card.x
+            y: root.card.y
+            width: root.card.width
+            height: root.card.height
+            clip: root.poured || motion.position !== 1 || reflow.active
+            opacity: root.shownInPlace * (root.poured ? Math.max(Logic.dropInk(morph.position), root.warm ? 0 : 0.004) : 1)
         }
 
         Primitives.Frame {
             id: panel
-            anchors.fill: parent
+            parent: ink
+            x: (ink.width - width) / 2
+            width: stack.width
+            height: stack.height
+            // it grows with the outline, or the rows would be cut at both sides.
+            transformOrigin: Item.Top
+            scale: ink.width / width
             role: "panel"
             material: "glass"
             // the LiquidGlass above paints it, split into lobes.
@@ -468,6 +662,7 @@ PanelWindow {
                             // the full 44x44 back.
                             MouseArea {
                                 id: backTap
+                                enabled: root.tappable
                                 anchors.fill: parent
                                 anchors.margins: -backButton.border
                                 hoverEnabled: true
@@ -582,6 +777,7 @@ PanelWindow {
                     // rows only paint their highlight.
                     ResultList {
                         id: list
+                        enabled: root.tappable
                         anchors.fill: parent
                         topMargin: header.height + column.spacing
                         rows: root.shown
@@ -647,5 +843,23 @@ PanelWindow {
                 }
             }
         }
+    }
+
+    // tapping outside the panel closes it; a swipe doesn't. outside is where the
+    // finger came down: what it tapped may have changed the panel by its lift.
+    Primitives.Fingers {
+        id: fingers
+        property bool outside: false
+        anchors.fill: parent
+        showing: motion.mapped
+        onReset: watch.reset()
+        onLanded: (x, y) => {
+            const c = root.card, u = x - stack.x - c.x, v = y - stack.y - c.y
+            outside = u < 0 || v < 0 || u >= c.width || v >= c.height
+            watch.landed(x, y)
+        }
+        onMoved: (x, y) => watch.moved(x, y)
+        onLifted: (released) => watch.lifted(released)
+        onTapped: if (outside && motion.usable) root.closeRequested()
     }
 }

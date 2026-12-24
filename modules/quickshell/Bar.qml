@@ -11,9 +11,8 @@ import QtQuick.Layouts
 
 // slides down from the top bezel on one spring (primitives/Slide.qml): the
 // content rides it and the blur's band grows with it, their lower edges
-// together. opened by a pull from the edge's left quarter (EdgeStrips.qml), a
-// swipe in its middle or `qs ipc call bar`; closed by a drag up on it, or
-// either of the last two. while it shows it covers the top strips, and takes
+// together. opened by a pull from the edge's left quarter (EdgeStrips.qml) or
+// `qs ipc call bar`; closed by a drag up on it, or the latter. while it shows it covers the top strips, and takes
 // their pulls itself: a pull or drag cancels the press under it, so taps are
 // still taps.
 PanelWindow {
@@ -42,12 +41,16 @@ PanelWindow {
     signal controlCenterToggled()
     signal closeRequested()
     // the pulls that land on it: the bar's own, which it is already open for,
-    // and the control center's (`controls`, this output's Slide, or null).
+    // the control center's and the launcher's (this output's Slides, or null).
     property var controls: null
     property bool controlsOpened: false
     readonly property alias controlsPull: rightPull
-    readonly property bool following: leftPull.following || rightPull.following
+    property var launcher: null
+    property bool launcherOpened: false
+    readonly property var pulls: [rightPull, midPull]
+    readonly property bool following: leftPull.following || rightPull.following || midPull.following
     signal controlsRequested(bool open)
+    signal launcherRequested(bool open)
     signal ended()
     // a tap beside the launcher's button and the clock, which open and close
     // by themselves.
@@ -74,6 +77,7 @@ PanelWindow {
         onUsableChanged: if (!usable) {
             leftPull.cancel(true)
             rightPull.cancel(true)
+            midPull.cancel(true)
             fingers.untap()
         }
     }
@@ -101,6 +105,21 @@ PanelWindow {
         surface: bar.controls
         opened: bar.controlsOpened
         onRequested: (open) => bar.controlsRequested(open)
+        onEnded: bar.ended()
+    }
+    // the droplet comes out of the bezel itself, over the bar.
+    Primitives.EdgePull {
+        id: midPull
+        zone: "top"
+        by: "bar"
+        owner: "launcher"
+        top: true
+        showing: bar.mapped
+        from: Logic.edgeQuarter(bar.width) + 0.5
+        to: bar.width - Logic.edgeQuarter(bar.width) - 0.5
+        surface: bar.launcher
+        opened: bar.launcherOpened
+        onRequested: (open) => bar.launcherRequested(open)
         onEnded: bar.ended()
     }
 
@@ -369,25 +388,30 @@ PanelWindow {
             motion.cleared()
             leftPull.reset()
             rightPull.reset()
+            midPull.reset()
         }
         onLanded: (x, y) => {
             motion.landed(-y)
             leftPull.landed(x, y)
             rightPull.landed(x, y)
+            midPull.landed(x, y)
             // landed before niri had the empty mask: lisgd answers for it.
             if (motion.usable) return
             leftPull.cancel(false)
             rightPull.cancel(false)
+            midPull.cancel(false)
             fingers.untap()
         }
         onMoved: (x, y) => {
             leftPull.moved(x, y)
             rightPull.moved(x, y)
+            midPull.moved(x, y)
         }
         onLifted: (released) => {
             motion.lifted()
             leftPull.lifted(released)
             rightPull.lifted(released)
+            midPull.lifted(released)
         }
         onTapped: (x, y) => {
             const on = (item) => item.contains(item.mapFromItem(null, x, y))

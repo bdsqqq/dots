@@ -123,9 +123,9 @@ let
     # 3-finger swipes anywhere on screen (natural scrolling style)
     # 1-finger edge swipes mirror phone navigation muscle memory
     # 1-finger swipes into the screen, reported on release: from the top right
-    # corner for the control center and from the right edge for the
-    # notification center, which they only open, and from the rest of the top to
-    # toggle the bar. the shell's edge strips (quickshell EdgeStrips.qml) follow
+    # corner for the control center, from the top left one for the bar, from the
+    # rest of the top for the launcher and from the right edge for the
+    # notification center. they only open. the shell's edge strips (quickshell EdgeStrips.qml) follow
     # those fingers themselves and it ignores the report then; this is for where
     # no strip is. a shell without the `edge` target ignores them, and `qs`
     # still exits 0: activate both together
@@ -138,6 +138,9 @@ let
       -g '1,RL,R,*,R,${
         inputs.quickshell.packages.${hostSystem}.default
       }/bin/qs ipc call edge fallback right' \
+      -g '1,UD,TL,*,R,${
+        inputs.quickshell.packages.${hostSystem}.default
+      }/bin/qs ipc call edge fallback topLeft' \
       -g '1,UD,T,*,R,${
         inputs.quickshell.packages.${hostSystem}.default
       }/bin/qs ipc call edge fallback top' \

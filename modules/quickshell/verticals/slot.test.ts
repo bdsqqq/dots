@@ -96,7 +96,7 @@ test("commands reach the launcher only from a built vertical", () => {
 test("slotModel: face, toggle, range and at most three actions, as plain data", () => {
   const m = slotModel(lamp, ready({ on: true, level: 60 }), undefined);
   assert.deepEqual([m.title, m.summary, m.symbol, m.ready], ["Desk", "60%", "sun.max.fill", true]);
-  assert.deepEqual(m.toggle, { on: true, busy: false, asks: false, action: { op: "setOn", input: false } });
+  assert.deepEqual(m.toggle, { on: true, busy: false, asks: false, target: m.toggle!.target, action: { op: "setOn", input: false } });
   assert.deepEqual([m.range?.percent, m.range?.min, m.range?.max], [60, 20, 100]);
   assert.deepEqual(m.actions.map((a) => a.key), ["blink", "a", "b"]);
   assert.deepEqual(m.actions[0], { key: "blink", label: "Blink", symbol: "bolt.fill", enabled: true, busy: false, action: { op: "blink", input: null } });
@@ -139,7 +139,7 @@ test("a toggle that asks first opens the detail, whose row does the asking", () 
 test("wi-fi keeps its header switch in the detail card", () => {
   const s = { enabled: false, hardware: true, current: null, scanning: false, networks: [] };
   const d = detailOf(emptyBook, "wifi", { status: "ready", state: s, generation: 1 }, null, "");
-  assert.deepEqual(d.toggle, { on: false, busy: false, action: { op: "setEnabled", input: true } });
+  assert.deepEqual(d.toggle, { on: false, busy: false, target: d.toggle!.target, action: { op: "setEnabled", input: true } });
 });
 
 test("no definition uses syntax Qt 6.12's QML engine rejects: one would take the whole shell down", () => {

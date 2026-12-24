@@ -9,11 +9,13 @@
 
 - design, hard judgment, unblocking: Fable, Astra.
 - frontend design: Fable, Opus. not Astra.
-- implementation, long tasks: Opus, Astra.
+- implementation, ui: Opus.
+- implementation, mechanical or already designed (imports, renames, bumps, review fixes): Astra at medium. Opus at low when it has to be Claude. not Sonnet.
+- implementation, long or unclear tasks: Opus, Astra.
 - probes, lookups: Opus at low.
 - bulk mechanical work: a script, not a model.
 - review, at high: Astra for Claude's work, Opus for GPT's.
-- effort: medium or high; xhigh when high misses details. skip max: a bigger model at lower effort beats it.
+- effort, where no line above sets it: Opus at low, Astra at medium. go higher only when that misses details. skip max: a bigger model at lower effort beats it.
 
 ## voice
 

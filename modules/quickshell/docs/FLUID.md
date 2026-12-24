@@ -80,12 +80,12 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 | strip | size | zones → gesture |
 | --- | --- | --- |
 | top left, top right | a quarter of the width × 8, corner included | bar; control center. pull down |
-| top centre | none until slice 4 (the launcher's droplet) | lisgd toggles the bar on release, as it always has |
+| top centre | the half between them × 8 | the launcher, by [the droplet](#the-droplet). pull down |
 | right | 8 × (height − 2 × corner radius) | notification center, pull left. a vertical move past slop is ignored (lisgd's workspace swipe still sees it) |
 
 - a wayland touch that starts on a surface stays with it, so an 8px strip tracks the finger across the whole screen, also over the window the pull maps. niri and Qt's `PointHandler` both honour that, in every rotation: [edge-vm](../tests/edge-vm/test.nix) drives a real (uinput) touchscreen through niri.
 - **the first frames of a pull draw nothing.** the center maps when the axis locks and stays hidden until its first capture (at most 250ms, then the black face), as on any opening; then the column catches up with the finger on `track` instead of jumping, 1:1 on top of that. so nothing flashes black, at the cost of a late start.
-- the center's and control center's strips map only where those open (`popupOn`): on any other output lisgd's fallback is the way in. the bar's is on every output; a pull brings out that output's bar and the release the others'.
+- the center's, control center's and launcher's strips map only where those open (`popupOn`): on any other output lisgd's fallback is the way in. the bar's is on every output; a pull brings out that output's bar and the release the others'.
 - **taps on a strip are swallowed; niri can't forward them.** so the strip is exactly niri's 8px outer gap: nothing tappable is under it while windows tile. while the bar shows, the bar hosts the top handlers itself (its `SlideDrag` takes the touch from what was pressed once it is a drag, so taps are still taps) and the top strips take nothing once their finger has lifted, until the bar starts to leave. they stay mapped under it: a new window is on screen too late for a finger that lands right after `bar hide`. the panel comes out from under the bar, its edge still under the finger. that holds over a fullscreen window too: those pixels are the bar's already.
 - **fullscreen on that output ([NiriState](../NiriState.qml) `clearOn`) unmaps its strips**, also under a focused floating dialog, and whenever niri's answer leaves it open: its IPC reads the same for a window maximized to the edges, so there is no strip over one either. the bar's and center's veil goes by the active window alone (`fullscreenOn`), so a dialog over a maximized window changes nothing. games keep every edge pixel and direct scanout; the shell behaves as it does today there.
 - **one list says who takes what** (`claimsOver` in [shell.qml](../shell.qml)): the display prompt, the notices, the bar, the strips, then the open surface. each window leaves what those before it take out of its mask ([Cover](../primitives/Cover.qml)), since layer windows stack in the order they mapped. so a pull or a tap on a strip works over any open surface: the pull hands over by the usual exclusivity, a tap closes what a tap outside would. [edge-qt](../tests/edge-qt/tst_shell.qml) sweeps the screen for it, moving bar and panel included.
@@ -94,8 +94,8 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 - **a surface that starts to leave lets go of the fingers on it**, the bar and the notification center too: a press or a pull on it comes to nothing, a pressed tile does nothing, a held slider goes back to the value it had (sliders set theirs on release only, so nothing was applied). a value released before that is kept.
 - **opened by IPC on an output that isn't the focused one, the control center gets no keyboard**: Escape does nothing there, a tap outside and the toggle still close it. the shell never moves the focus for it.
 - axis lock at 12px; the wrong axis cancels and the surface (if it mapped) springs to 0.
-- **the edges only open.** a pull, or lisgd's report of one, on an open center changes nothing. the control center and the bar are the same: the first closes by a drag up, a tap outside the tiles, Escape (it takes the keyboard while open) or its toggle, the bar by a drag up, a swipe in the top's middle or its toggle. it closes by a drag toward the bezel, a tap outside, Escape, or `notifications toggleCenter`, the manual toggle, which is never deduped.
-- **lisgd keeps three fallback gestures**, retargeted to `qs ipc call edge fallback <top|topRight|right>`, for games, a fast swipe whose first sample lands past 8px, and a shell that isn't running the strips. `right` and `topRight` open; `top` toggles the bar. lisgd's `topRight` is the 50px corner only: a swipe in the rest of that quarter which misses the strip reads as `top`, and toggles the bar.
+- **the edges only open.** a pull, or lisgd's report of one, on an open center changes nothing. the control center and the bar are the same: the first closes by a drag up, a tap outside the tiles, Escape (it takes the keyboard while open) or its toggle, the bar by a drag up or its toggle, the launcher by a tap outside, Escape or its toggle. it closes by a drag toward the bezel, a tap outside, Escape, or `notifications toggleCenter`, the manual toggle, which is never deduped.
+- **lisgd keeps four fallback gestures**, retargeted to `qs ipc call edge fallback <top|topLeft|topRight|right>`, for games, a fast swipe whose first sample lands past 8px, and a shell that isn't running the strips. all of them open: the center, the control center, the bar (`topLeft`) and the launcher (`top`). lisgd's corners are 50px of the panel only: a swipe in the rest of an outer quarter which misses its strip reads as `top`, and opens the launcher.
 - **one finger, one gesture.** the shell ignores a fallback while a finger that pulled is down, and for 300ms after it lifts, whether it opened or not ([edge.ts](../primitives/edge.ts) `edgeFallback`): lisgd's report may come after the user already closed the center or opened the launcher. one for a center already wanted asks for nothing. lisgd's edge is deeper than a strip, so an open center tells of the inward swipes from the rest of it (`following`, `ended`). worst cases: a shell stalled for more than 300ms reads the report late and opens a center that was closed, which a tap closes; or a second swipe that misses the strip and ends within those 300ms does nothing, and has to be repeated. a strip or center unmapped under the finger starts the 300ms early, so lisgd's report of that swipe may open the center: the fallback doing its job, as the strip gave the pull up.
 - **a lisgd from before this** calls `notifications toggleCenter` on release, so with a new shell the strip looks inverted: a pull that opened is closed again, one put back opens. over fullscreen it toggles as before. that lasts until lisgd restarts (activation), and a new lisgd with an old shell loses the right swipe (`qs ipc call` exits 0 on a missing target, so there is nothing to fall back on). the new shell and the new lisgd ship together.
 - **a second finger on the strip cancels the pull**, and no pull starts until all have lifted. the strip sees only the fingers that landed on it: a three-finger swipe with one finger on the outer 8px and the others over a window still pulls the center, beside lisgd's column move.
@@ -111,7 +111,7 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 | --- | --- | --- | --- | --- |
 | notification center | right strip in; drag the column out ([SlideDrag](../primitives/SlideDrag.qml)) | column width | `snapTarget`, closing past a third (`centerDismiss` in [center.ts](../primitives/center.ts)) | rubber-bands left of open |
 | control center | top-right zone down; drag up on the panel | its own height, so its lower edge sits under the finger | `snapTarget`, opening from 160px out and closing from 160px back (`edgeOpenFrom`) | rubber-bands below open; tiles, glass and an open card ride whole, no fade, like the [center's](../NotificationCenter.qml) |
-| launcher | droplet, below; drag the field up to close | 96 to detach | detach test, below | field rubber-bands around rest |
+| launcher | droplet, below. no drag back: a tap outside, Escape or its toggle closes it | 96 to detach | detach test, below | the panel hangs on after the finger, at most 72px from its place |
 | bar | top-left zone down; drag up on the bar | 32 | `snapTarget` | none |
 | expansion card | none (tap/hold) | — | [goo spring](../controlcenter/goo.ts:19), now retargetable mid-morph | — |
 | toasts | horizontal swipe on a card | card width | projected past half → dismiss with its velocity | rubber-band toward the screen centre |
@@ -125,27 +125,28 @@ one small `PanelWindow` per strip per output (`EdgeStrips.qml`), overlay layer, 
 
 ## the droplet
 
-attached, it is **bezel black**: "black belongs to the device" ([MATERIAL](./MATERIAL.md#bezel-bleed)), and a black shape needs no backdrop, so it draws on the first frame while the launcher's capture is still arriving.
+attached, it is **bezel black**: "black belongs to the device" ([MATERIAL](./MATERIAL.md#bezel-bleed)), and a black shape needs no backdrop, so it draws on the first frame while the launcher's capture is still arriving. (with [frozen glass](../primitives/GlassBackdrop.qml) that capture would have the drop in it, so there it waits, as every surface does.)
 
-`d` = finger y below the top edge, `x` = finger x, `D = 96`, `S` = smoothstep.
+two springs, both in [Launcher.qml](../launcher/Launcher.qml); the shapes are [droplet.ts](../launcher/droplet.ts), pinned by its tests. `position` is the launcher's [Slide](../primitives/Slide.qml) over `D = 96` px, held by the finger; `m` is the morph, 0 a drop, 1 the panel, and always springs. `d` = position × D, the finger's depth.
 
-1. **bead (d < 12).** nothing yet; at 12 the axis locks, the launcher window maps (empty mask, no keyboard) and a 6px bead swells from the edge under the finger.
-2. **attached (12 ≤ d < D).** one field, `droplet.ts` → `droplet.frag`, no samplers:
-   - bezel: the half-plane above y = 0.
-   - blob: a circle at `(x, d)`, radius `10 + 12 · S(d / D)`.
-   - neck: a segment from a root on the edge to the blob, half-width `14 · (1 − S(d / D)) + 1.5`. the root follows `x` on a slower spring (`surface`), so a sideways pull slants the neck.
-   - joined with [`gooMin`](../controlcenter/goo.ts:124), `k = 28` at the root and `k = 16` at the blob: a wide foot on the bezel, a waist that thins as it stretches.
-   - `x` is free inside the centre zone and rubber-bands outside it. a 1px light rim on the lower outline only; no shadow.
-3. **detach (d ≥ D while held, or `d + project(vy) ≥ D` on release).** the neck's half-width springs to 0 from both ends: the foot recoils into the bezel, the blob takes the rest and wobbles once (`droplet` tuning on its y-scale). the blob's rect is the `source` of a [`gooFrame`](../controlcenter/goo.ts:79) whose target is the search field's rect; the glass draw takes over the same outline and the veil runs black → clear over the morph ([ref 2, stained → clear](./MATERIAL.md#one-stain-across-the-glass); `fade` tint). field ink and the results lobe materialize once the outline is within 8px of rest.
-4. **still held after detach.** the field follows the finger's y through `resist` around its rest position, x fixed. pulled back above `D − 24` it re-absorbs: step 3 in reverse (hysteresis, so it doesn't flicker at the threshold). release → rest on `release` with the finger's velocity; keyboard focus then.
-5. **released early.** blob and neck spring back on `droplet`; the bead sinks into the edge; `rested(0)` unmaps.
+1. **bead (d < 12).** nothing yet; at 12 the axis locks, the launcher window maps (empty mask, no keyboard) and a bead swells from the edge under the finger.
+2. **attached (d < D).** one black field without samplers, [droplet.frag](../primitives/shaders/droplet.frag): the bezel, a neck and a drop of radius 10 to 22, joined by smooth minimums, 28 at the foot and 16 at the drop. the neck thins to 3px as it stretches. the drop is under the finger, rubber-banded past the middle half; the foot trails it on a spring, so a sideways pull slants the neck.
+3. **tear (d ≥ D while held, or `position + project(v) ≥ 1` on release).** `m` springs to 1 on `droplet`, once there is a capture to see through: the neck goes back to both ends, and the launcher's own glass takes the drop's outline over and grows it into the panel with [`gooFrame`](../controlcenter/goo.ts), veil black → clear. it is one rounded body until late, then the waist between header and results sinks in. the ink scales with the outline and comes in over `m` .4 to .9: nothing fades on a clock of its own.
+4. **still held.** the panel hangs on after the finger, ever more slowly (`dropFloat`). pulled back above 72px `m` turns around and the drop is taken back; between 72 and 96 it stays what it was. let go there, a torn one opens.
+5. **let go.** input and keyboard are the launcher's from the release, and never before it. rows and the way back take taps from `m` .9; keys don't wait.
+6. **let go early.** drop and neck go back into the edge on `surface`, then the window unmaps.
+7. **settled.** both springs exactly at 1, it is the resting launcher again, pixel for pixel.
 
-keyboard and IPC opens skip to the end of step 3 from a bead at top centre: same morph, no finger. reduced motion: no neck, the field materializes in place.
+**by key, IPC, tap or over a game** it has nothing to do with the edge: it grows in place by 14px a side as its glass materializes, on `surface`, keyboard at once. however it came, it leaves that way; closed again before it has settled, it goes back into the edge. a pull that catches it leaving in place starts from what is drawn then (`caught`, `carry`), and shrinks that into the drop under the finger; its rows start over at once, its height follows from what it was (`reflow`). while another surface has the screen the pull waits: if the exit is over before the launcher is granted again, it starts as a drop. asked for by name mid-pull (`launcher open`, `launcher search`), it opens and the finger has no more say.
+
+the launcher plays an exit, but nobody waits for it: with live glass the next surface maps over it after the 200ms settle ([surfaces.ts](../primitives/surfaces.ts) `exitHolds`), as the closed one takes no input and niri keeps it out of captures. as nobody waits, it has its own watchdog: 1s after the close it unmaps, at rest or not. with frozen glass it waits, as for the others.
+
+not built: a drag on the open launcher that closes it, and reduced motion (slice 5).
 
 ## idle and cost rules
 
 - **nothing runs when settled.** `Fluid`'s FrameAnimation is off unless `held || !settled`; settling snaps to the target and zeroes velocity ([as GlassMotion does](../primitives/GlassMotion.qml:53)). a held finger that stops moving produces no property change and no frame.
-- strips are transparent windows with handlers only. `droplet.frag` exists only while the launcher window is mapped with `position < 1`; the press glare is a uniform, zero when not pressed.
+- strips are transparent windows with handlers only. `droplet.frag` draws only until the neck has gone; the very first drop after a start also draws the glass and rows under its black, so the tear doesn't pay for their first frame; the press glare is a uniform, zero when not pressed.
 - no new captures, no new ShaderEffectSource. tracking a surface moves an item over the capture its window already owns.
 - shell.qml counts unsettled `Fluid`s; `qs ipc call fluid active` returns the count.
 
@@ -157,7 +158,7 @@ keyboard and IPC opens skip to the end of step 3 from a bead at top centre: same
 - **can't inject touch in a nested niri.** recordings drive the handlers with a virtual pointer drag; touches run in [edge-vm](../tests/edge-vm/test.nix), and offscreen in [edge-qt](../tests/edge-qt/run.ts). how it feels needs the owner's finger on the device after merge.
 - **catch rate at 8px.** a fast swipe's first sample can land past the strip; it then opens on release instead, without following. measured by the `edge` events before widening.
 - **first-frame latency.** [~25–45ms](./RESEARCH.md:111) to the first capture; the droplet hides it (black), the two side panels can't. they slide in on the black fallback face for those frames or start a frame late; pick by eye.
-- **a new shell with the old lisgd** (a reload before the activation) toggles on release: a top-right pull that opened closes again, and a top-left one hides the bar it brought out. ship them together, like the right edge's.
+- **a new shell with the old lisgd** (a reload before the activation): no bar from the top left corner over a game until it restarts. a new lisgd with the old shell: `topLeft` does nothing, `top` toggles the bar. ship them together.
 - **double fire.** a strip gesture and lisgd's fallback both end on the same release; only a pull that was put back can be undone by it, and only past 300ms ("edge input").
 - **projection constants** are iOS scroll physics in points; I THINK(?) they'll want retuning for an 8.8in panel at 1.5×.
 
@@ -174,13 +175,13 @@ every slice: `timeout 120 node --experimental-strip-types --test` on the touched
 3. **top-right and top-left** (2) — `ControlCenter.qml`, `Bar.qml`, `EdgeStrips.qml`, `shell.qml`.
    - control center and bar gain a `Fluid`; the bar hosts the top handlers while shown.
    - done: both follow, reverse and snap; taps on bar items still land; a tap outside or Escape closes an open expansion first, then the panel; launcher ↔ controls handoff mid-drag never shows two owners.
-4. **droplet** (3) — `launcher/{droplet.ts,droplet.test.ts,Launcher.qml}`, `primitives/shaders/droplet.frag{,.qsb}`, `primitives/build-shaders.ts`, `shell.qml`.
-   - done: frames at d = 12, 48, 95, 97 and settled match the spec; early release springs back and unmaps; re-absorb at `D − 24`; first character typed after an IPC open lands in the field. tests: field sign at the waist for each d, neck width monotonic, hysteresis, detach by projection.
+4. **droplet** (3) — `launcher/{droplet.ts,droplet.test.ts,Launcher.qml}`, `primitives/shaders/droplet.frag{,.qsb}`, `primitives/build-shaders.ts`, `EdgeStrips.qml`, `Bar.qml`, `shell.qml`, `../niri/home.nix` (`topLeft`). built as [above](#the-droplet).
+   - checked by `droplet.test.ts`, [edge-qt](../tests/edge-qt/tst_droplet.qml) (a case per trap, the sweep), [edge-vm](../tests/edge-vm/test.py) (a real touchscreen; every character typed right after opening arrives) and a pixel comparison of the resting launcher.
 5. **the rest** (1; parallel with 2–4) — toasts' swipe and [their fixed-duration animations](../NotificationPopups.qml), list rubber-banding, slider end stretch, the touch-point glare, reduced-motion token. done: no `NumberAnimation` left on a value a finger can move; `rg` inventory in the PR.
 
 ## decisions for the owner
 
-1. **top edge:** centre pull becomes the launcher and the bar moves to the top-left quarter. today the whole top edge toggles the bar.
+1. **top edge:** decided: the centre pull is the launcher, the bar has the top-left quarter.
 2. **over games:** strips off, release-only toggles as today (proposed), or 4px strips that track but take edge touches from the game.
 3. **strip width:** 8px (no window pixel covered, some fast swipes fall back) or wider (better catch, swallows taps in a maximized window's outer rows).
 4. **press direction:** glass swells under the finger (proposed, I THINK(?) iOS 26's behaviour) or shrinks as the buttons do now.
