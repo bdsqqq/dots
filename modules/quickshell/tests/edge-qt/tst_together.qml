@@ -185,7 +185,10 @@ ShellCase {
     function test_the_launcher_from_its_icon_over_a_stack() {
         ipc("bar", "show")
         rest()
+        const barHold = "battery " + host("bar").batteryKey
+        compare(registry.held, [barHold])
         stacked(["mic", "wifi"])
+        verify(registry.held.length > 1, "the panel holds its own providers")
         tap(icon.x, icon.y)
         verify(shell.surfaces.wanted === "launcher")
         rest()
@@ -193,7 +196,7 @@ ShellCase {
         verify(shell.launcherOpen && launcher.visible && !panel().visible)
         verify(launcher.trigger !== null, "out of its icon")
         compare(cards().length, 1, "no card is left")
-        compare(registry.held.length, 0, "nor what one held: " + registry.held)
+        compare(registry.held, [barHold], "only the bar's original battery hold remains")
         ipc("control-center", "open")
         rest()
         verify(!panel().expansionLayer.active, "nor comes back")
