@@ -13,7 +13,7 @@ import vm from "node:vm";
 import { allCorners, cornerBits, resolveFrame, type FrameInput, type FrameMetrics } from "./frame.ts";
 import { renderLogic } from "./build.ts";
 import { springSettled, springStep, type Spring } from "./knob.ts";
-import { bevelWidth, blendBevel, bridgeRim, fillCrop, hangingStack, finishGlass, maxShapes, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
+import { bevelWidth, blendBevel, bridgeRim, edgeLightAlpha, fillCrop, hangingStack, finishGlass, maxShapes, placementKey, packShapes, resolveTint, rimAlpha, roundedBoxDistance, smoothMin, tintVeilAt, veilAt, type PackedShapes, type Quad, type Size } from "./glass.ts";
 
 /** a 20 / 16 card, the OSD's role, as a root. */
 const card = resolveFrame({ radius: 20, padding: 16, border: 0, margin: 0, mask: allCorners, fit: "nested", outer: null, width: 200, height: 100 });
@@ -376,6 +376,38 @@ test("a stained bevel stays black over white while it still refracts", () => {
   }
   // the null source: opaque black interior, no lift.
   assert.equal(finishGlass(0, 0, 0.03, false), 0);
+});
+
+// Tokens.qml's edgeLit, edgeFrom, edgeFull and edgeGlow.
+const edgeSpec: Quad = [0.74, 0.68, 0.97, 0.16];
+test("the edge light is siri's: a line along the bottom, none at 45 degrees or on black", () => {
+  const at = (deg: number, veil = 0.1) => edgeLightAlpha(-0.5, Math.cos((deg * Math.PI) / 180), veil, edgeSpec);
+  // slanted, the line falls between pixels and a capture shows less of it: over
+  // siri's backdrop ours peaks 137, 99, 76 and 19 above its sides at 0, 15, 30
+  // and 45 degrees, siri's 138, 93, 66 and 18.
+  assert.ok(Math.abs(at(0) - 0.73) < 0.01 && at(30) > 0.4 && at(30) < 0.6 && at(45) > 0 && at(45) < 0.08);
+  for (const deg of [60, 90, 180]) assert.equal(at(deg), 0);
+  assert.equal(at(0, 1), 0, "none on black");
+  assert.equal(edgeLightAlpha(-0.5, 1, 0, [0, 0.68, 0.97, 0.16]), 0, "none by default");
+  for (let d = 0; d < 90; d++) assert.ok(at(d + 1) <= at(d));
+});
+
+test("the edge light doesn't shimmer: as much light wherever the line falls between pixels", () => {
+  const sums: number[] = [];
+  for (let off = 0; off < 1; off += 0.05) {
+    let sum = 0;
+    for (let i = -20; i < 5; i++) {
+      const dU = i + off;
+      sum += Math.min(Math.max(0.5 - dU, 0), 1) * edgeLightAlpha(dU, 1, 0, edgeSpec);
+    }
+    sums.push(sum);
+  }
+  assert.ok(Math.max(...sums) / Math.min(...sums) < 1.25, `${Math.min(...sums)} to ${Math.max(...sums)}`);
+});
+
+test("liquidglass.frag has the same edge light", () => {
+  const src = readFileSync(new URL("./shaders/liquidglass.frag", import.meta.url), "utf8");
+  for (const line of ["smoothstep(edgeLight.y, edgeLight.z, n2.y)", "max(clamp(dU + 1.5, 0.0, 1.0), edgeLight.w * exp(-max(-dU, 0.0) / 1.5))", "edgeLight.x * below * line * (1.0 - v * v) * m"]) assert.ok(src.includes(line), line);
 });
 
 test("clear glass lifts toward white and keeps a white rim, strongest top-left and bottom", () => {

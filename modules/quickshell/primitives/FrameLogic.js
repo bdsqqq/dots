@@ -361,6 +361,19 @@ function rimAlpha(nx, ny, dIn, veil, rim) {
 }
 
 /**
+ * the edge light: how much white is added at a pixel `dU` px from the outline
+ * (negative inside) whose normal points `ny` down, before the outline's own
+ * coverage. `light` is [strength, from, full, glow]. measured on siri's droplet:
+ * straight down it is a line 1px wide, gone where the outline is 45 degrees
+ * round. the veil dims it less than the content; none on black. the shader's `edgeLight`.
+ */
+function edgeLightAlpha(dU, ny, veil, light) {
+  const t = Math.min(Math.max((ny - light[1]) / (light[2] - light[1]), 0), 1);
+  const line = Math.max(Math.min(Math.max(dU + 1.5, 0), 1), light[3] * Math.exp(-Math.max(-dU, 0) / 1.5));
+  return light[0] * t * t * (3 - 2 * t) * line * (1 - veil * veil);
+}
+
+/**
  * how much of the rim survives at x: 0 inside a bridge's span, where a panel
  * hangs from this glass and the outline continues into it, 1 elsewhere, over
  * 1px. the shader's rim mask in `shade`.

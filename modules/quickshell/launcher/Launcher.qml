@@ -81,6 +81,10 @@ PanelWindow {
 
     // out of the edge, until it has settled as the panel or gone back.
     property bool poured: false
+    // it came out as a drop: siri's line of light stays along its bottom until it
+    // is gone. one opened by key or icon keeps the plain rim.
+    property bool lit: false
+    onPouredChanged: if (!motion.mapped) lit = poured
     property bool torn: false
     // the rows cost a first drawing (with the glass ~100ms on lgo-z2e): the first
     // drop has it while it hangs, unseen, not as it tears off.
@@ -136,6 +140,7 @@ PanelWindow {
         onUnmapped: {
             // a pull that waits for its turn, another one having the screen.
             root.poured = pull !== null
+            root.lit = root.poured
             morph.snap(0)
             carry.snap(0)
             aside.snap(0)
@@ -587,7 +592,12 @@ PanelWindow {
             y: box.y - spec.spill
             width: box.width + spec.spill * 2
             height: box.height + spec.spill * 2
-            spec: root.poured ? Object.assign({}, rest, { shadow: rest.shadow * Logic.dropShadow(morph.position) }) : rest
+            // no rim on the black. a panel caught leaving gets the light as it turns into the drop.
+            spec: root.poured ? Object.assign({}, rest, {
+                shadow: rest.shadow * Logic.dropShadow(morph.position),
+                rimDamp: 1 + (rest.rimDamp - 1) * morph.progress,
+                edgeLight: rest.edgeLit * (root.lit ? 1 : 1 - morph.progress)
+            }) : root.lit ? Object.assign({}, rest, { edgeLight: rest.edgeLit }) : rest
             merge: root.lobes.merge
             backdrop: snapshot.texture
             // clear resolves against spec, so it follows the token's clear veil.

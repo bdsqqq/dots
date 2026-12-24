@@ -87,6 +87,7 @@ ShaderEffect {
     readonly property real refraction: spec.refraction
     readonly property real ior: spec.ior
     readonly property vector4d rim: Qt.vector4d(spec.rimLit, spec.rimBottom, spec.rimQuiet, spec.rimDamp)
+    readonly property vector4d edgeLight: Qt.vector4d(spec.edgeLight, spec.edgeFrom, spec.edgeFull, spec.edgeGlow)
     readonly property real fresnel: spec.fresnel
     readonly property real contact: spec.contact
     readonly property real glare: spec.glare
