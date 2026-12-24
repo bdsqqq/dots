@@ -1,8 +1,8 @@
 /**
  * runs tst_*.qml against the real EdgeStrips.qml, NotificationCenter.qml,
  * ControlCenter.qml, Bar.qml and NiriState.qml offscreen, tst_shell.qml,
- * tst_droplet.qml and tst_bar.qml against the real shell.qml (ShellCase.qml),
- * with stubs for Quickshell's types (stubs/), the capture, what reads the
+ * tst_droplet.qml, tst_bar.qml and tst_together.qml against the real shell.qml
+ * (ShellCase.qml), with stubs for Quickshell's types (stubs/), the capture, what reads the
  * machine and the parts no touch reaches (shell/). tst_layers.qml keeps the real
  * cards.
  *
@@ -42,7 +42,7 @@ try {
   copyFileSync(join(here, "shell/LayoutFile.qml"), join(dir, "controlcenter/LayoutFile.qml"));
   for (const file of ["NotificationItem.qml", "BatteryModule.qml", "BrightnessModule.qml", "BluetoothModule.qml", "NiriWorkspacesLoader.qml", "Registry.qml"]) copyFileSync(join(here, "shell", file), join(dir, file));
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
-  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml", "tst_osd.qml", "tst_layers.qml"];
+  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml", "tst_osd.qml", "tst_together.qml", "tst_layers.qml"];
   const real = join(dir, "real");
   if (tests.includes("tst_layers.qml")) {
     cpSync(dir, `${dir}-real`, { recursive: true });
