@@ -505,4 +505,86 @@ ShellCase {
             verify(at.x + at.width <= d.width - 8 && at.y + at.height <= d.height - 8, d.tag + " " + query + ": " + JSON.stringify(at))
         }
     }
+
+    // ── the icons beside the clock (verticals/bar.ts)
+    readonly property var allOn: ({
+        dnd: { on: true }, awake: { on: true }, record: { phase: "on" },
+        wifi: { enabled: true, connecting: null, current: "w", networks: [{ id: "w", signal: 80 }] },
+        sound: { bound: true, muted: false, volume: 50, current: "s", sinks: [{ id: "s", label: "speakers" }] },
+        battery: { percent: 100, charging: false }
+    })
+    function registry() { return shell.data.find(d => "cardKeys" in d) }
+    function known(over) { registry().states = Object.assign({}, allOn, over) }
+    function statusIcon(id) { return find(bar().contentItem, i => i.objectName === "status-" + id) }
+    function clock() { return find(bar().contentItem, i => "currentTime" in i) }
+    function leftOf(i) { return i.mapToItem(null, 0, 0).x }
+    readonly property var iconIds: ["record", "awake", "quiet", "sound", "wifi", "battery"]
+    function shownIcons() { return iconIds.filter(id => statusIcon(id).visible) }
+    // each beside the next, all of them between the workspaces and the clock.
+    function apart(what) {
+        const row = shownIcons().map(id => ({ from: leftOf(statusIcon(id)), to: leftOf(statusIcon(id)) + statusIcon(id).width }))
+        const spaces = find(bar().contentItem, i => i.objectName === "workspaces")
+        let at = leftOf(spaces) + spaces.width
+        for (const r of row) { verify(r.from >= at - 0.01, what + ": " + r.from + " under " + at); at = r.to }
+        verify(at <= leftOf(clock()) + 0.01, what + ": over the clock")
+        verify(leftOf(clock()) + clock().width <= bar().width, what)
+    }
+    function test_the_icons_are_there_from_the_first_frame() {
+        known({})
+        compare(registry().held.filter(h => h.startsWith("battery card:bar-")).length, 0, "nothing reads the battery for a hidden bar")
+        ipc("bar", "show")
+        compare(registry().held.filter(h => h.startsWith("battery card:bar-")).length, 1)
+        compare(shownIcons(), iconIds)
+        for (const id of iconIds) compare(statusIcon(id).opacity, 1, id)
+        const made = find(statusIcon("battery"), i => "pointSize" in i)
+        rest()
+        apart("wide")
+        // changed while it is away: another symbol, not one that morphs.
+        ipc("bar", "hide")
+        rest()
+        compare(registry().held.filter(h => h.startsWith("battery card:bar-")).length, 0)
+        known({ battery: { percent: 10, charging: false } })
+        ipc("bar", "show")
+        const now = find(statusIcon("battery"), i => "pointSize" in i)
+        compare(now.name, "battery.0percent")
+        verify(now !== made)
+    }
+    function test_the_icons_change_in_sight() {
+        known({ record: { phase: "off" }, dnd: { on: false } })
+        ipc("bar", "show")
+        rest()
+        compare(shownIcons(), ["awake", "sound", "wifi", "battery"])
+        const speaker = find(statusIcon("sound"), i => "pointSize" in i), clockAt = leftOf(clock()), wifiAt = leftOf(statusIcon("wifi"))
+        known({ sound: Object.assign({}, allOn.sound, { muted: true }) })
+        compare(find(statusIcon("sound"), i => "pointSize" in i), speaker, "the same one, renamed")
+        compare(speaker.name, "speaker.slash.fill")
+        verify(statusIcon("record").opacity < 1, "it comes in")
+        tryCompare(statusIcon("record"), "opacity", 1, 1000)
+        compare(leftOf(statusIcon("wifi")), wifiAt)
+        compare(leftOf(clock()), clockAt)
+        known({ record: { phase: "off" } })
+        verify(statusIcon("record").visible, "and goes out")
+        tryCompare(statusIcon("record"), "visible", false, 1000)
+    }
+    function test_the_icons_fit_data() {
+        return [1280, 600, 440, 400, 360, 330].map(w => ({ tag: String(w), width: w }))
+    }
+    function test_the_icons_fit(d) {
+        Quickshell.screen.width = d.width
+        bar().width = d.width
+        known({})
+        ipc("bar", "show")
+        rest()
+        apart(d.tag)
+        if (d.width >= 600) compare(shownIcons(), iconIds)
+    }
+    function test_a_tap_on_an_icon_is_one_on_the_bar() {
+        known({})
+        ipc("bar", "show")
+        open("controls")
+        const i = statusIcon("sound")
+        tap(leftOf(i) + 6, 16)
+        rest()
+        compare(shell.surfaces.wanted, "none")
+    }
 }

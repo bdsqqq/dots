@@ -46,6 +46,13 @@ QtObject {
         return null
     }
 
+    // a cable is in and joined, for the bar's icon (verticals/bar.ts).
+    readonly property bool wired: {
+        const list = Networking.devices.values
+        for (let i = 0; i < list.length; i++) if (list[i] && list[i].type === DeviceType.Wired && list[i].connected) return true
+        return false
+    }
+
     // request id → WirelessEnabled read back after that request's Set.
     property var radio: ({})
     // request id → { before, latest } LastScan, for rescans.
