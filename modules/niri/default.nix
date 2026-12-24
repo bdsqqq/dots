@@ -29,11 +29,37 @@
         patches = (old.patches or [ ]) ++ [
           # with the monitors off, the power button only lights them. upstreamable.
           ./niri-power-key-monitors-off.patch
-          # and a touch or a volume button can ask first (home.nix turns it on).
+          # and a touch or a volume button can ask first (turned on below).
           ./niri-wake-prompt.patch
         ];
       })
     else pkgs.niri;
+
+  # settings only the patched niri knows. another one rejects the whole config
+  # over them, and the one running during an activation is that niri, watching
+  # ~/.config/niri/config.kdl. so they are in a file of their own, which only a
+  # niri started by this generation's niri.service reads, from the next login on.
+  # an included file may repeat a section of the one that includes it.
+  environment.etc."niri/self-capture.kdl" = lib.mkIf (config.networking.hostName == "lgo-z2e") {
+    text = ''
+      include "/home/bdsqqq/.config/niri/config.kdl"
+
+      // with the screens off, a touch or a volume button asks first.
+      input {
+          wake-prompt-output "eDP-1"
+      }
+    '';
+  };
+  systemd.user.services.niri = lib.mkIf (config.networking.hostName == "lgo-z2e") {
+    environment.NIRI_CONFIG = "/etc/niri/self-capture.kdl";
+    # as nixpkgs's niri module, which niri-flake's replaces: an activation must
+    # not restart the session, nor NixOS's default PATH replace niri-session's.
+    restartIfChanged = false;
+    enableDefaultPath = false;
+    # the unit itself is the package's, from the system profile: without this,
+    # NixOS writes a whole niri.service with no ExecStart, and it wins.
+    overrideStrategy = "asDropin";
+  };
   programs.dconf.enable = true;
 
   boot.kernelModules = lib.mkIf (config.networking.hostName == "lgo-z2e") [ "uinput" ];
