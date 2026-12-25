@@ -85,7 +85,7 @@ ShellRoot {
     }
 
     function untapOutside(): void {
-        for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, topHosts, barHosts])
+        for (const hosts of [edgeHosts, leftHosts, bottomHosts, topRightHosts, topLeftHosts, topHosts, barHosts])
             for (let i = 0; i < hosts.instances.length; i++) hosts.instances[i]?.untap()
     }
 
@@ -121,7 +121,7 @@ ShellRoot {
     // owners', leaves out all of them.
     function claimsOver(screen, hosts): var {
         const out = []
-        for (const list of [promptHosts, noticeHosts, barHosts, edgeHosts, topRightHosts, topLeftHosts, topHosts]) {
+        for (const list of [promptHosts, noticeHosts, barHosts, edgeHosts, leftHosts, bottomHosts, topRightHosts, topLeftHosts, topHosts]) {
             if (list === hosts) break
             for (const r of hostOn(list, screen)?.claims ?? []) out.push(r)
         }
@@ -391,7 +391,7 @@ ShellRoot {
         for (const pull of ownerPulls()) if (pull.owner === which && pull.pulling) pull.take()
     }
     function edgeFollowing(): bool {
-        for (const hosts of [edgeHosts, topRightHosts, topLeftHosts, topHosts, barHosts, centerHosts, controlCenters, launcherHosts]) {
+        for (const hosts of [edgeHosts, navigationHosts, topRightHosts, topLeftHosts, topHosts, barHosts, centerHosts, controlCenters, launcherHosts]) {
             const list = hosts.instances
             for (let i = 0; i < list.length; i++) if (list[i] && list[i].following) return true
         }
@@ -412,20 +412,47 @@ ShellRoot {
         else if (owner === "launcher") openLauncher()
         else request(owner, true)
     }
+    // only the session that retired lisgd's one-finger navigation enables this route.
+    readonly property bool navigationEnabled: Quickshell.env("QS_NAVIGATION") === "1"
+    Variants {
+        id: navigationHosts
+        model: root.navigationEnabled ? Quickshell.screens : []
+
+        Navigation {
+            required property var modelData
+            screen: modelData
+            navigationState: root.popupOn(modelData) ? root.niriState.navigationState : null
+            blocked: [topHosts, topLeftHosts, topRightHosts, barHosts].some(hosts => root.hostOn(hosts, modelData)?.contacts > 0)
+            onDispatched: root.edgeEndedAt = Date.now()
+        }
+    }
+    component NavigationStrip: EdgeStrips {
+        required property var modelData
+        screen: modelData
+        navigation: root.hostOn(navigationHosts, modelData)
+        shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
+        holes: root.claimsOver(modelData, edgeHosts)
+        onTapped: root.tappedBeside(modelData, owner)
+    }
+    Variants {
+        id: leftHosts
+        model: root.navigationEnabled ? Quickshell.screens : []
+        NavigationStrip { zone: "left" }
+    }
+    Variants {
+        id: bottomHosts
+        model: root.navigationEnabled ? Quickshell.screens : []
+        NavigationStrip { zone: "bottom" }
+    }
     Variants {
         id: edgeHosts
         model: Quickshell.screens
 
-        EdgeStrips {
-            required property var modelData
-            screen: modelData
-            shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
+        NavigationStrip {
             owner: "center"
             surface: root.centerOn(modelData)?.slide ?? null
             opened: root.surfaces.wanted === "center"
             onRequested: (open) => root.request("center", open)
-            holes: root.claimsOver(modelData, edgeHosts)
-            onTapped: root.tappedBeside(modelData, owner)
             onEnded: root.edgeEndedAt = Date.now()
         }
     }

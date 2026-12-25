@@ -1,5 +1,4 @@
-# the edge strips under a real touchscreen (./test.nix): the right one, then the
-# top (`the top edge`). a touch is
+# the edge strips under a VM touchscreen (./test.nix). a touch is
 # `slot:x,y@ms` waypoints in the panel's native 0..1 frame (./touchd.py). the
 # shell logs one `edge {…}` line per gesture and per open from lisgd.
 import json
@@ -237,27 +236,83 @@ expect("landed beside the strip", touch("0:0.985,0.5@50 0:0.7,0.5@250 0:up@10"),
 assert is_open()
 close()
 
+# ---- one finger: land in the middle of three, never at a boundary where
+# a duplicate action would be a no-op. observe settled state, not command logs.
+LEFT = 0.0015
+BOTTOM = 0.9975
+FEEDBACK = "quickshell-edge-feedback"
+
+
+def column() -> int:
+    return json.loads(user("niri msg --json focused-window"))["layout"]["pos_in_scrolling_layout"][0]
+
+
+def overview() -> bool:
+    return json.loads(user("niri msg --json overview-state"))["is_open"]
+
+
+def navigate(what: str, path: str, target: int, *pulls: tuple[str, str]) -> None:
+    expect(what, touch(path), list(pulls))
+    expect(what, workspace(), target)
+    assert FEEDBACK not in layers() and not is_open(), what
+
+
 open_window()
-user("niri msg action focus-workspace-down")
-open_window()
-expect("workspace", workspace(), 2)
-expect("down the edge", touch(f"0:{EDGE},0.2@50 0:0.99,0.7@250 0:up@10"), [])
-expect("workspace", workspace(), 1)
-expect("up the edge", touch(f"0:{EDGE},0.8@50 0:0.99,0.3@250 0:up@10"), [])
-expect("workspace", workspace(), 2)
-expect("a pull that turns down", touch(f"0:{EDGE},0.1@50 0:0.98,0.1@30 0:0.95,0.75@250 0:up@10"), [("strip", "closed")])
-expect("workspace", workspace(), 1)
-assert not is_open()
+for _ in range(2):
+    user("niri msg action focus-workspace-down")
+    open_window()
+for side, start, end in (("right", EDGE, 0.99), ("left", LEFT, 0.01)):
+    user("niri msg action focus-workspace 3")
+    expect("before swiping down", workspace(), 3)
+    navigate(f"down the {side} edge", f"0:{start},0.2@50 0:{end},0.7@250 0:up@10", 2)
+    user("niri msg action focus-workspace 1")
+    expect("before swiping up", workspace(), 1)
+    navigate(f"up the {side} edge", f"0:{start},0.8@50 0:{end},0.3@250 0:up@10", 2)
+
+# a pull stays the center's even when the net swipe is vertical. in reverse,
+# finish diagonally so even lisgd's right-edge fallback won't open it.
+navigate("a pull that turns down", f"0:{EDGE},0.1@50 0:0.98,0.1@100 0:0.95,0.75@250 0:up@10", 2, ("strip", "closed"))
+navigate("vertical then inward", f"0:{EDGE},0.2@50 0:{EDGE},0.48@250 0:0.7,0.48@250 0:up@10", 2)
+navigate("reversed but still past threshold", f"0:{LEFT},0.8@50 0:{LEFT},0.3@250 0:{LEFT},0.55@200 0:up@10", 2)
+navigate("a second finger cancels navigation", (
+    f"0:{LEFT},0.8@50 0:{LEFT},0.5@250 1:{LEFT},0.2@20 0:{LEFT},0.4@100 0:up@10 1:{LEFT},0.21@30 1:up@20"
+), 2)
 
 # three fingers: lisgd moves the column.
+user("niri msg action focus-workspace 1")
 open_window()
-column = lambda: next(w["layout"]["pos_in_scrolling_layout"][0] for w in json.loads(user("niri msg --json windows")) if w["is_focused"])
 expect("column", column(), 2)
 down = " ".join(f"{i}:{EDGE},{0.3 + i * 0.2:.1f}@10" for i in range(3))
 move = " ".join(f"{i}:0.7,{0.3 + i * 0.2:.1f}@150" for i in range(3))
 expect("three fingers", touch(f"{down} {move} 0:up@10 1:up@5 2:up@5"), [])
 expect("column", column(), 1)
 assert not is_open()
+
+user("niri msg action focus-column-last")
+open_window()
+expect("before swiping right", column(), 3)
+expect("right along the bottom", touch(f"0:0.3,{BOTTOM}@50 0:0.7,{BOTTOM}@250 0:up@10"), [])
+expect("one column left", column(), 2)
+assert FEEDBACK not in layers()
+user("niri msg action focus-column-first")
+expect("before swiping left", column(), 1)
+# touchd keeps the contact between lines. sample and lift in the guest so
+# round trips to the driver don't eat into the 1500ms gesture timeout.
+held = machine.succeed(
+    f"echo '0:0.7,{BOTTOM}@50 0:0.3,{BOTTOM}@250' > /run/touch; sleep .7; "
+    f"as-user niri msg layers | grep -q {FEEDBACK} && "
+    "as-user niri msg --json focused-window && echo '0:up@10' > /run/touch"
+)
+expect("still held", json.loads(held)["layout"]["pos_in_scrolling_layout"][0], 1)
+time.sleep(2)
+expect("one column right", column(), 2)
+assert FEEDBACK not in layers()
+assert not overview()
+expect("up from the bottom", touch(f"0:0.5,{BOTTOM}@50 0:0.5,0.5@250 0:up@10"), [])
+assert overview() and FEEDBACK not in layers()
+user("niri msg action close-overview")
+time.sleep(1.5)
+assert not overview()
 
 # niri's IPC says the same of a window maximized to the edges and a fullscreen
 # one (primitives/niri.ts). when this fails, it can tell them apart: use it.
@@ -299,7 +354,7 @@ expect("the strip over a fullscreen window, ever", surfaces("quickshell-edge"), 
 assert surfaces("quickshell-bar") + surfaces("quickshell-corners") + surfaces("quickshell-overlay-host") > 0, "the log does name surfaces"
 user("niri msg action fullscreen-window")
 time.sleep(1.5)
-expect("the strips once it is windowed", surfaces("quickshell-edge"), 4)
+expect("the strips once it is windowed", surfaces("quickshell-edge"), 6)
 user("systemctl --user unset-environment WAYLAND_DEBUG")
 user("systemctl --user restart quickshell")
 time.sleep(8)
@@ -409,6 +464,14 @@ def keyboard() -> str:
     after = text[text.index("quickshell-launcher"):]
     return next(line.split(":")[1].strip().lower() for line in after.splitlines() if "nteractivity" in line)
 
+
+# a stationary press alone previews the launcher, without taking the keyboard.
+# end with sub-slop drift so lisgd resets for the next swipe.
+machine.succeed(f"echo '0:0.5,{TOP}@50' > /run/touch; sleep .8")
+expect("the keyboard during a hold without a drag", keyboard(), "none")
+expect("lift the preview", touch("0:0.5,0.004@40 0:up@10"), [("strip", "closed")])
+assert not launcher() and not bar()
+expect("idle after the preview", ipc("fluid", "active"), "0")
 
 DROP_OPEN = [("strip", "open"), IGNORED]
 expect("a slow pull", touch(f"0:0.5,{TOP}@50 0:0.5,0.06@300 0:0.52,0.2@400 0:0.52,0.3@200 0:up@100"), DROP_OPEN)

@@ -109,6 +109,23 @@ test("release: half way, a short flick, a reversal, a held finger", () => {
   assert.equal(edgeOpens(edgeCancel(pull(line(-200, 0, 400))), 400), false);
 });
 
+test("right edge: a real hold suppresses a late 16px move without projecting from event times", () => {
+  const at = (last: number) => pull([[-2, 400, 0], [-87, 400, 250], [-103, 400, last]]);
+  const opens = (p: EdgePull) => edgeOpens(p, 556, edgeOpenFrom(travel));
+  const point = { pressTimestamp: 10000, lastTimestamp: 10300, timestamp: 10550 };
+  const late = at(477);
+  assert.equal(opens(edgeUp(at(476), 556)), false);
+  assert.equal(opens(edgeUp(late, 556)), true);
+  assert.equal(edgeUp(late, 556, point).thrown, 0);
+  assert.equal(edgeUp(late, 556, { ...point, timestamp: 10380 }).thrown, 0);
+  for (const other of [null, { ...point, timestamp: 10379 }, { ...point, pressTimestamp: 0 }, { ...point, lastTimestamp: 9999 }]) {
+    assert.equal(edgeUp(late, 556, other).thrown, edgeVelocity(late, 556));
+  }
+  const fast = { pressTimestamp: 10000, lastTimestamp: 10050, timestamp: 10060 };
+  assert.equal(edgeUp(at(476), 556, fast).thrown, 0, "no revival on the right");
+  assert.equal(opens(edgeUp(edgeCancel(late), 556, fast)), false);
+});
+
 test("a short pull uses the event interval even when dispatch drops the press sample", () => {
   const p = pull([[-4, 400, 0], [-34, 400, 20], [-64, 400, 150]]);
   assert.notEqual(p.samples[0]?.t, p.swipe.t);

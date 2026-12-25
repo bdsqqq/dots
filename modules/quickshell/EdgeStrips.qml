@@ -6,13 +6,12 @@
 // 8px thick and invisible, in niri's outer gap, so it covers no tiled window.
 // a touch stays with the surface it landed on, so the strip sees the finger
 // wherever it goes, also over the window the pull maps (tests/edge-vm drives a
-// real touchscreen through niri). what lands on the strip and doesn't pull is
-// lost to the window under it, but lisgd reads the touchscreen itself: its
-// vertical swipes on the right edge still switch workspace.
+// real touchscreen through niri). the side and bottom strips share one
+// Navigation per output; on the right an inward pull belongs to the center.
 //
 // the anchors are logical, so they are the edges as seen in any rotation.
 //
-// @prop zone - "right", or a part of the top: "topLeft" | "topRight", a quarter
+// @prop zone - "left", "right", "bottom", or a part of the top: "topLeft" | "topRight", a quarter
 //   each, or "top", the half between them
 // @prop shown - map it. false over a fullscreen window: a game keeps its edge,
 //   and lisgd's report on release is the way in (`qs ipc call edge fallback`)
@@ -47,8 +46,12 @@ PanelWindow {
     property alias previewAllowed: puller.previewAllowed
     readonly property alias pulling: puller.pulling
     readonly property alias following: puller.following
+    readonly property alias contacts: all.fingers
 
-    readonly property bool top: zone !== "right"
+    property var navigation: null
+    readonly property bool side: zone === "left" || zone === "right"
+    readonly property bool top: !side && zone !== "bottom"
+    readonly property bool hasPull: top || zone === "right"
 
     signal requested(bool open)
     signal finished(string to)
@@ -59,30 +62,31 @@ PanelWindow {
     mask: Primitives.Cover {
         item: strip.live ? all : nothing
         holes: strip.holes
-        origin: Qt.point(strip.zone === "topLeft" ? 0 : (strip.screen.width - strip.width) / (strip.zone === "top" ? 2 : 1), strip.margins.top)
+        origin: Qt.point(strip.anchors.left ? 0 : (strip.screen.width - strip.width) / (strip.zone === "top" ? 2 : 1),
+                         strip.zone === "bottom" ? strip.screen.height - strip.implicitHeight : strip.margins.top)
     }
 
     Item { id: nothing; width: 0; height: 0 }
 
     readonly property var claims: visible && live ? [{
         x: mask.origin.x,
-        y: margins.top,
+        y: mask.origin.y,
         width: width,
-        height: top ? implicitHeight : screen.height - margins.top - margins.bottom
+        height: side ? screen.height - margins.top - margins.bottom : implicitHeight
     }] : []
 
     anchors {
-        top: true
+        top: strip.zone !== "bottom"
         bottom: !strip.top
-        left: strip.zone === "topLeft"
-        right: strip.zone === "right" || strip.zone === "topRight"
+        left: strip.zone === "left" || strip.zone === "topLeft" || strip.zone === "bottom"
+        right: strip.zone === "right" || strip.zone === "topRight" || strip.zone === "bottom"
     }
-    // the right one leaves the corners to the top.
+    // the horizontal strips own the corners.
     margins {
-        top: strip.top ? 0 : Design.Theme.t.screenCornerRadius
-        bottom: strip.top ? 0 : Design.Theme.t.screenCornerRadius
+        top: strip.side ? Math.max(Logic.edgeWidth, Design.Theme.t.screenCornerRadius) : 0
+        bottom: strip.margins.top
     }
-    implicitWidth: !top ? Logic.edgeWidth : zone === "top" ? screen.width - Logic.edgeQuarter(screen.width) * 2 : Logic.edgeQuarter(screen.width)
+    implicitWidth: side ? Logic.edgeWidth : zone === "top" ? screen.width - Logic.edgeQuarter(screen.width) * 2 : Logic.edgeQuarter(screen.width)
     implicitHeight: Logic.edgeWidth
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
@@ -112,12 +116,24 @@ PanelWindow {
         id: all
         anchors.fill: parent
         showing: strip.visible
-        onReset: puller.reset()
-        // along the top, as on the output: the droplet is under the finger.
+        onReset: {
+            puller.reset()
+            if (!showing) strip.navigation?.reset()
+        }
+        // the launcher and navigation follow the output, the center its own bezel.
         readonly property real along: strip.top ? strip.mask.origin.x : 0
-        onLanded: (x, y) => puller.landed(x + along, y)
-        onMoved: (x, y, velocity) => puller.moved(x + along, y, velocity)
-        onLifted: (released, point) => puller.lifted(released, strip.owner === "launcher" ? point : null)
+        onLanded: (x, y, device) => {
+            if (strip.hasPull) puller.landed(x + along, y)
+            strip.navigation?.landed(strip.zone, x + strip.mask.origin.x, y + strip.mask.origin.y, device, strip.devicePixelRatio)
+        }
+        onMoved: (x, y, velocity) => {
+            if (strip.hasPull) puller.moved(x + along, y, velocity)
+            strip.navigation?.moved(x + strip.mask.origin.x, y + strip.mask.origin.y)
+        }
+        onLifted: (released, point) => {
+            if (strip.hasPull) puller.lifted(released, strip.owner === "launcher" || strip.zone === "right" ? point : null)
+            strip.navigation?.lifted(released, point)
+        }
         onTapped: strip.tapped()
     }
 }

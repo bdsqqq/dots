@@ -218,6 +218,34 @@ TestCase {
         compare(center.position, 1)
         verify(hasInput())
     }
+    function test_niri_navigation() {
+        const niri = niriType.createObject(test)
+        const say = event => niri._socket.parser.read(JSON.stringify(event))
+        const spaces = { WorkspacesChanged: { workspaces: [{ id: 4, is_focused: true, active_window_id: 7 }] } }
+        const windows = { WindowsChanged: { windows: [] } }
+        let changes = 0
+        niri.navigationStateChanged.connect(() => changes++)
+        say(spaces)
+        compare(niri.navigationState, null)
+        say(windows)
+        compare(niri.navigationState, { workspace: 4, window: 7, overview: null })
+        say({ WindowLayoutsChanged: { changes: [] } })
+        say({ MonitorsPowerChanged: { on: true } })
+        compare(changes, 1)
+        say({ OverviewOpenedOrClosed: { is_open: true } })
+        compare(niri.navigationState.overview, true)
+        say({ WorkspaceActiveWindowChanged: { workspace_id: 4, active_window_id: 8 } })
+        compare(niri.navigationState.window, 8)
+        compare(changes, 3)
+        niri._socket.connected = false
+        compare(niri.navigationState, null)
+        niri._socket.connected = true
+        say(windows)
+        compare(niri.navigationState, null)
+        say(spaces)
+        compare(niri.navigationState, { workspace: 4, window: 7, overview: null })
+        niri.destroy()
+    }
     function test_niri_ready() {
         const niri = niriType.createObject(test)
         const screen = { name: "eDP-1", width: 1280, height: 800 }

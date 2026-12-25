@@ -11,7 +11,7 @@
 //
 // @prop showing - the surface is mapped
 // @signal reset() - none is down: the surface just came or went
-// @signal landed(x, y) - a finger came down, at this scene point
+// @signal landed(x, y, device) - a finger came down, at this scene point
 // @signal moved(x, y, velocity) - one that is down moved there, at this velocity in px/s
 // @signal lifted(released, point) - one went up, with its event point; false: cancelled
 // @signal tapped(x, y) - one came down and went up in place, and no other did
@@ -25,7 +25,7 @@ Item {
 
     property bool showing: false
     signal reset()
-    signal landed(real x, real y)
+    signal landed(real x, real y, var device)
     signal moved(real x, real y, vector2d velocity)
     signal lifted(bool released, var point)
     signal tapped(real x, real y)
@@ -34,10 +34,10 @@ Item {
     // where the only finger landed; null once it moved or another joined it.
     property var spot: null
     function untap(): void { spot = null }
-    function land(x: real, y: real): void {
+    function land(x: real, y: real, device: var): void {
         fingers++
         spot = fingers === 1 ? { x: x, y: y } : null
-        landed(x, y)
+        landed(x, y, device)
     }
     function move(x: real, y: real, velocity: vector2d): void {
         if (spot && Math.max(Math.abs(x - spot.x), Math.abs(y - spot.y)) >= Application.styleHints.startDragDistance) spot = null
@@ -75,7 +75,7 @@ Item {
             onActiveChanged: {
                 if (active) {
                     down = true
-                    root.land(point.scenePosition.x, point.scenePosition.y)
+                    root.land(point.scenePosition.x, point.scenePosition.y, point.device)
                 }
                 // a release reports its ungrab next, in this same event.
                 else Qt.callLater(root.sweep)
