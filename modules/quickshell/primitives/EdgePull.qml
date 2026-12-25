@@ -102,8 +102,15 @@ QtObject {
     }
     function letGo(open: bool): void { if (pulled) pulled.pullEnd(pull, open, root) }
 
-    // px from the bezel, ≤ 0 on the screen, and px along it.
-    function out(x: real, y: real): real { return top ? bezel - y : x - bezel }
+    // an inward turn starts at the elbow, not the physical bezel. use the
+    // same strip-local origin for the move and the release timestamp check.
+    property var elbow: null
+    function turnFrom(x: real, y: real, at: double): void {
+        elbow = x
+        idle = false
+        pull = Logic.edgeDown(Logic.noPull, 0, y, at)
+    }
+    function out(x: real, y: real): real { return top ? bezel - y : x - (elbow ?? bezel) }
     function side(x: real, y: real): real { return top ? x : y }
 
     // unmapped or its output gone (the panel turned off) under a finger: no
@@ -113,6 +120,7 @@ QtObject {
     }
     function landed(x: real, y: real, bare = true): void {
         const was = pulling
+        if (!pull.swipe.fingers) elbow = null
         preview = false
         const now = Date.now()
         pull = reach > 0 ? Logic.edgeDownWithin(pull, out(x, y), side(x, y), now, reach) : Logic.edgeDown(pull, out(x, y), side(x, y), now)
@@ -126,7 +134,7 @@ QtObject {
         // wl_touch.up has no position. its velocity can point back to (0, 0).
         const speed = velocity ? (top ? velocity.y : -velocity.x) : undefined
         const along = velocity ? side(velocity.x, velocity.y) : undefined
-        pull = Logic.edgeMove(pull, out(x, y), side(x, y), Date.now(), surface && surface.mapped && !surface.underFinger ? surface.position : 0, surface ? surface.travel : 1, speed, along)
+        pull = Logic.edgeMove(pull, out(x, y), side(x, y), Date.now(), elbow === null && surface && surface.mapped && !surface.underFinger ? surface.position : 0, surface ? surface.travel : 1, speed, along)
         // leave an upward start to the bar's close drag. sideways drift gets
         // the full axis slop before edgeMove cancels the hold.
         if (candidate && by === "bar" && pull.dx >= Logic.launcherSlop) hold.stop()

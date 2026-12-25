@@ -1,6 +1,6 @@
 // the three strips on one output share a finger count and one transient,
-// input-empty window. the right edge waits for the axis lock before painting:
-// an inward pull gets the notification center instead, never both.
+// input-empty window. on the right, show the bead only while workspace
+// navigation owns the gesture. the center has its own direct manipulation.
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -29,12 +29,21 @@ PanelWindow {
     // a top or bar press wins in either order, even before its pull locks.
     required property bool blocked
     onBlockedChanged: if (blocked && (nav.swipe.fingers || pending)) cancel()
-    readonly property bool following: nav.direction !== null
-    signal dispatched()
+    signal cancelled()
+
+    // lisgd uses the whole swipe, even when the last leg cancelled. keep
+    // only the matching edges claimed until every contact has lifted.
+    property var fallbacks: ({})
+    signal fallbackEnded(string zone)
+    function releaseFallbacks(): void {
+        for (const zone in fallbacks) fallbackEnded(zone)
+        fallbacks = {}
+    }
 
     // a swipe may have focused a fullscreen window. the strips give up
     // input immediately, but the reply still owns its input-empty feedback.
     function reset(): void {
+        releaseFallbacks()
         stale.stop()
         if (nav.swipe.fingers) blob.reset()
         device = null
@@ -49,13 +58,22 @@ PanelWindow {
         pending = null
         nav = Logic.navCancel(nav)
         blob.retract()
+        cancelled()
     }
-    Timer {
-        id: stale
-        interval: Logic.navTimeoutMs
-        onTriggered: root.cancel()
+    Timer { id: stale; onTriggered: root.cancel() }
+    function expireFrom(start: double): void {
+        stale.interval = Math.max(1, Logic.navTimeoutMs - (Date.now() - start))
+        stale.restart()
     }
     function landed(zone: string, x: real, y: real, source: var, scale: real): void {
+        if (source?.type === PointerDevice.TouchScreen) {
+            if (zone === "right" || (zone === "bottom" && (screen.width - x) * scale <= Logic.lisgdEdge)) fallbacks.right = true
+            // lisgd checks TL and TR before the generic top binding.
+            if (y * scale <= Logic.lisgdEdge) {
+                if (zone === "right") fallbacks.topRight = true
+                if (zone === "left") fallbacks.topLeft = true
+            }
+        }
         nav = Logic.navDown(nav, zone, x, y, Date.now(), scale)
         if (nav.swipe.fingers !== 1) {
             cancel()
@@ -68,38 +86,51 @@ PanelWindow {
             cancel()
             return
         }
-        stale.restart()
-        if (zone !== "right") blob.begin(zone, x, y)
+        if (zone !== "right") {
+            expireFrom(nav.legTime)
+            blob.begin(zone, x, y)
+        }
     }
-    function moved(x: real, y: real): void {
-        if (!stale.running) return
-        const wasFollowing = following
-        nav = Logic.navMove(nav, x, y, Date.now())
+    function moved(x: real, y: real, panelArmed = false): void {
+        if (!nav.swipe.fingers || nav.swipe.phase === "cancelled") return
+        const previous = nav.legTime
+        nav = Logic.navMove(nav, x, y, Date.now(), panelArmed)
         if (nav.swipe.phase === "cancelled") {
             cancel()
             return
         }
-        if (nav.zone === "right" && !wasFollowing) {
-            if (!following) return
-            blob.begin(nav.zone, nav.swipe.x, nav.y)
+        if (nav.zone === "right") {
+            // even an off-axis pause during a center pull is not timed.
+            if (!nav.leg || nav.leg === "left") {
+                stale.stop()
+                if (nav.leg && blob.active) blob.reset()
+                return
+            }
+            if (!stale.running || nav.legTime !== previous) expireFrom(nav.legTime)
+            if (blob.phase !== "held") {
+                if (!nav.direction) return
+                blob.begin("right", nav.anchor.x, nav.anchor.y)
+            }
         }
         blob.follow(x, y, nav.direction, nav.progress)
     }
-    function lifted(released: bool, point: var): void {
-        if (!nav.swipe.fingers) return
+    // only a true return lets EdgePull decide whether to open the center.
+    function lifted(released: bool, point: var): bool {
+        if (!nav.swipe.fingers) return false
         stale.stop()
         const result = Logic.navUp(nav, released && point?.device === device, Date.now(), point)
         nav = result.nav
-        if (nav.swipe.fingers) return
+        if (nav.swipe.fingers) return false
+        releaseFallbacks()
         device = null
         if (!result.action) {
             blob.retract()
-            return
+            return result.inward
         }
-        dispatched()
         pending = action.createObject(root, { command: ["niri", "msg", "action", result.action], releasedAt: Date.now() })
         queue.push(pending)
         if (queue.length === 1) dispatch()
+        return false
     }
 
     // niri also exits 0 at the last column. wait for both the exit and

@@ -25,6 +25,7 @@ test("seven bindings: feedback follows the finger; only the first release return
     assert.ok(!("action" in p));
     const result = navUp(p, true, 80);
     assert.equal(result.action, action);
+    assert.equal(result.inward, false);
     assert.equal(result.nav, noNav);
     assert.equal(navUp(navMove(result.nav, 0, 0, 90), true, 100).action, null);
   }
@@ -51,10 +52,197 @@ test("50 panel pixels of straight-line displacement, within 15 degrees at releas
   assert.equal(navUp(outside, true, 80).action, null);
 });
 
-test("an inward start belongs to notifications, including a tie; a turn cannot take it back", () => {
-  for (const dx of [-12, -20]) {
+test("a panel pull permits EdgePull release, never a navigation action or blob progress", () => {
+  for (const dx of [-12, -300]) {
     const p = stroke("right", dx, -12);
-    assert.equal(navUp(navMove(p, 190, 300, 60), true, 80).action, null);
+    assert.equal(p.direction, "left");
+    assert.equal(p.inward, true);
+    assert.equal(p.progress, 0);
+    const result = navUp(p, true, 55);
+    assert.deepEqual(result, { nav: noNav, action: null, inward: true });
+    assert.equal(navUp(result.nav, true, 60).inward, false);
+    assert.equal(navUp(p, false, 60).inward, false);
+    assert.equal(navUp(navCancel(p), true, 60).inward, false);
+    const second = navDown(p, "bottom", 10, 100, 50, 1);
+    assert.equal(navUp(second, true, 60).inward, false);
+  }
+});
+
+test("a notification hold has no deadline; a new vertical leg gets 1500ms from lock", () => {
+  const start = navDown(noNav, "right", 600, 300, 0, 2);
+  const held = navMove(start, 598, 300, 1700);
+  assert.equal(navMove(held, 600, 360, 2000).swipe.phase, "cancelled", "no turn");
+  let p = navMove(held, 300, 300, 2000);
+  assert.equal(navUp(p, true, 2400).inward, true);
+  for (const [i, y] of [301, 299, 304, 308, 311].entries()) {
+    p = navMove(p, 300, y, 6000 + 50 * i, true);
+    assert.equal(p.inward, true);
+  }
+  p = navMove(p, 300, 312, 7000, true);
+  assert.equal(p.direction, "down");
+  assert.equal(p.inward, false);
+  assert.equal(p.legTime, 7000);
+  assert.deepEqual(p.anchor, { x: 300, y: 300, t: 2000 });
+  assert.equal(p.progress, 24 / 50);
+  const short = navMove(p, 300, 317, 7100);
+  assert.deepEqual(navUp(short, true, 7110), { nav: noNav, action: null, inward: false }, "34 panel px");
+  const ready = navMove(short, 300, 325, 7200);
+  const point = { pressTimestamp: 10000, timestamp: 18499 };
+  const result = navUp(ready, true, 8499, point);
+  assert.equal(result.action, "focus-window-or-workspace-up");
+  assert.equal(result.inward, false);
+  assert.equal(navUp(ready, true, 8500, point).action, null);
+  assert.equal(navMove(ready, 300, 380, 8500).swipe.phase, "cancelled");
+});
+
+test("turning inward begins at the elbow; a short lift hook cannot fling open the center", () => {
+  const down = navDown(noNav, "right", 500, 300, 0, 2);
+  const up = navMove(down, 500, 100, 200);
+  for (const distance of [12, 17, 24, 25]) {
+    const hook = navMove(up, 500 - distance, 100, 215);
+    assert.equal(hook.inward, true);
+    assert.deepEqual(hook.anchor, { x: 500, y: 100, t: 200 });
+    const result = navUp(hook, true, 216);
+    assert.equal(result.action, null);
+    assert.equal(result.inward, distance === 25);
+  }
+  const far = navMove(up, 250, 100, 500);
+  const vertical = navMove(far, 250, 35, 600, true);
+  assert.equal(navUp(vertical, true, 700).action, "focus-window-or-workspace-down");
+  const again = navMove(vertical, 230, 35, 800);
+  assert.equal(again.anchor.x, 250);
+  assert.equal(navUp(again, true, 1000).inward, false, "no previous depth");
+});
+
+test("bottom turns in both orders: no distance carried into overview or either column", () => {
+  for (const sign of [-1, 1]) {
+    const x = 200 + sign * 180;
+    const column = stroke("bottom", sign * 180, 0);
+    const overview = navMove(column, x, 350, 80);
+    assert.equal(overview.direction, "up");
+    assert.equal(navUp(overview, true, 100).action, "toggle-overview");
+    const lifted = stroke("bottom", 0, -250);
+    const short = navMove(lifted, 200 + sign * 20, 150, 90);
+    assert.equal(short.progress, 0.4);
+    assert.equal(navUp(short, true, 100).action, null);
+    const next = navMove(short, 200 + sign * 50, 150, 110);
+    assert.equal(navUp(next, true, 120).action, sign < 0 ? "focus-column-right" : "focus-column-left");
+  }
+});
+
+test("EdgePull owns retreat; only an armed panel tolerates a short diagonal drift", () => {
+  const down = navDown(noNav, "right", 500, 300, 0, 1);
+  const panel = navMove(down, 200, 300, 200);
+  for (const [dx, dy] of [[12, 0], [10, 13], [-13, 24], [14, -20]] as const) {
+    const drift = navMove(panel, 200 + dx, 300 + dy, 500, true);
+    assert.equal(drift.inward, true);
+    assert.equal(navUp(drift, true, 650).inward, true);
+  }
+  const short = navMove(down, 460, 300, 40);
+  const ambiguous = navMove(short, 447, 320, 55);
+  assert.equal(ambiguous.leg, "left");
+  assert.equal(ambiguous.direction, null);
+  assert.equal(navUp(ambiguous, true, 60).inward, false);
+  const tie = navMove(down, 488, 312, 40);
+  assert.equal(navUp(navMove(tie, 488, 313, 60), true, 65).inward, false);
+});
+
+test("easing back and pulling again measures drift from the retreat", () => {
+  const start = navDown(noNav, "right", 500, 300, 0, 1);
+  const deep = navMove(start, 200, 300, 200);
+  const retreat = navMove(deep, 300, 315, 300, true);
+  for (const steps of [1, 5, 25, 75]) {
+    let p = retreat;
+    for (let i = 1; i <= steps; i++) p = navMove(p, 300 - 75 * i / steps, 315 + 15 * i / steps, 300 + 150 * i / steps, true);
+    assert.deepEqual(navUp(p, true, 600), { nav: noNav, action: null, inward: true });
+  }
+});
+
+test("an armed panel's diagonal tolerance is shared across moves, not renewed per sample", () => {
+  const down = navDown(noNav, "right", 500, 300, 0, 1);
+  const deep = navMove(down, 200, 300, 200);
+  for (const steps of [1, 10, 50]) {
+    let p = navMove(deep, 200, 300, 500, true);
+    for (let i = 1; i <= steps; i++) p = navMove(p, 200 - 60 * i / steps, 300 + 150 * i / steps, 500 + 200 * i / steps, true);
+    assert.equal(p.direction, null, `${steps} leaning steps`);
+    assert.deepEqual(navUp(p, true, 900), { nav: noNav, action: null, inward: false });
+  }
+});
+
+test("continuing inward after a wobble keeps depth from before it", () => {
+  const start = navDown(noNav, "right", 500, 300, 0, 1);
+  const first = navMove(start, 360, 300, 150);
+  for (const steps of [0, 1, 5]) {
+    let p = first;
+    for (let i = 1; i <= steps; i++) p = navMove(p, 360 - 10 * i / steps, 300 + 14 * i / steps, 150 + 20 * i / steps);
+    p = navMove(p, 210, 314, 320);
+    assert.deepEqual(p.anchor, start.anchor);
+    assert.equal(p.along, 290);
+    assert.equal(navUp(p, true, 520).inward, true);
+  }
+});
+
+test("an inward run at 22 degrees recovers the panel after an unarmed wobble", () => {
+  const start = navDown(noNav, "right", 500, 300, 0, 1);
+  const first = navMove(start, 400, 340, 100);
+  const wobble = navMove(first, 390, 354, 120);
+  assert.equal(wobble.inward, false);
+  for (const steps of [1, 7, 28, 140]) {
+    let p = wobble;
+    for (let i = 1; i <= steps; i++) p = navMove(p, 390 - 140 * i / steps, 354 + 56 * i / steps, 120 + 200 * i / steps);
+    assert.equal(p.anchor, start.anchor);
+    assert.equal(navUp(p, true, 520).inward, true, `${steps} steps`);
+  }
+});
+
+test("a 29 degree pull settles as it advances, leaving room for drift at the end", () => {
+  const start = navDown(noNav, "right", 500, 300, 0, 1);
+  for (const steps of [1, 13, 25, 50, 83, 250]) {
+    let p = start;
+    for (let i = 1; i <= steps; i++) p = navMove(p, 500 - 250 * i / steps, 300 + 140 * i / steps, 300 * i / steps, p.along >= 160);
+    const drift = navMove(p, 255, 453, 350, true);
+    assert.equal(navUp(drift, true, 500).inward, true, `${steps} steps`);
+  }
+});
+
+test("single-pixel sideways steps cannot renew the allowance during a long downward lean", () => {
+  const start = navDown(noNav, "right", 500, 300, 0, 1);
+  const panel = navMove(start, 200, 300, 200);
+  for (const steps of [1, 5, 19, 95]) {
+    let p = panel;
+    for (let i = 1; i <= steps; i++) {
+      const x = 200 - Math.round(80 * i / steps);
+      const y = 300 + Math.round(95 * i / steps);
+      p = navMove(p, x + 1, y, 200 + 2 * i - 1, true);
+      p = navMove(p, x, y, 200 + 2 * i, true);
+    }
+    assert.deepEqual(navUp(p, true, 500), { nav: noNav, action: null, inward: false }, `${steps} steps`);
+  }
+});
+
+test("an ambiguous sideways step doesn't split a continuous upward swipe", () => {
+  for (const zone of ["bottom", "right"] as const) {
+    const start = navDown(noNav, zone, 500, 300, 0, 1);
+    const first = navMove(start, 500, 255, 60);
+    for (const steps of [0, 1, 5]) {
+      let p = first;
+      for (let i = 1; i <= steps; i++) p = navMove(p, 500 + 13 * i / steps, 255 - 10 * i / steps, 60 + 20 * i / steps);
+      p = navMove(p, 513, 200, 140);
+      assert.deepEqual(p.anchor, start.anchor);
+      assert.equal(navUp(p, true, 200).action, zone === "bottom" ? "toggle-overview" : "focus-window-or-workspace-down");
+    }
+  }
+});
+
+test("a diagonal corner sample and a dense path both resolve to the final straight run", () => {
+  const down = navDown(noNav, "right", 500, 100, 0, 1);
+  for (const steps of [1, 20]) {
+    let p = down;
+    for (let i = 1; i <= steps; i++) p = navMove(p, 500 - 100 * i / steps, 100 + 120 * i / steps, 100 * i / steps);
+    assert.equal(navUp(p, true, 110).action, null);
+    for (let i = 1; i <= steps; i++) p = navMove(p, 400, 220 + 180 * i / steps, 100 + 200 * i / steps);
+    assert.equal(p.direction, "down");
+    assert.equal(navUp(p, true, 310).action, "focus-window-or-workspace-up");
   }
 });
 

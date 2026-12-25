@@ -8,6 +8,7 @@ export const navTimeoutMs = 1500;
 
 type NavZone = "left" | "right" | "bottom";
 type NavDirection = "up" | "down" | "left" | "right";
+type NavPoint = { readonly x: number; readonly y: number; readonly t: number };
 
 function navAction(zone: NavZone, direction: NavDirection) {
   if (zone === "bottom") {
@@ -27,52 +28,119 @@ export type Navigation = {
   readonly zone: NavZone;
   readonly y: number;
   readonly scale: number;
+  readonly anchor: NavPoint;
+  readonly pivot: NavPoint;
+  readonly settled: NavPoint | null;
+  readonly leg: NavDirection | null;
+  readonly legTime: number;
+  readonly turned: boolean;
   readonly direction: NavDirection | null;
   readonly peak: number;
+  readonly along: number;
   readonly progress: number;
+  readonly inward: boolean;
 };
 
-export const noNav: Navigation = { swipe: noSwipe, zone: "bottom", y: 0, scale: 1, direction: null, peak: 0, progress: 0 };
+const navOrigin = { x: 0, y: 0, t: 0 };
+export const noNav: Navigation = {
+  swipe: noSwipe, zone: "bottom", y: 0, scale: 1, anchor: navOrigin, pivot: navOrigin, settled: null,
+  leg: null, legTime: 0, turned: false, direction: null, peak: 0, along: 0, progress: 0, inward: false,
+};
 
 export function navDown(p: Navigation, zone: NavZone, x: number, y: number, t: number, scale: number): Navigation {
   const swipe = swipeDown(p.swipe, x, t);
   if (swipe.fingers > 1) return Object.assign({}, noNav, { swipe });
-  return { swipe, zone, y, scale, direction: null, peak: 0, progress: 0 };
+  const anchor = { x, y, t };
+  return Object.assign({}, noNav, { swipe, zone, y, scale, anchor, pivot: anchor, legTime: t });
 }
 
 export function navCancel(p: Navigation): Navigation {
   return Object.assign({}, noNav, { swipe: swipeCancel(p.swipe) });
 }
 
-export function navMove(p: Navigation, x: number, y: number, t: number): Navigation {
+/** `leg` survives temporary ambiguity so EdgePull can keep its samples. only `direction` is eligible for release. */
+export function navMove(p: Navigation, x: number, y: number, t: number, panelArmed = false): Navigation {
   if (p.swipe.fingers !== 1 || p.swipe.phase === "cancelled") return p;
-  const dx = x - p.swipe.x;
-  const dy = y - p.y;
-  const elapsed = t - p.swipe.t;
-  if (!(elapsed >= 0 && elapsed < navTimeoutMs) || !Number.isFinite(dx) || !Number.isFinite(dy)) return navCancel(p);
+  if (!(t >= p.legTime) || !Number.isFinite(x) || !Number.isFinite(y)) return navCancel(p);
 
-  // share the right strip's lock: even an inward tie belongs to notifications.
+  // keep the elbow while small sideways steps accumulate. a pause doesn't
+  // erase it, and the next leg gets no distance from the last.
+  const here = { x, y, t };
+  let anchor = p.anchor;
+  let pivot = here;
+  let settled = p.settled;
+  let advancing = false;
+  let leg = p.leg;
+  let peak = p.peak;
+  let legTime = p.legTime;
+  let ambiguous = false;
+  if (leg && p.zone !== "left") {
+    const upright = leg === "up" || leg === "down";
+    const forward = (upright ? y - p.pivot.y : x - p.pivot.x) * (leg === "up" || leg === "left" ? -1 : 1);
+    const across = Math.abs(upright ? x - p.pivot.x : y - p.pivot.y);
+    const turn = across >= edgeSlop && edgeVertical(forward, across);
+    // the panel follows the finger both ways. measure drift from the last
+    // full horizontal segment, including a retreat, not a single jittery step.
+    const from = p.inward && settled ? settled : p.pivot;
+    const drift = Math.abs(y - from.y);
+    advancing = p.zone === "right" && leg === "left"
+      ? edgeAxis(-Math.abs(x - from.x), drift) === "pull"
+      : forward > 0 && edgeVertical(across, forward);
+    // after an ambiguous start, only the confirming run earns distance.
+    // after a wobble on an established leg, keep its anchor and samples.
+    const confirmed = !p.direction && forward >= edgeSlop && advancing;
+    if (turn || (confirmed && !settled)) {
+      if (turn && p.zone === "right" && leg === "left") legTime = t;
+      anchor = p.pivot;
+      settled = null;
+      leg = null;
+      peak = 0;
+    } else {
+      const sideways = across > Math.abs(forward);
+      if (Math.max(across, Math.abs(forward)) < edgeSlop && (!p.direction || sideways)) pivot = p.pivot;
+      // a sequence of tiny zigzags can lean farther than any one pivot.
+      const leaning = p.inward && drift >= edgeSlop && drift > Math.abs(x - from.x);
+      if (!confirmed && (!p.direction || (sideways && across >= edgeSlop) || leaning)) {
+        ambiguous = !(p.inward && panelArmed && drift <= 2 * edgeSlop);
+      }
+    }
+  }
+  const dx = x - anchor.x;
+  const dy = y - anchor.y;
   const axis = edgeAxis(dx, dy);
-  if (!p.direction && axis === "wait") return p;
-  if (p.zone === "right" && axis === "pull") return navCancel(p);
-  const vertical = Math.abs(dy) > Math.abs(dx);
-  const direction = vertical ? (dy < 0 ? "up" : "down") : (dx < 0 ? "left" : "right");
-  const along = Math.abs(vertical ? dy : dx);
-  // a deliberate retreat cancels even if the finger is still past the threshold.
-  if (!navAction(p.zone, direction) || (p.direction && p.direction !== direction) || p.peak - along >= edgeSlop) return navCancel(p);
+  if (!leg) {
+    if (axis === "wait") return p;
+    leg = Math.abs(dy) > Math.abs(dx) ? (dy < 0 ? "up" : "down") : (dx < 0 ? "left" : "right");
+  }
+  const panel = p.zone === "right" && leg === "left";
+  const vertical = leg === "up" || leg === "down";
+  const along = (vertical ? dy : dx) * (leg === "up" || leg === "left" ? -1 : 1);
+  if (!panel && (!navAction(p.zone, leg) || t - legTime >= navTimeoutMs || peak - along >= edgeSlop)) return navCancel(p);
 
-  const inCone = vertical ? edgeVertical(dx, dy) : edgeVertical(dy, dx);
+  const inCone = panel ? axis === "pull" : vertical ? edgeVertical(dx, dy) : edgeVertical(dy, dx);
+  const direction = !ambiguous && inCone ? leg : null;
+  if (direction && (!settled || advancing)) settled = here;
+  const inward = panel && direction !== null;
+  const turned = p.turned || anchor !== p.anchor;
   const distance = Math.hypot(dx, dy) * p.scale;
-  const progress = inCone && Number.isFinite(distance) && distance > 0 ? Math.min(1, distance / navDistance) : 0;
-  return { swipe: swipeDrag(p.swipe, x, 0, 0), zone: p.zone, y: p.y, scale: p.scale, direction, peak: Math.max(p.peak, along), progress };
+  const progress = !panel && direction && Number.isFinite(distance) && distance > 0 ? Math.min(1, distance / navDistance) : 0;
+  return Object.assign({}, p, {
+    swipe: swipeDrag(p.swipe, x, 0, 0), anchor, pivot, settled, leg, legTime, turned, direction,
+    peak: Math.max(peak, along), along, progress, inward,
+  });
 }
 
-/** wl_touch.up has no coordinates. use the last move and, when available, the event clock rather than delivery delay. */
-export function navUp(p: Navigation, released: boolean, t: number, point?: { pressTimestamp: number; timestamp: number } | null): { nav: Navigation; action: NavAction | null } {
-  const elapsed = point && point.pressTimestamp > 0 && point.timestamp >= point.pressTimestamp
-    ? point.timestamp - point.pressTimestamp : t - p.swipe.t;
-  const action = released && p.swipe.fingers === 1 && p.direction && p.progress === 1 && elapsed >= 0 && elapsed < navTimeoutMs
+/** `inward` permits a normal EdgePull release. only EdgePull decides whether the panel opens. */
+export function navUp(p: Navigation, released: boolean, t: number, point?: { pressTimestamp: number; timestamp: number } | null): { nav: Navigation; action: NavAction | null; inward: boolean } {
+  const single = released && p.swipe.fingers === 1;
+  // a lift hook can have enough velocity to open a center by itself.
+  // a turned pull must first earn a swipe; direct pulls keep their flick.
+  const inward = single && p.inward && (!p.turned || p.along * p.scale >= navDistance);
+  // the event clock knows the first press, never the end of a center hold.
+  const elapsed = p.legTime === p.swipe.t && point && point.pressTimestamp > 0 && point.timestamp >= point.pressTimestamp
+    ? point.timestamp - point.pressTimestamp : t - p.legTime;
+  const action = single && !inward && p.direction && p.progress === 1 && elapsed >= 0 && elapsed < navTimeoutMs
     ? navAction(p.zone, p.direction) : null;
   const swipe = swipeUp(p.swipe);
-  return { nav: swipe.fingers ? Object.assign({}, noNav, { swipe }) : noNav, action };
+  return { nav: swipe.fingers ? Object.assign({}, noNav, { swipe }) : noNav, action, inward };
 }

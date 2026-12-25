@@ -1,6 +1,6 @@
 # the edge strips under a VM touchscreen (./test.nix). a touch is
 # `slot:x,y@ms` waypoints in the panel's native 0..1 frame (./touchd.py). the
-# shell logs one `edge {…}` line per gesture and per open from lisgd.
+# shell logs `edge {…}` for legacy pulls and for lisgd fallback reports.
 import json
 import time
 
@@ -148,10 +148,18 @@ def close() -> None:
     expect("idle", ipc("fluid", "active"), "0")
 
 
-def start_lisgd(name: str) -> None:
-    machine.execute("systemctl stop 'lisgd-*'")
-    machine.succeed(f"systemd-run --unit=lisgd-{name} --setenv=PATH=/run/current-system/sw/bin /run/current-system/sw/bin/as-user lisgd-niri")
+lisgd_unit = None
+
+
+def start_lisgd(name: str, wrapper: str = "lisgd-niri") -> None:
+    global lisgd_unit
+    if lisgd_unit:
+        # wait for the entire old service to stop before starting a new reader.
+        machine.succeed(f"systemctl stop {lisgd_unit}")
+    lisgd_unit = f"lisgd-{name}.service"
+    machine.succeed(f"systemd-run --unit={lisgd_unit} --setenv=PATH=/run/current-system/sw/bin /run/current-system/sw/bin/as-user {wrapper}")
     time.sleep(2)
+    machine.succeed(f"systemctl is-active {lisgd_unit}")
 
 
 def open_window(name: str = "window") -> None:
@@ -236,6 +244,19 @@ expect("landed beside the strip", touch("0:0.985,0.5@50 0:0.7,0.5@250 0:up@10"),
 assert is_open()
 close()
 
+# legacy mode: lisgd switches workspaces even when the strip had a pull.
+open_window()
+user("niri msg action focus-workspace-down")
+open_window()
+expect("workspace", workspace(), 2)
+expect("down the edge", touch(f"0:{EDGE},0.2@50 0:0.99,0.7@250 0:up@10"), [])
+expect("workspace", workspace(), 1)
+expect("up the edge", touch(f"0:{EDGE},0.8@50 0:0.99,0.3@250 0:up@10"), [])
+expect("workspace", workspace(), 2)
+expect("a pull that turns down", touch(f"0:{EDGE},0.1@50 0:0.98,0.1@30 0:0.95,0.75@250 0:up@10"), [("strip", "closed")])
+expect("workspace", workspace(), 1)
+assert not is_open()
+
 # ---- one finger: land in the middle of three, never at a boundary where
 # a duplicate action would be a no-op. observe settled state, not command logs.
 LEFT = 0.0015
@@ -251,16 +272,96 @@ def overview() -> bool:
     return json.loads(user("niri msg --json overview-state"))["is_open"]
 
 
-def navigate(what: str, path: str, target: int, *pulls: tuple[str, str]) -> None:
-    expect(what, touch(path), list(pulls))
+def navigate(what: str, path: str, target: int) -> None:
+    expect(what, touch(path), [])
     expect(what, workspace(), target)
     assert FEEDBACK not in layers() and not is_open(), what
 
 
+def check_right(what: str, seen: int, turn: int, deeper: float, reported: bool) -> None:
+    if turn:
+        # the handoff releases the holder immediately but lets the exit play.
+        machine.wait_until_succeeds('mapped=$(as-user niri msg layers) && ! grep -q quickshell-notification-center <<< "$mapped"', timeout=5)
+    events = lines()[seen:]
+    strip = [e for e in events if e["by"] == "strip"]
+    outcome = "cancelled" if turn else "open" if deeper else "closed"
+    expect(what + " pull", [(e["zone"], e["to"]) for e in strip], [("right", outcome)])
+    assert strip[0]["at"] > 0, strip
+    fallback = [(e["zone"], e["to"]) for e in events if e["by"] == "fallback"]
+    expect(what + " fallback", fallback, [("right", "ignored")] if reported else [])
+    expect(what + " center", is_open(), bool(deeper))
+    expect(what + " workspace", workspace(), 2)
+    assert FEEDBACK not in layers(), what
+    if deeper:
+        close()
+
+
+def right_release(what: str, x: float, *, deeper: float = 0, turn: int = 0, long: bool = False, reported: bool = True) -> None:
+    start = workspace()
+    first = f"0:{EDGE},0.5@50 0:{x},0.5@300"
+    second = ""
+    if deeper:
+        second = f"0:{deeper},0.5@180"
+    if turn:
+        # the long hold adds a slight slant. both net swipes still point inward.
+        end = x - 0.009 if long else x
+        second = f"0:{end},{(600 + turn) / 1199}@180"
+
+    # lisgd's 1500ms limit includes the pause. send a single replay with
+    # no probes between down and lift or competing with the 300ms fallback.
+    if not long:
+        seen = len(lines())
+        if second:
+            touch(f"{first} 0:{x},0.5@250 {second} 0:up@190")
+        else:
+            touch(f"{first} 0:up@250")
+        check_right(what + " timed", seen, turn, deeper, reported)
+        if start != 2:
+            user(f"niri msg action focus-workspace {start}")
+            expect(what + " restored", workspace(), start)
+
+    # independently inspect the same pull beyond lisgd's timeout. touchd
+    # owns the lift after the pivot too: its fresh leg gets only 1500ms.
+    # fail if the sample ran past lift rather than reading a settled state.
+    seen = len(lines())
+    probe = "niri msg --json layers; qs ipc call edge heldCenter"
+    played = touched()
+    commands = [f"echo '{first}' > /run/touch", "sleep 2.2"]
+    if second:
+        commands.extend([
+            f"as-user bash -ec '{probe}'",
+            f"echo '{second} 0:up@1050' > /run/touch",
+            "sleep .36",
+            f"as-user bash -ec '{probe}; niri msg --json workspaces'",
+            f'test "$(wc -l < /run/touch.done)" -eq {played + 1}',
+        ])
+    else:
+        commands.extend([f"as-user bash -ec '{probe}; niri msg --json workspaces'", "echo '0:up@10' > /run/touch"])
+    *samples, held = map(json.loads, machine.succeed(" && ".join(commands)).splitlines())
+    expect(what + " before lift", next(w["idx"] for w in held if w["is_focused"]), start)
+    expect(what + " samples", len(samples), 4 if turn or deeper else 2)
+    last = 0
+    for i in range(0, len(samples), 2):
+        names = [layer["namespace"] for layer in samples[i]]
+        position = samples[i + 1]
+        if turn and i:
+            expect(what + " workspace feedback", names.count(FEEDBACK), 1)
+            expect(what + " released the slide", position, -1)
+        else:
+            assert "quickshell-notification-center" in names and FEEDBACK not in names, (what, names)
+            assert position > last, (what, last, position)
+            last = position
+    machine.wait_until_succeeds(f'test "$(wc -l < /run/touch.done)" -eq {played + 2}', timeout=5)
+    time.sleep(2)
+    check_right(what + " held", seen, turn, deeper, False)
+
+
+start_lisgd("navigation", "/etc/edge-lisgd")
+user("systemctl --user set-environment QS_NAVIGATION=1")
+user("systemctl --user restart quickshell")
+machine.wait_until_succeeds("test $(as-user niri msg layers | grep -c '\"quickshell-edge\"') -eq 6", timeout=30)
+user("niri msg action focus-workspace 3")
 open_window()
-for _ in range(2):
-    user("niri msg action focus-workspace-down")
-    open_window()
 for side, start, end in (("right", EDGE, 0.99), ("left", LEFT, 0.01)):
     user("niri msg action focus-workspace 3")
     expect("before swiping down", workspace(), 3)
@@ -269,14 +370,50 @@ for side, start, end in (("right", EDGE, 0.99), ("left", LEFT, 0.01)):
     expect("before swiping up", workspace(), 1)
     navigate(f"up the {side} edge", f"0:{start},0.8@50 0:{end},0.3@250 0:up@10", 2)
 
-# a pull stays the center's even when the net swipe is vertical. in reverse,
-# finish diagonally so even lisgd's right-edge fallback won't open it.
-navigate("a pull that turns down", f"0:{EDGE},0.1@50 0:0.98,0.1@100 0:0.95,0.75@250 0:up@10", 2, ("strip", "closed"))
-navigate("vertical then inward", f"0:{EDGE},0.2@50 0:{EDGE},0.48@250 0:0.7,0.48@250 0:up@10", 2)
+right_release("direct manipulation", 0.92, deeper=0.79)
+right_release("short of half", 0.92)
+right_release("below lisgd's threshold", 0.9807, reported=False)
+right_release("a turn past slop but short of commit", 0.6, turn=34)
+user("niri msg action focus-workspace 3")
+expect("before turning down", workspace(), 3)
+right_release("a pull that turns down", 0.6, turn=120)
+user("niri msg action focus-workspace 3")
+expect("before the long pause", workspace(), 3)
+right_release("long pause then slanted turn", 0.6, turn=120, long=True)
+expect("vertical then inward", touch(f"0:{EDGE},0.2@50 0:{EDGE},0.8@250 0:0.8,0.8@250 0:up@250"), [("strip", "open")])
+assert is_open() and workspace() == 2 and FEEDBACK not in layers()
+close()
 navigate("reversed but still past threshold", f"0:{LEFT},0.8@50 0:{LEFT},0.3@250 0:{LEFT},0.55@200 0:up@10", 2)
 navigate("a second finger cancels navigation", (
     f"0:{LEFT},0.8@50 0:{LEFT},0.5@250 1:{LEFT},0.2@20 0:{LEFT},0.4@100 0:up@10 1:{LEFT},0.21@30 1:up@20"
 ), 2)
+
+# 24 panel px down is inside lisgd's corner, but below the top strip.
+user("niri msg action focus-workspace 3")
+expect("before the overlap", workspace(), 3)
+seen = len(lines())
+expect("down inside the corner", touch(f"0:{EDGE},0.02@50 0:{EDGE},0.6@300 0:up@10"), [("fallback", "ignored")])
+expect("the overlapping corner", [e["zone"] for e in lines()[seen:]], ["topRight"])
+expect("only the workspace changed", workspace(), 2)
+assert not controls() and not is_open() and FEEDBACK not in layers()
+expect("beside the strip still works", touch("0:0.985,0.02@50 0:0.98,0.4@250 0:up@10"), [("fallback", "open")])
+assert controls()
+ipc("control-center", "close")
+time.sleep(1.5)
+
+# the top strips still move their own surfaces, never a navigation bead.
+for x, namespace, target, dismiss in (
+    (0.15, "quickshell-bar", "bar", "hide"),
+    (0.85, "quickshell-control-center", "control-center", "close"),
+):
+    machine.succeed(f"echo '0:{x},0.0025@50 0:{x},0.4@300' > /run/touch; sleep .7")
+    held_layers = layers()
+    assert namespace in held_layers and FEEDBACK not in held_layers, held_layers
+    expect(target + " direct pull", touch("0:up@10"), STRIP_OPEN)
+    assert namespace in layers() and FEEDBACK not in layers()
+    ipc(target, dismiss)
+    time.sleep(1.5)
+    assert namespace not in layers()
 
 # three fingers: lisgd moves the column.
 user("niri msg action focus-workspace 1")
@@ -313,6 +450,16 @@ assert overview() and FEEDBACK not in layers()
 user("niri msg action close-overview")
 time.sleep(1.5)
 assert not overview()
+
+# each turn commits its shorter, perpendicular leg, not the net direction.
+user("niri msg action focus-column-first")
+expect("overview to column", touch(f"0:0.7,{BOTTOM}@50 0:0.7,0.5@250 0:0.62,0.5@180 0:up@10"), [])
+assert not overview() and column() == 2 and FEEDBACK not in layers()
+expect("column to overview", touch(f"0:0.7,{BOTTOM}@50 0:0.3,{BOTTOM}@250 0:0.3,0.9@180 0:up@10"), [])
+assert overview() and FEEDBACK not in layers()
+user("niri msg action close-overview")
+time.sleep(1.5)
+expect("no column change", column(), 2)
 
 # niri's IPC says the same of a window maximized to the edges and a fullscreen
 # one (primitives/niri.ts). when this fails, it can tell them apart: use it.
@@ -355,11 +502,12 @@ assert surfaces("quickshell-bar") + surfaces("quickshell-corners") + surfaces("q
 user("niri msg action fullscreen-window")
 time.sleep(1.5)
 expect("the strips once it is windowed", surfaces("quickshell-edge"), 6)
-user("systemctl --user unset-environment WAYLAND_DEBUG")
+# back to legacy pulls for mid-drag takeover, stacking and rotations.
+user("systemctl --user unset-environment WAYLAND_DEBUG QS_NAVIGATION")
 user("systemctl --user restart quickshell")
 time.sleep(8)
-time.sleep(1.5)
-assert "quickshell-edge" in layers()
+start_lisgd("restored")
+expect("legacy strips", user("niri msg layers").count('"quickshell-edge"'), 4)
 
 ipc("launcher", "open")
 time.sleep(2)
