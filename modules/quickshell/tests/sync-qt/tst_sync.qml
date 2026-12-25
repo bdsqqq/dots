@@ -509,6 +509,93 @@ Item {
             p.hold("card:test", false)
             verify(stream.stopped)
         }
+        function watchWait(provider) {
+            return Array.from(provider.data).find(o => o instanceof Verticals.WatchWait)
+        }
+        function test_calm_retries_fire_once_together() {
+            make(syncthingType)
+            config.content = ""
+            const st = p
+            make(tailscaleType)
+            const ts = p
+            const elapsed = []
+            for (const provider of [st, ts]) {
+                const w = watchWait(provider)
+                const start = Date.now()
+                w.triggered.connect(() => elapsed.push(Date.now() - start))
+                provider.hold("card:test", true)
+                if (provider === ts) stream.end(7, 0)
+                compare(provider.machine.wait, "retry")
+                verify(w.pending && w.pending.armed && !w.normal.running)
+                compare(w.delay, 15000)
+            }
+            tryVerify(() => elapsed.length === 2, 20000)
+            verify(elapsed.every(ms => ms >= 15000), JSON.stringify(elapsed))
+            compare([st.machine.streams, ts.machine.streams], [2, 2])
+            stream.end(7, 0)
+            for (const provider of [st, ts]) {
+                const w = watchWait(provider)
+                compare(w.delay, 30000)
+                verify(w.pending && !w.normal.running)
+                provider.hold("card:test", false)
+                compare(w.pending, null)
+            }
+        }
+        function test_calm_retry_replaced_by_card_and_cancelled_on_close() {
+            for (const type of [syncthingType, tailscaleType]) {
+                make(type)
+                if (type === syncthingType) config.content = ""
+                const w = watchWait(p)
+                let fired = 0
+                w.triggered.connect(() => fired++)
+                p.hold("card:test", true)
+                if (type === tailscaleType) stream.end(7, 0)
+                const old = w.pending, ticket = w.generation
+                p.hold("detail", true)
+                verify(!old.armed && !w.pending)
+                if (type === tailscaleType) {
+                    verify(stream.running && w.normal.running)
+                    compare(w.normal.interval, Logic.tsSilenceMs)
+                    stream.end(7, 0)
+                }
+                compare([w.normal.running, w.normal.interval], [true, 1000])
+                w.expired(ticket) // already queued when the card opened
+                wait(30)
+                compare(fired, 0)
+                compare(w.pending, null)
+                p.hold("detail", false)
+                verify(w.normal.running, "let the quick retry finish")
+                p.hold("card:test", false)
+                verify(!w.normal.running)
+            }
+        }
+        Component { id: reloadable; Loader { sourceComponent: syncthingType } }
+        function test_calm_retry_early_wake_stop_and_parent_reload() {
+            const loader = createTemporaryObject(reloadable, scene)
+            const provider = loader.item // no config
+            const w = watchWait(provider)
+            let fired = 0
+            w.triggered.connect(() => fired++)
+            provider.hold("card:test", true)
+            const early = w.pending
+            early.destroy()
+            tryVerify(() => w.pending && w.pending !== early)
+            compare(fired, 0)
+            const cancelled = w.pending
+            provider.hold("card:test", false)
+            verify(!cancelled.armed)
+            provider.hold("card:test", true)
+            const replacement = w.pending
+            wait(30)
+            compare(w.pending, replacement)
+            compare(fired, 0)
+            w.clock.start -= w.delay // due now, but destruction isn't a timeout
+            loader.active = false
+            loader.active = true
+            wait(30)
+            compare(fired, 0)
+            compare(loader.item.machine.streams, 0)
+        }
         function test_tile_retry_advances_checked_without_republishing_the_same_failure() {
             for (const id of ["syncthing", "tailscale"]) {
                 make(id === "syncthing" ? syncthingType : tailscaleType)
