@@ -63,7 +63,7 @@ export type EdgePull = {
   readonly dx: number;
   readonly dy: number;
   readonly at: number;
-  readonly samples: readonly Sample[];
+  readonly samples: readonly (Sample & { move?: { ms: number; speed: number } })[];
   readonly thrown: number | null;
 };
 
@@ -87,8 +87,8 @@ export function edgePosition(from: number, x: number, travel: number): number {
   return dragPosition(from, x, travel);
 }
 
-/** the finger moved to (x, y). `position` is where the surface is now: it is taken from there when the pull starts. */
-export function edgeMove(p: EdgePull, x: number, y: number, t: number, position: number, travel: number): EdgePull {
+/** the finger moved to (x, y) at `speed` inward and `sideSpeed` along the edge, px/s. `position` is where the surface is taken from when the pull starts. */
+export function edgeMove(p: EdgePull, x: number, y: number, t: number, position: number, travel: number, speed?: number, sideSpeed?: number): EdgePull {
   const dx = x - p.swipe.x;
   const dy = y - p.y;
   let swipe = p.swipe;
@@ -102,7 +102,13 @@ export function edgeMove(p: EdgePull, x: number, y: number, t: number, position:
   }
   if (swipe.phase !== "dragging") return { swipe, y: p.y, dx, dy, at: p.at, samples: p.samples, thrown: p.thrown };
   const at = edgePosition(swipe.from, x, travel);
-  return { swipe, y: p.y, dx, dy, at, samples: trackSample(samples, { t, x: at }), thrown: p.thrown };
+  // PointHandler doesn't expose the move's timestamp. estimate its duration
+  // from travel and Qt velocity, including time spent moving along the edge.
+  let ms = Infinity;
+  if (speed) ms = ((p.dx - dx) * 1000) / speed;
+  else if (p.dx === dx && dy !== p.dy) ms = sideSpeed ? ((dy - p.dy) * 1000) / sideSpeed : t - samples[samples.length - 1]!.t;
+  const sample = { t, x: at, move: speed === undefined ? undefined : { ms, speed } };
+  return { swipe, y: p.y, dx, dy, at, samples: trackSample(samples, sample), thrown: p.thrown };
 }
 
 type ReleasePoint = { pressTimestamp: number; lastTimestamp: number; timestamp: number };
@@ -117,11 +123,40 @@ function releaseSpeed(p: EdgePull, t: number, point: ReleasePoint, travel: numbe
   if (idle >= flickWindowMs) return 0;
   if (elapsed <= flickWindowMs) return ((p.at - edgePosition(p.swipe.from, p.swipe.x, travel)) * 1000) / elapsed;
 
-  // revive an expired window only for a continuous run of moves. count the
-  // actual pause after the last one, but never shorten the whole gesture:
-  // a slow drag can arrive in a batch too.
   const end = p.samples[p.samples.length - 1];
-  if (!end || t - end.t < flickWindowMs) return edgeVelocity(p, t);
+  if (!end) return 0;
+  // mapping can stall a move or batch a slow drag into one frame. if the
+  // move windows measured from press don't overlap, or dispatch aged out
+  // the last move, estimate the moving part of the window from Qt's speeds.
+  const skew = (end.t - p.swipe.t) - (last - down);
+  const expired = t - end.t >= flickWindowMs;
+  // even a prompt lift can follow a whole window of coalesced moves.
+  const gap = end.t - (p.samples[p.samples.length - 2]?.t ?? p.swipe.t);
+  if (end.move && (expired || gap >= flickWindowMs || Math.abs(skew) >= flickWindowMs)) {
+    // work backwards, never projecting a segment beyond its actual travel:
+    // a final pixel of jitter isn't a whole window at that speed.
+    let remaining = flickWindowMs - idle;
+    let px = 0;
+    for (let i = p.samples.length - 1; i >= 0 && remaining > 0; i--) {
+      const move = p.samples[i]!.move;
+      if (!move) break;
+      const dt = Math.min(remaining, move.ms);
+      if (dt <= 0) continue; // coalesced moves can disagree with the final direction
+      let speed = move.speed;
+      // one segment spanning the window may be several merged updates with
+      // only the last one's velocity. count only speed both ends support.
+      if (move.ms >= flickWindowMs) {
+        const before = p.samples[i - 1]?.move?.speed ?? 0;
+        speed = speed * before > 0 ? Math.sign(speed) * Math.min(Math.abs(speed), Math.abs(before)) : 0;
+      }
+      px += (speed * dt) / 1000;
+      remaining -= dt;
+    }
+    return (px * 1000) / (travel * flickWindowMs);
+  }
+  if (!expired) return edgeVelocity(p, t);
+
+  // without a move speed, revive only a continuous run of moves.
   for (let i = 1; i < p.samples.length; i++) {
     const dt = p.samples[i]!.t - p.samples[i - 1]!.t;
     if (dt <= 0 || dt >= flickWindowMs) return 0;

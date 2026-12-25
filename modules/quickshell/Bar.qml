@@ -446,10 +446,10 @@ PanelWindow {
             midPull.cancel(false)
             fingers.untap()
         }
-        onMoved: (x, y) => {
+        onMoved: (x, y, velocity) => {
             leftPull.moved(x, y)
             rightPull.moved(x, y)
-            midPull.moved(x, y)
+            midPull.moved(x, y, velocity)
         }
         onLifted: (released, point) => {
             motion.lifted()
