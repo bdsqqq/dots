@@ -187,6 +187,35 @@ in
   nix.gc.options = "--delete-old";
   system.autoUpgrade.runGarbageCollection = true;
 
+  # min-free only acts during builds and can't collect what the build still uses.
+  # an lgo-z2e closure left root full this way until the next nightly gc, so also
+  # check between builds. dead store paths only; profiles stay.
+  systemd.services.nix-gc-pressure = {
+    description = "Collect dead store paths when root is below 4 GiB";
+    path = [
+      pkgs.coreutils
+      config.nix.package
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      Nice = 10;
+      IOSchedulingClass = "idle";
+    };
+    script = ''
+      available=$(df --output=avail -B1 / | tail -n 1)
+      if (( available < ${toString config.nix.settings.min-free} )); then
+        nix-store --gc --max-freed "$(( ${toString config.nix.settings.max-free} - available ))"
+      fi
+    '';
+  };
+  systemd.timers.nix-gc-pressure = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "5min";
+      OnUnitActiveSec = "5min";
+    };
+  };
+
   # The OS updater alone doesn't refresh editable, out-of-store program sources.
   # Git refuses conflicting/diverged work; Home Manager reapplies dependency
   # installation/builds even when only live source, not its derivation, changed.
