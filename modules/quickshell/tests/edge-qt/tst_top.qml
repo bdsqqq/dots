@@ -704,10 +704,14 @@ TestCase {
         const sheet = card().sheet
         sheet.holderChanged.connect(held)
         sheet.stray.positionChanged.connect(moved)
-        move()
-        sheet.holderChanged.disconnect(held)
-        sheet.stray.positionChanged.disconnect(moved)
-        compare(sheet.holder, "drag")
+        try {
+            move()
+            // Qt can keep the move past the drag threshold until the next frame.
+            tryCompare(sheet, "holder", "drag")
+        } finally {
+            sheet.holderChanged.disconnect(held)
+            sheet.stray.positionChanged.disconnect(moved)
+        }
         return { from: from, by: by }
     }
     // the same, a frame at a time until it rests.
@@ -1231,11 +1235,12 @@ TestCase {
         const t = touchEvent(panel.contentItem)
         down(t, 0, panel, 200, 340)
         const caught = taken(() => { for (let y = 342; y <= 354; y += 4) { wait(8); t.move(0, panel.contentItem, 200, y).commit() } })
-        verify(caught.by >= 0 && caught.by < 4, "taken where it is: " + caught.by)
+        verify(caught.by > 0 && caught.by < 4, "taken where it is: " + caught.by)
+        const at = card().sheet.position
+        verify(at > 0.4 && at < 1, "caught mid-morph: " + at)
         wait(20)
         compare(card().sheet.holder, "drag")
         onCard(card())
-        const at = card().sheet.position
         wait(150)
         verify(Math.abs(card().sheet.position - at) < 0.001, "held there")
         panelStill("opening")
