@@ -488,6 +488,7 @@ ShellRoot {
             shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
             live: following || !bar || !bar.usable
             owner: "launcher"
+            previewAllowed: live && root.surfaces.wanted === "none"
             surface: root.hostOn(launcherHosts, modelData)?.slide ?? null
             opened: root.surfaces.wanted === "launcher"
             holes: root.claimsOver(modelData, edgeHosts)
@@ -665,6 +666,7 @@ ShellRoot {
             onControlsRequested: (open) => root.request("controls", open)
             launcher: root.popupOn(modelData) ? root.hostOn(launcherHosts, modelData)?.slide ?? null : null
             launcherOpened: root.surfaces.wanted === "launcher"
+            previewAllowed: root.surfaces.wanted === "none"
             onLauncherRequested: (open) => open ? root.openLauncher() : root.closeLauncher()
             onLauncherTapped: (icon) => root.surfaces.wanted === "launcher" ? root.closeLauncher() : root.openLauncher(icon)
             holes: root.claimsOver(modelData, barHosts)

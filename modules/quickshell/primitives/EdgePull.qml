@@ -17,13 +17,15 @@
 // @prop showing - the window is mapped
 // @prop surface - the Slide it moves, or null
 // @prop opened - it is open or asked for
-// @prop pulling - read-only: a finger is dragging the surface in
+// @prop previewAllowed - a launcher preview won't displace another owner
+// @prop pulling - read-only: a finger is dragging the surface in, including a preview
 // @prop following - read-only: a finger that pulled is still down, also on an
 //   open surface, or after a second finger or another surface ended the pull
 // @signal requested(open) - ask the shell for the surface, or give it back
 // @signal finished(to) - the pull is over: open | closed | cancelled | taken
 // @signal ended() - that finger lifted, or the window went away under it
-// @fn landed(x, y), moved(x, y, velocity), lifted(released, point), reset() - Fingers.qml's
+// @fn landed(x, y, bare), moved(x, y, velocity), lifted(released, point), reset() - Fingers.qml's;
+//   bare is false over a bar button, where a long press is still a click
 // @fn take() - the surface isn't wanted any more: the finger lets go, and a pull
 //   let go before the surface was drawn is forgotten
 // @fn cancel(kept) - the window it landed on takes no input any more: nothing
@@ -46,7 +48,26 @@ QtObject {
     property bool showing: true
     property var surface: null
     property bool opened: false
-    readonly property bool pulling: pull.swipe.phase === "dragging" && pull.swipe.fingers > 0
+    property bool previewAllowed: true
+    // a preview keeps the swipe pressed: only the usual axis lock can throw it
+    // open or claim a later lisgd report. the timer never supplies a move.
+    readonly property bool pressed: pull.swipe.phase === "pressed" && pull.swipe.fingers === 1
+    readonly property bool eligible: zone === "top" && owner === "launcher" && pressed && previewAllowed && !opened && showing && !!surface
+    onEligibleChanged: if (!eligible) candidate = false
+    property bool candidate: false
+    onCandidateChanged: if (candidate) hold.restart(); else hold.stop()
+    property bool preview: false
+    readonly property bool pulling: (preview && pressed) || (pull.swipe.phase === "dragging" && pull.swipe.fingers > 0)
+    readonly property Timer hold: Timer {
+        interval: 200
+        onTriggered: root.peek()
+    }
+    function peek(): void {
+        if (!candidate || !eligible) return
+        candidate = false
+        preview = true
+        follow(true)
+    }
     property bool following: false
     // the one followed pulled on an open surface.
     property bool idle: false
@@ -70,6 +91,7 @@ QtObject {
     // the popups moved to another output under the finger; the old surface
     // closes by itself.
     onSurfaceChanged: {
+        candidate = false
         if (pulled === surface) return
         if (!pulling) {
             letGo(false)
@@ -89,12 +111,14 @@ QtObject {
     function reset(): void {
         while (pull.swipe.fingers > 0) lifted(false)
     }
-    function landed(x: real, y: real): void {
+    function landed(x: real, y: real, bare = true): void {
         const was = pulling
+        preview = false
         const now = Date.now()
         pull = reach > 0 ? Logic.edgeDownWithin(pull, out(x, y), side(x, y), now, reach) : Logic.edgeDown(pull, out(x, y), side(x, y), now)
         if (side(x, y) < from || side(x, y) > to) pull = Logic.edgeCancel(pull)
         if (was) finish("cancelled")
+        candidate = bare && eligible
     }
     function moved(x: real, y: real, velocity = null): void {
         if (pull.swipe.fingers === 0 || (!surface && !opened)) return
@@ -103,15 +127,25 @@ QtObject {
         const speed = velocity ? (top ? velocity.y : -velocity.x) : undefined
         const along = velocity ? side(velocity.x, velocity.y) : undefined
         pull = Logic.edgeMove(pull, out(x, y), side(x, y), Date.now(), surface && surface.mapped && !surface.underFinger ? surface.position : 0, surface ? surface.travel : 1, speed, along)
-        if (!pulling) return
-        following = true
+        // leave an upward start to the bar's close drag. sideways drift gets
+        // the full axis slop before edgeMove cancels the hold.
+        if (candidate && by === "bar" && pull.dx >= Logic.launcherSlop) hold.stop()
+        if (!pulling) {
+            if (!began) finish("cancelled")
+            else if (candidate && Logic.edgeAxis(pull.dx, pull.dy, Logic.launcherSlop) === "pull") peek()
+            return
+        }
+        follow(began)
+    }
+    function follow(began: bool): void {
+        if (!pressed) following = true
         if (began && opened) {
             pull = Logic.edgeCancel(pull)
             idle = true
             return
         }
         pulled = surface
-        surface.pullTo(pull, root)
+        surface.pullTo(preview ? Logic.launcherPreview(pull, surface.travel) : pull, root)
         if (began) requested(true)
     }
     function lifted(released: bool, point = null): void {
@@ -132,6 +166,7 @@ QtObject {
         ended()
     }
     function take(): void {
+        candidate = false
         if (pulling) {
             pull = Logic.edgeCancel(pull)
             finish("taken")

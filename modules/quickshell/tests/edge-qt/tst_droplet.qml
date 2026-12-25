@@ -33,6 +33,108 @@ ShellCase {
         verify(!launcher().visible, what)
     }
 
+    function test_preview_data() { return [{ tag: "strip" }, { tag: "bar" }] }
+    function test_preview(d) {
+        if (d.tag === "bar") { ipc("bar", "show"); rest() }
+        const l = launcher(), w = host(d.tag === "bar" ? "bar" : "edge:top")
+        const ended = shell.edgeEndedAt
+        let taps = 0
+        w.tapped.connect(() => taps++)
+        const f = finger(0, 640, 0)
+        compare(f.on, d.tag === "bar" ? "bar" : "edge:top")
+        wait(100)
+        verify(!l.visible)
+        tryVerify(() => l.poured && l.visible && look().there > 0 && Drops.dropField(640, 12, l.hang) < 0, 600)
+        verify(!l.torn && !takes() && !keys() && !w.following)
+        compare(l.slide.pull.samples.length, 0)
+        f.up()
+        gone("stationary lift")
+        compare(taps, 0)
+        compare(shell.edgeEndedAt, ended)
+
+        const roll = d.tag === "bar" ? 8 : 4
+        const g = finger(1, 640, 4).to(640 + roll, 6, 1)
+        wait(60)
+        verify(!l.visible, "rolling sideways is not an inward pull")
+        tryVerify(() => l.visible && l.slide.position > 0.1 && l.dropX === 640 + roll, 600, "jitter still holds")
+        wait(150)
+        const was = l.slide.position
+        g.to(643, 9, 1)
+        tryVerify(() => l.slide.position > was && l.dropX === 643)
+        verify(!w.following)
+        g.to(660, 60)
+        verify(w.following && !l.torn)
+        tryVerify(() => Math.abs(l.slide.position - 0.6) < 0.015)
+        g.to(660, 130).up()
+        opened("drag after hold")
+    }
+    function test_preview_axis_and_taps() {
+        const w = host("edge:top"), l = launcher()
+        let taps = 0
+        w.tapped.connect(() => taps++)
+        finger(0, 640, 4).to(641, 6, 1).up()
+        compare(taps, 1)
+        wait(260)
+        verify(!l.visible)
+        const sideways = finger(2, 640, 4).to(652, 4, 1)
+        wait(260)
+        verify(!l.visible, "12px sideways cancels the pending hold")
+        sideways.up()
+        const f = finger(1, 640, 4).to(644, 7, 1)
+        wait(40)
+        verify(!l.visible, "not inward yet")
+        f.to(643, 7, 1)
+        tryVerify(() => l.visible && w.pulling, 120, "3px inward")
+        f.to(652, 7, 1).to(652, 140).up()
+        gone("sideways at 12px")
+        const send = (state, y, ms) => touch.send(w, state, 640 - place(w).x, y, 10000 + ms)
+        send(EventPoint.Pressed, 4, 0)
+        send(EventPoint.Updated, 10, 25)
+        tryVerify(() => l.visible && w.pulling, 120)
+        send(EventPoint.Released, 10, 30)
+        gone("6px in 30ms is no flick")
+        compare(taps, 1, "neither preview tapped")
+        compare(shell.edgeEndedAt, -Infinity)
+    }
+    function test_preview_cancel_data() { return [{ tag: "pending" }, { tag: "visible" }] }
+    function test_preview_cancel(d) {
+        const w = host("edge:top")
+        touch.send(w, EventPoint.Pressed, 320, 4, 10000)
+        if (d.tag === "visible") tryVerify(() => w.pulling)
+        touch.cancel(w)
+        wait(260)
+        gone("cancelled")
+        const f = finger(0, 640, 4)
+        if (d.tag === "visible") tryVerify(() => w.pulling)
+        const g = finger(1, 700, 4)
+        f.up()
+        wait(260)
+        g.to(700, 130).up()
+        gone("second finger")
+        const h = finger(2, 640, 4)
+        if (d.tag === "visible") tryVerify(() => w.pulling)
+        _niri().fullscreen = true
+        wait(260)
+        h.up()
+        gone("strip unmapped")
+    }
+    function test_preview_keeps_other_owners() {
+        for (const owner of ["controls", "center"]) {
+            open(owner)
+            const f = finger(0, 640, 4)
+            wait(260)
+            compare(shell.surfaces.wanted, owner)
+            f.to(640, 15, 1)
+            wait(40)
+            compare(shell.surfaces.wanted, owner)
+            f.to(640, 16, 1)
+            tryVerify(() => shell.surfaces.wanted === "launcher")
+            f.to(640, 130).up()
+            opened("12px takes over")
+            ipc("launcher", "close")
+            rest()
+        }
+    }
     function test_pull_opens() {
         const f = finger(0, 640, 4)
         compare(f.on, "edge:top")

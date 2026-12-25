@@ -8,7 +8,7 @@ import vm from "node:vm";
 import { renderLogic } from "./build.ts";
 import { dropOpenFrom, dropTravel } from "../launcher/droplet.ts";
 import type { EdgePull } from "./edge.ts";
-import { edgeAxis, edgeCancel, edgeCommit, edgeDown, edgeDownWithin, edgeFallback, edgeMove, edgeOpenFrom, edgeOpens, edgeQuarter, edgeUp, edgeVelocity, edgeVertical, noPull } from "./edge.ts";
+import { edgeAxis, edgeCancel, edgeCommit, edgeDown, edgeDownWithin, edgeFallback, edgeMove, edgeOpenFrom, edgeOpens, edgeQuarter, edgeUp, edgeVelocity, edgeVertical, launcherPreview, launcherSlop, noPull } from "./edge.ts";
 
 const travel = 352;
 type Step = readonly [x: number, y: number, t: number];
@@ -35,6 +35,38 @@ test("the axis locks at 12px: toward the centre pulls, along or off the edge doe
   assert.equal(edgeAxis(-12, 13), "other");
   assert.equal(edgeAxis(0, 12), "other");
   assert.equal(edgeAxis(12, 0), "other");
+});
+
+test("launcher: preview at 3px inward, but only 12px settles a wrong axis or permits a flick", () => {
+  assert.equal(edgeAxis(-2.9, 0, launcherSlop), "wait");
+  assert.equal(edgeAxis(-3, 3, launcherSlop), "pull");
+  assert.equal(edgeAxis(-3, 4, launcherSlop), "wait");
+  assert.equal(edgeAxis(-11, 11.5, launcherSlop), "wait");
+  assert.equal(edgeAxis(-11, 12, launcherSlop), "other");
+  const down = edgeDown(noPull, 0, 640, 0);
+  const point = { pressTimestamp: 10000, lastTimestamp: 10025, timestamp: 10030 };
+  for (const d of [0, 2, 3, 5.5, 11.9, 12]) {
+    const p = edgeMove(down, -d, 640, 25, 0, dropTravel);
+    const shown = launcherPreview(p, dropTravel);
+    assert.ok(shown.at > d / dropTravel);
+    assert.equal(shown.samples, p.samples);
+    const up = edgeUp(p, 30, point, dropTravel);
+    assert.equal(up.thrown, d < 12 ? 0 : 4);
+    assert.equal(edgeOpens(up, 30, dropOpenFrom(false)), d >= 12);
+  }
+});
+
+test("launcher: a hold adds only visual depth and rejoins the finger before tear-off", () => {
+  let p = edgeDown(noPull, 0, 640, 0);
+  let last = launcherPreview(p, dropTravel).at;
+  assert.ok(last > 0 && last < 0.25);
+  for (let d = 1; d <= 120; d++) {
+    p = edgeMove(p, -d, 640, 200 + d * 5, 0, dropTravel);
+    const at = launcherPreview(p, dropTravel).at;
+    assert.ok(at > last && at - last <= 0.010001);
+    if (d >= 40) assert.equal(at, p.at);
+    last = at;
+  }
 });
 
 test("a pull puts the surface's edge under the finger from the bezel", () => {

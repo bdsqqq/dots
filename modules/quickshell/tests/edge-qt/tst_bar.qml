@@ -56,6 +56,61 @@ ShellCase {
         compare(Design.Motion.active, 0)
     }
 
+    function test_only_the_bare_middle_previews() {
+        for (const shown of [false, true]) {
+            if (shown) { ipc("bar", "show"); rest() }
+            for (const x of [180, 1030]) {
+                const f = finger(0, x, 4)
+                wait(260)
+                f.to(x, 15, 1)
+                wait(40)
+                verify(!launcher().visible && !shell.controlCenterOpen && !bar().following)
+                compare(bar().mapped, shown)
+                f.up()
+            }
+        }
+        const spaces = find(bar().contentItem, i => i.objectName === "workspaces")
+        // on a narrow output both the workspaces and clock reach the middle.
+        Quickshell.screen.width = 480
+        bar().width = 480
+        wait(50)
+        for (const x of [130, 350, icon.x]) {
+            const f = finger(1, x, 16)
+            wait(260)
+            verify(!launcher().visible && !shell.controlCenterOpen)
+            f.up()
+            if (x === 130) compare(spaces.taps, 1)
+            else if (x === 350) {
+                verify(shell.controlCenterOpen)
+                ipc("control-center", "close")
+                rest()
+            } else verify(shell.launcherOpen && launcher().trigger !== null)
+        }
+    }
+    function test_upward_start_keeps_the_bar_drag() {
+        ipc("bar", "show")
+        rest()
+        const f = finger(0, 640, 28).to(640, 25, 1)
+        wait(260)
+        verify(!launcher().visible)
+        f.to(640, 2).up()
+        verify(!shell.barVisible)
+    }
+    function test_leaving_bar_cancels_the_preview() {
+        for (const delay of [50, 300]) {
+            ipc("bar", "show")
+            rest()
+            const f = finger(0, 640, 16)
+            wait(delay)
+            compare(launcher().visible, delay > 200)
+            ipc("bar", "hide")
+            wait(250)
+            f.up()
+            rest()
+            verify(!launcher().visible && !shell.launcherOpen)
+        }
+    }
+
     // ── under the bar
     function test_a_panel_over_the_bar_fades_out() {
         ipc("bar", "show")

@@ -51,6 +51,7 @@ PanelWindow {
     readonly property alias controlsPull: rightPull
     property var launcher: null
     property bool launcherOpened: false
+    property alias previewAllowed: midPull.previewAllowed
     readonly property var pulls: [rightPull, midPull]
     readonly property bool following: leftPull.following || rightPull.following || midPull.following
     signal controlsRequested(bool open)
@@ -145,6 +146,10 @@ PanelWindow {
         to: bar.width - Logic.edgeQuarter(bar.width) - 0.5
         surface: bar.launcher
         opened: bar.launcherOpened
+        onPullingChanged: if (pulling) {
+            fingers.untap()
+            motion.yieldSwipe()
+        }
         onRequested: (open) => bar.launcherRequested(open)
         onEnded: bar.ended()
     }
@@ -438,7 +443,9 @@ PanelWindow {
             motion.landed(-y)
             leftPull.landed(x, y)
             rightPull.landed(x, y)
-            midPull.landed(x, y)
+            // the controls can reach into the middle on a narrow output.
+            const on = item => item.contains(item.mapFromItem(null, x, y))
+            midPull.landed(x, y, !on(launcherMouse) && !on(clockMouse) && !on(workspacesLoader))
             // landed before niri had the empty mask: lisgd answers for it.
             if (motion.usable) return
             leftPull.cancel(false)

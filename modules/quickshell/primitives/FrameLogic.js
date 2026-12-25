@@ -2199,8 +2199,9 @@ function cornerCover(x, y, w, h, radius, scale = 1) {
 
 /** a strip's thickness, px: niri's outer gap (../../niri/home.nix `gaps`), so it covers no tiled window. */
 const edgeWidth = 8;
-/** px the finger moves before the pull has an axis. */
+/** the launcher responds sooner inward, but sideways jitter still gets the full slop. */
 const edgeSlop = 12;
+const launcherSlop = 3;
 /** ms after a pulling finger lifts during which lisgd's open is that same finger's. */
 const edgeDedupe = 300;
 /** px of the panel's mode, not logical: a swipe that lands this close to an edge is an edge swipe to lisgd (its config.def.h edgesizeright). */
@@ -2222,9 +2223,9 @@ function edgeOpenFrom(travel) {
 }
 
 /** which way a right-edge touch went: `pull` toward the centre, `other` along or off the edge, `wait` inside the slop. a tie pulls. */
-function edgeAxis(dx, dy, slop = edgeSlop) {
-  if (Math.max(Math.abs(dx), Math.abs(dy)) < slop) return "wait";
-  return dx < 0 && -dx >= Math.abs(dy) ? "pull" : "other";
+function edgeAxis(dx, dy, inward = edgeSlop) {
+  if (-dx >= inward && -dx >= Math.abs(dy)) return "pull";
+  return Math.max(Math.abs(dx), Math.abs(dy)) < edgeSlop ? "wait" : "other";
 }
 
 /** whether lisgd reads a finished (dx, dy) as vertical, so niri switches workspace with it. */
@@ -2284,6 +2285,13 @@ function edgeMove(p, x, y, t, position, travel, speed, sideSpeed) {
   else if (p.dx === dx && dy !== p.dy) ms = sideSpeed ? ((dy - p.dy) * 1000) / sideSpeed : t - samples[samples.length - 1] .t;
   const sample = { t, x: at, move: speed === undefined ? undefined : { ms, speed } };
   return { swipe, y: p.y, dx, dy, at, samples: trackSample(samples, sample), thrown: p.thrown };
+}
+
+/** show a bead even at the bezel, giving the finger back its exact depth by 40px. only the slide sees this, never the release or its samples. */
+function launcherPreview(p, travel) {
+  if (p.at * travel >= 40) return p;
+  const depth = -(p.swipe.x + p.dx);
+  return Object.assign({}, p, { at: (depth + 14 * Math.max(0, 1 - depth / 40)) / travel });
 }
 
 // only the grab change carries event times. if the whole pull fits in the
