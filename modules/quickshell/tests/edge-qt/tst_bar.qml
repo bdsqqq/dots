@@ -576,20 +576,23 @@ ShellCase {
         Quickshell.screens = []
         tryVerify(() => held().length === 0, 1000, "still held: " + held())
     }
-    function test_a_charging_battery_without_its_percentage_shows_its_level() {
+    function test_a_charging_battery_shows_only_its_level() {
         const charging = { battery: { percent: 5, charging: true } }
         known(charging)
         ipc("bar", "show")
         rest()
         const drawn = () => find(statusIcon("battery"), i => "pointSize" in i).name
-        compare(drawn(), "battery.100percent.bolt")
+        compare(drawn(), "battery.0percent")
+        verify(!find(statusIcon("battery"), i => i.visible && /%$/.test(i.text ?? "")), "no percentage even with room")
+        known({ battery: { percent: 40, charging: true } })
+        compare(drawn(), "battery.50percent")
         ipc("bar", "hide")
         rest()
         Quickshell.screen.width = bar().width = 400
         ipc("bar", "show")
         rest()
-        verify(statusIcon("battery").visible && !statusIcon("battery").texted)
-        compare(drawn(), "battery.0percent")
+        verify(statusIcon("battery").visible)
+        compare(drawn(), "battery.50percent")
     }
     // the real NetworkModule.qml, over two adapters.
     Component { id: networkType; NetworkModule {} }

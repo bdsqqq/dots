@@ -1,7 +1,7 @@
 /** what the bar shows beside its clock: node --experimental-strip-types --test bar.test.ts */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barStatus, noLinks, statusLinks, statusFit, statusGap, statusIds, type Status } from "./bar.ts";
+import { barStatus, noLinks, statusLinks, statusFit, statusGap, statusIds, statusWidth, type Status } from "./bar.ts";
 import { adoptIn } from "./registry.ts";
 import type { Availability } from "./vertical.ts";
 
@@ -69,13 +69,12 @@ test("volume: silent, three bands, muted, and none until it was heard", () => {
   assert.equal(all({ sound: { ...raw.sound, heard: null } }).sound, null);
 });
 
-test("battery: level, percentage, charging", () => {
+test("battery: level icon even while charging, percentage read aloud", () => {
   const at = (percent: number, status = "Discharging") => all({ battery: { ...raw.battery, percent, status } }).battery;
-  assert.deepEqual([at(72)?.symbol, at(72)?.text], ["battery.75percent", "72%"]);
+  assert.equal(at(72)?.symbol, "battery.75percent");
   assert.equal(at(5)?.symbol, "battery.0percent");
-  assert.deepEqual([at(40, "Charging")?.symbol, at(40, "Charging")?.label], ["battery.100percent.bolt", "Battery, 40%, charging"]);
+  assert.deepEqual([at(40, "Charging")?.symbol, at(40, "Charging")?.label], ["battery.50percent", "Battery, 40%, charging"]);
   assert.equal(at(0, "unknown"), null);
-  assert.deepEqual([at(5, "Charging")?.bare, at(40, "Charging")?.bare, at(5)?.bare], ["battery.0percent", "battery.50percent", "battery.0percent"], "without the percentage, the level");
 });
 
 test("recording, awake and quiet show only while they really are on", () => {
@@ -87,15 +86,14 @@ test("recording, awake and quiet show only while they really are on", () => {
   assert.equal(all({ dnd: { on: false } }).quiet, null);
 });
 
-test("fit: never wider than the room; the percentage goes first, the recording last", () => {
+test("fit: never wider than the room; sound goes first, the recording last", () => {
   const s = all();
   const width = (f: ReturnType<typeof statusFit>) => statusIds.reduce((n, id) => n + f[id], 0);
-  const full = statusFit(s, 1000, 28);
-  assert.ok(full.text && statusIds.every((id) => full[id] > statusGap));
-  assert.deepEqual(statusFit(s, width(full), 28), full, "exactly enough");
-  const bare = statusFit(s, width(full) - 1, 28);
-  assert.ok(!bare.text && statusIds.every((id) => bare[id] > 0));
-  for (let room = -50; room < 260; room++) assert.ok(width(statusFit(s, room, 28)) <= Math.max(0, room), String(room));
-  const last = statusFit(s, 22, 28);
+  const full = statusFit(s, 1000);
+  for (const id of statusIds) assert.equal(full[id], statusWidth(id) + statusGap);
+  assert.deepEqual(statusFit(s, width(full)), full, "exactly enough");
+  assert.deepEqual(statusFit(s, width(full) - 1), { ...full, sound: 0 });
+  for (let room = -50; room < 260; room++) assert.ok(width(statusFit(s, room)) <= Math.max(0, room), String(room));
+  const last = statusFit(s, 22);
   assert.deepEqual(statusIds.filter((id) => last[id] > 0), ["record"]);
 });

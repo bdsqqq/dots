@@ -9,13 +9,10 @@ import type { Wifi } from "./wifi.ts";
 import type { Sound } from "./sound.ts";
 import type { Awake } from "./awake.ts";
 import type { RecordState } from "./record.ts";
-import { batteryLevelSymbol, batterySymbol, type Battery } from "./battery.ts";
+import { batteryLevelSymbol, type Battery } from "./battery.ts";
 
-/**
- * `value`: Symbol.qml's, -1 for none. `text`: drawn after it. `bare`: the
- * symbol where there is no room for that, "" for the same. `label`: read aloud.
- */
-export type StatusIcon = { symbol: SymbolName; value: number; text: string; bare: SymbolName | ""; label: string };
+/** `value`: Symbol.qml's, -1 for none. `label`: read aloud. */
+export type StatusIcon = { symbol: SymbolName; value: number; label: string };
 /** left to right: what comes and goes is furthest from the clock, so the rest stays put. */
 export const statusIds = ["record", "awake", "quiet", "sound", "wifi", "battery"] as const;
 export type StatusId = (typeof statusIds)[number];
@@ -25,12 +22,10 @@ export type Status = Record<StatusId, StatusIcon | null>;
 const statusWidths: Record<StatusId, number> = { record: 13, awake: 17, quiet: 13, sound: 18, wifi: 15, battery: 19 };
 export const statusWidth = (id: string): number => statusWidths[id as StatusId] ?? 0;
 export const statusGap = 8;
-/** between the battery and its percentage. */
-export const statusTextGap = 3;
 /** the first to go where there is no room; what is recording is the last. */
 const statusDrops: readonly StatusId[] = ["sound", "quiet", "awake", "battery", "wifi", "record"];
 
-const statusIcon = (symbol: SymbolName, label: string, value = -1, text = "", bare: SymbolName | "" = ""): StatusIcon => ({ symbol, value, text, bare, label });
+const statusIcon = (symbol: SymbolName, label: string, value = -1): StatusIcon => ({ symbol, value, label });
 
 /** 0..100 as the bars or waves lit, 1 to 3: the middle of apple's thresholds (0, .34, .68), so only another band redraws. */
 export function statusBand(percent: number): number {
@@ -90,21 +85,15 @@ export function barStatus(avail: Readonly<Record<string, Availability<unknown> |
       : sound.muted ? statusIcon("speaker.slash.fill", "Muted")
       : statusIcon("speaker.wave.3.fill", `Volume, ${sound.volume}%`, sound.volume === 0 ? 0 : statusBand(sound.volume)),
     wifi: wifiStatus(avail["wifi"], links),
-    battery: battery ? statusIcon(batterySymbol(battery), `Battery, ${battery.percent}%${battery.charging ? ", charging" : ""}`, -1, `${battery.percent}%`, batteryLevelSymbol(battery)) : null,
+    battery: battery ? statusIcon(batteryLevelSymbol(battery), `Battery, ${battery.percent}%${battery.charging ? ", charging" : ""}`) : null,
   };
 }
 
-/** px of each shown icon, its gap before the next included; 0 for one that isn't. `room`: px there is; the percentage goes before any icon. */
-export function statusFit(status: Status, room: number, textWidth: number): Record<StatusId, number> & { text: boolean } {
-  const out = { record: 0, awake: 0, quiet: 0, sound: 0, wifi: 0, battery: 0, text: false };
+/** px of each shown icon, its gap before the next included; 0 for one that isn't. `room`: px there is. */
+export function statusFit(status: Status, room: number): Record<StatusId, number> {
+  const out = { record: 0, awake: 0, quiet: 0, sound: 0, wifi: 0, battery: 0 };
   let used = 0;
   for (const id of statusIds) if (status[id]) used += out[id] = statusWidths[id] + statusGap;
-  const text = statusTextGap + Math.ceil(textWidth);
-  if (status.battery && status.battery.text !== "" && used + text <= room) {
-    out.text = true;
-    out.battery += text;
-    return out;
-  }
   for (const id of statusDrops) {
     if (used <= room) break;
     used -= out[id];
