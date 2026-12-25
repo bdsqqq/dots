@@ -45,8 +45,7 @@ Scope {
             machine = next.state
             // after the readback, which says why.
             if (next.failed !== null) failed(next.failed.request, next.failed.reason)
-            if (next.timer > 0) { wait.interval = next.timer; wait.restart() }
-            else if (next.timer === 0) wait.stop()
+            wait.apply(next)
             if (next.write !== null) writer.send(next.write.request, next.write.body)
             stream.follow()
             reader.follow()
@@ -70,7 +69,7 @@ Scope {
     }
     function settled(request: string): void { step({ kind: "settled", request: request }) }
 
-    Timer {
+    WatchWait {
         id: wait
         onTriggered: provider.step({ kind: "timer" })
     }

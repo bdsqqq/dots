@@ -22,6 +22,13 @@ const stubs: Record<string, Record<string, string>> = {
   "Quickshell": {
     Scope: anything,
     Region: anything,
+    ElapsedTimer: `import QtQml
+QtObject {
+    property double start: Date.now()
+    function elapsedMs() { return Date.now() - start }
+    function restartMs() { const elapsed = elapsedMs(); start = Date.now(); return elapsed }
+}
+`,
     Quickshell: 'pragma Singleton\nimport QtQml\nQtObject { property var screens: []; function env(name: string): var { return "" } }\n',
   },
   "Quickshell/Io": {
