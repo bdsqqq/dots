@@ -372,6 +372,7 @@ ShellRoot {
     // fullscreen window, or a first sample past 8px. both only open. an open
     // surface covers its strip and tells of the same fingers.
     property real edgeEndedAt: -Infinity
+    property var navigationEndedAt: ({})
     // every pull on the owners; the bar shares the screen with any.
     function ownerPulls(): var {
         const out = []
@@ -390,10 +391,15 @@ ShellRoot {
         request(which, true, true)
         for (const pull of ownerPulls()) if (pull.owner === which && pull.pulling) pull.take()
     }
-    function edgeFollowing(): bool {
+    function edgeFollowing(zone: string): bool {
         for (const hosts of [edgeHosts, navigationHosts, topRightHosts, topLeftHosts, topHosts, barHosts, centerHosts, controlCenters, launcherHosts]) {
             const list = hosts.instances
-            for (let i = 0; i < list.length; i++) if (list[i] && list[i].following) return true
+            for (let i = 0; i < list.length; i++) {
+                const w = list[i]
+                if (hosts === navigationHosts) {
+                    if (w?.fallbacks[zone]) return true
+                } else if (w?.following && !(hosts === edgeHosts && w.ownsRight)) return true
+            }
         }
         return false
     }
@@ -405,7 +411,8 @@ ShellRoot {
             console.warn("edge: no such zone", zone)
             return
         }
-        const to = Logic.edgeFallback(edgeFollowing(), edgeEndedAt, owner === "bar" ? barVisible : surfaces.wanted === owner, Date.now())
+        const endedAt = Math.max(edgeEndedAt, navigationEndedAt[zone] ?? -Infinity)
+        const to = Logic.edgeFallback(edgeFollowing(zone), endedAt, owner === "bar" ? barVisible : surfaces.wanted === owner, Date.now())
         console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: to }))
         if (to !== "open") return
         if (owner === "bar") barVisible = true
@@ -423,7 +430,7 @@ ShellRoot {
             screen: modelData
             navigationState: root.popupOn(modelData) ? root.niriState.navigationState : null
             blocked: [topHosts, topLeftHosts, topRightHosts, barHosts].some(hosts => root.hostOn(hosts, modelData)?.contacts > 0)
-            onDispatched: root.edgeEndedAt = Date.now()
+            onFallbackEnded: zone => root.navigationEndedAt[zone] = Date.now()
         }
     }
     component NavigationStrip: EdgeStrips {
@@ -453,7 +460,7 @@ ShellRoot {
             surface: root.centerOn(modelData)?.slide ?? null
             opened: root.surfaces.wanted === "center"
             onRequested: (open) => root.request("center", open)
-            onEnded: root.edgeEndedAt = Date.now()
+            onEnded: if (!ownsRight) root.edgeEndedAt = Date.now()
         }
     }
     Variants {

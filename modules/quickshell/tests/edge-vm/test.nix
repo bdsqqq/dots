@@ -4,10 +4,11 @@
 # and a uinput device on a real host would touch its live session.
 #
 # what it pins: niri and Qt keep a touch with the 8px surface it landed on
-# after it leaves (the center in every rotation); the four lisgd fallbacks and
-# a three-finger move coexist with shell navigation. in normal orientation we
-# check niri state and feedback mapping, not pixels or the pop vs retract path
-# (../edge-qt/tst_navigation.qml). this fixture doesn't test host activation.
+# after it leaves (legacy center in every rotation). test.py opts in to shell
+# navigation in normal orientation, alongside the four lisgd fallbacks and
+# a three-finger move. we sample the center's slide, mapped layers and niri
+# state, not pixels, continuous animation or pop vs retract (../edge-qt).
+# the VM pairs the two modes itself; this doesn't test host activation.
 #
 # the VM and its niri patch (software EGL) are ../displays-vm's.
 #
@@ -23,7 +24,7 @@ let
     '';
     doCheck = false;
   });
-  # pair the opt-in below with the host's real wrapper minus its one-finger
+  # pair the opt-in in test.py with the host's real wrapper minus its one-finger
   # niri commands. otherwise lisgd alone could make a broken shell pass.
   hostLisgd = lib.findFirst (p: lib.getName p == "lisgd-niri") (throw "no lisgd-niri in lgo-z2e's home")
     z2e.config.home-manager.users.bdsqqq.home.packages;
@@ -32,6 +33,17 @@ let
       (line: !(lib.hasInfix "-g '1," line && lib.hasInfix "niri msg action" line))
       (lib.splitString "\n" old.text));
   });
+  # niri can report the mapped window but not whether the center inside
+  # actually follows the finger. add a read-only probe to the VM's shell only.
+  shellTree = pkgs.runCommand "quickshell-edge-tree-vm" { } ''
+    cp -r ${self + "/modules/quickshell"} "$out"
+    chmod -R u+w "$out"
+    substituteInPlace "$out/shell.qml" --replace-fail 'target: "edge"' 'target: "edge"
+        function heldCenter(): int {
+            const slide = root.centerOn(Quickshell.screens[0]).slide
+            return slide.holder === "strip" ? Math.round(1000 * slide.position) : -1
+        }'
+  '';
   asUser = pkgs.writeShellScriptBin "as-user" (builtins.readFile ../displays-vm/as-user.sh);
   setup = pkgs.writeShellScript "setup" (builtins.readFile ../displays-vm/setup.sh);
 in
@@ -78,7 +90,7 @@ pkgs.testers.runNixOSTest {
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${setup} ${../displays-vm/vkms-setup.sh} ${self + "/modules/quickshell"} ${../displays-vm/displays.json} ${./config.kdl} ${../displays-vm/glass.kdl}";
+        ExecStart = "${setup} ${../displays-vm/vkms-setup.sh} ${shellTree} ${../displays-vm/displays.json} ${./config.kdl} ${../displays-vm/glass.kdl}";
       };
     };
     systemd.services.touchd = {
@@ -90,11 +102,11 @@ pkgs.testers.runNixOSTest {
       partOf = [ "graphical-session.target" ];
       wantedBy = [ "graphical-session.target" ];
       path = [ "/run/current-system/sw" ];
-      environment.QS_NAVIGATION = "1";
       serviceConfig.ExecStart = "${quickshell}/bin/quickshell";
     };
 
-    environment.systemPackages = [ asUser quickshell lisgd ];
+    environment.systemPackages = [ asUser quickshell hostLisgd ];
+    environment.etc."edge-lisgd".source = "${lisgd}/bin/lisgd-niri";
     environment.etc."edge-window.qml".source = ./window.qml;
   };
 

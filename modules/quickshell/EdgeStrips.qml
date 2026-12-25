@@ -49,6 +49,12 @@ PanelWindow {
     readonly property alias contacts: all.fingers
 
     property var navigation: null
+    // keep the right finger claimed through a turn, cancellation or second touch.
+    property bool ownsRight: false
+    Connections {
+        target: strip.navigation
+        function onCancelled(): void { if (strip.ownsRight) puller.cancel(false) }
+    }
     readonly property bool side: zone === "left" || zone === "right"
     readonly property bool top: !side && zone !== "bottom"
     readonly property bool hasPull: top || zone === "right"
@@ -109,7 +115,10 @@ PanelWindow {
         showing: strip.shown
         onPullingChanged: if (pulling) all.untap()
         onRequested: (open) => strip.requested(open)
-        onFinished: (to) => strip.finished(to)
+        onFinished: (to) => {
+            if (strip.ownsRight && to === "taken") strip.navigation.cancel()
+            strip.finished(to)
+        }
         onEnded: strip.ended()
     }
     Primitives.Fingers {
@@ -118,21 +127,39 @@ PanelWindow {
         showing: strip.visible
         onReset: {
             puller.reset()
-            if (!showing) strip.navigation?.reset()
+            if (!showing) {
+                strip.ownsRight = false
+                strip.navigation?.reset()
+            }
         }
         // the launcher and navigation follow the output, the center its own bezel.
         readonly property real along: strip.top ? strip.mask.origin.x : 0
         onLanded: (x, y, device) => {
+            if (fingers === 1) strip.ownsRight = strip.zone === "right" && !!strip.navigation && device?.type === PointerDevice.TouchScreen
             if (strip.hasPull) puller.landed(x + along, y)
             strip.navigation?.landed(strip.zone, x + strip.mask.origin.x, y + strip.mask.origin.y, device, strip.devicePixelRatio)
         }
         onMoved: (x, y, velocity) => {
+            const nav = strip.navigation
+            const origin = strip.mask.origin
+            const previous = nav?.nav.leg
+            nav?.moved(x + origin.x, y + origin.y, puller.pulling && puller.pull.at >= puller.surface.openFrom)
+            if (strip.ownsRight) {
+                const next = nav.nav
+                if (next.swipe.phase === "cancelled") return
+                if (next.leg && next.leg !== "left") {
+                    if (puller.pulling) puller.cancel(false)
+                    return
+                }
+                if (next.turned && previous !== "left" && next.leg === "left")
+                    puller.turnFrom(next.anchor.x - origin.x, next.anchor.y - origin.y, next.anchor.t)
+            }
             if (strip.hasPull) puller.moved(x + along, y, velocity)
-            strip.navigation?.moved(x + strip.mask.origin.x, y + strip.mask.origin.y)
         }
         onLifted: (released, point) => {
-            if (strip.hasPull) puller.lifted(released, strip.owner === "launcher" || strip.zone === "right" ? point : null)
-            strip.navigation?.lifted(released, point)
+            const inward = strip.navigation?.lifted(released, point)
+            if (strip.hasPull) puller.lifted(strip.ownsRight ? inward : released, strip.owner === "launcher" || strip.zone === "right" ? point : null)
+            if (!fingers) strip.ownsRight = false
         }
         onTapped: strip.tapped()
     }

@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import Touch
 import Quickshell
 import "primitives/FrameLogic.js" as Logic
 
@@ -90,6 +91,8 @@ ShellCase {
         compare(w.nav.y, d.y)
         compare(w.nav.progress, 1)
         compare(bead().phase, "held")
+        const hints = { right: "workspace-up", "bottom-left": "column-right", "bottom-right": "column-left", "bottom-up": "overview" }
+        if (d.tag in hints) compare(bead().hint, hints[d.tag])
         verify(w.visible)
         compare(commands.length, 0)
         compare(at(640, 500), "")
@@ -153,25 +156,211 @@ ShellCase {
         compare(bead().phase, "popping")
         tryCompare(feedback(), "visible", false)
     }
-    function test_right_inward() {
+    function test_right_inward_data() {
+        return [{ tag: "kept", x: 1040, opens: true }, { tag: "put back", x: 1190, opens: false }]
+    }
+    function test_right_inward(d) {
         commands = []
-        const f = finger(0, 1276, 440).to(990, 440)
+        const f = finger(0, 1276, 440)
+        const strip = host("edge:right")
         verify(!feedback().visible)
+        f.to(990, 440)
+        verify(strip.pulling && strip.surface.pull.at > strip.surface.openFrom)
         compare(shell.surfaces.wanted, "center")
+        verify(!feedback().visible)
+        f.to(d.x, 440)
+        wait(120)
+        verify(strip.pulling && strip.surface.pull.at > 0)
         f.up()
+        ipc("edge", "fallback", "right")
         rest()
-        verify(shell.centerOpen)
+        compare(shell.centerOpen, d.opens)
+        verify(!feedback().visible)
         compare(commands.length, 0)
     }
-    function test_right_keeps_its_first_axis() {
+    function test_turn_to_workspace_data() {
+        return [{ tag: "straight" }, { tag: "slanted", slanted: true }]
+    }
+    function test_turn_to_workspace(d) {
         commands = []
-        finger(0, 1276, 440).to(1176, 440).to(1276, 200).up()
-        rest()
+        const f = finger(0, 1276, 320).to(990, 320, 16)
+        wait(1300)
+        verify(!feedback().visible)
+        if (d.slanted) {
+            f.to(970, 360, 1)
+            tryVerify(() => feedback().nav.direction === null)
+            compare(feedback().nav.leg, "left")
+            verify(host("edge:right").pulling && !feedback().visible)
+        }
+        f.to(f.x, 460)
         compare(shell.surfaces.wanted, "none")
-        finger(0, 1276, 440).to(1276, 240).to(976, 440).up()
+        compare(bead().hint, "workspace-up")
+        ipc("edge", "fallback", "right")
+        tryCompare(host("notification-center"), "mapped", false, 1200)
+        compare(bead().phase, "held")
+        f.up()
+        ipc("edge", "fallback", "right")
+        compare(shell.surfaces.wanted, "none")
+        compare(commands, [["niri", "msg", "action", "focus-window-or-workspace-up"]])
+        finish(feedback().pending, 0)
+        report({ workspace: 2 })
+        compare(bead().phase, "popping")
         rest()
+    }
+    function test_turn_to_notifications_data() {
+        return [{ tag: "pull", dx: 270, opens: true }, { tag: "lift hook", dx: 20, opens: false }]
+    }
+    function test_turn_to_notifications(d) {
+        commands = []
+        const strip = host("edge:right")
+        const f = finger(0, 1276, 440).to(1256, 240)
+        tryVerify(() => feedback().nav.pivot.x === 1256)
+        compare(bead().hint, "workspace-down")
+        f.to(1256 - d.dx, 240, 2)
+        tryVerify(() => strip.surface.pull?.dx === -d.dx)
+        verify(!feedback().visible)
+        compare(bead().phase, "idle")
+        f.up()
+        ipc("edge", "fallback", "right")
+        rest()
+        compare(shell.centerOpen, d.opens)
+        compare(commands.length, 0)
+    }
+    function test_short_pivot_and_timeout_data() {
+        return [{ tag: "short", dy: 20 }, { tag: "stale", dy: 100 }]
+    }
+    function test_short_pivot_and_timeout(d) {
+        commands = []
+        const f = finger(0, 1276, 320).to(990, 320).to(990, 320 + d.dy, 2)
+        tryCompare(bead(), "hint", "workspace-up")
+        compare(shell.surfaces.wanted, "none")
+        if (d.dy === 100) tryCompare(feedback(), "visible", false, Logic.navTimeoutMs + 1000)
+        f.up()
+        ipc("edge", "fallback", "right")
         compare(shell.surfaces.wanted, "none")
         compare(commands.length, 0)
+        rest()
+        verify(!feedback().visible)
+    }
+    function test_corner_fallback_data() {
+        const cases = []
+        for (const [zone, x] of [["topLeft", 4], ["topRight", 1276]])
+            for (const y of [50, 51]) cases.push({ tag: `${zone}-${y}`, zone, x, y })
+        return cases
+    }
+    function test_corner_fallback(d) {
+        const f = finger(0, d.x, d.y).to(d.x, d.y + 100)
+        if (d.y === 50) {
+            ipc("edge", "fallback", d.zone)
+            compare(shell.surfaces.wanted, "none")
+            verify(!shell.barVisible)
+        }
+        f.up()
+        finish(feedback().pending, 0)
+        report({ workspace: 2 })
+        ipc("edge", "fallback", d.zone)
+        compare(shell.barVisible, d.zone === "topLeft" && d.y === 51)
+        compare(shell.surfaces.wanted, d.zone === "topRight" && d.y === 51 ? "controls" : "none")
+        if (d.y === 50) {
+            ipc("edge", "fallback", "top")
+            compare(shell.surfaces.wanted, "launcher")
+        }
+        rest()
+    }
+    function test_bottom_corner_short_turn() {
+        commands = []
+        const f = finger(0, 1280 - 50, 796).to(930, 796).to(930, 776, 2)
+        tryCompare(bead(), "hint", "overview")
+        ipc("edge", "fallback", "right")
+        compare(shell.surfaces.wanted, "none")
+        f.up()
+        ipc("edge", "fallback", "right")
+        compare(shell.surfaces.wanted, "none")
+        compare(commands.length, 0)
+        ipc("edge", "fallback", "topRight")
+        compare(shell.surfaces.wanted, "controls")
+        wait(Logic.edgeDedupe + 50)
+        ipc("edge", "fallback", "right")
+        compare(shell.surfaces.wanted, "center")
+        rest()
+    }
+    function test_bottom_just_outside_corner() {
+        const f = finger(0, 1280 - 51, 796).to(929, 796)
+        ipc("edge", "fallback", "right")
+        compare(shell.surfaces.wanted, "center")
+        f.up()
+        finish(feedback().pending, 0)
+        report({ window: 12 })
+        rest()
+    }
+    function test_bottom_corner_cancel_data() {
+        return [{ tag: "second finger" }, { tag: "unmapped", unmap: true }]
+    }
+    function test_bottom_corner_cancel(d) {
+        commands = []
+        const f = finger(0, d.unmap ? 1276 : 640, 796)
+        if (d.unmap) {
+            shell.niriState.ready = false
+            compare(feedback().nav.swipe.fingers, 0)
+            shell.niriState.ready = true
+        } else {
+            finger(1, 1276, 796).up()
+            wait(Logic.edgeDedupe + 50)
+            ipc("edge", "fallback", "right")
+            compare(shell.surfaces.wanted, "none", "still down")
+        }
+        f.up()
+        ipc("edge", "fallback", "right")
+        compare(shell.surfaces.wanted, "none")
+        compare(commands.length, 0)
+        wait(Logic.edgeDedupe + 50)
+        ipc("edge", "fallback", "right")
+        compare(shell.surfaces.wanted, "center")
+        rest()
+    }
+    function test_right_multitouch_and_takeover() {
+        commands = []
+        const f = finger(0, 1276, 440).to(990, 440)
+        finger(1, 1276, 300).up()
+        f.to(990, 320).up()
+        ipc("edge", "fallback", "right")
+        compare(shell.surfaces.wanted, "none")
+        rest()
+        const g = finger(0, 1276, 440).to(990, 440)
+        ipc("control-center", "open")
+        g.to(990, 320).up()
+        compare(shell.surfaces.wanted, "controls")
+        compare(commands.length, 0)
+        rest()
+        verify(!feedback().visible)
+    }
+    Touch { id: touch }
+    function test_batched_center_lift_data() {
+        return [{ tag: "enabled", mode: "1" }, { tag: "disabled", mode: "0" }, { tag: "turned", mode: "1", turn: true }]
+    }
+    function test_batched_center_lift(d) {
+        Quickshell.navigation = d.mode
+        try {
+            const strip = host("edge:right")
+            const send = (state, x, y, ms) => touch.send(strip, state, x, y, 10000 + ms)
+            send(EventPoint.Pressed, 6, 400, 0)
+            const elbow = d.turn ? -14 : 6
+            const y = d.turn ? 200 : 400
+            if (d.turn) {
+                send(EventPoint.Updated, elbow, y, 100)
+                tryCompare(bead(), "phase", "held")
+            }
+            send(EventPoint.Updated, elbow - 85, y, 250)
+            tryVerify(() => strip.surface.pull?.dx === -85)
+            compare(shell.surfaces.wanted, "center")
+            wait(90)
+            send(EventPoint.Updated, elbow - 101, y, 300)
+            send(EventPoint.Released, elbow - 101, y, 550)
+            compare(shell.surfaces.wanted, "none")
+            rest()
+        } finally {
+            Quickshell.navigation = "1"
+        }
     }
     function test_dispatch_failure() {
         for (const [code, status] of [[1, 0], [0, 1], [undefined, undefined]]) {
