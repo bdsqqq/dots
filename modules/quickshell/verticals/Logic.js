@@ -5595,10 +5595,7 @@ const syncthing = {
  * "off" one; only Wi-Fi keeps its place while it is joining a network.
  */
 
-/**
- * `value`: Symbol.qml's, -1 for none. `text`: drawn after it. `bare`: the
- * symbol where there is no room for that, "" for the same. `label`: read aloud.
- */
+/** `value`: Symbol.qml's, -1 for none. `label`: read aloud. */
 
 /** left to right: what comes and goes is furthest from the clock, so the rest stays put. */
 const statusIds = ["record", "awake", "quiet", "sound", "wifi", "battery"];
@@ -5607,12 +5604,10 @@ const statusIds = ["record", "awake", "quiet", "sound", "wifi", "battery"];
 const statusWidths = { record: 13, awake: 17, quiet: 13, sound: 18, wifi: 15, battery: 19 };
 const statusWidth = (id) => statusWidths[id ] ?? 0;
 const statusGap = 8;
-/** between the battery and its percentage. */
-const statusTextGap = 3;
 /** the first to go where there is no room; what is recording is the last. */
 const statusDrops = ["sound", "quiet", "awake", "battery", "wifi", "record"];
 
-const statusIcon = (symbol, label, value = -1, text = "", bare = "") => ({ symbol, value, text, bare, label });
+const statusIcon = (symbol, label, value = -1) => ({ symbol, value, label });
 
 /** 0..100 as the bars or waves lit, 1 to 3: the middle of apple's thresholds (0, .34, .68), so only another band redraws. */
 function statusBand(percent) {
@@ -5672,21 +5667,15 @@ function barStatus(avail, links) {
       : sound.muted ? statusIcon("speaker.slash.fill", "Muted")
       : statusIcon("speaker.wave.3.fill", `Volume, ${sound.volume}%`, sound.volume === 0 ? 0 : statusBand(sound.volume)),
     wifi: wifiStatus(avail["wifi"], links),
-    battery: battery ? statusIcon(batterySymbol(battery), `Battery, ${battery.percent}%${battery.charging ? ", charging" : ""}`, -1, `${battery.percent}%`, batteryLevelSymbol(battery)) : null,
+    battery: battery ? statusIcon(batteryLevelSymbol(battery), `Battery, ${battery.percent}%${battery.charging ? ", charging" : ""}`) : null,
   };
 }
 
-/** px of each shown icon, its gap before the next included; 0 for one that isn't. `room`: px there is; the percentage goes before any icon. */
-function statusFit(status, room, textWidth) {
-  const out = { record: 0, awake: 0, quiet: 0, sound: 0, wifi: 0, battery: 0, text: false };
+/** px of each shown icon, its gap before the next included; 0 for one that isn't. `room`: px there is. */
+function statusFit(status, room) {
+  const out = { record: 0, awake: 0, quiet: 0, sound: 0, wifi: 0, battery: 0 };
   let used = 0;
   for (const id of statusIds) if (status[id]) used += out[id] = statusWidths[id] + statusGap;
-  const text = statusTextGap + Math.ceil(textWidth);
-  if (status.battery && status.battery.text !== "" && used + text <= room) {
-    out.text = true;
-    out.battery += text;
-    return out;
-  }
   for (const id of statusDrops) {
     if (used <= room) break;
     used -= out[id];

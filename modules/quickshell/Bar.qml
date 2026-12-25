@@ -348,16 +348,10 @@ PanelWindow {
                 // what the workspaces leave: a narrow output drops some.
                 readonly property real room: strip.width - Design.Theme.t.space2 - Design.Theme.t.space3 - launcherButton.width
                     - workspacesLoader.width - clock.implicitWidth - Design.Theme.t.space2 * 2
-                readonly property var fit: Verticals.statusFit(bar.status, room, percent.advanceWidth)
+                readonly property var fit: Verticals.statusFit(bar.status, room)
                 // what the bar comes in with is there already; what changes while it stays is seen.
                 readonly property bool animated: motion.usable && motion.still
 
-                TextMetrics {
-                    id: percent
-                    font.family: Design.Theme.t.fontNumeric
-                    font.pixelSize: Design.Theme.t.textFootnote
-                    text: bar.status.battery?.text ?? ""
-                }
                 Repeater {
                     model: Verticals.statusIds
                     Controls.StatusIcon {
@@ -366,8 +360,6 @@ PanelWindow {
                         icon: bar.status[modelData]
                         space: icons.fit[modelData]
                         cell: Verticals.statusWidth(modelData)
-                        textAt: cell + Verticals.statusTextGap
-                        texted: icons.fit.text
                         animated: icons.animated
                     }
                 }
