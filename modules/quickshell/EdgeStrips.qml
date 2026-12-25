@@ -44,6 +44,7 @@ PanelWindow {
     property alias owner: puller.owner
     property alias surface: puller.surface
     property alias opened: puller.opened
+    property alias previewAllowed: puller.previewAllowed
     readonly property alias pulling: puller.pulling
     readonly property alias following: puller.following
 
@@ -102,6 +103,7 @@ PanelWindow {
         top: strip.top
         bezel: strip.top ? (surface ? -surface.lead : 0) : strip.width
         showing: strip.shown
+        onPullingChanged: if (pulling) all.untap()
         onRequested: (open) => strip.requested(open)
         onFinished: (to) => strip.finished(to)
         onEnded: strip.ended()
