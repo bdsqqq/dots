@@ -30,6 +30,8 @@ QtObject {
     // the app id of the active window there.
     property string activeApp: ""
     property bool ready: false
+    property var _navigation: null
+    readonly property var navigationState: ready ? _navigation : null
     // niri's monitors are powered; null while the stream is down or never said.
     property var monitorsOn: null
 
@@ -75,6 +77,8 @@ QtObject {
                 }
                 const covers = Logic.applyNiriEvent(root._model, parsed)
                 root.monitorsOn = root._model.monitorsOn
+                const navigation = Logic.niriNavigation(root._model, root._navigation)
+                if (navigation !== root._navigation) root._navigation = navigation
                 if (!covers) return
                 const focus = Logic.focusedOutput(root._model)
                 if (focus !== root.focusedOutput) root.focusedOutput = focus

@@ -123,12 +123,14 @@ type ReleasePoint = { pressTimestamp: number; lastTimestamp: number; timestamp: 
 
 // only the grab change carries event times. if the whole pull fits in the
 // flick window we know both endpoints, even if mapping delayed delivery.
-function releaseSpeed(p: EdgePull, t: number, point: ReleasePoint, travel: number): number {
+function releaseSpeed(p: EdgePull, t: number, point: ReleasePoint, travel?: number): number {
   const { pressTimestamp: down, lastTimestamp: last, timestamp: up } = point;
   if (!(down > 0 && down <= last && last <= up && up > down)) return edgeVelocity(p, t);
   const idle = up - last;
-  const elapsed = up - down;
   if (idle >= flickWindowMs) return 0;
+  // the center uses event time only to rule out throws after a hold.
+  if (!travel) return edgeVelocity(p, t);
+  const elapsed = up - down;
   if (elapsed <= flickWindowMs) return ((p.at - edgePosition(p.swipe.from, p.swipe.x, travel)) * 1000) / elapsed;
 
   const end = p.samples[p.samples.length - 1];
@@ -172,9 +174,9 @@ function releaseSpeed(p: EdgePull, t: number, point: ReleasePoint, travel: numbe
   return edgeVelocity(p, Math.max(end.t + idle, p.swipe.t + elapsed));
 }
 
-/** a finger lifted at `t`; the phase stays for edgeOpens. */
-export function edgeUp(p: EdgePull, t: number, point?: ReleasePoint | null, travel?: number): EdgePull {
-  const thrown = point && travel && p.swipe.phase === "dragging" ? releaseSpeed(p, t, point, travel) : edgeVelocity(p, t);
+/** a finger lifted at `t`; only `launcherTravel` opts into recovering a delayed flick. */
+export function edgeUp(p: EdgePull, t: number, point?: ReleasePoint | null, launcherTravel?: number): EdgePull {
+  const thrown = point && p.swipe.phase === "dragging" ? releaseSpeed(p, t, point, launcherTravel) : edgeVelocity(p, t);
   return { swipe: swipeUp(p.swipe), y: p.y, dx: p.dx, dy: p.dy, at: p.at, samples: p.samples, thrown };
 }
 

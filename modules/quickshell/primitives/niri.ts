@@ -384,10 +384,10 @@ export type NiriWorkspace = { id: number; output?: string | null; is_active?: bo
 export type NiriLayout = { tile_size?: [number, number]; tile_pos_in_workspace_view?: [number, number] | null; pos_in_scrolling_layout?: [number, number] | null };
 export type NiriWindow = { id: number; app_id?: string | null; workspace_id?: number | null; is_focused?: boolean; layout?: NiriLayout | null | undefined };
 /** `hasWorkspaces`, `hasWindows`: the full list came; niri replays both on connect, one after the other. `monitorsOn`: its monitors are powered (`power-off-monitors` ends that), null when it never said: a niri without MonitorsPowerChanged. */
-export type NiriModel = { workspaces: Record<string, NiriWorkspace>; windows: Record<string, NiriWindow>; hasWorkspaces: boolean; hasWindows: boolean; monitorsOn: boolean | null };
+export type NiriModel = { workspaces: Record<string, NiriWorkspace>; windows: Record<string, NiriWindow>; hasWorkspaces: boolean; hasWindows: boolean; monitorsOn: boolean | null; overview: boolean | null };
 
 export function emptyNiriModel(): NiriModel {
-  return { workspaces: {}, windows: {}, hasWorkspaces: false, hasWindows: false, monitorsOn: null };
+  return { workspaces: {}, windows: {}, hasWorkspaces: false, hasWindows: false, monitorsOn: null, overview: null };
 }
 
 /** whether the replay is in, so an output without a fullscreen tile really has none. */
@@ -395,11 +395,28 @@ export function niriReplayed(m: NiriModel): boolean {
   return m.hasWorkspaces && m.hasWindows;
 }
 
+type NiriNavigation = { workspace: number | null; window: number | null; overview: boolean | null };
+
+/** keep the same snapshot across unrelated events so QML doesn't notify on every layout change. */
+export function niriNavigation(m: NiriModel, previous: NiriNavigation | null): NiriNavigation | null {
+  if (!niriReplayed(m)) return null;
+  const focused = Object.values(m.workspaces).find(ws => ws.is_focused);
+  const workspace = focused?.id ?? null;
+  const window = focused?.active_window_id ?? null;
+  const overview = m.overview;
+  if (previous && previous.workspace === workspace && previous.window === window && previous.overview === overview) return previous;
+  return { workspace, window, overview };
+}
+
 /** applies one event-stream message; true if it can change what covers an output. */
 export function applyNiriEvent(m: NiriModel, ev: Record<string, any>): boolean {
   if (ev["MonitorsPowerChanged"]) {
     const on = ev["MonitorsPowerChanged"].on;
     m.monitorsOn = typeof on === "boolean" ? on : null;
+    return false;
+  } else if (ev["OverviewOpenedOrClosed"]) {
+    const open = ev["OverviewOpenedOrClosed"].is_open;
+    m.overview = typeof open === "boolean" ? open : null;
     return false;
   } else if (ev["WorkspacesChanged"]) {
     m.workspaces = {};

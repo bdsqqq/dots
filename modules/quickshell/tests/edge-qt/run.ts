@@ -23,7 +23,7 @@ try {
   for (const part of ["design", "primitives", "controls", "controlcenter", "launcher", "overlays"]) cpSync(join(shell, part), join(dir, part), { recursive: true });
   cpSync(join(here, "stubs"), join(dir, "stubs"), { recursive: true });
   if (!process.argv[3] || readFileSync(join(here, process.argv[3]), "utf8").includes("import Touch")) buildTouch(runner, join(dir, "stubs"));
-  for (const file of ["EdgeStrips.qml", "NotificationCenter.qml", "ControlCenter.qml", "Bar.qml", "NiriState.qml", "NotificationPopups.qml", "NotificationHistory.qml", "ScreenCorners.qml", "launcher/Launcher.qml", "overlays/DisplayRevert.qml", "overlays/OverlayHost.qml"]) {
+  for (const file of ["EdgeStrips.qml", "Navigation.qml", "NotificationCenter.qml", "ControlCenter.qml", "Bar.qml", "NiriState.qml", "NotificationPopups.qml", "NotificationHistory.qml", "ScreenCorners.qml", "launcher/Launcher.qml", "overlays/DisplayRevert.qml", "overlays/OverlayHost.qml"]) {
     // an attached property can't be stubbed in qml, and requiring one that
     // stubs/ shadows never sees it bound.
     writeFileSync(join(dir, file), readFileSync(join(shell, file), "utf8").replace(/\bWlrLayershell\.(\w+):/g, "wlr_$1:").replace(/^ +required screen$/gm, ""));
@@ -44,7 +44,7 @@ try {
   copyFileSync(join(here, "shell/LayoutFile.qml"), join(dir, "controlcenter/LayoutFile.qml"));
   for (const file of ["NotificationItem.qml", "BatteryModule.qml", "BrightnessModule.qml", "BluetoothModule.qml", "NiriWorkspacesLoader.qml", "Registry.qml"]) copyFileSync(join(here, "shell", file), join(dir, file));
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
-  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml", "tst_osd.qml", "tst_together.qml", "tst_layers.qml"];
+  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_navigation.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml", "tst_osd.qml", "tst_together.qml", "tst_layers.qml"];
   const real = join(dir, "real");
   if (tests.includes("tst_layers.qml")) {
     cpSync(dir, `${dir}-real`, { recursive: true });

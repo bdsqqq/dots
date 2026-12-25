@@ -54,6 +54,7 @@ PanelWindow {
     property alias previewAllowed: midPull.previewAllowed
     readonly property var pulls: [rightPull, midPull]
     readonly property bool following: leftPull.following || rightPull.following || midPull.following
+    readonly property alias contacts: fingers.fingers
     signal controlsRequested(bool open)
     signal launcherRequested(bool open)
     // its icon was tapped: that's where the launcher opens from.

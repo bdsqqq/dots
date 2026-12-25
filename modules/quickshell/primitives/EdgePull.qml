@@ -156,7 +156,8 @@ QtObject {
         // scene point, or the current one when Qt repeats it at release.
         const atLastMove = pos => out(pos.x, pos.y) - pull.swipe.x === pull.dx
         const timed = point && (atLastMove(point.sceneLastPosition) || atLastMove(point.scenePosition))
-        pull = Logic.edgeUp(released ? pull : Logic.edgeCancel(pull), now, timed ? point : null, surface?.travel)
+        const launcherTravel = owner === "launcher" ? surface?.travel : undefined
+        pull = Logic.edgeUp(released ? pull : Logic.edgeCancel(pull), now, timed ? point : null, launcherTravel)
         const opens = was && surface !== null && Logic.edgeOpens(pull, now, surface.openFrom)
         if (was) finish(opens ? "open" : "closed")
         if (!following || pull.swipe.fingers > 0) return

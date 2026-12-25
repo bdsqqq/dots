@@ -16,6 +16,7 @@ import {
   glassNamespaces,
   glassVerdict,
   hidesFromCapture,
+  niriNavigation,
   niriReplayed,
   parseKdl,
   portableRegex,
@@ -277,6 +278,28 @@ test("a dialog over a tile that fills the output keeps the strip off but no veil
   assert.deepEqual(look([{ id: 1, workspace_id: 1, layout: null }]), { covered: false, clear: false }, "no layout");
   assert.equal(clearOutput(undefined, 1280, 800), false, "no active workspace known");
   assert.equal(clearOutput([], 0, 0), false);
+});
+
+test("navigation follows focused workspace and active window, not layer keyboard focus", () => {
+  const m = emptyNiriModel();
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [
+    { id: 1, is_focused: true, active_window_id: 0 },
+    { id: 2, is_active: true, active_window_id: 7 },
+  ] } });
+  assert.equal(niriNavigation(m, null), null);
+  applyNiriEvent(m, { WindowsChanged: { windows: [] } });
+  const first = niriNavigation(m, null);
+  assert.deepEqual(first, { workspace: 1, window: 0, overview: null });
+  applyNiriEvent(m, { WindowFocusChanged: { id: null } });
+  applyNiriEvent(m, { WorkspaceActiveWindowChanged: { workspace_id: 2, active_window_id: 8 } });
+  assert.equal(niriNavigation(m, first), first);
+  applyNiriEvent(m, { WorkspaceActivated: { id: 2, focused: true } });
+  assert.deepEqual(niriNavigation(m, first), { workspace: 2, window: 8, overview: null });
+  applyNiriEvent(m, { WorkspaceActiveWindowChanged: { workspace_id: 2, active_window_id: null } });
+  assert.equal(applyNiriEvent(m, { OverviewOpenedOrClosed: { is_open: false } }), false);
+  assert.deepEqual(niriNavigation(m, first), { workspace: 2, window: null, overview: false });
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [] } });
+  assert.deepEqual(niriNavigation(m, first), { workspace: null, window: null, overview: false });
 });
 
 test("monitorsOn: unknown until niri says, and covers nothing", () => {

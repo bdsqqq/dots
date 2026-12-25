@@ -1,11 +1,13 @@
-# the shell's right edge strip (../../EdgeStrips.qml) under real touches: a
+# the shell's edge strips (../../EdgeStrips.qml) under real touches: a
 # uinput touchscreen inside a VM, read by lgo-z2e's niri on the tty backend
-# and by its lisgd at once, as on the device. a nested niri can't be touched,
+# and by lisgd at once. a nested niri can't be touched,
 # and a uinput device on a real host would touch its live session.
 #
 # what it pins: niri and Qt keep a touch with the 8px surface it landed on
-# after it leaves, in every rotation; one finger opens the center once though
-# lisgd reports it too; vertical edge swipes stay lisgd's.
+# after it leaves (the center in every rotation); the four lisgd fallbacks and
+# a three-finger move coexist with shell navigation. in normal orientation we
+# check niri state and feedback mapping, not pixels or the pop vs retract path
+# (../edge-qt/tst_navigation.qml). this fixture doesn't test host activation.
 #
 # the VM and its niri patch (software EGL) are ../displays-vm's.
 #
@@ -21,9 +23,15 @@ let
     '';
     doCheck = false;
   });
-  # the gestures as lgo-z2e runs them.
-  lisgd = lib.findFirst (p: lib.getName p == "lisgd-niri") (throw "no lisgd-niri in lgo-z2e's home")
+  # pair the opt-in below with the host's real wrapper minus its one-finger
+  # niri commands. otherwise lisgd alone could make a broken shell pass.
+  hostLisgd = lib.findFirst (p: lib.getName p == "lisgd-niri") (throw "no lisgd-niri in lgo-z2e's home")
     z2e.config.home-manager.users.bdsqqq.home.packages;
+  lisgd = hostLisgd.overrideAttrs (old: {
+    text = lib.concatStringsSep "\n" (lib.filter
+      (line: !(lib.hasInfix "-g '1," line && lib.hasInfix "niri msg action" line))
+      (lib.splitString "\n" old.text));
+  });
   asUser = pkgs.writeShellScriptBin "as-user" (builtins.readFile ../displays-vm/as-user.sh);
   setup = pkgs.writeShellScript "setup" (builtins.readFile ../displays-vm/setup.sh);
 in
@@ -82,6 +90,7 @@ pkgs.testers.runNixOSTest {
       partOf = [ "graphical-session.target" ];
       wantedBy = [ "graphical-session.target" ];
       path = [ "/run/current-system/sw" ];
+      environment.QS_NAVIGATION = "1";
       serviceConfig.ExecStart = "${quickshell}/bin/quickshell";
     };
 

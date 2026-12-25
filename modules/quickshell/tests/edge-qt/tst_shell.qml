@@ -367,6 +367,31 @@ ShellCase {
         compare(panel().expanded, "")
     }
     Touch { id: touch }
+    function test_batched_center_lift_data() {
+        return [
+            { tag: "short of half", idle: 250 },
+            { tag: "80ms", idle: 80 },
+            { tag: "79ms", idle: 79, opens: true },
+            { tag: "no press time", idle: 250, opens: true },
+            { tag: "cancelled" }
+        ]
+    }
+    function test_batched_center_lift(d) {
+        const w = host("edge:right")
+        const start = d.tag === "no press time" ? 0 : 10000
+        const send = (state, dx, ms) => touch.send(w, state, 6 - dx, 400, start + ms)
+        send(EventPoint.Pressed, 0, 0)
+        send(EventPoint.Updated, 85, 250)
+        tryVerify(() => w.surface.pull?.dx === -85)
+        compare(shell.surfaces.wanted, "center")
+        // the last 16px are old, but the frame delivers them with the lift.
+        wait(90)
+        send(EventPoint.Updated, 101, 300)
+        if (d.tag === "cancelled") touch.cancel(w)
+        else send(EventPoint.Released, 101, 300 + d.idle)
+        compare(shell.surfaces.wanted, d.opens ? "center" : "none")
+        verify(!w.following)
+    }
     function test_delayed_launcher_lift_data() {
         return [
             { tag: "strip", opens: true },
