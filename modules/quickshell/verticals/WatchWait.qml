@@ -1,13 +1,11 @@
 pragma ComponentBehavior: Bound
 import QtQml
 import Quickshell
-import "Logic.js" as Logic
 
 QtObject {
     id: wait
     signal triggered()
 
-    property Timer normal: Timer { onTriggered: wait.triggered() }
     property ElapsedTimer clock: ElapsedTimer {}
     property Shot pending: null
     property int generation: 0
@@ -16,16 +14,10 @@ QtObject {
     function apply(next: var): void {
         if (next.timer < 0) return
         disarm(true)
-        if (next.timer === 0) normal.stop()
-        else if (next.state.wait === "retry" && Logic.watchCalm(next.state) && next.timer >= Logic.watchCalmRetryMs(0)) {
-            normal.stop()
-            delay = next.timer
-            clock.restartMs()
-            arm(delay)
-        } else {
-            normal.interval = next.timer
-            normal.restart()
-        }
+        if (next.timer === 0) return
+        delay = next.timer
+        clock.restartMs()
+        arm(delay)
     }
 
     // a QML Timer wakes the animation driver and can redraw every idle window.

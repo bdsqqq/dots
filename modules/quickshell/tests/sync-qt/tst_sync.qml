@@ -526,7 +526,7 @@ Item {
                 provider.hold("card:test", true)
                 if (provider === ts) stream.end(7, 0)
                 compare(provider.machine.wait, "retry")
-                verify(w.pending && w.pending.armed && !w.normal.running)
+                verify(w.pending && w.pending.armed)
                 compare(w.delay, 15000)
             }
             tryVerify(() => elapsed.length === 2, 20000)
@@ -536,7 +536,7 @@ Item {
             for (const provider of [st, ts]) {
                 const w = watchWait(provider)
                 compare(w.delay, 30000)
-                verify(w.pending && !w.normal.running)
+                verify(w.pending && w.pending.armed)
                 provider.hold("card:test", false)
                 compare(w.pending, null)
             }
@@ -552,22 +552,78 @@ Item {
                 if (type === tailscaleType) stream.end(7, 0)
                 const old = w.pending, ticket = w.generation
                 p.hold("detail", true)
-                verify(!old.armed && !w.pending)
+                verify(!old.armed && w.pending !== old)
                 if (type === tailscaleType) {
-                    verify(stream.running && w.normal.running)
-                    compare(w.normal.interval, Logic.tsSilenceMs)
+                    verify(stream.running && w.pending.armed)
+                    compare(w.delay, Logic.tsSilenceMs)
                     stream.end(7, 0)
                 }
-                compare([w.normal.running, w.normal.interval], [true, 1000])
+                const quick = w.pending
+                verify(quick.armed)
+                compare(w.delay, 1000)
                 w.expired(ticket) // already queued when the card opened
                 wait(30)
                 compare(fired, 0)
-                compare(w.pending, null)
+                compare(w.pending, quick)
                 p.hold("detail", false)
-                verify(w.normal.running, "let the quick retry finish")
+                compare(w.pending, quick, "let the quick retry finish")
                 p.hold("card:test", false)
-                verify(!w.normal.running)
+                verify(!quick.armed && !w.pending)
             }
+        }
+        function test_line_restarts_silence_then_a_quiet_stream_is_replaced_data() {
+            return [{ tag: "tailscale", ms: 4500 }, { tag: "syncthing", ms: 5500 }]
+        }
+        function test_line_restarts_silence_then_a_quiet_stream_is_replaced(data) {
+            const st = data.tag === "syncthing"
+            make(st ? syncthingType : tailscaleType)
+            const read = () => {
+                verify(reader.running)
+                if (st) look()
+                else answer(reader, '{"BackendState":"Running","Peer":null}' + Logic.tsMark + '{"ExitNodeID":"","ExitNodeIP":""}' + Logic.tsMark)
+                compare(p.readback.phase, st ? "synced" : "on")
+                verify(!reader.running)
+            }
+            const fires = []
+            watchWait(p).triggered.connect(() => fires.push(Date.now()))
+            p.hold("detail", true)
+            read()
+            if (st) { answer(stream, polled); read() } // the first poll always brings news
+            const asks = p.machine.asks
+            wait(1000)
+            const line = Date.now()
+            if (st) answer(stream, polled)
+            else stream.stdout.read('{"Engine":{}}')
+            compare(p.machine.asks, asks)
+            tryVerify(() => reader.running, data.ms + 2000)
+            compare(fires.length, 1)
+            verify(fires[0] >= line + data.ms, "the deadline before the heartbeat fired")
+            compare([p.machine.wait, p.machine.asks], ["", asks + 1])
+            read()
+            compare([p.machine.wait, stream.stopped], ["retry", true])
+            stream.end(15, 1)
+            tryVerify(() => stream.running && reader.running, 3000)
+            compare([fires.length, p.machine.streams, p.machine.wait], [2, 2, "silence"])
+            read()
+            p.hold("detail", false)
+        }
+        function test_silence_replaced_by_eager_retry() {
+            make(syncthingType)
+            const w = watchWait(p)
+            p.hold("detail", true)
+            const silence = w.pending
+            verify(silence.armed)
+            compare(w.delay, Logic.stSilenceMs)
+            const start = Date.now()
+            config.content = ""
+            stream.end(7, 0)
+            verify(!silence.armed && w.pending.armed)
+            compare(w.delay, 1000)
+            tryVerify(() => p.machine.streams === 2, 3000)
+            verify(Date.now() - start >= 1000)
+            compare(w.delay, 2000)
+            p.hold("detail", false)
+            compare(w.pending, null)
         }
         Component { id: reloadable; Loader { sourceComponent: syncthingType } }
         function test_calm_retry_early_wake_stop_and_parent_reload() {
