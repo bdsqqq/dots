@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
+import { dropOpenFrom, dropTravel } from "../launcher/droplet.ts";
 import type { EdgePull } from "./edge.ts";
 import { edgeAxis, edgeCancel, edgeCommit, edgeDown, edgeDownWithin, edgeFallback, edgeMove, edgeOpenFrom, edgeOpens, edgeQuarter, edgeUp, edgeVelocity, edgeVertical, noPull } from "./edge.ts";
 
@@ -97,6 +98,41 @@ test("a late lift keeps the on-time flick window for a longer pull", () => {
     assert.equal(late.thrown, edgeVelocity(p, ms));
     assert.equal(edgeOpens(late, ms + 100), true);
     assert.equal(edgeOpens(edgeUp(edgeCancel(p), ms + 100, point, travel), ms + 100), false);
+  }
+});
+
+test("launcher: the same touch throws the same way across delayed and coalesced Qt frames", () => {
+  // tst_shell's delayed_launcher_lift on llvmpipe and software: dispatch ms
+  // and scene y. the batched run skipped the first 20px move on one frame.
+  function replay(moves: [t: number, y: number, speed: number, x?: number, sideSpeed?: number][], lift: number, last: number, up: number) {
+    let p = edgeDown(noPull, -4, 640, 0);
+    for (const [t, y, speed, x = 640, sideSpeed] of moves) p = edgeMove(p, -y, x, t, 0, dropTravel, speed, sideSpeed);
+    const point = { pressTimestamp: 10000, lastTimestamp: 10000 + last, timestamp: 10000 + up };
+    return edgeUp(p, lift, point, dropTravel);
+  }
+  const opens = (p: EdgePull) => edgeOpens(p, 1000, dropOpenFrom(false));
+  const flick = replay([[134, 24, 400], [1692, 44, 400], [1735, 64, 400]], 1843, 105, 120);
+  const slow = replay([[28, 44, 70], [155, 64, 70]], 173, 600, 610);
+  assert.equal(opens(flick), true);
+  assert.equal(opens(slow), false);
+  assert.equal(flick.thrown, 3.25, "400px/s for 65ms, still for 15ms");
+  assert.ok(Math.abs(edgeVelocity(slow, 1000) - 0.6125) < 1e-9, "70px/s for 70ms, still for 10ms");
+  assert.equal(replay([[46, 24, 400], [83, 44, 400], [120, 64, 400]], 230, 105, 120).thrown, flick.thrown);
+  assert.equal(replay([[11, 44, 70], [39, 64, 70]], 146, 600, 610).thrown, slow.thrown);
+  // same long press, but the last move was a flick, a reversal or a hold.
+  assert.equal(opens(replay([[28, 44, 36], [155, 64, 875]], 173, 600, 610)), true);
+  assert.equal(opens(replay([[28, 84, 70], [155, 64, -875]], 173, 600, 610)), false);
+  assert.equal(replay([[28, 44, 36], [155, 64, 875]], 173, 600, 680).thrown, 0);
+
+  // Qt skipped y=62: y=63 has the final pixel's speed, not the 39px's.
+  assert.equal(opens(replay([[20, 24, 70], [140, 63, 87.5]], 260, 600, 610)), false);
+  assert.equal(opens(replay([[200, 24, 70], [600, 63, 87.5]], 610, 600, 610)), false, "merged move, prompt lift");
+  assert.equal(opens(replay([[140, 63, 87.5]], 260, 600, 610)), false);
+  // 1px in 8ms at the end must neither launch a resting pull nor undo a flick.
+  for (const delay of [0, 120]) {
+    assert.equal(opens(replay([[400, 62, 70], [592, 62, 0], [600, 63, 87.5]], 610 + delay, 600, 610)), false);
+    assert.equal(opens(replay([[35, 24, 400], [70, 44, 400], [97, 64, 519], [105, 63, -87.5]], 120 + delay, 105, 120)), true);
+    assert.equal(opens(replay([[35, 24, 400], [70, 44, 400], [105, 64, 400], [113, 64, 0, 641, 87.5]], 120 + delay, 113, 120)), true);
   }
 });
 

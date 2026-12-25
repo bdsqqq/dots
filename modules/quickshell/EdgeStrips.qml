@@ -114,7 +114,7 @@ PanelWindow {
         // along the top, as on the output: the droplet is under the finger.
         readonly property real along: strip.top ? strip.mask.origin.x : 0
         onLanded: (x, y) => puller.landed(x + along, y)
-        onMoved: (x, y) => puller.moved(x + along, y)
+        onMoved: (x, y, velocity) => puller.moved(x + along, y, velocity)
         onLifted: (released, point) => puller.lifted(released, strip.owner === "launcher" ? point : null)
         onTapped: strip.tapped()
     }

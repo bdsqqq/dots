@@ -2,6 +2,7 @@
 // (./ShellCase.qml). ./run.ts runs it.
 import QtQuick
 import QtTest
+import Touch
 import Quickshell
 import Quickshell.Wayland
 import "design" as Design
@@ -195,9 +196,19 @@ ShellCase {
         f.up()
         gone("reversed")
     }
+    Touch { id: touch }
     function test_flick() {
         for (const steps of [2, 3, 5]) {
-            const f = finger(0, 640, 4).to(640, 70, steps).up()
+            // rendering the first frame can turn QtTest's immediate up into a real hold.
+            compare(at(640, 4), "edge:top")
+            const w = host("edge:top")
+            const send = (state, y, ms) => touch.send(w, state, 640 - place(w).x, y, 10000 + ms)
+            send(EventPoint.Pressed, 4, 0)
+            for (let i = 1; i <= steps; i++) {
+                wait(16)
+                send(EventPoint.Updated, Math.round(4 + 66 * i / steps), 16 * i)
+            }
+            send(EventPoint.Released, 70, 16 * steps + 1)
             compare(shell.surfaces.wanted, "launcher", steps + " steps")
             opened(steps + " steps")
             ipc("launcher", "close")

@@ -371,8 +371,13 @@ ShellCase {
         return [
             { tag: "strip", opens: true },
             { tag: "bar", opens: true },
-            { tag: "120ms", opens: true, step: 35, delay: 35, up: 120 },
-            { tag: "batched", step: 200, delay: 5, up: 610 },
+            { tag: "120ms", opens: true, moves: [35, 70, 105], delay: 35, up: 120 },
+            { tag: "batched", moves: [200, 400, 600], delay: 5, up: 610 },
+            { tag: "late flick", opens: true, moves: [200, 584, 600], delay: 5, up: 610 },
+            { tag: "slow with jitter", moves: [400, 592, 600], ys: [42, 62, 63], up: 610 },
+            { tag: "merged jitter", moves: [200, 592, 600], ys: [24, 62, 63], merge: true, up: 610 },
+            { tag: "sideways", opens: true, moves: [35, 70, 105], ys: [24, 44, 64], up: 120 },
+            { tag: "flick with jitter", opens: true, moves: [35, 97, 105], ys: [24, 64, 63], up: 120 },
             { tag: "held", up: 200 },
             { tag: "cancelled" },
             { tag: "no press time" },
@@ -394,15 +399,19 @@ ShellCase {
         const moved = d.tag !== "no movement"
         if (moved) {
             for (let i = 1; i <= 3; i++) {
-                wait(d.delay ?? 15)
-                send(EventPoint.Updated, 4 + 20 * i, i * (d.step ?? 16))
+                if (!d.merge || i !== 3) wait(d.delay ?? 15)
+                const y = d.ys?.[i - 1] ?? 4 + 20 * i
+                send(EventPoint.Updated, y, d.moves?.[i - 1] ?? i * 16)
+                // in the merged case Qt sees the last two updates in one frame.
+                if (d.ys && !(d.merge && i === 2)) tryVerify(() => w.surface.pull?.dx === 4 - y)
             }
+            if (d.tag === "sideways") touch.send(w, EventPoint.Updated, x + 1 - place(w).x, 64, start + 113)
         }
         // a real hold delivered quickly, or a short flick delivered late.
         wait(d.tag === "held" ? 20 : 120)
         if (moved) compare(shell.surfaces.wanted, d.tag === "other zone" ? "controls" : "launcher")
         if (d.tag === "cancelled") touch.cancel(w)
-        else send(EventPoint.Released, moved ? 64 : 4, d.up ?? 60)
+        else send(EventPoint.Released, d.ys?.[2] ?? (moved ? 64 : 4), d.up ?? 60)
         compare(shell.surfaces.wanted, d.opens ? "launcher" : "none")
         if (d.opens && !d.up) fuzzyCompare(host("launcher").slide.velocity, 10, 0.001)
     }
