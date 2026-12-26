@@ -161,6 +161,8 @@ in
 
   networking.hostName = "lgo-z2e";
   networking.networkmanager.enable = true;
+  # terraria's "host & play" listens here; the rest of the wifi stays closed.
+  networking.firewall.interfaces.wlp193s0.allowedTCPPorts = [ 7777 ];
   networking.useDHCP = lib.mkDefault true;
 
   time.timeZone = "America/Sao_Paulo";
