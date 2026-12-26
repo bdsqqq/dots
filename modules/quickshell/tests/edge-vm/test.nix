@@ -7,8 +7,9 @@
 # after it leaves (legacy center in every rotation). test.py opts in to shell
 # navigation in normal orientation, alongside the four lisgd fallbacks and
 # a three-finger move. we sample the center's slide, mapped layers and niri
-# state, not pixels, continuous animation or pop vs retract (../edge-qt).
-# the VM pairs the two modes itself; this doesn't test host activation.
+# state. with niri's private stream we also check touch delivery to a fullscreen
+# app and pixels during and after a pull, not continuous animation or pop vs
+# retract (../edge-qt). the VM pairs the modes itself, not host activation.
 #
 # the VM and its niri patch (software EGL) are ../displays-vm's.
 #
@@ -39,11 +40,20 @@ let
     cp -r ${self + "/modules/quickshell"} "$out"
     chmod -R u+w "$out"
     substituteInPlace "$out/shell.qml" --replace-fail 'target: "edge"' 'target: "edge"
+        function streamReady(): int { return root.edgeStreamReady ? 1 : 0 }
+        function liveGlass(): int { return Design.Compositor.liveCapture ? 1 : 0 }
         function heldCenter(): int {
             const slide = root.centerOn(Quickshell.screens[0]).slide
             return slide.holder === "strip" ? Math.round(1000 * slide.position) : -1
         }'
   '';
+  # same rule order as lgo-z2e: the shell's own captures still exclude its
+  # glass, but grim sees it. don't import the host's paths or input settings.
+  glass = let
+    rules = lib.splitString "\nlayer-rule {" (builtins.readFile ../../../niri/lgo-z2e.kdl);
+    override = lib.last rules;
+  in assert builtins.length rules == 2 && lib.hasInfix ''block-out-from "self-capture"'' override;
+    pkgs.writeText "edge-glass.kdl" (builtins.readFile ../displays-vm/glass.kdl + "\nlayer-rule {" + override);
   asUser = pkgs.writeShellScriptBin "as-user" (builtins.readFile ../displays-vm/as-user.sh);
   setup = pkgs.writeShellScript "setup" (builtins.readFile ../displays-vm/setup.sh);
 in
@@ -71,6 +81,11 @@ pkgs.testers.runNixOSTest {
       enable = true;
       package = niri;
     };
+    # niri-session starts the package's user unit, not the compositor itself.
+    systemd.user.services.niri = {
+      overrideStrategy = "asDropin";
+      environment.NIRI_SHELL_EDGE = "1";
+    };
     services.greetd = {
       enable = true;
       settings = {
@@ -90,7 +105,7 @@ pkgs.testers.runNixOSTest {
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${setup} ${../displays-vm/vkms-setup.sh} ${shellTree} ${../displays-vm/displays.json} ${./config.kdl} ${../displays-vm/glass.kdl}";
+        ExecStart = "${setup} ${../displays-vm/vkms-setup.sh} ${shellTree} ${../displays-vm/displays.json} ${./config.kdl} ${glass}";
       };
     };
     systemd.services.touchd = {
@@ -105,9 +120,28 @@ pkgs.testers.runNixOSTest {
       serviceConfig.ExecStart = "${quickshell}/bin/quickshell";
     };
 
-    environment.systemPackages = [ asUser quickshell hostLisgd ];
+    environment.systemPackages = [ asUser quickshell hostLisgd pkgs.python3 pkgs.grim pkgs.imagemagick ];
+    environment.etc."edge-pixels.py".source = ./pixels.py;
     environment.etc."edge-lisgd".source = "${lisgd}/bin/lisgd-niri";
+    # only the final phase uses the host launcher and session marker.
+    environment.etc."edge-stream.conf".text = ''
+      [Service]
+      ExecStart=
+      ExecStart=${builtins.head z2e.config.home-manager.users.bdsqqq.systemd.user.services.quickshell.Service.ExecStart}
+    '';
     environment.etc."edge-window.qml".source = ./window.qml;
+    environment.etc."edge-lock.qml".text = ''
+      import Quickshell
+      import Quickshell.Io
+      import Quickshell.Wayland
+      ShellRoot {
+          WlSessionLock { id: lock; locked: true; WlSessionLockSurface { color: "black" } }
+          IpcHandler {
+              target: "probe"
+              function secure(): bool { return lock.secure }
+          }
+      }
+    '';
   };
 
   skipTypeCheck = true;

@@ -24,4 +24,5 @@ window-rule {
     default-window-height { fixed 300; }
 }
 
-include "glass.kdl"
+// the shell's live glass probe only expands absolute includes.
+include "/home/tester/.config/niri/glass.kdl"

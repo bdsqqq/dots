@@ -70,8 +70,7 @@ let
 
   cleanshot-niri = pkgs.callPackage ./cleanshot-niri.nix { inherit niri; };
 
-  # touchscreen gesture daemon for niri (niri lacks native touchscreen swipe gestures)
-  # uses lisgd to translate edge swipes to niri actions
+  edges = import ./edge-session.nix osConfig;
   lisgd-niri = pkgs.writeShellScriptBin "lisgd-niri" ''
     # Some handheld controllers expose their tiny touchpad as a touchscreen.
     # Pick the largest touchscreen so device enumeration cannot redirect gestures
@@ -97,9 +96,11 @@ let
       exit 1
     fi
 
-    # find niri socket
-    NIRI_SOCK=$(ls -t /run/user/$(id -u)/niri.*.sock 2>/dev/null | head -1)
-    export NIRI_SOCKET="$NIRI_SOCK"
+    # the shell and lisgd must use the same session, not a newer nested niri.
+    ${lib.optionalString (!edges.enabled) ''
+      NIRI_SOCK=$(ls -t /run/user/$(id -u)/niri.*.sock 2>/dev/null | head -1)
+      export NIRI_SOCKET="$NIRI_SOCK"
+    ''}
 
     # lisgd turns its gestures by the panel's rotation, but reads it once, from
     # whichever wl_output it binds first (an external, when one is connected).
@@ -122,41 +123,39 @@ let
       GEOM=(-w "$PW" -h "$PH" -o "$PO")
     fi
 
-    # 3-finger swipes anywhere on screen (natural scrolling style)
-    # 1-finger edge swipes mirror phone navigation muscle memory
-    # 1-finger swipes into the screen, reported on release: from the top right
-    # corner for the control center, from the top left one for the bar, from the
-    # rest of the top for the launcher and from the right edge for the
-    # notification center. they only open. the shell's edge strips (quickshell EdgeStrips.qml) follow
-    # those fingers themselves and it ignores the report then; this is for where
-    # no strip is. a shell without the `edge` target ignores them, and `qs`
-    # still exits 0: activate both together
+    # without a session opt-in, keep both the shell's strip fallbacks
+    # and direct navigation. the stream replaces all eleven together.
+    LEGACY=()
+    if ! ${edges.active}; then
+      LEGACY=(
+        -g '1,UD,TR,*,R,${
+          inputs.quickshell.packages.${hostSystem}.default
+        }/bin/qs ipc call edge fallback topRight'
+        -g '1,RL,R,*,R,${
+          inputs.quickshell.packages.${hostSystem}.default
+        }/bin/qs ipc call edge fallback right'
+        -g '1,UD,TL,*,R,${
+          inputs.quickshell.packages.${hostSystem}.default
+        }/bin/qs ipc call edge fallback topLeft'
+        -g '1,UD,T,*,R,${
+          inputs.quickshell.packages.${hostSystem}.default
+        }/bin/qs ipc call edge fallback top'
+        -g '1,DU,L,*,R,niri msg action focus-window-or-workspace-down'
+        -g '1,UD,L,*,R,niri msg action focus-window-or-workspace-up'
+        -g '1,DU,R,*,R,niri msg action focus-window-or-workspace-down'
+        -g '1,UD,R,*,R,niri msg action focus-window-or-workspace-up'
+        -g '1,RL,B,*,R,niri msg action focus-column-right'
+        -g '1,LR,B,*,R,niri msg action focus-column-left'
+        -g '1,DU,B,*,R,niri msg action toggle-overview'
+      )
+    fi
+
     exec ${pkgs.lisgd}/bin/lisgd -d "$TOUCH_DEV" "''${GEOM[@]}" \
-      -t 50 \
-      -m 1500 \
-      -g '1,UD,TR,*,R,${
-        inputs.quickshell.packages.${hostSystem}.default
-      }/bin/qs ipc call edge fallback topRight' \
-      -g '1,RL,R,*,R,${
-        inputs.quickshell.packages.${hostSystem}.default
-      }/bin/qs ipc call edge fallback right' \
-      -g '1,UD,TL,*,R,${
-        inputs.quickshell.packages.${hostSystem}.default
-      }/bin/qs ipc call edge fallback topLeft' \
-      -g '1,UD,T,*,R,${
-        inputs.quickshell.packages.${hostSystem}.default
-      }/bin/qs ipc call edge fallback top' \
-      -g '1,DU,L,*,R,niri msg action focus-window-or-workspace-down' \
-      -g '1,UD,L,*,R,niri msg action focus-window-or-workspace-up' \
-      -g '1,DU,R,*,R,niri msg action focus-window-or-workspace-down' \
-      -g '1,UD,R,*,R,niri msg action focus-window-or-workspace-up' \
-      -g '1,RL,B,*,R,niri msg action focus-column-right' \
-      -g '1,LR,B,*,R,niri msg action focus-column-left' \
-      -g '1,DU,B,*,R,niri msg action toggle-overview' \
+      -t 50 -m 1500 "''${LEGACY[@]}" \
       -g '3,DU,*,*,R,niri msg action move-window-down-or-to-workspace-up' \
       -g '3,UD,*,*,R,niri msg action move-window-up-or-to-workspace-down' \
       -g '3,RL,*,*,R,niri msg action move-column-left' \
-      -g '3,LR,*,*,R,niri msg action move-column-right' \
+      -g '3,LR,*,*,R,niri msg action move-column-right'
   '';
 
 in if !(lib.hasInfix "linux" hostSystem) then

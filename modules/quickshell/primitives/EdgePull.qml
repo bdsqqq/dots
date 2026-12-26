@@ -39,6 +39,7 @@ QtObject {
 
     required property string zone
     property string by: "strip"
+    property bool observed: false
     property string owner: ""
     property bool top: false
     property real bezel: 0
@@ -52,7 +53,7 @@ QtObject {
     // a preview keeps the swipe pressed: only the usual axis lock can throw it
     // open or claim a later lisgd report. the timer never supplies a move.
     readonly property bool pressed: pull.swipe.phase === "pressed" && pull.swipe.fingers === 1
-    readonly property bool eligible: zone === "top" && owner === "launcher" && pressed && previewAllowed && !opened && showing && !!surface
+    readonly property bool eligible: zone === "top" && owner === "launcher" && pressed && previewAllowed && !opened && (showing || observed) && !!surface
     onEligibleChanged: if (!eligible) candidate = false
     property bool candidate: false
     onCandidateChanged: if (candidate) hold.restart(); else hold.stop()
@@ -83,7 +84,7 @@ QtObject {
     Component.onDestruction: reset()
     // a throw it still waits to draw must not come out on a later opening.
     onShowingChanged: {
-        if (showing) return
+        if (showing || observed) return
         reset()
         letGo(false)
     }
@@ -118,23 +119,22 @@ QtObject {
     function reset(): void {
         while (pull.swipe.fingers > 0) lifted(false)
     }
-    function landed(x: real, y: real, bare = true): void {
+    function landed(x: real, y: real, bare = true, now = Date.now()): void {
         const was = pulling
         if (!pull.swipe.fingers) elbow = null
         preview = false
-        const now = Date.now()
         pull = reach > 0 ? Logic.edgeDownWithin(pull, out(x, y), side(x, y), now, reach) : Logic.edgeDown(pull, out(x, y), side(x, y), now)
         if (side(x, y) < from || side(x, y) > to) pull = Logic.edgeCancel(pull)
         if (was) finish("cancelled")
         candidate = bare && eligible
     }
-    function moved(x: real, y: real, velocity = null): void {
+    function moved(x: real, y: real, velocity = null, now = Date.now()): void {
         if (pull.swipe.fingers === 0 || (!surface && !opened)) return
         const began = !pulling
         // wl_touch.up has no position. its velocity can point back to (0, 0).
         const speed = velocity ? (top ? velocity.y : -velocity.x) : undefined
         const along = velocity ? side(velocity.x, velocity.y) : undefined
-        pull = Logic.edgeMove(pull, out(x, y), side(x, y), Date.now(), elbow === null && surface && surface.mapped && !surface.underFinger ? surface.position : 0, surface ? surface.travel : 1, speed, along)
+        pull = Logic.edgeMove(pull, out(x, y), side(x, y), now, elbow === null && surface && surface.mapped && !surface.underFinger ? surface.position : 0, surface ? surface.travel : 1, speed, along)
         // leave an upward start to the bar's close drag. sideways drift gets
         // the full axis slop before edgeMove cancels the hold.
         if (candidate && by === "bar" && pull.dx >= Logic.launcherSlop) hold.stop()
@@ -156,10 +156,9 @@ QtObject {
         surface.pullTo(preview ? Logic.launcherPreview(pull, surface.travel) : pull, root)
         if (began) requested(true)
     }
-    function lifted(released: bool, point = null): void {
+    function lifted(released: bool, point = null, now = Date.now()): void {
         if (pull.swipe.fingers === 0) return
         const was = pulling
-        const now = Date.now()
         // wl_touch.up carries no position: the last move can be the previous
         // scene point, or the current one when Qt repeats it at release.
         const atLastMove = pos => out(pos.x, pos.y) - pull.swipe.x === pull.dx
@@ -197,6 +196,10 @@ QtObject {
         log(to)
     }
     function log(to: string): void {
+        if (observed) {
+            console.info("edge", JSON.stringify({ zone, by, to }))
+            return
+        }
         console.info("edge", JSON.stringify({ zone: zone, by: by, to: to, at: Math.round(pull.at * 100) / 100, dx: Math.round(top ? pull.dy : pull.dx), dy: Math.round(top ? -pull.dx : pull.dy), ms: Date.now() - pull.swipe.t }))
     }
 }

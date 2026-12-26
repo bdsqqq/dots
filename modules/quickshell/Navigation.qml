@@ -25,6 +25,8 @@ PanelWindow {
 
     property var nav: Logic.noNav
     property var device: null
+    property bool streaming: false
+    property bool overviewOverGame: false
     property var pending: null
     // a top or bar press wins in either order, even before its pull locks.
     required property bool blocked
@@ -43,6 +45,8 @@ PanelWindow {
     // a swipe may have focused a fullscreen window. the strips give up
     // input immediately, but the reply still owns its input-empty feedback.
     function reset(): void {
+        // mapping/unmapping the native strips doesn't end an observed touch.
+        if (streaming) return
         releaseFallbacks()
         stale.stop()
         if (nav.swipe.fingers) blob.reset()
@@ -61,11 +65,11 @@ PanelWindow {
         cancelled()
     }
     Timer { id: stale; onTriggered: root.cancel() }
-    function expireFrom(start: double): void {
-        stale.interval = Math.max(1, Logic.navTimeoutMs - (Date.now() - start))
+    function expireFrom(start: double, now: double): void {
+        stale.interval = Math.max(1, Logic.navTimeoutMs - (now - start))
         stale.restart()
     }
-    function landed(zone: string, x: real, y: real, source: var, scale: real): void {
+    function landed(zone: string, x: real, y: real, source: var, scale: real, now = Date.now(), observed = false): void {
         if (source?.type === PointerDevice.TouchScreen) {
             if (zone === "right" || (zone === "bottom" && (screen.width - x) * scale <= Logic.lisgdEdge)) fallbacks.right = true
             // lisgd checks TL and TR before the generic top binding.
@@ -74,7 +78,7 @@ PanelWindow {
                 if (zone === "left") fallbacks.topLeft = true
             }
         }
-        nav = Logic.navDown(nav, zone, x, y, Date.now(), scale)
+        nav = Logic.navDown(nav, zone, x, y, now, scale)
         if (nav.swipe.fingers !== 1) {
             cancel()
             return
@@ -82,19 +86,20 @@ PanelWindow {
         if (pending) blob.retract()
         pending = null
         device = source
-        if (blocked || !navigationState || source?.type !== PointerDevice.TouchScreen) {
+        streaming = observed
+        if (blocked || !navigationState || (!observed && source?.type !== PointerDevice.TouchScreen)) {
             cancel()
             return
         }
         if (zone !== "right") {
-            expireFrom(nav.legTime)
+            expireFrom(nav.legTime, now)
             blob.begin(zone, x, y)
         }
     }
-    function moved(x: real, y: real, panelArmed = false): void {
+    function moved(x: real, y: real, panelArmed = false, now = Date.now()): void {
         if (!nav.swipe.fingers || nav.swipe.phase === "cancelled") return
         const previous = nav.legTime
-        nav = Logic.navMove(nav, x, y, Date.now(), panelArmed)
+        nav = Logic.navMove(nav, x, y, now, panelArmed)
         if (nav.swipe.phase === "cancelled") {
             cancel()
             return
@@ -106,7 +111,7 @@ PanelWindow {
                 if (nav.leg && blob.active) blob.reset()
                 return
             }
-            if (!stale.running || nav.legTime !== previous) expireFrom(nav.legTime)
+            if (!stale.running || nav.legTime !== previous) expireFrom(nav.legTime, now)
             if (blob.phase !== "held") {
                 if (!nav.direction) return
                 blob.begin("right", nav.anchor.x, nav.anchor.y)
@@ -115,19 +120,23 @@ PanelWindow {
         blob.follow(x, y, nav.direction, nav.progress)
     }
     // only a true return lets EdgePull decide whether to open the center.
-    function lifted(released: bool, point: var): bool {
+    function lifted(released: bool, point: var, now = Date.now()): bool {
         if (!nav.swipe.fingers) return false
         stale.stop()
-        const result = Logic.navUp(nav, released && point?.device === device, Date.now(), point)
+        const observed = streaming
+        const result = Logic.navUp(nav, released && (observed || point?.device === device), now, point)
         nav = result.nav
         if (nav.swipe.fingers) return false
         releaseFallbacks()
         device = null
-        if (!result.action) {
+        streaming = false
+        const streamBound = observed || overviewOverGame
+        if (!result.action || (streamBound && queue.length >= 8)) {
             blob.retract()
             return result.inward
         }
-        pending = action.createObject(root, { command: ["niri", "msg", "action", result.action], releasedAt: Date.now() })
+        pending = action.createObject(root, { command: ["niri", "msg", "action", result.action],
+            releasedAt: Date.now(), streamBound, fromOverview: overviewOverGame })
         queue.push(pending)
         if (queue.length === 1) dispatch()
         return false
@@ -154,11 +163,18 @@ PanelWindow {
         if (name.startsWith("focus-column-")) return knownWorkspace && before.workspace === after.workspace && changedWindow
         return (knownWorkspace && before.workspace !== after.workspace) || changedWindow
     }
+    function streamLost(): void {
+        for (const run of queue) if (run.streamBound) run.expired = true
+        if (pending?.streamBound) {
+            pending = null
+            blob.retract()
+        }
+    }
     function dispatch(): void {
         const run = queue[0]
         if (!run) return
         const age = Date.now() - run.releasedAt
-        if (age < 0 || age >= Logic.navTimeoutMs) {
+        if (run.expired || (run.fromOverview && !overviewOverGame) || age < 0 || age >= Logic.navTimeoutMs) {
             finish(run, false)
             return
         }
@@ -199,6 +215,9 @@ PanelWindow {
         Process {
             id: run
             required property double releasedAt
+            required property bool streamBound
+            required property bool fromOverview
+            property bool expired: false
             property var before: null
             property bool changed: false
             property bool ok: false

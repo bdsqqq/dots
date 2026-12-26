@@ -2,6 +2,7 @@
 import QtQml
 QtObject {
     property bool ready: true
+    property bool monitorsOn: true
     property bool fullscreen: false
     property var focus: ({ workspace: 1, window: 10, overview: false })
     readonly property var navigationState: ready ? focus : null

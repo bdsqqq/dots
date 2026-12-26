@@ -1,0 +1,1018 @@
+diff --git a/resources/niri-session b/resources/niri-session
+index 40296ab..fe6ccc8 100755
+--- a/resources/niri-session
++++ b/resources/niri-session
+@@ -65,7 +65,7 @@ if hash systemctl >/dev/null 2>&1; then
+     systemctl --user start --job-mode=replace-irreversibly niri-shutdown.target
+ 
+     # Unset environment that we've set.
+-    systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET
++    systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET NIRI_SHELL_EDGE_SOCKET
+ elif hash dinitctl >/dev/null 2>&1; then
+     # Check that the user dinit daemon is running
+     if ! pgrep -u "$(id -u)" dinit >/dev/null 2>&1; then
+@@ -104,7 +104,7 @@ elif hash dinitctl >/dev/null 2>&1; then
+         fi"' niri >/dev/null 2>&1
+ 
+     # Unset environment that we've set.
+-    dinitctl --quiet --user unsetenv WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET 2>/dev/null
++    dinitctl --quiet --user unsetenv WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET NIRI_SHELL_EDGE_SOCKET 2>/dev/null
+ else
+     echo "No systemd or dinit detected, please use niri --session instead."
+ fi
+diff --git a/src/backend/tty.rs b/src/backend/tty.rs
+index 8afb66f..564ab93 100644
+--- a/src/backend/tty.rs
++++ b/src/backend/tty.rs
+@@ -613,6 +613,7 @@ impl Tty {
+     }
+ 
+     fn on_session_event(&mut self, niri: &mut Niri, event: SessionEvent) {
++        niri.shell_edge.cancel();
+         let _span = tracy_client::span!("Tty::on_session_event");
+ 
+         match event {
+diff --git a/src/handlers/layer_shell.rs b/src/handlers/layer_shell.rs
+index d9edfe3..b83332f 100644
+--- a/src/handlers/layer_shell.rs
++++ b/src/handlers/layer_shell.rs
+@@ -70,7 +70,7 @@ impl WlrLayerShellHandler for State {
+             None
+         };
+         if let Some(output) = output {
+-            self.niri.output_resized(&output);
++            self.niri.refresh_output_layout(&output);
+         }
+     }
+ 
+@@ -228,7 +228,7 @@ impl State {
+         drop(map);
+ 
+         // This will call queue_redraw() inside.
+-        self.niri.output_resized(&output);
++        self.niri.refresh_output_layout(&output);
+ 
+         true
+     }
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 775d000..552fb8a 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -75,6 +75,7 @@ pub mod pick_window_grab;
+ pub mod resize_grab;
+ pub mod scroll_swipe_gesture;
+ pub mod scroll_tracker;
++mod shell_edge;
+ pub mod spatial_movement_grab;
+ pub mod swipe_tracker;
+ pub mod touch_overview_grab;
+@@ -195,6 +196,8 @@ impl State {
+             self.niri.on_power_key_press(device, time);
+         }
+ 
++        // record occupancy before a wake-up can consume the down or turn the screen on.
++        self.observe_shell_edge(&event);
+         if self.on_wake_prompt_input(&event) {
+             return;
+         }
+@@ -1114,6 +1117,7 @@ impl State {
+             return;
+         }
+ 
++        self.niri.shell_edge.cancel();
+         if let Some(touch) = self.niri.seat.get_touch() {
+             touch.cancel(self);
+         }
+diff --git a/src/input/shell_edge.rs b/src/input/shell_edge.rs
+new file mode 100644
+index 0000000..3917575
+--- /dev/null
++++ b/src/input/shell_edge.rs
+@@ -0,0 +1,126 @@
++use std::any::TypeId;
++
++use smithay::backend::input::{AbsolutePositionEvent, Device, Event, InputEvent, TouchEvent};
++use smithay::backend::libinput::LibinputInputBackend;
++use smithay::input::touch::TouchDownGrab;
++
++use super::{modifiers_from_state, InputBackend};
++use crate::ipc::shell_edge::Point;
++use crate::niri::{LockState, State};
++use crate::ui::wake_prompt::WakePrompt;
++use crate::utils::get_credentials_for_surface;
++
++impl State {
++    fn shell_edge_allowed(&self) -> bool {
++        let n = &self.niri;
++        matches!(n.lock_state, LockState::Unlocked)
++            && self.backend.is_active()
++            && n.monitors_active
++            && !n.is_lid_closed
++            && !n.should_ignore_power_key()
++            && matches!(n.wake_prompt, WakePrompt::Off)
++            && !n.window_mru_ui.is_open()
++            && !n.screenshot_ui.is_open()
++            && !n.exit_confirm_dialog.is_open()
++            && !n.layout.is_overview_open()
++            && n.popup_grab.is_none()
++            && !n.seat.get_keyboard().is_some_and(|k| k.is_grabbed())
++            && !n.seat.get_pointer().is_some_and(|p| p.is_grabbed())
++            && n.seat.get_touch().is_some_and(|t| {
++                // smithay installs this implicit grab on every ordinary app down.
++                t.with_grab(|_, grab| grab.as_any().is::<TouchDownGrab<State>>())
++                    .unwrap_or(true)
++            })
++    }
++
++    pub(crate) fn refresh_shell_edge(&mut self) {
++        if self.niri.shell_edge.active() && !self.shell_edge_allowed() {
++            self.niri.shell_edge.cancel();
++        }
++    }
++
++    fn shell_edge_point<I: InputBackend>(
++        &self,
++        evt: &impl AbsolutePositionEvent<I>,
++        down: bool,
++    ) -> Option<Point> {
++        let n = &self.niri;
++        let pid = n.shell_edge.pid()?;
++        if !self.shell_edge_allowed() {
++            return None;
++        }
++        // libinput uses output_for_touch. keep that mapping even at the exact
++        // right/bottom boundary, which output_under can assign to a neighbour.
++        let output = n.output_for_touch()?;
++        let geo = n.global_space.output_geometry(output)?;
++        let pos = self.compute_touch_location(evt)?;
++        let local = pos - geo.loc.to_f64();
++        let point = Point {
++            output: output.name(),
++            width: geo.size.w.into(),
++            height: geo.size.h.into(),
++            scale: output.current_scale().fractional_scale(),
++            x: local.x,
++            y: local.y,
++        };
++        if down {
++            let mods = modifiers_from_state(n.seat.get_keyboard()?.modifier_state());
++            if !point.on_edge()
++                || n.seat.get_touch()?.is_grabbed()
++                || mods.contains(self.backend.mod_key(&n.config.borrow()).to_modifiers())
++            {
++                return None;
++            }
++            // only the initial hit matters: revealing a panel must not cancel
++            // the drag that revealed it. never infer ownership from app_id.
++            if let Some((surface, _)) = n.contents_under(pos).surface {
++                if get_credentials_for_surface(&surface)?.pid == pid {
++                    return None;
++                }
++            }
++        }
++        Some(point)
++    }
++
++    pub(super) fn observe_shell_edge<I: InputBackend + 'static>(&mut self, input: &InputEvent<I>) {
++        if !self.niri.shell_edge_enabled
++            || TypeId::of::<I>() != TypeId::of::<LibinputInputBackend>()
++        {
++            return;
++        }
++        self.refresh_shell_edge();
++        match input {
++            InputEvent::TouchDown { event } => {
++                let point = self.shell_edge_point(event, true);
++                self.niri.shell_edge.down(
++                    (event.device().id(), event.slot().into()),
++                    point,
++                    event.time().micros() / 1000,
++                );
++            }
++            InputEvent::TouchMotion { event } if self.niri.shell_edge.active() => {
++                let point = self.shell_edge_point(event, false);
++                self.niri.shell_edge.motion(
++                    (event.device().id(), event.slot().into()),
++                    point,
++                    event.time().micros() / 1000,
++                );
++            }
++            InputEvent::TouchUp { event } => self.niri.shell_edge.up(
++                (event.device().id(), event.slot().into()),
++                event.time().micros() / 1000,
++                false,
++            ),
++            InputEvent::TouchCancel { event } => self.niri.shell_edge.up(
++                (event.device().id(), event.slot().into()),
++                event.time().micros() / 1000,
++                true,
++            ),
++            InputEvent::DeviceAdded { .. } => self.niri.shell_edge.device_changed(None),
++            InputEvent::DeviceRemoved { device } => {
++                self.niri.shell_edge.device_changed(Some(device.id()))
++            }
++            _ => (),
++        }
++    }
++}
+diff --git a/src/ipc/mod.rs b/src/ipc/mod.rs
+index c07f47e..de98796 100644
+--- a/src/ipc/mod.rs
++++ b/src/ipc/mod.rs
+@@ -1,2 +1,3 @@
+ pub mod client;
+ pub mod server;
++pub(crate) mod shell_edge;
+diff --git a/src/ipc/server.rs b/src/ipc/server.rs
+index 79b7389..70cfe78 100644
+--- a/src/ipc/server.rs
++++ b/src/ipc/server.rs
+@@ -204,6 +204,32 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
+             }
+         }
+ 
++        // private, one-way connection: never enter the public request/event
++        // schema, state replication, or event-stream client list.
++        if matches!(serde_json::from_slice::<&str>(&buf), Ok("ShellEdgeStream")) {
++            let stream = read.into_inner().reunite(write).unwrap().into_inner();
++            ctx.event_loop.insert_idle(move |state| {
++                let socket = Rc::new(stream);
++                let n = &mut state.niri;
++                let allowed = n.shell_edge_enabled
++                    && matches!(n.lock_state, crate::niri::LockState::Unlocked);
++                if !n.shell_edge.subscribe(socket.clone(), allowed) {
++                    return;
++                }
++                let source = Generic::new(socket, Interest::READ, Mode::Level);
++                if n.event_loop
++                    .insert_source(source, |_, socket, state| {
++                        state.niri.shell_edge.disconnected(socket);
++                        Ok(PostAction::Remove)
++                    })
++                    .is_err()
++                {
++                    n.shell_edge.disconnect();
++                }
++            });
++            return Ok(());
++        }
++
+         let request = serde_json::from_slice(&buf)
+             .context("error parsing request")
+             .map_err(|err| err.to_string());
+diff --git a/src/ipc/shell_edge/tests.rs b/src/ipc/shell_edge/tests.rs
+new file mode 100644
+index 0000000..a9681aa
+--- /dev/null
++++ b/src/ipc/shell_edge/tests.rs
+@@ -0,0 +1,257 @@
++use std::io::{BufRead, BufReader, Read};
++
++use serde_json::{json, Value};
++
++use super::*;
++
++fn point(x: f64, y: f64) -> Point {
++    Point {
++        output: "eDP-1".into(),
++        width: 800.,
++        height: 600.,
++        scale: 1.25,
++        x,
++        y,
++    }
++}
++
++fn id(slot: i32) -> (String, i32) {
++    ("event0".into(), slot)
++}
++
++fn connected() -> (ShellEdge, BufReader<UnixStream>) {
++    let (a, b) = UnixStream::pair().unwrap();
++    a.set_nonblocking(true).unwrap();
++    b.set_nonblocking(true).unwrap();
++    let peer = Peer {
++        pid: std::process::id() as i32,
++        pidfd: peer_pidfd(&a).unwrap(),
++        socket: Rc::new(a),
++    };
++    (
++        ShellEdge {
++            peer: Some(peer),
++            ..Default::default()
++        },
++        BufReader::new(b),
++    )
++}
++
++fn next(reader: &mut BufReader<UnixStream>) -> Value {
++    let mut line = String::new();
++    reader.read_line(&mut line).unwrap();
++    serde_json::from_str(&line).unwrap()
++}
++
++impl ShellEdge {
++    pub(crate) fn test_contact() -> (Self, BufReader<UnixStream>) {
++        let (mut shell, mut reader) = connected();
++        shell.down(id(0), Some(point(400., 2.)), 1);
++        assert_eq!(next(&mut reader)["phase"], "down");
++        (shell, reader)
++    }
++}
++
++#[test]
++fn exact_service_and_package_only() {
++    let group = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/quickshell.service\n";
++    let exe = Path::new("/nix/store/4n1026dn5zmsd8rvi486aijc6qwzss3n-quickshell-wrapped-0.3.2/bin/.quickshell-wrapped");
++    assert!(is_shell(1000, group, exe));
++    assert!(!is_shell(1001, group, exe));
++    assert!(!is_shell(
++        1000,
++        &group.replace("app.slice", "other.slice"),
++        exe
++    ));
++    assert!(!is_shell(
++        1000,
++        &group.replace(".service\n", ".service/child\n"),
++        exe
++    ));
++    assert!(!is_shell(
++        1000,
++        group,
++        Path::new("/tmp/bin/.quickshell-wrapped")
++    ));
++    assert!(!is_shell(1000, group, &exe.with_file_name("helper")));
++}
++
++#[test]
++fn deny_other_peers_and_second_subscriber_with_err_and_eof() {
++    let (mut shell, _keep_alive) = connected();
++    for allowed in [true, false, true] {
++        let (a, b) = UnixStream::pair().unwrap();
++        let mut reader = BufReader::new(b);
++        assert!(!shell.subscribe(Rc::new(a), allowed));
++        assert!(next(&mut reader)["Err"].is_string());
++        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
++        shell.disconnect();
++    }
++}
++
++#[test]
++fn four_physical_edges_and_no_interior_starts() {
++    let (mut shell, mut reader) = connected();
++    for (x, y) in [
++        (40.1, 300.),
++        (759.9, 300.),
++        (400., 40.1),
++        (400., 559.9),
++        (-1., 0.),
++        (f64::NAN, 0.),
++    ] {
++        shell.down(id(1), Some(point(x, y)), 10);
++        shell.motion(id(1), Some(point(0., 0.)), 20);
++        shell.up(id(1), 30, false);
++    }
++    for (i, (x, y)) in [(40., 300.), (760., 300.), (400., 40.), (400., 560.)]
++        .into_iter()
++        .enumerate()
++    {
++        shell.down(id(1), Some(point(x, y)), 100);
++        shell.motion(id(1), Some(point(400., 300.)), 99);
++        shell.up(id(1), 100, false);
++        for (phase, x, y) in [("down", x, y), ("move", 400., 300.), ("up", 400., 300.)] {
++            assert_eq!(
++                next(&mut reader),
++                json!({"phase":phase,"seq":i+1,"output":"eDP-1","width":800.,"height":600.,"scale":1.25,"timeMs":100,"x":x,"y":y})
++            );
++        }
++    }
++}
++
++#[test]
++fn second_contact_blocks_even_across_devices_and_no_restart_until_all_up() {
++    let (mut shell, mut reader) = connected();
++    let other = ("event1".to_owned(), 0);
++    shell.down(id(0), Some(point(1., 10.)), 1);
++    shell.down(other.clone(), None, 2);
++    shell.up(id(0), 3, false);
++    shell.down(id(1), Some(point(0., 0.)), 4);
++    shell.motion(id(1), Some(point(400., 300.)), 5);
++    shell.up(other, 6, false);
++    shell.up(id(1), 7, false);
++    shell.down(id(0), None, 8);
++    shell.down(id(1), Some(point(0., 0.)), 9);
++    shell.device_changed(Some("event0".into()));
++    shell.down(id(0), Some(point(2., 2.)), 10);
++    shell.up(id(0), 11, true);
++    assert_eq!(next(&mut reader)["phase"], "down");
++    assert_eq!(next(&mut reader), json!({"phase":"blocked", "seq":1}));
++    assert_eq!(next(&mut reader), json!({"phase":"clear", "seq":1}));
++    assert_eq!(next(&mut reader)["seq"], 2);
++    assert_eq!(next(&mut reader)["phase"], "cancel");
++}
++
++fn quiet(reader: &mut BufReader<UnixStream>) {
++    assert_eq!(
++        reader.read(&mut [0]).unwrap_err().kind(),
++        std::io::ErrorKind::WouldBlock
++    );
++}
++
++#[test]
++fn paired_signals_only_at_overlap_and_last_release() {
++    for cancel in [false, true] {
++        for first_up in [0, 1] {
++            let (mut shell, mut reader) = connected();
++            shell.down(id(0), Some(point(0., 2.)), 1);
++            assert_eq!(next(&mut reader)["phase"], "down");
++            shell.down(id(1), Some(point(400., 300.)), 2);
++            assert_eq!(next(&mut reader), json!({"phase":"blocked", "seq":1}));
++            assert!(!shell.active());
++            shell.up(id(first_up), 3, cancel);
++            shell.cancel();
++            shell.motion(id(1 - first_up), Some(point(200., 100.)), 4);
++            shell.down(id(2), Some(point(0., 0.)), 5);
++            shell.up(id(1 - first_up), 6, !cancel);
++            quiet(&mut reader);
++            shell.up(id(2), 7, cancel);
++            assert_eq!(next(&mut reader), json!({"phase":"clear", "seq":1}));
++            shell.up(id(2), 8, true);
++            shell.device_changed(Some("event0".into()));
++            quiet(&mut reader);
++            shell.down(id(0), Some(point(0., 0.)), 9);
++            assert_eq!(next(&mut reader)["seq"], 2);
++        }
++    }
++}
++
++#[test]
++fn device_removal_clears_only_the_last_held_contact() {
++    let (mut shell, mut reader) = connected();
++    shell.down(id(0), Some(point(0., 2.)), 1);
++    shell.down(("event1".into(), 0), None, 2);
++    assert_eq!(next(&mut reader)["phase"], "down");
++    assert_eq!(next(&mut reader), json!({"phase":"blocked", "seq":1}));
++    shell.device_changed(Some("event1".into()));
++    shell.device_changed(None);
++    quiet(&mut reader);
++    shell.device_changed(Some("event0".into()));
++    assert_eq!(next(&mut reader), json!({"phase":"clear", "seq":1}));
++    quiet(&mut reader);
++}
++
++#[test]
++fn no_signals_for_unobserved_contacts_or_replacement_peer() {
++    let (mut shell, mut reader) = connected();
++    for start in [None, Some(point(400., 300.))] {
++        shell.down(id(0), start, 1);
++        shell.down(id(1), Some(point(0., 0.)), 2);
++        shell.up(id(0), 3, false);
++        shell.up(id(1), 4, false);
++        quiet(&mut reader);
++    }
++    shell.down(id(0), Some(point(1., 2.)), 5);
++    shell.down(id(1), None, 6);
++    assert_eq!(next(&mut reader)["phase"], "down");
++    assert_eq!(next(&mut reader), json!({"phase":"blocked", "seq":1}));
++    // lock cancels first, then closes the subscriber even between gestures.
++    shell.cancel();
++    shell.disconnect();
++    assert_eq!(reader.read(&mut [0]).unwrap(), 0);
++    let (replacement, mut reader) = connected();
++    shell.peer = replacement.peer;
++    shell.up(id(0), 7, false);
++    shell.down(id(2), Some(point(0., 0.)), 8);
++    shell.device_changed(Some("event0".into()));
++    quiet(&mut reader);
++    shell.down(id(0), Some(point(1., 2.)), 9);
++    assert_eq!(next(&mut reader)["seq"], 2);
++}
++
++#[test]
++fn no_replay_on_disconnect_or_output_change() {
++    let (mut shell, mut reader) = connected();
++    shell.down(id(0), Some(point(0., 2.)), 1);
++    let stale = shell.peer.as_ref().unwrap().socket.clone();
++    shell.disconnect();
++    assert_eq!(next(&mut reader)["phase"], "down");
++    assert_eq!(reader.read(&mut [0]).unwrap(), 0);
++    let (replacement, mut reader) = connected();
++    shell.peer = replacement.peer;
++    shell.disconnected(&stale);
++    shell.motion(id(0), Some(point(50., 2.)), 2);
++    shell.up(id(0), 3, false);
++    shell.down(id(1), Some(point(0., 2.)), 4);
++    let mut changed = point(200., 100.);
++    changed.output = "DP-1".into();
++    shell.motion(id(1), Some(changed), 5);
++    assert_eq!(next(&mut reader)["phase"], "down");
++    assert_eq!(next(&mut reader)["phase"], "cancel");
++    assert!(!shell.active());
++}
++
++#[test]
++fn backpressure_drops_subscriber_without_waiting_for_a_reader() {
++    let (mut shell, _reader) = connected();
++    shell.down(id(0), Some(point(0., 2.)), 1);
++    assert!(shell.active());
++    for ms in 2..100_000 {
++        shell.motion(id(0), Some(point(3., 2.)), ms);
++        if !shell.active() {
++            break;
++        }
++    }
++    assert!(shell.pid().is_none());
++}
+diff --git a/src/ipc/shell_edge.rs b/src/ipc/shell_edge.rs
+new file mode 100644
+index 0000000..6650d3c
+--- /dev/null
++++ b/src/ipc/shell_edge.rs
+@@ -0,0 +1,307 @@
++use std::collections::HashSet;
++use std::io::Write;
++use std::net::Shutdown;
++use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
++use std::os::unix::net::UnixStream;
++use std::path::Path;
++use std::rc::Rc;
++use std::{fs, mem};
++
++use serde::Serialize;
++use smithay::reexports::rustix::event::{poll, PollFd, PollFlags, Timespec};
++use smithay::reexports::rustix::net::sockopt::socket_peercred;
++use smithay::reexports::rustix::process::geteuid;
++
++use crate::utils::get_monotonic_time;
++
++#[cfg(test)]
++mod tests;
++
++// the service wrapper includes niri, so pinning its store hash here would make a cycle.
++fn is_shell(uid: u32, cgroup: &str, exe: &Path) -> bool {
++    let expected = format!(
++        "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/quickshell.service\n"
++    );
++    if cgroup != expected || !exe.ends_with("bin/.quickshell-wrapped") {
++        return false;
++    }
++    let Some(package) = exe.parent().and_then(Path::parent) else {
++        return false;
++    };
++    package.parent() == Some(Path::new("/nix/store"))
++        && package
++            .file_name()
++            .and_then(|s| s.to_str())
++            .is_some_and(|s| {
++                s.get(32..)
++                    .is_some_and(|name| name.starts_with("-quickshell-wrapped-"))
++            })
++}
++
++// opening /proc/<pid> or calling pidfd_open alone can select a recycled pid. ask
++// the socket for a reference to the original peer and check it after reading /proc.
++fn peer_pidfd(socket: &UnixStream) -> Option<OwnedFd> {
++    let mut fd: libc::c_int = -1;
++    let mut len = mem::size_of_val(&fd) as libc::socklen_t;
++    // SAFETY: both pointers are writable for the supplied lengths; on success
++    // SO_PEERPIDFD returns a new descriptor owned by the caller.
++    unsafe {
++        if libc::getsockopt(
++            socket.as_raw_fd(),
++            libc::SOL_SOCKET,
++            libc::SO_PEERPIDFD,
++            (&mut fd as *mut libc::c_int).cast(),
++            &mut len,
++        ) != 0
++            || fd < 0
++        {
++            return None;
++        }
++        Some(OwnedFd::from_raw_fd(fd))
++    }
++}
++
++struct Peer {
++    socket: Rc<UnixStream>,
++    pid: i32,
++    pidfd: OwnedFd,
++}
++
++impl Peer {
++    fn authorize(socket: Rc<UnixStream>) -> Option<Self> {
++        let creds = socket_peercred(&*socket).ok()?;
++        if creds.uid != geteuid() {
++            return None;
++        }
++        let pid = creds.pid.as_raw_pid();
++        let pidfd = peer_pidfd(&socket)?;
++        let group = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
++        let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
++        is_shell(creds.uid.as_raw(), &group, &exe).then_some(Self { socket, pid, pidfd })
++    }
++
++    fn live(&self) -> bool {
++        let mut fds = [
++            PollFd::new(&self.pidfd, PollFlags::IN),
++            PollFd::new(&*self.socket, PollFlags::IN),
++        ];
++        matches!(poll(&mut fds, Some(&Timespec::default())), Ok(0))
++    }
++
++    fn send(&self, line: &[u8]) -> bool {
++        // no userspace queue. a partial write is fatal too: the reader must
++        // discard its unfinished line and contact at eof.
++        self.live() && (&*self.socket).write(line).ok() == Some(line.len())
++    }
++}
++
++#[derive(Serialize)]
++pub(crate) struct Point {
++    pub output: String,
++    pub width: f64,
++    pub height: f64,
++    pub scale: f64,
++    pub x: f64,
++    pub y: f64,
++}
++
++impl Point {
++    fn valid(&self) -> bool {
++        self.scale.is_finite()
++            && self.scale > 0.
++            && self.width > 0.
++            && self.height > 0.
++            && (0.0..=self.width).contains(&self.x)
++            && (0.0..=self.height).contains(&self.y)
++    }
++
++    pub fn on_edge(&self) -> bool {
++        self.valid()
++            && self
++                .x
++                .min(self.width - self.x)
++                .min(self.y)
++                .min(self.height - self.y)
++                * self.scale
++                <= 50.
++    }
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct Contact {
++    phase: &'static str,
++    seq: u64,
++    time_ms: u64,
++    #[serde(flatten)]
++    point: Point,
++}
++
++#[derive(Default)]
++pub(crate) struct ShellEdge {
++    peer: Option<Peer>,
++    // observe occupancy even while locked or disconnected, never the positions
++    // of those contacts. libinput slots are per device, not per seat.
++    held: HashSet<(String, i32)>,
++    contact: Option<Contact>,
++    blocked: Option<u64>,
++    seq: u64,
++    last_ms: u64,
++}
++
++impl ShellEdge {
++    pub fn subscribe(&mut self, socket: Rc<UnixStream>, allowed: bool) -> bool {
++        if socket.set_nonblocking(true).is_err() {
++            return false;
++        }
++        if self.peer.as_ref().is_some_and(|p| !p.live()) {
++            self.disconnect();
++        }
++        if allowed && self.peer.is_none() {
++            if let Some(peer) = Peer::authorize(socket.clone()) {
++                if peer.send(b"{\"Ok\":\"Handled\"}\n") {
++                    self.peer = Some(peer);
++                    return true;
++                }
++                return false;
++            }
++        }
++        let _ = (&*socket).write(b"{\"Err\":\"shell edge stream unavailable\"}\n");
++        false
++    }
++
++    pub fn disconnected(&mut self, socket: &Rc<UnixStream>) {
++        if self
++            .peer
++            .as_ref()
++            .is_some_and(|p| Rc::ptr_eq(&p.socket, socket))
++        {
++            self.disconnect();
++        }
++    }
++
++    pub fn disconnect(&mut self) {
++        self.contact = None;
++        self.blocked = None;
++        if let Some(peer) = self.peer.take() {
++            let _ = peer.socket.shutdown(Shutdown::Both);
++        }
++    }
++
++    pub fn pid(&self) -> Option<i32> {
++        self.peer.as_ref().map(|p| p.pid)
++    }
++
++    pub fn active(&self) -> bool {
++        self.contact.is_some()
++    }
++
++    pub fn device_changed(&mut self, removed: Option<String>) {
++        self.cancel();
++        if let Some(device) = removed {
++            self.held.retain(|(dev, _)| *dev != device);
++            self.clear_if_released();
++        }
++    }
++
++    pub fn down(&mut self, id: (String, i32), point: Option<Point>, ms: u64) {
++        let first = self.held.is_empty();
++        if !self.held.insert(id) {
++            self.cancel();
++            return;
++        }
++        if !first {
++            // tell the shell how long the overlap lasts, even if a third finger joins.
++            // only the stream that saw the original down gets this pair.
++            if let Some(contact) = self.contact.take() {
++                self.blocked = Some(contact.seq);
++                self.signal("blocked", contact.seq);
++            }
++            return;
++        }
++        if self.peer.is_none() {
++            return;
++        }
++        if let Some(point) = point.filter(Point::on_edge) {
++            self.seq += 1;
++            self.contact = Some(Contact {
++                phase: "down",
++                seq: self.seq,
++                time_ms: ms,
++                point,
++            });
++            self.emit("down", ms);
++        }
++    }
++
++    pub fn motion(&mut self, id: (String, i32), point: Option<Point>, ms: u64) {
++        let Some(active) = &mut self.contact else {
++            return;
++        };
++        if let Some(p) = point.filter(|p| {
++            p.valid()
++                && self.held.contains(&id)
++                && p.output == active.point.output
++                && p.scale == active.point.scale
++                && p.width == active.point.width
++                && p.height == active.point.height
++        }) {
++            active.point = p;
++            self.emit("move", ms);
++        } else {
++            self.cancel();
++        }
++    }
++
++    pub fn up(&mut self, id: (String, i32), ms: u64, cancelled: bool) {
++        if self.held.remove(&id) && !cancelled {
++            self.emit("up", ms);
++            self.contact = None;
++        } else {
++            self.cancel();
++        }
++        self.clear_if_released();
++    }
++
++    fn clear_if_released(&mut self) {
++        if self.held.is_empty() {
++            if let Some(seq) = self.blocked.take() {
++                self.signal("clear", seq);
++            }
++        }
++    }
++
++    fn signal(&mut self, phase: &'static str, seq: u64) {
++        self.send(serde_json::to_vec(
++            &serde_json::json!({ "phase": phase, "seq": seq }),
++        ));
++    }
++
++    pub fn cancel(&mut self) {
++        if self.active() {
++            self.emit("cancel", get_monotonic_time().as_millis() as u64);
++            self.contact = None;
++        }
++    }
++
++    fn emit(&mut self, phase: &'static str, ms: u64) {
++        let Some(contact) = &mut self.contact else {
++            return;
++        };
++        self.last_ms = self.last_ms.max(ms);
++        contact.time_ms = self.last_ms;
++        contact.phase = phase;
++        let line = serde_json::to_vec(contact);
++        self.send(line);
++    }
++
++    fn send(&mut self, line: serde_json::Result<Vec<u8>>) {
++        let Ok(mut line) = line else {
++            return self.disconnect();
++        };
++        line.push(b'\n');
++        if !self.peer.as_ref().is_some_and(|p| p.send(&line)) {
++            self.disconnect();
++        }
++    }
++}
+diff --git a/src/main.rs b/src/main.rs
+index dc74852..53d80fc 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -219,9 +219,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     );
+ 
+     // Set NIRI_SOCKET for children.
++    env::remove_var("NIRI_SHELL_EDGE");
++    env::set_var("NIRI_SHELL_EDGE_SOCKET", "");
+     if let Some(ipc) = &state.niri.ipc_server {
+         let socket_path = ipc.socket_path.as_deref().unwrap();
+         env::set_var(SOCKET_PATH_ENV, socket_path);
++        if state.niri.shell_edge_enabled {
++            env::set_var("NIRI_SHELL_EDGE_SOCKET", socket_path);
++        }
+         info!("IPC listening on: {}", socket_path.to_string_lossy());
+     }
+ 
+@@ -309,6 +314,7 @@ fn import_environment() {
+         "XDG_CURRENT_DESKTOP",
+         "XDG_SESSION_TYPE",
+         SOCKET_PATH_ENV,
++        "NIRI_SHELL_EDGE_SOCKET",
+     ]
+     .join(" ");
+ 
+diff --git a/src/niri.rs b/src/niri.rs
+index b48aa2c..b80f31d 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -512,6 +512,8 @@ pub struct Niri {
+     pub gnome_shell: Option<crate::dbus::gnome_shell::Shell>,
+ 
+     pub ipc_server: Option<IpcServer>,
++    pub shell_edge_enabled: bool,
++    pub(crate) shell_edge: crate::ipc::shell_edge::ShellEdge,
+     pub ipc_outputs_changed: bool,
+ 
+     pub satellite: Option<Satellite>,
+@@ -905,11 +907,13 @@ impl State {
+ 
+         debug!("laptop lid {}", if is_closed { "closed" } else { "opened" });
+         self.niri.is_lid_closed = is_closed;
++        self.niri.shell_edge.cancel();
+         self.backend.on_output_config_changed(&mut self.niri);
+     }
+ 
+     fn refresh(&mut self) {
+         let _span = tracy_client::span!("State::refresh");
++        self.refresh_shell_edge();
+ 
+         // Handle commits for surfaces whose blockers cleared this cycle. This should happen before
+         // layout.refresh() since this is where these surfaces handle commits.
+@@ -2358,6 +2362,7 @@ impl State {
+ 
+     /// Cancel pointing device grabs like drag-and-drop, etc.
+     pub fn cancel_pointing_grabs(&mut self) {
++        self.niri.shell_edge.cancel();
+         let time = InputTime::now();
+         self.niri
+             .seat
+@@ -2611,6 +2616,7 @@ impl State {
+                 self.set_lid_closed(is_closed);
+             }
+             Login1ToNiri::PrepareForSleep(start) => {
++                self.niri.shell_edge.cancel();
+                 trace!(
+                     "login1 {}",
+                     if start { "going to sleep" } else { "woke up" }
+@@ -3128,6 +3134,8 @@ impl Niri {
+             gnome_shell: None,
+ 
+             ipc_server,
++            shell_edge_enabled: env::var_os("NIRI_SHELL_EDGE").is_some_and(|s| s == "1"),
++            shell_edge: Default::default(),
+             ipc_outputs_changed: false,
+ 
+             satellite: None,
+@@ -3191,6 +3199,7 @@ impl Niri {
+ 
+     /// Repositions all outputs, optionally adding a new output.
+     pub fn reposition_outputs(&mut self, new_output: Option<&Output>) {
++        self.shell_edge.cancel();
+         let _span = tracy_client::span!("Niri::reposition_outputs");
+ 
+         #[derive(Debug)]
+@@ -3486,6 +3495,13 @@ impl Niri {
+     }
+ 
+     pub fn output_resized(&mut self, output: &Output) {
++        self.shell_edge.cancel();
++        self.refresh_output_layout(output);
++    }
++
++    // layer commits can change the work area but not touch coordinates.
++    // opening a panel must not cancel the drag that revealed it.
++    pub(crate) fn refresh_output_layout(&mut self, output: &Output) {
+         let output_size = output_size(output);
+         let scale = output.current_scale();
+         let transform = output.current_transform();
+@@ -3542,6 +3558,7 @@ impl Niri {
+     }
+ 
+     pub fn deactivate_monitors(&mut self, backend: &mut Backend) {
++        self.shell_edge.cancel();
+         if !self.monitors_active {
+             return;
+         }
+@@ -7380,6 +7397,7 @@ impl Niri {
+     }
+ 
+     pub fn clear_input_state(&mut self) {
++        self.shell_edge.cancel();
+         self.suppressed_keys.clear();
+         self.suppressed_buttons.clear();
+         self.pending_release_binds.clear();
+@@ -7447,6 +7465,8 @@ impl Niri {
+     }
+ 
+     pub fn lock(&mut self, confirmation: SessionLocker) {
++        self.shell_edge.cancel();
++        self.shell_edge.disconnect();
+         // Check if another client is in the process of locking.
+         if matches!(self.lock_state, LockState::WaitingForSurfaces { .. }) {
+             // If the client is dead, this will refuse a new one, but that's fine since this state
+diff --git a/src/tests/layer_shell.rs b/src/tests/layer_shell.rs
+index ecbb5d6..e9c7b4f 100644
+--- a/src/tests/layer_shell.rs
++++ b/src/tests/layer_shell.rs
+@@ -567,6 +567,49 @@ fn map_layer(f: &mut Fixture, id: ClientId, namespace: &str, anchor: Anchor) ->
+     surface
+ }
+ 
++#[test]
++fn shell_edge_survives_layer_commits_and_destroy() {
++    let mut f = Fixture::new();
++    f.add_output(1, (1920, 1080));
++    f.niri().seat.add_touch();
++    let client = f.add_client();
++    let (edge, _reader) = crate::ipc::shell_edge::ShellEdge::test_contact();
++    f.niri().shell_edge = edge;
++
++    let panel = map_layer(&mut f, client, "launcher", Anchor::Top);
++    assert!(f.niri().shell_edge.active());
++    f.client(client).layer(&panel).commit();
++    f.double_roundtrip(client);
++    assert!(f.niri().shell_edge.active());
++    f.client(client).layer(&panel).layer_surface.destroy();
++    f.double_roundtrip(client);
++    assert!(f.niri().shell_edge.active());
++}
++
++#[test]
++fn shell_edge_cancels_on_output_changes_even_if_dimensions_match() {
++    use smithay::output::{Mode, Scale as OutputScale};
++
++    let mut f = Fixture::new();
++    f.add_output(1, (1920, 1080));
++    let output = f.niri_output(1);
++    let mode = Mode {
++        size: (1280, 720).into(),
++        refresh: 60_000,
++    };
++    for (mode, transform, scale) in [
++        (Some(mode), None, None),
++        (None, None, Some(OutputScale::Fractional(1.25))),
++        (None, Some(Transform::_180), None),
++    ] {
++        let (edge, _reader) = crate::ipc::shell_edge::ShellEdge::test_contact();
++        f.niri().shell_edge = edge;
++        output.change_current_state(mode, transform, scale, None);
++        f.niri().output_resized(&output);
++        assert!(!f.niri().shell_edge.active());
++    }
++}
++
+ /// Whether a red surface is visible at the left, top and right edges of the output.
+ fn visible(f: &mut Fixture, target: RenderTarget) -> [bool; 3] {
+     let state = f.niri_state();

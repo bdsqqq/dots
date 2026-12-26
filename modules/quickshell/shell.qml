@@ -366,11 +366,8 @@ ShellRoot {
         }
     }
 
-    // the right edge and the top's three parts: a strip per output that
-    // follows the finger (EdgeStrips.qml), or the bar while it covers the top
-    // ones, and lisgd's report on release wherever neither caught it: over a
-    // fullscreen window, or a first sample past 8px. both only open. an open
-    // surface covers its strip and tells of the same fingers.
+    // a strip per output, or the bar while it covers the top ones. for
+    // contacts that miss both, use niri's observations or legacy lisgd.
     property real edgeEndedAt: -Infinity
     property var navigationEndedAt: ({})
     // every pull on the owners; the bar shares the screen with any.
@@ -406,6 +403,7 @@ ShellRoot {
     // lisgd can't say where along the top a swipe was, only which corner it was
     // in or that it wasn't: "top" is the launcher's wherever no pull was followed.
     function edgeFallback(zone: string): void {
+        if (edgeStreamEnabled) return
         const owner = { right: "center", topRight: "controls", topLeft: "bar", top: "launcher" }[zone]
         if (!owner) {
             console.warn("edge: no such zone", zone)
@@ -421,6 +419,39 @@ ShellRoot {
     }
     // only the session that retired lisgd's one-finger navigation enables this route.
     readonly property bool navigationEnabled: Quickshell.env("QS_NAVIGATION") === "1"
+    readonly property bool edgeStreamEnabled: navigationEnabled && Quickshell.env("QS_EDGE_STREAM") === "1"
+    readonly property alias edgeStreamReady: edgeStream.ready
+    EdgeStream {
+        id: edgeStream
+        enabled: root.edgeStreamEnabled && root.niriState.ready && root.niriState.monitorsOn !== false
+        busy: enabled && [edgeHosts, leftHosts, bottomHosts, topHosts, topLeftHosts, topRightHosts, barHosts,
+            centerHosts, controlCenters, launcherHosts].some(hosts => hosts.instances.some(w => (w?.contacts ?? w?.slide?.swipe.fingers) > 0))
+        stripFor: root.observedStrip
+        onDisconnected: {
+            for (const nav of navigationHosts.instances) nav?.streamLost()
+        }
+    }
+
+    function observedStrip(e): var {
+        const screen = Quickshell.screens.find(s => s.name === e.output)
+        if (!screen || Math.abs(screen.width - e.width) >= 1 || Math.abs(screen.height - e.height) >= 1
+            || e.x < 0 || e.x > e.width || e.y < 0 || e.y > e.height) return null
+        // a wider observation band must not take the ends of the real
+        // side strips away from them. the horizontal strips own the corners.
+        if (popupOn(screen) && (e.x < Logic.edgeWidth || e.x >= screen.width - Logic.edgeWidth)) {
+            const side = hostOn(e.x < Logic.edgeWidth ? leftHosts : edgeHosts, screen)
+            if (side && e.y >= side.margins.top && e.y < screen.height - side.margins.bottom) return side
+        }
+        const reach = Logic.lisgdEdge / e.scale
+        const quarter = Logic.edgeQuarter(screen.width)
+        if (e.y <= reach && e.x < quarter) return hostOn(topLeftHosts, screen)
+        if (!popupOn(screen)) return null
+        if (e.y <= reach) return hostOn(e.x >= screen.width - quarter ? topRightHosts : topHosts, screen)
+        if (e.height - e.y <= reach) return hostOn(bottomHosts, screen)
+        if (e.x <= reach) return hostOn(leftHosts, screen)
+        if (e.width - e.x <= reach) return hostOn(edgeHosts, screen)
+        return null
+    }
     Variants {
         id: navigationHosts
         model: root.navigationEnabled ? Quickshell.screens : []
@@ -429,15 +460,32 @@ ShellRoot {
             required property var modelData
             screen: modelData
             navigationState: root.popupOn(modelData) ? root.niriState.navigationState : null
+            overviewOverGame: root.edgeStreamReady && navigationState?.overview === true && !root.niriState.clearOn(modelData)
             blocked: [topHosts, topLeftHosts, topRightHosts, barHosts].some(hosts => root.hostOn(hosts, modelData)?.contacts > 0)
             onFallbackEnded: zone => root.navigationEndedAt[zone] = Date.now()
         }
     }
-    component NavigationStrip: EdgeStrips {
+    component ShellStrip: EdgeStrips {
+        id: strip
+        suppress: edgeStream.conflict
+        mapped: shown || (root.edgeStreamReady && root.popupOn(screen)
+            && root.niriState.navigationState?.overview === false && root.niriState.fullscreenOn(screen) && nativeDrag)
+        Connections {
+            target: edgeStream
+            function onOutputsChanged(): void {
+                strip.nativeTouch = false
+                strip.nativeDrag = false
+            }
+        }
+    }
+    component NavigationStrip: ShellStrip {
         required property var modelData
         screen: modelData
         navigation: root.hostOn(navigationHosts, modelData)
-        shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
+        // niri's overview owns its touches. the existing overlay is the
+        // only route back when a fullscreen game still covers the workspace.
+        shown: root.popupOn(modelData) && (root.niriState.clearOn(modelData)
+            || (zone === "bottom" && navigation?.overviewOverGame === true))
         holes: root.claimsOver(modelData, edgeHosts)
         onTapped: root.tappedBeside(modelData, owner)
     }
@@ -467,7 +515,7 @@ ShellRoot {
         id: topRightHosts
         model: Quickshell.screens
 
-        EdgeStrips {
+        ShellStrip {
             required property var modelData
             readonly property var bar: root.hostOn(barHosts, modelData)
             screen: modelData
@@ -489,7 +537,7 @@ ShellRoot {
         id: topLeftHosts
         model: Quickshell.screens
 
-        EdgeStrips {
+        ShellStrip {
             required property var modelData
             readonly property var bar: root.hostOn(barHosts, modelData)
             screen: modelData
@@ -514,7 +562,7 @@ ShellRoot {
         id: topHosts
         model: Quickshell.screens
 
-        EdgeStrips {
+        ShellStrip {
             required property var modelData
             readonly property var bar: root.hostOn(barHosts, modelData)
             screen: modelData
@@ -581,6 +629,7 @@ ShellRoot {
         if (names.indexOf(focus) >= 0) return focus
         return names[0] ?? ""
     }
+    onPopupScreenChanged: if (edgeStreamEnabled) edgeStream.cancel()
     function popupOn(screen): bool {
         return !!screen && (root.popupScreen === "" || screen.name === root.popupScreen)
     }
@@ -688,6 +737,7 @@ ShellRoot {
 
         Bar {
             required property var modelData
+            suppressPulls: edgeStream.conflict
             screen: modelData
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen

@@ -13,8 +13,8 @@
 //
 // @prop zone - "left", "right", "bottom", or a part of the top: "topLeft" | "topRight", a quarter
 //   each, or "top", the half between them
-// @prop shown - map it. false over a fullscreen window: a game keeps its edge,
-//   and lisgd's report on release is the way in (`qs ipc call edge fallback`)
+// @prop shown - offer input. false over a fullscreen window: a game keeps its edge,
+//   and EdgeStream can feed the same pull without mapping a window
 // @prop live - it takes input. false under the bar, which takes these pulls
 //   itself: still mapped, as a new window is on screen too late for a finger
 //   that lands right after the bar has gone
@@ -39,6 +39,11 @@ PanelWindow {
     required screen
     property string zone: "right"
     property bool shown: true
+    // a Wayland touch stays on its first surface. a retained
+    // window has no input region or claims, but must finish that touch.
+    property bool mapped: shown
+    property bool nativeTouch: false
+    property bool nativeDrag: false
     property bool live: true
     property alias owner: puller.owner
     property alias surface: puller.surface
@@ -49,11 +54,26 @@ PanelWindow {
     readonly property alias contacts: all.fingers
 
     property var navigation: null
+    property bool suppress: false
+    readonly property alias observed: puller.observed
+    onSuppressChanged: {
+        if (!suppress || !contacts || all.ignored || observed) return
+        all.ignored = true
+        nativeTouch = false
+        nativeDrag = false
+        untap()
+        puller.reset()
+        ownsRight = false
+        navigation?.reset()
+    }
     // keep the right finger claimed through a turn, cancellation or second touch.
     property bool ownsRight: false
     Connections {
         target: strip.navigation
-        function onCancelled(): void { if (strip.ownsRight) puller.cancel(false) }
+        function onCancelled(): void {
+            if (strip.ownsRight) puller.cancel(false)
+            strip.nativeDrag = false
+        }
     }
     readonly property bool side: zone === "left" || zone === "right"
     readonly property bool top: !side && zone !== "bottom"
@@ -66,7 +86,7 @@ PanelWindow {
 
     property var holes: []
     mask: Primitives.Cover {
-        item: strip.live ? all : nothing
+        item: strip.shown && strip.live ? all : nothing
         holes: strip.holes
         origin: Qt.point(strip.anchors.left ? 0 : (strip.screen.width - strip.width) / (strip.zone === "top" ? 2 : 1),
                          strip.zone === "bottom" ? strip.screen.height - strip.implicitHeight : strip.margins.top)
@@ -74,7 +94,7 @@ PanelWindow {
 
     Item { id: nothing; width: 0; height: 0 }
 
-    readonly property var claims: visible && live ? [{
+    readonly property var claims: shown && visible && live ? [{
         x: mask.origin.x,
         y: mask.origin.y,
         width: width,
@@ -96,7 +116,7 @@ PanelWindow {
     implicitHeight: Logic.edgeWidth
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
-    visible: shown
+    visible: mapped
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-edge"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
@@ -111,55 +131,88 @@ PanelWindow {
         id: puller
         zone: strip.zone
         top: strip.top
-        bezel: strip.top ? (surface ? -surface.lead : 0) : strip.width
-        showing: strip.shown
-        onPullingChanged: if (pulling) all.untap()
+        bezel: strip.top ? (surface ? -surface.lead : 0) : observed ? strip.screen.width : strip.width
+        showing: strip.mapped
+        onPullingChanged: if (pulling) {
+            all.untap()
+            if (strip.nativeTouch) strip.nativeDrag = true
+        }
         onRequested: (open) => strip.requested(open)
         onFinished: (to) => {
             if (strip.ownsRight && to === "taken") strip.navigation.cancel()
             strip.finished(to)
+            if (to === "taken" || (to === "cancelled" && strip.navigation?.nav.swipe.phase !== "dragging"))
+                strip.nativeDrag = false
         }
         onEnded: strip.ended()
     }
+    // native input is strip-local; observed input has a virtual scene the
+    // size of the output, even when the real window has never been mapped.
+    function begin(x: real, y: real, device: var, scale: real, now: double, streamed = false): void {
+        puller.observed = streamed
+        if (streamed || contacts === 1)
+            ownsRight = zone === "right" && !!navigation && (streamed || device?.type === PointerDevice.TouchScreen)
+        const origin = streamed ? Qt.point(0, 0) : mask.origin
+        if (hasPull) puller.landed(x + (top ? origin.x : 0), y, true, now)
+        navigation?.landed(zone, x + origin.x, y + origin.y, device, scale, now, streamed)
+    }
+    function move(x: real, y: real, velocity: var, now: double): void {
+        const origin = observed ? Qt.point(0, 0) : mask.origin
+        const previous = navigation?.nav.leg
+        navigation?.moved(x + origin.x, y + origin.y, puller.pulling && puller.pull.at >= puller.surface.openFrom, now)
+        if (ownsRight) {
+            const next = navigation.nav
+            if (next.swipe.phase === "cancelled") return
+            if (next.leg && next.leg !== "left") {
+                if (puller.pulling) puller.cancel(false)
+                return
+            }
+            if (next.turned && previous !== "left" && next.leg === "left")
+                puller.turnFrom(next.anchor.x - origin.x, next.anchor.y - origin.y, next.anchor.t)
+        }
+        if (hasPull) puller.moved(x + (top ? origin.x : 0), y, velocity, now)
+    }
+    function end(released: bool, point: var, now = Date.now()): void {
+        const inward = navigation?.lifted(released, point, now)
+        if (hasPull) puller.lifted(ownsRight ? inward : released, owner === "launcher" || zone === "right" ? point : null, now)
+        if (observed || !contacts) ownsRight = false
+        puller.observed = false
+    }
+
     Primitives.Fingers {
         id: all
         anchors.fill: parent
         showing: strip.visible
+        property bool ignored: false
         onReset: {
+            ignored = false
+            strip.nativeTouch = false
+            strip.nativeDrag = false
+            if (strip.observed) return
             puller.reset()
             if (!showing) {
                 strip.ownsRight = false
-                strip.navigation?.reset()
+                // the other strips can unmap while the active one stays.
+                const nav = strip.navigation
+                if (nav && (nav.nav.swipe.phase !== "dragging" || nav.nav.zone === strip.zone)) nav.reset()
             }
         }
-        // the launcher and navigation follow the output, the center its own bezel.
-        readonly property real along: strip.top ? strip.mask.origin.x : 0
         onLanded: (x, y, device) => {
-            if (fingers === 1) strip.ownsRight = strip.zone === "right" && !!strip.navigation && device?.type === PointerDevice.TouchScreen
-            if (strip.hasPull) puller.landed(x + along, y)
-            strip.navigation?.landed(strip.zone, x + strip.mask.origin.x, y + strip.mask.origin.y, device, strip.devicePixelRatio)
+            if (fingers === 1) ignored = strip.suppress
+            strip.nativeTouch = !ignored && fingers === 1 && device?.type === PointerDevice.TouchScreen && !strip.navigation?.overviewOverGame
+            if (ignored) untap()
+            else strip.begin(x, y, device, strip.devicePixelRatio, Date.now())
         }
         onMoved: (x, y, velocity) => {
-            const nav = strip.navigation
-            const origin = strip.mask.origin
-            const previous = nav?.nav.leg
-            nav?.moved(x + origin.x, y + origin.y, puller.pulling && puller.pull.at >= puller.surface.openFrom)
-            if (strip.ownsRight) {
-                const next = nav.nav
-                if (next.swipe.phase === "cancelled") return
-                if (next.leg && next.leg !== "left") {
-                    if (puller.pulling) puller.cancel(false)
-                    return
-                }
-                if (next.turned && previous !== "left" && next.leg === "left")
-                    puller.turnFrom(next.anchor.x - origin.x, next.anchor.y - origin.y, next.anchor.t)
-            }
-            if (strip.hasPull) puller.moved(x + along, y, velocity)
+            if (ignored) return
+            strip.move(x, y, velocity, Date.now())
+            if (strip.nativeTouch && strip.navigation?.nav.swipe.phase === "dragging") strip.nativeDrag = true
         }
         onLifted: (released, point) => {
-            const inward = strip.navigation?.lifted(released, point)
-            if (strip.hasPull) puller.lifted(strip.ownsRight ? inward : released, strip.owner === "launcher" || strip.zone === "right" ? point : null)
-            if (!fingers) strip.ownsRight = false
+            if (ignored) return
+            strip.end(released, point)
+            strip.nativeTouch = false
+            strip.nativeDrag = false
         }
         onTapped: strip.tapped()
     }

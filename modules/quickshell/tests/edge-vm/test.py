@@ -2,6 +2,7 @@
 # `slot:x,y@ms` waypoints in the panel's native 0..1 frame (./touchd.py). the
 # shell logs `edge {…}` for legacy pulls and for lisgd fallback reports.
 import json
+import shlex
 import time
 
 EDGE = 0.9985  # inside the 8px strip
@@ -157,7 +158,7 @@ def start_lisgd(name: str, wrapper: str = "lisgd-niri") -> None:
         # wait for the entire old service to stop before starting a new reader.
         machine.succeed(f"systemctl stop {lisgd_unit}")
     lisgd_unit = f"lisgd-{name}.service"
-    machine.succeed(f"systemd-run --unit={lisgd_unit} --setenv=PATH=/run/current-system/sw/bin /run/current-system/sw/bin/as-user {wrapper}")
+    machine.succeed(f"systemd-run --unit={lisgd_unit} --setenv=PATH=/run/current-system/sw/bin /run/current-system/sw/bin/as-user env -u NIRI_SHELL_EDGE_SOCKET {wrapper}")
     time.sleep(2)
     machine.succeed(f"systemctl is-active {lisgd_unit}")
 
@@ -278,7 +279,7 @@ def navigate(what: str, path: str, target: int) -> None:
     assert FEEDBACK not in layers() and not is_open(), what
 
 
-def check_right(what: str, seen: int, turn: int, deeper: float, reported: bool) -> None:
+def check_right(what: str, seen: int, turn: int, deeper: float, reported: bool, stream: bool = False) -> None:
     if turn:
         # the handoff releases the holder immediately but lets the exit play.
         machine.wait_until_succeeds('mapped=$(as-user niri msg layers) && ! grep -q quickshell-notification-center <<< "$mapped"', timeout=5)
@@ -286,17 +287,20 @@ def check_right(what: str, seen: int, turn: int, deeper: float, reported: bool) 
     strip = [e for e in events if e["by"] == "strip"]
     outcome = "cancelled" if turn else "open" if deeper else "closed"
     expect(what + " pull", [(e["zone"], e["to"]) for e in strip], [("right", outcome)])
-    assert strip[0]["at"] > 0, strip
+    if stream:
+        assert not {"at", "dx", "dy"}.intersection(strip[0]), strip
+    else:
+        assert strip[0]["at"] > 0, strip
     fallback = [(e["zone"], e["to"]) for e in events if e["by"] == "fallback"]
     expect(what + " fallback", fallback, [("right", "ignored")] if reported else [])
     expect(what + " center", is_open(), bool(deeper))
-    expect(what + " workspace", workspace(), 2)
+    expect(what + " workspace", workspace(), 3 if stream and not turn else 2)
     assert FEEDBACK not in layers(), what
     if deeper:
         close()
 
 
-def right_release(what: str, x: float, *, deeper: float = 0, turn: int = 0, long: bool = False, reported: bool = True) -> None:
+def right_release(what: str, x: float, *, deeper: float = 0, turn: int = 0, long: bool = False, reported: bool = True, stream: bool = False) -> None:
     start = workspace()
     first = f"0:{EDGE},0.5@50 0:{x},0.5@300"
     second = ""
@@ -309,7 +313,7 @@ def right_release(what: str, x: float, *, deeper: float = 0, turn: int = 0, long
 
     # lisgd's 1500ms limit includes the pause. send a single replay with
     # no probes between down and lift or competing with the 300ms fallback.
-    if not long:
+    if not long and not stream:
         seen = len(lines())
         if second:
             touch(f"{first} 0:{x},0.5@250 {second} 0:up@190")
@@ -343,6 +347,8 @@ def right_release(what: str, x: float, *, deeper: float = 0, turn: int = 0, long
     last = 0
     for i in range(0, len(samples), 2):
         names = [layer["namespace"] for layer in samples[i]]
+        if stream:
+            assert "quickshell-edge" not in names, names
         position = samples[i + 1]
         if turn and i:
             expect(what + " workspace feedback", names.count(FEEDBACK), 1)
@@ -353,7 +359,7 @@ def right_release(what: str, x: float, *, deeper: float = 0, turn: int = 0, long
             last = position
     machine.wait_until_succeeds(f'test "$(wc -l < /run/touch.done)" -eq {played + 2}', timeout=5)
     time.sleep(2)
-    check_right(what + " held", seen, turn, deeper, False)
+    check_right(what + " held", seen, turn, deeper, False, stream)
 
 
 start_lisgd("navigation", "/etc/edge-lisgd")
@@ -900,3 +906,243 @@ for name, start, far, end in (
     expect(f"rotated {name}", [e for e in got if e[0] == "strip"], [("strip", "open")])
     assert is_open()
     close()
+
+# ---- passive fullscreen input. the actual session wrapper replaces the
+# standalone shell only here, after the old strip and fallback cases.
+def process_args(unit: str, field: str) -> list[str]:
+    pid = int(user(f"systemctl --user show {unit} -p MainPID --value"))
+    assert pid > 0, unit
+    select = " | grep -E '^QS_(NAVIGATION|EDGE_STREAM)='" if field == "environ" else ""
+    return machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/{field}{select}").splitlines()
+
+
+def start_observer() -> None:
+    user("systemctl --user restart quickshell")
+    machine.wait_until_succeeds("as-user qs ipc call edge streamReady | grep -qx 1", timeout=30)
+    # Ask the current shell, not a journal that also contains earlier sessions.
+    machine.wait_until_succeeds("as-user qs ipc call edge liveGlass | grep -qx 1", timeout=30)
+    flags = process_args("quickshell", "environ")
+    assert "QS_NAVIGATION=1" in flags and "QS_EDGE_STREAM=1" in flags, flags
+
+
+def app_events() -> list[dict]:
+    log = machine.succeed("journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=edge-witness.service | grep 'vm-touch {' || true")
+    return [json.JSONDecoder().raw_decode(line.split("vm-touch ", 1)[1])[0] for line in log.splitlines()]
+
+
+def delivered(seen: int, contacts: int = 1, inward: bool = False, bottom: bool = False, top: bool = False) -> None:
+    events = app_events()[seen:]
+    downs = [e for e in events if e["kind"] == "down"]
+    ups = [e for e in events if e["kind"] == "up"]
+    assert len(downs) == len(ups) == contacts and not any(e["kind"] == "cancel" for e in events), events
+    ids = {e["id"] for e in downs}
+    assert len(ids) == contacts and ids == {e["id"] for e in ups}, events
+    if top:
+        assert downs[0]["y"] < 0.01 and 0.49 < downs[0]["x"] < 0.51, downs
+    else:
+        assert downs[0]["y" if bottom else "x"] > 0.99, downs
+    if contacts == 2:
+        assert 0.4 < downs[1]["x"] < 0.6, downs
+    if inward:
+        assert any(e["kind"] == "move" and e["x"] < 0.85 for e in events), events
+
+
+def fullscreen_app() -> None:
+    focused = json.loads(user("niri msg --json focused-window"))
+    expect("fullscreen client", focused["title"], "witness")
+    expect("covers the output", sorted(focused["layout"]["tile_size"]), [800, 1280])
+    assert not layers().intersection({"quickshell-edge", FEEDBACK, "quickshell-notification-center"})
+
+
+def feedback_pixels(name: str, path: str) -> None:
+    # Let touchd lift on its own (160 + 1090 ms < navigation's 1500 ms).
+    # Run grim in the guest; reject a slow sample rather than measuring a pop.
+    top = name == "launcher"
+    namespace = "quickshell-launcher" if top else FEEDBACK
+    prefix = f"/tmp/edge-pixels/{name}"
+    grim = "grim -o Virtual-1 -s 1.5 -l 1"
+    fullscreen_app()
+    expect(name + " live glass", user("qs ipc call edge liveGlass").strip(), "1")
+    user(f"{grim} {prefix}-before.png")
+    played, seen, first = touched(), len(app_events()), len(lines())
+    sample = machine.succeed(
+        f"echo '{path} 0:up@1090' > /run/touch && sleep .5 && "
+        f"as-user bash -ec '{grim} {prefix}-held.png; niri msg layers' && "
+        f'test "$(wc -l < /run/touch.done)" -eq {played}'
+    )
+    machine.wait_until_succeeds(f'test "$(wc -l < /run/touch.done)" -eq {played + 1}', timeout=5)
+    time.sleep(2)
+    user(f"{grim} {prefix}-after.png")
+    for state in ("before", "held", "after"):
+        machine.copy_from_machine(f"{prefix}-{state}.png")
+    machine.log(machine.succeed(f"cd /tmp/edge-pixels && python3 /etc/edge-pixels.py {name}"))
+    assert '"quickshell-edge"' not in sample and sample.count(f'"{namespace}"') == 1, sample
+    layer = sample.split(namespace, 1)[1]
+    focus = next(line.split(":")[1].strip().lower() for line in layer.splitlines() if "nteractivity" in line)
+    expect(name + " held keyboard", focus, "none")
+    delivered(seen, top=top)
+    moves = [e for e in app_events()[seen:] if e["kind"] == "move"]
+    assert any(e["y"] >= (0.009 if top else 0.52) for e in moves), moves
+    expect(name + " release", [(e["by"], e["to"]) for e in lines()[first:]], [("strip", "closed")] if top else [])
+    expect(name + " did not navigate", workspace(), 3)
+    assert not launcher() and not overview()
+    fullscreen_app()
+
+
+user("niri msg output Virtual-1 transform normal")
+time.sleep(1.5)
+user("systemctl --user is-active niri.service")
+sock = user("printenv NIRI_SOCKET").strip()
+marker = user("systemctl --user show-environment | grep '^NIRI_SHELL_EDGE_SOCKET='").strip()
+expect("session marker", marker, f"NIRI_SHELL_EDGE_SOCKET={sock}")
+machine.succeed(f"systemctl stop {lisgd_unit}")
+user("systemd-run --user --unit=edge-three /run/current-system/sw/bin/lisgd-niri")
+time.sleep(2)
+args = process_args("edge-three", "cmdline")
+expect("only the four three-finger bindings", [args[i + 1].split(",")[0] for i, arg in enumerate(args) if arg == "-g"], ["3"] * 4)
+
+# a client with the same uid and socket but outside quickshell.service must
+# receive one error and EOF, not an idle subscription or any observed events.
+denied = r"""
+import json, os, socket
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(3)
+    s.connect(os.environ["NIRI_SOCKET"])
+    s.sendall(b'"ShellEdgeStream"\n')
+    with s.makefile("rb") as f:
+        print(json.dumps(json.loads(f.readline())))
+        assert f.read(1) == b""
+"""
+reply = json.loads(user("python3 -c " + shlex.quote(denied)))
+expect("outside quickshell.service", reply, {"Err": "shell edge stream unavailable"})
+
+user("niri msg action focus-workspace 3")
+user("systemd-run --user --unit=edge-witness --setenv=EDGE_TITLE=witness /run/current-system/sw/bin/quickshell -p /etc/edge-window.qml")
+machine.wait_until_succeeds("as-user niri msg --json focused-window | grep -q witness", timeout=15)
+user("niri msg action fullscreen-window")
+time.sleep(1.5)
+fullscreen_app()
+user("systemctl --user unset-environment QS_NAVIGATION QS_EDGE_STREAM")
+user("""bash -ec 'd="$XDG_RUNTIME_DIR/systemd/user/quickshell.service.d"; mkdir -p "$d"; ln -s /etc/edge-stream.conf "$d/stream.conf"'""")
+user("systemctl --user daemon-reload")
+start_observer()
+fullscreen_app()
+seen = len(app_events())
+expect("a tap belongs to the app", tap(EDGE, 0.5), [])
+delivered(seen)
+fullscreen_app()
+
+# A native launcher pull outlives the switch to fullscreen. Only this strip
+# stays mapped until lift. No one-finger lisgd binding or navigation deadline
+# applies to the launcher, so wait for the real transition between moves.
+user("niri msg action fullscreen-window")
+machine.wait_until_succeeds("test $(as-user niri msg layers | grep -c '\"quickshell-edge\"') -eq 6", timeout=10)
+expect("windowed witness", json.loads(user("niri msg --json focused-window"))["title"], "witness")
+seen, first, played = len(app_events()), len(lines()), touched()
+machine.succeed(f"echo '0:0.5,{TOP}@50 0:0.5,0.06@250' > /run/touch")
+try:
+    machine.wait_until_succeeds("as-user niri msg layers | grep -q quickshell-launcher", timeout=10)
+    expect("shallow pull held", keyboard(), "none")
+    user("niri msg action fullscreen-window")
+    machine.wait_until_succeeds("test $(as-user niri msg layers | grep -c '\"quickshell-edge\"') -eq 1", timeout=10)
+    focus = json.loads(user("niri msg --json focused-window"))
+    expect("fullscreen under the grab", (focus["title"], focus["layout"]["tile_size"]), ("witness", [1280, 800]))
+    expect("still held across fullscreen", keyboard(), "none")
+    # Only the post-transition move can tear the drop off (100 logical px).
+    # Compare below the shallow drop, both frames fullscreen and still held.
+    grab = "grim -s 1 -g '360,120 560x260'"
+    user(f"{grab} /tmp/native-shallow.png")
+    machine.succeed("echo '0:0.5,0.25@300' > /run/touch")
+    machine.wait_until_succeeds(f'test "$(wc -l < /run/touch.done)" -eq {played + 2}', timeout=5)
+    time.sleep(1)
+    user(f"{grab} /tmp/native-deep.png")
+    machine.succeed("magick /tmp/native-{shallow,deep}.png -compose difference -composite "
+                    "-threshold 7% -format '%[fx:mean>0.01]' info: | grep -qx 1")
+    expect("deep pull still held", keyboard(), "none")
+finally:
+    lifted = touch("0:up@250")
+expect("native lift", lifted, [("strip", "open")])
+events = lines()[first:]
+assert len(events) == 1 and events[0]["zone"] == "top" and events[0]["dy"] > 150, events
+expect("launcher took the release", keyboard(), "exclusive")
+assert "quickshell-edge" not in layers()
+close_launcher()
+fullscreen_app()
+expect("only the strip got that drag", app_events()[seen:], [])
+expect("same edge now belongs to the game", tap(0.5, TOP), [])
+delivered(seen, top=True)
+assert not launcher() and not overview()
+expect("no navigation across fullscreen", workspace(), 3)
+fullscreen_app()
+
+user("mkdir /tmp/edge-pixels")
+# ~8 logical px (past the 3px launcher threshold, below ordinary 12px slop);
+# 34 physical px down the side (past slop, short of a 50px workspace action).
+feedback_pixels("launcher", f"0:0.5,{TOP}@50 0:0.5,0.0125@160")
+feedback_pixels("workspace", f"0:{EDGE},0.5@50 0:{EDGE},0.5284@160")
+
+seen = len(app_events())
+right_release("fullscreen direct", 0.92, deeper=0.79, stream=True)
+delivered(seen, inward=True)
+fullscreen_app()
+
+# a second contact in the interior is outside every strip. the app still
+# gets both, but the shell must abandon the already armed workspace action.
+seen = len(app_events())
+navigate("fullscreen second finger", (
+    f"0:{EDGE},0.2@50 0:{EDGE},0.4@250 1:0.5,0.5@50 0:{EDGE},0.7@150 0:up@30 1:up@30"
+), 3)
+delivered(seen, contacts=2)
+fullscreen_app()
+
+seen = len(app_events())
+right_release("fullscreen workspace pivot", 0.6, turn=120, stream=True)
+delivered(seen, inward=True)
+expect("exactly one workspace up", workspace(), 2)
+user("niri msg action focus-workspace 3")
+time.sleep(1.5)
+fullscreen_app()
+# niri doesn't observe touches during overview. only the temporary bottom
+# strip can deliver the second swipe; it must give the game its edge back.
+assert not overview()
+before = workspace()
+swipe_up = f"0:0.5,{BOTTOM}@50 0:0.5,0.6@300 0:up@10"
+expect("fullscreen bottom up", touch(swipe_up), [])
+assert overview() and FEEDBACK not in layers()
+expect("only the overview strip", user("niri msg layers").count('"quickshell-edge"'), 1)
+expect("bottom up closes overview", touch(swipe_up), [])
+assert not overview()
+expect("same workspace after overview", workspace(), before)
+fullscreen_app()
+seen = len(app_events())
+expect("the next bottom tap reaches the game", tap(0.5, BOTTOM), [])
+delivered(seen, bottom=True)
+fullscreen_app()
+
+# a new authorized subscriber must work after the old one exits. a logical
+# right pull at 90 degrees starts at the native top, not the native right.
+start_observer()
+user("niri msg output Virtual-1 transform 90")
+time.sleep(2)
+fullscreen_app()
+seen = len(app_events())
+expect("rotated fullscreen pull", touch("0:0.5,0.0015@50 0:0.5,0.4@400 0:up@250"), [("strip", "open")])
+delivered(seen, inward=True)
+assert is_open() and FEEDBACK not in layers()
+close()
+fullscreen_app()
+
+# Last: a real Wayland session lock revokes observation. Never capture the
+# lock surface or grant the app a way to unlock it; the VM ends locked.
+user("niri msg output Virtual-1 transform normal")
+time.sleep(1.5)
+fullscreen_app()
+user("systemd-run --user --unit=edge-lock /run/current-system/sw/bin/quickshell -p /etc/edge-lock.qml")
+secure = "as-user qs ipc -p /etc/edge-lock.qml call probe secure | grep -qx true"
+machine.wait_until_succeeds(secure, timeout=15)
+machine.wait_until_succeeds("as-user qs ipc call edge streamReady | grep -qx 0", timeout=10)
+seen = len(app_events())
+expect("no pull through the lock", touch(f"0:0.5,{TOP}@50 0:0.5,0.3@300 0:up@200"), [])
+expect("no app input through the lock", app_events()[seen:], [])
+assert not launcher() and FEEDBACK not in layers()
+machine.succeed(secure)

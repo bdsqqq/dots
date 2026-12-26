@@ -4,6 +4,7 @@ QtObject {
     property bool connected
     property QtObject parser
     signal error(var why)
-    function write(s: string): void {}
+    property var requests: []
+    function write(s: string): void { requests = requests.concat([s]) }
     function flush(): void {}
 }

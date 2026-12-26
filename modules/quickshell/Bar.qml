@@ -55,6 +55,14 @@ PanelWindow {
     readonly property var pulls: [rightPull, midPull]
     readonly property bool following: leftPull.following || rightPull.following || midPull.following
     readonly property alias contacts: fingers.fingers
+    property bool suppressPulls: false
+    onSuppressPullsChanged: if (suppressPulls && contacts) cancelPulls()
+    function cancelPulls(): void {
+        leftPull.cancel(false)
+        rightPull.cancel(false)
+        midPull.cancel(false)
+        fingers.untap()
+    }
     signal controlsRequested(bool open)
     signal launcherRequested(bool open)
     // its icon was tapped: that's where the launcher opens from.
@@ -448,11 +456,8 @@ PanelWindow {
             const on = item => item.contains(item.mapFromItem(null, x, y))
             midPull.landed(x, y, !on(launcherMouse) && !on(clockMouse) && !on(workspacesLoader))
             // landed before niri had the empty mask: lisgd answers for it.
-            if (motion.usable) return
-            leftPull.cancel(false)
-            rightPull.cancel(false)
-            midPull.cancel(false)
-            fingers.untap()
+            if (motion.usable && !bar.suppressPulls) return
+            bar.cancelPulls()
         }
         onMoved: (x, y, velocity) => {
             leftPull.moved(x, y)

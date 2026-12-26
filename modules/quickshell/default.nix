@@ -3,6 +3,15 @@
 let
   isLinux = lib.hasInfix "linux" hostSystem;
   quickshellDir = "commonplace/01_files/nix/modules/quickshell";
+  edges = import ../niri/edge-session.nix config;
+  quickshell = "${pkgs.quickshellWrapped}/bin/quickshell";
+  session = pkgs.writeShellScript "quickshell-session" ''
+    unset QS_NAVIGATION QS_EDGE_STREAM
+    if ${edges.active}; then
+      export QS_NAVIGATION=1 QS_EDGE_STREAM=1
+    fi
+    exec ${quickshell}
+  '';
 in if !isLinux then
   { }
 else {
@@ -46,7 +55,7 @@ else {
       };
       Service = {
         Type = "simple";
-        ExecStart = "${pkgs.quickshellWrapped}/bin/quickshell";
+        ExecStart = if edges.enabled then "${session}" else quickshell;
         Restart = "on-failure";
         RestartSec = 2;
       };

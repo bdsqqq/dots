@@ -9,7 +9,7 @@ Item {
     id: scene
     width: 640
     height: 400
-    Rectangle { anchors.fill: parent; color: "white" }
+    Rectangle { id: backdrop; anchors.fill: parent; color: "white" }
     Primitives.NavigationBlob { id: blob }
 
     TestCase {
@@ -334,6 +334,27 @@ Item {
             compare(held().progress, 0)
             blob.follow(10, 180, "up", 7)
             compare(held().progress, 1)
+        }
+
+        function test_black_bezel_data() { return swipes }
+        function test_black_bezel(d) {
+            if (scene.GraphicsInfo.api === GraphicsInfo.Software) skip("no shaders on this platform")
+            backdrop.color = "black"
+            try {
+                swipe(d)
+                const at = bead(held())
+                const shot = grabImage(scene)
+                // outside the sign, scan across the free sides of the bead.
+                for (const sign of [-1, 1]) {
+                    let light = 0
+                    for (let i = 23; i < 50; i++) {
+                        const x = Math.round(at.x + (d.zone === "bottom" ? sign * i : 0))
+                        const y = Math.round(at.y + (d.zone === "bottom" ? 0 : sign * i))
+                        light = Math.max(light, shot.red(x, y))
+                    }
+                    verify(light >= 18, "bead vanished over black: " + light)
+                }
+            } finally { backdrop.color = "white" }
         }
 
         function test_pixels_data() { return swipes }

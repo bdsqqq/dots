@@ -11,7 +11,7 @@ input {
 // notifications too, and stay out of only the captures its own glass refracts.
 // after home.nix's rule for the same panels, so it wins.
 layer-rule {
-    match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher)$"
+    match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher|edge-feedback)$"
 
     block-out-from "self-capture" kind="hide"
 }

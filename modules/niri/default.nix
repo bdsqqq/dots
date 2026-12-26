@@ -33,6 +33,7 @@
           # and a touch or a volume button can ask first (turned on below).
           ./niri-wake-prompt.patch
           ./niri-monitors-power-ipc.patch
+          ./niri-shell-edge.patch
         ];
       })
     else pkgs.niri;
@@ -44,6 +45,7 @@
       inherit pkgs;
       niri = config.programs.niri.package;
       config = ./lgo-z2e.kdl;
+      shellEdges = true;
     };
     # as nixpkgs's niri module, which niri-flake's replaces: an activation must
     # not restart the session, nor NixOS's default PATH replace niri-session's.
