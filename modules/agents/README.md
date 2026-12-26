@@ -35,6 +35,10 @@ and `obsidian`: `skills/<cli>/SKILL.md -> ../../../<cli>/SKILL.md`.
 the live `skills/` checkout. source edits apply immediately; a running session's
 already-loaded skills and instructions need refresh.
 
+`prompts/` is linked as pi's `~/.pi/agent/agents`, which reads top-level files
+by name. `prompts/amp/` backs up Amp's personal saved prompts (Settings →
+Prompts); nothing reads it, so edits there must be re-entered in Amp by hand.
+
 the collection root owns these aliases; feature modules must not add nested
 `home.file` skill entries beneath them. hosts select packages through explicit
 feature imports. a discoverable skill does not establish binary installation,

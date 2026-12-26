@@ -52,11 +52,15 @@ export interface ToolPolicyVerdict {
 /**
  * convert a simple glob pattern (only `*` wildcards) to a regex.
  * covers common cases: `*git push*`, `rm *`, `*`.
+ * `\*` matches a literal asterisk and `\\` a literal backslash; in JSON,
+ * write them as `"\\*"` and `"\\\\"`.
  */
 function globToRegex(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  const withWildcards = escaped.replace(/\*/g, ".*");
-  return new RegExp(`^${withWildcards}$`, "i");
+  const source = pattern.replace(/\\[*\\]|[.+^${}()|[\]\\]|\*/g, (token) => {
+    if (token === "*") return ".*";
+    return token.length === 2 ? token : `\\${token}`;
+  });
+  return new RegExp(`^${source}$`, "i");
 }
 
 function toPatterns(patterns: ToolPolicyPattern): string[] {
@@ -182,7 +186,25 @@ if (import.meta.vitest) {
   const RULES: ToolPolicyRule[] = [
     {
       tool: "Bash",
-      matches: { cmd: ["*git add -A*", "*git add .*"] },
+      matches: {
+        cmd: [
+          "*git add -A*",
+          "*git add .",
+          "*git add . *",
+          "*git add ./",
+          "*git add ./ *",
+          "*git add ..",
+          "*git add .. *",
+          "*git add \\*",
+          "*git add \\* *",
+          "*git add .\\*",
+          "*git add .\\* *",
+          "*git add ./\\*",
+          "*git add ./\\* *",
+          "*git add ../\\*",
+          "*git add ../\\* *",
+        ],
+      },
       action: "reject",
       message:
         "stage files explicitly with 'git add <file>' — unstaged changes may not be yours",
@@ -226,9 +248,30 @@ if (import.meta.vitest) {
       expect(v.message).toContain("stage files explicitly");
     });
 
-    it("rejects git add .", () => {
-      const v = evaluateToolPolicy("Bash", { cmd: "git add ." }, RULES);
-      expect(v.action).toBe("reject");
+    it.each([
+      "git add .",
+      "git add . --verbose",
+      "git add ./",
+      "git add ..",
+      "git -C repo status && git add .",
+      "git add *",
+      "git add * --verbose",
+      "git add .*",
+      "git add ./*",
+      "git add ../*",
+    ])("rejects whole-directory staging: %s", (cmd) => {
+      expect(evaluateToolPolicy("Bash", { cmd }, RULES).action).toBe("reject");
+    });
+
+    it.each([
+      "git add .github/workflows/ci.yml",
+      "git add .gitignore src/foo.ts",
+      "git add ./src/foo.ts",
+      "git add ../sibling/foo.ts",
+      "git add src/*.ts",
+      "git add *.ts",
+    ])("allows explicit paths and narrower globs: %s", (cmd) => {
+      expect(evaluateToolPolicy("Bash", { cmd }, RULES).action).toBe("allow");
     });
 
     it("allows explicit git add", () => {
@@ -238,6 +281,19 @@ if (import.meta.vitest) {
         RULES,
       );
       expect(v.action).toBe("allow");
+    });
+
+    it("treats escaped asterisks and backslashes as literals", () => {
+      const verdict = (pattern: string, cmd: string) =>
+        evaluateToolPolicy("Bash", { cmd }, [
+          { tool: "Bash", matches: { cmd: pattern }, action: "reject" },
+        ]).action;
+
+      expect(verdict("echo \\*", "echo *")).toBe("reject");
+      expect(verdict("echo \\*", "echo foo")).toBe("allow");
+      expect(verdict("echo \\\\*", "echo \\foo")).toBe("reject");
+      expect(verdict("echo \\\\*", "echo foo")).toBe("allow");
+      expect(verdict("echo a\\b", "echo a\\b")).toBe("reject");
     });
 
     it("rejects force push variants", () => {

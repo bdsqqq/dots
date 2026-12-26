@@ -15,6 +15,9 @@ MODULE_BINARY_CREDENTIALS = (
     Path("modules/media-cookies/cookies.txt"),
     Path("modules/o11y/.axiom.toml"),
 )
+# read by the OpenTofu wrapper beside it, not installed by a host, so it has no
+# credential.nix. check_cloudflare_ci covers it.
+CLOUDFLARE_CONTROL_PLANE = Path("modules/cloudflare/control-plane")
 
 
 def fail(message: str) -> None:
@@ -40,6 +43,8 @@ def encrypted_keys(path: Path) -> set[str]:
 def check_module_credentials(root: Path) -> None:
     owners: dict[str, Path] = {}
     for secret_file in sorted((root / "modules").glob("**/secrets.yaml")):
+        if secret_file.parent == root / CLOUDFLARE_CONTROL_PLANE:
+            continue
         credential_file = secret_file.with_name("credential.nix")
         if not credential_file.is_file():
             fail(f"{secret_file.relative_to(root)} has no adjacent credential.nix")
@@ -98,12 +103,12 @@ def check_root_retirement(root: Path) -> None:
 
 
 def check_cloudflare_ci(root: Path) -> None:
-    secret_file = root / "cloudflare/secrets.yaml"
-    wrapper = root / "cloudflare/tofu-with-secrets"
+    secret_file = root / CLOUDFLARE_CONTROL_PLANE / "secrets.yaml"
+    wrapper = root / CLOUDFLARE_CONTROL_PLANE / "tofu-with-secrets"
     if encrypted_keys(secret_file) != {"cloudflare_family_emails"}:
-        fail("cloudflare/secrets.yaml must own only cloudflare_family_emails")
+        fail(f"{secret_file.relative_to(root)} must own only cloudflare_family_emails")
     if "cloudflare_family_emails" not in wrapper.read_text():
-        fail("cloudflare/tofu-with-secrets does not consume its owned credential")
+        fail(f"{wrapper.relative_to(root)} does not consume its owned credential")
 
 
 def main() -> None:

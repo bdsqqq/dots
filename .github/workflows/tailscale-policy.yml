@@ -5,13 +5,13 @@ on:
     branches: [main]
     paths:
       - .sops.yaml
-      - tailscale/capabilities.json
-      - tailscale/machines.json
-      - tailscale/policy.hujson
-      - tailscale/retag.ts
-      - tailscale/services.json
-      - tailscale/secrets/connectors/*.yaml
-      - tailscale/secrets/machines/*.yaml
+      - modules/tailscale/tailnet/capabilities.json
+      - modules/tailscale/tailnet/machines.json
+      - modules/tailscale/tailnet/policy.hujson
+      - modules/tailscale/tailnet/retag.ts
+      - modules/tailscale/tailnet/services.json
+      - modules/tailscale/tailnet/secrets/connectors/*.yaml
+      - modules/tailscale/tailnet/secrets/machines/*.yaml
       - .github/workflows/tailscale-policy.yml
   workflow_dispatch:
 
@@ -47,17 +47,17 @@ jobs:
               ((.value | has("nodeId") | not) or
                 (.value.nodeId | type == "string" and length > 0))
             )
-          ' tailscale/machines.json >/dev/null
+          ' modules/tailscale/tailnet/machines.json >/dev/null
 
           # a bootstrap key is encrypted by its machine's own rule in .sops.yaml.
           # before any key is minted, require that rule and that sops really
           # picks it: an earlier, broader rule would encrypt the key to the
           # wrong machines.
           while read -r machine; do
-            secret="tailscale/secrets/machines/${machine}.yaml"
+            secret="modules/tailscale/tailnet/secrets/machines/${machine}.yaml"
             own="$(
               nix shell nixpkgs#yq-go --command yq --output-format=json --indent=0 \
-                "explode(.) | [.creation_rules[] | select(.path_regex == \"^tailscale/secrets/machines/${machine}\\\\.yaml\$\")][0].key_groups[0].age // [] | sort" \
+                "explode(.) | [.creation_rules[] | select(.path_regex == \"^modules/tailscale/tailnet/secrets/machines/${machine}\\\\.yaml\$\")][0].key_groups[0].age // [] | sort" \
                 .sops.yaml
             )"
             if [[ "${own}" == "[]" ]]; then
@@ -77,7 +77,7 @@ jobs:
               echo "another rule in .sops.yaml matches ${secret} before ${machine}'s own." >&2
               exit 1
             fi
-          done < <(jq -r '.machines | keys[]' tailscale/machines.json)
+          done < <(jq -r '.machines | keys[]' modules/tailscale/tailnet/machines.json)
 
       - name: Reject stale revisions
         run: |
@@ -123,7 +123,7 @@ jobs:
           set -euo pipefail
           tailnet="$(jq -rn --arg value "${TS_TAILNET}" '$value | @uri')"
 
-          jq -r 'keys[]' tailscale/services.json | while read -r service; do
+          jq -r 'keys[]' modules/tailscale/tailnet/services.json | while read -r service; do
             encoded_service="$(jq -rn --arg value "${service}" '$value | @uri')"
             url="https://api.tailscale.com/api/v2/tailnet/${tailnet}/vip-services/${encoded_service}"
             status="$(
@@ -138,13 +138,13 @@ jobs:
               200)
                 jq --arg service "${service}" \
                   '. as $current | input | $current * .[$service] | .name = $service' \
-                  current-service.json tailscale/services.json \
+                  current-service.json modules/tailscale/tailnet/services.json \
                   > desired-service.json
                 ;;
               404)
                 jq --arg service "${service}" \
                   '.[$service] + {name: $service}' \
-                  tailscale/services.json \
+                  modules/tailscale/tailnet/services.json \
                   > desired-service.json
                 ;;
               *)
@@ -167,7 +167,7 @@ jobs:
           action: apply
           audience: ${{ vars.TS_AUDIENCE }}
           oauth-client-id: ${{ vars.TS_OAUTH_ID }}
-          policy-file: tailscale/policy.hujson
+          policy-file: modules/tailscale/tailnet/policy.hujson
           tailnet: ${{ vars.TS_TAILNET }}
 
       - name: Require service reconciliation
@@ -185,7 +185,7 @@ jobs:
           created=()
 
           while IFS=$'\t' read -r trust tag; do
-            secret="tailscale/secrets/connectors/${trust}.yaml"
+            secret="modules/tailscale/tailnet/secrets/connectors/${trust}.yaml"
             if [[ -s "${secret}" ]]; then
               continue
             fi
@@ -277,7 +277,7 @@ jobs:
             created+=("${secret}")
           done < <(
             jq -r '.connectorTags | to_entries[] | [.key, .value] | @tsv' \
-              tailscale/capabilities.json
+              modules/tailscale/tailnet/capabilities.json
           )
 
           if (( ${#created[@]} == 0 )); then
@@ -301,7 +301,7 @@ jobs:
           created=()
 
           while IFS=$'\t' read -r machine generation tag; do
-            secret="tailscale/secrets/machines/${machine}.yaml"
+            secret="modules/tailscale/tailnet/secrets/machines/${machine}.yaml"
             current_generation="$(
               sed -n 's/^bootstrapGeneration_unencrypted: //p' "${secret}" 2>/dev/null || true
             )"
@@ -402,7 +402,7 @@ jobs:
                 (.value.bootstrapGeneration | tostring),
                 .value.tag
               ] | @tsv
-            ' tailscale/machines.json
+            ' modules/tailscale/tailnet/machines.json
           )
 
           if (( ${#created[@]} == 0 )); then
@@ -423,7 +423,7 @@ jobs:
       # auth keys tag a node only when it joins, so a node enrolled another way
       # keeps its old owner. this runs after the policy apply so the declared
       # tags exist, and converges every machine in machines.json. dry-run unless
-      # the TS_RETAG_APPLY variable is "true"; see tailscale/README.md for the
+      # the TS_RETAG_APPLY variable is "true"; see modules/tailscale/tailnet/README.md for the
       # scope it needs.
       - name: Converge existing device tags
         env:
@@ -439,15 +439,15 @@ jobs:
             # the job's own key-provisioning commits touch only secrets.
             git fetch --quiet origin main
             if ! git diff --quiet "${GITHUB_SHA}" FETCH_HEAD -- \
-              tailscale/machines.json tailscale/policy.hujson tailscale/retag.ts
+              modules/tailscale/tailnet/machines.json modules/tailscale/tailnet/policy.hujson modules/tailscale/tailnet/retag.ts
             then
               echo "::warning title=tailscale retag::main changed the tag declarations since ${GITHUB_SHA}; staying in dry-run. re-run this workflow if the newer commit's run does not apply." >&2
             else
               mode=(--apply)
             fi
           fi
-          git show "${GITHUB_SHA}:tailscale/machines.json" > "${RUNNER_TEMP}/machines.json"
-          git show "${GITHUB_SHA}:tailscale/retag.ts" > "${RUNNER_TEMP}/retag.ts"
+          git show "${GITHUB_SHA}:modules/tailscale/tailnet/machines.json" > "${RUNNER_TEMP}/machines.json"
+          git show "${GITHUB_SHA}:modules/tailscale/tailnet/retag.ts" > "${RUNNER_TEMP}/retag.ts"
           node --experimental-strip-types "${RUNNER_TEMP}/retag.ts" \
             --machines "${RUNNER_TEMP}/machines.json" \
             --tailnet "${TS_TAILNET}" \

@@ -215,7 +215,7 @@ test("modules declare their own apps, pinned beside the spec", t => {
   assert.equal(apps.demo.pin, "modules/demo/app-pin.json");
   // the real repo: every app is declared by the module that owns it.
   const real = loadApps();
-  for (const name of ["rex", "helium", "t3-code", "tailscale", "tldraw", "claude", "codex"]) {
+  for (const name of ["rex", "helium", "t3-code", "tailscale", "tldraw", "claude", "codex", "pi-roam"]) {
     assert.equal(real[name]?.pin, `modules/${name}/app-pin.json`);
   }
 });

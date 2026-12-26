@@ -24,8 +24,8 @@ test("ownership checker discovers nested backup credentials and detects missing/
     // These are ownership fixtures, not decryptable or deployable SOPS files.
     put("modules/backup/ssd-01/secrets.yaml", "restic_ssd_01_password: fixture\nsops: {}\n");
     put("modules/backup/ssd-01/credential.nix", "sopsFile = ./secrets.yaml; # restic_ssd_01_password");
-    put("cloudflare/secrets.yaml", "cloudflare_family_emails: fixture\nsops: {}\n");
-    put("cloudflare/tofu-with-secrets", "cloudflare_family_emails");
+    put("modules/cloudflare/control-plane/secrets.yaml", "cloudflare_family_emails: fixture\nsops: {}\n");
+    put("modules/cloudflare/control-plane/tofu-with-secrets", "cloudflare_family_emails");
     const valid = check();
     assert.equal(valid.status, 0, valid.stderr || String(valid.error));
 

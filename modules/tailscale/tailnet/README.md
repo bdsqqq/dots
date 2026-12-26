@@ -8,7 +8,7 @@ applies them on every push to `main` that touches this directory.
   `nix run .#generate-tailnet-artifacts` from each feature's `tailnet-app.nix`.
 - `machines.json`: hosts that bootstrap from a repo-provisioned auth key, and
   the tag each one should carry. each bootstrap key is encrypted by the rule
-  for `tailscale/secrets/machines/<host>.yaml` in `.sops.yaml`, to the owner
+  for `modules/tailscale/tailnet/secrets/machines/<host>.yaml` in `.sops.yaml`, to the owner
   and that host. the workflow fails before minting a key for a host that has
   no rule of its own, or whose rule another one shadows.
 - `retag.ts`: retags already-enrolled hosts; see below.
@@ -67,11 +67,11 @@ the step only reports `drift` unless the repository variable `TS_RETAG_APPLY` is
 `true`. to preview locally with a read-only token:
 
 ```bash
-TS_API_TOKEN=... node --experimental-strip-types tailscale/retag.ts \
-  --machines tailscale/machines.json --tailnet <tailnet>
+TS_API_TOKEN=... node --experimental-strip-types modules/tailscale/tailnet/retag.ts \
+  --machines modules/tailscale/tailnet/machines.json --tailnet <tailnet>
 ```
 
-tests: `node --experimental-strip-types --test tailscale/retag.test.ts`.
+tests: `node --experimental-strip-types --test modules/tailscale/tailnet/retag.test.ts`.
 
 even with `TS_RETAG_APPLY=true`, a run stays in dry-run when `main` has since
 changed `machines.json`, `policy.hujson` or `retag.ts`: the policy it applied

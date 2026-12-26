@@ -32,7 +32,6 @@ in
     ../../modules/syncthing
     ../../modules/terraria-sync
     ../../modules/backup/ssd-01
-    ../../modules/audio
     ../../modules/bluetooth
     ../../modules/flatpak
     ../../modules/homebrew
@@ -79,6 +78,7 @@ in
     ../../modules/go
     ../../modules/fairy-name
     ../../modules/pi
+    ../../modules/pi-roam
     ../../modules/rea
     ../../modules/t3-code/native-credentials.nix
     ../../modules/t3-code
@@ -331,7 +331,8 @@ in
     access.tailnet = "owner";
   };
   # self-updating apps record their own updates into tracked pins.
-  my.appPins.apps = [ "rex" "helium" "obs" "t3-code" "tailscale" "tldraw" "claude" "codex" ];
+  my.appPins.apps = [ "rex" "helium" "obs" "t3-code" "tailscale" "tldraw" "claude" "codex" "pi-roam" ];
+  my.piRoam.server.enable = true;
   # tldraw office rewrites its bundled skill through the live skills link; publish it,
   # but only from a tldraw at or above its pin, so an older app can't downgrade it.
   my.appPins.files = [{ name = "tldraw-skill"; path = "modules/agents/skills/tldraw-offline/SKILL.md"; app = "tldraw"; }];

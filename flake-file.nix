@@ -8,6 +8,7 @@
     flake-file.url = "github:denful/flake-file";
 
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixpkgs-node.url = "github:NixOS/nixpkgs/d1902e13fdb141e98181f6c361e7f193620777e9";
 
     flake-parts.url = "github:hercules-ci/flake-parts";
 

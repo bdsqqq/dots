@@ -22,7 +22,7 @@ jobs:
     runs-on: depot-ubuntu-24.04
     defaults:
       run:
-        working-directory: cloudflare
+        working-directory: modules/cloudflare/control-plane
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: 7c1219e69201df160c85fc5e030efe36

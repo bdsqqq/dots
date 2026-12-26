@@ -1,0 +1,9 @@
+{
+  "bundle": "/Applications/Pi Roam.app",
+  "bundleId": "com.earendil.pi-roam",
+  "compare": "build",
+  "feed": {
+    "kind": "sparkle",
+    "url": "https://dl.earendil.com/pi-roam-mac/stable/appcast.xml"
+  }
+}

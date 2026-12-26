@@ -10,3 +10,4 @@ modules/media-feeds/*.sqlite
 __pycache__/
 *.py[cod]
 /modules/quickshell/docs/refs
+/modules/agents/skills/.trash/

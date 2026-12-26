@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "app": "pi-roam",
+  "version": "1.12.0",
+  "build": "202612251826",
+  "darwin": {
+    "arm64": {
+      "url": "https://dl.earendil.com/pi-roam-mac/stable/files/Pi-Roam-202612251826.dmg",
+      "sha256": "bcc2e521681e734f4c99288e4ab2f7146f2901696ccc3411885538df3d10d1c2",
+      "format": "dmg"
+    }
+  }
+}

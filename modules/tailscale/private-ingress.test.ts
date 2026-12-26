@@ -11,7 +11,7 @@ interface Ingress {
   tcpRanges: unknown[];
   udpRanges: unknown[];
   trusted: string[];
-  interfaces: Record<string, unknown>;
+  interfaces: Record<string, Record<string, unknown[]>>;
   sshOpen: boolean;
   tailscaleOpen: boolean;
   up: string[];
@@ -19,13 +19,25 @@ interface Ingress {
   drv: string;
 }
 
-function assertPrivate(c: Ingress): void {
+// Explicit LAN openings, by host and interface. Anything else must stay private.
+const lanTcp: Record<string, Record<string, number[]>> = {
+  "lgo-z2e": { wlp193s0: [7777] }, // terraria
+};
+
+function assertPrivate(c: Ingress, host = ""): void {
   assert.equal(c.enabled, true);
   assert.equal(c.ping, false);
   for (const ports of [c.tcp, c.udp, c.tcpRanges, c.udpRanges]) assert.deepEqual(ports, []);
   assert.deepEqual([...c.trusted].sort(), ["lo", "tailscale0"]);
   // br-apps is a private container bridge, never a public NIC.
-  assert.ok(Object.keys(c.interfaces).every((name) => ["tailscale0", "br-apps"].includes(name)));
+  for (const [name, rules] of Object.entries(c.interfaces)) {
+    if (["tailscale0", "br-apps"].includes(name)) continue;
+    const allowed = lanTcp[host]?.[name];
+    assert.ok(allowed, `${host}: unexpected firewall interface ${name}`);
+    const { allowedTCPPorts = [], ...others } = rules;
+    assert.deepEqual(allowedTCPPorts, allowed);
+    for (const ports of Object.values(others)) assert.deepEqual(ports, []);
+  }
   assert.equal(c.sshOpen, false);
   assert.equal(c.tailscaleOpen, false);
   for (const flags of [c.up, c.set]) {
@@ -49,6 +61,15 @@ test("verifier rejects public ports, public trust, and tailscaled's independent 
     { sshOpen: true }, { tailscaleOpen: true }, { up: [] }, { set: [] },
     { set: ["--netfilter-mode=off", "--netfilter-mode=on"] },
   ]) assert.throws(() => assertPrivate({ ...fixture, ...change }));
+});
+
+test("lan exceptions only cover the listed host, interface, and tcp ports", () => {
+  const open = (rules: Record<string, unknown[]>, name = "wlp193s0") => ({ ...fixture, interfaces: { [name]: rules } });
+  assertPrivate(open({ allowedTCPPorts: [7777], allowedUDPPorts: [] }), "lgo-z2e");
+  assert.throws(() => assertPrivate(open({ allowedTCPPorts: [7777] }), "htz-relay"));
+  assert.throws(() => assertPrivate(open({ allowedTCPPorts: [7777] }, "enp1s0"), "lgo-z2e"));
+  assert.throws(() => assertPrivate(open({ allowedTCPPorts: [22, 7777] }), "lgo-z2e"));
+  assert.throws(() => assertPrivate(open({ allowedTCPPorts: [7777], allowedUDPPorts: [7777] }), "lgo-z2e"));
 });
 
 test("all Linux hosts evaluate with private ingress and force their system derivations", {
@@ -82,7 +103,7 @@ test("all Linux hosts evaluate with private ingress and force their system deriv
     encoding: "utf8", timeout: 240_000, maxBuffer: 4 * 1024 * 1024,
   });
   for (const [host, config] of Object.entries(JSON.parse(result) as Record<string, Ingress>)) {
-    assertPrivate(config);
+    assertPrivate(config, host);
     console.log(`${host}: ${config.drv}`);
   }
 });
