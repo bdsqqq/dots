@@ -32,7 +32,6 @@ in
     ../../modules/syncthing
     ../../modules/terraria-sync
     ../../modules/backup/ssd-01
-    ../../modules/audio
     ../../modules/bluetooth
     ../../modules/flatpak
     ../../modules/homebrew

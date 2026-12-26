@@ -83,7 +83,6 @@ in
     ../../modules/nix/auto-upgrade.nix
     ../../modules/syncthing
     ../../modules/bluetooth
-    ../../modules/audio
     ../../modules/flatpak
     ../../modules/login
     ../../modules/niri
@@ -274,6 +273,42 @@ in
   # iio-sensor-proxy: accelerometer and ambient light for the control center's
   # auto-rotate and auto-brightness. it reads a sensor only while claimed.
   hardware.sensor.iio.enable = true;
+
+  # Audio with PipeWire
+  security.rtkit.enable = true;
+  services.pipewire = {
+    enable = true;
+    alsa.enable = true;
+    alsa.support32Bit = true;
+    pulse.enable = true;
+    jack.enable = true;
+
+    # WirePlumber configuration for default HDMI audio
+    wireplumber = {
+      enable = true;
+      configPackages = [
+        (pkgs.writeTextDir
+          "share/wireplumber/wireplumber.conf.d/51-hdmi-default.conf" ''
+            monitor.alsa.rules = [
+              {
+                matches = [
+                  {
+                    device.name = "~alsa_card.pci-0000_*_00.1"
+                  }
+                ]
+                actions = {
+                  update-props = {
+                    api.alsa.use-acp = true
+                    device.profile.switch = true
+                    device.profile = "output:hdmi-stereo"
+                  }
+                }
+              }
+            ]
+          '')
+      ];
+    };
+  };
 
   # Activation installs live mise/pnpm tools. Wait for networking to recover
   # during a switch and allow cold downloads beyond Home Manager’s five minutes.
