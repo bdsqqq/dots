@@ -33,16 +33,15 @@ func TestNixNativeGeneratedConfig(t *testing.T) {
 	}
 	// Prove the full-config verifier catches a daemon startup failure.
 	config.Repos = append(config.Repos, &v1.Repo{
-		Id: "fixture-invalid-identity", Uri: "/unused",
-		Guid: strings.Repeat("0", 64), AutoInitialize: true,
+		Id: "fixture-invalid-identity", Uri: "/unused", Guid: "too-short",
 	})
-	if err := configutil.ValidateConfig(config); err == nil || !strings.Contains(err.Error(), "auto_initialize set with guid") {
-		t.Fatalf("expected conflicting identity rejection, got %v", err)
+	if err := configutil.ValidateConfig(config); err == nil || !strings.Contains(err.Error(), "must be 64 characters") {
+		t.Fatalf("expected malformed identity rejection, got %v", err)
 	}
 }
 
 func TestNixNativeSchedule(t *testing.T) {
-	// Upstream interprets cron in the daemon location, even with CLOCK_UTC.
+	// Cron follows the clock's timezone: the daemon's, or UTC with CLOCK_UTC.
 	zone, err := time.LoadLocation("America/Sao_Paulo")
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +55,7 @@ func TestNixNativeSchedule(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result
+		return result.Local() // the daemon reads operation times as local
 	}
 	last := parse("2026-10-10T01:05:00Z")
 	now := parse("2026-10-13T12:00:00Z")
@@ -68,7 +67,7 @@ func TestNixNativeSchedule(t *testing.T) {
 		{"overdue last-attempt anchor", v1.Schedule_CLOCK_LAST_RUN_TIME, "2026-10-11T01:00:00Z"},
 		{"local skips missed occurrences", v1.Schedule_CLOCK_LOCAL, "2026-10-14T01:00:00Z"},
 		{"default is local", v1.Schedule_CLOCK_DEFAULT, "2026-10-14T01:00:00Z"},
-		{"UTC anchor does not change cron timezone", v1.Schedule_CLOCK_UTC, "2026-10-14T01:00:00Z"},
+		{"UTC clock reads cron in UTC", v1.Schedule_CLOCK_UTC, "2026-10-13T22:00:00Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			schedule := &v1.Schedule{Schedule: &v1.Schedule_Cron{Cron: "0 22 * * *"}, Clock: tc.clock}

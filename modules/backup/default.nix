@@ -19,7 +19,7 @@ let
       cron = lib.mkOption {
         type = lib.types.nullOr (lib.types.addCheck lib.types.str (value: value != ""));
         default = null;
-        description = "native cron expression in the daemon timezone; syntax checked by backrest during the package build";
+        description = "native cron expression in the daemon timezone, or UTC with CLOCK_UTC; syntax checked by backrest during the package build";
       };
       maxFrequencyDays = lib.mkOption { type = lib.types.nullOr (lib.types.ints.between 1 2147483647); default = null; };
       maxFrequencyHours = lib.mkOption {
