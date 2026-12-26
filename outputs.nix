@@ -21,6 +21,8 @@ inputs@{ self, flake-parts, stylix, ... }:
         in if lib.versions.major nodejs_latest.version == "26" && lib.versionOlder nodejs_latest.version "26.15.1"
           then inputs.nixpkgs-node.legacyPackages.${prev.stdenv.hostPlatform.system}.nodejs_26
           else nodejs_latest;
+        # Only builds its web UI with node; the stock one keeps it (and whisper-cpp) in the binary cache.
+        llama-cpp = prev.llama-cpp.override { inherit (prev) nodejs_latest; };
       };
       nixosObservabilityModules = [
         inputs.sops-nix.nixosModules.sops
