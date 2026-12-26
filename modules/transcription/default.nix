@@ -1,4 +1,4 @@
-# local transcription: the `transcriber` CLI/server from packages/transcriber.
+# local transcription: the `transcriber` CLI/server from ./app.
 #
 # - the CLI runs node on the live checkout, so edits to the TypeScript apply
 #   at the next server start; nothing about the engine is snapshotted.
@@ -71,7 +71,7 @@ in
     enable = lib.mkEnableOption "the transcriber CLI, server, and web page";
     sourceDirectory = lib.mkOption {
       type = lib.types.str;
-      default = "${config.my.paths.commonplace}/01_files/nix/packages/transcriber";
+      default = "${config.my.paths.commonplace}/01_files/nix/modules/transcription/app";
       description = "Editable package source that both installation and runtime use.";
     };
     archive = {
