@@ -51,7 +51,7 @@ sudo nixos-rebuild switch --flake .#lgo-z2e
 most services on my tailnet are declared next to the feature that runs them,
 in `tailnet-app.nix`. `nix run .#generate-tailnet-artifacts` turns those into
 Tailscale service and Cloudflare config, and checks them against the
-hand-written policy in `tailscale/policy.hujson`.
+hand-written policy in `modules/tailscale/tailnet/policy.hujson`.
 
 secrets are sops-encrypted and also live with their feature, in
 `secrets.yaml`. [SECRETS.md](SECRETS.md) covers keys and rotation.

@@ -77,7 +77,7 @@ in
   sops = {
     age.sshKeyPaths = [ "/etc/ssh/ssh_host_ed25519_key" ];
     secrets.tailscale_auth_key = {
-      sopsFile = ../../tailscale/secrets/machines/htz-lab.yaml;
+      sopsFile = ../../modules/tailscale/tailnet/secrets/machines/htz-lab.yaml;
       key = "authKey";
       mode = "0400";
     };

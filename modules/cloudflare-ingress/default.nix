@@ -22,7 +22,7 @@ let
   containerAddress = connector: "10.233.${toString connector.networkId}.2";
   authSecretName = trust: "cloudflare-connector-${trust}-tailscale-auth-key";
   authCredentialPath = trust:
-    inputs.self + "/tailscale/secrets/connectors/${trust}.yaml";
+    inputs.self + "/modules/tailscale/tailnet/secrets/connectors/${trust}.yaml";
   appSecretName = name: "cloudflare-tunnel-${name}";
   credentialPath = name: inputs.self + "/cloudflare/secrets/${name}.yaml";
   readyConnectors = lib.filterAttrs

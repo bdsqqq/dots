@@ -29,7 +29,7 @@ function assertIndependent(role: Role): void {
   assert.ok(!role.mounts.some((p) => p.startsWith("/mnt/xfs-vdo")));
   assert.ok(!role.units.some((p) => p.includes("working-storage")));
   assert.ok(!role.buildDir.includes("xfs-vdo"));
-  assert.ok(role.bootstrap.endsWith("/tailscale/secrets/machines/htz-lab.yaml"));
+  assert.ok(role.bootstrap.endsWith("/modules/tailscale/tailnet/secrets/machines/htz-lab.yaml"));
   assert.deepEqual(role.sshKeys, ["/etc/ssh/ssh_host_ed25519_key"]);
   assert.ok(role.checkoutSync.some((cmd) => cmd.endsWith("fetch origin main")));
   assert.ok(role.checkoutSync.some((cmd) => cmd.endsWith("-c merge.autoStash=false merge --ff-only origin/main")));
@@ -42,7 +42,7 @@ function assertIndependent(role: Role): void {
 const fixture: Role = {
   hostname: "htz-lab", nativeT3: true, gogAuth: false,
   mounts: ["/"], units: [], buildDir: "",
-  bootstrap: "/source/tailscale/secrets/machines/htz-lab.yaml",
+  bootstrap: "/source/modules/tailscale/tailnet/secrets/machines/htz-lab.yaml",
   sshKeys: ["/etc/ssh/ssh_host_ed25519_key"],
   checkoutSync: ["git fetch origin main", "git -c merge.autoStash=false merge --ff-only origin/main"],
   runtimeApply: ["systemctl restart home-manager-bdsqqq.service"],
@@ -55,7 +55,7 @@ test("role verifier rejects inherited storage and enrollment", () => {
     { mounts: ["/", "/mnt/xfs-vdo"] },
     { units: ["working-storage-prepare"] },
     { buildDir: "/mnt/xfs-vdo/nix-build" },
-    { bootstrap: "/source/tailscale/secrets/machines/htz-xfs-lab.yaml" },
+    { bootstrap: "/source/modules/tailscale/tailnet/secrets/machines/htz-xfs-lab.yaml" },
     { gogAuth: true },
     { checkoutSync: [] },
     { runtimeApply: [] },
@@ -64,14 +64,14 @@ test("role verifier rejects inherited storage and enrollment", () => {
 });
 
 test("machine bootstrap is encrypted to its own machine, not to the old runner", () => {
-  const { machines } = JSON.parse(readFileSync(`${root}/tailscale/machines.json`, "utf8"));
+  const { machines } = JSON.parse(readFileSync(`${root}/modules/tailscale/tailnet/machines.json`, "utf8"));
   const fresh = machines["htz-lab"];
   assert.equal(fresh.bootstrapGeneration, 1);
   assert.equal(fresh.tag, "tag:service-host");
   // the workflow encrypts each bootstrap key by its file's rule in .sops.yaml.
   const config = readFileSync(`${root}/.sops.yaml`, "utf8");
   const rule = (machine: string) => {
-    const at = config.indexOf(`  - path_regex: ^tailscale/secrets/machines/${machine}\\.yaml$\n`);
+    const at = config.indexOf(`  - path_regex: ^modules/tailscale/tailnet/secrets/machines/${machine}\\.yaml$\n`);
     assert.notEqual(at, -1, `${machine} has no rule of its own`);
     return [...config.slice(at).split("\n  - path_regex:")[0]!.matchAll(/- \*(\w+)/g)].map((m) => m[1]);
   };

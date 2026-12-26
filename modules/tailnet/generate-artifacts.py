@@ -44,7 +44,7 @@ def require_exact_grant(policy: dict, source: str, destinations: set[str]) -> No
 
 
 def validate_policy(root: Path, services: dict, capabilities: dict) -> None:
-    policy = hjson.loads((root / "tailscale/policy.hujson").read_text())
+    policy = hjson.loads((root / "modules/tailscale/tailnet/policy.hujson").read_text())
     defined_services = set(policy.get("autoApprovers", {}).get("services", {}))
     missing_services = set(services) - defined_services
     if missing_services:
@@ -95,8 +95,8 @@ def main() -> None:
     outputs = {
         "modules/tailnet/fleet-apps.json": catalog,
         "cloudflare/apps.auto.tfvars.json": {"apps": cloudflare},
-        "tailscale/services.json": services,
-        "tailscale/capabilities.json": capabilities,
+        "modules/tailscale/tailnet/services.json": services,
+        "modules/tailscale/tailnet/capabilities.json": capabilities,
     }
 
     validate_policy(args.root, services, capabilities)

@@ -194,8 +194,8 @@ sudo nix run github:bdsqqq/dots#ssh-to-age-pq -- recipient /etc/ssh/ssh_host_ed2
    `sops updatekeys` on those files.
 3. set `sops.age.sshKeyPaths` and `my.secrets.recipient = "host_<name>"` in
    its host configuration.
-4. if it bootstraps from `tailscale/machines.json`, give
-   `tailscale/secrets/machines/<name>.yaml` a rule of its own. the Tailscale
+4. if it bootstraps from `modules/tailscale/tailnet/machines.json`, give
+   `modules/tailscale/tailnet/secrets/machines/<name>.yaml` a rule of its own. the Tailscale
    workflow refuses to mint a key for a machine without one.
 5. once the machine has the commit, run
    `sudo ssh-to-age-pq check /etc/ssh/ssh_host_ed25519_key` in a checkout
