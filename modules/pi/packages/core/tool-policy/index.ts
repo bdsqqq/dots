@@ -52,11 +52,15 @@ export interface ToolPolicyVerdict {
 /**
  * convert a simple glob pattern (only `*` wildcards) to a regex.
  * covers common cases: `*git push*`, `rm *`, `*`.
+ * `\*` matches a literal asterisk and `\\` a literal backslash; in JSON,
+ * write them as `"\\*"` and `"\\\\"`.
  */
 function globToRegex(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  const withWildcards = escaped.replace(/\*/g, ".*");
-  return new RegExp(`^${withWildcards}$`, "i");
+  const source = pattern.replace(/\\[*\\]|[.+^${}()|[\]\\]|\*/g, (token) => {
+    if (token === "*") return ".*";
+    return token.length === 2 ? token : `\\${token}`;
+  });
+  return new RegExp(`^${source}$`, "i");
 }
 
 function toPatterns(patterns: ToolPolicyPattern): string[] {
@@ -191,6 +195,14 @@ if (import.meta.vitest) {
           "*git add ./ *",
           "*git add ..",
           "*git add .. *",
+          "*git add \\*",
+          "*git add \\* *",
+          "*git add .\\*",
+          "*git add .\\* *",
+          "*git add ./\\*",
+          "*git add ./\\* *",
+          "*git add ../\\*",
+          "*git add ../\\* *",
         ],
       },
       action: "reject",
@@ -242,6 +254,11 @@ if (import.meta.vitest) {
       "git add ./",
       "git add ..",
       "git -C repo status && git add .",
+      "git add *",
+      "git add * --verbose",
+      "git add .*",
+      "git add ./*",
+      "git add ../*",
     ])("rejects whole-directory staging: %s", (cmd) => {
       expect(evaluateToolPolicy("Bash", { cmd }, RULES).action).toBe("reject");
     });
@@ -251,7 +268,9 @@ if (import.meta.vitest) {
       "git add .gitignore src/foo.ts",
       "git add ./src/foo.ts",
       "git add ../sibling/foo.ts",
-    ])("allows explicit dot-leading paths: %s", (cmd) => {
+      "git add src/*.ts",
+      "git add *.ts",
+    ])("allows explicit paths and narrower globs: %s", (cmd) => {
       expect(evaluateToolPolicy("Bash", { cmd }, RULES).action).toBe("allow");
     });
 
@@ -262,6 +281,19 @@ if (import.meta.vitest) {
         RULES,
       );
       expect(v.action).toBe("allow");
+    });
+
+    it("treats escaped asterisks and backslashes as literals", () => {
+      const verdict = (pattern: string, cmd: string) =>
+        evaluateToolPolicy("Bash", { cmd }, [
+          { tool: "Bash", matches: { cmd: pattern }, action: "reject" },
+        ]).action;
+
+      expect(verdict("echo \\*", "echo *")).toBe("reject");
+      expect(verdict("echo \\*", "echo foo")).toBe("allow");
+      expect(verdict("echo \\\\*", "echo \\foo")).toBe("reject");
+      expect(verdict("echo \\\\*", "echo foo")).toBe("allow");
+      expect(verdict("echo a\\b", "echo a\\b")).toBe("reject");
     });
 
     it("rejects force push variants", () => {
