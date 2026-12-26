@@ -267,8 +267,8 @@ Item {
             x: start
             width: Math.ceil(Math.max(drop.root, drop.x) + room) - start
             height: Math.max(Math.ceil(drop.y + drop.r + drop.shoulder / 4 + 2), 1)
-            // all black, no rim, light or shadow, as the launcher's is at the bezel.
-            spec: Object.assign({}, Design.Theme.t.liquidGlass, { spill: 0, shadow: 0, edgeLight: 0, rimLit: 0, rimBottom: 0, rimQuiet: 0 })
+            // the same hairline as the launcher's drop, even over black.
+            spec: Object.assign({}, Design.Theme.t.liquidGlass, { spill: 0, shadow: 0, edgeLight: 0, rimQuiet: 0.35, rimDamp: 0.35 })
             tint: ({ from: [0, 0], to: [0, 1], startVeil: 1, endVeil: 1 })
             // the shader draws nothing without a shape: one far off the output.
             shapes: [{ x: -9999, y: -9999, width: 1, height: 1, metrics: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 } }]

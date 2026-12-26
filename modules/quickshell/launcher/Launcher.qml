@@ -615,10 +615,11 @@ PanelWindow {
             y: box.y - spec.spill
             width: box.width + spec.spill * 2
             height: box.height + spec.spill * 2
-            // no rim on the drop's black until it is whole.
+            // keep the drop legible over black, then ease into the panel's own rim.
             spec: root.poured ? Object.assign({}, rest, {
                 shadow: rest.shadow * Logic.dropShadow(morph.position),
-                rimDamp: 1 + (rest.rimDamp - 1) * morph.progress
+                rimQuiet: 0.35 + (rest.rimQuiet - 0.35) * morph.progress,
+                rimDamp: 0.35 + (rest.rimDamp - 0.35) * morph.progress
             }) : rest
             backdrop: snapshot.texture
             tint: ({ attached: { top: fade.length }, overscan: fade.from - stack.y - box.y, startVeil: 1, endVeil: fade.end })
