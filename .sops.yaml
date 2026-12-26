@@ -29,24 +29,24 @@ creation_rules:
           - *user_bdsqqq
           - *ci_cloudflare
   # written by the Cloudflare and Tailscale workflows for each new app or connector.
-  - path_regex: ^(cloudflare/secrets|tailscale/secrets/connectors)/[^/]+\.yaml$
+  - path_regex: ^(cloudflare/secrets|modules/tailscale/tailnet/secrets/connectors)/[^/]+\.yaml$
     key_groups:
       - age:
           - *user_bdsqqq
           - *host_htz_relay
-  # one bootstrap key per machine in tailscale/machines.json, written by the
+  # one bootstrap key per machine in modules/tailscale/tailnet/machines.json, written by the
   # Tailscale workflow. each machine reads only its own.
-  - path_regex: ^tailscale/secrets/machines/htz-relay\.yaml$
+  - path_regex: ^modules/tailscale/tailnet/secrets/machines/htz-relay\.yaml$
     key_groups:
       - age:
           - *user_bdsqqq
           - *host_htz_relay
-  - path_regex: ^tailscale/secrets/machines/htz-lab\.yaml$
+  - path_regex: ^modules/tailscale/tailnet/secrets/machines/htz-lab\.yaml$
     key_groups:
       - age:
           - *user_bdsqqq
           - *host_htz_lab
-  - path_regex: ^tailscale/secrets/machines/htz-xfs-lab\.yaml$
+  - path_regex: ^modules/tailscale/tailnet/secrets/machines/htz-xfs-lab\.yaml$
     key_groups:
       - age:
           - *user_bdsqqq

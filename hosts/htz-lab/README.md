@@ -8,7 +8,7 @@ usable with its own volume, tailnet identity, SSH identity, and T3 environment.
   resource addresses; its VDO attachment is pinned to the old host.
 - SSH host keys are generated on this machine. their age recipient grants only
   the credential owners this role consumes. machine enrollment uses its own
-  `tailscale/secrets/machines/htz-lab.yaml`; no tailnet state is transferred.
+  `modules/tailscale/tailnet/secrets/machines/htz-lab.yaml`; no tailnet state is transferred.
 - bootstrap the editable checkout at `/home/bdsqqq/commonplace/01_files/nix`
   before Home Manager starts: tool installation and runtime use that same live
   manifest. before native hourly upgrades, Git fetches and fast-forwards this

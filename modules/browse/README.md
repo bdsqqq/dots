@@ -55,7 +55,7 @@ port and HOME; the real relay was not touched):
 | `htz-lab`, `htz-xfs-lab` | dropped | tagged `tag:service-host` |
 | `mbp-m2`'s own LAN address | reached | `0.0.0.0` includes the LAN interface |
 
-so today's tailnet policy (`tailscale/policy.hujson`) does not draw the line at
+so today's tailnet policy (`modules/tailscale/tailnet/policy.hujson`) does not draw the line at
 "machines i own and can see": it admits a cloud host and excludes a Mac mini.
 it also cannot cover the LAN, where the macOS application firewall permits
 incoming connections to `browse` and only browse's pairing code and token

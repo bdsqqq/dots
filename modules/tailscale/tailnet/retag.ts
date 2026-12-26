@@ -20,8 +20,8 @@
  * one structured event is printed per machine and one for the run, as JSON
  * lines, so a run can be queried instead of read.
  *
- *   node --experimental-strip-types tailscale/retag.ts \
- *     --machines tailscale/machines.json --tailnet <tailnet> [--apply]
+ *   node --experimental-strip-types modules/tailscale/tailnet/retag.ts \
+ *     --machines modules/tailscale/tailnet/machines.json --tailnet <tailnet> [--apply]
  *
  * reads the API token from TS_API_TOKEN and never prints it.
  */

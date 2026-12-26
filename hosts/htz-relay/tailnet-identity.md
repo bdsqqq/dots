@@ -19,12 +19,12 @@ every personal device on every port. tagged service hosts get only 5252 and
 
 ## what the repo declares
 
-- `tailscale/machines.json` lists htz-relay with `tag:service-host`.
+- `modules/tailscale/tailnet/machines.json` lists htz-relay with `tag:service-host`.
 - on push to main, the `sync Tailscale policy` workflow mints a single-use,
   preauthorized, 7-day `tag:service-host` key. it encrypts the key by the
   file's rule in `.sops.yaml`, to the owner and to `host_htz_relay`, the
   recipient derived from `/home/bdsqqq/.ssh/id_ed25519`, the key sops reads on
-  this host. it commits `tailscale/secrets/machines/htz-relay.yaml`.
+  this host. it commits `modules/tailscale/tailnet/secrets/machines/htz-relay.yaml`.
 - the stale `--advertise-tags=tag:ssh-accept` up flag is gone. a tag-scoped
   key rejects or conflicts with a different advertised tag.
   `modules/tailscale/default.test.nix` rejects advertised tags in up flags.
@@ -49,7 +49,7 @@ copied or logged out on the host.
    `Connection refused` if nothing listens. it does not time out.
 
 2. merge the change. confirm the `sync Tailscale policy` run applied the policy,
-   including its `tests`, and committed `tailscale/secrets/machines/htz-relay.yaml`.
+   including its `tests`, and committed `modules/tailscale/tailnet/secrets/machines/htz-relay.yaml`.
 
 3. admin console -> Machines -> htz-relay -> ... -> Edit ACL tags -> add
    `tag:service-host` -> save. the API equivalent is
@@ -106,7 +106,7 @@ ssh htz-relay "ss -Hltn 'sport = :445'"
 ```
 
 if the Tailscale IP changed, update `hosts.htz-relay` in
-`tailscale/policy.hujson` and samba `interfaces` in `default.nix`; both pin
+`modules/tailscale/tailnet/policy.hujson` and samba `interfaces` in `default.nix`; both pin
 `100.67.59.10`. after the next `nixos-upgrade` activation, recheck that the
 tag is still present.
 
@@ -127,12 +127,12 @@ tag is still present.
 
 ## follow-up wiring
 
-after `tailscale/secrets/machines/htz-relay.yaml` exists on main, point the
+after `modules/tailscale/tailnet/secrets/machines/htz-relay.yaml` exists on main, point the
 relay at it as htz-lab does:
 
 ```nix
 sops.secrets.tailscale_auth_key = {
-  sopsFile = ../../tailscale/secrets/machines/htz-relay.yaml;
+  sopsFile = ../../modules/tailscale/tailnet/secrets/machines/htz-relay.yaml;
   key = "authKey";
   mode = "0400";
 };
