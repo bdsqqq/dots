@@ -1,5 +1,5 @@
 # `transcriber archive`: the Python ECAPA pipeline for mono recordings
-# (packages/transcriber/archive). torch and speechbrain are large, so only
+# (./app/archive). torch and speechbrain are large, so only
 # hosts that set my.transcription.archive.enable carry them.
 { pkgs, lib, sourceDirectory, defaultProfiles ? [ ] }:
 let

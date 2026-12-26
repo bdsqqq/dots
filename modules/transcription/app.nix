@@ -1,5 +1,5 @@
 # Transcriber.app: the Swift shell, its icons, and a launcher that runs node on
-# the LIVE packages/transcriber checkout. only the shell is a snapshot; engine
+# the LIVE ./app checkout. only the shell is a snapshot; engine
 # and page edits apply at the next server start without rebuilding this.
 #
 # built with nixpkgs swift + the macOS 26 SDK (no Xcode) and signed ad hoc with
@@ -17,17 +17,17 @@
 }:
 stdenv.mkDerivation {
   pname = "transcriber-app";
-  version = (lib.importJSON ../../packages/transcriber/package.json).version;
+  version = (lib.importJSON ./app/package.json).version;
   src = lib.fileset.toSource {
-    root = ../../packages/transcriber;
+    root = ./app;
     fileset = lib.fileset.unions [
-      ../../packages/transcriber/package.json
-      ../../packages/transcriber/desktop/native
-      ../../packages/transcriber/desktop/icon
-      ../../packages/transcriber/desktop/scripts/bundle.ts
-      ../../packages/transcriber/desktop/scripts/icons.ts
-      ../../packages/transcriber/desktop/scripts/build-native.ts
-      ../../packages/transcriber/desktop/core/version.ts
+      ./app/package.json
+      ./app/desktop/native
+      ./app/desktop/icon
+      ./app/desktop/scripts/bundle.ts
+      ./app/desktop/scripts/icons.ts
+      ./app/desktop/scripts/build-native.ts
+      ./app/desktop/core/version.ts
     ];
   };
   nativeBuildInputs = [ swift nodejs rcodesign ];

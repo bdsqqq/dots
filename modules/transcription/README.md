@@ -1,7 +1,7 @@
 # transcription
 
 `my.transcription.enable` puts `transcriber` on PATH. it runs node on the live
-[`packages/transcriber`](../../packages/transcriber/README.md) checkout, so
+[`app`](./app/README.md) checkout, so
 edits there apply at the next `transcriber stop` / server start, with no
 rebuild or activation.
 
@@ -31,7 +31,7 @@ CI builds `checks.aarch64-darwin.transcriber` (the vitest suite) and
 ## archive mode
 
 `transcriber archive …` runs the Python ECAPA pipeline for mono recordings
-(see [`packages/transcriber/archive`](../../packages/transcriber/archive/README.md)).
+(see [`app/archive`](./app/archive/README.md)).
 it pulls in torch, so it is opt-in per host:
 
 ```nix

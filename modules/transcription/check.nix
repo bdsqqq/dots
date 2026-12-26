@@ -1,10 +1,10 @@
-# packages/transcriber's vitest suite (library, engine, server, every interface)
+# ./app's vitest suite (library, engine, server, every interface)
 # with real ffmpeg and stand-in whisper tools: no model is loaded. the WebKit
 # page tests and the built-app test need a GUI session and run locally only.
 { pkgs }:
 let
   inherit (pkgs) lib;
-  root = ../../packages/transcriber;
+  root = ./app;
   src = lib.fileset.toSource {
     inherit root;
     fileset = lib.fileset.unions [
