@@ -14,6 +14,14 @@ inputs@{ self, flake-parts, stylix, ... }:
       # every host imports ./modules/o11y, which uses this collector; flake checks
       # use it too, so they exercise the collector hosts run.
       otelcolOverlay = import ./modules/o11y/otelcol-contrib.nix;
+      # Remove with nixpkgs-node once the main pin has the Node 26 JSON.parse fix.
+      nodeOverlay = _: prev: {
+        nodejs_latest = let
+          inherit (prev) lib nodejs_latest;
+        in if lib.versions.major nodejs_latest.version == "26" && lib.versionOlder nodejs_latest.version "26.15.1"
+          then inputs.nixpkgs-node.legacyPackages.${prev.stdenv.hostPlatform.system}.nodejs_26
+          else nodejs_latest;
+      };
       nixosObservabilityModules = [
         inputs.sops-nix.nixosModules.sops
         inputs.axiom-deploy-annotation.nixosModules.default
@@ -30,6 +38,7 @@ inputs@{ self, flake-parts, stylix, ... }:
               inherit system;
               config.allowUnfree = true;
               overlays = [
+                nodeOverlay
                 (import ./modules/nix/unstable.nix inputs)
                 (import ./modules/zmx).overlay
                 (import ./modules/o11y/axiom-cli.nix)
@@ -45,6 +54,7 @@ inputs@{ self, flake-parts, stylix, ... }:
               hostPlatform = "aarch64-darwin";
               config.allowUnfree = true;
               overlays = [
+                nodeOverlay
                 (import ./modules/nix/unstable.nix inputs)
                 (import ./modules/zmx).overlay
                 (import ./modules/o11y/axiom-cli.nix)
@@ -101,7 +111,7 @@ inputs@{ self, flake-parts, stylix, ... }:
       perSystem = { config, self', inputs', pkgs, system, ... }: {
         _module.args.pkgs = import inputs.nixpkgs {
           inherit system;
-          overlays = [ otelcolOverlay ];
+          overlays = [ otelcolOverlay nodeOverlay ];
         };
 
         devShells.default = pkgs.mkShell {
@@ -463,7 +473,10 @@ inputs@{ self, flake-parts, stylix, ... }:
         # Wrap the output set, not a per-host import list: new Linux hosts get
         # the diagnostic even if they omit the shared Tailscale module entirely.
         nixosConfigurations = builtins.mapAttrs (_: system: system.extendModules {
-          modules = [ ./modules/tailscale/private-ingress-warning.nix ];
+          modules = [
+            ./modules/tailscale/private-ingress-warning.nix
+            { nixpkgs.overlays = [ nodeOverlay ]; }
+          ];
         }) {
           "htz-xfs-lab" = inputs.nixpkgs.lib.nixosSystem {
             specialArgs = {

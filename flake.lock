@@ -554,6 +554,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-node": {
+      "locked": {
+        "lastModified": 1797540911,
+        "narHash": "sha256-Pcje46LMZ6IagOVSLKciuETptVfhJITXzmk0oBpniwU=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "d1902e13fdb141e98181f6c361e7f193620777e9",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "d1902e13fdb141e98181f6c361e7f193620777e9",
+        "type": "github"
+      }
+    },
     "nixpkgs-stable": {
       "locked": {
         "lastModified": 1782847189,
@@ -733,6 +749,7 @@
         "nix-darwin": "nix-darwin",
         "nix-flatpak": "nix-flatpak",
         "nixpkgs": "nixpkgs_2",
+        "nixpkgs-node": "nixpkgs-node",
         "nixpkgs-unstable": "nixpkgs-unstable",
         "private-assets": "private-assets",
         "quickshell": "quickshell",
