@@ -128,18 +128,10 @@ let
     LEGACY=()
     if ! ${edges.active}; then
       LEGACY=(
-        -g '1,UD,TR,*,R,${
-          inputs.quickshell.packages.${hostSystem}.default
-        }/bin/qs ipc call edge fallback topRight'
-        -g '1,RL,R,*,R,${
-          inputs.quickshell.packages.${hostSystem}.default
-        }/bin/qs ipc call edge fallback right'
-        -g '1,UD,TL,*,R,${
-          inputs.quickshell.packages.${hostSystem}.default
-        }/bin/qs ipc call edge fallback topLeft'
-        -g '1,UD,T,*,R,${
-          inputs.quickshell.packages.${hostSystem}.default
-        }/bin/qs ipc call edge fallback top'
+        -g '1,UD,TR,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback topRight'
+        -g '1,RL,R,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback right'
+        -g '1,UD,TL,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback topLeft'
+        -g '1,UD,T,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback top'
         -g '1,DU,L,*,R,niri msg action focus-window-or-workspace-down'
         -g '1,UD,L,*,R,niri msg action focus-window-or-workspace-up'
         -g '1,DU,R,*,R,niri msg action focus-window-or-workspace-down'
@@ -332,16 +324,16 @@ else {
           "toggle";
         "Mod+T".action = spawn "${toggleTheme}/bin/toggle-theme";
         "Mod+Period".action =
-          spawn "${inputs.quickshell.packages.${hostSystem}.default}/bin/qs"
+          spawn "${pkgs.quickshellWrapped}/bin/qs"
           "ipc" "call" "bar" "toggle";
         # the control center without touch: with the panel off (an external
         # display only) the edge swipes have no screen to land on.
         "Mod+C".action =
-          spawn "${inputs.quickshell.packages.${hostSystem}.default}/bin/qs"
+          spawn "${pkgs.quickshellWrapped}/bin/qs"
           "ipc" "call" "control-center" "toggleControlCenter";
         # straight to the displays card: turn the panel back on from a keyboard.
         "Mod+Shift+C".action =
-          spawn "${inputs.quickshell.packages.${hostSystem}.default}/bin/qs"
+          spawn "${pkgs.quickshellWrapped}/bin/qs"
           "ipc" "call" "controls" "detail" "displays";
 
         # Window state
