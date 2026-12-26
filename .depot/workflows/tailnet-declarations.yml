@@ -11,7 +11,7 @@ on:
       - "modules/tailnet/catalog.nix"
       - "modules/tailnet/generate-artifacts.py"
       - "modules/tailnet/fleet-apps.json"
-      - "cloudflare/apps.auto.tfvars.json"
+      - "modules/cloudflare/control-plane/apps.auto.tfvars.json"
       - "modules/tailscale/tailnet/capabilities.json"
       - "modules/tailscale/tailnet/services.json"
       - "modules/tailscale/tailnet/policy.hujson"

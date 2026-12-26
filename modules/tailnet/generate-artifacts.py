@@ -94,7 +94,7 @@ def main() -> None:
     capabilities = read_json(args.capabilities)
     outputs = {
         "modules/tailnet/fleet-apps.json": catalog,
-        "cloudflare/apps.auto.tfvars.json": {"apps": cloudflare},
+        "modules/cloudflare/control-plane/apps.auto.tfvars.json": {"apps": cloudflare},
         "modules/tailscale/tailnet/services.json": services,
         "modules/tailscale/tailnet/capabilities.json": capabilities,
     }

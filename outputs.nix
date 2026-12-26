@@ -224,8 +224,8 @@ inputs@{ self, flake-parts, stylix, ... }:
               nativeBuildInputs = [ pkgs.nodejs_24 pkgs.yq-go ];
               hosts = builtins.toJSON (builtins.mapAttrs (_: host) (self.darwinConfigurations // self.nixosConfigurations) // {
                 # readers that are not host activations.
-                "the Cloudflare workflows" = { recipient = "ci_cloudflare"; files = [ "cloudflare/secrets.yaml" ]; };
-                "the owner's tofu wrappers" = { recipient = "user_bdsqqq"; files = [ "cloudflare/secrets.yaml" "hosts/hetzner-secrets.yaml" ]; };
+                "the Cloudflare workflows" = { recipient = "ci_cloudflare"; files = [ "modules/cloudflare/control-plane/secrets.yaml" ]; };
+                "the owner's tofu wrappers" = { recipient = "user_bdsqqq"; files = [ "modules/cloudflare/control-plane/secrets.yaml" "hosts/hetzner-secrets.yaml" ]; };
               });
               passAsFile = [ "hosts" ];
             } ''

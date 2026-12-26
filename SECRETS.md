@@ -135,7 +135,7 @@ stay native-owned; activation must not restore an older copy over them.
 
 automation age keys must be path-scoped in `.sops.yaml` and post-quantum
 (`age-keygen -pq`). the Cloudflare workflows receive `CLOUDFLARE_SOPS_AGE_KEY`
-from Depot CI secrets; its recipient can decrypt only `cloudflare/secrets.yaml`,
+from Depot CI secrets; its recipient can decrypt only `modules/cloudflare/control-plane/secrets.yaml`,
 and host and personal credential files exclude it.
 
 ## refs

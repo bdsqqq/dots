@@ -11,7 +11,7 @@ let
     assert lib.versionAtLeast pkgs.cloudflared.version "2026.10.2";
     pkgs.cloudflared;
   runtimeBindings = builtins.fromJSON (
-    builtins.readFile ../../cloudflare/runtime-bindings.json
+    builtins.readFile ../cloudflare/control-plane/runtime-bindings.json
   );
   tailscalePackage = pkgs.unstable.tailscale;
   containerName = trust:
@@ -24,7 +24,7 @@ let
   authCredentialPath = trust:
     inputs.self + "/modules/tailscale/tailnet/secrets/connectors/${trust}.yaml";
   appSecretName = name: "cloudflare-tunnel-${name}";
-  credentialPath = name: inputs.self + "/cloudflare/secrets/${name}.yaml";
+  credentialPath = name: inputs.self + "/modules/cloudflare/control-plane/secrets/${name}.yaml";
   readyConnectors = lib.filterAttrs
     (trust: _: builtins.pathExists (authCredentialPath trust))
     cfg.connectors;
