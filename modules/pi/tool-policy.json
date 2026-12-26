@@ -9,7 +9,15 @@
         "*git add ./",
         "*git add ./ *",
         "*git add ..",
-        "*git add .. *"
+        "*git add .. *",
+        "*git add \\*",
+        "*git add \\* *",
+        "*git add .\\*",
+        "*git add .\\* *",
+        "*git add ./\\*",
+        "*git add ./\\* *",
+        "*git add ../\\*",
+        "*git add ../\\* *"
       ]
     },
     "action": "reject",
