@@ -46,7 +46,6 @@
     };
     nix-flatpak.url = "github:gmodena/nix-flatpak";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    nixpkgs-node.url = "github:NixOS/nixpkgs/d1902e13fdb141e98181f6c361e7f193620777e9";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
     private-assets = {
       url = "github:bdsqqq/private-assets";
