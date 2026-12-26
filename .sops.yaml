@@ -23,13 +23,13 @@ creation_rules:
     key_groups:
       - age:
           - *user_bdsqqq
-  - path_regex: ^cloudflare/secrets\.yaml$
+  - path_regex: ^modules/cloudflare/control-plane/secrets\.yaml$
     key_groups:
       - age:
           - *user_bdsqqq
           - *ci_cloudflare
   # written by the Cloudflare and Tailscale workflows for each new app or connector.
-  - path_regex: ^(cloudflare/secrets|modules/tailscale/tailnet/secrets/connectors)/[^/]+\.yaml$
+  - path_regex: ^(modules/cloudflare/control-plane/secrets|modules/tailscale/tailnet/secrets/connectors)/[^/]+\.yaml$
     key_groups:
       - age:
           - *user_bdsqqq

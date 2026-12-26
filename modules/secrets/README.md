@@ -57,7 +57,7 @@ age 1.3 or newer). age computes the matching `age1pq1…` recipient.
 | `host_htz_relay` | `/home/bdsqqq/.ssh/id_ed25519` on htz-relay | htz-relay |
 | `host_htz_lab` | `/etc/ssh/ssh_host_ed25519_key` on htz-lab | htz-lab (root only) |
 | `host_htz_xfs_lab` | `/etc/ssh/ssh_host_ed25519_key` on htz-xfs-lab | htz-xfs-lab (root only) |
-| `ci_cloudflare` | nothing: `age-keygen -pq` | the `CLOUDFLARE_SOPS_AGE_KEY` Depot CI secret. it opens `cloudflare/secrets.yaml` only. |
+| `ci_cloudflare` | nothing: `age-keygen -pq` | the `CLOUDFLARE_SOPS_AGE_KEY` Depot CI secret. it opens `modules/cloudflare/control-plane/secrets.yaml` only. |
 
 each host names its key with `my.secrets.recipient` in its `hosts/<name>/default.nix`.
 the option has no default, so a host cannot be built without saying which key
@@ -214,8 +214,8 @@ new recipient. replace the value under its name in `.sops.yaml`, run
 rotate the credentials in those files if the old key leaked.
 
 **replace the CI key**: `age-keygen -pq`, put the public key under
-`&ci_cloudflare`, `sops updatekeys cloudflare/secrets.yaml`,
-`sops rotate -i cloudflare/secrets.yaml`, and store the identity as the
+`&ci_cloudflare`, `sops updatekeys modules/cloudflare/control-plane/secrets.yaml`,
+`sops rotate -i modules/cloudflare/control-plane/secrets.yaml`, and store the identity as the
 `CLOUDFLARE_SOPS_AGE_KEY` Depot CI secret.
 
 ## what a deploy does, and how it fails
@@ -271,7 +271,7 @@ gets a large quantum computer later, when all of these hold:
   only until ssh authentication moves too.
 - **Tailscale/WireGuard.** their key exchange is classical, so secrets that
   crossed those tunnels can be recorded and decrypted later regardless.
-- **OpenTofu state.** `cloudflare/terraform.tfstate` is encrypted by OpenTofu
+- **OpenTofu state.** `modules/cloudflare/control-plane/terraform.tfstate` is encrypted by OpenTofu
   with a passphrase, not by sops.
 
 ## recovery

@@ -11,11 +11,11 @@ on:
   push:
     branches: [main]
     paths:
-      - "cloudflare/**.tf"
-      - "cloudflare/apps.auto.tfvars.json"
-      - "cloudflare/.terraform.lock.hcl"
-      - "cloudflare/secrets.yaml"
-      - "cloudflare/tofu-with-secrets"
+      - "modules/cloudflare/control-plane/**.tf"
+      - "modules/cloudflare/control-plane/apps.auto.tfvars.json"
+      - "modules/cloudflare/control-plane/.terraform.lock.hcl"
+      - "modules/cloudflare/control-plane/secrets.yaml"
+      - "modules/cloudflare/control-plane/tofu-with-secrets"
       - ".sops.yaml"
       - ".depot/workflows/cloudflare.yml"
   workflow_dispatch:
@@ -32,7 +32,7 @@ jobs:
     runs-on: depot-ubuntu-24.04
     defaults:
       run:
-        working-directory: cloudflare
+        working-directory: modules/cloudflare/control-plane
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: 7c1219e69201df160c85fc5e030efe36
@@ -60,7 +60,7 @@ jobs:
           set -euo pipefail
           tunnel_secrets='{}'
           while read -r app; do
-            if [[ -s "cloudflare/secrets/${app}.yaml" ]]; then
+            if [[ -s "modules/cloudflare/control-plane/secrets/${app}.yaml" ]]; then
               continue
             fi
 
@@ -73,7 +73,7 @@ jobs:
                 '. + {($app): $secret}' \
                 <<< "${tunnel_secrets}"
             )"
-          done < <(jq -r '.apps | keys[]' cloudflare/apps.auto.tfvars.json)
+          done < <(jq -r '.apps | keys[]' modules/cloudflare/control-plane/apps.auto.tfvars.json)
           echo "TF_VAR_tunnel_secrets=${tunnel_secrets}" >> "${GITHUB_ENV}"
 
       - name: Reject stale revisions
@@ -195,13 +195,13 @@ jobs:
           encrypt_credential() {
             local app="$1"
             local tunnel_secret="$2"
-            local secret="cloudflare/secrets/${app}.yaml"
+            local secret="modules/cloudflare/control-plane/secrets/${app}.yaml"
             if [[ -s "${secret}" || -z "${tunnel_secret}" ]]; then
               return
             fi
 
             local tunnel_id credential encrypted
-            tunnel_id="$(jq -er --arg app "${app}" '.[$app].tunnelId' cloudflare/runtime-bindings.json)"
+            tunnel_id="$(jq -er --arg app "${app}" '.[$app].tunnelId' modules/cloudflare/control-plane/runtime-bindings.json)"
             credential="$(
               jq -cn \
                 --arg account "${CLOUDFLARE_ACCOUNT_ID}" \
@@ -235,9 +235,9 @@ jobs:
         run: |
           set -euo pipefail
           git add \
-            cloudflare/runtime-bindings.json \
-            cloudflare/terraform.tfstate
-          git add cloudflare/secrets/*.yaml
+            modules/cloudflare/control-plane/runtime-bindings.json \
+            modules/cloudflare/control-plane/terraform.tfstate
+          git add modules/cloudflare/control-plane/secrets/*.yaml
           if git diff --cached --quiet; then
             exit 0
           fi
