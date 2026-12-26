@@ -1,7 +1,17 @@
 [
   {
     "tool": "Bash",
-    "matches": { "cmd": ["*git add -A*", "*git add .*"] },
+    "matches": {
+      "cmd": [
+        "*git add -A*",
+        "*git add .",
+        "*git add . *",
+        "*git add ./",
+        "*git add ./ *",
+        "*git add ..",
+        "*git add .. *"
+      ]
+    },
     "action": "reject",
     "message": "stage files explicitly with 'git add <file>' — unstaged changes may not be yours"
   },
