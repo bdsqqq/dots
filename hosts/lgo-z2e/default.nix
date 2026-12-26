@@ -131,6 +131,7 @@ in
     ../../modules/vscodium
     ../../modules/obsidian
     ../../modules/gaming
+    ../../modules/steam-input
     ../../modules/quickshell
   ];
 
