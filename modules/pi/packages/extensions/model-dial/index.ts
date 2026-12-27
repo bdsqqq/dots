@@ -6,6 +6,10 @@
  * higher step buys capability at the lowest token cost available for it.
  * the mapping mirrors the "models" section of the global agent guidance;
  * change both together.
+ *
+ * compaction is pi's: our sdk patch reads `compaction.modelOverrides` for the
+ * routed model. do not trigger it here with `ctx.compact()`, which aborts the
+ * run and never resumes it.
  */
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type {
@@ -91,28 +95,6 @@ export function route(
 const PROVIDER = "dial";
 const ID = "auto";
 
-/**
- * compact above this many tokens on the large-window steps.
- *
- * pi resolves `compaction.modelOverrides` by the selected model, which here is
- * the dial, while the window comes from the routed model. one reserve cannot
- * fit both a 272k and a 1M window, so the dial triggers compaction itself and
- * leaves smaller windows to pi's default threshold.
- */
-export const COMPACT_ABOVE_TOKENS = 400_000;
-
-export function wantsCompaction(
-  selected: { provider: string; id: string } | undefined,
-  usage: { tokens: number | null; contextWindow: number } | undefined,
-): boolean {
-  if (selected?.provider !== PROVIDER || selected.id !== ID) return false;
-  if (!usage || usage.tokens === null) return false;
-  return (
-    usage.contextWindow > COMPACT_ABOVE_TOKENS &&
-    usage.tokens > COMPACT_ABOVE_TOKENS
-  );
-}
-
 export default function modelDialExtension(pi: ExtensionAPI): void {
   pi.registerVirtualModel({
     provider: PROVIDER,
@@ -123,17 +105,6 @@ export default function modelDialExtension(pi: ExtensionAPI): void {
     contextWindow: 272_000,
     maxTokens: 128_000,
     route: (request, ctx) => route(request, ctx.modelRegistry),
-  });
-
-  let compacting = false;
-  pi.on("turn_end", (_event, ctx) => {
-    if (compacting || !wantsCompaction(ctx.model, ctx.getContextUsage()))
-      return;
-    compacting = true;
-    const done = () => {
-      compacting = false;
-    };
-    ctx.compact({ onComplete: done, onError: done });
   });
 }
 
@@ -211,55 +182,95 @@ if (import.meta.vitest) {
         ),
       ).toThrow(/claude-code\/claude-fable-5-2 is not in the catalog/);
     });
-    it("asks for compaction only on the dial, above 400k, on a large window", () => {
-      const dial = { provider: "dial", id: "auto" };
-      const big = (tokens: number | null) => ({
-        tokens,
-        contextWindow: 1_000_000,
-      });
-      expect(wantsCompaction(dial, big(400_001))).toBe(true);
-      expect(wantsCompaction(dial, big(400_000))).toBe(false);
-      expect(wantsCompaction(dial, big(null))).toBe(false);
-      expect(
-        wantsCompaction(dial, { tokens: 260_000, contextWindow: 272_000 }),
-      ).toBe(false);
-      expect(
-        wantsCompaction(
-          { provider: "claude-code", id: "claude-opus-5-6" },
-          big(900_000),
-        ),
-      ).toBe(false);
-      expect(wantsCompaction(undefined, big(900_000))).toBe(false);
-    });
 
-    it("starts one compaction at a time when a turn ends above the threshold", () => {
-      const handlers = new Map<
-        string,
-        (event: unknown, ctx: unknown) => void
-      >();
-      const pi = {
-        registerVirtualModel: () => {},
-        on: (event: string, handler: (event: unknown, ctx: unknown) => void) =>
-          handlers.set(event, handler),
-      } as unknown as ExtensionAPI;
-      modelDialExtension(pi);
-      const started: Array<{ onComplete: () => void }> = [];
-      let tokens = 450_000;
-      const ctx = {
-        model: { provider: "dial", id: "auto" },
-        getContextUsage: () => ({ tokens, contextWindow: 1_000_000 }),
-        compact: (options: { onComplete: () => void }) => started.push(options),
-      };
-      handlers.get("turn_end")!({}, ctx);
-      handlers.get("turn_end")!({}, ctx);
-      expect(started).toHaveLength(1);
-      started[0]!.onComplete();
-      tokens = 90_000;
-      handlers.get("turn_end")!({}, ctx);
-      expect(started).toHaveLength(1);
-      tokens = 410_000;
-      handlers.get("turn_end")!({}, ctx);
-      expect(started).toHaveLength(2);
+    it("compacts a large-window step above 400k and finishes the task", async () => {
+      const { readFile } = await import("node:fs/promises");
+      const { tmpdir } = await import("node:os");
+      const sdk = await import("@earendil-works/pi-coding-agent");
+      const ai = await import("@earendil-works/pi-ai");
+      const { Type } = await import("typebox");
+      const { compaction } = JSON.parse(
+        await readFile(
+          new URL("../../../settings.json", import.meta.url),
+          "utf8",
+        ),
+      );
+      const faux = ai.fauxProvider({
+        provider: "claude-code",
+        models: [{ id: "claude-opus-5-6", contextWindow: 1_000_000 }],
+      });
+      const modelRuntime = await sdk.ModelRuntime.create({
+        credentials: new ai.InMemoryCredentialStore(),
+        modelsPath: null,
+        refreshOnCreate: false,
+      });
+      modelRuntime.registerNativeProvider(faux.provider);
+      await modelRuntime.setRuntimeApiKey("claude-code", "test");
+      expect(modelRuntime.hasConfiguredAuth("claude-code")).toBe(true);
+      const settingsManager = sdk.SettingsManager.inMemory({ compaction });
+      const cwd = tmpdir();
+      const resourceLoader = new sdk.DefaultResourceLoader({
+        cwd,
+        agentDir: cwd,
+        settingsManager,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        noContextFiles: true,
+        extensionFactories: [
+          modelDialExtension,
+          (pi) =>
+            pi.registerTool({
+              name: "big",
+              label: "big",
+              description: "returns about 150k tokens",
+              parameters: Type.Object({}),
+              execute: async () => ({
+                content: [{ type: "text", text: "word".repeat(150_000) }],
+                details: undefined,
+              }),
+            }),
+        ],
+      });
+      await resourceLoader.reload();
+      const { session } = await sdk.createAgentSession({
+        cwd,
+        agentDir: cwd,
+        modelRuntime,
+        model: faux.getModel(),
+        settingsManager,
+        resourceLoader,
+        sessionManager: sdk.SessionManager.inMemory(cwd),
+      });
+      try {
+        await session.bindExtensions({ mode: "json" });
+        await session.setModel(modelRuntime.getModel(PROVIDER, ID)!);
+        session.setThinkingLevel("medium");
+        const events: string[] = [];
+        session.subscribe((event) => {
+          if (event.type === "compaction_end")
+            events.push(`${event.type}:${event.reason}`);
+          if (event.type === "agent_end") events.push(event.type);
+        });
+        const call = () =>
+          ai.fauxAssistantMessage([ai.fauxToolCall("big", {})], {
+            stopReason: "toolUse",
+          });
+        faux.setResponses([
+          call(),
+          call(),
+          call(),
+          ai.fauxAssistantMessage("summary"),
+          ai.fauxAssistantMessage("done"),
+        ]);
+        await session.prompt("read three big things, then say done");
+        await session.waitForIdle();
+        expect(events).toEqual(["compaction_end:threshold", "agent_end"]);
+        expect(session.getLastAssistantText()).toBe("done");
+      } finally {
+        session.dispose();
+      }
     });
   });
 }
