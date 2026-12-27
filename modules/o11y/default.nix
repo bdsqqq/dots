@@ -29,7 +29,7 @@ let
     "${homeDir}/.local/state/log/**/*.log"
     "/Library/Logs/**/*.log"
     "/var/log/**/*.log"
-  ];
+  ] + lib.concatMapStrings (path: "\n      - ${path}") cfg.extraLogFiles;
   darwinLogExcludeFilesYaml = lib.concatMapStringsSep "\n" (path: "      - ${path}") [
     "${homeDir}/Library/Logs/DiagnosticReports/**"
     "${homeDir}/Library/Logs/Zed/.tmp*"
@@ -346,6 +346,12 @@ in
 
     durableLogs.enable = lib.mkEnableOption
       "an on-disk log queue that retries until Axiom accepts it, and re-reading of truncated log files";
+
+    extraLogFiles = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Log files outside the standard macOS log directories to forward to Axiom. Darwin only.";
+    };
 
     processMetrics.enable = lib.mkOption {
       type = lib.types.bool;

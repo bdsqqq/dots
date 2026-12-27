@@ -95,7 +95,6 @@ in
     ../../modules/media-feeds
     ../../modules/backup/ssd-01
     ../../modules/backup/terraria
-    ../../modules/photo-intelligence/service.nix
     ../../modules/hue-control
     ../../modules/hue-homekit
   ];
@@ -135,10 +134,6 @@ in
     };
   };
 
-  my.photoIntelligence = {
-    source = "/Volumes/ssd-01/igor/photos-library-2";
-    state = "/Users/bdsqqq/Library/Application Support/photo-intelligence";
-  };
   my.transcription.enable = true;
   my.hueControl = {
     enable = true;
@@ -259,7 +254,14 @@ in
     max-free = 20 * 1024 * 1024 * 1024;
   };
 
-  services.o11y.durableLogs.enable = true;
+  services.o11y = {
+    durableLogs.enable = true;
+    # t3's boot-service.log stays out: it prints pairing tokens.
+    extraLogFiles = [
+      "${home}/.local/share/backrest/processlogs/backrest.log"
+      "${home}/.config/flexget/flexget.log"
+    ];
+  };
 
   # launchd holds these logs open in append mode, so copy then truncate; a rename would
   # leave the service writing to the old file. one compressed generation is kept.
