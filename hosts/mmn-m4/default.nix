@@ -7,6 +7,15 @@
 let
   syncthing = import ../../modules/syncthing/lib.nix { inherit lib; };
   home = "/Users/bdsqqq";
+  trimLogs = pkgs.writeShellScript "trim-logs" ''
+    set -euo pipefail
+    ${pkgs.findutils}/bin/find "''${1:-${home}/Library/Logs}" -xdev -type f -name '*.log' -size +50M -print0 |
+      while IFS= read -r -d "" log; do
+        ${pkgs.gzip}/bin/gzip -c "$log" > "$log.1.gz.tmp"
+        mv -f "$log.1.gz.tmp" "$log.1.gz"
+        : > "$log"
+      done
+  '';
 in
 {
   imports = [
@@ -222,6 +231,23 @@ in
       autoUpdate = false;
       upgrade = true;
     };
+  };
+
+  # an always-on host on a 245 GB disk: the shared keep-* defaults held ~30 GB of build inputs.
+  nix.settings = {
+    keep-outputs = lib.mkForce false;
+    keep-derivations = lib.mkForce false;
+    min-free = 10 * 1024 * 1024 * 1024;
+    max-free = 20 * 1024 * 1024 * 1024;
+  };
+
+  # launchd holds these logs open in append mode, so copy then truncate; a rename would
+  # leave the service writing to the old file. one compressed generation is kept.
+  launchd.user.agents.trim-logs.serviceConfig = {
+    ProgramArguments = [ "${trimLogs}" ];
+    StartCalendarInterval = [ { Hour = 4; Minute = 0; } ];
+    ProcessType = "Background";
+    StandardErrorPath = "${home}/Library/Logs/trim-logs.log";
   };
 
   my.tailnetRegistry.directory = {
