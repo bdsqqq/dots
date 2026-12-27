@@ -2,6 +2,15 @@ diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
 index 71fa089..0c287d3 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
+@@ -520,7 +520,7 @@ export class AgentSession {
+     _exceedsCompactionThreshold(model, projection) {
+         if (model.contextWindow <= 0)
+             return false;
+-        return shouldCompact(estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens, model.contextWindow, this.settingsManager.getCompactionSettings(this.model));
++        return shouldCompact(estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens, model.contextWindow, this.settingsManager.getCompactionSettings(model));
+     }
+     async _compactBeforeNextAssistantResponse(context) {
+         const projection = this.sessionManager.buildSessionProjection();
 @@ -1259,15 +1259,15 @@ export class AgentSession {
          this._rebuildSystemPrompt(tools.map((tool) => tool.name));
      }
@@ -21,6 +30,16 @@ index 71fa089..0c287d3 100644
      }
      /**
       * Whether the tool may be active, which declares it to the model. MCP tools the allowlist keeps
+@@ -2579,7 +2579,8 @@ export class AgentSession {
+      * @returns Whether the post-run loop should call `agent.continue()` for overflow recovery or queued messages
+      */
+     async _checkCompaction(assistantMessage, skipAbortedCheck = true) {
+-        const settings = this.settingsManager.getCompactionSettings(this.model);
++        // Under a virtual selection, the physical model supplies the threshold override with the window.
++        const settings = this.settingsManager.getCompactionSettings(this._modelForMessage(assistantMessage) ?? this.model);
+         if (!settings.enabled)
+             return false;
+         // Skip if message was aborted (user cancelled) - unless skipAbortedCheck is false
 diff --git a/dist/core/export-html/index.js b/dist/core/export-html/index.js
 index 540af4b..9e083c5 100644
 --- a/dist/core/export-html/index.js
