@@ -82,6 +82,14 @@ let
     + "    operators:\n"
     + "      - type: json_parser\n"
     + "        parse_from: body\n";
+  # the defaults drop a batch after 5 minutes of failed sends and lose the queue on restart.
+  durableLogExporterYaml = lib.optionalString cfg.durableLogs.enable (
+    "    retry_on_failure:\n"
+    + "      max_elapsed_time: 0s\n"
+    + "    sending_queue:\n"
+    + "      storage: file_storage\n"
+    + "      block_on_overflow: true\n"
+  );
   processScraperYaml =
     lib.optionalString cfg.processMetrics.enable (
       "      process:\n"
@@ -125,6 +133,7 @@ let
           include_file_name: true
           include_file_path: true
           start_at: end
+          on_truncate: ${if cfg.durableLogs.enable then "read_whole_file" else "ignore"}
           storage: file_storage
           operators:
             - type: regex_parser
@@ -217,7 +226,7 @@ let
         headers:
           authorization: Bearer ''${env:AXIOM_TOKEN_LOGS}
           x-axiom-dataset: papertrail
-
+    ${durableLogExporterYaml}
       otlphttp/axiom_metrics:
         endpoint: ''${env:AXIOM_URL}
         compression: zstd
@@ -334,6 +343,9 @@ in
       example = [ "/var/lib/my-service/events.jsonl" ];
       description = "JSONL event files that OpenTelemetry Collector forwards to the Axiom papertrail dataset.";
     };
+
+    durableLogs.enable = lib.mkEnableOption
+      "an on-disk log queue that retries until Axiom accepts it, and re-reading of truncated log files";
 
     processMetrics.enable = lib.mkOption {
       type = lib.types.bool;
