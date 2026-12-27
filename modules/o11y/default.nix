@@ -90,6 +90,17 @@ let
     + "      storage: file_storage\n"
     + "      block_on_overflow: true\n"
   );
+  # t3 logs pairing tokens and websocket credentials. on error, drop the batch rather than leak it.
+  redactT3LogsYaml = lib.optionalString (cfg.extraLogFiles != [ ]) ''
+    transform/redact_t3_logs:
+      error_mode: propagate
+      log_statements:
+        - context: log
+          conditions:
+            - IsString(body) and attributes["log.file.path"] != nil and IsMatch(attributes["log.file.path"], "/[.]t3/")
+          statements:
+            - replace_pattern(body, "(?i)((?:token|wsTicket|dpop)(?:=|%3D|:\\s?))[^&%\\s\"'\\\\]+", "$$1<redacted>")
+  '';
   processScraperYaml =
     lib.optionalString cfg.processMetrics.enable (
       "      process:\n"
@@ -212,7 +223,7 @@ let
           - key: host.name
             value: ${config.networking.hostName or "unknown"}
             action: upsert
-      transform/drop_process_command_line:
+      ${lib.replaceStrings [ "\n" ] [ "\n  " ] redactT3LogsYaml}transform/drop_process_command_line:
         error_mode: ignore
         metric_statements:
           - context: resource
@@ -256,7 +267,7 @@ let
       pipelines:
         logs:
           receivers: [${logReceivers}]
-          processors: [memory_limiter, resource, batch]
+          processors: [memory_limiter, resource, ${lib.optionalString (redactT3LogsYaml != "") "transform/redact_t3_logs, "}batch]
           exporters: [otlphttp/axiom_logs]
         metrics:
           receivers: [hostmetrics, otlp]

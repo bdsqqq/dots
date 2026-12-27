@@ -256,10 +256,17 @@ in
 
   services.o11y = {
     durableLogs.enable = true;
-    # t3's boot-service.log stays out: it prints pairing tokens.
     extraLogFiles = [
       "${home}/.local/share/backrest/processlogs/backrest.log"
       "${home}/.config/flexget/flexget.log"
+      "${home}/Library/Application Support/rex/servers/*.log"
+      "${home}/.codex/app-server-daemon/*.stderr.log"
+      "${home}/.local/share/pokemon-showdown/logs/errors.txt"
+      # o11y masks the pairing tokens and socket tickets t3 writes here.
+      "${home}/.t3/userdata/logs/boot-service.log"
+      "${home}/.t3/userdata/logs/server-child.log"
+      "${home}/.t3/userdata/logs/relay-client.ndjson"
+      "${home}/.t3/userdata/logs/*.trace.ndjson"
     ];
   };
 
