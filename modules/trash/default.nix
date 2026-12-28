@@ -61,4 +61,8 @@ in {
   home-manager.users.bdsqqq = {
     home.packages = [ (if isDarwin then trashDarwin else pkgs.trash-cli) ];
   };
+} // lib.optionalAttrs isDarwin {
+  # Finder's "Remove items from the Trash after 30 days". agents trash instead
+  # of deleting, so without this the Trash only shrinks when emptied by hand.
+  system.defaults.finder.FXRemoveOldTrashItems = true;
 }
