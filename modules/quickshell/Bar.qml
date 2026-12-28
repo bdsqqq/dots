@@ -55,9 +55,18 @@ PanelWindow {
     readonly property var pulls: [rightPull, midPull]
     readonly property bool following: leftPull.following || rightPull.following || midPull.following
     readonly property alias contacts: fingers.fingers
+    property var leftCorner: null
+    property var rightCorner: null
+    property var corner: null
+    readonly property bool navigating: corner?.navigating ?? false
+    function endCorner(released: bool, point: var): void {
+        corner?.end(released, point)
+        corner = null
+    }
     property bool suppressPulls: false
     onSuppressPullsChanged: if (suppressPulls && contacts) cancelPulls()
     function cancelPulls(): void {
+        endCorner(false, null)
         leftPull.cancel(false)
         rightPull.cancel(false)
         midPull.cancel(false)
@@ -111,6 +120,7 @@ PanelWindow {
         // the mask stops new touches; one that is down stays with the window.
         // its content lets go by `enabled`, the rest here.
         onUsableChanged: if (!usable) {
+            bar.endCorner(false, null)
             leftPull.cancel(true)
             rightPull.cancel(true)
             midPull.cancel(true)
@@ -125,7 +135,6 @@ PanelWindow {
         top: true
         showing: bar.mapped
         opened: true
-        to: Logic.edgeQuarter(bar.width)
         onEnded: bar.ended()
     }
     Primitives.EdgePull {
@@ -137,7 +146,6 @@ PanelWindow {
         // it comes out from under the bar.
         bezel: bar.barHeight - (surface ? surface.lead : 0)
         showing: bar.mapped
-        from: bar.width - Logic.edgeQuarter(bar.width)
         surface: bar.controls
         opened: bar.controlsOpened
         onRequested: (open) => bar.controlsRequested(open)
@@ -151,8 +159,6 @@ PanelWindow {
         owner: "launcher"
         top: true
         showing: bar.mapped
-        from: Logic.edgeQuarter(bar.width) + 0.5
-        to: bar.width - Logic.edgeQuarter(bar.width) - 0.5
         surface: bar.launcher
         opened: bar.launcherOpened
         onPullingChanged: if (pulling) {
@@ -436,36 +442,61 @@ PanelWindow {
     }
 
     // the top edge's zones, as the strips have them, and the bar's own drag.
-    // all see every finger: a second one ends either.
+    // A second finger cancels whichever took the first.
     Primitives.Fingers {
         id: fingers
         width: bar.width
         height: bar.barHeight
         showing: bar.mapped
         onReset: {
+            bar.endCorner(false, null)
             motion.cleared()
             leftPull.reset()
             rightPull.reset()
             midPull.reset()
         }
-        onLanded: (x, y) => {
+        onLanded: (x, y, device) => {
             motion.landed(-y)
-            leftPull.landed(x, y)
-            rightPull.landed(x, y)
-            // the controls can reach into the middle on a narrow output.
+            if (bar.contacts !== 1 || !motion.usable || bar.suppressPulls) {
+                bar.cancelPulls()
+                return
+            }
+            if (device?.type !== PointerDevice.TouchScreen) return
+            // Leave all three controls their own clicks. Only bare corners
+            // can stand in for the strips that the bar covers.
             const on = item => item.contains(item.mapFromItem(null, x, y))
-            midPull.landed(x, y, !on(launcherMouse) && !on(clockMouse) && !on(workspacesLoader))
-            // landed before niri had the empty mask: lisgd answers for it.
-            if (motion.usable && !bar.suppressPulls) return
-            bar.cancelPulls()
+            const bare = !on(launcherMouse) && !on(clockMouse) && !on(workspacesLoader)
+            if (bare) {
+                const reach = Logic.lisgdEdge / bar.devicePixelRatio
+                bar.corner = x <= reach ? bar.leftCorner : bar.width - x <= reach ? bar.rightCorner : null
+                if (bar.corner) {
+                    bar.corner.begin(x, y, device, bar.devicePixelRatio, Date.now(), null, bar.barHeight)
+                    return
+                }
+            }
+            const quarter = Logic.edgeQuarter(bar.width)
+            if (x < quarter) leftPull.landed(x, y)
+            else if (x >= bar.width - quarter) rightPull.landed(x, y)
+            else midPull.landed(x, y, bare)
         }
         onMoved: (x, y, velocity) => {
+            if (bar.corner) {
+                bar.corner.move(x, y, velocity, Date.now())
+                const nav = bar.navigating ? bar.corner.navigation.nav : null
+                if (nav?.leg === "up") bar.endCorner(false, null)
+                else if (bar.corner.following || bar.corner.cornerPull?.following || nav?.swipe.phase === "dragging") {
+                    fingers.untap()
+                    motion.yieldSwipe()
+                }
+                return
+            }
             leftPull.moved(x, y)
             rightPull.moved(x, y)
             midPull.moved(x, y, velocity)
         }
         onLifted: (released, point) => {
             motion.lifted()
+            bar.endCorner(released, point)
             leftPull.lifted(released)
             rightPull.lifted(released)
             midPull.lifted(released, point)

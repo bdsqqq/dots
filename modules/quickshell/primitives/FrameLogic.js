@@ -2575,6 +2575,40 @@ const navLeniency = 34;
 // only the first two slop lengths can be a mistaken axis or corner.
 const navStartSlop = 2 * edgeSlop;
 
+// A corner belongs to both bands. The same stroke can mean down from
+// the top OR down the side, up from the bottom OR up the side, and
+// (lower right) left along the bottom OR in from the right. Break those
+// ties by the nearer bezel, keeping exact corners with the horizontal edge.
+function navStart(x, y, width, height, scale) {
+  const horizontal = Math.min(y, height - y);
+  const side = Math.min(x, width - x);
+  if (Math.min(horizontal, side) > lisgdEdge / scale) return null;
+  if (horizontal <= side) return y < height / 2 ? "top" : "bottom";
+  return x < width / 2 ? "left" : "right";
+}
+
+// Across either lower corner the bottom can borrow an unclaimed axis
+// while the first leg is tentative. An outward vertical swipe has only
+// one possible destination: a workspace, not the overview.
+function navCorner(p, landed, width, x, y) {
+  const dx = x - p.pivot.x;
+  const dy = y - p.pivot.y;
+  const slop = p.settled ? edgeSlop : launcherSlop;
+  // A bottom start can borrow the side for a downward swipe, never
+  // its panel. Reclaim a horizontal tie before edgeAxis can lock it
+  // inward; the column still has to earn its own cone and distance.
+  const across = landed === "bottom" ? Math.abs(dx) >= Math.abs(dy) : edgeVertical(dy, dx, navLeniency);
+  if (Math.abs(dx) >= slop && across) {
+    return landed === "right" && dx < 0 ? landed : "bottom";
+  }
+  if (Math.abs(dy) >= slop && edgeVertical(dx, dy, navLeniency)) {
+    if (landed === "bottom" && dy > 0 && Math.min(p.swipe.x, width - p.swipe.x) <= lisgdEdge / p.scale)
+      return p.swipe.x < width / 2 ? "left" : "right";
+    return landed;
+  }
+  return p.zone;
+}
+
 function navAction(zone, direction) {
   if (zone === "bottom") {
     if (direction === "up") return "toggle-overview";

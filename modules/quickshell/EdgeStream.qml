@@ -74,7 +74,7 @@ QtObject {
             if (!strip) return
             const start = Date.now()
             contact = { strip, down: e, last: e.timeMs, start }
-            strip.begin(e.x, e.y, null, e.scale, start, true)
+            strip.begin(e.x, e.y, null, e.scale, start, Qt.size(e.width, e.height))
             return
         }
         if (!c) return

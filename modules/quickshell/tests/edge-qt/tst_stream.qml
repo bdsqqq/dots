@@ -99,20 +99,20 @@ ShellCase {
     function test_native_corner_priority() {
         connect(false)
         let seq = 0
-        for (const [x, y, zone] of [
+        for (const [x, y, zone, nearest] of [
             [4, 4, "topLeft"], [1276, 4, "topRight"], [4, 796, "bottom"], [1276, 796, "bottom"],
             [4, 35, "left"], [1276, 35, "right"], [4, 765, "left"], [1276, 765, "right"],
-            [4, 8, "left"], [1272, 8, "right"], [4, 792, "bottom"], [1276, 792, "bottom"]
+            [4, 8, "left"], [1272, 8, "right", "topRight"], [4, 792, "bottom", "left"], [1276, 792, "bottom", "right"]
         ]) {
             shell.niriState.fullscreen = false
             compare(under(x, y).map(h => h.name), ["edge:" + zone])
             shell.niriState.fullscreen = true
             compare(at(x, y), "")
             feed(event("down", x, y, 100, ++seq))
-            compare(stream.contact.strip.zone, zone)
+            compare(stream.contact.strip.zone, nearest ?? zone)
             feed(event("up", x, y, 120, seq))
         }
-        for (const [x, y, zone] of [[15, 35, "topLeft"], [1260, 35, "topRight"], [15, 765, "bottom"], [1260, 765, "bottom"]]) {
+        for (const [x, y, zone] of [[15, 35, "left"], [1260, 35, "right"], [15, 765, "left"], [1260, 765, "right"]]) {
             feed(event("down", x, y, 100, ++seq))
             compare(stream.contact.strip.zone, zone)
             feed(event("up", x, y, 120, seq))
@@ -130,7 +130,8 @@ ShellCase {
             { tag: "right near bottom", native: true, x: 1276, y: 775, dx: -230, dy: 0, owner: "center" },
             { tag: "bottom-right native", native: true, x: 1276, y: 796, dx: -230, dy: 0, action: "focus-column-right" },
             { tag: "bottom-right exact", x: 1280, y: 800, dx: -230, dy: 0, action: "focus-column-right" },
-            { tag: "bottom-right overlap", x: 1260, y: 770, dx: -230, dy: 0, action: "focus-column-right" },
+            { tag: "bottom-right nearer side", x: 1260, y: 770, dx: -230, dy: 0, owner: "center" },
+            { tag: "bottom-right nearer bottom", x: 1250, y: 780, dx: -230, dy: 0, action: "focus-column-right" },
             { tag: "bottom-left exact", x: 0, y: 800, dx: 120, dy: 0, action: "focus-column-left" },
             { tag: "lower-left native", native: true, x: 4, y: 765, dx: 120, dy: -5, action: "focus-column-left" },
             { tag: "lower-left at 50px", x: 4, y: 760, dx: 120, dy: 0, action: "focus-column-left" },
@@ -164,6 +165,231 @@ ShellCase {
         compare(commands, d.action ? [d.action] : [])
         compare(shell.barVisible, d.owner === "bar")
         compare(shell.surfaces.wanted, d.owner && d.owner !== "bar" ? d.owner : "none")
+    }
+    function test_reverse_corner_data() {
+        const cases = []
+        for (const steps of [1, 16]) for (const x of [40, 1240]) for (const y of [40, 760]) {
+            const dx = x === 40 ? 10 : -10
+            cases.push({ tag: x + "," + y + " in " + steps, x, y, steps, dx, dy: y === 40 ? -39 : 39 })
+        }
+        return cases
+    }
+    function test_reverse_corner(d) {
+        connect()
+        feed(event("down", d.x, d.y, 100))
+        for (let i = 1; i <= d.steps; i++)
+            feed(event("move", d.x + d.dx * i / d.steps, d.y + d.dy * i / d.steps, 100 + i * 10))
+        compare(nav().nav.progress, 1)
+        compare(commands, [])
+        feed(event("up", d.x + d.dx, d.y + d.dy, 400))
+        compare(commands, [d.dy < 0 ? "focus-window-or-workspace-down" : "focus-window-or-workspace-up"])
+        compare(shell.surfaces.wanted, "none")
+        verify(!shell.barVisible)
+    }
+    function test_reverse_columns_data() {
+        const cases = []
+        for (const steps of [1, 16]) for (const x of [39, 1241])
+            cases.push({ tag: x + " in " + steps, x, steps, dx: x === 39 ? -39 : 39 })
+        return cases
+    }
+    function test_reverse_columns(d) {
+        connect()
+        feed(event("down", d.x, 760, 100))
+        for (let i = 1; i <= d.steps; i++)
+            feed(event("move", d.x + d.dx * i / d.steps, 760 - 10 * i / d.steps, 100 + i * 10))
+        compare(nav().nav.progress, 1)
+        compare(commands, [])
+        feed(event("up", d.x + d.dx, 750, 400))
+        compare(commands, [d.dx < 0 ? "focus-column-right" : "focus-column-left"])
+        compare(shell.surfaces.wanted, "none")
+    }
+    function test_fractional_output() {
+        connect()
+        const size = { width: 1279.5, height: 799.5 }
+        const sample = (phase, x, y, t) => event(phase, x, y, t, 1, size)
+        feed(sample("down", 4, 759.5, 100) + sample("move", 104, 759.5, 160) + sample("up", 104, 759.5, 230))
+        compare(commands, ["focus-column-left"])
+    }
+    function test_interior() {
+        connect()
+        let seq = 0
+        for (const x of [40.01, 640, 1239.99]) for (const y of [40.01, 400, 759.99]) {
+            feed(event("down", x, y, 100, ++seq))
+            compare(stream.contact, null)
+            feed(event("move", x - 200, y + 100, 170, seq) + event("up", x - 200, y + 100, 210, seq))
+        }
+        compare(commands, [])
+        compare(shell.surfaces.wanted, "none")
+        verify(!shell.barVisible)
+    }
+    function test_outside_click_data() {
+        return [
+            { tag: "bottom", window: "edge:bottom", x: 640, y: 4 },
+            { tag: "left", window: "edge:left", x: 3, y: 300 },
+            { tag: "corner", window: "edge:topLeft", x: 1, y: 6 },
+            { tag: "bar", window: "bar", x: 500, y: 16 },
+            { tag: "bar end", window: "bar", x: 2, y: 20 }
+        ]
+    }
+    function test_outside_click(d) {
+        connect(false)
+        if (d.window === "bar") { ipc("bar", "show"); rest() }
+        open("center")
+        const item = host(d.window).contentItem
+        feed(event("down", 22, 400, 100))
+        block("blocked")
+        mouseClick(item, d.x, d.y)
+        compare(shell.surfaces.wanted, "center")
+        block("clear")
+        mouseClick(item, d.x, d.y)
+        compare(shell.surfaces.wanted, "none")
+        compare(commands, [])
+    }
+    function test_mouse() {
+        connect(false)
+        for (const [zone, x, y, dx, dy] of [
+            ["topLeft", 1, 5, 0, 100], ["topRight", 319, 5, -230, 0],
+            ["top", 300, 4, 0, 230], ["right", 4, 400, -230, 0],
+            ["bottom", 1279, 2, -230, 0], ["left", 2, 400, 0, 100]
+        ]) {
+            const item = host("edge:" + zone).contentItem
+            mousePress(item, x, y)
+            mouseMove(item, x + dx, y + dy, 16)
+            mouseRelease(item, x + dx, y + dy)
+        }
+        compare(commands, [])
+        compare(shell.surfaces.wanted, "none")
+        verify(!shell.barVisible)
+    }
+    function test_shared_starts_data() {
+        const cases = []
+        for (const steps of [1, 16]) for (const native of [true, false]) {
+            for (const [name, x, y, dx, dy, action, owner] of [
+                ["north west down", 1, 6, 2, 100, "focus-window-or-workspace-up"],
+                ["north east down", 1279, 6, -2, 100, "focus-window-or-workspace-up"],
+                ["south west up", 1, 794, 2, -100, "focus-window-or-workspace-down"],
+                ["south east up", 1279, 794, -2, -100, "focus-window-or-workspace-down"],
+                ["south east left", 1279, 794, -230, -2, null, "center"],
+                ["south west right", 1, 794, 100, -2, "focus-column-left"],
+                ["south east column", 1274, 799, -230, -2, "focus-column-right"],
+                ["south east overview", 1274, 799, 0, -100, "toggle-overview"],
+                ["south west overview", 6, 799, 0, -100, "toggle-overview"],
+                ["north east controls", 1274, 1, -2, 230, null, "controls"],
+                ["north west bar", 6, 1, 2, 90, null, "bar"]
+            ]) cases.push({ tag: name + (native ? " native " : " stream ") + steps, native, steps, x, y, dx, dy, action, owner })
+        }
+        return cases
+    }
+    function test_shared_starts(d) {
+        connect(!d.native)
+        const f = d.native ? finger(0, d.x, d.y) : null
+        const x = d.x + d.dx, y = d.y + d.dy
+        if (d.native) f.to(x, y, d.steps)
+        else {
+            feed(event("down", d.x, d.y, 100))
+            for (let i = 1; i <= d.steps; i++)
+                feed(event("move", d.x + d.dx * i / d.steps, d.y + d.dy * i / d.steps, 100 + i * 10))
+        }
+        compare(commands, [])
+        if (d.action && d.native) tryVerify(() => nav().visible)
+        else compare(nav().visible, !!d.action)
+        if (d.native) f.up()
+        else feed(event("up", x, y, 400))
+        compare(commands, d.action ? [d.action] : [])
+        compare(shell.barVisible, d.owner === "bar")
+        compare(shell.surfaces.wanted, d.owner && d.owner !== "bar" ? d.owner : "none")
+        compare(nav().nav.swipe.fingers, 0)
+    }
+    function test_bar_up_closes() {
+        connect(false)
+        ipc("bar", "show")
+        rest()
+        finger(0, 2, 28).to(2, 2).up()
+        verify(!shell.barVisible)
+        compare(commands, [])
+    }
+    function test_bar_ends_data() {
+        return [
+            { tag: "left", x: 2, y: 20, dx: 0, dy: 120, action: "focus-window-or-workspace-up" },
+            { tag: "right", x: 1278, y: 20, dx: 0, dy: 120, action: "focus-window-or-workspace-up" },
+            { tag: "inward", x: 1278, y: 20, dx: -225, dy: 0, owner: "center" },
+            { tag: "inward at top", x: 1278, y: 1, dx: -225, dy: 0, owner: "center" },
+            { tag: "down at top", x: 1278, y: 1, dx: 0, dy: 225, owner: "controls" },
+            { tag: "launcher button", x: 22, y: 18, dx: 0, dy: 0, owner: "launcher" },
+            { tag: "clock", x: 1250, y: 18, dx: 0, dy: 0, owner: "controls" }
+        ]
+    }
+    function test_bar_ends(d) {
+        connect(false)
+        ipc("bar", "show")
+        rest()
+        compare(at(d.x, d.y), "bar")
+        const f = finger(0, d.x, d.y)
+        if (d.dx || d.dy) f.to(d.x + d.dx, d.y + d.dy)
+        compare(commands, [])
+        f.up()
+        compare(commands, d.action ? [d.action] : [])
+        compare(shell.surfaces.wanted, d.owner ?? "none")
+        compare(nav().nav.swipe.fingers, 0)
+    }
+    function test_bottom_right_drift_data() {
+        const jitter = [[1244, 789], [1236, 793]]
+        return [
+            { tag: "coalesced", moves: jitter.concat([[1150, 791], [1020, 789]]) },
+            { tag: "dense", moves: [[1249, 784], [1247, 788], [1243, 791], [1236, 793], [1200, 792], [1100, 790], [1020, 789]] },
+            { tag: "straight", moves: [[1236, 780], [1020, 780]] },
+            { tag: "unresolved", moves: jitter, short: true }
+        ]
+    }
+    function test_bottom_right_drift(d) {
+        connect()
+        let t = 100
+        feed(event("down", 1250, 780, t))
+        for (const [x, y] of d.moves) feed(event("move", x, y, t += 30))
+        compare(nav().nav.zone, "bottom")
+        verify(!nav().nav.inward)
+        compare(commands, [])
+        const [x, y] = d.moves[d.moves.length - 1]
+        feed(event("up", x, y, t + 30))
+        compare(commands, d.short ? [] : ["focus-column-right"])
+        compare(shell.surfaces.wanted, "none")
+    }
+
+    QtObject {
+        id: other
+        property string name: "HDMI-A-1"
+        property real width: 1280
+        property real height: 800
+        property int orientation: 0
+        property real devicePixelRatio: 1
+    }
+    function test_primary_change_data() {
+        return [
+            { tag: "top corner", x: 1, y: 6 },
+            { tag: "bar end", x: 2, y: 20, bar: true },
+            { tag: "side", x: 1, y: 300 }
+        ]
+    }
+    function test_primary_change(d) {
+        connect(false)
+        if (d.bar) { ipc("bar", "show"); rest() }
+        const original = Quickshell.screens
+        try {
+            const f = finger(0, d.x, d.y).to(d.x, d.y + 30)
+            compare(nav().nav.swipe.fingers, 1)
+            Quickshell.screens = [original[0], other]
+            registry.displaysPrimary = other.name
+            tryCompare(shell, "popupScreen", other.name)
+            f.to(d.x, d.y + 60).up()
+            compare(nav().nav.swipe.fingers, 0)
+            compare(commands, [])
+            registry.displaysPrimary = original[0].name
+            tryCompare(shell, "popupScreen", original[0].name)
+            finger(1, 3, 400).to(3, 520).up()
+            compare(commands, ["focus-window-or-workspace-up"])
+        } finally {
+            Quickshell.screens = original
+        }
     }
     function test_corner_recovery_data() {
         const vertical = [[16, 765], [18, 705], [18, 655]]
@@ -231,7 +457,7 @@ ShellCase {
             { tag: "bar", zone: "topLeft", x: 4, y: 1, dx: 0, dy: 90, owner: "bar" },
             { tag: "launcher", zone: "top", x: 505, y: 22, dx: 1, dy: 215, owner: "launcher" },
             { tag: "controls", zone: "topRight", x: 960, y: 7, dx: 0, dy: 240, owner: "controls" },
-            { tag: "corner", zone: "topRight", x: 1278, y: 3, dx: 0, dy: 240, owner: "controls" },
+            { tag: "corner", zone: "topRight", x: 1277, y: 3, dx: 0, dy: 240, owner: "controls" },
             { tag: "notifications", zone: "right", x: 1276, y: 440, dx: -238, dy: 0, owner: "center" },
             { tag: "past the strip", zone: "right", x: 1240, y: 440, dx: -210, dy: 0, owner: "center", desktop: true }
         ]

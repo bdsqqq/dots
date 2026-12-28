@@ -374,7 +374,7 @@ ShellRoot {
     // every pull on the owners; the bar shares the screen with any.
     function ownerPulls(): var {
         const out = []
-        for (const hosts of [edgeHosts, topRightHosts, topHosts, barHosts]) {
+        for (const hosts of [edgeHosts, bottomHosts, topRightHosts, topHosts, barHosts]) {
             const list = hosts.instances
             for (let i = 0; i < list.length; i++) for (const pull of list[i] ? list[i].pulls ?? [list[i]] : []) out.push(pull)
         }
@@ -437,20 +437,13 @@ ShellRoot {
         const screen = Quickshell.screens.find(s => s.name === e.output)
         if (!screen || Math.abs(screen.width - e.width) >= 1 || Math.abs(screen.height - e.height) >= 1
             || e.x < 0 || e.x > e.width || e.y < 0 || e.y > e.height) return null
-        // a wider observation band must not take the ends of the real
-        // side strips away from them. the horizontal strips own the corners.
-        if (popupOn(screen) && (e.x < Logic.edgeWidth || e.x >= screen.width - Logic.edgeWidth)) {
-            const side = hostOn(e.x < Logic.edgeWidth ? leftHosts : edgeHosts, screen)
-            if (side && e.y >= side.margins.top && e.y < screen.height - side.margins.bottom) return side
-        }
-        const reach = Logic.lisgdEdge / e.scale
+        const start = Logic.navStart(e.x, e.y, e.width, e.height, e.scale)
         const quarter = Logic.edgeQuarter(screen.width)
-        if (e.y <= reach && e.x < quarter) return hostOn(topLeftHosts, screen)
-        if (!popupOn(screen)) return null
-        if (e.y <= reach) return hostOn(e.x >= screen.width - quarter ? topRightHosts : topHosts, screen)
-        if (e.height - e.y <= reach) return hostOn(bottomHosts, screen)
-        if (e.x <= reach) return hostOn(leftHosts, screen)
-        if (e.width - e.x <= reach) return hostOn(edgeHosts, screen)
+        if (!popupOn(screen)) return e.y <= Logic.lisgdEdge / e.scale && e.x < quarter ? hostOn(topLeftHosts, screen) : null
+        if (start === "top") return hostOn(e.x < quarter ? topLeftHosts : e.x >= screen.width - quarter ? topRightHosts : topHosts, screen)
+        if (start === "bottom") return hostOn(bottomHosts, screen)
+        if (start === "left") return hostOn(leftHosts, screen)
+        if (start === "right") return hostOn(edgeHosts, screen)
         return null
     }
     Variants {
@@ -462,7 +455,10 @@ ShellRoot {
             screen: modelData
             navigationState: root.popupOn(modelData) ? root.niriState.navigationState : null
             overviewOverGame: root.edgeStreamReady && navigationState?.overview === true && !root.niriState.clearOn(modelData)
-            blocked: [topHosts, topLeftHosts, topRightHosts, barHosts].some(hosts => root.hostOn(hosts, modelData)?.contacts > 0)
+            blocked: [topHosts, topLeftHosts, topRightHosts, barHosts].some(hosts => {
+                const w = root.hostOn(hosts, modelData)
+                return w?.contacts > (w?.navigating ? 1 : 0)
+            })
             onFallbackEnded: zone => root.navigationEndedAt[zone] = Date.now()
         }
     }
@@ -478,6 +474,26 @@ ShellRoot {
                 strip.nativeDrag = false
             }
         }
+    }
+    component CornerPull: Primitives.EdgePull {
+        required property var host
+        zone: "right"
+        owner: "center"
+        showing: host.mapped
+        observed: host.observed
+        bezel: observed ? host.extent.width : host.width
+        surface: root.centerOn(host.screen)?.slide ?? null
+        opened: root.surfaces.wanted === "center"
+        onPullingChanged: if (pulling) {
+            host.untap()
+            if (host.nativeTouch) host.nativeDrag = true
+        }
+        onFinished: to => {
+            if (to === "taken" && host.ownsRight) host.navigation.cancel()
+            if (to === "taken" || (to === "cancelled" && host.navigation?.nav.swipe.phase !== "dragging"))
+                host.nativeDrag = false
+        }
+        onRequested: open => root.request("center", open)
     }
     component NavigationStrip: ShellStrip {
         required property var modelData
@@ -498,7 +514,12 @@ ShellRoot {
     Variants {
         id: bottomHosts
         model: root.navigationEnabled ? Quickshell.screens : []
-        NavigationStrip { zone: "bottom" }
+        NavigationStrip {
+            id: bottom
+            zone: "bottom"
+            readonly property var pulls: [bottomCenter]
+            cornerPull: CornerPull { id: bottomCenter; host: bottom }
+        }
     }
     Variants {
         id: edgeHosts
@@ -523,23 +544,9 @@ ShellRoot {
             screen: modelData
             zone: "topRight"
             readonly property var pulls: [topRight, centerPull]
-            cornerPull: root.edgeStreamEnabled ? centerPull : null
-            Primitives.EdgePull {
-                id: centerPull
-                zone: "right"
-                owner: "center"
-                showing: topRight.mapped
-                observed: topRight.observed
-                bezel: observed ? topRight.screen.width : topRight.width
-                surface: root.centerOn(topRight.modelData)?.slide ?? null
-                opened: root.surfaces.wanted === "center"
-                onPullingChanged: if (pulling) {
-                    topRight.untap()
-                    if (topRight.nativeTouch) topRight.nativeDrag = true
-                }
-                onFinished: to => { if (to === "taken" || to === "cancelled") topRight.nativeDrag = false }
-                onRequested: open => root.request("center", open)
-            }
+            navigation: root.hostOn(navigationHosts, modelData)
+            cornerPull: navigation ? centerPull : null
+            CornerPull { id: centerPull; host: topRight }
             shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
             // under the bar it is the bar's, once this finger has lifted, and
             // for as long as the bar takes any.
@@ -562,6 +569,9 @@ ShellRoot {
             readonly property var bar: root.hostOn(barHosts, modelData)
             screen: modelData
             zone: "topLeft"
+            // The bar stays on every output. A primary change cancels
+            // navigation, but the original output still needs the lift.
+            navigation: root.popupOn(modelData) || navigating || topCorner ? root.hostOn(navigationHosts, modelData) : null
             shown: root.niriState.clearOn(modelData)
             live: following || !bar || !bar.usable
             owner: "bar"
@@ -758,6 +768,8 @@ ShellRoot {
         Bar {
             required property var modelData
             suppressPulls: edgeStream.conflict
+            leftCorner: root.navigationEnabled && root.popupOn(modelData) ? root.hostOn(topLeftHosts, modelData) : null
+            rightCorner: root.navigationEnabled && root.popupOn(modelData) ? root.hostOn(topRightHosts, modelData) : null
             screen: modelData
             niriState: root.niriState
             controlCenterOpen: root.controlCenterOpen

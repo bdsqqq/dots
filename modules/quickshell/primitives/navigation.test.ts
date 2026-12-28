@@ -2,7 +2,50 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
-import { navCancel, navDown, navMove, navUp, noNav, type NavAction, type Navigation } from "./navigation.ts";
+import { navCancel, navCorner, navDown, navMove, navStart, navUp, noNav, type NavAction, type Navigation } from "./navigation.ts";
+
+test("overlapping corners resolve by bezel distance, never by input source or sample count", () => {
+  for (const scale of [1, 1.25, 1.5, 2]) {
+    const reach = 50 / scale;
+    const start = (x: number, y: number) => navStart(x, y, 1280, 800, scale);
+    for (let x = 0; x <= 1280; x++) {
+      assert.equal(start(x, 0), "top");
+      assert.equal(start(x, 800), "bottom");
+    }
+    for (let y = 1; y < 800; y++) {
+      assert.equal(start(0, y), "left");
+      assert.equal(start(1280, y), "right");
+    }
+    assert.equal(start(reach, 100), "left");
+    assert.equal(start(100, reach), "top");
+    assert.equal(start(reach + 0.01, reach + 0.01), null);
+    assert.equal(start(1280 - reach - 0.01, 800 - reach - 0.01), null);
+    assert.equal(start(1280 - 4, 800 - 5), "right");
+    assert.equal(start(1280 - 5, 800 - 5), "bottom");
+  }
+});
+
+test("in a bottom overlap only an unclaimed horizontal direction borrows the bottom", () => {
+  for (const zone of ["left", "right"] as const) {
+    const down = navDown(noNav, zone, 200, 400, 0, 1);
+    assert.equal(navCorner(down, zone, 1280, 203, 400), "bottom");
+    assert.equal(navCorner(down, zone, 1280, 197, 400), zone === "left" ? "bottom" : "right");
+    assert.equal(navCorner(down, zone, 1280, 203, 403), zone);
+    const pivot = navMove(down, 200, 388, 10);
+    assert.equal(navCorner(pivot, zone, 1280, 211, 388), zone);
+    assert.equal(navCorner(pivot, zone, 1280, 212, 388), "bottom");
+  }
+});
+
+test("a bottom contact gets back a borrowed side before the panel can take a tie", () => {
+  const borrowed = navMove(navDown(noNav, "right", 1250, 780, 0, 1.25), 1249, 784, 30);
+  assert.equal(borrowed.direction, "down");
+  for (const dy of [12, 13, 14]) {
+    assert.equal(navCorner(borrowed, "bottom", 1280, 1236, 780 + dy), "bottom");
+    assert.equal(navCorner(borrowed, "right", 1280, 1236, 780 + dy), "right");
+  }
+  assert.equal(navCorner(borrowed, "bottom", 1280, 1236, 795), "right");
+});
 
 function stroke(zone: Navigation["zone"], dx: number, dy: number, scale = 1): Navigation {
   return navMove(navDown(noNav, zone, 200, 400, 0, scale), 200 + dx, 400 + dy, 40);

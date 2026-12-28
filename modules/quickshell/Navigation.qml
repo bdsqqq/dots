@@ -96,13 +96,17 @@ PanelWindow {
         }
         if (zone !== "right") expireFrom(nav.legTime, now)
     }
-    readonly property bool canRezone: landedZone === "left" && nav.swipe.fingers === 1 && nav.swipe.phase !== "cancelled"
+    readonly property bool canRezone: nav.swipe.fingers === 1 && nav.swipe.phase !== "cancelled" && !nav.inward
         && !nav.turned && nav.progress < 1 && Math.max(nav.peak, Math.abs(nav.pivot.x - nav.swipe.x), Math.abs(nav.pivot.y - nav.y)) <= Logic.navStartSlop
-    function rezone(zone: string): void {
-        if (!canRezone || zone === nav.zone || (zone !== "left" && zone !== "bottom")) return
+    function rezone(zone: string, now = Date.now()): void {
+        if (!canRezone || zone === nav.zone) return
+        if (zone !== "bottom" && zone !== "left" && zone !== "right") return
+        if (landedZone !== "bottom" && zone !== "bottom" && zone !== landedZone) return
         if (blob.phase === "held") blob.reset()
         // keep the original contact and clock. the new leg must earn its own distance from the pivot.
-        nav = Object.assign({}, nav, { zone, leg: null, settled: null, direction: null, peak: 0, along: 0, progress: 0 })
+        nav = Object.assign({}, nav, { zone, leg: null, settled: null, direction: null, peak: 0, along: 0, progress: 0, inward: false })
+        if (zone === "right") stale.stop()
+        else if (!stale.running) expireFrom(nav.legTime, now)
     }
     function moved(x: real, y: real, panelArmed = false, now = Date.now()): void {
         if (!nav.swipe.fingers || nav.swipe.phase === "cancelled") return

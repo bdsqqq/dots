@@ -1,4 +1,4 @@
-import { edgeAxis, edgeSlop, edgeVertical, launcherSlop } from "./edge.ts";
+import { edgeAxis, edgeSlop, edgeVertical, launcherSlop, lisgdEdge } from "./edge.ts";
 import { noSwipe, swipeCancel, swipeDown, swipeDrag, swipeUp, type Swipe } from "./fluid.ts";
 
 // the former one-finger bindings measured straight-line travel in panel pixels,
@@ -14,7 +14,41 @@ type NavZone = "left" | "right" | "bottom";
 type NavDirection = "up" | "down" | "left" | "right";
 type NavPoint = { readonly x: number; readonly y: number; readonly t: number };
 
-function navAction(zone: NavZone, direction: NavDirection) {
+// A corner belongs to both bands. The same stroke can mean down from
+// the top OR down the side, up from the bottom OR up the side, and
+// (lower right) left along the bottom OR in from the right. Break those
+// ties by the nearer bezel, keeping exact corners with the horizontal edge.
+export function navStart(x: number, y: number, width: number, height: number, scale: number): NavZone | "top" | null {
+  const horizontal = Math.min(y, height - y);
+  const side = Math.min(x, width - x);
+  if (Math.min(horizontal, side) > lisgdEdge / scale) return null;
+  if (horizontal <= side) return y < height / 2 ? "top" : "bottom";
+  return x < width / 2 ? "left" : "right";
+}
+
+// Across either lower corner the bottom can borrow an unclaimed axis
+// while the first leg is tentative. An outward vertical swipe has only
+// one possible destination: a workspace, not the overview.
+export function navCorner(p: Navigation, landed: NavZone, width: number, x: number, y: number): NavZone {
+  const dx = x - p.pivot.x;
+  const dy = y - p.pivot.y;
+  const slop = p.settled ? edgeSlop : launcherSlop;
+  // A bottom start can borrow the side for a downward swipe, never
+  // its panel. Reclaim a horizontal tie before edgeAxis can lock it
+  // inward; the column still has to earn its own cone and distance.
+  const across = landed === "bottom" ? Math.abs(dx) >= Math.abs(dy) : edgeVertical(dy, dx, navLeniency);
+  if (Math.abs(dx) >= slop && across) {
+    return landed === "right" && dx < 0 ? landed : "bottom";
+  }
+  if (Math.abs(dy) >= slop && edgeVertical(dx, dy, navLeniency)) {
+    if (landed === "bottom" && dy > 0 && Math.min(p.swipe.x, width - p.swipe.x) <= lisgdEdge / p.scale)
+      return p.swipe.x < width / 2 ? "left" : "right";
+    return landed;
+  }
+  return p.zone;
+}
+
+export function navAction(zone: NavZone, direction: NavDirection) {
   if (zone === "bottom") {
     if (direction === "up") return "toggle-overview";
     if (direction === "left") return "focus-column-right";

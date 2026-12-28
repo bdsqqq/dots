@@ -54,7 +54,12 @@ PanelWindow {
     readonly property alias contacts: all.fingers
 
     property var navigation: null
-    // A leftward start at the very end of topRight can still pull the center.
+    // The top/bottom window can land a finger nearer the side bezel.
+    property string navZone: ""
+    property var topCorner: null
+    readonly property bool navigating: navZone !== ""
+    readonly property bool ownsRight: navZone === "right"
+    readonly property Primitives.EdgePull rightPull: zone === "right" ? puller : cornerPull
     property Primitives.EdgePull cornerPull: null
     property bool suppress: false
     readonly property alias observed: puller.observed
@@ -66,16 +71,15 @@ PanelWindow {
         untap()
         puller.reset()
         cornerPull?.reset()
-        ownsRight = false
-        navigation?.reset()
+        if (navigating) navigation?.reset()
+        navZone = ""
+        topCorner = null
     }
-    // keep the right finger claimed through a turn, cancellation or second touch.
-    property bool ownsRight: false
     Connections {
         target: strip.navigation
         function onCancelled(): void {
-            if (strip.ownsRight) puller.cancel(false)
-            strip.nativeDrag = false
+            if (strip.ownsRight) strip.rightPull.cancel(false)
+            if (strip.navigating) strip.nativeDrag = false
         }
     }
     readonly property bool side: zone === "left" || zone === "right"
@@ -110,7 +114,7 @@ PanelWindow {
         left: strip.zone === "left" || strip.zone === "topLeft" || strip.zone === "bottom"
         right: strip.zone === "right" || strip.zone === "topRight" || strip.zone === "bottom"
     }
-    // the horizontal strips own the corners.
+    // The horizontal windows receive corner presses, not necessarily their gestures.
     margins {
         top: strip.side ? Math.max(Logic.edgeWidth, Design.Theme.t.screenCornerRadius) : 0
         bottom: strip.margins.top
@@ -134,7 +138,7 @@ PanelWindow {
         id: puller
         zone: strip.zone
         top: strip.top
-        bezel: strip.top ? (surface ? -surface.lead : 0) : observed ? strip.screen.width : strip.width
+        bezel: strip.top ? strip.barInset - (surface ? surface.lead : 0) : observed ? strip.extent.width : strip.width
         showing: strip.mapped
         onPullingChanged: if (pulling) {
             all.untap()
@@ -151,54 +155,83 @@ PanelWindow {
     }
     // native input is strip-local; observed input has a virtual scene the
     // size of the output, even when the real window has never been mapped.
-    function begin(x: real, y: real, device: var, scale: real, now: double, streamed = false): void {
-        puller.observed = streamed
-        if (streamed || contacts === 1)
-            ownsRight = zone === "right" && !!navigation && (streamed || device?.type === PointerDevice.TouchScreen)
-        const origin = streamed ? Qt.point(0, 0) : mask.origin
-        if (hasPull) puller.landed(x + (top ? origin.x : 0), y, true, now)
-        if (cornerPull) {
+    // The bar forwards only its bare ends, in output coordinates too.
+    property real barInset: 0
+    // Niri's logical output can differ from Qt's rounded screen by a
+    // fraction of a pixel. Test every band against the same down event.
+    property var streamSize: null
+    readonly property var extent: streamSize ?? screen
+    function begin(x: real, y: real, device: var, scale: real, now: double, size = null, inset = 0): void {
+        const streamed = size !== null
+        streamSize = size
+        barInset = inset
+        puller.observed = streamed || inset > 0
+        const origin = observed ? Qt.point(0, 0) : mask.origin
+        const globalX = x + origin.x, globalY = y + origin.y
+        if (observed || contacts === 1) {
+            const start = navigation && (streamed || device?.type === PointerDevice.TouchScreen)
+                ? (side || streamed ? zone : Logic.navStart(globalX, globalY, screen.width, screen.height, scale)) : null
+            navZone = start === "left" || start === "right" || start === "bottom" ? start : ""
+            // A top-nearer down belongs to the panel, but only the side
+            // has an upward gesture. On the bar, up remains its close drag.
+            topCorner = top && !navigating && navigation && !inset && Math.min(globalX, extent.width - globalX) <= Logic.lisgdEdge / scale
+                ? { x: globalX, y: globalY, device, scale, now, streamed } : null
+        } else topCorner = null
+        if (hasPull && !(top && navigating)) puller.landed(top ? globalX : x, y, true, now)
+        if (cornerPull && (ownsRight || (top && !navigating))) {
             cornerPull.reach = Logic.lisgdEdge / scale
             cornerPull.landed(x, y, true, now)
-            if (!streamed && device?.type !== PointerDevice.TouchScreen) cornerPull.cancel(false)
         }
-        navigation?.landed(zone, x + origin.x, y + origin.y, device, scale, now, streamed)
+        if (navigating) navigation.landed(navZone, globalX, globalY, device, scale, now, streamed)
     }
     function move(x: real, y: real, velocity: var, now: double): void {
         const origin = observed ? Qt.point(0, 0) : mask.origin
-        const nav = navigation?.nav
-        const previous = nav?.leg
-        // Only the left strip overlaps two routes here. A short first leg
-        // can still be drift; judge a correction from the last pivot.
-        if (zone === "left" && navigation?.canRezone && (screen.height - nav.y) * nav.scale <= Logic.lisgdEdge) {
-            const dx = x + origin.x - nav.pivot.x
-            const dy = y + origin.y - nav.pivot.y
-            const slop = nav.settled ? Logic.edgeSlop : Logic.launcherSlop
-            if (dx >= slop && Logic.edgeVertical(dy, dx, Logic.navLeniency)) navigation.rezone("bottom")
-            else if (Math.abs(dy) >= slop && Logic.edgeVertical(dx, dy, Logic.navLeniency)) navigation.rezone("left")
+        const globalX = x + origin.x, globalY = y + origin.y
+        if (topCorner) {
+            const c = topCorner
+            const dx = globalX - c.x, dy = globalY - c.y
+            const up = dy <= -Logic.launcherSlop && Logic.edgeVertical(dx, dy, Logic.navLeniency)
+            if (up && !navigating) {
+                navZone = c.x < extent.width / 2 ? "left" : "right"
+                navigation.landed(navZone, c.x, c.y, c.device, c.scale, c.now, c.streamed)
+            } else if (!up && navigating) {
+                navigation.lifted(false, null, now)
+                navZone = ""
+            }
+            if (Math.max(Math.abs(dx), Math.abs(dy)) >= Logic.edgeSlop) topCorner = null
         }
-        navigation?.moved(x + origin.x, y + origin.y, puller.pulling && puller.pull.at >= puller.surface.openFrom, now)
-        if (ownsRight) {
+        if (navigating) {
+            const nav = navigation.nav
+            if (navigation.canRezone && extent.height - nav.y <= Logic.lisgdEdge / nav.scale)
+                navigation.rezone(Logic.navCorner(nav, navZone, extent.width, globalX, globalY), now)
+            const panel = ownsRight ? rightPull : null
+            navigation.moved(globalX, globalY, !!panel?.pulling && panel.pull.at >= panel.surface.openFrom, now)
+            if (!panel) return
             const next = navigation.nav
             if (next.swipe.phase === "cancelled") return
-            if (next.leg && next.leg !== "left") {
-                if (puller.pulling) puller.cancel(false)
+            if (next.zone !== "right" || (next.leg && next.leg !== "left")) {
+                if (panel.pulling) panel.cancel(false)
                 return
             }
-            if (next.turned && previous !== "left" && next.leg === "left")
-                puller.turnFrom(next.anchor.x - origin.x, next.anchor.y - origin.y, next.anchor.t)
+            if (next.turned && nav.leg !== "left" && next.leg === "left")
+                panel.turnFrom(next.anchor.x - origin.x, next.anchor.y - origin.y, next.anchor.t)
+            panel.moved(x, y, velocity, now)
+            return
         }
-        if (hasPull) puller.moved(x + (top ? origin.x : 0), y, velocity, now)
+        if (hasPull) puller.moved(top ? globalX : x, y, velocity, now)
         // Both axes accept a tie. Give controls first refusal and never
         // switch a finger already pulling a panel to the other one.
         if (cornerPull && !puller.following) cornerPull.moved(x, y, velocity, now)
     }
     function end(released: bool, point: var, now = Date.now()): void {
-        const inward = navigation?.lifted(released, point, now)
+        const inward = navigating && navigation.lifted(released, point, now)
         if (hasPull) puller.lifted(ownsRight ? inward : released, owner === "launcher" || zone === "right" ? point : null, now)
-        cornerPull?.lifted(released, point, now)
-        if (observed || !contacts) ownsRight = false
+        cornerPull?.lifted(ownsRight ? inward : released, point, now)
+        if (observed || !contacts) navZone = ""
+        topCorner = null
         puller.observed = false
+        barInset = 0
+        streamSize = null
     }
 
     Primitives.Fingers {
@@ -214,22 +247,21 @@ PanelWindow {
             puller.reset()
             strip.cornerPull?.reset()
             if (!showing) {
-                strip.ownsRight = false
-                // the other strips can unmap while the active one stays.
-                const nav = strip.navigation
-                if (nav && (nav.nav.swipe.phase !== "dragging" || nav.landedZone === strip.zone)) nav.reset()
+                if (strip.navigating) strip.navigation?.reset()
+                strip.navZone = ""
+                strip.topCorner = null
             }
         }
         onLanded: (x, y, device) => {
-            if (fingers === 1) ignored = strip.suppress
+            if (fingers === 1) ignored = strip.suppress || device?.type !== PointerDevice.TouchScreen
             strip.nativeTouch = !ignored && fingers === 1 && device?.type === PointerDevice.TouchScreen && !strip.navigation?.overviewOverGame
-            if (ignored) untap()
-            else strip.begin(x, y, device, strip.devicePixelRatio, Date.now())
+            if (strip.suppress) untap()
+            if (!ignored) strip.begin(x, y, device, strip.devicePixelRatio, Date.now())
         }
         onMoved: (x, y, velocity) => {
             if (ignored) return
             strip.move(x, y, velocity, Date.now())
-            if (strip.nativeTouch && strip.navigation?.nav.swipe.phase === "dragging") strip.nativeDrag = true
+            if (strip.nativeTouch && strip.navigating && strip.navigation.nav.swipe.phase === "dragging") strip.nativeDrag = true
         }
         onLifted: (released, point) => {
             if (ignored) return
