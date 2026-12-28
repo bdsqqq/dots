@@ -69,6 +69,49 @@ Item {
             return named("loginDisc").Accessible.name;
         }
 
+        function test_floatMovesWithinReachWithoutEditing() {
+            open(true);
+            type("abc");
+            const keyboard = named("loginKeyboard");
+            const grip = named("keyboardGrip");
+            tryVerify(() => grip.opacity === 1);
+            verify(keyboard.boardWidth < screen.width * 0.55);
+            verify(keyboard.boardHeight <= screen.height * 0.31);
+            const start = grip.mapToItem(stage, grip.width / 2, grip.height / 2);
+            const t = touchEvent(stage);
+            t.press(0, stage, start.x, start.y).commit();
+            t.move(0, stage, start.x + 185, start.y - 46).commit();
+            t.release(0, stage, start.x + 185, start.y - 46).commit();
+            verify(Math.abs(keyboard.centerOffset - 185) < 2);
+            verify(Math.abs(keyboard.home - keyboard.y - 46) < 2);
+            compare(draft(), "abc");
+            compare(pam.responses, []);
+            verify(named("passwordInput").activeFocus);
+        }
+
+        function test_splitAndMergeKeepDraftAndFocus() {
+            open(true);
+            type("abc");
+            const keyboard = named("loginKeyboard");
+            tryVerify(() => keyboard.opacity === 1);
+            const t = touchEvent(stage);
+            for (const splitting of [true, false]) {
+                const f = named("key-f"), j = named("key-j");
+                const l = f.mapToItem(stage, f.width / 2, f.height / 2);
+                const r = j.mapToItem(stage, j.width / 2, j.height / 2);
+                const dx = splitting ? 160 : -160;
+                t.press(0, stage, l.x, l.y).press(1, stage, r.x, r.y).commit();
+                t.move(0, stage, l.x - dx, l.y).move(1, stage, r.x + dx, r.y).commit();
+                t.release(0, stage, l.x - dx, l.y).release(1, stage, r.x + dx, r.y).commit();
+                tryCompare(keyboard, "split", splitting);
+                tryCompare(keyboard, "separation", splitting ? 1 : 0);
+                compare(draft(), "abc");
+                compare(pam.model.passwordBuffer, "");
+                compare(pam.responses, []);
+                verify(named("passwordInput").activeFocus);
+            }
+        }
+
         function test_firstKeyOpensAndCounts() {
             open(true);
             type("hunter");

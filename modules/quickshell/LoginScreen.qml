@@ -460,16 +460,17 @@ FocusScope {
             id: keyboard
             objectName: "loginKeyboard"
 
-            readonly property real home: parent.height - height - 24 * root.unit
+            readonly property real home: parent.height - height - 36 * root.unit
+            property real lift: 0
+            readonly property real maxLift: Math.max(0, home - disc.fieldY - 144 * root.unit)
 
-            width: Math.min(parent.width - 48 * root.unit, 1082 * root.unit)
-            height: 336 * root.unit
+            width: parent.width - 56 * root.unit
+            height: 240 * root.unit
             x: (parent.width - width) / 2
-            y: home + (1 - stage.turn) * 60 * root.unit
+            y: home - Math.min(maxLift, lift) + (1 - stage.turn) * 60 * root.unit
             visible: stage.field > 0
             opacity: stage.field * (root.locked ? 0.45 : 1)
             enabled: root.passwordOpen && !root.locked
-            compactBelow: 800 * root.unit
             canSubmit: root.canSubmit
             submitText: "Sign in"
             fontFamily: root.fontFamily
@@ -480,6 +481,46 @@ FocusScope {
             }
             onBackspace: if (!root.locked && input.cursorPosition > 0) input.remove(input.cursorPosition - 1, input.cursorPosition)
             onSubmit: root.submit()
+        }
+
+        Item {
+            id: grip
+            objectName: "keyboardGrip"
+            width: 156 * root.unit
+            height: 44 * root.unit
+            x: (parent.width - width) / 2 + keyboard.centerOffset
+            y: keyboard.y - height
+            opacity: keyboard.opacity * (1 - keyboard.separation)
+            visible: opacity > 0
+            enabled: keyboard.enabled && !keyboard.split
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: (move.pressed ? 80 : 68) * root.unit
+                height: 5 * root.unit
+                radius: height / 2
+                color: move.pressed ? root.ink : "#797979"
+            }
+
+            MouseArea {
+                id: move
+                anchors.fill: parent
+                preventStealing: true
+                property point origin
+                property real startX
+                property real startLift
+                onPressed: mouse => {
+                    origin = mapToItem(stage, mouse.x, mouse.y);
+                    startX = keyboard.centerOffset;
+                    startLift = Math.min(keyboard.maxLift, keyboard.lift);
+                }
+                onPositionChanged: mouse => {
+                    if (!pressed) return;
+                    const p = mapToItem(stage, mouse.x, mouse.y);
+                    keyboard.floatX = Math.max(-keyboard.travel, Math.min(keyboard.travel, startX + p.x - origin.x));
+                    keyboard.lift = Math.max(0, Math.min(keyboard.maxLift, startLift + origin.y - p.y));
+                }
+            }
         }
     }
 }

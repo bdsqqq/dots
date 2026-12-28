@@ -35,6 +35,9 @@ Rectangle {
         readonly property var sizes: [
             { tag: "landscape", w: 1050, h: 320 },
             { tag: "desktop", w: 1920, h: 420 },
+            { tag: "handheld", w: 1232, h: 240 },
+            { tag: "split-handheld", w: 1232, h: 240, split: true },
+            { tag: "split-portrait", w: 700, h: 360, split: true },
             { tag: "portrait", w: 700, h: 360 },
             { tag: "narrow", w: 420, h: 300 }
         ]
@@ -43,7 +46,9 @@ Rectangle {
             keyboard.visible = true;
             keyboard.enabled = true;
             keyboard.canSubmit = true;
+            keyboard.split = false;
             size(1050, 320);
+            tryCompare(keyboard, "separation", 0);
             keyboard.reset();
             stage.text = "";
             typed.clear();
@@ -76,7 +81,10 @@ Rectangle {
         }
 
         function tap(name) {
-            const k = key(name);
+            tapKey(key(name));
+        }
+
+        function tapKey(k) {
             const t = touchEvent(k);
             t.press(0, k).commit();
             t.release(0, k).commit();
@@ -84,20 +92,19 @@ Rectangle {
 
         function test_ascii_data() { return sizes; }
         function test_ascii(data) {
-            size(data.w, data.h);
+            layout(data);
             const seen = new Set();
-            const layers = keys().some(k => k.kind === "layer") ? 2 : 1;
-            for (let layer = 0; layer < layers; layer++) {
-                if (layer) tap("layer");
+            for (const layer of ["letters", "symbols"]) {
+                if (layer === "symbols") tap("layer");
                 for (const shifted of [false, true]) {
                     if (shifted && !keys().some(k => k.kind === "shift")) continue;
-                    for (const name of keys().filter(k => k.types).map(k => k.objectName.slice(4))) {
+                    for (const k of keys().filter(k => k.types)) {
                         if (shifted) tap("shift");
-                        const shown = key(name).label;
+                        const shown = k.label;
                         stage.text = "";
-                        tap(name);
+                        tapKey(k);
                         compare(stage.text.length, 1);
-                        if (name !== "space") compare(stage.text, shown, "types what it shows");
+                        compare(stage.text, k.kind === "space" ? " " : shown, "types what it shows");
                         seen.add(stage.text);
                     }
                 }
@@ -108,16 +115,30 @@ Rectangle {
             compare(seen.size, 95);
         }
 
+        function layout(data) {
+            keyboard.split = !!data.split;
+            size(data.w, data.h);
+            tryCompare(keyboard, "separation", data.split ? 1 : 0);
+        }
+
         function test_geometry_data() { return sizes; }
         function test_geometry(data) {
-            size(data.w, data.h);
+            layout(data);
+            const left = key("5").mapToItem(keyboard, key("5").width, 0).x;
+            const right = key("6").mapToItem(keyboard, 0, 0).x;
+            if (data.split) verify(right - left >= 44, "room between halves");
+            else compare(left, right);
             for (const layer of ["letters", "symbols"]) {
-                if (layer === "symbols") {
-                    if (!keys().some(k => k.kind === "layer")) return;
-                    tap("layer");
+                if (layer === "symbols") tap("layer");
+                for (const kind of layer === "letters" ? ["shift", "space"] : ["space"]) {
+                    const targets = keys().filter(k => k.kind === kind);
+                    if (data.split || kind === "shift") compare(targets.length, 2);
+                    verify(targets.some(k => k.mapToItem(keyboard, 0, 0).x < left), kind + " on left");
+                    verify(targets.some(k => k.mapToItem(keyboard, k.width, 0).x > right), kind + " on right");
                 }
                 const boxes = keys().map(k => ({ name: k.objectName, r: k.mapToItem(keyboard, 0, 0, k.width, k.height) }));
                 for (const { name, r } of boxes) {
+                    if (data.split) verify(r.x + r.width <= left || r.x >= right, name + " outside seam");
                     verify(r.x >= 0 && r.y >= 0 && r.x + r.width <= data.w && r.y + r.height <= data.h, name + " is inside");
                     if (data.tag !== "narrow") verify(r.width >= 44 && r.height >= 44, name + " fits a thumb");
                 }
@@ -171,6 +192,111 @@ Rectangle {
             compare(l.fingers, 0);
         }
 
+        function center(k) {
+            return k.mapToItem(stage, k.width / 2, k.height / 2);
+        }
+
+        // Capture both starts before moving: the keys travel under the fingers.
+        function pull(rightName = "j") {
+            const a = center(key("f")), b = center(key(rightName));
+            const t = touchEvent(stage);
+            t.press(0, stage, a.x, a.y).commit();
+            t.stationary(0).press(1, stage, b.x, b.y).commit();
+            let dx = 0;
+            return {
+                move(distance) {
+                    dx = distance;
+                    t.move(0, stage, a.x - dx, a.y).move(1, stage, b.x + dx, b.y).commit();
+                },
+                lift() {
+                    t.release(0, stage, a.x - dx, a.y).stationary(1).commit();
+                    t.release(1, stage, b.x + dx, b.y).commit();
+                }
+            };
+        }
+
+        function verifyNoInput() {
+            compare(typed.count, 0);
+            compare(backspace.count, 0);
+            compare(submit.count, 0);
+        }
+
+        function test_spread_then_pinch() {
+            for (const direction of [1, -1]) {
+                const before = center(key("f")).x;
+                const fingers = pull();
+                fingers.move(direction * 45);
+                tryVerify(() => keyboard.separation > 0 && keyboard.separation < 1);
+                verify(direction * (before - center(key("f")).x) > 0, "keys follow the drag");
+                fingers.move(direction * 150);
+                compare(keyboard.split, direction < 0, "not committed until lift");
+                verifyNoInput();
+                fingers.lift();
+                tryCompare(keyboard, "split", direction > 0);
+                tryCompare(keyboard, "separation", direction > 0 ? 1 : 0);
+                verifyNoInput();
+            }
+            tap("f"); tap("j");
+            compare(stage.text, "fj");
+        }
+
+        function test_short_pull_snaps_back() {
+            const fingers = pull();
+            fingers.move(25);
+            tryVerify(() => keyboard.separation > 0);
+            fingers.lift();
+            tryCompare(keyboard, "separation", 0);
+            verify(!keyboard.split);
+            verifyNoInput();
+        }
+
+        function test_pull_from_action_data() {
+            return [{ tag: "backspace" }, { tag: "submit" }];
+        }
+        function test_pull_from_action(data) {
+            const fingers = pull(data.tag);
+            fingers.move(45);
+            fingers.move(125);
+            if (data.tag === "backspace") wait(600);
+            fingers.lift();
+            tryCompare(keyboard, "split", true);
+            verifyNoInput();
+        }
+
+        function test_disabling_cancels_pull() {
+            const fingers = pull();
+            fingers.move(80);
+            tryVerify(() => keyboard.separation > 0);
+            keyboard.enabled = false;
+            keyboard.enabled = true;
+            fingers.lift();
+            tryCompare(keyboard, "separation", 0);
+            verify(!keyboard.split);
+            verifyNoInput();
+        }
+
+        function test_repeatingDeleteStopsOnSecondThumb() {
+            const t = touchEvent(stage), a = center(key("f")), b = center(key("backspace"));
+            t.press(0, stage, b.x, b.y).commit();
+            tryVerify(() => backspace.count > 1, 2000);
+            t.stationary(0).press(1, stage, a.x, a.y).commit();
+            const count = backspace.count;
+            t.move(0, stage, b.x + 90, b.y).move(1, stage, a.x - 90, a.y).commit();
+            wait(200);
+            t.release(0, stage, b.x + 90, b.y).release(1, stage, a.x - 90, a.y).commit();
+            compare(backspace.count, count);
+            compare(typed.count, 0);
+            compare(submit.count, 0);
+        }
+
+        function test_loneSlidingThumbDoesNotType() {
+            const t = touchEvent(stage), a = center(key("f"));
+            t.press(0, stage, a.x, a.y).commit();
+            t.move(0, stage, a.x - 120, a.y).commit();
+            t.release(0, stage, a.x - 120, a.y).commit();
+            verifyNoInput();
+        }
+
         function test_only_a_held_backspace_repeats() {
             tap("backspace");
             compare(backspace.count, 1);
@@ -179,7 +305,7 @@ Rectangle {
 
             const k = key("backspace"), t = touchEvent(k);
             t.press(0, k).commit();
-            compare(backspace.count, 2);
+            compare(backspace.count, 1, "press can still become a split gesture");
             tryVerify(() => backspace.count >= 5, 2000);
             t.release(0, k).commit();
             const count = backspace.count;
@@ -303,16 +429,6 @@ Rectangle {
             compare(stage.text, "AAAa");
         }
 
-        function test_widening_leaves_the_symbols() {
-            size(700, 360);
-            tap("caps"); tap("layer");
-            size(1050, 320);
-            verify(!keyboard.symbols);
-            verify(keyboard.caps, "caps has a key in both");
-            tap("1"); tap("a");
-            compare(stage.text, "1A");
-        }
-
         function test_resizing_drops_a_held_shift() {
             const shift = key("shift"), t = touchEvent(stage);
             const at = shift.mapToItem(stage, 20, 20);
@@ -388,8 +504,10 @@ Rectangle {
                 if (layer === "symbols") tap("layer");
                 const k = key("backspace");
                 tryVerify(() => {
-                    const image = grabImage(k);
-                    for (let x = 0; x < k.width; x++) if (image.red(x, Math.round(k.height / 2)) > 150) return true;
+                    const image = grabImage(keyboard);
+                    const center = k.mapToItem(keyboard, k.width / 2, k.height / 2);
+                    for (let x = -k.height / 3; x <= k.height / 3; x++)
+                        if (image.red(Math.round(center.x + x), Math.round(center.y)) > 150) return true;
                     return false;
                 }, 1000, layer);
             }
