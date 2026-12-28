@@ -546,7 +546,8 @@ in
 
   nix.gc = {
     automatic = true;
-    dates = "weekly";
+    # hourly upgrades add a generation each; weekly let dozens pile up.
+    dates = "daily";
     options = "--delete-older-than 3d";
   };
 

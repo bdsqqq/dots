@@ -90,6 +90,9 @@ in
     '';
   };
 
+  # the root disk is small, and these logs also go to Axiom.
+  services.journald.settings.Journal.SystemMaxUse = "300M";
+
   # min-free runs during builds; this also covers pressure between builds.
   systemd.services.working-storage-gc = {
     description = "Recover root headroom when below 4 GiB";
