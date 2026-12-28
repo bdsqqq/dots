@@ -50,6 +50,7 @@ in
     ../../modules/o11y/incidents
     # Service modules own their runtimes; the relay has no agent/developer setup.
     ../../modules/syncthing/automerge
+    ../../modules/trash
     ./apps-container.nix
   ])
   ++ lib.optionals (builtins.pathExists ./hardware-configuration.nix) [

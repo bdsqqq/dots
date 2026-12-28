@@ -65,4 +65,20 @@ in {
   # Finder's "Remove items from the Trash after 30 days". agents trash instead
   # of deleting, so without this the Trash only shrinks when emptied by hand.
   system.defaults.finder.FXRemoveOldTrashItems = true;
+} // lib.optionalAttrs (!isDarwin) {
+  # the same 30 days on linux, where nothing empties trash-cli's folders.
+  # root with --all-users also covers root's own trash and the `.Trash-<uid>`
+  # folders trash-cli makes on other disks.
+  systemd.services.trash-empty = {
+    description = "remove trash items older than 30 days";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${pkgs.trash-cli}/bin/trash-empty --all-users -f 30";
+    };
+  };
+  systemd.timers.trash-empty = {
+    wantedBy = [ "timers.target" ];
+    # Persistent runs a missed day at the next boot, for hosts that sleep.
+    timerConfig = { OnCalendar = "daily"; Persistent = true; };
+  };
 }
