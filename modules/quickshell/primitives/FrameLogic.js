@@ -2071,9 +2071,13 @@ function underBar(y, strip) {
   return centerSmooth((y - strip) / barUnder + 0.5);
 }
 
-/** the column's x offset: `travel` px out at 0, home at 1, and a little inward past it while the position overshoots or rubber-bands. */
+/** limit both spring and finger past home in pixels, without changing the position a regrab inherits. */
 function slideOffset(position, travel) {
-  return (1 - position) * travel;
+  const offset = (1 - position) * travel;
+  // the bar and launcher already fit their whole drag band inside the limit.
+  const limit = 32;
+  if (offset >= 0 || travel * 0.3 <= limit) return offset;
+  return offset / (1 - offset / limit);
 }
 
 /** the column's travel, as a fraction, that a slow drag out must cover to close it. */
@@ -2082,7 +2086,7 @@ const centerDismiss = 1 / 3;
 /**
  * the column's position under a drag of `dx` px (> 0 toward the bezel) that
  * took it at `from`: 1:1 on the way out, rubber-banded left of home, at most
- * .3 of the column. `from` is where it was seen, so one taken past home is
+ * .3 in position units before slideOffset. `from` taken past home is
  * already resisted: at dx 0 it stays put.
  */
 function dragPosition(from, dx, travel) {
@@ -2324,10 +2328,10 @@ function edgeQuarter(width) {
   return Math.round(width / 4);
 }
 
-/** px a slow pull must bring a surface out, and a slow drag push it back, whatever its size. */
-const edgeCommit = 160;
+/** cap a slow pull in logical px so a taller panel doesn't demand a longer reach. */
+const edgeCommit = 120;
 
-/** the position a surface `travel` px long opens from: `edgeCommit` px, or half way on a short one. a drag back closes from as far under home. */
+/** the position a surface `travel` px long opens from: `edgeCommit` px, or half way on a short one. controls mirror this to close; notifications use centerDismiss. */
 function edgeOpenFrom(travel) {
   return travel > 0 ? Math.min(0.5, edgeCommit / travel) : 0.5;
 }

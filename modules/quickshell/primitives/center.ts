@@ -83,9 +83,13 @@ export function underBar(y: number, strip: number): number {
   return centerSmooth((y - strip) / barUnder + 0.5);
 }
 
-/** the column's x offset: `travel` px out at 0, home at 1, and a little inward past it while the position overshoots or rubber-bands. */
+/** limit both spring and finger past home in pixels, without changing the position a regrab inherits. */
 export function slideOffset(position: number, travel: number): number {
-  return (1 - position) * travel;
+  const offset = (1 - position) * travel;
+  // the bar and launcher already fit their whole drag band inside the limit.
+  const limit = 32;
+  if (offset >= 0 || travel * 0.3 <= limit) return offset;
+  return offset / (1 - offset / limit);
 }
 
 /** the column's travel, as a fraction, that a slow drag out must cover to close it. */
@@ -94,7 +98,7 @@ export const centerDismiss = 1 / 3;
 /**
  * the column's position under a drag of `dx` px (> 0 toward the bezel) that
  * took it at `from`: 1:1 on the way out, rubber-banded left of home, at most
- * .3 of the column. `from` is where it was seen, so one taken past home is
+ * .3 in position units before slideOffset. `from` taken past home is
  * already resisted: at dx 0 it stays put.
  */
 export function dragPosition(from: number, dx: number, travel: number): number {

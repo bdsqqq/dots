@@ -366,10 +366,18 @@ ShellCase {
         open("controls")
         compare(panel().expanded, "")
     }
+    function test_held_center_pull_opens_at_120px() {
+        const f = finger(0, 1277, 400).to(1160, 400)
+        const slide = host("notification-center").slide
+        tryVerify(() => Math.abs(slide.position * slide.travel - 120) < 1)
+        wait(150)
+        f.up()
+        compare(shell.surfaces.wanted, "center")
+    }
     Touch { id: touch }
     function test_batched_center_lift_data() {
         return [
-            { tag: "short of half", idle: 250 },
+            { tag: "short of commit", idle: 250 },
             { tag: "80ms", idle: 80 },
             { tag: "79ms", idle: 79, opens: true },
             { tag: "no press time", idle: 250, opens: true },

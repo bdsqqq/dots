@@ -30,10 +30,10 @@ export function edgeQuarter(width: number): number {
   return Math.round(width / 4);
 }
 
-/** px a slow pull must bring a surface out, and a slow drag push it back, whatever its size. */
-export const edgeCommit = 160;
+/** cap a slow pull in logical px so a taller panel doesn't demand a longer reach. */
+export const edgeCommit = 120;
 
-/** the position a surface `travel` px long opens from: `edgeCommit` px, or half way on a short one. a drag back closes from as far under home. */
+/** the position a surface `travel` px long opens from: `edgeCommit` px, or half way on a short one. controls mirror this to close; notifications use centerDismiss. */
 export function edgeOpenFrom(travel: number): number {
   return travel > 0 ? Math.min(0.5, edgeCommit / travel) : 0.5;
 }

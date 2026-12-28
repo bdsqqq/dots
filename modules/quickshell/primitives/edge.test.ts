@@ -265,7 +265,11 @@ test("a second touch after the first lifted starts over; one landing meanwhile d
 });
 
 test("a long surface opens from the same px as a short one, never past half way", () => {
+  assert.equal(edgeCommit, 120);
   assert.equal(edgeOpenFrom(700) * 700, edgeCommit);
+  for (const depth of [101, 119, 120]) {
+    assert.equal(edgeOpens(pull(line(-depth, 0, 800, 200)), 1000, edgeOpenFrom(travel)), depth >= 120);
+  }
   assert.equal(edgeOpenFrom(32), 0.5);
   assert.equal(edgeOpenFrom(0), 0.5, "not laid out yet");
   const p = pull(line(-100, 0, 800, 200));

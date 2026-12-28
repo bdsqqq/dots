@@ -102,6 +102,7 @@ PanelWindow {
         isOpen: center.isOpen
         revealed: snapshot.revealed
         travel: center.columnWidth
+        openFrom: Logic.edgeOpenFrom(travel)
         closeFrom: 1 - Logic.centerDismiss
         near: Design.Theme.t.layerNear
         keyed: center.keyed || center.escaping

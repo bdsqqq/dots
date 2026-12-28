@@ -117,8 +117,8 @@ with `QS_EDGE_STREAM=1` too, [niri's passive stream](../EdgeStream.qml) covers e
 
 | surface | finger | travel | release | at the bounds |
 | --- | --- | --- | --- | --- |
-| notification center | right strip in; drag the column out ([SlideDrag](../primitives/SlideDrag.qml)) | column width | `snapTarget`, closing past a third (`centerDismiss` in [center.ts](../primitives/center.ts)) | rubber-bands left of open |
-| control center | top-right zone down; drag up on the panel | its own height, so its lower edge sits under the finger | `snapTarget`, opening from 160px out and closing from 160px back (`edgeOpenFrom`) | rubber-bands below open; under a finger tiles and glass move whole, no fade, like the [center's](../NotificationCenter.qml); an open card takes the drag first, below |
+| notification center | right strip in; drag the column out ([SlideDrag](../primitives/SlideDrag.qml)) | column width | `snapTarget`, opening from 120px or halfway, whichever comes first, closing past a third (`centerDismiss` in [center.ts](../primitives/center.ts)) | drag and spring ease toward a 32px limit left of open |
+| control center | top-right zone down; drag up on the panel | its own height, so its lower edge sits under the finger | `snapTarget`, 120px or halfway, whichever comes first, in either direction ([`edgeOpenFrom`](../primitives/edge.ts)) | same 32px limit below open; under a finger tiles and glass move whole, no fade, like the [center's](../NotificationCenter.qml); an open card takes the drag first, below |
 | launcher | droplet, below. no drag back: a tap outside, Escape or its toggle closes it | 100 to detach | detach test, below | the panel hangs on after the finger, at most 72px from its place |
 | bar | top-left zone down; drag up on the bar | 32 | `snapTarget` | none |
 | expansion card | drag up or down, on it or beside it ([layers](#layers-under-one-finger)) | rubber-bands, at most 16px (`gooReach`), out of shape | the finger past 96px (`gooCommit`), projected, into its tile; else home, both on the [goo spring](../controlcenter/goo.ts:19) | — |

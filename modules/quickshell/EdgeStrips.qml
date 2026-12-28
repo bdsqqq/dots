@@ -115,9 +115,10 @@ PanelWindow {
         right: strip.zone === "right" || strip.zone === "topRight" || strip.zone === "bottom"
     }
     // The horizontal windows receive corner presses, not necessarily their gestures.
+    readonly property real sideInset: side ? Math.max(Logic.edgeWidth, Design.Theme.t.screenCornerRadius) : 0
     margins {
-        top: strip.side ? Math.max(Logic.edgeWidth, Design.Theme.t.screenCornerRadius) : 0
-        bottom: strip.margins.top
+        top: strip.sideInset
+        bottom: strip.sideInset
     }
     implicitWidth: side ? Logic.edgeWidth : zone === "top" ? screen.width - Logic.edgeQuarter(screen.width) * 2 : Logic.edgeQuarter(screen.width)
     implicitHeight: Logic.edgeWidth

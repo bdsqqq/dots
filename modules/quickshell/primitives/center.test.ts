@@ -124,6 +124,19 @@ test("the column slides in from the bezel", () => {
   assert.ok(slideOffset(1.05, 352) < 0, "an overshoot carries it past home");
 });
 
+test("large slides ease into 32px of overtravel for both the finger and the spring", () => {
+  for (const travel of [352, 700]) {
+    const held = dragPosition(1, -travel, travel);
+    const offset = slideOffset(held, travel);
+    assert.ok(Math.abs(slideOffset(1 + 0.01 / travel, travel) + 0.01) < 0.00001);
+    assert.ok(offset < 0 && offset > -32);
+    assert.ok(Math.abs(slideOffset(dragPosition(held, 0, travel), travel) - offset) < 1e-9);
+    assert.ok(slideOffset(1.4, travel) < offset);
+    assert.ok(Math.abs(slideOffset(1000, travel) + 32) < 0.01);
+  }
+  for (const travel of [32, 100]) assert.equal(slideOffset(1.25, travel), -travel / 4);
+});
+
 test("a drag moves the column 1:1 out and rubber-bands inward", () => {
   assert.equal(dragPosition(1, 176, 352), 0.5);
   assert.equal(dragPosition(0.6, 0, 352), 0.6, "taken mid-flight, it doesn't jump");
