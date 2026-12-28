@@ -1,0 +1,36 @@
+--- a/lisgd.c
++++ b/lisgd.c
+@@ -85,2 +85,4 @@
+ unsigned nfdown = 0, nfpendingswipe = 0;
++static unsigned contacts;
++static int cancelled;
+ struct timespec timedown;
+@@ -304 +306,7 @@ touchdown(struct libinput_event *e)
+-	if (nfdown == 0) clock_gettime(CLOCK_MONOTONIC_RAW, &timedown);
++	if (nfdown == 0) {
++		clock_gettime(CLOCK_MONOTONIC_RAW, &timedown);
++		contacts = nfpendingswipe = 0;
++		cancelled = 0;
++	}
++	// Count every down before all-up, even if a released slot is reused.
++	contacts++;
+@@ -364 +372,6 @@ touchup(struct libinput_event *e)
+-	nfdown--;
++	if (libinput_event_get_type(e) == LIBINPUT_EVENT_TOUCH_CANCEL) cancelled = 1;
++	nfdown--;
++	if (cancelled) {
++		resetslot(slot);
++		return;
++	}
+@@ -390,2 +403,2 @@ touchup(struct libinput_event *e)
+-	// All fingers up - check if within millisecond limit, exec, & reset
+-	if (nfdown == 0) {
++	// Three agreeing releases can be a subset of a four- or five-finger pinch.
++	if (nfdown == 0 && (nfpendingswipe != 3 || contacts == 3)) {
+@@ -396,2 +408,0 @@ touchup(struct libinput_event *e)
+-
+-		nfpendingswipe = 0;
+@@ -446 +457,2 @@ run(void)
+-					case LIBINPUT_EVENT_TOUCH_UP: touchup(event); break;
++					case LIBINPUT_EVENT_TOUCH_UP:
++					case LIBINPUT_EVENT_TOUCH_CANCEL: touchup(event); break;

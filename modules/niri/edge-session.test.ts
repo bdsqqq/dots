@@ -27,7 +27,7 @@ const scripts = JSON.parse(execFileSync("nix", ["eval", "--impure", "--json", "-
       inherit lib;
       writeShellScript = _: script: script;
       writeShellScriptBin = _: script: script;
-      niri = dir; systemd = dir; jq = dir; lisgd = dir; quickshellWrapped = dir;
+      niri = dir; systemd = dir; jq = dir; lisgd.overrideAttrs = _: dir; quickshellWrapped = dir;
       coreutils = dir; gnugrep = dir;
     };
     args = {

@@ -71,6 +71,16 @@ let
   cleanshot-niri = pkgs.callPackage ./cleanshot-niri.nix { inherit niri; };
 
   edges = import ./edge-session.nix osConfig;
+  lisgd = if edges.enabled then pkgs.lisgd.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./lisgd-three-touch.patch ];
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      "$CC" -I. ${./lisgd.test.c} -o lisgd-test -linput -lm
+      ./lisgd-test
+      runHook postCheck
+    '';
+  }) else pkgs.lisgd;
   lisgd-niri = pkgs.writeShellScriptBin "lisgd-niri" ''
     # Some handheld controllers expose their tiny touchpad as a touchscreen.
     # Pick the largest touchscreen so device enumeration cannot redirect gestures
@@ -142,7 +152,7 @@ let
       )
     fi
 
-    exec ${pkgs.lisgd}/bin/lisgd -d "$TOUCH_DEV" "''${GEOM[@]}" \
+    exec ${lisgd}/bin/lisgd -d "$TOUCH_DEV" "''${GEOM[@]}" \
       -t 50 -m 1500 "''${LEGACY[@]}" \
       -g '3,DU,*,*,R,niri msg action move-window-down-or-to-workspace-up' \
       -g '3,UD,*,*,R,niri msg action move-window-up-or-to-workspace-down' \
