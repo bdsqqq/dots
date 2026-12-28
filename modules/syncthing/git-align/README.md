@@ -52,7 +52,10 @@ checkouts, passing by directories syncthing's ignore patterns cover, then asks
 syncthing's index whether each one is synced. listing the tree through
 syncthing gave the same answer but took 5 to 10 seconds, at times over a
 minute. repositories are fetched at the same time, at most 8 at once, because
-nearly all of a run is waiting on the remote. a repository whose files arrive on a host that
+nearly all of a run is waiting on the remote. a github remote configured for
+ssh is fetched over https first, which skips about 2 seconds of ssh setup per
+repository; it falls back to ssh when https fails, as it does for a private
+repository on a host with no github token. a repository whose files arrive on a host that
 has no `.git` for it still needs a clone there, because files alone don't say
 where they came from. shallow and sparse checkouts are skipped.
 

@@ -28,6 +28,9 @@ const sharedIgnores = fileURLToPath(new URL("../../shell/ignore-common", import.
 const operations = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"];
 const ABSENT = "absent";
 
+/** Reach github over https where the remote is configured for ssh. */
+const httpsFirst = ["git@github.com:", "ssh://git@github.com/"].flatMap(prefix => ["-c", `url.https://github.com/.insteadOf=${prefix}`]);
+
 /** A remote may refuse a burst of connections, so only this many fetches run at once. */
 const fetchLimit = 8;
 let fetches = 0;
@@ -84,12 +87,21 @@ export async function align(repo: string, options: Options = {}): Promise<Result
 
   // nearly all of a run is this wait on the remote, so it is the one step that lets other repositories go on.
   // an empty refmap: otherwise git also applies remote.*.fetch, which can write any ref.
-  const fetched = await fetching(() => new Promise<number | null>(done => {
-    const child = spawn("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules",
-      "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", remote, `+${sources[0]}:${upstream}`], { env, stdio: "ignore", timeout: 180_000 });
+  const fetchWith = (config: string[], extra: NodeJS.ProcessEnv, timeout: number) => new Promise<number | null>(done => {
+    const child = spawn("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", ...config, "fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules",
+      "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", remote, `+${sources[0]}:${upstream}`], { env: { ...env, ...extra }, stdio: "ignore", timeout });
     child.once("error", () => done(null));
     child.once("close", done);
-  }));
+  });
+  // the address as configured: `git remote get-url` would already have rewritten it.
+  const github = /^(git@github\.com:|ssh:\/\/git@github\.com\/)/.test(read(["config", "--get", `remote.${remote}.url`]));
+  const fetched = await fetching(async () => {
+    // setting up ssh to github takes about 2 seconds per fetch; the same fetch over https takes under 1.
+    // without the system config: its keychain helper waits on a window nobody sees. no answer, or no
+    // credential for a private repository, falls back to ssh.
+    if (github && await fetchWith(httpsFirst, { GIT_CONFIG_NOSYSTEM: "1", GIT_ASKPASS: "true" }, 30_000) === 0) return 0;
+    return fetchWith([], {}, 180_000);
+  });
   if (fetched !== 0) return { status: "skipped", reason: "fetch_failed" };
 
   const active = () => operations.some(marker => existsSync(join(gitDir, marker)));

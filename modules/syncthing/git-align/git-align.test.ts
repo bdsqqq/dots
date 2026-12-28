@@ -309,6 +309,51 @@ test("the synced folder itself can be the checkout", async t => {
   assert.deepEqual(await discover(async path => { assert.ok(path in answers, path); return answers[path]; }), [f.lap]);
 });
 
+test("a github remote is fetched over https first, and over ssh when that fails", async t => {
+  const f = fleet(t);
+  // an ssh address for github that this checkout resolves to the local origin, so nothing leaves the machine.
+  f.git(f.lap, "config", `url.${dirname(f.origin)}/.insteadOf`, "git@github.com:t/");
+  f.git(f.lap, "remote", "set-url", "origin", "git@github.com:t/origin.git");
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const run = (httpsWorks: boolean) => {
+    const bin = mkdtempSync(join(f.root, "bin-")), log = join(bin, "fetches");
+    writeFileSync(join(bin, "git"), `#!/bin/sh
+case " $* " in *" fetch "*)
+  case " $* " in
+    *url.https://github.com/.insteadOf=*) echo "https nosystem=$GIT_CONFIG_NOSYSTEM" >> '${log}'; ${httpsWorks ? ":" : "exit 1"};;
+    *) echo ssh >> '${log}';;
+  esac;;
+esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+    const result = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", fileURLToPath(new URL("./git-align.ts", import.meta.url)), f.lap],
+      { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    return { result, fetches: readFileSync(log, "utf8").trim().split("\n") };
+  };
+  f.commit(f.desk, { "a.txt": "a2\n" });
+  f.push();
+  f.write(f.lap, { "a.txt": "a2\n" });
+  const fallback = run(false);
+  assert.match(fallback.result.stdout, /^aligned/);
+  assert.deepEqual(fallback.fetches, ["https nosystem=1", "ssh"]);
+  const direct = run(true);
+  assert.match(direct.result.stdout, /^current/);
+  assert.deepEqual(direct.fetches, ["https nosystem=1"]);
+});
+
+test("a remote that isn't github over ssh is fetched as configured", async t => {
+  const f = fleet(t);
+  const bin = mkdtempSync(join(f.root, "bin-")), log = join(bin, "fetches");
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" fetch "*) echo "$*" >> '${log}';; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", fileURLToPath(new URL("./git-align.ts", import.meta.url)), f.lap],
+    { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.match(result.stdout, /^current/);
+  const fetches = readFileSync(log, "utf8").trim().split("\n");
+  assert.equal(fetches.length, 1);
+  assert.doesNotMatch(fetches[0]!, /insteadOf/);
+});
+
 test("repositories are fetched at the same time, and reported in the order given", async t => {
   const f = fleet(t);
   const bin = mkdtempSync(join(f.root, "bin-")), marks = mkdtempSync(join(f.root, "marks-"));
