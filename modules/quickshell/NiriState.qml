@@ -77,6 +77,7 @@ QtObject {
                 }
                 const covers = Logic.applyNiriEvent(root._model, parsed)
                 root.monitorsOn = root._model.monitorsOn
+                if (!covers && !parsed.OverviewOpenedOrClosed) return
                 const navigation = Logic.niriNavigation(root._model, root._navigation)
                 if (navigation !== root._navigation) root._navigation = navigation
                 if (!covers) return

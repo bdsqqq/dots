@@ -11,7 +11,20 @@ Item {
     width: 640
     height: 400
     Rectangle { id: backdrop; anchors.fill: parent; color: "white" }
+    // four colours around `cross`.
+    Item {
+        id: painting
+        property point cross
+        anchors.fill: parent
+        visible: false
+        Rectangle { anchors.fill: parent; color: "yellow" }
+        Rectangle { width: painting.cross.x; height: parent.height; color: "blue" }
+        Rectangle { width: parent.width; height: painting.cross.y; color: "lime" }
+        Rectangle { width: painting.cross.x; height: painting.cross.y; color: "red" }
+    }
+    ShaderEffectSource { id: seen; anchors.fill: parent; visible: false; sourceItem: painting.visible ? painting : backdrop }
     Primitives.NavigationBlob { id: blob }
+    Item { id: late; Primitives.NavigationBlob { id: unsized } }
 
     TestCase {
         name: "blob"
@@ -21,7 +34,7 @@ Item {
             { tag: "left up", zone: "left", dir: "up", from: Qt.point(4, 300), to: Qt.point(24, 160) },
             { tag: "right down", zone: "right", dir: "down", from: Qt.point(636, 100), to: Qt.point(616, 240) },
             { tag: "bottom left", zone: "bottom", dir: "left", from: Qt.point(400, 396), to: Qt.point(240, 380) },
-            { tag: "bottom up", zone: "bottom", dir: "up", from: Qt.point(300, 396), to: Qt.point(310, 276) }
+            { tag: "bottom up", zone: "bottom", dir: "up", from: Qt.point(300, 396), to: Qt.point(310, 336) }
         ]
         function drawn() { return blob.children.filter(b => b.drop) }
         function held() { return blob.children.find(b => b.phase === "held") }
@@ -35,6 +48,9 @@ Item {
         }
         function init() {
             blob.reset()
+            blob.resisted = false
+            blob.backdrop = null
+            painting.visible = false
             verify(!blob.active && !blob.visible)
             compare(Design.Motion.active, 0)
         }
@@ -156,9 +172,8 @@ Item {
             { zone: "bottom", dir: "up", dx: 0, dy: -33, hint: "overview" },
             { zone: "bottom", dir: "left", dx: -33, dy: -4, hint: "column-right" },
             { zone: "bottom", dir: "right", dx: 33, dy: -4, hint: "column-left" },
-            // its bead carries none.
-            { zone: "left", dir: "up", dx: 4, dy: -33, hint: "" },
-            { zone: "left", dir: "down", dx: 4, dy: 33, hint: "" }
+            { zone: "left", dir: "up", dx: 4, dy: -33, hint: "workspace-down" },
+            { zone: "left", dir: "down", dx: 4, dy: 33, hint: "workspace-up" }
         ].map(d => Object.assign(d, { tag: d.zone + " " + d.dir }))
         function test_sign_data() { return signs }
         function test_sign(d) {
@@ -168,9 +183,8 @@ Item {
             blob.follow(finger.x, finger.y, d.dir, 0)
             const b = held(), g = sign(b)
             still()
-            compare(g.visible, d.hint !== "")
+            verify(g.visible)
             compare(blob.hint, d.hint)
-            if (!d.hint) return
             // even at the smallest, all of it is in the bead, upright and clear of the fingertip.
             // a bulge still half behind the bezel has it in the middle of what shows.
             const mid = g.mapToItem(scene, 12, 12), at = b.mapToItem(scene, b.drop.x, Math.max(b.drop.y, (b.drop.y + b.drop.r) / 2))
@@ -180,7 +194,7 @@ Item {
             fuzzyCompare(top.x, mid.x, 0.01)
             fuzzyCompare(top.y, mid.y - 12 * g.scale, 0.01)
             verify(12 * Math.SQRT2 * g.scale < b.drop.r)
-            const inward = d.zone === "bottom" ? finger.y - mid.y : finger.x - mid.x
+            const inward = d.zone === "bottom" ? finger.y - mid.y : Math.abs(finger.x - mid.x)
             verify(inward - 12 * g.scale > (d.hint === "overview" ? 20 : 24), `${inward}`)
             const was = JSON.stringify([b.drop, g.shown])
             wait(200)
@@ -225,22 +239,19 @@ Item {
         function test_turns_to_navigation_data() { return [30, 114, 300, 520].map(deep => ({ tag: `${deep} deep`, deep: deep })) }
         function test_turns_to_navigation(d) {
             const x = scene.width - d.deep
-            let b, g
-            const clear = when => {
-                const mid = g.mapToItem(scene, 12, 12), half = 12 * g.scale
-                verify(x - mid.x - half > 20, `under the finger ${when}: ${x - mid.x - half}`)
-                verify(mid.x - half > 0 && bead(b).x - b.drop.r > 0, `clipped ${when}: ${bead(b).x} ${b.drop.r}`)
-                compare(g.shown, 1)
-            }
             blob.begin("right", x, 120)
             verify(!blob.active)
             blob.follow(x, 124, "down", 0.08)
-            b = held()
-            g = sign(b)
-            compare(blob.hint, "workspace-up")
-            clear("at first")
-            const see = () => { if (blob.phase === "held") clear("on the way") }
-            b.dropChanged.connect(see)
+            const b = held(), g = sign(b)
+            const check = () => {
+                if (blob.phase !== "held") return
+                compare(blob.hint, "workspace-up")
+                compare(g.shown, 1)
+                // by its edge, however deep the finger.
+                verify(b.drop.y + b.drop.r < 200, `a long neck: ${b.drop.y}`)
+            }
+            check()
+            b.dropChanged.connect(check)
             for (let i = 8; i <= 48; i += 8) {
                 blob.follow(x, 120 + i, "down", i / 50)
                 wait(8)
@@ -249,25 +260,271 @@ Item {
             compare(b.drop.tear, 0)
             blob.follow(x, 170, "down", 1)
             still()
-            b.dropChanged.disconnect(see)
+            b.dropChanged.disconnect(check)
             compare(b.drop.tear, 1)
             verify(held() === b)
-            compare(drawn().length, 1)
-            if (scene.GraphicsInfo.api !== GraphicsInfo.Software) {
-                const shot = grabImage(scene), at = bead(b), mid = g.mapToItem(scene, 12, 12)
-                compare(shot.pixel(at.x, at.y + 26), "#000000")
-                compare(shot.pixel(x, 170), "#ffffff")
-                let light = 0
-                for (let i = -16; i <= 16; i++) for (let k = -16; k <= 16; k++) light = Math.max(light, shot.red(Math.round(mid.x + i), Math.round(mid.y + k)))
-                verify(light > 180, `unreadable: ${light}`)
-            }
             blob.pop()
             compare(blob.phase, "popping")
             tryVerify(() => !blob.active, 1000)
         }
+        // wherever the finger goes: the glyph clear of it, the bead on the output and by its edge.
+        function test_bounds_data() {
+            return [].concat(...["left", "right", "bottom"].map(zone => [false, true].map(resisted => ({ tag: zone + (resisted ? " resisted" : ""), zone, resisted }))))
+        }
+        function test_bounds(d) {
+            const span = d.zone === "bottom" ? 640 : 400
+            for (const from of [30, 130, span / 2, span - 130, span - 30]) for (const dir of d.zone === "bottom" ? ["left", "right", "up"] : ["up", "down"])
+                bounds({ zone: d.zone, resisted: d.resisted, from, dir })
+        }
+        function bounds(d) {
+            blob.resisted = d.resisted
+            const bottom = d.zone === "bottom", dir = d.dir === "up" || d.dir === "left" ? -1 : 1
+            for (const deep of [4, 40, 80, 120, 160, 300]) for (const travel of [4, 30, 50, 100, 180]) {
+                const inward = d.dir === "up" && bottom
+                const along = d.from + (inward ? 0 : dir * travel), into = deep + (inward ? travel : 0)
+                if (along < 0 || along > (bottom ? 640 : 400) || into > (bottom ? 400 : 640)) continue
+                const at = (a, i) => bottom ? Qt.point(a, 400 - i) : Qt.point(d.zone === "left" ? i : 640 - i, a)
+                const from = at(d.from, deep), to = at(along, into)
+                blob.reset()
+                blob.begin(d.zone, from.x, from.y)
+                blob.follow(to.x, to.y, d.dir, Math.min(travel / 50, 1))
+                // at rest, without the wait.
+                for (const c of held().children) if ("tuning" in c && "target" in c) c.snap(c.target)
+                const b = held(), mid = sign(b).mapToItem(scene, 12, 12), c = bead(b), r = b.drop.r, where = `${deep} deep, ${travel} on, ${d.dir} from ${d.from}: ${mid} for ${to}`
+                verify(Math.hypot(mid.x - to.x, mid.y - to.y) > 36, "under the finger, " + where)
+                for (const [v, most] of [[mid.x, 640], [mid.y, 400]]) verify(v > 17 && v < most - 17, "glyph off the output, " + where)
+                verify(bottom ? c.x - r >= 0 && c.x + r <= 640 : c.y - r >= 0 && c.y + r <= 400, "bead off the output, " + where)
+                verify(b.drop.y + r < 200, "too long, " + where)
+            }
+        }
+        // off its line, all the way: the side with room by where it lands has none by the finger.
+        function test_far_diagonal_data() {
+            return [
+                { tag: "left down", zone: "left", dir: "down", from: Qt.point(4, 60), to: Qt.point(90, 343) },
+                { tag: "left up", zone: "left", dir: "up", from: Qt.point(4, 340), to: Qt.point(90, 57) },
+                { tag: "right down", zone: "right", dir: "down", from: Qt.point(636, 60), to: Qt.point(550, 343) },
+                { tag: "bottom left", zone: "bottom", dir: "left", from: Qt.point(580, 396), to: Qt.point(57, 310) }
+            ]
+        }
+        function test_far_diagonal(d) {
+            const clear = (steps, how) => {
+                blob.reset()
+                blob.begin(d.zone, d.from.x, d.from.y)
+                for (let i = 1; i <= steps; i++) blob.follow(d.from.x + (d.to.x - d.from.x) * i / steps, d.from.y + (d.to.y - d.from.y) * i / steps, d.dir, Math.min(i * 6 / steps, 1))
+                if (how === "late") blob.resisted = true
+                for (const c of held().children) if ("tuning" in c && "target" in c) c.snap(c.target)
+                const mid = sign(held()).mapToItem(scene, 12, 12)
+                verify(Math.hypot(mid.x - d.to.x, mid.y - d.to.y) > 36, `under the finger, ${how} in ${steps}: ${mid}`)
+            }
+            blob.resisted = true
+            clear(1, "at once")
+            clear(40, "along")
+            blob.resisted = false
+            clear(40, "late")
+        }
+        // let go in a corner the moment it tears, it bursts at the top of its leap.
+        function test_pop_in_corner_data() {
+            return [].concat(...[
+                { tag: "bottom, left end", zone: "bottom", from: Qt.point(40, 399), to: Qt.point(40, 374), dir: "up" },
+                { tag: "bottom, right end", zone: "bottom", from: Qt.point(600, 399), to: Qt.point(600, 374), dir: "up" },
+                { tag: "left, top", zone: "left", from: Qt.point(1, 50), to: Qt.point(1, 25), dir: "up" },
+                { tag: "right, bottom", zone: "right", from: Qt.point(639, 350), to: Qt.point(639, 375), dir: "down" }
+            ].map(d => [60, 144].map(hz => Object.assign({}, d, { tag: `${d.tag}, ${hz} Hz`, hz }))))
+        }
+        function test_pop_in_corner(d) {
+            blob.begin(d.zone, d.from.x, d.from.y)
+            blob.follow(d.to.x, d.to.y, d.dir, 1)
+            const b = held()
+            blob.pop()
+            // by hand and in one call: every frame of it, at any speed of this renderer.
+            const springs = b.children.filter(c => "tuning" in c && "target" in c && c.target !== c.position).map(c => ({ c, s: { x: c.position, v: 0 } }))
+            let most = 0
+            for (let i = 0; i < d.hz && b.drop; i++) {
+                const c = bead(b), r = b.drop.r, along = d.zone === "bottom" ? c.x : c.y
+                most = Math.max(most, r)
+                verify(along - r >= 0 && along + r <= (d.zone === "bottom" ? 640 : 400), `clipped in frame ${i}: ${along}, ${r}`)
+                for (const k of springs) {
+                    if (!b.drop) break
+                    k.s = Logic.springStep(k.s, k.c.target, k.c.tuning.omega, k.c.tuning.zeta, 1 / d.hz)
+                    k.c.position = k.s.x
+                }
+            }
+            verify(most > 55, `never swelled: ${most}`)
+            verify(!blob.active)
+        }
+        // past the tear each px of finger brings less than the last.
+        function test_compresses() {
+            blob.begin("bottom", 320, 396)
+            blob.follow(320, 346, "up", 1)
+            still()
+            const b = held(), ys = []
+            for (let y = 346; y >= 46; y -= 50) { blob.follow(320, y, "up", 1); ys.push(b.drop.y) }
+            const steps = ys.slice(1).map((y, i) => y - ys[i])
+            verify(steps.every((v, i) => v > 0 && v < 12 && (i === 0 || v < steps[i - 1])), JSON.stringify(steps))
+        }
+        // a wobble is no decision: the same bead, saying the same, but letting go does nothing.
+        function test_wobble_data() { return swipes }
+        function test_wobble(d) {
+            swipe(d)
+            const b = held(), was = blob.hint, along = b.drop.x
+            for (let i = 0; i < 6; i++) {
+                blob.follow(d.to.x, d.to.y, i % 2 ? d.dir : null, i % 2 ? 1 : 0)
+                verify(held() === b)
+                compare(blob.hint, was)
+                compare(sign(b).shown, 1)
+                fuzzyCompare(b.drop.x, along, 0.01)
+                still()
+                compare(b.drop.tear, i % 2)
+            }
+        }
+
+        // nowhere to go: on its neck, ever less, and never a pop.
+        function test_resisted_data() { return swipes }
+        function test_resisted(d) {
+            const bottom = d.zone === "bottom", inward = d.tag === "bottom up"
+            const unit = Qt.point(d.dir === "left" ? -1 : 0, d.dir === "up" ? -1 : d.dir === "down" ? 1 : 0)
+            blob.resisted = true
+            blob.begin(d.zone, d.from.x, d.from.y)
+            const went = []
+            for (let i = 0; i <= 120; i += 20) {
+                blob.follow(d.from.x + unit.x * i, d.from.y + unit.y * i, d.dir, Math.min(i / 50, 1))
+                const b = held()
+                compare(b.drop.tear, 0)
+                went.push(inward ? b.depth : Math.abs(b.base - b.turned(d.from).x))
+            }
+            const steps = went.slice(1).map((v, i) => v - went[i])
+            verify(steps.every((v, i) => v > 0 && v < 14 && (i === 0 || v <= steps[i - 1] + 0.01)), JSON.stringify(steps))
+            still()
+            const b = held(), rest = b.drop, way = b.heading, seen = []
+            compare(b.drop.tear, 0)
+            verify(b.drop.neck > 0.7 * b.drop.r, "thin")
+            const see = () => { if (b.drop) seen.push(b.drop) }
+            b.dropChanged.connect(see)
+            // even told that it worked.
+            blob.pop()
+            compare(blob.phase, "bumping")
+            const start = Date.now()
+            tryVerify(() => !blob.active, 1000)
+            const took = Date.now() - start
+            b.dropChanged.disconnect(see)
+            verify(took < 600, `slow: ${took}`)
+            verify(seen.every(s => s.tear === 0 && s.r <= 51.01), "popped")
+            const on = Math.max(...seen.map(s => inward ? s.y - rest.y : (s.x - rest.x) * way))
+            verify(on > 2 && on < 16, `no bump: ${on}`)
+            compare(Design.Motion.active, 0)
+        }
+        // found out only after the lift.
+        function test_late_bump_data() { return swipes }
+        function test_late_bump(d) {
+            swipe(d)
+            const b = held(), seen = []
+            compare(b.drop.tear, 1)
+            const see = () => { if (b.drop) seen.push(b.drop) }
+            b.dropChanged.connect(see)
+            blob.bump()
+            blob.retract()
+            compare(blob.phase, "bumping")
+            tryVerify(() => !blob.active, 1000)
+            b.dropChanged.disconnect(see)
+            compare(seen[seen.length - 1].tear, 0)
+            verify(seen.every((s, i) => s.r <= 54 && (i === 0 || s.tear <= seen[i - 1].tear)), "popped")
+            blob.bump()
+            verify(!blob.active)
+        }
+        // the topology may change under a held finger.
+        function test_resisted_changes() {
+            swipe(swipes[1])
+            const b = held()
+            for (const on of [true, false, true]) {
+                const was = b.drop
+                blob.resisted = on
+                for (const k of ["x", "y", "r"]) fuzzyCompare(b.drop[k], was[k], 0.01, k)
+                blob.follow(616, 240, "down", 1)
+                for (const k of ["x", "y", "r"]) fuzzyCompare(b.drop[k], was[k], 0.01, k)
+                still()
+                compare(b.drop.tear, on ? 0 : 1)
+            }
+        }
+        // the window gets its size only once it maps.
+        function test_unsized() {
+            late.width = late.height = 0
+            unsized.begin("right", 340, 120)
+            unsized.follow(340, 124, "down", 0.1)
+            late.width = 640
+            late.height = 400
+            unsized.follow(340, 130, "down", 0.2)
+            still()
+            const b = unsized.children.find(c => c.phase === "held"), at = b.mapToItem(late, b.drop.x, b.drop.y)
+            verify(at.x > 480 && at.x < 600 && at.y > 100 && at.y < 220, `${at}`)
+            unsized.reset()
+        }
+
+        // glass at its far side, of what is really there; black by the bezel.
+        function test_glass_data() { return swipes }
+        function test_glass(d) {
+            if (scene.GraphicsInfo.api === GraphicsInfo.Software) skip("no shaders on this platform")
+            const bottom = d.zone === "bottom"
+            painting.visible = true
+            blob.backdrop = seen
+            swipe(d)
+            const b = held(), at = bead(b), into = bottom ? Qt.point(0, -1) : Qt.point(d.zone === "left" ? 1 : -1, 0)
+            const spot = (far, side) => Qt.point(Math.round(at.x + into.x * far + (bottom ? side : 0)), Math.round(at.y + into.y * far + (bottom ? 0 : side)))
+            const read = (shot, far, side) => { const p = spot(far, side); return shot.pixel(p.x, p.y) }
+            // which of the four it is, however dark.
+            const name = c => {
+                const most = Math.max(c.r, c.g, c.b)
+                verify(most > 0.25, `black: ${c}`)
+                return [c.r, c.g, c.b].map(v => v > most * 0.6 ? 1 : 0).join("")
+            }
+            const painted = p => p.y < painting.cross.y ? p.x < painting.cross.x ? "100" : "010" : p.x < painting.cross.x ? "001" : "110"
+            // inside the bevel it shows what is under it, each way up.
+            painting.cross = spot(21, 0)
+            wait(50)
+            let shot = grabImage(scene)
+            const all = new Set()
+            for (const far of [14, 28]) for (const side of [-20, 20]) {
+                all.add(painted(spot(far, side)))
+                compare(name(read(shot, far, side)), painted(spot(far, side)), `${far}, ${side}`)
+            }
+            compare(all.size, 4)
+            // in the bevel, what is further in: a lens, not a window.
+            painting.cross = spot(41, 0)
+            wait(50)
+            shot = grabImage(scene)
+            for (const side of [-6, 6]) {
+                verify(painted(spot(45, side)) !== painted(spot(37, side)))
+                compare(name(read(shot, 45, side)), painted(spot(37, side)), `unbent, ${side}`)
+            }
+            const near = read(shot, -36, 8)
+            verify(near.r + near.g + near.b < 0.1, `not the bezel's: ${near}`)
+            // it follows, and without one it is black.
+            painting.visible = false
+            wait(50)
+            shot = grabImage(scene)
+            verify(read(shot, 28, 8).g > 0.3, "frozen")
+            blob.backdrop = null
+            still()
+            shot = grabImage(scene)
+            compare(read(shot, 28, 8), "#000000")
+        }
+        // over white, the worst there is: what is around the glyph is still dark enough.
+        function test_glass_reads_data() { return swipes }
+        function test_glass_reads(d) {
+            if (scene.GraphicsInfo.api === GraphicsInfo.Software) skip("no shaders on this platform")
+            blob.backdrop = seen
+            swipe(d)
+            const g = sign(held()), mid = g.mapToItem(scene, 12, 12), ink = g.ink
+            const lin = c => c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+            const lum = c => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+            const shot = grabImage(scene)
+            for (const [x, y] of [[-17, -17], [17, -17], [-17, 17], [17, 17], [0, -19], [0, 19], [-19, 0], [19, 0]]) {
+                const ratio = (lum(ink) + 0.05) / (lum(shot.pixel(Math.round(mid.x + x), Math.round(mid.y + y))) + 0.05)
+                verify(ratio > 3, `${ratio} at ${x}, ${y}`)
+            }
+        }
         // and the other way: the bead is the edge's again, and doesn't come along.
         function test_turns_from_navigation_data() {
-            return [{ tag: "inward", zone: "right", dir: "left" }, { tag: "undecided", zone: "right", dir: null }, { tag: "left edge, inward", zone: "left", dir: "right" }]
+            return [{ tag: "inward", zone: "right", dir: "left" }, { tag: "left edge, inward", zone: "left", dir: "right" }]
         }
         function test_turns_from_navigation(d) {
             const x = d.zone === "right" ? 636 : 4, inward = d.zone === "right" ? -1 : 1
@@ -301,7 +558,7 @@ Item {
             blob.follow(630, 180, "down", 1)
             still()
             const b = held()
-            blob.follow(618, 182, null, 0)
+            blob.follow(618, 182, "left", 0)
             compare(b.phase, "retracting")
             const deep = b.drop.y
             tryVerify(() => b.drop.y < deep - 20, 1000, "never went back")
@@ -315,6 +572,30 @@ Item {
             blob.retract()
             for (const k of ["root", "x", "y", "r", "neck", "tear"]) fuzzyCompare(b.drop[k], was[k], 0.01, k)
             tryVerify(() => !blob.active, 1000)
+        }
+        // and let go at once, against nothing: it is still on its way out as it bumps.
+        function test_caught_bumps() {
+            blob.begin("right", 636, 120)
+            blob.follow(630, 180, "down", 1)
+            still()
+            const b = held()
+            blob.retract()
+            tryVerify(() => b.drop.y < 60, 1000, "never went back")
+            blob.begin("right", 630, 184)
+            blob.resisted = true
+            blob.follow(630, 190, "down", 0.2)
+            verify(held() === b, "a second bead")
+            const out = b.children.find(c => "returning" in c || "tuning" in c && "target" in c && c.active && c.target === 1)
+            blob.bump()
+            // there before the bump has turned around.
+            out.rested(1)
+            compare(blob.phase, "bumping")
+            const seen = []
+            const see = () => { if (b.drop) seen.push(b.drop.y) }
+            b.dropChanged.connect(see)
+            tryVerify(() => !blob.active, 1000)
+            b.dropChanged.disconnect(see)
+            verify(seen[seen.length - 1] < 0, `gone in the open: ${seen[seen.length - 1]}`)
         }
         // too far along the edge to be the same one.
         function test_not_caught() {
@@ -351,8 +632,8 @@ Item {
             }
             if (d.through) {
                 go(312, 327, null, 0)
-                compare(blob.hint, "")
-                verify(!g.visible)
+                compare(blob.hint, "overview")
+                verify(g.visible)
                 compare(held(), b)
                 wait(30)
             }
@@ -374,7 +655,7 @@ Item {
             compare(g.shown, 1)
         }
         function test_sign_ends_data() {
-            return [].concat(...signs.filter(d => d.hint).map(d => ["pop", "retract"].map(end => Object.assign({}, d, { tag: `${d.tag} ${end}`, end: end }))))
+            return [].concat(...signs.map(d => ["pop", "retract"].map(end => Object.assign({}, d, { tag: `${d.tag} ${end}`, end: end }))))
         }
         function test_sign_ends(d) {
             blob.begin(d.zone, 320, 200)
@@ -437,15 +718,14 @@ Item {
             const b = held(), g = sign(b)
             verify(b.drop.y + b.drop.r > 60, "no body")
             verify(b.drop.neck > 40, "thin")
-            if (d.hint) compare(g.shown, 1)
+            compare(g.shown, 1)
             if (scene.GraphicsInfo.api === GraphicsInfo.Software) return
             const shot = grabImage(scene), mid = g.mapToItem(scene, 12, 12)
             let light = 0
             for (let x = -14; x <= 14; x++) for (let y = -14; y <= 14; y++) {
                 light = Math.max(light, shot.red(Math.round(mid.x + x), Math.round(mid.y + y)))
             }
-            if (d.hint) verify(light > 180, `unreadable: ${light}`)
-            else compare(light, 0)
+            verify(light > 180, `unreadable: ${light}`)
         }
 
         // the bead is the finger's: it moves in the same call, not a frame later.

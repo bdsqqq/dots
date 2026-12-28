@@ -3,6 +3,7 @@ import QtTest
 import Touch
 import Quickshell
 import "primitives/FrameLogic.js" as Logic
+import "design" as Design
 
 ShellCase {
     id: test
@@ -75,7 +76,7 @@ ShellCase {
     }
     function test_early_hint_data() {
         return [
-            { tag: "plain", x: 4, y: 440, dx: 1, dy: -3, hint: "" },
+            { tag: "left", x: 4, y: 440, dx: 1, dy: -3, hint: "workspace-down" },
             { tag: "workspace", x: 1276, y: 440, dx: -1, dy: 3, hint: "workspace-up" },
             { tag: "column", x: 640, y: 796, dx: -3, dy: -1, hint: "column-right" },
             { tag: "overview", x: 640, y: 796, dx: 1, dy: -3, hint: "overview" }
@@ -103,6 +104,16 @@ ShellCase {
         rest()
         verify(shell.centerOpen)
         compare(commands.length, 0)
+    }
+    function test_right_preview_keeps_icon_through_wobble() {
+        const f = finger(0, 1276, 400).to(1276, 396, 1)
+        tryCompare(bead(), "hint", "workspace-down")
+        f.to(1273, 396, 1)
+        tryVerify(() => feedback().nav.direction === null)
+        compare(bead().phase, "held")
+        compare(bead().hint, "workspace-down")
+        f.up()
+        tryCompare(feedback(), "visible", false)
     }
     function test_slanted_center_pull_data() {
         return [{ tag: "coalesced", steps: 1 }, { tag: "dense", steps: 20 }]
@@ -472,6 +483,72 @@ ShellCase {
             Quickshell.navigation = "1"
         }
     }
+    function test_capture_only_for_visible_protected_feedback() {
+        const glass = find(feedback().contentItem, i => "mipmap" in i)
+        verify(!glass.mapped)
+        try {
+            glass.texture = test
+            const a = finger(0, 4, 440).to(4, 420)
+            tryCompare(bead(), "backdrop", test)
+            Design.Compositor.liveCapture = false
+            compare(bead().backdrop, null)
+            verify(glass.mapped && !glass.live)
+            a.up()
+            tryCompare(glass, "mapped", false)
+            const b = finger(0, 4, 440).to(4, 420)
+            tryCompare(bead(), "phase", "held")
+            verify(!glass.mapped && !bead().backdrop)
+            b.up()
+        } finally {
+            glass.texture = null
+            Design.Compositor.liveCapture = true
+        }
+    }
+    function test_resistance_follows_the_action_not_the_edge() {
+        report({ bounds: { left: true, right: false, down: false, up: true } })
+        const w = feedback()
+        const f = finger(0, 640, 796).to(550, 796)
+        tryCompare(bead(), "resisted", true)
+        compare(bead().hint, "column-right")
+        f.to(550, 680)
+        tryCompare(bead(), "hint", "overview")
+        compare(bead().resisted, false)
+        f.up()
+        report({ overview: true })
+        finish(w.pending, 0)
+        compare(bead().phase, "popping")
+        tryCompare(w, "visible", false)
+    }
+    function test_boundary_recoils_on_lift_but_still_dispatches() {
+        report({ bounds: { down: false } })
+        const w = feedback()
+        const f = finger(0, 4, 440).to(4, 320)
+        tryCompare(bead(), "resisted", true)
+        compare(bead().hint, "workspace-down")
+        f.up()
+        compare(w.queue.length, 1)
+        compare(w.queue[0].command[3], "focus-window-or-workspace-down")
+        verify(w.queue[0].running)
+        compare(bead().phase, "bumping")
+        finish(w.queue[0], 0)
+        tryCompare(w, "visible", false)
+    }
+    function test_queued_reverse_uses_updated_bounds() {
+        report({ window: 10, bounds: { left: false, right: true } })
+        const w = feedback()
+        finger(0, 640, 796).to(520, 796).up()
+        const first = w.pending
+        finger(1, 640, 796).to(760, 796).up()
+        compare(bead().phase, "held")
+        verify(!bead().resisted)
+        report({ window: 11, bounds: { left: true, right: false } })
+        finish(first, 0)
+        compare(w.pending.command[3], "focus-column-left")
+        report({ window: 10 })
+        finish(w.pending, 0)
+        compare(bead().phase, "popping")
+        tryCompare(w, "visible", false)
+    }
     function test_dispatch_failure() {
         for (const [code, status] of [[1, 0], [0, 1], [undefined, undefined]]) {
             finger(0, 4, 440).to(4, 320).up()
@@ -534,7 +611,7 @@ ShellCase {
         finish(feedback().pending, 0)
         report({ overview: true, window: 12 })
         compare(bead().phase, "held")
-        tryCompare(bead(), "phase", "retracting", 1000)
+        tryCompare(bead(), "phase", "bumping", 1000)
         tryCompare(feedback(), "visible", false)
     }
     function test_hung_process_does_not_replay_expired_swipes() {

@@ -16,8 +16,12 @@ import {
   glassNamespaces,
   glassVerdict,
   hidesFromCapture,
+  niriCanNavigate,
   niriNavigation,
   niriReplayed,
+  type NiriModel,
+  type NiriWindow,
+  type NiriWorkspace,
   parseKdl,
   portableRegex,
   reconnectDelay,
@@ -65,6 +69,11 @@ test("the installed wake and capture session starts with live glass and records 
   // Compositor.qml expands only a whole line with an absolute path before checking.
   const expanded = text.replace(/^include "\/home\/bdsqqq\/\.config\/niri\/config\.kdl"$/m, rule);
   const { ok, why, panels } = check(expanded);
+  const feedback = ["quickshell-edge-feedback"];
+  assert.equal(hidesFromCapture(expanded, feedback).panels, "shown");
+  const desktopOnly = expanded.replace("|edge-feedback", "");
+  assert.equal(check(desktopOnly).ok, true);
+  assert.equal(hidesFromCapture(desktopOnly, feedback).ok, false);
   const up = { streamUp: true, stamp: null, foreign: false };
   assert.equal(glassVerdict(up, { trigger: "start", stamp: "1:2 10 5", ok, why }).live, true, why);
   assert.equal(panels, "shown");
@@ -300,6 +309,99 @@ test("navigation follows focused workspace and active window, not layer keyboard
   assert.deepEqual(niriNavigation(m, first), { workspace: 2, window: null, overview: false });
   applyNiriEvent(m, { WorkspacesChanged: { workspaces: [] } });
   assert.deepEqual(niriNavigation(m, first), { workspace: null, window: null, overview: false });
+});
+
+const firstSpace = { id: 7, idx: 1, output: "eDP-1", is_focused: true, is_active: true, active_window_id: null };
+const trailing = { id: 3, idx: 2, output: "eDP-1", active_window_id: null };
+const tile = (id: number, x: number, y: number): NiriWindow => ({
+  id, workspace_id: 7, is_floating: false, layout: { pos_in_scrolling_layout: [x, y], tile_pos_in_workspace_view: null },
+});
+function replay(workspaces: NiriWorkspace[], windows: NiriWindow[]): NiriModel {
+  const m = emptyNiriModel();
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces } });
+  applyNiriEvent(m, { WindowsChanged: { windows } });
+  return m;
+}
+function directions(m: NiriModel) {
+  const state = niriNavigation(m, null);
+  return {
+    left: niriCanNavigate(state, "focus-column-left"), right: niriCanNavigate(state, "focus-column-right"),
+    up: niriCanNavigate(state, "focus-window-or-workspace-up"), down: niriCanNavigate(state, "focus-window-or-workspace-down"),
+  };
+}
+
+test("workspace bounds follow live indices on the focused output, including empty workspaces", () => {
+  const other = { id: 5, idx: 1, output: "DP-1", is_active: true, active_window_id: 13 };
+  const m = replay([other, firstSpace, { ...trailing, id: 6, output: "DP-1" }], [{ ...tile(13, 1, 1), workspace_id: 5 }]);
+  assert.deepEqual(directions(m), { left: false, right: false, up: false, down: false }, "sole empty workspace");
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [{ ...trailing }, { ...firstSpace, active_window_id: 0 }, other] } });
+  applyNiriEvent(m, { WindowOpenedOrChanged: { window: tile(0, 1, 1) } });
+  assert.deepEqual(directions(m), { left: false, right: false, up: false, down: true }, "trailing empty is reachable");
+  applyNiriEvent(m, { WorkspaceActivated: { id: 3, focused: true } });
+  assert.deepEqual(directions(m), { left: false, right: false, up: true, down: false });
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [firstSpace, { ...trailing, active_window_id: 0 }] } });
+  applyNiriEvent(m, { WindowOpenedOrChanged: { window: { ...tile(0, 1, 1), workspace_id: 3 } } });
+  assert.equal(directions(m).down, true, "from a leading empty workspace");
+});
+
+test("columns include off-screen tiles; vertical focus stays within the active column before switching workspace", () => {
+  const m = replay([{ ...firstSpace, active_window_id: 0 }], [tile(0, 1, 1), tile(1, 2, 1), tile(2, 2, 2)]);
+  assert.deepEqual(directions(m), { left: false, right: true, up: false, down: false });
+  applyNiriEvent(m, { WorkspaceActiveWindowChanged: { workspace_id: 7, active_window_id: 1 } });
+  assert.deepEqual(directions(m), { left: true, right: false, up: false, down: true });
+  applyNiriEvent(m, { WorkspaceActiveWindowChanged: { workspace_id: 7, active_window_id: 2 } });
+  assert.deepEqual(directions(m), { left: true, right: false, up: true, down: false });
+  assert.equal(niriCanNavigate(niriNavigation(m, null), "toggle-overview"), null);
+  for (const is_open of [true, false]) {
+    applyNiriEvent(m, { OverviewOpenedOrClosed: { is_open } });
+    assert.equal(niriCanNavigate(niriNavigation(m, null), "toggle-overview"), true);
+    assert.deepEqual(directions(m), { left: true, right: false, up: true, down: false });
+  }
+});
+
+test("floating focus compares centers within its layer; rounded or missing coordinates leave that axis unknown", () => {
+  const floating = (id: number, x: number, y: number, width: number): NiriWindow => ({
+    id, workspace_id: 7, is_floating: true, layout: { tile_pos_in_workspace_view: [x, y], tile_size: [width, 100], pos_in_scrolling_layout: null },
+  });
+  const m = replay([{ ...firstSpace, active_window_id: 1 }], [tile(0, 1, 1), floating(1, 100, 100, 100)]);
+  assert.deepEqual(directions(m), { left: false, right: false, up: false, down: false });
+  applyNiriEvent(m, { WindowOpenedOrChanged: { window: floating(2, 50, 20, 300) } });
+  assert.deepEqual(directions(m), { left: false, right: true, up: true, down: false });
+  applyNiriEvent(m, { WindowOpenedOrChanged: { window: floating(2, 50, 200, 202) } });
+  assert.deepEqual(directions(m), { left: null, right: null, up: false, down: true });
+  applyNiriEvent(m, { WindowLayoutsChanged: { changes: [[2, {}]] } });
+  assert.deepEqual(directions(m), { left: null, right: null, up: null, down: null });
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [{ ...firstSpace, active_window_id: 1 }, trailing] } });
+  assert.equal(directions(m).down, true, "either a float or the workspace");
+  applyNiriEvent(m, { WorkspaceActiveWindowChanged: { workspace_id: 7, active_window_id: 0 } });
+  assert.deepEqual(directions(m), { left: false, right: false, up: false, down: true }, "tiled focus ignores floats");
+});
+
+test("incomplete or conflicting replay is not a boundary; resolved snapshots don't mutate earlier evidence", () => {
+  const unknown = { left: null, right: null, up: null, down: null };
+  const focused = { ...firstSpace, active_window_id: 1 };
+  const m = replay([focused], []);
+  assert.deepEqual(directions(emptyNiriModel()), unknown);
+  assert.deepEqual(directions(m), unknown, "active window hasn't arrived");
+  assert.equal(niriCanNavigate(niriNavigation(m, null), "unrecognized"), null);
+  applyNiriEvent(m, { WindowOpenedOrChanged: { window: tile(1, 1, 1) } });
+  const before = niriNavigation(m, null);
+  applyNiriEvent(m, { WindowOpenedOrChanged: { window: { id: 2, workspace_id: null } } });
+  assert.deepEqual(directions(m), unknown, "window in transit");
+  applyNiriEvent(m, { WindowOpenedOrChanged: { window: tile(2, 1, 1) } });
+  assert.deepEqual(directions(m), unknown, "duplicate slot during a move");
+  applyNiriEvent(m, { WindowLayoutsChanged: { changes: [[2, { pos_in_scrolling_layout: [3, 1] }]] } });
+  assert.deepEqual(directions(m), unknown, "missing column");
+  applyNiriEvent(m, { WindowLayoutsChanged: { changes: [[2, { pos_in_scrolling_layout: [2, 1] }]] } });
+  const after = niriNavigation(m, before);
+  assert.equal(niriCanNavigate(before, "focus-column-right"), false);
+  assert.equal(niriCanNavigate(after, "focus-column-right"), true);
+  applyNiriEvent(m, { WindowLayoutsChanged: { changes: [[2, { pos_in_scrolling_layout: [2, 1], tile_size: [500, 300] }]] } });
+  assert.equal(niriNavigation(m, after), after);
+  applyNiriEvent(m, { WorkspacesChanged: { workspaces: [focused, { ...trailing, idx: 1 }] } });
+  assert.deepEqual(directions(m), { left: false, right: true, up: null, down: null });
+  applyNiriEvent(m, { WindowLayoutsChanged: { changes: [[2, {}]] } });
+  assert.deepEqual(directions(m), unknown, "tiled window without a slot");
 });
 
 test("monitorsOn: unknown until niri says, and covers nothing", () => {

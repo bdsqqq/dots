@@ -246,6 +246,26 @@ TestCase {
         compare(niri.navigationState, { workspace: 4, window: 7, overview: null })
         niri.destroy()
     }
+    function test_niri_navigation_bounds() {
+        const niri = niriType.createObject(test)
+        const say = event => niri._socket.parser.read(JSON.stringify(event))
+        const right = () => Logic.niriCanNavigate(niri.navigationState, "focus-column-right")
+        const tile = (id, x) => ({ id, workspace_id: 4, layout: { pos_in_scrolling_layout: [x, 1] } })
+        say({ WorkspacesChanged: { workspaces: [{ id: 4, idx: 1, output: "eDP-1", is_focused: true, active_window_id: 7 }] } })
+        compare(right(), null)
+        say({ WindowsChanged: { windows: [tile(7, 1)] } })
+        compare(right(), false)
+        let changes = 0
+        niri.navigationStateChanged.connect(() => changes++)
+        say({ WindowOpenedOrChanged: { window: tile(8, 2) } })
+        compare(right(), true)
+        say({ WindowLayoutsChanged: { changes: [[8, { pos_in_scrolling_layout: [2, 1], tile_size: [400, 200] }]] } })
+        compare(changes, 1)
+        say({ WindowClosed: { id: 8 } })
+        compare(right(), false)
+        compare(changes, 2)
+        niri.destroy()
+    }
     function test_niri_ready() {
         const niri = niriType.createObject(test)
         const screen = { name: "eDP-1", width: 1280, height: 800 }

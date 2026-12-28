@@ -68,6 +68,9 @@ Item {
     property string panels: ""
     readonly property string panelsRecorded: probed && supported ? panels : ""
     readonly property bool liveCapture: probed && supported && Tokens.liveBackdrop
+    // The handheld's extra layer isn't part of the six desktop panels.
+    property bool hidesFeedback: false
+    readonly property bool feedbackLive: liveCapture && hidesFeedback
 
     // niri.ts GlassState, minus streamUp (events.connected).
     property var stamp: null
@@ -152,7 +155,9 @@ Item {
                     root.settle(null, false, head.replace(/^frozen ?/, "") || "probe printed nothing", "")
                     return
                 }
-                const check = Logic.hidesFromCapture(text.slice(nl + 1), Logic.glassNamespaces)
+                const config = text.slice(nl + 1)
+                const check = Logic.hidesFromCapture(config, Logic.glassNamespaces)
+                root.hidesFeedback = check.ok && Logic.hidesFromCapture(config, ["quickshell-edge-feedback"]).ok
                 root.settle(head.slice(3, bar), check.ok, head.slice(bar + 1) + ": " + check.why, check.panels)
             }
         }

@@ -5,6 +5,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import "design" as Design
 import "primitives" as Primitives
 import "primitives/FrameLogic.js" as Logic
 
@@ -21,7 +22,23 @@ PanelWindow {
     WlrLayershell.namespace: "quickshell-edge-feedback"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
-    Primitives.NavigationBlob { id: blob }
+    // Show immediately, even before the first safe frame. Never photograph
+    // the already-visible bead on a compositor without its own hide rule.
+    Primitives.GlassBackdrop {
+        id: glass
+        screen: root.screen
+        // A rules reload may stop updates, never cycle a mapped source.
+        mapped: false
+        live: Design.Compositor.feedbackLive
+        Connections {
+            target: root
+            function onVisibleChanged() { glass.mapped = root.visible && glass.live }
+        }
+    }
+    Primitives.NavigationBlob {
+        id: blob
+        backdrop: glass.mapped && glass.live ? glass.texture : null
+    }
 
     property var nav: Logic.noNav
     // the strip keeps the contact even if a corner routes it to another edge.
@@ -120,8 +137,10 @@ PanelWindow {
             // even an off-axis pause during a center pull is not timed.
             if (!nav.leg || nav.leg === "left") {
                 stale.stop()
-                if (!nav.direction || nav.leg === "left") {
-                    if (blob.phase === "held" || (nav.leg && blob.active)) blob.reset()
+                // Keep the glyph through a wobble, not a turn into the panel.
+                const inward = nav.anchor.x - x
+                if (nav.leg === "left" || (inward >= Logic.launcherSlop && inward > Math.abs(y - nav.anchor.y))) {
+                    if (blob.active) blob.reset()
                     return
                 }
             } else if (!stale.running || nav.legTime !== previous) expireFrom(nav.legTime, now)
@@ -130,6 +149,8 @@ PanelWindow {
             if (!nav.direction) return
             blob.begin(nav.zone, nav.anchor.x, nav.anchor.y)
         }
+        // A queued action can change the bounds before this swipe runs.
+        if (nav.direction) blob.resisted = !queue.length && Logic.niriCanNavigate(navigationState, Logic.navAction(nav.zone, nav.direction)) === false
         blob.follow(x, y, nav.direction, nav.progress)
     }
     // only a true return lets EdgePull decide whether to open the center.
@@ -194,6 +215,14 @@ PanelWindow {
         deadline.interval = Logic.navTimeoutMs
         deadline.restart()
         run.before = navigationState
+        // Predict from the layout at dispatch, but let niri decide the move.
+        if (pending === run) {
+            blob.resisted = Logic.niriCanNavigate(run.before, run.command[3]) === false
+            if (blob.resisted) {
+                blob.bump()
+                pending = null
+            }
+        }
         run.running = true
     }
     function finish(run: var, success: bool): void {
@@ -202,6 +231,7 @@ PanelWindow {
         if (pending === run) {
             pending = null
             if (success) blob.pop()
+            else if (run.ok && !run.changed && !run.expired) blob.bump()
             else blob.retract()
         }
         run.running = false
@@ -240,7 +270,9 @@ PanelWindow {
                 if (running || root.queue[0] !== run) return
                 if (!ok || changed) root.finish(run, ok && changed)
                 else {
-                    deadline.interval = 400
+                    // A blocked move already recoiled. Do not hold up the
+                    // next swipe for the full no-change grace period.
+                    deadline.interval = Logic.niriCanNavigate(before, command[3]) === false ? 40 : 120
                     deadline.restart()
                 }
             }

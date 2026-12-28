@@ -379,10 +379,10 @@ export function reconnectDelay(prev: number): number {
  * clearOutput, for the edge strip, counts any in view, as a floating dialog
  * takes the focus and leaves the game under it fullscreen.
  */
-export type NiriWorkspace = { id: number; output?: string | null; is_active?: boolean; is_focused?: boolean; active_window_id?: number | null };
+export type NiriWorkspace = { id: number; idx?: number; output?: string | null; is_active?: boolean; is_focused?: boolean; active_window_id?: number | null };
 /** `tile_pos_in_workspace_view`: null for a tile scrolled out of view; an older niri says null for every tiled one. */
 export type NiriLayout = { tile_size?: [number, number]; tile_pos_in_workspace_view?: [number, number] | null; pos_in_scrolling_layout?: [number, number] | null };
-export type NiriWindow = { id: number; app_id?: string | null; workspace_id?: number | null; is_focused?: boolean; layout?: NiriLayout | null | undefined };
+export type NiriWindow = { id: number; app_id?: string | null; workspace_id?: number | null; is_focused?: boolean; is_floating?: boolean; layout?: NiriLayout | null | undefined };
 /** `hasWorkspaces`, `hasWindows`: the full list came; niri replays both on connect, one after the other. `monitorsOn`: its monitors are powered (`power-off-monitors` ends that), null when it never said: a niri without MonitorsPowerChanged. */
 export type NiriModel = { workspaces: Record<string, NiriWorkspace>; windows: Record<string, NiriWindow>; hasWorkspaces: boolean; hasWindows: boolean; monitorsOn: boolean | null; overview: boolean | null };
 
@@ -395,17 +395,113 @@ export function niriReplayed(m: NiriModel): boolean {
   return m.hasWorkspaces && m.hasWindows;
 }
 
-type NiriNavigation = { workspace: number | null; window: number | null; overview: boolean | null };
+type NiriBounds = { left: boolean | null; right: boolean | null; up: boolean | null; down: boolean | null };
+type NiriNavigation = { workspace: number | null; window: number | null; overview: boolean | null; bounds?: NiriBounds };
+
+function floatingBounds(active: NiriWindow, peers: NiriWindow[]): NiriBounds {
+  function center(w: NiriWindow, axis: 0 | 1): number {
+    const pos = w.layout?.tile_pos_in_workspace_view?.[axis];
+    const size = w.layout?.tile_size?.[axis];
+    return pos != null && size != null && size > 0 ? pos + size / 2 : NaN;
+  }
+  // 1c42182 floating.rs compares unrounded tile centers along just one axis.
+  // IPC rounds each origin to a physical pixel; at niri's minimum scale (0.1)
+  // the difference can be off by 10 logical pixels. don't guess close calls.
+  function neighbor(axis: 0 | 1, sign: number): boolean | null {
+    const origin = center(active, axis);
+    let possible: boolean | null = false;
+    for (const w of peers) {
+      if (w === active || !w.is_floating) continue;
+      const delta = sign * (center(w, axis) - origin);
+      if (!Number.isFinite(delta) || Math.abs(delta) <= 10) possible = null;
+      else if (delta > 0) return true;
+    }
+    return possible;
+  }
+  return { left: neighbor(0, -1), right: neighbor(0, 1), up: neighbor(1, -1), down: neighbor(1, 1) };
+}
+
+function windowBounds(m: NiriModel, ws: NiriWorkspace): NiriBounds | null {
+  const peers: NiriWindow[] = [];
+  for (const w of Object.values(m.windows)) {
+    if (w.workspace_id == null) return null; // in transit during an interactive move
+    if (w.workspace_id === ws.id) peers.push(w);
+  }
+  if (!peers.length && ws.active_window_id === null) return { left: false, right: false, up: false, down: false };
+  const active = peers.find(w => w.id === ws.active_window_id);
+  if (!active) return null;
+
+  // workspace and window events arrive separately. during a reflow two
+  // windows can briefly occupy the same slot, or a slot can be missing.
+  const slots = new Set<string>();
+  for (const w of peers) {
+    const pos = w.layout?.pos_in_scrolling_layout;
+    if (w.is_floating && !pos) continue;
+    if (w.is_floating || !Array.isArray(pos) || pos.length !== 2 || !pos.every(n => Number.isInteger(n) && n > 0)) return null;
+    const key = `${pos[0]}:${pos[1]}`;
+    if (slots.has(key)) return null;
+    slots.add(key);
+  }
+  if (active.is_floating) return floatingBounds(active, peers);
+  for (const w of peers) {
+    const pos = w.layout?.pos_in_scrolling_layout;
+    if (!pos) continue;
+    const [x, y] = pos;
+    if ((x > 1 && !slots.has(`${x - 1}:1`)) || (y > 1 && !slots.has(`${x}:${y - 1}`))) return null;
+  }
+  const origin = active.layout?.pos_in_scrolling_layout;
+  if (!origin) return null;
+  const [x, y] = origin;
+  return { left: x > 1, right: slots.has(`${x + 1}:1`), up: y > 1, down: slots.has(`${x}:${y + 1}`) };
+}
+
+function navigationBounds(m: NiriModel, ws: NiriWorkspace, spaces: NiriWorkspace[]): NiriBounds {
+  const windows = windowBounds(m, ws);
+  const local = spaces.filter(other => other.output === ws.output);
+  // 1c42182 monitor.rs: try a window first, then the adjacent workspace
+  // on this monitor. empty workspaces count, including the dynamic last one.
+  const idx = ws.idx;
+  const ordered = spaces.every(s => s.output) && idx != null
+    && local.every(s => s.idx != null && Number.isInteger(s.idx) && s.idx >= 1 && s.idx <= local.length)
+    && new Set(local.map(s => s.idx)).size === local.length;
+  function vertical(window: boolean | null | undefined, workspace: boolean | null): boolean | null {
+    if (window || workspace) return true;
+    return window === false && workspace === false ? false : null;
+  }
+  return {
+    left: windows?.left ?? null,
+    right: windows?.right ?? null,
+    up: vertical(windows?.up, ordered ? idx > 1 : null),
+    down: vertical(windows?.down, ordered ? idx < local.length : null),
+  };
+}
 
 /** keep the same snapshot across unrelated events so QML doesn't notify on every layout change. */
 export function niriNavigation(m: NiriModel, previous: NiriNavigation | null): NiriNavigation | null {
   if (!niriReplayed(m)) return null;
-  const focused = Object.values(m.workspaces).find(ws => ws.is_focused);
+  const spaces = Object.values(m.workspaces);
+  const focus = spaces.filter(ws => ws.is_focused);
+  const focused = focus[0];
   const workspace = focused?.id ?? null;
   const window = focused?.active_window_id ?? null;
   const overview = m.overview;
-  if (previous && previous.workspace === workspace && previous.window === window && previous.overview === overview) return previous;
-  return { workspace, window, overview };
+  const bounds = focus.length === 1 && focused?.output && focused.is_active !== false ? navigationBounds(m, focused, spaces) : undefined;
+  const old = previous?.bounds;
+  if (previous && previous.workspace === workspace && previous.window === window && previous.overview === overview
+    && old?.left === bounds?.left && old?.right === bounds?.right && old?.up === bounds?.up && old?.down === bounds?.down) return previous;
+  return bounds ? { workspace, window, overview, bounds } : { workspace, window, overview };
+}
+
+/** a drag hint, never a dispatch guard or evidence that the action succeeded. */
+export function niriCanNavigate(state: NiriNavigation | null, action: string): boolean | null {
+  switch (action) {
+    case "focus-column-left": return state?.bounds?.left ?? null;
+    case "focus-column-right": return state?.bounds?.right ?? null;
+    case "focus-window-or-workspace-up": return state?.bounds?.up ?? null;
+    case "focus-window-or-workspace-down": return state?.bounds?.down ?? null;
+    case "toggle-overview": return typeof state?.overview === "boolean" ? true : null;
+    default: return null;
+  }
 }
 
 /** applies one event-stream message; true if it can change what covers an output. */
