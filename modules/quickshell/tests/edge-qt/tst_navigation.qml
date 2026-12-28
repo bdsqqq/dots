@@ -73,6 +73,101 @@ ShellCase {
         compare(at(4, 400), "")
         compare(at(400, 796), "")
     }
+    function test_early_hint_data() {
+        return [
+            { tag: "plain", x: 4, y: 440, dx: 1, dy: -3, hint: "" },
+            { tag: "workspace", x: 1276, y: 440, dx: -1, dy: 3, hint: "workspace-up" },
+            { tag: "column", x: 640, y: 796, dx: -3, dy: -1, hint: "column-right" },
+            { tag: "overview", x: 640, y: 796, dx: 1, dy: -3, hint: "overview" }
+        ]
+    }
+    function test_early_hint(d) {
+        commands = []
+        const f = finger(0, d.x, d.y).to(d.x + d.dx, d.y + d.dy, 1)
+        tryCompare(bead(), "phase", "held")
+        compare(bead().hint, d.hint)
+        verify(feedback().visible)
+        compare(feedback().nav.leg, null)
+        f.up()
+        tryCompare(feedback(), "visible", false)
+        compare(commands.length, 0)
+    }
+    function test_center_jitter() {
+        commands = []
+        const f = finger(0, 1276, 400).to(1274, 397, 1)
+        wait(30)
+        verify(!feedback().visible)
+        f.to(1264, 394, 1).to(1076, 360, 1)
+        tryVerify(() => host("edge:right").pulling && !feedback().visible)
+        f.up()
+        rest()
+        verify(shell.centerOpen)
+        compare(commands.length, 0)
+    }
+    function test_slanted_center_pull_data() {
+        return [{ tag: "coalesced", steps: 1 }, { tag: "dense", steps: 20 }]
+    }
+    function test_slanted_center_pull(d) {
+        commands = []
+        const f = finger(0, 1276, 400).to(1268, 388, 1)
+        tryCompare(bead(), "hint", "workspace-down")
+        f.to(1076, 280, d.steps)
+        tryVerify(() => host("edge:right").pulling && !feedback().visible)
+        f.up()
+        rest()
+        verify(shell.centerOpen)
+        compare(commands.length, 0)
+    }
+    function test_rezone_only_changes_a_tentative_left_corner() {
+        const w = feedback()
+        const f = finger(0, 4, 765)
+        w.rezone("right")
+        compare(w.nav.zone, "left")
+        f.to(4, 753, 1)
+        tryCompare(bead(), "phase", "held")
+        const start = w.nav.swipe.t
+        w.rezone("bottom")
+        compare(w.nav.zone, "bottom")
+        compare(w.landedZone, "left")
+        compare(w.nav.swipe.t, start)
+        compare(w.nav.swipe.fingers, 1)
+        compare(w.nav.leg, null)
+        verify(!w.visible)
+        w.rezone("left")
+        f.to(4, 735, 1)
+        tryVerify(() => w.nav.along === 18, 1000, "no credit for the first 12px")
+        w.rezone("bottom")
+        compare(w.nav.zone, "left")
+        f.up()
+    }
+    function test_workspace_hint_yields_to_direct_pull() {
+        commands = []
+        const f = finger(0, 1276, 440).to(1275, 443, 1)
+        tryCompare(bead(), "hint", "workspace-up")
+        f.to(1270, 443, 1)
+        tryCompare(feedback(), "visible", false)
+        f.to(990, 455)
+        verify(host("edge:right").pulling && !feedback().visible)
+        f.up()
+        rest()
+        verify(shell.centerOpen)
+        compare(commands.length, 0)
+    }
+    function test_diagonal_start_recovers() {
+        commands = []
+        const f = finger(0, 640, 796).to(624, 780, 1)
+        wait(30)
+        verify(!feedback().visible)
+        f.to(584, 700)
+        compare(bead().hint, "overview")
+        compare(commands.length, 0)
+        f.up()
+        compare(commands, [["niri", "msg", "action", "toggle-overview"]])
+        finish(feedback().pending, 0)
+        compare(bead().phase, "held")
+        report({ overview: true })
+        compare(bead().phase, "popping")
+    }
     function test_release_data() {
         return [
             { tag: "left", x: 4, y: 440, dx: 0, dy: -100, action: "focus-window-or-workspace-down" },
@@ -177,6 +272,21 @@ ShellCase {
         compare(shell.centerOpen, d.opens)
         verify(!feedback().visible)
         compare(commands.length, 0)
+    }
+    function test_short_diagonal_pull_resolves_to_workspace() {
+        commands = []
+        const f = finger(0, 1276, 320).to(1260, 332, 1)
+        tryVerify(() => host("edge:right").pulling)
+        verify(!feedback().visible)
+        f.to(1236, 392, 4)
+        tryCompare(bead(), "hint", "workspace-up")
+        compare(shell.surfaces.wanted, "none")
+        compare(commands.length, 0)
+        f.up()
+        compare(commands, [["niri", "msg", "action", "focus-window-or-workspace-up"]])
+        finish(feedback().pending, 0)
+        report({ workspace: 2 })
+        rest()
     }
     function test_turn_to_workspace_data() {
         return [{ tag: "straight" }, { tag: "slanted", slanted: true }]

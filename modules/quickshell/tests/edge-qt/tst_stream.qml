@@ -119,6 +119,113 @@ ShellCase {
         }
         compare(commands, [])
     }
+    function test_corner_routes_data() {
+        return [
+            { tag: "upper-right native", native: true, x: 1276, y: 4, dx: -230, dy: 3, owner: "center" },
+            { tag: "upper-right exact", x: 1280, y: 0, dx: -230, dy: 0, owner: "center" },
+            { tag: "upper-right desktop at 50px", desktop: true, x: 1240, y: 22, dx: -230, dy: 0, owner: "center" },
+            { tag: "outside right band", x: 1239, y: 22, dx: -230, dy: 0 },
+            { tag: "upper-right tie", native: true, x: 1276, y: 4, dx: -230, dy: 230, owner: "controls" },
+            { tag: "upper-right down then left", x: 1276, y: 4, via: [1276, 32], dx: -330, dy: 200, owner: "controls" },
+            { tag: "right near bottom", native: true, x: 1276, y: 775, dx: -230, dy: 0, owner: "center" },
+            { tag: "bottom-right native", native: true, x: 1276, y: 796, dx: -230, dy: 0, action: "focus-column-right" },
+            { tag: "bottom-right exact", x: 1280, y: 800, dx: -230, dy: 0, action: "focus-column-right" },
+            { tag: "bottom-right overlap", x: 1260, y: 770, dx: -230, dy: 0, action: "focus-column-right" },
+            { tag: "bottom-left exact", x: 0, y: 800, dx: 120, dy: 0, action: "focus-column-left" },
+            { tag: "lower-left native", native: true, x: 4, y: 765, dx: 120, dy: -5, action: "focus-column-left" },
+            { tag: "lower-left at 50px", x: 4, y: 760, dx: 120, dy: 0, action: "focus-column-left" },
+            { tag: "outside bottom band", x: 4, y: 759, dx: 120, dy: 0 },
+            { tag: "lower-left initial drift", x: 4, y: 765, via: [9, 765], dx: 3, dy: -90, action: "focus-window-or-workspace-down" },
+            { tag: "upper-left exact", x: 0, y: 0, dx: 0, dy: 100, owner: "bar" }
+        ]
+    }
+    function test_corner_routes(d) {
+        connect(!d.native && !d.desktop)
+        const x = d.x + d.dx, y = d.y + d.dy
+        let f
+        if (d.native) {
+            f = finger(0, d.x, d.y).to(x, y, 5)
+        } else {
+            compare(at(d.x, d.y), "")
+            feed(event("down", d.x, d.y, 100))
+            if (d.via) feed(event("move", d.via[0], d.via[1], 120))
+            feed(event("move", x, y, 230))
+        }
+        if (d.action) compare(nav().nav.progress, 1)
+        else verify(!nav().visible)
+        if (d.owner === "center") {
+            compare(shell.surfaces.wanted, "center")
+            const slide = host("edge:right").surface
+            tryCompare(slide, "holder", "strip")
+            tryVerify(() => Math.abs(slide.pull.at * slide.travel - (1280 - x)) < 0.1)
+        }
+        if (d.native) f.up()
+        else feed(event("up", x, y, 320))
+        compare(commands, d.action ? [d.action] : [])
+        compare(shell.barVisible, d.owner === "bar")
+        compare(shell.surfaces.wanted, d.owner && d.owner !== "bar" ? d.owner : "none")
+    }
+    function test_corner_recovery_data() {
+        const vertical = [[16, 765], [18, 705], [18, 655]]
+        const across = [[16, 756], [60, 754], [124, 752]]
+        return [
+            { tag: "native workspace after drift", native: true, moves: vertical, action: "focus-window-or-workspace-down" },
+            { tag: "native column after diagonal", native: true, moves: across, action: "focus-column-left" },
+            { tag: "workspace after drift", moves: vertical, action: "focus-window-or-workspace-down" },
+            { tag: "column after diagonal", moves: across, action: "focus-column-left" },
+            { tag: "short after diagonal", moves: [[16, 756], [46, 754]] },
+            { tag: "unresolved diagonal", moves: [[16, 756], [48, 724]] },
+            { tag: "earned column then turn", moves: [[64, 765], [64, 695]], action: "toggle-overview" },
+            { tag: "actual bottom", bottom: true, moves: [[16, 796], [18, 736], [18, 686]], action: "toggle-overview" }
+        ]
+    }
+    function test_corner_recovery(d) {
+        connect(!d.native)
+        const y = d.bottom ? 796 : 765
+        if (d.native) {
+            const f = finger(0, 4, y)
+            for (const [x, to] of d.moves) {
+                f.to(x, to, 1)
+                // Force separate Qt samples, not one coalesced diagonal.
+                tryVerify(() => Math.abs(nav().nav.pivot.x - x) < 1 && Math.abs(nav().nav.pivot.y - to) < 1)
+            }
+            compare(nav().landedZone, "left")
+            f.up()
+        } else {
+            let t = 100
+            feed(event("down", 4, y, t))
+            for (const [x, to] of d.moves) feed(event("move", x, to, t += 50))
+            compare(nav().landedZone, d.bottom ? "bottom" : "left")
+            const last = d.moves[d.moves.length - 1]
+            feed(event("up", last[0], last[1], t + 50))
+        }
+        compare(commands, d.action ? [d.action] : [])
+    }
+    function test_corner_retained() {
+        connect(false)
+        const f = finger(0, 1276, 4).to(1030, 4)
+        const strip = host("edge:topRight")
+        compare(shell.surfaces.wanted, "center")
+        shell.niriState.fullscreen = true
+        verify(strip.visible)
+        compare(strip.claims.length, 0)
+        f.up()
+        verify(!strip.visible)
+        verify(!nav().visible)
+        compare(shell.surfaces.wanted, "center")
+    }
+    function test_corner_cancel() {
+        connect()
+        feed(event("down", 1260, 4, 100) + event("move", 1000, 4, 180))
+        compare(shell.surfaces.wanted, "center")
+        block("blocked")
+        compare(shell.surfaces.wanted, "none")
+        block("clear")
+        feed(event("down", 1260, 4, 300, 2) + event("move", 1260, 230, 380, 2) + event("up", 1260, 230, 520, 2))
+        compare(shell.surfaces.wanted, "controls")
+        compare(commands, [])
+    }
+
     function test_panels_data() {
         return [
             { tag: "bar", zone: "topLeft", x: 4, y: 1, dx: 0, dy: 90, owner: "bar" },
@@ -198,6 +305,7 @@ ShellCase {
             { tag: "3px", x: 640, y: 3, dx: 0, dy: 3, zone: "top" },
             { tag: "launcher", x: 640, y: 3, dx: 0, dy: 55, zone: "top" },
             { tag: "right", x: 1276, y: 400, dx: 0, dy: -100, zone: "right", action: "focus-window-or-workspace-down" },
+            { tag: "lower-left", x: 4, y: 765, dx: 100, dy: 0, zone: "left", action: "focus-column-left" },
             { tag: "bottom", x: 640, y: 796, dx: 0, dy: -100, zone: "bottom", action: "toggle-overview" }
         ]
     }

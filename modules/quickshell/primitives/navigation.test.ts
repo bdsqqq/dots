@@ -31,8 +31,24 @@ test("seven bindings: feedback follows the finger; only the first release return
   }
 });
 
+test("three logical pixels preview a destination without locking the first noisy sample", () => {
+  for (const zone of ["bottom", "left", "right"] as const) {
+    assert.equal(stroke(zone, -1, 2).direction, null);
+    const hint = stroke(zone, -1, -3, 2);
+    assert.equal(hint.direction, "up");
+    assert.equal(hint.leg, null);
+    assert.equal(hint.progress, Math.hypot(1, 3) * 2 / 50);
+    assert.equal(navUp(hint, true, 80).action, null);
+    const next = navMove(hint, zone === "bottom" ? 250 : 200, zone === "bottom" ? 400 : 450, 60);
+    assert.equal(next.turned, false);
+    assert.equal(navUp(next, true, 80).action, zone === "bottom" ? "focus-column-left" : "focus-window-or-workspace-up");
+  }
+  assert.equal(stroke("right", -3, 2).direction, null);
+  assert.equal(stroke("bottom", -3, -3).direction, null);
+});
+
 test("jitter, short strokes, wrong axes and downward bottom swipes do nothing", () => {
-  assert.equal(stroke("bottom", 0, -11).progress, 0);
+  assert.equal(stroke("bottom", 0, -11).progress, 11 / 50);
   assert.equal(stroke("bottom", 0, -20).progress, 0.4);
   for (const p of [stroke("bottom", 0, 0), stroke("bottom", 0, -49), stroke("bottom", 0, 90),
     stroke("left", 60, 0), stroke("right", -60, 0), stroke("left", 0, Infinity), stroke("left", 0, -60, NaN)]) {
@@ -40,16 +56,76 @@ test("jitter, short strokes, wrong axes and downward bottom swipes do nothing", 
   }
 });
 
-test("50 panel pixels of straight-line displacement, within 15 degrees at release", () => {
+test("50 panel pixels of straight-line displacement with room for diagonal drift but not a tie", () => {
   assert.equal(navUp(stroke("bottom", 24.9, 0, 2), true, 80).action, null);
   assert.equal(navUp(stroke("bottom", 25, 0, 2), true, 80).action, "focus-column-left");
   assert.equal(navUp(stroke("left", 10, 39, 1.25), true, 80).action, "focus-window-or-workspace-up");
-  assert.equal(navUp(stroke("left", 11, 39, 1.25), true, 80).action, null);
-  const p = stroke("bottom", -100, -26);
+  assert.equal(navUp(stroke("left", 20, 39, 1.25), true, 80).action, "focus-window-or-workspace-up");
+  assert.equal(navUp(stroke("right", -32, 54), true, 80).action, "focus-window-or-workspace-up");
+  const p = stroke("bottom", -100, -60);
   assert.equal(p.progress, 1);
-  const outside = navMove(p, 100, 373, 55);
+  const outside = navMove(p, 100, 331, 55);
   assert.equal(outside.progress, 0);
   assert.equal(navUp(outside, true, 80).action, null);
+});
+
+test("a messy start can resolve on either axis; only the clear run earns distance", () => {
+  for (const [zone, dx, dy, runX, runY, action] of [
+    ["bottom", 18, -18, 30, -60, "toggle-overview"],
+    ["bottom", 0, 14, -60, -30, "focus-column-right"],
+    ["left", 15, 4, 30, 60, "focus-window-or-workspace-up"],
+    ["right", -16, -19, -30, -60, "focus-window-or-workspace-down"],
+  ] as const) {
+    const start = stroke(zone, dx, dy);
+    assert.equal(start.direction, null);
+    for (const steps of [1, 6, 30]) {
+      let p = start;
+      for (let i = 1; i <= steps; i++) {
+        p = navMove(p, 200 + dx + runX * i / steps, 400 + dy + runY * i / steps, 40 + i);
+        if (i / steps <= 0.6) assert.equal(navUp(p, true, 90).action, null);
+      }
+      assert.equal(navUp(p, true, 90).action, action, `${zone}, ${steps} steps`);
+    }
+  }
+  for (const zone of ["left", "right", "bottom"] as const) {
+    const tie = stroke(zone, -90, -100);
+    assert.equal(navUp(navMove(tie, 110, 280, 50), true, 80).action, null);
+  }
+});
+
+test("wrong-axis recovery is bounded from touchdown, not renewed with every sample", () => {
+  for (const steps of [1, 2, 20, 300]) {
+    let p = navDown(noNav, "left", 200, 400, 0, 1);
+    for (let i = 1; i <= steps; i++) p = navMove(p, 200 + 300 * i / steps, 400, i);
+    p = navMove(p, 500, 460, 350);
+    assert.equal(p.direction, null);
+    assert.equal(navUp(p, true, 360).action, null);
+  }
+  const short = navMove(stroke("left", 12, 0), 224, 400, 50);
+  assert.equal(navUp(navMove(short, 224, 460, 60), true, 80).action, "focus-window-or-workspace-up");
+  const long = navMove(short, 225, 400, 55);
+  assert.equal(navUp(navMove(long, 225, 460, 60), true, 80).action, null);
+});
+
+test("right-edge jitter before an inward pull never previews a workspace", () => {
+  const jitter = stroke("right", -2, -3);
+  assert.equal(jitter.direction, null);
+  const panel = navMove(jitter, 188, 394, 60);
+  assert.equal(panel.progress, 0);
+  assert.equal(navUp(navMove(panel, 0, 360, 80), true, 90).inward, true);
+});
+
+test("an early workspace lock gives way to a sustained slanted center pull", () => {
+  for (const angle of [20, 25, 30]) for (const steps of [1, 4, 12, 30, 220]) {
+    const radians = angle * Math.PI / 180;
+    let p = stroke("right", -8, -12, 2);
+    for (let i = 1; i <= steps; i++) {
+      const d = 220 * i / steps;
+      p = navMove(p, 192 - d * Math.cos(radians), 388 - d * Math.sin(radians), 40 + i);
+    }
+    assert.equal(p.progress, 0);
+    assert.deepEqual(navUp(p, true, 300), { nav: noNav, action: null, inward: true }, `${angle}°, ${steps} steps`);
+  }
 });
 
 test("a panel pull permits EdgePull release, never a navigation action or blob progress", () => {
@@ -66,6 +142,25 @@ test("a panel pull permits EdgePull release, never a navigation action or blob p
     const second = navDown(p, "bottom", 10, 100, 50, 1);
     assert.equal(navUp(second, true, 60).inward, false);
   }
+});
+
+test("a right-edge diagonal that caught the panel can straighten into a workspace swipe", () => {
+  const panel = stroke("right", -16, 12);
+  assert.equal(panel.inward, true);
+  for (const steps of [1, 4, 20]) {
+    let p = panel;
+    for (let i = 1; i <= steps; i++) p = navMove(p, 184 - 24 * i / steps, 412 + 60 * i / steps, 40 + i);
+    assert.deepEqual(p.anchor, panel.pivot);
+    assert.equal(p.inward, false);
+    assert.equal(navUp(p, true, 80).action, "focus-window-or-workspace-up");
+  }
+});
+
+test("an unsupported turn on an established swipe is not a new start", () => {
+  const across = stroke("bottom", 100, -20);
+  const out = navMove(across, 300, 400, 50);
+  assert.equal(out.swipe.phase, "cancelled");
+  assert.equal(navUp(navMove(out, 300, 300, 60), true, 80).action, null);
 });
 
 test("a notification hold has no deadline; a new vertical leg gets 1500ms from lock", () => {

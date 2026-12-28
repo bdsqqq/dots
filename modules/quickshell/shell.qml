@@ -9,6 +9,7 @@ import "design" as Design
 import "overlays" as Overlays
 import "launcher" as Launcher
 import "verticals" as Verticals
+import "primitives" as Primitives
 import "primitives/FrameLogic.js" as Logic
 
 ShellRoot {
@@ -516,10 +517,29 @@ ShellRoot {
         model: Quickshell.screens
 
         ShellStrip {
+            id: topRight
             required property var modelData
             readonly property var bar: root.hostOn(barHosts, modelData)
             screen: modelData
             zone: "topRight"
+            readonly property var pulls: [topRight, centerPull]
+            cornerPull: root.edgeStreamEnabled ? centerPull : null
+            Primitives.EdgePull {
+                id: centerPull
+                zone: "right"
+                owner: "center"
+                showing: topRight.mapped
+                observed: topRight.observed
+                bezel: observed ? topRight.screen.width : topRight.width
+                surface: root.centerOn(topRight.modelData)?.slide ?? null
+                opened: root.surfaces.wanted === "center"
+                onPullingChanged: if (pulling) {
+                    topRight.untap()
+                    if (topRight.nativeTouch) topRight.nativeDrag = true
+                }
+                onFinished: to => { if (to === "taken" || to === "cancelled") topRight.nativeDrag = false }
+                onRequested: open => root.request("center", open)
+            }
             shown: root.popupOn(modelData) && root.niriState.clearOn(modelData)
             // under the bar it is the bar's, once this finger has lifted, and
             // for as long as the bar takes any.

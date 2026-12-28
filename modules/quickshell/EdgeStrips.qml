@@ -54,6 +54,8 @@ PanelWindow {
     readonly property alias contacts: all.fingers
 
     property var navigation: null
+    // A leftward start at the very end of topRight can still pull the center.
+    property Primitives.EdgePull cornerPull: null
     property bool suppress: false
     readonly property alias observed: puller.observed
     onSuppressChanged: {
@@ -63,6 +65,7 @@ PanelWindow {
         nativeDrag = false
         untap()
         puller.reset()
+        cornerPull?.reset()
         ownsRight = false
         navigation?.reset()
     }
@@ -154,11 +157,26 @@ PanelWindow {
             ownsRight = zone === "right" && !!navigation && (streamed || device?.type === PointerDevice.TouchScreen)
         const origin = streamed ? Qt.point(0, 0) : mask.origin
         if (hasPull) puller.landed(x + (top ? origin.x : 0), y, true, now)
+        if (cornerPull) {
+            cornerPull.reach = Logic.lisgdEdge / scale
+            cornerPull.landed(x, y, true, now)
+            if (!streamed && device?.type !== PointerDevice.TouchScreen) cornerPull.cancel(false)
+        }
         navigation?.landed(zone, x + origin.x, y + origin.y, device, scale, now, streamed)
     }
     function move(x: real, y: real, velocity: var, now: double): void {
         const origin = observed ? Qt.point(0, 0) : mask.origin
-        const previous = navigation?.nav.leg
+        const nav = navigation?.nav
+        const previous = nav?.leg
+        // Only the left strip overlaps two routes here. A short first leg
+        // can still be drift; judge a correction from the last pivot.
+        if (zone === "left" && navigation?.canRezone && (screen.height - nav.y) * nav.scale <= Logic.lisgdEdge) {
+            const dx = x + origin.x - nav.pivot.x
+            const dy = y + origin.y - nav.pivot.y
+            const slop = nav.settled ? Logic.edgeSlop : Logic.launcherSlop
+            if (dx >= slop && Logic.edgeVertical(dy, dx, Logic.navLeniency)) navigation.rezone("bottom")
+            else if (Math.abs(dy) >= slop && Logic.edgeVertical(dx, dy, Logic.navLeniency)) navigation.rezone("left")
+        }
         navigation?.moved(x + origin.x, y + origin.y, puller.pulling && puller.pull.at >= puller.surface.openFrom, now)
         if (ownsRight) {
             const next = navigation.nav
@@ -171,10 +189,14 @@ PanelWindow {
                 puller.turnFrom(next.anchor.x - origin.x, next.anchor.y - origin.y, next.anchor.t)
         }
         if (hasPull) puller.moved(x + (top ? origin.x : 0), y, velocity, now)
+        // Both axes accept a tie. Give controls first refusal and never
+        // switch a finger already pulling a panel to the other one.
+        if (cornerPull && !puller.following) cornerPull.moved(x, y, velocity, now)
     }
     function end(released: bool, point: var, now = Date.now()): void {
         const inward = navigation?.lifted(released, point, now)
         if (hasPull) puller.lifted(ownsRight ? inward : released, owner === "launcher" || zone === "right" ? point : null, now)
+        cornerPull?.lifted(released, point, now)
         if (observed || !contacts) ownsRight = false
         puller.observed = false
     }
@@ -190,11 +212,12 @@ PanelWindow {
             strip.nativeDrag = false
             if (strip.observed) return
             puller.reset()
+            strip.cornerPull?.reset()
             if (!showing) {
                 strip.ownsRight = false
                 // the other strips can unmap while the active one stays.
                 const nav = strip.navigation
-                if (nav && (nav.nav.swipe.phase !== "dragging" || nav.nav.zone === strip.zone)) nav.reset()
+                if (nav && (nav.nav.swipe.phase !== "dragging" || nav.landedZone === strip.zone)) nav.reset()
             }
         }
         onLanded: (x, y, device) => {

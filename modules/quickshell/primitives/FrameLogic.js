@@ -2570,6 +2570,10 @@ function noticeColumn(x, top, width) {
 // not the logical scene coordinates Fingers.qml reports.
 const navDistance = 50;
 const navTimeoutMs = 1500;
+// allow roughly two pixels of drift per three forward, leaving a gap at diagonals.
+const navLeniency = 34;
+// only the first two slop lengths can be a mistaken axis or corner.
+const navStartSlop = 2 * edgeSlop;
 
 function navAction(zone, direction) {
   if (zone === "bottom") {
@@ -2600,40 +2604,43 @@ function navCancel(p) {
   return Object.assign({}, noNav, { swipe: swipeCancel(p.swipe) });
 }
 
-/** `leg` survives temporary ambiguity so EdgePull can keep its samples. only `direction` is eligible for release. */
+/** `direction` can preview a destination before the leg locks. `leg` survives ambiguity so EdgePull can keep its samples. */
 function navMove(p, x, y, t, panelArmed = false) {
   if (p.swipe.fingers !== 1 || p.swipe.phase === "cancelled") return p;
   if (!(t >= p.legTime) || !Number.isFinite(x) || !Number.isFinite(y)) return navCancel(p);
 
-  // keep the elbow while small sideways steps accumulate. a pause doesn't
-  // erase it, and the next leg gets no distance from the last.
+  // until there's a clear leg, try each new run from the last undecided
+  // sample outside the slop. neither a diagonal nor a wrong axis commits us.
   const here = { x, y, t };
-  let anchor = p.anchor;
-  let pivot = here;
   let settled = p.settled;
+  let anchor = settled ? p.anchor : p.pivot;
+  let pivot = here;
   let advancing = false;
-  let leg = p.leg;
-  let peak = p.peak;
+  let leg = settled ? p.leg : null;
+  let peak = settled ? p.peak : 0;
   let legTime = p.legTime;
   let ambiguous = false;
   if (leg && p.zone !== "left") {
     const upright = leg === "up" || leg === "down";
     const forward = (upright ? y - p.pivot.y : x - p.pivot.x) * (leg === "up" || leg === "left" ? -1 : 1);
     const across = Math.abs(upright ? x - p.pivot.x : y - p.pivot.y);
-    const turn = across >= edgeSlop && edgeVertical(forward, across);
+    const fromPanel = p.zone === "right" && leg === "left";
+    // keep the sharper elbow for established panel handoffs. an early
+    // vertical lock can still be the start of a slanted inward pull.
+    const earlyPull = p.zone === "right" && upright && peak <= navStartSlop && x < p.pivot.x;
+    const turn = across >= edgeSlop && edgeVertical(forward, across, p.zone === "bottom" || earlyPull ? navLeniency : undefined);
+    const straightened = fromPanel && settled && Math.abs(y - settled.y) >= edgeSlop
+      && edgeVertical(x - settled.x, y - settled.y, navLeniency) && edgeVertical(x - anchor.x, y - anchor.y, navLeniency);
     // the panel follows the finger both ways. measure drift from the last
     // full horizontal segment, including a retreat, not a single jittery step.
     const from = p.inward && settled ? settled : p.pivot;
     const drift = Math.abs(y - from.y);
-    advancing = p.zone === "right" && leg === "left"
-      ? edgeAxis(-Math.abs(x - from.x), drift) === "pull"
-      : forward > 0 && edgeVertical(across, forward);
-    // after an ambiguous start, only the confirming run earns distance.
-    // after a wobble on an established leg, keep its anchor and samples.
+    advancing = fromPanel ? edgeAxis(-Math.abs(x - from.x), drift) === "pull"
+      : forward > 0 && edgeVertical(across, forward, navLeniency);
     const confirmed = !p.direction && forward >= edgeSlop && advancing;
-    if (turn || (confirmed && !settled)) {
-      if (turn && p.zone === "right" && leg === "left") legTime = t;
-      anchor = p.pivot;
+    if (turn || straightened) {
+      if (fromPanel) legTime = t;
+      anchor = !turn && settled ? settled : p.pivot;
       settled = null;
       leg = null;
       peak = 0;
@@ -2650,22 +2657,25 @@ function navMove(p, x, y, t, panelArmed = false) {
   const dx = x - anchor.x;
   const dy = y - anchor.y;
   const axis = edgeAxis(dx, dy);
-  if (!leg) {
-    if (axis === "wait") return p;
-    leg = Math.abs(dy) > Math.abs(dx) ? (dy < 0 ? "up" : "down") : (dx < 0 ? "left" : "right");
-  }
+  const preview = !leg && axis === "wait";
+  if (!leg) leg = Math.abs(dy) > Math.abs(dx) ? (dy < 0 ? "up" : "down") : (dx < 0 ? "left" : "right");
   const panel = p.zone === "right" && leg === "left";
   const vertical = leg === "up" || leg === "down";
   const along = (vertical ? dy : dx) * (leg === "up" || leg === "left" ? -1 : 1);
-  if (!panel && (!navAction(p.zone, leg) || t - legTime >= navTimeoutMs || peak - along >= edgeSlop)) return navCancel(p);
-
-  const inCone = panel ? axis === "pull" : vertical ? edgeVertical(dx, dy) : edgeVertical(dy, dx);
+  const action = navAction(p.zone, leg);
+  if (!panel && !action && (p.settled || Math.max(Math.abs(x - p.swipe.x), Math.abs(y - p.y)) > navStartSlop)) return navCancel(p);
+  // a few pixels of jitter on a center pull shouldn't flash a workspace.
+  const leniency = preview && p.zone === "right" ? 20 : navLeniency;
+  const inCone = panel ? axis === "pull" : action && along >= launcherSlop && edgeVertical(vertical ? dx : dy, along, leniency);
   const direction = !ambiguous && inCone ? leg : null;
+  const distance = Math.hypot(dx, dy) * p.scale;
+  const progress = !panel && direction && Number.isFinite(distance) && distance > 0 ? Math.min(1, distance / navDistance) : 0;
+  if (preview) return Object.assign({}, p, { direction, progress });
+  if (!panel && (t - legTime >= navTimeoutMs || peak - along >= edgeSlop)) return navCancel(p);
+
   if (direction && (!settled || advancing)) settled = here;
   const inward = panel && direction !== null;
   const turned = p.turned || anchor !== p.anchor;
-  const distance = Math.hypot(dx, dy) * p.scale;
-  const progress = !panel && direction && Number.isFinite(distance) && distance > 0 ? Math.min(1, distance / navDistance) : 0;
   return Object.assign({}, p, {
     swipe: swipeDrag(p.swipe, x, 0, 0), anchor, pivot, settled, leg, legTime, turned, direction,
     peak: Math.max(peak, along), along, progress, inward,
@@ -2681,7 +2691,7 @@ function navUp(p, released, t, point) {
   // the event clock knows the first press, never the end of a center hold.
   const elapsed = p.legTime === p.swipe.t && point && point.pressTimestamp > 0 && point.timestamp >= point.pressTimestamp
     ? point.timestamp - point.pressTimestamp : t - p.legTime;
-  const action = single && !inward && p.direction && p.progress === 1 && elapsed >= 0 && elapsed < navTimeoutMs
+  const action = single && !inward && p.settled && p.direction && p.progress === 1 && elapsed >= 0 && elapsed < navTimeoutMs
     ? navAction(p.zone, p.direction) : null;
   const swipe = swipeUp(p.swipe);
   return { nav: swipe.fingers ? Object.assign({}, noNav, { swipe }) : noNav, action, inward };

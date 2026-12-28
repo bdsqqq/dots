@@ -24,6 +24,8 @@ PanelWindow {
     Primitives.NavigationBlob { id: blob }
 
     property var nav: Logic.noNav
+    // the strip keeps the contact even if a corner routes it to another edge.
+    property string landedZone: ""
     property var device: null
     property bool streaming: false
     property bool overviewOverGame: false
@@ -86,15 +88,21 @@ PanelWindow {
         if (pending) blob.retract()
         pending = null
         device = source
+        landedZone = zone
         streaming = observed
         if (blocked || !navigationState || (!observed && source?.type !== PointerDevice.TouchScreen)) {
             cancel()
             return
         }
-        if (zone !== "right") {
-            expireFrom(nav.legTime, now)
-            blob.begin(zone, x, y)
-        }
+        if (zone !== "right") expireFrom(nav.legTime, now)
+    }
+    readonly property bool canRezone: landedZone === "left" && nav.swipe.fingers === 1 && nav.swipe.phase !== "cancelled"
+        && !nav.turned && nav.progress < 1 && Math.max(nav.peak, Math.abs(nav.pivot.x - nav.swipe.x), Math.abs(nav.pivot.y - nav.y)) <= Logic.navStartSlop
+    function rezone(zone: string): void {
+        if (!canRezone || zone === nav.zone || (zone !== "left" && zone !== "bottom")) return
+        if (blob.phase === "held") blob.reset()
+        // keep the original contact and clock. the new leg must earn its own distance from the pivot.
+        nav = Object.assign({}, nav, { zone, leg: null, settled: null, direction: null, peak: 0, along: 0, progress: 0 })
     }
     function moved(x: real, y: real, panelArmed = false, now = Date.now()): void {
         if (!nav.swipe.fingers || nav.swipe.phase === "cancelled") return
@@ -108,14 +116,15 @@ PanelWindow {
             // even an off-axis pause during a center pull is not timed.
             if (!nav.leg || nav.leg === "left") {
                 stale.stop()
-                if (nav.leg && blob.active) blob.reset()
-                return
-            }
-            if (!stale.running || nav.legTime !== previous) expireFrom(nav.legTime, now)
-            if (blob.phase !== "held") {
-                if (!nav.direction) return
-                blob.begin("right", nav.anchor.x, nav.anchor.y)
-            }
+                if (!nav.direction || nav.leg === "left") {
+                    if (blob.phase === "held" || (nav.leg && blob.active)) blob.reset()
+                    return
+                }
+            } else if (!stale.running || nav.legTime !== previous) expireFrom(nav.legTime, now)
+        }
+        if (blob.phase !== "held") {
+            if (!nav.direction) return
+            blob.begin(nav.zone, nav.anchor.x, nav.anchor.y)
         }
         blob.follow(x, y, nav.direction, nav.progress)
     }
