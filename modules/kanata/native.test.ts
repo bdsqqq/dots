@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdtempSync, rmSync, statSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { readRunLog, parseRunLog } from './control.ts';
@@ -64,6 +64,7 @@ test('evaluated activation command stages runnable signed files only into a temp
   const stage = ['/bin/bash', join(moduleDir, 'activate.sh'), ...binding.stage.slice(1)];
   assert.equal(stage[7], '/usr/local/bin/kanata');
   assert.equal(stage[8], '/usr/local/lib/kanata');
+  assert.equal(stage[10], '/var/db/kanata-signing');
 
   const signature = spawnSync('/usr/sbin/pkgutil', ['--check-signature', binding.package], { encoding: 'utf8' });
   assert.equal(signature.status, 0, signature.stderr);
@@ -77,6 +78,7 @@ test('evaluated activation command stages runnable signed files only into a temp
   try {
     stage[7] = join(dir, 'bin', 'kanata');
     stage[8] = join(dir, 'lib', 'kanata');
+    stage[10] = join(dir, 'signing');
     const run = () => spawnSync(stage[0], stage.slice(1), { encoding: 'utf8', timeout: 30_000 });
     let result = run();
     assert.equal(result.status, 0, result.stderr);
@@ -99,11 +101,40 @@ test('evaluated activation command stages runnable signed files only into a temp
     result = run();
     assert.equal(result.status, 0, result.stderr);
     assert.equal(statSync(installed).mtimeMs, before, 'identical activation must not replace the installed binary');
+    assert.equal(statSync(stage[10]).mode & 0o777, 0o700);
+    assert.equal(statSync(join(stage[10], 'identity.pem')).mode & 0o777, 0o600);
+
+    // macOS keeps an approval while the binary satisfies the requirement it was
+    // granted for. a different build has to satisfy the first build's.
+    const codesign = (...args: string[]) => spawnSync('/usr/bin/codesign', args, { encoding: 'utf8' });
+    const requirement = (path: string) => codesign('-d', '-r-', path).stdout.match(/designated => (.+)/)?.[1] ?? '';
+    const hash = (path: string) => codesign('-d', '-vvv', path).stderr.match(/^CDHash=(.+)$/m)?.[1];
+    const approved = requirement(installed);
+    const firstHash = hash(installed);
+    assert.match(approved, /^identifier "com\.bdsqqq\.kanata" and certificate/);
+    const original = stage[2];
+    const nextBuild = join(dir, 'next-build');
+    copyFileSync(original, nextBuild);
+    chmodSync(nextBuild, 0o755);
+    const edited = spawnSync('/usr/bin/install_name_tool', ['-add_rpath', '/next-build', nextBuild], { encoding: 'utf8' });
+    assert.equal(edited.status, 0, edited.stderr);
+    stage[2] = nextBuild;
+    result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.notEqual(hash(installed), firstHash, 'the update must install different code');
+    const stillApproved = codesign('--verify', `-R=${approved}`, installed);
+    assert.equal(stillApproved.status, 0, stillApproved.stderr);
+    stage[2] = original;
+    result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(hash(installed), firstHash);
+    const current = statSync(installed).mtimeMs;
+
     const sourceBinary = stage[2];
     stage[2] = join(dir, 'missing-source');
     result = run();
     assert.notEqual(result.status, 0);
-    assert.equal(statSync(installed).mtimeMs, before, 'failed staging must leave the installed binary intact');
+    assert.equal(statSync(installed).mtimeMs, current, 'failed staging must leave the installed binary intact');
     assert.ok(!readdirSync(dir).some(name => name.startsWith('.kanata-stage.')));
     stage[2] = sourceBinary;
     stage[7] = join(dir, 'blocked', 'bin', 'kanata');

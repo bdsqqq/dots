@@ -33,8 +33,12 @@ sudo /Applications/.Karabiner-VirtualHIDDevice-Manager.app/Contents/MacOS/Karabi
 approve Driver Extensions in System Settings; macOS may require a restart.
 approve `/usr/local/bin/kanata` under Privacy & Security → Input Monitoring
 (and Accessibility if requested). re-add that exact binary if an old approval
-is stale. the stable path avoids tying approval to a changing Nix store path;
-updates can still invalidate approval when the signature changes.
+is stale.
+
+approval survives updates because two things stay the same: the path, and the
+certificate that signs the binary. the first install generates that certificate
+in `/var/db/kanata-signing`, readable only by root and different on each machine.
+deleting it, or moving from an older ad-hoc signed install, costs one new approval.
 
 ## service control
 

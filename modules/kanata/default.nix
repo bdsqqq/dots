@@ -21,6 +21,8 @@ let
   virtualhidDaemon = "/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon";
   kanataStablePath = "/usr/local/bin/kanata";
   kanataStableLibDir = "/usr/local/lib/kanata";
+  # root-only signing key, generated on first install. losing it costs one approval.
+  kanataIdentityDir = "/var/db/kanata-signing";
   kanataConfig = "/etc/kanata/kanata.kbd";
   kanataArguments = [
     "--no-wait"
@@ -80,6 +82,8 @@ let
     virtualhidDaemon
     kanataStablePath
     kanataStableLibDir
+    "${pkgs.rcodesign}/bin/rcodesign"
+    kanataIdentityDir
   ];
   installCommand = [
     node
