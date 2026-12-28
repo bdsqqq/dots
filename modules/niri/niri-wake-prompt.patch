@@ -1,5 +1,6 @@
 With the monitors off, a touch or a volume button only opens a prompt on black,
-which asks for three taps, or three presses of the same button, within 5 s.
+which asks for three taps, or three presses of the same button, within 5 s: dark
+glass that gives under the finger, and stands still when nothing touches it.
 Anything else lights the desktop as before. Off unless `wake-prompt-output` in
 `input` names an output that is on. On top of niri-power-key-monitors-off.patch.
 
@@ -103,18 +104,19 @@ index d15baca0..8afb66f7 100644
                  self.set_monitors_active(true);
                  niri.queue_redraw_all();
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index d8449704..11d4c329 100644
+index d8449704..55942ce8 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
 @@ -62,6 +62,7 @@ use crate::layout::{ActivateWindow, LayoutElement as _};
  use crate::niri::{CastTarget, Niri, PointerVisibility, State};
  use crate::ui::mru::{WindowMru, WindowMruUi};
  use crate::ui::screenshot_ui::ScreenshotUi;
-+use crate::ui::wake_prompt::{self, WakeButton, WakePrompt};
++use crate::ui::wake_prompt::{self, Glass, WakeButton, WakePrompt};
  use crate::utils::{center, get_monotonic_time, with_toplevel_role, CastSessionId, ResizeEdge};
  use crate::window::mapped::MappedId;
  use crate::window::Mapped;
-@@ -143,6 +144,9 @@ impl<D: SeatHandler + TabletSeatHandler> AnyStartData<D> {
+@@ -142,6 +143,9 @@ impl<D: SeatHandler + TabletSeatHandler> AnyStartData<D> {
+     }
  }
  
 +/// For how long the wake prompt stays open.
@@ -123,7 +125,6 @@ index d8449704..11d4c329 100644
  /// What to do with a key event that the keyboard filter looked at.
  #[derive(Debug)]
  enum ShouldInterceptResult {
-     /// Forward the event to the focused client.
 @@ -191,7 +195,11 @@ impl State {
              self.niri.on_power_key_press(device, time);
          }
@@ -137,7 +138,7 @@ index d8449704..11d4c329 100644
              // Notify the idle-notifier of activity.
              if should_notify_activity(&event) {
                  self.niri.notify_activity();
-@@ -275,6 +283,133 @@ impl State {
+@@ -275,6 +283,156 @@ impl State {
          }
      }
  
@@ -174,24 +175,36 @@ index d8449704..11d4c329 100644
 +            }
 +            // A tap counts when released, so that no finger is left down after the last one.
 +            InputEvent::TouchDown { event } => {
-+                let inside = self.is_in_wake_prompt(event);
-+                if let WakePrompt::Open { tap, .. } = &mut self.niri.wake_prompt {
++                let pos = self.pos_in_wake_prompt(event);
++                if let WakePrompt::Open { tap, glass, .. } = &mut self.niri.wake_prompt {
 +                    // A second finger cancels the tap.
-+                    *tap = (tap.is_none() && inside).then(|| event.slot());
++                    let pos = pos.filter(|_| tap.is_none());
++                    *tap = pos.map(|_| event.slot());
++                    if glass.hold(pos) {
++                        self.niri.queue_redraw_all();
++                    }
 +                    return true;
 +                }
 +                (WakeButton::Tap, event.time())
 +            }
 +            InputEvent::TouchMotion { event } => {
-+                let inside = self.is_in_wake_prompt(event);
-+                if let WakePrompt::Open { tap, .. } = &mut self.niri.wake_prompt {
-+                    tap.take_if(|slot| *slot == event.slot() && !inside);
++                let pos = self.pos_in_wake_prompt(event);
++                if let WakePrompt::Open { tap, glass, .. } = &mut self.niri.wake_prompt {
++                    if *tap == Some(event.slot()) {
++                        tap.take_if(|_| pos.is_none());
++                        if glass.hold(pos) {
++                            self.niri.queue_redraw_all();
++                        }
++                    }
 +                }
 +                return true;
 +            }
 +            InputEvent::TouchCancel { .. } => {
-+                if let WakePrompt::Open { tap, .. } = &mut self.niri.wake_prompt {
++                if let WakePrompt::Open { tap, glass, .. } = &mut self.niri.wake_prompt {
 +                    *tap = None;
++                    if glass.hold(None) {
++                        self.niri.queue_redraw_all();
++                    }
 +                }
 +                return false;
 +            }
@@ -211,20 +224,30 @@ index d8449704..11d4c329 100644
 +        true
 +    }
 +
-+    fn is_in_wake_prompt<I: InputBackend>(&self, event: &impl AbsolutePositionEvent<I>) -> bool {
++    fn pos_in_wake_prompt<I: InputBackend>(
++        &self,
++        event: &impl AbsolutePositionEvent<I>,
++    ) -> Option<Point<f64, Logical>> {
 +        self.compute_touch_location(event)
 +            .and_then(|pos| self.niri.output_under(pos))
-+            .is_some_and(|(output, pos)| wake_prompt::contains(output, pos))
++            .and_then(|(output, pos)| wake_prompt::pos_within(output, pos))
 +    }
 +
 +    fn on_wake_prompt_press(&mut self, button: WakeButton, time: InputTime) {
-+        if let WakePrompt::Open { until, pressed, .. } = &mut self.niri.wake_prompt {
++        if let WakePrompt::Open {
++            until,
++            pressed,
++            glass,
++            ..
++        } = &mut self.niri.wake_prompt
++        {
 +            if time.micros() <= *until {
 +                let count = match *pressed {
 +                    Some((last, count)) if last == button => count + 1,
 +                    _ => 1,
 +                };
 +                *pressed = Some((button, count));
++                glass.press(button, count);
 +                self.niri.queue_redraw_all();
 +
 +                if count == wake_prompt::PRESSES {
@@ -257,6 +280,7 @@ index d8449704..11d4c329 100644
 +                    timer,
 +                    pressed: None,
 +                    tap: None,
++                    glass: Glass::new(self.niri.clock.clone()),
 +                };
 +                // After an expired prompt, they aren't grabbed anymore.
 +                self.niri.grab_touchscreens(true);
@@ -271,7 +295,7 @@ index d8449704..11d4c329 100644
      pub fn process_libinput_event(&mut self, event: &mut InputEvent<LibinputInputBackend>) {
          let _span = tracy_client::span!("process_libinput_event");
  
-@@ -310,6 +445,9 @@ impl State {
+@@ -308,6 +466,9 @@ impl State {
  
                  if device.has_capability(input::DeviceCapability::Touch) {
                      self.niri.touch.insert(device.clone());
@@ -282,14 +306,14 @@ index d8449704..11d4c329 100644
  
                  apply_libinput_settings(
 diff --git a/src/niri.rs b/src/niri.rs
-index 31d5c1df..1d445233 100644
+index 5caff9c6..bdb25d38 100644
 --- a/src/niri.rs
 +++ b/src/niri.rs
 @@ -187,6 +187,7 @@ use crate::ui::hotkey_overlay::HotkeyOverlay;
  use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
  use crate::ui::screen_transition::{self, ScreenTransition};
  use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
-+use crate::ui::wake_prompt::{self, WakePrompt};
++use crate::ui::wake_prompt::{self, WakePrompt, WakePromptRenderElement};
  use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
  use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
  use crate::utils::vblank_throttle::VBlankThrottle;
@@ -362,26 +386,33 @@ index 31d5c1df..1d445233 100644
      pub fn output_under(&self, pos: Point<f64, Logical>) -> Option<(&Output, Point<f64, Logical>)> {
          let output = self.global_space.output_under(pos).next()?;
          let pos_within_output = pos
-@@ -4866,6 +4905,18 @@ impl Niri {
+@@ -4866,6 +4905,13 @@ impl Niri {
              push
          };
  
 +        // The wake prompt is all there is, with black around it.
 +        if self.wake_prompt.is_open() {
-+            if let Some(element) = self.wake_prompt.render(ctx.renderer, output) {
-+                push(element.into());
-+            }
-+            let black = SolidColorBuffer::new(output_size(output), [0., 0., 0., 1.]);
-+            let elem =
-+                SolidColorRenderElement::from_buffer(&black, (0., 0.), 1., Kind::Unspecified);
-+            push(elem.into());
++            self.wake_prompt
++                .render(ctx.renderer, output, &mut |elem| push(elem.into()));
 +            return;
 +        }
 +
          // The pointer goes on the top.
          if include_pointer && self.pointer_visibility.is_visible() {
              self.render_pointer(ctx.renderer, output, &mut |elem| push(elem.into()));
-@@ -7300,7 +7351,11 @@ impl Niri {
+@@ -5345,6 +5391,11 @@ impl Niri {
+                     .any(|mapped| mapped.are_animations_ongoing());
+             }
+ 
++            // The wake prompt hides everything else that moves.
++            if self.wake_prompt.is_open() {
++                state.unfinished_animations_remain = self.wake_prompt.are_animations_ongoing();
++            }
++
+             // Render.
+             res = backend.render(self, output, target_presentation_time);
+         } else {
+@@ -7334,7 +7385,11 @@ impl Niri {
          self.pending_mouse_release_binds.clear();
          self.pending_tablet_release_binds.clear();
  
@@ -394,6 +425,199 @@ index 31d5c1df..1d445233 100644
          if let Some(token) = self.bind_repeat_timer.take() {
              self.event_loop.remove(token);
          }
+@@ -8120,6 +8175,7 @@ niri_render_elements! {
+         ScreenshotUi = ScreenshotUiRenderElement,
+         WindowMruUi = WindowMruUiRenderElement<R>,
+         ExitConfirmDialog = ExitConfirmDialogRenderElement,
++        WakePrompt = WakePromptRenderElement,
+         Texture = PrimaryGpuTextureRenderElement,
+         // Used for the CPU-rendered panels.
+         RelocatedMemoryBuffer = RelocateRenderElement<MemoryRenderBufferRenderElement<R>>,
+diff --git a/src/render_helpers/shaders/mod.rs b/src/render_helpers/shaders/mod.rs
+index 7be9b159..b0694d28 100644
+--- a/src/render_helpers/shaders/mod.rs
++++ b/src/render_helpers/shaders/mod.rs
+@@ -18,6 +18,7 @@ pub struct Shaders {
+     pub resize: Option<ShaderProgram>,
+     pub gradient_fade: Option<GlesTexProgram>,
+     pub blur: Option<BlurProgram>,
++    pub wake_prompt: RefCell<Option<ShaderProgram>>,
+     pub custom_resize: RefCell<Option<ShaderProgram>>,
+     pub custom_close: RefCell<Option<ShaderProgram>>,
+     pub custom_open: RefCell<Option<ShaderProgram>>,
+@@ -27,6 +28,7 @@ pub struct Shaders {
+ pub enum ProgramType {
+     Border,
+     Shadow,
++    WakePrompt,
+     Resize,
+     Close,
+     Open,
+@@ -148,6 +150,23 @@ impl Shaders {
+             })
+             .ok();
+ 
++        let wake_prompt = ShaderProgram::compile(
++            renderer,
++            include_str!("wake_prompt.frag"),
++            &[
++                UniformName::new("radius", UniformType::_1f),
++                UniformName::new("depth", UniformType::_1f),
++                UniformName::new("lean", UniformType::_2f),
++                UniformName::new("stretch", UniformType::_1f),
++                UniformName::new("progress", UniformType::_1f),
++            ],
++            &[],
++        )
++        .map_err(|err| {
++            warn!("error compiling wake prompt shader: {err:?}");
++        })
++        .ok();
++
+         Self {
+             border,
+             shadow,
+@@ -156,6 +175,7 @@ impl Shaders {
+             resize,
+             gradient_fade,
+             blur,
++            wake_prompt: RefCell::new(wake_prompt),
+             custom_resize: RefCell::new(None),
+             custom_close: RefCell::new(None),
+             custom_open: RefCell::new(None),
+@@ -200,6 +220,7 @@ impl Shaders {
+         match program {
+             ProgramType::Border => self.border.clone(),
+             ProgramType::Shadow => self.shadow.clone(),
++            ProgramType::WakePrompt => self.wake_prompt.borrow().clone(),
+             ProgramType::Resize => self
+                 .custom_resize
+                 .borrow()
+diff --git a/src/render_helpers/shaders/wake_prompt.frag b/src/render_helpers/shaders/wake_prompt.frag
+new file mode 100644
+index 00000000..62fe0c0a
+--- /dev/null
++++ b/src/render_helpers/shaders/wake_prompt.frag
+@@ -0,0 +1,119 @@
++// A disc of dark glass in a ring that shows the progress, on black. All light is made up: nothing
++// of the screen is read. Lengths are in radii of the ring's outer edge.
++
++#ifdef GL_FRAGMENT_PRECISION_HIGH
++precision highp float;
++#else
++precision mediump float;
++#endif
++
++#if defined(DEBUG_FLAGS)
++uniform float niri_tint;
++#endif
++
++varying vec2 niri_v_coords;
++uniform vec2 niri_size;
++uniform float niri_scale;
++uniform float niri_alpha;
++
++// In logical pixels.
++uniform float radius;
++// How far the glass is pressed in; below zero it swells.
++uniform float depth;
++// Where it is pulled to.
++uniform vec2 lean;
++// How much taller than wide it is.
++uniform float stretch;
++// How many thirds of the ring are lit.
++uniform float progress;
++
++const float THIRD = 2.0943951;
++
++float ring_distance(vec2 p, float at, float gap) {
++    // Clockwise from the top.
++    float angle = mod(atan(p.x, -p.y), THIRD) - THIRD / 2.0;
++    float end = THIRD / 2.0 - gap;
++    float past = max(abs(angle) - end, 0.0);
++    return length(vec2(length(p) * cos(past) - at, length(p) * sin(past)));
++}
++
++// The brightness of what a surface facing this way reflects.
++float room(vec2 n) {
++    // A window up on the left, and its light coming back through the glass at the bottom right.
++    vec2 w = mat2(0.78, 0.62, -0.62, 0.78) * (n - vec2(-0.44, -0.56));
++    float window = exp(-w.x * w.x / 0.035 - w.y * w.y / 0.16);
++    vec2 b = mat2(0.78, 0.62, -0.62, 0.78) * (n - vec2(0.42, 0.52));
++    float back = exp(-b.x * b.x / 0.02 - b.y * b.y / 0.11);
++    return 0.62 * window + 0.26 * back;
++}
++
++void main() {
++    float pixel = 1.0 / (radius * niri_scale);
++    // Never exactly the center, which has no angle.
++    vec2 p = (niri_v_coords - 0.5) * niri_size * pixel + 0.00001;
++    float color = 0.0;
++
++    // The body.
++    vec2 q = p - lean * 0.045;
++    float pull = length(lean);
++    if (pull > 0.001) {
++        vec2 dir = lean / pull;
++        float along = dot(q, dir);
++        q += dir * along * (1.0 / (1.0 + 0.05 * pull) - 1.0);
++    }
++    q *= vec2(1.0 + 0.035 * stretch, 1.0 - 0.035 * stretch);
++    float body = 0.9 * (1.0 - 0.05 * depth);
++    float r = length(q);
++    float inside = clamp((body - r) / pixel + 0.5, 0.0, 1.0);
++    // However it wobbles, it stays within the ring.
++    inside *= clamp((0.975 - length(p)) / pixel + 0.5, 0.0, 1.0);
++
++    if (inside > 0.0) {
++        vec2 out_dir = q / max(r, 0.0001);
++        float edge = clamp((r / body - 0.8) / 0.2, 0.0, 1.0);
++
++        // Which way the surface faces: outwards at the bevel, into the dent under the finger.
++        vec2 n = out_dir * edge * edge * 0.95 + q * 0.14;
++        vec2 d = p - lean * 0.85;
++        float dent = exp(-dot(d, d) / 0.16);
++        n -= d * dent * depth * 1.9;
++
++        // A face lit from above, darker where it is pressed.
++        float face = 0.085 - 0.03 * q.y / body;
++        face *= 1.0 - 0.45 * clamp(depth, 0.0, 1.0) * dent;
++
++        // The bevel gets dark before the bright line around it.
++        face *= 1.0 - 0.45 * edge * (1.0 - edge) * 4.0;
++
++        float facing = dot(out_dir, vec2(-0.6, -0.8));
++        float lit = 0.12 + 0.46 * smoothstep(0.35, 1.0, facing)
++            + 0.3 * smoothstep(0.55, 1.0, -facing);
++        float line_width = max(0.006, 1.2 * pixel);
++        float line = 1.0 - smoothstep(0.0, line_width, abs(body - r - line_width));
++
++        color = (face + room(n) * (1.0 + 0.25 * depth) + line * lit) * inside;
++    }
++
++    // The ring.
++    float ring_width = max(0.015, 2.0 / radius);
++    float at = 1.0 - ring_width / 2.0;
++    float ring = ring_distance(p, at, 0.045);
++    ring = clamp((ring_width / 2.0 - ring) / pixel + 0.5, 0.0, 1.0);
++    float angle = mod(atan(p.x, -p.y), 3.0 * THIRD);
++    float on = clamp((progress * THIRD - angle) / pixel + 0.5, 0.0, 1.0);
++    color = max(color, ring * mix(0.2, 0.96, on));
++
++    // Dark gradients would show steps.
++    float noise = fract(52.9829189 * fract(dot(floor(niri_v_coords * niri_size), vec2(0.06711056, 0.00583715))));
++    if (color > 0.0)
++        color += (noise - 0.5) / 255.0;
++
++    vec4 result = vec4(vec3(clamp(color, 0.0, 1.0)), 1.0) * niri_alpha;
++
++#if defined(DEBUG_FLAGS)
++    if (niri_tint == 1.0)
++        result = vec4(0.0, 0.2, 0.0, 0.2) + result * 0.8;
++#endif
++
++    gl_FragColor = result;
++}
 diff --git a/src/tests/mod.rs b/src/tests/mod.rs
 index f2d6ba6a..24ccea90 100644
 --- a/src/tests/mod.rs
@@ -405,7 +629,7 @@ index f2d6ba6a..24ccea90 100644
 +mod wake_prompt;
  mod window_opening;
 diff --git a/src/tests/test_input_backend.rs b/src/tests/test_input_backend.rs
-index af7625cf..7f055661 100644
+index af7625cf..dc2b5bd3 100644
 --- a/src/tests/test_input_backend.rs
 +++ b/src/tests/test_input_backend.rs
 @@ -1,6 +1,7 @@
@@ -432,20 +656,21 @@ index af7625cf..7f055661 100644
  impl InputBackend for TestInputBackend {
      type Device = TestInputDevice;
  
-@@ -37,9 +45,9 @@ impl InputBackend for TestInputBackend {
+@@ -37,10 +45,10 @@ impl InputBackend for TestInputBackend {
      type GestureHoldBeginEvent = UnusedEvent;
      type GestureHoldEndEvent = UnusedEvent;
  
 -    type TouchDownEvent = UnusedEvent;
 -    type TouchUpEvent = UnusedEvent;
 -    type TouchMotionEvent = UnusedEvent;
+-    type TouchCancelEvent = UnusedEvent;
 +    type TouchDownEvent = TestTouchEvent;
 +    type TouchUpEvent = TestTouchEvent;
 +    type TouchMotionEvent = TestTouchEvent;
--    type TouchCancelEvent = UnusedEvent;
 +    type TouchCancelEvent = TestTouchEvent;
      type TouchFrameEvent = UnusedEvent;
      type TabletToolAxisEvent = UnusedEvent;
+     type TabletToolProximityEvent = UnusedEvent;
 @@ -106,3 +114,42 @@ impl KeyboardKeyEvent<TestInputBackend> for TestKeyboardKeyEvent {
          self.count
      }
@@ -491,15 +716,25 @@ index af7625cf..7f055661 100644
 +impl smithay::backend::input::TouchCancelEvent<TestInputBackend> for TestTouchEvent {}
 diff --git a/src/tests/wake_prompt.rs b/src/tests/wake_prompt.rs
 new file mode 100644
-index 00000000..9c25445f
+index 00000000..0b261948
 --- /dev/null
 +++ b/src/tests/wake_prompt.rs
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,634 @@
++use std::time::Duration;
++
 +use niri_config::{Action, BoundAction, Config};
 +use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
++use smithay::backend::renderer::element::{Element, Id};
++use smithay::backend::renderer::gles::GlesRenderer;
++use smithay::backend::renderer::utils::CommitCounter;
++use smithay::reexports::gbm::Format as Fourcc;
++use smithay::utils::{Scale, Transform};
 +
 +use super::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent, TestTouchEvent};
 +use super::*;
++use crate::niri::OutputRenderElements;
++use crate::render_helpers::shaders::Shaders;
++use crate::render_helpers::{render_to_vec, RenderCtx, RenderTarget};
 +use crate::ui::wake_prompt::WakePrompt;
 +
 +// evdev codes, offset by 8 like in XKB.
@@ -810,6 +1045,315 @@ index 00000000..9c25445f
 +    press(&mut f, 1000, UP);
 +    check(&mut f, DESKTOP);
 +}
++
++fn frame_with(config: &str, size: (u16, u16)) -> Fixture {
++    let config = format!(
++        r#"
++        input {{ wake-prompt-output "headless-1"; }}
++        {config}
++        "#
++    );
++    let mut f = Fixture::with_config(Config::parse_mem(&config).unwrap());
++    f.niri_state().backend.headless().add_renderer().unwrap();
++    f.add_output(1, size);
++    f.niri_state().niri.seat.add_touch();
++    action(&mut f, Action::PowerOffMonitors);
++    at(&mut f, 0);
++    down(&mut f, 1000, 0, CENTER);
++    up(&mut f, 1050, 0);
++    check(&mut f, PROMPT);
++    f
++}
++
++/// Sets the animation clock, which input times have nothing to do with.
++fn at(f: &mut Fixture, ms: u64) {
++    let time = Duration::from_secs(1000) + Duration::from_millis(ms);
++    f.niri().clock.set_unadjusted(time);
++}
++
++/// What the first output shows, in RGBA.
++fn frame(f: &mut Fixture) -> Vec<u8> {
++    let state = f.niri_state();
++    let output = state.niri.global_space.outputs().next().unwrap().clone();
++    state.niri.update_render_elements(Some(&output));
++    let render = |renderer: &mut GlesRenderer| {
++        let ctx = RenderCtx {
++            renderer: &mut *renderer,
++            target: RenderTarget::Output,
++            xray: None,
++        };
++        let elements = state.niri.render_to_vec(ctx, &output, false);
++        let size = output.current_mode().unwrap().size;
++        let scale = Scale::from(output.current_scale().fractional_scale());
++        let elements = elements.iter().rev();
++        let format = Fourcc::Abgr8888;
++        render_to_vec(renderer, size, scale, Transform::Normal, format, elements).unwrap()
++    };
++    state.backend.with_primary_renderer(render).unwrap()
++}
++
++/// Checks that there's something grey within the circle, and only opaque black around it.
++#[track_caller]
++fn check_frame(pixels: &[u8], size: (u16, u16)) {
++    let (w, h) = (f64::from(size.0), f64::from(size.1));
++    let radius = f64::min(w, h) / 4.;
++    let mut lit = 0;
++    for (i, pixel) in pixels.chunks_exact(4).enumerate() {
++        let x = (i % usize::from(size.0)) as f64 + 0.5 - w / 2.;
++        let y = (i / usize::from(size.0)) as f64 + 0.5 - h / 2.;
++        assert_eq!(pixel[3], 255);
++        assert!(pixel[0] == pixel[1] && pixel[1] == pixel[2]);
++        if x.hypot(y) > radius + 1.5 {
++            assert_eq!(pixel[0], 0, "drew outside of the circle at {x}, {y}");
++        } else if pixel[0] > 200 {
++            lit += 1;
++        }
++    }
++    assert!(lit > 100, "only {lit} bright pixels");
++}
++
++/// What the damage tracking goes by, from the top: the label, the glass and the black.
++fn commits(f: &mut Fixture) -> Vec<(Id, CommitCounter)> {
++    let state = f.niri_state();
++    let output = state.niri.global_space.outputs().next().unwrap().clone();
++    let render = |renderer: &mut GlesRenderer| {
++        let ctx = RenderCtx {
++            renderer,
++            target: RenderTarget::Output,
++            xray: None,
++        };
++        let elements = state.niri.render_to_vec(ctx, &output, false);
++        let commit = |elem: &OutputRenderElements<_>| (elem.id().clone(), elem.current_commit());
++        elements.iter().map(commit).collect()
++    };
++    state.backend.with_primary_renderer(render).unwrap()
++}
++
++/// Whether the glass would be drawn again.
++fn is_moving(f: &mut Fixture) -> bool {
++    f.niri().wake_prompt.are_animations_ongoing()
++}
++
++#[test]
++fn egl_glass_reacts_and_settles() {
++    let size = (1920, 1200);
++    let mut f = frame_with(r#"output "headless-1" { scale 1.5; }"#, size);
++    assert!(!is_moving(&mut f));
++    let idle = frame(&mut f);
++    check_frame(&idle, size);
++
++    // Pressed off center.
++    let pos = (0.56, 0.42);
++    down(&mut f, 1100, 0, pos);
++    assert!(is_moving(&mut f));
++    at(&mut f, 80);
++    let pressing = frame(&mut f);
++    check_frame(&pressing, size);
++    assert_ne!(pressing, idle);
++    at(&mut f, 2000);
++    assert!(!is_moving(&mut f), "it must hold still under a finger");
++    let held = frame(&mut f);
++    assert_ne!(held, idle);
++
++    // Let go, which wobbles for a while, with the progress shown.
++    up(&mut f, 1200, 0);
++    let mut last = held;
++    for ms in [2040, 2100, 2160, 2240, 2320] {
++        at(&mut f, ms);
++        assert!(is_moving(&mut f));
++        let next = frame(&mut f);
++        check_frame(&next, size);
++        assert_ne!(next, last);
++        last = next;
++    }
++    at(&mut f, 3500);
++    assert!(!is_moving(&mut f));
++    let one = frame(&mut f);
++    check_frame(&one, size);
++    assert_ne!(one, idle);
++
++    // Every press leaves it with more of the ring lit.
++    tap(&mut f, 1300, CENTER);
++    at(&mut f, 6000);
++    let two = frame(&mut f);
++    let bright = |pixels: &[u8]| pixels.chunks_exact(4).filter(|p| p[0] > 235).count();
++    let ring = |pixels: &[u8]| {
++        // Above the middle, on the right; and on the left.
++        let at = |x: usize, y: usize| pixels[(y * 1920 + x) * 4];
++        [
++            at(960 + 260, 600 - 146),
++            at(960 - 260, 600 - 146),
++            at(960, 600 + 298),
++        ]
++    };
++    assert!(ring(&idle).iter().all(|p| *p < 100), "{:?}", ring(&idle));
++    assert_eq!(ring(&one).map(|p| p > 200), [true, false, false]);
++    assert_eq!(ring(&two).map(|p| p > 200), [true, false, true]);
++    assert!(bright(&two) > bright(&idle));
++
++    tap(&mut f, 1400, CENTER);
++    check(&mut f, DESKTOP);
++    assert!(!is_moving(&mut f));
++}
++
++#[test]
++fn egl_only_changes_are_damage() {
++    let mut f = frame_with("", (1920, 1080));
++    let idle = commits(&mut f);
++    assert_eq!(idle.len(), 3);
++    at(&mut f, 500);
++    assert_eq!(commits(&mut f), idle);
++
++    // The text stays as it is while the glass moves.
++    down(&mut f, 1100, 0, CENTER);
++    at(&mut f, 550);
++    let pressing = commits(&mut f);
++    assert_eq!(pressing[0], idle[0]);
++    assert_ne!(pressing[1], idle[1]);
++    assert_eq!(pressing[2], idle[2]);
++
++    at(&mut f, 3000);
++    let held = commits(&mut f);
++    at(&mut f, 3100);
++    assert_eq!(commits(&mut f), held);
++}
++
++#[test]
++fn egl_prompt_without_the_shader() {
++    let size = (1920, 1200);
++    let mut f = frame_with(r#"output "headless-1" { scale 1.5; }"#, size);
++    f.niri_state()
++        .backend
++        .with_primary_renderer(|renderer| Shaders::get(renderer).wake_prompt.take())
++        .unwrap()
++        .unwrap();
++
++    let mut last = vec![];
++    for i in 0..3 {
++        at(&mut f, u64::from(i) * 3000 + 2000);
++        let next = frame(&mut f);
++        check_frame(&next, size);
++        assert_ne!(next, last);
++        last = next;
++        tap(&mut f, 1100 + i * 100, CENTER);
++    }
++    check(&mut f, DESKTOP);
++}
++
++#[test]
++fn egl_prompt_fits_outputs() {
++    for (size, scale) in [
++        ((320, 240), 1.),
++        ((640, 480), 1.25),
++        ((800, 1280), 1.75),
++        ((1920, 1200), 1.),
++        ((2560, 1600), 2.),
++    ] {
++        let config = format!(r#"output "headless-1" {{ scale {scale}; }}"#);
++        let mut f = frame_with(&config, size);
++        check_frame(&frame(&mut f), size);
++        for i in 0..2 {
++            press(&mut f, 1100 + i * 100, DOWN);
++            at(&mut f, u64::from(i) * 3000 + 60);
++            check_frame(&frame(&mut f), size);
++        }
++    }
++}
++
++#[test]
++fn glass_only_moves_for_the_prompt() {
++    let mut f = set_up();
++    at(&mut f, 0);
++
++    // The finger that opens the prompt isn't held.
++    down(&mut f, 1000, 0, CENTER);
++    assert!(!is_moving(&mut f));
++    motion(&mut f, 1010, 0, EDGE);
++    up(&mut f, 1050, 0);
++    // Nor are touches outside.
++    tap(&mut f, 1100, EDGE);
++    assert!(!is_moving(&mut f));
++
++    let pressed = |f: &mut Fixture| match &f.niri().wake_prompt {
++        WakePrompt::Open { pressed, .. } => pressed.map(|(_, count)| count),
++        _ => panic!("not open"),
++    };
++
++    // These end a tap: moving out, another finger, and the kernel. The glass eases back, and
++    // nothing counts.
++    for i in 0..3 {
++        let ms = i * 4000;
++        at(&mut f, ms);
++        down(&mut f, 1200, 0, CENTER);
++        assert!(is_moving(&mut f));
++        at(&mut f, ms + 2000);
++        assert!(!is_moving(&mut f));
++        match i {
++            0 => motion(&mut f, 1210, 0, EDGE),
++            1 => down(&mut f, 1210, 1, CENTER),
++            _ => {
++                let event = touch(1210, 0, CENTER);
++                f.niri_state()
++                    .process_input_event(InputEvent::<TestInputBackend>::TouchCancel { event });
++            }
++        }
++        assert!(is_moving(&mut f));
++        at(&mut f, ms + 3900);
++        assert!(!is_moving(&mut f));
++        up(&mut f, 1220, 0);
++        up(&mut f, 1220, 1);
++        assert!(!is_moving(&mut f));
++        assert_eq!(pressed(&mut f), None);
++    }
++
++    // The buttons push it, too.
++    press(&mut f, 1300, UP);
++    assert_eq!(pressed(&mut f), Some(1));
++    assert!(is_moving(&mut f));
++
++    // Whatever ends the prompt ends that.
++    action(&mut f, Action::PowerOffMonitors);
++    check(&mut f, DARK);
++    assert!(!is_moving(&mut f));
++}
++
++#[test]
++fn redraws_only_while_the_glass_moves() {
++    let mut f = set_up();
++    let redraw = |f: &mut Fixture| {
++        let state = f.niri_state();
++        state.niri.queue_redraw_all();
++        state.niri.redraw_queued_outputs(&mut state.backend);
++        let outputs = state.niri.output_state.values();
++        let remain: Vec<_> = outputs.map(|x| x.unfinished_animations_remain).collect();
++        state.niri.clock.clear();
++        remain
++    };
++
++    press(&mut f, 1000, UP);
++    assert_eq!(redraw(&mut f), [false, false]);
++    press(&mut f, 1100, UP);
++    assert_eq!(redraw(&mut f), [true, true]);
++
++    // As if it was long ago.
++    action(&mut f, Action::PowerOffMonitors);
++    assert_eq!(redraw(&mut f), [false, false]);
++    press(&mut f, 1200, UP);
++    f.niri().clock.set_unadjusted(Duration::from_millis(1));
++    press(&mut f, 1300, UP);
++    assert_eq!(redraw(&mut f), [false, false]);
++    check(&mut f, PROMPT);
++}
++
++#[test]
++fn glass_holds_still_without_animations() {
++    let mut f = set_up();
++    f.niri().clock.set_complete_instantly(true);
++    press(&mut f, 1000, UP);
++    press(&mut f, 1100, UP);
++    down(&mut f, 1200, 0, CENTER);
++    assert!(!is_moving(&mut f));
++}
 diff --git a/src/ui/mod.rs b/src/ui/mod.rs
 index c194a247..a36464da 100644
 --- a/src/ui/mod.rs
@@ -821,34 +1365,45 @@ index c194a247..a36464da 100644
 +pub mod wake_prompt;
 diff --git a/src/ui/wake_prompt.rs b/src/ui/wake_prompt.rs
 new file mode 100644
-index 00000000..b9dbfead
+index 00000000..ff6ec652
 --- /dev/null
 +++ b/src/ui/wake_prompt.rs
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,615 @@
 +//! Asks to confirm powering on the monitors with something that is easily pressed in a pocket.
 +
-+use std::f64::consts::TAU;
++use std::cell::RefCell;
++use std::collections::HashMap;
++use std::f64::consts::{PI, TAU};
 +use std::fs;
++use std::rc::Rc;
++use std::time::Duration;
 +
 +use calloop::RegistrationToken;
 +use pangocairo::cairo::{self, ImageSurface};
 +use pangocairo::pango::FontDescription;
 +use smithay::backend::input::TouchSlot;
 +use smithay::backend::renderer::element::Kind;
-+use smithay::output::Output;
++use smithay::backend::renderer::gles::{GlesTexture, Uniform};
++use smithay::output::{Output, WeakOutput};
 +use smithay::reexports::gbm::Format as Fourcc;
-+use smithay::utils::{Logical, Point, Transform};
++use smithay::utils::{Logical, Point, Size, Transform};
 +
++use crate::animation::Clock;
++use crate::niri_render_elements;
 +use crate::render_helpers::memory::MemoryBuffer;
 +use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 +use crate::render_helpers::renderer::NiriRenderer;
++use crate::render_helpers::shader_element::ShaderRenderElement;
++use crate::render_helpers::shaders::{ProgramType, Shaders};
++use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 +use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
 +use crate::utils::{output_size, to_physical_precise_round};
 +
 +/// How many times to press the same button.
 +pub const PRESSES: u8 = 3;
 +
-+const FONT: &str = "sans Semi-Bold 14px";
++const TITLE_FONT: &str = "sans Semi-Bold 17px";
++const NOTE_FONT: &str = "sans 13px";
 +
 +/// The wake prompt, which lives only while the monitors are off, or on for the prompt itself.
 +///
@@ -870,6 +1425,8 @@ index 00000000..b9dbfead
 +        pressed: Option<(WakeButton, u8)>,
 +        /// Finger that is currently making a tap.
 +        tap: Option<TouchSlot>,
++        /// What it looks like, which has no say in the above.
++        glass: Glass,
 +    },
 +}
 +
@@ -880,41 +1437,315 @@ index 00000000..b9dbfead
 +    VolumeDown,
 +}
 +
++niri_render_elements! {
++    WakePromptRenderElement => {
++        Glass = ShaderRenderElement,
++        Label = PrimaryGpuTextureRenderElement,
++        Black = SolidColorRenderElement,
++    }
++}
++
++/// A damped spring, solved for any time after its start.
++#[derive(Debug, Clone, Copy)]
++struct Spring {
++    from: f64,
++    to: f64,
++    velocity: f64,
++    /// Angular frequency, and the damping ratio below 1.
++    omega: f64,
++    damping: f64,
++    start: Duration,
++}
++
++impl Spring {
++    /// Differences that can't be seen.
++    const EPSILON: f64 = 0.002;
++
++    fn at_rest(value: f64) -> Self {
++        Self {
++            from: value,
++            to: value,
++            velocity: 0.,
++            omega: 1.,
++            damping: 0.5,
++            start: Duration::ZERO,
++        }
++    }
++
++    /// Amplitudes of the cosine and the sine, the decay and the damped frequency.
++    fn solve(&self) -> (f64, f64, f64, f64) {
++        let decay = self.damping * self.omega;
++        let omega = self.omega * (1. - self.damping * self.damping).sqrt();
++        let a = self.from - self.to;
++        (a, (self.velocity + decay * a) / omega, decay, omega)
++    }
++
++    fn is_done(&self, now: Duration) -> bool {
++        let (a, b, decay, _) = self.solve();
++        a.hypot(b) * (-decay * now.saturating_sub(self.start).as_secs_f64()).exp() < Self::EPSILON
++    }
++
++    /// Value and velocity.
++    fn sample(&self, now: Duration) -> (f64, f64) {
++        if self.is_done(now) {
++            return (self.to, 0.);
++        }
++
++        let t = now.saturating_sub(self.start).as_secs_f64();
++        let (a, b, decay, omega) = self.solve();
++        let (sin, cos) = (omega * t).sin_cos();
++        let x = a * cos + b * sin;
++        let dx = (b * cos - a * sin) * omega;
++        let envelope = (-decay * t).exp();
++        (self.to + x * envelope, (dx - decay * x) * envelope)
++    }
++
++    /// Goes elsewhere from where it is and as fast as it is, plus a kick.
++    fn retarget(&mut self, now: Duration, to: f64, kick: f64, response: f64, damping: f64) {
++        let (from, velocity) = self.sample(now);
++        *self = Self {
++            from,
++            to,
++            velocity: velocity + kick,
++            omega: TAU / response,
++            damping,
++            start: now,
++        };
++    }
++}
++
++/// What the shader draws, in its terms.
++#[derive(Debug, Clone, Copy, PartialEq)]
++struct Shape {
++    depth: f64,
++    lean: (f64, f64),
++    stretch: f64,
++    progress: f64,
++}
++
++/// The glass gives way under a finger and wobbles when let go.
++pub struct Glass {
++    clock: Clock,
++    /// Where the finger is, from the center, in radii.
++    held: Option<Point<f64, Logical>>,
++    depth: Spring,
++    lean: [Spring; 2],
++    stretch: Spring,
++    progress: Spring,
++    views: RefCell<HashMap<WeakOutput, View>>,
++}
++
++/// What is on an output. It is kept, since only changes to it are damage.
++struct View {
++    size: Size<f64, Logical>,
++    scale: f64,
++    pressed: Option<(WakeButton, u8)>,
++    label: Option<TextureBuffer<GlesTexture>>,
++    glass: Option<(Shape, ShaderRenderElement)>,
++    black: SolidColorBuffer,
++}
++
++impl Glass {
++    pub fn new(clock: Clock) -> Self {
++        Self {
++            clock,
++            held: None,
++            depth: Spring::at_rest(0.),
++            lean: [Spring::at_rest(0.); 2],
++            stretch: Spring::at_rest(0.),
++            progress: Spring::at_rest(0.),
++            views: Default::default(),
++        }
++    }
++
++    /// Follows the finger that is making a tap, or eases back when there's none.
++    ///
++    /// Returns whether there's a change to draw.
++    pub fn hold(&mut self, pos: Option<Point<f64, Logical>>) -> bool {
++        match (self.held, pos) {
++            (None, None) => return false,
++            // Fingers are never quite still.
++            (Some(old), Some(new)) if (new.x - old.x).hypot(new.y - old.y) < 0.05 => return false,
++            _ => (),
++        }
++
++        let now = self.clock.now();
++        let damping = if pos.is_some() { 0.7 } else { 0.9 };
++        self.move_to(now, pos, 0.25, damping);
++        self.stretch.retarget(now, 0., 0., 0.25, damping);
++        true
++    }
++
++    fn move_to(
++        &mut self,
++        now: Duration,
++        pos: Option<Point<f64, Logical>>,
++        response: f64,
++        damping: f64,
++    ) {
++        let depth = if pos.is_some() { 1. } else { 0. };
++        let to = pos.unwrap_or_default();
++        self.depth.retarget(now, depth, 0., response, damping);
++        self.lean[0].retarget(now, to.x, 0., response, damping);
++        self.lean[1].retarget(now, to.y, 0., response, damping);
++        self.held = pos;
++    }
++
++    /// Shows a press that counted: it wobbles.
++    pub fn press(&mut self, button: WakeButton, count: u8) {
++        let now = self.clock.now();
++        self.progress.retarget(now, f64::from(count), 0., 0.3, 0.9);
++
++        // It has no place on the glass, so all of it gets a push.
++        if button != WakeButton::Tap {
++            let to = self.depth.to;
++            self.depth.retarget(now, to, 16., 0.28, 0.24);
++            self.stretch.retarget(now, 0., -14., 0.24, 0.24);
++        } else {
++            self.move_to(now, None, 0.28, 0.24);
++            self.stretch.retarget(now, 0., 9., 0.24, 0.24);
++        }
++    }
++
++    fn springs(&self) -> [&Spring; 5] {
++        let [x, y] = &self.lean;
++        [&self.depth, x, y, &self.stretch, &self.progress]
++    }
++
++    fn are_animations_ongoing(&self) -> bool {
++        let now = self.clock.now();
++        !self.clock.should_complete_instantly() && !self.springs().iter().all(|s| s.is_done(now))
++    }
++
++    fn shape(&self) -> Shape {
++        let now = self.clock.now();
++        let instantly = self.clock.should_complete_instantly();
++        let [depth, x, y, stretch, progress] = self.springs().map(|spring| {
++            if instantly {
++                spring.to
++            } else {
++                spring.sample(now).0
++            }
++        });
++        Shape {
++            // However fast it's pressed, it stays within its ring.
++            depth: depth.clamp(-1., 1.6),
++            lean: (x.clamp(-1.2, 1.2), y.clamp(-1.2, 1.2)),
++            stretch: stretch.clamp(-1., 1.),
++            progress,
++        }
++    }
++}
++
 +impl WakePrompt {
 +    pub fn is_open(&self) -> bool {
 +        matches!(self, Self::Open { .. })
++    }
++
++    pub fn are_animations_ongoing(&self) -> bool {
++        matches!(self, Self::Open { glass, .. } if glass.are_animations_ongoing())
 +    }
 +
 +    pub fn render<R: NiriRenderer>(
 +        &self,
 +        renderer: &mut R,
 +        output: &Output,
-+    ) -> Option<PrimaryGpuTextureRenderElement> {
-+        let Self::Open { pressed, .. } = self else {
-+            return None;
++        push: &mut dyn FnMut(WakePromptRenderElement),
++    ) {
++        let Self::Open { pressed, glass, .. } = self else {
++            return;
 +        };
 +
++        let size = output_size(output);
 +        let scale = output.current_scale().fractional_scale();
-+        let buffer = render(scale, radius(output), *pressed)
-+            .map_err(|err| warn!("error drawing the wake prompt: {err:?}"))
-+            .ok()?;
-+        let location: Point<f64, Logical> = (output_size(output).to_point() - buffer.logical_size().to_point())
++        let radius = radius(output);
++        let has_shader = Shaders::get(renderer)
++            .program(ProgramType::WakePrompt)
++            .is_some();
++
++        let mut views = glass.views.borrow_mut();
++        let view = views.entry(output.downgrade()).or_insert_with(|| View {
++            size,
++            scale,
++            pressed: None,
++            label: None,
++            glass: None,
++            black: SolidColorBuffer::new(size, [0., 0., 0., 1.]),
++        });
++
++        let changed = view.size != size || view.scale != scale;
++        if changed {
++            view.size = size;
++            view.scale = scale;
++            view.glass = None;
++            view.black.resize(size);
++        }
++
++        if changed || view.label.is_none() || view.pressed != *pressed {
++            view.pressed = *pressed;
++            view.label = render_label(scale, radius, *pressed, !has_shader)
++                .map_err(|err| warn!("error drawing the wake prompt: {err:?}"))
++                .ok()
++                .and_then(|buffer| {
++                    TextureBuffer::from_memory_buffer(renderer.as_gles_renderer(), &buffer)
++                        .map_err(|err| warn!("error importing the wake prompt: {err:?}"))
++                        .ok()
++                });
++        }
++
++        // The label and the glass are the same square.
++        let square = f64::from(square_size(scale, radius)) / scale;
++        let location: Point<f64, Logical> = (size - Size::from((square, square)))
++            .to_point()
 +            .downscale(2.)
 +            .to_physical_precise_round(scale)
 +            .to_logical(scale);
-+        let buffer = TextureBuffer::from_memory_buffer(renderer.as_gles_renderer(), &buffer)
-+            .map_err(|err| warn!("error importing the wake prompt: {err:?}"))
-+            .ok()?;
 +
-+        let elem = TextureRenderElement::from_texture_buffer(
-+            buffer,
-+            location,
-+            1.,
-+            None,
-+            None,
-+            Kind::Unspecified,
-+        );
-+        Some(PrimaryGpuTextureRenderElement(elem))
++        if let Some(label) = &view.label {
++            let elem = TextureRenderElement::from_texture_buffer(
++                label.clone(),
++                location,
++                1.,
++                None,
++                None,
++                Kind::Unspecified,
++            );
++            push(PrimaryGpuTextureRenderElement(elem).into());
++        }
++
++        if has_shader {
++            let shape = glass.shape();
++            let (last, elem) = view.glass.get_or_insert_with(|| {
++                let elem = ShaderRenderElement::empty(ProgramType::WakePrompt, Kind::Unspecified);
++                let elem = elem.with_location(location);
++                // Anything but the current one.
++                let progress = f64::NAN;
++                (Shape { progress, ..shape }, elem)
++            });
++            if *last != shape {
++                *last = shape;
++                let lean = [shape.lean.0 as f32, shape.lean.1 as f32];
++                elem.update(
++                    Size::from((square, square)),
++                    None,
++                    scale as f32,
++                    1.,
++                    Rc::new([
++                        Uniform::new("radius", radius as f32),
++                        Uniform::new("depth", shape.depth as f32),
++                        Uniform::new("lean", lean),
++                        Uniform::new("stretch", shape.stretch as f32),
++                        Uniform::new("progress", shape.progress as f32),
++                    ]),
++                    HashMap::new(),
++                );
++            }
++            push(elem.clone().into());
++        }
++
++        let elem =
++            SolidColorRenderElement::from_buffer(&view.black, (0., 0.), 1., Kind::Unspecified);
++        push(elem.into());
 +    }
 +}
 +
@@ -923,69 +1754,105 @@ index 00000000..b9dbfead
 +    f64::min(size.w, size.h) / 4.
 +}
 +
-+/// Whether a tap at this position within the output is inside the circle.
-+pub fn contains(output: &Output, pos: Point<f64, Logical>) -> bool {
++/// Where this position within the output is on the control: from its center, in radii.
++///
++/// `None` outside of it.
++pub fn pos_within(output: &Output, pos: Point<f64, Logical>) -> Option<Point<f64, Logical>> {
 +    let d = pos - output_size(output).to_point().downscale(2.);
-+    d.x.hypot(d.y) <= radius(output)
++    let radius = radius(output);
++    (d.x.hypot(d.y) <= radius).then(|| d.downscale(radius))
 +}
 +
-+fn text(pressed: Option<(WakeButton, u8)>) -> String {
++/// Size in physical pixels of the square around the circle, with some space for antialiasing.
++fn square_size(scale: f64, radius: f64) -> i32 {
++    to_physical_precise_round(scale, radius * 2. + 2.)
++}
++
++fn text(pressed: Option<(WakeButton, u8)>) -> (String, &'static str) {
 +    let Some((button, count)) = pressed else {
-+        return String::from("Tap here or press volume three times");
++        return (
++            format!("Tap {PRESSES} times to wake"),
++            "or press volume 3 times",
++        );
 +    };
-+    let button = match button {
-+        WakeButton::Tap => "Tap",
-+        WakeButton::VolumeUp | WakeButton::VolumeDown => "Press the same button",
++
++    let left = PRESSES.saturating_sub(count);
++    let (one, many, note) = match button {
++        WakeButton::Tap => ("tap", "taps", "to wake"),
++        WakeButton::VolumeUp => ("press", "presses", "of volume up"),
++        WakeButton::VolumeDown => ("press", "presses", "of volume down"),
 +    };
-+    let left = if PRESSES - count == 1 {
-+        "one more time"
-+    } else {
-+        "two more times"
-+    };
-+    format!("{button} {left}")
++    (
++        format!("{left} more {}", if left == 1 { one } else { many }),
++        note,
++    )
 +}
 +
-+fn render(
++/// Draws what doesn't move, and a still glass if the real one can't be drawn.
++fn render_label(
 +    scale: f64,
 +    radius: f64,
 +    pressed: Option<(WakeButton, u8)>,
++    with_glass: bool,
 +) -> anyhow::Result<MemoryBuffer> {
-+    let _span = tracy_client::span!("wake_prompt::render");
++    let _span = tracy_client::span!("wake_prompt::render_label");
 +
-+    let size: i32 = to_physical_precise_round(scale, radius * 2. + 2.);
++    let size = square_size(scale, radius);
 +    let surface = ImageSurface::create(cairo::Format::ARgb32, size, size)?;
 +    let cr = cairo::Context::new(&surface)?;
 +    let center = f64::from(size) / 2.;
 +    cr.translate(center, center);
 +
-+    cr.set_line_width(scale);
-+    cr.set_source_rgb(0.45, 0.45, 0.45);
-+    cr.arc(0., 0., radius * scale, 0., TAU);
-+    cr.stroke()?;
-+
-+    let count = pressed.map_or(0, |(_, count)| count);
-+    for i in 0..PRESSES {
-+        let x = (f64::from(i) - f64::from(PRESSES - 1) / 2.) * 22.;
-+        cr.arc(x * scale, -16. * scale, 4.5 * scale, 0., TAU);
-+        if i < count {
-+            cr.set_source_rgb(0.96, 0.96, 0.96);
-+            cr.fill()?;
-+        } else {
-+            cr.set_source_rgb(0.45, 0.45, 0.45);
-+            cr.stroke()?;
-+        }
++    if with_glass {
++        draw_still_glass(&cr, radius * scale, pressed.map_or(0, |(_, count)| count))?;
 +    }
 +
-+    let mut font = FontDescription::from_string(FONT);
-+    font.set_absolute_size(to_physical_precise_round(scale, font.size()));
-+    let layout = pangocairo::functions::create_layout(&cr);
-+    layout.context().set_round_glyph_positions(false);
-+    layout.set_font_description(Some(&font));
-+    layout.set_text(&text(pressed));
-+    cr.move_to(-f64::from(layout.pixel_size().0) / 2., 5. * scale);
++    // Everything shrinks along with the circle, and further if the text wouldn't fit.
++    let (title, note) = text(pressed);
++    let fit = f64::min(1.25, radius / 160.) * scale;
++    let layouts = |fit: f64| {
++        [(&*title, TITLE_FONT), (note, NOTE_FONT)].map(|(text, font)| {
++            let mut font = FontDescription::from_string(font);
++            font.set_absolute_size(f64::from(font.size()) * fit);
++            let layout = pangocairo::functions::create_layout(&cr);
++            layout.context().set_round_glyph_positions(false);
++            layout.set_font_description(Some(&font));
++            layout.set_text(text);
++            layout
++        })
++    };
++    let mut fit = fit;
++    let mut lines = layouts(fit);
++    let widest = lines.iter().map(|line| line.pixel_size().0).max();
++    let room = radius * scale * 1.45;
++    let widest = f64::from(widest.unwrap_or(0));
++    if widest > room {
++        fit *= room / widest;
++        lines = layouts(fit);
++    }
++
++    cr.save()?;
++    cr.translate(0., -36. * fit);
++    cr.scale(fit, fit);
 +    cr.set_source_rgb(0.96, 0.96, 0.96);
-+    pangocairo::functions::show_layout(&cr, &layout);
-+    drop(layout);
++    cr.set_line_width(2.75);
++    cr.set_line_cap(cairo::LineCap::Round);
++    cr.set_line_join(cairo::LineJoin::Round);
++    match pressed {
++        None | Some((WakeButton::Tap, _)) => draw_hand(&cr)?,
++        Some((button, _)) => draw_speaker(&cr, button == WakeButton::VolumeUp)?,
++    }
++    cr.restore()?;
++
++    for (line, (y, grey)) in lines.iter().zip([(17., 0.96), (43., 0.72)]) {
++        cr.move_to(
++            (-f64::from(line.pixel_size().0) / 2.).round(),
++            (y * fit).round(),
++        );
++        cr.set_source_rgb(grey, grey, grey);
++        pangocairo::functions::show_layout(&cr, line);
++    }
++    drop(lines);
 +    drop(cr);
 +
 +    let data = surface.take_data()?;
@@ -996,6 +1863,98 @@ index 00000000..b9dbfead
 +        scale,
 +        Transform::Normal,
 +    ))
++}
++
++/// A hand that taps, about 60 pixels large around the origin.
++fn draw_hand(cr: &cairo::Context) -> anyhow::Result<()> {
++    cr.save()?;
++    cr.scale(1.3, 1.3);
++    cr.set_line_width(2.1);
++    cr.translate(-24.5, -24.5);
++
++    // From the thumb up the index finger, over the knuckles and around the palm.
++    cr.move_to(17., 31.);
++    cr.line_to(17., 15.);
++    cr.arc(20.5, 15., 3.5, PI, TAU);
++    cr.line_to(24., 25.);
++    cr.arc(27.25, 24.5, 3.25, PI, TAU);
++    cr.line_to(30.5, 26.);
++    cr.arc(33.5, 26., 3., PI, TAU);
++    cr.line_to(36.5, 28.);
++    cr.arc(39.25, 28., 2.75, PI, TAU);
++    cr.line_to(42., 34.);
++    cr.curve_to(42., 41., 37.5, 46., 30.5, 46.);
++    cr.curve_to(25., 46., 22., 44.5, 19., 41.);
++    cr.line_to(11.4, 32.6);
++    cr.curve_to(8.6, 29.2, 12.6, 25.6, 15.6, 28.6);
++    cr.line_to(17., 30.);
++    cr.stroke()?;
++
++    // What it taps.
++    cr.arc(20.5, 15., 9., PI * 0.96, PI * 2.04);
++    cr.stroke()?;
++    cr.restore()?;
++    Ok(())
++}
++
++fn draw_speaker(cr: &cairo::Context, up: bool) -> anyhow::Result<()> {
++    cr.move_to(-25., -7.5);
++    cr.line_to(-16., -7.5);
++    cr.line_to(-4., -18.);
++    cr.line_to(-4., 18.);
++    cr.line_to(-16., 7.5);
++    cr.line_to(-25., 7.5);
++    cr.close_path();
++    cr.stroke()?;
++
++    cr.move_to(8., 0.);
++    cr.line_to(24., 0.);
++    if up {
++        cr.move_to(16., -8.);
++        cr.line_to(16., 8.);
++    }
++    cr.stroke()?;
++    Ok(())
++}
++
++fn draw_still_glass(cr: &cairo::Context, radius: f64, count: u8) -> anyhow::Result<()> {
++    let body = radius * 0.9;
++    let face = cairo::LinearGradient::new(0., -body, 0., body);
++    face.add_color_stop_rgb(0., 0.13, 0.13, 0.13);
++    face.add_color_stop_rgb(1., 0.06, 0.06, 0.06);
++    cr.arc(0., 0., body, 0., TAU);
++    cr.set_source(&face)?;
++    cr.fill()?;
++
++    let width = f64::max(1., radius * 0.006);
++    let rim = cairo::LinearGradient::new(-body * 0.6, -body * 0.8, body * 0.6, body * 0.8);
++    rim.add_color_stop_rgb(0., 0.55, 0.55, 0.55);
++    rim.add_color_stop_rgb(0.5, 0.2, 0.2, 0.2);
++    rim.add_color_stop_rgb(1., 0.4, 0.4, 0.4);
++    cr.arc(0., 0., body - width, 0., TAU);
++    cr.set_line_width(width);
++    cr.set_source(&rim)?;
++    cr.stroke()?;
++
++    // As in the shader.
++    let width = f64::max(radius * 0.015, 2.);
++    cr.set_line_width(width);
++    cr.set_line_cap(cairo::LineCap::Round);
++    for i in 0..PRESSES {
++        let third = TAU / f64::from(PRESSES);
++        let from = f64::from(i) * third - PI / 2.;
++        let grey = if i < count { 0.96 } else { 0.2 };
++        cr.set_source_rgb(grey, grey, grey);
++        cr.arc(
++            0.,
++            0.,
++            radius - width / 2.,
++            from + 0.045,
++            from + third - 0.045,
++        );
++        cr.stroke()?;
++    }
++    Ok(())
 +}
 +
 +/// Stops or resumes the delivery of a touchscreen's events to everyone but us.
