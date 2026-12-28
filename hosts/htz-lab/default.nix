@@ -179,8 +179,6 @@ in
   ];
 
   nix.settings = {
-    keep-outputs = lib.mkForce false;
-    keep-derivations = lib.mkForce false;
     min-free = 4 * 1024 * 1024 * 1024;
     max-free = 8 * 1024 * 1024 * 1024;
   };

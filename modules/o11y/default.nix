@@ -83,13 +83,12 @@ let
     + "      - type: json_parser\n"
     + "        parse_from: body\n";
   # the defaults drop a batch after 5 minutes of failed sends and lose the queue on restart.
-  durableLogExporterYaml = lib.optionalString cfg.durableLogs.enable (
+  durableLogExporterYaml =
     "    retry_on_failure:\n"
     + "      max_elapsed_time: 0s\n"
     + "    sending_queue:\n"
     + "      storage: file_storage\n"
-    + "      block_on_overflow: true\n"
-  );
+    + "      block_on_overflow: true\n";
   # t3 logs pairing tokens and websocket credentials. on error, drop the batch rather than leak it.
   redactT3LogsYaml = lib.optionalString (cfg.extraLogFiles != [ ]) ''
     transform/redact_t3_logs:
@@ -144,7 +143,7 @@ let
           include_file_name: true
           include_file_path: true
           start_at: end
-          on_truncate: ${if cfg.durableLogs.enable then "read_whole_file" else "ignore"}
+          on_truncate: read_whole_file
           storage: file_storage
           operators:
             - type: regex_parser
@@ -354,9 +353,6 @@ in
       example = [ "/var/lib/my-service/events.jsonl" ];
       description = "JSONL event files that OpenTelemetry Collector forwards to the Axiom papertrail dataset.";
     };
-
-    durableLogs.enable = lib.mkEnableOption
-      "an on-disk log queue that retries until Axiom accepts it, and re-reading of truncated log files";
 
     extraLogFiles = lib.mkOption {
       type = lib.types.listOf lib.types.str;

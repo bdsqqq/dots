@@ -8,8 +8,9 @@
     package = pkgs.nixVersions.latest;
     settings = {
       experimental-features = [ "nix-command" "flakes" ];
-      keep-outputs = true;
-      keep-derivations = true;
+      # keeping these stops gc from collecting build inputs, which piled up to tens of GB.
+      keep-outputs = false;
+      keep-derivations = false;
       # Binary caches
       substituters =
         [ "https://cache.nixos.org/" "https://nix-community.cachix.org" ];

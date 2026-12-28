@@ -17,7 +17,6 @@ in
     ../../modules/primary-user.nix
     ../../modules/agent-decoy
     ../../modules/nix
-    ../../modules/lean-mac
     ../../modules/lnr
     ../../modules/nix/nix-ld.nix
     ../../modules/ssh
@@ -112,6 +111,11 @@ in
   # other hosts keep the pi extension's decrypt-on-demand fallback.
   my.mymind.credential.required = true;
   my.annasArchive.enable = true;
+  nix.settings = {
+    min-free = 10 * 1024 * 1024 * 1024;
+    max-free = 20 * 1024 * 1024 * 1024;
+  };
+
   my.transcription.enable = true;
   # the wrapper pins account and client, so plain `gog ...` works without flags.
   # secrets.yaml is encrypted to the key mbp-m2 shares with the user.

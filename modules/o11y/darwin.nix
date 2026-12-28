@@ -71,9 +71,46 @@ let
       exit 0
     fi
   '';
+
+  trimLogs = pkgs.writeShellScript "trim-logs" ''
+    set -euo pipefail
+    dir="''${1:-${homeDir}/Library/Logs}"
+    settle="''${2:-180}"
+
+    archive() {
+      ${pkgs.findutils}/bin/find "$dir" -xdev -type f -name '*.rotated.log' -print0 |
+        while IFS= read -r -d "" copy; do
+          log="''${copy%.rotated.log}.log"
+          ${pkgs.gzip}/bin/gzip -c "$copy" > "$log.1.gz.tmp"
+          mv -f "$log.1.gz.tmp" "$log.1.gz"
+          rm -f "$copy"
+        done
+    }
+
+    # finish copies left by an interrupted run.
+    archive
+    ${pkgs.findutils}/bin/find "$dir" -xdev -type f -name '*.log' ! -name 'otelcol-axiom*' -size +50M -print0 |
+      while IFS= read -r -d "" log; do
+        # an apfs clone is instant, so almost nothing can be written before the truncate.
+        /bin/cp -c "$log" "''${log%.log}.rotated.log"
+        : > "$log"
+      done
+    # otelcol polls every 30s and recognizes the copy, so it ships the unread tail from there.
+    sleep "$settle"
+    archive
+  '';
 in
 {
   config = lib.mkIf cfg.enable {
+    # launchd holds these logs open in append mode, so copy then truncate; a rename would
+    # leave the service writing to the old file. one compressed generation is kept.
+    launchd.user.agents.trim-logs.serviceConfig = {
+      ProgramArguments = [ "${trimLogs}" ];
+      StartCalendarInterval = [ { Hour = 4; Minute = 0; } ];
+      ProcessType = "Background";
+      StandardErrorPath = "${homeDir}/Library/Logs/trim-logs.log";
+    };
+
     launchd.daemons.darwin-host-metrics = {
       command = sample;
       serviceConfig = {
