@@ -51,7 +51,21 @@ Item {
         }
     }
 
+    // A settings change can beat the initial read. Writing to the same FileView
+    // cancels that read and leaves session selection waiting for memoryReady.
+    property bool saveAfterLoad: false
+    onMemoryReadyChanged: {
+        if (memoryReady && saveAfterLoad) {
+            saveAfterLoad = false
+            saveMemory()
+        }
+    }
+
     function saveMemory() {
+        if (!root.memoryReady) {
+            root.saveAfterLoad = true
+            return
+        }
         root.normalizeMemory()
 
         const memory = {}

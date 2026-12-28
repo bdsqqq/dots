@@ -95,7 +95,8 @@ Item {
     property bool fprintdHasDevice: false
 
     property int defaultAuthTimeoutMs: 10000
-    property int externalAuthTimeoutMs: 30000
+    // Leave 10s after pam_fprintd's 30s timeout for the password prompt.
+    property int externalAuthTimeoutMs: 40000
     property int memoryFlushDelayMs: 120
     property int maxPasswordSessionTransitionRetries: 2
     property int passwordSessionTransitionRetryCount: 0
@@ -203,10 +204,8 @@ Item {
     }
 
     function setPassword(password) {
+        root.passwordSubmitRequested = false
         GreetCore.GreetdState.passwordBuffer = password || ""
-        if (!GreetCore.GreetdState.passwordBuffer) {
-            root.passwordSubmitRequested = false
-        }
     }
 
     function resetUser() {
@@ -258,17 +257,18 @@ Item {
     }
 
     function submitBufferedPassword() {
+        if (!root.pendingPasswordResponse || !root.passwordSubmitRequested || !GreetCore.GreetdState.passwordBuffer) {
+            return
+        }
+
         root.pendingPasswordResponse = false
         root.resetPasswordSessionTransition(true)
         root.awaitingExternalAuth = false
         authTimeout.interval = root.defaultAuthTimeoutMs
         authTimeout.restart()
 
-        // some pam stacks only move forward once they receive a response, even if
-        // the response is intentionally empty for fingerprint / u2f flows.
-        Greetd.respond(GreetCore.GreetdState.passwordBuffer || "")
+        Greetd.respond(GreetCore.GreetdState.passwordBuffer)
         GreetCore.GreetdState.clearPassword()
-        return true
     }
 
     function startAuthSession(submitPassword) {
@@ -277,19 +277,12 @@ Item {
             return
         }
 
-        const hasPasswordBuffer = GreetCore.GreetdState.passwordBuffer && GreetCore.GreetdState.passwordBuffer.length > 0
-        if (Greetd.state !== GreetdState.Inactive) {
-            if (root.pendingPasswordResponse && submitPassword) {
+        const hasPasswordBuffer = GreetCore.GreetdState.passwordBuffer.length > 0
+        const requestPassword = submitPassword && hasPasswordBuffer
+        if (Greetd.state !== GreetdState.Inactive || root.cancelingExternalAuthForPassword) {
+            if (requestPassword) {
+                root.passwordSubmitRequested = true
                 root.submitBufferedPassword()
-            } else if (submitPassword) {
-                root.passwordSubmitRequested = true
-            }
-            return
-        }
-
-        if (root.cancelingExternalAuthForPassword) {
-            if (submitPassword) {
-                root.passwordSubmitRequested = true
             }
             return
         }
@@ -299,7 +292,7 @@ Item {
         }
 
         root.pendingPasswordResponse = false
-        root.passwordSubmitRequested = submitPassword
+        root.passwordSubmitRequested = requestPassword
         root.awaitingExternalAuth = !submitPassword && !hasPasswordBuffer && root.supportsExternalAuth
         const waitingOnExternalBeforePassword = submitPassword && root.supportsExternalAuth
         authTimeout.interval = (root.awaitingExternalAuth || waitingOnExternalBeforePassword)
@@ -307,6 +300,14 @@ Item {
             : root.defaultAuthTimeoutMs
         authTimeout.restart()
         Greetd.createSession(GreetCore.GreetdState.username)
+    }
+
+    function dismissPasswordPrompt() {
+        if (!root.pendingPasswordResponse || root.passwordSubmitRequested || GreetCore.GreetdState.unlocking) return
+        root.pendingPasswordResponse = false
+        root.clearAuthFeedback()
+        GreetCore.GreetdState.clearPassword()
+        Greetd.cancelSession()
     }
 
     function startPasswordAuth() {
@@ -645,44 +646,34 @@ Item {
         target: Greetd
 
         function onAuthMessage(message, error, responseRequired, echoResponse) {
+            if (Greetd.state !== GreetdState.Authenticating) {
+                return
+            }
+
             if (responseRequired) {
                 root.cancelingExternalAuthForPassword = false
                 root.passwordSessionTransitionRetryCount = 0
                 root.awaitingExternalAuth = false
                 root.pendingPasswordResponse = true
 
-                const hasPasswordBuffer = GreetCore.GreetdState.passwordBuffer && GreetCore.GreetdState.passwordBuffer.length > 0
-                if (!root.passwordSubmitRequested && hasPasswordBuffer) {
-                    root.passwordSubmitRequested = true
-                }
-
-                if (root.passwordSubmitRequested && !root.submitBufferedPassword()) {
-                    root.passwordSubmitRequested = false
-                }
-
-                if (root.passwordSubmitRequested || hasPasswordBuffer) {
-                    authTimeout.interval = root.defaultAuthTimeoutMs
-                    authTimeout.restart()
-                } else {
-                    authTimeout.stop()
-                }
+                authTimeout.stop()
+                root.submitBufferedPassword()
                 return
             }
 
+            // Quickshell acknowledges informational messages itself.
             root.pendingPasswordResponse = false
-            const externalPrompt = !responseRequired
             if (!root.passwordSubmitRequested) {
-                root.awaitingExternalAuth = root.supportsExternalAuth && externalPrompt
+                root.awaitingExternalAuth = root.supportsExternalAuth
             }
 
-            if (root.awaitingExternalAuth || (root.passwordSubmitRequested && externalPrompt && (root.pamHasFingerprint || root.pamHasU2f))) {
+            if (root.awaitingExternalAuth || (root.passwordSubmitRequested && (root.pamHasFingerprint || root.pamHasU2f))) {
                 authTimeout.interval = root.externalAuthTimeoutMs
             } else {
                 authTimeout.interval = root.defaultAuthTimeoutMs
             }
 
             authTimeout.restart()
-            Greetd.respond("")
         }
 
         function onStateChanged() {
@@ -708,6 +699,7 @@ Item {
         }
 
         function onReadyToLaunch() {
+            GreetCore.GreetdState.clearPassword()
             root.awaitingExternalAuth = false
             root.pendingPasswordResponse = false
             root.resetPasswordSessionTransition(true)
@@ -721,6 +713,7 @@ Item {
             if (!sessionCommand) {
                 root.authPhase = "error"
                 root.authFeedbackMessage = "selected session is unavailable"
+                Greetd.cancelSession()
                 return
             }
 
