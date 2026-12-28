@@ -6,7 +6,7 @@
  * It never writes, deletes or restores a working file, and never commits or pushes.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,16 @@ const sharedIgnores = fileURLToPath(new URL("../../shell/ignore-common", import.
 
 const operations = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"];
 const ABSENT = "absent";
+
+/** A remote may refuse a burst of connections, so only this many fetches run at once. */
+const fetchLimit = 8;
+let fetches = 0;
+const queued: (() => void)[] = [];
+async function fetching<T>(work: () => Promise<T>): Promise<T> {
+  // a finished fetch hands its place to the next in line instead of freeing it, so nothing can cut in.
+  if (fetches < fetchLimit) fetches++; else await new Promise<void>(next => queued.push(next));
+  try { return await work(); } finally { const next = queued.shift(); if (next) next(); else fetches--; }
+}
 
 export async function align(repo: string, options: Options = {}): Promise<Result> {
   // an inherited GIT_DIR or GIT_INDEX_FILE would point these commands at another repository.
@@ -72,10 +82,15 @@ export async function align(repo: string, options: Options = {}): Promise<Result
   if (!upstream.startsWith("refs/remotes/") || !remote || remote === ".") return { status: "skipped", reason: "no_upstream" };
   if (sources.length !== 1) return { status: "skipped", reason: "several_upstreams" };
 
+  // nearly all of a run is this wait on the remote, so it is the one step that lets other repositories go on.
   // an empty refmap: otherwise git also applies remote.*.fetch, which can write any ref.
-  const fetched = run(["fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance",
-    "--refmap=", remote, `+${sources[0]}:${upstream}`]);
-  if (fetched.status !== 0) return { status: "skipped", reason: "fetch_failed" };
+  const fetched = await fetching(() => new Promise<number | null>(done => {
+    const child = spawn("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules",
+      "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", remote, `+${sources[0]}:${upstream}`], { env, stdio: "ignore", timeout: 180_000 });
+    child.once("error", () => done(null));
+    child.once("close", done);
+  }));
+  if (fetched !== 0) return { status: "skipped", reason: "fetch_failed" };
 
   const active = () => operations.some(marker => existsSync(join(gitDir, marker)));
   if (active()) return { status: "blocked", reason: "git_operation_active" };
@@ -313,25 +328,67 @@ export async function align(repo: string, options: Options = {}): Promise<Result
 
 const version = (mode: string, hash: string) => mode === "000000" ? ABSENT : `${mode} ${hash}`;
 
-type Entry = { name: string; type: string; children?: Entry[] };
+type Entry = { type?: string; deleted?: boolean; invalid?: boolean; ignored?: boolean };
+const synced = (entry?: Entry) => entry?.type === "FILE_INFO_TYPE_DIRECTORY" && !entry.deleted && !entry.invalid && !entry.ignored;
 
-/** Checkouts inside synced folders. Syncthing's own index decides what is synced, so its ignore rules apply. */
+/**
+ * Checkouts inside synced folders. The disk says where the checkouts are, because syncthing takes
+ * seconds to list a folder's tree. Its index still decides which of them are synced, so its ignore rules apply.
+ * `api` resolves to null for something syncthing doesn't have.
+ */
 export async function discover(api: (path: string) => Promise<unknown>): Promise<string[]> {
   const repos: string[] = [];
-  const visit = (directory: string, entries: Entry[]) => {
-    if (lstatSync(join(directory, ".git"), { throwIfNoEntry: false })) repos.push(directory);
-    for (const entry of entries) {
-      if (entry.type !== "FILE_INFO_TYPE_DIRECTORY") continue;
-      const path = join(directory, entry.name);
-      // the index can lag the disk, where a link may have taken the directory's place and lead out of the folder.
-      if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) visit(path, entry.children ?? []);
-    }
-  };
   for (const folder of await api("config/folders") as { id: string; path: string; paused?: boolean }[]) {
     if (folder.paused) continue;
-    visit(folder.path.replace(/^~(?=\/|$)/, homedir()), await api(`db/browse?folder=${encodeURIComponent(folder.id)}&dirsonly=true`) as Entry[] ?? []);
+    const root = folder.path.replace(/^~(?=\/|$)/, homedir()), id = encodeURIComponent(folder.id);
+    const skip = ignored((await api(`db/ignores?folder=${id}`) as { expanded?: string[] } | null)?.expanded ?? []);
+    const found: string[] = [];
+    const visit = (path: string) => {
+      let entries;
+      // a directory that is gone or unreadable has no checkout to move.
+      try { entries = readdirSync(join(root, path), { withFileTypes: true }); } catch { return; }
+      if (entries.some(entry => entry.name === ".git")) found.push(path);
+      for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : 1)) {
+        const child = path ? `${path}/${entry.name}` : entry.name;
+        // not through links: one can lead out of the folder.
+        if (entry.isDirectory() && entry.name !== ".git" && !skip(child)) visit(child);
+      }
+    };
+    visit("");
+    const kept = await Promise.all(found.map(async path => {
+      // the folder itself has no entry in its own index.
+      if (!path) return true;
+      // syncthing indexes names in NFC, whatever form the disk returns.
+      const entry = await api(`db/file?folder=${id}&file=${encodeURIComponent(path.normalize("NFC"))}`) as { global?: Entry; local?: Entry } | null;
+      return synced(entry?.global) && synced(entry?.local);
+    }));
+    repos.push(...found.filter((_, i) => kept[i]).map(path => join(root, path)));
   }
   return repos;
+}
+
+/**
+ * Whether syncthing's ignore patterns certainly cover a directory, so the walk can pass it by. Only a
+ * shortcut past trees like node_modules: whatever it lets through is still checked against the index.
+ */
+function ignored(patterns: string[]): (path: string) => boolean {
+  const exact: string[] = [], anyCase: string[] = [];
+  for (let pattern of patterns) {
+    let list = exact, prefix;
+    while ((prefix = pattern.match(/^(\(\?[di]\)|!)/)?.[0])) {
+      // an exception can reach inside an ignored directory, so none is safe to pass by.
+      if (prefix === "!") return () => false;
+      if (prefix === "(?i)") list = anyCase;
+      pattern = pattern.slice(prefix.length);
+    }
+    // classes, alternatives and escapes aren't read here; leaving a pattern out only makes the walk longer.
+    if (/[[\]{}\\]/.test(pattern)) continue;
+    list.push(pattern.replace(/^\//, "").replace(/[.+^$()|]/g, "\\$&")
+      .replace(/\*\*|\*|\?/g, wildcard => wildcard === "**" ? ".*" : wildcard === "*" ? "[^/]*" : "[^/]"));
+  }
+  const tests = [[exact, ""], [anyCase, "i"]].filter(([list]) => list!.length)
+    .map(([list, flags]) => new RegExp(`^(?:${(list as string[]).join("|")})$`, flags as string));
+  return path => tests.some(test => test.test(path));
 }
 
 function syncthingApi(): (path: string) => Promise<unknown> {
@@ -343,6 +400,8 @@ function syncthingApi(): (path: string) => Promise<unknown> {
   if (!key || !port) throw new Error("syncthing config has no api key or address");
   return async path => {
     const response = await fetch(`http://127.0.0.1:${port}/rest/${path}`, { headers: { "X-API-Key": key }, signal: AbortSignal.timeout(180_000) });
+    // how it answers for a path that isn't in its index, such as one inside an ignored directory.
+    if (response.status === 404) return null;
     if (!response.ok) throw new Error(`syncthing answered ${response.status}`);
     return response.json();
   };
@@ -384,19 +443,24 @@ async function main(args: string[]): Promise<number> {
     }
     if (background) event.finish("succeeded", { itemCount: repos.length });
   }
-  let failed = false;
-  for (const repo of repos) {
+  // all at once: each waits on its remote. the reports still come out in the order asked for.
+  const reports = repos.map(async repo => {
     const event = events.begin("repo.align");
     try {
       const result = await align(repo, { dryRun });
       // events carry no paths; run `git-align` on the host to see which repository it was.
       if (background) event.finish(outcomes[result.status], { action: result.status, reasonCode: result.reason, changed: result.status === "aligned", revision: result.revision, pendingCount: result.waitingFor?.length ?? 0 });
-      else console.log(describe(repo, result));
+      return { failed: false, text: describe(repo, result) };
     } catch (error) {
-      failed = true;
       if (background) event.finish("failed", { errorCode: safeErrorCode(error) });
-      else console.error(`failed   ${repo}  ${error instanceof Error ? error.message : error}`);
+      return { failed: true, text: `failed   ${repo}  ${error instanceof Error ? error.message : error}` };
     }
+  });
+  let failed = false;
+  for (const report of reports) {
+    const { failed: thisFailed, text } = await report;
+    failed ||= thisFailed;
+    if (!background) (thisFailed ? console.error : console.log)(text);
   }
   return failed ? 1 : 0;
 }

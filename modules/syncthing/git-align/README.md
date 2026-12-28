@@ -47,8 +47,12 @@ the branch. it never removes a lock it didn't take.
 ## which repositories
 
 any checkout inside a synced folder, on whatever branch it is on, using that
-branch's own upstream. there is nothing to register: syncthing's index says
-which directories are synced. a repository whose files arrive on a host that
+branch's own upstream. there is nothing to register: it looks on disk for
+checkouts, passing by directories syncthing's ignore patterns cover, then asks
+syncthing's index whether each one is synced. listing the tree through
+syncthing gave the same answer but took 5 to 10 seconds, at times over a
+minute. repositories are fetched at the same time, at most 8 at once, because
+nearly all of a run is waiting on the remote. a repository whose files arrive on a host that
 has no `.git` for it still needs a clone there, because files alone don't say
 where they came from. shallow and sparse checkouts are skipped.
 

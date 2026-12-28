@@ -263,14 +263,73 @@ test("skips checkouts without a branch to follow", async t => {
 
 test("finds checkouts in what syncthing says is synced", async t => {
   const f = fleet(t);
-  const root = dirname(f.lap), dir = (name: string, children: unknown[] = []) => ({ name, type: "FILE_INFO_TYPE_DIRECTORY", children });
+  const root = dirname(f.lap), directory = { type: "FILE_INFO_TYPE_DIRECTORY" }, here = { global: directory, local: directory };
+  const checkout = (path: string) => mkdirSync(join(root, path, ".git"), { recursive: true });
+  for (const path of ["lap/nested", "lap/Node_Modules/dep", "lap/logs.d/x", "gone", "local-only", "caf\u00e9"]) checkout(path);
+  symlinkSync(f.desk, join(root, "now-a-link"));
   const answers: Record<string, unknown> = {
     "config/folders": [{ id: "x y", path: root }, { id: "off", path: root, paused: true }],
-    // desk is on disk but not in the index, as an ignored directory would be.
-    "db/browse?folder=x%20y&dirsonly=true": [dir("lap", [dir("new")]), dir("deleted-since"), dir("now-a-link")],
+    "db/ignores?folder=x%20y": { expanded: ["(?d)(?i)**/node_modules", "/lap/*.d", "(?i)other"] },
+    "db/file?folder=x%20y&file=lap": here,
+    "db/file?folder=x%20y&file=lap%2Fnested": here,
+    // the name as syncthing stores it, whichever form the disk gives back.
+    "db/file?folder=x%20y&file=caf%C3%A9": here,
+    // on disk, but syncthing ignores it, has no entry for it, or saw it deleted elsewhere.
+    "db/file?folder=x%20y&file=desk": { global: directory, local: { ...directory, ignored: true, invalid: true } },
+    "db/file?folder=x%20y&file=local-only": null,
+    "db/file?folder=x%20y&file=gone": { global: { ...directory, deleted: true }, local: directory },
   };
-  symlinkSync(f.desk, join(root, "now-a-link"));
+  const asked: string[] = [];
+  const found = await discover(async path => { assert.ok(path in answers, path); asked.push(path); return answers[path]; });
+  assert.deepEqual(found, ["caf\u00e9", "lap", "lap/nested"].map(path => join(root, path)));
+  // ignored trees are passed by, so nothing asks about what is inside them.
+  assert.ok(!asked.some(path => /Node_Modules|logs\.d|now-a-link/.test(path)), asked.join("\n"));
+});
+
+test("an exception among the ignore patterns leaves the decision to syncthing's index", async t => {
+  const f = fleet(t);
+  const root = dirname(f.lap), directory = { type: "FILE_INFO_TYPE_DIRECTORY" }, here = { global: directory, local: directory };
+  mkdirSync(join(root, "lap/node_modules/kept/.git"), { recursive: true });
+  mkdirSync(join(root, "lap/node_modules/dropped/.git"), { recursive: true });
+  const answers: Record<string, unknown> = {
+    "config/folders": [{ id: "x", path: root }],
+    "db/ignores?folder=x": { expanded: ["!/lap/node_modules/kept", "**/node_modules", "desk"] },
+    "db/file?folder=x&file=lap": here,
+    "db/file?folder=x&file=lap%2Fnode_modules%2Fkept": here,
+    "db/file?folder=x&file=lap%2Fnode_modules%2Fdropped": null,
+    "db/file?folder=x&file=desk": null,
+  };
+  assert.deepEqual(await discover(async path => { assert.ok(path in answers, path); return answers[path]; }),
+    [f.lap, join(f.lap, "node_modules/kept")]);
+});
+
+test("the synced folder itself can be the checkout", async t => {
+  const f = fleet(t);
+  const answers: Record<string, unknown> = { "config/folders": [{ id: "x", path: f.lap }], "db/ignores?folder=x": { expanded: [] } };
   assert.deepEqual(await discover(async path => { assert.ok(path in answers, path); return answers[path]; }), [f.lap]);
+});
+
+test("repositories are fetched at the same time, and reported in the order given", async t => {
+  const f = fleet(t);
+  const bin = mkdtempSync(join(f.root, "bin-")), marks = mkdtempSync(join(f.root, "marks-"));
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  // each fetch waits until the other has started too. one after another, the first would give up and fail.
+  writeFileSync(join(bin, "git"), `#!/bin/sh
+case " $* " in *" fetch "*)
+  : > '${marks}'/$$
+  tries=0
+  while [ "$(ls '${marks}' | wc -l)" -lt 2 ]; do
+    tries=$((tries + 1)); [ "$tries" -gt 100 ] && exit 1
+    sleep 0.1
+  done;;
+esac
+exec '${real}' "$@"
+`, { mode: 0o755 });
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", fileURLToPath(new URL("./git-align.ts", import.meta.url)), f.lap, f.desk],
+    { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split("\n").map(line => line.split(/\s+/).slice(0, 3).join(" ")),
+    [`current ${f.lap} at_upstream`, `current ${f.desk} at_upstream`]);
 });
 
 test("a local merge is unpublished, even when everything it merged was published", async t => {
