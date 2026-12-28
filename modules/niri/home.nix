@@ -165,8 +165,7 @@ else {
             "fill"
           ];
         }
-        # quickshell, lisgd-niri and Vicinae have systemd user services. A second
-        # Vicinae server here survives service upgrades and blocks the new instance.
+        # quickshell and lisgd-niri have systemd user services; don't start them here.
         { argv = [ "${pkgs.xwayland-satellite}/bin/xwayland-satellite" ":0" ]; }
       ];
 
@@ -320,8 +319,8 @@ else {
         "Mod+Q".action = close-window;
         "Mod+Return".action = spawn "${pkgs.ghostty}/bin/ghostty";
         "Mod+Space".action =
-          spawn "${inputs.vicinae.packages.${hostSystem}.default}/bin/vicinae"
-          "toggle";
+          spawn "${pkgs.quickshellWrapped}/bin/qs"
+          "ipc" "call" "launcher" "toggle";
         "Mod+T".action = spawn "${toggleTheme}/bin/toggle-theme";
         "Mod+Period".action =
           spawn "${pkgs.quickshellWrapped}/bin/qs"

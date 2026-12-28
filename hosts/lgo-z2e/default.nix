@@ -335,7 +335,6 @@ in
       headMode = "graphical";
       torchBackend = "cpu";
     };
-    sharedModules = [ inputs.vicinae.homeManagerModules.default ];
     users.bdsqqq = {
       home.username = "bdsqqq";
       home.homeDirectory = "/home/bdsqqq";
@@ -502,24 +501,7 @@ in
           };
         };
       };
-
-      programs.vicinae = {
-        enable = true;
-        systemd.enable = true;
-        systemd.autoStart = true;
-        # native settings file, edited live: vicinae watches override files and
-        # applies them above its own program-written settings.json.
-        settingOverrides = [
-          "${config.my.paths.commonplace}/01_files/nix/modules/vicinae/lgo-z2e.json"
-        ];
-      };
     };
-  };
-
-  nix.settings = {
-    extra-substituters = [ "https://vicinae.cachix.org" ];
-    extra-trusted-public-keys =
-      [ "vicinae.cachix.org-1:1kDrfienkGHPYbkpNj1mWTr7Fm1+zcenzgTizIcI3oc=" ];
   };
 
   services.fprintd.enable = true;

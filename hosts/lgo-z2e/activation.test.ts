@@ -19,9 +19,7 @@ test("cold home activation waits for networking; Rex ordering has no boot cycle"
     after = home.after;
     wants = home.wants;
     timeout = home.serviceConfig.TimeoutStartSec;
-    launcherEnabled = c.home-manager.users.bdsqqq.programs.vicinae.systemd.enable;
-    launcherAutostart = c.home-manager.users.bdsqqq.programs.vicinae.systemd.autoStart;
-    startup = map (command: command.argv) c.home-manager.users.bdsqqq.programs.niri.settings.spawn-at-startup;
+    launcher = c.home-manager.users.bdsqqq.programs.niri.settings.binds."Mod+Space".action.spawn;
     units = builtins.listToAttrs (map (name: {
       inherit name;
       value = c.systemd.units.\${name}.text;
@@ -36,9 +34,8 @@ test("cold home activation waits for networking; Rex ordering has no boot cycle"
   }
   assert.ok(c.wants.includes("network-online.target"));
   assert.equal(c.timeout, "30min");
-  assert.equal(c.launcherEnabled, true);
-  assert.equal(c.launcherAutostart, true);
-  assert.ok(!c.startup.some((argv: string[]) => argv[0].endsWith("/vicinae") && argv.includes("server")));
+  assert.match(c.launcher[0], /quickshell-wrapped\/bin\/qs$/);
+  assert.deepEqual(c.launcher.slice(1), ["ipc", "call", "launcher", "toggle"]);
 
   const dir = mkdtempSync(join(tmpdir(), "lgo-activation-"));
   try {

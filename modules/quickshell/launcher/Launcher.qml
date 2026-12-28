@@ -1,7 +1,7 @@
 // Launcher.qml
 // touch-first launcher: apps plus system actions, searched with match-sorter
 // ranking, some actions taking a second step (pick a value, confirm).
-// why: vicinae's list can't be scrolled by touch on the handheld. this reuses
+// why: the list has to scroll by touch on the handheld. this reuses
 //      the shell's own frames and tokens so it looks like the rest of it.
 //
 // liquid glass over a snapshot of the output, taken as the window maps
