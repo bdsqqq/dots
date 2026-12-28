@@ -34,6 +34,7 @@
           ./niri-wake-prompt.patch
           ./niri-monitors-power-ipc.patch
           ./niri-shell-edge.patch
+          ./niri-touch-overview.patch
         ];
       })
     else pkgs.niri;

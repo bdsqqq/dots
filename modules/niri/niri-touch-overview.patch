@@ -1,0 +1,1719 @@
+diff --git a/src/backend/tty.rs b/src/backend/tty.rs
+index 564ab93..7fec7cd 100644
+--- a/src/backend/tty.rs
++++ b/src/backend/tty.rs
+@@ -613,7 +613,7 @@ impl Tty {
+     }
+ 
+     fn on_session_event(&mut self, niri: &mut Niri, event: SessionEvent) {
+-        niri.shell_edge.cancel();
++        niri.cancel_shell_touch();
+         let _span = tracy_client::span!("Tty::on_session_event");
+ 
+         match event {
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 4f1e167..9de6361 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -78,7 +78,9 @@ pub mod scroll_tracker;
+ mod shell_edge;
+ pub mod spatial_movement_grab;
+ pub mod swipe_tracker;
++pub(crate) mod touch_overview;
+ pub mod touch_overview_grab;
++mod touch_pinch;
+ 
+ use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
+ 
+@@ -197,7 +199,9 @@ impl State {
+         }
+ 
+         // record occupancy before a wake-up can consume the down or turn the screen on.
+-        self.observe_shell_edge(&event);
++        if self.route_shell_touch(&event) {
++            return;
++        }
+         if self.on_wake_prompt_input(&event) {
+             return;
+         }
+@@ -1140,7 +1144,7 @@ impl State {
+             return;
+         }
+ 
+-        self.niri.shell_edge.cancel();
++        self.niri.cancel_shell_touch();
+         if let Some(touch) = self.niri.seat.get_touch() {
+             touch.cancel(self);
+         }
+diff --git a/src/input/shell_edge.rs b/src/input/shell_edge.rs
+index 3917575..d4a1732 100644
+--- a/src/input/shell_edge.rs
++++ b/src/input/shell_edge.rs
+@@ -11,7 +11,7 @@ use crate::ui::wake_prompt::WakePrompt;
+ use crate::utils::get_credentials_for_surface;
+ 
+ impl State {
+-    fn shell_edge_allowed(&self) -> bool {
++    pub(super) fn shell_touch_allowed(&self) -> bool {
+         let n = &self.niri;
+         matches!(n.lock_state, LockState::Unlocked)
+             && self.backend.is_active()
+@@ -22,10 +22,15 @@ impl State {
+             && !n.window_mru_ui.is_open()
+             && !n.screenshot_ui.is_open()
+             && !n.exit_confirm_dialog.is_open()
+-            && !n.layout.is_overview_open()
+             && n.popup_grab.is_none()
+             && !n.seat.get_keyboard().is_some_and(|k| k.is_grabbed())
+             && !n.seat.get_pointer().is_some_and(|p| p.is_grabbed())
++    }
++
++    fn shell_edge_allowed(&self) -> bool {
++        let n = &self.niri;
++        self.shell_touch_allowed()
++            && !n.layout.is_overview_open()
+             && n.seat.get_touch().is_some_and(|t| {
+                 // smithay installs this implicit grab on every ordinary app down.
+                 t.with_grab(|_, grab| grab.as_any().is::<TouchDownGrab<State>>())
+@@ -33,7 +38,8 @@ impl State {
+             })
+     }
+ 
+-    pub(crate) fn refresh_shell_edge(&mut self) {
++    pub(crate) fn refresh_shell_touch(&mut self) {
++        self.refresh_touch_overview();
+         if self.niri.shell_edge.active() && !self.shell_edge_allowed() {
+             self.niri.shell_edge.cancel();
+         }
+@@ -82,13 +88,20 @@ impl State {
+         Some(point)
+     }
+ 
+-    pub(super) fn observe_shell_edge<I: InputBackend + 'static>(&mut self, input: &InputEvent<I>) {
+-        if !self.niri.shell_edge_enabled
+-            || TypeId::of::<I>() != TypeId::of::<LibinputInputBackend>()
+-        {
+-            return;
++    pub(super) fn route_shell_touch<I: InputBackend + 'static>(
++        &mut self,
++        input: &InputEvent<I>,
++    ) -> bool {
++        let physical = TypeId::of::<I>() == TypeId::of::<LibinputInputBackend>();
++        #[cfg(test)]
++        let physical = physical
++            || TypeId::of::<I>()
++                == TypeId::of::<crate::tests::test_input_backend::TestInputBackend>();
++        if !self.niri.shell_edge_enabled || !physical {
++            return false;
+         }
+-        self.refresh_shell_edge();
++        self.refresh_shell_touch();
++        let first = self.niri.shell_edge.held().is_empty();
+         match input {
+             InputEvent::TouchDown { event } => {
+                 let point = self.shell_edge_point(event, true);
+@@ -122,5 +135,6 @@ impl State {
+             }
+             _ => (),
+         }
++        self.route_touch_overview(input, first)
+     }
+ }
+diff --git a/src/input/touch_overview.rs b/src/input/touch_overview.rs
+new file mode 100644
+index 0000000..6c1091e
+--- /dev/null
++++ b/src/input/touch_overview.rs
+@@ -0,0 +1,296 @@
++use std::collections::HashSet;
++use std::time::{Duration, Instant};
++
++use calloop::timer::{TimeoutAction, Timer};
++use calloop::RegistrationToken;
++use smithay::backend::input::{AbsolutePositionEvent, Device, Event, InputEvent, TouchEvent};
++use smithay::input::touch::TouchDownGrab;
++use smithay::output::Output;
++
++use super::touch_pinch::{Action, Pinch};
++use super::{InputBackend, TouchOverviewGrab};
++use crate::niri::{Niri, State};
++
++const TRACKING_TIMEOUT: Duration = Duration::from_secs(2);
++const CLAIMED_IDLE: Duration = Duration::from_secs(10);
++
++#[derive(Default)]
++pub(crate) struct TouchOverview {
++    scan: Option<Scan>,
++    // After cancellation only slot identities survive, never positions. Even a
++    // late lift after lock or rotation mustn't activate a new client or UI.
++    suppressed: HashSet<(String, i32)>,
++    skip_frame: Option<bool>,
++}
++
++#[derive(PartialEq)]
++enum Phase {
++    Tracking,
++    Claimed,
++    Draining,
++}
++
++struct Scan {
++    pinch: Pinch,
++    device: String,
++    output: Output,
++    started_open: bool,
++    phase: Phase,
++    deadline: Instant,
++    timer: RegistrationToken,
++}
++
++impl Niri {
++    pub(crate) fn cancel_shell_touch(&mut self) {
++        self.shell_edge.cancel();
++        self.cancel_touch_overview();
++    }
++
++    pub(super) fn touch_overview_candidate(&self) -> bool {
++        self.touch_overview.scan.is_some() && self.shell_edge.held().len() >= 4
++    }
++
++    fn cancel_touch_overview(&mut self) {
++        if let Some(scan) = self.touch_overview.scan.take() {
++            self.event_loop.remove(scan.timer);
++            if scan.phase == Phase::Claimed {
++                self.layout.touch_overview_end(scan.started_open);
++                self.queue_redraw_all();
++            }
++        }
++    }
++
++    fn start_touch_overview(&mut self, device: String) {
++        let Some(output) = self.output_for_touch().cloned() else {
++            return;
++        };
++        let deadline = Instant::now() + TRACKING_TIMEOUT;
++        let Ok(timer) =
++            self.event_loop
++                .insert_source(Timer::from_deadline(deadline), |_, _, state| {
++                    let n = &mut state.niri;
++                    if let Some(scan) = &n.touch_overview.scan {
++                        if scan.deadline > Instant::now() {
++                            return TimeoutAction::ToInstant(scan.deadline);
++                        }
++                        n.cancel_touch_overview();
++                    }
++                    TimeoutAction::Drop
++                })
++        else {
++            return;
++        };
++        self.touch_overview.scan = Some(Scan {
++            pinch: Pinch::default(),
++            device,
++            output,
++            started_open: self.layout.is_overview_open(),
++            phase: Phase::Tracking,
++            deadline,
++            timer,
++        });
++    }
++}
++
++impl State {
++    fn touch_overview_allowed(&self) -> bool {
++        self.shell_touch_allowed()
++            && self.niri.seat.get_touch().is_some_and(|touch| {
++                touch
++                    .with_grab(|_, grab| {
++                        let grab = grab.as_any();
++                        grab.is::<TouchDownGrab<State>>() || grab.is::<TouchOverviewGrab>()
++                    })
++                    .unwrap_or(true)
++            })
++    }
++
++    pub(super) fn refresh_touch_overview(&mut self) {
++        let n = &self.niri;
++        let Some(scan) = &n.touch_overview.scan else {
++            return;
++        };
++        let owns_layout = match scan.phase {
++            Phase::Tracking => {
++                n.layout.can_start_touch_overview()
++                    && n.layout.is_overview_open() == scan.started_open
++            }
++            Phase::Claimed => n.layout.touch_overview_active(),
++            Phase::Draining => true,
++        };
++        if !owns_layout
++            || scan.deadline <= Instant::now()
++            || n.output_for_touch() != Some(&scan.output)
++            || !self.touch_overview_allowed()
++        {
++            self.niri.cancel_touch_overview();
++        }
++    }
++
++    fn pinch_point<I: InputBackend>(
++        &self,
++        event: &impl AbsolutePositionEvent<I>,
++    ) -> Option<(f64, f64)> {
++        let scan = self.niri.touch_overview.scan.as_ref()?;
++        let geo = self.niri.global_space.output_geometry(&scan.output)?;
++        let local = self.compute_touch_location(event)? - geo.loc.to_f64();
++        let size = geo.size.to_f64();
++        let unit = size.w.min(size.h);
++        (unit > 0. && (0.0..=size.w).contains(&local.x) && (0.0..=size.h).contains(&local.y))
++            .then_some((local.x / unit, local.y / unit))
++    }
++
++    // Called after the edge observer has accounted for this event, before wake
++    // or application dispatch. A scan can start only on a fresh, physical MT down.
++    pub(super) fn route_touch_overview<I: InputBackend>(
++        &mut self,
++        input: &InputEvent<I>,
++        first: bool,
++    ) -> bool {
++        use InputEvent::*;
++        let (device, slot, time) = match input {
++            TouchDown { event } => (event.device().id(), i32::from(event.slot()), event.time()),
++            TouchMotion { event } => (event.device().id(), i32::from(event.slot()), event.time()),
++            TouchUp { event } => (event.device().id(), i32::from(event.slot()), event.time()),
++            TouchCancel { event } => (event.device().id(), i32::from(event.slot()), event.time()),
++            TouchFrame { event } => (event.device().id(), -1, event.time()),
++            DeviceRemoved { device } => {
++                self.niri.cancel_touch_overview();
++                let id = device.id();
++                self.niri
++                    .touch_overview
++                    .suppressed
++                    .retain(|(dev, _)| *dev != id);
++                return false;
++            }
++            DeviceAdded { .. } | GestureSwipeBegin { .. } => {
++                self.niri.cancel_touch_overview();
++                return false;
++            }
++            _ => return false,
++        };
++        let frame = matches!(input, TouchFrame { .. });
++        let down = matches!(input, TouchDown { .. });
++        let id = (device, slot);
++        let n = &mut self.niri;
++        if n.touch_overview
++            .scan
++            .as_ref()
++            .is_some_and(|scan| scan.device != id.0)
++            || matches!(input, TouchCancel { .. })
++            || (!frame && slot < 0)
++        {
++            n.cancel_touch_overview();
++        }
++        let t = &mut n.touch_overview;
++        let suppressed = match input {
++            TouchUp { .. } | TouchCancel { .. } => t.suppressed.remove(&id),
++            TouchDown { .. } => {
++                // A new down supersedes a lost up for that exact slot.
++                t.suppressed.remove(&id);
++                false
++            }
++            TouchMotion { .. } => t.suppressed.contains(&id),
++            TouchFrame { .. } => t.skip_frame.take().unwrap_or(false),
++            _ => unreachable!(),
++        };
++        if first
++            && down
++            && slot >= 0
++            && n.layout.can_start_touch_overview()
++            && self.touch_overview_allowed()
++        {
++            self.niri.start_touch_overview(id.0.clone());
++        }
++        let consume =
++            self.sample_touch_overview(input, id, (time.micros() / 1000) as u32) || suppressed;
++        if !frame {
++            // If a fresh client down shares a frame with a suppressed tail,
++            // that client still needs its frame.
++            let skip = &mut self.niri.touch_overview.skip_frame;
++            *skip = Some(skip.unwrap_or(true) && consume);
++        }
++        consume
++    }
++
++    fn sample_touch_overview<I: InputBackend>(
++        &mut self,
++        input: &InputEvent<I>,
++        id: (String, i32),
++        ms: u32,
++    ) -> bool {
++        use InputEvent::*;
++        let t = &mut self.niri.touch_overview;
++        let Some(scan) = &t.scan else { return false };
++        if scan.phase == Phase::Draining {
++            if matches!(input, TouchDown { .. }) {
++                t.suppressed.insert(id);
++            }
++            if t.suppressed.is_empty() {
++                self.niri.cancel_touch_overview();
++            }
++            return true;
++        }
++        let point = match input {
++            TouchDown { event } => self.pinch_point(event),
++            TouchMotion { event } => self.pinch_point(event),
++            _ => None,
++        };
++        let n = &mut self.niri;
++        let t = &mut n.touch_overview;
++        let scan = t.scan.as_mut().unwrap();
++        let slot = id.1 as u32;
++        if scan.phase == Phase::Claimed && matches!(input, TouchDown { .. }) {
++            t.suppressed.insert(id);
++        }
++        let action = match (input, point) {
++            (TouchDown { .. }, Some((x, y))) => scan.pinch.down(slot, x, y, ms, scan.started_open),
++            (TouchMotion { .. }, Some((x, y))) => scan.pinch.motion(slot, x, y, ms),
++            (TouchUp { .. }, _) => scan.pinch.up(slot, ms),
++            (TouchFrame { .. }, _) => scan.pinch.frame(),
++            _ => {
++                let consume = scan.phase == Phase::Claimed;
++                n.cancel_touch_overview();
++                return consume;
++            }
++        };
++        // Pre-claim motion must not keep an old thumb eligible. Once claimed,
++        // allow a stationary hold without letting a lost release stick forever.
++        if !matches!(action, Action::Pass) {
++            scan.deadline = Instant::now() + CLAIMED_IDLE;
++        }
++        match action {
++            Action::Pass => {
++                if matches!(input, TouchUp { .. }) {
++                    n.cancel_touch_overview();
++                }
++                false
++            }
++            Action::Consume => true,
++            Action::Begin(value) => {
++                // Smithay needs a pending frame to send wl_touch.cancel. The
++                // recognition scan's motions already reached it, but not frame().
++                scan.phase = Phase::Claimed;
++                t.suppressed.clone_from(n.shell_edge.held());
++                n.seat.get_touch().unwrap().cancel(self);
++                self.niri.layout.touch_overview_update(value);
++                self.niri.queue_redraw_all();
++                true
++            }
++            Action::Update(value) => {
++                n.layout.touch_overview_update(value);
++                n.queue_redraw_all();
++                true
++            }
++            Action::End(open) => {
++                // The first participating lift settles it. Swallow re-touches until
++                // all fingers lift, without keeping any gesture coordinates.
++                scan.pinch = Pinch::default();
++                scan.phase = Phase::Draining;
++                n.layout.touch_overview_end(open);
++                n.queue_redraw_all();
++                true
++            }
++        }
++    }
++}
+diff --git a/src/input/touch_overview_grab.rs b/src/input/touch_overview_grab.rs
+index 82b307d..d3f611b 100644
+--- a/src/input/touch_overview_grab.rs
++++ b/src/input/touch_overview_grab.rs
+@@ -31,6 +31,8 @@ pub struct TouchOverviewGrab {
+     workspace_matched_narrow: bool,
+     window: Option<Window>,
+     gesture: GestureState,
++    released: bool,
++    multi_touch: bool,
+ 
+     // Accumulated and applied in frame().
+     new_location: Point<f64, Logical>,
+@@ -67,6 +69,8 @@ impl TouchOverviewGrab {
+             workspace_matched_narrow,
+             window,
+             gesture: GestureState::Recognizing,
++            released: false,
++            multi_touch: false,
+             new_location: location,
+             event_timestamp: None,
+         }
+@@ -179,6 +183,10 @@ impl TouchOverviewGrab {
+         let layout = &mut state.niri.layout;
+         match self.gesture {
+             GestureState::Recognizing => {
++                // A cancelled or replaced grab is not a tap.
++                if state.niri.shell_edge_enabled && self.start_data.is_touch() && !self.released {
++                    return;
++                }
+                 // Tap to activate.
+                 layout.focus_output(&self.output);
+ 
+@@ -245,8 +253,9 @@ impl TouchGrab<State> for TouchOverviewGrab {
+         event: &DownEvent,
+     ) {
+         handle.down(data, None, event);
++        self.multi_touch |= data.niri.touch_overview_candidate();
+ 
+-        if event.slot == self.start_data.unwrap_touch().slot {
++        if self.multi_touch || event.slot == self.start_data.unwrap_touch().slot {
+             return;
+         }
+ 
+@@ -265,6 +274,7 @@ impl TouchGrab<State> for TouchOverviewGrab {
+             return;
+         }
+ 
++        self.released = !self.multi_touch;
+         handle.unset_grab(self, data);
+     }
+ 
+@@ -288,6 +298,13 @@ impl TouchGrab<State> for TouchOverviewGrab {
+     fn frame(&mut self, data: &mut State, handle: &mut TouchInnerHandle<'_, State>) {
+         handle.frame(data);
+ 
++        // Don't let the first finger start a workspace swipe or a long-press
++        // move while four fingers are resolving into an overview gesture.
++        if self.multi_touch {
++            self.event_timestamp = None;
++            return;
++        }
++
+         if !self.on_frame(data) {
+             // The gesture is no longer ongoing.
+             handle.unset_grab(self, data);
+diff --git a/src/ipc/shell_edge.rs b/src/ipc/shell_edge.rs
+index 6650d3c..98ce7aa 100644
+--- a/src/ipc/shell_edge.rs
++++ b/src/ipc/shell_edge.rs
+@@ -192,6 +192,10 @@ impl ShellEdge {
+         self.peer.as_ref().map(|p| p.pid)
+     }
+ 
++    pub(crate) fn held(&self) -> &HashSet<(String, i32)> {
++        &self.held
++    }
++
+     pub fn active(&self) -> bool {
+         self.contact.is_some()
+     }
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index bba9f41..3376d6c 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -552,6 +552,11 @@ pub enum HitType {
+ enum OverviewProgress {
+     Animation(Animation),
+     Gesture(OverviewGesture),
++    Touch {
++        closed: f64,
++        open: f64,
++        value: f64,
++    },
+     Open,
+ }
+ 
+@@ -692,6 +697,7 @@ impl OverviewProgress {
+         match self {
+             OverviewProgress::Animation(anim) => anim.value(),
+             OverviewProgress::Gesture(gesture) => gesture.value,
++            OverviewProgress::Touch { value, .. } => *value,
+             OverviewProgress::Open => 1.,
+         }
+     }
+@@ -4762,8 +4768,46 @@ impl<W: LayoutElement> Layout<W> {
+         }
+     }
+ 
++    pub fn can_start_touch_overview(&self) -> bool {
++        matches!(
++            self.overview_progress,
++            None | Some(OverviewProgress::Open | OverviewProgress::Animation(_))
++        )
++    }
++
++    pub fn touch_overview_active(&self) -> bool {
++        matches!(self.overview_progress, Some(OverviewProgress::Touch { .. }))
++    }
++
++    pub fn touch_overview_update(&mut self, progress: f64) {
++        // A quick reversal can catch the settling spring in flight. Map the
++        // new hand motion onto the remaining distance from the *visible* zoom
++        // at claim, keeping that range fixed for the rest of the gesture.
++        let (closed, open) = match &self.overview_progress {
++            Some(OverviewProgress::Gesture(_)) => return,
++            Some(OverviewProgress::Touch { closed, open, .. }) => (*closed, *open),
++            Some(OverviewProgress::Animation(anim)) if self.overview_open => (0., anim.value()),
++            Some(OverviewProgress::Animation(anim)) => (anim.value(), 1.),
++            _ => (0., 1.),
++        };
++        let value = closed + progress * (open - closed);
++        self.overview_open = true;
++        self.overview_progress = Some(OverviewProgress::Touch { closed, open, value });
++        self.set_monitors_overview_state();
++    }
++
++    pub fn touch_overview_end(&mut self, open: bool) {
++        if self.touch_overview_active() {
++            self.animate_overview_to(open);
++        }
++    }
++
+     pub fn toggle_overview(&mut self) {
+-        self.overview_open = !self.overview_open;
++        self.animate_overview_to(!self.overview_open);
++    }
++
++    fn animate_overview_to(&mut self, open: bool) {
++        self.overview_open = open;
+ 
+         let from = self.overview_progress.take().map_or(0., |p| p.value());
+         let to = if self.overview_open { 1. } else { 0. };
+diff --git a/src/layout/monitor.rs b/src/layout/monitor.rs
+index 0a5a05c..65e7416 100644
+--- a/src/layout/monitor.rs
++++ b/src/layout/monitor.rs
+@@ -284,6 +284,7 @@ impl From<&super::OverviewProgress> for OverviewProgress {
+         match value {
+             super::OverviewProgress::Animation(anim) => Self::Animation(anim.clone()),
+             super::OverviewProgress::Gesture(gesture) => Self::Value(gesture.value),
++            super::OverviewProgress::Touch { value, .. } => Self::Value(*value),
+             super::OverviewProgress::Open => Self::Value(1.),
+         }
+     }
+diff --git a/src/niri.rs b/src/niri.rs
+index c283bf9..547fb6a 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -514,6 +514,7 @@ pub struct Niri {
+     pub ipc_server: Option<IpcServer>,
+     pub shell_edge_enabled: bool,
+     pub(crate) shell_edge: crate::ipc::shell_edge::ShellEdge,
++    pub(crate) touch_overview: crate::input::touch_overview::TouchOverview,
+     pub ipc_outputs_changed: bool,
+ 
+     pub satellite: Option<Satellite>,
+@@ -907,13 +908,13 @@ impl State {
+ 
+         debug!("laptop lid {}", if is_closed { "closed" } else { "opened" });
+         self.niri.is_lid_closed = is_closed;
+-        self.niri.shell_edge.cancel();
++        self.niri.cancel_shell_touch();
+         self.backend.on_output_config_changed(&mut self.niri);
+     }
+ 
+     fn refresh(&mut self) {
+         let _span = tracy_client::span!("State::refresh");
+-        self.refresh_shell_edge();
++        self.refresh_shell_touch();
+ 
+         // Handle commits for surfaces whose blockers cleared this cycle. This should happen before
+         // layout.refresh() since this is where these surfaces handle commits.
+@@ -2362,7 +2363,7 @@ impl State {
+ 
+     /// Cancel pointing device grabs like drag-and-drop, etc.
+     pub fn cancel_pointing_grabs(&mut self) {
+-        self.niri.shell_edge.cancel();
++        self.niri.cancel_shell_touch();
+         let time = InputTime::now();
+         self.niri
+             .seat
+@@ -2616,7 +2617,7 @@ impl State {
+                 self.set_lid_closed(is_closed);
+             }
+             Login1ToNiri::PrepareForSleep(start) => {
+-                self.niri.shell_edge.cancel();
++                self.niri.cancel_shell_touch();
+                 trace!(
+                     "login1 {}",
+                     if start { "going to sleep" } else { "woke up" }
+@@ -3136,6 +3137,7 @@ impl Niri {
+             ipc_server,
+             shell_edge_enabled: env::var_os("NIRI_SHELL_EDGE").is_some_and(|s| s == "1"),
+             shell_edge: Default::default(),
++            touch_overview: Default::default(),
+             ipc_outputs_changed: false,
+ 
+             satellite: None,
+@@ -3199,7 +3201,7 @@ impl Niri {
+ 
+     /// Repositions all outputs, optionally adding a new output.
+     pub fn reposition_outputs(&mut self, new_output: Option<&Output>) {
+-        self.shell_edge.cancel();
++        self.cancel_shell_touch();
+         let _span = tracy_client::span!("Niri::reposition_outputs");
+ 
+         #[derive(Debug)]
+@@ -3495,7 +3497,7 @@ impl Niri {
+     }
+ 
+     pub fn output_resized(&mut self, output: &Output) {
+-        self.shell_edge.cancel();
++        self.cancel_shell_touch();
+         self.refresh_output_layout(output);
+     }
+ 
+@@ -3558,7 +3560,7 @@ impl Niri {
+     }
+ 
+     pub fn deactivate_monitors(&mut self, backend: &mut Backend) {
+-        self.shell_edge.cancel();
++        self.cancel_shell_touch();
+         if !self.monitors_active {
+             return;
+         }
+@@ -7397,7 +7399,7 @@ impl Niri {
+     }
+ 
+     pub fn clear_input_state(&mut self) {
+-        self.shell_edge.cancel();
++        self.cancel_shell_touch();
+         self.suppressed_keys.clear();
+         self.suppressed_buttons.clear();
+         self.pending_release_binds.clear();
+@@ -7465,7 +7467,7 @@ impl Niri {
+     }
+ 
+     pub fn lock(&mut self, confirmation: SessionLocker) {
+-        self.shell_edge.cancel();
++        self.cancel_shell_touch();
+         self.shell_edge.disconnect();
+         // Check if another client is in the process of locking.
+         if matches!(self.lock_state, LockState::WaitingForSurfaces { .. }) {
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index 24ccea9..cceac46 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -3,7 +3,7 @@ use fixture::Fixture;
+ mod client;
+ mod fixture;
+ mod server;
+-mod test_input_backend;
++pub(crate) mod test_input_backend;
+ 
+ mod animations;
+ mod binds;
+@@ -13,6 +13,7 @@ mod layer_shell;
+ mod pointer_warping;
+ mod power_key;
+ mod remove_output;
++mod touch_overview;
+ mod transactions;
+ mod virtual_pointer;
+ mod wake_prompt;
+diff --git a/src/tests/test_input_backend.rs b/src/tests/test_input_backend.rs
+index dc2b5bd..97f1d80 100644
+--- a/src/tests/test_input_backend.rs
++++ b/src/tests/test_input_backend.rs
+@@ -49,7 +49,7 @@ impl InputBackend for TestInputBackend {
+     type TouchUpEvent = TestTouchEvent;
+     type TouchMotionEvent = TestTouchEvent;
+     type TouchCancelEvent = TestTouchEvent;
+-    type TouchFrameEvent = UnusedEvent;
++    type TouchFrameEvent = TestTouchEvent;
+     type TabletToolAxisEvent = UnusedEvent;
+     type TabletToolProximityEvent = UnusedEvent;
+     type TabletToolTipEvent = UnusedEvent;
+@@ -149,6 +149,7 @@ impl AbsolutePositionEvent<TestInputBackend> for TestTouchEvent {
+     }
+ }
+ 
++impl smithay::backend::input::TouchFrameEvent<TestInputBackend> for TestTouchEvent {}
+ impl TouchDownEvent<TestInputBackend> for TestTouchEvent {}
+ impl TouchMotionEvent<TestInputBackend> for TestTouchEvent {}
+ impl TouchUpEvent<TestInputBackend> for TestTouchEvent {}
+diff --git a/src/tests/touch_overview.rs b/src/tests/touch_overview.rs
+new file mode 100644
+index 0000000..bd54b38
+--- /dev/null
++++ b/src/tests/touch_overview.rs
+@@ -0,0 +1,307 @@
++use std::sync::{Arc, Mutex};
++
++use smithay::backend::input::{InputEvent, InputTime};
++use wayland_client::protocol::wl_touch::{self, WlTouch};
++use wayland_client::{Connection, Dispatch, QueueHandle};
++
++use super::test_input_backend::{TestInputBackend, TestTouchEvent};
++use super::Fixture;
++use crate::input::touch_overview_grab::TouchOverviewGrab;
++
++type Event = InputEvent<TestInputBackend>;
++
++fn setup(open: bool) -> Fixture {
++    let mut f = Fixture::new();
++    f.add_output(1, (1000, 1000));
++    f.niri().seat.add_touch();
++    f.niri().shell_edge_enabled = true;
++    if open {
++        f.niri().layout.open_overview();
++        f.niri_complete_animations();
++    }
++    f
++}
++
++fn point(slot: u32, radius: f64, ms: u32) -> TestTouchEvent {
++    let x = if slot & 1 == 0 { -radius } else { radius };
++    let y = if slot & 2 == 0 { -radius } else { radius };
++    TestTouchEvent {
++        time: InputTime::from_millis(ms),
++        slot,
++        pos: (0.5 + x, 0.5 + y),
++    }
++}
++
++fn frame(f: &mut Fixture, ms: u32) {
++    f.niri_state().process_input_event(Event::TouchFrame {
++        event: point(0, 0., ms),
++    });
++}
++
++fn scan(f: &mut Fixture, count: u32, radius: f64, ms: u32) {
++    for i in 0..count {
++        let event = point(i, radius, ms);
++        f.niri_state().process_input_event(if ms == 0 {
++            Event::TouchDown { event }
++        } else {
++            Event::TouchMotion { event }
++        });
++    }
++    frame(f, ms);
++}
++
++fn lift_without_settling(f: &mut Fixture) {
++    for i in 0..4 {
++        f.niri_state().process_input_event(Event::TouchUp {
++            event: point(i, 0., 100),
++        });
++    }
++    frame(f, 100);
++}
++
++fn lift(f: &mut Fixture) {
++    lift_without_settling(f);
++    f.niri_complete_animations();
++}
++
++#[test]
++fn pinch_drives_real_monitor_zoom_and_cancels_the_grab_only_at_claim() {
++    let mut f = setup(false);
++    let touch = f.niri().seat.get_touch().unwrap();
++    scan(&mut f, 4, 0.25, 0);
++    assert!(touch.is_grabbed());
++    scan(&mut f, 4, 0.21, 20);
++    assert!(!touch.is_grabbed());
++    assert!(f.niri().layout.touch_overview_active());
++    let zoom = f
++        .niri()
++        .layout
++        .active_monitor_ref()
++        .unwrap()
++        .overview_zoom();
++    assert!(zoom < 1.);
++    scan(&mut f, 4, 0.12, 40);
++    assert!(
++        f.niri()
++            .layout
++            .active_monitor_ref()
++            .unwrap()
++            .overview_zoom()
++            < zoom
++    );
++    lift(&mut f);
++    assert!(f.niri().layout.is_overview_open());
++    assert!(!touch.is_grabbed());
++    scan(&mut f, 1, 0.1, 0);
++    assert!(touch.is_grabbed());
++}
++
++#[test]
++fn reverse_mid_spring_from_visible_zoom_without_stealing_touchpad() {
++    let mut f = setup(false);
++    scan(&mut f, 4, 0.25, 0);
++    scan(&mut f, 4, 0.19, 20);
++    lift_without_settling(&mut f);
++    assert!(f.niri().layout.is_overview_open());
++    let before = f.niri().layout.overview_zoom();
++    scan(&mut f, 4, 0.10, 0);
++    scan(&mut f, 4, 0.114, 20);
++    assert!(f.niri().layout.touch_overview_active());
++    let after = f.niri().layout.overview_zoom();
++    // A spread grows the windows immediately, never jumps back to fully open.
++    assert!(before < after && after < 1., "{before} -> {after}");
++    scan(&mut f, 4, 0.25, 40);
++    lift(&mut f);
++    assert!(!f.niri().layout.is_overview_open());
++
++    f.niri().layout.overview_gesture_begin();
++    scan(&mut f, 4, 0.10, 0);
++    scan(&mut f, 4, 0.25, 20);
++    assert!(!f.niri().layout.touch_overview_active());
++    assert!(f.niri().layout.overview_gesture_end());
++}
++
++#[test]
++fn lifting_a_late_fifth_finger_does_not_settle_the_original_four() {
++    let mut f = setup(false);
++    scan(&mut f, 4, 0.25, 0);
++    scan(&mut f, 4, 0.21, 20);
++    f.niri_state().process_input_event(Event::TouchDown {
++        event: point(4, 0., 25),
++    });
++    frame(&mut f, 25);
++    f.niri_state().process_input_event(Event::TouchUp {
++        event: point(4, 0., 30),
++    });
++    frame(&mut f, 30);
++    assert!(f.niri().layout.touch_overview_active());
++    scan(&mut f, 4, 0.12, 40);
++    lift(&mut f);
++    assert!(f.niri().layout.is_overview_open());
++}
++
++#[test]
++fn spread_cancels_overview_grab_without_tapping_and_retreat_restores_start() {
++    for retreat in [true, false] {
++        let mut f = setup(true);
++        let touch = f.niri().seat.get_touch().unwrap();
++        scan(&mut f, 4, 0.1, 0);
++        assert_eq!(
++            touch.with_grab(|_, grab| grab.as_any().is::<TouchOverviewGrab>()),
++            Some(true)
++        );
++        scan(&mut f, 4, 0.25, 20);
++        assert!(!touch.is_grabbed());
++        assert!(f.niri().layout.touch_overview_active());
++        if retreat {
++            scan(&mut f, 4, 0.1, 40);
++        }
++        lift(&mut f);
++        assert_eq!(f.niri().layout.is_overview_open(), retreat);
++    }
++}
++
++#[test]
++fn short_spread_and_finger_replacement_do_not_tap() {
++    for radius in [0.1, 0.12] {
++        let mut f = setup(true);
++        scan(&mut f, 4, 0.1, 0);
++        scan(&mut f, 4, radius, 10);
++        if radius > 0.1 {
++            assert!(f.niri().layout.touch_overview_active());
++            f.niri_state().process_input_event(Event::TouchUp {
++                event: point(0, 0., 20),
++            });
++            f.niri_state().process_input_event(Event::TouchDown {
++                event: point(0, 0.1, 30),
++            });
++            assert!(!f.niri().seat.get_touch().unwrap().is_grabbed());
++        }
++        lift(&mut f);
++        assert!(f.niri().layout.is_overview_open());
++    }
++}
++
++#[test]
++fn interruptions_abort_and_drain_without_reopening() {
++    for interrupt in 0..4 {
++        let mut f = setup(false);
++        scan(&mut f, 4, 0.25, 0);
++        scan(&mut f, 4, 0.11, 20);
++        assert!(f.niri().layout.touch_overview_active());
++        match interrupt {
++            0 => f.niri_state().process_input_event(Event::TouchCancel {
++                event: point(0, 0., 30),
++            }),
++            1 => f.niri().reposition_outputs(None),
++            2 => f.niri().clear_input_state(),
++            _ => f.niri().layout.toggle_overview(),
++        }
++        scan(&mut f, 4, 0.1, 40);
++        lift(&mut f);
++        assert!(!f.niri().layout.is_overview_open());
++        assert!(!f.niri().layout.touch_overview_active());
++    }
++}
++
++type Events = Arc<Mutex<Vec<&'static str>>>;
++
++impl Dispatch<WlTouch, Events> for super::client::State {
++    fn event(
++        _: &mut Self,
++        _: &WlTouch,
++        event: wl_touch::Event,
++        events: &Events,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let kind = match event {
++            wl_touch::Event::Down { .. } => "down",
++            wl_touch::Event::Motion { .. } => "motion",
++            wl_touch::Event::Up { .. } => "up",
++            wl_touch::Event::Frame => "frame",
++            wl_touch::Event::Cancel => "cancel",
++            _ => return,
++        };
++        events.lock().unwrap().push(kind);
++    }
++}
++
++fn fullscreen_client() -> (Fixture, super::client::ClientId, Events) {
++    let mut f = setup(false);
++    let id = f.add_client();
++    let client = f.client(id);
++    let events = Events::default();
++    let _touch = client
++        .state
++        .seats
++        .keys()
++        .next()
++        .unwrap()
++        .get_touch(&client.qh, events.clone());
++    let window = client.create_window();
++    let surface = window.surface.clone();
++    window.xdg_toplevel.set_fullscreen(None);
++    window.commit();
++    f.roundtrip(id);
++    let window = f.client(id).window(&surface);
++    window.attach_new_buffer();
++    window.set_size(1000, 1000);
++    window.ack_last_and_commit();
++    f.double_roundtrip(id);
++    f.niri_complete_animations();
++    (f, id, events)
++}
++
++#[test]
++fn a_suppressed_tail_cannot_swallow_a_fresh_client_frame() {
++    let (mut f, id, events) = fullscreen_client();
++    scan(&mut f, 4, 0.25, 0);
++    scan(&mut f, 4, 0.21, 20);
++    f.niri_state().process_input_event(Event::TouchUp {
++        event: point(0, 0., 30),
++    });
++    frame(&mut f, 30);
++    f.niri().clear_input_state();
++    f.niri_complete_animations();
++    f.double_roundtrip(id);
++    events.lock().unwrap().clear();
++    f.niri_state().process_input_event(Event::TouchDown {
++        event: point(0, 0.1, 40),
++    });
++    f.niri_state().process_input_event(Event::TouchMotion {
++        event: point(2, 0.1, 40),
++    });
++    frame(&mut f, 40);
++    f.double_roundtrip(id);
++    assert_eq!(*events.lock().unwrap(), ["down", "frame"]);
++}
++
++#[test]
++fn fullscreen_client_gets_one_cancel_before_frame_and_no_tail() {
++    let (mut f, id, events) = fullscreen_client();
++    scan(&mut f, 4, 0.25, 0);
++    scan(&mut f, 4, 0.21, 20);
++    scan(&mut f, 4, 0.12, 40);
++    lift(&mut f);
++    f.double_roundtrip(id);
++    assert_eq!(
++        *events.lock().unwrap(),
++        [
++            "down", "down", "down", "down", "frame", "motion", "motion", "motion", "motion",
++            "cancel"
++        ]
++    );
++}
++
++#[test]
++fn opt_out_and_three_fingers_keep_the_ordinary_grab() {
++    for (enabled, count) in [(false, 4), (true, 3)] {
++        let mut f = setup(false);
++        f.niri().shell_edge_enabled = enabled;
++        scan(&mut f, count, 0.25, 0);
++        scan(&mut f, count, 0.10, 20);
++        assert!(!f.niri().layout.is_overview_open());
++        assert!(f.niri().seat.get_touch().unwrap().is_grabbed());
++    }
++}
+--- /dev/null
++++ b/src/input/touch_pinch.rs
+@@ -0,0 +1,674 @@
++// One eligible touchscreen and one fixed output mapping per sequence. The caller
++// resets on device/output changes, cancellation, timeout or lost eligibility.
++#[derive(Debug, PartialEq)]
++pub(super) enum Action {
++    Pass,
++    Begin(f64),
++    Update(f64),
++    End(bool),
++    Consume,
++}
++
++type Point = (f64, f64);
++
++struct Contact {
++    slot: u32,
++    start: Point,
++    pos: Point,
++}
++
++#[derive(Default)]
++enum Phase {
++    #[default]
++    Tracking,
++    Claimed {
++        progress: f64,
++    },
++    // Never re-arm on the trailing fingers, even if a new one lands.
++    Draining {
++        consumed: bool,
++    },
++}
++
++#[derive(Default)]
++pub(super) struct Pinch {
++    contacts: Vec<Contact>,
++    phase: Phase,
++    open: bool,
++    last_ms: u32,
++    first_ms: u32,
++    cohort: usize,
++}
++
++impl Pinch {
++    fn passthrough(&self) -> Action {
++        match self.phase {
++            Phase::Tracking | Phase::Draining { consumed: false } => Action::Pass,
++            _ => Action::Consume,
++        }
++    }
++
++    fn finish(&mut self, commit: bool) -> Action {
++        let action = match self.phase {
++            Phase::Claimed { .. } => Action::End(self.open ^ commit),
++            _ => self.passthrough(),
++        };
++        self.phase = Phase::Draining {
++            consumed: action != Action::Pass,
++        };
++        action
++    }
++
++    fn tick(&mut self, time_ms: u32) -> bool {
++        let valid = time_ms.wrapping_sub(self.last_ms) <= i32::MAX as u32;
++        self.last_ms = time_ms;
++        valid
++    }
++
++    pub(super) fn down(&mut self, slot: u32, x: f64, y: f64, time_ms: u32, open: bool) -> Action {
++        if self.contacts.is_empty() {
++            self.open = open;
++            self.cohort = 0;
++            self.first_ms = time_ms;
++            self.last_ms = time_ms;
++            self.phase = Phase::Tracking;
++        }
++        if self.contacts.iter().any(|c| c.slot == slot) {
++            return self.finish(false);
++        }
++        self.contacts.push(Contact {
++            slot,
++            start: (x, y),
++            pos: (x, y),
++        });
++        if !self.tick(time_ms) || !valid(x, y) || self.contacts.len() > 5 {
++            return self.finish(false);
++        }
++        // Do not turn a resting thumb or an existing app zoom into a pinch.
++        if matches!(self.phase, Phase::Tracking)
++            && (self.open != open || time_ms.wrapping_sub(self.first_ms) > 240)
++        {
++            return self.finish(false);
++        }
++        self.passthrough()
++    }
++
++    pub(super) fn motion(&mut self, slot: u32, x: f64, y: f64, time_ms: u32) -> Action {
++        if !self.tick(time_ms) || !valid(x, y) {
++            return self.finish(false);
++        }
++        let Some(c) = self.contacts.iter_mut().find(|c| c.slot == slot) else {
++            return self.finish(false);
++        };
++        c.pos = (x, y);
++        self.passthrough()
++    }
++
++    pub(super) fn frame(&mut self) -> Action {
++        // Never sample a partial scan: a translation with half the slots updated
++        // can look exactly like a squeeze.
++        let previous = match self.phase {
++            Phase::Tracking if self.contacts.len() >= 4 => None,
++            Phase::Claimed { progress } => Some(progress),
++            _ => return self.passthrough(),
++        };
++        // A fifth finger may join at rest, but must not erase a squeeze already
++        // in motion, even while it is still below the claim threshold.
++        if previous.is_none()
++            && self.cohort < self.contacts.len()
++            && !moving(&self.contacts[..self.cohort])
++        {
++            self.cohort = self.contacts.len();
++            for c in &mut self.contacts {
++                c.start = c.pos;
++            }
++            return Action::Pass;
++        }
++        let progress = travel(
++            &mut self.contacts[..self.cohort],
++            self.open,
++            previous.is_none(),
++        );
++        if previous.unwrap_or(0.0) == progress {
++            return self.passthrough();
++        }
++        self.phase = Phase::Claimed { progress };
++        let openness = if self.open { 1.0 - progress } else { progress };
++        if previous.is_some() {
++            Action::Update(openness)
++        } else {
++            Action::Begin(openness)
++        }
++    }
++
++    pub(super) fn up(&mut self, slot: u32, time_ms: u32) -> Action {
++        let Some(i) = self.contacts.iter().position(|c| c.slot == slot) else {
++            return self.finish(false);
++        };
++        self.contacts.swap_remove(i);
++        let valid = self.tick(time_ms);
++        // Only a participating finger can settle the gesture.
++        if valid && matches!(self.phase, Phase::Claimed { .. }) && i >= self.cohort {
++            return Action::Consume;
++        }
++        // Settle from the last displayed frame, not a partial lift scan.
++        let commit =
++            valid && matches!(self.phase, Phase::Claimed { progress, .. } if progress >= 0.5);
++        let action = self.finish(commit);
++        if self.contacts.is_empty() {
++            self.phase = Phase::Tracking;
++        }
++        action
++    }
++}
++
++fn valid(x: f64, y: f64) -> bool {
++    // Local short-side units. The caller knows the precise output bounds.
++    (0.0..=4.0).contains(&x) && (0.0..=4.0).contains(&y) && x.min(y) <= 1.0
++}
++
++fn distance(a: Point, b: Point) -> f64 {
++    (a.0 - b.0).hypot(a.1 - b.1)
++}
++
++fn moving(contacts: &[Contact]) -> bool {
++    contacts
++        .iter()
++        .filter(|c| distance(c.start, c.pos) > 0.015)
++        .count()
++        >= 3
++}
++
++fn travel(contacts: &mut [Contact], open: bool, tracking: bool) -> f64 {
++    let mut pairs = [0.0; 10];
++    let mut drift = (0., 0.);
++    let mut peak = 0.0_f64;
++    let mut n = 0;
++    for (i, a) in contacts.iter().enumerate() {
++        drift.0 += a.pos.0 - a.start.0;
++        drift.1 += a.pos.1 - a.start.1;
++        for b in &contacts[..i] {
++            let start = distance(a.start, b.start);
++            // Coincident slots are not a usable initial hand shape.
++            if start < 0.035 {
++                return 0.0;
++            }
++            let now = distance(a.pos, b.pos);
++            let delta = if open { now - start } else { start - now };
++            peak = peak.max(delta.abs());
++            // Bound the gain for close neighbours and widely separated tips.
++            pairs[n] = delta / start.clamp(0.24, 0.64);
++            n += 1;
++        }
++    }
++    // Lower median: at least 4/6 or 6/10 pairs must agree. Translation and
++    // rotation preserve distances; one stray finger affects only 3 or 4 pairs.
++    pairs[..n].sort_unstable_by(f64::total_cmp);
++    let quorum = pairs[n / 2 - 1];
++    if tracking {
++        // Never steal a two-finger zoom, or a swipe with incidental curling.
++        // Once claimed, only the change in shape drives the animation.
++        if !moving(contacts) || drift.0.hypot(drift.1) > 1.7 * peak * contacts.len() as f64 {
++            return 0.;
++        }
++        // Follow modest adjustments in the opposite direction only when the
++        // entire hand agrees. Don't ratchet on jitter or a single large jump.
++        if (-0.15..-0.05).contains(&pairs[n / 2]) && pairs[n - 1] < -0.015 {
++            for c in contacts {
++                c.start = c.pos;
++            }
++            return 0.;
++        }
++    }
++    // Use one zero for recognition and travel in either direction. Treat roundoff
++    // at the boundary as zero, so a rotated hand claims on the same scan.
++    let beyond = quorum - 0.10;
++    if beyond <= 1e-9 {
++        return 0.;
++    }
++    // A stationary thumb gives large thumb-to-tip changes but smaller changes
++    // between adjacent tips. Credit some of that extra travel only when even
++    // the lower quartile is converging. Never use this bonus to claim input.
++    let support = ((pairs[n / 4] - 0.04) * 2.).clamp(0., 0.09);
++    let boost = ((pairs[n * 3 / 4] - quorum) * 0.5).min(support);
++    // Fade in the bonus over the first five percentage points of travel;
++    // even a highly asymmetric hand should enter at zero. Halfway stays at
++    // 20.5% for a uniform squeeze or spread.
++    ((beyond + boost * (beyond / 0.05).min(1.)) / 0.21).min(1.)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{Action::*, Pinch, Point};
++
++    // Synthetic fingertip offsets (mm) from thumb through pinky.
++    const HAND: [Point; 5] = [
++        (-35., 24.),
++        (-16., -23.),
++        (0., -29.),
++        (18., -21.),
++        (30., -3.),
++    ];
++
++    fn hand(scale: f64) -> [Point; 5] {
++        HAND.map(|(x, y)| (0.65 + scale * x / 118., 0.5 + scale * y / 118.))
++    }
++
++    fn land(p: &mut Pinch, points: &[Point], t: u32, open: bool) {
++        for (i, &(x, y)) in points.iter().enumerate() {
++            assert_eq!(p.down(i as u32, x, y, t, open), Pass);
++        }
++        assert_eq!(p.frame(), Pass);
++    }
++
++    fn scan(p: &mut Pinch, points: &[Point], t: u32, claimed: bool) -> super::Action {
++        for (i, &(x, y)) in points.iter().enumerate().rev() {
++            assert_eq!(
++                p.motion(i as u32, x, y, t),
++                if claimed { Consume } else { Pass }
++            );
++        }
++        p.frame()
++    }
++
++    #[test]
++    fn continuous_through_claim_and_back_at_every_orientation() {
++        // Match the headless renderer fixture: 1920x1200 at scale 1.5,
++        // staggered landings followed by 0.5% steps every 8 ms.
++        for n in [4, 5] {
++            for open in [false, true] {
++                let sweep = |angle: f64| {
++                    let (s, c) = angle.sin_cos();
++                    let points = |size: f64| {
++                        HAND.map(|(x, y)| {
++                            let px = 0.5 + (x * c - y * s) * size / 118. * 0.625;
++                            let py = 0.5 + (x * s + y * c) * size / 118.;
++                            (px * 1280. / 800., py * 800. / 800.)
++                        })
++                    };
++                    let mut size = if open { 0.7 } else { 1. };
++                    let mut p = Pinch::default();
++                    for (i, (x, y)) in points(size).into_iter().take(n).enumerate() {
++                        assert_eq!(p.down(i as u32, x, y, 8 * i as u32, open), Pass);
++                        assert_eq!(p.frame(), Pass);
++                    }
++                    let mut claimed = false;
++                    let mut last = 0.;
++                    let mut samples = Vec::new();
++                    for i in 0..160 {
++                        let direction = if i < 80 { 1. } else { -1. };
++                        size += direction * if open { 0.005 } else { -0.005 };
++                        let action = scan(&mut p, &points(size)[..n], 40 + 8 * i, claimed);
++                        let next = match action {
++                            Begin(v) | Update(v) => {
++                                assert_eq!(matches!(action, Update(_)), claimed);
++                                claimed = true;
++                                if open {
++                                    1. - v
++                                } else {
++                                    v
++                                }
++                            }
++                            Pass if !claimed => last,
++                            Consume if claimed => last,
++                            _ => panic!("unexpected {action:?}"),
++                        };
++                        assert!(
++                            (0.0..=0.05).contains(&((next - last) * direction)),
++                            "{last} -> {next}"
++                        );
++                        samples.push((claimed, next));
++                        last = next;
++                    }
++                    assert_eq!(samples[79].1, 1.);
++                    assert_eq!(last, 0.);
++                    assert_eq!(p.up(0, 1400), End(open));
++                    samples
++                };
++                let level = sweep(0.);
++                for i in 1..24 {
++                    let turned = sweep(i as f64 * std::f64::consts::TAU / 24.);
++                    for ((a, v), (b, w)) in level.iter().zip(turned) {
++                        assert_eq!(*a, b);
++                        assert!((v - w).abs() < 1e-6);
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn pinch_spread_and_reopen_without_a_pause() {
++        for n in [4, 5] {
++            let mut p = Pinch::default();
++            for i in 0..12 {
++                let t = i * 32;
++                let open = i % 2 == 1;
++                let sign = if open { 1. } else { -1. };
++                land(&mut p, &hand(1.)[..n], t, open);
++                assert_eq!(
++                    scan(&mut p, &hand(1. - sign * 0.3)[..n], t + 2, false),
++                    Pass
++                );
++                assert_eq!(
++                    scan(&mut p, &hand(1. + sign * 0.04)[..n], t + 4, false),
++                    Pass
++                );
++                let Begin(a) = scan(&mut p, &hand(1. + sign * 0.11)[..n], t + 8, false) else {
++                    panic!()
++                };
++                let Update(b) = scan(&mut p, &hand(1. + sign * 0.25)[..n], t + 16, true) else {
++                    panic!()
++                };
++                assert!(if open {
++                    1. > a && a > 0.5 && b < 0.5 && b > 0.
++                } else {
++                    0. < a && a < 0.5 && b > 0.5 && b < 1.
++                });
++                assert_eq!(p.up(0, t + 24), End(!open));
++                for slot in 1..n as u32 {
++                    assert_eq!(p.up(slot, t + 24), Consume);
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn four_fingers_without_thumb_and_compact_spread() {
++        for (open, start, end) in [(false, 1., 0.6), (true, 0.7, 1.1)] {
++            let mut p = Pinch::default();
++            land(&mut p, &hand(start)[1..], 0, open);
++            assert!(matches!(scan(&mut p, &hand(end)[1..], 1, false), Begin(_)));
++            assert_eq!(p.up(3, 2), End(!open));
++        }
++    }
++
++    #[test]
++    fn small_release_and_deliberate_reversal_restore_original_state() {
++        for open in [true, false] {
++            for reverse in [true, false] {
++                let mut p = Pinch::default();
++                let sign = if open { 1. } else { -1. };
++                land(&mut p, &hand(1.), 0, open);
++                let far = if open { 0. } else { 1. };
++                if reverse {
++                    assert_eq!(scan(&mut p, &hand(1. + sign * 0.5), 10, false), Begin(far));
++                    assert_eq!(scan(&mut p, &hand(1.), 20, true), Update(1. - far));
++                } else {
++                    assert!(matches!(
++                        scan(&mut p, &hand(1. + sign * 0.11), 10, false),
++                        Begin(_)
++                    ));
++                }
++                assert_eq!(p.up(4, 21), End(open));
++            }
++        }
++    }
++
++    #[test]
++    fn rotation_translation_output_rescaling_and_jitter() {
++        for n in [4, 5] {
++            for open in [false, true] {
++                for short_side in [540., 800., 1200.] {
++                    let mut p = Pinch::default();
++                    land(&mut p, &hand(1.)[..n], 0, open);
++                    for i in 0..72 {
++                        let (s, c) = (i as f64 * 0.17).sin_cos();
++                        let points = HAND.map(|(x, y)| {
++                            let px = 0.51 + (c * x - s * y) / 118.;
++                            let py = 0.95 + (s * x + c * y) / 118.;
++                            (
++                                (px * short_side).round() / short_side + 0.006 * s,
++                                (py * short_side).round() / short_side
++                                    + 0.006 * (y + i as f64).sin(),
++                            )
++                        });
++                        assert_eq!(scan(&mut p, &points[..n], i, false), Pass);
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn uneven_squeeze_while_turning_and_drifting() {
++        let closed = [(-20., 12.), (-12., -11.), (0., -14.), (12., -9.), (19., 2.)];
++        for n in [4, 5] {
++            for i in 0..24 {
++                let (s, c) = (i as f64 * 0.26).sin_cos();
++                let moved = closed
++                    .map(|(x, y)| (0.72 + (x * c - y * s) / 118., 0.4 + (x * s + y * c) / 118.));
++                let mut p = Pinch::default();
++                land(&mut p, &hand(1.)[..n], 0, false);
++                assert!(
++                    matches!(scan(&mut p, &moved[..n], 10, false), Begin(a) if (0.5..=1.).contains(&a))
++                );
++                assert_eq!(p.up(0, 20), End(true));
++            }
++        }
++    }
++
++    #[test]
++    fn lone_mover_cannot_claim() {
++        for n in [4, 5] {
++            for slot in 0..n {
++                for open in [false, true] {
++                    let mut p = Pinch::default();
++                    land(&mut p, &hand(1.)[..n], 0, open);
++                    for (x, y) in [(0.65, 0.5), (0., 0.), (1.6, 1.), (0.4, 1.4)] {
++                        assert_eq!(p.motion(slot as u32, x, y, 10), Pass);
++                        assert_eq!(p.frame(), Pass);
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn app_gestures_and_staggered_arrivals_start_from_latest_shape() {
++        let mut p = Pinch::default();
++        for i in 0..5 {
++            let (x, y) = hand(1.)[i];
++            assert_eq!(p.down(i as u32, x, y, 10 * i as u32, false), Pass);
++            assert_eq!(p.frame(), Pass);
++            if i < 3 {
++                assert_eq!(
++                    scan(&mut p, &hand(0.55)[..=i], 10 * i as u32 + 1, false),
++                    Pass
++                );
++                assert_eq!(
++                    scan(&mut p, &hand(1.2)[..=i], 10 * i as u32 + 2, false),
++                    Pass
++                );
++            }
++        }
++        assert!(matches!(scan(&mut p, &hand(0.7), 50, false), Begin(_)));
++        assert_eq!(p.up(1, 60), End(true));
++    }
++
++    #[test]
++    fn app_drag_two_movers_or_resting_thumb_do_not_claim() {
++        for n in [4, 5] {
++            let mut p = Pinch::default();
++            land(&mut p, &hand(1.)[..n], 0, false);
++            let mut two = hand(1.);
++            two[..2].copy_from_slice(&hand(0.55)[..2]);
++            assert_eq!(scan(&mut p, &two[..n], 10, false), Pass);
++            for i in 1..=20 {
++                let k = i as f64 / 20.;
++                let drag = hand(1. - 0.15 * k).map(|(x, y)| (x + 0.25 * k, y));
++                assert_eq!(scan(&mut p, &drag[..n], 10 + i, false), Pass);
++            }
++        }
++        let mut p = Pinch::default();
++        land(&mut p, &hand(1.)[..1], 0, false);
++        for (i, (x, y)) in hand(1.).into_iter().enumerate().skip(1) {
++            assert_eq!(p.down(i as u32, x, y, 300, false), Pass);
++        }
++        assert_eq!(p.frame(), Pass);
++        assert_eq!(scan(&mut p, &hand(0.55), 330, false), Pass);
++    }
++
++    #[test]
++    fn stationary_thumb_needs_convergence_between_the_other_fingers() {
++        for n in [4, 5] {
++            let mut p = Pinch::default();
++            land(&mut p, &hand(1.)[..n], 0, false);
++            for curl in [0., 0.15] {
++                let mut shape = HAND.map(|(x, y)| {
++                    (
++                        0.65 + (x - 25.8 - (x - 8.) * curl) / 118.,
++                        0.5 + (y + 25.8 - (y + 19.) * curl) / 118.,
++                    )
++                });
++                shape[0] = hand(1.)[0];
++                let action = scan(&mut p, &shape[..n], 100, false);
++                if curl == 0. {
++                    assert_eq!(action, Pass);
++                } else {
++                    assert!(matches!(action, Begin(a) if a > 0.5));
++                }
++            }
++            assert_eq!(p.up(0, 110), End(true));
++        }
++    }
++
++    #[test]
++    fn landing_scan_and_preparation_do_not_cost_travel() {
++        let mut p = Pinch::default();
++        land(&mut p, &hand(1.)[..3], 0, false);
++        let a = hand(0.8);
++        assert_eq!(p.down(3, a[3].0, a[3].1, 8, false), Pass);
++        assert_eq!(scan(&mut p, &a[..3], 8, false), Pass);
++        assert_eq!(scan(&mut p, &hand(0.88)[..4], 20, false), Pass);
++        assert_eq!(scan(&mut p, &hand(0.96)[..4], 30, false), Pass);
++        assert_eq!(scan(&mut p, &hand(0.88)[..4], 40, false), Pass);
++        assert_eq!(p.down(4, 1.4, 0.9, 50, false), Pass);
++        assert_eq!(p.frame(), Pass);
++        assert!(matches!(scan(&mut p, &hand(0.72)[..4], 70, false), Begin(a) if a > 0.5));
++        assert_eq!(p.up(4, 80), Consume);
++        assert_eq!(p.up(0, 90), End(true));
++    }
++
++    #[test]
++    fn compact_spread_gives_feedback_without_committing_too_soon() {
++        let square = |r: f64| {
++            [
++                (0.5 - r, 0.5 - r),
++                (0.5 + r, 0.5 - r),
++                (0.5 - r, 0.5 + r),
++                (0.5 + r, 0.5 + r),
++            ]
++        };
++        for (open, start, partial, end) in [(true, 0.10, 0.12, 0.25), (false, 0.25, 0.21, 0.12)] {
++            let mut p = Pinch::default();
++            land(&mut p, &square(start), 0, open);
++            let Begin(a) = scan(&mut p, &square(partial), 10, false) else {
++                panic!()
++            };
++            assert_eq!(a > 0.5, open);
++            assert_eq!(
++                scan(&mut p, &square(end), 20, true),
++                Update(if open { 0. } else { 1. })
++            );
++            assert_eq!(p.up(0, 30), End(!open));
++        }
++    }
++
++    #[test]
++    fn fifth_after_claim_cannot_change_progress() {
++        let mut p = Pinch::default();
++        land(&mut p, &hand(1.)[..4], 0, false);
++        assert!(matches!(scan(&mut p, &hand(0.8)[..4], 1, false), Begin(_)));
++        assert_eq!(p.down(4, 1.45, 0., 2, true), Consume);
++        assert_eq!(p.frame(), Consume);
++        assert_eq!(p.motion(4, 0.65, 0.5, 3), Consume);
++        assert_eq!(p.frame(), Consume);
++        assert_eq!(p.up(4, 4), Consume);
++        assert_eq!(scan(&mut p, &hand(0.5)[..4], 5, true), Update(1.));
++        assert_eq!(p.up(0, 6), End(true));
++    }
++
++    #[test]
++    fn first_lift_freezes_last_complete_scan_and_drains_replacements() {
++        for first in 0..5 {
++            for claimed in [true, false] {
++                let mut p = Pinch::default();
++                land(&mut p, &hand(1.), 0, false);
++                if claimed {
++                    assert_eq!(scan(&mut p, &hand(0.5), 10, false), Begin(1.));
++                    for (i, (x, y)) in hand(1.).into_iter().take(3).enumerate() {
++                        assert_eq!(p.motion(i as u32, x, y, 20), Consume);
++                    }
++                }
++                assert_eq!(p.up(first, 20), if claimed { End(true) } else { Pass });
++                let tail = if claimed { Consume } else { Pass };
++                assert_eq!(p.down(first, 0.2, 0.2, 21, true), tail);
++                assert_eq!(scan(&mut p, &hand(0.5), 22, claimed), tail);
++                for slot in 0..5 {
++                    assert_eq!(p.up(slot, 23), tail);
++                }
++                land(&mut p, &hand(1.), 24, true);
++            }
++        }
++    }
++
++    #[test]
++    fn malformed_streams_and_sixth_finger_cannot_commit_or_rearm() {
++        for open in [false, true] {
++            for claimed in [false, true] {
++                for fault in 0..9 {
++                    let mut p = Pinch::default();
++                    land(&mut p, &hand(1.), 10, open);
++                    if claimed {
++                        assert!(matches!(
++                            scan(&mut p, &hand(if open { 1.4 } else { 0.6 }), 11, false),
++                            Begin(_)
++                        ));
++                    }
++                    let outcome = match fault {
++                        0 => p.down(5, 0.1, 0.2, 12, open),
++                        1 => p.down(4, 0.1, 0.2, 12, open),
++                        2 => p.motion(8, 0.1, 0.2, 12),
++                        3 => p.up(8, 12),
++                        4 => p.motion(0, f64::NAN, 0., 12),
++                        5 => p.motion(0, 0., f64::INFINITY, 12),
++                        6 => p.motion(0, -0.1, 0., 12),
++                        7 => p.motion(0, 0., 0., 9),
++                        _ => p.up(0, 9),
++                    };
++                    assert_eq!(outcome, if claimed { End(open) } else { Pass });
++                    let tail = if claimed { Consume } else { Pass };
++                    assert_eq!(p.frame(), tail);
++                    let first = u32::from(fault == 8);
++                    for (slot, (x, y)) in hand(if open { 1.4 } else { 0.6 })
++                        .into_iter()
++                        .enumerate()
++                        .skip(first as usize)
++                    {
++                        assert_eq!(p.motion(slot as u32, x, y, 13), tail);
++                    }
++                    assert_eq!(p.frame(), tail);
++                    for slot in first..=if fault == 0 { 5 } else { 4 } {
++                        assert_eq!(p.up(slot, 13), tail);
++                    }
++                    land(&mut p, &hand(1.), 14, false);
++                    assert_eq!(scan(&mut p, &hand(0.5), 15, false), Begin(1.));
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn invalid_or_degenerate_starts_pass_and_clock_wrap_is_valid() {
++        for x in [f64::NAN, f64::NEG_INFINITY, 0.65] {
++            let mut p = Pinch::default();
++            land(&mut p, &[(x, 0.5); 4], 0, true);
++            assert_eq!(scan(&mut p, &hand(1.)[..4], 10, false), Pass);
++        }
++        let mut p = Pinch::default();
++        land(&mut p, &hand(1.), u32::MAX - 5, false);
++        assert_eq!(scan(&mut p, &hand(0.5), 2, false), Begin(1.));
++        assert_eq!(p.up(1, 5), End(true));
++    }
++}
