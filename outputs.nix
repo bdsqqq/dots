@@ -391,8 +391,6 @@ inputs@{ self, flake-parts, stylix, ... }:
 
         checks.transcriber-archive = import ./modules/transcription/archive-check.nix { inherit pkgs; };
 
-        checks.wikiman-logging = import ./modules/wikiman/logging-check.nix { inherit pkgs; };
-
         # evaluation-only suites: test.nix or *.test.nix files under modules/,
         # found by name so a new one runs without wiring. each is a function of
         # { lib } and optionally { pkgs }, and fails evaluation on a broken

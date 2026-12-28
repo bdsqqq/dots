@@ -62,7 +62,6 @@ in
     ../../modules/mise
     ../../modules/syncthing
     ../../modules/syncthing/automerge
-    ../../modules/wikiman
     ../../modules/yt-dlp
     ../../modules/gallery-dl
     ../../modules/rust

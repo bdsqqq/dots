@@ -35,9 +35,6 @@ when platform, data freshness, privacy, or multi-step operation matters.
   wires cookies, a package override, and subtitle preferences. a workflow could
   connect authorized acquisition with transcription while retaining source
   and language limitations. [gallery-dl](gallery-dl/default.nix) is also installed.
-- **offline documentation:** [wikiman/default.nix:67](wikiman/default.nix#L67)
-  installs Wikiman and an updating ArchWiki snapshot. guidance could explain
-  offline search and snapshot freshness.
 - **Node-based tools:** [node-pnpm/package.json](node-pnpm/package.json)
   includes `agent-browser`, `parallel-web-cli`, and `vercel`. no dedicated
   entrypoint for those tools was found. inspect installed commands and existing
@@ -84,11 +81,10 @@ still needs assessment against actual tasks.
   this current policy boundary departs from the all-module editable-file target;
   this survey does not authorize changing it.
 
-Wikiman and yt-dlp's easy preference files have now been extracted into
-[wikiman.conf](wikiman/wikiman.conf) and [yt-dlp/config](yt-dlp/config),
-with out-of-store links. Wikiman's generated source adapter remains executable
-wiring. mise and QMD still need their path/version dependencies traced; this
-survey does not migrate the remaining preferences.
+yt-dlp's easy preference file has now been extracted into
+[yt-dlp/config](yt-dlp/config), with an out-of-store link. mise
+and QMD still need their path/version dependencies traced; this survey does not
+migrate the remaining preferences.
 
 SSH, Nix, Bluetooth, Tailscale policy, launchd/systemd units, Cloudflare ingress,
 and tailnet registry also contain inline or generated configuration.
@@ -112,7 +108,7 @@ rg -n 'settings\s*=|\.text\s*=|extraConfig\s*=|builtins\.toJSON' \
   modules -g '*.nix' -g '!**/node_modules/**'
 find modules/agents/skills -name SKILL.md -print
 rg -n 'skills|mkOutOfStoreSymlink' modules/agents/default.nix
-rg -n -i 'transcri|helium|hue-control|household-intake|photo-intelligence|yt-dlp|gallery-dl|wikiman|agent-browser|parallel-web|vercel' \
+rg -n -i 'transcri|helium|hue-control|household-intake|photo-intelligence|yt-dlp|gallery-dl|agent-browser|parallel-web|vercel' \
   modules/agents/skills -g SKILL.md
 ls -l modules/agents/skills/{gog,wacli,goplaces,openhue,xurl,weather,remindctl,obsidian}/SKILL.md
 rg -n 'settings =|backupConfig|install -m 0600|mv -f|config-file|data-dir' \

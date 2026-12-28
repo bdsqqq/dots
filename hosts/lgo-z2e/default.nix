@@ -115,7 +115,6 @@ in
     ../../modules/app-pins
     ../../modules/mise
     ../../modules/syncthing/automerge
-    ../../modules/wikiman
     ../../modules/yt-dlp
     ../../modules/gallery-dl
     ../../modules/rust
