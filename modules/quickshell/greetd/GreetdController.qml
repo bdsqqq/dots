@@ -106,8 +106,15 @@ Item {
 
     /** someone picked the session, so discovery no longer may. */
     property bool sessionChosen: false
-    /** discovery went quiet once, so the current session is worth showing. */
+    /** discovery is over, or took too long: the current session is the one to show and start. */
     property bool sessionsReady: false
+    property int sessionDirsListed: 0
+    readonly property bool discoveryDone: root.sessionDirsListed >= root.sessionDirs.length && root.pendingSessionCount === 0
+        && GreetCore.GreetdSettings.settingsLoaded && GreetCore.GreetdMemory.memoryReady
+    onDiscoveryDoneChanged: if (root.discoveryDone) root.settleSessions()
+
+    /** PAM said yes before discovery was over; greetd keeps the session for us. */
+    property bool launchHeld: false
 
     property string authPhase: ""
     property string authFeedbackMessage: ""
@@ -214,6 +221,7 @@ Item {
     }
 
     function resetUser() {
+        root.dropLaunch()
         GreetCore.GreetdState.clearCredentials()
         root.clearAuthFeedback()
         root.passwordFailureCount = 0
@@ -229,12 +237,15 @@ Item {
 
     /** picks the session for this login; ignored once it is launching. */
     function selectSessionByIndex(index) {
-        if (index < 0 || index >= GreetCore.GreetdState.sessionPaths.length || GreetCore.GreetdState.unlocking) {
+        if (index < 0 || index >= GreetCore.GreetdState.sessionPaths.length || (GreetCore.GreetdState.unlocking && !root.launchHeld)) {
             return
         }
 
         root.sessionChosen = true
         root.applySession(index)
+        if (root.launchHeld) {
+            root.launchSession()
+        }
     }
 
     function applySession(index) {
@@ -251,17 +262,13 @@ Item {
     }
 
     function finalizeSessionSelection() {
-        if (!GreetCore.GreetdState.sessionList.length || !GreetCore.GreetdMemory.memoryReady || !GreetCore.GreetdSettings.settingsLoaded) {
+        if (!GreetCore.GreetdState.sessionList.length || !root.sessionsReady) {
             return
-        }
-
-        if (!root.sessionsReady) {
-            sessionsQuiet.restart()
         }
 
         // runs again for every late file. sessions are only ever appended, so
         // the index that was picked still points at the same one.
-        if (root.sessionChosen || GreetCore.GreetdState.unlocking) {
+        if (root.sessionChosen || (GreetCore.GreetdState.unlocking && !root.launchHeld)) {
             return
         }
 
@@ -278,6 +285,76 @@ Item {
         const preferred = Quickshell.env("QS_GREETD_DEFAULT_SESSION") || ""
         const preferredIndex = preferred ? GreetCore.GreetdState.sessionPaths.findIndex(path => path.endsWith("/" + preferred)) : -1
         root.applySession(Math.max(0, preferredIndex))
+    }
+
+    function settleSessions() {
+        if (root.sessionsReady) {
+            return
+        }
+
+        root.sessionsReady = true
+        if (!GreetCore.GreetdState.sessionList.length) {
+            root.giveUp()
+            return
+        }
+
+        root.finalizeSessionSelection()
+        if (root.launchHeld) {
+            root.launchSession()
+        }
+    }
+
+    /**
+     * there is nothing to sign in to. a nonzero exit is what makes the launcher
+     * (modules/login) fall back to tuigreet, which needs greetd's one session.
+     */
+    function giveUp() {
+        root.dropLaunch()
+        Greetd.cancelSession()
+        Qt.exit(1)
+    }
+
+    function launchSession() {
+        root.launchHeld = false
+        const sessionCommand = GreetCore.GreetdState.selectedSessionCommand
+        if (!sessionCommand) {
+            root.giveUp()
+            return
+        }
+
+        launchTimeout.restart()
+
+        if (GreetCore.GreetdSettings.rememberLastSession) {
+            GreetCore.GreetdMemory.setLastSessionId(GreetCore.GreetdState.selectedSessionPath)
+        } else if (GreetCore.GreetdMemory.lastSessionId) {
+            GreetCore.GreetdMemory.setLastSessionId("")
+        }
+
+        if (GreetCore.GreetdSettings.rememberLastUser) {
+            GreetCore.GreetdMemory.setLastSuccessfulUser(GreetCore.GreetdState.username)
+        } else if (GreetCore.GreetdMemory.lastSuccessfulUser) {
+            GreetCore.GreetdMemory.setLastSuccessfulUser("")
+        }
+
+        root.pendingLaunchCommand = sessionCommand
+        root.pendingLaunchEnv = ["XDG_SESSION_TYPE=" + GreetCore.GreetdSettings.sessionType]
+        memoryFlushTimer.restart()
+    }
+
+    /** forgets a launch that is held or about to be asked for. */
+    function dropLaunch() {
+        root.launchHeld = false
+        root.pendingLaunchCommand = ""
+        root.pendingLaunchEnv = []
+        memoryFlushTimer.stop()
+        launchTimeout.stop()
+    }
+
+    /** back to signing in, on the default again unless one was picked. */
+    function abandonLaunch() {
+        root.dropLaunch()
+        GreetCore.GreetdState.unlocking = false
+        root.finalizeSessionSelection()
     }
 
     function submitBufferedPassword() {
@@ -409,7 +486,7 @@ Item {
 
     function onDesktopFileLoaded(filePath) {
         root.pendingSessionCount = root.pendingSessionCount - 1
-        if (root.pendingSessionCount === 0) {
+        if (root.sessionsReady || root.pendingSessionCount === 0) {
             Qt.callLater(root.finalizeSessionSelection)
         }
     }
@@ -590,16 +667,18 @@ Item {
             "sh",
             "-c",
             "command -v gdbus >/dev/null 2>&1 || { echo PROBE_UNAVAILABLE; exit 0; }; " +
-            "gdbus call --system " +
+            // exec: quickshell can only kill its own child, and cage waits for
+            // whatever outlives it before it hands on the exit code.
+            "exec gdbus call --system " +
             "--dest net.reactivated.Fprint " +
             "--object-path /net/reactivated/Fprint/Manager " +
-            "--method net.reactivated.Fprint.Manager.GetDevices 2>/dev/null " +
-            "|| echo PROBE_UNAVAILABLE",
+            "--method net.reactivated.Fprint.Manager.GetDevices 2>/dev/null",
         ]
 
         stdout: StdioCollector {
             onStreamFinished: {
-                if (text.includes("PROBE_UNAVAILABLE")) {
+                // a failed call says nothing; no devices is an empty list.
+                if (!text.trim() || text.includes("PROBE_UNAVAILABLE")) {
                     return
                 }
 
@@ -641,7 +720,10 @@ Item {
         model: root.sessionDirs
 
         Item {
+            id: sessionDir
+
             required property string modelData
+            property bool listed: false
 
             FolderListModel {
                 folder: root.encodeFileUrl(modelData)
@@ -649,6 +731,7 @@ Item {
                 showDirs: false
                 showDotAndDotDot: false
 
+                // a missing directory is Ready too.
                 onStatusChanged: {
                     if (status !== FolderListModel.Ready) {
                         return
@@ -660,6 +743,11 @@ Item {
                             filePath = filePath.substring(7)
                         }
                         root.loadDesktopFile(filePath)
+                    }
+
+                    if (!sessionDir.listed) {
+                        sessionDir.listed = true
+                        root.sessionDirsListed = root.sessionDirsListed + 1
                     }
                 }
             }
@@ -720,6 +808,13 @@ Item {
             }
 
             root.resetPasswordSessionTransition(true)
+
+            // greetd dropped it before it was asked to launch anything.
+            if (root.launchHeld || root.pendingLaunchCommand) {
+                root.authPhase = "error"
+                root.authFeedbackMessage = root.currentAuthMessage()
+                root.abandonLaunch()
+            }
         }
 
         function onReadyToLaunch() {
@@ -732,33 +827,12 @@ Item {
             root.passwordFailureCount = 0
             root.clearAuthFeedback()
 
-            const sessionCommand = GreetCore.GreetdState.selectedSessionCommand || GreetCore.GreetdState.sessionExecs[GreetCore.GreetdState.currentSessionIndex]
-            const sessionPath = GreetCore.GreetdState.selectedSessionPath || GreetCore.GreetdState.sessionPaths[GreetCore.GreetdState.currentSessionIndex]
-            if (!sessionCommand) {
-                root.authPhase = "error"
-                root.authFeedbackMessage = "selected session is unavailable"
-                Greetd.cancelSession()
-                return
-            }
-
             GreetCore.GreetdState.unlocking = true
-            launchTimeout.restart()
-
-            if (GreetCore.GreetdSettings.rememberLastSession) {
-                GreetCore.GreetdMemory.setLastSessionId(sessionPath)
-            } else if (GreetCore.GreetdMemory.lastSessionId) {
-                GreetCore.GreetdMemory.setLastSessionId("")
+            if (root.sessionsReady || root.sessionChosen) {
+                root.launchSession()
+            } else {
+                root.launchHeld = true
             }
-
-            if (GreetCore.GreetdSettings.rememberLastUser) {
-                GreetCore.GreetdMemory.setLastSuccessfulUser(GreetCore.GreetdState.username)
-            } else if (GreetCore.GreetdMemory.lastSuccessfulUser) {
-                GreetCore.GreetdMemory.setLastSuccessfulUser("")
-            }
-
-            root.pendingLaunchCommand = sessionCommand
-            root.pendingLaunchEnv = ["XDG_SESSION_TYPE=" + GreetCore.GreetdSettings.sessionType]
-            memoryFlushTimer.restart()
         }
 
         function onAuthFailure(message) {
@@ -767,8 +841,7 @@ Item {
             root.resetPasswordSessionTransition(true)
             authTimeout.interval = root.defaultAuthTimeoutMs
             authTimeout.stop()
-            launchTimeout.stop()
-            GreetCore.GreetdState.unlocking = false
+            root.abandonLaunch()
 
             if (GreetdPam.isLikelyLockoutMessage(message)) {
                 root.authPhase = "max"
@@ -788,8 +861,7 @@ Item {
             root.resetPasswordSessionTransition(true)
             authTimeout.interval = root.defaultAuthTimeoutMs
             authTimeout.stop()
-            launchTimeout.stop()
-            GreetCore.GreetdState.unlocking = false
+            root.abandonLaunch()
             root.authPhase = "error"
             root.authFeedbackMessage = root.currentAuthMessage()
             GreetCore.GreetdState.clearPassword()
@@ -797,12 +869,11 @@ Item {
         }
     }
 
-    // directories answer one by one; until the last has, the default may not be
-    // there yet and another session would show in its place.
+    // for a directory or file that never answers.
     Timer {
-        id: sessionsQuiet
-        interval: 250
-        onTriggered: root.sessionsReady = true
+        interval: 3000
+        running: !root.sessionsReady
+        onTriggered: root.settleSessions()
     }
 
     Timer {
@@ -853,7 +924,7 @@ Item {
 
             root.pendingPasswordResponse = false
             root.resetPasswordSessionTransition(true)
-            GreetCore.GreetdState.unlocking = false
+            root.abandonLaunch()
             root.authPhase = "error"
             root.authFeedbackMessage = "session launch timed out"
             Greetd.cancelSession()

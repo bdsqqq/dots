@@ -1,6 +1,6 @@
 // the session picker by touch, on the real LoginScreen.qml, GreetdController.qml
 // and GreetdState.qml; only Quickshell's own types are stubs (stubs/), so the
-// test answers for the files and for greetd. needs run.ts.
+// test answers for the directories, the files and greetd. needs run.ts.
 
 import QtQuick
 import QtTest
@@ -22,7 +22,7 @@ Item {
         name: "SessionPicker"
         when: windowShown
 
-        readonly property string dir: "/run/current-system/sw/share/wayland-sessions/"
+        readonly property string dir: "/sw/share/wayland-sessions/"
         readonly property string niri: dir + "niri.desktop"
         readonly property string steam: dir + "gamescope-wayland.desktop"
         readonly property var contents: ({
@@ -40,9 +40,30 @@ Item {
             file.answer(text);
         }
 
-        function found(path) {
-            auth.loadDesktopFile(path);
+        function listing(folder) {
+            const model = Quickshell.folders.find(f => String(f.folder) === "file://" + folder);
+            verify(model, folder);
+            return model;
+        }
+
+        /** its directory lists it, but it is still being read. */
+        function listed(path) {
+            const model = listing(path.slice(0, path.lastIndexOf("/")));
+            model.answer(model.paths.concat([path]));
+        }
+
+        function read(path) {
             answer(path, contents[path.split("/").pop()]);
+        }
+
+        function found(path) {
+            listed(path);
+            read(path);
+        }
+
+        /** the directories that haven't, except one, say they are empty. */
+        function rest(except) {
+            for (const f of Quickshell.folders) if (f.status !== 1 && String(f.folder) !== "file://" + except) f.answer([]);
         }
 
         function open(paths) {
@@ -61,6 +82,7 @@ Item {
             for (const path of paths) found(path);
             waitForRendering(screen);
             Greetd.calls = [];
+            Quickshell.exits = [];
         }
 
         // before the controller it reads.
@@ -71,7 +93,8 @@ Item {
 
         function ready(paths) {
             open(paths);
-            tryCompare(auth, "sessionsReady", true);
+            rest();
+            verify(auth.sessionsReady);
             tryCompare(named("loginSessions"), "opacity", 1);
         }
 
@@ -105,10 +128,174 @@ Item {
             return named("sessionName").text;
         }
 
+        function launches() {
+            return Greetd.calls.filter(c => c.includes("launch"));
+        }
+
+        /** the one launch, asked for once PAM is happy. */
+        function launch() {
+            tryVerify(() => launches().length > 0);
+            wait(200);
+            compare(launches().length, 1);
+            return launches()[0].slice(7);
+        }
+
         function launched() {
             Greetd.succeed();
-            tryVerify(() => Greetd.calls.some(c => c.startsWith("launch")));
-            return Greetd.calls.find(c => c.startsWith("launch")).slice(7);
+            return launch();
+        }
+
+        /** PAM is happy, and nothing happens. */
+        function held() {
+            Greetd.succeed();
+            wait(300);
+            compare(Greetd.calls, []);
+            verify(screen.unlocking);
+            compare(Quickshell.exits, []);
+        }
+
+        function test_heldUntilTheFirstFile() {
+            open([]);
+            held();
+            found(niri);
+            compare(Greetd.calls, []);
+            rest();
+            compare(launch(), "niri-session");
+        }
+
+        function test_heldUntilTheDefaultIsRead() {
+            open([steam]);
+            listed(niri);
+            rest();
+            verify(!auth.sessionsReady);
+            held();
+            read(niri);
+            compare(launch(), "niri-session");
+            compare(auth.currentSessionName, "Niri");
+        }
+
+        function test_heldLongerThanAnyTimeout() {
+            open([steam]);
+            auth.defaultAuthTimeoutMs = 400;
+            auth.externalAuthTimeoutMs = 400;
+            held();
+            wait(700);
+            compare(Greetd.calls, []);
+            verify(screen.unlocking);
+            found(niri);
+            rest();
+            compare(launch(), "niri-session");
+        }
+
+        function test_failedLaunchGoesBackToTheDefault() {
+            open([steam]);
+            // it took too long, so what there is has to do.
+            auth.settleSessions();
+            compare(shown(), "SteamOS (gamescope)");
+            compare(launched(), "start-gamescope-session");
+            found(niri);
+            rest();
+            wait(50);
+            compare(shown(), "SteamOS (gamescope)");
+            Greetd.fail("no");
+            verify(!screen.unlocking);
+            compare(shown(), "Niri");
+            Greetd.calls = [];
+            tap("loginDisc");
+            compare(launched(), "niri-session");
+        }
+
+        function test_directoryThatNeverAnswers_data() {
+            return [
+                { tag: "default known", paths: [steam, niri], name: "Niri", command: "niri-session" },
+                { tag: "default unknown", paths: [steam], name: "SteamOS (gamescope)", command: "start-gamescope-session" }
+            ];
+        }
+
+        function test_directoryThatNeverAnswers(data) {
+            open(data.paths);
+            rest("/other/share/wayland-sessions");
+            held();
+            tryVerify(() => launches().length > 0, 3500);
+            compare(launch(), data.command);
+            compare(shown(), data.name);
+        }
+
+        function test_fileThatNeverAnswers() {
+            open([niri]);
+            listed(steam);
+            rest();
+            held();
+            tryVerify(() => launches().length > 0, 3500);
+            compare(launch(), "niri-session");
+        }
+
+        function test_defaultReadAfterTheBound() {
+            open([steam]);
+            listed(niri);
+            listed(dir + "sway.desktop");
+            rest();
+            tryCompare(auth, "sessionsReady", true, 3500);
+            compare(shown(), "SteamOS (gamescope)");
+            read(niri);
+            tryVerify(() => shown() === "Niri");
+        }
+
+        function test_nothingFoundExits_data() {
+            return [{ tag: "signed in", signedIn: true }, { tag: "waiting", signedIn: false }];
+        }
+
+        function test_nothingFoundExits(data) {
+            open([]);
+            if (data.signedIn) held();
+            rest();
+            compare(Quickshell.exits, [1]);
+            // the next greeter needs greetd's one session.
+            compare(Greetd.calls, ["cancel"]);
+        }
+
+        function test_nothingAnswersExits() {
+            open([]);
+            held();
+            tryCompare(Quickshell, "exits", [1], 3500);
+            compare(Greetd.calls, ["cancel"]);
+        }
+
+        function test_pickDuringTheHoldLaunchesOnce() {
+            open([niri, steam]);
+            held();
+            auth.selectSessionByPath(steam);
+            compare(launch(), "start-gamescope-session");
+            auth.selectSessionByPath(niri);
+            rest();
+            wait(200);
+            compare(launches().length, 1);
+        }
+
+        function test_pickBeforeSigningInDoesNotWait() {
+            open([niri, steam]);
+            auth.selectSessionByPath(steam);
+            compare(launched(), "start-gamescope-session");
+            verify(!auth.sessionsReady);
+        }
+
+        function test_droppedWhileHeld_data() {
+            return [{ tag: "with an error", error: true }, { tag: "without", error: false }];
+        }
+
+        function test_droppedWhileHeld(data) {
+            open([steam]);
+            held();
+            if (data.error) Greetd.fail("gone");
+            else Greetd.state = GreetdPhase.Inactive;
+            verify(!screen.unlocking);
+            verify(named("loginDisc").Accessible.name.includes("Try again"));
+            found(niri);
+            rest();
+            wait(200);
+            compare(launches(), []);
+            tap("loginDisc");
+            compare(launched(), "niri-session");
         }
 
         function test_startsOnNiri_data() {
@@ -146,7 +333,7 @@ Item {
             ready([steam, niri]);
             choose(data.name);
             found(dir + "sway.desktop");
-            found("/other/wayland-sessions/niri.desktop");
+            found("/other/share/wayland-sessions/niri.desktop");
             wait(50);
             compare(Greet.GreetdState.sessionList.length, 3);
             compare(shown(), data.name);
@@ -166,16 +353,18 @@ Item {
 
         function test_nothingShowsBeforeTheDefaultIsFound() {
             open([steam, dir + "sway.desktop"]);
-            wait(100);
+            wait(400);
             verify(!named("loginSessions").visible);
             found(niri);
+            rest();
             tryCompare(named("loginSessions"), "visible", true);
             compare(shown(), "Niri");
         }
 
         function test_oneSessionIsNoChoice() {
-            open([niri, "/other/wayland-sessions/niri.desktop"]);
-            tryCompare(auth, "sessionsReady", true);
+            open([niri, "/other/share/wayland-sessions/niri.desktop"]);
+            rest();
+            verify(auth.sessionsReady);
             wait(200);
             verify(!named("loginSessions").visible);
             tapAt(1200, 42);
@@ -198,9 +387,13 @@ Item {
 
         function test_failedLaunchCanChooseAgain() {
             ready([steam, niri]);
-            Greetd.succeed();
-            Greetd.error("no");
+            compare(launched(), "niri-session");
+            Greetd.fail("no");
             choose("SteamOS (gamescope)");
+            Greetd.calls = [];
+            tap("loginDisc");
+            compare(launched(), "start-gamescope-session");
+            Greetd.fail("no");
             compare(shown(), "SteamOS (gamescope)");
         }
 

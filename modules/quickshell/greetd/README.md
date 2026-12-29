@@ -12,9 +12,11 @@ frontend code should:
 - read capabilities + feedback from `GreetdController`
 - call controller methods for username, password, session selection, and auth
 - show sessions once `sessionsReady`; `selectSessionByIndex`/`selectSessionByPath` pick one for this login, and discovery leaves that alone
+- expect `unlocking` before anything launches: a sign-in that beats discovery is held until it is over, 3 s at most
 - avoid talking to `Quickshell.Services.Greetd` directly while the controller is mounted
 
 wrapper / system glue should:
+- fall back to another greeter on a nonzero exit: that is what finding no session at all ends in
 - create `QS_GREETD_CFG_DIR` for the greeter user
 - provide `settings.json` when non-default behavior is needed
 - point quickshell at a dedicated root file such as `/etc/quickshell-greeter/greetd-shell.qml`
