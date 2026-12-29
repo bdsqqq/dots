@@ -53,6 +53,7 @@ layout(std140, binding = 0) uniform buf {
     float topVeilMax;   // its darkening at the top bezel
     float cornerRadius; // the output's corner cutouts, logical px, 0 = off
     float seamFade;     // > 0: the seam under a veiled bar, from the top row
+    float sourceScaleX;
     float sourceScaleY;
     vec2 under;         // > 0: a panel under the bar shows through, from this row on, over so many px
 };
@@ -87,7 +88,7 @@ vec4 bezel(vec4 c, vec2 q, float veil) {
 // Preserve the full-output division before scaling. Dividing by the crop
 // height directly changes which way some bilinear samples round.
 vec2 captureUV(vec2 at) {
-    return (at / backdropSize) * vec2(1.0, sourceScaleY);
+    return (at / backdropSize) * vec2(sourceScaleX, sourceScaleY) + vec2(1.0 - sourceScaleX, 0.0);
 }
 
 void main() {

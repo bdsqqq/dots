@@ -233,6 +233,7 @@ PanelWindow {
     ShaderEffect {
         id: pass
         readonly property Item source: wallpaper.texture
+        readonly property real sourceScaleX: 1
         readonly property real sourceScaleY: wallpaper.sourceScaleY
         width: bar.width
         height: bar.shownBand

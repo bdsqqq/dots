@@ -69,7 +69,7 @@ ShellCase {
             compare(Math.round(top.region.height * top.pixelRatio), 128)
             verify(top.compact)
             compare(side.region, Qt.rect(w - 548, 0, 548, h))
-            verify(!side.compact)
+            verify(side.compact)
         }
         top.height = 802
         compare(top.region.width, 0, "odd mip: capture the full output")

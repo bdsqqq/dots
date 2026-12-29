@@ -98,6 +98,10 @@ Item {
     readonly property rect frame: !showWallpaper && capture.hasContent && "frameRegion" in capture
         ? capture.frameRegion : Qt.rect(0, 0, 0, 0)
     readonly property bool cropped: frame.width > 0 && frame.height > 0
+    // pad the center's right-hand strip to a power of two, on the unused
+    // side. the edge shader can now keep the rounding of full-width UVs.
+    readonly property bool rightStrip: compact && cropped && frame.x > 0
+    readonly property real sourceScaleX: rightStrip ? width * pixelRatio / 1024 : 1
     readonly property real sourceScaleY: compact && cropped ? height * pixelRatio / capture.sourceSize.height : 1
 
     readonly property bool hasWallpaper: wallpaper.toString().length > 0
@@ -210,12 +214,14 @@ Item {
         hideSource: true
         mipmap: root.mipmap
         sourceRect: root.crop ? Qt.rect(root.crop.x, root.crop.y, root.crop.width, root.crop.height)
+            : root.rightStrip ? Qt.rect(capture.width - 1024 / root.pixelRatio, 0, 1024 / root.pixelRatio, capture.height)
             : root.cropped && !root.compact ? Qt.rect(-root.frame.x, -root.frame.y, root.width, root.height)
             : Qt.rect(0, 0, 0, 0)
         // a wallpaper texture at the output's physical px: left at 0, Qt sizes
         // it as the crop (image px) × the device scale, ~4× the memory. the
         // window's ratio is the fractional scale (1.5); Screen's is Qt's
         // integer output scale (2).
-        textureSize: !root.showWallpaper && (!root.cropped || root.compact) ? capture.sourceSize : Qt.size(Math.round(root.width * root.pixelRatio), Math.round(root.height * root.pixelRatio))
+        textureSize: root.rightStrip ? Qt.size(1024, capture.sourceSize.height)
+            : !root.showWallpaper && (!root.cropped || root.compact) ? capture.sourceSize : Qt.size(Math.round(root.width * root.pixelRatio), Math.round(root.height * root.pixelRatio))
     }
 }

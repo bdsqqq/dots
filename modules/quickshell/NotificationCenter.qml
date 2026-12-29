@@ -171,6 +171,7 @@ PanelWindow {
         // half a level-4 texel outside it, on an integral physical pixel.
         readonly property real columns: Math.ceil((center.columnWidth + Logic.edgeFadePast
             + Math.max(Logic.edgeBlurMax, Logic.barBlurMax) + 8) / 2) * 2
+        compact: width * pixelRatio > 1024 && width * pixelRatio % 16 === 0 && columns * pixelRatio <= 1024
         region: pixelRatio === 1.5 && width % 2 === 0 && height % 2 === 0 && width > columns
             ? Qt.rect(width - columns, 0, columns, height) : Qt.rect(0, 0, 0, 0)
     }
@@ -289,6 +290,7 @@ PanelWindow {
             // the right-hand corner cutouts stay black over it.
             readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
             readonly property Item source: texture
+            readonly property real sourceScaleX: snapshot.sourceScaleX
             readonly property real sourceScaleY: snapshot.sourceScaleY
             fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
         }

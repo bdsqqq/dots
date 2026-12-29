@@ -9,6 +9,7 @@ Item {
     property bool fromLeft: false
     property rect region
     property bool compact: false
+    property real sourceScaleX: 1
     property real sourceScaleY: 1
     property bool active: true
     property url wallpaper
