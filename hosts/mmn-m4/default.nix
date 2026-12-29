@@ -56,6 +56,7 @@ in
     ../../modules/node-pnpm
     ../../modules/pi
     ../../modules/app-pins
+    ../../modules/blood
     ../../modules/1password
     ../../modules/orbstack
     ../../modules/ghostty

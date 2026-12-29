@@ -16,10 +16,10 @@ kinds are pinned:
   what the updater accepted, and nothing installs it. tailscale's bundle is
   root-owned and carries a system extension, so how to install a pin of it is
   still open.
-- **vendor CLIs** (claude, codex), installed in each vendor's own native
-  layout, the one their install scripts and `claude update` / `codex update`
-  maintain. T3 runs those updates; every host, mac or linux, records what it
-  accepted and installs the pin.
+- **vendor CLIs** (claude, codex, blood), installed in each vendor's own native
+  layout, the one their install scripts and `claude update` / `codex update` /
+  `blood update` maintain. T3 runs the first two; you run blood's. every host,
+  mac or linux, records what it accepted and installs the pin.
 
 ## the contract
 
@@ -41,7 +41,8 @@ kinds are pinned:
   each pin names all three platforms' builds, resolved together, so a pin
   never exists for one platform only. nix turns off the CLIs' own update
   checks (`DISABLE_AUTOUPDATER`, `check_for_update_on_startup`) through
-  machine policy files, so a version only moves when someone asks for it.
+  machine policy files, so a version only moves when someone asks for it. blood
+  has no such check to turn off.
 - **linux follows the mac** for app bundles with a linux side (rex's CLI, helium's
   AppImage), the linux pin tracks what a mac accepted instead of chasing
   upstream. it replaces a CI job that published every rex snapshot whether or
@@ -65,8 +66,9 @@ kinds are pinned:
 
 - **vendor layouts, not ours.** the installer writes exactly what the
   vendor's script would (`~/.local/share/claude/versions/<v>`,
-  `~/.codex/packages/standalone/releases/<v>-<target>` plus `current`), so
-  `claude update`, `codex update` and T3's provider detection keep working.
+  `~/.codex/packages/standalone/releases/<v>-<target>` plus `current`,
+  `~/.blood/toolchains/v<v>` plus `default`), so `claude update`,
+  `codex update`, `blood update` and T3's provider detection keep working.
   an install that isn't the vendor's native one (a different link target, a
   regular file) is refused, never overwritten. a pinned codex is not on the
   latest channel, as with `install.sh --release`.
@@ -139,6 +141,10 @@ accepted: closing it would mean recording each write's origin.
 - codex on linux prunes releases nothing runs from, because pinned hosts may
   never run the vendor installer, which normally prunes. on macs the vendor
   installer still prunes.
+- nothing prunes blood toolchains (~240MB each): a project's `toolchain:` pin may
+  still need an old one. delete `~/.blood/toolchains/v<v>` by hand.
+- `blood toolchain default <older>` doesn't last: the pin is a floor, so the next
+  install moves `default` back up. pin the project with `blood toolchain use`.
 
 usage: `node modules/app-pins/cli.ts` prints it. checks:
 `node --test modules/app-pins/*.test.ts` and

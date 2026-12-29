@@ -1,5 +1,5 @@
 /**
- * vendor CLIs (claude, codex) installed in their vendor's own native layout, which T3
+ * vendor CLIs (claude, codex, blood) installed in their vendor's own native layout, which T3
  * and the vendors' updaters already manage. every host records what its updater
  * accepted, and every host installs the pin, so all hosts run the same build.
  */
@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { AppPinError, compare, json, sha, type Artifact, type Deps, type InstallResult, type Installed,
   type RecordResult, type Store } from "./core.ts";
 
-export type Layout = "claude" | "codex";
+export type Layout = "claude" | "codex" | "blood";
 export type VendorApp = {
   name: string; kind: "vendor"; layout: Layout; pin: string;
   /** directories, relative to home, that change when the updater installs a build. */
@@ -28,7 +28,7 @@ export function platformKey(platform = process.platform, arch = process.arch): P
   if (!platforms.some(p => p === key)) throw new AppPinError("unsupported_platform", `no pinned builds for ${key}`);
   return key as Platform;
 }
-// both vendors name builds like this; anything else must never reach a url or a path.
+// every vendor names builds like this; anything else must never reach a url or a path.
 const versionPattern = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/;
 
 export function parseVendorPin(value: unknown, app: string): VendorPin {
@@ -253,7 +253,91 @@ function recordSelection(root: string, release: string, previous: string) {
   } catch { /* pruning stays disabled until the vendor's next install */ }
 }
 
-const drivers: Record<Layout, Driver> = { claude, codex };
+// blood-lang.org/install.sh and `blood update`: one directory per version under
+// ~/.blood/toolchains, selected by ~/.blood/default; the shims in ~/.blood/bin go through it.
+const bloodRepo = "anomalyco/blood";
+const bloodTargets: Record<Platform, string> = {
+  "darwin-arm64": "macos-arm64", "linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64",
+};
+/** the vendor's own completeness check: a real compiler and its standard library. */
+function bloodComplete(dir: string): boolean {
+  try {
+    const file = (path: string) => { const s = lstatSync(join(dir, path)); return s.isFile() && s.size > 0 ? s : null; };
+    return lstatSync(dir).isDirectory() && ((file("blood")?.mode ?? 0) & 0o100) !== 0 && file("std-store/sysroot.k2") !== null;
+  } catch { return false; }
+}
+const blood: Driver = {
+  installed(home) {
+    const root = join(home, ".blood"), target = readlink(join(root, "default"));
+    if (target === null) return null;
+    const toolchain = resolve(root, target), version = basename(toolchain).replace(/^v/, "");
+    if (toolchain !== join(root, "toolchains", `v${version}`) || !versionPattern.test(version)) {
+      throw new AppPinError("foreign_install", "blood default is not a vendor toolchain");
+    }
+    // a deleted or partial toolchain can't run, so let the pin repair it.
+    return bloodComplete(toolchain) ? version : null;
+  },
+  async resolve(version, deps) {
+    const release = JSON.parse(await deps.text(`https://api.github.com/repos/${bloodRepo}/releases/tags/v${version}`));
+    if (release.tag_name !== `v${version}`) throw new AppPinError("feed_missing_build", `no blood ${version} release`);
+    return Object.fromEntries(platforms.map(p => {
+      const name = `blood-${version}-${bloodTargets[p]}.tar.gz`;
+      const asset = (release.assets ?? []).find((a: { name: string }) => a.name === name);
+      const digest = /^sha256:([a-f0-9]{64})$/.exec(asset?.digest ?? "")?.[1];
+      if (!digest || !/^https:\/\//.test(asset.browser_download_url ?? "")) {
+        throw new AppPinError("feed_missing_build", `blood ${version} has no ${name}`);
+      }
+      return [p, { url: asset.browser_download_url, sha256: digest }];
+    })) as Record<Platform, Artifact>;
+  },
+  async stage(home, version, artifact, deps) {
+    const toolchains = join(home, ".blood/toolchains"), toolchain = join(toolchains, `v${version}`);
+    if (!bloodComplete(toolchain)) {
+      mkdirSync(toolchains, { recursive: true });
+      const staging = join(toolchains, `.stage-app-pins-${process.pid}`);
+      const work = mkdtempSync(join(tmpdir(), "app-pin-blood-"));
+      try {
+        const archive = join(work, "blood.tar.gz");
+        await fetchVerified(deps, artifact, archive);
+        rmSync(staging, { recursive: true, force: true });
+        mkdirSync(staging);
+        deps.run("tar", ["-xzf", archive, "-C", staging, "--no-same-owner"]);
+        // `local` stops a toolchain pin in the working directory from choosing another compiler.
+        const reported = bloodComplete(staging)
+          ? deps.run("env", ["BLOOD_TOOLCHAIN=local", join(staging, "blood"), "--version"]) : "";
+        if (reported.split(/\s/).slice(0, 2).join(" ") !== `blood ${version}`) {
+          throw new AppPinError("artifact_not_pinned_build", "blood archive is not the pinned build");
+        }
+        // the vendor's receipts; without them its installer downloads the same build again.
+        writeFileSync(join(staging, ".source-repo"), `${bloodRepo}\n`);
+        writeFileSync(join(staging, ".archive-sha256"), `${artifact.sha256}\n`);
+        chmodSync(staging, 0o755);
+        // `blood update` may have installed the same version during the download.
+        if (!bloodComplete(toolchain)) {
+          rmSync(toolchain, { recursive: true, force: true });
+          renameSync(staging, toolchain);
+        }
+      } finally {
+        rmSync(staging, { recursive: true, force: true });
+        rmSync(work, { recursive: true, force: true });
+      }
+    }
+    return toolchain;
+  },
+  select(home, toolchain) {
+    const root = join(home, ".blood"), bin = join(root, "bin");
+    // read every link first: a regular file in the way is refused before anything moves.
+    for (const name of ["blood", "blood-dev"]) readlink(join(bin, name));
+    // like the vendor, shims first: swapping `default` is what commits.
+    swapLink(join(bin, "blood"), "../default/blood");
+    const dev = existsSync(join(toolchain, "blood-dev"));
+    if (dev) swapLink(join(bin, "blood-dev"), "../default/blood-dev");
+    swapLink(join(root, "default"), join("toolchains", basename(toolchain)));
+    if (!dev) rmSync(join(bin, "blood-dev"), { force: true });
+  },
+};
+
+const drivers: Record<Layout, Driver> = { claude, codex, blood };
 const home = (app: VendorApp) => app.home ?? homedir();
 
 export function installedVendor(app: VendorApp): Installed | null {
