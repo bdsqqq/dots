@@ -207,6 +207,21 @@ PanelWindow {
         id: snapshot
         screen: popup.screen
         mapped: popup.visible
+        glassColumn: popup.implicitWidth
+        fromLeft: popup.floating
+        // a lone card enters from its own edge. copy through its bottom,
+        // not the list height (which is itself animated). a second wrapper,
+        // even one mid-exit, restores the column on the same frame.
+        copyBounds: {
+            if (popup.wrapperCount !== 1 || popup.notificationCount !== 1) return null
+            const row = notificationList.contentItem.children.find(i => i.modelData === popup.notifications[0] && "recession" in i)
+            if (!row?.recession.resting || row.cardHeight < 34 || row.headerHeight || row.fronting) return null
+            const bottom = popup.originY + surface.y + notificationList.y + row.viewY + row.cardHeight
+            return Logic.inflate({ x: popup.stackX, y: 0, width: popup.popupWidth, height: bottom }, 80)
+        }
+        // the last exit keeps its wrapper. after release only the linger
+        // timer needs the window; there is no glass left to refresh.
+        active: popup.wrapperCount > 0
         // moves with the anchors, so the capture and the mask agree.
         outputOrigin: Qt.point(popup.floating ? 0 : popup.screen.width - popup.width, popup.originY)
     }

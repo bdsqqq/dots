@@ -53,6 +53,8 @@ layout(std140, binding = 0) uniform buf {
     float topVeilMax;   // its darkening at the top bezel
     float cornerRadius; // the output's corner cutouts, logical px, 0 = off
     float seamFade;     // > 0: the seam under a veiled bar, from the top row
+    float sourceScaleX;
+    float sourceScaleY;
     vec2 under;         // > 0: a panel under the bar shows through, from this row on, over so many px
 };
 layout(binding = 1) uniform sampler2D source;   // the backdrop, mipmapped
@@ -83,6 +85,12 @@ vec4 bezel(vec4 c, vec2 q, float veil) {
     return dithered(mix(c, vec4(0.0, 0.0, 0.0, 1.0), cornerCover(q)) * qt_Opacity, q * texelScale);
 }
 
+// Preserve the full-output division before scaling. Dividing by the crop
+// height directly changes which way some bilinear samples round.
+vec2 captureUV(vec2 at) {
+    return (at / backdropSize) * vec2(sourceScaleX, sourceScaleY) + vec2(1.0 - sourceScaleX, 0.0);
+}
+
 void main() {
     vec2 p = qt_TexCoord0 * size;
     vec2 q = p + origin;
@@ -103,7 +111,7 @@ void main() {
         // an explicit level: implicit derivatives are undefined in this
         // branch, and a 2×2 quad straddling the band's end read the top mip
         // (the screen's average) as a one-row line.
-        vec4 c = textureLod(source, q / backdropSize, 0.0);
+        vec4 c = textureLod(source, captureUV(q), 0.0);
         fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a) * k + window, q, veil);
         return;
     }
@@ -116,7 +124,7 @@ void main() {
         vec2 o = vec2(cos(a), sin(a)) * r * sqrt(k / float(taps));
         // clamp to the output: past the bezel is more of the edge, not black.
         vec2 at = clamp(q + o, vec2(0.5), backdropSize - vec2(0.5));
-        sum += textureLod(source, at / backdropSize, lod);
+        sum += textureLod(source, captureUV(at), lod);
     }
     vec4 c = sum / float(taps);
     fragColor = bezel(vec4(c.rgb * (1.0 - veil), c.a) * k + window, q, veil);

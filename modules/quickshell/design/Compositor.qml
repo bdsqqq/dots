@@ -68,18 +68,23 @@ Item {
     property string panels: ""
     readonly property string panelsRecorded: probed && supported ? panels : ""
     readonly property bool liveCapture: probed && supported && Tokens.liveBackdrop
+    // Independent of the privacy verdict: did this compositor pick up the
+    // fix for wlr damage that landed between two capture requests?
+    property bool regionCapture: false
+    readonly property GlassScales scales: GlassScales {}
     // The handheld's extra layer isn't part of the six desktop panels.
     property bool hidesFeedback: false
     readonly property bool feedbackLive: liveCapture && hidesFeedback
 
-    // niri.ts GlassState, minus streamUp (events.connected).
+    // niri.ts GlassState. NiriState owns the event stream and reconnects.
+    property bool streamUp: false
     property var stamp: null
     property bool foreign: false
 
     function settle(stampNow: var, ok: bool, why: string, shown: string): void {
         probeTimer.stop()
         panels = shown
-        const v = Logic.glassVerdict({ streamUp: events.connected, stamp: root.stamp, foreign: root.foreign },
+        const v = Logic.glassVerdict({ streamUp: root.streamUp, stamp: root.stamp, foreign: root.foreign },
                                      { trigger: inflight ?? "start", stamp: stampNow, ok: ok, why: why })
         inflight = null
         stamp = v.stamp
@@ -114,8 +119,7 @@ Item {
 
     Process {
         id: probe
-        // prints "ok <stamp>|<what>" then the config, or "frozen <why>"; pure
-        // bash apart from niri and stat.
+        // prints "ok <stamp>|<capture>|<what>" then the config, or "frozen <why>".
         command: ["bash", "-c", `
             sock=$NIRI_SOCKET
             [[ -n $sock ]] || { echo "frozen no NIRI_SOCKET"; exit; }
@@ -141,7 +145,11 @@ Item {
             stamp=$(stat -L -c '%d:%i %s %.9Y' -- "\${files[@]}") || { echo "frozen can't stat \${files[*]}"; exit; }
             stamp=\${stamp//$'\\n'/, }
             /proc/$pid/exe validate -c "$cfg" >/dev/null 2>&1 || { echo "frozen niri $pid rejects $cfg"; exit; }
-            echo "ok $stamp|niri $pid ($cfg)"
+            capture=ext
+            exe=$(readlink /proc/$pid/exe)
+            marker=\${exe%/*}/../share/niri/screencopy-catch-up
+            [[ $exe == /* && -f $marker && -r $marker ]] && capture=wlr
+            echo "ok $stamp|$capture|niri $pid ($cfg)"
             while IFS= read -r line || [[ -n $line ]]; do
                 if [[ $line =~ $whole ]]; then cat -- "\${BASH_REMATCH[1]}"; echo; else printf '%s\\n' "$line"; fi
             done < "$cfg"
@@ -151,14 +159,16 @@ Item {
                 const nl = text.indexOf("\n")
                 const head = (nl < 0 ? text : text.slice(0, nl)).trim()
                 const bar = head.indexOf("|")
-                if (!head.startsWith("ok ") || bar < 0) {
+                const end = head.indexOf("|", bar + 1)
+                root.regionCapture = head.startsWith("ok ") && bar >= 0 && end > bar && head.slice(bar + 1, end) === "wlr"
+                if (!head.startsWith("ok ") || bar < 0 || end < 0) {
                     root.settle(null, false, head.replace(/^frozen ?/, "") || "probe printed nothing", "")
                     return
                 }
                 const config = text.slice(nl + 1)
                 const check = Logic.hidesFromCapture(config, Logic.glassNamespaces)
                 root.hidesFeedback = check.ok && Logic.hidesFromCapture(config, ["quickshell-edge-feedback"]).ok
-                root.settle(head.slice(3, bar), check.ok, head.slice(bar + 1) + ": " + check.why, check.panels)
+                root.settle(head.slice(3, bar), check.ok, head.slice(end + 1) + ": " + check.why, check.panels)
             }
         }
         onExited: (code, status) => {
@@ -176,49 +186,23 @@ Item {
     // others reuse this stream (verticals/DisplaysProvider.qml rereads outputs).
     signal configLoaded()
     property bool replayed: false
-    property int retryMs: 0
-    Socket {
-        id: events
-        path: Quickshell.env("NIRI_SOCKET") ?? ""
-        connected: path.length > 0
-        onConnectedChanged: {
-            if (!connected) {
-                // quickshell's Socket doesn't reconnect on its own.
-                root.supported = false
-                root.reason = "niri event stream down"
-                console.info("glass: frozen backdrop (niri event stream down)")
-                root.retry()
-                return
-            }
-            reconnect.stop()
-            root.retryMs = 0
-            root.replayed = false
-            write(JSON.stringify("EventStream") + "\n")
-            flush()
-        }
-        // a failed connect attempt emits no connectedChanged.
-        onError: if (!connected) root.retry()
-        parser: SplitParser {
-            onRead: line => {
-                if (line.indexOf("\"ConfigLoaded\"") < 0) return
-                const trigger = root.replayed ? "reload" : "replay"
-                root.replayed = true
-                root.configLoaded()
-                console.info("glass: niri config " + (trigger === "reload" ? "reloaded" : "replayed") + ", reprobing")
-                root.reprobe(trigger)
-            }
+    onStreamUpChanged: {
+        replayed = false
+        if (!streamUp) {
+            supported = false
+            regionCapture = false
+            scales.clear()
+            reason = "niri event stream down"
+            console.info("glass: frozen backdrop (niri event stream down)")
         }
     }
 
-    function retry(): void {
-        if (events.path.length === 0 || reconnect.running) return
-        retryMs = Logic.reconnectDelay(retryMs)
-        reconnect.interval = retryMs
-        reconnect.start()
-    }
-
-    Timer {
-        id: reconnect
-        onTriggered: events.connected = true
+    function configEvent(): void {
+        scales.clear()
+        const trigger = replayed ? "reload" : "replay"
+        replayed = true
+        configLoaded()
+        console.info("glass: niri config " + (trigger === "reload" ? "reloaded" : "replayed") + ", reprobing")
+        reprobe(trigger)
     }
 }

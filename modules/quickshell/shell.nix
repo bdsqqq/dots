@@ -1,10 +1,16 @@
 # QML development shell for Quickshell configuration
 # Provides: qmllint, qmlformat, qmlls with proper import paths
 
-{ pkgs ? import <nixpkgs> { } }:
+# the repo's pinned nixpkgs, so every machine lints with the same Qt
+{ pkgs ?
+    let lock = builtins.fromJSON (builtins.readFile ../../flake.lock);
+    in import (builtins.fetchTree lock.nodes.${lock.nodes.${lock.root}.inputs.nixpkgs}.locked) { }
+}:
 
 let
-  quickshell = pkgs.quickshell;
+  # Linux only. elsewhere the tools run without Quickshell's types.
+  hasQuickshell = pkgs ? quickshell && pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.quickshell;
+  quickshell = if hasQuickshell then pkgs.quickshell else pkgs.emptyDirectory;
 
   # Build import path arguments for qmllint
   qtQmlPath = "${pkgs.qt6.qtdeclarative}/lib/qt-6/qml";

@@ -24,6 +24,14 @@
 - any code that will remain in a repo should follow the repo's guidelines, preferences, and conventions.
 - for scratch code, use $blood.
 
+## evidence
+
+- looks, feel, or whether it should exist: show the user one real example BEFORE building checks around it. failure to avoid: a grid measured correct to the pixel, and Igor saw at a glance that it didn't line up.
+- a one-time question: before saying it's done, run the real thing once, the way it will be used. then throw the script away.
+- the same steps needed again: save them as one command in the project. one agent runs it, only for what changed.
+- a permanent check: only for a rule the user stated, or a failure that loses data, exposes something private, or can't be undone.
+- no result would change your next step: don't run it.
+
 ## voice
 
 - lowercase, terse, casual, technical but accessible. preserve exact identifiers, quotes, and required formats; reserve ALL CAPS for emphasis. no emojis, marketing language, or sycophancy. dry humor and occasional late-millennial/zoomer slang are welcome.

@@ -26,6 +26,8 @@ otherwise assumes it may not.
 a subagent sees only its task. each brief carries:
 
 - the question or slice, and what "done" looks like
+- which of the project's ranked goals it serves, and the bars it must pass.
+  these live in the project's `AGENTS.md`. if it has none, skip this
 - paths to the skills and references it needs (paths, not copies)
 - the reply shape and limit
 - the authority limits below
@@ -42,7 +44,7 @@ model or provider is unavailable, say so; do not substitute silently.
 | probe, lookup, research | one narrow question, the exact file, symbol, record, or URL to check, and a reply limit. send many in parallel |
 | design | a SHORT design: contracts, hook points, data shapes, risks, open questions. no code; it writes needlessly long code |
 | implementation | build from the design, run the checks, commit |
-| review | the diff against the design and the rules, with a severity per finding. at most 3 rounds |
+| review | the diff against the design and the rules, with a severity per finding and who would hit it. one round by default |
 
 **bad probe:** "look into how auth works in this repo and report back."
 
@@ -61,9 +63,14 @@ its evidence.
 4. the implementer builds in its own worktree, then compiles, tests, and
    commits there. generated files come from their source; nobody hand-edits
    them.
-5. a reviewer checks the diff. medium and high findings get fixed
-   before the merge.
-6. you merge, then report. only you merge. independent slices run
+5. a reviewer checks the diff, once. you triage: fix before the merge only
+   what breaks the build, hits normal use on the user's own setup, or risks
+   privacy, data, or something irreversible. list the rest as follow-ups.
+   - second round: only when round 1 found a risk to privacy, data, or
+     something irreversible. it covers the fix, not the whole slice.
+   - third round: only to test a new, specific failure you can name.
+   - don't review to gate a disposable test run. run it.
+6. you merge, run the project's bars on the merged code, then report. only you merge. independent slices run
    concurrently in separate worktrees and merge in an order you fix up front.
 
 ## slices
@@ -100,6 +107,7 @@ price. at 400k tokens one such wake costs about as much as an entire child.
 ## report after EACH slice, ≤12 lines
 
 what's in it · commit · check results as an error delta against the baseline ·
+bars passed, failed, not run · findings deferred ·
 what to install or remove · safety notes · what the user should test · which
 models did what · wall time.
 

@@ -374,6 +374,34 @@ export function placementKey(item: Placed | null, to: Placed | null): string {
 export type Size = { readonly width: number; readonly height: number };
 export type Box = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 
+// Fractional offsets change bilinear rounding. Only use grids checked
+// against the full image, with both output edges on physical pixels.
+export function glassAligned(width: number, height: number, scale: number): boolean {
+  return (scale === 1.25 || scale === 1.5) && width > 0 && height > 0
+    && Number.isInteger(width * scale) && Number.isInteger(height * scale);
+}
+
+/**
+ * Provider texels covering the glass, in physical output pixels. Anchor to
+ * the nearest edge where possible so moving within a corner doesn't move
+ * the copy. A power-of-two divisor preserves the sampler's original rounding
+ * (liquidglass.frag); never pad *past* the screen, where a rim clamps.
+ */
+export function glassTile(out: Size, area: Box, scale: number): Box {
+  const axis = (length: number, start: number, end: number) => {
+    const limit = length * scale;
+    const lo = Math.max(0, Math.floor(start * scale));
+    const hi = Math.min(limit, Math.ceil(end * scale));
+    let span = 256;
+    while (span < hi - lo) span *= 2;
+    span = Math.min(span, limit);
+    return { start: hi <= span ? 0 : Math.min(lo, limit - span), span };
+  };
+  const x = axis(out.width, area.x, area.x + area.width);
+  const y = axis(out.height, area.y, area.y + area.height);
+  return { x: x.start, y: y.start, width: x.span, height: y.span };
+}
+
 /**
  * the part of a wallpaper, in image px, that swaybg's `-m fill` shows on an
  * output: scaled to cover it and centred, the overflow cropped. swaybg's

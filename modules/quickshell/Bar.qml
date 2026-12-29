@@ -208,6 +208,14 @@ PanelWindow {
         screen: bar.screen
         mapped: bar.visible
         mipmap: true
+        // 48 rows + up to 28 of right-band blur + half a level-4 texel.
+        // Keep the full output's mip grid and a power-of-two UV divisor.
+        compact: true
+        readonly property int rows: Math.round(128 / pixelRatio)
+        region: Logic.glassAligned(width, height, pixelRatio) && height * pixelRatio % 16 === 0 && height > rows
+            && Math.round(rows * pixelRatio) === 128
+            && (bar.band + Math.max(Logic.edgeBlurMax, Logic.barBlurMax)) * pixelRatio + 8 <= 128
+            ? Qt.rect(0, 0, width, rows) : Qt.rect(0, 0, 0, 0)
         // over a fullscreen game the bar keeps its last frame rather than
         // capturing each game frame; the pass then draws its veil alone
         // (edgeveil.frag, no sampler), never that stale frame.
@@ -226,6 +234,8 @@ PanelWindow {
     ShaderEffect {
         id: pass
         readonly property Item source: wallpaper.texture
+        readonly property real sourceScaleX: 1
+        readonly property real sourceScaleY: wallpaper.sourceScaleY
         width: bar.width
         height: bar.shownBand
         visible: source !== null && !bar.isFullscreen
@@ -539,7 +549,7 @@ PanelWindow {
         Row {
             spacing: 0
 
-            NiriWorkspacesLoader {}
+            NiriWorkspacesLoader { rows: bar.niriState?.workspaceRows ?? [] }
         }
     }
 }

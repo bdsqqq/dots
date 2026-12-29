@@ -2,7 +2,6 @@ import QtQuick
 import "design" as Design
 import "primitives" as Primitives
 import Quickshell
-import Quickshell.Io
 
 Item {
     id: root
@@ -10,47 +9,14 @@ Item {
     width: workspacesRow.width
     height: workspacesRow.height
 
-    property ListModel workspaces: ListModel {}
+    required property var rows
+    readonly property ListModel workspaces: ListModel {}
 
-    Component.onCompleted: {
-        niriSocket.connected = true
-    }
+    onRowsChanged: reconcile()
+    Component.onCompleted: reconcile()
 
-    Socket {
-        id: niriSocket
-        path: Quickshell.env("NIRI_SOCKET")
-        connected: false
-
-        onConnectedChanged: {
-            if (connected) {
-                write(JSON.stringify("EventStream") + "\n")
-                flush()
-                write(JSON.stringify("Workspaces") + "\n")
-                flush()
-            }
-        }
-
-        parser: SplitParser {
-            onRead: data => {
-                try {
-                    const parsed = JSON.parse(data.trim())
-                    
-                    if (parsed.Ok && parsed.Ok.Workspaces) {
-                        recollectWorkspaces(parsed.Ok.Workspaces)
-                    } else if (parsed.WorkspacesChanged) {
-                        recollectWorkspaces(parsed.WorkspacesChanged.workspaces)
-                    } else if (parsed.WorkspaceActivated) {
-                        niriSocket.write(JSON.stringify("Workspaces") + "\n")
-                        niriSocket.flush()
-                    }
-                } catch (e) {
-                    console.error("NiriWorkspaces: parse error", e, data)
-                }
-            }
-        }
-    }
-
-    function recollectWorkspaces(workspacesData) {
+    function reconcile() {
+        const workspacesData = rows ?? []
         const list = []
         for (const ws of workspacesData) {
             list.push({
@@ -67,10 +33,18 @@ Item {
             return a.idx - b.idx
         })
         
-        workspaces.clear()
-        for (var i = 0; i < list.length; i++) {
-            workspaces.append(list[i])
+        // Keep delegates (and an in-flight press) attached to workspace ids.
+        for (let i = 0; i < list.length; i++) {
+            const row = list[i]
+            let j = i
+            while (j < workspaces.count && workspaces.get(j).id !== row.id) j++
+            if (j === workspaces.count) workspaces.insert(i, row)
+            else {
+                if (j !== i) workspaces.move(j, i, 1)
+                workspaces.set(i, row)
+            }
         }
+        if (workspaces.count > list.length) workspaces.remove(list.length, workspaces.count - list.length)
     }
 
     function focusWorkspace(idx) {
@@ -85,19 +59,19 @@ Item {
             model: workspaces
 
             Primitives.T {
-                required property int index
-                property var ws: workspaces.get(index)
+                required property int idx
+                required property bool isFocused
 
-                text: "[" + (ws ? ws.idx : "") + "]"
+                text: "[" + idx + "]"
                 numeric: true
                 // the bar's glass ink, not bezelMuted: see Bar.qml's clock.
                 ink: Design.Theme.t.glassInk
-                tone: ws && ws.isFocused ? "fg" : "muted"
+                tone: isFocused ? "fg" : "muted"
 
                 MouseArea {
                     anchors.fill: parent
                     onClicked: {
-                        if (ws) root.focusWorkspace(ws.idx)
+                        root.focusWorkspace(idx)
                     }
                 }
             }

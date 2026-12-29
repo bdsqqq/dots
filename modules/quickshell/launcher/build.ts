@@ -7,6 +7,8 @@
  * types (stripTypeScriptTypes, no extra tooling), and import/export keywords
  * are dropped. that only works because the sources keep to:
  *   - erasable syntax (tsconfig enforces erasableSyntaxOnly)
+ *   - no object spread or rest, nor `??=`: qml's engine can't parse them (node
+ *     can, so only tests/edge-qt notices). array spread and `??` are fine
  *   - imports only from each other, never from packages or node: (type-only
  *     imports from elsewhere are fine; stripping erases them). the one
  *     exception is ../verticals/commands.ts: its value is written in as data,

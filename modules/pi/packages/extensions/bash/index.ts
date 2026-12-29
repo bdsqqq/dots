@@ -83,6 +83,7 @@ const CONFIG_DEFAULTS: BashExtConfig = {
 };
 
 const MAX_FOREGROUND_PREVIEW_CHARS = 50 * 1024;
+const SLOW_COMMAND_SECONDS = 10;
 const MAX_FOREGROUND_ARTIFACTS = 20;
 
 const DEFAULT_DEPS: BashExtensionDeps = {
@@ -1058,13 +1059,18 @@ async function runForegroundCommand(
         : "";
       const outputText = charPreview.text + artifactNotice;
       if (!truncated) discardArtifact();
+      const seconds = Math.round((Date.now() - Date.parse(startedAt)) / 1000);
+      const tookNotice =
+        seconds >= SLOW_COMMAND_SECONDS
+          ? `\n\n[took ${Math.floor(seconds / 60)}m${seconds % 60}s]`
+          : "";
       const finish = (
         text: string,
         status: BashProcessStatus,
         errorKind?: "aborted" | "timeout" | "nonzero_exit" | "signal_exit",
       ) =>
         resolve({
-          content: [{ type: "text" as const, text }],
+          content: [{ type: "text" as const, text: text + tookNotice }],
           details: {
             command: displayCommand,
             cwd,
@@ -1755,6 +1761,16 @@ if (import.meta.vitest) {
           signal: null,
         });
       });
+    });
+
+    describe("run time", () => {
+      it("tells the agent how long a slow command took", async () => {
+        const fast = await execute("true");
+        expect(fast.content[0].text).not.toContain("[took");
+
+        const slow = await execute("sleep 10");
+        expect(slow.content[0].text).toMatch(/\[took 0m1\ds\]$/);
+      }, 20_000);
     });
 
     describe("termination", () => {

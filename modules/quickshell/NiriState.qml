@@ -20,9 +20,11 @@ import Quickshell.Io
 QtObject {
     id: root
 
+    property var compositor: null
     property int barHeight: Design.Theme.t.barHeight
 
     property var _model: Logic.emptyNiriModel()
+    property var workspaceRows: []
     // output name -> its tiles in view; reassigned (not mutated) so bindings update.
     property var tiles: ({})
     // the output of niri's focused workspace ("" until the stream says).
@@ -52,6 +54,7 @@ QtObject {
         // retry with backoff (no timer while connected). the stream replays
         // workspaces and windows on connect, so the model starts over.
         onConnectedChanged: {
+            if (root.compositor) root.compositor.streamUp = connected
             root.ready = false
             root.monitorsOn = null
             if (!connected) {
@@ -75,6 +78,7 @@ QtObject {
                     console.error("NiriState: parse error", e)
                     return
                 }
+                if (parsed?.ConfigLoaded) root.compositor?.configEvent()
                 const covers = Logic.applyNiriEvent(root._model, parsed)
                 root.monitorsOn = root._model.monitorsOn
                 if (!covers && !parsed.OverviewOpenedOrClosed) return
@@ -87,6 +91,9 @@ QtObject {
                 const next = Logic.tilesInView(root._model)
                 if (JSON.stringify(next) !== JSON.stringify(root.tiles)) root.tiles = next
                 root.ready = Logic.niriReplayed(root._model)
+                // EventStream is one-way. applyNiriEvent already tracks activation per output.
+                if (parsed.WorkspacesChanged || parsed.WorkspaceActivated)
+                    root.workspaceRows = Object.values(root._model.workspaces)
             }
         }
     }

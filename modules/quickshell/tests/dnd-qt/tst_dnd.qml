@@ -81,6 +81,15 @@ TestCase {
         return false
     }
 
+    function test_a_second_card_widens_the_copy_before_it_paints() {
+        send("first")
+        const capture = popups.contentItem.children.find(i => "glassColumn" in i)
+        tryVerify(() => !!capture.copyBounds, 1200)
+        verify(capture.copyBounds.height < 256)
+        send("second")
+        compare(capture.copyBounds, null, "copy the whole column through growth and exits")
+    }
+
     function test_hushedPausesWhileParked() {
         popups.quiet = true
         const n = send("a", { expireTimeout: 300, image: "file:///x.png", actions: [{ text: "go" }] })
@@ -199,10 +208,13 @@ TestCase {
         popups.mode = "right"
         verify(popups.visible)
         tryCompare(n, "closes", 1, 1600)
+        const capture = popups.contentItem.children.find(i => "glassColumn" in i)
         compare(popups.wrapperCount, 1, "its exit plays")
+        verify(capture.active)
         wait(20)
         verify(painted())
         tryCompare(popups, "wrapperCount", 0, 1200)
+        verify(!capture.active, "the empty stack no longer captures")
         tryCompare(popups, "visible", false, 1200)
         verify(!!entry(n))
     }
@@ -258,5 +270,51 @@ TestCase {
         compare(rows(other), "c")
         other.destroy()
         wait(0)
+    }
+
+    // the center's ×s: `entries` changes once, however many go.
+    function test_clearInOnePass_data() {
+        return [
+            { tag: "all", go: () => history.clearAll(), left: "" },
+            { tag: "group", go: () => history.dismissGroup("name:T"), left: "other" }
+        ]
+    }
+    function test_clearInOnePass(d) {
+        const gone = [], n = noticeType.createObject(test, { id: ++ids, summary: "snapshot" })
+        history.record(n)
+        history.detach(n.id)
+        for (let i = 0; i < 20; i++) gone.push(send("n" + i))
+        const other = send("other", { appName: "U" })
+        let changes = 0
+        history.entriesChanged.connect(() => changes++)
+        d.go()
+        compare(changes, 1)
+        compare(history.entries.map(e => e.summary).join(), d.left)
+        for (const g of gone) compare(g.closes, 1)
+        compare(n.closes, 0, "the server is done with it")
+        compare(other.closes, d.left ? 0 : 1)
+        compare(rows(), d.left)
+        d.go()
+        compare(changes, 1, "nothing left to clear")
+    }
+    function test_clearKeepsArrivals() {
+        const a = send("a"), b = send("b")
+        let late = null
+        b.closed.connect(() => { late = send("late") })
+        history.clearAll()
+        compare(history.entries.map(e => e.summary).join(), "late")
+        compare([a.closes, b.closes, late.closes].join(), "1,1,0")
+        compare(entry(late).live, late)
+        compare(rows(), "late")
+    }
+    function test_clearUnmutes() {
+        popups.quiet = true
+        const a = send("a"), b = send("b", { appName: "U" })
+        verify(history.isMuted(a.id) && history.isMuted(b.id))
+        history.dismissGroup("name:T")
+        verify(!history.isMuted(a.id) && history.isMuted(b.id))
+        history.clearAll()
+        compare(history.kept.muted, "[]")
+        compare([a.closes, b.closes].join(), "1,1")
     }
 }

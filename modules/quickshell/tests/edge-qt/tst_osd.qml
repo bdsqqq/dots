@@ -231,6 +231,17 @@ TestCase {
         verify(find(osd(), i => i.text === "105%"))
     }
 
+    function test_one_showing_can_need_opposite_output_corners() {
+        turn("normal", 1280, 800)
+        button(0.5)
+        const first = osd()
+        const capture = find(host.contentItem, i => "copyBounds" in i)
+        verify(capture.copyBounds.y < 0 && capture.copyBounds.x + capture.copyBounds.width > 1280)
+        turn("180", 1280, 800)
+        tryVerify(() => capture.copyBounds.x < 0 && capture.copyBounds.y + capture.copyBounds.height > 800)
+        compare(osd(), first)
+    }
+
     function test_turned_under_a_finger_sets_nothing() {
         turn("normal", 1280, 800)
         button(0.5)
@@ -534,6 +545,38 @@ TestCase {
         wait(540)
         compare(text(), "50%")
         fuzzyCompare(slider().visualValue, 0.5, 0.001)
+    }
+
+    // a held volume key: pipewire tells the node, and nobody is asked again. the
+    // first channel counts, as wpctl has it, not the average.
+    Component {
+        id: toldType
+        QtObject {
+            property int id: 9
+            property string name: "told"
+            property bool isSink: true
+            property bool isStream: false
+            property bool ready: true
+            property QtObject audio: QtObject { property var volumes: [0.4, 0.8]; readonly property real volume: (volumes[0] + volumes[1]) / 2; property bool muted: false }
+        }
+    }
+    function test_a_told_volume_asks_nobody() {
+        turn("normal", 1280, 800)
+        let asked = 0
+        Quickshell.run = process => { if (process.command[0] === "wpctl") asked++ }
+        const sink = toldType.createObject(test)
+        use(sink)
+        for (let i = 0; i < 20; i++) { sink.audio.volumes = [0.41 + i / 100, 0.8]; wait(5) }
+        tryVerify(() => host.visible, 1000)
+        tryVerify(() => Math.round(slider().value * 100) === 60, 1000)
+        // exact ties, as wpctl prints them: 0.12, 0.38, 0.62.
+        for (const [told, shown] of [[0.125, 12], [0.375, 38], [0.625, 62]]) {
+            sink.audio.volumes = [told, 0.8]
+            tryVerify(() => Math.round(slider().value * 100) === shown, 1000, String(told))
+        }
+        sink.audio.muted = true
+        tryVerify(() => !slider().enabled, 1000)
+        compare(asked, 0)
     }
 
     function test_another_sink_shows_its_own_value() {

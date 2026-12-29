@@ -4,16 +4,16 @@
 // writes go to the node the vertical resolved at submission, by id.
 //
 // Quickshell's PwNodeAudio setters cache the new muted/volume before
-// pipewire confirms, and skip a write equal to that cache, so its
-// properties neither settle a write nor show state, and a retry after a
-// rejected one would never leave. mute/volume are written with
-// `wpctl set-mute|set-volume <node id>` and read with `wpctl get-volume`
-// (argv, no shell): `heard` is the default node's latest reading (taken
-// when the default or Quickshell's view of it changes, and from every
-// confirmation of it); after each write the target node is read back every
-// soundConfirmEveryMs up to soundConfirmTries times, under the request's id;
-// sound.ts applies only when that readback matches, and fails "driver" when
-// the last one (`final`) still doesn't.
+// pipewire confirms, and skip a write equal to that cache. so nothing in the
+// shell may set a sink's `audio`: mute/volume are written with `wpctl
+// set-mute|set-volume <node id>` (argv, no shell), and then what the node
+// holds is only ever what pipewire pushed. `heard` is that, as wpctl would
+// say it (`told`): a held volume key costs no process here. a node whose
+// channels Quickshell can't read is asked about with `wpctl get-volume`.
+// after each write the node is read back every soundConfirmEveryMs up to
+// soundConfirmTries times, under the request's id; sound.ts applies only when
+// that readback matches, and fails "driver" when the last one (`final`)
+// still doesn't.
 //
 // each node gets a `gen` when it first shows up in Pipewire.nodes, never
 // reused: a node removed and re-added under the same id and name is a new
@@ -24,7 +24,7 @@
 //     backend: bool,                       false → unavailable ("no pipewire")
 //     sinks: [{ node: int, name: string, gen: int, label: string }],
 //     current: int,                        default sink's node id, or -1
-//     heard: { node: int, muted: bool, volume: real } | null,   wpctl; 0..1 (may exceed 1)
+//     heard: { node: int, muted: bool, volume: real } | null,   0..1 (may exceed 1)
 //     confirmed: { [request]: { node: int, muted: bool, volume: real, final: bool } }
 //   }
 //   dispatch(request, op, target)
@@ -50,9 +50,9 @@ Scope {
         objects: [ Pipewire.defaultAudioSink ]
     }
 
-    // request id → { node, muted, volume, final }, from wpctl only.
+    // request id → { node, muted, volume, final }, read after its write.
     property var confirmed: ({})
-    // the default node as wpctl last read it: { gen, node, muted, volume } or null.
+    // the default node as last read: { gen, node, muted, volume } or null.
     property var heard: null
 
     // node object → gen. mutated inside `inventory` without notifying: it only
@@ -66,7 +66,10 @@ Scope {
         return e.g
     }
 
-    readonly property var inventory: {
+    // as text, which notifies only when it differs: any stream that comes or
+    // goes changes `Pipewire.nodes`, and rarely anything here.
+    readonly property var inventory: JSON.parse(listed)
+    readonly property string listed: {
         const sinks = []
         const live = []
         const nodes = Pipewire.nodes.values
@@ -78,7 +81,7 @@ Scope {
         gens.seen = live // a removed node's entry goes; re-adding it mints a new gen.
         const d = Pipewire.defaultAudioSink
         const gen = d ? live.find(e => e.o === d)?.g ?? 0 : 0
-        return { sinks, current: gen ? d.id : -1, gen }
+        return JSON.stringify({ sinks, current: gen ? d.id : -1, gen })
     }
     readonly property var readback: ({
         backend: true, sinks: inventory.sinks, current: inventory.current,
@@ -86,10 +89,20 @@ Scope {
     })
 
     // ---- hearing: reread the default node when it, or Quickshell's view of it, changes.
+    // what wpctl prints of it: the first channel, which isn't `audio.volume`,
+    // the average, to two places. printf rounds an exact tie (only an odd eighth
+    // is one) to even, toFixed up. null: not told of its channels.
+    function told(d: var): var {
+        const first = d?.audio && d.ready !== false ? d.audio.volumes?.[0] : undefined
+        if (first === undefined) return null
+        const down = Math.floor(first * 100)
+        const volume = Math.abs(first * 8 % 2) === 1 ? (down + down % 2) / 100 : Number(first.toFixed(2))
+        return { muted: d.audio.muted, volume }
+    }
     readonly property int hearGen: inventory.gen
     readonly property var hearCue: {
         const d = Pipewire.defaultAudioSink
-        return hearGen && d?.audio && d.ready !== false ? { gen: hearGen, node: d.id, muted: d.audio.muted, volume: d.audio.volume } : null
+        return hearGen && d?.audio && d.ready !== false ? { gen: hearGen, node: d.id, muted: d.audio.muted, volume: d.audio.volume, told: told(d) } : null
     }
     Timer {
         id: retry
@@ -104,7 +117,9 @@ Scope {
         hear()
     }
     function hear(): void {
-        if (!hearCue || hearer.running) return
+        if (!hearCue) return
+        if (hearCue.told) { listen(hearCue.gen, hearCue.told); return }
+        if (hearer.running) return
         hearer.cue = hearCue
         hearer.got = ""
         hearer.ok = false
@@ -132,7 +147,8 @@ Scope {
         onExited: (code, status) => ok = code === 0 && status === 0
         onRunningChanged: if (!running) {
             const v = ok ? Logic.soundWpctlVolume(got) : null
-            if (cue && (v || cue === provider.hearCue)) provider.listen(cue.gen, v)
+            // one the node has overtaken says nothing new.
+            if (cue && !provider.hearCue?.told && (v || cue === provider.hearCue)) provider.listen(cue.gen, v)
             if (cue !== provider.hearCue) Qt.callLater(provider.hear)
         }
     }
@@ -177,12 +193,17 @@ Scope {
                 onExited: (code, status) => ok = code === 0 && status === 0
                 onRunningChanged: {
                     if (running) { got = ""; ok = false }
-                    else provider.onConfirmText(c, ok ? got : "")
+                    else provider.onConfirm(c, ok ? Logic.soundWpctlVolume(got) : null)
                 }
             }
             property Timer again: Timer {
                 interval: Logic.soundConfirmEveryMs
-                onTriggered: if (c.live) c.proc.running = true
+                onTriggered: {
+                    if (!c.live) return
+                    const v = provider.hearCue?.told ?? null
+                    if (v) provider.onConfirm(c, v)
+                    else c.proc.running = true
+                }
             }
         }
     }
@@ -195,11 +216,10 @@ Scope {
         c.writer.running = true
     }
 
-    function onConfirmText(c: var, text: string): void {
+    function onConfirm(c: var, v: var): void {
         if (!c.live) return
         c.tries += 1
         const final = c.tries >= Logic.soundConfirmTries
-        const v = Logic.soundWpctlVolume(text)
         if (c.gen !== hearGen) { failed(c.request, "disappeared"); return }
         listen(c.gen, v, !final)
         if (v) put(c.request, { node: c.node, muted: v.muted, volume: v.volume, final: final })

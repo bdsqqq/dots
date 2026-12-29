@@ -5,6 +5,13 @@ Item {
     property var screen
     property bool mapped: false
     property bool mipmap: false
+    property real glassColumn: 0
+    property bool fromLeft: false
+    property var copyBounds: null
+    property rect region
+    property bool compact: false
+    property real sourceScaleX: 1
+    property real sourceScaleY: 1
     property bool active: true
     property url wallpaper
     property point outputOrigin

@@ -134,7 +134,11 @@ function stFolderConfigs(raw: unknown): StFolderConfig[] | null {
 /** what to GET next, given what's here; [] when that's all. */
 export function stPaths(parts: StParts): string[] {
   if (parts[stFolders] === undefined || parts[stDevices] === undefined) return [stFolders, stDevices];
-  return (stFolderConfigs(stJson(parts[stFolders])) ?? []).filter((f) => !f.paused).map((f) => stStatus(f.id)).filter((p) => parts[p] === undefined);
+  return stFolderPaths(parts).filter((p) => parts[p] === undefined);
+}
+/** where the state of each folder in there is, but for paused ones. */
+export function stFolderPaths(parts: StParts): string[] {
+  return (stFolderConfigs(stJson(parts[stFolders])) ?? []).filter((f) => !f.paused).map((f) => stStatus(f.id));
 }
 
 export type StFolderPhase = "synced" | "syncing" | "failed" | "stopped" | "scanning" | "starting" | "waiting" | "paused";

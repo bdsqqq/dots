@@ -65,6 +65,7 @@ Item {
     readonly property var out: ({ width: width, height: height })
     readonly property var outline: Logic.osdOutline(out, place, open.position)
     readonly property var middle: Logic.osdSlider(out, place)
+    readonly property var samples: Logic.osdSamples(out, place, open.position)
 
     function letGo(): void { slider.cancelPress() }
     // a press is for the sink it began on (the slider's `target`, a handle no

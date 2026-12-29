@@ -130,7 +130,16 @@ Item {
 
     Process {
         id: powerProfileReader
-        command: ["bash", "-c", "set -e; cat /sys/firmware/acpi/platform_profile; cat /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference | sort -u; cat /sys/devices/system/cpu/cpufreq/boost /sys/devices/system/cpu/cpufreq/policy*/boost | sort -u; cat /sys/class/drm/card*/device/power_dpm_force_performance_level"]
+        // one line each, or more where files disagree, which is "custom". bash's
+        // own read: a cat and a sort for each cost three times the rest.
+        command: ["bash", "-c", `
+            each() { local f v seen=$'\\n'; for f; do v=; { IFS= read -r v < "$f"; } 2>/dev/null || [[ $v ]] || continue; [[ $seen == *$'\\n'"$v"$'\\n'* ]] || { echo "$v"; seen+=$v$'\\n'; }; done; }
+            all() { local f v; for f; do IFS= read -r v < "$f" || return 1; echo "$v"; done; }
+            set -e; c=/sys/devices/system/cpu/cpufreq
+            all /sys/firmware/acpi/platform_profile
+            each $c/policy*/energy_performance_preference
+            each $c/boost $c/policy*/boost
+            all /sys/class/drm/card*/device/power_dpm_force_performance_level`]
 
         stdout: StdioCollector { id: profileOut }
 

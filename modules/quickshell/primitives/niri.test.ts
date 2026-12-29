@@ -5,7 +5,10 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   tilesInView,
   applyNiriEvent,
@@ -27,6 +30,36 @@ import {
   reconnectDelay,
   strongerTrigger,
 } from "./niri.ts";
+
+test("the running compositor, not PATH, must have readable screencopy catch-up support", { skip: process.platform !== "linux" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "glass-probe-"));
+  try {
+    const source = readFileSync(new URL("../design/Compositor.qml", import.meta.url), "utf8");
+    const cmd = /command: \["bash", "-c", `([^`]+)`\]/.exec(source)![1]!.replaceAll("\\$", "$").replaceAll("\\\\", "\\");
+    // Run the real probe with its own PID as the compositor. Its copy
+    // of bash treats "validate" as a script instead of reading real config.
+    mkdirSync(join(root, "bin"));
+    mkdirSync(join(root, "share/niri"), { recursive: true });
+    const exe = join(root, "bin/niri");
+    copyFileSync(execFileSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).trim(), exe);
+    writeFileSync(join(root, "validate"), "exit 0\n");
+    writeFileSync(join(root, "config.kdl"), "");
+    const probe = () => execFileSync(exe, ["-s"], {
+      cwd: root, input: "NIRI_SOCKET=niri.test.$$.sock\n" + cmd, encoding: "utf8",
+      env: { PATH: process.env.PATH, NIRI_CONFIG: join(root, "config.kdl") },
+    }).split("|")[1];
+    const marker = join(root, "share/niri/screencopy-catch-up");
+    assert.equal(probe(), "ext");
+    writeFileSync(marker, "");
+    assert.equal(probe(), "wlr");
+    if (process.getuid?.() !== 0) {
+      chmodSync(marker, 0);
+      assert.equal(probe(), "ext");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const rule = `layer-rule {
     match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher)$"
@@ -181,6 +214,28 @@ test("no live glass while the event stream is down; triggers and backoff", () =>
   const seq = [0];
   for (let i = 0; i < 9; i++) seq.push(reconnectDelay(seq[seq.length - 1] as number));
   assert.deepEqual(seq.slice(1), [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+});
+
+test("title churn skips derivation, but every field used by tiles, activeApp or navigation invalidates it", () => {
+  const m = emptyNiriModel();
+  const layout = { tile_size: [80, 60], tile_pos_in_workspace_view: [0, 0], pos_in_scrolling_layout: [1, 1] };
+  const window = { id: 0, workspace_id: 1, app_id: "term", is_floating: false, layout };
+  const update = (patch: object) => applyNiriEvent(m, { WindowOpenedOrChanged: { window: structuredClone({ ...window, ...patch }) } });
+  assert.equal(update({}), true);
+  assert.equal(update({ title: "build", is_focused: true }), false);
+  for (const patch of [
+    { workspace_id: null }, { app_id: "editor" }, { is_floating: true }, { layout: null },
+    { layout: { ...layout, tile_size: [80, 61] } },
+    { layout: { ...layout, tile_pos_in_workspace_view: [1, 0] } },
+    { layout: { ...layout, pos_in_scrolling_layout: [1, 2] } },
+  ]) {
+    assert.equal(update(patch), true);
+    assert.equal(update({}), true);
+  }
+  applyNiriEvent(m, { WindowLayoutsChanged: { changes: [[0, {}]] } });
+  assert.equal(update({}), true);
+  applyNiriEvent(m, { WindowClosed: { id: 0 } });
+  assert.equal(update({}), true);
 });
 
 test("fullscreen is per output, against the output's current size", () => {

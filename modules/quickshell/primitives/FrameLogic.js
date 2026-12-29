@@ -406,6 +406,34 @@ function placementKey(item, to) {
   return item.width + "x" + item.height + "|" + chain(item) + "|" + chain(to);
 }
 
+// Fractional offsets change bilinear rounding. Only use grids checked
+// against the full image, with both output edges on physical pixels.
+function glassAligned(width, height, scale) {
+  return (scale === 1.25 || scale === 1.5) && width > 0 && height > 0
+    && Number.isInteger(width * scale) && Number.isInteger(height * scale);
+}
+
+/**
+ * Provider texels covering the glass, in physical output pixels. Anchor to
+ * the nearest edge where possible so moving within a corner doesn't move
+ * the copy. A power-of-two divisor preserves the sampler's original rounding
+ * (liquidglass.frag); never pad *past* the screen, where a rim clamps.
+ */
+function glassTile(out, area, scale) {
+  const axis = (length, start, end) => {
+    const limit = length * scale;
+    const lo = Math.max(0, Math.floor(start * scale));
+    const hi = Math.min(limit, Math.ceil(end * scale));
+    let span = 256;
+    while (span < hi - lo) span *= 2;
+    span = Math.min(span, limit);
+    return { start: hi <= span ? 0 : Math.min(lo, limit - span), span };
+  };
+  const x = axis(out.width, area.x, area.x + area.width);
+  const y = axis(out.height, area.y, area.y + area.height);
+  return { x: x.start, y: y.start, width: x.span, height: y.span };
+}
+
 /**
  * the part of a wallpaper, in image px, that swaybg's `-m fill` shows on an
  * output: scaled to cover it and centred, the overflow cropped. swaybg's
@@ -1687,6 +1715,10 @@ function niriCanNavigate(state, action) {
   }
 }
 
+function samePair(a, b) {
+  return a === b || (!!a && !!b && a.length === 2 && b.length === 2 && a[0] === b[0] && a[1] === b[1]);
+}
+
 /** applies one event-stream message; true if it can change what covers an output. */
 function applyNiriEvent(m, ev) {
   if (ev["MonitorsPowerChanged"]) {
@@ -1723,7 +1755,13 @@ function applyNiriEvent(m, ev) {
     for (const w of ev["WindowsChanged"].windows) m.windows[w.id] = w;
   } else if (ev["WindowOpenedOrChanged"]) {
     const w = ev["WindowOpenedOrChanged"].window;
+    const old = m.windows[w.id];
     m.windows[w.id] = w;
+    // Title and keyboard focus churn don't affect navigation, coverage or activeApp.
+    if (old && old.workspace_id === w.workspace_id && old.app_id === w.app_id && old.is_floating === w.is_floating
+      && samePair(old.layout?.tile_size, w.layout?.tile_size)
+      && samePair(old.layout?.tile_pos_in_workspace_view, w.layout?.tile_pos_in_workspace_view)
+      && samePair(old.layout?.pos_in_scrolling_layout, w.layout?.pos_in_scrolling_layout)) return false;
   } else if (ev["WindowClosed"]) {
     delete m.windows[ev["WindowClosed"].id];
   } else if (ev["WindowLayoutsChanged"]) {
@@ -2639,6 +2677,20 @@ function osdOutline(out, p, open) {
     over: Math.max(-near, 0),
     black: hangs ? part : 0,
   };
+}
+
+/**
+ * Keep a single tile over the whole opening, including 8% overshoot. A
+ * hanging exit only moves toward its edge. Retargets can overshoot further:
+ * grow with the actual spring, or fall back on undershoot (a shrinking
+ * capsule's two sides can meet in the shader's gradient stencil).
+ */
+function osdSamples(out, place, open) {
+  if (open < 0) return null;
+  const panel = osdOutline(out, place, Math.max(open, 1.08)).rect;
+  // The unmerged lens samples inward (Snell) and outward (Fresnel).
+  // See the sampling bounds in osd.test.ts. No blur or mipmaps.
+  return inflate(panel, 80);
 }
 
 /** the slider's middle on the output, and its clockwise turn: it draws louder to the right. */

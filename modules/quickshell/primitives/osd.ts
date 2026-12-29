@@ -162,6 +162,20 @@ export function osdOutline(out: Size, p: OsdPlace, open: number): { rect: Rect; 
   };
 }
 
+/**
+ * Keep a single tile over the whole opening, including 8% overshoot. A
+ * hanging exit only moves toward its edge. Retargets can overshoot further:
+ * grow with the actual spring, or fall back on undershoot (a shrinking
+ * capsule's two sides can meet in the shader's gradient stencil).
+ */
+export function osdSamples(out: Size, place: OsdPlace, open: number): Rect | null {
+  if (open < 0) return null;
+  const panel = osdOutline(out, place, Math.max(open, 1.08)).rect;
+  // The unmerged lens samples inward (Snell) and outward (Fresnel).
+  // See the sampling bounds in osd.test.ts. No blur or mipmaps.
+  return inflate(panel, 80);
+}
+
 /** the slider's middle on the output, and its clockwise turn: it draws louder to the right. */
 export function osdSlider(out: Size, p: OsdPlace): { x: number; y: number; turn: 0 | 90 | 180 | -90 } {
   const depth = p.inset + osdSize.gap + osdSize.rest / 2;

@@ -56,6 +56,34 @@ ShellCase {
         compare(Design.Motion.active, 0)
     }
 
+    function test_edge_capture_bounds() {
+        const top = find(bar().contentItem, i => "mipmap" in i)
+        const side = find(host("notification-center").contentItem, i => "mipmap" in i)
+        for (const [w, h] of [[1280, 800], [800, 1280]]) {
+            for (const item of [top, side]) {
+                item.width = w
+                item.height = h
+                item.pixelRatio = 1.5
+            }
+            compare(top.region, Qt.rect(0, 0, w, 85))
+            compare(Math.round(top.region.height * top.pixelRatio), 128)
+            verify(top.compact)
+            compare(side.region, Qt.rect(w - 548, 0, 548, h))
+            verify(side.compact)
+        }
+        top.height = 802
+        compare(top.region.width, 0, "odd mip: capture the full output")
+        side.pixelRatio = 1.25
+        compare(side.region.width, 552)
+        top.width = 1536
+        top.height = 960
+        top.pixelRatio = 1.25
+        compare(top.region.height, 102)
+        compare(Math.round(top.region.height * top.pixelRatio), 128)
+        side.pixelRatio = 1.3
+        compare(side.region.width, 0, "don't round a fractional crop origin")
+    }
+
     function test_only_the_bare_middle_previews() {
         for (const shown of [false, true]) {
             if (shown) { ipc("bar", "show"); rest() }
@@ -112,6 +140,12 @@ ShellCase {
     }
 
     // ── under the bar
+    function test_the_grid_only_copies_its_column() {
+        open("controls")
+        const capture = find(panel().contentItem, i => "glassColumn" in i)
+        compare(capture.copyBounds.width, 500)
+        compare(capture.copyBounds.x, 780)
+    }
     function test_a_panel_over_the_bar_fades_out() {
         ipc("bar", "show")
         rest()
@@ -471,6 +505,8 @@ ShellCase {
         rest()
         open("launcher")
         centred("by key, after the icon")
+        const capture = find(launcher().contentItem, i => "glassColumn" in i)
+        compare(capture.copyBounds.x, look().x - 80)
         tapIcon()
         verify(!shell.launcherOpen, "the icon closes that one too")
         centred("in place")
@@ -478,6 +514,7 @@ ShellCase {
         pull()
         rest()
         around("the drop")
+        compare(capture.copyBounds.x, look().x - 80)
         ipc("launcher", "close")
         rest()
         ipc("launcher", "toggle")

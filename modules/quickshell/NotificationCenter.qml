@@ -167,6 +167,17 @@ PanelWindow {
         screen: center.screen
         mapped: center.visible
         mipmap: true
+        // the softened band itself feeds the cards. leave a tap radius and
+        // half a level-4 texel outside it, on an integral physical pixel.
+        // a 685-pixel strip at 1.25x changes rounding; 690 matches.
+        compact: width * pixelRatio > 1024 && width * pixelRatio % 16 === 0 && region.width * pixelRatio <= 1024
+        region: {
+            const step = Number.isInteger(pixelRatio * 2) ? 2 : 8
+            const columns = Math.ceil((center.columnWidth + Logic.edgeFadePast
+                + Math.max(Logic.edgeBlurMax, Logic.barBlurMax) + 8) / step) * step
+            return Logic.glassAligned(width, height, pixelRatio) && width > columns
+                ? Qt.rect(width - columns, 0, columns, height) : Qt.rect(0, 0, 0, 0)
+        }
     }
 
     // the history in display order (groups contiguous at their newest), and
@@ -283,6 +294,8 @@ PanelWindow {
             // the right-hand corner cutouts stay black over it.
             readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
             readonly property Item source: texture
+            readonly property real sourceScaleX: snapshot.sourceScaleX
+            readonly property real sourceScaleY: snapshot.sourceScaleY
             fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
         }
         ShaderEffectSource {
