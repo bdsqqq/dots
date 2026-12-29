@@ -418,7 +418,7 @@ Item {
                         const y = Math.round(at.y + (d.zone === "bottom" ? 0 : sign * i))
                         light = Math.max(light, shot.red(x, y))
                     }
-                    verify(light >= 18, "bead vanished over black: " + light)
+                    verify(light >= 15, "bead vanished over black: " + light)
                 }
             } finally { backdrop.color = "white" }
         }

@@ -2857,13 +2857,14 @@ function navAction(zone, direction) {
 
 /**
  * how a bead of radius `r`, its middle `deep` px in, hangs on the bezel. the
- * launcher's neck is as wide as its drop until it is 62px out; this one is thin
- * from the start, thinner the longer it is, and out no further than the bead.
+ * launcher's neck thins because it is about to let go. this one never does, so
+ * it widens as the bead comes out: by its stop it is two thirds as wide. near
+ * the edge the bead itself hides it, and a wide one would only blur its outline.
  */
 function navNeck(deep, r) {
-  const long = Math.min(Math.max((deep - r) / (navTravel - r), 0), 1);
   const out = Math.min(Math.max((deep + r) / r, 0), 1);
-  return { neck: Math.min(15 - 7 * long, Math.max(deep + r, 0)), foot: (26 - 6 * long) * out, shoulder: 22 };
+  const far = Math.min(Math.max((deep - navSeat) / 28, 0), 1);
+  return { neck: Math.min(15 + (0.68 * r - 15) * far, Math.max(deep + r, 0)), foot: (26 + 14 * far) * out, shoulder: 22 + 2 * far };
 }
 
 const navOrigin = { x: 0, y: 0, t: 0 };

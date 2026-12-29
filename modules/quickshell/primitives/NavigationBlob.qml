@@ -1,6 +1,6 @@
 // NavigationBlob.qml
 // what a navigation swipe looks like: the launcher's drop (launcher/droplet.ts), in
-// the same field, shader and springs, on a thinner neck, turned to the edge it hangs
+// the same field, shader and springs, on a neck that never thins, turned to the edge it hangs
 // from. it only draws: the caller recognises the gesture and runs the action.
 //
 // one rule on every edge: it is under the finger, as the launcher's, from the first
