@@ -104,6 +104,11 @@ Item {
     property int inferredPasswordAttemptLimit: 0
     property int pendingSessionCount: 0
 
+    /** someone picked the session, so discovery no longer may. */
+    property bool sessionChosen: false
+    /** discovery went quiet once, so the current session is worth showing. */
+    property bool sessionsReady: false
+
     property string authPhase: ""
     property string authFeedbackMessage: ""
     property string pendingLaunchCommand: ""
@@ -222,11 +227,17 @@ Item {
         }
     }
 
+    /** picks the session for this login; ignored once it is launching. */
     function selectSessionByIndex(index) {
-        if (index < 0 || index >= GreetCore.GreetdState.sessionList.length) {
+        if (index < 0 || index >= GreetCore.GreetdState.sessionPaths.length || GreetCore.GreetdState.unlocking) {
             return
         }
 
+        root.sessionChosen = true
+        root.applySession(index)
+    }
+
+    function applySession(index) {
         GreetCore.GreetdState.currentSessionIndex = index
         GreetCore.GreetdState.selectedSessionCommand = GreetCore.GreetdState.sessionExecs[index] || ""
         GreetCore.GreetdState.selectedSessionPath = GreetCore.GreetdState.sessionPaths[index] || ""
@@ -244,11 +255,21 @@ Item {
             return
         }
 
+        if (!root.sessionsReady) {
+            sessionsQuiet.restart()
+        }
+
+        // runs again for every late file. sessions are only ever appended, so
+        // the index that was picked still points at the same one.
+        if (root.sessionChosen || GreetCore.GreetdState.unlocking) {
+            return
+        }
+
         const savedSession = GreetCore.GreetdSettings.rememberLastSession ? GreetCore.GreetdMemory.lastSessionId : ""
         if (savedSession) {
             const savedIndex = GreetCore.GreetdState.sessionPaths.indexOf(savedSession)
             if (savedIndex >= 0) {
-                root.selectSessionByIndex(savedIndex)
+                root.applySession(savedIndex)
                 return
             }
         }
@@ -256,7 +277,7 @@ Item {
         // directory order would put gamescope before niri.
         const preferred = Quickshell.env("QS_GREETD_DEFAULT_SESSION") || ""
         const preferredIndex = preferred ? GreetCore.GreetdState.sessionPaths.findIndex(path => path.endsWith("/" + preferred)) : -1
-        root.selectSessionByIndex(Math.max(0, preferredIndex))
+        root.applySession(Math.max(0, preferredIndex))
     }
 
     function submitBufferedPassword() {
@@ -774,6 +795,14 @@ Item {
             GreetCore.GreetdState.clearPassword()
             Greetd.cancelSession()
         }
+    }
+
+    // directories answer one by one; until the last has, the default may not be
+    // there yet and another session would show in its place.
+    Timer {
+        id: sessionsQuiet
+        interval: 250
+        onTriggered: root.sessionsReady = true
     }
 
     Timer {

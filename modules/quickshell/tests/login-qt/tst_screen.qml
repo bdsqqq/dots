@@ -37,6 +37,12 @@ Item {
             waitForRendering(screen);
         }
 
+        // before the controller it reads.
+        function cleanup() {
+            screen.destroy();
+            wait(0);
+        }
+
         function tap(name) {
             const item = named(name);
             const touch = touchEvent(item);

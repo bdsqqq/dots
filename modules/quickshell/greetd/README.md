@@ -11,6 +11,7 @@ frontend code should:
 - read mutable model from `GreetdState`
 - read capabilities + feedback from `GreetdController`
 - call controller methods for username, password, session selection, and auth
+- show sessions once `sessionsReady`; `selectSessionByIndex`/`selectSessionByPath` pick one for this login, and discovery leaves that alone
 - avoid talking to `Quickshell.Services.Greetd` directly while the controller is mounted
 
 wrapper / system glue should:

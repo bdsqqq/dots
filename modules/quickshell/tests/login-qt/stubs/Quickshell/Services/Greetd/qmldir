@@ -1,0 +1,3 @@
+module Quickshell.Services.Greetd
+singleton Greetd 1.0 Greetd.qml
+GreetdPhase 1.0 GreetdPhase.qml

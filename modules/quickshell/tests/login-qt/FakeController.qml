@@ -9,7 +9,13 @@ Item {
     property QtObject model: QtObject {
         property string passwordBuffer: ""
         property bool unlocking: false
+        property var sessionList: []
+        property var sessionPaths: []
+        property int currentSessionIndex: 0
     }
+    // tst_session.qml has the picker, on the real controller.
+    readonly property bool sessionsReady: false
+    readonly property string currentSessionName: ""
     property bool supportsFingerprint: true
     property bool supportsExternalAuth: supportsFingerprint
     property bool active: false

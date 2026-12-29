@@ -64,6 +64,7 @@ FocusScope {
 
     function openPassword(): void {
         if (unlocking) return;
+        sessions.open = false;
         ui.trouble = "";
         ui.open = true;
         input.forceActiveFocus();
@@ -333,10 +334,14 @@ FocusScope {
                     }
                     onTextEdited: {
                         if (length === 0) return;
+                        sessions.open = false;
                         if (!root.passwordOpen) root.openPassword();
                         ui.trouble = "";
                     }
-                    Keys.onEscapePressed: root.back()
+                    Keys.onEscapePressed: {
+                        if (sessions.open) sessions.open = false;
+                        else root.back();
+                    }
                     Keys.onReturnPressed: event => enter(event)
                     Keys.onEnterPressed: event => enter(event)
 
@@ -522,5 +527,19 @@ FocusScope {
                 }
             }
         }
+    }
+
+    // in the corner the disc, the field and the keyboard all leave free, so it
+    // stays put when they change places.
+    LoginSessions {
+        id: sessions
+        objectName: "loginSessions"
+        anchors.fill: parent
+        controller: root.controller
+        model: root.model
+        unit: root.unit
+        ink: root.ink
+        muted: root.muted
+        fontFamily: root.fontFamily
     }
 }
