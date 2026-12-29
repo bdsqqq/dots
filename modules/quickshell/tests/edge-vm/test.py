@@ -325,7 +325,7 @@ def right_release(what: str, x: float, *, deeper: float = 0, turn: int = 0, long
             expect(what + " restored", workspace(), start)
 
     # independently inspect the same pull beyond lisgd's timeout. touchd
-    # owns the lift after the pivot too: its fresh leg gets only 1500ms.
+    # owns the lift after the pivot too.
     # fail if the sample ran past lift rather than reading a settled state.
     seen = len(lines())
     probe = "niri msg --json layers; qs ipc call edge heldCenter"
@@ -389,7 +389,10 @@ right_release("long pause then slanted turn", 0.6, turn=120, long=True)
 expect("vertical then inward", touch(f"0:{EDGE},0.2@50 0:{EDGE},0.8@250 0:0.8,0.8@250 0:up@250"), [("strip", "open")])
 assert is_open() and workspace() == 2 and FEEDBACK not in layers()
 close()
-navigate("reversed but still past threshold", f"0:{LEFT},0.8@50 0:{LEFT},0.3@250 0:{LEFT},0.55@200 0:up@10", 2)
+navigate("reversed below the threshold", f"0:{LEFT},0.8@50 0:{LEFT},0.3@250 0:{LEFT},0.79@200 0:up@10", 2)
+navigate("reversed but still past threshold", f"0:{LEFT},0.8@50 0:{LEFT},0.3@250 0:{LEFT},0.55@200 0:up@10", 3)
+user("niri msg action focus-workspace 2")
+expect("before the second finger", workspace(), 2)
 navigate("a second finger cancels navigation", (
     f"0:{LEFT},0.8@50 0:{LEFT},0.5@250 1:{LEFT},0.2@20 0:{LEFT},0.4@100 0:up@10 1:{LEFT},0.21@30 1:up@20"
 ), 2)
@@ -440,7 +443,7 @@ assert FEEDBACK not in layers()
 user("niri msg action focus-column-first")
 expect("before swiping left", column(), 1)
 # touchd keeps the contact between lines. sample and lift in the guest so
-# round trips to the driver don't eat into the 1500ms gesture timeout.
+# the driver's round trips don't count as a hold.
 held = machine.succeed(
     f"echo '0:0.7,{BOTTOM}@50 0:0.3,{BOTTOM}@250' > /run/touch; sleep .7; "
     f"as-user niri msg layers | grep -q {FEEDBACK} && "

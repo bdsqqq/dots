@@ -18,6 +18,8 @@ export const edgeWidth = 8;
 /** the launcher responds sooner inward, but sideways jitter still gets the full slop. */
 export const edgeSlop = 12;
 export const launcherSlop = 3;
+/** ms a finger rests on an edge before what it would pull shows: the launcher's drop, and the bead of the others. */
+export const edgeHoldMs = 200;
 /** ms after a pulling finger lifts during which lisgd's open is that same finger's. */
 export const edgeDedupe = 300;
 /** px of the panel's mode, not logical: a swipe that lands this close to an edge is an edge swipe to lisgd (its config.def.h edgesizeright). */
@@ -112,11 +114,15 @@ export function edgeMove(p: EdgePull, x: number, y: number, t: number, position:
   return { swipe, y: p.y, dx, dy, at, samples: trackSample(samples, sample), thrown: p.thrown };
 }
 
-/** show a bead even at the bezel, giving the finger back its exact depth by 40px. only the slide sees this, never the release or its samples. */
+/** show a bead even at the bezel, giving the finger back its exact depth by 40px. */
+export function previewDepth(depth: number): number {
+  return depth + 14 * Math.max(0, 1 - depth / 40);
+}
+
+/** only the slide sees this, never the release or its samples. */
 export function launcherPreview(p: EdgePull, travel: number): EdgePull {
   if (p.at * travel >= 40) return p;
-  const depth = -(p.swipe.x + p.dx);
-  return Object.assign({}, p, { at: (depth + 14 * Math.max(0, 1 - depth / 40)) / travel });
+  return Object.assign({}, p, { at: previewDepth(-(p.swipe.x + p.dx)) / travel });
 }
 
 type ReleasePoint = { pressTimestamp: number; lastTimestamp: number; timestamp: number };

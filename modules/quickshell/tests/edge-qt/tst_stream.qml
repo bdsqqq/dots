@@ -135,7 +135,7 @@ ShellCase {
             { tag: "bottom-left exact", x: 0, y: 800, dx: 120, dy: 0, action: "focus-column-left" },
             { tag: "lower-left native", native: true, x: 4, y: 765, dx: 120, dy: -5, action: "focus-column-left" },
             { tag: "lower-left at 50px", x: 4, y: 760, dx: 120, dy: 0, action: "focus-column-left" },
-            { tag: "outside bottom band", x: 4, y: 759, dx: 120, dy: 0 },
+            { tag: "outside bottom band", x: 4, y: 759, dx: 120, dy: 0, nowhere: true },
             { tag: "lower-left initial drift", x: 4, y: 765, via: [9, 765], dx: 3, dy: -90, action: "focus-window-or-workspace-down" },
             { tag: "upper-left exact", x: 0, y: 0, dx: 0, dy: 100, owner: "bar" }
         ]
@@ -153,7 +153,7 @@ ShellCase {
             feed(event("move", x, y, 230))
         }
         if (d.action) compare(nav().nav.progress, 1)
-        else verify(!nav().visible)
+        else compare(nav().visible, !!d.nowhere)
         if (d.owner === "center") {
             compare(shell.surfaces.wanted, "center")
             const slide = host("edge:right").surface
@@ -556,15 +556,16 @@ ShellCase {
         verify(!strip.visible)
         compare(strip.contacts, 0)
     }
-    function test_native_navigation_timeout() {
+    function test_native_navigation_hold() {
         connect(false)
         const f = finger(0, 1276, 450).to(1276, 350)
         shell.niriState.fullscreen = true
         const strip = host("edge:right")
+        wait(1800)
         verify(strip.visible)
-        tryVerify(() => !strip.visible, 2500)
         f.up()
-        compare(commands, [])
+        verify(!strip.visible)
+        compare(commands, ["focus-window-or-workspace-down"])
     }
     function test_native_unmap_data() {
         return ["bare", "disconnect", "rotation", "monitor", "cancel", "legacy"].map(tag => ({tag}))
@@ -668,7 +669,7 @@ ShellCase {
         feed(event("down", 1260, 300, 100) + event("move", 1260, 400, 180))
         verify(nav().visible)
         feed(event("move", 1060, 400, 350))
-        verify(!nav().visible)
+        tryCompare(nav(), "visible", false, 250)
         const slide = host("edge:right").surface
         fuzzyCompare(slide.pull.at * slide.travel, 200, 0.1)
         feed(event("up", 1060, 400, 550))
@@ -680,7 +681,7 @@ ShellCase {
         feed(event("down", 1276, 300, 100) + event("move", 1175, 300, 140) + event("up", 1175, 300, 300))
         compare(shell.surfaces.wanted, "none")
         feed(event("down", 20, 300, 400, 2) + event("move", 20, 420, 500, 2) + event("up", 20, 420, 2100, 2))
-        compare(commands, [])
+        compare(commands, ["focus-window-or-workspace-up"])
     }
 
     function test_abort_data() {

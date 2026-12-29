@@ -207,7 +207,7 @@ PanelWindow {
         if (navigating) {
             const nav = navigation.nav
             if (navigation.canRezone && extent.height - nav.y <= Logic.lisgdEdge / nav.scale)
-                navigation.rezone(Logic.navCorner(nav, navZone, extent.width, globalX, globalY), now)
+                navigation.rezone(Logic.navCorner(nav, navZone, extent.width, globalX, globalY))
             const panel = ownsRight ? rightPull : null
             navigation.moved(globalX, globalY, !!panel?.pulling && panel.pull.at >= panel.surface.openFrom, now)
             if (!panel) return

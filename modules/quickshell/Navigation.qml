@@ -1,6 +1,7 @@
 // the three strips on one output share a finger count and one transient,
-// input-empty window. on the right, show the bead only while workspace
-// navigation owns the gesture. the center has its own direct manipulation.
+// input-empty window. the bead shows when the launcher's drop would, and the
+// finger has it until it lifts. only a pull in from the right has none: that
+// is the center's, which follows the finger itself.
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -67,7 +68,7 @@ PanelWindow {
         // mapping/unmapping the native strips doesn't end an observed touch.
         if (streaming) return
         releaseFallbacks()
-        stale.stop()
+        hold.stop()
         if (nav.swipe.fingers) blob.reset()
         device = null
         nav = Logic.noNav
@@ -77,16 +78,22 @@ PanelWindow {
     onOutputSizeChanged: abandon(true)
     onOrientationChanged: abandon(true)
     function cancel(): void {
-        stale.stop()
+        hold.stop()
         pending = null
         nav = Logic.navCancel(nav)
         blob.retract()
         cancelled()
     }
-    Timer { id: stale; onTriggered: root.cancel() }
-    function expireFrom(start: double, now: double): void {
-        stale.interval = Math.max(1, Logic.navTimeoutMs - (now - start))
-        stale.restart()
+    // where the finger is. a rest on the edge shows a bead, too.
+    property point finger
+    Timer { id: hold; interval: Logic.edgeHoldMs; onTriggered: root.show() }
+    function show(): void {
+        hold.stop()
+        blob.resisted = false
+        // turned out of the center's pull, it comes out where the finger turned.
+        if (nav.turned) blob.begin(nav.zone, nav.anchor.x, nav.anchor.y)
+        else blob.begin(nav.zone, nav.swipe.x, nav.y)
+        blob.follow(finger.x, finger.y, null, false)
     }
     function landed(zone: string, x: real, y: real, source: var, scale: real, now = Date.now(), observed = false): void {
         if (source?.type === PointerDevice.TouchScreen) {
@@ -97,7 +104,7 @@ PanelWindow {
                 if (zone === "left") fallbacks.topLeft = true
             }
         }
-        nav = Logic.navDown(nav, zone, x, y, now, scale)
+        nav = Logic.navDown(nav, zone, x, y, now, scale, screen.height)
         if (nav.swipe.fingers !== 1) {
             cancel()
             return
@@ -111,52 +118,44 @@ PanelWindow {
             cancel()
             return
         }
-        if (zone !== "right") expireFrom(nav.legTime, now)
+        finger = Qt.point(x, y)
+        hold.restart()
     }
     readonly property bool canRezone: nav.swipe.fingers === 1 && nav.swipe.phase !== "cancelled" && !nav.inward
         && !nav.turned && nav.progress < 1 && Math.max(nav.peak, Math.abs(nav.pivot.x - nav.swipe.x), Math.abs(nav.pivot.y - nav.y)) <= Logic.navStartSlop
-    function rezone(zone: string, now = Date.now()): void {
+    function rezone(zone: string): void {
         if (!canRezone || zone === nav.zone) return
         if (zone !== "bottom" && zone !== "left" && zone !== "right") return
         if (landedZone !== "bottom" && zone !== "bottom" && zone !== landedZone) return
-        if (blob.phase === "held") blob.reset()
-        // keep the original contact and clock. the new leg must earn its own distance from the pivot.
-        nav = Object.assign({}, nav, { zone, leg: null, settled: null, direction: null, peak: 0, along: 0, progress: 0, inward: false })
-        if (zone === "right") stale.stop()
-        else if (!stale.running) expireFrom(nav.legTime, now)
+        // keep the original contact. the new leg must earn its own distance from the pivot.
+        nav = Object.assign({}, nav, { zone, leg: null, settled: null, direction: null, peak: 0, along: 0, progress: 0, full: false, inward: false })
+        if (blob.phase === "held") show()
     }
     function moved(x: real, y: real, panelArmed = false, now = Date.now()): void {
         if (!nav.swipe.fingers || nav.swipe.phase === "cancelled") return
-        const previous = nav.legTime
         nav = Logic.navMove(nav, x, y, now, panelArmed)
-        if (nav.swipe.phase === "cancelled") {
-            cancel()
+        finger = Qt.point(x, y)
+        // the center's: a bead that is out makes way, and none comes out.
+        if (nav.zone === "right" && nav.leg === "left") {
+            hold.stop()
+            blob.retract(true)
             return
         }
-        if (nav.zone === "right") {
-            // even an off-axis pause during a center pull is not timed.
-            if (!nav.leg || nav.leg === "left") {
-                stale.stop()
-                // Keep the glyph through a wobble, not a turn into the panel.
-                const inward = nav.anchor.x - x
-                if (nav.leg === "left" || (inward >= Logic.launcherSlop && inward > Math.abs(y - nav.anchor.y))) {
-                    if (blob.active) blob.reset()
-                    return
-                }
-            } else if (!stale.running || nav.legTime !== previous) expireFrom(nav.legTime, now)
-        }
         if (blob.phase !== "held") {
-            if (!nav.direction) return
-            blob.begin(nav.zone, nav.anchor.x, nav.anchor.y)
+            // on the right it may still be the center's: only a rest shows it sooner.
+            if (nav.zone === "right" && nav.swipe.x - x >= Logic.launcherSlop) hold.restart()
+            if (!nav.direction && (nav.zone === "right" || Math.max(Math.abs(x - nav.swipe.x), Math.abs(y - nav.y)) < Logic.launcherSlop)) return
+            show()
         }
         // A queued action can change the bounds before this swipe runs.
-        if (nav.direction) blob.resisted = !queue.length && Logic.niriCanNavigate(navigationState, Logic.navAction(nav.zone, nav.direction)) === false
-        blob.follow(x, y, nav.direction, nav.progress)
+        const action = nav.direction && Logic.navAction(nav.zone, nav.direction)
+        if (nav.direction) blob.resisted = !action || (!queue.length && Logic.niriCanNavigate(navigationState, action) === false)
+        blob.follow(x, y, nav.direction, nav.full)
     }
     // only a true return lets EdgePull decide whether to open the center.
     function lifted(released: bool, point: var, now = Date.now()): bool {
         if (!nav.swipe.fingers) return false
-        stale.stop()
+        hold.stop()
         const observed = streaming
         const result = Logic.navUp(nav, released && (observed || point?.device === device), now, point)
         nav = result.nav

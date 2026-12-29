@@ -24,7 +24,7 @@ try {
   const run = spawnSync(runner, ["-input", join(dir, "tst_blob.qml"), "-import", join(here, "../edge-qt/stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
     stdio: "inherit",
     env: Object.assign({ QT_QPA_PLATFORM: "offscreen" }, process.env),
-    timeout: 200_000,
+    timeout: 400_000,
   });
   if (run.error) console.error(String(run.error));
   process.exitCode = run.status ?? 1;

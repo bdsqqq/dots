@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
-import { navCancel, navCorner, navDown, navMove, navStart, navUp, noNav, type NavAction, type Navigation } from "./navigation.ts";
+import { navCancel, navCorner, navDown, navGive, navMove, navStart, navUp, noNav, type NavAction, type Navigation } from "./navigation.ts";
 
 test("overlapping corners resolve by bezel distance, never by input source or sample count", () => {
   for (const scale of [1, 1.25, 1.5, 2]) {
@@ -136,18 +136,17 @@ test("a messy start can resolve on either axis; only the clear run earns distanc
   }
 });
 
-test("wrong-axis recovery is bounded from touchdown, not renewed with every sample", () => {
+test("a finger that went where nothing is may still turn; only the turn earns distance", () => {
   for (const steps of [1, 2, 20, 300]) {
     let p = navDown(noNav, "left", 200, 400, 0, 1);
     for (let i = 1; i <= steps; i++) p = navMove(p, 200 + 300 * i / steps, 400, i);
-    p = navMove(p, 500, 460, 350);
-    assert.equal(p.direction, null);
-    assert.equal(navUp(p, true, 360).action, null);
+    assert.equal(p.direction, "right");
+    assert.equal(p.progress, 0);
+    assert.deepEqual(navUp(p, true, 340), { nav: noNav, action: null, inward: false });
+    const short = navMove(p, 500, 449, 345);
+    assert.equal(navUp(short, true, 360).action, null, `${steps} steps`);
+    assert.equal(navUp(navMove(short, 500, 450, 350), true, 360).action, "focus-window-or-workspace-up", `${steps} steps`);
   }
-  const short = navMove(stroke("left", 12, 0), 224, 400, 50);
-  assert.equal(navUp(navMove(short, 224, 460, 60), true, 80).action, "focus-window-or-workspace-up");
-  const long = navMove(short, 225, 400, 55);
-  assert.equal(navUp(navMove(long, 225, 460, 60), true, 80).action, null);
 });
 
 test("right-edge jitter before an inward pull never previews a workspace", () => {
@@ -199,17 +198,17 @@ test("a right-edge diagonal that caught the panel can straighten into a workspac
   }
 });
 
-test("an unsupported turn on an established swipe is not a new start", () => {
+test("a turn to where nothing is gives the action up, and may turn on", () => {
   const across = stroke("bottom", 100, -20);
   const out = navMove(across, 300, 400, 50);
-  assert.equal(out.swipe.phase, "cancelled");
-  assert.equal(navUp(navMove(out, 300, 300, 60), true, 80).action, null);
+  assert.equal(out.swipe.phase, "dragging");
+  assert.equal(navUp(out, true, 80).action, null);
+  assert.equal(navUp(navMove(out, 300, 300, 60), true, 80).action, "toggle-overview");
 });
 
-test("a notification hold has no deadline; a new vertical leg gets 1500ms from lock", () => {
+test("neither a notification hold nor the vertical leg after it has a deadline", () => {
   const start = navDown(noNav, "right", 600, 300, 0, 2);
   const held = navMove(start, 598, 300, 1700);
-  assert.equal(navMove(held, 600, 360, 2000).swipe.phase, "cancelled", "no turn");
   let p = navMove(held, 300, 300, 2000);
   assert.equal(navUp(p, true, 2400).inward, true);
   for (const [i, y] of [301, 299, 304, 308, 311].entries()) {
@@ -219,18 +218,14 @@ test("a notification hold has no deadline; a new vertical leg gets 1500ms from l
   p = navMove(p, 300, 312, 7000, true);
   assert.equal(p.direction, "down");
   assert.equal(p.inward, false);
-  assert.equal(p.legTime, 7000);
   assert.deepEqual(p.anchor, { x: 300, y: 300, t: 2000 });
   assert.equal(p.progress, 24 / 50);
   const short = navMove(p, 300, 317, 7100);
   assert.deepEqual(navUp(short, true, 7110), { nav: noNav, action: null, inward: false }, "34 panel px");
   const ready = navMove(short, 300, 325, 7200);
-  const point = { pressTimestamp: 10000, timestamp: 18499 };
-  const result = navUp(ready, true, 8499, point);
+  const result = navUp(ready, true, 12000);
   assert.equal(result.action, "focus-window-or-workspace-up");
   assert.equal(result.inward, false);
-  assert.equal(navUp(ready, true, 8500, point).action, null);
-  assert.equal(navMove(ready, 300, 380, 8500).swipe.phase, "cancelled");
 });
 
 test("turning inward begins at the elbow; a short lift hook cannot fling open the center", () => {
@@ -384,18 +379,60 @@ test("a diagonal corner sample and a dense path both resolve to the final straig
   }
 });
 
-test("a reversal cancels past threshold, across the origin, or after several small steps", () => {
+test("going back gives up what going on earned, as the launcher's drop: forward again it acts", () => {
   const p = stroke("bottom", 80, 0);
-  assert.equal(navUp(navMove(p, 279, 400, 45), true, 80).action, "focus-column-left", "jitter");
-  for (const x of [256, 200, 120]) {
+  assert.equal(p.full, true);
+  for (const [x, action] of [[279, "focus-column-left"], [238, "focus-column-left"], [237, null], [210, null]] as const) {
     const back = navMove(p, x, 400, 50);
-    assert.equal(back.progress, 0);
-    assert.equal(navUp(back, true, 80).action, null);
-    assert.equal(navUp(navMove(back, 300, 400, 55), true, 80).action, null);
+    assert.equal(back.swipe.phase, "dragging");
+    assert.equal(back.progress, Math.min((x - 200) / 50, 1));
+    assert.equal(navUp(back, true, 80).action, action, `${x}`);
+    // it came from as far again: a torn one is taken back sooner than it tears.
+    assert.equal(navMove(back, 249, 400, 55).full, action !== null);
+    assert.equal(navUp(navMove(back, 250, 400, 60), true, 80).action, "focus-column-left");
   }
-  let q = stroke("right", 0, -100);
-  for (let i = 1; i <= 12; i++) q = navMove(q, 200, 300 + i, 40 + i);
-  assert.equal(navUp(q, true, 80).action, null);
+  // past where it set out it is the other way's, in one sample or many.
+  for (const steps of [1, 4, 160]) {
+    let q = p;
+    for (let i = 1; i <= steps; i++) q = navMove(q, 280 - 129 * i / steps, 400, 40 + i);
+    assert.equal(navUp(q, true, 300).action, null, `${steps} steps`);
+    q = navMove(q, 149, 400, 210);
+    assert.equal(navUp(q, true, 300).action, "focus-column-right", `${steps} steps`);
+  }
+});
+
+test("wherever one finger goes, it keeps the contact and never gets two actions", () => {
+  let seed = 7;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  for (const zone of ["left", "right", "bottom"] as const) for (let run = 0; run < 300; run++) {
+    let x = 640, y = 400, t = 0;
+    let p = navDown(noNav, zone, x, y, t, 1.5, 800);
+    for (let i = 0; i < 40; i++) {
+      const step = random() < 0.3 ? 80 : 6;
+      p = navMove(p, x += (random() - 0.5) * step, y += (random() - 0.5) * step, t += random() < 0.1 ? 5000 : 8);
+      assert.notEqual(p.swipe.phase, "cancelled");
+      if (p.full) assert.ok(p.direction && !p.inward);
+      const up = navUp(p, true, t + 200);
+      assert.ok(!(up.action && up.inward));
+      assert.equal(up.nav, noNav);
+      assert.equal(navUp(up.nav, true, t + 210).action, null);
+    }
+  }
+});
+
+test("a pull up tears off as deep as the launcher's drop, and a throw counts as its does", () => {
+  const deep = (px: number, t: number, from = navDown(noNav, "bottom", 300, 796, 0, 1.5, 800)) => navMove(from, 300, 800 - px, t);
+  // the bead is navLead further in than the finger.
+  assert.equal(deep(53, 400).progress, 1);
+  assert.equal(deep(53, 400).full, false);
+  assert.equal(navUp(deep(53, 400), true, 900).action, null);
+  assert.equal(deep(54, 400).full, true);
+  assert.equal(navUp(deep(54, 400), true, 900).action, "toggle-overview");
+  assert.equal(navUp(deep(40, 50), true, 55).action, "toggle-overview", "thrown");
+  assert.equal(navUp(deep(40, 50), true, 1055, { lastTimestamp: 50, timestamp: 55 }).action, "toggle-overview", "thrown, told late");
+  assert.equal(navUp(deep(40, 50), true, 900).action, null, "rested");
+  const torn = deep(100, 400, deep(100, 300));
+  assert.equal(navUp(deep(60, 410, torn), true, 412).action, null, "thrown back");
 });
 
 test("cancel, missing release, and a second finger suppress every lift until all fingers are up", () => {
@@ -412,14 +449,24 @@ test("cancel, missing release, and a second finger suppress every lift until all
   assert.equal(last.nav, noNav);
 });
 
-test("timeout includes a stationary hold; valid event times beat delivery delay", () => {
-  const p = stroke("bottom", 0, -80);
-  assert.equal(navUp(p, true, 1499).action, "toggle-overview");
-  assert.equal(navUp(p, true, 1500).action, null);
-  assert.equal(navMove(p, 200, 310, 1500).progress, 0);
-  assert.equal(navUp(p, true, 90, { pressTimestamp: 100, timestamp: 1600 }).action, null);
-  assert.equal(navUp(p, true, 1600, { pressTimestamp: 100, timestamp: 190 }).action, "toggle-overview");
-  assert.equal(navUp(p, true, 1600, { pressTimestamp: 0, timestamp: 90 }).action, null);
+test("a held finger has all the time it wants, and acts when it lifts", () => {
+  for (const [dx, dy, action] of [[0, -80, "toggle-overview"], [80, 0, "focus-column-left"]] as const) {
+    const p = stroke("bottom", dx, dy);
+    assert.equal(navUp(p, true, 60_000).action, action);
+    assert.equal(navUp(navMove(p, 200 + dx, 400 + dy, 5000), true, 5010, { lastTimestamp: 100, timestamp: 5110 }).action, action);
+  }
+});
+
+test("with nowhere to go a bead gives ever less, but never nothing", () => {
+  let last = 0, step = Infinity;
+  for (let px = 1; px <= 1200; px++) {
+    const at = navGive(px);
+    assert.ok(at > last && at - last <= step + 1e-9 && at <= px);
+    assert.equal(navGive(-px), -at);
+    step = at - last;
+    last = at;
+  }
+  assert.equal(navGive(100), 100);
 });
 
 test("FrameLogic.js exposes the same release contract to qml", () => {

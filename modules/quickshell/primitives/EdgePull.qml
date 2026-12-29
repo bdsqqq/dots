@@ -60,7 +60,7 @@ QtObject {
     property bool preview: false
     readonly property bool pulling: (preview && pressed) || (pull.swipe.phase === "dragging" && pull.swipe.fingers > 0)
     readonly property Timer hold: Timer {
-        interval: 200
+        interval: Logic.edgeHoldMs
         onTriggered: root.peek()
     }
     function peek(): void {
