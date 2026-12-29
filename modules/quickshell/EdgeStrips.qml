@@ -125,6 +125,9 @@ PanelWindow {
     exclusionMode: ExclusionMode.Ignore
     color: "transparent"
     visible: mapped
+    // it draws nothing: no renderer for it. set here, not bound, as a quickshell
+    // without quickshell-input-only.patch has no such property.
+    Component.onCompleted: if ("inputOnly" in strip) strip.inputOnly = true
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-edge"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
