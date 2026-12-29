@@ -6,7 +6,7 @@
  *   QMLTESTRUNNER=<qtdeclarative>/bin/qmltestrunner node --experimental-strip-types run.ts [shell dir]
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,6 +62,9 @@ QtObject {
 const dir = mkdtempSync(join(tmpdir(), "mount-qt-"));
 try {
   for (const part of ["design", "primitives", "controls", "controlcenter", "symbols"]) cpSync(join(shell, part), join(dir, part), { recursive: true });
+  // plain qt only knows a singleton from a qmldir; quickshell finds them itself.
+  const symbols = readdirSync(join(dir, "symbols")).filter((f) => f.endsWith(".qml"));
+  writeFileSync(join(dir, "symbols/qmldir"), symbols.map((f) => `${readFileSync(join(dir, "symbols", f), "utf8").startsWith("pragma Singleton") ? "singleton " : ""}${f.slice(0, -4)} 1.0 ${f}\n`).join(""));
   writeFileSync(join(dir, "design/Compositor.qml"), "pragma Singleton\nimport QtQml\nQtObject { property bool liveCapture: false; property bool probed: true }\n");
   for (const file of ["GlassBackdrop", "FrameRegion"]) writeFileSync(join(dir, `primitives/${file}.qml`), "import QtQuick\nItem {}\n");
   for (const [name, types] of Object.entries(stubs)) {

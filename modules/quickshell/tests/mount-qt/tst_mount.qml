@@ -188,6 +188,27 @@ Item {
             wait(300)
             compare(win.looks.length, 0)
         }
+        // muted while the volume moves, or put back at once: it is replaced
+        // from there, all the way.
+        function test_interrupted_glyph_data() {
+            return [
+                { tag: "value, then symbol", from: viewOf(true, 80), first: viewOf(true, 20), then: viewOf(false, 20), ends: "glyph 3" },
+                { tag: "symbol and back", from: viewOf(true, 80), first: viewOf(false, 80), then: viewOf(true, 80), ends: "glyph 13" }
+            ]
+        }
+        function test_interrupted_glyph(d) {
+            failOnWarning(/binding loop/i)
+            const win = make("card")
+            news.say("a", d.from)
+            win.visible = true
+            wait(300)
+            news.say("a", d.first)
+            wait(60)
+            const looks = moves(win, () => news.say("a", d.then), [d.ends])
+            const at = looks.map(l => / replacing ([\d.]+)/.exec(l)).filter(m => m).map(m => Number(m[1]))
+            verify(at.length > 3 && at[0] < 0.1 && at[at.length - 1] > 0.35, "replaced through " + at.join())
+            verify(!looks[looks.length - 1].includes("replacing"), looks[looks.length - 1])
+        }
         // right after the first reading, not only much later.
         function test_change_after_first_reading() {
             const win = make("disc")

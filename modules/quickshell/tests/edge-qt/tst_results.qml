@@ -1,0 +1,75 @@
+// launcher/ResultList.qml: its slots outlive the rows they show. ./run.ts runs it.
+import QtQuick
+import QtTest
+import "launcher" as Launcher
+
+Item {
+    width: 400
+    height: 300
+
+    Launcher.ResultList {
+        id: list
+        anchors.fill: parent
+        topMargin: 52
+        property var ran: []
+        onActivated: row => ran.push(row.key)
+    }
+
+    TestCase {
+        name: "results"
+        when: windowShown
+
+        function rows(n, from) {
+            const out = []
+            for (let i = 0; i < n; i++) out.push({ key: "r" + (i + from), title: "row " + (i + from), subtitle: i % 2 ? "sub" : "", icon: i % 3 ? { kind: "app", name: "x" } : { kind: "symbol", name: "wifi" }, action: { kind: i % 4 ? "launch" : "enter" } })
+            return out
+        }
+        function all() { return list.contentItem.children.filter(i => "opensStep" in i) }
+        function shown() { return all().filter(i => i.visible).sort((a, b) => a.y - b.y) }
+        function init() { list.rows = rows(30, 0); list.contentY = -52; list.currentIndex = 0; list.ran = []; wait(20) }
+
+        function test_every_row_in_view_is_its_own() {
+            for (const y of [-52, 0, 37.5, 500, list.contentHeight - list.height]) {
+                list.contentY = y
+                for (const s of shown()) {
+                    compare(s.y, s.index * 46)
+                    compare(s.modelData.key, "r" + s.index)
+                }
+                for (let i = 0; i < 30; i++) if (i * 46 + 44 > y && i * 46 < y + list.height) verify(shown().some(s => s.index === i), i + " at " + y)
+            }
+        }
+        function test_a_key_makes_no_new_rows() {
+            const had = all()
+            for (const n of [3, 0, 200, 1, 30]) {
+                list.rows = rows(n, n)
+                compare(shown().length, Math.min(n, had.length))
+                compare(shown().map(s => s.modelData.key).join(), rows(Math.min(n, had.length), n).map(r => r.key).join())
+            }
+            const now = all()
+            compare(now.length, had.length)
+            for (let i = 0; i < now.length; i++) verify(now[i] === had[i])
+        }
+        function test_a_tap_runs_its_row() {
+            mouseClick(list, 200, 52 + 46 * 2 + 10)
+            compare(list.ran.join(), "r2")
+        }
+        function test_a_resting_pointer_stays_on_its_row() {
+            mouseMove(list, 200, 52 + 46 * 2 + 10)
+            for (const n of [30, 20, 30]) {
+                list.rows = rows(n, n)
+                wait(50)
+                compare(shown()[2].body.children[0].paint, list.ink.hover)
+            }
+            mouseMove(list, 200, 10)
+        }
+        // as when the row pressed was destroyed with the old rows.
+        function test_a_press_is_not_for_the_rows_that_replace_it() {
+            mousePress(list, 200, 52 + 46 + 10)
+            list.rows = rows(30, 100)
+            mouseRelease(list, 200, 52 + 46 + 10)
+            compare(list.ran.length, 0)
+            mouseClick(list, 200, 52 + 46 + 10)
+            compare(list.ran.join(), "r101")
+        }
+    }
+}

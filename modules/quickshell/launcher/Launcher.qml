@@ -657,6 +657,10 @@ PanelWindow {
             // it grows with the outline, or the rows would be cut at both sides.
             transformOrigin: Item.Top
             scale: ink.width / width
+            // cuts nothing. a clip always has a matrix of its own, so text on
+            // half a pixel rounds the same however much there is in the rows
+            // (ResultList.qml place()).
+            clip: true
             role: "panel"
             material: "glass"
             // the LiquidGlass above paints it.
