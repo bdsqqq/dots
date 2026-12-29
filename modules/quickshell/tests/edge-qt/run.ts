@@ -43,8 +43,8 @@ try {
   copyFileSync(join(here, "shell/DetailCard.qml"), join(dir, "controls/DetailCard.qml"));
   copyFileSync(join(here, "shell/LayoutFile.qml"), join(dir, "controlcenter/LayoutFile.qml"));
   for (const file of ["NotificationItem.qml", "BatteryModule.qml", "BrightnessModule.qml", "BluetoothModule.qml", "NiriWorkspacesLoader.qml", "Registry.qml"]) copyFileSync(join(here, "shell", file), join(dir, file));
-  cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
-  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_navigation.qml", "tst_stream.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml", "tst_osd.qml", "tst_together.qml", "tst_layers.qml"];
+  for (const file of ["Symbol.qml", "PlainSymbol.qml"]) cpSync(join(here, "shell", file), join(dir, "symbols", file));
+  const tests = process.argv[3] ? [process.argv[3]] : ["tst_edge.qml", "tst_top.qml", "tst_navigation.qml", "tst_stream.qml", "tst_shell.qml", "tst_droplet.qml", "tst_results.qml", "tst_bar.qml", "tst_osd.qml", "tst_together.qml", "tst_layers.qml"];
   const real = join(dir, "real");
   if (tests.includes("tst_layers.qml")) {
     cpSync(dir, `${dir}-real`, { recursive: true });

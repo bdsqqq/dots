@@ -95,7 +95,7 @@ try {
   for (const part of ["design", "primitives", "controls", "verticals"]) cpSync(join(shell, part), join(dir, part), { recursive: true });
   copyFileSync(join(shell, "NiriState.qml"), join(dir, "NiriState.qml"));
   mkdirSync(join(dir, "symbols"));
-  writeFileSync(join(dir, "symbols/Symbol.qml"), "import QtQuick\nItem { property string name; property real pointSize; property real value; property color color; property bool known }\n");
+  for (const file of ["Symbol.qml", "PlainSymbol.qml"]) copyFileSync(join(here, "../edge-qt/shell", file), join(dir, "symbols", file));
   writeFileSync(join(dir, "design/Compositor.qml"), "pragma Singleton\nimport QtQml\nQtObject { property bool liveCapture: false; property bool probed: true }\n");
   // needs the compositor; nothing here is glass.
   for (const file of ["GlassBackdrop", "FrameRegion"]) writeFileSync(join(dir, `primitives/${file}.qml`), anything);

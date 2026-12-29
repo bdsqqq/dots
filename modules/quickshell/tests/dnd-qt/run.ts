@@ -29,7 +29,7 @@ try {
   copyFileSync(join(edge, "shell/Compositor.qml"), join(dir, "design/Compositor.qml"));
   copyFileSync(join(here, "shell/GlassBackdrop.qml"), join(dir, "primitives/GlassBackdrop.qml"));
   copyFileSync(join(here, "shell/NotificationItem.qml"), join(dir, "NotificationItem.qml"));
-  cpSync(join(edge, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
+  for (const file of ["Symbol.qml", "PlainSymbol.qml"]) cpSync(join(edge, "shell", file), join(dir, "symbols", file));
   copyFileSync(join(here, "tst_dnd.qml"), join(dir, "tst_dnd.qml"));
   const run = spawnSync(runner, ["-input", join(dir, "tst_dnd.qml"), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
     stdio: "inherit",
