@@ -109,7 +109,7 @@ TestCase {
         win = registry = module = device = null
         wait(20)
     }
-    function reset() { publishes = 0; Made.rows = 0 }
+    function reset() { publishes = 0; Made.rows = 0; Made.symbols.built = 0 }
     function still() { wait(60) }
     function open() { return cardType.createObject(win.contentItem, { registry: registry }) }
     function state() { return registry.stateOf("wifi") }
@@ -197,6 +197,16 @@ TestCase {
         const seen = card.model.sections.find(s => s.rows.length >= 20)
         verify(seen, "and drawn from it")
         compare(card.model.status, "ready")
+    }
+    // built for the size it is drawn at, not first for none.
+    function test_a_rows_symbol_is_built_once() {
+        begin(20)
+        reset()
+        open()
+        still()
+        verify(Made.rows >= 10)
+        // one per row, and the back chevron.
+        verify(Made.symbols.built > 10 && Made.symbols.built <= Made.rows + 1, Made.symbols.built + " symbols built for " + Made.rows + " rows")
     }
     function test_no_adapter_does_not_wait() {
         begin(10)

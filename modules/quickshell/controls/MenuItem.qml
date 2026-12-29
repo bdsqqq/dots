@@ -88,6 +88,10 @@ Item {
             value: root.symbolValue
             pointSize: 13
             color: root.ink.fg
+            // its size from the start: one that waits for the layout to give it
+            // builds every layer twice, at 0 and then at this.
+            implicitWidth: Design.Theme.t.iconColumn
+            implicitHeight: Design.Theme.t.iconColumn
             Layout.preferredWidth: Design.Theme.t.iconColumn
             Layout.preferredHeight: Design.Theme.t.iconColumn
             Layout.alignment: Qt.AlignVCenter

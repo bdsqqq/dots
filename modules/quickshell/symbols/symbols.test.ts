@@ -23,6 +23,8 @@ import {
   placedOpacity,
   plan,
   replaceSeconds,
+  stillGroups,
+  valueShows,
   type SymbolData,
 } from "./parse.ts";
 import { symbolNames } from "./names.ts";
@@ -109,6 +111,23 @@ test("each painted run is cut by the clear-behind layers after it", () => {
   assert.deepEqual(groups(battery), [[[0], [1]], [[1], []]]);
 });
 
+test("at rest: the same runs, worked out once, and at most one that nothing cuts, the last", () => {
+  for (const symbol of [speaker, muted]) {
+    const drawn = drawGroups(plan(symbol, null, 1, 20, 20).incoming);
+    const still = stillGroups(symbol);
+    assert.deepEqual(still.map((g) => [g.painted, g.cutters]), drawn.map((g) => [g.painted.map((p) => p.layer), g.cutters.map((p) => p.layer)]));
+    assert.equal(stillGroups(symbol), still);
+    assert.ok(still.every((g, i) => g.cutters.length > 0 || i === still.length - 1));
+  }
+});
+
+test("a value shows only where it lights or dims a layer", () => {
+  assert.equal(valueShows(speaker, 0.5, 0.6), false);
+  assert.equal(valueShows(speaker, 0.5, 0.7), true);
+  assert.equal(valueShows(speaker, -1, 0.5), true);
+  assert.equal(valueShows(muted, 0.1, 0.9), false);
+});
+
 test("replace: same-size layers slide across, the rest are replaced", () => {
   // the 400-unit speaker matches across symbols even at another position.
   assert.deepEqual(partners(speaker, muted), [2, -1, -1]);
@@ -155,6 +174,7 @@ test("every extracted symbol parses", { skip: !existsSync(extracted) && `no symb
   for (const name of symbolNames) {
     const symbol = parseSymbol(readFileSync(join(extracted, `${name}.svg`), "utf8"));
     assert.ok(symbol.layers.length > 0, name);
+    assert.ok(stillGroups(symbol).every((g, i, all) => g.cutters.length > 0 || i === all.length - 1), name);
   }
   const wave = parseSymbol(readFileSync(join(extracted, "speaker.wave.3.fill.svg"), "utf8"));
   const slash = parseSymbol(readFileSync(join(extracted, "speaker.slash.fill.svg"), "utf8"));
