@@ -30,6 +30,8 @@ export const EXCLUDED: Record<string, string> = {
   "modules/transcription/app/": "vitest suite, built by checks.transcriber",
   "modules/household-intake/smb-audit.test.mjs":
     "built by checks.household-intake-smb-audit on the macOS job",
+  "modules/niri/volume-key/volume-key.test.ts":
+    "built by checks.niri-volume-key, which provides VOLUME_KEY",
   "modules/secrets/check-ownership.test.ts":
     "built by checks.credential-ownership, which provides python",
   "modules/secrets/ssh-to-age-pq.test.ts":
