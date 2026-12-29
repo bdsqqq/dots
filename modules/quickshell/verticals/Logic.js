@@ -96,6 +96,13 @@ function failureOf(book, vertical) {
   return undefined;
 }
 
+/** one vertical's part of the book; `last` itself while that holds the same requests. */
+function bookOf(last, book, vertical) {
+  const requests = book.requests.filter((r) => r.vertical === vertical);
+  const same = last !== undefined && last.requests.length === requests.length && requests.every((r, i) => r === last.requests[i]);
+  return same ? last : { seq: book.seq, requests };
+}
+
 /**
  * the one checked path. unknown vertical/op and unparsable input are
  * "invalid"; not ready is "unavailable"; another request in flight on the

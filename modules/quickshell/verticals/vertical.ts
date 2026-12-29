@@ -194,6 +194,13 @@ export function failureOf(book: Book, vertical: string): Request | undefined {
   return undefined;
 }
 
+/** one vertical's part of the book; `last` itself while that holds the same requests. */
+export function bookOf(last: Book | undefined, book: Book, vertical: string): Book {
+  const requests = book.requests.filter((r) => r.vertical === vertical);
+  const same = last !== undefined && last.requests.length === requests.length && requests.every((r, i) => r === last.requests[i]);
+  return same ? last : { seq: book.seq, requests };
+}
+
 export type Begun = { book: Book; start: Start; dispatch?: { vertical: string; request: string; op: string; input: unknown; target: unknown } };
 
 /**

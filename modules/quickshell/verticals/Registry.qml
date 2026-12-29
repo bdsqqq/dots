@@ -58,8 +58,35 @@ Scope {
     })
     // the verticals that exist: a slot naming any other isn't drawn.
     readonly property var ids: Logic.verticalIds()
-    property var avail: ({})
+    // one property per vertical, so a change is news only to who reads that one:
+    // a map would redraw every tile for each. undeclared ids read undefined.
+    component Cells: QtObject {
+        property var wifi
+        property var bluetooth
+        property var sound
+        property var display
+        property var battery
+        property var displays
+        property var media
+        property var mic
+        property var dnd
+        property var rotate
+        property var night
+        property var awake
+        property var record
+        property var tailscale
+        property var syncthing
+    }
+    readonly property Cells avail: Cells {}
     property var book: Logic.emptyBook
+    // each vertical's part of `book`, for views: the same object until it changes.
+    readonly property Cells books: Cells {}
+    onBookChanged: {
+        for (const id of ids) {
+            const next = Logic.bookOf(books[id], book, id)
+            if (next !== books[id]) books[id] = next
+        }
+    }
     // the only writer of `book` after start: releases settled requests' watchers.
     function commit(next: var): void {
         const done = Logic.settledBetween(book, next)
@@ -161,7 +188,7 @@ Scope {
             next[id] = p ? Logic.adoptIn(id, p.readback, generation) : { status: "loading" }
             book2 = Logic.observeIn(book2, id, next[id])
         }
-        avail = next
+        for (const id in next) avail[id] = next[id]
         commit(book2)
     }
 
@@ -170,9 +197,7 @@ Scope {
         if (!p) return
         generation += 1
         const a = Logic.adoptIn(id, p.readback, generation)
-        const next = Object.assign({}, avail)
-        next[id] = a
-        avail = next
+        avail[id] = a
         commit(Logic.observeIn(book, id, a))
     }
 
@@ -255,11 +280,11 @@ Scope {
     readonly property var barStatus: Logic.barStatus(avail, providers.wifi?.links ?? Logic.noLinks)
 
     function pendingFor(id: string): var {
-        return Logic.pendingOf(book, id) ?? null
+        return Logic.pendingOf(books[id] ?? Logic.emptyBook, id) ?? null
     }
 
     function failureFor(id: string): var {
-        return Logic.failureOf(book, id) ?? null
+        return Logic.failureOf(books[id] ?? Logic.emptyBook, id) ?? null
     }
 
     // ---- what verticals keep across a restart (store.ts): one file only the
@@ -378,7 +403,7 @@ Scope {
 
     // a grid header's line: its refusal note, else its own request's failure.
     function gridText(id: string, mine: string, note: string): string {
-        return Logic.gridText(book, id, mine, note, stateOf(id))
+        return Logic.gridText(books[id] ?? Logic.emptyBook, id, mine, note, stateOf(id))
     }
 
     // what a view says about a refused or failed request of `id`.
@@ -393,7 +418,7 @@ Scope {
     // ---- detail cards (controls/DetailCard.qml): plain view models.
     // `scope`: a sub-page (displays: one connector's page), "" for none.
     function detail(id: string, note: var, seen: string, scope: var): var {
-        return Logic.detailOf(book, id, avail[id], note, seen, typeof scope === "string" ? scope : "")
+        return Logic.detailOf(books[id] ?? Logic.emptyBook, id, avail[id], note, seen, typeof scope === "string" ? scope : "")
     }
     function rangeCall(id: string, key: string, fraction: real, scope: var): var {
         return Logic.rangeCall(id, key, avail[id], fraction, typeof scope === "string" ? scope : "")
@@ -410,7 +435,7 @@ Scope {
     // a tile's view model (controlcenter/Slot.qml), null for an unknown id;
     // and its slider let go at `fraction` of the range, as a call.
     function slot(id: string): var {
-        return Logic.slotOf(book, id, avail[id])
+        return Logic.slotOf(books[id] ?? Logic.emptyBook, id, avail[id])
     }
     // a hosted vertical's mark on its host's tile (controls/Signs.qml).
     function sign(id: string): var {
