@@ -1,0 +1,43 @@
+import QtQuick
+import QtTest
+
+TestCase {
+    name: "Workspaces"
+    NiriState { id: niri }
+    WorkspaceLabels { id: labels; rows: niri.workspaceRows }
+
+    function test_oneWayStream() {
+        const socket = niri._socket
+        const send = event => socket.parser.read(JSON.stringify(event))
+        const model = labels.workspaces
+        const row = labels.children[0]
+        const ws = (id, idx, output, active, focus) => ({ id, idx, output, is_active: active, is_focused: focus })
+        // After Handled the server writes only events, never another reply.
+        send({ Ok: "Handled" })
+        const spaces = [ws(8, 2, "B", false, false), ws(7, 1, "B", true, false), ws(5, 1, "A", true, true)]
+        send({ WorkspacesChanged: { workspaces: spaces } })
+        compare(model.count, 3)
+        compare(model.get(0).id, 5)
+        const first = row.children[0], last = row.children[2]
+        compare(first.tone, "fg")
+        send({ WorkspaceActivated: { id: 8, focused: false } })
+        verify(model.get(0).isActive && model.get(0).isFocused)
+        verify(!model.get(1).isActive && model.get(2).isActive)
+        compare(last.tone, "muted")
+        send({ WorkspaceActivated: { id: 8, focused: true } })
+        compare(first.tone, "muted")
+        compare(last.tone, "fg")
+        verify(model.get(0).isActive && model.get(2).isActive)
+        send({ WorkspacesChanged: { workspaces: spaces } })
+        compare(row.children[0], first)
+        compare(row.children[2], last)
+        compare(first.tone, "fg")
+        send({ WorkspacesChanged: { workspaces: [ws(8, 1, "A", true, true), ws(5, 2, "A", false, false)] } })
+        compare(model.count, 2)
+        compare(row.children[0], last)
+        compare(last.text, "[1]")
+        compare(row.children[1], first)
+        compare(first.text, "[2]")
+        compare(socket.requests, ['"EventStream"\n'])
+    }
+}

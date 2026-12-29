@@ -1,6 +1,7 @@
 // a niri the test answers for.
 import QtQml
 QtObject {
+    property var workspaceRows: []
     property bool ready: true
     property bool monitorsOn: true
     property bool fullscreen: false

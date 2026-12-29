@@ -539,7 +539,7 @@ PanelWindow {
         Row {
             spacing: 0
 
-            NiriWorkspacesLoader {}
+            NiriWorkspacesLoader { rows: bar.niriState?.workspaceRows ?? [] }
         }
     }
 }

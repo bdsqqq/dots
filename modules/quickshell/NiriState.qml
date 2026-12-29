@@ -23,6 +23,7 @@ QtObject {
     property int barHeight: Design.Theme.t.barHeight
 
     property var _model: Logic.emptyNiriModel()
+    property var workspaceRows: []
     // output name -> its tiles in view; reassigned (not mutated) so bindings update.
     property var tiles: ({})
     // the output of niri's focused workspace ("" until the stream says).
@@ -87,6 +88,9 @@ QtObject {
                 const next = Logic.tilesInView(root._model)
                 if (JSON.stringify(next) !== JSON.stringify(root.tiles)) root.tiles = next
                 root.ready = Logic.niriReplayed(root._model)
+                // EventStream is one-way. applyNiriEvent already tracks activation per output.
+                if (parsed.WorkspacesChanged || parsed.WorkspaceActivated)
+                    root.workspaceRows = Object.values(root._model.workspaces)
             }
         }
     }
