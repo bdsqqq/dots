@@ -198,13 +198,11 @@ PanelWindow {
     // the list's model: one { eid } per row, mutated in place (center.ts
     // modelOps) so a dismissal or an arrival never resets the delegates or
     // the scroll; the rows that stay hold their viewport place (list.hold).
-    // a collapsed group's hidden members have rows of no height, for it to
-    // open from and close to. all of those are in view, so the list builds
-    // every one: unmapped, they have no row, and an arrival costs one card.
+    // a collapsed group's hidden members have no row: at no height they would
+    // all be in view, and the list would build every one.
     ListModel { id: rowModel }
     onRowsChanged: syncModel()
     onExpandedChanged: syncModel()
-    onMappedChanged: if (!mapped) syncModel()
     Component.onCompleted: syncModel()
     // the entries as last synced, { id, key } in display order, and their slots.
     property var synced: []
@@ -225,38 +223,93 @@ PanelWindow {
         }
         if (ops.length > 0) list.forceLayout()
     }
-    // rows for these hidden members, where they belong.
+    // rows for these too, where they belong.
     function fill(ids): void {
         if (ids.length === 0) return
         const had = listed()
         relist(synced.map(r => r.id).filter(id => had.includes(id) || ids.includes(id)))
     }
-    // the rows' own animation, and a little.
-    Timer { id: rowsMoving; interval: 200 }
-    // one at a time while nothing moves, ahead of a group opening.
+    // members past the first few of an opening group, by id: they come
+    // with its first step, already grown that far (`birth` in the delegate), so
+    // the list builds only as many as it has room for.
+    property var births: Object.create(null)
+    Component {
+        id: birthType
+        QtObject {
+            id: birth
+            required property var ids
+            property bool placed: false
+            property bool growing: true
+            property real grown: 0
+            // the rows' own `Behavior on height`, started with theirs.
+            readonly property NumberAnimation run: NumberAnimation {
+                target: birth
+                property: "grown"
+                to: 1
+                duration: 150
+                easing.type: Easing.OutQuint
+                running: true
+                onFinished: center.grew(birth)
+            }
+            onGrownChanged: {
+                if (placed || grown <= 0) return
+                placed = true
+                center.fill(ids.filter(id => center.births[id] === birth))
+            }
+        }
+    }
+    function grew(birth): void {
+        const left = Object.create(null)
+        for (const id in births) if (births[id] !== birth) left[id] = births[id]
+        births = left
+        birth.growing = false
+        birth.destroy()
+    }
+    // closed on an open group: the cards that fit in its room come one at a
+    // time, all of them at once if it opens again first.
+    property bool closing: false
+    onMappedChanged: {
+        closing = !mapped && Object.keys(expanded).length > 0
+        if (mapped) fill(synced.map(r => r.id).filter(id => places[id].slot.shown))
+    }
     Timer {
         interval: 16
         repeat: true
-        running: center.isOpen && motion.still && !list.userMoving && !rowsMoving.running && rowModel.count < center.synced.length
+        running: center.closing
         onTriggered: {
             const had = center.listed()
-            center.fill(center.synced.map(r => r.id).filter(id => !had.includes(id)).slice(0, 1))
+            const next = center.synced.find(r => center.places[r.id].slot.shown && !had.includes(r.id))
+            if (next) center.fill([next.id])
+            else center.closing = false
         }
     }
     function syncModel(): void {
         const next = rows.map(e => ({ id: e.id, key: e.key }))
-        const plan = Logic.centerSync(synced, slots, next, expanded, listed(), mapped)
-        if (mapped) rowsMoving.restart()
+        const waiting = Object.keys(births).filter(id => !births[id].placed).map(Number)
+        const plan = Logic.centerSync(synced, slots, next, expanded, listed(), mapped ? list.standing() : null, waiting, 4)
         fill(plan.opening)
+        list.letGo(plan.places)
         synced = next
         slots = plan.slots
+        const born = Object.create(null)
+        for (const id in births) if (id in plan.places && plan.places[id].slot.shown) born[id] = births[id]
+        if (plan.late.length > 0) {
+            const birth = birthType.createObject(center, { ids: plan.late })
+            for (const id of plan.late) born[id] = birth
+        }
+        births = born
         if (plan.changed) {
             places = plan.from
             list.hold(listed().map(id => plan.stable[id]))
         }
-        relist(plan.list)
+        relist(closing ? plan.list.filter(id => list.built(id)) : plan.list)
         places = plan.places
         if (plan.changed) list.repin()
+    }
+    // rows that have closed go.
+    function prune(): void {
+        const standing = list.standing()
+        relist(listed().filter(id => places[id]?.slot.shown || standing.includes(id)))
     }
     // a test harness's scroll.
     function scrollTo(y: real): void { list.contentY = list.originY - list.topMargin + y }
@@ -453,7 +506,10 @@ PanelWindow {
 
                 function blurRows(): var {
                     const out = []
-                    void contentY; void count
+                    // at the top nothing recedes, and reading every row here would
+                    // run this again for each one that moves.
+                    if (contentY <= start) return out
+                    void count
                     for (const child of contentItem.children) {
                         const r = child.recession
                         if (!r || r.retired || !(r.blur > 0.02)) continue
@@ -485,6 +541,17 @@ PanelWindow {
                 }
                 function measured(items): var {
                     return items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
+                }
+                function built(id: int): bool { return rowItems().some(it => it && it.eid === id) }
+                // the rows that take up room.
+                function standing(): var {
+                    return rowItems().filter(it => it && it.height > 0).map(it => it.eid)
+                }
+                // an opening row that turns to another height leaves the others.
+                function letGo(places): void {
+                    for (const it of rowItems()) {
+                        if (it && it.birth && !Logic.samePlace(it.place, places[it.eid])) it.letGo()
+                    }
                 }
                 function capture(): void {
                     if (pinning || !center.mapped) return
@@ -556,9 +623,19 @@ PanelWindow {
                     readonly property var notice: modelData ? (modelData.live || modelData) : ({ summary: "", body: "", appName: "" })
 
                     width: list.width
-                    height: contentH + gap
+                    height: (contentH + gap) * (birth ? birth.grown : 1)
+                    onHeightChanged: if (height <= 0 && !shown) Qt.callLater(center.prune)
                     visible: shown
-                    Behavior on height { NumberAnimation { duration: 150; easing.type: Easing.OutQuint } }
+                    property var birth: center.births[eid] ?? null
+                    readonly property bool growing: birth !== null && birth.growing
+                    onGrowingChanged: if (!growing) letGo()
+                    function letGo(): void {
+                        grow.enabled = true
+                        birth = null
+                    }
+                    // its height counts at once: the list builds until it is full.
+                    Component.onCompleted: if (birth) notifItem.settle()
+                    Behavior on height { id: grow; enabled: !row.birth; NumberAnimation { duration: 150; easing.type: Easing.OutQuint } }
 
                     readonly property real viewY: y - list.contentY
                     readonly property var recession: Logic.recede(viewY, contentH, gap, list.headerBottom)
@@ -614,48 +691,50 @@ PanelWindow {
                         ]
 
                         // an expanded group's header: app · show less · ×.
-                        Item {
+                        Loader {
                             x: row.inset
                             width: center.popupWidth
                             height: row.headerHeight
-                            visible: row.slot.header
+                            active: row.slot.header
                             enabled: row.recession.resting
-                            Primitives.T {
-                                anchors.left: parent.left
-                                anchors.leftMargin: 4
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: (row.modelData && row.modelData.appName) || row.slot.key.replace(/^[a-z]+:/, "")
-                                size: "headline"
-                                ink: Design.Theme.t.glassInk
-                                elide: Text.ElideRight
-                                width: parent.width - 150
-                            }
-                            Row {
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 6
-                                Rectangle {
-                                    implicitWidth: lessText.implicitWidth + 20
-                                    implicitHeight: 24
-                                    radius: 12
-                                    color: lessMouse.pressed ? Qt.rgba(1, 1, 1, 0.3) : lessMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
-                                    border.color: Qt.rgba(1, 1, 1, 0.12)
-                                    Primitives.T {
-                                        id: lessText
-                                        anchors.centerIn: parent
-                                        text: "show less"
-                                        size: "footnote"
-                                        ink: Design.Theme.t.glassInk
-                                    }
-                                    MouseArea {
-                                        id: lessMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: center.setExpanded(row.slot.key, false)
-                                    }
+                            sourceComponent: Item {
+                                Primitives.T {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: (row.modelData && row.modelData.appName) || row.slot.key.replace(/^[a-z]+:/, "")
+                                    size: "headline"
+                                    ink: Design.Theme.t.glassInk
+                                    elide: Text.ElideRight
+                                    width: parent.width - 150
                                 }
-                                CircleButton { onClicked: center.history.dismissGroup(row.slot.key) }
+                                Row {
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 6
+                                    Rectangle {
+                                        implicitWidth: lessText.implicitWidth + 20
+                                        implicitHeight: 24
+                                        radius: 12
+                                        color: lessMouse.pressed ? Qt.rgba(1, 1, 1, 0.3) : lessMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
+                                        border.color: Qt.rgba(1, 1, 1, 0.12)
+                                        Primitives.T {
+                                            id: lessText
+                                            anchors.centerIn: parent
+                                            text: "show less"
+                                            size: "footnote"
+                                            ink: Design.Theme.t.glassInk
+                                        }
+                                        MouseArea {
+                                            id: lessMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: center.setExpanded(row.slot.key, false)
+                                        }
+                                    }
+                                    CircleButton { onClicked: center.history.dismissGroup(row.slot.key) }
+                                }
                             }
                         }
 

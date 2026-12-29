@@ -75,10 +75,6 @@ TestCase {
         wait(300)
         compare(c.counts.made, made, "nor any later")
         compare(list(c).count, 10)
-        c.isOpen = true
-        tryVerify(() => list(c).count === 100, 10000, "a row for each once it is up")
-        c.isOpen = false
-        tryVerify(() => list(c).count === 10, 2000)
     }
     // nothing is left to build, or to grow, as it opens.
     function test_closedListIsReady() {
@@ -98,20 +94,61 @@ TestCase {
         compare(closes, 100)
         compare(list(c).count, 0)
     }
+    // hidden members cost nothing: no card as it opens or stays open, none to
+    // take down as it closes.
+    function test_collapsedGroupStaysOneCard() {
+        fill(100, 1)
+        const c = make()
+        const made = c.counts.made
+        for (const open of [true, false, true]) {
+            c.isOpen = open
+            wait(400)
+            compare(list(c).count, 1, open ? "open" : "closed")
+        }
+        compare(c.counts.made, made)
+    }
+    // only what fits is built, however long the group.
+    function test_openGroupBuildsWhatFits() {
+        fill(100, 1)
+        const c = make()
+        c.isOpen = true
+        wait(20)
+        const made = c.counts.made
+        c.setExpanded("desktop:app0", true)
+        wait(400)
+        compare(list(c).count, 100)
+        verify(c.counts.made - made <= 30, `${c.counts.made - made} cards`)
+        c.setExpanded("desktop:app0", false)
+        tryVerify(() => list(c).count === 1, 2000)
+    }
+    // closed on an open group, then opened again before its rows are back.
+    function test_reopenedAtOnce() {
+        fill(100, 10)
+        const c = make()
+        c.isOpen = true
+        wait(20)
+        const at = look(c)
+        c.setExpanded("desktop:app0", true)
+        wait(300)
+        c.isOpen = false
+        tryVerify(() => !c.mapped, 2000)
+        c.isOpen = true
+        compare(list(c).count, 10)
+        // the front's own height is still on its way back.
+        tryVerify(() => look(c) === at, 1000)
+    }
     function test_rowsKeepTheirItems() {
         fill(12, 3)
         const c = make()
         c.isOpen = true
-        tryVerify(() => list(c).count === 12, 5000)
+        c.setExpanded("desktop:app1", true)
+        wait(300)
         const was = Object.create(null)
         for (const e of history.entries) was[e.id] = row(c, e.id)
         const same = () => history.entries.every(e => !was[e.id] || row(c, e.id) === was[e.id])
-        c.setExpanded("desktop:app1", true)
-        verify(same())
         compare(spent(c, () => history.record(notice(200, "app0"))), "syncs 1,layouts 1,made 1")
         verify(same())
-        compare(spent(c, () => history.dismiss(10)), "syncs 1,layouts 1,made 0")
-        c.setExpanded("desktop:app1", false)
+        compare(spent(c, () => history.dismiss(4)), "syncs 1,layouts 1,made 0")
         verify(same())
     }
     function test_order() {
@@ -131,9 +168,19 @@ TestCase {
         wait(20)
         c.scrollTo(700)
         const at = look(c)
-        tryVerify(() => { compare(look(c), at); return list(c).count === 40 }, 5000)
         history.record(notice(200, "new"))
         for (let i = 0; i < 20; i++) { compare(look(c), at); wait(16) }
+    }
+
+    // a big group's hidden members don't move the end of the list.
+    function test_endHolds() {
+        for (let i = 1; i <= 100; i++) history.record(notice(i, i % 5 === 1 && i < 96 ? "one" + i : "big"))
+        const c = make()
+        c.isOpen = true
+        for (let i = 0; i < 10; i++) { list(c).forceLayout(); list(c).contentY = list(c).end; wait(5) }
+        verify(row(c, 1), "the last card")
+        const at = look(c)
+        for (let i = 0; i < 40; i++) { compare(look(c), at); wait(16) }
     }
 
     // else its row would set out for another height than it ends at.
@@ -147,39 +194,24 @@ TestCase {
         compare([4, 1].map(id => row(c, id).cardHeight), at)
     }
 
-    // a group whose rows were made as it opened moves as one that had them.
-    function test_movesAlike_data() {
-        const key = "desktop:app1", app1 = i => history.entries.filter(e => e.key === key)[i].id
-        const open = on => () => { for (const c of centers) c.setExpanded(key, on) }
-        return [
-            { tag: "open", steps: [open(true)] },
-            { tag: "open and close", steps: [open(true), open(false)] },
-            { tag: "turned around twice", steps: [open(true), open(false), open(true)], every: 40 },
-            { tag: "dismissed as it opens", steps: [open(true), () => history.dismiss(app1(1))], every: 40 },
-            { tag: "front dismissed as it opens", steps: [open(true), () => history.dismiss(app1(0))], every: 40 },
-            { tag: "arrival as it closes", steps: [open(true), open(false), () => history.record(notice(200, "app1"))], every: 40 },
-            { tag: "front dismissed, closed", steps: [() => history.dismiss(app1(0))] },
-            { tag: "arrival", steps: [() => history.record(notice(200, "app1"))] }
-        ]
-    }
-    function test_movesAlike(d) {
-        fill(9, 3)
-        const ready = make(), fresh = make()
-        ready.isOpen = true
-        tryVerify(() => list(ready).count === 9, 5000)
-        fresh.isOpen = true
-        compare(list(fresh).count, 3)
+    // late rows grow in step with the first ones, from nothing to their height.
+    function test_membersGrowTogether() {
+        fill(100, 1)
+        const c = make()
+        c.isOpen = true
+        wait(20)
+        c.setExpanded("desktop:app0", true)
         const seen = Object.create(null)
-        for (const [i, step] of d.steps.entries()) {
-            step()
-            // the last one plays out.
-            for (const end = Date.now() + (i < d.steps.length - 1 && d.every || 300); Date.now() < end; wait(4)) {
-                const a = look(ready)
-                compare(look(fresh), a)
-                seen[a] = true
+        for (const end = Date.now() + 400; Date.now() < end; wait(4)) {
+            const parts = []
+            for (let i = 1; i < list(c).count; i++) {
+                const r = list(c).itemAtIndex(i)
+                if (r) parts.push(r.height / (r.contentH + r.gap))
             }
+            verify(Math.max(...parts) - Math.min(...parts) < 0.01, parts.map(p => p.toFixed(3)).join())
+            seen[parts[0].toFixed(3)] = true
         }
-        // one that popped would look its last from the first.
+        verify("1.000" in seen)
         verify(Object.keys(seen).length > 1, "it moves")
     }
 }

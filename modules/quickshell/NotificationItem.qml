@@ -20,6 +20,7 @@ import "primitives/FrameLogic.js" as Logic
 // @prop groupSize - members of the collapsed group this card fronts (1: none)
 // @prop iconActive - whether to load the icon at all (false: hidden, leaving)
 // @prop revealed - read-only: whether × and actions show
+// @fn settle() - lay it out now, not with the next frame: implicitHeight is final
 // @signal dismissed - the × was tapped
 // @signal activated - the card's body (not × or an action) was tapped
 Item {
@@ -66,8 +67,15 @@ Item {
         onTriggered: root.pinned = false
     }
     readonly property bool revealed: enabled && (hover.hovered || pinned)
+    // the × and the actions are made on the first reveal: most cards have none.
+    property bool wasRevealed: false
+    onRevealedChanged: if (revealed) wasRevealed = true
 
     implicitHeight: contentLayout.implicitHeight + padding * 2
+    function settle(): void {
+        titleRow.ensurePolished()
+        contentLayout.ensurePolished()
+    }
 
     HoverHandler { id: hover }
     TapHandler {
@@ -90,22 +98,23 @@ Item {
         height: root.iconSize
         visible: false
     }
-    Shape {
-        id: icon
+    Loader {
         x: root.padding
         // centred on the title line.
         y: root.padding + titleRow.height / 2 - height / 2
         width: root.iconSize
         height: root.iconSize
-        visible: root.hasIcon && iconImage.status === Image.Ready
-        preferredRendererType: Shape.CurveRenderer
-        ShapePath {
-            strokeWidth: -1
-            fillItem: iconImage
-            // the fill maps the texture at its own size: decoded at 2x for
-            // fractional scales, drawn back down to the icon's box.
-            fillTransform: PlanarTransform.fromScale(root.iconSize / Math.max(1, iconImage.implicitWidth), root.iconSize / Math.max(1, iconImage.implicitHeight))
-            PathRectangle { width: root.iconSize; height: root.iconSize; radius: 8 }
+        active: root.hasIcon && iconImage.status === Image.Ready
+        sourceComponent: Shape {
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeWidth: -1
+                fillItem: iconImage
+                // the fill maps the texture at its own size: decoded at 2x for
+                // fractional scales, drawn back down to the icon's box.
+                fillTransform: PlanarTransform.fromScale(root.iconSize / Math.max(1, iconImage.implicitWidth), root.iconSize / Math.max(1, iconImage.implicitHeight))
+                PathRectangle { width: root.iconSize; height: root.iconSize; radius: 8 }
+            }
         }
     }
 
@@ -175,40 +184,44 @@ Item {
             readonly property real spacing: Design.Theme.t.space1 + 2
             readonly property real share: (width - spacing * (root.shownActions.length - 1)) / Math.max(1, root.shownActions.length)
 
-            Row {
+            Loader {
                 anchors.right: parent.right
-                spacing: actionRow.spacing
+                active: root.wasRevealed
                 opacity: root.revealed ? 1 : 0
                 visible: opacity > 0.01
                 enabled: root.revealed
                 Behavior on opacity { NumberAnimation { duration: Design.Theme.t.durationFast } }
 
-                Repeater {
-                    model: root.shownActions
+                sourceComponent: Row {
+                    spacing: actionRow.spacing
 
-                    Rectangle {
-                        id: chip
-                        required property var modelData
-                        implicitWidth: Math.min(chipText.implicitWidth + Design.Theme.t.space4, actionRow.share)
-                        implicitHeight: 26
-                        radius: height / 2
-                        color: chipMouse.pressed ? Qt.rgba(1, 1, 1, 0.30) : chipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
-                        border.color: root.ink.line
-                        Primitives.T {
-                            id: chipText
-                            anchors.centerIn: parent
-                            width: Math.min(implicitWidth, chip.width - Design.Theme.t.space2)
-                            text: chip.modelData.text
-                            size: "footnote"
-                            ink: root.ink
-                            elide: Text.ElideRight
-                        }
-                        MouseArea {
-                            id: chipMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: chip.modelData.invoke()
+                    Repeater {
+                        model: root.shownActions
+
+                        Rectangle {
+                            id: chip
+                            required property var modelData
+                            implicitWidth: Math.min(chipText.implicitWidth + Design.Theme.t.space4, actionRow.share)
+                            implicitHeight: 26
+                            radius: height / 2
+                            color: chipMouse.pressed ? Qt.rgba(1, 1, 1, 0.30) : chipMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
+                            border.color: root.ink.line
+                            Primitives.T {
+                                id: chipText
+                                anchors.centerIn: parent
+                                width: Math.min(implicitWidth, chip.width - Design.Theme.t.space2)
+                                text: chip.modelData.text
+                                size: "footnote"
+                                ink: root.ink
+                                elide: Text.ElideRight
+                            }
+                            MouseArea {
+                                id: chipMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: chip.modelData.invoke()
+                            }
                         }
                     }
                 }
@@ -217,34 +230,37 @@ Item {
     }
 
     // ×, over the card's top-left corner.
-    Rectangle {
-        id: close
+    Loader {
         x: -7
         y: -7
-        width: 22
-        height: 22
-        radius: 11
-        color: closeMouse.pressed ? Qt.rgba(0.32, 0.32, 0.32, 0.95) : Qt.rgba(0.2, 0.2, 0.2, 0.85)
-        border.color: Qt.rgba(1, 1, 1, 0.22)
+        active: root.wasRevealed
         opacity: root.revealed ? 1 : 0
         visible: opacity > 0.01
         enabled: root.revealed
         Behavior on opacity { NumberAnimation { duration: Design.Theme.t.durationFast } }
 
-        Symbols.Symbol {
-            anchors.centerIn: parent
-            implicitWidth: 10
-            implicitHeight: 10
-            name: "xmark"
-            pointSize: 8
-            color: root.ink.fg
-        }
-        MouseArea {
-            id: closeMouse
-            anchors.fill: parent
-            anchors.margins: -4
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.dismissed()
+        sourceComponent: Rectangle {
+            implicitWidth: 22
+            implicitHeight: 22
+            radius: 11
+            color: closeMouse.pressed ? Qt.rgba(0.32, 0.32, 0.32, 0.95) : Qt.rgba(0.2, 0.2, 0.2, 0.85)
+            border.color: Qt.rgba(1, 1, 1, 0.22)
+
+            Symbols.Symbol {
+                anchors.centerIn: parent
+                implicitWidth: 10
+                implicitHeight: 10
+                name: "xmark"
+                pointSize: 8
+                color: root.ink.fg
+            }
+            MouseArea {
+                id: closeMouse
+                anchors.fill: parent
+                anchors.margins: -4
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.dismissed()
+            }
         }
     }
 }

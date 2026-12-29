@@ -236,13 +236,20 @@ export interface CenterPlace {
 /** a row past the end of the last list. */
 export const plainPlace: CenterPlace = { slot: { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }, spaced: false };
 
+/** whether a row in place `a` keeps its height in `b`. */
+export function samePlace(a: CenterPlace, b: CenterPlace | undefined): boolean {
+  return !!b && a.spaced === b.spaced && a.slot.shown === b.slot.shown && a.slot.header === b.slot.header && a.slot.collapsed === b.slot.collapsed;
+}
+
 export interface CenterSync {
   /** entries came, went or moved; else only groups opened or closed. */
   readonly changed: boolean;
   readonly slots: GroupSlot[];
-  /** hidden so far and without a row, about to show: they get one first, to open from. */
+  /** without a row, about to show: they get one first, to open from. */
   readonly opening: number[];
-  /** the ids with a row after. */
+  /** the same, past the first `most`: theirs comes once these have opened a little. */
+  readonly late: number[];
+  /** the ids with a row after: every card but the late ones, and what is still closing. */
   readonly list: number[];
   /** each row's place, by id. */
   readonly places: Record<string, CenterPlace>;
@@ -254,8 +261,9 @@ export interface CenterSync {
 
 /**
  * the list's change from `before` (with its `slots`) to `after`, when the
- * ids `listed` have a row. unmapped, only cards that show get one; `mapped`,
- * a row that is there stays while its entry does, so a group can close to it.
+ * ids `listed` have a row. `standing` are the rows that take up room: hidden,
+ * they stay until they have closed; null while unmapped, where nothing moves.
+ * `waiting` were late before and have no row yet.
  */
 export function centerSync(
   before: readonly CenterRow[],
@@ -263,7 +271,9 @@ export function centerSync(
   after: readonly CenterRow[],
   expanded: Readonly<Record<string, boolean>>,
   listed: readonly number[],
-  mapped: boolean,
+  standing: readonly number[] | null,
+  waiting: readonly number[],
+  most: number,
 ): CenterSync {
   const now = groupSlots(after.map((r) => r.key), expanded);
   const places: Record<string, CenterPlace> = Object.create(null);
@@ -280,10 +290,13 @@ export function centerSync(
     stable[before[i]!.id] = s;
   });
   const known = before.map((r) => r.id);
-  const opening = mapped ? after.filter((r, i) => now[i]!.shown && known.includes(r.id) && !listed.includes(r.id)).map((r) => r.id) : [];
-  const list = after.filter((r, i) => now[i]!.shown || (mapped && listed.includes(r.id))).map((r) => r.id);
+  const coming = standing ? after.filter((r, i) => now[i]!.shown && known.includes(r.id) && !listed.includes(r.id) && !waiting.includes(r.id)).map((r) => r.id) : [];
+  const late = coming.slice(most);
+  const list = after
+    .filter((r, i) => (now[i]!.shown ? !standing || !(late.includes(r.id) || waiting.includes(r.id)) : !!standing && standing.includes(r.id)))
+    .map((r) => r.id);
   const changed = known.length !== after.length || after.some((r, i) => r.id !== known[i]);
-  return { changed: changed, slots: now, opening: opening, list: list, places: places, from: from, stable: stable };
+  return { changed: changed, slots: now, opening: coming.slice(0, most), late: late, list: list, places: places, from: from, stable: stable };
 }
 
 /**

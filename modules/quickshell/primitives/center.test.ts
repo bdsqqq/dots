@@ -231,21 +231,34 @@ function layout(rows: { key: string }[]): { y: number; h: number }[] {
   });
 }
 
-test("hidden group members have a row only once the center is up", () => {
+test("hidden group members have a row only while they close", () => {
   const before = [{ id: 1, key: "a" }, { id: 2, key: "a" }, { id: 3, key: "b" }];
   const slots = groupSlots(before.map((r) => r.key), {});
   const arrived = [{ id: 9, key: "b" }, { id: 3, key: "b" }, { id: 1, key: "a" }, { id: 2, key: "a" }];
-  assert.deepEqual(centerSync(before, slots, arrived, {}, [1, 3], false).list, [9, 1], "unmapped, the old front goes");
-  const up = centerSync(before, slots, arrived, {}, [1, 3], true);
+  assert.deepEqual(centerSync(before, slots, arrived, {}, [1, 3], null, [], 4).list, [9, 1], "unmapped, the old front goes");
+  const up = centerSync(before, slots, arrived, {}, [1, 3], [1, 3], [], 4);
   assert.deepEqual(up.list, [9, 3, 1], "mapped, it closes in its row");
   assert.deepEqual(up.opening, []);
   assert.equal(up.places[1]!.spaced, false, "no gap after the last card");
   assert.deepEqual(up.from[9]!.slot, slots[0], "an arrival starts in the slot its index had");
-  const opened = centerSync(before, slots, before, { a: true }, [1, 3], true);
+  const opened = centerSync(before, slots, before, { a: true }, [1, 3], [1, 3], [], 4);
   assert.equal(opened.changed, false);
   assert.deepEqual(opened.opening, [2]);
   assert.deepEqual(opened.list, [1, 2, 3]);
-  assert.deepEqual(centerSync(before, slots, before.slice(1), {}, [1, 3], true).opening, [2], "the next front opens too");
+  assert.deepEqual(centerSync(before, slots, before.slice(1), {}, [1, 3], [1, 3], [], 4).opening, [2], "the next front opens too");
+  assert.deepEqual(centerSync(before, opened.slots, before, {}, [1, 2, 3], [1, 2, 3], [], 4).list, [1, 2, 3], "closing, it keeps its row");
+  assert.deepEqual(centerSync(before, slots, before, {}, [1, 2, 3], [1, 3], [], 4).list, [1, 3], "closed, it goes");
+});
+
+test("a long group opens with its first rows, the rest are late once", () => {
+  const rows = [1, 2, 3, 4, 5, 6].map((id) => ({ id, key: "a" }));
+  const slots = groupSlots(rows.map((r) => r.key), {});
+  const opened = centerSync(rows, slots, rows, { a: true }, [1], [1], [], 2);
+  assert.deepEqual([opened.opening, opened.late, opened.list], [[2, 3], [4, 5, 6], [1, 2, 3]]);
+  const again = centerSync(rows, opened.slots, rows, { a: true }, [1, 2, 3], [1, 2, 3], [4, 5, 6], 2);
+  assert.deepEqual([again.opening, again.late, again.list], [[], [], [1, 2, 3]], "still waiting");
+  const closed = centerSync(rows, opened.slots, rows, {}, [1, 2, 3], [1, 2, 3], [4, 5, 6], 2);
+  assert.deepEqual(closed.list, [1, 2, 3], "one that never came needs no closing");
 });
 
 test("round 2 S2: an arrival for the anchored app hands the hold to the next row that stays", () => {

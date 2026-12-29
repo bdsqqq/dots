@@ -2248,10 +2248,16 @@ function holdStable(
 /** a row past the end of the last list. */
 const plainPlace = { slot: { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }, spaced: false };
 
+/** whether a row in place `a` keeps its height in `b`. */
+function samePlace(a, b) {
+  return !!b && a.spaced === b.spaced && a.slot.shown === b.slot.shown && a.slot.header === b.slot.header && a.slot.collapsed === b.slot.collapsed;
+}
+
 /**
  * the list's change from `before` (with its `slots`) to `after`, when the
- * ids `listed` have a row. unmapped, only cards that show get one; `mapped`,
- * a row that is there stays while its entry does, so a group can close to it.
+ * ids `listed` have a row. `standing` are the rows that take up room: hidden,
+ * they stay until they have closed; null while unmapped, where nothing moves.
+ * `waiting` were late before and have no row yet.
  */
 function centerSync(
   before,
@@ -2259,7 +2265,9 @@ function centerSync(
   after,
   expanded,
   listed,
-  mapped,
+  standing,
+  waiting,
+  most,
 ) {
   const now = groupSlots(after.map((r) => r.key), expanded);
   const places = Object.create(null);
@@ -2276,10 +2284,13 @@ function centerSync(
     stable[before[i] .id] = s;
   });
   const known = before.map((r) => r.id);
-  const opening = mapped ? after.filter((r, i) => now[i] .shown && known.includes(r.id) && !listed.includes(r.id)).map((r) => r.id) : [];
-  const list = after.filter((r, i) => now[i] .shown || (mapped && listed.includes(r.id))).map((r) => r.id);
+  const coming = standing ? after.filter((r, i) => now[i] .shown && known.includes(r.id) && !listed.includes(r.id) && !waiting.includes(r.id)).map((r) => r.id) : [];
+  const late = coming.slice(most);
+  const list = after
+    .filter((r, i) => (now[i] .shown ? !standing || !(late.includes(r.id) || waiting.includes(r.id)) : !!standing && standing.includes(r.id)))
+    .map((r) => r.id);
   const changed = known.length !== after.length || after.some((r, i) => r.id !== known[i]);
-  return { changed: changed, slots: now, opening: opening, list: list, places: places, from: from, stable: stable };
+  return { changed: changed, slots: now, opening: coming.slice(0, most), late: late, list: list, places: places, from: from, stable: stable };
 }
 
 /**
