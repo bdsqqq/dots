@@ -146,7 +146,7 @@ index 577d61d..838fdae 100644
  	QTimer liveTimer;
  	ScreencopyContext* context = nullptr;
 diff --git old/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp new/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp
-index 89d0d85..bbf2e75 100644
+index 89d0d85..84d0bcd 100644
 --- old/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp
 +++ new/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp
 @@ -49,7 +49,7 @@ WlrScreencopyContext::WlrScreencopyContext(
@@ -186,6 +186,22 @@ index 89d0d85..bbf2e75 100644
  		));
  	}
  }
+@@ -114,11 +120,10 @@ void WlrScreencopyContext::zwlr_screencopy_frame_v1_buffer_done() {
+ 	auto* backbuffer = this->mSwapchain.createBackbuffer(this->request);
+ 
+ 	if (!backbuffer || !backbuffer->buffer()) {
+-		qCWarning(logScreencopy) << "Backbuffer creation failed for screencopy. Skipping frame.";
+-
+-		// Try again. This will be spammy if the compositor continuously sends bad frames.
+-		this->destroy();
+-		this->captureFrame();
++		// Both allocators failed. End this showing as for a failed frame;
++		// immediately requesting the same constraints spins every roundtrip.
++		qCWarning(logScreencopy) << "Backbuffer creation failed. Stopping" << this;
++		emit this->stopped();
+ 		return;
+ 	}
+ 
 diff --git old/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.hpp new/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.hpp
 index bea1733..3e5c61c 100644
 --- old/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.hpp
