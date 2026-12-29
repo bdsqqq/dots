@@ -90,10 +90,14 @@ Scope {
 
     // ---- hearing: reread the default node when it, or Quickshell's view of it, changes.
     // what wpctl prints of it: the first channel, which isn't `audio.volume`,
-    // the average, to two places. null: not told of its channels.
+    // the average, to two places. printf rounds an exact tie (only an odd eighth
+    // is one) to even, toFixed up. null: not told of its channels.
     function told(d: var): var {
         const first = d?.audio && d.ready !== false ? d.audio.volumes?.[0] : undefined
-        return first === undefined ? null : { muted: d.audio.muted, volume: Number(first.toFixed(2)) }
+        if (first === undefined) return null
+        const down = Math.floor(first * 100)
+        const volume = Math.abs(first * 8 % 2) === 1 ? (down + down % 2) / 100 : Number(first.toFixed(2))
+        return { muted: d.audio.muted, volume }
     }
     readonly property int hearGen: inventory.gen
     readonly property var hearCue: {

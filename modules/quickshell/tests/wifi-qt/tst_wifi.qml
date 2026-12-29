@@ -75,8 +75,8 @@ TestCase {
     property int publishes: 0
     property var started: []
     Connections {
-        target: test.registry
-        function onAvailChanged() { test.publishes++ }
+        target: test.registry?.avail ?? null
+        function onWifiChanged() { test.publishes++ }
     }
 
     function net(name, more) { return networkType.createObject(test, Object.assign({ name: name }, more)) }

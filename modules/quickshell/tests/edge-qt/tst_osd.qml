@@ -558,6 +558,11 @@ TestCase {
         for (let i = 0; i < 20; i++) { sink.audio.volumes = [0.41 + i / 100, 0.8]; wait(5) }
         tryVerify(() => host.visible, 1000)
         tryVerify(() => Math.round(slider().value * 100) === 60, 1000)
+        // exact ties, as wpctl prints them: 0.12, 0.38, 0.62.
+        for (const [told, shown] of [[0.125, 12], [0.375, 38], [0.625, 62]]) {
+            sink.audio.volumes = [told, 0.8]
+            tryVerify(() => Math.round(slider().value * 100) === shown, 1000, String(told))
+        }
         sink.audio.muted = true
         tryVerify(() => !slider().enabled, 1000)
         compare(asked, 0)
