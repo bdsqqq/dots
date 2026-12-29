@@ -38,6 +38,7 @@ try {
   copyFileSync(join(shell, "verticals/SoundProvider.qml"), join(dir, "verticals/SoundProvider.qml"));
   copyFileSync(join(here, "shell/Sound.qml"), join(dir, "verticals/Sound.qml"));
   copyFileSync(join(here, "shell/Registry.qml"), join(dir, "verticals/Registry.qml"));
+  writeFileSync(join(dir, "design/Probe.qml"), readFileSync(join(shell, "design/Compositor.qml"), "utf8").replace("pragma Singleton", ""));
   copyFileSync(join(here, "shell/Compositor.qml"), join(dir, "design/Compositor.qml"));
   copyFileSync(join(here, "shell/GlassBackdrop.qml"), join(dir, "primitives/GlassBackdrop.qml"));
   copyFileSync(join(here, "shell/DetailCard.qml"), join(dir, "controls/DetailCard.qml"));

@@ -226,6 +226,7 @@ ShellRoot {
 
     NiriState {
         id: _niriState
+        compositor: Design.Compositor
     }
 
     // bind the current default sink before reading reactive audio properties.

@@ -20,6 +20,7 @@ import Quickshell.Io
 QtObject {
     id: root
 
+    property var compositor: null
     property int barHeight: Design.Theme.t.barHeight
 
     property var _model: Logic.emptyNiriModel()
@@ -53,6 +54,7 @@ QtObject {
         // retry with backoff (no timer while connected). the stream replays
         // workspaces and windows on connect, so the model starts over.
         onConnectedChanged: {
+            if (root.compositor) root.compositor.streamUp = connected
             root.ready = false
             root.monitorsOn = null
             if (!connected) {
@@ -76,6 +78,7 @@ QtObject {
                     console.error("NiriState: parse error", e)
                     return
                 }
+                if (parsed?.ConfigLoaded) root.compositor?.configEvent()
                 const covers = Logic.applyNiriEvent(root._model, parsed)
                 root.monitorsOn = root._model.monitorsOn
                 if (!covers && !parsed.OverviewOpenedOrClosed) return

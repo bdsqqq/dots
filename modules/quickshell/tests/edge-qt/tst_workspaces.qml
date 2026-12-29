@@ -1,9 +1,30 @@
 import QtQuick
 import QtTest
+import "design" as Design
 
 TestCase {
     name: "Workspaces"
-    NiriState { id: niri }
+    Design.Probe { id: probe }
+    NiriState { id: niri; compositor: probe }
+    SignalSpy { id: reload; target: probe; signalName: "configLoaded" }
+
+    function test_stream() {
+        const socket = niri._socket
+        verify(probe.streamUp)
+        socket.parser.read('{"Unknown":{"title":"ConfigLoaded"}}')
+        compare(reload.count, 0)
+        socket.parser.read('{"ConfigLoaded":{"failed":false}}')
+        compare(reload.count, 1)
+        compare(probe.pending, "replay")
+        socket.parser.read('{"ConfigLoaded":{"failed":true}}')
+        compare(reload.count, 2)
+        compare(probe.pending, "reload")
+        probe.supported = true
+        socket.connected = false
+        verify(!probe.supported && !probe.streamUp)
+        socket.connected = true
+        verify(probe.streamUp && !probe.replayed)
+    }
     WorkspaceLabels { id: labels; rows: niri.workspaceRows }
 
     function test_oneWayStream() {

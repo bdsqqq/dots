@@ -72,14 +72,15 @@ Item {
     property bool hidesFeedback: false
     readonly property bool feedbackLive: liveCapture && hidesFeedback
 
-    // niri.ts GlassState, minus streamUp (events.connected).
+    // niri.ts GlassState. NiriState owns the event stream and reconnects.
+    property bool streamUp: false
     property var stamp: null
     property bool foreign: false
 
     function settle(stampNow: var, ok: bool, why: string, shown: string): void {
         probeTimer.stop()
         panels = shown
-        const v = Logic.glassVerdict({ streamUp: events.connected, stamp: root.stamp, foreign: root.foreign },
+        const v = Logic.glassVerdict({ streamUp: root.streamUp, stamp: root.stamp, foreign: root.foreign },
                                      { trigger: inflight ?? "start", stamp: stampNow, ok: ok, why: why })
         inflight = null
         stamp = v.stamp
@@ -176,49 +177,20 @@ Item {
     // others reuse this stream (verticals/DisplaysProvider.qml rereads outputs).
     signal configLoaded()
     property bool replayed: false
-    property int retryMs: 0
-    Socket {
-        id: events
-        path: Quickshell.env("NIRI_SOCKET") ?? ""
-        connected: path.length > 0
-        onConnectedChanged: {
-            if (!connected) {
-                // quickshell's Socket doesn't reconnect on its own.
-                root.supported = false
-                root.reason = "niri event stream down"
-                console.info("glass: frozen backdrop (niri event stream down)")
-                root.retry()
-                return
-            }
-            reconnect.stop()
-            root.retryMs = 0
-            root.replayed = false
-            write(JSON.stringify("EventStream") + "\n")
-            flush()
-        }
-        // a failed connect attempt emits no connectedChanged.
-        onError: if (!connected) root.retry()
-        parser: SplitParser {
-            onRead: line => {
-                if (line.indexOf("\"ConfigLoaded\"") < 0) return
-                const trigger = root.replayed ? "reload" : "replay"
-                root.replayed = true
-                root.configLoaded()
-                console.info("glass: niri config " + (trigger === "reload" ? "reloaded" : "replayed") + ", reprobing")
-                root.reprobe(trigger)
-            }
+    onStreamUpChanged: {
+        replayed = false
+        if (!streamUp) {
+            supported = false
+            reason = "niri event stream down"
+            console.info("glass: frozen backdrop (niri event stream down)")
         }
     }
 
-    function retry(): void {
-        if (events.path.length === 0 || reconnect.running) return
-        retryMs = Logic.reconnectDelay(retryMs)
-        reconnect.interval = retryMs
-        reconnect.start()
-    }
-
-    Timer {
-        id: reconnect
-        onTriggered: events.connected = true
+    function configEvent(): void {
+        const trigger = replayed ? "reload" : "replay"
+        replayed = true
+        configLoaded()
+        console.info("glass: niri config " + (trigger === "reload" ? "reloaded" : "replayed") + ", reprobing")
+        reprobe(trigger)
     }
 }
