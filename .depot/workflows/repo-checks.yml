@@ -43,6 +43,13 @@ jobs:
 
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
+      # edge-vm looks up lisgd in the host's home packages, which evaluates
+      # licensed font paths. use the same credential-free input as module-tests.
+      - name: stub the private-assets input
+        run: |
+          mkdir -p "$RUNNER_TEMP/private-assets"
+          nix flake lock --override-input private-assets "path:$RUNNER_TEMP/private-assets"
+
       # every check, enumerated: a new check runs here without editing this file.
       - name: list x86_64-linux flake checks
         run: |
