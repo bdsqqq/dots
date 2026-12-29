@@ -24,6 +24,10 @@ PlainSymbol {
 
     property bool known: true
 
+    // unused: a running shell can't reload to an older Symbol.qml, which has
+    // this, from one without ("Layer is not a type").
+    component Layer: SymbolLayer {}
+
     settled: Primitives.Settled {
         item: root
         known: root.known
