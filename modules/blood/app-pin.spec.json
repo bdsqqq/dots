@@ -1,0 +1,7 @@
+{
+  "kind": "vendor",
+  "layout": "blood",
+  "watch": [
+    ".blood"
+  ]
+}

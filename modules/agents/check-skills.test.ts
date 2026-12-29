@@ -143,6 +143,22 @@ test("managed directory symlinks retain native parity and portable sibling refer
   });
 });
 
+test("a link to a tool that isn't installed is skipped; a broken link inside the repo fails", async (t) => {
+  await fixture(t, { "good/SKILL.md": skill() }, {}, async ({ root, temp, agentDir }) => {
+    // the collection sits three levels below the repo root, as modules/agents/skills does.
+    const nested = join(temp, "repo/modules/agents/skills");
+    mkdirSync(join(nested, "good"), { recursive: true });
+    writeFileSync(join(nested, "good/SKILL.md"), readFileSync(join(root, "good/SKILL.md")));
+    symlinkSync("../../../../absent-tool/skill", join(nested, "tool"));
+    const skipped = await checkSkills(nested, { agentDir });
+    assert.deepEqual(skipped.errors, []);
+    assert.match(skipped.warnings.join(), /tool: not installed here, skipped/);
+    assert.deepEqual(skipped.skills.map((item) => item.name), ["good"]);
+    symlinkSync("../../missing", join(nested, "broken"));
+    assert.match((await checkSkills(nested, { agentDir })).errors.join(), /ENOENT/);
+  });
+});
+
 test("behavior cases have a valid schema and refer to known skill names; NOT model evaluations", async (t) => {
   const cases: unknown = JSON.parse(readFileSync(join(__dirname, "skill-cases.json"), "utf8"));
   assert.ok(Array.isArray(cases) && cases.length >= 10);

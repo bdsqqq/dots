@@ -23,6 +23,7 @@ in
     ../../modules/tailnet-registry
     ../../modules/t3-code
     ../../modules/app-pins
+    ../../modules/blood
     ../../modules/secrets
     ../../modules/fonts
     ../../modules/homebrew

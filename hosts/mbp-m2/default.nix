@@ -82,6 +82,7 @@ in
     ../../modules/t3-code/native-credentials.nix
     ../../modules/t3-code
     ../../modules/app-pins
+    ../../modules/blood
     ../../modules/e-ink-glass
     ../../modules/ghostty
     ../../modules/rex

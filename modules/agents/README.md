@@ -46,9 +46,11 @@ runtime availability, account access, or authorization to act.
 
 external skills are vendored, not fetched: `linear` from `bdsqqq/lnr`, and
 `vercel-react-best-practices` / `web-design-guidelines` from
-`vercel-labs/agent-skills`. update them by copying upstream. skills that other
-programs install into an agent's skills directory land in this checkout as
-untracked files; commit or discard them.
+`vercel-labs/agent-skills`. update them by copying upstream. `blood` is the
+exception: its toolchain ships the skill for exactly that version, so
+`skills/blood` links to `~/.blood/default/share/skill` and follows `blood update`.
+skills that other programs install into an agent's skills directory land in this
+checkout as untracked files; commit or discard them.
 
 the [pi skill executor](../pi/packages/extensions/skill/index.ts) keeps caller
 arguments after the instruction block as a lossless JSON string. absence/blank

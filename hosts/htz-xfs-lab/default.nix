@@ -92,6 +92,7 @@ in
     ../../modules/remindctl
     ../../modules/node-pnpm
     ../../modules/app-pins
+    ../../modules/blood
     ../../modules/mise
     ../../modules/rust
     ../../modules/go

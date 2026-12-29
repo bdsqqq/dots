@@ -193,6 +193,88 @@ test("codex: an update that lands while the pin downloads wins", async t => {
   assert.equal(readlinkSync(join(root, "current")), join(root, "releases/0.171.0-x86_64-unknown-linux-musl"));
 });
 
+// blood: one toolchain per version, selected by ~/.blood/default.
+const bloodApp = (home: string): VendorApp =>
+  ({ name: "blood", kind: "vendor", layout: "blood", pin: "modules/blood/app-pin.json", watch: [], home });
+const bloodTargets = { "darwin-arm64": "macos-arm64", "linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64" };
+function bloodToolchain(dir: string, version: string) {
+  mkdirSync(join(dir, "std-store"), { recursive: true });
+  for (const name of ["blood", "blood-dev"]) writeFileSync(join(dir, name), `#!/bin/sh\necho "blood ${version} (#abc)"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "std-store/sysroot.k2"), "std\n");
+}
+function bloodRelease(files: string, version: string, reported = version) {
+  const base = `https://github.com/anomalyco/blood/releases/download/v${version}`;
+  const archives = Object.fromEntries(Object.values(bloodTargets).map(target => {
+    const stage = join(files, `blood-${version}-${target}`), archive = `${stage}.tar.gz`;
+    bloodToolchain(stage, reported);
+    execFileSync("tar", ["-czf", archive, "-C", stage, "."]);
+    return [`${base}/blood-${version}-${target}.tar.gz`, archive];
+  }));
+  return {
+    api: { [`https://api.github.com/repos/anomalyco/blood/releases/tags/v${version}`]: { tag_name: `v${version}`,
+      assets: Object.entries(archives).map(([url, file]) => (
+        { name: url.slice(base.length + 1), browser_download_url: url, digest: `sha256:${digest(file)}` })) } },
+    files: archives,
+  };
+}
+/** what `blood update` leaves behind. */
+function bloodInstall(home: string, version: string) {
+  const root = join(home, ".blood");
+  bloodToolchain(join(root, "toolchains", `v${version}`), version);
+  mkdirSync(join(root, "bin"), { recursive: true });
+  for (const [link, target] of [["default", `toolchains/v${version}`], ["bin/blood", "../default/blood"], ["bin/blood-dev", "../default/blood-dev"]]) {
+    rmSync(join(root, link), { force: true });
+    symlinkSync(target, join(root, link));
+  }
+}
+
+test("blood: an update on one host is recorded, then installed on a fresh one", async t => {
+  const f = fixture(t), app = bloodApp(f.home), v = bloodRelease(f.files, "0.0.26");
+  bloodInstall(f.home, "0.0.26");
+  assert.equal((await recordVendor(app, worktree(f.repo), deps(v.api, {}))).status, "recorded");
+  const other = join(f.root, "other"), fresh = bloodApp(other), root = join(other, ".blood");
+  assert.deepEqual(await installVendor(fresh, worktree(f.repo), deps({}, v.files), "linux-x64"), { status: "installed", version: "0.0.26" });
+  assert.equal(readlinkSync(join(root, "default")), "toolchains/v0.0.26", "the vendor's own relative link");
+  assert.equal(readlinkSync(join(root, "bin/blood")), "../default/blood");
+  assert.equal(readFileSync(join(root, "toolchains/v0.0.26/.source-repo"), "utf8"), "anomalyco/blood\n");
+  const command = join(root, "bin/blood");
+  assert.match(execFileSync(command, { encoding: "utf8" }), /^blood 0\.0\.26 /);
+  // the command follows a later `blood update`, which the pin never undoes.
+  bloodInstall(other, "0.0.27");
+  assert.match(execFileSync(command, { encoding: "utf8" }), /^blood 0\.0\.27 /);
+  assert.equal((await installVendor(fresh, worktree(f.repo), deps({}, {}), "linux-x64")).status, "newer");
+});
+
+test("blood: a broken default is repaired from the pin", async t => {
+  const f = fixture(t), app = bloodApp(f.home), v = bloodRelease(f.files, "0.0.26");
+  bloodInstall(f.home, "0.0.26");
+  await recordVendor(app, worktree(f.repo), deps(v.api, {}));
+  rmSync(join(f.home, ".blood/toolchains/v0.0.26/std-store/sysroot.k2"));
+  assert.deepEqual(await recordVendor(app, worktree(f.repo), deps({}, {})), { status: "absent" });
+  await installVendor(app, worktree(f.repo), deps({}, v.files), "linux-x64");
+  assert.equal(installedVendor(app)?.version, "0.0.26");
+});
+
+test("blood: a mislabelled archive or a foreign shim changes nothing", async t => {
+  const f = fixture(t), app = bloodApp(f.home), v = bloodRelease(f.files, "0.0.26");
+  bloodInstall(f.home, "0.0.26");
+  await recordVendor(app, worktree(f.repo), deps(v.api, {}));
+  rmSync(join(f.home, ".blood"), { recursive: true });
+  bloodInstall(f.home, "0.0.25");
+  const selected = join(f.home, ".blood/default");
+  rmSync(join(f.home, ".blood/bin/blood"));
+  writeFileSync(join(f.home, ".blood/bin/blood"), "#!/bin/sh\n");
+  await assert.rejects(installVendor(app, worktree(f.repo), deps({}, v.files), "linux-x64"), /not a vendor link/);
+  assert.equal(readlinkSync(selected), "toolchains/v0.0.25");
+  bloodInstall(f.home, "0.0.25");
+  rmSync(join(f.home, ".blood/toolchains/v0.0.26"), { recursive: true });
+  const wrong = bloodRelease(f.files, "0.0.26", "0.0.24"), pinned = JSON.parse(readFileSync(join(f.repo, app.pin), "utf8"));
+  for (const p of platforms) pinned.builds[p].sha256 = digest(wrong.files[pinned.builds[p].url]);
+  writeFileSync(join(f.repo, app.pin), JSON.stringify(pinned));
+  await assert.rejects(installVendor(app, worktree(f.repo), deps({}, wrong.files), "linux-x64"), /not the pinned build/);
+  assert.equal(readlinkSync(selected), "toolchains/v0.0.25");
+});
+
 test("a bump written to the pre-move pin path still counts", async t => {
   const f = fixture(t), app = claudeApp(f.home), old = claudeRelease(f.files, "2.1.300"), v = claudeRelease(f.files, "2.1.329");
   claudeInstall(f.home, "2.1.300");

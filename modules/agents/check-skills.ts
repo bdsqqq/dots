@@ -1,6 +1,6 @@
 import type { Skill } from "../pi/node_modules/@earendil-works/pi-coding-agent";
 
-const { existsSync, readFileSync, readdirSync, realpathSync, statSync }: typeof import("node:fs") = require("node:fs");
+const { existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync }: typeof import("node:fs") = require("node:fs");
 const { createRequire }: typeof import("node:module") = require("node:module");
 const { basename, dirname, isAbsolute, join, relative, resolve, sep }: typeof import("node:path") = require("node:path");
 const { pathToFileURL }: typeof import("node:url") = require("node:url");
@@ -51,6 +51,10 @@ function destinations(markdown: string): string[] {
 }
 
 export type CheckOptions = { agentDir?: string; allDocumentLinks?: boolean };
+const within = (path: string, dir: string): boolean => {
+  const suffix = relative(dir, path);
+  return suffix === "" || (suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix));
+};
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 async function checkSkills(root = defaultRoot, { agentDir = root, allDocumentLinks = false }: CheckOptions = {}) {
@@ -77,6 +81,13 @@ async function checkSkills(root = defaultRoot, { agentDir = root, allDocumentLin
     for (const entry of children) {
       if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
       const path = join(dir, entry.name);
+      // a skill shipped by an installed tool (blood) links outside the repo, so it
+      // dangles where that tool, or a checkout in ~/commonplace, is missing.
+      if (entry.isSymbolicLink() && !existsSync(path) &&
+          !within(resolve(realpathSync(dir), readlinkSync(path)), resolve(realpathSync(root), "../../.."))) {
+        warnings.push(`${path}: not installed here, skipped`);
+        continue;
+      }
       if (statSync(path).isDirectory()) walk(path, insideSkill || canonical);
       else {
         if (entry.name.toLowerCase() === "skill.md" && entry.name !== "SKILL.md")
@@ -113,10 +124,6 @@ async function checkSkills(root = defaultRoot, { agentDir = root, allDocumentLin
   const linkCounts = { entrypoint: 0, supporting: 0 };
   const source = new Set(entries);
   const skillDirs = entries.map(dirname);
-  const within = (path: string, dir: string): boolean => {
-    const suffix = relative(dir, path);
-    return suffix === "" || (suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix));
-  };
   for (const path of markdown) {
     const entrypoint = source.has(path);
     // Archives remain evidence, not executable workflow contracts. Their links
