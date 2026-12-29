@@ -58,6 +58,8 @@ Item {
     function show(next) {
         if (next === current) return
         if (current && next && eases) {
+            // one under way isn't over while its layers are swapped and it restarts.
+            if (change) change.held = true
             previous = current
             const moving = begin(value)
             current = next
