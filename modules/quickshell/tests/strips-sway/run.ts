@@ -86,7 +86,8 @@ async function run(inputOnly: boolean): Promise<Results> {
     unplug = await pointer(join(runtime, env.WAYLAND_DISPLAY!));
 
     // SIGXFSZ ignored: past the size limit below, an allocation fails instead of killing it.
-    const shell = start("bash", ["-c", `trap '' XFSZ; exec "$0" "$@"`, quickshell, "-p", join(runtime, "config")], { WAYLAND_DEBUG: "1" }, "shell.log");
+    // the log goes through cat, which the limit doesn't touch.
+    const shell = start("bash", ["-c", `trap '' XFSZ; exec "$0" "$@" > >(exec cat) 2>&1`, quickshell, "-p", join(runtime, "config")], { WAYLAND_DEBUG: "1" }, "shell.log");
     const log = (): string => readFileSync(join(runtime, "shell.log"), "utf8");
     await until("the strip", () => log().includes("Configuration Loaded"));
     await wait(2500);
@@ -121,6 +122,45 @@ async function run(inputOnly: boolean): Promise<Results> {
     await wait(500);
     out["a click in the mask's hole"] = await click(3, 90);
 
+    const switches = (): number =>
+      readdirSync(`/proc/${shell.pid}/task`).reduce((n, task) => n + Number(/^voluntary_ctxt_switches:\s*(\d+)/m.exec(readFileSync(`/proc/${shell.pid}/task/${task}/status`, "utf8"))![1]), 0);
+    // a normal window needs no shm buffer here, so only the other one is short of them.
+    const buffers = (on: boolean): void => {
+      if (inputOnly) execFileSync("prlimit", ["--pid", String(shell.pid), `--fsize=${on ? "unlimited" : "4096"}:unlimited`]);
+    };
+    const set = async (fn: string, on: boolean): Promise<void> => {
+      ipc(fn, on);
+      await wait(800);
+    };
+    const output = async (setting: string): Promise<void> => {
+      msg(`output HEADLESS-1 ${setting}`);
+      await wait(1400);
+    };
+    /** runs `during` with no buffer to be had, then waits out the retry. */
+    const short = async (what: string, during: () => Promise<void>): Promise<void> => {
+      const at = log().length;
+      buffers(false);
+      await during();
+      buffers(true);
+      const said = log().slice(at);
+      // hiding detaches the buffer too, and destroys the surface.
+      const count = (what: RegExp): number => said.match(what)?.length ?? 0;
+      if (inputOnly) out[`${what}, no buffer to be had`] = `${said.includes("Could not allocate a buffer") ? "said so" : "NOT REACHED"}, ${count(/attach\(nil/g) > count(/wl_surface#\d+\.destroy/g) ? "UNMAPPED" : "still mapped"}`;
+      await wait(4500);
+    };
+
+    // first, on a buffer never replaced: qtwayland drops only such a one on a new scale.
+    await short("scale 1, 2, 1", async () => {
+      await output("scale 2");
+      await output("scale 1");
+    });
+    await set("hole", false);
+    out["scale 1, 2, 1, then the hole gone: a click there"] = await click(3, 90);
+    await set("wide", true);
+    out["scale 1, 2, 1, then wider: a click in the new part"] = await click(100, 90);
+    await set("wide", false);
+
+    await set("hole", true);
     msg("output HEADLESS-1 transform 90");
     await stall(() => {});
     ipc("hole", false);
@@ -141,27 +181,44 @@ async function run(inputOnly: boolean): Promise<Results> {
     await wait(500);
     out["three more stalls: a click"] = await click(3, 90);
 
-    // a normal window needs no shm buffer here, so this one is only for the other.
-    if (inputOnly) {
-      // below the wide buffer's 606 KB, above the log, which it limits too.
-      execFileSync("prlimit", ["--pid", String(shell.pid), "--fsize=450000:unlimited"]);
-      const at = log().length;
-      ipc("wide", true);
-      await wait(800);
-      const after = log().slice(at);
-      out["no buffer to be had"] = `${after.includes("Could not allocate a buffer") ? "said so" : "NOT REACHED"}, ${/attach\(nil/.test(after) ? "UNMAPPED" : "still mapped"}`;
-      out["and a click on the old part"] = (await click(3, 400)) === "nothing" ? "LOST" : "arrives";
-      execFileSync("prlimit", ["--pid", String(shell.pid), "--fsize=unlimited:unlimited"]);
-      await wait(2500);
-      out["buffers again: a click in the new part"] = (await click(100, 90)) === "nothing" ? "LOST" : "arrives";
-      ipc("wide", false);
-      await wait(800);
-      if (log().length > 400_000) throw new Error("the log outgrew the limit: the no-buffer cases prove nothing");
-    }
+    await set("hole", true);
+    await short("scale 2", async () => {
+      await output("scale 2");
+      await set("hole", false);
+      out["scale 2 and the hole gone without a buffer: a click there"] = await click(3, 90);
+    });
+    out["scale 2, buffers again: a click there"] = await click(3, 90);
+    await output("scale 1");
+
+    await set("hole", true);
+    await short("rotated", async () => {
+      await output("transform normal");
+      await set("hole", false);
+      out["rotated and the hole gone without a buffer: a click there"] = await click(3, 90);
+    });
+    await set("wide", true);
+    out["rotated, buffers again, wider: a click in the new part"] = await click(100, 90);
+    await set("wide", false);
+
+    await short("wider", async () => {
+      await set("wide", true);
+      out["wider without a buffer: a click in the new part"] = await click(100, 90);
+      const [at, before] = [log().length, switches()];
+      await wait(10_000);
+      out["commits in 10 s at rest without a buffer"] = String(log().slice(at).split(".commit()").length - 1);
+      if (inputOnly) console.log(`${name}: ${switches() - before} wakeups in 10 s at rest without a buffer, all threads`);
+      await set("wide", false);
+    });
+
+    await set("hole", true);
+    await short("hidden and shown", async () => {
+      await set("show", false);
+      await set("show", true);
+      await set("hole", false);
+    });
+    out["hidden and shown without a buffer, buffers again: a click in the hole now gone"] = await click(3, 90);
 
     await wait(1500);
-    const switches = (): number =>
-      readdirSync(`/proc/${shell.pid}/task`).reduce((n, task) => n + Number(/^voluntary_ctxt_switches:\s*(\d+)/m.exec(readFileSync(`/proc/${shell.pid}/task/${task}/status`, "utf8"))![1]), 0);
     const [at, before] = [log().length, switches()];
     await wait(10_000);
     out["commits in 10 s at rest"] = String(log().slice(at).split(".commit()").length - 1);
@@ -178,14 +235,9 @@ async function run(inputOnly: boolean): Promise<Results> {
 }
 
 const [normal, only] = [await run(false), await run(true)];
-const alone: Results = {
-  "no buffer to be had": "said so, still mapped",
-  "and a click on the old part": "arrives",
-  "buffers again: a click in the new part": "arrives",
-};
 let failed = 0;
 for (const [what, got] of Object.entries(only)) {
-  const want = normal[what] ?? alone[what];
+  const want = normal[what] ?? "said so, still mapped";
   // a click must land somewhere, or two dead windows would agree.
   const ok = got === want && (got !== "nothing" || what.includes("in the mask's hole"));
   if (!ok) failed++;

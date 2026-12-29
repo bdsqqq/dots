@@ -7,10 +7,12 @@ ShellRoot {
     id: root
     property bool wide: false
     property bool holed: false
+    property bool shown: true
     IpcHandler {
         target: "strip"
         function wide(on: bool): void { root.wide = on }
         function hole(on: bool): void { root.holed = on }
+        function show(on: bool): void { root.shown = on }
     }
     Variants {
         model: Quickshell.screens
@@ -18,6 +20,7 @@ ShellRoot {
             id: strip
             required property var modelData
             screen: modelData
+            visible: root.shown
             anchors { top: true; bottom: true; right: true }
             margins { top: 8; bottom: 8 }
             implicitWidth: root.wide ? 120 : 8
