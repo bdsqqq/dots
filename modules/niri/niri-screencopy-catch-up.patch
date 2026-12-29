@@ -29,7 +29,7 @@
              self.render_for_image_copy_capture(renderer, output, target_presentation_time);
              self.render_windows_for_image_copy_capture(renderer, output, target_presentation_time);
              self.render_for_image_copy_cursor_capture(renderer, output, target_presentation_time);
-@@ -6306,12 +6306,26 @@
+@@ -6306,12 +6306,31 @@
          &mut self,
          renderer: &mut GlesRenderer,
          output: &Output,
@@ -38,15 +38,20 @@
          let _span = tracy_client::span!("Niri::render_for_screencopy_with_damage");
  
 +        if arriving.is_some() {
-+            // If another redraw is already scheduled, let it do the work.
-+            if matches!(
-+                self.output_state[output].redraw_state,
-+                RedrawState::Queued
-+                    | RedrawState::WaitingForEstimatedVBlankAndQueued(_)
-+                    | RedrawState::WaitingForVBlank { redraw_needed: true }
-+            ) {
++            // VBlank drives unfinished animations. Sampling between redraws
++            // would let a recorder advance them at its own request rate.
++            let state = &self.output_state[output];
++            if state.unfinished_animations_remain
++                || matches!(
++                    state.redraw_state,
++                    RedrawState::Queued
++                        | RedrawState::WaitingForEstimatedVBlankAndQueued(_)
++                        | RedrawState::WaitingForVBlank { redraw_needed: true }
++                )
++            {
 +                return;
 +            }
++            self.clock.set_unadjusted(state.frame_clock.next_presentation_time());
 +            self.update_render_elements(Some(output));
 +        }
 +
