@@ -208,6 +208,13 @@ PanelWindow {
         screen: bar.screen
         mapped: bar.visible
         mipmap: true
+        // 48 rows + up to 28 of right-band blur + half a level-4 texel.
+        // 85 logical rows round to 128 physical. the full height must have
+        // the same mip grid and the UV scale must be exact (edgeblur.frag).
+        compact: true
+        region: pixelRatio === 1.5 && height * pixelRatio % 16 === 0 && height > 85
+            && (bar.band + Math.max(Logic.edgeBlurMax, Logic.barBlurMax)) * pixelRatio + 8 <= 128
+            ? Qt.rect(0, 0, width, 85) : Qt.rect(0, 0, 0, 0)
         // over a fullscreen game the bar keeps its last frame rather than
         // capturing each game frame; the pass then draws its veil alone
         // (edgeveil.frag, no sampler), never that stale frame.
@@ -226,6 +233,7 @@ PanelWindow {
     ShaderEffect {
         id: pass
         readonly property Item source: wallpaper.texture
+        readonly property real sourceScaleY: wallpaper.sourceScaleY
         width: bar.width
         height: bar.shownBand
         visible: source !== null && !bar.isFullscreen
