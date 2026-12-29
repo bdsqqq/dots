@@ -133,6 +133,12 @@ ShellCase {
     }
 
     // ── under the bar
+    function test_the_grid_only_copies_its_column() {
+        open("controls")
+        const capture = find(panel().contentItem, i => "glassColumn" in i)
+        compare(capture.copyBounds.width, 500)
+        compare(capture.copyBounds.x, 780)
+    }
     function test_a_panel_over_the_bar_fades_out() {
         ipc("bar", "show")
         rest()

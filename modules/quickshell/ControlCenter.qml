@@ -569,6 +569,10 @@ PanelWindow {
         screen: controlCenter.screen
         mapped: controlCenter.visible
         glassColumn: controlCenter.implicitWidth
+        // 12px gaps isolate every tile's gradient stencil. the expansion
+        // has its own sampler and can shrink to a sliver: keep the column.
+        copyBounds: !expansion.active && pages.layers.length === 1 && controlCenter.width === Grid.fullWidth
+            ? Qt.rect(outputOrigin.x - 80, 0, controlCenter.width + 80, height) : null
         outputOrigin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.screen.height - controlCenter.height)
     }
 
