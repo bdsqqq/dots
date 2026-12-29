@@ -38,6 +38,8 @@ PanelWindow {
     }
     Primitives.NavigationBlob {
         id: blob
+        width: root.outputSize.width
+        height: root.outputSize.height
         backdrop: glass.mapped && glass.live ? glass.texture : null
     }
 

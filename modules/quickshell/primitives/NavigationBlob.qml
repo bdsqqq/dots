@@ -51,7 +51,8 @@ import "FrameLogic.js" as Logic
 Item {
     id: root
 
-    anchors.fill: parent
+    // sized by its owner, to the output and before `begin`: a window has no size
+    // until it maps, and the bead would start from a corner.
     visible: active
 
     property var backdrop: null
@@ -110,7 +111,7 @@ Item {
         // "idle" | "held" | "retracting"
         property string phase: "idle"
         property string zone: "bottom"
-        // in the output's px: it may get its size only once the window maps.
+        // in the output's px.
         property point landed
         property point finger
         property string hint: ""

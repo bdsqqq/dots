@@ -23,8 +23,7 @@ Item {
         Rectangle { width: painting.cross.x; height: painting.cross.y; color: "red" }
     }
     ShaderEffectSource { id: seen; anchors.fill: parent; visible: false; sourceItem: painting.visible ? painting : backdrop }
-    Primitives.NavigationBlob { id: blob }
-    Item { id: late; Primitives.NavigationBlob { id: unsized } }
+    Primitives.NavigationBlob { id: blob; anchors.fill: parent }
 
     TestCase {
         name: "blob"
@@ -228,20 +227,6 @@ Item {
                 still()
             }
             compare(sign(b).shown, 1)
-        }
-
-        // the window gets its size only once it maps.
-        function test_unsized() {
-            late.width = late.height = 0
-            unsized.begin("right", 340, 120)
-            unsized.follow(340, 124, "down", false)
-            late.width = 640
-            late.height = 400
-            unsized.follow(340, 130, "down", false)
-            wait(600)
-            const b = unsized.children.find(c => c.phase === "held"), at = b.mapToItem(late, b.drop.x, b.drop.y)
-            verify(Math.abs(640 - at.x - Drops.dropBlob(Logic.navReach).y) < 1 && Math.abs(at.y - 130) < 1, `${at}`)
-            unsized.reset()
         }
 
         // glass at its far side, of what is really there; black by the bezel.

@@ -903,6 +903,29 @@ ShellCase {
         compare(bead().phase, "retracting")
         tryCompare(feedback(), "visible", false)
     }
+    // a window has no size until it maps.
+    function test_starts_under_the_finger_data() {
+        return [{ tag: "bottom", x: 420, y: 796, dx: 0, dy: -8 }, { tag: "left", x: 4, y: 300, dx: 0, dy: -8 }, { tag: "right", x: 1276, y: 300, dx: 0, dy: -8 }]
+    }
+    function test_starts_under_the_finger(d) {
+        const w = feedback(), size = [w.width, w.height]
+        tryCompare(w, "visible", false)
+        w.width = w.height = 0
+        const f = finger(0, d.x, d.y).to(d.x + d.dx, d.y + d.dy, 2)
+        const check = when => {
+            const b = bead().children.find(c => c.phase === "held"), foot = b.mapToItem(bead(), b.drop.root, 0), at = b.mapToItem(bead(), b.drop.x, 0)
+            const off = p => d.tag === "bottom" ? Math.abs(p.x - f.x) : Math.abs(p.y - f.y)
+            verify(off(foot) <= 8 && off(at) <= 8, `${when}: finger ${f.x},${f.y} neck ${foot} bead ${at}`)
+        }
+        check("before it maps")
+        w.width = size[0]
+        w.height = size[1]
+        check("mapped")
+        wait(16)
+        check("a frame later")
+        f.up()
+        tryCompare(w, "visible", false)
+    }
     function test_non_touch() {
         commands = []
         const strip = host("edge:bottom").contentItem
