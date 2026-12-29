@@ -56,9 +56,10 @@ ShellRoot {
             sliding: anyVisible(centerHosts.instances) ? "center" : anyVisible(controlCenters.instances) ? "controls" : anyVisible(launcherHosts.instances) || lastOwner === "launcher" && Design.Compositor.liveCapture ? "launcher" : "none" }
     }
 
-    function request(which: string, open: bool, byKey: var): void {
+    // `trigger`: what asked, for the event (ShellEvents.qml).
+    function request(which: string, open: bool, byKey: var, trigger = undefined): void {
         keyed = byKey === true
-        const was = surfaces.wanted
+        const was = surfaces.wanted, askedAt = Date.now()
         if (surfaces.granted !== "none") lastOwner = surfaces.granted
         // before it is planned: one that has to go can't lend its capture, so
         // with frozen glass the next waits for a clean one.
@@ -83,6 +84,8 @@ ShellRoot {
         // asked for: it never surfaces on a later open.
         if (next.wanted !== "controls" && controlsDetail.id !== "")
             controlsDetail = { id: "", output: "", seq: controlsDetail.seq + 1 }
+        // last: whatever becomes of the event, the shell has done its part.
+        events.item?.asked(was, next.wanted, trigger ?? (keyed ? "ipc" : "touch"), Date.now() - askedAt)
     }
 
     function untapOutside(): void {
@@ -90,8 +93,8 @@ ShellRoot {
             for (let i = 0; i < hosts.instances.length; i++) hosts.instances[i]?.untap()
     }
 
-    function toggle(which: string, byKey: var): void {
-        request(which, surfaces.wanted !== which, byKey)
+    function toggle(which: string, byKey: var, trigger = undefined): void {
+        request(which, surfaces.wanted !== which, byKey, trigger)
     }
 
     // the surfaces that play an exit: all the owners.
@@ -138,17 +141,17 @@ ShellRoot {
     function tappedBeside(screen, owner: string): void {
         if (!popupOn(screen) || surfaces.wanted === owner) return
         if (surfaces.wanted === "controls") hostOn(controlCenters, screen)?.tappedOutside()
-        else if (surfaces.wanted === "launcher") closeLauncher()
-        else if (surfaces.wanted === "center") request("center", false)
+        else if (surfaces.wanted === "launcher") closeLauncher("outside")
+        else if (surfaces.wanted === "center") request("center", false, false, "outside")
     }
     // open/close/toggle start empty; only `launcher search` prefills.
-    function openLauncher(from = null): void {
+    function openLauncher(from = null, trigger = undefined): void {
         aimLauncher(from)
         launcherQuery = ""
-        request("launcher", true)
+        request("launcher", true, false, trigger)
     }
-    function closeLauncher(): void {
-        request("launcher", false)
+    function closeLauncher(trigger = undefined): void {
+        request("launcher", false, false, trigger)
         launcherQuery = ""
     }
 
@@ -165,6 +168,7 @@ ShellRoot {
     // captures into their space.
     // when the current settle began, for its watchdog (Logic.settleAction).
     property real settleStarted: 0
+    property bool forcing: false
     Timer {
         id: settleTimer
         interval: 200
@@ -178,7 +182,11 @@ ShellRoot {
                 restart()
                 return
             }
-            if (action === "force") root.unmapSliding()
+            if (action === "force") {
+                root.forcing = true
+                root.unmapSliding()
+                root.forcing = false
+            }
             root.surfaces = Logic.settle(root.surfaces)
             if (root.osdPending) {
                 root.osdPending = false
@@ -328,6 +336,9 @@ ShellRoot {
         onNotification: notification => {
             notification.tracked = true
             notificationHistory.record(notification)
+            // a reload announces what is live again: no arrival.
+            if (!notification.lastGeneration) Logic.recordEvent("notification.arrive", "background", "succeeded", 0,
+                { appName: notification.appName, itemCount: notificationHistory.count, reasonCode: root.quiet ? "quiet" : "" })
         }
     }
     IpcHandler {
@@ -360,7 +371,7 @@ ShellRoot {
             topInset: root.barInsetOn(modelData)
             holes: visible ? root.claimsOver(modelData) : []
             barVeiled: root.niriState.fullscreenOn(modelData)
-            onCloseRequested: root.request("center", false)
+            onCloseRequested: root.request("center", false, false, "dismiss")
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
             onEnded: root.edgeEndedAt = Date.now()
             // its screen left mid-exit: unmapped() never comes; re-check.
@@ -408,16 +419,16 @@ ShellRoot {
         if (edgeStreamEnabled) return
         const owner = { right: "center", topRight: "controls", topLeft: "bar", top: "launcher" }[zone]
         if (!owner) {
-            console.warn("edge: no such zone", zone)
+            Logic.recordEvent("edge.pull", "interactive", "failed", 0, { trigger: "fallback", reasonCode: "unknown_zone" })
             return
         }
         const endedAt = Math.max(edgeEndedAt, navigationEndedAt[zone] ?? -Infinity)
         const to = Logic.edgeFallback(edgeFollowing(zone), endedAt, owner === "bar" ? barVisible : surfaces.wanted === owner, Date.now())
-        console.info("edge", JSON.stringify({ zone: zone, by: "fallback", to: to }))
-        if (to !== "open") return
-        if (owner === "bar") barVisible = true
-        else if (owner === "launcher") openLauncher()
-        else request(owner, true)
+        if (to !== "open") {}
+        else if (owner === "bar") barVisible = true
+        else if (owner === "launcher") openLauncher(null, "fallback")
+        else request(owner, true, false, "fallback")
+        Logic.recordEvent("edge.pull", "interactive", to === "open" ? "succeeded" : "skipped", 0, { zone: zone, trigger: "fallback", toState: to, reasonCode: to === "open" ? "" : to })
     }
     // only the session that retired lisgd's one-finger navigation enables this route.
     readonly property bool navigationEnabled: Quickshell.env("QS_NAVIGATION") === "1"
@@ -494,7 +505,7 @@ ShellRoot {
             if (to === "taken" || (to === "cancelled" && host.navigation?.nav.swipe.phase !== "dragging"))
                 host.nativeDrag = false
         }
-        onRequested: open => root.request("center", open)
+        onRequested: open => root.request("center", open, false, "pull")
     }
     component NavigationStrip: ShellStrip {
         required property var modelData
@@ -530,7 +541,7 @@ ShellRoot {
             owner: "center"
             surface: root.centerOn(modelData)?.slide ?? null
             opened: root.surfaces.wanted === "center"
-            onRequested: (open) => root.request("center", open)
+            onRequested: (open) => root.request("center", open, false, "pull")
             onEnded: if (!ownsRight) root.edgeEndedAt = Date.now()
         }
     }
@@ -557,7 +568,7 @@ ShellRoot {
             opened: root.surfaces.wanted === "controls"
             holes: root.claimsOver(modelData, edgeHosts)
             onTapped: root.tappedBeside(modelData, owner)
-            onRequested: (open) => root.request("controls", open)
+            onRequested: (open) => root.request("controls", open, false, "pull")
             onEnded: root.edgeEndedAt = Date.now()
         }
     }
@@ -606,7 +617,7 @@ ShellRoot {
             opened: root.surfaces.wanted === "launcher"
             holes: root.claimsOver(modelData, edgeHosts)
             onTapped: root.tappedBeside(modelData, owner)
-            onRequested: (open) => open ? root.openLauncher() : root.closeLauncher()
+            onRequested: (open) => open ? root.openLauncher(null, "pull") : root.closeLauncher("pull")
             onEnded: root.edgeEndedAt = Date.now()
         }
     }
@@ -731,7 +742,7 @@ ShellRoot {
         function toggle(): void {
             root.aimLauncher(null)
             root.launcherQuery = ""
-            root.toggle("launcher")
+            root.toggle("launcher", false, "ipc")
         }
 
         function open(): void {
@@ -741,7 +752,7 @@ ShellRoot {
         }
 
         function close(): void {
-            root.closeLauncher()
+            root.closeLauncher("ipc")
         }
 
         // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.
@@ -780,12 +791,12 @@ ShellRoot {
             onCloseRequested: root.barVisible = false
             controls: root.popupOn(modelData) ? root.hostOn(controlCenters, modelData)?.slide ?? null : null
             controlsOpened: root.surfaces.wanted === "controls"
-            onControlsRequested: (open) => root.request("controls", open)
+            onControlsRequested: (open) => root.request("controls", open, false, "pull")
             launcher: root.popupOn(modelData) ? root.hostOn(launcherHosts, modelData)?.slide ?? null : null
             launcherOpened: root.surfaces.wanted === "launcher"
             previewAllowed: root.surfaces.wanted === "none"
-            onLauncherRequested: (open) => open ? root.openLauncher() : root.closeLauncher()
-            onLauncherTapped: (icon) => root.surfaces.wanted === "launcher" ? root.closeLauncher() : root.openLauncher(icon)
+            onLauncherRequested: (open) => open ? root.openLauncher(null, "pull") : root.closeLauncher("pull")
+            onLauncherTapped: (icon) => root.surfaces.wanted === "launcher" ? root.closeLauncher("bar") : root.openLauncher(icon, "bar")
             holes: root.claimsOver(modelData, barHosts)
             crossed: [controlCenters, noticeHosts, launcherHosts].some(hosts => root.hostOn(hosts, modelData)?.visible ?? false)
             onTapped: root.tappedBeside(modelData, "")
@@ -804,7 +815,7 @@ ShellRoot {
             centerBand: center && center.visible ? center.band : 0
             centerProgress: center && center.visible ? center.edgeProgress : 0
             centerSeam: center ? center.seamShown : false
-            onControlCenterToggled: root.toggle("controls")
+            onControlCenterToggled: root.toggle("controls", false, "bar")
         }
     }
 
@@ -827,7 +838,7 @@ ShellRoot {
             overFullscreen: !root.niriState.clearOn(modelData)
             // the revert prompt owns the keyboard while it's up.
             keyboardYield: root.displaysPromptOwner !== ""
-            onCloseRequested: root.request("controls", false)
+            onCloseRequested: root.request("controls", false, false, "dismiss")
             onUnmapped: if (root.surfaces.settling) settleTimer.restart()
             onEnded: root.edgeEndedAt = Date.now()
             Component.onDestruction: if (root.surfaces.settling) settleTimer.restart()
@@ -885,7 +896,7 @@ ShellRoot {
             requestedQuery: root.launcherQuery
             registry: verticals
             holes: visible ? root.claimsOver(modelData) : []
-            onCloseRequested: root.closeLauncher()
+            onCloseRequested: root.closeLauncher("dismiss")
             // nobody waited for it (exitHolds): what comes is not put off again.
             onUnmapped: if (root.surfaces.settling && Logic.exitHolds("launcher", Design.Compositor.liveCapture)) settleTimer.restart()
             onEnded: root.edgeEndedAt = Date.now()
@@ -940,5 +951,24 @@ ShellRoot {
             taken: (root.hostOn(promptHosts, modelData)?.claims ?? []).concat(root.hostOn(noticeHosts, modelData)?.column ?? [])
         }
     }
-
+    // before qt deletes the windows, whose own ends would say "cancelled".
+    Component.onDestruction: Logic.leaveEvents()
+    // what happened, for Axiom. last: a reload pairs these children by place.
+    // by its path, not as a type: a reload that starts while files are still being
+    // copied may not know a new type yet, and then keeps the old shell for good.
+    Loader {
+        id: events
+        source: "ShellEvents.qml"
+        onLoaded: {
+            item.slideOf = root.eventSlide
+            item.itemsOf = root.eventItems
+            item.frameBudget = root.eventBudget
+            item.forced = () => root.forcing
+        }
+    }
+    readonly property var eventSlide: surface => root.hostOn({ launcher: launcherHosts, controls: controlCenters, center: centerHosts }[surface],
+            Quickshell.screens.find(s => root.popupOn(s)))?.slide ?? null
+    readonly property var eventItems: surface => surface === "center" ? notificationHistory.count
+            : surface === "launcher" ? root.hostOn(launcherHosts, Quickshell.screens.find(s => root.popupOn(s)))?.shown.length : undefined
+    readonly property var eventBudget: () => Logic.refreshBudget(verticals.stateOf("displays"), root.popupScreen)
 }

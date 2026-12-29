@@ -42,6 +42,8 @@ QtObject {
     id: provider
 
     signal failed(string request, string reason)
+    // what the driver said about the failure it tells of next (Registry.qml report).
+    property string failedWhy: ""
 
     // WifiSecurityType's enum, in declaration order (quickshell 0.3.2).
     readonly property var securityNames: ["Wpa3SuiteB192", "Sae", "Wpa2Eap", "Wpa2Psk", "WpaEap", "WpaPsk", "StaticWep", "DynamicWep", "Leap", "Owe", "Open", "Unknown"]
@@ -195,8 +197,9 @@ QtObject {
 
     // what the driver says about a request comes after what it already
     // changed: a join that just worked isn't failed by a late error.
-    function fail(request: string, reason: string): void {
+    function fail(request: string, reason: string, why = ""): void {
         refresh()
+        failedWhy = why
         failed(request, reason)
     }
 
@@ -211,7 +214,7 @@ QtObject {
             const request = provider.watchedRequest
             provider.watched = null
             provider.watchedRequest = ""
-            provider.fail(request, reason === ConnectionFailReason.NoSecrets ? "credentials" : "driver")
+            provider.fail(request, reason === ConnectionFailReason.NoSecrets ? "credentials" : "driver", "NetworkManager: " + ConnectionFailReason.toString(reason))
         }
     }
 
@@ -233,7 +236,7 @@ QtObject {
             }
             onExited: function(code) {
                 // a live run that failed without saying why: driver error.
-                if (run.live && code !== 0) provider.fail(run.request, "driver")
+                if (run.live && code !== 0) provider.fail(run.request, "driver", "exited " + code)
                 provider.forget(run)
             }
         }
@@ -264,7 +267,7 @@ QtObject {
     function onDriverLine(request: string, line: string): void {
         const d = Logic.wifiDriverLine(line, request)
         if (!d) return
-        if (d.failed) { fail(request, d.failed); return }
+        if (d.failed) { fail(request, d.failed, line.slice(request.length + 1)); return }
         if (d.radio) { put("radio", request, d.radio); return }
         if (d.scan) {
             const prev = scans[request]

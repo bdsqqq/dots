@@ -15,7 +15,10 @@ Scope {
     property alias registry: light.registry
     PowerLight {
         id: light
-        onFailed: (request, reason) => provider.failed(request, reason)
+        onFailed: (request, reason) => {
+            provider.failedWhy = failedWhy
+            provider.failed(request, reason)
+        }
     }
     readonly property var readback: source ? {
         backend: true,
@@ -26,6 +29,8 @@ Scope {
         light: light.readback
     } : null
     signal failed(string request, string reason)
+    // what the driver said about the failure it tells of next (Registry.qml report).
+    property string failedWhy: ""
 
     // holds (Registry.hold): a detail card holds under its screen's key, a
     // shown battery card under "card:" + that key. the read module follows

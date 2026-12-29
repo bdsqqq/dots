@@ -199,7 +199,7 @@ PanelWindow {
                 navZone = c.x < extent.width / 2 ? "left" : "right"
                 navigation.landed(navZone, c.x, c.y, c.device, c.scale, c.now, c.streamed)
             } else if (!up && navigating) {
-                navigation.lifted(false, null, now)
+                navigation.lifted(false, null, now, true)
                 navZone = ""
             }
             if (Math.max(Math.abs(dx), Math.abs(dy)) >= Logic.edgeSlop) topCorner = null
@@ -214,7 +214,7 @@ PanelWindow {
             const next = navigation.nav
             if (next.swipe.phase === "cancelled") return
             if (next.zone !== "right" || (next.leg && next.leg !== "left")) {
-                if (panel.pulling) panel.cancel(false)
+                if (panel.pulling) panel.cancel(false, true)
                 return
             }
             if (next.turned && nav.leg !== "left" && next.leg === "left")

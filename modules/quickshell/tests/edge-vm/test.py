@@ -1,9 +1,10 @@
 # the edge strips under a VM touchscreen (./test.nix). a touch is
 # `slot:x,y@ms` waypoints in the panel's native 0..1 frame (./touchd.py). the
-# shell logs `edge {…}` for legacy pulls and for lisgd fallback reports.
+# shell reports `edge.pull` for legacy pulls and for lisgd fallback reports.
 import json
 import shlex
 import time
+from datetime import datetime
 
 EDGE = 0.9985  # inside the 8px strip
 FLICK = 150  # ms: twice what touchd.py takes for one
@@ -41,13 +42,23 @@ def workspace() -> int:
     return next(w["idx"] for w in json.loads(user("niri msg --json workspaces")) if w["is_focused"])
 
 
+def reported(operation: str) -> list[dict]:
+    log = machine.succeed("journalctl -q --no-pager -o cat -t quickshell || true")
+    out = [json.loads(line) for line in log.splitlines() if line.startswith('{"schemaVersion"')]
+    return [e for e in out if e["operation"] == operation]
+
+
 def lines() -> list[dict]:
-    """what the shell logged, each with `t`, the journal's time in seconds."""
-    log = machine.succeed("journalctl -q --no-pager -o short-unix _SYSTEMD_USER_UNIT=quickshell.service | grep 'edge {' || true")
+    """the shell's `edge.pull` events, each with `t`, when it was, in seconds.
+    they are sent half a second later (ShellEvents.qml)."""
+    time.sleep(1)
     out = []
-    for line in log.splitlines():
-        entry = json.JSONDecoder().raw_decode(line[line.index("edge {") + 5:])[0]
-        entry["t"] = float(line.split()[0])
+    for e in reported("edge.pull"):
+        c = e["context"]
+        entry = {"zone": c.get("zone"), "by": c["trigger"], "to": c["toState"], "ms": e["durationMs"]}
+        entry["t"] = datetime.fromisoformat(e["timestamp"]).timestamp()
+        if "progress" in c:
+            entry |= {"at": c["progress"], "travel": c["travelPx"], "drift": c["driftPx"]}
         out.append(entry)
     return out
 
@@ -288,7 +299,7 @@ def check_right(what: str, seen: int, turn: int, deeper: float, reported: bool, 
     outcome = "cancelled" if turn else "open" if deeper else "closed"
     expect(what + " pull", [(e["zone"], e["to"]) for e in strip], [("right", outcome)])
     if stream:
-        assert not {"at", "dx", "dy"}.intersection(strip[0]), strip
+        assert not {"at", "travel", "drift"}.intersection(strip[0]), strip
     else:
         assert strip[0]["at"] > 0, strip
     fallback = [(e["zone"], e["to"]) for e in events if e["by"] == "fallback"]
@@ -619,8 +630,7 @@ expect("idle", ipc("fluid", "active"), "0")
 # ---- the droplet: the top's middle. it tears off 96px deep, .12 of the height.
 def typed() -> int:
     """how many characters the last thing the launcher ran was found with."""
-    log = machine.succeed("journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT=quickshell.service | grep 'launcher: {' | tail -1")
-    return json.JSONDecoder().raw_decode(log[log.index("launcher: {") + 10:])[0]["queryLength"]
+    return reported("launcher.search")[-1]["context"]["typedCount"]
 
 
 def keyboard() -> str:
@@ -1066,7 +1076,7 @@ finally:
     lifted = touch("0:up@250")
 expect("native lift", lifted, [("strip", "open")])
 events = lines()[first:]
-assert len(events) == 1 and events[0]["zone"] == "top" and events[0]["dy"] > 150, events
+assert len(events) == 1 and events[0]["zone"] == "top" and events[0]["travel"] > 150, events
 expect("launcher took the release", keyboard(), "exclusive")
 assert "quickshell-edge" not in layers()
 close_launcher()

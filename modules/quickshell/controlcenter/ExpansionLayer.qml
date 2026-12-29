@@ -101,6 +101,31 @@ Item {
     id: root
 
     property bool shown: false
+    // what it shows, for its event ("page.open": tapped, drawn, at rest).
+    property string viewed: ""
+    property var opening: null
+    property var frames: null
+    onShownChanged: {
+        opened("skipped", "cancelled")
+        if (!shown) return
+        frames = Logic.frameRun()
+        opening = Logic.beginEvent("page.open", "interactive", { page: viewed.split(":")[0] })
+    }
+    Component.onDestruction: opened("skipped", "cancelled")
+    function opened(outcome: string, reason: string): void {
+        const run = opening, seen = frames
+        opening = null
+        frames = null
+        if (run) run.finish(outcome, Object.assign({ reasonCode: reason, firstFrameMs: seen.first === null ? null : seen.first - run.started }, Logic.frameValues(seen)))
+    }
+    Connections {
+        target: root.opening !== null ? root.Window.window : null
+        function onFrameSwapped(): void {
+            if (root.opening === null) return
+            Logic.frameSeen(root.frames, Logic.eventNow(), !motion.held)
+            if (motion.still && motion.position === 1) root.opened("succeeded", "")
+        }
+    }
     property var source: null
     property real sourceRadius: 32
     property real radius: 32

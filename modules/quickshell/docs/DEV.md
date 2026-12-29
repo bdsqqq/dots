@@ -71,8 +71,25 @@ a shell reload doesn't replace niri. compare the running and installed store
 paths above before testing compositor changes. if the session still runs the
 old build, recheck after a fresh login.
 
-for missed gestures, note the time of each attempt. `edge {` logs recognized
-pulls and fallbacks, not every touch. `ms` measures shell handling time, not
+the shell reports what it did as JSON lines under the identifier `quickshell`
+([ShellEvents.qml](../ShellEvents.qml), [events.ts](../primitives/events.ts)):
+
+```sh
+journalctl --user -t quickshell -o cat -n 20 | jq -c '[.operation, .outcome, .durationMs, .context]'
+```
+
+`sourceHash` says which code ran: every qml, js, shader and script but tests and
+docs. `sourceAvailable: false` means some changed while it loaded
+(`unverifiedHash`), so it may run a mix, or that it couldn't be read: touch
+`shell.qml` once the copy is done. the settings the shell writes itself
+(`controlcenter/{layout,displays,ambient}.json`) are left out on purpose, since
+they change without a load; `configHash` is of those, as of the load.
+
+`outcome: unknown` with `reasonCode: dispatched` is a launch or a command that
+never says how it went. `error` is the driver's or the command's own text.
+
+for missed gestures, note the time of each attempt. `edge.pull` events are recognized
+pulls and fallbacks, not every touch. `durationMs` measures shell handling time, not
 finger speed: batched events can have distinct input timestamps. test the first
 launcher pull separately; it uses the cached app list rather than rebuilding mid-drag.
 

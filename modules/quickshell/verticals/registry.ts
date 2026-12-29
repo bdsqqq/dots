@@ -10,7 +10,7 @@ import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
 import { display } from "./display.ts";
 import { battery, modeSymbol } from "./battery.ts";
-import { adoptDisplays, builtinOf, ctlInit, ctlReadback, ctlStep, displays, gameWindows, isGameApp, listRows, outputLabel, revertLeft, swapConfirm, tileOf, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
+import { adoptDisplays, builtinOf, ctlInit, ctlReadback, ctlStep, ddcOf, displays, gameWindows, isGameApp, listRows, outputLabel, resolve, revertLeft, swapConfirm, tileOf, tileShown, type Ctl, type CtlEvent, type Displays, type Revert } from "./displays.ts";
 import { media } from "./media.ts";
 import { mic } from "./mic.ts";
 import { dnd } from "./dnd.ts";
@@ -59,6 +59,28 @@ export function invokeJson(book: Book, id: string, op: string, text: string, ava
   const d = decode(text);
   if (!d.ok) return { book, start: { error: "invalid" as const } };
   return begin(book, verticalOf(id), op, d.value, avail, now);
+}
+
+/**
+ * what a request's event says of it (../primitives/events.ts), from checked
+ * input only: ipc text that names nothing isn't repeated. `fromPercent`: what a
+ * slider was let go from.
+ */
+export function requestContext(id: string, op: string, input: unknown, target: unknown, state: unknown): Record<string, string | number> {
+  const out: Record<string, string | number> = { vertical: id, action: op };
+  const s = (state ?? {}) as Record<string, unknown>, asked = (input ?? {}) as Record<string, unknown>, sent = (target ?? {}) as Record<string, unknown>;
+  const put = (key: string, value: unknown): void => { if (typeof value === "string" || typeof value === "number") out[key] = value; };
+  if (id === "wifi" && op === "connect") put("ssid", sent["name"] ?? (Array.isArray(s["networks"]) ? (s["networks"] as { id: string; name: string }[]).find((n) => n.id === input)?.name : undefined));
+  if (id === "displays" && Array.isArray(s["outputs"])) {
+    const o = typeof asked["output"] === "string" ? resolve(asked["output"], state as Displays) : undefined;
+    put("output", o?.name);
+    if (op === "setBrightness" && o) put("fromPercent", ddcOf(state as Displays, o));
+  }
+  if (id === "sound" && op === "setVolume") put("fromPercent", s["volume"]);
+  if (id === "display" && op === "setBrightness") put("fromPercent", s["percent"]);
+  if (id === "night" && op === "setWarmth") put("fromPercent", s["warmth"]);
+  if (op === "setVolume" || op === "setBrightness" || op === "setWarmth") put("toPercent", typeof input === "number" ? input : asked["percent"]);
+  return out;
 }
 
 export function observeIn(book: Book, id: string, avail: Availability<unknown>): Book {

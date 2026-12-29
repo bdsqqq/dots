@@ -42,6 +42,24 @@ PanelWindow {
     }
 
     property var nav: Logic.noNav
+    // its event, from contact on: { run, zone, mine }. `mine`: null until it is
+    // more than a touch, false while it pulls the center, whose EdgePull tells.
+    property var gesture: null
+    onNavChanged: {
+        const way = nav.direction ?? nav.leg
+        if (!gesture || nav.swipe.fingers !== 1 || way === null) return
+        gesture.zone = nav.zone
+        gesture.mine = nav.zone !== "right" || way !== "left"
+    }
+    function tell(outcome: string, reason: string): void {
+        const g = gesture
+        gesture = null
+        // the strips have more to do after this, whatever becomes of the event.
+        try {
+            if (g?.mine) g.run.finish(outcome, { zone: g.zone, reasonCode: reason })
+            else g?.run.drop()
+        } catch (e) { console.warn("navigation: no event: " + e) }
+    }
     // the strip keeps the contact even if a corner routes it to another edge.
     property string landedZone: ""
     property var device: null
@@ -72,6 +90,7 @@ PanelWindow {
         if (nav.swipe.fingers) blob.reset()
         device = null
         nav = Logic.noNav
+        tell("skipped", "cancelled")
     }
     readonly property size outputSize: Qt.size(screen?.width ?? 0, screen?.height ?? 0)
     readonly property int orientation: screen?.orientation ?? 0
@@ -83,6 +102,7 @@ PanelWindow {
         nav = Logic.navCancel(nav)
         blob.retract()
         cancelled()
+        tell("skipped", "cancelled")
     }
     // where the finger is. a rest on the edge shows a bead, too.
     property point finger
@@ -94,6 +114,8 @@ PanelWindow {
         if (nav.turned) blob.begin(nav.zone, nav.anchor.x, nav.anchor.y)
         else blob.begin(nav.zone, nav.swipe.x, nav.y)
         blob.follow(finger.x, finger.y, null, false)
+        // more than a touch.
+        if (gesture) gesture.mine = gesture.mine ?? true
     }
     function landed(zone: string, x: real, y: real, source: var, scale: real, now = Date.now(), observed = false): void {
         if (source?.type === PointerDevice.TouchScreen) {
@@ -120,6 +142,8 @@ PanelWindow {
         }
         finger = Qt.point(x, y)
         hold.restart()
+        try { gesture = { run: Logic.beginEvent("workspace.gesture", "interactive", {}, Date.now() - now), zone: zone, mine: null } }
+        catch (e) { console.warn("navigation: no event: " + e) }
     }
     readonly property bool canRezone: nav.swipe.fingers === 1 && nav.swipe.phase !== "cancelled" && !nav.inward
         && !nav.turned && nav.progress < 1 && Math.max(nav.peak, Math.abs(nav.pivot.x - nav.swipe.x), Math.abs(nav.pivot.y - nav.y)) <= Logic.navStartSlop
@@ -153,7 +177,8 @@ PanelWindow {
         blob.follow(x, y, nav.direction, nav.full)
     }
     // only a true return lets EdgePull decide whether to open the center.
-    function lifted(released: bool, point: var, now = Date.now()): bool {
+    // `handed`: the finger goes on as a pull, which tells of it.
+    function lifted(released: bool, point: var, now = Date.now(), handed = false): bool {
         if (!nav.swipe.fingers) return false
         hold.stop()
         const observed = streaming
@@ -166,10 +191,13 @@ PanelWindow {
         const streamBound = observed || overviewOverGame
         if (!result.action || (streamBound && queue.length >= 8)) {
             blob.retract()
+            if (gesture && (handed || result.inward)) gesture.mine = false
+            tell("skipped", result.action ? "queue_full" : "incomplete")
             return result.inward
         }
         pending = action.createObject(root, { command: ["niri", "msg", "action", result.action],
-            releasedAt: Date.now(), streamBound, fromOverview: overviewOverGame })
+            releasedAt: Date.now(), gesture: gesture, streamBound, fromOverview: overviewOverGame })
+        gesture = null
         queue.push(pending)
         if (queue.length === 1) dispatch()
         return false
@@ -224,6 +252,9 @@ PanelWindow {
         }
         run.running = true
     }
+    function report(run: var, outcome: string, reason: string): void {
+        run.gesture?.run.finish(outcome, { zone: run.gesture.zone, action: run.command[3], reasonCode: reason })
+    }
     function finish(run: var, success: bool): void {
         deadline.stop()
         queue.shift()
@@ -236,6 +267,8 @@ PanelWindow {
         run.running = false
         run.destroy()
         dispatch()
+        report(run, success ? "succeeded" : run.ok && !run.changed && !run.expired ? "skipped" : "failed",
+            success ? "" : run.expired ? "stream_lost" : run.before === null ? "stale" : run.ok ? "blocked" : "command_failed")
     }
     function abandon(rotated: bool): void {
         deadline.stop()
@@ -247,6 +280,7 @@ PanelWindow {
         }
         cancel()
         if (rotated) blob.reset()
+        for (const run of dropped) report(run, "skipped", rotated ? "screen_changed" : "stream_lost")
     }
     Timer {
         id: deadline
@@ -257,6 +291,7 @@ PanelWindow {
         Process {
             id: run
             required property double releasedAt
+            required property var gesture
             required property bool streamBound
             required property bool fromOverview
             property bool expired: false

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 
-export type Traffic = "browser" | "probe" | "background" | "unknown";
+/** `interactive`: someone at the device itself (../quickshell/primitives/events.ts). */
+export type Traffic = "browser" | "probe" | "background" | "interactive" | "unknown";
 export type Outcome = "succeeded" | "failed" | "degraded" | "skipped";
 
 /** Deliberately bounded metadata: never pass bodies, URLs, paths, headers, or error messages. */

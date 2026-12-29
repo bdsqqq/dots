@@ -1090,6 +1090,7 @@ PanelWindow {
         width: floor.width
         height: floor.height
         opacity: stack.opacity
+        viewed: controlCenter.shownView
         shown: Grid.expansionShown(controlCenter.mapped, controlCenter.lifted, controlCenter.expanded) && controlCenter.asWanted
         backdrop: snapshot.texture
         // levels 1-2 it refracts, live while it moves: a sibling below this

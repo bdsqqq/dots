@@ -16,6 +16,8 @@ Scope {
 
     property var registry: null
     signal failed(string request, string reason)
+    // what the driver said about the failure it tells of next (Registry.qml report).
+    property string failedWhy: ""
 
     property var ctl: Logic.lightInit
     readonly property var readback: registry ? Logic.lightReadback(ctl) : null
@@ -44,6 +46,7 @@ Scope {
     function feed(e: var): void {
         const next = Logic.lightStep(ctl, e)
         ctl = next.ctl
+        if (next.fail !== "") failedWhy = "go-power-led exited " + (e.code ?? -1) + ": " + (e.out ?? "")
         if (next.fail !== "") failed(next.fail, "driver")
         if (next.run === "") return
         // 127: no such command. a hung one ends, or nothing after it would run.

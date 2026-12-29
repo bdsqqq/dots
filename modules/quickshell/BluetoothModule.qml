@@ -83,7 +83,7 @@ Item {
     // $1 request id, $2 adapter object path, $3 true|false, $4 the value before.
     readonly property string powerScript: [
         "a=\"org.bluez $2 org.bluez.Adapter1 Powered\"",
-        "if ! out=$(busctl set-property $a b \"$3\" 2>&1); then v=$(busctl get-property $a | cut -d' ' -f2); echo \"$1 error ${v:-$4}\"; exit 0; fi",
+        "if ! out=$(busctl set-property $a b \"$3\" 2>&1); then v=$(busctl get-property $a | cut -d' ' -f2); echo \"$1 error ${v:-$4} $(printf '%s' \"$out\" | tr '\\n' ' ')\"; exit 0; fi",
         "i=0; while :; do v=$(busctl get-property $a | cut -d' ' -f2) || { echo \"$1 error $4\"; exit 0; }",
         "  [ \"$v\" = \"$3\" ] && { echo \"$1 final $v\"; exit 0; }",
         "  i=$((i+1)); [ $i -ge 12 ] && { echo \"$1 final $v\"; exit 0; }",
@@ -104,7 +104,8 @@ Item {
         if (parts.length < 3 || parts[0] !== run.request) return;
         const v = parts[2] === "true";
         if (v !== powerReadback) powerReadback = v;
-        if (parts[1] === "error") console.warn("bluetooth: power write refused");
+        if (parts[1] === "error") console.warn("bluetooth: power write refused: " + parts.slice(3).join(" "));
+        refusedWhy = parts.slice(3).join(" ");
         // a refusal, or a final read that never matched: the request failed.
         if (parts[1] !== "read" && v !== powerTarget) powerRefused(run.request);
         if (parts[1] !== "read") settlePower();
@@ -187,6 +188,8 @@ Item {
     // run whose adapter value still trails is no longer in flight: the shown
     // state (`bluetoothOn`) is the read-back, and a new request starts from it.
     signal powerRefused(string request)
+    // bluez's own words for it, or "".
+    property string refusedWhy: ""
     function setPower(on) {
         if (!adapter || togglePending || bluetoothOn === on) return "";
         togglePower();

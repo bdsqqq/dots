@@ -76,6 +76,9 @@ QtObject {
     property var pull: Logic.noPull
     // the Slide it last pulled: `surface` may be another output's by the end.
     property var pulled: null
+    // its event, from the pull on, and when that finger landed.
+    property var run: null
+    property double landedAt: 0
 
     signal requested(bool open)
     signal finished(string to)
@@ -121,7 +124,10 @@ QtObject {
     }
     function landed(x: real, y: real, bare = true, now = Date.now()): void {
         const was = pulling
-        if (!pull.swipe.fingers) elbow = null
+        if (!pull.swipe.fingers) {
+            elbow = null
+            landedAt = now
+        }
         preview = false
         pull = reach > 0 ? Logic.edgeDownWithin(pull, out(x, y), side(x, y), now, reach) : Logic.edgeDown(pull, out(x, y), side(x, y), now)
         if (side(x, y) < from || side(x, y) > to) pull = Logic.edgeCancel(pull)
@@ -150,11 +156,20 @@ QtObject {
         if (began && opened) {
             pull = Logic.edgeCancel(pull)
             idle = true
+            tell()
             return
         }
         pulled = surface
         surface.pullTo(preview ? Logic.launcherPreview(pull, surface.travel) : pull, root)
         if (began) requested(true)
+        if (began) tell()
+    }
+    function tell(): void {
+        // the strips have more to do after this, whatever becomes of the event.
+        try {
+            run?.drop()
+            run = Logic.beginEvent("edge.pull", "interactive", { zone: zone, trigger: by }, Date.now() - landedAt)
+        } catch (e) { console.warn("edge pull: no event: " + e) }
     }
     function lifted(released: bool, point = null, now = Date.now()): void {
         if (pull.swipe.fingers === 0) return
@@ -169,9 +184,10 @@ QtObject {
         if (was) finish(opens ? "open" : "closed")
         if (!following || pull.swipe.fingers > 0) return
         following = false
-        if (idle) log("already")
+        const rested = idle
         idle = false
         ended()
+        if (rested) log("already")
     }
     function take(): void {
         candidate = false
@@ -181,12 +197,16 @@ QtObject {
         }
         else letGo(false)
     }
-    function cancel(kept: bool): void {
+    // `handed`: the same finger goes on as another gesture, which tells of it.
+    function cancel(kept: bool, handed = false): void {
         if (pull.swipe.fingers === 0) return
         const was = pulling
         pull = Logic.edgeCancel(pull)
         if (kept) following = true
+        const told = run
+        if (handed) run = null
         if (was) finish("cancelled")
+        if (handed) try { told?.drop() } catch (e) { console.warn("edge pull: no event: " + e) }
     }
     function finish(to: string): void {
         // closed before the pull ends, or the surface would take input between.
@@ -196,10 +216,12 @@ QtObject {
         log(to)
     }
     function log(to: string): void {
-        if (observed) {
-            console.info("edge", JSON.stringify({ zone, by, to }))
-            return
-        }
-        console.info("edge", JSON.stringify({ zone: zone, by: by, to: to, at: Math.round(pull.at * 100) / 100, dx: Math.round(top ? pull.dy : pull.dx), dy: Math.round(top ? -pull.dx : pull.dy), ms: Date.now() - pull.swipe.t }))
+        // travel: toward the middle of the screen. drift: along the edge.
+        const told = run
+        run = null
+        try {
+            told?.finish(to === "open" ? "succeeded" : "skipped", Object.assign({ toState: to, reasonCode: to === "open" ? "" : to },
+                observed ? {} : { progress: Math.max(0, pull.at), travelPx: Math.abs(pull.dx), driftPx: Math.abs(pull.dy) }))
+        } catch (e) { console.warn("edge pull: no event: " + e) }
     }
 }

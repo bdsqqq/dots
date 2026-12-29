@@ -86,6 +86,7 @@ Item {
         panels = shown
         const v = Logic.glassVerdict({ streamUp: root.streamUp, stamp: root.stamp, foreign: root.foreign },
                                      { trigger: inflight ?? "start", stamp: stampNow, ok: ok, why: why })
+        const trigger = inflight ?? "start"
         inflight = null
         stamp = v.stamp
         foreign = v.foreign
@@ -93,17 +94,21 @@ Item {
         supported = v.live
         reason = v.why
         probed = true
+        const live = liveCapture, took = Date.now() - probedFrom
         if (changed) console.info("glass: " + (liveCapture ? "live" : "frozen") + " backdrop (" + v.why + ")")
         if (pending !== null) {
             const t = pending
             pending = null
             reprobe(t)
         }
+        if (changed) Logic.recordEvent("glass.mode", "background", live ? "succeeded" : "degraded", took,
+            { trigger: trigger, toState: live ? "live" : "frozen", reasonCode: live ? "" : Logic.glassReason(v.why), error: live ? "" : v.why })
     }
 
     // the trigger of the probe in flight; a ConfigLoaded during it reprobes
     // once that one settles, keeping the strongest trigger.
     property var inflight: null
+    property double probedFrom: 0
     property var pending: null
     function reprobe(trigger: string): void {
         if (probe.running) {
@@ -111,6 +116,7 @@ Item {
             return
         }
         inflight = trigger
+        probedFrom = Date.now()
         probe.running = true
         probeTimer.restart()
     }
@@ -189,11 +195,13 @@ Item {
     onStreamUpChanged: {
         replayed = false
         if (!streamUp) {
+            const was = liveCapture
             supported = false
             regionCapture = false
             scales.clear()
             reason = "niri event stream down"
             console.info("glass: frozen backdrop (niri event stream down)")
+            if (was) Logic.recordEvent("glass.mode", "background", "degraded", 0, { trigger: "stream", toState: "frozen", reasonCode: "stream_down" })
         }
     }
 

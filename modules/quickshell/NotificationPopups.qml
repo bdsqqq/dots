@@ -489,17 +489,25 @@ PanelWindow {
         for (const g of Object.keys(expanded)) if (k.filter(x => x === g).length > 1) next[g] = true
         if (Object.keys(next).length !== Object.keys(expanded).length) expanded = next
     }
+    function dismissed(action: string, gone: int, had: int): void {
+        Logic.recordEvent("notification.dismiss", "interactive", "succeeded", 0, { surface: "popups", action: action, changedCount: gone, itemCount: had })
+    }
     function setExpanded(key: string, open: bool): void {
         const next = Object.assign(Object.create(null), expanded)
         if (open) next[key] = true
         else delete next[key]
         expanded = next
+        Logic.recordEvent("notification.group", "interactive", "succeeded", 0, { surface: "popups", action: open ? "expand" : "collapse", itemCount: notifications.filter(n => n.key === key).length })
     }
     function dismissGroup(key: string): void {
-        for (const n of notifications.filter(n => n.key === key)) n.leave("dismissed")
+        const had = notifications.length, gone = notifications.filter(n => n.key === key)
+        for (const n of gone) n.leave("dismissed")
+        dismissed("group", gone.length, had)
     }
     function clearAll(): void {
-        for (const n of notifications.slice()) n.leave("dismissed")
+        const gone = notifications.slice()
+        for (const n of gone) n.leave("dismissed")
+        dismissed("all", gone.length, gone.length)
     }
 
     property var server: null
@@ -883,7 +891,11 @@ PanelWindow {
                             // only resting rows take taps; a receding row
                             // never activates under the one covering it.
                             enabled: row.shown && row.recession.resting
-                            onDismissed: if (row.modelData) row.modelData.leave("dismissed")
+                            onDismissed: if (row.modelData) {
+                                const had = popup.notifications.length
+                                row.modelData.leave("dismissed")
+                                popup.dismissed("one", 1, had)
+                            }
                             // a collapsed group's front opens the group.
                             onActivated: if (row.fronting) popup.setExpanded(row.slot.key, true)
                         }

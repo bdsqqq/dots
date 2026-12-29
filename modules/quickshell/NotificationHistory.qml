@@ -99,12 +99,14 @@ QtObject {
     // (its popup hears `closed` and forgets it again: a no-op). all of them
     // leave `entries` in one change, since each one lays the center out again,
     // and before any `dismiss`, whose handlers may record a new one.
-    function dismissAll(gone): void {
+    function dismissAll(gone, action = "one"): void {
         if (gone.length === 0) return
+        const had = count
         entries = entries.filter(e => !gone.includes(e))
         for (const { live } of gone) if (live && typeof live.dismiss === "function") live.dismiss()
+        Logic.recordEvent("notification.dismiss", "interactive", "succeeded", 0, { surface: "center", action: action, changedCount: gone.length, itemCount: had })
     }
     function dismiss(id: int): void { dismissAll(entries.filter(e => e.id === id)) }
-    function dismissGroup(key: string): void { dismissAll(entries.filter(e => e.key === key)) }
-    function clearAll(): void { dismissAll(entries) }
+    function dismissGroup(key: string): void { dismissAll(entries.filter(e => e.key === key), "group") }
+    function clearAll(): void { dismissAll(entries, "all") }
 }

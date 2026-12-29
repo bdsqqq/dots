@@ -34,6 +34,8 @@ Scope {
     property var source: null
     property var readback: null
     signal failed(string request, string reason)
+    // what the driver said about the failure it tells of next (Registry.qml report).
+    property string failedWhy: ""
 
     // the module's power run id → this request's id, while it runs.
     property var powerRequests: ({})
@@ -69,6 +71,7 @@ Scope {
             const request = provider.powerRequests[run]
             if (request === undefined) return
             provider.drop(run)
+            provider.failedWhy = provider.source.refusedWhy ?? ""
             provider.failed(request, "driver")
         }
     }

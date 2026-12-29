@@ -32,6 +32,8 @@ Scope {
 
     property var registry: null
     signal failed(string request, string reason)
+    // what the driver said about the failure it tells of next (Registry.qml report).
+    property string failedWhy: ""
 
     // null until looked for.
     property var backend: null
@@ -92,6 +94,7 @@ Scope {
     }
     function fail(request: string, title: string, why: string): void {
         console.warn("record: " + title + ": " + why.trim())
+        failedWhy = why
         failed(request, "driver")
         notify(title, "")
     }

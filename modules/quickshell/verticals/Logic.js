@@ -5743,6 +5743,28 @@ function invokeJson(book, id, op, text, avail, now) {
   return begin(book, verticalOf(id), op, d.value, avail, now);
 }
 
+/**
+ * what a request's event says of it (../primitives/events.ts), from checked
+ * input only: ipc text that names nothing isn't repeated. `fromPercent`: what a
+ * slider was let go from.
+ */
+function requestContext(id, op, input, target, state) {
+  const out = { vertical: id, action: op };
+  const s = (state ?? {}), asked = (input ?? {}), sent = (target ?? {});
+  const put = (key, value) => { if (typeof value === "string" || typeof value === "number") out[key] = value; };
+  if (id === "wifi" && op === "connect") put("ssid", sent["name"] ?? (Array.isArray(s["networks"]) ? (s["networks"]).find((n) => n.id === input)?.name : undefined));
+  if (id === "displays" && Array.isArray(s["outputs"])) {
+    const o = typeof asked["output"] === "string" ? resolve(asked["output"], state) : undefined;
+    put("output", o?.name);
+    if (op === "setBrightness" && o) put("fromPercent", ddcOf(state, o));
+  }
+  if (id === "sound" && op === "setVolume") put("fromPercent", s["volume"]);
+  if (id === "display" && op === "setBrightness") put("fromPercent", s["percent"]);
+  if (id === "night" && op === "setWarmth") put("fromPercent", s["warmth"]);
+  if (op === "setVolume" || op === "setBrightness" || op === "setWarmth") put("toPercent", typeof input === "number" ? input : asked["percent"]);
+  return out;
+}
+
 function observeIn(book, id, avail) {
   const v = verticalOf(id);
   return v ? observe(book, v, avail) : book;

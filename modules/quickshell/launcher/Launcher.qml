@@ -388,17 +388,29 @@ PanelWindow {
         currentIndex = 0
     }
 
-    // one significant operation per activation, with enough context to read alone.
-    function report(outcome, row, extra): void {
-        console.info("launcher: " + JSON.stringify(Object.assign({
-            operation: "activate",
-            outcome: outcome,
-            action: row.action.kind,
-            target: row.action.appId || row.action.commandId || row.key,
-            scope: current.scope.kind,
-            depth: trail.length - 1,
-            queryLength: query.length
-        }, extra || {})))
+    // one event per showing (../primitives/events.ts): what was typed last, how
+    // much, and what it led to.
+    property var session: null
+    property int typedCount: 0
+    property int stepCount: 0
+    property real slowest: 0
+    property string lastTyped: ""
+    function typed(text: string): void {
+        const from = Date.now()
+        if (text.length > query.length) typedCount += text.length - query.length
+        // computes the rows and settles them, all in here.
+        query = text
+        lastTyped = text
+        slowest = Math.max(slowest, Date.now() - from)
+    }
+    // taken before what ends it, which closes the panel; told after.
+    function takeSession(): var {
+        const run = session
+        session = null
+        return { run: run, values: { query: lastTyped, typedCount: typedCount, stepCount: stepCount, itemCount: shown.length, slowestMs: slowest } }
+    }
+    function endSession(taken: var, outcome: string, values: var): void {
+        taken.run?.finish(outcome, Object.assign(taken.values, values))
     }
 
     function activate(row): void {
@@ -408,13 +420,13 @@ PanelWindow {
         if (action.kind === "enter") {
             trail = trail.concat([{ scope: action.scope, title: action.title }])
             query = ""
-            report("entered", row)
+            stepCount++
             return
         }
         if (action.kind === "launch") {
             const entry = DesktopEntries.byId(action.appId)
             if (!entry) {
-                report("missing", row)
+                endSession(takeSession(), "failed", { action: "launch", appId: action.appId, reasonCode: "app_missing" })
                 return
             }
             // in its own transient scope, not quickshell.service's cgroup: a
@@ -422,14 +434,19 @@ PanelWindow {
             // otherwise take Steam and its game down with it.
             const command = ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--"]
             for (let i = 0; i < entry.command.length; i++) command.push(entry.command[i])
+            const taken = takeSession()
             Quickshell.execDetached({ command: command, workingDirectory: entry.workingDirectory })
-            report("launched", row)
             closeRequested()
+            // detached: whether it came up, nobody says.
+            endSession(taken, "unknown", { action: "launch", appId: action.appId, reasonCode: "dispatched" })
             return
         }
         if (action.kind === "exec") {
+            const taken = takeSession()
             runner.run(action.steps, row)
             closeRequested()
+            // how it went is in its `launcher.command`.
+            endSession(taken, "unknown", { action: action.commandId, reasonCode: "dispatched" })
         }
     }
 
@@ -446,31 +463,54 @@ PanelWindow {
     Process {
         id: runner
 
-        property var pending: []
-        property var row: null
-        property int stepCount: 0
+        // { steps, at, event }, the first one running. one asked for meanwhile
+        // waits, so an exit is always the first one's.
+        property var queue: []
 
         function run(steps, forRow): void {
-            pending = steps.slice(1)
-            row = forRow
-            stepCount = steps.length
-            command = steps[0]
+            const r = { steps: steps, at: 0, event: null }
+            queue.push(r)
+            if (queue.length === 1) step()
+            r.event = Frames.beginEvent("launcher.command", "interactive", { action: forRow.action.commandId, stepCount: steps.length })
+        }
+        function step(): void {
+            if (queue.length === 0) return
+            command = queue[0].steps[queue[0].at]
             running = true
         }
+        // the next one starts before this one is told of.
+        function next(): var {
+            const r = queue.shift()
+            step()
+            return r.event
+        }
 
+        stdout: StdioCollector { id: replied }
+        stderr: StdioCollector { id: complained }
+        // one that can't start never exits.
+        onRunningChanged: if (!running) Qt.callLater(neverRan)
+        function neverRan(): void {
+            if (!running && queue.length > 0) {
+                const at = queue[0].at + 1
+                next()?.finish("failed", { reasonCode: "start_failed", failedStep: at })
+            }
+        }
         onExited: function(code, status) {
-            if (code !== 0) {
-                root.report("failed", row, { exitCode: code, failedStep: stepCount - pending.length })
-                pending = []
+            const r = queue[0]
+            if (!r) return
+            const out = replied.text, err = complained.text
+            const signalled = code === 0 && status !== 0
+            if (code !== 0 || signalled) {
+                next()?.finish("failed", { reasonCode: signalled ? "signalled" : "command_failed", exitCode: code, failedStep: r.at + 1, error: err || out })
                 return
             }
-            if (pending.length === 0) {
-                root.report("ran", row, { steps: stepCount })
+            if (r.at + 1 < r.steps.length) {
+                r.at++
+                step()
                 return
             }
-            command = pending[0]
-            pending = pending.slice(1)
-            running = true
+            const event = next(), said = Frames.commandEnd(r.steps[r.at], out)
+            event?.finish(said.outcome, said.values)
         }
     }
 
@@ -481,7 +521,12 @@ PanelWindow {
     }
 
     onIsOpenChanged: {
+        const openedAt = Date.now()
         if (isOpen) {
+            typedCount = 0
+            stepCount = 0
+            slowest = 0
+            lastTyped = requestedQuery
             renew()
             dismissed = false
             if (motion.mapped) {
@@ -506,11 +551,14 @@ PanelWindow {
             // undo a flick left over from the last open.
             settle("reopen")
         }
+        if (isOpen) session = Frames.beginEvent("launcher.search", "interactive", {}, Date.now() - openedAt)
+        else endSession(takeSession(), "skipped", { reasonCode: "dismissed" })
     }
     onRequestedQueryChanged: {
         if (isOpen && requestedQuery.length > 0) {
             reset()
             query = requestedQuery
+            lastTyped = requestedQuery
             settle("query")
         }
     }
@@ -770,7 +818,7 @@ PanelWindow {
                                     font.pixelSize: Design.Theme.t.bodyMd
                                     clip: true
                                     text: root.query
-                                    onTextEdited: root.query = text
+                                    onTextEdited: root.typed(text)
 
                                     // Qt's own cursor blinks forever: a full
                                     // window repaint (glass and all) every

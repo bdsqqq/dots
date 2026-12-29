@@ -21,6 +21,11 @@ outcomes if its sink fails.
   stable `reasonCode`; raw exception messages can contain private paths or data.
 - `browser` means browser-like user agent, not a verified person, unique visitor,
   or session. `probe`, `background`, and `unknown` remain separate categories.
+- `interactive` is the quickshell shell's: someone at the device, or a script
+  playing them over ipc. its writer is `../quickshell/primitives/events.ts`,
+  since qml can't load `events.ts`; keep the envelopes the same. what it
+  puts in `context` is its own, wider contract (names, paths, error text, an
+  `unknown` outcome): the rules here are unchanged for every other service.
 - a successful HTTP response can coexist with degraded application readiness.
   record both without silently changing the service's API or alert policy.
 - emit significant-operation summaries and state transitions rather than a line

@@ -30,6 +30,7 @@ import Quickshell.Io
 
 import ".." as Shell
 import "Logic.js" as Logic
+import "../primitives/FrameLogic.js" as Events
 
 Scope {
     id: registry
@@ -96,6 +97,48 @@ Scope {
             const p = r && r.vertical ? providers[r.vertical] : null
             if (p && p.settled) p.settled(request)
         }
+        tell(() => told(done, next))
+    }
+    // ---- one event per request (../primitives/events.ts), and per refusal. a
+    // slider asks once, when it is let go (controls/Slider.qml).
+    // request id → its EventRun: under way, so a reload ends it too.
+    readonly property var asking: ({})
+    // whoever asked gets the answer, whatever becomes of its event.
+    function tell(what: var): void {
+        try { what() } catch (e) { console.warn("controls: no event: " + e) }
+    }
+    function told(done: var, now: var): void {
+        for (const request of done) {
+            const r = now.requests.find(q => q.id === request)
+            if (r) report(r, r.phase === "applied" ? "" : r.reason ?? "driver", Logic.requestContext(r.vertical, r.op, r.input, r.target, null))
+        }
+    }
+    // `r`: the request, or null for one that was refused. `what`: Logic.requestContext.
+    function report(r: var, reason: string, what: var): void {
+        const outcome = reason === "" ? "succeeded" : reason === "unchanged" || reason === "replaced" ? "skipped" : "failed"
+        // the driver's own words, if it had any.
+        const provider = outcome === "failed" && r ? providers[r.vertical] : null
+        const values = { reasonCode: reason, error: provider?.failedWhy ?? "" }
+        if (provider && "failedWhy" in provider) provider.failedWhy = ""
+        const run = r ? asking[r.id] : undefined
+        if (run) {
+            delete asking[r.id]
+            run.finish(outcome, values)
+        } else Events.recordEvent("control.change", "interactive", outcome, r ? Date.now() - r.at : 0, what, values)
+    }
+    function reportBegun(begun: var, had: var, before: var): void {
+        // a late word about an older request isn't about this one.
+        const provider = begun.dispatch ? providers[begun.dispatch.vertical] : null
+        if (provider && "failedWhy" in provider) provider.failedWhy = ""
+        // what it replaced ended without a commit.
+        told(Logic.settledBetween(had, begun.book), begun.book)
+        const r = begun.book.requests.find(q => q.id === begun.start.accepted)
+        if (!r) return
+        const what = Logic.requestContext(r.vertical, r.op, r.input, r.target, before)
+        if (!begun.dispatch) report(r, "unchanged", what)
+        // the driver may have said no already.
+        else if (book.requests.some(q => q.id === r.id && q.phase === "pending"))
+            asking[r.id] = Events.beginEvent("control.change", "interactive", what, Date.now() - r.at)
     }
     property int generation: 0
 
@@ -228,13 +271,15 @@ Scope {
     }
 
     function finish(begun: var): var {
-        const before = begun.dispatch ? avail[begun.dispatch.vertical] : null
+        const before = begun.dispatch ? avail[begun.dispatch.vertical] : null, had = book
+        const asked = begun.book.requests.find(q => q.id === begun.start.accepted), state = asked ? stateOf(asked.vertical) : null
         book = begun.book // only adds a request; nothing settles here
         const d = begun.dispatch
         // a provider with `begin` also gets the input and the state it was
         // checked against (displays: what a revert goes back to).
         if (d && providers[d.vertical].begin) providers[d.vertical].begin(d.request, d.op, d.input, d.target, before)
         else if (d) providers[d.vertical].dispatch(d.request, d.op, d.target)
+        tell(() => reportBegun(begun, had, state))
         return begun.start
     }
 
@@ -249,13 +294,18 @@ Scope {
     // views: a plain JS value as input. returns { accepted } | { error }.
     function invoke(id: string, op: string, input: var): var {
         catchUp(id)
-        return finish(Logic.invokeIn(book, id, op, input, avail[id] ?? { status: "loading" }, Date.now()))
+        const start = finish(Logic.invokeIn(book, id, op, input, avail[id] ?? { status: "loading" }, Date.now()))
+        if (start.error) tell(() => report(null, start.error, Logic.requestContext(id, op, input, null, stateOf(id))))
+        return start
     }
 
     // ipc: JSON text in, JSON text out.
     function invokeJson(id: string, op: string, text: string): string {
         catchUp(id)
-        return JSON.stringify(finish(Logic.invokeJson(book, id, op, text, avail[id] ?? { status: "loading" }, Date.now())))
+        const start = finish(Logic.invokeJson(book, id, op, text, avail[id] ?? { status: "loading" }, Date.now()))
+        // over ipc both are anybody's text until they name something.
+        if (start.error) tell(() => report(null, start.error, { vertical: has(id) ? id : "unknown", action: Logic.verticalOf(id)?.ops[op] ? op : "unknown" }))
+        return JSON.stringify(start)
     }
 
     function read(id: string): string {

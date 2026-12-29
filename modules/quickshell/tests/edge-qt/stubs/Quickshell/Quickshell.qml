@@ -18,6 +18,11 @@ QtObject {
         if (name === "NIRI_SOCKET" && edgeStream === "1") return "/mock/niri"
         return ""
     }
+    readonly property string shellDir: "/mock"
+    readonly property int processId: 1
+    readonly property date launchTime: new Date()
+    signal reloadCompleted()
+    signal reloadFailed(string why)
     function shellPath(path: string): string { return path }
     function iconPath(name: string, fallback: string): string { return "" }
     function execDetached(command: var): void { launched = launched.concat([command]) }

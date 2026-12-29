@@ -10,7 +10,8 @@ let
     if ${edges.active}; then
       export QS_NAVIGATION=1 QS_EDGE_STREAM=1
     fi
-    exec ${quickshell}
+    # colour codes make journald export a line as bytes, which nothing reads.
+    exec ${quickshell} --no-color
   '';
 in if !isLinux then
   { }
@@ -55,7 +56,7 @@ else {
       };
       Service = {
         Type = "simple";
-        ExecStart = if edges.enabled then "${session}" else quickshell;
+        ExecStart = if edges.enabled then "${session}" else "${quickshell} --no-color";
         Restart = "on-failure";
         RestartSec = 2;
       };

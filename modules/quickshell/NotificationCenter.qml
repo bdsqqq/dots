@@ -372,6 +372,7 @@ PanelWindow {
         if (open) next[key] = true
         else delete next[key]
         expanded = next
+        Logic.recordEvent("notification.group", "interactive", "succeeded", 0, { surface: "center", action: open ? "expand" : "collapse", itemCount: history.entries.filter(e => e.key === key).length })
     }
 
     Item {

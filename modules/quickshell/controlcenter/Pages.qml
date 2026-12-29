@@ -192,6 +192,7 @@ Item {
                     z: 1
                     width: parent.width
                     height: parent.height
+                    viewed: page.view
                     shown: page.open && page.below !== null && page.below.shown
                     // all of it going at once, this one is off the card it sat on.
                     opacity: page.below === null ? 0 : page.below.shown ? 1 : Math.min(1, page.below.progress * 2)

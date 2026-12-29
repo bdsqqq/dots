@@ -56,6 +56,7 @@ import Quickshell
 import Quickshell.Io
 
 import "Logic.js" as Logic
+import "../primitives/FrameLogic.js" as Events
 import "../design" as Design
 
 Scope {
@@ -76,6 +77,8 @@ Scope {
     readonly property var revert: ctl.revert
     property int revertLeft: 0
     signal failed(string request, string reason)
+    // what the driver said about the failure it tells of next (Registry.qml report).
+    property string failedWhy: ""
 
     // the panel's edge gestures (lisgd, modules/niri/home.nix) read its
     // rotation once at start: restart them when it turns. "" (no panel, or
@@ -105,6 +108,10 @@ Scope {
     function take(e: var): void {
         e.now = Date.now()
         const out = Logic.displaysStep(ctl, e)
+        const asked = ctl.revert
+        // told only after the readback that follows (displays.ts `failing`).
+        if (e.kind === "op") failedWhy = ""
+        else if (e.kind === "ran" && !e.ok) failedWhy = e.detail
         ctl = out.ctl
         const rb = Logic.displaysReadback(ctl)
         // every good read is news (requests settle on a newer one), else only a change.
@@ -114,6 +121,9 @@ Scope {
         }
         revertLeft = ctl.revert ? Logic.displaysRevertLeft(ctl.revert, e.now) : 0
         for (const fx of out.effects) run(fx)
+        // the prompt is answered, runs out, or its change never took.
+        if (asked && !out.ctl.revert) Events.recordEvent("display.confirm", "interactive", e.kind === "keep" ? "succeeded" : e.kind === "revert" || e.kind === "tick" || e.kind === "touched" ? "skipped" : "failed",
+            Math.max(0, e.now - (asked.deadline - Logic.revertMs)), { output: asked.output, reasonCode: { keep: "", revert: "reverted", tick: "timeout", touched: "touched" }[e.kind] ?? "not_applied", error: e.detail })
     }
 
     function run(fx: var): void {
