@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barUnder, underBar, cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition, centerDismiss } from "./center.ts";
+import { barUnder, underBar, cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, centerSync, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, modelRuns, slideOffset, dragPosition, centerDismiss } from "./center.ts";
 import { snapTarget } from "./fluid.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
@@ -230,6 +230,43 @@ function layout(rows: { key: string }[]): { y: number; h: number }[] {
     return r;
   });
 }
+
+test("hidden group members have a row only while they close", () => {
+  const before = [{ id: 1, key: "a" }, { id: 2, key: "a" }, { id: 3, key: "b" }];
+  const slots = groupSlots(before.map((r) => r.key), {});
+  const arrived = [{ id: 9, key: "b" }, { id: 3, key: "b" }, { id: 1, key: "a" }, { id: 2, key: "a" }];
+  assert.deepEqual(centerSync(before, slots, arrived, {}, [1, 3], null, []).list, [9, 1], "unmapped, the old front goes");
+  const up = centerSync(before, slots, arrived, {}, [1, 3], [1, 3], []);
+  assert.deepEqual(up.list, [9, 3, 1], "mapped, it closes in its row");
+  assert.deepEqual(up.opening, []);
+  assert.equal(up.places[1]!.spaced, false, "no gap after the last card");
+  assert.deepEqual(up.from[9]!.slot, slots[0], "an arrival starts in the slot its index had");
+  const opened = centerSync(before, slots, before, { a: true }, [1, 3], [1, 3], []);
+  assert.equal(opened.changed, false);
+  assert.deepEqual([opened.opening, opened.late], [[], [2]]);
+  assert.deepEqual(opened.list, [1, 3]);
+  assert.deepEqual(centerSync(before, slots, before.slice(1), {}, [1, 3], [1, 3], []).opening, [2], "the next front opens too");
+  assert.deepEqual(centerSync(before, opened.slots, before, {}, [1, 2, 3], [1, 2, 3], []).list, [1, 2, 3], "closing, it keeps its row");
+  assert.deepEqual(centerSync(before, slots, before, {}, [1, 2, 3], [1, 3], []).list, [1, 3], "closed, it goes");
+});
+
+test("neighbouring rows change in one go", () => {
+  assert.deepEqual(modelRuns(modelOps([1, 2, 3, 4, 5], [1, 5])), [{ op: "remove", at: 1, count: 3 }]);
+  assert.deepEqual(modelRuns(modelOps([1, 5], [1, 2, 3, 4, 5])), [{ op: "insert", at: 1, ids: [2, 3, 4] }]);
+  assert.deepEqual(modelRuns(modelOps([1, 2, 3, 4], [2, 4])), [{ op: "remove", at: 2, count: 1 }, { op: "remove", at: 0, count: 1 }], "not across one that stays");
+  assert.deepEqual(modelRuns(modelOps([1, 2, 3], [3, 1, 2])), [{ op: "move", from: 2, to: 0 }]);
+});
+
+test("an opening group's members are late once", () => {
+  const rows = [1, 2, 3].map((id) => ({ id, key: "a" }));
+  const slots = groupSlots(rows.map((r) => r.key), {});
+  const opened = centerSync(rows, slots, rows, { a: true }, [1], [1], []);
+  assert.deepEqual([opened.opening, opened.late, opened.list], [[], [2, 3], [1]]);
+  const again = centerSync(rows, opened.slots, rows, { a: true }, [1], [1], [2, 3]);
+  assert.deepEqual([again.late, again.list], [[], [1]], "still waiting");
+  const closed = centerSync(rows, opened.slots, rows, {}, [1], [1], [2, 3]);
+  assert.deepEqual(closed.list, [1], "one that never came needs no closing");
+});
 
 test("round 2 S2: an arrival for the anchored app hands the hold to the next row that stays", () => {
   // five apps, app 4 two notices deep; scrolled so app 4's front is the anchor.

@@ -188,7 +188,6 @@ PanelWindow {
         const order = Logic.centerOrder(entries.map(e => e.key))
         return order.map(i => entries[i])
     }
-    readonly property var slots: Logic.groupSlots(rows.map(e => e.key), expanded)
     // rows by id, for the delegates (an entry's detach updates in place).
     readonly property var byId: {
         const out = Object.create(null)
@@ -199,35 +198,172 @@ PanelWindow {
     // the list's model: one { eid } per row, mutated in place (center.ts
     // modelOps) so a dismissal or an arrival never resets the delegates or
     // the scroll; the rows that stay hold their viewport place (list.hold).
+    // a collapsed group's hidden members have no row: at no height they would
+    // all be in view, and the list would build every one.
     ListModel { id: rowModel }
     onRowsChanged: syncModel()
+    onExpandedChanged: syncModel()
     Component.onCompleted: syncModel()
-    // each row's group key as last synced (id → key), for hold(): an
-    // entry that left history still needs its key to judge the change.
-    property var syncedKeys: Object.create(null)
-    function syncModel(): void {
-        const before = []
-        for (let i = 0; i < rowModel.count; i++) before.push(rowModel.get(i).eid)
-        const after = rows.map(e => e.id)
-        const ops = Logic.modelOps(before, after)
-        const next = rows.map(e => ({ id: e.id, key: e.key }))
-        const keys = Object.create(null)
-        for (const r of next) keys[r.id] = r.key
-        const prior = before.map(id => ({ id: id, key: syncedKeys[id] ?? "" }))
-        syncedKeys = keys
-        if (ops.length === 0) return
-        list.hold(Logic.holdStable(prior, next, expanded))
+    // the entries as last synced, { id, key } in display order, and their slots.
+    property var synced: []
+    property var slots: []
+    // each row's { slot, spaced }, by id: its index shifts as hidden ones come.
+    property var places: Object.create(null)
+    function listed(): var {
+        const out = []
+        for (let i = 0; i < rowModel.count; i++) out.push(rowModel.get(i).eid)
+        return out
+    }
+    function relist(after): void {
+        const ops = Logic.modelRuns(Logic.modelOps(listed(), after))
         for (const o of ops) {
-            if (o.op === "remove") rowModel.remove(o.at)
-            else if (o.op === "insert") rowModel.insert(o.at, { eid: o.id })
+            if (o.op === "remove") rowModel.remove(o.at, o.count)
+            else if (o.op === "insert") rowModel.insert(o.at, o.ids.map(id => ({ eid: id })))
             else rowModel.move(o.from, o.to, 1)
         }
-        list.forceLayout()
-        list.repin()
+        if (ops.length > 0) list.forceLayout()
     }
-    readonly property int lastShown: {
-        for (let i = slots.length - 1; i >= 0; i--) if (slots[i].shown) return i
-        return -1
+    // rows for these too, where they belong.
+    function fill(ids): void {
+        if (ids.length === 0) return
+        const had = listed()
+        relist(synced.map(r => r.id).filter(id => had.includes(id) || ids.includes(id)))
+    }
+    // an opening group moves at once: its members' rows come bare, only their
+    // height (`measure`). each one's glass and card follow together between
+    // frames, from the top: all of them in one go would drop frames.
+    property bool bare: false
+    property bool making: false
+    Timer {
+        interval: 1
+        repeat: true
+        running: center.making
+        onTriggered: {
+            const end = Date.now() + 5
+            do if (!center.dress()) {
+                center.making = Object.keys(center.births).length > 0
+                return
+            }
+            while (Date.now() < end)
+        }
+    }
+    function dress(): bool {
+        const items = list.rowItems().filter(it => it && it.shown)
+        const next = items.find(it => !it.glazed || !it.wanted)
+        if (next) next.glazed = next.wanted = true
+        return !!next
+    }
+    NotificationItem {
+        id: ruler
+        width: center.popupWidth
+        visible: false
+        enabled: false
+        iconActive: false
+        notification: ({ summary: "", body: "", appName: "" })
+    }
+    function measure(notice): real {
+        ruler.notification = notice
+        ruler.settle()
+        return ruler.implicitHeight
+    }
+    // an opening group's members, by id: they come with its first step, already
+    // grown that far (`birth` in the delegate), so the list builds only as many
+    // as it has room for. one that comes into view later is full height.
+    property var births: Object.create(null)
+    Component {
+        id: birthType
+        QtObject {
+            id: birth
+            required property var ids
+            property real grown: 0
+            // the rows' own `Behavior on height`, started with theirs.
+            readonly property NumberAnimation run: NumberAnimation {
+                target: birth
+                property: "grown"
+                to: 1
+                duration: 150
+                easing.type: Easing.OutQuint
+                running: true
+                onFinished: center.grew(birth)
+            }
+            onGrownChanged: if (grown > 0) center.enter(birth)
+        }
+    }
+    function enter(birth): void {
+        const ids = birth.ids.filter(id => births[id] === birth)
+        if (ids.length === 0) return
+        bare = true
+        fill(ids)
+        // the list's own height follows its rows': what that makes room for.
+        list.forceLayout()
+        bare = false
+        const left = Object.assign(Object.create(null), births)
+        for (const id of ids) delete left[id]
+        births = left
+    }
+    function grew(birth): void {
+        for (const it of list.rowItems()) if (it && it.birth === birth) it.letGo()
+        birth.destroy()
+    }
+    // closed on an open group: the cards that fit in its room come with the
+    // next opening, one at a time until the backdrop is there to show them on.
+    property bool lacking: false
+    onMappedChanged: {
+        if (!mapped) lacking = Object.keys(expanded).length > 0
+        else if (lacking && snapshot.revealed) catchUp(Infinity)
+    }
+    readonly property bool catchingUp: lacking && mapped
+    Timer {
+        interval: 1
+        repeat: true
+        running: center.catchingUp
+        onTriggered: center.catchUp(1)
+    }
+    Connections {
+        target: snapshot
+        function onRevealedChanged(): void { if (snapshot.revealed && center.lacking) center.catchUp(Infinity) }
+    }
+    function catchUp(count: real): void {
+        const had = listed()
+        const left = synced.map(r => r.id).filter(id => places[id].slot.shown && !had.includes(id))
+        const next = left.slice(0, count)
+        fill(next)
+        // one the list has no room for: nor has it for the rest.
+        if (left.length > next.length && next.every(id => list.built(id))) return
+        lacking = false
+        fill(left)
+    }
+    function syncModel(): void {
+        if (catchingUp) catchUp(Infinity)
+        const next = rows.map(e => ({ id: e.id, key: e.key }))
+        const plan = Logic.centerSync(synced, slots, next, expanded, listed(), mapped ? list.standing() : null, Object.keys(births).map(Number))
+        const known = synced.map(r => r.id)
+        fill(plan.opening)
+        list.letGo(plan.places)
+        if (plan.changed) list.letGo(plan.from)
+        synced = next
+        slots = plan.slots
+        const born = Object.create(null)
+        for (const id in births) if (id in plan.places && plan.places[id].slot.shown) born[id] = births[id]
+        if (plan.late.length > 0) {
+            const birth = birthType.createObject(center, { ids: plan.late })
+            for (const id of plan.late) born[id] = birth
+        }
+        births = born
+        if (plan.changed) {
+            places = plan.from
+            list.hold(listed().map(id => plan.stable[id]))
+        }
+        relist(lacking ? plan.list.filter(id => list.built(id) || !known.includes(id)) : plan.list)
+        places = plan.places
+        if (plan.changed) list.repin()
+        // one that hid before it had its card may be back.
+        making = true
+    }
+    // rows that have closed go.
+    function prune(): void {
+        const standing = list.standing()
+        relist(listed().filter(id => places[id]?.slot.shown || standing.includes(id)))
     }
     // a test harness's scroll.
     function scrollTo(y: real): void { list.contentY = list.originY - list.topMargin + y }
@@ -409,6 +545,7 @@ PanelWindow {
 
             ListView {
                 id: list
+                objectName: "centerList"
                 readonly property real inset: 10
                 x: center.sideGap - inset
                 y: titleRow.y + titleRow.height - topMargin
@@ -423,7 +560,10 @@ PanelWindow {
 
                 function blurRows(): var {
                     const out = []
-                    void contentY; void count
+                    // at the top nothing recedes, and reading every row here would
+                    // run this again for each one that moves.
+                    if (contentY <= start) return out
+                    void count
                     for (const child of contentItem.children) {
                         const r = child.recession
                         if (!r || r.retired || !(r.blur > 0.02)) continue
@@ -455,6 +595,17 @@ PanelWindow {
                 }
                 function measured(items): var {
                     return items.map(it => it ? { y: it.y, h: it.height } : { y: -1e9, h: 0 })
+                }
+                function built(id: int): bool { return rowItems().some(it => it && it.eid === id) }
+                // the rows that take up room.
+                function standing(): var {
+                    return rowItems().filter(it => it && it.height > 0).map(it => it.eid)
+                }
+                // an opening row that turns to another height leaves the others.
+                function letGo(places): void {
+                    for (const it of rowItems()) {
+                        if (it && it.birth && !Logic.samePlace(it.place, places[it.eid])) it.letGo()
+                    }
                 }
                 function capture(): void {
                     if (pinning || !center.mapped) return
@@ -499,7 +650,12 @@ PanelWindow {
                 onFlickEnded: capture()
                 onContentHeightChanged: repin()
                 onOriginYChanged: repin()
-                onHeightChanged: repin()
+                onHeightChanged: {
+                    repin()
+                    // unmapped, no frame fills the room it grew: the last cards
+                    // would be built, and grow, as the center opens.
+                    if (!center.mapped) Qt.callLater(list.forceLayout)
+                }
 
                 delegate: Item {
                     id: row
@@ -507,22 +663,45 @@ PanelWindow {
                     required property int index
                     readonly property var modelData: center.byId[eid] ?? null
                     onYChanged: if (eid === list.anchorId) list.repin()
-                    readonly property var slot: center.slots[index] ?? { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }
+                    readonly property var place: center.places[eid] ?? Logic.plainPlace
+                    readonly property var slot: place.slot
                     readonly property bool shown: slot.shown
                     readonly property bool fronting: slot.collapsed && slot.pos === 0
                     readonly property real headerHeight: slot.header ? 36 : 0
-                    readonly property real cardHeight: notifItem.implicitHeight
+                    property Item card: null
+                    // whether its glass and its card are due.
+                    property bool glazed: false
+                    property bool wanted: false
+                    property real measured: 0
+                    property bool made: false
+                    readonly property real cardHeight: card ? card.implicitHeight : measured
+                    onFrontingChanged: if (fronting) glazed = wanted = true
                     readonly property real peekHeight: fronting ? Logic.peekReserve(slot.size, center.popupWidth) : 0
                     readonly property real contentH: shown ? headerHeight + cardHeight + peekHeight : 0
-                    readonly property real gap: shown && index < center.lastShown ? center.cardGap : 0
+                    readonly property real gap: shown && place.spaced ? center.cardGap : 0
                     readonly property real inset: list.inset
                     // the live notice while its popup holds it (actions work), else the snapshot.
                     readonly property var notice: modelData ? (modelData.live || modelData) : ({ summary: "", body: "", appName: "" })
 
                     width: list.width
-                    height: contentH + gap
+                    height: (contentH + gap) * (birth ? birth.grown : 1)
+                    onHeightChanged: if (height <= 0 && !shown) Qt.callLater(center.prune)
                     visible: shown
-                    Behavior on height { NumberAnimation { duration: 150; easing.type: Easing.OutQuint } }
+                    property var birth: center.births[eid] ?? null
+                    function letGo(): void {
+                        // before its height changes, or it would jump there.
+                        grow.enabled = true
+                        birth = null
+                    }
+                    // its height counts at once: the list builds until it is full.
+                    Component.onCompleted: {
+                        // its own from here on.
+                        if (birth) birth = center.births[eid]
+                        if (center.bare) measured = center.measure(notice)
+                        else glazed = wanted = true
+                        made = true
+                    }
+                    Behavior on height { id: grow; enabled: row.made && !row.birth; NumberAnimation { duration: 150; easing.type: Easing.OutQuint } }
 
                     readonly property real viewY: y - list.contentY
                     readonly property var recession: Logic.recede(viewY, contentH, gap, list.headerBottom)
@@ -546,18 +725,21 @@ PanelWindow {
                             metrics: Logic.resolveFrame({ radius: center.cardRadius * modelData.scale * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
                         }
                     }
-                    Primitives.LiquidGlass {
-                        readonly property var r: Logic.recedeRect({ x: row.inset, y: row.headerHeight, width: center.popupWidth, height: row.cardHeight }, row.recession, row.viewY, row.width)
-                        x: r.x - center.spill
-                        y: r.y - center.spill
-                        width: r.width + center.spill * 2
-                        height: Math.max(0, Math.min(r.height, row.span.bottom - row.viewY - r.y)) + center.spill * 2
-                        visible: row.shown && !row.recession.retired && height > center.spill * 2 + 1
-                        opacity: row.recession.opacity
-                        spec: center.spec
-                        backdrop: stage.cardBackdrop
-                        tint: "clear"
-                        metrics: Logic.resolveFrame({ radius: center.cardRadius * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
+                    Loader {
+                        active: row.glazed
+                        sourceComponent: Primitives.LiquidGlass {
+                            readonly property var r: Logic.recedeRect({ x: row.inset, y: row.headerHeight, width: center.popupWidth, height: row.cardHeight }, row.recession, row.viewY, row.width)
+                            x: r.x - center.spill
+                            y: r.y - center.spill
+                            width: r.width + center.spill * 2
+                            height: Math.max(0, Math.min(r.height, row.span.bottom - row.viewY - r.y)) + center.spill * 2
+                            visible: row.shown && !row.recession.retired && height > center.spill * 2 + 1
+                            opacity: row.recession.opacity
+                            spec: center.spec
+                            backdrop: stage.cardBackdrop
+                            tint: "clear"
+                            metrics: Logic.resolveFrame({ radius: center.cardRadius * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
+                        }
                     }
 
                     Item {
@@ -578,64 +760,72 @@ PanelWindow {
                         ]
 
                         // an expanded group's header: app · show less · ×.
-                        Item {
+                        Loader {
                             x: row.inset
                             width: center.popupWidth
                             height: row.headerHeight
-                            visible: row.slot.header
+                            active: row.slot.header
                             enabled: row.recession.resting
-                            Primitives.T {
-                                anchors.left: parent.left
-                                anchors.leftMargin: 4
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: (row.modelData && row.modelData.appName) || row.slot.key.replace(/^[a-z]+:/, "")
-                                size: "headline"
-                                ink: Design.Theme.t.glassInk
-                                elide: Text.ElideRight
-                                width: parent.width - 150
-                            }
-                            Row {
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 6
-                                Rectangle {
-                                    implicitWidth: lessText.implicitWidth + 20
-                                    implicitHeight: 24
-                                    radius: 12
-                                    color: lessMouse.pressed ? Qt.rgba(1, 1, 1, 0.3) : lessMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
-                                    border.color: Qt.rgba(1, 1, 1, 0.12)
-                                    Primitives.T {
-                                        id: lessText
-                                        anchors.centerIn: parent
-                                        text: "show less"
-                                        size: "footnote"
-                                        ink: Design.Theme.t.glassInk
-                                    }
-                                    MouseArea {
-                                        id: lessMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: center.setExpanded(row.slot.key, false)
-                                    }
+                            sourceComponent: Item {
+                                Primitives.T {
+                                    anchors.left: parent.left
+                                    anchors.leftMargin: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: (row.modelData && row.modelData.appName) || row.slot.key.replace(/^[a-z]+:/, "")
+                                    size: "headline"
+                                    ink: Design.Theme.t.glassInk
+                                    elide: Text.ElideRight
+                                    width: parent.width - 150
                                 }
-                                CircleButton { onClicked: center.history.dismissGroup(row.slot.key) }
+                                Row {
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 6
+                                    Rectangle {
+                                        implicitWidth: lessText.implicitWidth + 20
+                                        implicitHeight: 24
+                                        radius: 12
+                                        color: lessMouse.pressed ? Qt.rgba(1, 1, 1, 0.3) : lessMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(1, 1, 1, 0.16)
+                                        border.color: Qt.rgba(1, 1, 1, 0.12)
+                                        Primitives.T {
+                                            id: lessText
+                                            anchors.centerIn: parent
+                                            text: "show less"
+                                            size: "footnote"
+                                            ink: Design.Theme.t.glassInk
+                                        }
+                                        MouseArea {
+                                            id: lessMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: center.setExpanded(row.slot.key, false)
+                                        }
+                                    }
+                                    CircleButton { onClicked: center.history.dismissGroup(row.slot.key) }
+                                }
                             }
                         }
 
-                        NotificationItem {
-                            id: notifItem
+                        Loader {
                             x: row.inset
                             y: row.headerHeight
                             width: center.popupWidth
                             height: row.cardHeight
-                            notification: row.notice
-                            time: row.modelData ? row.modelData.time : ""
-                            groupSize: row.fronting ? row.slot.size : 1
-                            iconActive: row.shown
-                            enabled: row.shown && row.recession.resting && center.isOpen
-                            onDismissed: if (row.modelData) center.history.dismiss(row.modelData.id)
-                            onActivated: if (row.fronting) center.setExpanded(row.slot.key, true)
+                            active: row.wanted
+                            onLoaded: {
+                                item.settle()
+                                row.card = item
+                            }
+                            sourceComponent: NotificationItem {
+                                notification: row.notice
+                                time: row.modelData ? row.modelData.time : ""
+                                groupSize: row.fronting ? row.slot.size : 1
+                                iconActive: row.shown
+                                enabled: row.shown && row.recession.resting && center.isOpen
+                                onDismissed: if (row.modelData) center.history.dismiss(row.modelData.id)
+                                onActivated: if (row.fronting) center.setExpanded(row.slot.key, true)
+                            }
                         }
                     }
                 }

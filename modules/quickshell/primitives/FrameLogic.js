@@ -2243,6 +2243,71 @@ function holdStable(
   return before.map((r, i) => r.id in shownAfter && !displaced[r.key] && shownBefore[i] && shownAfter[r.id]);
 }
 
+/** a `ModelOp`, or a run of them ListModel does in one go. */
+
+/** `ops` with neighbouring removes, and neighbouring inserts, as one. */
+function modelRuns(ops) {
+  const out = [];
+  for (const o of ops) {
+    const was = out[out.length - 1];
+    if (o.op === "remove" && was?.op === "remove" && (o.at === was.at || o.at === was.at - 1)) out[out.length - 1] = { op: "remove", at: o.at, count: was.count + 1 };
+    else if (o.op === "insert" && was?.op === "insert" && o.at === was.at + was.ids.length) out[out.length - 1] = { op: "insert", at: was.at, ids: was.ids.concat([o.id]) };
+    else if (o.op === "remove") out.push({ op: "remove", at: o.at, count: 1 });
+    else if (o.op === "insert") out.push({ op: "insert", at: o.at, ids: [o.id] });
+    else out.push(o);
+  }
+  return out;
+}
+
+/** a row's group slot, and whether a gap follows it (any but the last card). */
+
+/** a row past the end of the last list. */
+const plainPlace = { slot: { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }, spaced: false };
+
+/** whether a row in place `a` keeps its height in `b`. */
+function samePlace(a, b) {
+  return !!b && a.spaced === b.spaced && a.slot.shown === b.slot.shown && a.slot.header === b.slot.header && a.slot.collapsed === b.slot.collapsed;
+}
+
+/**
+ * the list's change from `before` (with its `slots`) to `after`, when the
+ * ids `listed` have a row. `standing` are the rows that take up room: hidden,
+ * they stay until they have closed; null while unmapped, where nothing moves.
+ * `waiting` were late before and have no row yet.
+ */
+function centerSync(
+  before,
+  slots,
+  after,
+  expanded,
+  listed,
+  standing,
+  waiting,
+) {
+  const now = groupSlots(after.map((r) => r.key), expanded);
+  const places = Object.create(null);
+  const from = Object.create(null);
+  const stable = Object.create(null);
+  const last = now.map((s) => s.shown).lastIndexOf(true);
+  const lastBefore = slots.map((s) => s.shown).lastIndexOf(true);
+  after.forEach((r, i) => {
+    places[r.id] = { slot: now[i], spaced: i < last };
+    const s = slots[i];
+    from[r.id] = s ? { slot: s, spaced: i < lastBefore } : plainPlace;
+  });
+  holdStable(before, after, expanded).forEach((s, i) => {
+    stable[before[i] .id] = s;
+  });
+  const known = before.map((r) => r.id);
+  const coming = standing ? after.filter((r, i) => now[i] .shown && known.includes(r.id) && !listed.includes(r.id) && !waiting.includes(r.id)).map((r) => r.id) : [];
+  const changed = known.length !== after.length || after.some((r, i) => r.id !== known[i]);
+  const late = changed ? [] : coming;
+  const list = after
+    .filter((r, i) => (now[i] .shown ? !standing || !(late.includes(r.id) || waiting.includes(r.id)) : !!standing && standing.includes(r.id)))
+    .map((r) => r.id);
+  return { changed: changed, slots: now, opening: changed ? coming : [], late: late, list: list, places: places, from: from, stable: stable };
+}
+
 /**
  * two bands in one pass (./shaders/edgeblur.frag): the right band and the
  * bar's top band; the larger radius and the larger darkening win, so where

@@ -13,7 +13,7 @@
  */
 import { resist, unresist } from "./fluid.ts";
 
-import { groupSlots } from "./stack.ts";
+import { groupSlots, type GroupSlot } from "./stack.ts";
 
 /** blur radius at the bezel, logical px. */
 export const edgeBlurMax = 28;
@@ -220,6 +220,102 @@ export function holdStable(
   const displaced: Record<string, boolean> = Object.create(null);
   for (const k of b.order) displaced[k] = changed(k) && a.m[k] !== undefined && place(b.order, k) !== place(a.order, k);
   return before.map((r, i) => r.id in shownAfter && !displaced[r.key] && shownBefore[i]! && shownAfter[r.id]!);
+}
+
+/** a `ModelOp`, or a run of them ListModel does in one go. */
+export type ModelRun =
+  | { readonly op: "remove"; readonly at: number; readonly count: number }
+  | { readonly op: "insert"; readonly at: number; readonly ids: readonly number[] }
+  | { readonly op: "move"; readonly from: number; readonly to: number };
+
+/** `ops` with neighbouring removes, and neighbouring inserts, as one. */
+export function modelRuns(ops: readonly ModelOp[]): ModelRun[] {
+  const out: ModelRun[] = [];
+  for (const o of ops) {
+    const was = out[out.length - 1];
+    if (o.op === "remove" && was?.op === "remove" && (o.at === was.at || o.at === was.at - 1)) out[out.length - 1] = { op: "remove", at: o.at, count: was.count + 1 };
+    else if (o.op === "insert" && was?.op === "insert" && o.at === was.at + was.ids.length) out[out.length - 1] = { op: "insert", at: was.at, ids: was.ids.concat([o.id]) };
+    else if (o.op === "remove") out.push({ op: "remove", at: o.at, count: 1 });
+    else if (o.op === "insert") out.push({ op: "insert", at: o.at, ids: [o.id] });
+    else out.push(o);
+  }
+  return out;
+}
+
+interface CenterRow {
+  readonly id: number;
+  readonly key: string;
+}
+
+/** a row's group slot, and whether a gap follows it (any but the last card). */
+export interface CenterPlace {
+  readonly slot: GroupSlot;
+  readonly spaced: boolean;
+}
+
+/** a row past the end of the last list. */
+export const plainPlace: CenterPlace = { slot: { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }, spaced: false };
+
+/** whether a row in place `a` keeps its height in `b`. */
+export function samePlace(a: CenterPlace, b: CenterPlace | undefined): boolean {
+  return !!b && a.spaced === b.spaced && a.slot.shown === b.slot.shown && a.slot.header === b.slot.header && a.slot.collapsed === b.slot.collapsed;
+}
+
+export interface CenterSync {
+  /** entries came, went or moved; else only groups opened or closed. */
+  readonly changed: boolean;
+  readonly slots: GroupSlot[];
+  /** a new front without a row: it gets one first, to open from. */
+  readonly opening: number[];
+  /** a group's members it just opened to, without a row: theirs come as it opens. */
+  readonly late: number[];
+  /** the ids with a row after: every card but the late ones, and what is still closing. */
+  readonly list: number[];
+  /** each row's place, by id. */
+  readonly places: Record<string, CenterPlace>;
+  /** each row's while the list changes: the one its index had. an arrival's height starts there. */
+  readonly from: Record<string, CenterPlace>;
+  /** holdStable, by id. */
+  readonly stable: Record<string, boolean>;
+}
+
+/**
+ * the list's change from `before` (with its `slots`) to `after`, when the
+ * ids `listed` have a row. `standing` are the rows that take up room: hidden,
+ * they stay until they have closed; null while unmapped, where nothing moves.
+ * `waiting` were late before and have no row yet.
+ */
+export function centerSync(
+  before: readonly CenterRow[],
+  slots: readonly GroupSlot[],
+  after: readonly CenterRow[],
+  expanded: Readonly<Record<string, boolean>>,
+  listed: readonly number[],
+  standing: readonly number[] | null,
+  waiting: readonly number[],
+): CenterSync {
+  const now = groupSlots(after.map((r) => r.key), expanded);
+  const places: Record<string, CenterPlace> = Object.create(null);
+  const from: Record<string, CenterPlace> = Object.create(null);
+  const stable: Record<string, boolean> = Object.create(null);
+  const last = now.map((s) => s.shown).lastIndexOf(true);
+  const lastBefore = slots.map((s) => s.shown).lastIndexOf(true);
+  after.forEach((r, i) => {
+    places[r.id] = { slot: now[i]!, spaced: i < last };
+    const s = slots[i];
+    from[r.id] = s ? { slot: s, spaced: i < lastBefore } : plainPlace;
+  });
+  holdStable(before, after, expanded).forEach((s, i) => {
+    stable[before[i]!.id] = s;
+  });
+  const known = before.map((r) => r.id);
+  const coming = standing ? after.filter((r, i) => now[i]!.shown && known.includes(r.id) && !listed.includes(r.id) && !waiting.includes(r.id)).map((r) => r.id) : [];
+  const changed = known.length !== after.length || after.some((r, i) => r.id !== known[i]);
+  const late = changed ? [] : coming;
+  const list = after
+    .filter((r, i) => (now[i]!.shown ? !standing || !(late.includes(r.id) || waiting.includes(r.id)) : !!standing && standing.includes(r.id)))
+    .map((r) => r.id);
+  return { changed: changed, slots: now, opening: changed ? coming : [], late: late, list: list, places: places, from: from, stable: stable };
 }
 
 /**

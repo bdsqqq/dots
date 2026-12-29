@@ -7,6 +7,7 @@ Rectangle {
     property bool iconActive
     signal dismissed()
     signal activated()
+    function settle(): void {}
     implicitHeight: 60
     color: "red"
 }
