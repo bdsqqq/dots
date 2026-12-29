@@ -249,10 +249,21 @@ function sliding(seconds) {
 
 /** one layer placed in a Symbol.qml frame, in px. */
 
+/** where `symbol`'s paths go, all of them, centred in a frame of `width` x `height` px at `unit` px per pt. */
+function placePaths(symbol, unit, width, height) {
+  if (!symbol) return { x: 0, y: 0, pathScale: 1 };
+  return {
+    x: (width - symbol.width * unit) / 2 + symbol.tx * unit,
+    y: (height - symbol.height * unit) / 2 + symbol.ty * unit,
+    pathScale: symbol.scale * unit,
+  };
+}
+
 /** every layer of `symbol`, centred in a frame of `width` x `height` px at `unit` px per pt. */
 function placeLayers(symbol, unit, width, height) {
   const originX = (width - symbol.width * unit) / 2;
   const originY = (height - symbol.height * unit) / 2;
+  const { x, y, pathScale } = placePaths(symbol, unit, width, height);
   return symbol.layers.map((layer) => {
     const pt = layerBox(symbol, layer);
     const box = {
@@ -263,9 +274,9 @@ function placeLayers(symbol, unit, width, height) {
     };
     return {
       layer,
-      x: originX + symbol.tx * unit,
-      y: originY + symbol.ty * unit,
-      pathScale: symbol.scale * unit,
+      x,
+      y,
+      pathScale,
       box,
       cx: (box.x0 + box.x1) / 2,
       cy: (box.y0 + box.y1) / 2,
@@ -321,6 +332,23 @@ function drawGroups(placed) {
     else groups.push({ painted: [item], cutters });
   });
   return groups;
+}
+
+const resting = [];
+
+/** `drawGroups` of a symbol at rest: the same at any size, so worked out once. */
+function stillGroups(symbol) {
+  const hit = resting.find((entry) => entry.symbol === symbol);
+  if (hit) return hit.groups;
+  const layers = (placed) => placed.map((item) => item.layer);
+  const groups = drawGroups(placeLayers(symbol, 1, 0, 0)).map((group) => ({ painted: layers(group.painted), cutters: layers(group.cutters) }));
+  resting.push({ symbol, groups });
+  return groups;
+}
+
+/** a change of value that lights or dims a layer. */
+function valueShows(symbol, from, to) {
+  return symbol.layers.some((layer) => painted(layer) && layerOpacity(layer, from) !== layerOpacity(layer, to));
 }
 
 /**
