@@ -229,26 +229,48 @@ PanelWindow {
         const had = listed()
         relist(synced.map(r => r.id).filter(id => had.includes(id) || ids.includes(id)))
     }
-    // an opening group's first `most` members get their cards `step` at a
-    // time, still closed, and it opens once they are there: all of them in one
-    // go would drop frames.
-    readonly property int most: 5
-    readonly property int step: 1
-    property var preparing: []
+    // an opening group moves at once: its members' rows come bare, only their
+    // height (`measure`). their glass and then their cards follow between
+    // frames, from the top: all of it in one go would drop frames.
+    property bool bare: false
+    property bool making: false
     Timer {
         interval: 1
         repeat: true
-        running: center.preparing.length > 0
+        running: center.making
         onTriggered: {
-            const ids = center.preparing
-            center.fill(ids.slice(0, center.step))
-            center.preparing = ids.slice(center.step)
-            if (center.preparing.length === 0) center.commit(0)
+            const end = Date.now() + 5
+            do if (!center.dress()) {
+                center.making = Object.keys(center.births).length > 0
+                return
+            }
+            while (Date.now() < end)
         }
     }
-    // members past those, by id: they come with its first step, already grown
-    // that far (`birth` in the delegate), so the list builds only as many as
-    // it has room for. one that comes into view later is full height.
+    function dress(): bool {
+        const items = list.rowItems().filter(it => it && it.shown)
+        const glass = items.find(it => !it.glazed)
+        const card = glass ? null : items.find(it => !it.wanted)
+        if (glass) glass.glazed = true
+        else if (card) card.wanted = true
+        return !!(glass || card)
+    }
+    NotificationItem {
+        id: ruler
+        width: center.popupWidth
+        visible: false
+        enabled: false
+        iconActive: false
+        notification: ({ summary: "", body: "", appName: "" })
+    }
+    function measure(notice): real {
+        ruler.notification = notice
+        ruler.settle()
+        return ruler.implicitHeight
+    }
+    // an opening group's members, by id: they come with its first step, already
+    // grown that far (`birth` in the delegate), so the list builds only as many
+    // as it has room for. one that comes into view later is full height.
     property var births: Object.create(null)
     Component {
         id: birthType
@@ -266,16 +288,20 @@ PanelWindow {
                 running: true
                 onFinished: center.grew(birth)
             }
-            onGrownChanged: {
-                if (grown <= 0) return
-                const mine = ids.filter(id => center.births[id] === birth)
-                if (mine.length === 0) return
-                center.fill(mine)
-                const left = Object.create(null)
-                for (const id in center.births) if (center.births[id] !== birth) left[id] = center.births[id]
-                center.births = left
-            }
+            onGrownChanged: if (grown > 0) center.enter(birth)
         }
+    }
+    function enter(birth): void {
+        const ids = birth.ids.filter(id => births[id] === birth)
+        if (ids.length === 0) return
+        bare = true
+        fill(ids)
+        // the list's own height follows its rows': what that makes room for.
+        list.forceLayout()
+        bare = false
+        const left = Object.assign(Object.create(null), births)
+        for (const id of ids) delete left[id]
+        births = left
     }
     function grew(birth): void {
         for (const it of list.rowItems()) if (it && it.birth === birth) it.letGo()
@@ -310,20 +336,13 @@ PanelWindow {
         fill(left)
     }
     function syncModel(): void {
-        preparing = []
-        commit(most)
-    }
-    function commit(most: int): void {
+        if (catchingUp) catchUp(Infinity)
         const next = rows.map(e => ({ id: e.id, key: e.key }))
-        const plan = Logic.centerSync(synced, slots, next, expanded, listed(), mapped ? list.standing() : null, Object.keys(births).map(Number), most)
-        if (!plan.changed && plan.opening.length > step) {
-            fill(plan.opening.slice(0, step))
-            preparing = plan.opening.slice(step)
-            return
-        }
+        const plan = Logic.centerSync(synced, slots, next, expanded, listed(), mapped ? list.standing() : null, Object.keys(births).map(Number))
         const known = synced.map(r => r.id)
         fill(plan.opening)
         list.letGo(plan.places)
+        if (plan.changed) list.letGo(plan.from)
         synced = next
         slots = plan.slots
         const born = Object.create(null)
@@ -340,10 +359,11 @@ PanelWindow {
         relist(lacking ? plan.list.filter(id => list.built(id) || !known.includes(id)) : plan.list)
         places = plan.places
         if (plan.changed) list.repin()
+        // one that hid before it had its card may be back.
+        making = true
     }
     // rows that have closed go.
     function prune(): void {
-        if (preparing.length > 0) return
         const standing = list.standing()
         relist(listed().filter(id => places[id]?.slot.shown || standing.includes(id)))
     }
@@ -650,7 +670,14 @@ PanelWindow {
                     readonly property bool shown: slot.shown
                     readonly property bool fronting: slot.collapsed && slot.pos === 0
                     readonly property real headerHeight: slot.header ? 36 : 0
-                    readonly property real cardHeight: notifItem.implicitHeight
+                    property Item card: null
+                    // whether its glass and its card are due.
+                    property bool glazed: false
+                    property bool wanted: false
+                    property real measured: 0
+                    property bool made: false
+                    readonly property real cardHeight: card ? card.implicitHeight : measured
+                    onFrontingChanged: if (fronting) glazed = wanted = true
                     readonly property real peekHeight: fronting ? Logic.peekReserve(slot.size, center.popupWidth) : 0
                     readonly property real contentH: shown ? headerHeight + cardHeight + peekHeight : 0
                     readonly property real gap: shown && place.spaced ? center.cardGap : 0
@@ -664,17 +691,19 @@ PanelWindow {
                     visible: shown
                     property var birth: center.births[eid] ?? null
                     function letGo(): void {
+                        // before its height changes, or it would jump there.
                         grow.enabled = true
                         birth = null
                     }
                     // its height counts at once: the list builds until it is full.
                     Component.onCompleted: {
-                        if (!birth) return
                         // its own from here on.
-                        birth = center.births[eid]
-                        notifItem.settle()
+                        if (birth) birth = center.births[eid]
+                        if (center.bare) measured = center.measure(notice)
+                        else glazed = wanted = true
+                        made = true
                     }
-                    Behavior on height { id: grow; enabled: !row.birth; NumberAnimation { duration: 150; easing.type: Easing.OutQuint } }
+                    Behavior on height { id: grow; enabled: row.made && !row.birth; NumberAnimation { duration: 150; easing.type: Easing.OutQuint } }
 
                     readonly property real viewY: y - list.contentY
                     readonly property var recession: Logic.recede(viewY, contentH, gap, list.headerBottom)
@@ -698,18 +727,21 @@ PanelWindow {
                             metrics: Logic.resolveFrame({ radius: center.cardRadius * modelData.scale * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
                         }
                     }
-                    Primitives.LiquidGlass {
-                        readonly property var r: Logic.recedeRect({ x: row.inset, y: row.headerHeight, width: center.popupWidth, height: row.cardHeight }, row.recession, row.viewY, row.width)
-                        x: r.x - center.spill
-                        y: r.y - center.spill
-                        width: r.width + center.spill * 2
-                        height: Math.max(0, Math.min(r.height, row.span.bottom - row.viewY - r.y)) + center.spill * 2
-                        visible: row.shown && !row.recession.retired && height > center.spill * 2 + 1
-                        opacity: row.recession.opacity
-                        spec: center.spec
-                        backdrop: stage.cardBackdrop
-                        tint: "clear"
-                        metrics: Logic.resolveFrame({ radius: center.cardRadius * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
+                    Loader {
+                        active: row.glazed
+                        sourceComponent: Primitives.LiquidGlass {
+                            readonly property var r: Logic.recedeRect({ x: row.inset, y: row.headerHeight, width: center.popupWidth, height: row.cardHeight }, row.recession, row.viewY, row.width)
+                            x: r.x - center.spill
+                            y: r.y - center.spill
+                            width: r.width + center.spill * 2
+                            height: Math.max(0, Math.min(r.height, row.span.bottom - row.viewY - r.y)) + center.spill * 2
+                            visible: row.shown && !row.recession.retired && height > center.spill * 2 + 1
+                            opacity: row.recession.opacity
+                            spec: center.spec
+                            backdrop: stage.cardBackdrop
+                            tint: "clear"
+                            metrics: Logic.resolveFrame({ radius: center.cardRadius * row.recession.scale, padding: 0, border: 0, margin: 0, mask: Logic.allCorners, fit: "nested", outer: null, width: r.width, height: r.height })
+                        }
                     }
 
                     Item {
@@ -777,19 +809,25 @@ PanelWindow {
                             }
                         }
 
-                        NotificationItem {
-                            id: notifItem
+                        Loader {
                             x: row.inset
                             y: row.headerHeight
                             width: center.popupWidth
                             height: row.cardHeight
-                            notification: row.notice
-                            time: row.modelData ? row.modelData.time : ""
-                            groupSize: row.fronting ? row.slot.size : 1
-                            iconActive: row.shown
-                            enabled: row.shown && row.recession.resting && center.isOpen
-                            onDismissed: if (row.modelData) center.history.dismiss(row.modelData.id)
-                            onActivated: if (row.fronting) center.setExpanded(row.slot.key, true)
+                            active: row.wanted
+                            onLoaded: {
+                                item.settle()
+                                row.card = item
+                            }
+                            sourceComponent: NotificationItem {
+                                notification: row.notice
+                                time: row.modelData ? row.modelData.time : ""
+                                groupSize: row.fronting ? row.slot.size : 1
+                                iconActive: row.shown
+                                enabled: row.shown && row.recession.resting && center.isOpen
+                                onDismissed: if (row.modelData) center.history.dismiss(row.modelData.id)
+                                onActivated: if (row.fronting) center.setExpanded(row.slot.key, true)
+                            }
                         }
                     }
                 }

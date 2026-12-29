@@ -211,6 +211,51 @@ TestCase {
         wait(300)
         fire(c, 100)
     }
+    // whatever comes while a group opens, each act lands, and no card on show
+    // is left without its text.
+    function test_interruptedOpening_data() {
+        const key = "desktop:app1", ids = () => history.entries.filter(e => e.key === key).map(e => e.id)
+        const acts = {
+            "second tap": c => { c.setExpanded(key, false); return () => !c.expanded[key] && ids().length === 10 },
+            "show less": c => { mouseClick(find(c.contentItem, i => i.text === "show less").parent); return () => !c.expanded[key] && ids().length === 10 },
+            "off and on": c => { c.setExpanded(key, false); c.setExpanded(key, true); return () => !!c.expanded[key] && ids().length === 10 },
+            "another group": c => { c.setExpanded("desktop:app2", true); return () => !!c.expanded[key] && !!c.expanded["desktop:app2"] },
+            "front dismissed": () => { const id = ids()[0]; history.dismiss(id); return () => !ids().includes(id) && ids().length === 9 },
+            "member dismissed": () => { const id = ids()[2]; history.dismiss(id); return () => !ids().includes(id) && ids().length === 9 },
+            "arrival in it": () => { history.record(notice(200, "app1")); return () => ids()[0] === 200 && ids().length === 11 },
+            "arrival elsewhere": () => { history.record(notice(200, "app3")); return () => ids().length === 10 && history.count === 31 },
+            "clear all": () => { history.clearAll(); return () => history.count === 0 },
+            "closed": c => { c.isOpen = false; return () => !c.mapped && history.count === 30 }
+        }
+        const out = []
+        for (const name in acts) for (const at of [0, 20, 60]) out.push({ tag: `${name} at ${at}`, act: acts[name], at: at, key: key })
+        return out
+    }
+    function test_interruptedOpening(d) {
+        fill(30, 3)
+        const c = make()
+        c.isOpen = true
+        wait(20)
+        c.setExpanded(d.key, true)
+        if (d.at > 0) wait(d.at)
+        const landed = d.act(c)
+        // at once, but for the slide out.
+        if (c.isOpen) verify(landed())
+        else tryVerify(landed, 1000)
+        compare(c.synced.map(e => e.id).sort().join(), history.entries.map(e => e.id).sort().join())
+        tryVerify(() => !c.busy, 1000)
+        wait(300)
+        const want = c.slots.map((s, i) => s.shown ? c.synced[i].id : 0).filter(id => id > 0)
+        compare(history.entries.length, c.slots.length)
+        const got = []
+        for (let i = 0; i < list(c).count; i++) {
+            const r = list(c).itemAtIndex(i)
+            if (r) verify(r.card && r.glazed, "row " + r.eid)
+            if (r) verify(Math.abs(r.height - r.contentH - r.gap) < 0.1, "height " + r.eid)
+            got.push(r ? r.eid : want[i])
+        }
+        compare(got.join(), want.join())
+    }
     function test_rowsKeepTheirItems() {
         fill(12, 3)
         const c = make()
@@ -232,7 +277,7 @@ TestCase {
         c.isOpen = true
         compare(shown(), "12,11,10")
         c.setExpanded("desktop:app1", true)
-        tryVerify(() => !c.busy, 1000)
+        tryVerify(() => list(c).count === 6, 1000)
         compare(shown(), "12,11,10,7,4,1")
         compare(c.slots.map(s => s.key.slice(-1)).join(""), "000022221111")
     }
@@ -264,7 +309,7 @@ TestCase {
         const c = make()
         c.isOpen = true
         c.setExpanded("desktop:app1", true)
-        tryVerify(() => !c.busy, 1000)
+        tryVerify(() => list(c).count === 5, 1000)
         const at = [4, 1].map(id => row(c, id).cardHeight)
         wait(400)
         compare([4, 1].map(id => row(c, id).cardHeight), at)
@@ -288,6 +333,22 @@ TestCase {
         for (const r of came) compare(share(r).toFixed(2), "1.00", "row " + r.eid)
     }
 
+    // a member that becomes the front as its group opens goes on from its height.
+    function test_newFrontMidExpandDoesNotJump() {
+        fill(12, 3)
+        const c = make()
+        c.isOpen = true
+        wait(20)
+        c.setExpanded("desktop:app0", true)
+        for (let i = 0; i < 500 && !(row(c, 9)?.height > 0); i++) wait(1)
+        const was = row(c, 9).height
+        verify(was > 0 && was < 0.8 * (row(c, 9).contentH + row(c, 9).gap), "still opening: " + was)
+        history.dismiss(12)
+        verify(row(c, 9).slot.header)
+        verify(row(c, 9).height - was < 20, `${was} -> ${row(c, 9).height}`)
+        tryVerify(() => Math.abs(row(c, 9).height - row(c, 9).contentH - row(c, 9).gap) < 0.1, 1000)
+    }
+
     // late rows grow in step with the first ones, from nothing to their height.
     function test_membersGrowTogether() {
         fill(100, 1)
@@ -295,7 +356,7 @@ TestCase {
         c.isOpen = true
         wait(20)
         c.setExpanded("desktop:app0", true)
-        tryVerify(() => !c.busy, 1000)
+        tryVerify(() => list(c).count > 1, 1000)
         const seen = Object.create(null)
         for (const end = Date.now() + 400; Date.now() < end; wait(4)) {
             const parts = []

@@ -2283,7 +2283,6 @@ function centerSync(
   listed,
   standing,
   waiting,
-  most,
 ) {
   const now = groupSlots(after.map((r) => r.key), expanded);
   const places = Object.create(null);
@@ -2301,12 +2300,12 @@ function centerSync(
   });
   const known = before.map((r) => r.id);
   const coming = standing ? after.filter((r, i) => now[i] .shown && known.includes(r.id) && !listed.includes(r.id) && !waiting.includes(r.id)).map((r) => r.id) : [];
-  const late = coming.slice(most);
+  const changed = known.length !== after.length || after.some((r, i) => r.id !== known[i]);
+  const late = changed ? [] : coming;
   const list = after
     .filter((r, i) => (now[i] .shown ? !standing || !(late.includes(r.id) || waiting.includes(r.id)) : !!standing && standing.includes(r.id)))
     .map((r) => r.id);
-  const changed = known.length !== after.length || after.some((r, i) => r.id !== known[i]);
-  return { changed: changed, slots: now, opening: coming.slice(0, most), late: late, list: list, places: places, from: from, stable: stable };
+  return { changed: changed, slots: now, opening: changed ? coming : [], late: late, list: list, places: places, from: from, stable: stable };
 }
 
 /**

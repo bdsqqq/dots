@@ -265,9 +265,9 @@ export interface CenterSync {
   /** entries came, went or moved; else only groups opened or closed. */
   readonly changed: boolean;
   readonly slots: GroupSlot[];
-  /** without a row, about to show: they get one first, to open from. */
+  /** a new front without a row: it gets one first, to open from. */
   readonly opening: number[];
-  /** the same, past the first `most`: theirs comes once these have opened a little. */
+  /** a group's members it just opened to, without a row: theirs come as it opens. */
   readonly late: number[];
   /** the ids with a row after: every card but the late ones, and what is still closing. */
   readonly list: number[];
@@ -293,7 +293,6 @@ export function centerSync(
   listed: readonly number[],
   standing: readonly number[] | null,
   waiting: readonly number[],
-  most: number,
 ): CenterSync {
   const now = groupSlots(after.map((r) => r.key), expanded);
   const places: Record<string, CenterPlace> = Object.create(null);
@@ -311,12 +310,12 @@ export function centerSync(
   });
   const known = before.map((r) => r.id);
   const coming = standing ? after.filter((r, i) => now[i]!.shown && known.includes(r.id) && !listed.includes(r.id) && !waiting.includes(r.id)).map((r) => r.id) : [];
-  const late = coming.slice(most);
+  const changed = known.length !== after.length || after.some((r, i) => r.id !== known[i]);
+  const late = changed ? [] : coming;
   const list = after
     .filter((r, i) => (now[i]!.shown ? !standing || !(late.includes(r.id) || waiting.includes(r.id)) : !!standing && standing.includes(r.id)))
     .map((r) => r.id);
-  const changed = known.length !== after.length || after.some((r, i) => r.id !== known[i]);
-  return { changed: changed, slots: now, opening: coming.slice(0, most), late: late, list: list, places: places, from: from, stable: stable };
+  return { changed: changed, slots: now, opening: changed ? coming : [], late: late, list: list, places: places, from: from, stable: stable };
 }
 
 /**
