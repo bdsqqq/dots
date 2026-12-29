@@ -31,7 +31,8 @@ Item {
             [steam]: "[Desktop Entry]\nName=SteamOS (gamescope)\nExec=start-gamescope-session\n",
             [dir + "sway.desktop"]: "[Desktop Entry]\nName=Sway\nExec=sway\n",
             [dir + "garbage.desktop"]: "\u0000\u0007\ufffd=\n\n[[",
-            [dir + "noexec.desktop"]: "[Desktop Entry]\nName=Broken\n"
+            [dir + "noexec.desktop"]: "[Desktop Entry]\nName=Broken\n",
+            [dir + "action.desktop"]: "[Desktop Entry]\nName=Broken\n[Desktop Action steam]\nExec=start-gamescope-session\n"
         })
 
         property var auth
@@ -132,7 +133,7 @@ Item {
         }
 
         function test_unusableFilesAreLeftOut_data() {
-            return [{ tag: "missing", path: dir + "missing.desktop" }, { tag: "garbage", path: dir + "garbage.desktop" }, { tag: "no Exec", path: dir + "noexec.desktop" }];
+            return [{ tag: "missing", path: dir + "missing.desktop" }, { tag: "garbage", path: dir + "garbage.desktop" }, { tag: "no Exec", path: dir + "noexec.desktop" }, { tag: "only an action runs", path: dir + "action.desktop" }];
         }
 
         function test_unusableFilesAreLeftOut(data) {

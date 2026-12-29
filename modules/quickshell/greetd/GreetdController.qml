@@ -333,6 +333,10 @@ Item {
         const lines = content.split("\n")
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i]
+            // a later group's Exec is an action's, not the session's.
+            if (line.startsWith("[") && line.trim() !== "[Desktop Entry]") {
+                break
+            }
             if (!name && line.startsWith("Name=")) {
                 name = line.substring(5).trim()
             } else if (!execCommand && line.startsWith("Exec=")) {

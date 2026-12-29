@@ -30,6 +30,9 @@ let
     # as it is, and is no file.
     sessions=
     for file in /run/current-system/sw/share/wayland-sessions/*.desktop; do
+      # it would read as two paths.
+      case "$file" in *"
+    "*) continue ;; esac
       if [ -f "$file" ]; then
         sessions="$sessions$file
     "
