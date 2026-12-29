@@ -27,6 +27,33 @@ TestCase {
     }
     WorkspaceLabels { id: labels; rows: niri.workspaceRows }
 
+    property var replies: []
+    Component {
+        id: readOutputs
+        NiriOutputs { path: "/mock/niri"; onResult: event => replies.push(event) }
+    }
+
+    function test_outputRequests() {
+        const first = readOutputs.createObject(this, { generation: 1 })
+        compare(first.requests, ['"Outputs"\n'])
+        first.parser.read('{"Ok":{"Outputs":{"DP-1":{"name":"DP-1"}}}}')
+        first.connected = false
+        compare(replies.length, 1)
+        compare(replies[0], { kind: "read", ok: true, outputs: { "DP-1": { name: "DP-1" } }, gen: 1 })
+
+        for (const bad of ['{', '{"Err":"gone"}', '{"Ok":"Handled"}', '{"Ok":{"Outputs":[]}}']) {
+            const next = readOutputs.createObject(this, { generation: 2 })
+            next.parser.read(bad)
+            next.error("disconnected")
+            compare(replies[replies.length - 1], { kind: "read", ok: false, gen: 2 })
+        }
+        const timed = readOutputs.createObject(this, { generation: 3 })
+        timed.timeout.triggered()
+        timed.parser.read('{"Ok":{"Outputs":{}}}')
+        compare(replies[5], { kind: "read", ok: false, gen: 3 })
+        compare(replies.length, 6)
+    }
+
     function test_oneWayStream() {
         const socket = niri._socket
         const send = event => socket.parser.read(JSON.stringify(event))

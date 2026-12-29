@@ -6,11 +6,11 @@
 // the revert prompt, rollback after a restart) are all in ctlStep, tested in
 // displays.test.ts.
 //
-// events in: a start, every `niri msg --json outputs` read (ok or not),
+// events in: a start, every niri Outputs read (ok or not),
 // every `niri msg output …` exit, udev drm events (`udevadm monitor --udev
 // --subsystem-match=drm`; niri's event stream has no output events), the
 // watcher dying, Quickshell.screens changing, niri's ConfigLoaded (reused
-// from design/Compositor.qml's event stream), the rules file loading or
+// from NiriState via design/Compositor.qml), the rules file loading or
 // saving, accepted requests (Registry.qml begin), keep/revert, the prompt's
 // clock.
 //
@@ -119,8 +119,7 @@ Scope {
     function run(fx: var): void {
         switch (fx.kind) {
         case "read":
-            readGen = fx.gen
-            reader.running = true
+            reader.createObject(provider, { generation: fx.gen })
             break
         case "rescue":
             rescuer.command = fx.argv
@@ -179,17 +178,11 @@ Scope {
     }
 
     // ---- reads: each tagged with the generation it started under.
-    property int readGen: 0
-    Process {
+    Component {
         id: reader
-        command: ["niri", "msg", "--json", "outputs"]
-        stdout: StdioCollector { id: readerOut }
-        onExited: function(code) {
-            let raw = null
-            if (code === 0) {
-                try { raw = JSON.parse(readerOut.text) } catch (e) { raw = null }
-            }
-            provider.feed(raw !== null ? { kind: "read", ok: true, outputs: raw, gen: provider.readGen } : { kind: "read", ok: false, gen: provider.readGen })
+        NiriOutputs {
+            path: provider.session
+            onResult: event => provider.feed(event)
         }
     }
     Timer { id: readTimer; onTriggered: provider.feed({ kind: "timer", name: "read" }) }
