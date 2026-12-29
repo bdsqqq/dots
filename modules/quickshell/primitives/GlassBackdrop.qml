@@ -173,9 +173,15 @@ Item {
         property bool configured: false
         // set for this showing; kept until unmap even if `capturing` drops.
         property bool held: false
-        readonly property bool wanted: root.mapped && root.probed && (root.capturing || held)
-        onWantedChanged: if (wanted) held = true
-        captureSource: configured && wanted ? root.screen : null
+        readonly property bool wanted: configured && root.mapped && root.probed && (root.capturing || held)
+        // The protocol is chosen at source assignment. A later rules
+        // probe must neither switch it nor cycle a mapped source.
+        property bool regional: false
+        onWantedChanged: if (wanted && !held) {
+            regional = Design.Compositor.regionCapture
+            held = true
+        }
+        captureSource: held && root.mapped ? root.screen : null
         // never paints in the scene: as the provider's source, hideSource
         // hides it; with the wallpaper standing in, a capture held after
         // `live` turned off still has its frame, so this hides it. only
@@ -189,7 +195,7 @@ Item {
         // where it exists.
         Component.onCompleted: {
             if ("frameInterval" in capture) capture.frameInterval = Design.Tokens.liveBackdropIntervalMs
-            if ("captureRegion" in capture) capture.captureRegion = Qt.binding(() => root.region)
+            if ("captureRegion" in capture) capture.captureRegion = Qt.binding(() => regional ? root.region : Qt.rect(0, 0, 0, 0))
             configured = true
         }
     }

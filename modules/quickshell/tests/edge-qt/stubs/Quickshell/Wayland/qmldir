@@ -1,3 +1,4 @@
 module Quickshell.Wayland
+ScreencopyView 1.0 ScreencopyView.qml
 WlrLayer 1.0 WlrLayer.qml
 WlrKeyboardFocus 1.0 WlrKeyboardFocus.qml

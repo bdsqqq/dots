@@ -5,7 +5,10 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   tilesInView,
   applyNiriEvent,
@@ -27,6 +30,36 @@ import {
   reconnectDelay,
   strongerTrigger,
 } from "./niri.ts";
+
+test("the running compositor, not PATH, must have readable screencopy catch-up support", { skip: process.platform !== "linux" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "glass-probe-"));
+  try {
+    const source = readFileSync(new URL("../design/Compositor.qml", import.meta.url), "utf8");
+    const cmd = /command: \["bash", "-c", `([^`]+)`\]/.exec(source)![1]!.replaceAll("\\$", "$").replaceAll("\\\\", "\\");
+    // Run the real probe with its own PID as the compositor. Its copy
+    // of bash treats "validate" as a script instead of reading real config.
+    mkdirSync(join(root, "bin"));
+    mkdirSync(join(root, "share/niri"), { recursive: true });
+    const exe = join(root, "bin/niri");
+    copyFileSync(execFileSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).trim(), exe);
+    writeFileSync(join(root, "validate"), "exit 0\n");
+    writeFileSync(join(root, "config.kdl"), "");
+    const probe = () => execFileSync(exe, ["-s"], {
+      cwd: root, input: "NIRI_SOCKET=niri.test.$$.sock\n" + cmd, encoding: "utf8",
+      env: { PATH: process.env.PATH, NIRI_CONFIG: join(root, "config.kdl") },
+    }).split("|")[1];
+    const marker = join(root, "share/niri/screencopy-catch-up");
+    assert.equal(probe(), "ext");
+    writeFileSync(marker, "");
+    assert.equal(probe(), "wlr");
+    if (process.getuid?.() !== 0) {
+      chmodSync(marker, 0);
+      assert.equal(probe(), "ext");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const rule = `layer-rule {
     match namespace="^quickshell-(bar|notifications|notification-center|overlay-host|control-center|launcher)$"

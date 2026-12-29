@@ -4,4 +4,5 @@ QtObject {
     property bool liveCapture: true
     property bool feedbackLive: liveCapture
     property bool probed: true
+    property bool regionCapture: false
 }

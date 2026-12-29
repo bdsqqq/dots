@@ -42,12 +42,15 @@ try {
   copyFileSync(join(here, "shell/Registry.qml"), join(dir, "verticals/Registry.qml"));
   writeFileSync(join(dir, "design/Probe.qml"), readFileSync(join(shell, "design/Compositor.qml"), "utf8").replace("pragma Singleton", ""));
   copyFileSync(join(here, "shell/Compositor.qml"), join(dir, "design/Compositor.qml"));
+  // Keep the real capture lifecycle too. Only the attached window is
+  // replaced: the test drives its transient DPR during each map.
+  writeFileSync(join(dir, "primitives/Capture.qml"), readFileSync(join(shell, "primitives/GlassBackdrop.qml"), "utf8").replaceAll("QsWindow.window", "Quickshell.screen"));
   copyFileSync(join(here, "shell/GlassBackdrop.qml"), join(dir, "primitives/GlassBackdrop.qml"));
   copyFileSync(join(here, "shell/DetailCard.qml"), join(dir, "controls/DetailCard.qml"));
   copyFileSync(join(here, "shell/LayoutFile.qml"), join(dir, "controlcenter/LayoutFile.qml"));
   for (const file of ["NotificationItem.qml", "BatteryModule.qml", "BrightnessModule.qml", "BluetoothModule.qml", "NiriWorkspacesLoader.qml", "Registry.qml"]) copyFileSync(join(here, "shell", file), join(dir, file));
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
-  const tests = process.argv[3] ? [process.argv[3]] : ["tst_workspaces.qml", "tst_edge.qml", "tst_top.qml", "tst_navigation.qml", "tst_stream.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml", "tst_osd.qml", "tst_together.qml", "tst_layers.qml"];
+  const tests = process.argv[3] ? [process.argv[3]] : ["tst_capture.qml", "tst_workspaces.qml", "tst_edge.qml", "tst_top.qml", "tst_navigation.qml", "tst_stream.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml", "tst_osd.qml", "tst_together.qml", "tst_layers.qml"];
   if (tests.includes("tst_workspaces.qml")) copyFileSync(join(shell, "NiriWorkspacesLoader.qml"), join(dir, "WorkspaceLabels.qml"));
   const real = join(dir, "real");
   if (tests.includes("tst_layers.qml")) {
