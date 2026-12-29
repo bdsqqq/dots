@@ -24,6 +24,7 @@ TestCase {
         Quickshell.screen.height = 800
         Design.Compositor.scales.clear()
         view.outputScale = 0
+        view.parked = false
         Design.Compositor.regionCapture = false
         Quickshell.captureWindow.devicePixelRatio = 1
         Quickshell.run = null
@@ -126,21 +127,88 @@ TestCase {
         }
     }
 
-    function test_rotate_keeps_the_region() {
+    function test_rotate_keeps_the_panel() {
         Design.Compositor.regionCapture = true
         Quickshell.captureWindow.devicePixelRatio = 1.5
-        Quickshell.screen.width = 1440
-        Quickshell.screen.height = 960
         glass.mapped = true
         const count = view.starts
-        const fallbacks = view.fallbacks
-        compare(view.frameRegion, Qt.rect(574, 0, 866, 960))
-        Quickshell.screen.width = 960
-        Quickshell.screen.height = 1440
-        tryCompare(view, "frameRegion", Qt.rect(94, 0, 866, 1440))
-        verify(glass.revealed && glass.cropped)
+        const texture = glass.texture
+        compare(view.frameRegion, Qt.rect(414, 0, 866, 800))
+        view.parked = true
+        Quickshell.screen.width = 800
+        Quickshell.screen.height = 1280
+        wait(10)
+        verify(glass.revealed)
+        compare(glass.texture, texture)
+        verify(!texture.live, "keep the accepted copy until portrait arrives")
+        view.parked = false
+        view.sourceSize = Qt.size(1200, 1299)
+        tryCompare(view, "sourceSize", Qt.size(1200, 1920))
+        verify(glass.revealed && glass.texture.live && !glass.cropped)
         compare(view.starts, count)
-        compare(view.fallbacks, fallbacks)
+    }
+
+    function test_parked_bar_turns_sideways() {
+        Design.Compositor.regionCapture = true
+        Quickshell.captureWindow.devicePixelRatio = 1.5
+        const bar = createTemporaryObject(barType, this)
+        const capture = bar.children.find(i => "captureSource" in i)
+        compare(capture.sourceSize, Qt.size(1920, 128))
+        capture.parked = true
+        Quickshell.screen.width = 800
+        Quickshell.screen.height = 1280
+        wait(10)
+        compare(capture.captureRegion, Qt.rect(0, 0, 800, 85))
+        capture.parked = false
+        capture.sourceSize = Qt.size(128, 1920)
+        tryCompare(capture, "requests", 1)
+        compare(capture.fallbacks, 0)
+        compare(capture.sourceSize, Qt.size(1200, 128))
+        compare(capture.starts, 1)
+        verify(bar.cropped && bar.revealed)
+    }
+
+    Component {
+        id: barType
+        Primitives.Capture {
+            screen: Quickshell.screen
+            mapped: true
+            mipmap: true
+            compact: true
+            region: Qt.rect(0, 0, width, 85)
+        }
+    }
+
+    function test_uncropped_starts_immediately_data() {
+        return [{ tag: "portrait", scale: 1.5 }, { tag: "integer", scale: 1 }, { tag: "double", scale: 2 }]
+    }
+    function test_uncropped_starts_immediately(row) {
+        Design.Compositor.regionCapture = true
+        Quickshell.screen.width = 800
+        Quickshell.screen.height = 1280
+        Quickshell.captureWindow.devicePixelRatio = row.scale
+        if (row.scale !== 1.5) Design.Compositor.scales.forScreen(Quickshell.screen).ratio = row.scale
+        const count = view.starts
+        glass.mapped = true
+        compare(view.starts, count + 1)
+        compare(view.frameRegion.width, 0)
+    }
+
+    function test_mapped_window_refills_scale() {
+        Design.Compositor.regionCapture = true
+        Quickshell.captureWindow.devicePixelRatio = 1.5
+        glass.mapped = true
+        const entry = Design.Compositor.scales.forScreen(Quickshell.screen)
+        entry.ratio = 1.5
+        Design.Compositor.scales.clear()
+        tryCompare(entry, "ratio", 1.5, 250)
+        Quickshell.screen.width = 800
+        Quickshell.screen.height = 1280
+        tryCompare(entry, "ratio", 1.5, 250)
+        Design.Compositor.regionCapture = false
+        Design.Compositor.scales.clear()
+        Design.Compositor.regionCapture = true
+        tryCompare(entry, "ratio", 1.5, 250)
     }
 
     function test_stale_scale_never_paints_data() {

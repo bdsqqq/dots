@@ -11,6 +11,8 @@ Item {
     property int starts: 0
     property bool hasContent: false
     property int fallbacks: 0
+    property bool parked: false
+    property int requests: 0
     property real outputScale: 0
 
     onCaptureSourceChanged: {
@@ -21,6 +23,8 @@ Item {
         deliver()
     }
     function captureFrame(): void {
+        if (parked) return
+        requests++
         if (!captureRegion.width) fallbacks++
         deliver()
     }
