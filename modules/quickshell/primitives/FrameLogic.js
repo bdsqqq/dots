@@ -1687,6 +1687,10 @@ function niriCanNavigate(state, action) {
   }
 }
 
+function samePair(a, b) {
+  return a === b || (!!a && !!b && a.length === 2 && b.length === 2 && a[0] === b[0] && a[1] === b[1]);
+}
+
 /** applies one event-stream message; true if it can change what covers an output. */
 function applyNiriEvent(m, ev) {
   if (ev["MonitorsPowerChanged"]) {
@@ -1723,7 +1727,13 @@ function applyNiriEvent(m, ev) {
     for (const w of ev["WindowsChanged"].windows) m.windows[w.id] = w;
   } else if (ev["WindowOpenedOrChanged"]) {
     const w = ev["WindowOpenedOrChanged"].window;
+    const old = m.windows[w.id];
     m.windows[w.id] = w;
+    // Title and keyboard focus churn don't affect navigation, coverage or activeApp.
+    if (old && old.workspace_id === w.workspace_id && old.app_id === w.app_id && old.is_floating === w.is_floating
+      && samePair(old.layout?.tile_size, w.layout?.tile_size)
+      && samePair(old.layout?.tile_pos_in_workspace_view, w.layout?.tile_pos_in_workspace_view)
+      && samePair(old.layout?.pos_in_scrolling_layout, w.layout?.pos_in_scrolling_layout)) return false;
   } else if (ev["WindowClosed"]) {
     delete m.windows[ev["WindowClosed"].id];
   } else if (ev["WindowLayoutsChanged"]) {

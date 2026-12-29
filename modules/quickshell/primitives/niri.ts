@@ -504,6 +504,10 @@ export function niriCanNavigate(state: NiriNavigation | null, action: string): b
   }
 }
 
+function samePair(a?: [number, number] | null, b?: [number, number] | null): boolean {
+  return a === b || (!!a && !!b && a.length === 2 && b.length === 2 && a[0] === b[0] && a[1] === b[1]);
+}
+
 /** applies one event-stream message; true if it can change what covers an output. */
 export function applyNiriEvent(m: NiriModel, ev: Record<string, any>): boolean {
   if (ev["MonitorsPowerChanged"]) {
@@ -540,7 +544,13 @@ export function applyNiriEvent(m: NiriModel, ev: Record<string, any>): boolean {
     for (const w of ev["WindowsChanged"].windows as NiriWindow[]) m.windows[w.id] = w;
   } else if (ev["WindowOpenedOrChanged"]) {
     const w = ev["WindowOpenedOrChanged"].window as NiriWindow;
+    const old = m.windows[w.id];
     m.windows[w.id] = w;
+    // Title and keyboard focus churn don't affect navigation, coverage or activeApp.
+    if (old && old.workspace_id === w.workspace_id && old.app_id === w.app_id && old.is_floating === w.is_floating
+      && samePair(old.layout?.tile_size, w.layout?.tile_size)
+      && samePair(old.layout?.tile_pos_in_workspace_view, w.layout?.tile_pos_in_workspace_view)
+      && samePair(old.layout?.pos_in_scrolling_layout, w.layout?.pos_in_scrolling_layout)) return false;
   } else if (ev["WindowClosed"]) {
     delete m.windows[ev["WindowClosed"].id];
   } else if (ev["WindowLayoutsChanged"]) {

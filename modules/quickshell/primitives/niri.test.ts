@@ -183,6 +183,28 @@ test("no live glass while the event stream is down; triggers and backoff", () =>
   assert.deepEqual(seq.slice(1), [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
 });
 
+test("title churn skips derivation, but every field used by tiles, activeApp or navigation invalidates it", () => {
+  const m = emptyNiriModel();
+  const layout = { tile_size: [80, 60], tile_pos_in_workspace_view: [0, 0], pos_in_scrolling_layout: [1, 1] };
+  const window = { id: 0, workspace_id: 1, app_id: "term", is_floating: false, layout };
+  const update = (patch: object) => applyNiriEvent(m, { WindowOpenedOrChanged: { window: structuredClone({ ...window, ...patch }) } });
+  assert.equal(update({}), true);
+  assert.equal(update({ title: "build", is_focused: true }), false);
+  for (const patch of [
+    { workspace_id: null }, { app_id: "editor" }, { is_floating: true }, { layout: null },
+    { layout: { ...layout, tile_size: [80, 61] } },
+    { layout: { ...layout, tile_pos_in_workspace_view: [1, 0] } },
+    { layout: { ...layout, pos_in_scrolling_layout: [1, 2] } },
+  ]) {
+    assert.equal(update(patch), true);
+    assert.equal(update({}), true);
+  }
+  applyNiriEvent(m, { WindowLayoutsChanged: { changes: [[0, {}]] } });
+  assert.equal(update({}), true);
+  applyNiriEvent(m, { WindowClosed: { id: 0 } });
+  assert.equal(update({}), true);
+});
+
 test("fullscreen is per output, against the output's current size", () => {
   const m = emptyNiriModel();
   applyNiriEvent(m, { WorkspacesChanged: { workspaces: [
