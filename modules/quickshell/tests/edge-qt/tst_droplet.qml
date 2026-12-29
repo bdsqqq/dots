@@ -264,6 +264,77 @@ ShellCase {
             entries.values = []
         }
     }
+    // opening, closing and typing only read what was folded as the apps changed.
+    function test_apps_fold_once_per_list() {
+        const l = launcher(), entries = DesktopEntries.applications
+        const has = id => l.shown.some(r => r.key === "app:" + id)
+        let folds = 0, lists = 0
+        const fold = () => folds++, list = () => lists++
+        try {
+            entries.values = [{ id: "one", name: "One" }]
+            ipc("launcher", "open")
+            rest()
+            verify(has("one"))
+            l.catalogChanged.connect(fold)
+            l.rowsChanged.connect(list)
+            ipc("launcher", "close")
+            rest()
+            ipc("launcher", "open")
+            rest()
+            compare(lists, 0, "the same rows, not computed again")
+            l.query = "on"
+            compare(lists, 1)
+            compare(folds, 0)
+            entries.values = [{ id: "two", name: "Only" }]
+            compare(folds, 1)
+            verify(has("two") && !has("one"), "none of the old list")
+            l.query = ""
+            verify(has("two") && !has("one"))
+        } finally {
+            l.catalogChanged.disconnect(fold)
+            l.rowsChanged.disconnect(list)
+            ipc("launcher", "close")
+            rest()
+            entries.values = []
+        }
+    }
+    // the release moves first: it folds nothing, and what is left is one app's.
+    function test_apps_changed_under_a_pull_fold_after_it() {
+        const l = launcher(), entries = DesktopEntries.applications
+        const unfolded = () => l.catalog.apps.filter(e => e.fields === null).length
+        const apps = []
+        for (let i = 0; i < 50; i++) apps.push({ id: "app" + i, name: "Example " + i % 40, keywords: ["word", "k" + i] })
+        const change = (i, keyword) => { apps[i] = Object.assign({}, apps[i], { keywords: ["word", keyword] }); entries.values = apps.slice() }
+        try {
+            entries.values = apps.slice()
+            ipc("launcher", "open")
+            rest()
+            compare(unfolded(), 0, "folded once it is home")
+            ipc("launcher", "close")
+            rest()
+            for (const typed of [false, true]) {
+                const f = finger(0, 640, 4).to(640, 130)
+                change(7, "news" + typed)
+                f.up()
+                verify(l.typing && !l.appsStale)
+                compare(unfolded(), 1, "only the one that changed, and not yet")
+                if (typed) {
+                    l.query = "newstrue"
+                    compare(l.shown.map(r => r.key).join(), "app:app7")
+                    l.query = "example 1"
+                    compare(JSON.stringify(l.shown), JSON.stringify(Drops.results({ query: l.query, scope: { kind: "root" }, apps: apps, commands: Drops.commands.slice(), providers: {} })))
+                }
+                rest()
+                compare(unfolded(), 0)
+                ipc("launcher", "close")
+                rest()
+            }
+        } finally {
+            ipc("launcher", "close")
+            rest()
+            entries.values = []
+        }
+    }
     function test_let_go_early() {
         let had = false
         const l = launcher()

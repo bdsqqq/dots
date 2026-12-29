@@ -290,10 +290,21 @@ export type LayerPlan = {
 
 export type Plan = { readonly incoming: readonly LayerPlan[]; readonly outgoing: readonly LayerPlan[] };
 
+/** where `symbol`'s paths go, all of them, centred in a frame of `width` x `height` px at `unit` px per pt. */
+export function placePaths(symbol: SymbolData | null, unit: number, width: number, height: number): { readonly x: number; readonly y: number; readonly pathScale: number } {
+  if (!symbol) return { x: 0, y: 0, pathScale: 1 };
+  return {
+    x: (width - symbol.width * unit) / 2 + symbol.tx * unit,
+    y: (height - symbol.height * unit) / 2 + symbol.ty * unit,
+    pathScale: symbol.scale * unit,
+  };
+}
+
 /** every layer of `symbol`, centred in a frame of `width` x `height` px at `unit` px per pt. */
 export function placeLayers(symbol: SymbolData, unit: number, width: number, height: number): LayerPlan[] {
   const originX = (width - symbol.width * unit) / 2;
   const originY = (height - symbol.height * unit) / 2;
+  const { x, y, pathScale } = placePaths(symbol, unit, width, height);
   return symbol.layers.map((layer) => {
     const pt = layerBox(symbol, layer);
     const box = {
@@ -304,9 +315,9 @@ export function placeLayers(symbol: SymbolData, unit: number, width: number, hei
     };
     return {
       layer,
-      x: originX + symbol.tx * unit,
-      y: originY + symbol.ty * unit,
-      pathScale: symbol.scale * unit,
+      x,
+      y,
+      pathScale,
       box,
       cx: (box.x0 + box.x1) / 2,
       cy: (box.y0 + box.y1) / 2,
@@ -363,6 +374,23 @@ export function drawGroups(placed: readonly LayerPlan[]): DrawGroup[] {
     else groups.push({ painted: [item], cutters });
   });
   return groups;
+}
+
+const resting: { symbol: SymbolData; groups: { painted: Layer[]; cutters: Layer[] }[] }[] = [];
+
+/** `drawGroups` of a symbol at rest: the same at any size, so worked out once. */
+export function stillGroups(symbol: SymbolData): { readonly painted: readonly Layer[]; readonly cutters: readonly Layer[] }[] {
+  const hit = resting.find((entry) => entry.symbol === symbol);
+  if (hit) return hit.groups;
+  const layers = (placed: readonly LayerPlan[]): Layer[] => placed.map((item) => item.layer);
+  const groups = drawGroups(placeLayers(symbol, 1, 0, 0)).map((group) => ({ painted: layers(group.painted), cutters: layers(group.cutters) }));
+  resting.push({ symbol, groups });
+  return groups;
+}
+
+/** a change of value that lights or dims a layer. */
+export function valueShows(symbol: SymbolData, from: number, to: number): boolean {
+  return symbol.layers.some((layer) => painted(layer) && layerOpacity(layer, from) !== layerOpacity(layer, to));
 }
 
 /**

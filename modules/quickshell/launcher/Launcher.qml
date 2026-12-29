@@ -109,7 +109,10 @@ PanelWindow {
     // all come to rest exactly there, so the panel takes over as it is.
     function landed(): void {
         if (poured && torn && motion.settled && morph.settled && home.settled && motion.position === 1 && morph.position === 1) whole = true
-        if (!poured && motion.position === 1) warm = true
+        if (!poured && motion.position === 1) {
+            warm = true
+            Logic.foldCatalog(catalog)
+        }
     }
     Primitives.Slide {
         id: motion
@@ -249,6 +252,9 @@ PanelWindow {
     // 50-70 ms on lgo-z2e: preview the cache while the finger can put it back.
     // taking the keys commits the open, even on a throw before the capture.
     property var apps: []
+    // what search reads. the same one while nothing in the list changed. the open
+    // doesn't wait for the rest of it: landed(), or a key before that, folds it.
+    readonly property var catalog: Logic.prepare(apps, Logic.commands)
     property bool appsStale: false
     property int appsRevision: 0
     property bool appsPrimed: false
@@ -271,10 +277,12 @@ PanelWindow {
 
     // dynamic choices for "choose" commands, keyed by provider name. only the
     // current step's providers are read, so pipewire churn elsewhere doesn't
-    // recompute the rows. closed, none are.
+    // recompute the rows. closed, none are. without any it is always the same
+    // object, or opening and closing would each compute the same rows again.
+    readonly property var noProviders: ({})
     readonly property var providers: {
-        if (!isOpen) return {}
-        const names = Logic.providersFor(current.scope, Logic.commands)
+        const names = isOpen ? Logic.providersFor(current.scope, Logic.commands) : []
+        if (names.length === 0) return noProviders
         const out = {}
         for (const name of names) {
             if (name === "audio-sinks") out[name] = audioSinks()
@@ -294,13 +302,7 @@ PanelWindow {
         held = next === "" ? null : { id: next.slice(9), key: "card:launcher-" + (screen ? screen.name : "") }
         if (held !== null) registry.hold(held.id, held.key, true)
     }
-    readonly property var rows: Logic.results({
-        query: query,
-        scope: current.scope,
-        apps: apps,
-        commands: Logic.commands,
-        providers: providers
-    })
+    readonly property var rows: Logic.search(catalog, { query: query, scope: current.scope, providers: providers })
 
     function audioSinks() {
         const nodes = Pipewire.nodes.values
@@ -380,7 +382,8 @@ PanelWindow {
     }
 
     function reset(): void {
-        trail = [{ scope: { kind: "root" }, title: "" }]
+        // already at the root, a new trail would only compute the rows again.
+        if (trail.length > 1) trail = trail.slice(0, 1)
         query = ""
         currentIndex = 0
     }
@@ -654,6 +657,10 @@ PanelWindow {
             // it grows with the outline, or the rows would be cut at both sides.
             transformOrigin: Item.Top
             scale: ink.width / width
+            // cuts nothing. a clip always has a matrix of its own, so text on
+            // half a pixel rounds the same however much there is in the rows
+            // (ResultList.qml place()).
+            clip: true
             role: "panel"
             material: "glass"
             // the LiquidGlass above paints it.

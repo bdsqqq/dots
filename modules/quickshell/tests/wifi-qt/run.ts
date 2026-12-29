@@ -60,14 +60,18 @@ try {
   // every row says when it is made.
   mkdirSync(join(dir, "stubs/Made"));
   writeFileSync(join(dir, "stubs/Made/qmldir"), "module Made\nsingleton Made 1.0 Made.qml\n");
-  writeFileSync(join(dir, "stubs/Made/Made.qml"), "pragma Singleton\nimport QtQml\nQtObject { property int rows: 0 }\n");
+  writeFileSync(join(dir, "stubs/Made/Made.qml"), "pragma Singleton\nimport QtQml\nQtObject { property int rows: 0; readonly property var symbols: ({ built: 0 }) }\n");
   const row = join(dir, "controls/MenuItem.qml");
   const counted = readFileSync(row, "utf8").replace(/^import QtQuick$/m, "import QtQuick\nimport Made").replace(/^    signal selected.*$/m, "$&\n    Component.onCompleted: Made.rows++");
   if (!counted.includes("Made.rows++")) throw new Error("MenuItem.qml: nowhere to count rows");
   writeFileSync(row, counted);
   copyFileSync(join(edge, "shell/Compositor.qml"), join(dir, "design/Compositor.qml"));
   copyFileSync(join(edge, "shell/GlassBackdrop.qml"), join(dir, "primitives/GlassBackdrop.qml"));
-  cpSync(join(edge, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
+  // as Symbol.qml's `layout`: the layers are built for a name and a size, and again when either changes.
+  const symbol = readFileSync(join(edge, "shell/Symbol.qml"), "utf8").replace(/^import QtQuick$/m, "$&\nimport Made").replace(/ }\s*$/, "; readonly property var layout: { if (name !== \"\") Made.symbols.built++; return [name, width, height] } }\n");
+  if (!symbol.includes("Made.symbols.built++")) throw new Error("Symbol.qml: nowhere to count builds");
+  mkdirSync(join(dir, "symbols"), { recursive: true });
+  writeFileSync(join(dir, "symbols/Symbol.qml"), symbol);
   copyFileSync(join(here, "tst_wifi.qml"), join(dir, "tst_wifi.qml"));
   const run = spawnSync(runner, ["-input", join(dir, "tst_wifi.qml"), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
     stdio: "inherit",

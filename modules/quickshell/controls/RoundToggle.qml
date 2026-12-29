@@ -81,7 +81,7 @@ Item {
     Accessible.onPressAction: if (!pending) toggled(!checked)
 
     Primitives.Settled {
-        id: settled
+        id: seen
         item: root
         known: root.known
         onOnChanged: if (!on && calm.running) { calm.stop(); glyph.opacity = 1 }
@@ -103,17 +103,17 @@ Item {
         border.color: root.ink.line
 
         Behavior on color {
-            enabled: settled.on
+            enabled: seen.on
             onEnabledChanged: if (!enabled) disc.color = Qt.binding(() => disc.paint)
             ColorAnimation { duration: Design.Theme.t.durationMed }
         }
         Behavior on opacity {
-            enabled: settled.on
+            enabled: seen.on
             onEnabledChanged: if (!enabled) disc.opacity = Qt.binding(() => disc.shade)
             NumberAnimation { duration: Design.Theme.t.durationMed }
         }
 
-        Symbols.Symbol {
+        Symbols.PlainSymbol {
             id: glyph
             anchors.centerIn: parent
             width: 28
@@ -121,7 +121,7 @@ Item {
             name: root.checked ? root.symbol : root.offSymbol
             pointSize: 20
             color: root.ink.fg
-            known: root.known
+            settled: seen
 
             SequentialAnimation on opacity {
                 id: pulse
