@@ -8,7 +8,7 @@
  * fills a percent command directly, so "volume 80" or "audio 80" runs
  * without the extra step.
  */
-import { foldItem, needles, rankFolded, rankItem, rankings, type FoldedItem, type MatchKey } from "./match.ts";
+import { foldItem, maskFields, needles, rankFolded, rankItem, rankings, type Fields, type MatchKey } from "./match.ts";
 import type { SymbolName } from "../symbols/names.ts";
 
 export type Argv = readonly string[];
@@ -90,25 +90,31 @@ export const tagSymbols: Readonly<Record<string, SymbolName>> = {
   shell: "inset.filled.topthird.rectangle",
 };
 
-/** a row, ready to rank against any query. */
-type Entry = {
+/** a row and what finds it. */
+type Entry<T> = {
+  readonly source: T;
   readonly row: Result;
-  readonly item: FoldedItem;
-  /** its place among equal ranks: group, then title. equal titles share one. */
-  readonly order: number;
+  /** folded by the first query that ranks it, or by foldCatalog. */
+  fields: Fields | null;
 };
-type CommandEntry = Entry & { readonly command: Command };
 
 /**
- * everything the root and tag lists show, folded once per app list (prepare):
- * a key only ranks and sorts, and hands out these same rows.
+ * everything the root and tag lists show, kept while the app list stays as it
+ * is: a key only ranks and sorts, and hands out these same rows. what a list
+ * needs is worked out by the first one that does, as opening must not wait for it.
  */
 export type Catalog = {
-  readonly commands: readonly CommandEntry[];
-  readonly tags: readonly Entry[];
-  readonly apps: readonly Entry[];
+  readonly source: readonly Command[];
+  readonly commands: readonly Entry<Command>[];
+  readonly tags: readonly Entry<{ readonly title: string }>[];
+  readonly apps: readonly Entry<App>[];
+  readonly appIds: readonly string[];
   /** the root list for a blank query. */
-  readonly blank: readonly Result[];
+  blank: readonly Result[] | null;
+  /** each one's place among equal ranks, commands then tags then apps: group, then title. equal titles share one. */
+  order: readonly number[] | null;
+  /** foldCatalog has been over it. */
+  folded: boolean;
 };
 
 export type Search = {
@@ -229,60 +235,140 @@ function tagsOf(commands: readonly Command[]): string[] {
   return seen;
 }
 
-/** folds what the launcher lists. costs a few keys' worth: for when apps change, not per key. */
+/** nothing a row shows or is found by has changed. */
+function sameApp(a: App, b: App): boolean {
+  if (a.id !== b.id || a.name !== b.name || a.genericName !== b.genericName || a.icon !== b.icon) return false;
+  const x = a.keywords ?? [];
+  const y = b.keywords ?? [];
+  return x.length === y.length && x.every((word, i) => word === y[i]);
+}
+
+// the last catalog, one for every screen's launcher (qml shares this script).
+let latest: Catalog | null = null;
+
+/**
+ * the catalog for this app list. an app that didn't change keeps its entry, and
+ * a list that didn't change keeps its catalog, so a rescan costs what it changed.
+ */
 export function prepare(apps: readonly App[], commands: readonly Command[]): Catalog {
-  const tags = tagsOf(commands);
-  const commandOrder = titleOrder(commands.map((command) => command.title), 0);
-  const tagOrder = titleOrder(tags, commands.length);
-  const appOrder = titleOrder(apps.map((app) => app.name), commands.length + tags.length);
-  const tagEntries = tags.map((tag, i) => ({ row: tagResult(tag, commands), item: foldItem({ title: tag }, titleKey), order: tagOrder[i]! }));
-  const appEntries = apps.map((app, i) => ({ row: appResult(app), item: foldItem(app, appKeys), order: appOrder[i]! }));
-  const byTitle = appEntries.map(({ row }) => ({ row, title: row.title.toLowerCase() })).sort((a, b) => a.title.localeCompare(b.title));
-  return {
-    commands: commands.map((command, i) => ({ command, row: commandResult(command), item: foldItem(command, commandKeys), order: commandOrder[i]! })),
-    tags: tagEntries,
+  const last = latest !== null && latest.source === commands ? latest : null;
+  let same = last !== null && last.apps.length === apps.length;
+  let at = 0;
+  const appEntries = apps.map((app, i): Entry<App> => {
+    // a copy: qml's lists are live, so an app changed in place would equal itself.
+    const source: App = { id: app.id, name: app.name, genericName: app.genericName, keywords: app.keywords?.slice(), icon: app.icon };
+    if (last !== null) {
+      // most sit where they did, or next to it.
+      let found = last.appIds.indexOf(app.id, at);
+      if (found < 0) found = last.appIds.indexOf(app.id);
+      const entry = last.apps[found];
+      if (entry) {
+        at = found + 1;
+        if (sameApp(entry.source, source)) {
+          if (found !== i) same = false;
+          return entry;
+        }
+      }
+    }
+    same = false;
+    return { source, row: appResult(source), fields: null };
+  });
+  if (last !== null && same) return last;
+  latest = {
+    source: commands,
+    commands: last?.commands ?? commands.map((command) => ({ source: command, row: commandResult(command), fields: null })),
+    tags: last?.tags ?? tagsOf(commands).map((tag) => ({ source: { title: tag }, row: tagResult(tag, commands), fields: null })),
     apps: appEntries,
-    // touch-first: groups to drill into, then every app.
-    blank: [...tagEntries, ...byTitle].map((entry) => entry.row),
+    appIds: appEntries.map((entry) => entry.source.id),
+    blank: null,
+    order: null,
+    folded: false,
   };
+  return latest;
+}
+
+function blankOf(catalog: Catalog): readonly Result[] {
+  if (catalog.blank === null) {
+    const byTitle = catalog.apps.map(({ row }) => ({ row, title: row.title.toLowerCase() })).sort((a, b) => a.title.localeCompare(b.title));
+    // touch-first: groups to drill into, then every app.
+    catalog.blank = [...catalog.tags, ...byTitle].map((entry) => entry.row);
+  }
+  return catalog.blank;
+}
+
+function orderOf(catalog: Catalog): readonly number[] {
+  if (catalog.order === null) {
+    let first = 0;
+    const order: number[] = [];
+    for (const entries of [catalog.commands, catalog.tags, catalog.apps]) {
+      for (const place of titleOrder(entries.map((entry) => entry.row.title), first)) order.push(place);
+      first += entries.length;
+    }
+    catalog.order = order;
+  }
+  return catalog.order;
+}
+
+function fieldsOf<T>(entry: Entry<T>, keys: readonly MatchKey<T>[]): Fields {
+  if (entry.fields === null) entry.fields = foldItem(entry.source, keys);
+  return entry.fields;
+}
+
+/** what the first key would otherwise work out, and the masks, for when nothing moves. */
+export function foldCatalog(catalog: Catalog): void {
+  if (catalog.folded) return;
+  catalog.folded = true;
+  orderOf(catalog);
+  const fold = <T>(entries: readonly Entry<T>[], keys: readonly MatchKey<T>[]): void => {
+    for (const entry of entries) maskFields(fieldsOf(entry, keys));
+  };
+  fold(catalog.commands, commandKeys);
+  fold(catalog.tags, titleKey);
+  fold(catalog.apps, appKeys);
 }
 
 function rootResults(catalog: Catalog, input: Search): Result[] {
   const query = needles(input.query);
   // the same rows in a list of their own: qml only notices a new list.
-  if (query.length === 0) return catalog.blank.slice();
+  if (query.length === 0) return blankOf(catalog).slice();
 
   const candidates: Candidate[] = [];
   const percent = splitPercent(input.query);
   if (percent && percent.rest.length > 0) {
     const named = needles(percent.rest);
     const rows: { readonly row: Result; readonly rank: number }[] = [];
-    for (const { command, item } of catalog.commands) {
-      if (command.kind !== "percent") continue;
-      const rank = rankFolded(item, named);
-      if (rank > rankings.NO_MATCH) rows.push({ row: percentResult(command, percent.value), rank });
+    for (const entry of catalog.commands) {
+      if (entry.source.kind !== "percent") continue;
+      const rank = rankFolded(fieldsOf(entry, commandKeys), named);
+      if (rank > rankings.NO_MATCH) rows.push({ row: percentResult(entry.source, percent.value), rank });
     }
     // the first group: before every command, which start at 0.
     const order = titleOrder(rows.map(({ row }) => row.title), -rows.length);
     rows.forEach(({ row, rank }, i) => candidates.push({ row, rank, order: order[i]! }));
   }
-  for (const entries of [catalog.commands, catalog.tags, catalog.apps]) {
-    for (let i = 0; i < entries.length; i++) {
-      const { row, item, order } = entries[i]!;
-      const rank = rankFolded(item, query);
-      if (rank > rankings.NO_MATCH) candidates.push({ row, rank, order });
+  const order = orderOf(catalog);
+  let at = 0;
+  const add = <T>(entries: readonly Entry<T>[], keys: readonly MatchKey<T>[]): void => {
+    for (let i = 0; i < entries.length; i++, at++) {
+      const entry = entries[i]!;
+      const rank = rankFolded(fieldsOf(entry, keys), query);
+      if (rank > rankings.NO_MATCH) candidates.push({ row: entry.row, rank, order: order[at]! });
     }
-  }
+  };
+  add(catalog.commands, commandKeys);
+  add(catalog.tags, titleKey);
+  add(catalog.apps, appKeys);
   return sortCandidates(candidates);
 }
 
 function tagResults(catalog: Catalog, input: Search, tag: string): Result[] {
-  const members = catalog.commands.filter(({ command }) => command.tags.includes(tag));
+  const members = catalog.commands.filter((entry) => entry.source.tags.includes(tag));
   const query = needles(input.query);
   if (query.length === 0) return members.map(({ row }) => row);
+  const order = titleOrder(members.map(({ row }) => row.title), 0);
   return sortCandidates(
     members
-      .map(({ row, item, order }) => ({ row, rank: rankFolded(item, query), order }))
+      .map((entry, i) => ({ row: entry.row, rank: rankFolded(fieldsOf(entry, commandKeys), query), order: order[i]! }))
       .filter(({ rank }) => rank > rankings.NO_MATCH),
   );
 }
@@ -292,7 +378,7 @@ function choicesFor(command: Command & { readonly kind: "choose" }, input: Searc
 }
 
 function commandScopeResults(catalog: Catalog, input: Search, commandId: string): Result[] {
-  const command = catalog.commands.find((entry) => entry.command.id === commandId)?.command;
+  const command = catalog.source.find((candidate) => candidate.id === commandId);
   if (!command) return [];
   const query = input.query.trim();
 
@@ -348,7 +434,7 @@ export function search(catalog: Catalog, input: Search): Result[] {
   }
 }
 
-/** search, for a list asked once: the launcher keeps its catalog between keys. */
+/** search, for who has no catalog to keep. */
 export function results(input: Input): Result[] {
   return search(prepare(input.apps, input.commands), input);
 }

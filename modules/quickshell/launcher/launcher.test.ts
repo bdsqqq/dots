@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { rankItem, rankString, rankings, type MatchKey } from "./match.ts";
-import { prepare, results, search, splitPercent, type App, type Command, type Input, type Result, type Scope } from "./results.ts";
+import { foldItem, maskFields, needles, rankFolded, rankItem, rankString, rankings, type MatchKey } from "./match.ts";
+import { foldCatalog, prepare, results, search, splitPercent, type App, type Command, type Input, type Result, type Scope } from "./results.ts";
 import { commands } from "./commands.ts";
 import { render } from "./build.ts";
 import { tagSymbols } from "./results.ts";
@@ -100,9 +100,58 @@ test("folding and its character masks never change a rank", () => {
     const expected = Math.max(plainBest(item, query), words.length < 2 ? 0 : Math.min(...words.map((w) => plainBest(item, w))));
     assert.equal(rankString(item[0]!, query), plainRank(item[0]!, query), JSON.stringify([item[0], query]));
     assert.equal(rankItem(item, keys, query), expected, JSON.stringify([item, query]));
+    const fields = foldItem(item, keys);
+    maskFields(fields);
+    assert.equal(rankFolded(fields, needles(query)), expected, JSON.stringify(["masked", item, query]));
     tiers.add(Math.floor(expected));
   }
   assert.equal(tiers.size, 8, "every tier came up");
+});
+
+/** with commands of its own, so nothing of an earlier catalog is reused. */
+const fresh = (query: string, scope: Scope, list: readonly App[]): Result[] => run(query, scope, { apps: list, commands: [...commands] });
+
+test("an app that changed is folded again and shown as it is now; the others keep their entry", () => {
+  const base: App[] = [
+    { id: "a", name: "Alpha", genericName: "Editor", keywords: ["text"], icon: "a" },
+    { id: "b", name: "Beta", keywords: ["mail", "post"], icon: "b" },
+    { id: "c", name: "Alpha", icon: "c" },
+    { id: "d", name: "Delta" },
+  ];
+  const b = base[1]!;
+  const swapped = (app: App): App[] => base.map((old) => (old === b ? app : old));
+  const live = { ...b, keywords: ["mail", "post"] };
+  const cases: readonly (readonly [string, readonly App[], number])[] = [
+    ["same", base.map((app) => ({ ...app })), 0],
+    ["renamed", swapped({ ...b, name: "Gamma" }), 1],
+    ["icon", swapped({ ...b, icon: "new" }), 1],
+    ["generic name", swapped({ ...b, genericName: "Mailer" }), 1],
+    ["a keyword", swapped({ ...b, keywords: ["mail", "news"] }), 1],
+    ["no keywords", swapped({ id: "b", name: "Beta", icon: "b" }), 1],
+    ["added", [...base.slice(0, 2), { id: "e", name: "alpha" }, ...base.slice(2)], 1],
+    ["removed", base.filter((app) => app !== b), 0],
+    ["another app in its place", swapped({ ...b, id: "z" }), 1],
+    ["reordered", [...base].reverse(), 0],
+  ];
+  for (const [what, next, folds] of cases) {
+    const before = prepare(base, commands);
+    foldCatalog(before);
+    const after = prepare(next, commands);
+    assert.equal(after.apps.filter((entry) => entry.fields === null).length, folds, what);
+    assert.equal(after === before, what === "same", what);
+    // typed before anything is folded, then after.
+    for (const _ of [0, 1]) {
+      for (const query of ["", "al", "alpha", "beta", "gamma", "mail", "news", "e"]) {
+        const got = search(after, { query, scope: root, providers });
+        assert.deepEqual(got, fresh(query, root, next), `${what}: ${query}`);
+      }
+      foldCatalog(after);
+    }
+  }
+  // qml's keyword lists change in place.
+  prepare([live], commands);
+  live.keywords[1] = "news";
+  assert.equal(search(prepare([live], commands), { query: "news", scope: root, providers })[0]?.key, "app:b");
 });
 
 test("a catalog answers any number of queries like a fresh one", () => {
@@ -110,7 +159,7 @@ test("a catalog answers any number of queries like a fresh one", () => {
   const catalog = prepare(twins, commands);
   for (const scope of [root, { kind: "tag", tag: "sound" }, { kind: "command", commandId: "output-device" }] as const) {
     for (const query of ["", "s", "volume 80", "steam", "", "  ", "audio output"]) {
-      assert.deepEqual(search(catalog, { query, scope, providers }), run(query, scope, { apps: twins }), query);
+      assert.deepEqual(search(catalog, { query, scope, providers }), fresh(query, scope, twins), query);
     }
   }
   // the rows are kept, the list is not: on the same one qml would see no change.

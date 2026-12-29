@@ -33,13 +33,13 @@ export type MatchKey<T> = {
 type Folded = {
   readonly raw: string;
   readonly lower: string;
-  /** the first character of each word; words split on spaces and `-` here. */
-  readonly initials: string;
-  /** which characters occur, see maskOf. */
-  readonly mask: number;
+  /** the first character of each word (split on spaces and `-` here), once a query needs them. */
+  initials: string | null;
+  /** which characters occur (maskOf), or `unmasked`. */
+  mask: number;
   readonly maxRanking: number;
 };
-export type FoldedItem = { readonly fields: readonly Folded[]; readonly mask: number };
+export type Fields = { readonly list: readonly Folded[]; mask: number };
 type Needle = {
   readonly raw: string;
   readonly lower: string;
@@ -50,14 +50,11 @@ type Needle = {
 /** the whole query, then each of its words if it has several. empty when blank. */
 export type Needles = readonly Needle[];
 
-function isSpace(code: number): boolean {
-  // the regex only for the rest of unicode: per character it costs too much.
-  return code < 128 ? code === 32 || (code >= 9 && code <= 13) : /\s/.test(String.fromCharCode(code));
-}
-
 /** space - _ . : / */
 function separatesWords(code: number): boolean {
-  return code === 45 || code === 95 || code === 46 || code === 58 || code === 47 || isSpace(code);
+  if (code < 128) return code === 32 || (code >= 45 && code <= 47) || code === 95 || code === 58 || (code >= 9 && code <= 13);
+  // the regex only for the rest of unicode: per character it costs too much.
+  return /\s/.test(String.fromCharCode(code));
 }
 
 /**
@@ -70,37 +67,27 @@ function maskOf(lower: string): number {
   for (let i = 0; i < lower.length; i++) mask |= 1 << (lower.charCodeAt(i) & 31);
   return mask;
 }
+/** every bit: rules nothing out. masking costs more than one query saves by it. */
+const unmasked = -1;
 
-function fold(raw: string, maxRanking: number): Folded {
-  const lower = raw.toLowerCase();
-  let mask = 0;
-  let initials = "";
-  let starts = true;
-  for (let i = 0; i < lower.length; i++) {
-    const code = lower.charCodeAt(i);
-    mask |= 1 << (code & 31);
-    // past `-`, ascii has no space: most characters skip the call.
-    if (code === 45 || ((code < 45 || code > 127) && isSpace(code))) starts = true;
-    else if (starts) {
-      initials += lower.charAt(i);
-      starts = false;
-    }
+export function foldItem<T>(item: T, keys: readonly MatchKey<T>[]): Fields {
+  const list: Folded[] = [];
+  for (const key of keys) {
+    const maxRanking = key.maxRanking ?? rankings.CASE_SENSITIVE_EQUAL;
+    for (const raw of key.values(item)) if (raw) list.push({ raw, lower: raw.toLowerCase(), initials: null, mask: unmasked, maxRanking });
   }
-  return { raw, lower, initials, mask, maxRanking };
+  return { list, mask: unmasked };
 }
 
-export function foldItem<T>(item: T, keys: readonly MatchKey<T>[]): FoldedItem {
-  const fields: Folded[] = [];
-  let mask = 0;
-  for (const key of keys) {
-    for (const value of key.values(item)) {
-      if (!value) continue;
-      const field = fold(value, key.maxRanking ?? rankings.CASE_SENSITIVE_EQUAL);
-      fields.push(field);
-      mask |= field.mask;
-    }
+/** makes every later query cheaper, and changes none. */
+export function maskFields(fields: Fields): void {
+  if (fields.mask !== unmasked) return;
+  let all = 0;
+  for (const field of fields.list) {
+    field.mask = maskOf(field.lower);
+    all |= field.mask;
   }
-  return { fields, mask };
+  fields.mask = all;
 }
 
 function needle(raw: string): Needle {
@@ -147,18 +134,21 @@ function rankField(field: Folded, query: Needle): number {
     return rankings.CONTAINS;
   }
   if (q.length === 1) return rankings.NO_MATCH;
-  if (field.initials.indexOf(q) >= 0) return rankings.ACRONYM;
-  return closeness(v, q);
+  // the initials are in order too, so what isn't in order is no acronym either.
+  const close = closeness(v, q);
+  if (close === rankings.NO_MATCH) return close;
+  if (field.initials === null) field.initials = v.split(/[\s-]+/).map((word) => word.charAt(0)).join("");
+  return field.initials.indexOf(q) >= 0 ? rankings.ACRONYM : close;
 }
 
 export function rankString(value: string, query: string): number {
-  return rankField(fold(value, rankings.CASE_SENSITIVE_EQUAL), needle(query));
+  return rankField({ raw: value, lower: value.toLowerCase(), initials: null, mask: unmasked, maxRanking: rankings.CASE_SENSITIVE_EQUAL }, needle(query));
 }
 
-function bestFieldRank(item: FoldedItem, query: Needle): number {
+function bestFieldRank(item: Fields, query: Needle): number {
   let best: number = rankings.NO_MATCH;
   if ((item.mask & query.mask) !== query.mask) return best;
-  const fields = item.fields;
+  const fields = item.list;
   for (let i = 0; i < fields.length; i++) {
     const field = fields[i]!;
     if (field.maxRanking <= best || (field.mask & query.mask) !== query.mask) continue;
@@ -172,13 +162,13 @@ function bestFieldRank(item: FoldedItem, query: Needle): number {
  * the whole query ranked as one string, or, for several words, the weakest
  * word's best rank (all words must match). the better of the two wins.
  */
-export function rankFolded(item: FoldedItem, query: Needles): number {
+export function rankFolded(fields: Fields, query: Needles): number {
   const whole = query[0];
   if (!whole) return rankings.MATCHES;
-  const best = bestFieldRank(item, whole);
+  const best = bestFieldRank(fields, whole);
   if (query.length === 1) return best;
   let weakest: number = rankings.CASE_SENSITIVE_EQUAL;
-  for (let i = 1; i < query.length && weakest > best; i++) weakest = Math.min(weakest, bestFieldRank(item, query[i]!));
+  for (let i = 1; i < query.length && weakest > best; i++) weakest = Math.min(weakest, bestFieldRank(fields, query[i]!));
   return Math.max(best, weakest);
 }
 

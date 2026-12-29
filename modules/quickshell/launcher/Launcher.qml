@@ -109,7 +109,10 @@ PanelWindow {
     // all come to rest exactly there, so the panel takes over as it is.
     function landed(): void {
         if (poured && torn && motion.settled && morph.settled && home.settled && motion.position === 1 && morph.position === 1) whole = true
-        if (!poured && motion.position === 1) warm = true
+        if (!poured && motion.position === 1) {
+            warm = true
+            Logic.foldCatalog(catalog)
+        }
     }
     Primitives.Slide {
         id: motion
@@ -249,8 +252,8 @@ PanelWindow {
     // 50-70 ms on lgo-z2e: preview the cache while the finger can put it back.
     // taking the keys commits the open, even on a throw before the capture.
     property var apps: []
-    // folded for searching as part of that copy, so it waits for a commit too and
-    // no key pays for it. replaced whole: nothing of an old list stays.
+    // what search reads. the same one while nothing in the list changed. the open
+    // doesn't wait for the rest of it: landed(), or a key before that, folds it.
     readonly property var catalog: Logic.prepare(apps, Logic.commands)
     property bool appsStale: false
     property int appsRevision: 0
