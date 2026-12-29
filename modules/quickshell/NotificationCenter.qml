@@ -230,8 +230,8 @@ PanelWindow {
         relist(synced.map(r => r.id).filter(id => had.includes(id) || ids.includes(id)))
     }
     // an opening group moves at once: its members' rows come bare, only their
-    // height (`measure`). their glass and then their cards follow between
-    // frames, from the top: all of it in one go would drop frames.
+    // height (`measure`). each one's glass and card follow together between
+    // frames, from the top: all of them in one go would drop frames.
     property bool bare: false
     property bool making: false
     Timer {
@@ -249,11 +249,9 @@ PanelWindow {
     }
     function dress(): bool {
         const items = list.rowItems().filter(it => it && it.shown)
-        const glass = items.find(it => !it.glazed)
-        const card = glass ? null : items.find(it => !it.wanted)
-        if (glass) glass.glazed = true
-        else if (card) card.wanted = true
-        return !!(glass || card)
+        const next = items.find(it => !it.glazed || !it.wanted)
+        if (next) next.glazed = next.wanted = true
+        return !!next
     }
     NotificationItem {
         id: ruler
