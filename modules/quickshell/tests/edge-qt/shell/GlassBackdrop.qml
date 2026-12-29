@@ -5,6 +5,8 @@ Item {
     property var screen
     property bool mapped: false
     property bool mipmap: false
+    property real glassColumn: 0
+    property bool fromLeft: false
     property rect region
     property bool compact: false
     property real sourceScaleY: 1

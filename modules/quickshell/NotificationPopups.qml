@@ -207,6 +207,8 @@ PanelWindow {
         id: snapshot
         screen: popup.screen
         mapped: popup.visible
+        glassColumn: popup.implicitWidth
+        fromLeft: popup.floating
         // moves with the anchors, so the capture and the mask agree.
         outputOrigin: Qt.point(popup.floating ? 0 : popup.screen.width - popup.width, popup.originY)
     }

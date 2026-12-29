@@ -78,10 +78,22 @@ Item {
     property bool active: true
     property url wallpaper: ""
     property bool mipmap: false
-    // output-local logical pixels, fixed for the showing (except output changes).
-    // only the edge shader can sample a compact texture; other painters need
-    // the original normalized coordinates, even for an off-centre capture.
-    property rect region: Qt.rect(0, 0, 0, 0)
+
+    // a window against a side can grow or scroll through the entire column.
+    // liquidglass.frag and googlass.frag: near a weak gradient the Fresnel sample
+    // can travel (14 + 2) / .05 * 1.6 + 14 * .35 = 516.9px. leave room
+    // for filtering, even when a closing card is down to a sliver.
+    property real glassColumn: 0
+    property bool fromLeft: false
+    // output-local logical pixels. keep it fixed until unmap or output change.
+    property rect region: {
+        const span = Math.ceil(glassColumn / 2) * 2 + 520
+        return glassColumn > 0 && pixelRatio === 1.5 && width % 2 === 0 && height % 2 === 0 && width > span
+            ? Qt.rect(fromLeft ? 0 : width - span, 0, span, height)
+            : Qt.rect(0, 0, 0, 0)
+    }
+    // only the edge shader scales UVs for a compact top crop. other painters
+    // need the original normalized coordinates even for off-centre captures.
     property bool compact: false
     readonly property rect frame: !showWallpaper && capture.hasContent && "frameRegion" in capture
         ? capture.frameRegion : Qt.rect(0, 0, 0, 0)
