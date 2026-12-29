@@ -78,6 +78,15 @@ Item {
     property bool active: true
     property url wallpaper: ""
     property bool mipmap: false
+    // output-local logical pixels, fixed for the showing (except output changes).
+    // only the edge shader can sample a compact texture; other painters need
+    // the original normalized coordinates, even for an off-centre capture.
+    property rect region: Qt.rect(0, 0, 0, 0)
+    property bool compact: false
+    readonly property rect frame: !showWallpaper && capture.hasContent && "frameRegion" in capture
+        ? capture.frameRegion : Qt.rect(0, 0, 0, 0)
+    readonly property bool cropped: frame.width > 0 && frame.height > 0
+    readonly property real sourceScaleY: compact && cropped ? height * pixelRatio / capture.sourceSize.height : 1
 
     readonly property bool hasWallpaper: wallpaper.toString().length > 0
     // capture at all: always when live, else only without a wallpaper.
@@ -134,12 +143,16 @@ Item {
 
     ScreencopyView {
         id: capture
-        anchors.fill: parent
+        // use the actual buffer aspect: at 1.5x niri rounds 85 rows to 128
+        // physical pixels. fitting that into 85 would letterbox the copy.
+        width: root.cropped ? sourceSize.width / root.pixelRatio : root.width
+        height: root.cropped ? sourceSize.height / root.pixelRatio : root.height
+        property bool configured: false
         // set for this showing; kept until unmap even if `capturing` drops.
         property bool held: false
         readonly property bool wanted: root.mapped && root.probed && (root.capturing || held)
         onWantedChanged: if (wanted) held = true
-        captureSource: wanted ? root.screen : null
+        captureSource: configured && wanted ? root.screen : null
         // never paints in the scene: as the provider's source, hideSource
         // hides it; with the wallpaper standing in, a capture held after
         // `live` turned off still has its frame, so this hides it. only
@@ -151,7 +164,11 @@ Item {
         // ~30 Hz cap; only patched quickshell has it, and QML reloads from the
         // checkout before an activation brings the binary, so set it only
         // where it exists.
-        Component.onCompleted: if ("frameInterval" in capture) capture.frameInterval = Design.Tokens.liveBackdropIntervalMs
+        Component.onCompleted: {
+            if ("frameInterval" in capture) capture.frameInterval = Design.Tokens.liveBackdropIntervalMs
+            if ("captureRegion" in capture) capture.captureRegion = Qt.binding(() => root.region)
+            configured = true
+        }
     }
 
     // at its own size; the provider crops it. clearing the source frees it
@@ -180,11 +197,13 @@ Item {
         sourceItem: root.showWallpaper ? image : capture
         hideSource: true
         mipmap: root.mipmap
-        sourceRect: root.crop ? Qt.rect(root.crop.x, root.crop.y, root.crop.width, root.crop.height) : Qt.rect(0, 0, 0, 0)
+        sourceRect: root.crop ? Qt.rect(root.crop.x, root.crop.y, root.crop.width, root.crop.height)
+            : root.cropped && !root.compact ? Qt.rect(-root.frame.x, -root.frame.y, root.width, root.height)
+            : Qt.rect(0, 0, 0, 0)
         // a wallpaper texture at the output's physical px: left at 0, Qt sizes
         // it as the crop (image px) × the device scale, ~4× the memory. the
         // window's ratio is the fractional scale (1.5); Screen's is Qt's
         // integer output scale (2).
-        textureSize: !root.showWallpaper ? capture.sourceSize : Qt.size(Math.round(root.width * root.pixelRatio), Math.round(root.height * root.pixelRatio))
+        textureSize: !root.showWallpaper && (!root.cropped || root.compact) ? capture.sourceSize : Qt.size(Math.round(root.width * root.pixelRatio), Math.round(root.height * root.pixelRatio))
     }
 }

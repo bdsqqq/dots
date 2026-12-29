@@ -1,0 +1,227 @@
+quickshell: capture an output-local region with a private wlr damage queue.
+
+diff --git old/src/wayland/screencopy/manager.cpp new/src/wayland/screencopy/manager.cpp
+index 9413c9f..185cb56 100644
+--- old/src/wayland/screencopy/manager.cpp
++++ new/src/wayland/screencopy/manager.cpp
+@@ -23,10 +23,26 @@
+ 
+ namespace qs::wayland::screencopy {
+ 
+-ScreencopyContext* ScreencopyManager::createContext(QObject* object, bool paintCursors) {
++ScreencopyContext* ScreencopyManager::createContext(QObject* object, bool paintCursors, QRect region) {
+ 	if (auto* screen = qobject_cast<QuickshellScreenInfo*>(object)) {
+ 		if (screen->screen == nullptr) return nullptr;
+ 
++#if SCREENCOPY_WLR
++		// ext-image-copy-capture only supports entire outputs.
++		if (!region.isEmpty()) {
++			// niri queues damage per manager. sharing one between regions would
++			// reset the tracker on size changes, or block behind a still region.
++			auto* manager = new wlr::WlrScreencopyManager();
++			if (manager->isActive() && manager->QWaylandClientExtension::version() >= 3) {
++				if (auto* ctx = manager->captureOutput(screen->screen, paintCursors, region)) {
++					manager->setParent(ctx);
++					return ctx;
++				}
++			}
++			delete manager;
++		}
++#endif
++
+ #if SCREENCOPY_ICC
+ 		{
+ 			auto* manager = icc::IccOutputSourceManager::instance();
+diff --git old/src/wayland/screencopy/manager.hpp new/src/wayland/screencopy/manager.hpp
+index f58e005..0325171 100644
+--- old/src/wayland/screencopy/manager.hpp
++++ new/src/wayland/screencopy/manager.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <qobject.h>
++#include <qrect.h>
+ #include <qtclasshelpermacros.h>
+ #include <qtmetamacros.h>
+ 
+@@ -14,6 +15,8 @@ class ScreencopyContext: public QObject {
+ public:
+ 	[[nodiscard]] buffer::WlBufferSwapchain& swapchain() { return this->mSwapchain; }
+ 	virtual void captureFrame() = 0;
++	virtual void setRegion(QRect) {}
++	[[nodiscard]] virtual QRect region() const { return {}; }
+ 
+ signals:
+ 	void frameCaptured();
+@@ -27,7 +30,7 @@ protected:
+ 
+ class ScreencopyManager {
+ public:
+-	static ScreencopyContext* createContext(QObject* object, bool paintCursors);
++	static ScreencopyContext* createContext(QObject* object, bool paintCursors, QRect region);
+ };
+ 
+ } // namespace qs::wayland::screencopy
+diff --git old/src/wayland/screencopy/view.cpp new/src/wayland/screencopy/view.cpp
+index a4b1720..baf3c69 100644
+--- old/src/wayland/screencopy/view.cpp
++++ new/src/wayland/screencopy/view.cpp
+@@ -78,6 +78,14 @@ void ScreencopyView::setLive(bool live) {
+ 	emit this->liveChanged();
+ }
+ 
++void ScreencopyView::setCaptureRegion(QRectF region) {
++	const auto rect = region.toAlignedRect();
++	if (rect == this->mCaptureRegion) return;
++	this->mCaptureRegion = rect;
++	if (this->context) this->context->setRegion(rect);
++	emit this->captureRegionChanged();
++}
++
+ void ScreencopyView::setFrameInterval(int frameInterval) {
+ 	if (frameInterval == this->mFrameInterval) return;
+ 	this->mFrameInterval = frameInterval;
+@@ -102,7 +110,7 @@ void ScreencopyView::requestLiveFrame() {
+ 
+ void ScreencopyView::createContext() {
+ 	this->destroyContext(false);
+-	this->context = ScreencopyManager::createContext(this->mCaptureSource, this->mPaintCursors);
++	this->context = ScreencopyManager::createContext(this->mCaptureSource, this->mPaintCursors, this->mCaptureRegion);
+ 
+ 	if (!this->context) {
+ 		qmlWarning(this) << "Capture source set to non captureable object.";
+@@ -151,6 +159,11 @@ void ScreencopyView::onFrameCaptured() {
+ 	auto size = frontbuffer->size();
+ 	if (frontbuffer->transform.flipSize()) size.transpose();
+ 
++	const auto region = this->context->region();
++	if (region != this->mFrameRegion) {
++		this->mFrameRegion = region;
++		emit this->frameRegionChanged();
++	}
+ 	this->bSourceSize = size;
+ 	this->bHasContent = true;
+ }
+diff --git old/src/wayland/screencopy/view.hpp new/src/wayland/screencopy/view.hpp
+index 577d61d..838fdae 100644
+--- old/src/wayland/screencopy/view.hpp
++++ new/src/wayland/screencopy/view.hpp
+@@ -33,6 +33,10 @@ class ScreencopyView: public QQuickItem {
+ 	/// If true, a live video feed from the capture source will be displayed instead of a still image.
+ 	/// Defaults to false.
+ 	Q_PROPERTY(bool live READ live WRITE setLive NOTIFY liveChanged);
++	/// Output-local logical pixels, or empty for the entire output. Set before captureSource.
++	Q_PROPERTY(QRectF captureRegion READ captureRegion WRITE setCaptureRegion NOTIFY captureRegionChanged);
++	/// Region of the delivered frame. Empty for uncropped frames (including protocol fallback).
++	Q_PROPERTY(QRectF frameRegion READ frameRegion NOTIFY frameRegionChanged);
+ 	/// With @@live, the least time between frame requests, in ms. 0 (the default)
+ 	/// requests the next frame on every paint.
+ 	Q_PROPERTY(int frameInterval READ frameInterval WRITE setFrameInterval NOTIFY frameIntervalChanged);
+@@ -65,6 +69,9 @@ public:
+ 
+ 	[[nodiscard]] int frameInterval() const { return this->mFrameInterval; }
+ 	void setFrameInterval(int frameInterval);
++	[[nodiscard]] QRectF captureRegion() const { return this->mCaptureRegion; }
++	void setCaptureRegion(QRectF region);
++	[[nodiscard]] QRectF frameRegion() const { return this->mFrameRegion; }
+ 
+ 	[[nodiscard]] QBindable<bool> bindableHasContent() { return &this->bHasContent; }
+ 	[[nodiscard]] QBindable<QSize> bindableSourceSize() { return &this->bSourceSize; }
+@@ -78,6 +85,8 @@ signals:
+ 	void paintCursorsChanged();
+ 	void liveChanged();
+ 	void frameIntervalChanged();
++	void captureRegionChanged();
++	void frameRegionChanged();
+ 	void hasContentChanged();
+ 	void sourceSizeChanged();
+ 	void constraintSizeChanged();
+@@ -108,6 +117,8 @@ private:
+ 	bool mPaintCursors = false;
+ 	bool mLive = false;
+ 	int mFrameInterval = 0;
++	QRect mCaptureRegion;
++	QRect mFrameRegion;
+ 	QElapsedTimer lastRequest;
+ 	QTimer liveTimer;
+ 	ScreencopyContext* context = nullptr;
+diff --git old/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp new/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp
+index 89d0d85..bbf2e75 100644
+--- old/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp
++++ new/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.cpp
+@@ -49,7 +49,7 @@ WlrScreencopyContext::WlrScreencopyContext(
+     : manager(manager)
+     , screen(dynamic_cast<QtWaylandClient::QWaylandScreen*>(screen->handle()))
+     , paintCursors(paintCursors)
+-    , region(region) {
++    , nextRegion(region) {
+ 	this->transform.setScreen(this->screen);
+ 	QObject::connect(screen, &QObject::destroyed, this, &WlrScreencopyContext::onScreenDestroyed);
+ }
+@@ -69,16 +69,22 @@ void WlrScreencopyContext::captureFrame() {
+ 
+ 	this->request.reset();
+ 
+-	if (this->region.isEmpty()) {
++	// Keep the front buffer and context alive across output changes.
++	if (this->currentRegion != this->nextRegion) {
++		this->currentRegion = this->nextRegion;
++		this->copiedFirstFrame = false;
++	}
++	const auto& region = this->currentRegion;
++	if (region.isEmpty()) {
+ 		this->init(this->manager->capture_output(this->paintCursors ? 1 : 0, this->screen->output()));
+ 	} else {
+ 		this->init(this->manager->capture_output_region(
+ 		    this->paintCursors ? 1 : 0,
+ 		    this->screen->output(),
+-		    this->region.x(),
+-		    this->region.y(),
+-		    this->region.width(),
+-		    this->region.height()
++		    region.x(),
++		    region.y(),
++		    region.width(),
++		    region.height()
+ 		));
+ 	}
+ }
+diff --git old/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.hpp new/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.hpp
+index bea1733..3e5c61c 100644
+--- old/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.hpp
++++ new/src/wayland/screencopy/wlr_screencopy/wlr_screencopy.hpp
+@@ -16,8 +16,10 @@ public:
+ 
+ 	static WlrScreencopyManager* instance();
+ 
+-private:
+ 	explicit WlrScreencopyManager();
++	~WlrScreencopyManager() override {
++		if (this->object()) this->destroy();
++	}
+ 
+ 	friend class WlrScreencopyContext;
+ };
+diff --git old/src/wayland/screencopy/wlr_screencopy/wlr_screencopy_p.hpp new/src/wayland/screencopy/wlr_screencopy/wlr_screencopy_p.hpp
+index de8a51c..ca5d893 100644
+--- old/src/wayland/screencopy/wlr_screencopy/wlr_screencopy_p.hpp
++++ new/src/wayland/screencopy/wlr_screencopy/wlr_screencopy_p.hpp
+@@ -27,6 +27,8 @@ public:
+ 	Q_DISABLE_COPY_MOVE(WlrScreencopyContext);
+ 
+ 	void captureFrame() override;
++	void setRegion(QRect rect) override { this->nextRegion = rect; }
++	[[nodiscard]] QRect region() const override { return this->currentRegion; }
+ 	void updateTransform(bool previouslyUnset);
+ 
+ protected:
+@@ -85,7 +87,8 @@ private:
+ 
+ 	QtWaylandClient::QWaylandScreen* screen;
+ 	bool paintCursors;
+-	QRect region;
++	QRect nextRegion;
++	QRect currentRegion;
+ };
+ 
+ } // namespace qs::wayland::screencopy::wlr
