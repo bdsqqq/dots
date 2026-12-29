@@ -568,6 +568,7 @@ PanelWindow {
         id: snapshot
         screen: controlCenter.screen
         mapped: controlCenter.visible
+        glassColumn: controlCenter.implicitWidth
         outputOrigin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.screen.height - controlCenter.height)
     }
 
