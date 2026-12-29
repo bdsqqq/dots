@@ -44,6 +44,8 @@ let
     if ${pkgs.coreutils}/bin/env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
        QS_GREETD_CFG_DIR=$QS_CACHE_DIR \
        QS_GREETD_ENABLE_FINGERPRINT=1 \
+       QS_GREETD_DEFAULT_SESSION=niri.desktop \
+       QS_GREETD_REMEMBER_LAST_SESSION=0 \
        ${pkgs.cage}/bin/cage -- \
        ${pkgs.coreutils}/bin/env QT_QPA_PLATFORM=wayland \
        ${pkgs.quickshellWrapped}/bin/quickshell -p "$QS_ENTRY"; then

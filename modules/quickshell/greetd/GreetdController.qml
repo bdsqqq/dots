@@ -253,7 +253,10 @@ Item {
             }
         }
 
-        root.selectSessionByIndex(0)
+        // directory order would put gamescope before niri.
+        const preferred = Quickshell.env("QS_GREETD_DEFAULT_SESSION") || ""
+        const preferredIndex = preferred ? GreetCore.GreetdState.sessionPaths.findIndex(path => path.endsWith("/" + preferred)) : -1
+        root.selectSessionByIndex(Math.max(0, preferredIndex))
     }
 
     function submitBufferedPassword() {
