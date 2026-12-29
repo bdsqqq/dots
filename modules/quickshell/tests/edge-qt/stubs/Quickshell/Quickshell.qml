@@ -8,6 +8,7 @@ QtObject {
     // told of each Process as it starts, so a test can answer for the machine.
     property var run: null
     property var screens: [root.screen]
+    readonly property QtObject captureWindow: QtObject { property real devicePixelRatio: 1 }
     readonly property QtObject screen: QtObject { property string name: "eDP-1"; property real width: 1280; property real height: 800; property int orientation: 0; property real devicePixelRatio: 1 }
     property string navigation: ""
     property string edgeStream: ""

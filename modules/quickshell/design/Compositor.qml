@@ -71,6 +71,7 @@ Item {
     // Independent of the privacy verdict: did this compositor pick up the
     // fix for wlr damage that landed between two capture requests?
     property bool regionCapture: false
+    readonly property GlassScales scales: GlassScales {}
     // The handheld's extra layer isn't part of the six desktop panels.
     property bool hidesFeedback: false
     readonly property bool feedbackLive: liveCapture && hidesFeedback
@@ -190,12 +191,14 @@ Item {
         if (!streamUp) {
             supported = false
             regionCapture = false
+            scales.clear()
             reason = "niri event stream down"
             console.info("glass: frozen backdrop (niri event stream down)")
         }
     }
 
     function configEvent(): void {
+        scales.clear()
         const trigger = replayed ? "reload" : "replay"
         replayed = true
         configLoaded()

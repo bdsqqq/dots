@@ -44,7 +44,7 @@ try {
   copyFileSync(join(here, "shell/Compositor.qml"), join(dir, "design/Compositor.qml"));
   // Keep the real capture lifecycle too. Only the attached window is
   // replaced: the test drives its transient DPR during each map.
-  writeFileSync(join(dir, "primitives/Capture.qml"), readFileSync(join(shell, "primitives/GlassBackdrop.qml"), "utf8").replaceAll("QsWindow.window", "Quickshell.screen"));
+  writeFileSync(join(dir, "primitives/Capture.qml"), readFileSync(join(shell, "primitives/GlassBackdrop.qml"), "utf8").replaceAll("QsWindow.window", "Quickshell.captureWindow"));
   copyFileSync(join(here, "shell/GlassBackdrop.qml"), join(dir, "primitives/GlassBackdrop.qml"));
   copyFileSync(join(here, "shell/DetailCard.qml"), join(dir, "controls/DetailCard.qml"));
   copyFileSync(join(here, "shell/LayoutFile.qml"), join(dir, "controlcenter/LayoutFile.qml"));

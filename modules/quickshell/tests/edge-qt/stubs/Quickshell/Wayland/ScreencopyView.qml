@@ -9,15 +9,26 @@ Item {
     property int frameInterval
     property size sourceSize
     property int starts: 0
-    readonly property bool hasContent: !!captureSource
+    property bool hasContent: false
+    property int fallbacks: 0
+    property real outputScale: 0
 
     onCaptureSourceChanged: {
+        hasContent = false
         if (!captureSource) return
         // Changing the requested region later cannot change the protocol.
         starts++
+        deliver()
+    }
+    function captureFrame(): void {
+        if (!captureRegion.width) fallbacks++
+        deliver()
+    }
+    function deliver(): void {
+        const rect = captureRegion.width ? captureRegion : captureSource
+        const scale = outputScale || Quickshell.captureWindow.devicePixelRatio
+        sourceSize = Qt.size(Math.round(rect.width * scale), Math.round(rect.height * scale))
         frameRegion = captureRegion
-        const rect = frameRegion.width ? frameRegion : captureSource
-        const dpr = Quickshell.screen.devicePixelRatio
-        sourceSize = Qt.size(Math.round(rect.width * dpr), Math.round(rect.height * dpr))
+        hasContent = true
     }
 }

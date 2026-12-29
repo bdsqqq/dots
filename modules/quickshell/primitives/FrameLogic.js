@@ -406,6 +406,13 @@ function placementKey(item, to) {
   return item.width + "x" + item.height + "|" + chain(item) + "|" + chain(to);
 }
 
+// Fractional offsets change bilinear rounding. Only use grids checked
+// against the full image, with both output edges on physical pixels.
+function glassAligned(width, height, scale) {
+  return (scale === 1.25 || scale === 1.5) && width > 0 && height > 0
+    && Number.isInteger(width * scale) && Number.isInteger(height * scale);
+}
+
 /**
  * Provider texels covering the glass, in physical output pixels. Anchor to
  * the nearest edge where possible so moving within a corner doesn't move

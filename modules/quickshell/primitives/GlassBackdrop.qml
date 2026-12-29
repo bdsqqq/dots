@@ -87,16 +87,26 @@ Item {
     property bool fromLeft: false
     // output-local logical pixels. keep it fixed until unmap or output change.
     property rect region: {
-        const span = Math.ceil(glassColumn / 2) * 2 + 520
-        return glassColumn > 0 && pixelRatio === 1.5 && width % 2 === 0 && height % 2 === 0 && width > span
+        const step = Number.isInteger(pixelRatio * 2) ? 2 : 4
+        const span = Math.ceil(glassColumn / step) * step + 520
+        return glassColumn > 0 && aligned && width > span
             ? Qt.rect(fromLeft ? 0 : width - span, 0, span, height)
             : Qt.rect(0, 0, 0, 0)
     }
     // only the edge shader scales UVs for a compact top crop. other painters
     // need the original normalized coordinates even for off-centre captures.
     property bool compact: false
-    readonly property rect frame: !showWallpaper && capture.hasContent && "frameRegion" in capture
+    readonly property rect delivered: "frameRegion" in capture
         ? capture.frameRegion : Qt.rect(0, 0, 0, 0)
+    // Never paint a guessed crop if the actual buffer or the settled
+    // window disagrees. Request a whole frame on the same context.
+    readonly property bool wrongScale: delivered.width > 0 && (
+        capture.sourceSize.width !== Math.round(delivered.width * pixelRatio)
+        || capture.sourceSize.height !== Math.round(delivered.height * pixelRatio))
+    readonly property bool mismatch: wrongScale || (delivered.width > 0 && delivered !== region)
+    onMismatchChanged: if (mismatch) Qt.callLater(capture.correctFrame)
+    onWrongScaleChanged: if (wrongScale) Qt.callLater(capture.correctFrame)
+    readonly property rect frame: capture.hasContent && !showWallpaper && !mismatch ? delivered : Qt.rect(0, 0, 0, 0)
     readonly property bool cropped: frame.width > 0 && frame.height > 0
     // pad the center's right-hand strip to a power of two, on the unused
     // side. the edge shader can now keep the rounding of full-width UVs.
@@ -107,8 +117,9 @@ Item {
     // the full capture can outlive a change of placement. copy only the
     // texels the lens can use now; moving the tile never waits for damage.
     property var copyBounds: null
-    readonly property var tile: copyBounds && !mipmap && !showWallpaper && capture.hasContent
-        && pixelRatio === 1.5 && width > 0 && height > 0 && width % 2 === 0 && height % 2 === 0
+    readonly property bool aligned: Logic.glassAligned(width, height, pixelRatio)
+    readonly property var tile: copyBounds && !mipmap && !showWallpaper && capture.hasContent && aligned
+        && (cropped || (capture.sourceSize.width === width * pixelRatio && capture.sourceSize.height === height * pixelRatio))
         ? Logic.glassTile(root, copyBounds, pixelRatio) : null
 
     readonly property bool hasWallpaper: wallpaper.toString().length > 0
@@ -118,15 +129,22 @@ Item {
     readonly property bool probed: Design.Compositor.probed
     // no frame in this showing yet. `mapped`: unmapping drops the frame before
     // it resets the timers' latches.
-    readonly property bool waiting: mapped && !capture.hasContent
+    readonly property bool waiting: mapped && (!capture.hasContent || mismatch)
     // decoded it is ~25MB, so load it only to stand in. `live` is false until
     // probed: that alone doesn't ask for it.
     readonly property bool wantWallpaper: hasWallpaper && (!Design.Tokens.liveBackdrop || (probed && !capturing) || (waiting && prefetch.due))
     // the image stands in: no capture, or a live one that missed its deadline.
     readonly property bool showWallpaper: hasWallpaper && (!capturing || (waiting && timedOut))
-    // the window's fractional scale; follows it when the output's scale changes.
-    readonly property real pixelRatio: QsWindow.window ? QsWindow.window.devicePixelRatio : 1
-    readonly property bool ready: showWallpaper ? image.status === Image.Ready : capture.hasContent
+    // Another window may already know this output's fractional scale.
+    // Ignore its hint once this surface has received its own scale.
+    readonly property real windowRatio: QsWindow.window ? QsWindow.window.devicePixelRatio : 1
+    readonly property var scaleEntry: capture.supported ? Design.Compositor.scales.forScreen(screen) : null
+    readonly property real pixelRatio: !settled && Number.isInteger(windowRatio) && scaleEntry?.ratio
+        ? scaleEntry.ratio : windowRatio
+    property bool settled: false
+    onWindowRatioChanged: if (mapped && scaleEntry && (settled || !Number.isInteger(windowRatio))) scaleEntry.ratio = windowRatio
+    readonly property bool ready: showWallpaper ? image.status === Image.Ready : capture.hasContent && !mismatch
+    onReadyChanged: if (ready && !showWallpaper) capture.accepted = true
     readonly property bool timedOut: latch.timedOut
     readonly property bool revealed: mapped && (timedOut || probed && (!capturing || ready))
     // frozen mode: a late frame shows the glass itself, so stay black.
@@ -143,6 +161,9 @@ Item {
         latch.timedOut = false
         prefetch.due = false
         capture.held = false
+        capture.accepted = false
+        capture.regional = false
+        settled = false
     }
 
     Timer {
@@ -173,13 +194,47 @@ Item {
         property bool configured: false
         // set for this showing; kept until unmap even if `capturing` drops.
         property bool held: false
-        readonly property bool wanted: configured && root.mapped && root.probed && (root.capturing || held)
+        property bool accepted: false
+        readonly property bool wanted: configured && root.mapped && root.probed && root.capturing
         // The protocol is chosen at source assignment. A later rules
         // probe must neither switch it nor cycle a mapped source.
         property bool regional: false
-        onWantedChanged: if (wanted && !held) {
-            regional = Design.Compositor.regionCapture
+        property real requestedScale: 0
+        // A remap can report 2, then 1, then the fractional scale. Start
+        // with the first usable region, not a timer guess (even 125ms can
+        // be early). An uncropped output can start after its first swap.
+        readonly property bool supported: "captureRegion" in capture && Design.Compositor.regionCapture
+        readonly property bool needsScale: supported && (root.mipmap || root.glassColumn > 0)
+        readonly property bool canStart: wanted && (!needsScale || root.region.width > 0)
+        onCanStartChanged: if (canStart) start()
+        Connections {
+            target: root.mapped && !root.settled && capture.supported ? root.Window.window : null
+            function onFrameSwapped() {
+                root.settled = true
+                if (root.scaleEntry) root.scaleEntry.ratio = root.windowRatio
+                capture.start()
+            }
+        }
+        function start(): void {
+            if (!wanted || held) return
+            regional = supported
+            requestedScale = root.pixelRatio
             held = true
+        }
+        onHasContentChanged: if (hasContent && root.mismatch) Qt.callLater(correctFrame)
+        function correctFrame(): void {
+            if (!wanted || !held || !regional || !hasContent || !root.mismatch) return
+            // Rotation alone changes the rectangle, not the scale.
+            // Never take another frozen shot once the glass is visible.
+            if ((!root.live || !root.active) && (root.timedOut || accepted)) return
+            if (root.wrongScale || requestedScale !== root.pixelRatio || !root.region.width) regional = false
+            captureFrame()
+        }
+        Timer {
+            running: capture.wanted && !capture.held && !capture.canStart
+            // No swap: leave 50ms for a full capture before the deadline.
+            interval: latch.interval - 50
+            onTriggered: capture.start()
         }
         captureSource: held && root.mapped ? root.screen : null
         // never paints in the scene: as the provider's source, hideSource
@@ -187,7 +242,7 @@ Item {
         // `live` turned off still has its frame, so this hides it. only
         // then: a capture still waiting for its first frame keeps painting
         // as before (nothing to show) so its delivery is untouched.
-        opacity: root.showWallpaper && capture.hasContent ? 0 : 1
+        opacity: root.mismatch || (root.showWallpaper && capture.hasContent) ? 0 : 1
         // frozen until revealed: the first frame comes with the source.
         live: root.live && root.active && root.revealed
         // ~30 Hz cap; only patched quickshell has it, and QML reloads from the

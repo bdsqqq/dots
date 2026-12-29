@@ -5,4 +5,5 @@ QtObject {
     property bool feedbackLive: liveCapture
     property bool probed: true
     property bool regionCapture: false
+    readonly property GlassScales scales: GlassScales {}
 }

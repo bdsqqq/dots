@@ -209,12 +209,13 @@ PanelWindow {
         mapped: bar.visible
         mipmap: true
         // 48 rows + up to 28 of right-band blur + half a level-4 texel.
-        // 85 logical rows round to 128 physical. the full height must have
-        // the same mip grid and the UV scale must be exact (edgeblur.frag).
+        // Keep the full output's mip grid and a power-of-two UV divisor.
         compact: true
-        region: pixelRatio === 1.5 && height * pixelRatio % 16 === 0 && height > 85
+        readonly property int rows: Math.round(128 / pixelRatio)
+        region: Logic.glassAligned(width, height, pixelRatio) && height * pixelRatio % 16 === 0 && height > rows
+            && Math.round(rows * pixelRatio) === 128
             && (bar.band + Math.max(Logic.edgeBlurMax, Logic.barBlurMax)) * pixelRatio + 8 <= 128
-            ? Qt.rect(0, 0, width, 85) : Qt.rect(0, 0, 0, 0)
+            ? Qt.rect(0, 0, width, rows) : Qt.rect(0, 0, 0, 0)
         // over a fullscreen game the bar keeps its last frame rather than
         // capturing each game frame; the pass then draws its veil alone
         // (edgeveil.frag, no sampler), never that stale frame.

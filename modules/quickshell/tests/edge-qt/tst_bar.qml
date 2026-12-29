@@ -74,7 +74,14 @@ ShellCase {
         top.height = 802
         compare(top.region.width, 0, "odd mip: capture the full output")
         side.pixelRatio = 1.25
-        compare(side.region.width, 0)
+        compare(side.region.width, 552)
+        top.width = 1536
+        top.height = 960
+        top.pixelRatio = 1.25
+        compare(top.region.height, 102)
+        compare(Math.round(top.region.height * top.pixelRatio), 128)
+        side.pixelRatio = 1.3
+        compare(side.region.width, 0, "don't round a fractional crop origin")
     }
 
     function test_only_the_bare_middle_previews() {
