@@ -1,0 +1,2200 @@
+--- a/src/input/touch_overview.rs
++++ b/src/input/touch_overview.rs
+@@ -7,11 +7,15 @@
+ use smithay::desktop::Window;
+ use smithay::input::touch::TouchDownGrab;
+ use smithay::output::Output;
++use smithay::utils::{IsAlive, Logical, Point};
+ 
+ use super::touch_pinch::{Action, Pinch};
+ use super::{InputBackend, TouchOverviewGrab};
+-use crate::layout::TouchSwipeOrigin;
++use crate::layout::tile::{overview_grip_contains, GRIP_STROKE};
++use crate::layout::{HitType, SizingMode, TouchSwipeOrigin};
+ use crate::niri::{Niri, State};
++use crate::window::mapped::MappedId;
++use crate::window::Mapped;
+ 
+ const TRACKING_TIMEOUT: Duration = Duration::from_secs(2);
+ const CLAIMED_IDLE: Duration = Duration::from_secs(10);
+@@ -19,12 +23,23 @@
+ #[derive(Default)]
+ pub(crate) struct TouchOverview {
+     scan: Option<Scan>,
++    grip: Option<Grip>,
++    abort_grab: bool,
+     // After cancellation only slot identities survive, never positions. Even a
+     // late lift after lock or rotation mustn't activate a new client or UI.
+     suppressed: HashSet<(String, i32)>,
+     skip_frame: Option<bool>,
+ }
+ 
++struct Grip {
++    window: Window,
++    output: Output,
++    id: MappedId,
++    mode: SizingMode,
++    zoom: f64,
++    resizing: bool,
++}
++
+ enum Phase {
+     Tracking,
+     Pinch,
+@@ -52,9 +67,171 @@
+ impl Niri {
+     pub(crate) fn cancel_shell_touch(&mut self) {
+         self.shell_edge.cancel();
++        self.abort_overview_grip();
+         self.cancel_touch_overview();
+     }
+ 
++    pub(crate) fn overview_grip_focus(&self) -> Option<&Mapped> {
++        if !self.shell_edge_enabled
++            || !self.layout.overview_settled()
++            || self.layout.interactive_move_is_moving()
++        {
++            return None;
++        }
++        self.layout.focus()
++    }
++
++    fn grip_under(&self, pos: Point<f64, Logical>) -> Option<(&Mapped, SizingMode)> {
++        let focused = self.overview_grip_focus()?;
++        let under = self.contents_under(pos);
++        if !under.overview || under.hot_corner || under.layer.is_some() || under.surface.is_some() {
++            return None;
++        }
++        // Only an unclaimed part of the overview can pick up a protruding stroke.
++        // Another window or tab always keeps its ordinary input.
++        let hit = match under.window {
++            Some((
++                window,
++                HitType::Activate {
++                    is_tab_indicator: false,
++                },
++            )) if window == focused.window => Some(window),
++            None => None,
++            _ => return None,
++        };
++        let (output, local) = self.output_under(pos)?;
++        let mon = self.layout.monitor_for_output(output)?;
++        let (ws, geo) = mon.workspace_under(local).or_else(|| {
++            // A maximized window's bottom stroke extends into the gap. Only
++            // search there if the normal workspace and window hits both missed.
++            if hit.is_some() {
++                return None;
++            }
++            mon.workspaces_with_render_geo().find(|(_, geo)| {
++                let below = local.y - (geo.loc.y + geo.size.h);
++                (0.0..=1.5).contains(&below)
++            })
++        })?;
++        let point = (local - geo.loc).downscale(mon.overview_zoom());
++        let layer = mon.overview_grip_layer(geo);
++        let (tile, rect, mode) =
++            ws.tiles_with_render_positions()
++                .find_map(|(tile, tile_pos, visible)| {
++                    if !visible || tile.window().id() != focused.id() {
++                        return None;
++                    }
++                    let (rect, mode) = tile.overview_grip(layer, tile_pos)?;
++                    overview_grip_contains(rect, point, hit.is_some()).then_some((tile, rect, mode))
++                })?;
++        let window = &tile.window().window;
++        // Scrolling renders a whole moving column in the unadorned pass.
++        if ws
++            .scrolling()
++            .columns()
++            .any(|col| col.contains(window) && col.is_moving_between_workspaces())
++        {
++            return None;
++        }
++        // Part of the target may be free while something covers all of the stroke.
++        let unit = rect.size.w / 44.;
++        let visible = GRIP_STROKE.into_iter().any(|on_stroke| {
++            let offset = rect.loc + Point::from(on_stroke).upscale(unit) - point;
++            let under = self.contents_under(pos + offset.upscale(mon.overview_zoom()));
++            under.window.is_some_and(|(hit, _)| &hit == window)
++        });
++        visible.then_some((tile.window(), mode))
++    }
++
++    fn same_grip(&self, grip: &Grip, pos: Point<f64, Logical>) -> bool {
++        self.grip_under(pos)
++            .is_some_and(|(mapped, mode)| mapped.id() == grip.id && mode == grip.mode)
++    }
++
++    pub(super) fn start_overview_grip(&mut self, pos: Point<f64, Logical>) -> bool {
++        // Only a fresh physical touch routed through the existing shell observer.
++        let Some(scan) = &self.touch_overview.scan else {
++            return false;
++        };
++        if !scan.started_open || self.shell_edge.held().len() != 1 {
++            return false;
++        }
++        let Some((mapped, mode)) = self.grip_under(pos) else {
++            return false;
++        };
++        self.touch_overview.grip = Some(Grip {
++            window: mapped.window.clone(),
++            output: scan.output.clone(),
++            id: mapped.id(),
++            mode,
++            zoom: self.layout.overview_zoom(),
++            resizing: false,
++        });
++        true
++    }
++
++    pub(super) fn update_overview_grip(
++        &mut self,
++        start: Point<f64, Logical>,
++        pos: Point<f64, Logical>,
++    ) {
++        let Some(grip) = &self.touch_overview.grip else {
++            return;
++        };
++        let delta = pos - start;
++        if !grip.resizing {
++            if delta.x * delta.x + delta.y * delta.y < 8. * 8. {
++                return;
++            }
++            if !grip.mode.is_normal()
++                || !self.same_grip(grip, start)
++                || !self.layout.overview_grip_resize_begin(grip.window.clone())
++            {
++                self.cancel_overview_grip();
++                return;
++            }
++        }
++        let grip = self.touch_overview.grip.as_mut().unwrap();
++        grip.resizing = true;
++        // The layout expects the total displacement since begin, not a frame delta.
++        if self
++            .layout
++            .interactive_resize_update(&grip.window, delta.downscale(grip.zoom))
++        {
++            self.queue_redraw_all();
++        } else {
++            self.cancel_overview_grip();
++        }
++    }
++
++    pub(super) fn release_overview_grip(&mut self, pos: Point<f64, Logical>) {
++        let Some(grip) = &self.touch_overview.grip else {
++            return;
++        };
++        if grip.mode.is_maximized() && self.same_grip(grip, pos) {
++            self.layout.set_maximized(&grip.window, false);
++            self.queue_redraw_all();
++        }
++    }
++
++    // A lock, wake prompt or device change may intercept the release. End the
++    // resize now, and retire the Smithay grab before dispatching any more input.
++    fn abort_overview_grip(&mut self) {
++        if self.touch_overview.grip.is_some() {
++            self.touch_overview
++                .suppressed
++                .extend(self.shell_edge.held().iter().cloned());
++            self.touch_overview.abort_grab = true;
++            self.cancel_overview_grip();
++        }
++    }
++
++    pub(super) fn cancel_overview_grip(&mut self) {
++        if let Some(grip) = self.touch_overview.grip.take().filter(|g| g.resizing) {
++            self.layout.interactive_resize_end(&grip.window);
++            self.queue_redraw_all();
++        }
++    }
++
+     pub(super) fn touch_overview_candidate(&self) -> bool {
+         self.touch_overview.scan.is_some() && self.shell_edge.held().len() >= 4
+     }
+@@ -132,6 +309,30 @@
+     }
+ 
+     pub(super) fn refresh_touch_overview(&mut self) {
++        if let Some(grip) = &self.niri.touch_overview.grip {
++            if self.niri.overview_grip_focus().map(|win| win.id()) != Some(grip.id)
++                || !self.touch_overview_allowed()
++                || self.niri.output_for_touch() != Some(&grip.output)
++                || !grip.window.alive()
++                || !self.niri.layout.workspaces().any(|(mon, _, ws)| {
++                    mon.is_some_and(|mon| mon.output() == &grip.output)
++                        && ws.tiles().any(|tile| {
++                            tile.window().id() == grip.id
++                                && tile.overview_grip_mode() == Some(grip.mode)
++                        })
++                })
++            {
++                self.niri.abort_overview_grip();
++            }
++        }
++        if std::mem::take(&mut self.niri.touch_overview.abort_grab) {
++            if let Some(touch) = self.niri.seat.get_touch() {
++                if touch.with_grab(|_, grab| grab.as_any().is::<TouchOverviewGrab>()) == Some(true)
++                {
++                    touch.cancel(self);
++                }
++            }
++        }
+         let n = &self.niri;
+         let Some(scan) = &n.touch_overview.scan else {
+             return;
+@@ -182,6 +383,7 @@
+             TouchCancel { event } => (event.device().id(), i32::from(event.slot()), event.time()),
+             TouchFrame { event } => (event.device().id(), -1, event.time()),
+             DeviceRemoved { device } => {
++                self.niri.abort_overview_grip();
+                 self.niri.cancel_touch_overview();
+                 let id = device.id();
+                 self.niri
+@@ -191,6 +393,7 @@
+                 return false;
+             }
+             DeviceAdded { .. } | GestureSwipeBegin { .. } => {
++                self.niri.abort_overview_grip();
+                 self.niri.cancel_touch_overview();
+                 return false;
+             }
+@@ -207,6 +410,7 @@
+             || matches!(input, TouchCancel { .. })
+             || (!frame && slot < 0)
+         {
++            n.cancel_overview_grip();
+             n.cancel_touch_overview();
+         }
+         let t = &mut n.touch_overview;
+--- a/src/input/touch_overview_grab.rs
++++ b/src/input/touch_overview_grab.rs
+@@ -42,6 +42,7 @@
+ #[derive(Debug, Clone, Copy)]
+ enum GestureState {
+     Recognizing,
++    Grip,
+     ViewOffset,
+     WorkspaceSwitch,
+     InteractiveMove,
+@@ -148,7 +149,7 @@
+         self.last_location = self.new_location;
+ 
+         let ongoing = match self.gesture {
+-            GestureState::Recognizing => unreachable!(),
++            GestureState::Recognizing | GestureState::Grip => unreachable!(),
+             GestureState::ViewOffset => layout
+                 .view_offset_gesture_update(-delta.x, timestamp, false)
+                 .is_some(),
+@@ -222,6 +223,10 @@
+                     layout.activate_window(window);
+                 }
+             }
++            GestureState::Grip => {
++                state.niri.cancel_overview_grip();
++                return;
++            }
+             GestureState::ViewOffset => {
+                 layout.view_offset_gesture_end(Some(false));
+             }
+@@ -255,6 +260,19 @@
+         handle.down(data, None, event);
+         self.multi_touch |= data.niri.touch_overview_candidate();
+ 
++        if matches!(self.gesture, GestureState::Grip) {
++            // Keep the grab inert until lift or a pinch claim. Never fall back to a tap.
++            data.niri.cancel_overview_grip();
++            return;
++        }
++        if event.slot == self.start_data.unwrap_touch().slot
++            && matches!(self.gesture, GestureState::Recognizing)
++            && data.niri.start_overview_grip(event.location)
++        {
++            self.gesture = GestureState::Grip;
++            return;
++        }
++
+         if self.multi_touch || event.slot == self.start_data.unwrap_touch().slot {
+             return;
+         }
+@@ -274,6 +292,12 @@
+             return;
+         }
+ 
++        if matches!(self.gesture, GestureState::Grip)
++            && Duration::from_micros(event.time.micros()).saturating_sub(self.start_timestamp)
++                < INTERACTIVE_MOVE_THRESHOLD
++        {
++            data.niri.release_overview_grip(self.new_location);
++        }
+         self.released = !self.multi_touch;
+         handle.unset_grab(self, data);
+     }
+@@ -292,6 +316,11 @@
+         }
+ 
+         self.new_location = event.location;
++        if matches!(self.gesture, GestureState::Grip) {
++            data.niri
++                .update_overview_grip(self.start_data.location(), event.location);
++            return;
++        }
+         self.event_timestamp = Some(Duration::from_micros(event.time.micros()));
+     }
+ 
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -479,6 +479,7 @@
+ #[derive(Debug, Clone, Copy)]
+ pub struct InteractiveResizeData {
+     pub(self) edges: ResizeEdge,
++    pub(self) overview_grip: bool,
+ }
+ 
+ #[derive(Debug, Clone, Copy)]
+@@ -594,6 +595,11 @@
+ #[derive(Clone, Copy)]
+ pub enum RenderLayer {
+     Normal,
++    /// Normal pass with touch controls, clipped to the visible workspace.
++    OverviewGrips {
++        zoom: f64,
++        bounds: Rectangle<f64, Logical>,
++    },
+     /// Windows currently moving between workspaces.
+     MovingBetweenWorkspaces,
+ }
+@@ -729,12 +735,9 @@
+ }
+ 
+ impl RenderLayer {
+-    /// Returns `true` if the render layer is [`Normal`].
+-    ///
+-    /// [`Normal`]: RenderLayer::Normal
+     #[must_use]
+     pub fn is_normal(&self) -> bool {
+-        matches!(self, Self::Normal)
++        !matches!(self, Self::MovingBetweenWorkspaces)
+     }
+ }
+ 
+@@ -2937,6 +2940,14 @@
+     }
+ 
+     pub fn update_render_elements(&mut self, output: Option<&Output>) {
++        self.update_render_elements_with_corners(output, false);
++    }
++
++    pub(crate) fn update_render_elements_with_corners(
++        &mut self,
++        output: Option<&Output>,
++        shell_corners: bool,
++    ) {
+         let _span = tracy_client::span!("Layout::update_render_elements");
+ 
+         self.update_render_elements_time = self.clock.now();
+@@ -2957,7 +2968,11 @@
+                     Rectangle::new(pos_within_output.upscale(-1.), output_size(&move_.output))
+                         .downscale(zoom);
+ 
+-                move_.tile.update_render_elements(true, view_rect);
++                move_.tile.update_render_elements_with_corners(
++                    true,
++                    view_rect,
++                    shell_corners.then_some(zoom),
++                );
+             }
+         }
+ 
+@@ -2981,7 +2996,7 @@
+                     && idx == *active_monitor_idx
+                     && !matches!(self.interactive_move, Some(InteractiveMoveState::Moving(_)));
+                 mon.set_overview_progress(self.overview_progress.as_ref());
+-                mon.update_render_elements(is_active);
++                mon.update_render_elements(is_active, shell_corners);
+             }
+         }
+     }
+@@ -3041,11 +3056,7 @@
+                     };
+ 
+                     let border_width = move_.tile.effective_border_width().unwrap_or(0.);
+-                    let corner_radius = move_
+-                        .tile
+-                        .window()
+-                        .geometry_corner_radius()
+-                        .expanded_by(border_width as f32);
++                    let corner_radius = move_.tile.corner_radius().expanded_by(border_width as f32);
+                     mon.insert_hint = Some(InsertHint {
+                         workspace: insert_ws,
+                         position,
+@@ -4584,6 +4595,28 @@
+         }
+     }
+ 
++    pub(crate) fn overview_grip_resize_begin(&mut self, window: W::Id) -> bool {
++        let Some(ws) = self.workspaces_mut().find(|ws| {
++            ws.tiles().any(|tile| {
++                tile.window().id() == &window
++                    && tile.overview_grip_mode() == Some(SizingMode::Normal)
++            })
++        }) else {
++            return false;
++        };
++        let edges = ResizeEdge::BOTTOM | ResizeEdge::RIGHT;
++        if ws.is_floating(&window) {
++            return ws.interactive_resize_begin(window, edges);
++        }
++        ws.scrolling_mut().interactive_resize_begin_with_data(
++            window,
++            InteractiveResizeData {
++                edges,
++                overview_grip: true,
++            },
++        )
++    }
++
+     pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
+         match &mut self.monitor_set {
+             MonitorSet::Normal { monitors, .. } => {
+@@ -5369,6 +5402,10 @@
+         self.windows().any(|(_, win)| win.id() == window)
+     }
+ 
++    pub(crate) fn overview_settled(&self) -> bool {
++        matches!(self.overview_progress, Some(OverviewProgress::Open))
++    }
++
+     pub fn is_overview_open(&self) -> bool {
+         self.overview_open
+     }
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -435,7 +435,12 @@
+             || !self.closing_windows.is_empty()
+     }
+ 
+-    pub fn update_render_elements(&mut self, is_active: bool, layer: RenderLayer) {
++    pub fn update_render_elements(
++        &mut self,
++        is_active: bool,
++        layer: RenderLayer,
++        corner_zoom: Option<f64>,
++    ) {
+         let view_pos = Point::from((self.view_pos(), 0.));
+         let view_size = self.view_size;
+         let active_idx = self.active_column_idx;
+@@ -449,7 +454,7 @@
+             let col_off = Point::from((col_x, 0.));
+             let col_pos = view_pos - col_off - col.render_offset();
+             let view_rect = Rectangle::new(col_pos, view_size);
+-            col.update_render_elements(is_active, view_rect);
++            col.update_render_elements(is_active, view_rect, corner_zoom);
+         }
+     }
+ 
+@@ -1324,7 +1329,15 @@
+         // Move other columns in tandem with resizing.
+         let ongoing_resize_anim = column.tiles[tile_idx].resize_animation().is_some();
+         if offset != 0. {
+-            if self.active_column_idx <= col_idx {
++            // The view is relative to the active column. If a grip to its left
++            // changes width, absorb that displacement so the grip's left edge
++            // stays put. Use the committed width, not the requested delta.
++            let keep_left =
++                col_idx < self.active_column_idx && resize.is_some_and(|data| data.overview_grip);
++            if keep_left {
++                self.view_offset.offset(offset);
++            }
++            if self.active_column_idx <= col_idx || keep_left {
+                 for col in &mut self.columns[col_idx + 1..] {
+                     // If there's a resize animation on the tile (that may have just started in
+                     // column.update_window()), then the apparent size change is smooth with no
+@@ -3084,6 +3097,14 @@
+                 }
+ 
+                 let xray_pos = xray_pos.offset(tile_pos);
++                if focus_ring
++                    && matches!(layer, RenderLayer::OverviewGrips { .. })
++                    && !ctx.target.should_hide(tile.window().rules().block_out_from)
++                {
++                    tile.render_overview_grip(ctx.renderer, layer, tile_pos, &mut |elem| {
++                        push(elem.into())
++                    });
++                }
+                 tile.render(ctx.r(), tile_pos, xray_pos, focus_ring, &mut |elem| {
+                     push(elem.into())
+                 });
+@@ -3718,6 +3739,20 @@
+     }
+ 
+     pub fn interactive_resize_begin(&mut self, window: W::Id, edges: ResizeEdge) -> bool {
++        self.interactive_resize_begin_with_data(
++            window,
++            InteractiveResizeData {
++                edges,
++                overview_grip: false,
++            },
++        )
++    }
++
++    pub(super) fn interactive_resize_begin_with_data(
++        &mut self,
++        window: W::Id,
++        data: InteractiveResizeData,
++    ) -> bool {
+         if self.interactive_resize.is_some() {
+             return false;
+         }
+@@ -3740,10 +3775,17 @@
+ 
+         let original_window_size = tile.window_size();
+ 
++        if data.overview_grip {
++            // A short drag can finish before refresh(). Carry the anchor
++            // through the client's final configure/commit even in that case.
++            for tile in &mut col.tiles {
++                tile.window_mut().set_interactive_resize(Some(data));
++            }
++        }
+         let resize = InteractiveResize {
+             window,
+             original_window_size,
+-            data: InteractiveResizeData { edges },
++            data,
+         };
+         self.interactive_resize = Some(resize);
+ 
+@@ -3765,7 +3807,9 @@
+             return false;
+         }
+ 
+-        let is_centering = self.is_centering_focused_column();
++        let is_centering = self.is_centering_focused_column()
++            && (!resize.data.overview_grip
++                || self.columns[self.active_column_idx].contains(window));
+ 
+         let col = self
+             .columns
+@@ -4354,14 +4398,19 @@
+                 .any(|tile| tile.is_moving_between_workspaces())
+     }
+ 
+-    pub fn update_render_elements(&mut self, is_active: bool, view_rect: Rectangle<f64, Logical>) {
++    pub fn update_render_elements(
++        &mut self,
++        is_active: bool,
++        view_rect: Rectangle<f64, Logical>,
++        corner_zoom: Option<f64>,
++    ) {
+         let active_idx = self.active_tile_idx;
+         for (tile_idx, (tile, tile_off)) in self.tiles_mut().enumerate() {
+             let is_active = is_active && tile_idx == active_idx;
+ 
+             let mut tile_view_rect = view_rect;
+             tile_view_rect.loc -= tile_off + tile.render_offset();
+-            tile.update_render_elements(is_active, tile_view_rect);
++            tile.update_render_elements_with_corners(is_active, tile_view_rect, corner_zoom);
+         }
+ 
+         let config = self.tab_indicator.config();
+--- a/src/layout/floating.rs
++++ b/src/layout/floating.rs
+@@ -278,6 +278,7 @@
+         is_active: bool,
+         view_rect: Rectangle<f64, Logical>,
+         layer: RenderLayer,
++        corner_zoom: Option<f64>,
+     ) {
+         let active = self.active_window_id.clone();
+         for (tile, offset) in self.tiles_with_offsets_mut() {
+@@ -291,7 +292,7 @@
+ 
+             let mut tile_view_rect = view_rect;
+             tile_view_rect.loc -= offset + tile.render_offset();
+-            tile.update_render_elements(is_active, tile_view_rect);
++            tile.update_render_elements_with_corners(is_active, tile_view_rect, corner_zoom);
+         }
+     }
+ 
+@@ -1140,6 +1141,14 @@
+             let focus_ring = focus_ring && Some(tile.window().id()) == active.as_ref();
+ 
+             let xray_pos = xray_pos.offset(tile_pos);
++            if focus_ring
++                && matches!(layer, RenderLayer::OverviewGrips { .. })
++                && !ctx.target.should_hide(tile.window().rules().block_out_from)
++            {
++                tile.render_overview_grip(ctx.renderer, layer, tile_pos, &mut |elem| {
++                    push(elem.into())
++                });
++            }
+             tile.render(ctx.r(), tile_pos, xray_pos, focus_ring, &mut |elem| {
+                 push(elem.into())
+             });
+@@ -1162,7 +1171,10 @@
+         let resize = InteractiveResize {
+             window,
+             original_window_size,
+-            data: InteractiveResizeData { edges },
++            data: InteractiveResizeData {
++                edges,
++                overview_grip: false,
++            },
+         };
+         self.interactive_resize = Some(resize);
+ 
+--- a/src/layout/monitor.rs
++++ b/src/layout/monitor.rs
+@@ -1109,7 +1109,8 @@
+                 .any(|ws| ws.are_transitions_ongoing())
+     }
+ 
+-    pub fn update_render_elements(&mut self, is_active: bool) {
++    pub fn update_render_elements(&mut self, is_active: bool, shell_corners: bool) {
++        let corner_zoom = shell_corners.then(|| self.overview_zoom());
+         let mut insert_hint_ws_geo = None;
+         let insert_hint_ws_id = self
+             .insert_hint
+@@ -1117,11 +1118,11 @@
+             .and_then(|hint| hint.workspace.existing_id());
+ 
+         for ws in &mut self.workspaces {
+-            ws.update_render_elements(is_active, RenderLayer::MovingBetweenWorkspaces);
++            ws.update_render_elements(is_active, RenderLayer::MovingBetweenWorkspaces, corner_zoom);
+         }
+ 
+         for (ws, geo) in self.workspaces_with_render_geo_mut(true) {
+-            ws.update_render_elements(is_active, RenderLayer::Normal);
++            ws.update_render_elements(is_active, RenderLayer::Normal, corner_zoom);
+ 
+             if Some(ws.id()) == insert_hint_ws_id {
+                 insert_hint_ws_geo = Some(geo);
+@@ -1704,10 +1705,32 @@
+             });
+     }
+ 
++    pub(crate) fn overview_grip_layer(&self, geo: Rectangle<f64, Logical>) -> RenderLayer {
++        // Windows can extend horizontally beyond a workspace, but never vertically.
++        let zoom = self.overview_zoom();
++        let top = geo.loc.y.max(0.);
++        let bottom = (geo.loc.y + geo.size.h).min(self.view_size.h);
++        let bounds = Rectangle::new(
++            (Point::from((0., top)) - geo.loc).downscale(zoom),
++            Size::from((self.view_size.w, bottom - top)).downscale(zoom),
++        );
++        RenderLayer::OverviewGrips { zoom, bounds }
++    }
++
+     pub fn render_workspaces<R: NiriRenderer>(
+         &self,
++        ctx: RenderCtx<R>,
++        focus_ring: bool,
++        push: &mut dyn FnMut(MonitorRenderElement<R>),
++    ) {
++        self.render_workspaces_with_grips(ctx, focus_ring, None, push);
++    }
++
++    pub(crate) fn render_workspaces_with_grips<R: NiriRenderer>(
++        &self,
+         mut ctx: RenderCtx<R>,
+         focus_ring: bool,
++        grip: Option<&W::Id>,
+         push: &mut dyn FnMut(MonitorRenderElement<R>),
+     ) {
+         let _span = tracy_client::span!("Monitor::render_workspaces");
+@@ -1773,6 +1796,13 @@
+                     )
+                 };
+ 
++            // Half of an overview grip is outside of its window, which can end where the workspace
++            // does. Let only grips out, and by no more than half of the gap to the next workspace.
++            let mut grip_bounds = crop_bounds;
++            if cull && grip.is_some() {
++                grip_bounds.size.h = grip_bounds.size.h.saturating_add(height / 20);
++            }
++
+             for (ws, geo) in self.workspaces_with_render_geo_cull(cull) {
+                 // Macro instead of closure because ws and insert hint have different elem types.
+                 macro_rules! push {
+@@ -1787,7 +1817,27 @@
+                     }};
+                 }
+ 
++                let mut push_window = |elem: WorkspaceRenderElement<R>| {
++                    let bounds = if elem.is_overview_grip() {
++                        grip_bounds
++                    } else {
++                        crop_bounds
++                    };
++                    if let Some(elem) = CropRenderElement::from_element(elem, scale, bounds) {
++                        push(scale_relocate(geo, MonitorInnerRenderElement::from(elem)));
++                    }
++                };
++
+                 let xray_pos = XrayPos::new(geo.loc, zoom);
++                // The focus-ring pass picks a tile within each workspace. Only
++                // enable the grip in the one that owns the global layout focus.
++                let normal = if cull
++                    && grip.is_some_and(|id| ws.active_window().is_some_and(|win| win.id() == id))
++                {
++                    self.overview_grip_layer(geo)
++                } else {
++                    RenderLayer::Normal
++                };
+ 
+                 match pass {
+                     0 => {
+@@ -1800,13 +1850,7 @@
+                         );
+                     }
+                     1 => {
+-                        ws.render_floating(
+-                            ctx.r(),
+-                            xray_pos,
+-                            focus_ring,
+-                            RenderLayer::Normal,
+-                            push!(),
+-                        );
++                        ws.render_floating(ctx.r(), xray_pos, focus_ring, normal, &mut push_window);
+ 
+                         if let Some(loc) = insert_hint_render_loc {
+                             if loc.workspace == InsertWorkspace::Existing(ws.id()) {
+@@ -1832,8 +1876,8 @@
+                             ctx.r(),
+                             xray_pos,
+                             focus_ring,
+-                            RenderLayer::Normal,
+-                            push!(),
++                            normal,
++                            &mut push_window,
+                         );
+                     }
+                 }
+--- a/src/layout/tile.rs
++++ b/src/layout/tile.rs
+@@ -1,11 +1,14 @@
+ use core::f64;
++use std::cell::{OnceCell, RefCell};
++use std::collections::HashMap;
+ use std::rc::Rc;
+ 
+ use niri_config::utils::MergeWith as _;
+ use niri_config::{Color, CornerRadius, GradientInterpolation};
+ use niri_ipc::WindowLayout;
+-use smithay::backend::renderer::element::{Element, Kind};
+-use smithay::backend::renderer::gles::GlesRenderer;
++use smithay::backend::renderer::element::{Element, Id, Kind};
++use smithay::backend::renderer::gles::{GlesRenderer, Uniform};
++use smithay::backend::renderer::Color32F;
+ use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
+ 
+ use super::focus_ring::{FocusRing, FocusRingRenderElement};
+@@ -16,7 +19,7 @@
+     SizeFrac, RESIZE_ANIMATION_THRESHOLD,
+ };
+ use crate::animation::{Animation, Clock};
+-use crate::layout::SizingMode;
++use crate::layout::{RenderLayer, SizingMode};
+ use crate::niri_render_elements;
+ use crate::render_helpers::background_effect::BackgroundEffectElement;
+ use crate::render_helpers::border::BorderRenderElement;
+@@ -25,6 +28,8 @@
+ use crate::render_helpers::offscreen::{OffscreenBuffer, OffscreenRenderElement};
+ use crate::render_helpers::renderer::NiriRenderer;
+ use crate::render_helpers::resize::ResizeRenderElement;
++use crate::render_helpers::shader_element::ShaderRenderElement;
++use crate::render_helpers::shaders::{ProgramType, Shaders};
+ use crate::render_helpers::shadow::ShadowRenderElement;
+ use crate::render_helpers::snapshot::RenderSnapshot;
+ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
+@@ -35,12 +40,34 @@
+     baba_is_float_offset, round_logical_in_physical, round_logical_in_physical_max1,
+ };
+ 
++/// Points on the stroke of the overview grip: both ends and the bend. In units of its touch target,
++/// which is 44 by 44 and ends at the corner of the window. The middle of the stroke is on the edge
++/// of the window, so these are 1 further in, where they surely hit it.
++pub(crate) const GRIP_STROKE: [(f64, f64); 3] = [(43., 21.), (38., 38.), (21., 43.)];
++/// Where the drawing of the overview grip starts and how large it is, in the same units.
++const GRIP_OFFSET: f64 = 13.;
++/// Reaches past the touch target, for the outer half of the stroke and its shadow.
++const GRIP_AREA: f64 = 39.;
++
++/// Workspace units per screen-logical pixel for the shell corner and its grip.
++/// Shrink both together on small windows, using the whole geometry, not the visible slice.
++pub(crate) fn corner_unit(size: Size<f64, Logical>, zoom: f64) -> f64 {
++    (1. / zoom)
++        .min(size.w.min(size.h) * 0.8 / 44.)
++        .min(size.w.max(size.h) * 0.5 / 44.)
++}
++
+ /// Toplevel window with decorations.
+ #[derive(Debug)]
+ pub struct Tile<W: LayoutElement> {
+     /// The toplevel window itself.
+     window: W,
+ 
++    /// The overview grip, with the size, corner and unit it was last updated for.
++    grip: RefCell<Option<((Size<f64, Logical>, [f32; 2], f32), ShaderRenderElement)>>,
++    /// Stable damage identities of the grip that is drawn without the shader.
++    grip_fallback_ids: OnceCell<Box<[Id; 18]>>,
++
+     /// The border around the window.
+     border: FocusRing,
+ 
+@@ -102,6 +129,9 @@
+     /// Snapshot of the last render for use in the close animation.
+     unmap_snapshot: Option<TileRenderSnapshot>,
+ 
++    /// Workspace-space shell radius for this frame, shared by output and capture passes.
++    shell_corner_radius: Option<CornerRadius>,
++
+     /// Extra damage for clipped surface corner radius changes.
+     rounded_corner_damage: RoundedCornerDamage,
+ 
+@@ -121,6 +151,14 @@
+ }
+ 
+ niri_render_elements! {
++    // Its own type, so that it can be told from the rest of the tile.
++    OverviewGripRenderElement => {
++        Stroke = ShaderRenderElement,
++        Fallback = SolidColorRenderElement,
++    }
++}
++
++niri_render_elements! {
+     TileRenderElement<R> => {
+         LayoutElement = LayoutElementRenderElement<R>,
+         FocusRing = FocusRingRenderElement,
+@@ -129,6 +167,7 @@
+         Resize = ResizeRenderElement,
+         Border = BorderRenderElement,
+         Shadow = ShadowRenderElement,
++        Grip = OverviewGripRenderElement,
+         ClippedSurface = ClippedSurfaceRenderElement<R>,
+         Offscreen = OffscreenRenderElement,
+         ExtraDamage = ExtraDamage,
+@@ -139,6 +178,28 @@
+ pub type TileRenderSnapshot =
+     RenderSnapshot<TileRenderElement<GlesRenderer>, TileRenderElement<GlesRenderer>>;
+ 
++/// The rounded body stays a generous target. Beyond it, match only the white
++/// stroke of overview_grip.frag, not its outline, shadow or corner cutout.
++pub(crate) fn overview_grip_contains(
++    rect: Rectangle<f64, Logical>,
++    point: Point<f64, Logical>,
++    on_window: bool,
++) -> bool {
++    let unit = rect.size.w / 44.;
++    let x = (point.x - rect.loc.x) / unit - 26.;
++    let y = (point.y - rect.loc.y) / unit - 26.;
++    let (a, b) = (x.max(y), x.min(y));
++    if on_window && rect.contains(point) && (b <= 0. || a.hypot(b) <= 18.) {
++        return true;
++    }
++    let distance = if b > 0. {
++        (a.hypot(b) - 18.).abs()
++    } else {
++        (a - 18.).hypot((b + 5.).min(0.))
++    };
++    distance <= 1.5
++}
++
+ #[derive(Debug)]
+ struct ResizeAnimation {
+     anim: Animation,
+@@ -195,6 +256,8 @@
+ 
+         Self {
+             window,
++            grip: RefCell::new(None),
++            grip_fallback_ids: OnceCell::new(),
+             border: FocusRing::new(border_config.into()),
+             focus_ring: FocusRing::new(focus_ring_config),
+             shadow: Shadow::new(shadow_config),
+@@ -212,6 +275,7 @@
+             alpha_animation: None,
+             interactive_move_offset: Point::from((0., 0.)),
+             unmap_snapshot: None,
++            shell_corner_radius: None,
+             rounded_corner_damage: Default::default(),
+             view_size,
+             scale,
+@@ -409,13 +473,6 @@
+ 
+         let shadow_config = self.options.layout.shadow.merged_with(&rules.shadow);
+         self.shadow.update_config(shadow_config);
+-
+-        let window_size = self.window_size();
+-        let radius = self
+-            .window
+-            .geometry_corner_radius()
+-            .fit_to(window_size.w as f32, window_size.h as f32);
+-        self.rounded_corner_damage.set_corner_radius(radius);
+     }
+ 
+     pub fn advance_animations(&mut self) {
+@@ -474,7 +531,52 @@
+                 .is_some_and(|anim| anim.is_between_workspaces)
+     }
+ 
++    pub(super) fn update_render_elements_with_corners(
++        &mut self,
++        is_active: bool,
++        view_rect: Rectangle<f64, Logical>,
++        corner_zoom: Option<f64>,
++    ) {
++        self.shell_corner_radius = corner_zoom
++            .filter(|_| !self.window.rules().keyed_alpha)
++            .map(|zoom| {
++                let unit = corner_unit(self.animated_window_size(), zoom);
++                CornerRadius::from((18. * unit) as f32)
++            });
++        self.update_render_elements(is_active, view_rect);
++    }
++
++    pub(super) fn corner_radius(&self) -> CornerRadius {
++        self.shell_corner_radius
++            .unwrap_or_else(|| self.window.geometry_corner_radius())
++    }
++
++    pub(crate) fn visual_corner_radius(&self, border_width: f64) -> CornerRadius {
++        // Keep maximized windows round. Only actual fullscreen goes edge-to-edge.
++        let progress = if self.shell_corner_radius.is_some() {
++            self.fullscreen_progress()
++        } else {
++            self.expanded_progress()
++        };
++        self.corner_radius()
++            .expanded_by(border_width as f32)
++            .scaled_by(1. - progress as f32)
++    }
++
++    pub(crate) fn clip_to_geometry(&self) -> bool {
++        self.fullscreen_progress() < 1.
++            && (self.shell_corner_radius.is_some()
++                || self.window.rules().clip_to_geometry == Some(true))
++    }
++
+     pub fn update_render_elements(&mut self, is_active: bool, view_rect: Rectangle<f64, Logical>) {
++        // Zoom can change the shader radius without a new client commit.
++        let size = self.animated_window_size();
++        let radius = self
++            .visual_corner_radius(0.)
++            .fit_to(size.w as f32, size.h as f32);
++        self.rounded_corner_damage.set_corner_radius(radius);
++
+         let rules = self.window.rules();
+         let animated_tile_size = self.animated_tile_size();
+         let expanded_progress = self.expanded_progress();
+@@ -503,11 +605,7 @@
+         //
+         // Later, when windows get the surface shape protocol with radii, this issue will happen
+         // when that changes between animated commits.
+-        let radius = self
+-            .window
+-            .geometry_corner_radius()
+-            .expanded_by(border_width as f32)
+-            .scaled_by(1. - expanded_progress as f32);
++        let radius = self.visual_corner_radius(border_width);
+         self.border.update_render_elements(
+             border_window_size,
+             is_active,
+@@ -522,13 +620,6 @@
+             1. - expanded_progress as f32,
+         );
+ 
+-        let radius = if self.visual_border_width().is_some() {
+-            radius
+-        } else {
+-            self.window
+-                .geometry_corner_radius()
+-                .scaled_by(1. - expanded_progress as f32)
+-        };
+         self.shadow.update_render_elements(
+             animated_tile_size,
+             is_active,
+@@ -1065,6 +1156,147 @@
+         Point::from((0., y))
+     }
+ 
++    pub(crate) fn overview_grip_mode(&self) -> Option<SizingMode> {
++        // Hide on the request to enter, but wait for the client to commit
++        // before showing the corner again. Windowed fullscreen masks its
++        // fullscreen state in both sizing modes.
++        if self.sizing_mode.is_fullscreen()
++            || self.window.is_windowed_fullscreen()
++            || self.window.is_pending_windowed_fullscreen()
++        {
++            return None;
++        }
++        let mode = self.window.pending_sizing_mode();
++        (!mode.is_fullscreen()).then_some(mode)
++    }
++
++    pub(crate) fn overview_grip(
++        &self,
++        layer: RenderLayer,
++        tile_pos: Point<f64, Logical>,
++    ) -> Option<(Rectangle<f64, Logical>, SizingMode)> {
++        let RenderLayer::OverviewGrips { zoom, bounds } = layer else {
++            return None;
++        };
++        // Opening and cross-workspace animations don't share the ordinary hit transform.
++        if self.open_animation.is_some()
++            || self.alpha_animation.is_some()
++            || self.is_moving_between_workspaces()
++            || self.resize_animation.is_some()
++        {
++            return None;
++        }
++        if self.window.rules().keyed_alpha {
++            return None;
++        }
++        let mode = self.overview_grip_mode()?;
++
++        let window = Rectangle::new(
++            tile_pos + self.bob_offset() + self.window_loc(),
++            self.window_size(),
++        );
++        let side = 44. * corner_unit(window.size, zoom);
++        if side * zoom < 16. {
++            return None;
++        }
++        // It belongs to the window's own corner. When that is cut off, there is no grip, rather
++        // than one at the edge of the screen. Allow for a physical pixel of rounding.
++        let corner = window.loc + window.size.to_point();
++        let rect = Rectangle::new(corner - Point::from((side, side)), Size::from((side, side)));
++        let slack = 1. / (self.scale * zoom);
++        let end = bounds.loc + bounds.size.to_point();
++        if rect.loc.x < bounds.loc.x - slack
++            || rect.loc.y < bounds.loc.y - slack
++            || corner.x > end.x + slack
++            || corner.y > end.y + slack
++        {
++            return None;
++        }
++        Some((rect, mode))
++    }
++
++    pub(crate) fn render_overview_grip<R: NiriRenderer>(
++        &self,
++        renderer: &mut R,
++        layer: RenderLayer,
++        tile_pos: Point<f64, Logical>,
++        push: &mut dyn FnMut(TileRenderElement<R>),
++    ) {
++        let RenderLayer::OverviewGrips { zoom, .. } = layer else {
++            return;
++        };
++        let Some((rect, _)) = self.overview_grip(layer, tile_pos) else {
++            return;
++        };
++
++        let unit = rect.size.w / 44.;
++
++        let has_shader = Shaders::get(renderer)
++            .program(ProgramType::OverviewGrip)
++            .is_some();
++        if !has_shader {
++            // A jagged curve is better than a touch target that can't be seen. Both legs, then
++            // squares along the arc, all centered on the edge of the window.
++            let ids = self
++                .grip_fallback_ids
++                .get_or_init(|| Box::new(std::array::from_fn(|_| Id::new())));
++            let marks = [
++                (42.5, 19.5, 3., 9.7),
++                (19.5, 42.5, 9.7, 3.),
++                (41.9, 29.2, 3., 3.),
++                (40.8, 32.1, 3., 3.),
++                (39.2, 34.8, 3., 3.),
++                (37.2, 37.2, 3., 3.),
++                (34.8, 39.2, 3., 3.),
++                (32.1, 40.8, 3., 3.),
++                (29.2, 41.9, 3., 3.),
++            ];
++            // Opaque, because the marks overlap.
++            let light = marks.map(|mark| (mark, 0., Color32F::new(0.96, 0.96, 0.96, 1.)));
++            let dark = marks.map(|mark| (mark, 0.75, Color32F::new(0., 0., 0., 0.3)));
++            for (id, ((x, y, w, h), edge, color)) in ids.iter().zip(light.into_iter().chain(dark)) {
++                let geo = Rectangle::new(
++                    rect.loc + Point::from((x - edge, y - edge)).upscale(unit),
++                    Size::from((w + edge * 2., h + edge * 2.)).upscale(unit),
++                );
++                let commit = Default::default();
++                let elem =
++                    SolidColorRenderElement::new(id.clone(), geo, commit, color, Kind::Unspecified);
++                push(OverviewGripRenderElement::from(elem).into());
++            }
++            return;
++        }
++
++        let loc = rect.loc + Point::from((GRIP_OFFSET * unit, GRIP_OFFSET * unit));
++        let size = Size::from((GRIP_AREA * unit, GRIP_AREA * unit));
++
++        // Positions and sizes are rounded to physical pixels here and once more after zooming out.
++        // Do the same, to find the pixel where the window really ends. Otherwise the stroke can be
++        // off its edge by one.
++        let drawn = |v: f64| ((v * self.scale).round() * zoom).round();
++        let window_loc = tile_pos + self.bob_offset() + self.window_loc();
++        let window_size = self.window_size();
++        let corner = [
++            (drawn(window_loc.x) + drawn(window_size.w) - drawn(loc.x)) as f32,
++            (drawn(window_loc.y) + drawn(window_size.h) - drawn(loc.y)) as f32,
++        ];
++        let pixels = (unit * zoom * self.scale) as f32;
++        let params = (size, corner, pixels);
++
++        let mut grip = self.grip.borrow_mut();
++        let (last, elem) = grip.get_or_insert_with(|| {
++            let elem = ShaderRenderElement::empty(ProgramType::OverviewGrip, Kind::Unspecified);
++            ((Size::default(), [0.; 2], 0.), elem)
++        });
++        // An update damages the element, so leave it alone unless it looks different.
++        if *last != params {
++            *last = params;
++            let uniforms = Rc::new([Uniform::new("corner", corner), Uniform::new("unit", pixels)]);
++            elem.update(size, None, 1., 1., uniforms, HashMap::new());
++        }
++        push(OverviewGripRenderElement::from(elem.clone().with_location(loc)).into());
++    }
++
+     fn render_inner<R: NiriRenderer>(
+         &self,
+         mut ctx: RenderCtx<R>,
+@@ -1112,11 +1344,8 @@
+ 
+         // Clip to geometry including during the fullscreen animation to help with buggy clients
+         // that submit a full-sized buffer before acking the fullscreen state (Firefox).
+-        let clip_to_geometry = fullscreen_progress < 1. && rules.clip_to_geometry == Some(true);
+-        let radius = self
+-            .window
+-            .geometry_corner_radius()
+-            .scaled_by(1. - expanded_progress as f32);
++        let clip_to_geometry = self.clip_to_geometry();
++        let radius = self.visual_corner_radius(0.);
+ 
+         // Popups go on top, whether it's resize or not.
+         self.window.render_popups(
+@@ -1289,11 +1518,7 @@
+             // animated corner radius.
+             if fullscreen_progress < 1. && has_border_shader {
+                 let border_width = self.visual_border_width().unwrap_or(0.);
+-                let radius = self
+-                    .window
+-                    .geometry_corner_radius()
+-                    .expanded_by(border_width as f32)
+-                    .scaled_by(1. - expanded_progress as f32);
++                let radius = self.visual_corner_radius(border_width);
+ 
+                 let size = self.fullscreen_backdrop.size();
+                 let color = self.fullscreen_backdrop.color();
+--- a/src/layout/workspace.rs
++++ b/src/layout/workspace.rs
+@@ -22,7 +22,7 @@
+     Column, ColumnWidth, ScrollDirection, ScrollingSpace, ScrollingSpaceRenderElement,
+ };
+ use super::shadow::Shadow;
+-use super::tile::{Tile, TileRenderSnapshot};
++use super::tile::{Tile, TileRenderElement, TileRenderSnapshot};
+ use super::{
+     ActivateWindow, HitType, InsertPosition, InteractiveResizeData, LayoutElement, Options,
+     RemovedTile, SizeFrac,
+@@ -150,6 +150,17 @@
+     }
+ }
+ 
++impl<R: NiriRenderer> WorkspaceRenderElement<R> {
++    pub(super) fn is_overview_grip(&self) -> bool {
++        matches!(
++            self,
++            Self::Scrolling(ScrollingSpaceRenderElement::Tile(TileRenderElement::Grip(
++                _
++            ))) | Self::Floating(FloatingSpaceRenderElement::Tile(TileRenderElement::Grip(_)))
++        )
++    }
++}
++
+ #[derive(Debug)]
+ pub(super) struct InteractiveResize<W: LayoutElement> {
+     pub window: W::Id,
+@@ -378,15 +389,24 @@
+         self.scrolling.are_transitions_ongoing() || self.floating.are_transitions_ongoing()
+     }
+ 
+-    pub fn update_render_elements(&mut self, is_active: bool, layer: RenderLayer) {
+-        self.scrolling
+-            .update_render_elements(is_active && !self.floating_is_active.get(), layer);
++    pub fn update_render_elements(
++        &mut self,
++        is_active: bool,
++        layer: RenderLayer,
++        corner_zoom: Option<f64>,
++    ) {
++        self.scrolling.update_render_elements(
++            is_active && !self.floating_is_active.get(),
++            layer,
++            corner_zoom,
++        );
+ 
+         let view_rect = Rectangle::from_size(self.view_size);
+         self.floating.update_render_elements(
+             is_active && self.floating_is_active.get(),
+             view_rect,
+             layer,
++            corner_zoom,
+         );
+ 
+         if layer.is_normal() {
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -4786,7 +4786,8 @@
+ 
+     pub fn update_render_elements(&mut self, output: Option<&Output>) {
+         self.update_xray_render_elements(output);
+-        self.layout.update_render_elements(output);
++        self.layout
++            .update_render_elements_with_corners(output, self.shell_edge_enabled);
+ 
+         for (out, state) in self.output_state.iter_mut() {
+             if output.is_none_or(|output| out == output) {
+@@ -5181,7 +5182,12 @@
+                 push_popups_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
+             }
+ 
+-            mon.render_workspaces(ctx.r(), focus_ring, &mut |elem| push(elem.into()));
++            mon.render_workspaces_with_grips(
++                ctx.r(),
++                focus_ring,
++                self.overview_grip_focus().map(|win| &win.window),
++                &mut |elem| push(elem.into()),
++            );
+ 
+             for (ws, geo) in mon.workspaces_with_render_geo() {
+                 // The render element namespace. This will be set to the workspace index for
+--- a/src/window/mod.rs
++++ b/src/window/mod.rs
+@@ -111,6 +111,9 @@
+     /// Whether to clip this window to its geometry, including the corner radius.
+     pub clip_to_geometry: Option<bool>,
+ 
++    /// Keep the keyed overlay's alpha untouched even when shell corners are enabled.
++    pub keyed_alpha: bool,
++
+     /// Whether to bob this window up and down.
+     pub baba_is_float: Option<bool>,
+ 
+@@ -198,6 +201,8 @@
+         let mut resolved = ResolvedWindowRules::default();
+ 
+         with_toplevel_role(window.toplevel(), |role| {
++            resolved.keyed_alpha = role.app_id.as_deref() == Some("mpv-transparent");
++
+             // Ensure server_pending like in Smithay's with_pending_state().
+             if role.server_pending.is_none() {
+                 role.server_pending = Some(role.current_server_state().clone());
+--- a/src/render_helpers/shaders/mod.rs
++++ b/src/render_helpers/shaders/mod.rs
+@@ -19,6 +19,7 @@
+     pub gradient_fade: Option<GlesTexProgram>,
+     pub blur: Option<BlurProgram>,
+     pub wake_prompt: RefCell<Option<ShaderProgram>>,
++    pub overview_grip: Option<ShaderProgram>,
+     pub custom_resize: RefCell<Option<ShaderProgram>>,
+     pub custom_close: RefCell<Option<ShaderProgram>>,
+     pub custom_open: RefCell<Option<ShaderProgram>>,
+@@ -29,6 +30,7 @@
+     Border,
+     Shadow,
+     WakePrompt,
++    OverviewGrip,
+     Resize,
+     Close,
+     Open,
+@@ -167,6 +169,20 @@
+         })
+         .ok();
+ 
++        let overview_grip = ShaderProgram::compile(
++            renderer,
++            include_str!("overview_grip.frag"),
++            &[
++                UniformName::new("corner", UniformType::_2f),
++                UniformName::new("unit", UniformType::_1f),
++            ],
++            &[],
++        )
++        .map_err(|err| {
++            warn!("error compiling overview grip shader: {err:?}");
++        })
++        .ok();
++
+         Self {
+             border,
+             shadow,
+@@ -176,6 +192,7 @@
+             gradient_fade,
+             blur,
+             wake_prompt: RefCell::new(wake_prompt),
++            overview_grip,
+             custom_resize: RefCell::new(None),
+             custom_close: RefCell::new(None),
+             custom_open: RefCell::new(None),
+@@ -221,6 +238,7 @@
+             ProgramType::Border => self.border.clone(),
+             ProgramType::Shadow => self.shadow.clone(),
+             ProgramType::WakePrompt => self.wake_prompt.borrow().clone(),
++            ProgramType::OverviewGrip => self.overview_grip.clone(),
+             ProgramType::Resize => self
+                 .custom_resize
+                 .borrow()
+--- a/src/tests/touch_overview.rs
++++ b/src/tests/touch_overview.rs
+@@ -1,12 +1,14 @@
+ use std::sync::{Arc, Mutex};
+ 
+ use smithay::backend::input::{InputEvent, InputTime};
++use smithay::utils::Point;
+ use wayland_client::protocol::wl_touch::{self, WlTouch};
+ use wayland_client::{Connection, Dispatch, QueueHandle};
+ 
+ use super::test_input_backend::{TestInputBackend, TestTouchEvent};
+ use super::Fixture;
+ use crate::input::touch_overview_grab::TouchOverviewGrab;
++use crate::layout::{LayoutElement, SizingMode};
+ 
+ type Event = InputEvent<TestInputBackend>;
+ 
+@@ -228,6 +230,30 @@
+ }
+ 
+ fn fullscreen_client() -> (Fixture, super::client::ClientId, Events) {
++    touch_client(true)
++}
++
++fn maximized_client() -> (Fixture, super::client::ClientId, Events) {
++    let (mut f, id, events) = touch_client(false);
++    let window = f.niri().layout.focus().unwrap().window.clone();
++    f.niri().layout.set_maximized(&window, true);
++    f.double_roundtrip(id);
++    let client = &f.client(id).state.windows[0];
++    client.set_size(1000, 1000);
++    client.ack_last_and_commit();
++    f.double_roundtrip(id);
++    f.niri_complete_animations();
++    assert!(f
++        .niri()
++        .layout
++        .focus()
++        .unwrap()
++        .sizing_mode()
++        .is_maximized());
++    (f, id, events)
++}
++
++fn touch_client(fullscreen: bool) -> (Fixture, super::client::ClientId, Events) {
+     let mut f = setup(false);
+     let id = f.add_client();
+     let client = f.client(id);
+@@ -239,11 +265,30 @@
+         .next()
+         .unwrap()
+         .get_touch(&client.qh, events.clone());
+-    map_column(&mut f, id, true);
++    if fullscreen {
++        map_column(&mut f, id, true);
++    } else {
++        map_fitting_column(&mut f, id);
++    }
+     (f, id, events)
+ }
+ 
++/// Leaves room for the gaps, so that the bottom corners are on the workspace.
++fn map_fitting_column(f: &mut Fixture, id: super::client::ClientId) {
++    map_sized_column(f, id, false, (500, 968));
++}
++
+ fn map_column(f: &mut Fixture, id: super::client::ClientId, fullscreen: bool) {
++    let width = if fullscreen { 1000 } else { 500 };
++    map_sized_column(f, id, fullscreen, (width, 1000));
++}
++
++fn map_sized_column(
++    f: &mut Fixture,
++    id: super::client::ClientId,
++    fullscreen: bool,
++    (width, height): (u16, u16),
++) {
+     let window = f.client(id).create_window();
+     let surface = window.surface.clone();
+     if fullscreen {
+@@ -253,12 +298,72 @@
+     f.roundtrip(id);
+     let window = f.client(id).window(&surface);
+     window.attach_new_buffer();
+-    window.set_size(if fullscreen { 1000 } else { 500 }, 1000);
++    window.set_size(width, height);
+     window.ack_last_and_commit();
+     f.double_roundtrip(id);
+     f.niri_complete_animations();
+ }
+ 
++fn check_corners(f: &mut Fixture, screen_radius: f64) {
++    let niri = f.niri();
++    niri.update_render_elements(None);
++    let mon = niri.layout.active_monitor_ref().unwrap();
++    let tile = mon.active_workspace_ref().tiles().next().unwrap();
++    assert_eq!(tile.clip_to_geometry(), screen_radius > 0.);
++    for radius in <[f32; 4]>::from(tile.visual_corner_radius(0.)) {
++        assert!((f64::from(radius) * mon.overview_zoom() - screen_radius).abs() < 0.001);
++    }
++}
++
++#[test]
++fn shell_corners_follow_live_zoom_without_a_client_commit() {
++    for mut f in [touch_client(false).0, maximized_client().0] {
++        check_corners(&mut f, 18.);
++        for progress in [0.2, 0.6, 0.9, 0.3] {
++            f.niri().layout.touch_overview_update(progress);
++            check_corners(&mut f, 18.);
++        }
++        f.niri().layout.touch_overview_end(true);
++        f.niri_complete_animations();
++        check_corners(&mut f, 18.);
++        f.niri().shell_edge_enabled = false;
++        check_corners(&mut f, 0.);
++    }
++}
++
++#[test]
++fn shell_corners_exempt_fullscreen_and_keyed_alpha_but_not_windowed_gamescope() {
++    let (mut f, _, _) = fullscreen_client();
++    check_corners(&mut f, 0.);
++    f.niri().layout.open_overview();
++    f.niri_complete_animations();
++    check_corners(&mut f, 0.);
++
++    let (mut f, id, _) = touch_client(false);
++    for (app_id, radius) in [("mpv-transparent", 0.), ("gamescope", 18.)] {
++        let client = &f.client(id).state.windows[0];
++        client.xdg_toplevel.set_app_id(app_id.to_owned());
++        client.commit();
++        f.double_roundtrip(id);
++        check_corners(&mut f, radius);
++    }
++}
++
++#[test]
++fn shell_corners_and_grips_shrink_together_on_short_and_square_windows() {
++    use crate::layout::tile::corner_unit;
++
++    for (size, zoom, side) in [
++        ((240., 360.), 0.5, 44.),
++        ((40., 240.), 0.5, 16.),
++        ((240., 40.), 0.75, 24.),
++        ((80., 80.), 0.5, 20.),
++    ] {
++        let unit = corner_unit(size.into(), zoom);
++        assert!((44. * unit * zoom - side).abs() < 0.001);
++    }
++}
++
+ fn three_columns() -> Fixture {
+     let (mut f, id, _) = fullscreen_client();
+     map_column(&mut f, id, true);
+@@ -269,7 +374,7 @@
+     f
+ }
+ 
+-fn half_columns() -> Fixture {
++fn half_column_fixture() -> Fixture {
+     let mut config = niri_config::Config::default();
+     config.layout.gaps = 0.;
+     config.layout.center_focused_column = niri_config::CenterFocusedColumn::Never;
+@@ -277,6 +382,11 @@
+     f.add_output(1, (1000, 1000));
+     f.niri().seat.add_touch();
+     f.niri().shell_edge_enabled = true;
++    f
++}
++
++fn half_columns() -> Fixture {
++    let mut f = half_column_fixture();
+     let id = f.add_client();
+     for _ in 0..3 {
+         map_column(&mut f, id, false);
+@@ -339,6 +449,608 @@
+     windows
+ }
+ 
++fn grip_center(f: &mut Fixture, id: u64) -> (f64, f64) {
++    grip_target(f, id).expect("expected an overview grip")
++}
++
++fn grip_target(f: &mut Fixture, id: u64) -> Option<(f64, f64)> {
++    let pos = grip_point(f, id, (22., 22.))?;
++    (f.niri().overview_grip_focus()?.id().get() == id).then_some(pos)
++}
++
++/// Geometry alone, also used to tap where an inactive window would have a grip.
++fn grip_point(f: &mut Fixture, id: u64, on_target: (f64, f64)) -> Option<(f64, f64)> {
++    f.niri().layout.open_overview();
++    f.niri_complete_animations();
++    let mon = f.niri().layout.active_monitor_ref().unwrap();
++    let (ws, geo) = mon
++        .workspaces_with_render_geo()
++        .find(|(ws, _)| ws.windows().any(|w| w.id().get() == id))
++        .unwrap();
++    let (tile, pos, _) = ws
++        .tiles_with_render_positions()
++        .find(|(tile, _, visible)| *visible && tile.window().id().get() == id)
++        .unwrap();
++    let (rect, _) = tile.overview_grip(mon.overview_grip_layer(geo), pos)?;
++    let zoom = mon.overview_zoom();
++    assert!((rect.size.w * zoom - 44.).abs() < 0.001);
++    // Flush with the corner of the window itself.
++    let corner = pos + tile.window_loc() + tile.window_size().to_point();
++    let gap = corner - rect.loc - rect.size.to_point();
++    assert!(gap.x.abs() < 0.001 && gap.y.abs() < 0.001);
++    let point = geo.loc + rect.loc.upscale(zoom) + Point::from(on_target);
++    Some((point.x / 1000., point.y / 1000.))
++}
++
++fn finger(pos: (f64, f64), ms: u32) -> TestTouchEvent {
++    TestTouchEvent {
++        pos,
++        ..point(0, 0., ms)
++    }
++}
++
++fn press(f: &mut Fixture, pos: (f64, f64)) {
++    f.niri_state().process_input_event(Event::TouchDown {
++        event: finger(pos, 0),
++    });
++    frame(f, 0);
++}
++
++fn release(f: &mut Fixture, pos: (f64, f64)) {
++    f.niri_state().process_input_event(Event::TouchUp {
++        event: finger(pos, 100),
++    });
++    frame(f, 100);
++}
++
++#[test]
++fn grip_left_of_focus_tracks_the_right_edge_across_client_commits() {
++    for early_lift in [false, true] {
++        let mut f = half_column_fixture();
++        let id = f.add_client();
++        map_column(&mut f, id, false);
++        let a = focused_id(&mut f);
++        let window = f.niri().layout.focus().unwrap().window.clone();
++        map_column(&mut f, id, false);
++        let b = focused_id(&mut f);
++        assert_ne!(a, b);
++        assert_eq!(focused_tile(&mut f), (1, 500.));
++
++        // Exercise the underlying commit/offset handling directly. An inactive
++        // window no longer exposes this operation to touch.
++        assert_eq!(grip_target(&mut f, a), None);
++        let layout = &mut f.niri().layout;
++        assert!(layout.overview_grip_resize_begin(window.clone()));
++        assert!(layout.interactive_resize_update(&window, (100., 0.).into()));
++        if early_lift {
++            layout.interactive_resize_end(&window);
++        }
++        f.double_roundtrip(id);
++
++        let client_a = &f.client(id).state.windows[0];
++        assert_eq!(client_a.configures_received.last().unwrap().1.size.0, 600);
++        client_a.set_size(600, 1000);
++        client_a.ack_last_and_commit();
++        f.double_roundtrip(id);
++        f.niri_complete_animations();
++        let edges = |f: &mut Fixture| {
++            let ws = f.niri().layout.active_workspace().unwrap();
++            let (tile, pos, _) = ws
++                .tiles_with_render_positions()
++                .find(|(t, _, _)| t.window().id().get() == a)
++                .unwrap();
++            (pos.x, pos.x + tile.tile_size().w)
++        };
++        assert_eq!(edges(&mut f), (0., 600.));
++        assert_eq!(focused_tile(&mut f), (1, 600.));
++        if !early_lift {
++            f.niri().layout.interactive_resize_end(&window);
++            f.niri_complete_animations();
++        }
++        assert_eq!(edges(&mut f), (0., 600.));
++        assert_eq!(focused_id(&mut f), b);
++        assert!(f.niri().layout.is_overview_open());
++    }
++}
++
++#[test]
++fn grip_resizes_tiles_and_floats_by_total_unzoomed_displacement() {
++    for floating in [false, true] {
++        let mut f = setup(false);
++        let id = f.add_client();
++        map_fitting_column(&mut f, id);
++        if floating {
++            f.niri().layout.set_window_floating(None, true);
++        }
++        let target = focused_id(&mut f);
++        let start = grip_center(&mut f, target);
++        let zoom = f.niri().layout.overview_zoom();
++        press(&mut f, start);
++        for (ms, dx) in [(20, 40), (40, 100)] {
++            let pos = (start.0 - dx as f64 * zoom / 1000., start.1 - 0.12 * zoom);
++            f.niri_state().process_input_event(Event::TouchMotion {
++                event: finger(pos, ms),
++            });
++            frame(&mut f, ms);
++            let size = f.niri().layout.focus().unwrap().requested_size().unwrap();
++            assert_eq!(size.w, 500 - dx);
++            if floating {
++                assert_eq!(size.h, 848);
++            }
++        }
++        release(&mut f, start);
++        assert!(f.niri().layout.is_overview_open());
++        assert_eq!(focused_id(&mut f), target);
++        assert!(!f.niri().seat.get_touch().unwrap().is_grabbed());
++    }
++}
++
++#[test]
++fn grip_interrupt_ends_a_live_resize_before_lift() {
++    let mut f = setup(false);
++    let id = f.add_client();
++    let target = add_float(&mut f, id, 100.);
++    let start = grip_center(&mut f, target);
++    let window = f.niri().layout.focus().unwrap().window.clone();
++    press(&mut f, start);
++    let drag = |f: &mut Fixture, dx, ms| {
++        f.niri_state().process_input_event(Event::TouchMotion {
++            event: finger((start.0 - dx, start.1), ms),
++        });
++        frame(f, ms);
++    };
++    drag(&mut f, 0.05, 20);
++    let size = f.niri().layout.focus().unwrap().requested_size().unwrap();
++    assert!(size.w < 500);
++    f.niri().clear_input_state();
++    assert!(!f
++        .niri()
++        .layout
++        .interactive_resize_update(&window, (80., 0.).into()));
++    drag(&mut f, 0.1, 40);
++    release(&mut f, start);
++    assert_eq!(
++        f.niri().layout.focus().unwrap().requested_size(),
++        Some(size)
++    );
++    assert!(f.niri().layout.is_overview_open());
++    assert!(!f.niri().seat.get_touch().unwrap().is_grabbed());
++}
++
++#[test]
++fn grip_focus_change_aborts_resize_and_drains_lift() {
++    let mut f = half_columns();
++    let target = focused_id(&mut f);
++    let window = f.niri().layout.focus().unwrap().window.clone();
++    let start = grip_center(&mut f, target);
++    press(&mut f, start);
++    f.niri_state().process_input_event(Event::TouchMotion {
++        event: finger((start.0 - 0.05, start.1), 20),
++    });
++    frame(&mut f, 20);
++    assert!(f.niri().layout.focus().unwrap().requested_size().unwrap().w < 500);
++    f.niri().layout.focus_column(2);
++    let next = focused_id(&mut f);
++    assert_ne!(target, next);
++    f.niri_state().refresh_shell_touch();
++    assert!(!f.niri().seat.get_touch().unwrap().is_grabbed());
++    assert!(!f
++        .niri()
++        .layout
++        .interactive_resize_update(&window, (80., 0.).into()));
++    release(&mut f, start);
++    assert_eq!(focused_id(&mut f), next);
++    assert!(f.niri().layout.is_overview_open());
++    assert!(grip_target(&mut f, target).is_none());
++    assert!(grip_target(&mut f, next).is_some());
++}
++
++#[test]
++fn grip_is_not_on_each_workspaces_active_window() {
++    let (mut f, id, _) = touch_client(false);
++    let first = focused_id(&mut f);
++    f.niri().layout.switch_workspace_down(false);
++    assert!(f.niri().layout.focus().is_none());
++    map_fitting_column(&mut f, id);
++    let second = focused_id(&mut f);
++    let pos = grip_point(&mut f, first, (22., 22.)).unwrap();
++    assert!(grip_target(&mut f, first).is_none());
++    assert!(grip_target(&mut f, second).is_some());
++    press(&mut f, pos);
++    release(&mut f, pos);
++    assert!(!f.niri().layout.is_overview_open());
++    assert_eq!(focused_id(&mut f), first);
++    assert!(grip_target(&mut f, first).is_some());
++}
++
++#[test]
++fn grip_inactive_corner_selects_then_reopen_allows_restore() {
++    let mut f = half_columns();
++    f.niri().layout.focus_column(2);
++    let target = focused_id(&mut f);
++    let window = f.niri().layout.focus().unwrap().window.clone();
++    f.niri().layout.focus_column_first();
++    assert_ne!(focused_id(&mut f), target);
++    f.niri().layout.set_maximized(&window, true);
++    let pos = grip_point(&mut f, target, (22., 22.)).unwrap();
++    assert!(grip_target(&mut f, target).is_none());
++    let mode = |f: &mut Fixture| {
++        f.niri()
++            .layout
++            .windows()
++            .find(|(_, w)| w.id().get() == target)
++            .unwrap()
++            .1
++            .pending_sizing_mode()
++    };
++    press(&mut f, pos);
++    release(&mut f, pos);
++    assert!(!f.niri().layout.is_overview_open());
++    assert_eq!(focused_id(&mut f), target);
++    assert_eq!(mode(&mut f), SizingMode::Maximized);
++
++    let pos = grip_center(&mut f, target);
++    press(&mut f, pos);
++    assert_eq!(mode(&mut f), SizingMode::Maximized);
++    release(&mut f, pos);
++    assert_eq!(mode(&mut f), SizingMode::Normal);
++    assert_eq!(focused_id(&mut f), target);
++    assert!(f.niri().layout.is_overview_open());
++}
++
++#[test]
++fn grip_fullscreen_corner_is_an_ordinary_overview_tap() {
++    let (mut f, id, events) = fullscreen_client();
++    let target = focused_id(&mut f);
++    assert_eq!(grip_target(&mut f, target), None);
++    // Tap the center of the former control in the 1000x1000 fullscreen tile.
++    let corner = 0.5 + f.niri().layout.overview_zoom() / 2. - 0.028;
++    press(&mut f, (corner, corner));
++    release(&mut f, (corner, corner));
++    f.double_roundtrip(id);
++    assert!(!f.niri().layout.is_overview_open());
++    assert_eq!(focused_id(&mut f), target);
++    assert!(f
++        .niri()
++        .layout
++        .focus()
++        .unwrap()
++        .pending_sizing_mode()
++        .is_fullscreen());
++    assert!(events.lock().unwrap().is_empty());
++}
++
++#[test]
++fn grip_hidden_from_fullscreen_request_until_restore_commit() {
++    for windowed in [false, true] {
++        let (mut f, id, _) = touch_client(false);
++        let target = focused_id(&mut f);
++        let window = f.niri().layout.focus().unwrap().window.clone();
++        let pos = grip_center(&mut f, target);
++        if windowed {
++            f.niri().layout.set_windowed_fullscreen(&window, true);
++        } else {
++            f.niri().layout.set_fullscreen(&window, true);
++        }
++        assert_eq!(grip_target(&mut f, target), None);
++        press(&mut f, pos);
++        release(&mut f, pos);
++        assert!(!f.niri().layout.is_overview_open());
++        f.double_roundtrip(id);
++        f.client(id).state.windows[0].ack_last_and_commit();
++        f.double_roundtrip(id);
++        assert_eq!(grip_target(&mut f, target), None);
++        f.niri().layout.set_fullscreen(&window, false);
++        assert_eq!(grip_target(&mut f, target), None);
++        f.double_roundtrip(id);
++        f.client(id).state.windows[0].ack_last_and_commit();
++        f.double_roundtrip(id);
++        assert!(grip_target(&mut f, target).is_some());
++    }
++}
++
++#[test]
++fn grip_fullscreen_request_aborts_an_active_resize() {
++    let (mut f, id, events) = touch_client(false);
++    let target = focused_id(&mut f);
++    let window = f.niri().layout.focus().unwrap().window.clone();
++    let start = grip_center(&mut f, target);
++    press(&mut f, start);
++    f.niri_state().process_input_event(Event::TouchMotion {
++        event: finger((start.0 - 0.05, start.1), 20),
++    });
++    frame(&mut f, 20);
++    assert!(f.niri().layout.focus().unwrap().requested_size().unwrap().w < 500);
++    // Windowed fullscreen does not itself cancel the layout's interactive resize.
++    f.niri().layout.set_windowed_fullscreen(&window, true);
++    f.niri_state().refresh_shell_touch();
++    assert!(!f.niri().seat.get_touch().unwrap().is_grabbed());
++    assert!(!f
++        .niri()
++        .layout
++        .interactive_resize_update(&window, (80., 0.).into()));
++    release(&mut f, start);
++    f.double_roundtrip(id);
++    assert!(f
++        .niri()
++        .layout
++        .focus()
++        .unwrap()
++        .is_pending_windowed_fullscreen());
++    assert!(f.niri().layout.is_overview_open());
++    assert!(events.lock().unwrap().is_empty());
++}
++
++#[test]
++fn grip_cancel_never_restores_or_taps_through() {
++    for interrupt in 0..6 {
++        let (mut f, id, events) = maximized_client();
++        let target = focused_id(&mut f);
++        let pos = grip_center(&mut f, target);
++        press(&mut f, pos);
++        match interrupt {
++            0 => f.niri().clear_input_state(),
++            1 => f.niri().reposition_outputs(None),
++            2 => f.niri_state().process_input_event(Event::TouchCancel {
++                event: finger(pos, 10),
++            }),
++            3 => f.niri_state().process_input_event(Event::TouchDown {
++                event: point(1, 0., 10),
++            }),
++            4 => {
++                use crate::ui::wake_prompt::WakePrompt;
++                f.niri().wake_prompt = WakePrompt::Armed;
++                f.niri_state().refresh_shell_touch();
++                f.niri().wake_prompt = WakePrompt::Off;
++            }
++            _ => {
++                for (ms, x) in [(10, pos.0 - 0.02), (20, pos.0)] {
++                    f.niri_state().process_input_event(Event::TouchMotion {
++                        event: finger((x, pos.1), ms),
++                    });
++                }
++            }
++        }
++        release(&mut f, pos);
++        f.double_roundtrip(id);
++        assert!(f
++            .niri()
++            .layout
++            .focus()
++            .unwrap()
++            .pending_sizing_mode()
++            .is_maximized());
++        assert!(f.niri().layout.is_overview_open());
++        assert!(events.lock().unwrap().is_empty());
++    }
++}
++
++#[test]
++fn grip_yields_to_four_or_five_finger_spread() {
++    for count in [4, 5] {
++        let (mut f, id, events) = maximized_client();
++        let target = focused_id(&mut f);
++        let (x, y) = grip_center(&mut f, target);
++        for (ms, radius) in [(0, 0.1), (20, 0.17)] {
++            for slot in 0..count {
++                let mut event = point(slot, 0., ms);
++                // First finger lands on the corner, fifth at the center.
++                let dx = if slot & 1 == 0 { radius } else { -radius };
++                let dy = if slot & 2 == 0 { radius } else { -radius };
++                event.pos = if slot == 4 {
++                    (x - 0.1, y - 0.1)
++                } else {
++                    (x - 0.1 + dx, y - 0.1 + dy)
++                };
++                f.niri_state().process_input_event(if ms == 0 {
++                    Event::TouchDown { event }
++                } else {
++                    Event::TouchMotion { event }
++                });
++            }
++            frame(&mut f, ms);
++        }
++        assert!(f.niri().layout.touch_overview_active());
++        if count == 5 {
++            f.niri_state().process_input_event(Event::TouchUp {
++                event: point(4, 0., 40),
++            });
++        }
++        lift(&mut f);
++        f.double_roundtrip(id);
++        assert!(!f.niri().layout.is_overview_open());
++        assert!(f
++            .niri()
++            .layout
++            .focus()
++            .unwrap()
++            .pending_sizing_mode()
++            .is_maximized());
++        assert!(events.lock().unwrap().is_empty());
++    }
++}
++
++#[test]
++fn grip_behind_float_and_opted_out_grip_are_ordinary_taps() {
++    for covered in [true, false] {
++        let mut f = setup(false);
++        let id = f.add_client();
++        map_fitting_column(&mut f, id);
++        let target = focused_id(&mut f);
++        let expected = if covered {
++            add_float(&mut f, id, 240.)
++        } else {
++            f.niri().shell_edge_enabled = false;
++            target
++        };
++        let pos = grip_point(&mut f, target, (22., 22.)).unwrap();
++        press(&mut f, pos);
++        release(&mut f, pos);
++        assert!(!f.niri().layout.is_overview_open());
++        assert_eq!(focused_id(&mut f), expected);
++    }
++}
++
++#[test]
++fn grip_ends_at_the_rounded_corner() {
++    // Beyond the round window, the outer half of the stroke is live, not the shadow.
++    for (at, on_grip) in [
++        (35.9, true),
++        (38., true),
++        (39.5, true),
++        (39.9, false),
++        (40.5, false),
++        (43., false),
++    ] {
++        let (mut f, _, _) = maximized_client();
++        let target = focused_id(&mut f);
++        let pos = grip_point(&mut f, target, (at, at)).unwrap();
++        press(&mut f, pos);
++        release(&mut f, pos);
++        let mode = f.niri().layout.focus().unwrap().pending_sizing_mode();
++        assert_eq!(mode.is_maximized(), !on_grip, "{at}");
++        assert_eq!(f.niri().layout.is_overview_open(), on_grip, "{at}");
++    }
++}
++
++#[test]
++fn grip_outer_legs_restore_over_empty_overview_space_and_workspace_gap() {
++    for point in [(45., 23.), (23., 45.)] {
++        let (mut f, id, events) = maximized_client();
++        let target = focused_id(&mut f);
++        let pos = grip_point(&mut f, target, point).unwrap();
++        let under = f.niri().contents_under(Point::from(pos).upscale(1000.));
++        assert!(under.overview && under.window.is_none());
++        press(&mut f, pos);
++        release(&mut f, pos);
++        f.double_roundtrip(id);
++        assert!(f.niri().layout.is_overview_open());
++        assert_eq!(focused_id(&mut f), target);
++        assert!(f
++            .niri()
++            .layout
++            .focus()
++            .unwrap()
++            .pending_sizing_mode()
++            .is_normal());
++        assert!(events.lock().unwrap().is_empty());
++    }
++}
++
++#[test]
++fn grip_outer_leg_can_resize_but_never_steals_a_neighbours_tap() {
++    let (mut f, id, events) = touch_client(false);
++    let target = focused_id(&mut f);
++    let start = grip_point(&mut f, target, (45., 23.)).unwrap();
++    let end = (start.0 - 0.1 * f.niri().layout.overview_zoom(), start.1);
++    press(&mut f, start);
++    f.niri_state().process_input_event(Event::TouchMotion {
++        event: finger(end, 20),
++    });
++    frame(&mut f, 20);
++    assert_eq!(
++        f.niri().layout.focus().unwrap().requested_size().unwrap().w,
++        400
++    );
++    release(&mut f, end);
++    f.double_roundtrip(id);
++    assert!(events.lock().unwrap().is_empty());
++
++    // With no gap, the same point belongs to the next column.
++    let mut f = half_columns();
++    let target = focused_id(&mut f);
++    let pos = grip_point(&mut f, target, (45., 23.)).unwrap();
++    press(&mut f, pos);
++    release(&mut f, pos);
++    assert!(!f.niri().layout.is_overview_open());
++    assert_eq!(focused_tile(&mut f).0, 1);
++}
++
++#[test]
++fn grip_white_stroke_hit_matches_rounded_caps_and_scale() {
++    use crate::layout::tile::overview_grip_contains;
++    use smithay::utils::{Rectangle, Size};
++
++    for unit in [0.5, 1., 2.] {
++        let rect = Rectangle::new(
++            Point::from((30., 80.)),
++            Size::from((44. * unit, 44. * unit)),
++        );
++        let hits = |x, y| {
++            overview_grip_contains(rect, rect.loc + Point::from((x, y)).upscale(unit), false)
++        };
++        assert!(hits(45.4, 23.));
++        assert!(hits(23., 45.4));
++        assert!(!hits(45.6, 23.));
++        assert!(!hits(23., 45.6));
++        assert!(hits(45., 20.));
++        assert!(!hits(45.6, 19.4));
++        assert!(!hits(46.1, 23.));
++        assert!(!hits(23., 46.1));
++        assert!(!hits(43., 43.));
++        assert!(!hits(22., 22.));
++    }
++}
++
++#[test]
++fn grip_needs_the_corner_of_the_window_on_screen() {
++    use niri_ipc::PositionChange::SetFixed;
++
++    let mut f = setup(false);
++    let id = f.add_client();
++    let target = add_float(&mut f, id, 100.);
++    // As tall as the workspace, so any offset cuts off the corner.
++    for (y, shown) in [(0., true), (20., false), (300., false), (0., true)] {
++        f.niri()
++            .layout
++            .move_floating_window(None, SetFixed(100.), SetFixed(y), false);
++        f.niri_complete_animations();
++        assert_eq!(grip_target(&mut f, target).is_some(), shown, "{y}");
++    }
++
++    // Where a grip at the edge of the workspace would be.
++    let pos = grip_target(&mut f, target).unwrap();
++    f.niri()
++        .layout
++        .move_floating_window(None, SetFixed(100.), SetFixed(300.), false);
++    f.niri_complete_animations();
++    press(&mut f, pos);
++    release(&mut f, pos);
++    assert!(!f.niri().layout.is_overview_open());
++}
++
++#[test]
++fn grip_with_a_covered_stroke_is_an_ordinary_tap() {
++    for covered in [false, true] {
++        let mut f = setup(false);
++        let id = f.add_client();
++        let target = add_float(&mut f, id, 0.);
++        if covered {
++            // Keep the owner active underneath the occluding float.
++            let window = f.niri().layout.focus().unwrap().window.clone();
++            add_float(&mut f, id, 445.);
++            f.niri().layout.activate_window_without_raising(&window);
++        }
++        let pos = grip_point(&mut f, target, (8., 8.)).unwrap();
++        press(&mut f, pos);
++        release(&mut f, pos);
++        assert_eq!(f.niri().layout.is_overview_open(), !covered);
++        assert_eq!(focused_id(&mut f), target);
++    }
++}
++
++#[test]
++fn grip_is_not_on_keyed_overlays() {
++    let (mut f, id, _) = touch_client(false);
++    let target = focused_id(&mut f);
++    assert!(grip_target(&mut f, target).is_some());
++    let client = &f.client(id).state.windows[0];
++    client.xdg_toplevel.set_app_id("mpv-transparent".to_owned());
++    client.commit();
++    f.double_roundtrip(id);
++    assert_eq!(grip_target(&mut f, target), None);
++}
++
+ #[test]
+ fn float_swipe_switches_layers_in_both_directions_from_the_tile() {
+     let mut f = setup(false);
+--- /dev/null
++++ b/src/render_helpers/shaders/overview_grip.frag
+@@ -0,0 +1,60 @@
++// One thin light stroke along the rounded bottom right corner of a window, half inside and half
++// outside. A faint dark hairline around it only matters on light backgrounds. Lengths are in units
++// of 1/44 of the touch target, unless noted.
++
++#ifdef GL_FRAGMENT_PRECISION_HIGH
++precision highp float;
++#else
++precision mediump float;
++#endif
++
++#if defined(DEBUG_FLAGS)
++uniform float niri_tint;
++#endif
++
++varying vec2 niri_v_coords;
++uniform vec2 niri_size;
++uniform float niri_alpha;
++
++// Where the corner of the window is drawn, in physical pixels from the top left of the element.
++uniform vec2 corner;
++// Physical pixels per unit.
++uniform float unit;
++
++// The same as the window's, so the middle of the stroke is on its edge.
++const float RADIUS = 18.0;
++const float LEG = 5.0;
++const float HALF_WIDTH = 1.5;
++const float LIGHT = 0.96;
++const float LIGHT_ALPHA = 0.9;
++const float HAIRLINE = 0.75;
++const float HAIRLINE_ALPHA = 0.3;
++
++void main() {
++    float pixel = 1.0 / unit;
++
++    // The stroke is symmetric about the diagonal, so only look at the half with the upright leg.
++    // The element is square, but the workspace may crop the height that is in niri_size.
++    vec2 p = (niri_v_coords * niri_size.x - corner) / unit + RADIUS;
++    p = vec2(max(p.x, p.y), min(p.x, p.y));
++
++    float dist = p.y > 0.0
++        ? abs(length(p) - RADIUS)
++        : length(vec2(p.x - RADIUS, min(p.y + LEG, 0.0)));
++
++    float stroke = clamp((HALF_WIDTH - dist) / pixel + 0.5, 0.0, 1.0);
++    // At least a physical pixel, or it fades away on small windows.
++    float outer = HALF_WIDTH + max(HAIRLINE, pixel);
++    float hairline = clamp((outer - dist) / pixel + 0.5, 0.0, 1.0) - stroke;
++
++    // Premultiplied. The hairline is next to the stroke and not below it, to keep that clean.
++    float light = stroke * LIGHT_ALPHA;
++    vec4 result = vec4(vec3(light * LIGHT), light + hairline * HAIRLINE_ALPHA) * niri_alpha;
++
++#if defined(DEBUG_FLAGS)
++    if (niri_tint == 1.0)
++        result = vec4(0.0, 0.2, 0.0, 0.2) + result * 0.8;
++#endif
++
++    gl_FragColor = result;
++}

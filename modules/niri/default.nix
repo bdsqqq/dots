@@ -35,6 +35,8 @@
           ./niri-monitors-power-ipc.patch
           ./niri-shell-edge.patch
           ./niri-touch-overview.patch
+          ./niri-touch-swipe.patch
+          ./niri-overview-grips.patch
         ];
       })
     else pkgs.niri;
