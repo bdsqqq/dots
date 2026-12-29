@@ -5,33 +5,46 @@ also one that never draws, like a strip along an edge that only waits for a
 finger. with `inputOnly: true` the window is driven by a QQuickRenderControl
 that is never initialized: items, handlers, polish and masks work as before,
 and the surface keeps one transparent shm buffer. commits, which apply an input
-region or layer state, reattach nothing. false by default; it can't change while
-the window exists.
+region or layer state, reattach nothing. they never wait for a frame callback: once
+qtwayland has given up on a late one it drops every later QWindow::requestUpdate.
+a buffer that can't be allocated leaves the last good one attached. false by
+default; it can't change while the window exists.
 upstream report: none found as of quickshell 2b4501a (2026-12-17).
 
 diff --git a/src/window/proxywindow.cpp b/src/window/proxywindow.cpp
-index bc0181c..5b6014a 100644
+index bc0181c..0ae6d9d 100644
 --- a/src/window/proxywindow.cpp
 +++ b/src/window/proxywindow.cpp
-@@ -1,5 +1,6 @@
+@@ -1,7 +1,10 @@
  #include "proxywindow.hpp"
  #include <functional>
 +#include <memory>
++#include <utility>
  
  #include <private/qquickwindow_p.h>
++#include <qbackingstore.h>
  #include <qcontainerfwd.h>
-@@ -9,7 +10,10 @@
+ #include <qcoreevent.h>
+ #include <qevent.h>
+@@ -9,6 +12,7 @@
  #include <qlogging.h>
  #include <qnamespace.h>
  #include <qobject.h>
-+#include <qbackingstore.h>
++#include <qpaintdevice.h>
  #include <qpoint.h>
-+#include <qquickrendercontrol.h>
-+#include <qrect.h>
  #include <qqmlcontext.h>
  #include <qqmlengine.h>
- #include <qqmlinfo.h>
-@@ -105,7 +109,10 @@ void ProxyWindowBase::onReload(QObject* oldInstance) {
+@@ -16,7 +20,9 @@
+ #include <qqmllist.h>
+ #include <qquickgraphicsconfiguration.h>
+ #include <qquickitem.h>
++#include <qquickrendercontrol.h>
+ #include <qquickwindow.h>
++#include <qrect.h>
+ #include <qregion.h>
+ #include <qsurfaceformat.h>
+ #include <qtenvironmentvariables.h>
+@@ -105,7 +111,10 @@ void ProxyWindowBase::onReload(QObject* oldInstance) {
  
  void ProxyWindowBase::postCompleteWindow() { this->setVisible(this->mVisible); }
  
@@ -43,7 +56,7 @@ index bc0181c..5b6014a 100644
  
  void ProxyWindowBase::ensureQWindow() {
  	auto format = QSurfaceFormat::defaultFormat();
-@@ -125,6 +132,8 @@ void ProxyWindowBase::ensureQWindow() {
+@@ -125,6 +134,8 @@ void ProxyWindowBase::ensureQWindow() {
  
  		auto opaque = this->qsSurfaceFormat.opaqueModified ? this->qsSurfaceFormat.opaque
  		                                                   : this->mColor.alpha() >= 255;
@@ -52,7 +65,7 @@ index bc0181c..5b6014a 100644
  
  		format.setOption(QSurfaceFormat::ResetNotification);
  
-@@ -145,7 +154,7 @@ void ProxyWindowBase::ensureQWindow() {
+@@ -145,7 +156,7 @@ void ProxyWindowBase::ensureQWindow() {
  	auto useOldWindow = this->window != nullptr;
  
  	if (useOldWindow) {
@@ -61,7 +74,7 @@ index bc0181c..5b6014a 100644
  			useOldWindow = false;
  		}
  	}
-@@ -504,6 +513,17 @@ void ProxyWindowBase::setUpdatesEnabled(bool updatesEnabled) {
+@@ -504,6 +515,17 @@ void ProxyWindowBase::setUpdatesEnabled(bool updatesEnabled) {
  	emit this->updatesEnabledChanged();
  }
  
@@ -79,7 +92,7 @@ index bc0181c..5b6014a 100644
  qreal ProxyWindowBase::devicePixelRatio() const {
  	if (this->window != nullptr) return this->window->devicePixelRatio();
  	if (this->mScreen != nullptr) return this->mScreen->devicePixelRatio();
-@@ -641,17 +661,61 @@ void QsQuickWindowBase::callOnScenegraphInit(std::function<void(QQuickWindow*)>
+@@ -641,17 +663,125 @@ void QsQuickWindowBase::callOnScenegraphInit(std::function<void(QQuickWindow*)>
  	SCENEGRAPH_INIT_CALLBACKS.emplaceBack(cb);
  }
  
@@ -88,10 +101,14 @@ index bc0181c..5b6014a 100644
 +    , mProxy(proxy)
 +    , control(control) {
 +	this->setSurfaceType(QSurface::RasterSurface);
-+	// what a render loop would do for a dirty item or a touch point held for the next
-+	// frame: polishItems() delivers those.
-+	QObject::connect(control, &QQuickRenderControl::sceneChanged, this, &QWindow::requestUpdate);
-+	QObject::connect(control, &QQuickRenderControl::renderRequested, this, &QWindow::requestUpdate);
++	// clang-format off
++	QObject::connect(control, &QQuickRenderControl::sceneChanged, this, &ProxiedWindow::scheduleUpdate);
++	QObject::connect(control, &QQuickRenderControl::renderRequested, this, &ProxiedWindow::scheduleUpdate);
++	// clang-format on
++
++	this->emptyRetry.setSingleShot(true);
++	this->emptyRetry.setInterval(1000);
++	QObject::connect(&this->emptyRetry, &QTimer::timeout, this, &ProxiedWindow::commitEmpty);
 +}
 +
 +ProxiedWindow::~ProxiedWindow() {
@@ -101,23 +118,65 @@ index bc0181c..5b6014a 100644
 +	delete this->control;
 +}
 +
-+// input regions and layer state only apply on a commit, and a surface is only mapped with
-+// a buffer: a transparent one, redrawn only for a new size.
-+void ProxiedWindow::commitEmpty() {
-+	if (!this->isExposed() || this->size().isEmpty()) return;
-+	if (!this->emptyStore) this->emptyStore = std::make_unique<QBackingStore>(this);
++// what a render loop does for a dirty item or a touch point held for the next frame, once
++// per event loop pass. not QWindow::requestUpdate: qtwayland holds that back for a frame
++// callback, and once one has timed out it drops the update and every later one.
++void ProxiedWindow::scheduleUpdate() {
++	if (this->updateScheduled) return;
++	this->updateScheduled = true;
++	QMetaObject::invokeMethod(this, &ProxiedWindow::updateNow, Qt::QueuedConnection);
++}
 +
-+	const auto rect = QRect(QPoint(), this->size());
-+	if (this->emptySize != this->size() || this->emptyScale != this->devicePixelRatio()) {
-+		this->emptySize = this->size();
-+		this->emptyScale = this->devicePixelRatio();
-+		this->emptyStore->resize(this->size());
-+		// a new buffer starts out transparent, and beginPaint clears a reused one.
-+		this->emptyStore->beginPaint(rect);
-+		this->emptyStore->endPaint();
++void ProxiedWindow::updateNow() {
++	this->updateScheduled = false;
++	this->control->polishItems();
++	this->commitEmpty();
++}
++
++// input regions and layer state only apply on a commit, and a surface is only mapped with
++// a buffer: a transparent one, replaced only for a new size. not exposed, the state waits
++// for the expose event, which commits too.
++void ProxiedWindow::commitEmpty() {
++	if (!this->isExposed() || this->size().isEmpty()) {
++		this->commitPending = true;
++		return;
 +	}
 +
-+	this->emptyStore->flush(rect);
++	// outlives the flush below: a buffer still in use shouldn't go before its replacement.
++	std::unique_ptr<QBackingStore> oldStore;
++
++	if (!this->emptyStore || this->emptySize != this->size()
++	    || this->emptyScale != this->devicePixelRatio())
++	{
++		auto store = std::make_unique<QBackingStore>(this);
++		store->resize(this->size());
++		// a new buffer starts out transparent.
++		store->beginPaint(QRect(QPoint(), this->size()));
++		store->endPaint();
++
++		if (ProxiedWindow::hasBuffer(*store)) {
++			oldStore = std::exchange(this->emptyStore, std::move(store));
++			this->emptySize = this->size();
++			this->emptyScale = this->devicePixelRatio();
++			this->emptyRetry.stop();
++		} else {
++			// flushing it would attach no buffer, which unmaps the surface. the last good one
++			// stays, and still commits the rest at the scale it was made for.
++			qWarning() << "Could not allocate a buffer for input only window" << this;
++			this->emptyRetry.start();
++		}
++	}
++
++	if (!this->emptyStore || this->emptyScale != this->devicePixelRatio()) return;
++	// qtwayland may have replaced the buffer behind it, and failed.
++	if (!ProxiedWindow::hasBuffer(*this->emptyStore)) return;
++	this->emptyStore->flush(QRect(QPoint(), this->emptySize));
++	this->commitPending = false;
++}
++
++bool ProxiedWindow::hasBuffer(QBackingStore& store) {
++	auto* device = store.paintDevice();
++	return device != nullptr && device->width() > 0 && device->height() > 0;
 +}
 +
  bool ProxiedWindow::event(QEvent* event) {
@@ -125,10 +184,14 @@ index bc0181c..5b6014a 100644
  		emit this->devicePixelRatioChanged();
  	}
  
-+	if (this->control && event->type() == QEvent::UpdateRequest) {
-+		this->control->polishItems();
-+		this->commitEmpty();
-+		return true;
++	if (this->control) {
++		if (event->type() == QEvent::UpdateRequest) {
++			this->updateNow();
++			return true;
++		}
++
++		// shown again, it needs its buffer attached anew.
++		if (event->type() == QEvent::Hide) this->emptyStore.reset();
 +	}
 +
  	return this->QQuickWindow::event(event);
@@ -137,33 +200,50 @@ index bc0181c..5b6014a 100644
  void ProxiedWindow::exposeEvent(QExposeEvent* event) {
  	this->QQuickWindow::exposeEvent(event);
  	emit this->exposed();
-+	if (this->control) this->commitEmpty();
++	if (!this->control) return;
++
++	if (!this->isExposed()) {
++		this->wasUnexposed = true;
++		return;
++	}
++
++	// qtwayland unexposes a window whose frame callback is late and exposes it when that
++	// comes. with nothing to say, a commit here would only ask for the next late one.
++	auto lateCallback = std::exchange(this->wasUnexposed, false);
++	if (lateCallback && !this->commitPending && this->emptyStore && this->emptySize == this->size()
++	    && this->emptyScale == this->devicePixelRatio())
++		return;
++
++	this->commitEmpty();
  }
  
  void ProxyWindowContentItem::updatePolish() { emit this->polished(); }
 diff --git a/src/window/proxywindow.hpp b/src/window/proxywindow.hpp
-index f03416c..edeabb8 100644
+index f03416c..d203b5d 100644
 --- a/src/window/proxywindow.hpp
 +++ b/src/window/proxywindow.hpp
-@@ -1,6 +1,7 @@
+@@ -1,7 +1,9 @@
  #pragma once
  
  #include <functional>
 +#include <memory>
  
++#include <qbackingstore.h>
  #include <qcolor.h>
  #include <qcontainerfwd.h>
-@@ -11,7 +12,9 @@
- #include <qproperty.h>
+ #include <qevent.h>
+@@ -12,8 +14,10 @@
  #include <qqmllist.h>
  #include <qqmlparserstatus.h>
-+#include <qbackingstore.h>
  #include <qquickitem.h>
 +#include <qquickrendercontrol.h>
  #include <qquickwindow.h>
  #include <qsurfaceformat.h>
++#include <qtimer.h>
  #include <qtmetamacros.h>
-@@ -59,6 +62,7 @@ class ProxyWindowBase: public Reloadable {
+ #include <qtypes.h>
+ #include <qvariant.h>
+@@ -59,6 +63,7 @@ class ProxyWindowBase: public Reloadable {
  	Q_PROPERTY(QObject* windowTransform READ windowTransform NOTIFY windowTransformChanged);
  	Q_PROPERTY(bool backingWindowVisible READ isVisibleDirect NOTIFY backerVisibilityChanged);
  	Q_PROPERTY(QsSurfaceFormat surfaceFormat READ surfaceFormat WRITE setSurfaceFormat NOTIFY surfaceFormatChanged);
@@ -171,7 +251,7 @@ index f03416c..edeabb8 100644
  	Q_PROPERTY(bool updatesEnabled READ updatesEnabled WRITE setUpdatesEnabled NOTIFY updatesEnabledChanged);
  	Q_PROPERTY(QQmlListProperty<QObject> data READ data);
  	// clang-format on
-@@ -148,6 +152,9 @@ public:
+@@ -148,6 +153,9 @@ public:
  	[[nodiscard]] bool updatesEnabled() const;
  	void setUpdatesEnabled(bool updatesEnabled);
  
@@ -181,7 +261,7 @@ index f03416c..edeabb8 100644
  	[[nodiscard]] QObject* windowTransform() const { return nullptr; } // NOLINT
  
  	[[nodiscard]] QQmlListProperty<QObject> data();
-@@ -172,6 +179,7 @@ signals:
+@@ -172,6 +180,7 @@ signals:
  	void maskChanged();
  	void surfaceFormatChanged();
  	void updatesEnabledChanged();
@@ -189,7 +269,7 @@ index f03416c..edeabb8 100644
  	void polished();
  
  protected slots:
-@@ -197,6 +205,7 @@ protected:
+@@ -197,6 +206,7 @@ protected:
  	bool reloadComplete = false;
  	bool ranLints = false;
  	bool mUpdatesEnabled = true;
@@ -197,7 +277,7 @@ index f03416c..edeabb8 100644
  	QsSurfaceFormat qsSurfaceFormat;
  	QSurfaceFormat mSurfaceFormat;
  
-@@ -257,6 +266,7 @@ class QsQuickWindowBase: public QQuickWindow {
+@@ -257,6 +267,7 @@ class QsQuickWindowBase: public QQuickWindow {
  
  public:
  	explicit QsQuickWindowBase(QWindow* parent = nullptr);
@@ -205,7 +285,7 @@ index f03416c..edeabb8 100644
  
  	static void callOnScenegraphInit(std::function<void(QQuickWindow*)> cb);
  
-@@ -272,6 +282,14 @@ public:
+@@ -272,6 +283,14 @@ public:
  	    : QsQuickWindowBase(parent)
  	    , mProxy(proxy) {}
  
@@ -220,14 +300,21 @@ index f03416c..edeabb8 100644
  	[[nodiscard]] ProxyWindowBase* proxy() const { return this->mProxy; }
  	void setProxy(ProxyWindowBase* proxy) { this->mProxy = proxy; }
  
-@@ -284,7 +302,13 @@ protected:
+@@ -284,7 +303,20 @@ protected:
  	void exposeEvent(QExposeEvent* event) override;
  
  private:
++	void scheduleUpdate();
++	void updateNow();
 +	void commitEmpty();
++	static bool hasBuffer(QBackingStore& store);
 +
  	ProxyWindowBase* mProxy;
 +	QQuickRenderControl* control = nullptr;
++	bool updateScheduled = false;
++	bool commitPending = false;
++	bool wasUnexposed = false;
++	QTimer emptyRetry;
 +	std::unique_ptr<QBackingStore> emptyStore;
 +	QSize emptySize;
 +	qreal emptyScale = 0;

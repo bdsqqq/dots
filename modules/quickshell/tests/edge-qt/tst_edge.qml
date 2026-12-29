@@ -19,6 +19,8 @@ TestCase {
     property bool wanted: false
 
     Component { id: stripType; EdgeStrips {} }
+    // as on a quickshell with quickshell-input-only.patch; the stub is one without.
+    Component { id: patchedType; EdgeStrips { property bool inputOnly: false } }
     Component { id: centerType; NotificationCenter {} }
     Component { id: niriType; NiriState {} }
     QtObject { id: log; property var entries: [] }
@@ -94,6 +96,18 @@ TestCase {
     function down(t, id, y) { t.press(id, strip.contentItem, 4, y).commit() }
     function up(t, id, x, y) { t.release(id, strip.contentItem, 8 + x, y).commit() }
 
+    function test_a_strip_has_no_renderer_and_all_its_input() {
+        failOnWarning(/inputOnly/)
+        const screen = Qt.application.screens[0]
+        for (const type of [stripType, patchedType]) {
+            const it = type.createObject(null, { screen: screen, surface: center.slide, owner: "center" })
+            compare(it.inputOnly, type === patchedType ? true : undefined)
+            verify(it.live && it.shown && it.visible)
+            compare(it.claims.length, 1)
+            tryVerify(() => it.mask.item.width > 0 && it.mask.item.height > 0)
+            it.destroy()
+        }
+    }
     function test_pull_opens() {
         const t = touchEvent(strip.contentItem)
         down(t, 0, 300)
