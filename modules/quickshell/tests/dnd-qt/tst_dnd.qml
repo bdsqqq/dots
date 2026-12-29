@@ -199,10 +199,13 @@ TestCase {
         popups.mode = "right"
         verify(popups.visible)
         tryCompare(n, "closes", 1, 1600)
+        const capture = popups.contentItem.children.find(i => "glassColumn" in i)
         compare(popups.wrapperCount, 1, "its exit plays")
+        verify(capture.active)
         wait(20)
         verify(painted())
         tryCompare(popups, "wrapperCount", 0, 1200)
+        verify(!capture.active, "the empty stack no longer captures")
         tryCompare(popups, "visible", false, 1200)
         verify(!!entry(n))
     }

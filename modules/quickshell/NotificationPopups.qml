@@ -209,6 +209,9 @@ PanelWindow {
         mapped: popup.visible
         glassColumn: popup.implicitWidth
         fromLeft: popup.floating
+        // the last exit keeps its wrapper. after release only the linger
+        // timer needs the window; there is no glass left to refresh.
+        active: popup.wrapperCount > 0
         // moves with the anchors, so the capture and the mask agree.
         outputOrigin: Qt.point(popup.floating ? 0 : popup.screen.width - popup.width, popup.originY)
     }

@@ -3,6 +3,7 @@ import QtQuick
 Item {
     property var screen
     property bool mapped: false
+    property bool active: true
     property point outputOrigin
     property real glassColumn: 0
     property bool fromLeft: false
