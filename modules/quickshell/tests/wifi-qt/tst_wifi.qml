@@ -7,6 +7,7 @@ import Quickshell.Networking
 import Made
 import "controls" as Controls
 import "verticals" as Verticals
+import "verticals/Logic.js" as Logic
 
 TestCase {
     id: test
@@ -101,6 +102,9 @@ TestCase {
     }
     function cleanup() {
         Quickshell.run = null
+        // a join still waiting ends first: the module clears up after it a turn later.
+        Networking.devices = { values: [] }
+        wait(20)
         for (const o of [win, registry, module, device]) if (o) o.destroy()
         win = registry = module = device = null
         wait(20)
@@ -225,6 +229,65 @@ TestCase {
         still()
         verify(publishes <= 3, publishes + " publishes")
         current()
+    }
+    // what can settle, fail or cancel a request is out at once and in order,
+    // also when it is over within one turn of the event loop.
+    function test_a_radio_flap_keeps_discovery_and_ends_a_join() {
+        begin(20)
+        const cards = ["one", "two"].map(k => cardType.createObject(win.contentItem, { registry: registry, holdKey: k }))
+        still()
+        const r = registry.invoke("wifi", "connect", idOf("work"))
+        reset()
+        Networking.wifiEnabled = false
+        compare([phase(r).phase, phase(r).reason, state().enabled], ["failed", "disappeared", false])
+        Networking.wifiEnabled = true
+        still()
+        compare(Object.keys(module.holds).sort(), ["one", "two"])
+        compare([device.scannerEnabled, names().length], [true, 20])
+        verify(cards.every(c => c.radioOn))
+        verify(publishes <= 4, publishes + " publishes")
+        current()
+    }
+    function test_a_scan_that_landed_outlives_the_radio() {
+        begin(5)
+        let r = registry.invoke("wifi", "rescan", null)
+        say("before 100")
+        say("latest 200")
+        Networking.wifiEnabled = false
+        compare(phase(r).phase, "applied")
+        Networking.wifiEnabled = true
+        // one that had not.
+        r = registry.invoke("wifi", "rescan", null)
+        say("before 200")
+        Networking.wifiEnabled = false
+        compare([phase(r).phase, phase(r).reason], ["failed", "disappeared"])
+        still()
+        compare(Object.keys(module.scans), [])
+        Networking.wifiEnabled = true
+        still()
+        compare([state().enabled, Object.keys(state().scans).length], [true, 0])
+    }
+    function test_a_radio_read_beats_the_deadline() {
+        begin(5)
+        const r = registry.invoke("wifi", "setEnabled", false)
+        say("read false")
+        registry.commit(Logic.expire(registry.book, Date.now() + 60000))
+        compare(phase(r).phase, "applied")
+    }
+    function test_a_replaced_network_ends_its_join() {
+        begin(5)
+        open()
+        still()
+        const old = device.all.find(n => n.name === "net 3")
+        const r = registry.invoke("wifi", "connect", idOf("net 3"))
+        device.drop(old)
+        old.destroy()
+        const again = net("net 3")
+        device.add(again)
+        compare([phase(r).phase, phase(r).reason], ["failed", "disappeared"])
+        still()
+        verify(registry.invoke("wifi", "connect", idOf("net 3")).accepted, "a retry")
+        compare(again.joins, 1)
     }
     // the row still drawn is not what is there now.
     function test_a_stale_row_joins_nothing() {

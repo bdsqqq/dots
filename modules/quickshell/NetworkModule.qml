@@ -5,9 +5,11 @@
 // `latest` is a binding over NetworkManager's live objects. see
 // docs/CONTROLS.md, "the vertical owns behavior".
 //
-// `readback` follows `latest` at most once per `burstMs`: networks come and go
-// one by one, and every publish remakes a list's rows. what can't wait calls
-// `refresh`: a view opening, a request (Registry.qml catchUp) and its outcome.
+// `readback` follows `latest`. what a request can settle on (`settling`, the
+// driver's word) is published at once and in order, however briefly it holds;
+// the rest of the list at most once per `burstMs`: networks come and go one by
+// one, and every publish remakes a list's rows. a view opening and a request
+// being sent (Registry.qml catchUp) call `refresh`.
 //
 // two writes bypass Quickshell on purpose:
 // - the radio: Quickshell's `wifiEnabled` setter caches the new value before
@@ -80,8 +82,8 @@ QtObject {
     property var readback: null
     property bool publishing: false
     function refresh(): void {
-        // a view can take a hold from inside a publish (its radio came on):
-        // what that changes goes out with the next burst, not within this one.
+        // a view can take a hold from inside a publish (its radio came on);
+        // what that changes comes after (`switchScanner`).
         if (publishing) return
         if (due) {
             due = false
@@ -105,14 +107,22 @@ QtObject {
 
     // touching Networking here also starts its backend, which is lazy.
     readonly property var latest: read()
+    // the sample before `latest`, published or not: what came and went counts.
+    property var seen: null
     onLatestChanged: {
+        const prior = seen
+        seen = latest
         if (!readback) return
-        // whether there is wi-fi at all doesn't wait. later, not here: a view
-        // answers a radio coming on with a hold, which changes `latest` again.
-        if (latest.backend !== readback.backend || latest.device !== readback.device || latest.enabled !== readback.enabled) Qt.callLater(provider.refresh)
+        if (!publishing && settling(prior) !== settling(latest)) { refresh(); return }
         if (due) return
         due = true
         burst.apply({ timer: burstMs })
+    }
+    // all that wifi.ts settles on besides `radio` and `scans` (`put`): whether
+    // there is wi-fi, what is joined, and the network a join waits for.
+    function settling(r: var): string {
+        const rows = r.networks.filter(n => n.connected || watchedRequest !== "" && n.name === watchedName)
+        return JSON.stringify([r.backend, r.device, r.enabled, rows.map(n => [n.name, n.security, n.known, n.profiles, n.connected])])
     }
 
     function read(): var {
@@ -180,6 +190,7 @@ QtObject {
         if (value === undefined) delete next[request]
         else next[request] = value
         provider[map] = next
+        if (value !== undefined) refresh()
     }
 
     // what the driver says about a request comes after what it already
@@ -192,11 +203,10 @@ QtObject {
     // ---- connect: one watcher, owned by one request, dropped on settlement.
     property var watched: null
     property string watchedRequest: ""
+    property string watchedName: "" // `watched` is null once its network goes
     property Connections failures: Connections {
         target: provider.watched
         ignoreUnknownSignals: true
-        // a join that holds for less than a burst still applied.
-        function onConnectedChanged() { provider.refresh() }
         function onConnectionFailed(reason) {
             const request = provider.watchedRequest
             provider.watched = null
@@ -299,8 +309,10 @@ QtObject {
     property var holds: ({})
     readonly property bool holding: Object.keys(holds).length > 0
     readonly property bool scannerWanted: holding && Networking.wifiEnabled && device !== null
-    onScannerWantedChanged: if (device) device.scannerEnabled = scannerWanted
-    onDeviceChanged: if (device) device.scannerEnabled = scannerWanted
+    // not inside a publish: `latest` may be mid-change, and would miss this one.
+    onScannerWantedChanged: if (publishing) Qt.callLater(switchScanner); else switchScanner()
+    onDeviceChanged: switchScanner()
+    function switchScanner(): void { if (device) device.scannerEnabled = scannerWanted }
     property Connections radioOff: Connections {
         target: Networking
         function onWifiEnabledChanged() { if (!Networking.wifiEnabled) provider.holds = ({}) }
@@ -341,6 +353,7 @@ QtObject {
             if (!n) { failed(request, "disappeared"); return }
             watched = n
             watchedRequest = request
+            watchedName = n.name
             n.connect()
         } else if (op === "rescan") {
             if (!device) { failed(request, "disappeared"); return }
@@ -355,8 +368,11 @@ QtObject {
         if (watchedRequest === request) { watched = null; watchedRequest = "" }
         // an expired run is killed; its exit and lines are already ignored.
         expireRun(request)
-        // this may run inside `readback`'s own change; it only moves `latest`.
-        if (request in radio) put("radio", request, undefined)
-        if (request in scans) put("scans", request, undefined)
+        // settlement can run inside `latest`'s own change: clear after it, or
+        // the binding loops and keeps the stale sample.
+        Qt.callLater(() => {
+            if (request in radio) put("radio", request, undefined)
+            if (request in scans) put("scans", request, undefined)
+        })
     }
 }
