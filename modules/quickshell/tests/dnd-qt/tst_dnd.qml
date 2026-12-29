@@ -81,6 +81,15 @@ TestCase {
         return false
     }
 
+    function test_a_second_card_widens_the_copy_before_it_paints() {
+        send("first")
+        const capture = popups.contentItem.children.find(i => "glassColumn" in i)
+        tryVerify(() => !!capture.copyBounds, 1200)
+        verify(capture.copyBounds.height < 256)
+        send("second")
+        compare(capture.copyBounds, null, "copy the whole column through growth and exits")
+    }
+
     function test_hushedPausesWhileParked() {
         popups.quiet = true
         const n = send("a", { expireTimeout: 300, image: "file:///x.png", actions: [{ text: "go" }] })
