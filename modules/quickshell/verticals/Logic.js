@@ -5353,7 +5353,11 @@ function stFolderConfigs(raw) {
 /** what to GET next, given what's here; [] when that's all. */
 function stPaths(parts) {
   if (parts[stFolders] === undefined || parts[stDevices] === undefined) return [stFolders, stDevices];
-  return (stFolderConfigs(stJson(parts[stFolders])) ?? []).filter((f) => !f.paused).map((f) => stStatus(f.id)).filter((p) => parts[p] === undefined);
+  return stFolderPaths(parts).filter((p) => parts[p] === undefined);
+}
+/** where the state of each folder in there is, but for paused ones. */
+function stFolderPaths(parts) {
+  return (stFolderConfigs(stJson(parts[stFolders])) ?? []).filter((f) => !f.paused).map((f) => stStatus(f.id));
 }
 
 /** `key`: its id, for the driver only. `items`: failed ones, or ones still to get. */

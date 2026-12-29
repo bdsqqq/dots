@@ -170,6 +170,12 @@ Scope {
         property string by: ""
         property var parts: ({})
         property var paths: []
+        // the folders of the last read, by the same settings: asked for along
+        // with the list of them, which takes one curl instead of two. the last
+        // `guessed` of `paths`; one that answers no is no failure:
+        // it's asked again if it is still listed.
+        property var known: []
+        property int guessed: 0
         property int code: -1
         command: Logic.stCurl
         function follow(): void {
@@ -186,9 +192,12 @@ Scope {
             if (!provider.access()) { reply("refused", ""); return }
             const now = JSON.stringify(provider.to)
             // half from one Syncthing and half from another is no state.
-            if (by !== now) { by = now; parts = {} }
-            paths = Logic.stPaths(parts)
-            if (paths.length === 0) { reply("", JSON.stringify(parts)); return }
+            if (by !== now) { by = now; parts = {}; known = [] }
+            const fresh = Object.keys(parts).length === 0
+            const need = Logic.stPaths(parts)
+            if (need.length === 0) { known = Logic.stFolderPaths(parts); reply("", JSON.stringify(parts)); return }
+            guessed = fresh ? known.length : 0
+            paths = fresh ? need.concat(known) : need
             code = -1
             stdinEnabled = true
             running = true
@@ -204,9 +213,11 @@ Scope {
             if (running) return
             if (ask !== provider.machine.ask) { follow(); return }
             const answers = code === 0 ? Logic.stAnswers(answer.text) : []
-            const down = Logic.stDown(code, answers, paths.length)
-            if (down !== "") { reply(down, ""); return }
-            paths.forEach((path, i) => parts[path] = answers[i].body)
+            const gone = answers.map((a, i) => i >= paths.length - guessed && [200, 401, 403].indexOf(a.status) < 0)
+            const down = Logic.stDown(code, answers.filter((a, i) => !gone[i]), paths.length - gone.filter(g => g).length)
+            // the guess may be why: the next read does without.
+            if (down !== "") { known = []; reply(down, ""); return }
+            paths.forEach((path, i) => { if (!gone[i]) parts[path] = answers[i].body })
             gather()
         }
     }

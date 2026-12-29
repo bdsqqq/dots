@@ -397,9 +397,40 @@ Item {
             curl.stdout.text = text
             curl.end(0, 0)
         }
-        function look() {
-            answer(reader, folders)
-            answer(reader, folder)
+        // a whole read, in as many curls as it takes: each url gets its answer.
+        function look(said = folders) {
+            do {
+                reader.lines = []
+                reader.started()
+                const asked = reader.lines.join("").split("\n").filter(l => l.startsWith("url"))
+                const lists = asked.filter(l => /config\/folders/.test(l)).length
+                reader.stdout.text = (lists ? said : "") + folder.repeat(asked.length - 2 * lists)
+                reader.end(0, 0)
+            } while (reader.running)
+        }
+        // the second read asks for the folders it knows along with their list.
+        function test_a_known_folder_costs_no_second_curl() {
+            make(syncthingType)
+            p.hold("test", true)
+            look()
+            compare([reader.starts, p.readback.phase], [2, "synced"])
+            p.hold("test", false)
+            p.hold("test", true)
+            look()
+            compare([reader.starts, p.readback.phase], [3, "synced"])
+            // it is gone, and the list has another: that one is asked for.
+            for (const no of [404, 500]) {
+                p.hold("test", false)
+                p.hold("test", true)
+                answer(reader, folders.replace("made-up-id", "other-" + no) + "no such folder\n=== " + no + "\n")
+                verify(reader.running)
+                reader.lines = []
+                reader.started()
+                verify(reader.lines.join("").includes("db/status?folder=other-" + no))
+                reader.stdout.text = folder
+                reader.end(0, 0)
+                compare([p.readback.phase, p.readback.folders.length], ["synced", 1])
+            }
         }
         readonly property string folders: '[{"id":"made-up-id","label":"","paused":false}]\n=== 200\n{"connections":{"D":{"paused":false,"connected":true}}}\n=== 200\n'
         readonly property string folder: '{"state":"idle","errors":0,"needBytes":0,"globalBytes":1,"needTotalItems":0}\n=== 200\n'
@@ -701,19 +732,18 @@ Item {
             writer.started()
             writer.end(52, 0)
             compare([failures.length, p.readback.done], [0, ""])
-            answer(reader, folders.replace('"paused":false,"connected"', '"paused":true,"connected"'))
-            answer(reader, folder)
+            const paused = folders.replace('"paused":false,"connected"', '"paused":true,"connected"')
+            look(paused)
             compare([failures.length, p.readback.done], [0, "a"])
             p.settled("a")
             // nobody was there to pause: said at once.
             p.dispatch("b", "setPaused", false)
             look()
-            answer(reader, folders.replace('"paused":false,"connected"', '"paused":true,"connected"'))
             compare(writer.running, false, "resumed by somebody else already")
             p.settled("b")
             p.dispatch("c", "setPaused", true)
-            answer(reader, folder)
             look()
+            verify(writer.running)
             writer.started()
             writer.end(7, 0)
             compare(failures, ["c driver"])
@@ -757,7 +787,8 @@ Item {
             compare([p.readback.phase, p.readback.live, reader.running], ["synced", false, false])
             p.refresh()
             look()
-            compare(reader.starts, 4)
+            // the second one knew the folder.
+            compare(reader.starts, 3)
         }
 
         // S13, S18: whatever happens in whatever order, a curl is told what the
