@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -366,9 +366,92 @@ describe("operation events", () => {
     expect(result.exitCode).toBe(1);
     const records = result.stdout.toString().trim().split("\n").map((line) => JSON.parse(line));
     expect(records).toHaveLength(1);
-    expect(records[0]).toMatchObject({ service: "tailnet-registry", operation: "service.start", traffic: "background", outcome: "failed", context: { ready: false, errorCode: "UNEXPECTED_ERROR" } });
+    expect(records[0]).toMatchObject({ service: "tailnet-registry", operation: "service.start", traffic: "background", outcome: "failed", context: { ready: false, errorCode: "UNEXPECTED_ERROR", reasonCode: "bad-config" } });
     expect(result.stderr.toString()).toBe("");
     expect(records[0].eventId).not.toBe(records[0].operationId);
+  });
+});
+
+describe("registry lifecycle", () => {
+  const children = new Set<Bun.Subprocess>();
+  afterEach(async () => {
+    for (const child of children) {
+      if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
+      await child.exited;
+    }
+    children.clear();
+  });
+
+  async function start(state: string, port = 0) {
+    const fixture = temporaryDirectory();
+    const path = join(fixture, "config.json");
+    const desired = config();
+    desired.manifest.backendPort = port;
+    writeFileSync(path, JSON.stringify(desired));
+    const child = Bun.spawn([
+      process.execPath, join(import.meta.dir, "tailnet-registry.ts"),
+      "--config", path, "--state-dir", state,
+    ], {
+      env: { ...process.env, PATH: fixture }, // Never invoke the host's tailscale.
+      stdout: "pipe", stderr: "pipe",
+    });
+    children.add(child);
+    let output = "";
+    for await (const chunk of child.stdout) {
+      output += Buffer.from(chunk).toString();
+      if (output.includes("\n")) break;
+    }
+    const event = JSON.parse(output.split("\n")[0]);
+    expect(event.operation).toBe("service.start");
+    return { child, event };
+  }
+
+  async function staleLock(contents: string) {
+    const state = temporaryDirectory();
+    writeFileSync(join(state, "agent.lock"), contents);
+    const { child, event } = await start(state);
+    expect(event.outcome).toBe("succeeded");
+    child.kill("SIGTERM");
+    expect(await child.exited).toBe(0);
+  }
+
+  test("ignores a live unrelated pid and exits cleanly on SIGTERM", () => staleLock(String(process.pid)));
+  test.if(process.platform === "linux")("ignores a live thread id", async () => {
+    const tid = readdirSync("/proc/self/task").map(Number).find(id => id !== process.pid)!;
+    process.kill(tid, 0);
+    await staleLock(String(tid));
+  });
+  test("ignores a dead pid", () => staleLock("2147483647"));
+  test("ignores garbage", () => staleLock("not a pid"));
+  test("ignores an empty lock", () => staleLock(""));
+
+  test("excludes another owner even on different ports and releases on SIGKILL", async () => {
+    const state = temporaryDirectory();
+    const routes = join(state, "owned-routes.json");
+    writeFileSync(routes, '{"schemaVersion":1,"routes":{}}');
+    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    const port = probe.port!;
+    await probe.stop(true);
+    const first = await start(state, port);
+    expect(first.event.outcome).toBe("succeeded");
+    const second = await start(state);
+    expect(second.event).toMatchObject({ outcome: "failed", context: { reasonCode: "already-running" } });
+    expect(await second.child.exited).toBe(1);
+    const response = await fetch(`http://127.0.0.1:${port}/manifest.json`);
+    expect(await response.json()).toMatchObject({ host: { name: "test-host" } });
+    expect(readFileSync(routes, "utf8")).toBe('{"schemaVersion":1,"routes":{}}');
+    first.child.kill("SIGKILL");
+    await first.child.exited;
+    expect(first.child.signalCode).toBe("SIGKILL");
+    expect((await start(state)).event.outcome).toBe("succeeded");
+  });
+
+  test("reports a busy manifest port separately", async () => {
+    const busy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    servers.push(busy);
+    const { child, event } = await start(temporaryDirectory(), busy.port);
+    expect(event).toMatchObject({ outcome: "failed", context: { reasonCode: "port-in-use" } });
+    expect(await child.exited).toBe(1);
   });
 });
 

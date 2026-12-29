@@ -1,11 +1,10 @@
+import { dlopen, read } from "bun:ffi";
 import {
-  closeSync,
   existsSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -2043,34 +2042,36 @@ function parseArguments(args: string[]): { config: string; stateDirectory: strin
   };
 }
 
+// Hold the directory descriptor until process exit. Never unlink a lock inode:
+// a replacement would let another process lock the same state independently.
+function lockStateDirectory(path: string): boolean {
+  const darwin = process.platform === "darwin";
+  const errno = darwin ? "__error" : "__errno_location";
+  const { symbols } = dlopen(darwin ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+    flock: { args: ["i32", "i32"], returns: "i32" },
+    [errno]: { args: [], returns: "ptr" },
+  });
+  const fd = openSync(path, "r");
+  const errorNumber = symbols[errno]()!;
+  if (symbols.flock(fd, 2 | 4) === 0) return true; // LOCK_EX | LOCK_NB
+  if (read.i32(errorNumber) === (darwin ? 35 : 11)) return false; // EWOULDBLOCK
+  throw new Error("state directory lock failed");
+}
+
+let startupReason = "bad-config";
+
 async function main(startup: ReturnType<EventLogger["begin"]>): Promise<void> {
   const args = parseArguments(Bun.argv.slice(2));
   const config = JSON.parse(readFileSync(args.config, "utf8")) as RegistryConfig;
   const manifest = publicManifest(config);
+  startupReason = "state-directory";
   mkdirSync(args.stateDirectory, { recursive: true });
-
-  const lockPath = join(args.stateDirectory, "agent.lock");
-  if (existsSync(lockPath)) {
-    const pid = Number(readFileSync(lockPath, "utf8"));
-    if (Number.isInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 0);
-        throw new Error(`tailnet registry is already running as pid ${pid}`);
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          error.message.includes("already running")
-        ) {
-          throw error;
-        }
-      }
-    }
-    unlinkSync(lockPath);
+  if (!lockStateDirectory(args.stateDirectory)) {
+    startupReason = "already-running";
+    throw new Error("registry already running");
   }
-  const lock = openSync(lockPath, "wx");
-  writeFileSync(lock, String(process.pid));
-  closeSync(lock);
 
+  startupReason = "listener-failed";
   const manifestServer = Bun.serve({
     hostname: "127.0.0.1",
     port: config.manifest.backendPort,
@@ -2091,14 +2092,12 @@ async function main(startup: ReturnType<EventLogger["begin"]>): Promise<void> {
   const shutdown = (): void => {
     manifestServer.stop(true);
     directoryServer?.stop(true);
-    try {
-      unlinkSync(lockPath);
-    } catch {}
     process.exit(0);
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 
+  startupReason = "reconciler-init";
   const reconciler = new ServeReconciler(config, args.stateDirectory);
   const nativeServiceReconciler = new NativeServiceReconciler(
     config,
@@ -2142,7 +2141,11 @@ if (import.meta.main) {
   try {
     await main(startup);
   } catch (error) {
-    startup.finish("failed", { ready: false, errorCode: safeErrorCode(error) });
+    const errorCode = safeErrorCode(error);
+    startup.finish("failed", {
+      ready: false, errorCode,
+      reasonCode: errorCode === "EADDRINUSE" ? "port-in-use" : startupReason,
+    });
     // A partially started listener must not keep a failed startup alive.
     process.exit(1);
   }
