@@ -104,7 +104,9 @@ function identify(dir: string, broken: Record<string, string> = {}, launchedAt =
   return eventContext(readIdentity(run.stdout, launchedAt).context);
 }
 
-test("identity: the real script, and each way it can fail", () => {
+test("identity: the real script, and each way it can fail", {
+  skip: process.platform === "darwin" && "the Linux shell script needs bash globstar, sha256sum and GNU stat",
+}, () => {
   const dir = mkdtempSync(join(tmpdir(), "identity-"));
   const git = (...args: string[]): string => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" }).trim();
   try {
