@@ -5,8 +5,7 @@ import Quickshell
 // output object: a replug can reuse the name, even at the same resolution.
 Instantiator {
     model: Quickshell.screens
-    delegate: OutputScale {}
-    component OutputScale: QtObject {
+    delegate: QtObject {
         required property var modelData
         property real ratio: 0
         readonly property var geometry: [modelData.width, modelData.height, modelData.orientation, modelData.devicePixelRatio]
@@ -15,13 +14,13 @@ Instantiator {
 
     function forScreen(screen: var): var {
         for (let i = 0; i < count; ++i) {
-            const entry = objectAt(i) as OutputScale
+            const entry = objectAt(i)
             if (entry?.modelData === screen) return entry
         }
         return null
     }
 
     function clear(): void {
-        for (let i = 0; i < count; ++i) (objectAt(i) as OutputScale).ratio = 0
+        for (let i = 0; i < count; ++i) objectAt(i).ratio = 0
     }
 }
