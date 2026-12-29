@@ -77,9 +77,15 @@ Flickable {
         const index = i + room * Math.ceil((first - i) / room)
         if (!anew && slot.index === index) return
         slot.fresh = true
+        // out of the scene and back, as new as a new delegate. qt gives an item
+        // with much in it a matrix of its own, for good, once it moves; text on
+        // half a pixel, as here at 1.5x, then rounds the other way. all but its
+        // MouseArea, which would forget a pointer resting on it.
+        slot.body.parent = null
         // one with nothing to show keeps what it had: it costs nothing there.
         if (index < rows.length) slot.modelData = rows[index]
         slot.index = index
+        slot.body.parent = slot
     }
 
     // the same for each row, a highlight as wide as the list.
@@ -115,95 +121,101 @@ Flickable {
             width: root.width
             height: root.rowHeight
 
-            // a primitives/Frame.qml highlight, without what only other frames use.
-            Rectangle {
-                id: face
-                readonly property color paint: tap.held ? root.ink.pressed
-                    : (item.index === root.currentIndex || tap.containsMouse) ? root.ink.hover
-                    : "transparent"
-                anchors.fill: parent
-                topLeftRadius: root.metrics.topLeft
-                topRightRadius: root.metrics.topRight
-                bottomRightRadius: root.metrics.bottomRight
-                bottomLeftRadius: root.metrics.bottomLeft
-                color: paint
+            readonly property Item body: Item {
+                parent: item
+                width: item.width
+                height: item.height
 
-                Behavior on color {
-                    enabled: !item.fresh
-                    onEnabledChanged: if (!enabled) face.color = Qt.binding(() => face.paint)
-                    ColorAnimation { duration: Design.Theme.t.durationFast }
+                // a primitives/Frame.qml highlight, without what only other frames use.
+                Rectangle {
+                    id: face
+                    readonly property color paint: tap.held ? root.ink.pressed
+                        : (item.index === root.currentIndex || tap.containsMouse) ? root.ink.hover
+                        : "transparent"
+                    anchors.fill: parent
+                    topLeftRadius: root.metrics.topLeft
+                    topRightRadius: root.metrics.topRight
+                    bottomRightRadius: root.metrics.bottomRight
+                    bottomLeftRadius: root.metrics.bottomLeft
+                    color: paint
+
+                    Behavior on color {
+                        enabled: !item.fresh
+                        onEnabledChanged: if (!enabled) face.color = Qt.binding(() => face.paint)
+                        ColorAnimation { duration: Design.Theme.t.durationFast }
+                    }
                 }
-            }
 
-            // apps keep their own themed icon; shell actions draw an SF Symbol in
-            // the text colour, so they follow light/dark mode.
-            Item {
-                id: icon
-                anchors.left: parent.left
-                anchors.leftMargin: Design.Theme.t.space2
-                anchors.verticalCenter: parent.verticalCenter
-                width: 24
-                height: 24
-
-                IconImage {
-                    id: picture
-                    // not anchors: its size is what it asks the theme for, and
-                    // filled later it would load 0, then 24 by 0, then this.
+                // apps keep their own themed icon; shell actions draw an SF Symbol in
+                // the text colour, so they follow light/dark mode.
+                Item {
+                    id: icon
+                    anchors.left: parent.left
+                    anchors.leftMargin: Design.Theme.t.space2
+                    anchors.verticalCenter: parent.verticalCenter
                     width: 24
                     height: 24
-                    visible: item.app
+
+                    IconImage {
+                        id: picture
+                        // not anchors: its size is what it asks the theme for, and
+                        // filled later it would load 0, then 24 by 0, then this.
+                        width: 24
+                        height: 24
+                        visible: item.app
+                    }
+
+                    Symbols.PlainSymbol {
+                        id: glyph
+                        width: 24
+                        height: 24
+                        visible: !item.app
+                        pointSize: 15
+                        color: root.ink.fg
+                    }
+                }
+
+                Column {
+                    anchors.left: icon.right
+                    anchors.leftMargin: Design.Theme.t.space2
+                    anchors.right: chevron.left
+                    anchors.rightMargin: Design.Theme.t.space2
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 0
+
+                    Primitives.T {
+                        width: parent.width
+                        text: item.modelData?.title ?? ""
+                        ink: root.ink
+                        // a device's own name can carry line breaks.
+                        maximumLineCount: 1
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideRight
+                    }
+
+                    Primitives.T {
+                        width: parent.width
+                        visible: text.length > 0
+                        text: item.modelData?.subtitle ?? ""
+                        ink: root.ink
+                        tone: "muted"
+                        size: "bodySm"
+                        elide: Text.ElideRight
+                    }
                 }
 
                 Symbols.PlainSymbol {
-                    id: glyph
-                    width: 24
-                    height: 24
-                    visible: !item.app
-                    pointSize: 15
-                    color: root.ink.fg
+                    id: chevron
+                    anchors.right: parent.right
+                    anchors.rightMargin: Design.Theme.t.space2
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: item.opensStep ? 12 : 0
+                    height: 16
+                    visible: item.opensStep
+                    name: "chevron.right"
+                    pointSize: 11
+                    color: root.ink.muted
                 }
-            }
-
-            Column {
-                anchors.left: icon.right
-                anchors.leftMargin: Design.Theme.t.space2
-                anchors.right: chevron.left
-                anchors.rightMargin: Design.Theme.t.space2
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 0
-
-                Primitives.T {
-                    width: parent.width
-                    text: item.modelData?.title ?? ""
-                    ink: root.ink
-                    // a device's own name can carry line breaks.
-                    maximumLineCount: 1
-                    wrapMode: Text.NoWrap
-                    elide: Text.ElideRight
-                }
-
-                Primitives.T {
-                    width: parent.width
-                    visible: text.length > 0
-                    text: item.modelData?.subtitle ?? ""
-                    ink: root.ink
-                    tone: "muted"
-                    size: "bodySm"
-                    elide: Text.ElideRight
-                }
-            }
-
-            Symbols.PlainSymbol {
-                id: chevron
-                anchors.right: parent.right
-                anchors.rightMargin: Design.Theme.t.space2
-                anchors.verticalCenter: parent.verticalCenter
-                width: item.opensStep ? 12 : 0
-                height: 16
-                visible: item.opensStep
-                name: "chevron.right"
-                pointSize: 11
-                color: root.ink.muted
             }
 
             MouseArea {

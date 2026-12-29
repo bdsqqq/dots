@@ -53,6 +53,15 @@ Item {
             mouseClick(list, 200, 52 + 46 * 2 + 10)
             compare(list.ran.join(), "r2")
         }
+        function test_a_resting_pointer_stays_on_its_row() {
+            mouseMove(list, 200, 52 + 46 * 2 + 10)
+            for (const n of [30, 20, 30]) {
+                list.rows = rows(n, n)
+                wait(50)
+                compare(shown()[2].body.children[0].paint, list.ink.hover)
+            }
+            mouseMove(list, 200, 10)
+        }
         // as when the row pressed was destroyed with the old rows.
         function test_a_press_is_not_for_the_rows_that_replace_it() {
             mousePress(list, 200, 52 + 46 + 10)
