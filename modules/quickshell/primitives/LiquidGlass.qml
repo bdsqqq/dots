@@ -75,7 +75,10 @@ ShaderEffect {
     readonly property size backdropSize: backdrop ? Qt.size(backdrop.width, backdrop.height) : Qt.size(1, 1)
     readonly property real hasBackdrop: backdrop ? 1 : 0
     readonly property Item backdropSource: backdrop ?? blank
-    readonly property vector4d sampleUV: backdrop && "sampleUV" in backdrop ? backdrop.sampleUV : Qt.vector4d(1, 1, 0, 0)
+    // a GlassBackdrop may supply a tile; e.g. the center's blurred
+    // texture is a plain ShaderEffectSource with no such mapping.
+    function mapping(source: var): vector4d { return source?.sampleUV ?? Qt.vector4d(1, 1, 0, 0) }
+    readonly property vector4d sampleUV: mapping(backdrop)
     readonly property vector4d tintRamp: slot(resolvedTint.ramp)
     readonly property vector4d tintVeil: slot(resolvedTint.veil)
     readonly property vector4d tintEdges: slot(resolvedTint.edges)
