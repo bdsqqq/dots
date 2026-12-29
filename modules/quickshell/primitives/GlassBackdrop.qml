@@ -99,20 +99,23 @@ Item {
     readonly property rect delivered: "frameRegion" in capture
         ? capture.frameRegion : Qt.rect(0, 0, 0, 0)
     // Never paint a guessed crop if the actual buffer or the settled
-    // window disagrees. Request a whole frame on the same context.
+    // window disagrees. Retry on the same context.
     readonly property bool wrongScale: delivered.width > 0 && (
         capture.sourceSize.width !== Math.round(delivered.width * pixelRatio)
         || capture.sourceSize.height !== Math.round(delivered.height * pixelRatio))
     readonly property bool mismatch: wrongScale || (delivered.width > 0 && delivered !== region)
     onMismatchChanged: if (mismatch) Qt.callLater(capture.correctFrame)
     onWrongScaleChanged: if (wrongScale) Qt.callLater(capture.correctFrame)
-    readonly property rect frame: capture.hasContent && !showWallpaper && !mismatch ? delivered : Qt.rect(0, 0, 0, 0)
+    // Keep sampling the last accepted copy while the rotated frame is in flight.
+    readonly property bool holding: capture.accepted && mismatch && !showWallpaper
+    readonly property bool usable: capture.hasContent && (!mismatch || capture.accepted)
+    readonly property rect frame: usable && !showWallpaper ? delivered : Qt.rect(0, 0, 0, 0)
     readonly property bool cropped: frame.width > 0 && frame.height > 0
     // pad the center's right-hand strip to a power of two, on the unused
     // side. the edge shader can now keep the rounding of full-width UVs.
     readonly property bool rightStrip: compact && cropped && frame.x > 0
     readonly property real sourceScaleX: rightStrip ? width * pixelRatio / 1024 : 1
-    readonly property real sourceScaleY: compact && cropped ? height * pixelRatio / capture.sourceSize.height : 1
+    readonly property real sourceScaleY: compact && cropped ? height * pixelRatio / Math.round(frame.height * pixelRatio) : 1
 
     // the full capture can outlive a change of placement. copy only the
     // texels the lens can use now; moving the tile never waits for damage.
@@ -129,7 +132,7 @@ Item {
     readonly property bool probed: Design.Compositor.probed
     // no frame in this showing yet. `mapped`: unmapping drops the frame before
     // it resets the timers' latches.
-    readonly property bool waiting: mapped && (!capture.hasContent || mismatch)
+    readonly property bool waiting: mapped && !usable
     // decoded it is ~25MB, so load it only to stand in. `live` is false until
     // probed: that alone doesn't ask for it.
     readonly property bool wantWallpaper: hasWallpaper && (!Design.Tokens.liveBackdrop || (probed && !capturing) || (waiting && prefetch.due))
@@ -143,7 +146,13 @@ Item {
         ? scaleEntry.ratio : windowRatio
     property bool settled: false
     onWindowRatioChanged: if (mapped && scaleEntry && (settled || !Number.isInteger(windowRatio))) scaleEntry.ratio = windowRatio
-    readonly property bool ready: showWallpaper ? image.status === Image.Ready : capture.hasContent && !mismatch
+    // Geometry changes and reconnects clear hints even for windows that
+    // stay mapped. Let the current batch of output changes finish first.
+    readonly property bool missingScale: mapped && scaleEntry?.ratio === 0 && (settled || !Number.isInteger(windowRatio))
+    onMissingScaleChanged: if (missingScale) Qt.callLater(() => {
+        if (missingScale) scaleEntry.ratio = windowRatio
+    })
+    readonly property bool ready: showWallpaper ? image.status === Image.Ready : usable
     onReadyChanged: if (ready && !showWallpaper) capture.accepted = true
     readonly property bool timedOut: latch.timedOut
     readonly property bool revealed: mapped && (timedOut || probed && (!capturing || ready))
@@ -202,10 +211,10 @@ Item {
         property real requestedScale: 0
         // A remap can report 2, then 1, then the fractional scale. Start
         // with the first usable region, not a timer guess (even 125ms can
-        // be early). An uncropped output can start after its first swap.
+        // be early). Only wait for a swap if the scale is still unknown.
         readonly property bool supported: "captureRegion" in capture && Design.Compositor.regionCapture
         readonly property bool needsScale: supported && (root.mipmap || root.glassColumn > 0)
-        readonly property bool canStart: wanted && (!needsScale || root.region.width > 0)
+        readonly property bool canStart: wanted && (!needsScale || root.region.width > 0 || root.aligned || root.scaleEntry?.ratio > 0)
         onCanStartChanged: if (canStart) start()
         Connections {
             target: root.mapped && !root.settled && capture.supported ? root.Window.window : null
@@ -224,10 +233,13 @@ Item {
         onHasContentChanged: if (hasContent && root.mismatch) Qt.callLater(correctFrame)
         function correctFrame(): void {
             if (!wanted || !held || !regional || !hasContent || !root.mismatch) return
-            // Rotation alone changes the rectangle, not the scale.
             // Never take another frozen shot once the glass is visible.
             if ((!root.live || !root.active) && (root.timedOut || accepted)) return
-            if (root.wrongScale || requestedScale !== root.pixelRatio || !root.region.width) regional = false
+            // A parked frame can carry the old rectangle with the new
+            // output transform. That isn't evidence of a scale change.
+            const transposed = sourceSize.width === Math.round(root.delivered.height * root.pixelRatio)
+                && sourceSize.height === Math.round(root.delivered.width * root.pixelRatio)
+            if ((root.wrongScale && !transposed) || requestedScale !== root.pixelRatio) regional = false
             captureFrame()
         }
         Timer {
@@ -280,6 +292,7 @@ Item {
         visible: false
         sourceItem: root.showWallpaper ? image : capture
         hideSource: true
+        live: !root.holding
         mipmap: root.mipmap
         readonly property vector4d sampleUV: root.tile ? Qt.vector4d(root.width * root.pixelRatio / root.tile.width,
             root.height * root.pixelRatio / root.tile.height, -root.tile.x / root.tile.width, -root.tile.y / root.tile.height)
