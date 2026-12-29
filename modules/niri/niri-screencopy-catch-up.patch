@@ -1,0 +1,87 @@
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -635,10 +635,15 @@
+             return;
+         }
+ 
+-        // If with_damage then push it onto the queue for redraw of the output,
+-        // otherwise render it immediately.
+         if screencopy.with_damage() {
++            // The final redraw may have landed between two rate-limited requests.
++            // Check this queue now, without waking the output or other recorders.
++            let output = screencopy.output().clone();
+             self.niri.screencopy_state.push(manager, screencopy);
++            self.backend.with_primary_renderer(|renderer| {
++                self.niri
++                    .render_for_screencopy_with_damage(renderer, &output, Some(manager));
++            });
+         } else {
+             self.backend.with_primary_renderer(|renderer| {
+                 if let Err(err) = self
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -5517,7 +5517,7 @@
+                 self.render_windows_for_screen_cast(renderer, output, target_presentation_time);
+             }
+ 
+-            self.render_for_screencopy_with_damage(renderer, output);
++            self.render_for_screencopy_with_damage(renderer, output, None);
+             self.render_for_image_copy_capture(renderer, output, target_presentation_time);
+             self.render_windows_for_image_copy_capture(renderer, output, target_presentation_time);
+             self.render_for_image_copy_cursor_capture(renderer, output, target_presentation_time);
+@@ -6306,12 +6306,26 @@
+         &mut self,
+         renderer: &mut GlesRenderer,
+         output: &Output,
++        arriving: Option<&ZwlrScreencopyManagerV1>,
+     ) {
+         let _span = tracy_client::span!("Niri::render_for_screencopy_with_damage");
+ 
++        if arriving.is_some() {
++            // If another redraw is already scheduled, let it do the work.
++            if matches!(
++                self.output_state[output].redraw_state,
++                RedrawState::Queued
++                    | RedrawState::WaitingForEstimatedVBlankAndQueued(_)
++                    | RedrawState::WaitingForVBlank { redraw_needed: true }
++            ) {
++                return;
++            }
++            self.update_render_elements(Some(output));
++        }
++
+         let mut screencopy_state = mem::take(&mut self.screencopy_state);
+ 
+-        screencopy_state.with_queues_mut(|queue| {
++        screencopy_state.with_queues_mut(arriving, |queue| {
+             let (damage_tracker, screencopy) = queue.split();
+             if let Some(screencopy) = screencopy {
+                 if screencopy.output() == output {
+--- a/src/protocols/screencopy.rs
++++ b/src/protocols/screencopy.rs
+@@ -260,9 +260,22 @@
+         self.queues.values()
+     }
+ 
+-    pub fn with_queues_mut(&mut self, mut f: impl FnMut(&mut ScreencopyQueue)) {
+-        for queue in self.queues.values_mut() {
+-            f(queue);
++    pub fn with_queues_mut(
++        &mut self,
++        arriving: Option<&ZwlrScreencopyManagerV1>,
++        mut f: impl FnMut(&mut ScreencopyQueue),
++    ) {
++        if let Some(manager) = arriving {
++            if let Some(queue) = self.queues.get_mut(manager) {
++                // A request behind an already parked frame cannot run yet.
++                if queue.screencopies.len() == 1 {
++                    f(queue);
++                }
++            }
++        } else {
++            for queue in self.queues.values_mut() {
++                f(queue);
++            }
+         }
+ 
+         self.cleanup_queues();

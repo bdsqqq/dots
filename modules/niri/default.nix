@@ -30,6 +30,7 @@
           # with the monitors off, the power button only lights them. upstreamable.
           ./niri-power-key-monitors-off.patch
           ./niri-self-capture.patch
+          ./niri-screencopy-catch-up.patch
           # and a touch or a volume button can ask first (turned on below).
           ./niri-wake-prompt.patch
           ./niri-monitors-power-ipc.patch
@@ -38,6 +39,12 @@
           ./niri-touch-swipe.patch
           ./niri-overview-grips.patch
         ];
+        # Compositor.qml checks the running executable's output, not the
+        # activated generation: a session may predate the damage fix.
+        postInstall = (old.postInstall or "") + ''
+          mkdir -p "$out/share/niri"
+          touch "$out/share/niri/screencopy-catch-up"
+        '';
       })
     else pkgs.niri;
 
