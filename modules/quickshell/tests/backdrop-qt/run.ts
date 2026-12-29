@@ -32,7 +32,7 @@ Item {
   },
   "design": {
     Compositor: "pragma Singleton\nimport QtQml\nQtObject { property bool probed: true; property bool liveCapture: true }\n",
-    Tokens: "pragma Singleton\nimport QtQml\nQtObject { property int liveBackdropIntervalMs: 33 }\n",
+    Tokens: "pragma Singleton\nimport QtQml\nQtObject { property bool liveBackdrop: true; property int liveBackdropIntervalMs: 33; property int liveBackdropPrefetchMs: 50 }\n",
   },
 };
 

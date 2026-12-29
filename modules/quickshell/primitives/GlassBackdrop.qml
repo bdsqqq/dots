@@ -29,8 +29,9 @@
 // `live` follows Compositor.liveCapture, which a niri config reload can flip
 // while mapped. that only toggles the view's `live`: once a showing has a
 // capture source it keeps it until unmap (cycling it crashed quickshell), so
-// glass gone frozen keeps its last frame and stops asking for more, until the
-// wallpaper, if there is one, has loaded in its place.
+// glass gone frozen keeps its last frame and stops asking for more. with a
+// wallpaper it shows that instead (black while it decodes), never the capture:
+// a frame already asked for still lands, and may have the glass in it.
 //
 // place it as a direct child of the window's content item: `texture` covers
 // the whole output in window coordinates, offset by -outputOrigin, so glass
@@ -50,10 +51,11 @@
 //   without it, used instead of a capture (revealed as soon as mapped, black
 //   until or unless the image loads). cropped like swaybg's `-m fill`
 //   (glass.ts fillCrop), so it lines up with the wallpaper swaybg draws on
-//   this output. held in memory only while it can stand in: without `live`,
-//   from the first probe on, mapped or not; with it, from a missed deadline
-//   (black while it decodes) until a frame lands or the window unmaps.
-//   capture-only windows leave it empty
+//   this output. held in memory only while it can stand in: from startup with
+//   `liveBackdrop: false`; once probed, while `live` is false; with `live`,
+//   from Tokens.liveBackdropPrefetchMs into a showing without a frame (so it
+//   is usually decoded by the deadline, else black until it is) until a frame
+//   lands or the window unmaps. capture-only windows leave it empty
 // @prop mipmap - give the texture mip levels, for a pass that blurs it by
 //   reading coarser levels (the notification center's edge). default false
 // @prop texture - read-only texture provider, or null for the black face
@@ -82,23 +84,21 @@ Item {
     readonly property bool capturing: live || !hasWallpaper
     // `live` is settled: nothing captures or reveals before.
     readonly property bool probed: Design.Compositor.probed
-    // a showing with nothing captured by its deadline. `mapped`: unmapping
-    // drops the frame before it resets `timedOut`.
-    readonly property bool missed: mapped && timedOut && !capture.hasContent
+    // no frame in this showing yet. `mapped`: unmapping drops the frame before
+    // it resets the timers' latches.
+    readonly property bool waiting: mapped && !capture.hasContent
     // decoded it is ~25MB, so load it only to stand in. `live` is false until
     // probed: that alone doesn't ask for it.
-    readonly property bool wantWallpaper: hasWallpaper && (missed || (probed && !capturing))
+    readonly property bool wantWallpaper: hasWallpaper && (!Design.Tokens.liveBackdrop || (probed && !capturing) || (waiting && prefetch.due))
     // the image stands in: no capture, or a live one that missed its deadline.
-    // glass gone frozen while mapped keeps its last frame while it loads.
-    readonly property bool showWallpaper: hasWallpaper && (missed || (!capturing && (!capture.hasContent || image.settled)))
+    readonly property bool showWallpaper: hasWallpaper && (!capturing || (waiting && timedOut))
     // the window's fractional scale; follows it when the output's scale changes.
     readonly property real pixelRatio: QsWindow.window ? QsWindow.window.devicePixelRatio : 1
     readonly property bool ready: showWallpaper ? image.status === Image.Ready : capture.hasContent
     readonly property bool timedOut: latch.timedOut
     readonly property bool revealed: mapped && (timedOut || probed && (!capturing || ready))
-    // frozen mode: a late frame shows the glass itself, so stay black. with a
-    // wallpaper, a frame is always from before `live` turned off.
-    readonly property Item texture: ready && (live || hasWallpaper || !timedOut) ? provider : null
+    // frozen mode: a late frame shows the glass itself, so stay black.
+    readonly property Item texture: ready && (live || showWallpaper || !timedOut) ? provider : null
     // the wallpaper's part on this output, in image px.
     readonly property var crop: ready && showWallpaper
         ? Logic.fillCrop({ width: width, height: height }, { width: image.implicitWidth, height: image.implicitHeight })
@@ -109,6 +109,7 @@ Item {
 
     onMappedChanged: if (!mapped) {
         latch.timedOut = false
+        prefetch.due = false
         capture.held = false
     }
 
@@ -120,6 +121,15 @@ Item {
         running: root.mapped && !timedOut && !(root.probed && (!root.capturing || root.ready))
         interval: 250
         onTriggered: timedOut = true
+    }
+
+    Timer {
+        id: prefetch
+        // latched for this showing; reset on unmap.
+        property bool due: false
+        running: root.hasWallpaper && root.waiting && !root.wantWallpaper
+        interval: Design.Tokens.liveBackdropPrefetchMs
+        onTriggered: due = true
     }
 
     ScreencopyView {
@@ -152,7 +162,6 @@ Item {
     // whenever the capture was the source.
     Image {
         id: image
-        readonly property bool settled: status === Image.Ready || status === Image.Error
         visible: false
         source: root.wantWallpaper ? root.wallpaper : ""
         asynchronous: true

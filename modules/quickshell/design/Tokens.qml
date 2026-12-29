@@ -154,6 +154,10 @@ Item {
     // behind it reads fine at 30 Hz; uncapped it follows the client, a capture
     // and a full glass repaint per frame of a 144 Hz game.
     readonly property int liveBackdropIntervalMs: 33
+    // how long a showing waits for its first live frame before it loads the
+    // fallback wallpaper: past the usual 25-45ms (docs/RESEARCH.md), early
+    // enough to decode by GlassBackdrop's 250ms deadline.
+    readonly property int liveBackdropPrefetchMs: 50
 
     readonly property var liquidGlass: ({
         stainedVeil: 0.94,   // black over face and bevel for the `stained` tint

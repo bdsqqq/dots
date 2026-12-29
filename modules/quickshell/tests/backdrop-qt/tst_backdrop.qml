@@ -39,6 +39,8 @@ TestCase {
     function init(): void {
         Design.Compositor.probed = true
         Design.Compositor.liveCapture = true
+        Design.Tokens.liveBackdrop = true
+        Design.Tokens.liveBackdropPrefetchMs = 50
     }
     function make(props: var): var { return createTemporaryObject(glass, test, props ?? {}) }
     function face(g: var): string { return g.texture === null ? "black" : g.provider.sourceItem === g.image ? "wallpaper" : "capture" }
@@ -51,9 +53,12 @@ TestCase {
     }
 
     function test_working_capture_never_asks(): void {
+        // wide apart, so a busy machine can't land the frame past it.
+        Design.Tokens.liveBackdropPrefetchMs = 240
         const g = make()
         for (let i = 0; i < 3; i++) {
             g.mapped = true
+            wait(30)
             verify(!g.revealed)
             g.capture.land()
             verify(g.revealed)
@@ -67,8 +72,39 @@ TestCase {
         compare(g.capture.sources, 3)
     }
 
+    // past the prefetch, before the deadline: asked for, never shown, dropped.
+    function test_frame_after_prefetch(): void {
+        const g = make()
+        g.mapped = true
+        verify(!held(g))
+        tryVerify(() => held(g), 1000, "")
+        verify(!g.timedOut && !g.revealed)
+        g.capture.land()
+        compare(face(g), "capture")
+        verify(!held(g))
+        verify(g.shown.indexOf("wallpaper") < 0, g.shown)
+        wait(300)
+        compare(g.asked.length, 1)
+    }
+
+    // `liveBackdrop: false` needs no probe to know it.
+    function test_kill_switch_loads_at_startup(): void {
+        Design.Tokens.liveBackdrop = false
+        Design.Compositor.probed = false
+        Design.Compositor.liveCapture = false
+        const g = make()
+        verify(held(g))
+        tryCompare(g.image, "status", Image.Ready)
+        Design.Compositor.probed = true
+        g.mapped = true
+        verify(g.revealed)
+        compare(face(g), "wallpaper")
+        compare(g.asked.length, 1)
+    }
+
     // `live` is false until then: not a reason to load.
     function test_probe_pending(): void {
+        Design.Tokens.liveBackdropPrefetchMs = 240
         Design.Compositor.probed = false
         Design.Compositor.liveCapture = false
         const g = make()
@@ -102,13 +138,13 @@ TestCase {
     function test_missed_deadline(): void {
         const g = make()
         g.mapped = true
-        wait(150)
         verify(!held(g) && !g.revealed)
-        // the reveal doesn't wait for it: black until it has loaded.
-        let first = ""
-        g.revealedChanged.connect(() => first = first || face(g))
+        // decoded or not, it isn't shown before the deadline.
+        tryVerify(() => held(g), 1000)
+        verify(!g.revealed)
+        compare(face(g), "black")
         tryVerify(() => g.revealed, 1000)
-        compare(first, "black")
+        verify(g.timedOut)
         tryCompare(g.image, "status", Image.Ready)
         compare(face(g), "wallpaper")
         compare(g.crop.width, 2807)
@@ -157,13 +193,12 @@ TestCase {
         if (d.late) tryVerify(() => g.timedOut, 1000)
         g.capture.land()
         verify(!held(g))
-        g.shown = []
         Design.Compositor.liveCapture = false
         verify(g.revealed)
-        compare(face(g), "capture")
+        g.shown = []
         tryCompare(g.image, "status", Image.Ready)
         compare(face(g), "wallpaper")
-        verify(g.shown.indexOf("black") < 0, g.shown)
+        verify(g.shown.indexOf("capture") < 0, g.shown)
         compare(g.capture.captureSource, one)
         compare(g.capture.sources, 1)
         // and live again: the held frame, and the image goes.
@@ -171,6 +206,39 @@ TestCase {
         compare(face(g), "capture")
         verify(!held(g))
         compare(g.capture.sources, 1)
+    }
+
+    // turning `live` off doesn't cancel a frame already asked for, and that one
+    // may have the glass in it.
+    function test_pending_frame_after_freeze_data(): var { return [{ tag: "timed out", late: true }, { tag: "before the deadline", late: false }] }
+    function test_pending_frame_after_freeze(d: var): void {
+        const g = make()
+        g.mapped = true
+        if (d.late) tryVerify(() => g.timedOut, 1000)
+        Design.Compositor.liveCapture = false
+        // a fresh url: still decoding when the frame lands.
+        g.wallpaper = other
+        g.shown = []
+        g.capture.land()
+        verify(g.revealed && face(g) !== "capture")
+        tryCompare(g.image, "status", Image.Ready)
+        compare(face(g), "wallpaper")
+        verify(g.shown.indexOf("capture") < 0, g.shown)
+        compare(g.capture.captureSource, one)
+        compare(g.capture.sources, 1)
+    }
+
+    // no wallpaper, frozen: in time it shows, late it is the glass itself.
+    function test_capture_only_frozen_data(): var { return [{ tag: "in time", late: false }, { tag: "late", late: true }] }
+    function test_capture_only_frozen(d: var): void {
+        Design.Compositor.liveCapture = false
+        const g = make({ wallpaper: "" })
+        g.mapped = true
+        if (d.late) tryVerify(() => g.timedOut, 1000)
+        g.capture.land()
+        verify(g.revealed)
+        compare(face(g), d.late ? "black" : "capture")
+        compare(g.asked, [])
     }
 
     function test_url_change(): void {
