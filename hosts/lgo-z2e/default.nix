@@ -163,6 +163,11 @@ in
   networking.networkmanager.enable = true;
   # terraria's "host & play" listens here; the rest of the wifi stays closed.
   networking.firewall.interfaces.wlp193s0.allowedTCPPorts = [ 7777 ];
+  # ssh from a machine on the other end of a thunderbolt cable, for transfers
+  # wifi is too slow for. a raw rule because `interfaces` can't limit the source.
+  networking.firewall.extraCommands = ''
+    ip6tables -w -A nixos-fw -i thunderbolt0 -s fe80::/64 -p tcp --dport 22 -j nixos-fw-accept
+  '';
   networking.useDHCP = lib.mkDefault true;
 
   time.timeZone = "America/Sao_Paulo";
