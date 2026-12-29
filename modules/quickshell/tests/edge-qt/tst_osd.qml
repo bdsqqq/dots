@@ -536,6 +536,33 @@ TestCase {
         fuzzyCompare(slider().visualValue, 0.5, 0.001)
     }
 
+    // a held volume key: pipewire tells the node, and nobody is asked again. the
+    // first channel counts, as wpctl has it, not the average.
+    Component {
+        id: toldType
+        QtObject {
+            property int id: 9
+            property string name: "told"
+            property bool isSink: true
+            property bool isStream: false
+            property bool ready: true
+            property QtObject audio: QtObject { property var volumes: [0.4, 0.8]; readonly property real volume: (volumes[0] + volumes[1]) / 2; property bool muted: false }
+        }
+    }
+    function test_a_told_volume_asks_nobody() {
+        turn("normal", 1280, 800)
+        let asked = 0
+        Quickshell.run = process => { if (process.command[0] === "wpctl") asked++ }
+        const sink = toldType.createObject(test)
+        use(sink)
+        for (let i = 0; i < 20; i++) { sink.audio.volumes = [0.41 + i / 100, 0.8]; wait(5) }
+        tryVerify(() => host.visible, 1000)
+        tryVerify(() => Math.round(slider().value * 100) === 60, 1000)
+        sink.audio.muted = true
+        tryVerify(() => !slider().enabled, 1000)
+        compare(asked, 0)
+    }
+
     function test_another_sink_shows_its_own_value() {
         turn("normal", 1280, 800)
         button(0.5)
