@@ -75,6 +75,7 @@ ShaderEffect {
     readonly property size backdropSize: backdrop ? Qt.size(backdrop.width, backdrop.height) : Qt.size(1, 1)
     readonly property real hasBackdrop: backdrop ? 1 : 0
     readonly property Item backdropSource: backdrop ?? blank
+    readonly property vector4d sampleUV: backdrop && "sampleUV" in backdrop ? backdrop.sampleUV : Qt.vector4d(1, 1, 0, 0)
     readonly property vector4d tintRamp: slot(resolvedTint.ramp)
     readonly property vector4d tintVeil: slot(resolvedTint.veil)
     readonly property vector4d tintEdges: slot(resolvedTint.edges)

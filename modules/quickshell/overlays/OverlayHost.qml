@@ -101,6 +101,9 @@ PanelWindow {
         mapped: root.visible
         // no captures while the osd is faded out.
         active: motion.progress > 0
+        // a 180° turn puts the same showing in the opposite corner.
+        // keep the frame: a pending damage request can wait indefinitely.
+        copyBounds: osdLoader.item?.samples ?? null
     }
 
     Binding {

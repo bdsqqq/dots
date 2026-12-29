@@ -7,6 +7,7 @@ Item {
     property bool mipmap: false
     property real glassColumn: 0
     property bool fromLeft: false
+    property var copyBounds: null
     property rect region
     property bool compact: false
     property real sourceScaleX: 1

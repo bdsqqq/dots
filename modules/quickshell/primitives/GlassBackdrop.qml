@@ -104,6 +104,13 @@ Item {
     readonly property real sourceScaleX: rightStrip ? width * pixelRatio / 1024 : 1
     readonly property real sourceScaleY: compact && cropped ? height * pixelRatio / capture.sourceSize.height : 1
 
+    // the full capture can outlive a change of placement. copy only the
+    // texels the lens can use now; moving the tile never waits for damage.
+    property var copyBounds: null
+    readonly property var tile: copyBounds && !mipmap && !showWallpaper && capture.hasContent
+        && pixelRatio === 1.5 && width > 0 && height > 0 && width % 2 === 0 && height % 2 === 0
+        ? Logic.glassTile(root, copyBounds, pixelRatio) : null
+
     readonly property bool hasWallpaper: wallpaper.toString().length > 0
     // capture at all: always when live, else only without a wallpaper.
     readonly property bool capturing: live || !hasWallpaper
@@ -213,7 +220,12 @@ Item {
         sourceItem: root.showWallpaper ? image : capture
         hideSource: true
         mipmap: root.mipmap
+        readonly property vector4d sampleUV: root.tile ? Qt.vector4d(root.width * root.pixelRatio / root.tile.width,
+            root.height * root.pixelRatio / root.tile.height, -root.tile.x / root.tile.width, -root.tile.y / root.tile.height)
+            : Qt.vector4d(1, 1, 0, 0)
         sourceRect: root.crop ? Qt.rect(root.crop.x, root.crop.y, root.crop.width, root.crop.height)
+            : root.tile ? Qt.rect(root.tile.x / root.pixelRatio - root.frame.x, root.tile.y / root.pixelRatio - root.frame.y,
+                root.tile.width / root.pixelRatio, root.tile.height / root.pixelRatio)
             : root.rightStrip ? Qt.rect(capture.width - 1024 / root.pixelRatio, 0, 1024 / root.pixelRatio, capture.height)
             : root.cropped && !root.compact ? Qt.rect(-root.frame.x, -root.frame.y, root.width, root.height)
             : Qt.rect(0, 0, 0, 0)
@@ -221,7 +233,8 @@ Item {
         // it as the crop (image px) × the device scale, ~4× the memory. the
         // window's ratio is the fractional scale (1.5); Screen's is Qt's
         // integer output scale (2).
-        textureSize: root.rightStrip ? Qt.size(1024, capture.sourceSize.height)
+        textureSize: root.tile ? Qt.size(root.tile.width, root.tile.height)
+            : root.rightStrip ? Qt.size(1024, capture.sourceSize.height)
             : !root.showWallpaper && (!root.cropped || root.compact) ? capture.sourceSize : Qt.size(Math.round(root.width * root.pixelRatio), Math.round(root.height * root.pixelRatio))
     }
 }

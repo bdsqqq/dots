@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buttonsSwap, noticeColumn, onSide, osdBounds, osdClear, osdHit, osdHome, osdNoticeRoom, osdOutline, osdPlace, osdSize, osdSlider } from "./osd.ts";
+import { buttonsSwap, noticeColumn, onSide, osdBounds, osdClear, osdHit, osdHome, osdNoticeRoom, osdOutline, osdPlace, osdSamples, osdSize, osdSlider } from "./osd.ts";
 import type { Buttons, OsdPlace } from "./osd.ts";
 import { inflate, intersects, stackMaxHeight, stackTop } from "./surfaces.ts";
+import { glassTile } from "./glass.ts";
 import { transforms } from "../verticals/displays.ts";
 
 const tokens = readFileSync(new URL("../design/Tokens.qml", import.meta.url), "utf8");
@@ -15,6 +16,45 @@ const outOf = (t: string) => (/90|270/.test(t) ? port : land);
 const place = (t: string, bar = 0, taken: Parameters<typeof osdPlace>[4] = [], b = buttons) => osdPlace(outOf(t), t, b, bar, taken, 18, 24);
 const inside = (r: { x: number; y: number; width: number; height: number }, o: { width: number; height: number }) =>
   r.x >= 0 && r.y >= 0 && r.x + r.width <= o.width && r.y + r.height <= o.height;
+
+test("the provider tile covers the entire spring, including moves during a showing", () => {
+  for (const [name, value] of Object.entries({ bevelMax: 14, bevelShare: 0.16, bevelDepth: 3, refraction: 2, ior: 1.5, glareRadius: 3 })) {
+    assert.equal(Number(new RegExp(name + ": ([0-9.]+)").exec(tokens)![1]), value, name);
+  }
+  // At least .75 / sqrt(2) gradient: one of the rounded rectangle's
+  // outward components is >= 1/sqrt(2), and the .75 step back can't go
+  // farther out. The opposite side is >= 12px away at rest, beyond the
+  // 11px stencil; the bevel then grows at .16 times the shorter side.
+  // Max Fresnel offset plus the coverage and linear filtering fringes.
+  const fresnel = 16 / (0.75 / Math.SQRT2 / 1.5) * 1.6 + 14 * 0.35;
+  assert.ok(fresnel + 1 + 1 / 1.5 < 80);
+  // Snell: before x=.1 the profile is low. After it the decreasing
+  // slope is bounded by the derivative at .098 (two-sided stencil).
+  const a = 1 - 0.098;
+  const slope = 3 * a ** 3 / (1 - a ** 4) ** 0.75;
+  const tilt = Math.atan(slope);
+  const reach = 14 * 3 * 2 * Math.max((1 - 0.9 ** 4) ** 0.25 * Math.sqrt(1.5 ** 2 - 1),
+    Math.tan(tilt - Math.asin(Math.sin(tilt) / 1.5)));
+  assert.ok(reach + 1 + 1 / 1.5 < 80);
+  for (const t of transforms) {
+    const out = outOf(t);
+    const home = glassTile(out, osdSamples(out, place(t), 0)!, 1.5);
+    assert.equal(home.width * home.height, 512 * 256);
+    for (const bar of [0, 32]) for (let step = 0; step <= 64; step++) {
+      const blocks = step % 2 ? [noticeColumn(out.width - 328, bar + 8, 320)] : [];
+      const p = place(t, bar, blocks, { ...buttons, at: step / 64 });
+      assert.equal(osdSamples(out, p, -0.01), null);
+      for (let i = 0; i <= 144; i++) {
+        const open = i / 100;
+        const r = inflate(osdOutline(out, p, open).rect, 80);
+        const tile = glassTile(out, osdSamples(out, p, open)!, 1.5);
+        assert.ok(tile.x <= Math.max(0, r.x * 1.5) && tile.y <= Math.max(0, r.y * 1.5));
+        assert.ok(tile.x + tile.width >= Math.min(out.width, r.x + r.width) * 1.5 - 1e-8);
+        assert.ok(tile.y + tile.height >= Math.min(out.height, r.y + r.height) * 1.5 - 1e-8);
+      }
+    }
+  }
+});
 
 test("the buttons' edge, place and louder end in every transform", () => {
   const got = Object.fromEntries(transforms.map((t) => { const p = place(t); return [t, [p.edge, p.along, p.louder]]; }));

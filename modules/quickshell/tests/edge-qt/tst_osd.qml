@@ -231,6 +231,17 @@ TestCase {
         verify(find(osd(), i => i.text === "105%"))
     }
 
+    function test_one_showing_can_need_opposite_output_corners() {
+        turn("normal", 1280, 800)
+        button(0.5)
+        const first = osd()
+        const capture = find(host.contentItem, i => "copyBounds" in i)
+        verify(capture.copyBounds.y < 0 && capture.copyBounds.x + capture.copyBounds.width > 1280)
+        turn("180", 1280, 800)
+        tryVerify(() => capture.copyBounds.x < 0 && capture.copyBounds.y + capture.copyBounds.height > 800)
+        compare(osd(), first)
+    }
+
     function test_turned_under_a_finger_sets_nothing() {
         turn("normal", 1280, 800)
         button(0.5)

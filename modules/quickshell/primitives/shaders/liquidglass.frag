@@ -65,7 +65,8 @@ layout(std140, binding = 0) uniform buf {
     vec4 radii4;
     float merge;        // smooth-min k: edges closer than merge / 2 join; 0 = plain min
     vec2 origin;        // item's top-left in backdrop coordinates
-    vec2 backdropSize;  // backdrop texture's extent in logical px
+    vec2 backdropSize;  // backdrop extent in logical px
+    vec4 sampleUV;      // full-output UV to the provider's tile
     float hasBackdrop;  // 0: no snapshot, draw the face over black
     vec4 tintRamp;      // veil ramp endpoints in item px: from.xy, to.xy
     vec4 tintVeil;      // start veil, end veil, base lift, inset lift
@@ -190,7 +191,8 @@ vec2 grad(vec2 p) {
 vec3 bgAt(vec2 p) {
     if (hasBackdrop < 0.5) return vec3(0.0);
     vec2 uv = clamp((origin + p) / backdropSize, vec2(0.0), vec2(1.0));
-    return texture(backdropSource, uv).rgb;
+    // Round at the full output first, before shifting to tile-local texels.
+    return texture(backdropSource, uv * sampleUV.xy + sampleUV.zw).rgb;
 }
 
 // soft drop shadow plus a tight dark contour hugging the edge
