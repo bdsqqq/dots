@@ -26,6 +26,19 @@ let
     QS_ENTRY=$QS_ROOT/greetd-shell.qml
     QS_CACHE_DIR=/var/cache/quickshell-greetd
 
+    # the greeter offers exactly these, one path a line. an unmatched glob stays
+    # as it is, and is no file.
+    sessions=
+    for file in /run/current-system/sw/share/wayland-sessions/*.desktop; do
+      if [ -f "$file" ]; then
+        sessions="$sessions$file
+    "
+      fi
+    done
+    if [ -z "$sessions" ]; then
+      exec ${tuigreetCommand}
+    fi
+
     # greeter user has no XDG_RUNTIME_DIR. cage needs one to create its wayland socket.
     # create a temp dir owned by greeter; it persists for the greeter session.
     export XDG_RUNTIME_DIR=/run/user/997
@@ -44,6 +57,7 @@ let
     if ${pkgs.coreutils}/bin/env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
        QS_GREETD_CFG_DIR=$QS_CACHE_DIR \
        QS_GREETD_ENABLE_FINGERPRINT=1 \
+       QS_GREETD_SESSIONS="$sessions" \
        QS_GREETD_DEFAULT_SESSION=niri.desktop \
        QS_GREETD_REMEMBER_LAST_SESSION=0 \
        ${pkgs.cage}/bin/cage -- \

@@ -22,9 +22,8 @@ try {
   // greetd's enum has the name of the folder's own singleton. Quickshell takes
   // the enum, plain Qt the singleton, so here the enum has another.
   const controller = join(dir, "greetd/GreetdController.qml");
-  // directories answer when the test says so, and giving up doesn't take the runner along.
-  writeFileSync(controller, readFileSync(controller, "utf8").replace(/(?<!\.)\bGreetdState\./g, "GreetdPhase.")
-    .replace("import Qt.labs.folderlistmodel", "import Folders").replaceAll("Qt.exit(", "Quickshell.exit("));
+  // giving up doesn't take the runner along.
+  writeFileSync(controller, readFileSync(controller, "utf8").replace(/(?<!\.)\bGreetdState\./g, "GreetdPhase.").replaceAll("Qt.exit", "Quickshell.exit"));
   for (const file of process.argv[3] ? [process.argv[3]] : ["tst_keyboard.qml", "tst_screen.qml", "tst_session.qml"]) {
     const run = spawnSync(runner, ["-input", join(tests, file), "-import", join(tests, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
       env: Object.assign({}, process.env, { QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }),

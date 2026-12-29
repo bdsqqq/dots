@@ -1,12 +1,14 @@
 import QtQuick
 import Quickshell
 
-// reads nothing until the test says what is in it.
+// a blocking one reads Quickshell.contents; any other has nothing until the
+// test says what is in it.
 Item {
     id: root
 
     property string path
-    property bool blockLoading
+    property bool preload
+    property bool blockAllReads
     property bool blockWrites
     property bool atomicWrites
     property bool watchChanges
@@ -16,8 +18,8 @@ Item {
     signal loaded
     signal loadFailed
 
-    function text(): string { return content; }
-    function setText(t: string): void { content = t; }
+    function text(): string { return blockAllReads ? Quickshell.contents[path] ?? "" : content; }
+    function setText(t: string): void { Quickshell.contents[path] = t; }
     function answer(t: string): void {
         content = t;
         loaded();

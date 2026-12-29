@@ -28,17 +28,13 @@ Item {
     property string fontFamily: "SF Pro"
     property bool open: false
 
-    readonly property bool offered: controller.sessionsReady && model.sessionPaths.length > 1
     /** the session is starting. */
     readonly property bool locked: model.unlocking
-    // as of opening: discovery's order changes from boot to boot, and a late
-    // session must not move rows under a finger.
-    property var order: []
+    /** by name. */
+    readonly property var order: model.sessionList.map((name, i) => i).sort((a, b) => model.sessionList[a].localeCompare(model.sessionList[b]))
 
     function toggle(): void {
-        if (locked || !offered) return;
-        if (!open) order = model.sessionList.map((name, i) => i).sort((a, b) => model.sessionList[a].localeCompare(model.sessionList[b]));
-        open = !open;
+        if (!locked) open = !open;
     }
 
     function pick(index: int): void {
@@ -49,9 +45,7 @@ Item {
 
     onLockedChanged: if (locked) open = false
 
-    visible: opacity > 0
-    opacity: offered ? 1 : 0
-    Behavior on opacity { NumberAnimation { duration: 140 } }
+    visible: model.sessionList.length > 1
 
     component Mark: Shape {
         id: mark
@@ -115,7 +109,7 @@ Item {
         MouseArea {
             id: press
             anchors.fill: parent
-            enabled: root.offered && !root.locked
+            enabled: !root.locked
             onClicked: root.toggle()
         }
 

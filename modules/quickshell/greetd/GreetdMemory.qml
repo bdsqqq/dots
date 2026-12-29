@@ -22,7 +22,6 @@ Item {
 
     property string lastSessionId: ""
     property string lastSuccessfulUser: ""
-    property bool memoryReady: false
 
     function parseMemory(content) {
         try {
@@ -51,21 +50,7 @@ Item {
         }
     }
 
-    // A settings change can beat the initial read. Writing to the same FileView
-    // cancels that read and leaves session selection waiting for memoryReady.
-    property bool saveAfterLoad: false
-    onMemoryReadyChanged: {
-        if (memoryReady && saveAfterLoad) {
-            saveAfterLoad = false
-            saveMemory()
-        }
-    }
-
     function saveMemory() {
-        if (!root.memoryReady) {
-            root.saveAfterLoad = true
-            return
-        }
         root.normalizeMemory()
 
         const memory = {}
@@ -93,36 +78,13 @@ Item {
     FileView {
         id: memoryFile
         path: root.memoryPath
-        blockLoading: false
+        preload: false
+        blockAllReads: true
         blockWrites: false
         atomicWrites: true
         watchChanges: false
         printErrors: false
     }
 
-    Connections {
-        target: memoryFile
-
-        function onLoaded() {
-            root.parseMemory(memoryFile.text())
-            root.memoryReady = true
-        }
-
-        function onLoadFailed() {
-            root.normalizeMemory()
-            root.memoryReady = true
-        }
-    }
-
-    Connections {
-        target: GreetCore.GreetdSettings
-
-        function onRememberLastSessionChanged() {
-            root.saveMemory()
-        }
-
-        function onRememberLastUserChanged() {
-            root.saveMemory()
-        }
-    }
+    Component.onCompleted: root.parseMemory(memoryFile.text())
 }

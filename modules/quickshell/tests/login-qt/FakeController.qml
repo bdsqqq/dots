@@ -14,7 +14,6 @@ Item {
         property int currentSessionIndex: 0
     }
     // tst_session.qml has the picker, on the real controller.
-    readonly property bool sessionsReady: false
     readonly property string currentSessionName: ""
     property bool supportsFingerprint: true
     property bool supportsExternalAuth: supportsFingerprint
