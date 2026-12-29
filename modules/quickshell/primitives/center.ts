@@ -13,7 +13,7 @@
  */
 import { resist, unresist } from "./fluid.ts";
 
-import { groupSlots } from "./stack.ts";
+import { groupSlots, type GroupSlot } from "./stack.ts";
 
 /** blur radius at the bezel, logical px. */
 export const edgeBlurMax = 28;
@@ -220,6 +220,70 @@ export function holdStable(
   const displaced: Record<string, boolean> = Object.create(null);
   for (const k of b.order) displaced[k] = changed(k) && a.m[k] !== undefined && place(b.order, k) !== place(a.order, k);
   return before.map((r, i) => r.id in shownAfter && !displaced[r.key] && shownBefore[i]! && shownAfter[r.id]!);
+}
+
+interface CenterRow {
+  readonly id: number;
+  readonly key: string;
+}
+
+/** a row's group slot, and whether a gap follows it (any but the last card). */
+export interface CenterPlace {
+  readonly slot: GroupSlot;
+  readonly spaced: boolean;
+}
+
+/** a row past the end of the last list. */
+export const plainPlace: CenterPlace = { slot: { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }, spaced: false };
+
+export interface CenterSync {
+  /** entries came, went or moved; else only groups opened or closed. */
+  readonly changed: boolean;
+  readonly slots: GroupSlot[];
+  /** hidden so far and without a row, about to show: they get one first, to open from. */
+  readonly opening: number[];
+  /** the ids with a row after. */
+  readonly list: number[];
+  /** each row's place, by id. */
+  readonly places: Record<string, CenterPlace>;
+  /** each row's while the list changes: the one its index had. an arrival's height starts there. */
+  readonly from: Record<string, CenterPlace>;
+  /** holdStable, by id. */
+  readonly stable: Record<string, boolean>;
+}
+
+/**
+ * the list's change from `before` (with its `slots`) to `after`, when the
+ * ids `listed` have a row. unmapped, only cards that show get one; `mapped`,
+ * a row that is there stays while its entry does, so a group can close to it.
+ */
+export function centerSync(
+  before: readonly CenterRow[],
+  slots: readonly GroupSlot[],
+  after: readonly CenterRow[],
+  expanded: Readonly<Record<string, boolean>>,
+  listed: readonly number[],
+  mapped: boolean,
+): CenterSync {
+  const now = groupSlots(after.map((r) => r.key), expanded);
+  const places: Record<string, CenterPlace> = Object.create(null);
+  const from: Record<string, CenterPlace> = Object.create(null);
+  const stable: Record<string, boolean> = Object.create(null);
+  const last = now.map((s) => s.shown).lastIndexOf(true);
+  const lastBefore = slots.map((s) => s.shown).lastIndexOf(true);
+  after.forEach((r, i) => {
+    places[r.id] = { slot: now[i]!, spaced: i < last };
+    const s = slots[i];
+    from[r.id] = s ? { slot: s, spaced: i < lastBefore } : plainPlace;
+  });
+  holdStable(before, after, expanded).forEach((s, i) => {
+    stable[before[i]!.id] = s;
+  });
+  const known = before.map((r) => r.id);
+  const opening = mapped ? after.filter((r, i) => now[i]!.shown && known.includes(r.id) && !listed.includes(r.id)).map((r) => r.id) : [];
+  const list = after.filter((r, i) => now[i]!.shown || (mapped && listed.includes(r.id))).map((r) => r.id);
+  const changed = known.length !== after.length || after.some((r, i) => r.id !== known[i]);
+  return { changed: changed, slots: now, opening: opening, list: list, places: places, from: from, stable: stable };
 }
 
 /**

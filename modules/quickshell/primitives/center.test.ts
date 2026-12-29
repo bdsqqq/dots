@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barUnder, underBar, cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition, centerDismiss } from "./center.ts";
+import { barUnder, underBar, cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, centerSync, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition, centerDismiss } from "./center.ts";
 import { snapTarget } from "./fluid.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
@@ -230,6 +230,23 @@ function layout(rows: { key: string }[]): { y: number; h: number }[] {
     return r;
   });
 }
+
+test("hidden group members have a row only once the center is up", () => {
+  const before = [{ id: 1, key: "a" }, { id: 2, key: "a" }, { id: 3, key: "b" }];
+  const slots = groupSlots(before.map((r) => r.key), {});
+  const arrived = [{ id: 9, key: "b" }, { id: 3, key: "b" }, { id: 1, key: "a" }, { id: 2, key: "a" }];
+  assert.deepEqual(centerSync(before, slots, arrived, {}, [1, 3], false).list, [9, 1], "unmapped, the old front goes");
+  const up = centerSync(before, slots, arrived, {}, [1, 3], true);
+  assert.deepEqual(up.list, [9, 3, 1], "mapped, it closes in its row");
+  assert.deepEqual(up.opening, []);
+  assert.equal(up.places[1]!.spaced, false, "no gap after the last card");
+  assert.deepEqual(up.from[9]!.slot, slots[0], "an arrival starts in the slot its index had");
+  const opened = centerSync(before, slots, before, { a: true }, [1, 3], true);
+  assert.equal(opened.changed, false);
+  assert.deepEqual(opened.opening, [2]);
+  assert.deepEqual(opened.list, [1, 2, 3]);
+  assert.deepEqual(centerSync(before, slots, before.slice(1), {}, [1, 3], true).opening, [2], "the next front opens too");
+});
 
 test("round 2 S2: an arrival for the anchored app hands the hold to the next row that stays", () => {
   // five apps, app 4 two notices deep; scrolled so app 4's front is the anchor.

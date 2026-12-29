@@ -3,8 +3,8 @@
  * ControlCenter.qml, Bar.qml and NiriState.qml offscreen, tst_shell.qml,
  * tst_droplet.qml, tst_bar.qml and tst_together.qml against the real shell.qml
  * (ShellCase.qml), with stubs for Quickshell's types (stubs/), the capture, what reads the
- * machine and the parts no touch reaches (shell/). tst_layers.qml keeps the real
- * cards.
+ * machine and the parts no touch reaches (shell/). tst_layers.qml and
+ * tst_center.qml keep the real cards.
  *
  *   QMLTESTRUNNER=<qtdeclarative>/bin/qmltestrunner node --experimental-strip-types run.ts [shell dir] [tst_….qml]
  */
@@ -50,15 +50,29 @@ try {
   copyFileSync(join(here, "shell/LayoutFile.qml"), join(dir, "controlcenter/LayoutFile.qml"));
   for (const file of ["NotificationItem.qml", "BatteryModule.qml", "BrightnessModule.qml", "BluetoothModule.qml", "NiriWorkspacesLoader.qml", "Registry.qml"]) copyFileSync(join(here, "shell", file), join(dir, file));
   cpSync(join(here, "shell/Symbol.qml"), join(dir, "symbols/Symbol.qml"));
-  const tests = process.argv[3] ? [process.argv[3]] : ["tst_capture.qml", "tst_workspaces.qml", "tst_edge.qml", "tst_top.qml", "tst_navigation.qml", "tst_stream.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml", "tst_osd.qml", "tst_together.qml", "tst_layers.qml"];
+  const tests = process.argv[3] ? [process.argv[3]] : ["tst_capture.qml", "tst_workspaces.qml", "tst_edge.qml", "tst_top.qml", "tst_navigation.qml", "tst_stream.qml", "tst_shell.qml", "tst_droplet.qml", "tst_bar.qml", "tst_osd.qml", "tst_together.qml", "tst_layers.qml", "tst_center.qml"];
   if (tests.includes("tst_workspaces.qml")) copyFileSync(join(shell, "NiriWorkspacesLoader.qml"), join(dir, "WorkspaceLabels.qml"));
   const real = join(dir, "real");
-  if (tests.includes("tst_layers.qml")) {
+  const kept = ["tst_layers.qml", "tst_center.qml"];
+  if (tests.some((t) => kept.includes(t))) {
     cpSync(dir, `${dir}-real`, { recursive: true });
     renameSync(`${dir}-real`, real);
     copyFileSync(join(shell, "controls/DetailCard.qml"), join(real, "controls/DetailCard.qml"));
+    copyFileSync(join(shell, "NotificationItem.qml"), join(real, "NotificationItem.qml"));
+    // what the center's list costs, for tst_center.qml.
+    let center = readFileSync(join(real, "NotificationCenter.qml"), "utf8");
+    for (const [at, counted] of [
+      ["property bool isOpen: false", "$&; property var counts: ({ syncs: 0, layouts: 0, made: 0 })"],
+      ["function syncModel(): void {", "$& counts.syncs++;"],
+      ["list.forceLayout()", "{ counts.layouts++; $& }"],
+      ["required property int eid", "$&; readonly property QtObject counter: QtObject { Component.onCompleted: center.counts.made++ }"],
+    ] as const) {
+      if (!center.includes(at)) throw new Error(`NotificationCenter.qml: no "${at}"`);
+      center = center.replace(at, counted);
+    }
+    writeFileSync(join(real, "NotificationCenter.qml"), center);
   }
-  const home = (file: string) => join(file === "tst_layers.qml" ? real : dir, file);
+  const home = (file: string) => join(kept.includes(file) ? real : dir, file);
   copyFileSync(join(here, "ShellCase.qml"), join(dir, "ShellCase.qml"));
   for (const file of tests) copyFileSync(join(here, file), home(file));
   // all at once: they mostly wait for springs.

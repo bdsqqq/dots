@@ -188,7 +188,6 @@ PanelWindow {
         const order = Logic.centerOrder(entries.map(e => e.key))
         return order.map(i => entries[i])
     }
-    readonly property var slots: Logic.groupSlots(rows.map(e => e.key), expanded)
     // rows by id, for the delegates (an entry's detach updates in place).
     readonly property var byId: {
         const out = Object.create(null)
@@ -199,35 +198,65 @@ PanelWindow {
     // the list's model: one { eid } per row, mutated in place (center.ts
     // modelOps) so a dismissal or an arrival never resets the delegates or
     // the scroll; the rows that stay hold their viewport place (list.hold).
+    // a collapsed group's hidden members have rows of no height, for it to
+    // open from and close to. all of those are in view, so the list builds
+    // every one: unmapped, they have no row, and an arrival costs one card.
     ListModel { id: rowModel }
     onRowsChanged: syncModel()
+    onExpandedChanged: syncModel()
+    onMappedChanged: if (!mapped) syncModel()
     Component.onCompleted: syncModel()
-    // each row's group key as last synced (id → key), for hold(): an
-    // entry that left history still needs its key to judge the change.
-    property var syncedKeys: Object.create(null)
-    function syncModel(): void {
-        const before = []
-        for (let i = 0; i < rowModel.count; i++) before.push(rowModel.get(i).eid)
-        const after = rows.map(e => e.id)
-        const ops = Logic.modelOps(before, after)
-        const next = rows.map(e => ({ id: e.id, key: e.key }))
-        const keys = Object.create(null)
-        for (const r of next) keys[r.id] = r.key
-        const prior = before.map(id => ({ id: id, key: syncedKeys[id] ?? "" }))
-        syncedKeys = keys
-        if (ops.length === 0) return
-        list.hold(Logic.holdStable(prior, next, expanded))
+    // the entries as last synced, { id, key } in display order, and their slots.
+    property var synced: []
+    property var slots: []
+    // each row's { slot, spaced }, by id: its index shifts as hidden ones come.
+    property var places: Object.create(null)
+    function listed(): var {
+        const out = []
+        for (let i = 0; i < rowModel.count; i++) out.push(rowModel.get(i).eid)
+        return out
+    }
+    function relist(after): void {
+        const ops = Logic.modelOps(listed(), after)
         for (const o of ops) {
             if (o.op === "remove") rowModel.remove(o.at)
             else if (o.op === "insert") rowModel.insert(o.at, { eid: o.id })
             else rowModel.move(o.from, o.to, 1)
         }
-        list.forceLayout()
-        list.repin()
+        if (ops.length > 0) list.forceLayout()
     }
-    readonly property int lastShown: {
-        for (let i = slots.length - 1; i >= 0; i--) if (slots[i].shown) return i
-        return -1
+    // rows for these hidden members, where they belong.
+    function fill(ids): void {
+        if (ids.length === 0) return
+        const had = listed()
+        relist(synced.map(r => r.id).filter(id => had.includes(id) || ids.includes(id)))
+    }
+    // the rows' own animation, and a little.
+    Timer { id: rowsMoving; interval: 200 }
+    // one at a time while nothing moves, ahead of a group opening.
+    Timer {
+        interval: 16
+        repeat: true
+        running: center.isOpen && motion.still && !list.userMoving && !rowsMoving.running && rowModel.count < center.synced.length
+        onTriggered: {
+            const had = center.listed()
+            center.fill(center.synced.map(r => r.id).filter(id => !had.includes(id)).slice(0, 1))
+        }
+    }
+    function syncModel(): void {
+        const next = rows.map(e => ({ id: e.id, key: e.key }))
+        const plan = Logic.centerSync(synced, slots, next, expanded, listed(), mapped)
+        if (mapped) rowsMoving.restart()
+        fill(plan.opening)
+        synced = next
+        slots = plan.slots
+        if (plan.changed) {
+            places = plan.from
+            list.hold(listed().map(id => plan.stable[id]))
+        }
+        relist(plan.list)
+        places = plan.places
+        if (plan.changed) list.repin()
     }
     // a test harness's scroll.
     function scrollTo(y: real): void { list.contentY = list.originY - list.topMargin + y }
@@ -409,6 +438,7 @@ PanelWindow {
 
             ListView {
                 id: list
+                objectName: "centerList"
                 readonly property real inset: 10
                 x: center.sideGap - inset
                 y: titleRow.y + titleRow.height - topMargin
@@ -499,7 +529,12 @@ PanelWindow {
                 onFlickEnded: capture()
                 onContentHeightChanged: repin()
                 onOriginYChanged: repin()
-                onHeightChanged: repin()
+                onHeightChanged: {
+                    repin()
+                    // unmapped, no frame fills the room it grew: the last cards
+                    // would be built, and grow, as the center opens.
+                    if (!center.mapped) Qt.callLater(list.forceLayout)
+                }
 
                 delegate: Item {
                     id: row
@@ -507,14 +542,15 @@ PanelWindow {
                     required property int index
                     readonly property var modelData: center.byId[eid] ?? null
                     onYChanged: if (eid === list.anchorId) list.repin()
-                    readonly property var slot: center.slots[index] ?? { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }
+                    readonly property var place: center.places[eid] ?? Logic.plainPlace
+                    readonly property var slot: place.slot
                     readonly property bool shown: slot.shown
                     readonly property bool fronting: slot.collapsed && slot.pos === 0
                     readonly property real headerHeight: slot.header ? 36 : 0
                     readonly property real cardHeight: notifItem.implicitHeight
                     readonly property real peekHeight: fronting ? Logic.peekReserve(slot.size, center.popupWidth) : 0
                     readonly property real contentH: shown ? headerHeight + cardHeight + peekHeight : 0
-                    readonly property real gap: shown && index < center.lastShown ? center.cardGap : 0
+                    readonly property real gap: shown && place.spaced ? center.cardGap : 0
                     readonly property real inset: list.inset
                     // the live notice while its popup holds it (actions work), else the snapshot.
                     readonly property var notice: modelData ? (modelData.live || modelData) : ({ summary: "", body: "", appName: "" })

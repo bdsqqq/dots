@@ -2243,6 +2243,45 @@ function holdStable(
   return before.map((r, i) => r.id in shownAfter && !displaced[r.key] && shownBefore[i] && shownAfter[r.id]);
 }
 
+/** a row's group slot, and whether a gap follows it (any but the last card). */
+
+/** a row past the end of the last list. */
+const plainPlace = { slot: { key: "", pos: 0, size: 1, collapsed: false, shown: true, header: false }, spaced: false };
+
+/**
+ * the list's change from `before` (with its `slots`) to `after`, when the
+ * ids `listed` have a row. unmapped, only cards that show get one; `mapped`,
+ * a row that is there stays while its entry does, so a group can close to it.
+ */
+function centerSync(
+  before,
+  slots,
+  after,
+  expanded,
+  listed,
+  mapped,
+) {
+  const now = groupSlots(after.map((r) => r.key), expanded);
+  const places = Object.create(null);
+  const from = Object.create(null);
+  const stable = Object.create(null);
+  const last = now.map((s) => s.shown).lastIndexOf(true);
+  const lastBefore = slots.map((s) => s.shown).lastIndexOf(true);
+  after.forEach((r, i) => {
+    places[r.id] = { slot: now[i], spaced: i < last };
+    const s = slots[i];
+    from[r.id] = s ? { slot: s, spaced: i < lastBefore } : plainPlace;
+  });
+  holdStable(before, after, expanded).forEach((s, i) => {
+    stable[before[i] .id] = s;
+  });
+  const known = before.map((r) => r.id);
+  const opening = mapped ? after.filter((r, i) => now[i] .shown && known.includes(r.id) && !listed.includes(r.id)).map((r) => r.id) : [];
+  const list = after.filter((r, i) => now[i] .shown || (mapped && listed.includes(r.id))).map((r) => r.id);
+  const changed = known.length !== after.length || after.some((r, i) => r.id !== known[i]);
+  return { changed: changed, slots: now, opening: opening, list: list, places: places, from: from, stable: stable };
+}
+
 /**
  * two bands in one pass (./shaders/edgeblur.frag): the right band and the
  * bar's top band; the larger radius and the larger darkening win, so where
