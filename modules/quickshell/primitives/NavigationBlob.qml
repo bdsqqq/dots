@@ -1,6 +1,6 @@
 // NavigationBlob.qml
 // what a navigation swipe looks like: the launcher's drop (launcher/droplet.ts),
-// in the same field, shader and springs, turned to the edge it hangs from. it only
+// in the same field, shader and springs, on a thinner neck, turned to the edge it hangs from. it only
 // draws: the caller recognises the gesture, runs the action and says which of the
 // ends it gets.
 //
@@ -26,9 +26,6 @@
 // @prop backdrop - a texture provider covering what this fills (GlassBackdrop's
 //   `texture`), or null (default): black throughout. it may come and go while a bead
 //   is out: the glass clears from black
-// @prop resisted - the direction is known to lead nowhere: the bead stays on its neck,
-//   and gives ever less (navigation.ts navGive). may change with every `follow`; leave it
-//   be from the lift to the end
 // @prop active - read-only: something is drawn or moving. bind the window to this
 //   and not to `visible`, which a hidden parent turns off
 // @prop phase - read-only: the newest bead's "idle" | "held" | "popping" |
@@ -45,7 +42,7 @@
 //   "down", or null while undecided, which leaves the glyph as it was. full: letting
 //   go would act
 // @fn pop() - the action happened: the bead bursts and is gone in ~0.2s, torn off
-//   first if it still hung. a resisted one bumps instead
+//   first if it still hung
 // @fn bump() - it led nowhere: the bead knocks the way it was going, and goes back
 // @fn retract(quick) - called off: back into the edge. quick: a panel comes out there,
 //   and it is gone by then, as a dismissed launcher
@@ -66,8 +63,6 @@ Item {
     visible: active
 
     property var backdrop: null
-    property bool resisted: false
-    onResistedChanged: core.current.grab()
 
     readonly property bool active: one.phase !== "idle" || two.phase !== "idle"
     readonly property string phase: core.current.phase
@@ -141,7 +136,7 @@ Item {
         readonly property bool marked: told && (full || !torn)
         onMarkedChanged: mark.to(marked ? 1 : 0)
         function tear(): void {
-            if (phase === "held") torn = !root.resisted && Logic.navTorn(torn, told ? turned(finger).y + Logic.navLead : shown, full)
+            if (phase === "held") torn = Logic.navTorn(torn, told ? turned(finger).y + Logic.navLead : shown, full)
             else if (leaving && torn) torn = Logic.navTorn(true, deep, false)
         }
         readonly property bool leaving: phase === "retracting" || phase === "bumping"
@@ -200,32 +195,22 @@ Item {
         }
         // decided, the glyph is as far from the finger wherever that is.
         readonly property real further: Logic.navLead - (shown - turned(finger).y)
-        // not bindings: `resisted` may change them after its own handler has run.
-        function wantedDepth(): real { return root.resisted ? Logic.navGive(shown) : shown }
-        function wantedAlong(): real {
-            const from = turned(landed).x, x = turned(finger).x
-            return root.resisted ? from + Logic.navGive(x - from) : x
-        }
         function grab(): void {
             if (phase !== "held") return
-            depth.grab("finger", null, wantedDepth())
-            along.grab("finger", null, wantedAlong())
+            depth.grab("finger", null, shown)
+            along.grab("finger", null, turned(finger).x)
             place()
         }
         function place(): void {
             if (phase !== "held") return
             tear()
-            depth.drag("finger", wantedDepth())
-            const x = wantedAlong()
+            depth.drag("finger", shown)
+            const x = turned(finger).x
             along.drag("finger", x)
             if (foot.target !== x) foot.to(x)
         }
         function pop(): void {
             if (phase !== "held") return
-            if (root.resisted) {
-                bump()
-                return
-            }
             phase = "popping"
             torn = true
             burst.to(1)
@@ -295,7 +280,8 @@ Item {
             if (phase === "idle") return null
             const blob = Drops.dropBlob(deep)
             const swell = burst.position < 0.3 ? 1 + 0.14 * ease(burst.position / 0.3) : 1.14 * (1 - ease((burst.position - 0.3) / 0.6))
-            return Drops.dropShape(deep, snapped.progress, foot.position, at, blob.y + (deep - blob.y) * snapped.progress, blob.r * swell)
+            const y = blob.y + (deep - blob.y) * snapped.progress, r = blob.r * swell
+            return Object.assign(Drops.dropShape(deep, snapped.progress, foot.position, at, y, r), Logic.navNeck(y, r, snapped.progress))
         }
 
         // 0 black, 1 glass.
@@ -344,7 +330,7 @@ Item {
             // the smooth minimums' most.
             readonly property real room: drop.r + drop.foot + 2
             readonly property real start: Math.floor(Math.min(drop.root, drop.x) - room)
-            readonly property var fade: Drops.dropFade(body.deep, snapped.progress, seen.position, drop.y - drop.r, 2 * drop.r)
+            readonly property var fade: Logic.navBlend(drop.y, drop.r, snapped.progress, 1 - 0.9 * Math.min(Math.max(seen.position, 0), 1))
 
             visible: body.drop !== null
             x: start
@@ -354,9 +340,7 @@ Item {
             // the same hairline as the launcher's drop, even over black. turned, the light
             // would come from elsewhere on each edge: it is as bright all around.
             spec: Object.assign({}, Design.Theme.t.liquidGlass, { spill: 0, shadow: 0, edgeLight: 0, rimLit: 0.35, rimQuiet: 0.35, rimDamp: 0.35, glare: 0 })
-            // a neck longer than the launcher's is black all along.
-            readonly property real longer: Math.max(body.deep - 100, 0) * (1 - snapped.progress)
-            tint: ({ attached: { top: fade.length }, overscan: fade.from + longer, startVeil: 1, endVeil: fade.end })
+            tint: ({ attached: { top: fade.length }, startVeil: fade.start, endVeil: fade.end })
             // the shader draws nothing without a shape: one far off the output, whose size
             // is the bead's for the bevel's.
             shapes: [{ x: -9999, y: -9999, width: 98, height: 98, metrics: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 } }]
@@ -416,6 +400,9 @@ Item {
                 xScale: glyph.name === "column-left" ? -1 : 1
                 yScale: glyph.name === "workspace-up" ? -1 : 1
             }
+            // clear glass can have a white window behind it.
+            Line { strokeWidth: 4.5; strokeColor: "#59000000"; PathSvg { path: glyph.lines } }
+            Line { strokeWidth: 4.5; strokeColor: "#59000000"; PathSvg { path: glyph.solid } }
             Line { strokeColor: glyph.ink; PathSvg { path: glyph.lines } }
             Line { strokeColor: glyph.ink; fillColor: glyph.ink; PathSvg { path: glyph.solid } }
         }

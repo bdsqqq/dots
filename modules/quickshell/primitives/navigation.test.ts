@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
-import { navCancel, navCorner, navDown, navGive, navMove, navStart, navUp, noNav, type NavAction, type Navigation } from "./navigation.ts";
+import { navCancel, navCorner, navDown, navMove, navStart, navUp, noNav, type NavAction, type Navigation } from "./navigation.ts";
 
 test("overlapping corners resolve by bezel distance, never by input source or sample count", () => {
   for (const scale of [1, 1.25, 1.5, 2]) {
@@ -455,18 +455,6 @@ test("a held finger has all the time it wants, and acts when it lifts", () => {
     assert.equal(navUp(p, true, 60_000).action, action);
     assert.equal(navUp(navMove(p, 200 + dx, 400 + dy, 5000), true, 5010, { lastTimestamp: 100, timestamp: 5110 }).action, action);
   }
-});
-
-test("with nowhere to go a bead gives ever less, but never nothing", () => {
-  let last = 0, step = Infinity;
-  for (let px = 1; px <= 1200; px++) {
-    const at = navGive(px);
-    assert.ok(at > last && at - last <= step + 1e-9 && at <= px);
-    assert.equal(navGive(-px), -at);
-    step = at - last;
-    last = at;
-  }
-  assert.equal(navGive(100), 100);
 });
 
 test("FrameLogic.js exposes the same release contract to qml", () => {

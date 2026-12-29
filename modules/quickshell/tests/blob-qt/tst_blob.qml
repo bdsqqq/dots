@@ -58,7 +58,6 @@ Item {
         // a held one's springs count as active, and move nothing.
         function init() {
             blob.reset()
-            blob.resisted = false
             blob.backdrop = null
             painting.visible = false
             verify(!blob.active && !blob.visible)
@@ -287,39 +286,6 @@ Item {
             compare(sign(b).shown, 1)
         }
 
-        // nowhere to go: on its neck, ever less, and never a pop.
-        function test_resisted_data() { return swipes }
-        function test_resisted(d) {
-            const bottom = d.zone === "bottom", inward = d.tag === "bottom up"
-            const unit = Qt.point(d.dir === "left" ? -1 : 0, d.dir === "up" ? -1 : d.dir === "down" ? 1 : 0)
-            blob.resisted = true
-            blob.begin(d.zone, d.from.x, d.from.y)
-            const went = []
-            for (let i = 0; i <= 240; i += 40) {
-                blob.follow(d.from.x + unit.x * i, d.from.y + unit.y * i, d.dir, i > 50)
-                still()
-                compare(held().drop.tear, 0)
-                went.push(inward ? held().drop.y : Math.abs(held().drop.x - held().turned(d.from).x))
-            }
-            const steps = went.slice(1).map((v, i) => v - went[i])
-            // the finger's own for 100px, and ever less after.
-            verify(steps.slice(3).every((v, i) => v > 0 && v < 40 && v <= steps[i + 2] + 0.01), JSON.stringify(steps))
-            const b = held(), rest = b.drop, seen = [], way = Math.sign(b.turned(b.finger).x - b.turned(d.from).x)
-            const see = () => { if (b.drop) seen.push(b.drop) }
-            b.dropChanged.connect(see)
-            // even told that it worked.
-            blob.pop()
-            compare(blob.phase, "bumping")
-            const start = Date.now()
-            tryVerify(() => !blob.active, 1000)
-            const took = Date.now() - start
-            b.dropChanged.disconnect(see)
-            verify(took < 800, `slow: ${took}`)
-            verify(seen.every(s => s.tear === 0 && s.r <= 51.01), "popped")
-            const on = Math.max(...seen.map(s => inward ? s.y - rest.y : (s.x - rest.x) * way))
-            verify(on > 2 && on < 30, `no bump: ${on}`)
-            compare(Design.Motion.active, 0)
-        }
         // found out only after the lift.
         function test_late_bump_data() { return swipes }
         function test_late_bump(d) {
@@ -337,19 +303,6 @@ Item {
             verify(seen.every((s, i) => s.r <= 51.01 && (i === 0 || s.tear <= seen[i - 1].tear)), "popped")
             blob.bump()
             verify(!blob.active)
-        }
-        // the topology may change under a held finger.
-        function test_resisted_changes() {
-            swipe(swipes[1])
-            const b = held()
-            for (const on of [true, false, true]) {
-                const was = b.drop
-                blob.resisted = on
-                blob.follow(616, 240, "down", true)
-                for (const k of ["x", "y", "r"]) fuzzyCompare(b.drop[k], was[k], 0.01, k)
-                still()
-                compare(b.drop.tear, on ? 0 : 1)
-            }
         }
         // the window gets its size only once it maps.
         function test_unsized() {

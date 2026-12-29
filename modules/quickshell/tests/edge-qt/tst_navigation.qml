@@ -512,27 +512,11 @@ ShellCase {
             Design.Compositor.liveCapture = true
         }
     }
-    function test_resistance_follows_the_action_not_the_edge() {
-        report({ bounds: { left: true, right: false, down: false, up: true } })
-        const w = feedback()
-        const f = finger(0, 640, 796).to(550, 796)
-        tryCompare(bead(), "resisted", true)
-        compare(bead().hint, "column-right")
-        f.to(550, 680)
-        tryCompare(bead(), "hint", "overview")
-        compare(bead().resisted, false)
-        f.up()
-        report({ overview: true })
-        finish(w.pending, 0)
-        compare(bead().phase, "popping")
-        tryCompare(w, "visible", false)
-    }
     function test_boundary_recoils_on_lift_but_still_dispatches() {
         report({ bounds: { down: false } })
         const w = feedback()
         const f = finger(0, 4, 440).to(4, 320)
-        tryCompare(bead(), "resisted", true)
-        compare(bead().hint, "workspace-down")
+        tryCompare(bead(), "hint", "workspace-down")
         f.up()
         compare(w.queue.length, 1)
         compare(w.queue[0].command[3], "focus-window-or-workspace-down")
@@ -548,7 +532,6 @@ ShellCase {
         const first = w.pending
         finger(1, 640, 796).to(760, 796).up()
         compare(bead().phase, "held")
-        verify(!bead().resisted)
         report({ window: 11, bounds: { left: true, right: false } })
         finish(first, 0)
         compare(w.pending.command[3], "focus-column-left")
@@ -850,7 +833,7 @@ ShellCase {
             tryVerify(() => { one = one ?? body(); return !!one })
             compare(body(), one)
             verify(feedback().visible)
-            if (!bead().resisted) tryVerify(() => Math.abs(one.drop.x - one.turned(on(d.zone, a, i)).x) < 0.6, 600, "left behind")
+            tryVerify(() => Math.abs(one.drop.x - one.turned(on(d.zone, a, i)).x) < 0.6, 600, "left behind")
             wait(60)
         }
         f.up()
@@ -858,17 +841,15 @@ ShellCase {
         if (d.action) confirm()
         else rest()
     }
-    function test_inward_from_the_left_leads_nowhere() {
+    function test_inward_from_the_left_is_only_played_with() {
         const f = go(begin("left"), "left", 2, 220)
-        tryVerify(() => bead().resisted)
+        tryVerify(() => !!body())
         wait(1700)
         compare(bead().phase, "held")
         compare(bead().hint, "")
-        compare(body().drop.tear, 0)
-        const near = body().drop.y
+        tryCompare(body().drop, "tear", 1)
         go(f, "left", 2, 420)
-        tryVerify(() => body().drop.y > near + 10, 600, "ever less, never none")
-        verify(body().drop.y < 300)
+        tryVerify(() => Math.abs(body().drop.y - body().turned(on("left", 2, 420)).y) < 0.6, 600, "left behind")
         f.up()
         rest()
         compare(commands.length, 0)

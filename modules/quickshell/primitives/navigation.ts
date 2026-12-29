@@ -75,10 +75,27 @@ export function navAction(zone: NavZone, direction: NavDirection) {
   return null;
 }
 
-/** px a bead with nowhere to go gives for `px` of finger: all of them as far as the launcher's drop hangs on its neck, then ever less, but never none. */
-export function navGive(px: number): number {
-  const far = Math.abs(px) / navTravel;
-  return far <= 1 ? px : Math.sign(px) * navTravel * (1 + Math.log(far));
+/**
+ * how a bead of radius `r`, its middle `deep` px in, hangs on the bezel. the
+ * launcher's neck is as wide as its drop until it is 62px out, and one led by
+ * `navLead` lives at about that depth: all neck. this one is a thread from the
+ * start, thinner the longer it is, and out no further than the bead. `torn`: 0 on it, 1 off.
+ */
+export function navNeck(deep: number, r: number, torn: number): { readonly neck: number; readonly foot: number; readonly shoulder: number } {
+  const on = 1 - Math.min(Math.max(torn / 0.45, 0), 1);
+  const long = Math.min(Math.max((deep - r) / (navTravel - r), 0), 1);
+  const out = Math.min(Math.max((deep + r) / r, 0), 1);
+  return { neck: (Math.min(15 - 7 * long, Math.max(deep + r, 0)) + 1) * on - 1, foot: (26 - 6 * long) * out * on, shoulder: 22 * on };
+}
+/**
+ * the black in a bead is the bezel's, running into it: whole at the edge, gone
+ * at its far side, and only while it hangs there. off its neck there is none.
+ * ending any sooner it drew a line across the bead.
+ * `clear`: the veil of the glass itself.
+ */
+export function navBlend(deep: number, r: number, torn: number, clear: number): { readonly length: number; readonly start: number; readonly end: number } {
+  const on = 1 - Math.min(Math.max(torn, 0), 1);
+  return { length: Math.max(deep + r, 24), start: clear + (1 - clear) * on, end: clear };
 }
 
 export type NavAction = NonNullable<ReturnType<typeof navAction>>;

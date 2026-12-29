@@ -109,7 +109,6 @@ PanelWindow {
     Timer { id: hold; interval: Logic.edgeHoldMs; onTriggered: root.show() }
     function show(): void {
         hold.stop()
-        blob.resisted = false
         // turned out of the center's pull, it comes out where the finger turned.
         if (nav.turned) blob.begin(nav.zone, nav.anchor.x, nav.anchor.y)
         else blob.begin(nav.zone, nav.swipe.x, nav.y)
@@ -171,9 +170,6 @@ PanelWindow {
             if (!nav.direction && (nav.zone === "right" || Math.max(Math.abs(x - nav.swipe.x), Math.abs(y - nav.y)) < Logic.launcherSlop)) return
             show()
         }
-        // A queued action can change the bounds before this swipe runs.
-        const action = nav.direction && Logic.navAction(nav.zone, nav.direction)
-        if (nav.direction) blob.resisted = !action || (!queue.length && Logic.niriCanNavigate(navigationState, action) === false)
         blob.follow(x, y, nav.direction, nav.full)
     }
     // only a true return lets EdgePull decide whether to open the center.
@@ -243,12 +239,9 @@ PanelWindow {
         deadline.restart()
         run.before = navigationState
         // Predict from the layout at dispatch, but let niri decide the move.
-        if (pending === run) {
-            blob.resisted = Logic.niriCanNavigate(run.before, run.command[3]) === false
-            if (blob.resisted) {
-                blob.bump()
-                pending = null
-            }
+        if (pending === run && Logic.niriCanNavigate(run.before, run.command[3]) === false) {
+            blob.bump()
+            pending = null
         }
         run.running = true
     }
