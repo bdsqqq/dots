@@ -570,6 +570,12 @@ PanelWindow {
         id: snapshot
         screen: root.screen
         mapped: root.visible
+        // the neck can follow a finger anywhere. once it lands this is
+        // one rounded box, even as the result list changes height.
+        copyBounds: !root.poured && motion.settled && motion.position === 1
+            && root.card.width >= 34 && root.card.height >= 34
+            ? Frames.inflate({ x: stack.x + root.card.x, y: outputOrigin.y + stack.y + root.card.y,
+                width: root.card.width, height: root.card.height }, 80) : null
         outputOrigin: Qt.point(0, root.screen.height - root.height)
     }
 
