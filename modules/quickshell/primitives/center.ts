@@ -222,6 +222,26 @@ export function holdStable(
   return before.map((r, i) => r.id in shownAfter && !displaced[r.key] && shownBefore[i]! && shownAfter[r.id]!);
 }
 
+/** a `ModelOp`, or a run of them ListModel does in one go. */
+export type ModelRun =
+  | { readonly op: "remove"; readonly at: number; readonly count: number }
+  | { readonly op: "insert"; readonly at: number; readonly ids: readonly number[] }
+  | { readonly op: "move"; readonly from: number; readonly to: number };
+
+/** `ops` with neighbouring removes, and neighbouring inserts, as one. */
+export function modelRuns(ops: readonly ModelOp[]): ModelRun[] {
+  const out: ModelRun[] = [];
+  for (const o of ops) {
+    const was = out[out.length - 1];
+    if (o.op === "remove" && was?.op === "remove" && (o.at === was.at || o.at === was.at - 1)) out[out.length - 1] = { op: "remove", at: o.at, count: was.count + 1 };
+    else if (o.op === "insert" && was?.op === "insert" && o.at === was.at + was.ids.length) out[out.length - 1] = { op: "insert", at: was.at, ids: was.ids.concat([o.id]) };
+    else if (o.op === "remove") out.push({ op: "remove", at: o.at, count: 1 });
+    else if (o.op === "insert") out.push({ op: "insert", at: o.at, ids: [o.id] });
+    else out.push(o);
+  }
+  return out;
+}
+
 interface CenterRow {
   readonly id: number;
   readonly key: string;

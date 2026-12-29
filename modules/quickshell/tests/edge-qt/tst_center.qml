@@ -19,13 +19,15 @@ TestCase {
     property var history: null
     property var centers: []
     property int closes: 0
+    property var fired: []
     function notice(id, app) {
         return { id: id, summary: "summary " + id, body: "a body that wraps over to a second line of text for number " + id + (id % 3 ? "" : " and then to a third line, taller than the others"),
-            appName: app, desktopEntry: app, appIcon: "", image: "", actions: id % 4 ? [] : [{ text: "go" }], dismiss: () => closes++ }
+            appName: app, desktopEntry: app, appIcon: "", image: "", actions: id % 4 ? [] : [{ text: "go", invoke: () => fired.push(id) }], dismiss: () => closes++ }
     }
     function init() {
         Quickshell.captures = true
         closes = 0
+        fired = []
         history = historyType.createObject(test)
     }
     function cleanup() {
@@ -137,6 +139,78 @@ TestCase {
         // the front's own height is still on its way back.
         tryVerify(() => look(c) === at, 1000)
     }
+    // closed on an open group: what fits is not brought back row by row, and
+    // nothing runs once it is closed, or open and still.
+    function test_closingCostsFewLayouts() {
+        for (let i = 1; i <= 100; i++) history.record(notice(i, i <= 90 ? "one" + i : "big"))
+        const c = make()
+        c.isOpen = true
+        wait(20)
+        c.setExpanded("desktop:big", true)
+        wait(400)
+        const was = c.counts.layouts
+        c.isOpen = false
+        tryVerify(() => !c.mapped, 2000)
+        wait(300)
+        verify(c.counts.layouts - was <= 12, `${c.counts.layouts - was} closing`)
+        const reopened = c.counts.layouts
+        c.isOpen = true
+        tryVerify(() => list(c).count === 91, 2000)
+        wait(300)
+        verify(c.counts.layouts - reopened <= 12, `${c.counts.layouts - reopened} opening`)
+        for (const open of [true, false]) {
+            c.isOpen = open
+            wait(400)
+            const rest = JSON.stringify(c.counts)
+            wait(300)
+            compare(JSON.stringify(c.counts), rest, "at rest")
+            verify(!c.busy, "a timer runs at rest")
+        }
+    }
+    function find(item, test) {
+        for (const child of item.children) {
+            const hit = test(child) ? child : find(child, test)
+            if (hit) return hit
+        }
+        return null
+    }
+    // the card's own button does what its notice says.
+    function fire(c, id) {
+        const card = find(row(c, id), i => "pinned" in i)
+        tryVerify(() => card.enabled, 2000, "card " + id)
+        card.pinned = true
+        const chip = () => find(card, i => i.modelData?.text === "go" && i.width > 0)
+        tryVerify(() => chip(), 1000, "its action")
+        wait(200)
+        mouseClick(chip())
+        compare(fired.splice(0), [id])
+    }
+    function test_actionsFireAfterRefill() {
+        fill(100, 1)
+        const c = make()
+        c.isOpen = true
+        wait(20)
+        fire(c, 100)
+        c.setExpanded("desktop:app0", true)
+        wait(400)
+        fire(c, 96)
+        // out of the list's reach and back: made again.
+        const old = row(c, 96)
+        c.scrollTo(6000)
+        wait(50)
+        verify(row(c, 96) !== old)
+        c.scrollTo(0)
+        wait(50)
+        fire(c, 96)
+        c.setExpanded("desktop:app0", false)
+        tryVerify(() => list(c).count === 1, 2000)
+        fire(c, 100)
+        c.isOpen = false
+        tryVerify(() => !c.mapped, 2000)
+        c.isOpen = true
+        wait(300)
+        fire(c, 100)
+    }
     function test_rowsKeepTheirItems() {
         fill(12, 3)
         const c = make()
@@ -158,6 +232,7 @@ TestCase {
         c.isOpen = true
         compare(shown(), "12,11,10")
         c.setExpanded("desktop:app1", true)
+        tryVerify(() => !c.busy, 1000)
         compare(shown(), "12,11,10,7,4,1")
         compare(c.slots.map(s => s.key.slice(-1)).join(""), "000022221111")
     }
@@ -189,9 +264,28 @@ TestCase {
         const c = make()
         c.isOpen = true
         c.setExpanded("desktop:app1", true)
+        tryVerify(() => !c.busy, 1000)
         const at = [4, 1].map(id => row(c, id).cardHeight)
         wait(400)
         compare([4, 1].map(id => row(c, id).cardHeight), at)
+    }
+
+    // one that comes into view while a group opens was not part of it.
+    function test_enteringMidExpandIsFullHeight() {
+        fill(100, 1)
+        const c = make()
+        c.isOpen = true
+        wait(20)
+        c.setExpanded("desktop:app0", true)
+        const share = r => r.height / (r.contentH + r.gap)
+        const built = () => { const out = []; for (let i = 1; i < list(c).count; i++) if (list(c).itemAtIndex(i)) out.push(list(c).itemAtIndex(i)); return out }
+        tryVerify(() => built().length > 5 && share(built()[0]) > 0.3, 2000)
+        const was = built().map(r => r.eid)
+        for (let i = 0; i < 6; i++) history.dismiss(c.rows[1].id)
+        list(c).forceLayout()
+        const came = built().filter(r => !was.includes(r.eid))
+        verify(came.length > 0, "some came")
+        for (const r of came) compare(share(r).toFixed(2), "1.00", "row " + r.eid)
     }
 
     // late rows grow in step with the first ones, from nothing to their height.
@@ -201,6 +295,7 @@ TestCase {
         c.isOpen = true
         wait(20)
         c.setExpanded("desktop:app0", true)
+        tryVerify(() => !c.busy, 1000)
         const seen = Object.create(null)
         for (const end = Date.now() + 400; Date.now() < end; wait(4)) {
             const parts = []

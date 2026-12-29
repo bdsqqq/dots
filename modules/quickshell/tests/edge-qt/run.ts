@@ -62,7 +62,7 @@ try {
     // what the center's list costs, for tst_center.qml.
     let center = readFileSync(join(real, "NotificationCenter.qml"), "utf8");
     for (const [at, counted] of [
-      ["property bool isOpen: false", "$&; property var counts: ({ syncs: 0, layouts: 0, made: 0 })"],
+      ["property bool isOpen: false", "$&; property var counts: ({ syncs: 0, layouts: 0, made: 0 }); readonly property bool busy: preparing.length > 0 || catchingUp"],
       ["function syncModel(): void {", "$& counts.syncs++;"],
       ["list.forceLayout()", "{ counts.layouts++; $& }"],
       ["required property int eid", "$&; readonly property QtObject counter: QtObject { Component.onCompleted: center.counts.made++ }"],

@@ -215,10 +215,10 @@ PanelWindow {
         return out
     }
     function relist(after): void {
-        const ops = Logic.modelOps(listed(), after)
+        const ops = Logic.modelRuns(Logic.modelOps(listed(), after))
         for (const o of ops) {
-            if (o.op === "remove") rowModel.remove(o.at)
-            else if (o.op === "insert") rowModel.insert(o.at, { eid: o.id })
+            if (o.op === "remove") rowModel.remove(o.at, o.count)
+            else if (o.op === "insert") rowModel.insert(o.at, o.ids.map(id => ({ eid: id })))
             else rowModel.move(o.from, o.to, 1)
         }
         if (ops.length > 0) list.forceLayout()
@@ -229,17 +229,32 @@ PanelWindow {
         const had = listed()
         relist(synced.map(r => r.id).filter(id => had.includes(id) || ids.includes(id)))
     }
-    // members past the first few of an opening group, by id: they come
-    // with its first step, already grown that far (`birth` in the delegate), so
-    // the list builds only as many as it has room for.
+    // an opening group's first `most` members get their cards `step` at a
+    // time, still closed, and it opens once they are there: all of them in one
+    // go would drop frames.
+    readonly property int most: 5
+    readonly property int step: 1
+    property var preparing: []
+    Timer {
+        interval: 1
+        repeat: true
+        running: center.preparing.length > 0
+        onTriggered: {
+            const ids = center.preparing
+            center.fill(ids.slice(0, center.step))
+            center.preparing = ids.slice(center.step)
+            if (center.preparing.length === 0) center.commit(0)
+        }
+    }
+    // members past those, by id: they come with its first step, already grown
+    // that far (`birth` in the delegate), so the list builds only as many as
+    // it has room for. one that comes into view later is full height.
     property var births: Object.create(null)
     Component {
         id: birthType
         QtObject {
             id: birth
             required property var ids
-            property bool placed: false
-            property bool growing: true
             property real grown: 0
             // the rows' own `Behavior on height`, started with theirs.
             readonly property NumberAnimation run: NumberAnimation {
@@ -252,41 +267,61 @@ PanelWindow {
                 onFinished: center.grew(birth)
             }
             onGrownChanged: {
-                if (placed || grown <= 0) return
-                placed = true
-                center.fill(ids.filter(id => center.births[id] === birth))
+                if (grown <= 0) return
+                const mine = ids.filter(id => center.births[id] === birth)
+                if (mine.length === 0) return
+                center.fill(mine)
+                const left = Object.create(null)
+                for (const id in center.births) if (center.births[id] !== birth) left[id] = center.births[id]
+                center.births = left
             }
         }
     }
     function grew(birth): void {
-        const left = Object.create(null)
-        for (const id in births) if (births[id] !== birth) left[id] = births[id]
-        births = left
-        birth.growing = false
+        for (const it of list.rowItems()) if (it && it.birth === birth) it.letGo()
         birth.destroy()
     }
-    // closed on an open group: the cards that fit in its room come one at a
-    // time, all of them at once if it opens again first.
-    property bool closing: false
+    // closed on an open group: the cards that fit in its room come with the
+    // next opening, one at a time until the backdrop is there to show them on.
+    property bool lacking: false
     onMappedChanged: {
-        closing = !mapped && Object.keys(expanded).length > 0
-        if (mapped) fill(synced.map(r => r.id).filter(id => places[id].slot.shown))
+        if (!mapped) lacking = Object.keys(expanded).length > 0
+        else if (lacking && snapshot.revealed) catchUp(Infinity)
     }
+    readonly property bool catchingUp: lacking && mapped
     Timer {
-        interval: 16
+        interval: 1
         repeat: true
-        running: center.closing
-        onTriggered: {
-            const had = center.listed()
-            const next = center.synced.find(r => center.places[r.id].slot.shown && !had.includes(r.id))
-            if (next) center.fill([next.id])
-            else center.closing = false
-        }
+        running: center.catchingUp
+        onTriggered: center.catchUp(1)
+    }
+    Connections {
+        target: snapshot
+        function onRevealedChanged(): void { if (snapshot.revealed && center.lacking) center.catchUp(Infinity) }
+    }
+    function catchUp(count: real): void {
+        const had = listed()
+        const left = synced.map(r => r.id).filter(id => places[id].slot.shown && !had.includes(id))
+        const next = left.slice(0, count)
+        fill(next)
+        // one the list has no room for: nor has it for the rest.
+        if (left.length > next.length && next.every(id => list.built(id))) return
+        lacking = false
+        fill(left)
     }
     function syncModel(): void {
+        preparing = []
+        commit(most)
+    }
+    function commit(most: int): void {
         const next = rows.map(e => ({ id: e.id, key: e.key }))
-        const waiting = Object.keys(births).filter(id => !births[id].placed).map(Number)
-        const plan = Logic.centerSync(synced, slots, next, expanded, listed(), mapped ? list.standing() : null, waiting, 4)
+        const plan = Logic.centerSync(synced, slots, next, expanded, listed(), mapped ? list.standing() : null, Object.keys(births).map(Number), most)
+        if (!plan.changed && plan.opening.length > step) {
+            fill(plan.opening.slice(0, step))
+            preparing = plan.opening.slice(step)
+            return
+        }
+        const known = synced.map(r => r.id)
         fill(plan.opening)
         list.letGo(plan.places)
         synced = next
@@ -302,12 +337,13 @@ PanelWindow {
             places = plan.from
             list.hold(listed().map(id => plan.stable[id]))
         }
-        relist(closing ? plan.list.filter(id => list.built(id)) : plan.list)
+        relist(lacking ? plan.list.filter(id => list.built(id) || !known.includes(id)) : plan.list)
         places = plan.places
         if (plan.changed) list.repin()
     }
     // rows that have closed go.
     function prune(): void {
+        if (preparing.length > 0) return
         const standing = list.standing()
         relist(listed().filter(id => places[id]?.slot.shown || standing.includes(id)))
     }
@@ -627,14 +663,17 @@ PanelWindow {
                     onHeightChanged: if (height <= 0 && !shown) Qt.callLater(center.prune)
                     visible: shown
                     property var birth: center.births[eid] ?? null
-                    readonly property bool growing: birth !== null && birth.growing
-                    onGrowingChanged: if (!growing) letGo()
                     function letGo(): void {
                         grow.enabled = true
                         birth = null
                     }
                     // its height counts at once: the list builds until it is full.
-                    Component.onCompleted: if (birth) notifItem.settle()
+                    Component.onCompleted: {
+                        if (!birth) return
+                        // its own from here on.
+                        birth = center.births[eid]
+                        notifItem.settle()
+                    }
                     Behavior on height { id: grow; enabled: !row.birth; NumberAnimation { duration: 150; easing.type: Easing.OutQuint } }
 
                     readonly property real viewY: y - list.contentY

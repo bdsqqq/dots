@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barUnder, underBar, cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, centerSync, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, slideOffset, dragPosition, centerDismiss } from "./center.ts";
+import { barUnder, underBar, cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, centerSync, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, modelRuns, slideOffset, dragPosition, centerDismiss } from "./center.ts";
 import { snapTarget } from "./fluid.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
@@ -248,6 +248,13 @@ test("hidden group members have a row only while they close", () => {
   assert.deepEqual(centerSync(before, slots, before.slice(1), {}, [1, 3], [1, 3], [], 4).opening, [2], "the next front opens too");
   assert.deepEqual(centerSync(before, opened.slots, before, {}, [1, 2, 3], [1, 2, 3], [], 4).list, [1, 2, 3], "closing, it keeps its row");
   assert.deepEqual(centerSync(before, slots, before, {}, [1, 2, 3], [1, 3], [], 4).list, [1, 3], "closed, it goes");
+});
+
+test("neighbouring rows change in one go", () => {
+  assert.deepEqual(modelRuns(modelOps([1, 2, 3, 4, 5], [1, 5])), [{ op: "remove", at: 1, count: 3 }]);
+  assert.deepEqual(modelRuns(modelOps([1, 5], [1, 2, 3, 4, 5])), [{ op: "insert", at: 1, ids: [2, 3, 4] }]);
+  assert.deepEqual(modelRuns(modelOps([1, 2, 3, 4], [2, 4])), [{ op: "remove", at: 2, count: 1 }, { op: "remove", at: 0, count: 1 }], "not across one that stays");
+  assert.deepEqual(modelRuns(modelOps([1, 2, 3], [3, 1, 2])), [{ op: "move", from: 2, to: 0 }]);
 });
 
 test("a long group opens with its first rows, the rest are late once", () => {

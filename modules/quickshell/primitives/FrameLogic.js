@@ -2243,6 +2243,22 @@ function holdStable(
   return before.map((r, i) => r.id in shownAfter && !displaced[r.key] && shownBefore[i] && shownAfter[r.id]);
 }
 
+/** a `ModelOp`, or a run of them ListModel does in one go. */
+
+/** `ops` with neighbouring removes, and neighbouring inserts, as one. */
+function modelRuns(ops) {
+  const out = [];
+  for (const o of ops) {
+    const was = out[out.length - 1];
+    if (o.op === "remove" && was?.op === "remove" && (o.at === was.at || o.at === was.at - 1)) out[out.length - 1] = { op: "remove", at: o.at, count: was.count + 1 };
+    else if (o.op === "insert" && was?.op === "insert" && o.at === was.at + was.ids.length) out[out.length - 1] = { op: "insert", at: was.at, ids: was.ids.concat([o.id]) };
+    else if (o.op === "remove") out.push({ op: "remove", at: o.at, count: 1 });
+    else if (o.op === "insert") out.push({ op: "insert", at: o.at, ids: [o.id] });
+    else out.push(o);
+  }
+  return out;
+}
+
 /** a row's group slot, and whether a gap follows it (any but the last card). */
 
 /** a row past the end of the last list. */
