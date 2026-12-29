@@ -29,7 +29,8 @@
 // `live` follows Compositor.liveCapture, which a niri config reload can flip
 // while mapped. that only toggles the view's `live`: once a showing has a
 // capture source it keeps it until unmap (cycling it crashed quickshell), so
-// glass gone frozen keeps its last frame and stops asking for more.
+// glass gone frozen keeps its last frame and stops asking for more, until the
+// wallpaper, if there is one, has loaded in its place.
 //
 // place it as a direct child of the window's content item: `texture` covers
 // the whole output in window coordinates, offset by -outputOrigin, so glass
@@ -49,7 +50,10 @@
 //   without it, used instead of a capture (revealed as soon as mapped, black
 //   until or unless the image loads). cropped like swaybg's `-m fill`
 //   (glass.ts fillCrop), so it lines up with the wallpaper swaybg draws on
-//   this output. capture-only windows leave it empty
+//   this output. held in memory only while it can stand in: without `live`,
+//   from the first probe on, mapped or not; with it, from a missed deadline
+//   (black while it decodes) until a frame lands or the window unmaps.
+//   capture-only windows leave it empty
 // @prop mipmap - give the texture mip levels, for a pass that blurs it by
 //   reading coarser levels (the notification center's edge). default false
 // @prop texture - read-only texture provider, or null for the black face
@@ -78,15 +82,23 @@ Item {
     readonly property bool capturing: live || !hasWallpaper
     // `live` is settled: nothing captures or reveals before.
     readonly property bool probed: Design.Compositor.probed
+    // a showing with nothing captured by its deadline. `mapped`: unmapping
+    // drops the frame before it resets `timedOut`.
+    readonly property bool missed: mapped && timedOut && !capture.hasContent
+    // decoded it is ~25MB, so load it only to stand in. `live` is false until
+    // probed: that alone doesn't ask for it.
+    readonly property bool wantWallpaper: hasWallpaper && (missed || (probed && !capturing))
     // the image stands in: no capture, or a live one that missed its deadline.
-    readonly property bool showWallpaper: hasWallpaper && (!capturing || (timedOut && !capture.hasContent))
+    // glass gone frozen while mapped keeps its last frame while it loads.
+    readonly property bool showWallpaper: hasWallpaper && (missed || (!capturing && (!capture.hasContent || image.settled)))
     // the window's fractional scale; follows it when the output's scale changes.
     readonly property real pixelRatio: QsWindow.window ? QsWindow.window.devicePixelRatio : 1
     readonly property bool ready: showWallpaper ? image.status === Image.Ready : capture.hasContent
     readonly property bool timedOut: latch.timedOut
     readonly property bool revealed: mapped && (timedOut || probed && (!capturing || ready))
-    // frozen mode: a late frame shows the glass itself, so stay black.
-    readonly property Item texture: ready && (live || showWallpaper || !timedOut) ? provider : null
+    // frozen mode: a late frame shows the glass itself, so stay black. with a
+    // wallpaper, a frame is always from before `live` turned off.
+    readonly property Item texture: ready && (live || hasWallpaper || !timedOut) ? provider : null
     // the wallpaper's part on this output, in image px.
     readonly property var crop: ready && showWallpaper
         ? Logic.fillCrop({ width: width, height: height }, { width: image.implicitWidth, height: image.implicitHeight })
@@ -132,15 +144,17 @@ Item {
         Component.onCompleted: if ("frameInterval" in capture) capture.frameInterval = Design.Tokens.liveBackdropIntervalMs
     }
 
-    // at its own size; the provider crops it. not loaded for capture-only
-    // windows. never painted in the scene, only into the provider (Qt renders
-    // an invisible sourceItem into its ShaderEffectSource): hideSource hides
-    // only the current source, so as a visible item it painted behind a
-    // fullscreen window's veil whenever the capture was the source.
+    // at its own size; the provider crops it. clearing the source frees it
+    // (measured: Qt's pixmap cache doesn't keep one this big). never painted
+    // in the scene, only into the provider (Qt renders an invisible sourceItem
+    // into its ShaderEffectSource): hideSource hides only the current source,
+    // so as a visible item it painted behind a fullscreen window's veil
+    // whenever the capture was the source.
     Image {
         id: image
+        readonly property bool settled: status === Image.Ready || status === Image.Error
         visible: false
-        source: root.wallpaper
+        source: root.wantWallpaper ? root.wallpaper : ""
         asynchronous: true
     }
 
