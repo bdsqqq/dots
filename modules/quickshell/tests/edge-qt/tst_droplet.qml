@@ -264,6 +264,40 @@ ShellCase {
             entries.values = []
         }
     }
+    // opening, closing and typing only read what was folded as the apps changed.
+    function test_apps_fold_once_per_list() {
+        const l = launcher(), entries = DesktopEntries.applications
+        const has = id => l.shown.some(r => r.key === "app:" + id)
+        let folds = 0, lists = 0
+        const fold = () => folds++, list = () => lists++
+        try {
+            entries.values = [{ id: "one", name: "One" }]
+            ipc("launcher", "open")
+            rest()
+            verify(has("one"))
+            l.catalogChanged.connect(fold)
+            l.rowsChanged.connect(list)
+            ipc("launcher", "close")
+            rest()
+            ipc("launcher", "open")
+            rest()
+            compare(lists, 0, "the same rows, not computed again")
+            l.query = "on"
+            compare(lists, 1)
+            compare(folds, 0)
+            entries.values = [{ id: "two", name: "Only" }]
+            compare(folds, 1)
+            verify(has("two") && !has("one"), "none of the old list")
+            l.query = ""
+            verify(has("two") && !has("one"))
+        } finally {
+            l.catalogChanged.disconnect(fold)
+            l.rowsChanged.disconnect(list)
+            ipc("launcher", "close")
+            rest()
+            entries.values = []
+        }
+    }
     function test_let_go_early() {
         let had = false
         const l = launcher()

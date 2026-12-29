@@ -12,6 +12,9 @@
  * two additions: words also split on `- _ . : /`, not just spaces; and
  * multi-word queries match when every word matches some key, which lets
  * "audio output" find an item titled "output device" keyworded "audio".
+ *
+ * lowercasing and splitting every field for every key cost 20ms at 100 apps
+ * in qml's engine, so items are folded once (foldItem) and a key only compares.
  */
 
 /** higher is better. MATCHES carries a fractional closeness bonus in (1, 2). */
@@ -28,63 +31,124 @@ const rankings = {
 
 /** a searchable field. maxRanking caps weaker fields (tags, keywords) below titles. */
 
-const wordSeparator = /[\s\-_.:/]+/;
+/** a field as every query reads it. */
 
-function acronym(value) {
-  return value
-    .split(/[\s-]+/)
-    .map((word) => word.charAt(0))
-    .join("");
+/** the whole query, then each of its words if it has several. empty when blank. */
+
+function isSpace(code) {
+  // the regex only for the rest of unicode: per character it costs too much.
+  return code < 128 ? code === 32 || (code >= 9 && code <= 13) : /\s/.test(String.fromCharCode(code));
+}
+
+/** space - _ . : / */
+function separatesWords(code) {
+  return code === 45 || code === 95 || code === 46 || code === 58 || code === 47 || isSpace(code);
+}
+
+/**
+ * one bit per character, 32 of them shared by all of unicode. every tier needs
+ * each of the query's characters somewhere in the value, so a bit the value
+ * lacks rules it out; a shared bit only lets a value through to be compared.
+ */
+function maskOf(lower) {
+  let mask = 0;
+  for (let i = 0; i < lower.length; i++) mask |= 1 << (lower.charCodeAt(i) & 31);
+  return mask;
+}
+
+function fold(raw, maxRanking) {
+  const lower = raw.toLowerCase();
+  let mask = 0;
+  let initials = "";
+  let starts = true;
+  for (let i = 0; i < lower.length; i++) {
+    const code = lower.charCodeAt(i);
+    mask |= 1 << (code & 31);
+    // past `-`, ascii has no space: most characters skip the call.
+    if (code === 45 || ((code < 45 || code > 127) && isSpace(code))) starts = true;
+    else if (starts) {
+      initials += lower.charAt(i);
+      starts = false;
+    }
+  }
+  return { raw, lower, initials, mask, maxRanking };
+}
+
+function foldItem(item, keys) {
+  const fields = [];
+  let mask = 0;
+  for (const key of keys) {
+    for (const value of key.values(item)) {
+      if (!value) continue;
+      const field = fold(value, key.maxRanking ?? rankings.CASE_SENSITIVE_EQUAL);
+      fields.push(field);
+      mask |= field.mask;
+    }
+  }
+  return { fields, mask };
+}
+
+function needle(raw) {
+  const lower = raw.toLowerCase();
+  let oneWord = true;
+  for (let i = 0; i < lower.length && oneWord; i++) oneWord = !separatesWords(lower.charCodeAt(i));
+  return { raw, lower, mask: maskOf(lower), oneWord };
+}
+
+function needles(query) {
+  const trimmed = query.trim();
+  if (trimmed.length === 0) return [];
+  const words = trimmed.split(/\s+/);
+  return words.length < 2 ? [needle(trimmed)] : [needle(trimmed), ...words.map(needle)];
 }
 
 /** match-sorter's getClosenessRanking: chars in order, tighter spread ranks higher. */
 function closeness(value, query) {
-  let inOrder = 0;
-  let position = 0;
-  const find = (char) => {
-    for (let i = position; i < value.length; i++) {
-      if (value[i] === char) {
-        inOrder += 1;
-        return i + 1;
-      }
-    }
-    return -1;
-  };
-  const first = find(query.charAt(0));
+  const first = value.indexOf(query.charAt(0));
   if (first < 0) return rankings.NO_MATCH;
-  position = first;
+  let last = first;
   for (let i = 1; i < query.length; i++) {
-    position = find(query.charAt(i));
-    if (position < 0) return rankings.NO_MATCH;
+    last = value.indexOf(query.charAt(i), last + 1);
+    if (last < 0) return rankings.NO_MATCH;
   }
-  const spread = Math.max(1, position - first);
-  return rankings.MATCHES + (inOrder / query.length) * (1 / spread);
+  return rankings.MATCHES + 1 / Math.max(1, last - first);
 }
 
-/** rank one string against one query, case-insensitively except for the top tier. */
-function rankString(value, query) {
-  if (query.length === 0) return rankings.MATCHES;
-  if (query.length > value.length) return rankings.NO_MATCH;
-  if (value === query) return rankings.CASE_SENSITIVE_EQUAL;
-  const v = value.toLowerCase();
-  const q = query.toLowerCase();
-  if (v === q) return rankings.EQUAL;
-  if (v.startsWith(q)) return rankings.STARTS_WITH;
-  if (v.split(wordSeparator).some((word) => word.startsWith(q))) return rankings.WORD_STARTS_WITH;
-  if (v.includes(q)) return rankings.CONTAINS;
+/** rank one field against one needle, case-insensitively except for the top tier. */
+function rankField(field, query) {
+  if (query.raw.length === 0) return rankings.MATCHES;
+  if (query.raw.length > field.raw.length) return rankings.NO_MATCH;
+  if (field.raw === query.raw) return rankings.CASE_SENSITIVE_EQUAL;
+  const v = field.lower;
+  const q = query.lower;
+  const first = v.indexOf(q);
+  if (first === 0) return v.length === q.length ? rankings.EQUAL : rankings.STARTS_WITH;
+  if (first > 0) {
+    if (query.oneWord) {
+      for (let at = first; at > 0; at = v.indexOf(q, at + 1)) {
+        if (separatesWords(v.charCodeAt(at - 1))) return rankings.WORD_STARTS_WITH;
+      }
+    }
+    return rankings.CONTAINS;
+  }
   if (q.length === 1) return rankings.NO_MATCH;
-  if (acronym(v).includes(q)) return rankings.ACRONYM;
+  if (field.initials.indexOf(q) >= 0) return rankings.ACRONYM;
   return closeness(v, q);
 }
 
-function bestKeyRank(item, keys, query) {
+function rankString(value, query) {
+  return rankField(fold(value, rankings.CASE_SENSITIVE_EQUAL), needle(query));
+}
+
+function bestFieldRank(item, query) {
   let best = rankings.NO_MATCH;
-  for (const key of keys) {
-    for (const value of key.values(item)) {
-      if (!value) continue;
-      const rank = Math.min(rankString(value, query), key.maxRanking ?? rankings.CASE_SENSITIVE_EQUAL);
-      if (rank > best) best = rank;
-    }
+  if ((item.mask & query.mask) !== query.mask) return best;
+  const fields = item.fields;
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i];
+    if (field.maxRanking <= best || (field.mask & query.mask) !== query.mask) continue;
+    const rank = Math.min(rankField(field, query), field.maxRanking);
+    if (rank > best) best = rank;
   }
   return best;
 }
@@ -93,18 +157,19 @@ function bestKeyRank(item, keys, query) {
  * the whole query ranked as one string, or, for several words, the weakest
  * word's best rank (all words must match). the better of the two wins.
  */
-function rankItem(item, keys, query) {
-  const trimmed = query.trim();
-  if (trimmed.length === 0) return rankings.MATCHES;
-  const whole = bestKeyRank(item, keys, trimmed);
-  const words = trimmed.split(/\s+/);
-  if (words.length < 2) return whole;
+function rankFolded(item, query) {
+  const whole = query[0];
+  if (!whole) return rankings.MATCHES;
+  const best = bestFieldRank(item, whole);
+  if (query.length === 1) return best;
   let weakest = rankings.CASE_SENSITIVE_EQUAL;
-  for (const word of words) {
-    weakest = Math.min(weakest, bestKeyRank(item, keys, word));
-    if (weakest === rankings.NO_MATCH) break;
-  }
-  return Math.max(whole, weakest);
+  for (let i = 1; i < query.length && weakest > best; i++) weakest = Math.min(weakest, bestFieldRank(item, query[i]));
+  return Math.max(best, weakest);
+}
+
+/** for items seen once; a list searched on every key folds them first. */
+function rankItem(item, keys, query) {
+  return rankFolded(foldItem(item, keys), needles(query));
 }
 
 // --- results.ts
@@ -145,6 +210,13 @@ const tagSymbols = {
   network: "globe.americas.fill",
   shell: "inset.filled.topthird.rectangle",
 };
+
+/** a row, ready to rank against any query. */
+
+/**
+ * everything the root and tag lists show, folded once per app list (prepare):
+ * a key only ranks and sorts, and hands out these same rows.
+ */
 
 const commandKeys = [
   { values: (command) => [command.title] },
@@ -228,14 +300,26 @@ function appResult(app) {
   };
 }
 
-/** rank, drop non-matches, then higher rank, then group order, then title. */
+/** each title's place in locale order, from `first`; equal titles share one. */
+function titleOrder(titles, first) {
+  const sorted = titles.map((title, index) => ({ title, index })).sort((a, b) => a.title.localeCompare(b.title));
+  const order = titles.map(() => first);
+  for (let i = 1, place = first; i < sorted.length; i++) {
+    if (sorted[i] .title.localeCompare(sorted[i - 1] .title) !== 0) place += 1;
+    order[sorted[i] .index] = place;
+  }
+  return order;
+}
+
+/**
+ * rank, drop non-matches, then higher rank, then group order, then title.
+ * qml's sort isn't stable: what ties lands wherever its passes leave it, which
+ * depends on what goes in. so equal titles compare equal (no tiebreak of their
+ * own) and matches go in as listed, or same-named apps would trade places.
+ */
 
 function sortCandidates(candidates) {
-  return candidates
-    .filter((candidate) => candidate.rank > rankings.NO_MATCH)
-    .slice()
-    .sort((a, b) => b.rank - a.rank || a.group - b.group || a.result.title.localeCompare(b.result.title))
-    .map((candidate) => candidate.result);
+  return candidates.sort((a, b) => b.rank - a.rank || a.order - b.order).map((candidate) => candidate.row);
 }
 
 function tagsOf(commands) {
@@ -244,44 +328,61 @@ function tagsOf(commands) {
   return seen;
 }
 
-function byTitle(a, b) {
-  return a.title.toLowerCase().localeCompare(b.title.toLowerCase());
+/** folds what the launcher lists. costs a few keys' worth: for when apps change, not per key. */
+function prepare(apps, commands) {
+  const tags = tagsOf(commands);
+  const commandOrder = titleOrder(commands.map((command) => command.title), 0);
+  const tagOrder = titleOrder(tags, commands.length);
+  const appOrder = titleOrder(apps.map((app) => app.name), commands.length + tags.length);
+  const tagEntries = tags.map((tag, i) => ({ row: tagResult(tag, commands), item: foldItem({ title: tag }, titleKey), order: tagOrder[i] }));
+  const appEntries = apps.map((app, i) => ({ row: appResult(app), item: foldItem(app, appKeys), order: appOrder[i] }));
+  const byTitle = appEntries.map(({ row }) => ({ row, title: row.title.toLowerCase() })).sort((a, b) => a.title.localeCompare(b.title));
+  return {
+    commands: commands.map((command, i) => ({ command, row: commandResult(command), item: foldItem(command, commandKeys), order: commandOrder[i] })),
+    tags: tagEntries,
+    apps: appEntries,
+    // touch-first: groups to drill into, then every app.
+    blank: [...tagEntries, ...byTitle].map((entry) => entry.row),
+  };
 }
 
-function rootResults(input) {
-  const query = input.query.trim();
-  const tags = tagsOf(input.commands);
-  if (query.length === 0) {
-    // touch-first: groups to drill into, then every app.
-    return [...tags.map((tag) => tagResult(tag, input.commands)), ...input.apps.map(appResult).sort(byTitle)];
-  }
+function rootResults(catalog, input) {
+  const query = needles(input.query);
+  // the same rows in a list of their own: qml only notices a new list.
+  if (query.length === 0) return catalog.blank.slice();
 
   const candidates = [];
-  const percent = splitPercent(query);
+  const percent = splitPercent(input.query);
   if (percent && percent.rest.length > 0) {
-    for (const command of input.commands) {
+    const named = needles(percent.rest);
+    const rows = [];
+    for (const { command, item } of catalog.commands) {
       if (command.kind !== "percent") continue;
-      const rank = rankItem(command, commandKeys, percent.rest);
-      candidates.push({ result: percentResult(command, percent.value), rank, group: 0 });
+      const rank = rankFolded(item, named);
+      if (rank > rankings.NO_MATCH) rows.push({ row: percentResult(command, percent.value), rank });
     }
+    // the first group: before every command, which start at 0.
+    const order = titleOrder(rows.map(({ row }) => row.title), -rows.length);
+    rows.forEach(({ row, rank }, i) => candidates.push({ row, rank, order: order[i] }));
   }
-  for (const command of input.commands) {
-    candidates.push({ result: commandResult(command), rank: rankItem(command, commandKeys, query), group: 1 });
-  }
-  for (const tag of tags) {
-    candidates.push({ result: tagResult(tag, input.commands), rank: rankItem({ title: tag }, titleKey, query), group: 2 });
-  }
-  for (const app of input.apps) {
-    candidates.push({ result: appResult(app), rank: rankItem(app, appKeys, query), group: 3 });
+  for (const entries of [catalog.commands, catalog.tags, catalog.apps]) {
+    for (let i = 0; i < entries.length; i++) {
+      const { row, item, order } = entries[i];
+      const rank = rankFolded(item, query);
+      if (rank > rankings.NO_MATCH) candidates.push({ row, rank, order });
+    }
   }
   return sortCandidates(candidates);
 }
 
-function tagResults(input, tag) {
-  const members = input.commands.filter((command) => command.tags.includes(tag));
-  if (input.query.trim().length === 0) return members.map(commandResult);
+function tagResults(catalog, input, tag) {
+  const members = catalog.commands.filter(({ command }) => command.tags.includes(tag));
+  const query = needles(input.query);
+  if (query.length === 0) return members.map(({ row }) => row);
   return sortCandidates(
-    members.map((command) => ({ result: commandResult(command), rank: rankItem(command, commandKeys, input.query), group: 0 })),
+    members
+      .map(({ row, item, order }) => ({ row, rank: rankFolded(item, query), order }))
+      .filter(({ rank }) => rank > rankings.NO_MATCH),
  );
 }
 
@@ -289,8 +390,8 @@ function choicesFor(command, input) {
   return "options" in command.source ? command.source.options : (input.providers[command.source.provider] ?? []);
 }
 
-function commandScopeResults(input, commandId) {
-  const command = input.commands.find((candidate) => candidate.id === commandId);
+function commandScopeResults(catalog, input, commandId) {
+  const command = catalog.commands.find((entry) => entry.command.id === commandId)?.command;
   if (!command) return [];
   const query = input.query.trim();
 
@@ -324,21 +425,31 @@ function commandScopeResults(input, commandId) {
         },
       }));
       if (query.length === 0) return rows.map((row) => row.result);
-      return sortCandidates(rows.map((row) => ({ result: row.result, rank: rankItem(row.choice, titleKey, query), group: 0 })));
+      const order = titleOrder(rows.map((row) => row.result.title), 0);
+      return sortCandidates(
+        rows
+          .map((row, i) => ({ row: row.result, rank: rankItem(row.choice, titleKey, query), order: order[i] }))
+          .filter(({ rank }) => rank > rankings.NO_MATCH),
+     );
     }
   }
 }
 
 /** the rows for this query in this scope, best first. */
-function results(input) {
+function search(catalog, input) {
   switch (input.scope.kind) {
     case "root":
-      return rootResults(input);
+      return rootResults(catalog, input);
     case "tag":
-      return tagResults(input, input.scope.tag);
+      return tagResults(catalog, input, input.scope.tag);
     case "command":
-      return commandScopeResults(input, input.scope.commandId);
+      return commandScopeResults(catalog, input, input.scope.commandId);
   }
+}
+
+/** search, for a list asked once: the launcher keeps its catalog between keys. */
+function results(input) {
+  return search(prepare(input.apps, input.commands), input);
 }
 
 /**
@@ -1347,7 +1458,15 @@ const commands = [
 
 /** same rows, same order, same content: nothing on screen would change. */
 function sameRows(a, b) {
-  return a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    // a catalog hands out the same objects; most others differ by key.
+    if (x !== y && (x.key !== y.key || JSON.stringify(x) !== JSON.stringify(y))) return false;
+  }
+  return true;
 }
 
 function clampIndex(index, count) {

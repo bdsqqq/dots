@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { rankItem, rankString, rankings, type MatchKey } from "./match.ts";
-import { results, splitPercent, type App, type Command, type Input, type Result, type Scope } from "./results.ts";
+import { prepare, results, search, splitPercent, type App, type Command, type Input, type Result, type Scope } from "./results.ts";
 import { commands } from "./commands.ts";
 import { render } from "./build.ts";
 import { tagSymbols } from "./results.ts";
@@ -52,6 +52,71 @@ test("every word of a multi-word query must match some key", () => {
   const keys: MatchKey<{ t: string; k: string }>[] = [{ values: (x) => [x.t, x.k] }];
   assert.ok(rankItem({ t: "output device", k: "audio" }, keys, "audio output") > rankings.NO_MATCH);
   assert.equal(rankItem({ t: "output device", k: "audio" }, keys, "audio xyz"), rankings.NO_MATCH);
+});
+
+/** the ranking spelled out, splitting and lowercasing every time: what folding must equal. */
+function plainRank(value: string, query: string): number {
+  if (query.length > value.length) return rankings.NO_MATCH;
+  if (value === query) return rankings.CASE_SENSITIVE_EQUAL;
+  const v = value.toLowerCase();
+  const q = query.toLowerCase();
+  if (v === q) return rankings.EQUAL;
+  if (v.startsWith(q)) return rankings.STARTS_WITH;
+  if (v.split(/[\s\-_.:/]+/).some((word) => word.startsWith(q))) return rankings.WORD_STARTS_WITH;
+  if (v.includes(q)) return rankings.CONTAINS;
+  if (q.length === 1) return rankings.NO_MATCH;
+  if (v.split(/[\s-]+/).map((word) => word.charAt(0)).join("").includes(q)) return rankings.ACRONYM;
+  const places: number[] = [];
+  for (let i = 0; i < q.length; i++) {
+    const place = v.indexOf(q.charAt(i), (places.at(-1) ?? -1) + 1);
+    if (place < 0) return rankings.NO_MATCH;
+    places.push(place);
+  }
+  return rankings.MATCHES + 1 / Math.max(1, places.at(-1)! - places[0]!);
+}
+
+test("folding and its character masks never change a rank", () => {
+  let seed = 1;
+  const pick = <T>(from: readonly T[]): T => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return from[(seed >> 8) % from.length]!;
+  };
+  // few enough letters to collide; İ lowercases to two units, \u0301 combines,
+  // and "1" shares a mask bit with "q".
+  const letters = [..."aabbcqQAB1éİßΣ日 \t-_.:/", "\u0301", "\u00a0", "\u00e1", "\u2003", "😀"];
+  const word = (max: number): string => Array.from({ length: pick([...Array(max).keys()]) + 1 }, () => pick(letters)).join("");
+  const keys: MatchKey<readonly string[]>[] = [
+    { values: (x) => [x[0]] },
+    { values: (x) => [x[1], null, x[2]], maxRanking: rankings.CONTAINS },
+  ];
+  const plainBest = (x: readonly string[], q: string): number =>
+    Math.max(...x.map((v, i) => (v ? Math.min(plainRank(v, q), i === 0 ? rankings.CASE_SENSITIVE_EQUAL : rankings.CONTAINS) : 0)));
+  const tiers = new Set<number>();
+  for (let i = 0; i < 40000; i++) {
+    const item = [word(10), pick(["", word(8)]), word(8)];
+    const query = pick([word(1), word(3), word(5), item[0]!, item[0]!.toLowerCase(), `${word(3)} ${word(3)}`]).trim();
+    if (query === "") continue;
+    const words = query.split(/\s+/);
+    const expected = Math.max(plainBest(item, query), words.length < 2 ? 0 : Math.min(...words.map((w) => plainBest(item, w))));
+    assert.equal(rankString(item[0]!, query), plainRank(item[0]!, query), JSON.stringify([item[0], query]));
+    assert.equal(rankItem(item, keys, query), expected, JSON.stringify([item, query]));
+    tiers.add(Math.floor(expected));
+  }
+  assert.equal(tiers.size, 8, "every tier came up");
+});
+
+test("a catalog answers any number of queries like a fresh one", () => {
+  const twins = [...apps, { id: "steam2.desktop", name: "Steam" }, { id: "steam3.desktop", name: "steam" }];
+  const catalog = prepare(twins, commands);
+  for (const scope of [root, { kind: "tag", tag: "sound" }, { kind: "command", commandId: "output-device" }] as const) {
+    for (const query of ["", "s", "volume 80", "steam", "", "  ", "audio output"]) {
+      assert.deepEqual(search(catalog, { query, scope, providers }), run(query, scope, { apps: twins }), query);
+    }
+  }
+  // the rows are kept, the list is not: on the same one qml would see no change.
+  const [a, b] = [0, 1].map(() => search(catalog, { query: "", scope: root, providers }));
+  assert.notEqual(a, b);
+  assert.ok(a!.every((row, i) => row === b![i]));
 });
 
 test("percent parsing: trailing number, optional %, rest names the command", () => {

@@ -43,7 +43,15 @@ export type Settled = {
 
 /** same rows, same order, same content: nothing on screen would change. */
 export function sameRows(a: readonly Result[], b: readonly Result[]): boolean {
-  return a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    // a catalog hands out the same objects; most others differ by key.
+    if (x !== y && (x.key !== y.key || JSON.stringify(x) !== JSON.stringify(y))) return false;
+  }
+  return true;
 }
 
 function clampIndex(index: number, count: number): number {
