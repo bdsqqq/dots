@@ -167,6 +167,12 @@ PanelWindow {
         screen: center.screen
         mapped: center.visible
         mipmap: true
+        // the softened band itself feeds the cards. leave a tap radius and
+        // half a level-4 texel outside it, on an integral physical pixel.
+        readonly property real columns: Math.ceil((center.columnWidth + Logic.edgeFadePast
+            + Math.max(Logic.edgeBlurMax, Logic.barBlurMax) + 8) / 2) * 2
+        region: pixelRatio === 1.5 && width % 2 === 0 && height % 2 === 0 && width > columns
+            ? Qt.rect(width - columns, 0, columns, height) : Qt.rect(0, 0, 0, 0)
     }
 
     // the history in display order (groups contiguous at their newest), and

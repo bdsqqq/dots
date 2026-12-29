@@ -56,6 +56,27 @@ ShellCase {
         compare(Design.Motion.active, 0)
     }
 
+    function test_edge_capture_bounds() {
+        const top = find(bar().contentItem, i => "mipmap" in i)
+        const side = find(host("notification-center").contentItem, i => "mipmap" in i)
+        for (const [w, h] of [[1280, 800], [800, 1280]]) {
+            for (const item of [top, side]) {
+                item.width = w
+                item.height = h
+                item.pixelRatio = 1.5
+            }
+            compare(top.region, Qt.rect(0, 0, w, 85))
+            compare(Math.round(top.region.height * top.pixelRatio), 128)
+            verify(top.compact)
+            compare(side.region, Qt.rect(w - 548, 0, 548, h))
+            verify(!side.compact)
+        }
+        top.height = 802
+        compare(top.region.width, 0, "odd mip: capture the full output")
+        side.pixelRatio = 1.25
+        compare(side.region.width, 0)
+    }
+
     function test_only_the_bare_middle_previews() {
         for (const shown of [false, true]) {
             if (shown) { ipc("bar", "show"); rest() }
