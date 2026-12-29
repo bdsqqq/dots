@@ -1,18 +1,15 @@
 // NavigationBlob.qml
-// what a navigation swipe looks like: the launcher's drop (launcher/droplet.ts),
-// in the same field, shader and springs, on a thinner neck, turned to the edge it hangs from. it only
-// draws: the caller recognises the gesture, runs the action and says which of the
-// ends it gets.
+// what a navigation swipe looks like: the launcher's drop (launcher/droplet.ts), in
+// the same field, shader and springs, on a thinner neck, turned to the edge it hangs
+// from. it only draws: the caller recognises the gesture and runs the action.
 //
-// one rule, the launcher's, on every edge, from the first frame to the lift. along
-// the edge the bead's middle is the finger's, as far as it fits on the output. into
-// the screen it is the drop of that finger while undecided; decided, that of one
-// `navLead` px further in (navigation.ts), where its glyph is: a fingertip covers all
-// of a drop. past where the launcher's tears off its middle stays there.
+// one rule on every edge: it is under the finger, as the launcher's, from the first
+// frame to the lift, and only that takes it away. it never leaves the edge: it comes
+// out as far as `navReach` (navigation.ts) and stops there, wherever the finger goes
+// on to. a glyph it has shown stays, bright while letting go would act, dim while not.
 //
-// it tears off as deep as the launcher's, and wherever letting go would act. off its
-// neck it shows the glyph only while it would. a new contact never waits for the last
-// one's end: that plays out where it is, on a second body.
+// a new contact never waits for the last one's end: that plays out where it is, on a
+// second body.
 //
 // idle rule: every end ends; a finger held still moves nothing (Fluid.qml), and at
 // rest nothing is drawn.
@@ -28,9 +25,8 @@
 //   is out: the glass clears from black
 // @prop active - read-only: something is drawn or moving. bind the window to this
 //   and not to `visible`, which a hidden parent turns off
-// @prop phase - read-only: the newest bead's "idle" | "held" | "popping" |
-//   "retracting" | "bumping". the last one may still be playing out: `active` counts
-//   both
+// @prop phase - read-only: the newest bead's "idle" | "held" | "retracting". the last
+//   one may still be going in: `active` counts both
 // @prop hint - read-only: the glyph the newest bead shows, named for the action:
 //   "workspace-up" | "workspace-down" | "column-left" | "column-right" |
 //   "overview", or "" for none. it stays through the bead's end
@@ -39,16 +35,12 @@
 //   fills. one still held goes back in; one going back into the same edge near the
 //   finger is caught where it is
 // @fn follow(x, y, direction, full) - it moved. direction: "left", "right", "up",
-//   "down", or null while undecided, which leaves the glyph as it was. full: letting
-//   go would act
-// @fn pop() - the action happened: the bead bursts and is gone in ~0.2s, torn off
-//   first if it still hung
-// @fn bump() - it led nowhere: the bead knocks the way it was going, and goes back
-// @fn retract(quick) - called off: back into the edge. quick: a panel comes out there,
+//   "down", or null while undecided. a way with no action leaves the glyph as it was.
+//   full: letting go would act
+// @fn retract(quick) - the finger lifted, or it was called off: back into the edge. quick: a panel comes out there,
 //   and it is gone by then, as a dismissed launcher
 // @fn reset() - gone at once, e.g. as the output rotates
-//   follow and the ends do nothing without a finger held, so an action that
-//   fires mid-swipe may pop() and leave the lift's retract() in
+//   follow and retract do nothing without a finger held
 
 import QtQuick
 import QtQuick.Shapes
@@ -83,8 +75,6 @@ Item {
     function follow(x: real, y: real, direction: var, full: bool): void {
         core.current.follow(x, y, core.hintFor(core.current.zone, direction), direction, full)
     }
-    function pop(): void { core.current.pop() }
-    function bump(): void { core.current.bump() }
     function retract(quick = false): void { core.current.retract(quick) }
     // or its springs would count as running for good (design/Motion.qml).
     Component.onDestruction: reset()
@@ -117,29 +107,22 @@ Item {
     component Body: Item {
         id: body
 
-        // "idle" | "held" | "popping" | "retracting" | "bumping"
+        // "idle" | "held" | "retracting"
         property string phase: "idle"
         property string zone: "bottom"
         // in the output's px: it may get its size only once the window maps.
         property point landed
         property point finger
         property string hint: ""
-        property bool inward: false
         // it came out under a finger that had hardly moved, and shows ahead of it.
         property bool early: true
         property bool full: false
-        // off its neck, or on the way there.
-        property bool torn: false
-        onTornChanged: snapped.to(torn ? 1 : 0, torn ? Design.Theme.t.fluidDroplet : null)
-        readonly property bool told: hint !== "" && (phase === "held" || phase === "popping")
-        onToldChanged: if (!leaving) lead.to(told ? 1 : 0)
-        readonly property bool marked: told && (full || !torn)
-        onMarkedChanged: mark.to(marked ? 1 : 0)
-        function tear(): void {
-            if (phase === "held") torn = Logic.navTorn(torn, told ? turned(finger).y + Logic.navLead : shown, full)
-            else if (leaving && torn) torn = Logic.navTorn(true, deep, false)
+        readonly property bool told: hint !== "" && phase === "held"
+        onToldChanged: {
+            seat.to(told ? 1 : 0)
+            mark.to(told ? 1 : 0)
         }
-        readonly property bool leaving: phase === "retracting" || phase === "bumping"
+        onFullChanged: if (phase === "held") lit.to(full ? 1 : 0)
 
         x: zone === "left" ? 0 : parent.width
         y: zone === "right" ? 0 : parent.height
@@ -153,135 +136,94 @@ Item {
             if (zone === "right") return Qt.point(p.y, x - p.x)
             return Qt.point(x - p.x, y - p.y)
         }
-        function ease(t: real): real {
-            const u = Math.min(Math.max(t, 0), 1)
-            return u * u * (3 - 2 * u)
-        }
         function near(zone: string, x: real, y: real): bool {
             return phase === "retracting" && body.zone === zone && Math.hypot(x - finger.x, y - finger.y) <= 96
         }
 
         function begin(zone: string, x: real, y: real): void {
-            const caught = phase !== "idle", was = depth.position + further * lead.position
+            const caught = phase !== "idle"
             body.zone = zone
             landed = finger = Qt.point(x, y)
             hint = ""
             full = false
             early = true
             phase = "held"
+            lit.to(0)
             if (!caught) {
                 along.snap(turned(finger).x)
                 foot.snap(along.position)
-            } else depth.position = was - further * lead.position
-            grab()
+            }
+            depth.grab("finger", null, shown)
+            along.grab("finger", null, turned(finger).x)
+            place()
         }
         function follow(x: real, y: real, hint: string, direction: var, full: bool): void {
             if (phase !== "held") return
             // as the launcher's: one that starts past the slop has no preview.
             if (finger === landed && Math.max(Math.abs(x - landed.x), Math.abs(y - landed.y)) >= Logic.edgeSlop) early = false
             finger = Qt.point(x, y)
-            if (direction) {
-                body.hint = hint
-                inward = zone === "bottom" ? direction === "up" : direction === "right"
-            }
+            if (direction && hint) body.hint = hint
             body.full = full
             place()
         }
-        // where the finger has it. what a turn changes at once is caught up on, as the
-        // launcher's drop catches up as it comes out.
+        // where the finger has it.
         readonly property real shown: {
             const deep = turned(finger).y
-            return early && deep < 40 ? Logic.previewDepth(deep) : deep
-        }
-        // decided, the glyph is as far from the finger wherever that is.
-        readonly property real further: Logic.navLead - (shown - turned(finger).y)
-        function grab(): void {
-            if (phase !== "held") return
-            depth.grab("finger", null, shown)
-            along.grab("finger", null, turned(finger).x)
-            place()
+            return Math.min(early && deep < 40 ? Logic.previewDepth(deep) : deep, Logic.navReach)
         }
         function place(): void {
             if (phase !== "held") return
-            tear()
             depth.drag("finger", shown)
             const x = turned(finger).x
             along.drag("finger", x)
             if (foot.target !== x) foot.to(x)
         }
-        function pop(): void {
+        function retract(quick: bool): void {
             if (phase !== "held") return
-            phase = "popping"
-            torn = true
-            burst.to(1)
-        }
-        function retract(quick: bool): void { leave("retracting", quick ? Drops.dropExit : null, 0) }
-        function bump(): void { leave("bumping", null, 900) }
-        // px/s the way it was going, against nothing.
-        function leave(how: string, tuning: var, knock: real): void {
-            if (phase !== "held") return
-            const way = Math.sign(turned(finger).x - turned(landed).x)
-            // one spring takes it home, from where it is.
-            const ahead = further * lead.position
-            lead.snap(0)
-            depth.position += ahead
-            phase = how
-            // the further in, the harder it is pulled back at once.
-            depth.to(0, tuning, inward && knock ? Math.max(knock, 0.6 * depth.tuning.omega * depth.position) : 0)
-            along.to(along.position, tuning, inward ? 0 : way * knock)
+            phase = "retracting"
+            depth.to(0, quick ? Drops.dropExit : null)
+            if (quick) seat.to(0, Drops.dropExit)
+            along.to(along.position)
         }
         // the last px are too few to see.
-        function home(): void { if (leaving && depth.target === 0 && (depth.position + further * lead.position < 0.5 || depth.settled && lead.settled)) finish() }
+        function home(): void { if (phase === "retracting" && (depth.position < 0.5 || depth.settled) && (seat.position < 0.01 || seat.settled)) finish() }
         function finish(): void {
             phase = "idle"
-            torn = false
             full = false
             hint = ""
-            for (const f of [depth, along, foot, snapped, lead, mark, burst]) f.snap(0)
+            for (const f of [depth, along, foot, seat, mark, lit]) f.snap(0)
         }
 
         // the launcher's `position`, in px.
         Fluid {
             id: depth
-            onPositionChanged: if (body.leaving) {
-                body.tear()
-                body.home()
-            }
+            onPositionChanged: body.home()
             onRested: body.home()
         }
         Fluid { id: along }
         // the neck's foot on the bezel, trailing the finger.
         Fluid { id: foot }
-        // 0 on its neck, 1 off it.
-        Fluid { id: snapped }
-        // 0 the finger's own drop, 1 that of one further in.
+        // 1: at least as far out as its glyph needs.
         Fluid {
-            id: lead
+            id: seat
             tuning: Design.Theme.t.layerEnter
             onPositionChanged: body.home()
             onRested: body.home()
         }
-        // the glyph.
+        // the glyph, and whether letting go acts.
         Fluid { id: mark; tuning: Design.Theme.t.layerEnter }
-        // 0 whole, 1 popped. what is left past .9 is too small to see.
-        Fluid { id: burst; onPositionChanged: if (body.phase === "popping" && position > 0.9) body.finish() }
+        Fluid { id: lit; tuning: Design.Theme.t.layerEnter }
 
-        // all of it on the output, also as it bursts.
+        // all of it on the output.
         readonly property real margin: 60
         function within(x: real, most: real): real { return Math.max(Math.min(x, most - margin), margin) }
         readonly property real at: within(along.position, zone === "bottom" ? parent.width : parent.height)
-        // droplet.ts `d`. off its neck the bezel doesn't cut it.
-        readonly property real deep: {
-            const d = Math.min(Math.max(depth.position + further * lead.position, 0), (zone === "bottom" ? parent.height : parent.width) - margin)
-            return d + Math.max(margin - d, 0) * snapped.progress
-        }
         // launcher/droplet.ts Drop.
         readonly property var drop: {
             if (phase === "idle") return null
-            const blob = Drops.dropBlob(deep)
-            const swell = burst.position < 0.3 ? 1 + 0.14 * ease(burst.position / 0.3) : 1.14 * (1 - ease((burst.position - 0.3) / 0.6))
-            const y = blob.y + (deep - blob.y) * snapped.progress, r = blob.r * swell
-            return Object.assign(Drops.dropShape(deep, snapped.progress, foot.position, at, y, r), Logic.navNeck(y, r, snapped.progress))
+            const deep = Math.min(Math.max(depth.position, 0), Logic.navReach)
+            const blob = Drops.dropBlob(deep), y = blob.y + Math.max(Logic.navSeat - blob.y, 0) * seat.position
+            return Object.assign(Drops.dropShape(deep, 0, foot.position, at, y, blob.r), Logic.navNeck(y, blob.r))
         }
 
         // 0 black, 1 glass.
@@ -330,7 +272,8 @@ Item {
             // the smooth minimums' most.
             readonly property real room: drop.r + drop.foot + 2
             readonly property real start: Math.floor(Math.min(drop.root, drop.x) - room)
-            readonly property var fade: Logic.navBlend(drop.y, drop.r, snapped.progress, 1 - 0.9 * Math.min(Math.max(seen.position, 0), 1))
+            // the black is the bezel's, running into it: whole at the edge, gone at its far side.
+            readonly property real clear: 1 - 0.9 * Math.min(Math.max(seen.position, 0), 1)
 
             visible: body.drop !== null
             x: start
@@ -340,7 +283,7 @@ Item {
             // the same hairline as the launcher's drop, even over black. turned, the light
             // would come from elsewhere on each edge: it is as bright all around.
             spec: Object.assign({}, Design.Theme.t.liquidGlass, { spill: 0, shadow: 0, edgeLight: 0, rimLit: 0.35, rimQuiet: 0.35, rimDamp: 0.35, glare: 0 })
-            tint: ({ attached: { top: fade.length }, startVeil: fade.start, endVeil: fade.end })
+            tint: ({ attached: { top: Math.max(drop.y + drop.r, 24) }, startVeil: 1, endVeil: clear })
             // the shader draws nothing without a shape: one far off the output, whose size
             // is the bead's for the bevel's.
             shapes: [{ x: -9999, y: -9999, width: 98, height: 98, metrics: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 } }]
@@ -348,12 +291,12 @@ Item {
         }
 
         Sign {
-            shown: body.ease(mark.progress) * (1 - body.ease(burst.position / 0.45))
+            shown: Math.min(Math.max(mark.position, 0), 1) * (0.5 + 0.5 * Math.min(Math.max(lit.position, 0), 1))
             name: body.hint
             x: body.at - width / 2
-            y: body.deep - height / 2
+            y: (body.drop?.y ?? 0) - height / 2
             rotation: -body.rotation
-            scale: 0.6 + 0.4 * shown
+            scale: 0.6 + 0.4 * mark.position
         }
     }
 

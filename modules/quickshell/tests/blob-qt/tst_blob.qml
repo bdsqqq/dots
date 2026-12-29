@@ -71,9 +71,9 @@ Item {
             const b = held(), at = bead(b)
             const along = d.zone === "bottom" ? "x" : "y", inward = d.zone === "bottom" ? "y" : "x"
             fuzzyCompare(at[along], d.to[along], 0.01)
-            // the glyph is past a fingertip, always as far.
-            fuzzyCompare(Math.abs(at[inward] - d.to[inward]), 46, d.tag === "bottom up" ? 0.01 : 12)
-            compare(b.drop.tear, 1)
+            compare(b.drop.tear, 0)
+            verify(b.drop.neck > 0)
+            verify(Math.abs(at[inward] - (d.zone === "bottom" ? 400 : d.zone === "left" ? 0 : 640)) >= Logic.navSeat - 0.5)
             // it still waits to be told, and moves nothing.
             const was = JSON.stringify(b.drop)
             wait(300)
@@ -81,17 +81,15 @@ Item {
             compare(JSON.stringify(b.drop), was)
         }
 
-        function test_ends_data() { return [].concat(...swipes.map(d => ["pop", "retract"].map(end => Object.assign({}, d, { tag: `${d.tag} ${end}`, end: end })))) }
+        function test_ends_data() { return swipes }
         function test_ends(d) {
             swipe(d)
             const b = held(), along = b.drop.x
-            // the finger had it off its neck already.
-            compare(b.drop.tear, 1)
             const seen = []
             const see = () => { if (b.drop) seen.push(b.drop) }
             b.dropChanged.connect(see)
-            blob[d.end]()
-            compare(blob.phase, d.end === "pop" ? "popping" : "retracting")
+            blob.retract()
+            compare(blob.phase, "retracting")
             tryVerify(() => !blob.active, 1000)
             b.dropChanged.disconnect(see)
             verify(!blob.visible)
@@ -99,18 +97,8 @@ Item {
             compare(Design.Motion.active, 0)
             verify(seen.length > 3)
             const last = seen[seen.length - 1]
-            if (d.end === "pop") {
-                // torn off, where it was.
-                compare(last.tear, 1)
-                // the frame it is gone on is never drawn, so this is the one before: a tenth of it at most, and only shrinking.
-                const peak = Math.max(...seen.map(s => s.r)), after = seen.slice(seen.findIndex(s => s.r === peak))
-                verify(after.every((s, i) => i === 0 || s.r <= after[i - 1].r), "swelled again")
-                verify(last.r < peak / 10, `${last.r} of ${peak}`)
-                verify(seen.every(s => s.x === along))
-            } else {
+            {
                 // the neck takes it back, where it is.
-                fuzzyCompare(last.tear, 0, 0.02)
-                verify(seen.every((s, i) => i === 0 || s.tear <= seen[i - 1].tear), "torn off again")
                 verify(seen.every(s => Math.abs(s.x - along) < 0.01))
                 // the frame before it is gone: it goes in at speed.
                 verify(Drops.dropField(last.x, 9, last) > 0, `left to vanish: ${JSON.stringify(seen.slice(-4))}`)
@@ -118,24 +106,21 @@ Item {
         }
 
         function test_only_the_held_one_ends() {
-            blob.pop()
             blob.retract()
             blob.follow(10, 10, "up", true)
             verify(!blob.active)
             swipe(swipes[0])
-            blob.pop()
-            const b = drawn()[0], x = b.drop.x
             blob.retract()
+            const b = drawn()[0], x = b.drop.x
             blob.follow(24, 20, "up", false)
-            compare(blob.phase, "popping")
+            compare(blob.phase, "retracting")
             compare(b.drop.x, x)
         }
 
-        function test_new_contact_data() { return [{ tag: "pop" }, { tag: "retract" }] }
-        function test_new_contact(d) {
+        function test_new_contact() {
             swipe(swipes[0])
             const old = held()
-            blob[d.tag]()
+            blob.retract()
             wait(60)
             blob.begin("bottom", 320, 398)
             blob.follow(320, 380, "up", false)
@@ -158,12 +143,10 @@ Item {
             compare(held().zone, "right")
         }
 
-        // over before a frame of it was drawn.
-        function test_same_tick_data() { return [{ tag: "pop" }, { tag: "retract" }] }
-        function test_same_tick(d) {
+        function test_same_tick() {
             blob.begin("left", 4, 300)
             blob.follow(20, 200, "up", true)
-            blob[d.tag]()
+            blob.retract()
             verify(blob.active)
             tryVerify(() => !blob.active, 1000)
             compare(Design.Motion.active, 0)
@@ -190,7 +173,7 @@ Item {
             still()
             verify(g.visible)
             compare(blob.hint, d.hint)
-            // upright, in the bead, clear of the fingertip.
+            // upright, in the bead.
             const mid = g.mapToItem(scene, 12, 12)
             const top = g.mapToItem(scene, 12, 0)
             fuzzyCompare(top.x, mid.x, 0.01)
@@ -199,8 +182,6 @@ Item {
                 const p = g.mapToItem(b, x, y)
                 verify(Drops.dropField(p.x, p.y, b.drop) < 0, "outside the bead")
             }
-            const inward = d.zone === "bottom" ? finger.y - mid.y : Math.abs(finger.x - mid.x)
-            fuzzyCompare(inward, 46, 0.01)
         }
 
         // undecided, or going nowhere: it shows, on the finger, and says nothing.
@@ -209,24 +190,17 @@ Item {
             const at = i => d.zone === "bottom" ? Qt.point(320, 400 - i) : Qt.point(d.zone === "left" ? i : 640 - i, 200)
             blob.begin(d.zone, at(4).x, at(4).y)
             verify(blob.active)
-            for (const i of [4, 7, 20, 60, 99]) {
+            for (const i of [4, 7, 20, 60, 79, 120, 300]) {
                 blob.follow(at(i).x, at(i).y, null, false)
                 still()
                 compare(blob.hint, "")
                 verify(!sign(held()).visible)
                 // launcher/droplet.ts dropBlob, of the finger as the launcher shows it.
-                fuzzyCompare(held().drop.y, Drops.dropBlob(Logic.previewDepth(i)).y, i < 40 ? 0.02 : 0.01)
+                fuzzyCompare(held().drop.y, Drops.dropBlob(Math.min(Logic.previewDepth(i), Logic.navReach)).y, i < 40 ? 0.02 : 0.01)
                 compare(held().drop.tear, 0)
             }
-            blob.follow(at(101).x, at(101).y, null, false)
-            still()
-            compare(held().drop.tear, 1)
-            blob.follow(at(76).x, at(76).y, null, false)
-            compare(held().torn, true)
-            blob.follow(at(74).x, at(74).y, null, false)
-            compare(held().torn, false)
         }
-        // no wall: as far as the finger goes, all of it on the output.
+        // along the edge wherever the finger is, into the screen no further than its stop.
         function test_everywhere_data() { return test_plain_data() }
         function test_everywhere(d) {
             const bottom = d.zone === "bottom", span = bottom ? 640 : 400, room = bottom ? 400 : 640
@@ -237,39 +211,9 @@ Item {
                 still()
                 const b = held(), c = bead(b), r = b.drop.r, along = bottom ? c.x : c.y, inward = bottom ? 400 - c.y : d.zone === "left" ? c.x : 640 - c.x
                 fuzzyCompare(along, Math.min(Math.max(a, 60), span - 60), 0.01)
-                fuzzyCompare(inward, Math.min(Math.max(i + 46, 60), room - 60), 0.01)
-                verify(c.x >= r && c.x <= 640 - r && c.y >= r && c.y <= 400 - r, `cut: ${c}`)
+                fuzzyCompare(inward, Math.max(Drops.dropBlob(Math.min(i, Logic.navReach)).y, Logic.navSeat), 1)
+                verify(along - r >= 0 && along + r <= span, `cut: ${c}`)
             }
-        }
-        // let go in a corner the moment it tears, it bursts at the top of its leap.
-        function test_pop_in_corner_data() {
-            return [].concat(...[
-                { tag: "bottom, left end", zone: "bottom", from: Qt.point(40, 399), to: Qt.point(40, 374), dir: "up" },
-                { tag: "bottom, right end", zone: "bottom", from: Qt.point(600, 399), to: Qt.point(600, 374), dir: "up" },
-                { tag: "left, top", zone: "left", from: Qt.point(1, 50), to: Qt.point(1, 25), dir: "up" },
-                { tag: "right, bottom", zone: "right", from: Qt.point(639, 350), to: Qt.point(639, 375), dir: "down" }
-            ].map(d => [60, 144].map(hz => Object.assign({}, d, { tag: `${d.tag}, ${hz} Hz`, hz }))))
-        }
-        function test_pop_in_corner(d) {
-            blob.begin(d.zone, d.from.x, d.from.y)
-            blob.follow(d.to.x, d.to.y, d.dir, true)
-            const b = held()
-            blob.pop()
-            // by hand and in one call: every frame of it, at any speed of this renderer.
-            const springs = b.children.filter(c => "tuning" in c && "target" in c && c.target !== c.position).map(c => ({ c, s: { x: c.position, v: 0 } }))
-            let most = 0
-            for (let i = 0; i < d.hz && b.drop; i++) {
-                const c = bead(b), r = b.drop.r, along = d.zone === "bottom" ? c.x : c.y
-                most = Math.max(most, r)
-                verify(along - r >= 0 && along + r <= (d.zone === "bottom" ? 640 : 400), `clipped in frame ${i}: ${along}, ${r}`)
-                for (const k of springs) {
-                    if (!b.drop) break
-                    k.s = Logic.springStep(k.s, k.c.target, k.c.tuning.omega, k.c.tuning.zeta, 1 / d.hz)
-                    k.c.position = k.s.x
-                }
-            }
-            verify(most > 52, `never swelled: ${most}`)
-            verify(!blob.active)
         }
         // a wobble is no decision: the same bead, saying the same.
         function test_wobble_data() { return swipes }
@@ -286,24 +230,6 @@ Item {
             compare(sign(b).shown, 1)
         }
 
-        // found out only after the lift.
-        function test_late_bump_data() { return swipes }
-        function test_late_bump(d) {
-            swipe(d)
-            const b = held(), seen = []
-            compare(b.drop.tear, 1)
-            const see = () => { if (b.drop) seen.push(b.drop) }
-            b.dropChanged.connect(see)
-            blob.bump()
-            blob.retract()
-            compare(blob.phase, "bumping")
-            tryVerify(() => !blob.active, 1000)
-            b.dropChanged.disconnect(see)
-            fuzzyCompare(seen[seen.length - 1].tear, 0, 0.02)
-            verify(seen.every((s, i) => s.r <= 51.01 && (i === 0 || s.tear <= seen[i - 1].tear)), "popped")
-            blob.bump()
-            verify(!blob.active)
-        }
         // the window gets its size only once it maps.
         function test_unsized() {
             late.width = late.height = 0
@@ -314,7 +240,7 @@ Item {
             unsized.follow(340, 130, "down", false)
             wait(600)
             const b = unsized.children.find(c => c.phase === "held"), at = b.mapToItem(late, b.drop.x, b.drop.y)
-            verify(Math.abs(at.x - 294) < 1 && Math.abs(at.y - 130) < 1, `${at}`)
+            verify(Math.abs(640 - at.x - Drops.dropBlob(Logic.navReach).y) < 1 && Math.abs(at.y - 130) < 1, `${at}`)
             unsized.reset()
         }
 
@@ -355,7 +281,7 @@ Item {
                 verify(painted(spot(rim, side)) !== painted(spot(rim - 8, side)))
                 compare(name(read(shot, rim, side)), painted(spot(rim - 8, side)), `unbent, ${side}`)
             }
-            const near = read(shot, -36, 8)
+            const near = read(shot, 2 - Math.floor(b.drop.y), 8)
             verify(near.r + near.g + near.b < 0.1, `not the bezel's: ${near}`)
             // it follows, and without one it is black.
             painting.visible = false
@@ -391,12 +317,12 @@ Item {
             const b = held()
             blob.retract()
             const deep = b.drop.y
-            tryVerify(() => b.drop.y < deep - 20, 1000, "never went back")
+            tryVerify(() => b.drop.y < deep - 10, 1000, "never went back")
             const was = b.drop
             blob.begin("right", 630, 182)
             verify(held() === b, "a second bead")
             compare(drawn().length, 1)
-            for (const k of ["root", "x", "y", "r", "neck", "tear"]) fuzzyCompare(b.drop[k], was[k], 0.01, k)
+            for (const k of ["root", "x", "y", "r", "neck"]) fuzzyCompare(b.drop[k], was[k], 0.01, k)
             blob.follow(628, 190, "down", false)
             compare(blob.hint, "workspace-up")
             still()
@@ -433,7 +359,7 @@ Item {
             const go = (x, y, dir, full) => {
                 const was = b.drop
                 blob.follow(x, y, dir, full)
-                for (const k of ["x", "y", "r"]) verify(Math.abs(b.drop[k] - was[k]) <= 6.1, `jumped: ${JSON.stringify([was, b.drop])}`)
+                for (const k of ["x", "y", "r"]) verify(Math.abs(b.drop[k] - was[k]) <= 6.6, `jumped: ${JSON.stringify([was, b.drop])}`)
                 compare(b.drop.tear, was.tear)
                 compare(held(), b)
                 compare(drawn().length, 1)
@@ -449,9 +375,7 @@ Item {
             compare(sign(b).shown, 1)
             fuzzyCompare(bead(b).x, 242, 0.01)
         }
-        function test_sign_ends_data() {
-            return [].concat(...signs.map(d => ["pop", "retract"].map(end => Object.assign({}, d, { tag: `${d.tag} ${end}`, end: end }))))
-        }
+        function test_sign_ends_data() { return signs }
         function test_sign_ends(d) {
             blob.begin(d.zone, 320, 200)
             blob.follow(320 + d.dx, 200 + d.dy, d.dir, true)
@@ -462,11 +386,11 @@ Item {
             // how far the glyph reaches from the middle of what shows, and how far that goes.
             const see = () => { if (b.drop) seen.push([g.shown, 12 * g.scale, Math.min(b.drop.r, (b.drop.y + b.drop.r) / 2), b.drop.y]) }
             b.dropChanged.connect(see)
-            blob[d.end]()
+            blob.retract()
             tryVerify(() => !blob.active, 1000)
             b.dropChanged.disconnect(see)
             verify(seen.some(s => s[0] > 0 && s[0] < full), "fades")
-            for (const [opacity, reach, room, y] of seen) if (opacity > 0.01) verify(reach < room, `${opacity} ${reach} ${room} ${y}`)
+            for (const [opacity, reach, room, y] of seen) if (opacity > 0.05) verify(reach < room, `${opacity} ${reach} ${room} ${y}`)
             verify(!g.visible)
         }
 
@@ -510,33 +434,12 @@ Item {
                 const at = Qt.point(d.from.x + (d.to.x - d.from.x) * i / 10, d.from.y + (d.to.y - d.from.y) * i / 10)
                 blob.follow(at.x, at.y, d.dir, false)
                 fuzzyCompare(bead(b)[along], at[along], 0.01)
-                fuzzyCompare(b.deep, b.turned(at).y + 46, 0.01)
             }
-        }
-        // the launcher's spring and neck: off within a few frames, and back on it as fast.
-        function test_snap_data() { return swipes }
-        function test_snap(d) {
-            blob.begin(d.zone, d.from.x, d.from.y)
-            blob.follow(d.to.x, d.to.y, d.dir, false)
-            still()
-            const b = held()
-            compare(b.drop.tear, d.tag === "bottom up" ? 1 : 0)
-            for (const full of [true, false, true]) {
-                const was = b.drop
-                blob.follow(d.to.x, d.to.y, d.dir, full)
-                for (const k of ["x", "y", "r", "neck"]) fuzzyCompare(b.drop[k], was[k], 0.01, "jumped")
-                still()
-                compare(b.drop.tear, full || d.tag === "bottom up" ? 1 : 0)
-                compare(sign(b).shown > 0, full || b.drop.tear === 0)
-            }
-            const run = hz => { let s = { x: 0, v: 0 }, t = 0; while (Drops.dropShape(100, s.x, 0, 0, 0, 0).tear < 1 && t < 1) { s = Logic.springStep(s, 1, Design.Theme.t.fluidDroplet.omega, Design.Theme.t.fluidDroplet.zeta, 1 / hz); t += 1 / hz } return t }
-            for (const hz of [60, 144]) verify(run(hz) < 0.12, `${run(hz)}`)
         }
 
-        // only the caller's word ends it, torn off or not; and a rotation is at once.
-        function test_reset_torn() {
+        // a rotation is at once.
+        function test_reset() {
             swipe(swipes[3])
-            compare(held().drop.tear, 1)
             blob.reset()
             verify(!blob.active)
             compare(drawn().length, 0)
@@ -544,7 +447,7 @@ Item {
             // nothing of it is left in the next.
             blob.begin("bottom", 300, 396)
             blob.follow(300, 392, "up", false)
-            compare(held().drop.tear, 0)
+            verify(!held().full)
         }
 
         function test_pixels_data() { return swipes }
@@ -557,7 +460,7 @@ Item {
             verify(shot.red(at.x, at.y + 26) < 40)
             // it takes only its own part of the edge.
             compare(shot.pixel(320, 20), "#ffffff")
-            blob.pop()
+            blob.retract()
             tryVerify(() => !blob.active, 1000)
             shot = grabImage(scene)
             compare(shot.pixel(at.x, at.y), "#ffffff")

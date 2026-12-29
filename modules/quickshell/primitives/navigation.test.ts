@@ -420,9 +420,8 @@ test("wherever one finger goes, it keeps the contact and never gets two actions"
   }
 });
 
-test("a pull up tears off as deep as the launcher's drop, and a throw counts as its does", () => {
+test("a pull up acts from 54px deep or thrown, and always while its glyph is lit", () => {
   const deep = (px: number, t: number, from = navDown(noNav, "bottom", 300, 796, 0, 1.5, 800)) => navMove(from, 300, 800 - px, t);
-  // the bead is navLead further in than the finger.
   assert.equal(deep(53, 400).progress, 1);
   assert.equal(deep(53, 400).full, false);
   assert.equal(navUp(deep(53, 400), true, 900).action, null);
@@ -431,8 +430,9 @@ test("a pull up tears off as deep as the launcher's drop, and a throw counts as 
   assert.equal(navUp(deep(40, 50), true, 55).action, "toggle-overview", "thrown");
   assert.equal(navUp(deep(40, 50), true, 1055, { lastTimestamp: 50, timestamp: 55 }).action, "toggle-overview", "thrown, told late");
   assert.equal(navUp(deep(40, 50), true, 900).action, null, "rested");
-  const torn = deep(100, 400, deep(100, 300));
-  assert.equal(navUp(deep(60, 410, torn), true, 412).action, null, "thrown back");
+  const lit = deep(60, 410, deep(100, 400, deep(100, 300)));
+  assert.equal(lit.full, true);
+  assert.equal(navUp(lit, true, 412).action, "toggle-overview", "lit, however it moves");
 });
 
 test("cancel, missing release, and a second finger suppress every lift until all fingers are up", () => {

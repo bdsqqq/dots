@@ -65,10 +65,9 @@ PanelWindow {
     property var device: null
     property bool streaming: false
     property bool overviewOverGame: false
-    property var pending: null
     // a top or bar press wins in either order, even before its pull locks.
     required property bool blocked
-    onBlockedChanged: if (blocked && (nav.swipe.fingers || pending)) cancel()
+    onBlockedChanged: if (blocked && nav.swipe.fingers) cancel()
     signal cancelled()
 
     // lisgd uses the whole swipe, even when the last leg cancelled. keep
@@ -98,7 +97,6 @@ PanelWindow {
     onOrientationChanged: abandon(true)
     function cancel(): void {
         hold.stop()
-        pending = null
         nav = Logic.navCancel(nav)
         blob.retract()
         cancelled()
@@ -130,8 +128,6 @@ PanelWindow {
             cancel()
             return
         }
-        if (pending) blob.retract()
-        pending = null
         device = source
         landedZone = zone
         streaming = observed
@@ -185,16 +181,15 @@ PanelWindow {
         device = null
         streaming = false
         const streamBound = observed || overviewOverGame
+        blob.retract()
         if (!result.action || (streamBound && queue.length >= 8)) {
-            blob.retract()
             if (gesture && (handed || result.inward)) gesture.mine = false
             tell("skipped", result.action ? "queue_full" : "incomplete")
             return result.inward
         }
-        pending = action.createObject(root, { command: ["niri", "msg", "action", result.action],
-            releasedAt: Date.now(), gesture: gesture, streamBound, fromOverview: overviewOverGame })
+        queue.push(action.createObject(root, { command: ["niri", "msg", "action", result.action],
+            releasedAt: Date.now(), gesture: gesture, streamBound, fromOverview: overviewOverGame }))
         gesture = null
-        queue.push(pending)
         if (queue.length === 1) dispatch()
         return false
     }
@@ -222,10 +217,6 @@ PanelWindow {
     }
     function streamLost(): void {
         for (const run of queue) if (run.streamBound) run.expired = true
-        if (pending?.streamBound) {
-            pending = null
-            blob.retract()
-        }
     }
     function dispatch(): void {
         const run = queue[0]
@@ -238,11 +229,6 @@ PanelWindow {
         deadline.interval = Logic.navTimeoutMs
         deadline.restart()
         run.before = navigationState
-        // Predict from the layout at dispatch, but let niri decide the move.
-        if (pending === run && Logic.niriCanNavigate(run.before, run.command[3]) === false) {
-            blob.bump()
-            pending = null
-        }
         run.running = true
     }
     function report(run: var, outcome: string, reason: string): void {
@@ -251,12 +237,6 @@ PanelWindow {
     function finish(run: var, success: bool): void {
         deadline.stop()
         queue.shift()
-        if (pending === run) {
-            pending = null
-            if (success) blob.pop()
-            else if (run.ok && !run.changed && !run.expired) blob.bump()
-            else blob.retract()
-        }
         run.running = false
         run.destroy()
         dispatch()

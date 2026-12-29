@@ -17,7 +17,8 @@ ShellCase {
         }
     }
     function feedback() { return host("edge-feedback") }
-    function bead() { return find(feedback().contentItem, i => "pop" in i && "phase" in i) }
+    function bead() { return find(feedback().contentItem, i => "retract" in i && "hint" in i) }
+    function last() { const q = feedback().queue; return q[q.length - 1] ?? null }
     function finish(process, code, status) {
         if (code !== undefined) process.exited(code, status ?? 0)
         process.running = false
@@ -177,10 +178,8 @@ ShellCase {
         compare(commands.length, 0)
         f.up()
         compare(commands, [["niri", "msg", "action", "toggle-overview"]])
-        finish(feedback().pending, 0)
-        compare(bead().phase, "held")
+        finish(last(), 0)
         report({ overview: true })
-        compare(bead().phase, "popping")
     }
     function test_release_data() {
         return [
@@ -209,18 +208,15 @@ ShellCase {
         f.up()
         compare(commands, [["niri", "msg", "action", d.action]])
         compare(shell.surfaces.wanted, "none")
-        verify(w.pending !== null && w.visible)
-        compare(bead().phase, "held")
+        verify(last() !== null)
+        compare(bead().phase, "retracting", "the lift takes it away, whatever becomes of the action")
         if (d.dx) {
             report({ window: 12 })
-            compare(bead().phase, "held")
-            finish(w.pending, 0)
+            finish(last(), 0)
         } else {
-            finish(w.pending, 0)
-            compare(bead().phase, "held")
+            finish(last(), 0)
             report(d.tag === "bottom-up" ? { overview: true } : { workspace: 2, window: null })
         }
-        compare(bead().phase, "popping")
         tryCompare(w, "visible", false)
     }
     function test_top_touch_wins_data() {
@@ -261,8 +257,7 @@ ShellCase {
         finger(0, 4, 440).to(4, 320).up()
         compare(commands.length, 1)
         report({ workspace: 3 })
-        finish(feedback().pending, 0)
-        compare(bead().phase, "popping")
+        finish(last(), 0)
         tryCompare(feedback(), "visible", false)
     }
     function test_right_inward_data() {
@@ -298,7 +293,7 @@ ShellCase {
         compare(commands.length, 0)
         f.up()
         compare(commands, [["niri", "msg", "action", "focus-window-or-workspace-up"]])
-        finish(feedback().pending, 0)
+        finish(last(), 0)
         report({ workspace: 2 })
         rest()
     }
@@ -326,9 +321,8 @@ ShellCase {
         ipc("edge", "fallback", "right")
         compare(shell.surfaces.wanted, "none")
         compare(commands, [["niri", "msg", "action", "focus-window-or-workspace-up"]])
-        finish(feedback().pending, 0)
+        finish(last(), 0)
         report({ workspace: 2 })
-        compare(bead().phase, "popping")
         rest()
     }
     function test_turn_to_notifications_data() {
@@ -366,7 +360,7 @@ ShellCase {
         compare(commands.length, d.dy === 100 ? 1 : 0)
         if (d.dy === 100) {
             report({ workspace: 2 })
-            finish(feedback().pending, 0)
+            finish(last(), 0)
         }
         rest()
         verify(!feedback().visible)
@@ -385,7 +379,7 @@ ShellCase {
             verify(!shell.barVisible)
         }
         f.up()
-        finish(feedback().pending, 0)
+        finish(last(), 0)
         report({ workspace: 2 })
         ipc("edge", "fallback", d.zone)
         compare(shell.barVisible, d.zone === "topLeft" && d.y === 51)
@@ -418,7 +412,7 @@ ShellCase {
         ipc("edge", "fallback", "right")
         compare(shell.surfaces.wanted, "center")
         f.up()
-        finish(feedback().pending, 0)
+        finish(last(), 0)
         report({ window: 12 })
         rest()
     }
@@ -512,7 +506,7 @@ ShellCase {
             Design.Compositor.liveCapture = true
         }
     }
-    function test_boundary_recoils_on_lift_but_still_dispatches() {
+    function test_boundary_still_dispatches() {
         report({ bounds: { down: false } })
         const w = feedback()
         const f = finger(0, 4, 440).to(4, 320)
@@ -521,7 +515,6 @@ ShellCase {
         compare(w.queue.length, 1)
         compare(w.queue[0].command[3], "focus-window-or-workspace-down")
         verify(w.queue[0].running)
-        compare(bead().phase, "bumping")
         finish(w.queue[0], 0)
         tryCompare(w, "visible", false)
     }
@@ -529,23 +522,20 @@ ShellCase {
         report({ window: 10, bounds: { left: false, right: true } })
         const w = feedback()
         finger(0, 640, 796).to(520, 796).up()
-        const first = w.pending
+        const first = w.queue[0]
         finger(1, 640, 796).to(760, 796).up()
-        compare(bead().phase, "held")
         report({ window: 11, bounds: { left: true, right: false } })
         finish(first, 0)
-        compare(w.pending.command[3], "focus-column-left")
+        compare(last().command[3], "focus-column-left")
         report({ window: 10 })
-        finish(w.pending, 0)
-        compare(bead().phase, "popping")
+        finish(last(), 0)
         tryCompare(w, "visible", false)
     }
     function test_dispatch_failure() {
         for (const [code, status] of [[1, 0], [0, 1], [undefined, undefined]]) {
             finger(0, 4, 440).to(4, 320).up()
             report({ window: shell.niriState.focus.window + 1 })
-            finish(feedback().pending, code, status)
-            compare(bead().phase, "retracting")
+            finish(last(), code, status)
             tryCompare(feedback(), "visible", false)
         }
     }
@@ -553,19 +543,16 @@ ShellCase {
         commands = []
         const w = feedback()
         finger(0, 4, 440).to(4, 320).up()
-        const first = w.pending
+        const first = last()
         const next = finger(1, 640, 796).to(520, 796)
         next.up()
         compare(commands.length, 1)
         report({ window: 11 })
         finish(first, 0)
-        compare(bead().phase, "held")
         compare(commands.length, 2)
-        const second = w.pending
+        const second = last()
         finish(second, 0)
-        compare(bead().phase, "held")
         report({ window: 10 })
-        compare(bead().phase, "popping")
         tryCompare(w, "visible", false)
     }
     function test_fullscreen_after_dispatch() {
@@ -574,35 +561,27 @@ ShellCase {
         shell.niriState.fullscreen = true
         compare(at(4, 440), "")
         compare(at(640, 796), "")
-        compare(bead().phase, "held")
         report({ workspace: 2 })
-        finish(w.pending, 0)
-        compare(bead().phase, "popping")
+        finish(last(), 0)
         tryCompare(w, "visible", false)
     }
     function test_noop_then_swipe() {
         commands = []
         const w = feedback()
         finger(0, 640, 796).to(520, 796).up()
-        finish(w.pending, 0)
+        finish(last(), 0)
         report({ overview: true, workspace: 2, window: 11 })
-        compare(bead().phase, "held", "a different workspace isn't a column change")
         finger(0, 4, 440).to(4, 320).up()
         tryVerify(() => commands.length === 2, 1000)
-        compare(bead().phase, "held")
-        finish(w.pending, 0)
-        compare(bead().phase, "held")
+        finish(last(), 0)
         report({ window: 12 })
-        compare(bead().phase, "popping")
         tryCompare(w, "visible", false)
     }
     function test_noop_or_unknown() {
         report({ overview: null })
         finger(0, 640, 796).to(640, 650).up()
-        finish(feedback().pending, 0)
+        finish(last(), 0)
         report({ overview: true, window: 12 })
-        compare(bead().phase, "held")
-        tryCompare(bead(), "phase", "bumping", 1000)
         tryCompare(feedback(), "visible", false)
     }
     function test_hung_process_does_not_replay_expired_swipes() {
@@ -611,9 +590,8 @@ ShellCase {
         finger(0, 4, 440).to(4, 320).up()
         finger(1, 640, 796).to(520, 796).up()
         compare(commands.length, 1)
-        w.pending.releasedAt = Date.now() - Logic.navTimeoutMs
-        tryCompare(w, "visible", false, Logic.navTimeoutMs + 1000)
-        compare(w.queue.length, 0)
+        last().releasedAt = Date.now() - Logic.navTimeoutMs
+        tryVerify(() => w.queue.length === 0, Logic.navTimeoutMs + 1000)
         compare(commands.length, 1)
     }
     function test_disconnect_or_rotation_drops_queue() {
@@ -626,7 +604,7 @@ ShellCase {
             if (rotate) Quickshell.screen.width = 800
             else shell.niriState.ready = false
             compare(w.queue.length, 0)
-            compare(w.pending, null)
+            compare(last(), null)
             shell.niriState.ready = true
             Quickshell.screen.width = 1280
             tryCompare(w, "visible", false)
@@ -688,39 +666,31 @@ ShellCase {
         return out
     }
     function test_offsets_are_the_launchers() {
-        const top = replay("top", inwardPath)
+        const path = inwardPath.filter(p => p[1] <= Logic.navReach)
+        const top = replay("top", path)
         rest()
-        // nothing to decide: in from the left leads nowhere.
-        const left = replay("left", inwardPath)
+        const left = replay("left", path)
         rest()
-        console.log("OFFSETS inward", JSON.stringify({ path: inwardPath, top, left }))
-        for (let i = 0; i < top.length; i++) for (const k of [0, 1])
-            verify(Math.abs(top[i][k] - left[i][k]) < 1, `${inwardPath[i]}: ${top[i]} ${left[i]}`)
-        // decided, it is the launcher's of a finger navLead px further in.
-        const lead = Logic.navLead
-        const along = [[14, 5], [22, 8], [28, 12], [24, 16], [30, 20]]
-        const deeper = replay("top", along, lead)
-        rest()
-        const got = { top: deeper }
-        for (const zone of ["bottom", "left", "right"]) {
-            got[zone] = replay(zone, along)
-            rest()
-            for (let i = 0; i < along.length; i++) {
-                verify(Math.abs(got[zone][i][0] - deeper[i][0]) < 1, `${zone} along ${along[i]}: ${got[zone][i]} ${deeper[i]}`)
-                verify(Math.abs(got[zone][i][1] - lead - deeper[i][1]) < 1, `${zone} inward ${along[i]}: ${got[zone][i]} ${deeper[i]}`)
-            }
+        for (let i = 0; i < path.length; i++) for (const k of [0, 1])
+            verify(Math.abs(top[i][k] - left[i][k]) < 1, `${path[i]}: ${top[i]} ${left[i]}`)
+    }
+    // the finger goes on, the bead doesn't, and stays on the edge.
+    function test_hard_stop_data() { return [{ tag: "left", zone: "left" }, { tag: "bottom", zone: "bottom" }] }
+    function test_hard_stop(d) {
+        const f = go(begin(d.zone), d.zone, 0, Logic.navReach)
+        tryVerify(() => still(d.zone))
+        const stop = body().drop
+        for (const deep of [120, 300, 600]) {
+            go(f, d.zone, 0, deep)
+            tryVerify(() => still(d.zone))
+            for (const k of ["x", "y", "r"]) fuzzyCompare(body().drop[k], stop[k], 0.1, k)
+            compare(body().drop.tear, 0)
+            verify(body().drop.neck > 0)
         }
-        const up = [[0, 9], [1, 16], [2, 30], [2, 45], [2, 51]]
-        const upTop = replay("top", up, lead)
+        go(f, d.zone, 90, 600)
+        tryVerify(() => Math.abs(body().drop.x - body().turned(on(d.zone, 90, 600)).x) < 0.6, 600, "along the edge it still follows")
+        f.up()
         rest()
-        const upBottom = replay("bottom", up)
-        rest()
-        // the same finger on the top, for what the lead makes of it.
-        const same = replay("top", up)
-        rest()
-        for (let i = 0; i < up.length; i++)
-            verify(Math.abs(upBottom[i][0] - upTop[i][0]) < 1 && Math.abs(upBottom[i][1] - lead - upTop[i][1]) < 1, `up ${up[i]}: ${upBottom[i]} ${upTop[i]}`)
-        console.log("OFFSETS decided", JSON.stringify({ along, got, up, upTop, upBottom, same }))
     }
     function test_shows_as_the_launcher_data() { return ["left", "right", "bottom"].map(zone => ({ tag: zone, zone })) }
     function test_shows_as_the_launcher(d) {
@@ -771,17 +741,22 @@ ShellCase {
     function test_back_and_forward_data() { return ways }
     function test_back_and_forward(d) {
         const f = go(begin(d.zone), d.zone, ...d.to)
-        tryVerify(() => body()?.torn && body().drop.tear === 1)
-        const one = body(), back = d.to.map((v, i) => i ? 4 + (v - 4) * 0.12 : v * 0.12)
+        tryVerify(() => body()?.full)
+        const one = body(), hint = one.hint, back = d.to.map((v, i) => i ? 4 + (v - 4) * 0.12 : v * 0.12)
+        verify(hint !== "")
         go(f, d.zone, ...back)
-        tryVerify(() => !one.torn && one.drop.tear === 0, 1000, "rejoins")
+        tryVerify(() => !one.full, 1000)
         compare(body(), one)
+        // back at the bezel it keeps its glyph.
+        wait(400)
+        compare(one.hint, hint)
+        verify(one.drop.y >= Logic.navSeat - 0.5)
         f.up()
         compare(commands.length, 0)
         rest()
         const g = go(begin(d.zone), d.zone, ...d.to)
         go(go(g, d.zone, ...back), d.zone, ...d.to)
-        tryVerify(() => body()?.torn, 1000, "tears again")
+        tryVerify(() => body()?.full, 1000)
         g.up()
         compare(commands.map(c => c[3]), [d.action])
         confirm()
@@ -791,7 +766,7 @@ ShellCase {
         const f = go(begin(d.zone), d.zone, ...d.to)
         wait(5000)
         compare(bead().phase, "held")
-        verify(body().torn)
+        verify(body().full)
         compare(commands.length, 0)
         f.up()
         compare(commands.map(c => c[3]), [d.action])
@@ -804,7 +779,7 @@ ShellCase {
     function test_wobble_keeps_the_bead_data() { return ways }
     function test_wobble_keeps_the_bead(d) {
         const f = go(begin(d.zone), d.zone, ...d.to)
-        tryVerify(() => body()?.torn)
+        tryVerify(() => body()?.full)
         const one = body(), up = d.to[1] > 100
         for (const [a, i] of [[6, -9], [-8, 7], [13, -14], [-13, 15], [2, 3], [0, 0]]) {
             // across the way it goes, and back along it.
@@ -847,9 +822,6 @@ ShellCase {
         wait(1700)
         compare(bead().phase, "held")
         compare(bead().hint, "")
-        tryCompare(body().drop, "tear", 1)
-        go(f, "left", 2, 420)
-        tryVerify(() => Math.abs(body().drop.y - body().turned(on("left", 2, 420)).y) < 0.6, 600, "left behind")
         f.up()
         rest()
         compare(commands.length, 0)
@@ -865,10 +837,10 @@ ShellCase {
             const b = body(), c = b.mapToItem(feedback().contentItem, b.drop.x, b.drop.y)
             verify(c.x - b.drop.r >= 0 && c.x + b.drop.r <= 1280, `${c} ${b.drop.r}`)
         }
-        tryVerify(() => body().torn)
+        tryVerify(() => body().full)
         inside()
         f.to(d.x + d.way * 120, 740)
-        tryVerify(() => body().torn && still("bottom"))
+        tryVerify(() => body().full && still("bottom"))
         inside()
         compare(bead().hint, d.way > 0 ? "column-left" : "column-right")
         f.up()
@@ -879,7 +851,7 @@ ShellCase {
     }
     function test_rotation_resets_a_held_bead() {
         const f = go(begin("bottom"), "bottom", 4, 120)
-        tryVerify(() => body()?.torn)
+        tryVerify(() => body()?.full)
         Quickshell.screen.orientation = 1
         compare(bead().phase, "idle")
         verify(!feedback().visible)
@@ -889,7 +861,7 @@ ShellCase {
     }
     function test_new_contact_during_the_last_end() {
         const f = go(begin("bottom"), "bottom", 100, 14)
-        tryVerify(() => body()?.torn)
+        tryVerify(() => body()?.full)
         f.up()
         const p = on("left", 0, 4)
         const g = go(finger(1, p.x, p.y), "left", 100, 14)
@@ -909,7 +881,7 @@ ShellCase {
         try {
             const s = host("edge:right").surface
             const f = go(begin("right"), "right", 120, 10)
-            tryVerify(() => body()?.torn)
+            tryVerify(() => body()?.full)
             go(f, "right", 120, 60, 4)
             tryVerify(() => s.mapped && s.revealed && s.pull)
             tryCompare(feedback(), "visible", false, 250)

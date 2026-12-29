@@ -2793,18 +2793,16 @@ function noticeColumn(x, top, width) {
 const navDistance = 50;
 /** how long a swipe's action may take, from the lift on. the finger itself has all the time it wants. */
 const navTimeoutMs = 1500;
-/** px further in than the finger a bead with a glyph is, so that a fingertip doesn't cover it. */
-const navLead = 46;
-/** the launcher's own (../launcher/droplet.ts dropTravel, dropBack): px deep its drop tears off, and the share of the way under which it is taken back. */
+/** the finger's depth past which a bead comes no further out of the edge. */
+const navReach = 79;
+/** how deep the middle of a bead with a glyph is at least: a swipe along the edge hardly leaves it, and would hide it in the bezel. */
+const navSeat = 32;
+/** the launcher's own (../launcher/droplet.ts dropTravel, dropBack): px its drop is pulled to open, and the share of the way under which it is taken back. */
 const navTravel = 100;
 const navBack = 0.75;
-/** 1 where a pull up tears off, with the finger `depth` px in: as the launcher's, for where its bead is. */
+/** 1 where a pull up opens the overview: 54px deep. */
 function navPulled(depth) {
-  return (depth + navLead) / navTravel;
-}
-/** whether a bead `depth` px in is off its neck: as the launcher's, and also wherever letting go acts. */
-function navTorn(torn, depth, full) {
-  return full || depth / navTravel >= (torn ? navBack : 1);
+  return (depth + 46) / navTravel;
 }
 // allow roughly two pixels of drift per three forward, leaving a gap at diagonals.
 const navLeniency = 34;
@@ -2859,25 +2857,13 @@ function navAction(zone, direction) {
 
 /**
  * how a bead of radius `r`, its middle `deep` px in, hangs on the bezel. the
- * launcher's neck is as wide as its drop until it is 62px out, and one led by
- * `navLead` lives at about that depth: all neck. this one is a thread from the
- * start, thinner the longer it is, and out no further than the bead. `torn`: 0 on it, 1 off.
+ * launcher's neck is as wide as its drop until it is 62px out; this one is thin
+ * from the start, thinner the longer it is, and out no further than the bead.
  */
-function navNeck(deep, r, torn) {
-  const on = 1 - Math.min(Math.max(torn / 0.45, 0), 1);
+function navNeck(deep, r) {
   const long = Math.min(Math.max((deep - r) / (navTravel - r), 0), 1);
   const out = Math.min(Math.max((deep + r) / r, 0), 1);
-  return { neck: (Math.min(15 - 7 * long, Math.max(deep + r, 0)) + 1) * on - 1, foot: (26 - 6 * long) * out * on, shoulder: 22 * on };
-}
-/**
- * the black in a bead is the bezel's, running into it: whole at the edge, gone
- * at its far side, and only while it hangs there. off its neck there is none.
- * ending any sooner it drew a line across the bead.
- * `clear`: the veil of the glass itself.
- */
-function navBlend(deep, r, torn, clear) {
-  const on = 1 - Math.min(Math.max(torn, 0), 1);
-  return { length: Math.max(deep + r, 24), start: clear + (1 - clear) * on, end: clear };
+  return { neck: Math.min(15 - 7 * long, Math.max(deep + r, 0)), foot: (26 - 6 * long) * out, shoulder: 22 };
 }
 
 const navOrigin = { x: 0, y: 0, t: 0 };
@@ -2996,12 +2982,12 @@ function navUp(p, released, t, point) {
   // a turned pull must first earn a swipe; direct pulls keep their flick.
   const inward = single && p.inward && (!p.turned || p.along * p.scale >= navDistance);
   let acts = p.full;
-  if (p.zone === "bottom" && p.direction === "up" && (acts || p.progress === 1)) {
-    // thrown, as the launcher's. the event clock knows how long it had rested
+  if (!acts && p.zone === "bottom" && p.direction === "up" && p.progress === 1) {
+    // thrown, as the launcher's. never against a lit glyph: that one acts. the event clock knows how long it had rested
     // even when the lift is delivered late.
     const last = p.samples[p.samples.length - 1];
     const at = point && point.lastTimestamp > 0 && point.timestamp >= point.lastTimestamp ? last.t + point.timestamp - point.lastTimestamp : t;
-    acts = snapTarget(navPulled(last.x), flick(p.samples, at) / navTravel, acts ? navBack : 1) === 1;
+    acts = snapTarget(navPulled(last.x), flick(p.samples, at) / navTravel, 1) === 1;
   }
   const action = single && !inward && acts && p.direction ? navAction(p.zone, p.direction) : null;
   const swipe = swipeUp(p.swipe);

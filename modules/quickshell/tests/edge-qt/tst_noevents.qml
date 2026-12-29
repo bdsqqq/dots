@@ -44,7 +44,7 @@ ShellCase {
         const feedback = host("edge-feedback")
         for (let i = 0; i < 2; i++) {
             finger(i, 4, 440).to(4, 320).up()
-            const process = feedback.pending
+            const process = feedback.queue[0]
             verify(process)
             process.exited(1, 0)
             process.running = false

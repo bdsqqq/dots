@@ -602,7 +602,7 @@ ShellCase {
         compare(at(640, 796), "")
         feed(event("down", 640, 796, 100) + event("move", 640, 650, 200) + event("up", 640, 650, 220))
         compare(commands, ["toggle-overview"])
-        const run = nav().pending
+        const run = nav().queue[0]
         overview(true)
         run.exited(0, 0)
         run.running = false
@@ -636,7 +636,7 @@ ShellCase {
         connect()
         overview(true)
         finger(0, 640, 796).to(640, 630).up()
-        const run = nav().pending
+        const run = nav().queue[0]
         finger(0, 640, 796).to(640, 630).up()
         compare(nav().queue.length, 2)
         overview(false)
