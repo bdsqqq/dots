@@ -96,20 +96,15 @@ QtObject {
     }
 
     // the user's dismissal: a live notice is dismissed with the server too
-    // (its popup hears `closed` and forgets it again: a no-op).
-    function dismissEntry(e): void {
-        const live = e.live
-        forget(e.id)
-        if (live && typeof live.dismiss === "function") live.dismiss()
+    // (its popup hears `closed` and forgets it again: a no-op). all of them
+    // leave `entries` in one change, since each one lays the center out again,
+    // and before any `dismiss`, whose handlers may record a new one.
+    function dismissAll(gone): void {
+        if (gone.length === 0) return
+        entries = entries.filter(e => !gone.includes(e))
+        for (const { live } of gone) if (live && typeof live.dismiss === "function") live.dismiss()
     }
-    function dismiss(id: int): void {
-        const i = indexOf(id)
-        if (i >= 0) dismissEntry(entries[i])
-    }
-    function dismissGroup(key: string): void {
-        for (const e of entries.filter(x => x.key === key)) dismissEntry(e)
-    }
-    function clearAll(): void {
-        for (const e of entries.slice()) dismissEntry(e)
-    }
+    function dismiss(id: int): void { dismissAll(entries.filter(e => e.id === id)) }
+    function dismissGroup(key: string): void { dismissAll(entries.filter(e => e.key === key)) }
+    function clearAll(): void { dismissAll(entries) }
 }
