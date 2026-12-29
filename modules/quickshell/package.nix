@@ -15,8 +15,9 @@
 # whatever PATH the session inherited.
 #
 # quickshell-screencopy-output.patch, quickshell-icc-buffer-constraints.patch,
-# quickshell-screencopy-frame-interval.patch and
-# quickshell-ipc-subcommand-fallthrough.patch apply everywhere; hosts can add more
+# quickshell-screencopy-frame-interval.patch,
+# quickshell-ipc-subcommand-fallthrough.patch and quickshell-input-only.patch
+# apply everywhere; hosts can add more
 # through inputs.quickshellPatches (modules/headless-desktop does).
 inputs: final: prev: {
   quickshellWrapped = let
@@ -29,6 +30,7 @@ inputs: final: prev: {
           ./quickshell-icc-buffer-constraints.patch
           ./quickshell-screencopy-frame-interval.patch
           ./quickshell-ipc-subcommand-fallthrough.patch
+          ./quickshell-input-only.patch
         ]
         ++ (inputs.quickshellPatches or [ ]);
     });
