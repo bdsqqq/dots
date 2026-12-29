@@ -83,7 +83,31 @@ Item {
             wait(20)
             return module
         }
-        function init() { Procs.live = []; book = Logic.emptyBook }
+        // brightnessctl's way unless a test lets the file be written.
+        function init() { Procs.live = []; book = Logic.emptyBook; Backlight.raw = 460; Backlight.mode = "denied"; Backlight.writes = [] }
+
+        function test_a_ramp_starts_no_process() {
+            const module = lit(46)
+            Backlight.mode = ""
+            for (const to of [47, 48, 3, 100]) {
+                const id = set(to)
+                tryVerify(() => phase(id) === "applied", 1000)
+                compare(module.readPercent, to)
+            }
+            compare(Backlight.writes, ["470", "480", "30", "1000"])
+            compare(Procs.live.length, 0)
+        }
+        // said to be saved, but the level never moved: brightnessctl is asked, and its no is the failure.
+        function test_a_write_that_did_not_take_is_asked_again_and_fails() {
+            lit(46)
+            Backlight.mode = "lost"
+            const id = set(60)
+            tryVerify(() => Procs.live.length === 1, 1000)
+            compare(Backlight.writes.length, 0)
+            Procs.live[0].end("", 1)
+            wait(20)
+            compare(phase(id), "failed")
+        }
 
         // S3: 46 is what 200 lux asks for, so nothing else writes.
         function test_a_level_is_applied_by_the_read_after_its_write() {

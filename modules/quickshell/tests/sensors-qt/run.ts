@@ -24,7 +24,40 @@ const stubs: Record<string, Record<string, string>> = {
     Quickshell: 'pragma Singleton\nimport QtQml\nQtObject { property var screens: [{ name: "eDP-1" }]; function env(name: string): var { return "" } function shellPath(p: string): string { return p } }\n',
   },
   "Quickshell/Io": {
-    FileView: 'import QtQml\nQtObject { property string path; property bool blockLoading; property bool blockWrites; property bool watchChanges; property bool printErrors; signal loaded(); signal loadFailed(); signal fileChanged(); function reload(): void {} function text(): string { return "" } }\n',
+    // the backlight is Backlight: what is written lands there a moment later, as
+    // from FileView's thread. any other file is empty.
+    FileView: `import QtQml
+QtObject {
+    id: root
+    property string path
+    property bool preload
+    property bool atomicWrites
+    property bool blockAllReads
+    property bool blockLoading
+    property bool blockWrites
+    property bool watchChanges
+    property bool printErrors
+    signal loaded()
+    signal loadFailed()
+    signal fileChanged()
+    signal saved()
+    signal saveFailed(var error)
+    readonly property bool light: path.indexOf("/backlight/") >= 0
+    function reload(): void {}
+    function text(): string { return light && Backlight.raw >= 0 ? Backlight.raw + "\\n" : "" }
+    property string to
+    function setText(t: string): void { to = t; later.start() }
+    readonly property Timer later: Timer {
+        interval: 5
+        onTriggered: {
+            if (Backlight.mode === "denied") { root.saveFailed(2); return }
+            if (Backlight.mode === "") { Backlight.raw = Number(root.to); Backlight.writes = Backlight.writes.concat([root.to]) }
+            root.saved()
+        }
+    }
+}
+`,
+    Backlight: 'pragma Singleton\nimport QtQml\nQtObject { property int raw: -1; property string mode: ""; property var writes: [] }\n',
     Socket: "import QtQml\nQtObject { property string path; property bool connected; property var parser; signal error(var e); function write(s: string): void {} function flush(): void {} }\n",
     SplitParser: "import QtQml\nQtObject { signal read(string data) }\n",
     StdioCollector: 'import QtQml\nQtObject { property string text: "" }\n',
@@ -47,7 +80,7 @@ QtObject {
     Procs: "pragma Singleton\nimport QtQml\nQtObject { property var live: [] }\n",
   },
 };
-const singletons = ["Quickshell", "Procs"];
+const singletons = ["Quickshell", "Procs", "Backlight"];
 
 const dir = mkdtempSync(join(tmpdir(), "sensors-qt-"));
 try {

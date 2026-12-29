@@ -1,7 +1,7 @@
 // DisplayProvider.qml
 // the display vertical's provider (verticals/display.ts): reads an attached
 // BrightnessModule's sysfs level (`readPercent`, inotify-driven) and writes
-// with brightnessctl. it is the control center's only brightness writer: the
+// that file, or where it may not, asks brightnessctl (logind). it is the control center's only brightness writer: the
 // slider's levels and auto-brightness's steps both go through `write`, one at
 // a time, and ambient.ts ambientStep decides the latter. the readback is the
 // real read, never the slider's optimistic `brightness`. the percent is a
@@ -16,7 +16,7 @@
 //             auto: ambient.ts ambientReadback, null without a light sensor
 //   dispatch(request, "setBrightness", percent: int 3..100)
 //   dispatch(request, "setAuto", on: bool)
-//   failed(request, reason)                       "driver" (brightnessctl exit ≠ 0; the sensor)
+//   failed(request, reason)                       "driver" (neither way of writing took; the sensor)
 //
 // @prop registry - Registry.qml: sensors, saved state, the displays; null (fixtures): no auto-brightness
 
@@ -61,6 +61,51 @@ Scope {
         levelPath = sourceDir + "brightness"
         levelMax = source.maxBrightness
     }
+    // in here: a ramp is dozens of steps, and a process for each costs more than
+    // the rest of it. read just before too: `saved` isn't proof (FileView says
+    // it when the flush failed), a level that didn't move is the failure.
+    FileView {
+        id: levelFile
+        property int target: 0
+        property int before: -1
+        preload: false
+        blockAllReads: true
+        atomicWrites: false
+        printErrors: false
+        function raw(): int {
+            reload()
+            const n = parseInt(text())
+            return isNaN(n) ? -1 : n
+        }
+        function put(percent: int): bool {
+            if (provider.levelPath === "" || !(provider.levelMax > 0)) return false
+            path = provider.levelPath
+            before = raw()
+            if (before < 0) return false
+            // as brightnessctl rounds.
+            target = Math.round(percent * provider.levelMax / 100)
+            // FileView skips, and never says so, a write of the text it has.
+            const same = text() === String(target)
+            setText(String(target) + (same ? "\n" : ""))
+            return true
+        }
+        // later: FileView drops what is started from inside its signals.
+        onSaved: Qt.callLater(provider.landed)
+        onSaveFailed: Qt.callLater(provider.ask)
+    }
+    function landed(): void {
+        const now = levelFile.raw()
+        if (now < 0 || now !== levelFile.target && now === levelFile.before) { ask(); return }
+        done(now)
+    }
+    function ask(): void { setter.running = true }
+    function done(raw: real): void {
+        const request = active
+        active = ""
+        busy = false
+        Qt.callLater(wrote, request, setter.percent, raw)
+    }
+    property bool busy: false
     Process {
         id: setter
         property int percent: 50
@@ -72,24 +117,23 @@ Scope {
         // not onExited: a binary that can't start never exits.
         onRunningChanged: {
             if (running) return
-            const request = provider.active
             const raw = setter.ok ? parseInt(setterOut.text) : NaN
             setter.ok = false
-            provider.active = ""
-            Qt.callLater(provider.wrote, request, setter.percent, raw)
+            provider.done(raw)
         }
     }
     function write(percent: int, request: string): void {
         next = { percent: Math.max(3, Math.min(100, Math.round(percent))), request: request }
-        if (!setter.running) launch()
+        if (!busy) launch()
     }
     function launch(): void {
-        if (next === null || setter.running) return
+        if (next === null || busy) return
         const what = next
         next = null
         active = what.request
+        busy = true
         setter.percent = what.percent
-        setter.running = true
+        if (!levelFile.put(what.percent)) ask()
     }
     // the level first, then that it was read, or the failure first.
     function wrote(request: string, percent: int, raw: real): void {
