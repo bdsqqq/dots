@@ -56,6 +56,29 @@ test("the provider tile covers the entire spring, including moves during a showi
   }
 });
 
+test("one fixed rectangular capture must span at least 1904 of 1920 columns and the full height", () => {
+  // At the midpoint of a straight side grad has length 1.5. At progress
+  // 1 even normal incidence reflects (.04 × .35 > .002). Trace two
+  // actual pixel centres through the outward term in liquidglass.frag.
+  const scale = 1.5;
+  const panel = (turn: string) => osdOutline(land, place(turn), 1).rect;
+  const right = panel("normal"), left = panel("180");
+  const w = Math.min(14, 0.16 * right.height);
+  const reflected = (depth: number) => {
+    assert.ok(depth < w + 2);
+    return 0.6 * depth + w * 0.35;
+  };
+  // The 24th pixel in from each end, and the first visible row in
+  // from either bezel. Clamp after accounting for bilinear filtering.
+  const past = reflected(23.5 / scale);
+  const first = Math.floor((left.x - past) * scale - 0.5);
+  const last = Math.ceil((right.x + right.width + past) * scale - 0.5);
+  assert.equal(last - first + 1, 1904);
+  assert.ok(right.y - reflected(0.5 / scale - right.y) < 0);
+  const bottom = left.y + left.height;
+  assert.ok(bottom + reflected(bottom - land.height + 0.5 / scale) > land.height);
+});
+
 test("the buttons' edge, place and louder end in every transform", () => {
   const got = Object.fromEntries(transforms.map((t) => { const p = place(t); return [t, [p.edge, p.along, p.louder]]; }));
   assert.deepEqual(got, {

@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dropBack, dropBlob, dropClear, dropExit, dropFade, dropField, dropFloat, dropInk, dropOpenFrom, dropPlace, dropShadow, dropShape, dropTorn, dropTravel, dropVeil, type Drop } from "./droplet.ts";
+import { dropBack, dropBlob, dropClear, dropExit, dropFade, dropField, dropFloat, dropInk, dropOpenFrom, dropPlace, dropShadow, dropShape, dropTorn, dropTravel, dropVeil, iconPlace, type Drop } from "./droplet.ts";
 import { gooFrame, roundedRectDistance } from "../controlcenter/goo.ts";
 import { rect } from "../controlcenter/grid.ts";
 import { spring, type Tuning } from "../primitives/fluid.ts";
-import { edgeVeilAt } from "../primitives/glass.ts";
+import { edgeVeilAt, glassTile } from "../primitives/glass.ts";
+import { inflate } from "../primitives/surfaces.ts";
 import { springSettled, springStep } from "../primitives/knob.ts";
 
 const at = (d: number, m = 0, x = 640, root = 640): Drop => {
@@ -218,6 +219,25 @@ test("the panel is around the drop and down from its top, on any output", () => 
     }
   }
   assert.equal(dropPlace(640, 1280, 800, 460, 32).maxHeight, 480);
+});
+
+test("the landed glass tile covers both launch paths as results change height", () => {
+  // The neck and spring use the whole output. Only an unmerged card
+  // uses the isolated lens's margin (primitives/osd.test.ts).
+  for (const [width, height] of [[1280, 800], [800, 1280]] as const) {
+    for (let x = 0; x <= width; x++) {
+      for (const p of [dropPlace(x, width, height, 460, 32), iconPlace(x, 32, width, height, 460, 8)]) {
+        for (const h of [34, 140, 261.5, p.maxHeight]) {
+          const area = inflate(rect(p.x, p.y, 460, h), 80);
+          const tile = glassTile({ width, height }, area, 1.5);
+          assert.ok(tile.x <= Math.max(0, area.x * 1.5) && tile.y <= Math.max(0, area.y * 1.5));
+          assert.ok(tile.x + tile.width >= Math.min(width, area.x + area.width) * 1.5);
+          assert.ok(tile.y + tile.height >= Math.min(height, area.y + area.height) * 1.5);
+          assert.ok(tile.width * tile.height <= 1024 * 1024);
+        }
+      }
+    }
+  }
 });
 
 test("dismissed, it is gone in 120ms, sooner than it comes, whatever the frame rate", () => {
