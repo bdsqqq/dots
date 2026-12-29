@@ -1,9 +1,13 @@
 // NetworkModule.qml
 // the wi-fi provider: headless, one per shell (verticals/Registry.qml owns it).
 // reads Quickshell.Networking's network objects into a plain `readback`, and
-// runs whatever verticals/wifi.ts already checked. no polling for state: the
-// readback is a binding over NetworkManager's live objects. see
+// runs whatever verticals/wifi.ts already checked. no polling for state:
+// `latest` is a binding over NetworkManager's live objects. see
 // docs/CONTROLS.md, "the vertical owns behavior".
+//
+// `readback` follows `latest` at most once per `burstMs`: networks come and go
+// one by one, and every publish remakes a list's rows. what can't wait calls
+// `refresh`: a view opening, a request (Registry.qml catchUp) and its outcome.
 //
 // two writes bypass Quickshell on purpose:
 // - the radio: Quickshell's `wifiEnabled` setter caches the new value before
@@ -17,6 +21,7 @@
 //
 // provider contract (what Registry.qml uses):
 //   readback                 plain data; verticals/wifi.ts `adopt` turns it into state
+//   refresh()                bring `readback` up to date now
 //   dispatch(request, op, target)   start a checked request; returns nothing
 //   settled(request)         the request finished; drop its watchers and readbacks
 //   hold(key, on)            keep the scanner on while some view lists networks
@@ -28,6 +33,7 @@ import Quickshell.Io
 import Quickshell.Networking
 import QtQuick
 
+import "verticals" as Verticals
 import "verticals/Logic.js" as Logic
 
 QtObject {
@@ -71,8 +77,45 @@ QtObject {
     // request id → { before, latest } LastScan, for rescans.
     property var scans: ({})
 
+    property var readback: null
+    property bool publishing: false
+    function refresh(): void {
+        // a view can take a hold from inside a publish (its radio came on):
+        // what that changes goes out with the next burst, not within this one.
+        if (publishing) return
+        if (due) {
+            due = false
+            burst.apply({ timer: 0 })
+        }
+        const next = read()
+        if (JSON.stringify(next) === JSON.stringify(readback)) return
+        publishing = true
+        try { readback = next } finally { publishing = false }
+    }
+    // before anyone reads it: a view never opens on "loading" for this.
+    Component.onCompleted: refresh()
+
+    // the scanner's switch shows or hides every network within one call, but a
+    // scan's results are a D-Bus message each, so Qt.callLater would publish
+    // each. no window can hold all of a scan; counted from the first change and
+    // never extended, this one caps the rate at one list per 60Hz frame.
+    readonly property int burstMs: 16
+    property bool due: false
+    property Verticals.WatchWait burst: Verticals.WatchWait { onTriggered: provider.refresh() }
+
     // touching Networking here also starts its backend, which is lazy.
-    readonly property var readback: {
+    readonly property var latest: read()
+    onLatestChanged: {
+        if (!readback) return
+        // whether there is wi-fi at all doesn't wait. later, not here: a view
+        // answers a radio coming on with a hold, which changes `latest` again.
+        if (latest.backend !== readback.backend || latest.device !== readback.device || latest.enabled !== readback.enabled) Qt.callLater(provider.refresh)
+        if (due) return
+        due = true
+        burst.apply({ timer: burstMs })
+    }
+
+    function read(): var {
         const d = device
         const nets = []
         const objects = d && d.networks ? d.networks.values : []
@@ -139,17 +182,26 @@ QtObject {
         provider[map] = next
     }
 
+    // what the driver says about a request comes after what it already
+    // changed: a join that just worked isn't failed by a late error.
+    function fail(request: string, reason: string): void {
+        refresh()
+        failed(request, reason)
+    }
+
     // ---- connect: one watcher, owned by one request, dropped on settlement.
     property var watched: null
     property string watchedRequest: ""
     property Connections failures: Connections {
         target: provider.watched
         ignoreUnknownSignals: true
+        // a join that holds for less than a burst still applied.
+        function onConnectedChanged() { provider.refresh() }
         function onConnectionFailed(reason) {
             const request = provider.watchedRequest
             provider.watched = null
             provider.watchedRequest = ""
-            provider.failed(request, reason === ConnectionFailReason.NoSecrets ? "credentials" : "driver")
+            provider.fail(request, reason === ConnectionFailReason.NoSecrets ? "credentials" : "driver")
         }
     }
 
@@ -171,7 +223,7 @@ QtObject {
             }
             onExited: function(code) {
                 // a live run that failed without saying why: driver error.
-                if (run.live && code !== 0) provider.failed(run.request, "driver")
+                if (run.live && code !== 0) provider.fail(run.request, "driver")
                 provider.forget(run)
             }
         }
@@ -202,7 +254,7 @@ QtObject {
     function onDriverLine(request: string, line: string): void {
         const d = Logic.wifiDriverLine(line, request)
         if (!d) return
-        if (d.failed) { provider.failed(request, d.failed); return }
+        if (d.failed) { fail(request, d.failed); return }
         if (d.radio) { put("radio", request, d.radio); return }
         if (d.scan) {
             const prev = scans[request]
@@ -253,6 +305,8 @@ QtObject {
         target: Networking
         function onWifiEnabledChanged() { if (!Networking.wifiEnabled) provider.holds = ({}) }
     }
+    // each second, by the wall clock: a hold that ran out while the device slept
+    // ends right after it wakes. one shot at the expiry would sleep too.
     property Timer holdExpiry: Timer {
         interval: 1000
         repeat: true
@@ -266,7 +320,8 @@ QtObject {
     function hold(key: string, on: bool): void {
         // a tile showing the state lists no networks: no scanner.
         if (key.indexOf("card:") === 0) return
-        if (on) { holdFor(key, Logic.wifiHoldMs); return }
+        // now, not next frame: the view opens on the whole list.
+        if (on) { holdFor(key, Logic.wifiHoldMs); refresh(); return }
         const next = Object.assign({}, holds)
         delete next[key]
         holds = next
@@ -300,11 +355,8 @@ QtObject {
         if (watchedRequest === request) { watched = null; watchedRequest = "" }
         // an expired run is killed; its exit and lines are already ignored.
         expireRun(request)
-        // settlement can run inside `readback`'s own evaluation: clear after
-        // it, or the binding loops and keeps the stale sample.
-        Qt.callLater(() => {
-            if (request in radio) put("radio", request, undefined)
-            if (request in scans) put("scans", request, undefined)
-        })
+        // this may run inside `readback`'s own change; it only moves `latest`.
+        if (request in radio) put("radio", request, undefined)
+        if (request in scans) put("scans", request, undefined)
     }
 }

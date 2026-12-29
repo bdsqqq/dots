@@ -213,7 +213,8 @@ Scope {
         return begun.start
     }
 
-    // a provider that rests while nobody looks (media) catches up first.
+    // a provider that rests while nobody looks (media) or gathers a burst
+    // (wi-fi) catches up first.
     // before reading `book`, never inside a binding: this may write both.
     function catchUp(id: string): void {
         const p = providers[id]

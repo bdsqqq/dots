@@ -36,6 +36,7 @@ try {
   for (const at of ["Logic.js", "verticals/Logic.js"]) copyFileSync(join(shell, "verticals/Logic.js"), join(dir, at));
   copyFileSync(join(shell, "verticals/NiriOutputs.qml"), join(dir, "NiriOutputs.qml"));
   copyFileSync(join(shell, "NetworkModule.qml"), join(dir, "NetworkModule.qml"));
+  copyFileSync(join(shell, "verticals/WatchWait.qml"), join(dir, "verticals/WatchWait.qml"));
   copyFileSync(join(shell, "verticals/SoundProvider.qml"), join(dir, "verticals/SoundProvider.qml"));
   copyFileSync(join(here, "shell/Sound.qml"), join(dir, "verticals/Sound.qml"));
   copyFileSync(join(here, "shell/Registry.qml"), join(dir, "verticals/Registry.qml"));
