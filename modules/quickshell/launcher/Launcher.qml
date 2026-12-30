@@ -41,11 +41,11 @@
 // @prop holes - what others take on this output (../primitives/Cover.qml)
 // @prop keyboardYield - the display revert prompt has the keyboard (../shell.qml)
 // @prop registry - verticals/Registry.qml, for the choices verticals supply
+// @prop runner - Runner.qml, which runs the commands
 // @signal closeRequested - escape at the root, backdrop tap, or after an action ran
 
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import Quickshell.Services.Pipewire
 import Quickshell.Wayland
 import "../design" as Design
@@ -69,6 +69,7 @@ PanelWindow {
     property bool keyboardYield: false
     // ../verticals/Registry.qml: verticals' choices for their own commands.
     property var registry: null
+    property var runner: null
 
     signal closeRequested
     signal unmapped
@@ -426,13 +427,19 @@ PanelWindow {
         if (action.kind === "launch") {
             const entry = DesktopEntries.byId(action.appId)
             if (!entry) {
-                endSession(takeSession(), "failed", { action: "launch", appId: action.appId, reasonCode: "app_missing" })
+                const taken = takeSession()
+                runner.say(row.title, "can't find it · it may have been removed")
+                // notices wait while the launcher is open.
+                closeRequested()
+                endSession(taken, "failed", { action: "launch", appId: action.appId, reasonCode: "app_missing" })
                 return
             }
             // in its own transient scope, not quickshell.service's cgroup: a
             // shell restart (rebuild, crash, `systemctl --user restart`) would
             // otherwise take Steam and its game down with it.
             const command = ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--"]
+            // the terminal of ../../niri/home.nix's Mod+Return.
+            if (entry.runInTerminal) command.push("ghostty", "-e")
             for (let i = 0; i < entry.command.length; i++) command.push(entry.command[i])
             const taken = takeSession()
             Quickshell.execDetached({ command: command, workingDirectory: entry.workingDirectory })
@@ -443,9 +450,10 @@ PanelWindow {
         }
         if (action.kind === "exec") {
             const taken = takeSession()
-            runner.run(action.steps, row)
+            // a row's own title can be a question, or just "on".
+            runner.run(action.commandId, Logic.commands.find(c => c.id === action.commandId)?.title ?? row.title, action.steps)
             closeRequested()
-            // how it went is in its `launcher.command`.
+            // how it went is in its `launcher.command` (Runner.qml).
             endSession(taken, "unknown", { action: action.commandId, reasonCode: "dispatched" })
         }
     }
@@ -456,61 +464,6 @@ PanelWindow {
             query = ""
         } else {
             closeRequested()
-        }
-    }
-
-    // runs a command's argv steps in order; stops at the first failure.
-    Process {
-        id: runner
-
-        // { steps, at, event }, the first one running. one asked for meanwhile
-        // waits, so an exit is always the first one's.
-        property var queue: []
-
-        function run(steps, forRow): void {
-            const r = { steps: steps, at: 0, event: null }
-            queue.push(r)
-            if (queue.length === 1) step()
-            r.event = Frames.beginEvent("launcher.command", "interactive", { action: forRow.action.commandId, stepCount: steps.length })
-        }
-        function step(): void {
-            if (queue.length === 0) return
-            command = queue[0].steps[queue[0].at]
-            running = true
-        }
-        // the next one starts before this one is told of.
-        function next(): var {
-            const r = queue.shift()
-            step()
-            return r.event
-        }
-
-        stdout: StdioCollector { id: replied }
-        stderr: StdioCollector { id: complained }
-        // one that can't start never exits.
-        onRunningChanged: if (!running) Qt.callLater(neverRan)
-        function neverRan(): void {
-            if (!running && queue.length > 0) {
-                const at = queue[0].at + 1
-                next()?.finish("failed", { reasonCode: "start_failed", failedStep: at })
-            }
-        }
-        onExited: function(code, status) {
-            const r = queue[0]
-            if (!r) return
-            const out = replied.text, err = complained.text
-            const signalled = code === 0 && status !== 0
-            if (code !== 0 || signalled) {
-                next()?.finish("failed", { reasonCode: signalled ? "signalled" : "command_failed", exitCode: code, failedStep: r.at + 1, error: err || out })
-                return
-            }
-            if (r.at + 1 < r.steps.length) {
-                r.at++
-                step()
-                return
-            }
-            const event = next(), said = Frames.commandEnd(r.steps[r.at], out)
-            event?.finish(said.outcome, said.values)
         }
     }
 

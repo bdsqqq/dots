@@ -213,11 +213,11 @@ export const record = {
       keywords: ["record screen", "capture", "video"],
       source: {
         options: [
-          { id: "true", title: "start recording", icon: "record.circle" },
-          { id: "false", title: "stop recording", icon: "stop.circle.fill" },
+          { id: "true", title: "start recording", icon: "record.circle", call: { vertical: "record", op: "setRecording", input: true } },
+          { id: "false", title: "stop recording", icon: "stop.circle.fill", call: { vertical: "record", op: "setRecording", input: false } },
         ],
       },
-      steps: [["qs", "ipc", "call", "controls", "invoke", "record", "setRecording", "{id}"]],
+      steps: [],
     },
   ],
 } satisfies Vertical<RecordState, RecordOps>;

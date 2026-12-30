@@ -284,20 +284,6 @@ export function frameValues(run: FrameRun): EventValues {
   return { frameCount: run.count, slowFrameCount: run.slow, worstFrameMs: run.worst, frameBudgetMs: run.budget };
 }
 
-/**
- * what is known of a launcher command that ended well. most only say they
- * exited, so what became of it is `unknown`. `controls invoke` answers: an
- * accepted request has a `control.change` of its own, a refused one failed here.
- */
-export function commandEnd(argv: readonly string[], reply: string): { outcome: EventOutcome; values: EventValues } {
-  const dispatched = { outcome: "unknown", values: { reasonCode: "dispatched", exitCode: 0 } } as const;
-  if (argv.slice(0, 5).join(" ") !== "qs ipc call controls invoke") return dispatched;
-  let said: { accepted?: unknown; error?: unknown } = {};
-  try { said = (JSON.parse(reply) as typeof said | null) ?? {}; } catch (_) { /* not an answer */ }
-  if (typeof said.accepted === "string") return dispatched;
-  return { outcome: "failed", values: { reasonCode: typeof said.error === "string" ? said.error : "no_reply", exitCode: 0, error: reply } };
-}
-
 /** the refresh of `output` in ms, from the displays vertical's state; 0: not known. */
 export function refreshBudget(displays: unknown, output: string): number {
   const outputs = (displays as { outputs?: readonly { name: string; current: number; modes?: readonly { refresh: number }[] }[] } | null)?.outputs ?? [];

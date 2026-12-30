@@ -11,7 +11,11 @@
 import { foldItem, maskFields, needles, rankFolded, rankItem, rankings, type Fields, type MatchKey } from "./match.ts";
 import type { SymbolName } from "../symbols/names.ts";
 
+/** an external program, never the shell's own ipc for a vertical's operation. */
 export type Argv = readonly string[];
+/** a vertical's operation (../verticals/vertical.ts `ops`), asked of the registry in the shell itself. plain data: build.ts writes it out. */
+export type OpCall = { readonly vertical: string; readonly op: string; readonly input: unknown };
+export type Step = Argv | OpCall;
 
 export type Scope =
   | { readonly kind: "root" }
@@ -21,7 +25,7 @@ export type Scope =
 /** workflow as data: the qml performs these, nothing here runs anything. */
 export type Action =
   | { readonly kind: "launch"; readonly appId: string }
-  | { readonly kind: "exec"; readonly commandId: string; readonly steps: readonly Argv[] }
+  | { readonly kind: "exec"; readonly commandId: string; readonly steps: readonly Step[] }
   | { readonly kind: "enter"; readonly scope: Scope; readonly title: string };
 
 /**
@@ -52,11 +56,15 @@ export type Choice = {
   readonly current?: boolean | undefined;
   /** overrides the command's symbol for this option, e.g. wifi.slash for "off". */
   readonly icon?: SymbolName | undefined;
+  /** what choosing it does, instead of the command's steps. */
+  readonly call?: OpCall | undefined;
 };
 
 /**
- * steps are argv templates: `{percent}` (0-100), `{fraction}` (0.00-1.00) and
- * `{id}` (the chosen option) are filled before running.
+ * argv steps are templates: `{percent}` (0-100), `{fraction}` (0.00-1.00) and
+ * `{id}` (the chosen option) are filled before running. a call isn't: a percent
+ * command puts its number in the input (`withPercent`), and an option brings its
+ * own call, so a command whose options all do has no steps.
  */
 export type Command = {
   readonly id: string;
@@ -64,7 +72,7 @@ export type Command = {
   readonly icon: SymbolName;
   readonly tags: readonly string[];
   readonly keywords?: readonly string[] | undefined;
-  readonly steps: readonly Argv[];
+  readonly steps: readonly Step[];
 } & (
   | { readonly kind: "run" }
   | { readonly kind: "confirm"; readonly confirm: string }
@@ -147,8 +155,19 @@ function symbolIcon(name: SymbolName): Icon {
   return { kind: "symbol", name };
 }
 
-function fillSteps(steps: readonly Argv[], values: Readonly<Record<string, string>>): Argv[] {
-  return steps.map((argv) => argv.map((arg) => arg.replace(/\{(\w+)\}/g, (whole, name: string) => values[name] ?? whole)));
+function isCall(step: Step): step is OpCall {
+  return "vertical" in step;
+}
+
+/** the number is the input, or its `percent` where the input also says of what. */
+function withPercent(step: Step, percent: number): Step {
+  if (!isCall(step)) return step;
+  const input = typeof step.input === "object" && step.input !== null ? Object.assign({}, step.input, { percent }) : percent;
+  return { vertical: step.vertical, op: step.op, input };
+}
+
+function fillSteps(steps: readonly Step[], values: Readonly<Record<string, string>>): Step[] {
+  return steps.map((step) => isCall(step) ? step : step.map((arg) => arg.replace(/\{(\w+)\}/g, (whole, name: string) => values[name] ?? whole)));
 }
 
 function commandSubtitle(command: Command): string {
@@ -181,7 +200,7 @@ function percentResult(command: Command & { readonly kind: "percent" }, requeste
     action: {
       kind: "exec",
       commandId: command.id,
-      steps: fillSteps(command.steps, { percent: String(value), fraction: (value / 100).toFixed(2) }),
+      steps: fillSteps(command.steps.map((step) => withPercent(step, value)), { percent: String(value), fraction: (value / 100).toFixed(2) }),
     },
   };
 }
@@ -408,7 +427,7 @@ function commandScopeResults(catalog: Catalog, input: Search, commandId: string)
           title: choice.title,
           subtitle: choice.current ? "current" : "",
           icon: symbolIcon(choice.icon ?? command.icon),
-          action: { kind: "exec", commandId: command.id, steps: fillSteps(command.steps, { id: choice.id }) },
+          action: { kind: "exec", commandId: command.id, steps: choice.call ? [choice.call] : fillSteps(command.steps, { id: choice.id }) },
         } satisfies Result,
       }));
       if (query.length === 0) return rows.map((row) => row.result);

@@ -82,11 +82,11 @@ const awakeCommands: readonly Command[] = [
     keywords: ["caffeine", "don't sleep", "stay on", "idle", "inhibit"],
     source: {
       options: [
-        { id: "true", title: "on", icon: "cup.and.saucer.fill" },
-        { id: "false", title: "off", icon: "cup.and.saucer" },
+        { id: "true", title: "on", icon: "cup.and.saucer.fill", call: { vertical: "awake", op: "setEnabled", input: true } },
+        { id: "false", title: "off", icon: "cup.and.saucer", call: { vertical: "awake", op: "setEnabled", input: false } },
       ],
     },
-    steps: [["qs", "ipc", "call", "controls", "invoke", "awake", "setEnabled", "{id}"]],
+    steps: [],
   },
   {
     id: "keep-awake-for",
@@ -95,8 +95,8 @@ const awakeCommands: readonly Command[] = [
     icon: "cup.and.saucer.fill",
     tags: ["power", "system"],
     keywords: ["caffeine", "don't sleep", "timer", "15 minutes", "1 hour"],
-    source: { options: awakeLimits.map((m) => ({ id: String(m), title: awakeSpan(m) })) },
-    steps: [["qs", "ipc", "call", "controls", "invoke", "awake", "setFor", "{id}"]],
+    source: { options: awakeLimits.map((m) => ({ id: String(m), title: awakeSpan(m), call: { vertical: "awake", op: "setFor", input: m } })) },
+    steps: [],
   },
 ];
 

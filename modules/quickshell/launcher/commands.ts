@@ -8,7 +8,7 @@
  * live in its definition instead (../verticals/commands.ts). every binary used must be on quickshell's
  * PATH (see ../package.nix).
  */
-import type { Choice, Command } from "./results.ts";
+import type { Choice, Command, OpCall } from "./results.ts";
 import type { SymbolName } from "../symbols/names.ts";
 import { verticalCommands } from "../verticals/commands.ts";
 
@@ -20,6 +20,8 @@ function onOff(on: SymbolName, off: SymbolName): readonly Choice[] {
     { id: "off", title: "off", icon: off },
   ];
 }
+/** "main": the external in use, else the panel. */
+const turnTo = (transform: string): OpCall => ({ vertical: "displays", op: "setTransform", input: { output: "main", transform } });
 const levels = [10, 25, 50, 75, 100] as const;
 
 export const commands: readonly Command[] = [
@@ -71,8 +73,7 @@ export const commands: readonly Command[] = [
     presets: levels,
     steps: [["brightnessctl", "set", "{percent}%"]],
   },
-  // displays go through the displays vertical (verticals/displays.ts) over
-  // ipc, so the launcher gets the same checks as the control center: the
+  // displays go through the displays vertical (verticals/displays.ts), so the launcher gets the same checks as the control center: the
   // last enabled output is never turned off, and a rotation or the panel
   // going off opens the 15 s "keep this setting?" prompt.
   // turning the panel on never asks; off (and the swap, which turns it off
@@ -85,7 +86,7 @@ export const commands: readonly Command[] = [
     icon: "display",
     tags: ["display"],
     keywords: ["screen", "panel", "monitor", "turn on screen", "built-in display on"],
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setEnabled", '{"output":"builtin","on":true}']],
+    steps: [{ vertical: "displays", op: "setEnabled", input: { output: "builtin", on: true } }],
   },
   {
     id: "builtin-display-off",
@@ -95,7 +96,7 @@ export const commands: readonly Command[] = [
     tags: ["display"],
     keywords: ["screen", "panel", "monitor", "turn off screen", "built-in display off"],
     confirm: "turn off built-in display now · touch it to turn it back on",
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setEnabled", '{"output":"builtin","on":false}']],
+    steps: [{ vertical: "displays", op: "setEnabled", input: { output: "builtin", on: false } }],
   },
   {
     id: "swap-displays",
@@ -105,7 +106,7 @@ export const commands: readonly Command[] = [
     tags: ["display"],
     keywords: ["external monitor", "switch screen", "monitor only", "tv"],
     confirm: "swap displays now · may turn the built-in off",
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "swap", ""]],
+    steps: [{ vertical: "displays", op: "swap", input: null }],
   },
   {
     id: "rotate-display",
@@ -116,14 +117,13 @@ export const commands: readonly Command[] = [
     keywords: ["orientation", "portrait", "landscape", "monitor"],
     source: {
       options: [
-        { id: "normal", title: "landscape (0°)" },
-        { id: "90", title: "portrait (90°)" },
-        { id: "180", title: "flipped (180°)" },
-        { id: "270", title: "portrait (270°)" },
+        { id: "normal", title: "landscape (0°)", call: turnTo("normal") },
+        { id: "90", title: "portrait (90°)", call: turnTo("90") },
+        { id: "180", title: "flipped (180°)", call: turnTo("180") },
+        { id: "270", title: "portrait (270°)", call: turnTo("270") },
       ],
     },
-    // "main": the external in use, else the panel.
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setTransform", '{"output":"main","transform":"{id}"}']],
+    steps: [],
   },
   {
     // every screen to sleep; niri wakes them on any touch or key.
@@ -134,7 +134,7 @@ export const commands: readonly Command[] = [
     tags: ["display", "power"],
     keywords: ["sleep display", "screen off", "blank", "dpms", "power off monitors"],
     confirm: "turn off screen now · touch or press a key to wake",
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "sleep", ""]],
+    steps: [{ vertical: "displays", op: "sleep", input: null }],
   },
   {
     // games (gamescope, steam) to the primary display (verticals/displays.ts primaryOf).
@@ -144,7 +144,7 @@ export const commands: readonly Command[] = [
     icon: "display",
     tags: ["display"],
     keywords: ["game", "steam", "gamescope", "monitor", "primary"],
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "sendGames", '{"output":"primary"}']],
+    steps: [{ vertical: "displays", op: "sendGames", input: { output: "primary" } }],
   },
   {
     id: "display-settings",

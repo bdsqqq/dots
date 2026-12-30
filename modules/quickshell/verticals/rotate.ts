@@ -16,6 +16,7 @@
  *   next start of the shell tries again.
  */
 import { isRecord } from "./ids.ts";
+import type { OpCall } from "../launcher/results.ts";
 import type { Call, Face, Op, Row, Section, Vertical } from "./vertical.ts";
 import type { SensorStatus } from "./sensors.ts";
 import type { Transform } from "./displays.ts";
@@ -158,7 +159,7 @@ const rotateEnable: Op<boolean, Rotate> = {
   timeoutMs: 25000,
 };
 const rotatePower = (on: boolean): Call<RotateOps> => ({ op: "setEnabled", input: on });
-const rotateInvoke = (input: string): readonly string[] => ["qs", "ipc", "call", "controls", "invoke", "rotate", "setEnabled", input];
+const rotateInvoke = (on: boolean): OpCall => ({ vertical: "rotate", op: "setEnabled", input: on });
 
 export const rotate = {
   id: "rotate",
@@ -187,7 +188,7 @@ export const rotate = {
     ];
   },
   commands: [
-    { id: "rotate-on", kind: "run", title: "turn on auto-rotate", icon: "lock.open.rotation", tags: ["display"], keywords: ["rotation", "orientation"], steps: [rotateInvoke("true")] },
-    { id: "rotate-off", kind: "run", title: "turn off auto-rotate", icon: "lock.rotation", tags: ["display"], keywords: ["rotation lock", "orientation"], steps: [rotateInvoke("false")] },
+    { id: "rotate-on", kind: "run", title: "turn on auto-rotate", icon: "lock.open.rotation", tags: ["display"], keywords: ["rotation", "orientation"], steps: [rotateInvoke(true)] },
+    { id: "rotate-off", kind: "run", title: "turn off auto-rotate", icon: "lock.rotation", tags: ["display"], keywords: ["rotation lock", "orientation"], steps: [rotateInvoke(false)] },
   ],
 } satisfies Vertical<Rotate, RotateOps>;

@@ -1481,7 +1481,7 @@ const setAuto = {
 function autoNote(a) {
   return a.note !== "" ? a.note : a.busy ? "Turning on" : a.paused ? "Paused: built-in display off" : "";
 }
-const displayInvoke = (input) => ["qs", "ipc", "call", "controls", "invoke", "display", "setAuto", input];
+const displayInvoke = (on) => ({ vertical: "display", op: "setAuto", input: on });
 const displayCall = (p) => ({ op: "setBrightness", input: clampPercent(p, minBrightness) });
 const displayRange = (s) => ({ percent: s.percent, min: minBrightness, max: 100, change: displayCall });
 
@@ -1502,8 +1502,8 @@ const display = {
     return [{ title: "Brightness", rows }];
   },
   commands: [
-    { id: "auto-brightness-on", kind: "run", title: "turn on auto-brightness", icon: "sun.max.fill", tags: ["display"], keywords: ["ambient light", "backlight"], steps: [displayInvoke("true")] },
-    { id: "auto-brightness-off", kind: "run", title: "turn off auto-brightness", icon: "sun.min.fill", tags: ["display"], keywords: ["ambient light", "backlight"], steps: [displayInvoke("false")] },
+    { id: "auto-brightness-on", kind: "run", title: "turn on auto-brightness", icon: "sun.max.fill", tags: ["display"], keywords: ["ambient light", "backlight"], steps: [displayInvoke(true)] },
+    { id: "auto-brightness-off", kind: "run", title: "turn off auto-brightness", icon: "sun.min.fill", tags: ["display"], keywords: ["ambient light", "backlight"], steps: [displayInvoke(false)] },
   ],
 };
 
@@ -3765,8 +3765,9 @@ const selectPlayer = {
 const mediaCall = (op, input) => ({ op, input });
 const mediaWord = (p) => (p.status === "playing" ? "Playing" : p.status === "paused" ? "Paused" : "Not playing");
 
+const mediaInvoke = (op, input) => ({ vertical: "media", op, input });
 const mediaStep = (id, title, icon, keywords, op, input) =>
-  ({ id, kind: "run", title, icon, tags: ["sound"], keywords, steps: [["qs", "ipc", "call", "controls", "invoke", "media", op, input]] });
+  ({ id, kind: "run", title, icon, tags: ["sound"], keywords, steps: [mediaInvoke(op, input)] });
 
 const media = {
   id: "media",
@@ -3808,12 +3809,12 @@ const media = {
     if (reason === "stale" || reason === "disappeared") return "player closed";
     return undefined;
   },
-  choices: (s) => s.players.map((p) => ({ id: p.id, title: p.choice, current: p.id === s.current.id })),
+  choices: (s) => s.players.map((p) => ({ id: p.id, title: p.choice, current: p.id === s.current.id, call: mediaInvoke("selectPlayer", p.id) })),
   commands: [
-    mediaStep("media-play", "play", "play.fill", ["music", "media", "resume", "unpause"], "setPlaying", "true"),
-    mediaStep("media-pause", "pause", "pause.fill", ["music", "media", "stop"], "setPlaying", "false"),
-    mediaStep("media-next", "next track", "forward.fill", ["music", "media", "skip", "song"], "next", ""),
-    mediaStep("media-previous", "previous track", "backward.fill", ["music", "media", "back", "song"], "previous", ""),
+    mediaStep("media-play", "play", "play.fill", ["music", "media", "resume", "unpause"], "setPlaying", true),
+    mediaStep("media-pause", "pause", "pause.fill", ["music", "media", "stop"], "setPlaying", false),
+    mediaStep("media-next", "next track", "forward.fill", ["music", "media", "skip", "song"], "next", null),
+    mediaStep("media-previous", "previous track", "backward.fill", ["music", "media", "back", "song"], "previous", null),
     {
       id: "media-player",
       kind: "choose",
@@ -3822,7 +3823,7 @@ const media = {
       tags: ["sound"],
       keywords: ["now playing", "music", "source"],
       source: { provider: "vertical:media" },
-      steps: [["qs", "ipc", "call", "controls", "invoke", "media", "selectPlayer", '"{id}"']],
+      steps: [],
     },
   ],
   sections(s, _view) {
@@ -4022,6 +4023,7 @@ const micSelectInput = {
   timeoutMs: 5000,
 };
 
+const micInvoke = (op, input) => ({ vertical: "mic", op, input });
 const micCall = (op, input) => ({ op, input });
 const micWord = (s) => (s.muted === null ? (s.unsure ? "Can't tell" : "Checking…") : s.muted ? "Muted" : "On");
 
@@ -4045,15 +4047,16 @@ const mic = {
     return undefined;
   },
   // "mute" names the microphone in the row and in the call, so a row picked
-  // after the default changed is stale. its ids are the op's input as JSON.
+  // after the default changed is stale.
   choices: (s, list) =>
     list === "mute"
       ? [true, false].map((muted) => ({
-          id: JSON.stringify({ id: s.current.id, muted }),
+          id: `${s.current.id}:${muted ? "mute" : "unmute"}`,
           title: (muted ? "mute " : "unmute ") + s.current.label,
           icon: muted ? ("microphone.slash.fill") : ("microphone.fill"),
+          call: micInvoke("setMuted", { id: s.current.id, muted }),
         }))
-      : s.sources.map((k) => ({ id: k.id, title: k.label, current: k.id === s.current.id })),
+      : s.sources.map((k) => ({ id: k.id, title: k.label, current: k.id === s.current.id, call: micInvoke("selectInput", k.id) })),
   commands: [
     {
       id: "mic-mute",
@@ -4063,7 +4066,7 @@ const mic = {
       tags: ["sound", "system"],
       keywords: ["mic", "unmute", "input", "silence"],
       source: { provider: "vertical:mic:mute" },
-      steps: [["qs", "ipc", "call", "controls", "invoke", "mic", "setMuted", "{id}"]],
+      steps: [],
     },
     {
       id: "mic-input",
@@ -4073,8 +4076,7 @@ const mic = {
       tags: ["sound", "system"],
       keywords: ["mic", "microphone", "audio", "recording"],
       source: { provider: "vertical:mic" },
-      // the op's input is JSON: a quoted handle.
-      steps: [["qs", "ipc", "call", "controls", "invoke", "mic", "selectInput", '"{id}"']],
+      steps: [],
     },
   ],
   sections: (s) => [
@@ -4150,11 +4152,11 @@ const dnd = {
       keywords: ["dnd", "focus", "quiet", "silence", "notifications", "mute notifications"],
       source: {
         options: [
-          { id: "true", title: "on", icon: "moon.fill" },
-          { id: "false", title: "off", icon: "moon" },
+          { id: "true", title: "on", icon: "moon.fill", call: { vertical: "dnd", op: "setEnabled", input: true } },
+          { id: "false", title: "off", icon: "moon", call: { vertical: "dnd", op: "setEnabled", input: false } },
         ],
       },
-      steps: [["qs", "ipc", "call", "controls", "invoke", "dnd", "setEnabled", "{id}"]],
+      steps: [],
     },
   ],
 };
@@ -4279,7 +4281,7 @@ const rotateEnable = {
   timeoutMs: 25000,
 };
 const rotatePower = (on) => ({ op: "setEnabled", input: on });
-const rotateInvoke = (input) => ["qs", "ipc", "call", "controls", "invoke", "rotate", "setEnabled", input];
+const rotateInvoke = (on) => ({ vertical: "rotate", op: "setEnabled", input: on });
 
 const rotate = {
   id: "rotate",
@@ -4308,8 +4310,8 @@ const rotate = {
     ];
   },
   commands: [
-    { id: "rotate-on", kind: "run", title: "turn on auto-rotate", icon: "lock.open.rotation", tags: ["display"], keywords: ["rotation", "orientation"], steps: [rotateInvoke("true")] },
-    { id: "rotate-off", kind: "run", title: "turn off auto-rotate", icon: "lock.rotation", tags: ["display"], keywords: ["rotation lock", "orientation"], steps: [rotateInvoke("false")] },
+    { id: "rotate-on", kind: "run", title: "turn on auto-rotate", icon: "lock.open.rotation", tags: ["display"], keywords: ["rotation", "orientation"], steps: [rotateInvoke(true)] },
+    { id: "rotate-off", kind: "run", title: "turn off auto-rotate", icon: "lock.rotation", tags: ["display"], keywords: ["rotation lock", "orientation"], steps: [rotateInvoke(false)] },
   ],
 };
 
@@ -4614,7 +4616,7 @@ function nightSections(s) {
   ];
 }
 
-const nightInvoke = (op, input) => ["qs", "ipc", "call", "controls", "invoke", "night", op, input];
+const nightInvoke = (op, input) => ({ vertical: "night", op, input });
 
 const night = {
   id: "night",
@@ -4637,9 +4639,9 @@ const night = {
   explain: (_op, reason, s) => (reason !== "driver" ? undefined : s === undefined ? "Not supported here" : s.note !== "" ? s.note : undefined),
   sections: nightSections,
   commands: [
-    { id: "night-on", kind: "run", title: "turn on night shift", icon: "sun.horizon.fill", tags: ["display"], keywords: ["night light", "warm", "blue light"], steps: [nightInvoke("setEnabled", "true")] },
-    { id: "night-off", kind: "run", title: "turn off night shift", icon: "sun.horizon", tags: ["display"], keywords: ["night light", "warm", "blue light"], steps: [nightInvoke("setEnabled", "false")] },
-    { id: "night-warmth", kind: "percent", title: "night shift warmth", icon: "sun.horizon.fill", tags: ["display"], keywords: ["color temperature", "tint"], min: nightMin, max: 100, presets: [25, 50, 75, 100], steps: [nightInvoke("setWarmth", "{percent}")] },
+    { id: "night-on", kind: "run", title: "turn on night shift", icon: "sun.horizon.fill", tags: ["display"], keywords: ["night light", "warm", "blue light"], steps: [nightInvoke("setEnabled", true)] },
+    { id: "night-off", kind: "run", title: "turn off night shift", icon: "sun.horizon", tags: ["display"], keywords: ["night light", "warm", "blue light"], steps: [nightInvoke("setEnabled", false)] },
+    { id: "night-warmth", kind: "percent", title: "night shift warmth", icon: "sun.horizon.fill", tags: ["display"], keywords: ["color temperature", "tint"], min: nightMin, max: 100, presets: [25, 50, 75, 100], steps: [nightInvoke("setWarmth", null)] },
   ],
 };
 
@@ -4712,11 +4714,11 @@ const awakeCommands = [
     keywords: ["caffeine", "don't sleep", "stay on", "idle", "inhibit"],
     source: {
       options: [
-        { id: "true", title: "on", icon: "cup.and.saucer.fill" },
-        { id: "false", title: "off", icon: "cup.and.saucer" },
+        { id: "true", title: "on", icon: "cup.and.saucer.fill", call: { vertical: "awake", op: "setEnabled", input: true } },
+        { id: "false", title: "off", icon: "cup.and.saucer", call: { vertical: "awake", op: "setEnabled", input: false } },
       ],
     },
-    steps: [["qs", "ipc", "call", "controls", "invoke", "awake", "setEnabled", "{id}"]],
+    steps: [],
   },
   {
     id: "keep-awake-for",
@@ -4725,8 +4727,8 @@ const awakeCommands = [
     icon: "cup.and.saucer.fill",
     tags: ["power", "system"],
     keywords: ["caffeine", "don't sleep", "timer", "15 minutes", "1 hour"],
-    source: { options: awakeLimits.map((m) => ({ id: String(m), title: awakeSpan(m) })) },
-    steps: [["qs", "ipc", "call", "controls", "invoke", "awake", "setFor", "{id}"]],
+    source: { options: awakeLimits.map((m) => ({ id: String(m), title: awakeSpan(m), call: { vertical: "awake", op: "setFor", input: m } })) },
+    steps: [],
   },
 ];
 
@@ -4941,11 +4943,11 @@ const record = {
       keywords: ["record screen", "capture", "video"],
       source: {
         options: [
-          { id: "true", title: "start recording", icon: "record.circle" },
-          { id: "false", title: "stop recording", icon: "stop.circle.fill" },
+          { id: "true", title: "start recording", icon: "record.circle", call: { vertical: "record", op: "setRecording", input: true } },
+          { id: "false", title: "stop recording", icon: "stop.circle.fill", call: { vertical: "record", op: "setRecording", input: false } },
         ],
       },
-      steps: [["qs", "ipc", "call", "controls", "invoke", "record", "setRecording", "{id}"]],
+      steps: [],
     },
   ],
 };
@@ -5183,7 +5185,7 @@ function tsSections(s) {
   return out;
 }
 
-const tsInvoke = (op, input) => ["qs", "ipc", "call", "controls", "invoke", "tailscale", op, input];
+const tsInvoke = (op, input) => ({ vertical: "tailscale", op, input });
 
 const tailscale = {
   id: "tailscale",
@@ -5216,12 +5218,13 @@ const tailscale = {
   choices: (s) => (s.live && s.phase === "on"
     ? [{ id: "", title: "none", current: tsUses(s, "") }]
       .concat(s.auto ? [{ id: tsAuto, title: `automatic · ${tsExit(s)?.name ?? "none found yet"}`, current: true }] : [], s.nodes.map((n) => ({ id: n.id, title: n.online ? n.name : `${n.name} · offline`, current: tsUses(s, n.id) })))
+      .map((c) => ({ id: c.id, title: c.title, current: c.current, call: tsInvoke("setExitNode", c.id) }))
     : []),
   sections: tsSections,
   commands: [
-    { id: "tailscale-on", kind: "run", title: "turn on tailscale", icon: "network", tags: ["system"], keywords: ["vpn", "tailnet", "connect"], steps: [tsInvoke("setConnected", "true")] },
-    { id: "tailscale-off", kind: "confirm", title: "turn off tailscale", icon: "network.slash", tags: ["system"], keywords: ["vpn", "tailnet", "disconnect"], confirm: "turn off tailscale · remote access and file sync stop", steps: [tsInvoke("setConnected", "false")] },
-    { id: "tailscale-exit-node", kind: "choose", title: "exit node", icon: "network", tags: ["system"], keywords: ["tailscale", "vpn", "route"], source: { provider: "vertical:tailscale" }, steps: [tsInvoke("setExitNode", '"{id}"')] },
+    { id: "tailscale-on", kind: "run", title: "turn on tailscale", icon: "network", tags: ["system"], keywords: ["vpn", "tailnet", "connect"], steps: [tsInvoke("setConnected", true)] },
+    { id: "tailscale-off", kind: "confirm", title: "turn off tailscale", icon: "network.slash", tags: ["system"], keywords: ["vpn", "tailnet", "disconnect"], confirm: "turn off tailscale · remote access and file sync stop", steps: [tsInvoke("setConnected", false)] },
+    { id: "tailscale-exit-node", kind: "choose", title: "exit node", icon: "network", tags: ["system"], keywords: ["tailscale", "vpn", "route"], source: { provider: "vertical:tailscale" }, steps: [] },
   ],
 };
 
@@ -5562,7 +5565,7 @@ function stSections(s) {
   return [{ title: "", rows: power }, { title: "", rows }, { title: "Folders", rows: s.folders.map((f) => ({ key: f.id, kind: "status", label: f.name, detail: stFolderWord(f) })) }];
 }
 
-const stInvoke = (op, input) => ["qs", "ipc", "call", "controls", "invoke", "syncthing", op, input];
+const stInvoke = (op, input) => ({ vertical: "syncthing", op, input });
 
 const syncthing = {
   id: "syncthing",
@@ -5597,9 +5600,9 @@ const syncthing = {
   },
   sections: stSections,
   commands: [
-    { id: "syncthing-pause", kind: "confirm", confirm: "pause all syncing · it stays paused after a restart", title: "pause syncing", icon: "pause.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "stop"], steps: [stInvoke("setPaused", "true")] },
-    { id: "syncthing-resume", kind: "run", title: "resume syncing", icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "start"], steps: [stInvoke("setPaused", "false")] },
-    { id: "syncthing-rescan", kind: "run", title: "look for file changes now", icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill", tags: ["system"], keywords: ["syncthing", "rescan", "sync now"], steps: [stInvoke("rescan", "")] },
+    { id: "syncthing-pause", kind: "confirm", confirm: "pause all syncing · it stays paused after a restart", title: "pause syncing", icon: "pause.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "stop"], steps: [stInvoke("setPaused", true)] },
+    { id: "syncthing-resume", kind: "run", title: "resume syncing", icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "start"], steps: [stInvoke("setPaused", false)] },
+    { id: "syncthing-rescan", kind: "run", title: "look for file changes now", icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill", tags: ["system"], keywords: ["syncthing", "rescan", "sync now"], steps: [stInvoke("rescan", null)] },
   ],
 };
 

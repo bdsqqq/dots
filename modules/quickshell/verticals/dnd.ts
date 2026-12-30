@@ -60,11 +60,11 @@ export const dnd = {
       keywords: ["dnd", "focus", "quiet", "silence", "notifications", "mute notifications"],
       source: {
         options: [
-          { id: "true", title: "on", icon: "moon.fill" },
-          { id: "false", title: "off", icon: "moon" },
+          { id: "true", title: "on", icon: "moon.fill", call: { vertical: "dnd", op: "setEnabled", input: true } },
+          { id: "false", title: "off", icon: "moon", call: { vertical: "dnd", op: "setEnabled", input: false } },
         ],
       },
-      steps: [["qs", "ipc", "call", "controls", "invoke", "dnd", "setEnabled", "{id}"]],
+      steps: [],
     },
   ],
 } satisfies Vertical<Dnd, DndOps>;

@@ -10,6 +10,8 @@ QtObject {
     property bool stdinEnabled
     property var written: []
     function write(s: string): void { written = written.concat([s]) }
+    property int killed: 0
+    function signal(n: int): void { killed = n }
     signal started()
     signal exited(int code, int status)
 }

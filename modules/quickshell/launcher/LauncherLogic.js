@@ -175,6 +175,10 @@ function rankItem(item, keys, query) {
  * without the extra step.
  */
 
+/** an external program, never the shell's own ipc for a vertical's operation. */
+
+/** a vertical's operation (../verticals/vertical.ts `ops`), asked of the registry in the shell itself. plain data: build.ts writes it out. */
+
 /** workflow as data: the qml performs these, nothing here runs anything. */
 
 /**
@@ -183,8 +187,10 @@ function rankItem(item, keys, query) {
  */
 
 /**
- * steps are argv templates: `{percent}` (0-100), `{fraction}` (0.00-1.00) and
- * `{id}` (the chosen option) are filled before running.
+ * argv steps are templates: `{percent}` (0-100), `{fraction}` (0.00-1.00) and
+ * `{id}` (the chosen option) are filled before running. a call isn't: a percent
+ * command puts its number in the input (`withPercent`), and an option brings its
+ * own call, so a command whose options all do has no steps.
  */
 
 /**
@@ -231,8 +237,19 @@ function symbolIcon(name) {
   return { kind: "symbol", name };
 }
 
+function isCall(step) {
+  return "vertical" in step;
+}
+
+/** the number is the input, or its `percent` where the input also says of what. */
+function withPercent(step, percent) {
+  if (!isCall(step)) return step;
+  const input = typeof step.input === "object" && step.input !== null ? Object.assign({}, step.input, { percent }) : percent;
+  return { vertical: step.vertical, op: step.op, input };
+}
+
 function fillSteps(steps, values) {
-  return steps.map((argv) => argv.map((arg) => arg.replace(/\{(\w+)\}/g, (whole, name) => values[name] ?? whole)));
+  return steps.map((step) => isCall(step) ? step : step.map((arg) => arg.replace(/\{(\w+)\}/g, (whole, name) => values[name] ?? whole)));
 }
 
 function commandSubtitle(command) {
@@ -265,7 +282,7 @@ function percentResult(command, requested) {
     action: {
       kind: "exec",
       commandId: command.id,
-      steps: fillSteps(command.steps, { percent: String(value), fraction: (value / 100).toFixed(2) }),
+      steps: fillSteps(command.steps.map((step) => withPercent(step, value)), { percent: String(value), fraction: (value / 100).toFixed(2) }),
     },
   };
 }
@@ -492,7 +509,7 @@ function commandScopeResults(catalog, input, commandId) {
           title: choice.title,
           subtitle: choice.current ? "current" : "",
           icon: symbolIcon(choice.icon ?? command.icon),
-          action: { kind: "exec", commandId: command.id, steps: fillSteps(command.steps, { id: choice.id }) },
+          action: { kind: "exec", commandId: command.id, steps: choice.call ? [choice.call] : fillSteps(command.steps, { id: choice.id }) },
         },
       }));
       if (query.length === 0) return rows.map((row) => row.result);
@@ -550,16 +567,11 @@ const verticalCommands = [
       "backlight"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "display",
-        "setAuto",
-        "true"
-      ]
+      {
+        "vertical": "display",
+        "op": "setAuto",
+        "input": true
+      }
     ]
   },
   {
@@ -575,16 +587,11 @@ const verticalCommands = [
       "backlight"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "display",
-        "setAuto",
-        "false"
-      ]
+      {
+        "vertical": "display",
+        "op": "setAuto",
+        "input": false
+      }
     ]
   },
   {
@@ -602,16 +609,11 @@ const verticalCommands = [
       "unpause"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "media",
-        "setPlaying",
-        "true"
-      ]
+      {
+        "vertical": "media",
+        "op": "setPlaying",
+        "input": true
+      }
     ]
   },
   {
@@ -628,16 +630,11 @@ const verticalCommands = [
       "stop"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "media",
-        "setPlaying",
-        "false"
-      ]
+      {
+        "vertical": "media",
+        "op": "setPlaying",
+        "input": false
+      }
     ]
   },
   {
@@ -655,16 +652,11 @@ const verticalCommands = [
       "song"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "media",
-        "next",
-        ""
-      ]
+      {
+        "vertical": "media",
+        "op": "next",
+        "input": null
+      }
     ]
   },
   {
@@ -682,16 +674,11 @@ const verticalCommands = [
       "song"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "media",
-        "previous",
-        ""
-      ]
+      {
+        "vertical": "media",
+        "op": "previous",
+        "input": null
+      }
     ]
   },
   {
@@ -710,18 +697,7 @@ const verticalCommands = [
     "source": {
       "provider": "vertical:media"
     },
-    "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "media",
-        "selectPlayer",
-        "\"{id}\""
-      ]
-    ]
+    "steps": []
   },
   {
     "id": "mic-mute",
@@ -741,18 +717,7 @@ const verticalCommands = [
     "source": {
       "provider": "vertical:mic:mute"
     },
-    "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "mic",
-        "setMuted",
-        "{id}"
-      ]
-    ]
+    "steps": []
   },
   {
     "id": "mic-input",
@@ -772,18 +737,7 @@ const verticalCommands = [
     "source": {
       "provider": "vertical:mic"
     },
-    "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "mic",
-        "selectInput",
-        "\"{id}\""
-      ]
-    ]
+    "steps": []
   },
   {
     "id": "do-not-disturb",
@@ -807,27 +761,26 @@ const verticalCommands = [
         {
           "id": "true",
           "title": "on",
-          "icon": "moon.fill"
+          "icon": "moon.fill",
+          "call": {
+            "vertical": "dnd",
+            "op": "setEnabled",
+            "input": true
+          }
         },
         {
           "id": "false",
           "title": "off",
-          "icon": "moon"
+          "icon": "moon",
+          "call": {
+            "vertical": "dnd",
+            "op": "setEnabled",
+            "input": false
+          }
         }
       ]
     },
-    "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "dnd",
-        "setEnabled",
-        "{id}"
-      ]
-    ]
+    "steps": []
   },
   {
     "id": "rotate-on",
@@ -842,16 +795,11 @@ const verticalCommands = [
       "orientation"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "rotate",
-        "setEnabled",
-        "true"
-      ]
+      {
+        "vertical": "rotate",
+        "op": "setEnabled",
+        "input": true
+      }
     ]
   },
   {
@@ -867,16 +815,11 @@ const verticalCommands = [
       "orientation"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "rotate",
-        "setEnabled",
-        "false"
-      ]
+      {
+        "vertical": "rotate",
+        "op": "setEnabled",
+        "input": false
+      }
     ]
   },
   {
@@ -893,16 +836,11 @@ const verticalCommands = [
       "blue light"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "night",
-        "setEnabled",
-        "true"
-      ]
+      {
+        "vertical": "night",
+        "op": "setEnabled",
+        "input": true
+      }
     ]
   },
   {
@@ -919,16 +857,11 @@ const verticalCommands = [
       "blue light"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "night",
-        "setEnabled",
-        "false"
-      ]
+      {
+        "vertical": "night",
+        "op": "setEnabled",
+        "input": false
+      }
     ]
   },
   {
@@ -952,16 +885,11 @@ const verticalCommands = [
       100
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "night",
-        "setWarmth",
-        "{percent}"
-      ]
+      {
+        "vertical": "night",
+        "op": "setWarmth",
+        "input": null
+      }
     ]
   },
   {
@@ -985,27 +913,26 @@ const verticalCommands = [
         {
           "id": "true",
           "title": "on",
-          "icon": "cup.and.saucer.fill"
+          "icon": "cup.and.saucer.fill",
+          "call": {
+            "vertical": "awake",
+            "op": "setEnabled",
+            "input": true
+          }
         },
         {
           "id": "false",
           "title": "off",
-          "icon": "cup.and.saucer"
+          "icon": "cup.and.saucer",
+          "call": {
+            "vertical": "awake",
+            "op": "setEnabled",
+            "input": false
+          }
         }
       ]
     },
-    "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "awake",
-        "setEnabled",
-        "{id}"
-      ]
-    ]
+    "steps": []
   },
   {
     "id": "keep-awake-for",
@@ -1027,30 +954,34 @@ const verticalCommands = [
       "options": [
         {
           "id": "15",
-          "title": "15 minutes"
+          "title": "15 minutes",
+          "call": {
+            "vertical": "awake",
+            "op": "setFor",
+            "input": 15
+          }
         },
         {
           "id": "60",
-          "title": "1 hour"
+          "title": "1 hour",
+          "call": {
+            "vertical": "awake",
+            "op": "setFor",
+            "input": 60
+          }
         },
         {
           "id": "180",
-          "title": "3 hours"
+          "title": "3 hours",
+          "call": {
+            "vertical": "awake",
+            "op": "setFor",
+            "input": 180
+          }
         }
       ]
     },
-    "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "awake",
-        "setFor",
-        "{id}"
-      ]
-    ]
+    "steps": []
   },
   {
     "id": "screen-recording",
@@ -1071,27 +1002,26 @@ const verticalCommands = [
         {
           "id": "true",
           "title": "start recording",
-          "icon": "record.circle"
+          "icon": "record.circle",
+          "call": {
+            "vertical": "record",
+            "op": "setRecording",
+            "input": true
+          }
         },
         {
           "id": "false",
           "title": "stop recording",
-          "icon": "stop.circle.fill"
+          "icon": "stop.circle.fill",
+          "call": {
+            "vertical": "record",
+            "op": "setRecording",
+            "input": false
+          }
         }
       ]
     },
-    "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "record",
-        "setRecording",
-        "{id}"
-      ]
-    ]
+    "steps": []
   },
   {
     "id": "tailscale-on",
@@ -1107,16 +1037,11 @@ const verticalCommands = [
       "connect"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "tailscale",
-        "setConnected",
-        "true"
-      ]
+      {
+        "vertical": "tailscale",
+        "op": "setConnected",
+        "input": true
+      }
     ]
   },
   {
@@ -1134,16 +1059,11 @@ const verticalCommands = [
     ],
     "confirm": "turn off tailscale · remote access and file sync stop",
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "tailscale",
-        "setConnected",
-        "false"
-      ]
+      {
+        "vertical": "tailscale",
+        "op": "setConnected",
+        "input": false
+      }
     ]
   },
   {
@@ -1162,18 +1082,7 @@ const verticalCommands = [
     "source": {
       "provider": "vertical:tailscale"
     },
-    "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "tailscale",
-        "setExitNode",
-        "\"{id}\""
-      ]
-    ]
+    "steps": []
   },
   {
     "id": "syncthing-pause",
@@ -1190,16 +1099,11 @@ const verticalCommands = [
       "stop"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "syncthing",
-        "setPaused",
-        "true"
-      ]
+      {
+        "vertical": "syncthing",
+        "op": "setPaused",
+        "input": true
+      }
     ]
   },
   {
@@ -1216,16 +1120,11 @@ const verticalCommands = [
       "start"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "syncthing",
-        "setPaused",
-        "false"
-      ]
+      {
+        "vertical": "syncthing",
+        "op": "setPaused",
+        "input": false
+      }
     ]
   },
   {
@@ -1242,16 +1141,11 @@ const verticalCommands = [
       "sync now"
     ],
     "steps": [
-      [
-        "qs",
-        "ipc",
-        "call",
-        "controls",
-        "invoke",
-        "syncthing",
-        "rescan",
-        ""
-      ]
+      {
+        "vertical": "syncthing",
+        "op": "rescan",
+        "input": null
+      }
     ]
   }
 ];
@@ -1277,6 +1171,8 @@ function onOff(on, off) {
     { id: "off", title: "off", icon: off },
   ];
 }
+/** "main": the external in use, else the panel. */
+const turnTo = (transform) => ({ vertical: "displays", op: "setTransform", input: { output: "main", transform } });
 const levels = [10, 25, 50, 75, 100];
 
 const commands = [
@@ -1328,8 +1224,7 @@ const commands = [
     presets: levels,
     steps: [["brightnessctl", "set", "{percent}%"]],
   },
-  // displays go through the displays vertical (verticals/displays.ts) over
-  // ipc, so the launcher gets the same checks as the control center: the
+  // displays go through the displays vertical (verticals/displays.ts), so the launcher gets the same checks as the control center: the
   // last enabled output is never turned off, and a rotation or the panel
   // going off opens the 15 s "keep this setting?" prompt.
   // turning the panel on never asks; off (and the swap, which turns it off
@@ -1342,7 +1237,7 @@ const commands = [
     icon: "display",
     tags: ["display"],
     keywords: ["screen", "panel", "monitor", "turn on screen", "built-in display on"],
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setEnabled", '{"output":"builtin","on":true}']],
+    steps: [{ vertical: "displays", op: "setEnabled", input: { output: "builtin", on: true } }],
   },
   {
     id: "builtin-display-off",
@@ -1352,7 +1247,7 @@ const commands = [
     tags: ["display"],
     keywords: ["screen", "panel", "monitor", "turn off screen", "built-in display off"],
     confirm: "turn off built-in display now · touch it to turn it back on",
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setEnabled", '{"output":"builtin","on":false}']],
+    steps: [{ vertical: "displays", op: "setEnabled", input: { output: "builtin", on: false } }],
   },
   {
     id: "swap-displays",
@@ -1362,7 +1257,7 @@ const commands = [
     tags: ["display"],
     keywords: ["external monitor", "switch screen", "monitor only", "tv"],
     confirm: "swap displays now · may turn the built-in off",
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "swap", ""]],
+    steps: [{ vertical: "displays", op: "swap", input: null }],
   },
   {
     id: "rotate-display",
@@ -1373,14 +1268,13 @@ const commands = [
     keywords: ["orientation", "portrait", "landscape", "monitor"],
     source: {
       options: [
-        { id: "normal", title: "landscape (0°)" },
-        { id: "90", title: "portrait (90°)" },
-        { id: "180", title: "flipped (180°)" },
-        { id: "270", title: "portrait (270°)" },
+        { id: "normal", title: "landscape (0°)", call: turnTo("normal") },
+        { id: "90", title: "portrait (90°)", call: turnTo("90") },
+        { id: "180", title: "flipped (180°)", call: turnTo("180") },
+        { id: "270", title: "portrait (270°)", call: turnTo("270") },
       ],
     },
-    // "main": the external in use, else the panel.
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "setTransform", '{"output":"main","transform":"{id}"}']],
+    steps: [],
   },
   {
     // every screen to sleep; niri wakes them on any touch or key.
@@ -1391,7 +1285,7 @@ const commands = [
     tags: ["display", "power"],
     keywords: ["sleep display", "screen off", "blank", "dpms", "power off monitors"],
     confirm: "turn off screen now · touch or press a key to wake",
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "sleep", ""]],
+    steps: [{ vertical: "displays", op: "sleep", input: null }],
   },
   {
     // games (gamescope, steam) to the primary display (verticals/displays.ts primaryOf).
@@ -1401,7 +1295,7 @@ const commands = [
     icon: "display",
     tags: ["display"],
     keywords: ["game", "steam", "gamescope", "monitor", "primary"],
-    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "sendGames", '{"output":"primary"}']],
+    steps: [{ vertical: "displays", op: "sendGames", input: { output: "primary" } }],
   },
   {
     id: "display-settings",

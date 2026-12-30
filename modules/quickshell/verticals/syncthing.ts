@@ -11,6 +11,7 @@
  */
 import { isRecord, opaqueId, plainName } from "./ids.ts";
 import { watchInit, watchSo, watchStep, type WatchDo, type WatchDown, type WatchEvent, type WatchFail, type WatchRules, type WatchState } from "./watch.ts";
+import type { OpCall } from "../launcher/results.ts";
 import type { Call, Confirm, Face, Op, Row, Section, Vertical } from "./vertical.ts";
 
 // ---- where it is, and the key.
@@ -361,7 +362,7 @@ function stSections(s: Syncthing): Section<SyncthingOps>[] {
   return [{ title: "", rows: power }, { title: "", rows }, { title: "Folders", rows: s.folders.map((f) => ({ key: f.id, kind: "status" as const, label: f.name, detail: stFolderWord(f) })) }];
 }
 
-const stInvoke = (op: string, input: string): readonly string[] => ["qs", "ipc", "call", "controls", "invoke", "syncthing", op, input];
+const stInvoke = (op: keyof SyncthingOps, input: unknown): OpCall => ({ vertical: "syncthing", op, input });
 
 export const syncthing = {
   id: "syncthing",
@@ -396,8 +397,8 @@ export const syncthing = {
   },
   sections: stSections,
   commands: [
-    { id: "syncthing-pause", kind: "confirm", confirm: "pause all syncing · it stays paused after a restart", title: "pause syncing", icon: "pause.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "stop"], steps: [stInvoke("setPaused", "true")] },
-    { id: "syncthing-resume", kind: "run", title: "resume syncing", icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "start"], steps: [stInvoke("setPaused", "false")] },
-    { id: "syncthing-rescan", kind: "run", title: "look for file changes now", icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill", tags: ["system"], keywords: ["syncthing", "rescan", "sync now"], steps: [stInvoke("rescan", "")] },
+    { id: "syncthing-pause", kind: "confirm", confirm: "pause all syncing · it stays paused after a restart", title: "pause syncing", icon: "pause.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "stop"], steps: [stInvoke("setPaused", true)] },
+    { id: "syncthing-resume", kind: "run", title: "resume syncing", icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill", tags: ["system"], keywords: ["syncthing", "files", "start"], steps: [stInvoke("setPaused", false)] },
+    { id: "syncthing-rescan", kind: "run", title: "look for file changes now", icon: "arrow.trianglehead.2.clockwise.rotate.90.circle.fill", tags: ["system"], keywords: ["syncthing", "rescan", "sync now"], steps: [stInvoke("rescan", null)] },
   ],
 } satisfies Vertical<Syncthing, SyncthingOps>;

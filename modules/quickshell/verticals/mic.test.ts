@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { commands } from "../launcher/commands.ts";
-import { providersFor, results } from "../launcher/results.ts";
+import { providersFor, results, type OpCall } from "../launcher/results.ts";
 import { mic, micEar, micKnown, micStep, sourceId, type Ear, type EarEffect, type EarEvent, type MicCue, type MicReadback } from "./mic.ts";
 import { adoptIn, choicesOf, detailOf, invokeIn, invokeJson, observeIn, readOut, slotOf, statusIn } from "./registry.ts";
 import { emptyBook, expire, failRequest, type Availability, type Book } from "./vertical.ts";
@@ -143,9 +143,9 @@ test("the launcher's rows run exactly these checked ops", () => {
   const run = (id: string, i: number, then = at()) => {
     const a = rows(id)[i]!.action;
     assert.equal(a.kind, "exec");
-    const argv = (a as { steps: readonly (readonly string[])[] }).steps[0]!;
-    assert.deepEqual(argv.slice(0, 6), ["qs", "ipc", "call", "controls", "invoke", "mic"]);
-    return invokeJson(emptyBook, "mic", argv[6]!, argv[7]!, then, 0);
+    const c = (a as unknown as { steps: readonly OpCall[] }).steps[0]!;
+    assert.equal(c.vertical, "mic");
+    return invokeIn(emptyBook, "mic", c.op, c.input, then, 0);
   };
   assert.deepEqual(run("mic-input", 1).dispatch?.target, { id: headset, gen: 2 });
   assert.deepEqual([0, 1].map((i) => run("mic-mute", i).dispatch?.target), [true, false].map((muted) => ({ id: built, gen: 1, muted })));

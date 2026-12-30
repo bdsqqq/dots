@@ -14,6 +14,7 @@
  * to one short line, once, here; T.qml never reads them as markup. album art isn't drawn, and `trackArtUrl` is never read.
  */
 import { handlePattern, isRecord, opaqueId } from "./ids.ts";
+import type { OpCall } from "../launcher/results.ts";
 import type { Call, Face, GlyphAction, Op, Section, Settle, StartError, Vertical } from "./vertical.ts";
 
 export type MediaStatus = "playing" | "paused" | "stopped";
@@ -244,8 +245,9 @@ const selectPlayer: Op<string, Media> = {
 const mediaCall = <K extends keyof MediaOps>(op: K, input: MediaOps[K]): Call<MediaOps> => ({ op, input }) as Call<MediaOps>;
 const mediaWord = (p: Player): string => (p.status === "playing" ? "Playing" : p.status === "paused" ? "Paused" : "Not playing");
 
-const mediaStep = (id: string, title: string, icon: "play.fill" | "pause.fill" | "forward.fill" | "backward.fill", keywords: readonly string[], op: string, input: string) =>
-  ({ id, kind: "run", title, icon, tags: ["sound"], keywords, steps: [["qs", "ipc", "call", "controls", "invoke", "media", op, input]] }) as const;
+const mediaInvoke = (op: keyof MediaOps, input: unknown): OpCall => ({ vertical: "media", op, input });
+const mediaStep = (id: string, title: string, icon: "play.fill" | "pause.fill" | "forward.fill" | "backward.fill", keywords: readonly string[], op: keyof MediaOps, input: unknown) =>
+  ({ id, kind: "run", title, icon, tags: ["sound"], keywords, steps: [mediaInvoke(op, input)] }) as const;
 
 export const media = {
   id: "media",
@@ -287,12 +289,12 @@ export const media = {
     if (reason === "stale" || reason === "disappeared") return "player closed";
     return undefined;
   },
-  choices: (s: Media) => s.players.map((p) => ({ id: p.id, title: p.choice, current: p.id === s.current.id })),
+  choices: (s: Media) => s.players.map((p) => ({ id: p.id, title: p.choice, current: p.id === s.current.id, call: mediaInvoke("selectPlayer", p.id) })),
   commands: [
-    mediaStep("media-play", "play", "play.fill", ["music", "media", "resume", "unpause"], "setPlaying", "true"),
-    mediaStep("media-pause", "pause", "pause.fill", ["music", "media", "stop"], "setPlaying", "false"),
-    mediaStep("media-next", "next track", "forward.fill", ["music", "media", "skip", "song"], "next", ""),
-    mediaStep("media-previous", "previous track", "backward.fill", ["music", "media", "back", "song"], "previous", ""),
+    mediaStep("media-play", "play", "play.fill", ["music", "media", "resume", "unpause"], "setPlaying", true),
+    mediaStep("media-pause", "pause", "pause.fill", ["music", "media", "stop"], "setPlaying", false),
+    mediaStep("media-next", "next track", "forward.fill", ["music", "media", "skip", "song"], "next", null),
+    mediaStep("media-previous", "previous track", "backward.fill", ["music", "media", "back", "song"], "previous", null),
     {
       id: "media-player",
       kind: "choose",
@@ -301,7 +303,7 @@ export const media = {
       tags: ["sound"],
       keywords: ["now playing", "music", "source"],
       source: { provider: "vertical:media" },
-      steps: [["qs", "ipc", "call", "controls", "invoke", "media", "selectPlayer", '"{id}"']],
+      steps: [],
     },
   ],
   sections(s: Media, _view: "detail" | "settings"): readonly Section<MediaOps>[] {

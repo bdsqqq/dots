@@ -892,6 +892,13 @@ ShellRoot {
         }
     }
 
+    // runs what the launchers' commands do. by its path for the same reason as
+    // `events` below, and a property: that one's place among the children stays.
+    readonly property Loader launcherRunner: Loader {
+        source: "launcher/Runner.qml"
+        onLoaded: item.registry = verticals
+    }
+
     // one launcher per screen, all driven by the same open state.
     Variants {
         id: launcherHosts
@@ -905,6 +912,7 @@ ShellRoot {
             asked: root.launcherTrigger
             requestedQuery: root.launcherQuery
             registry: verticals
+            runner: root.launcherRunner.item
             holes: visible ? root.claimsOver(modelData) : []
             onCloseRequested: root.closeLauncher("dismiss")
             // nobody waited for it (exitHolds): what comes is not put off again.

@@ -175,7 +175,7 @@ test("the launcher lists none first and picks by the opaque id", () => {
   const list = choicesOf("tailscale", ready(view({ ...on, exit: "nLamp" })));
   assert.deepEqual(list.map((c) => [c.title, c.current]), [["none", false], ["lamp", true], ["attic · offline", false]]);
   const rows = results({ query: "", scope: { kind: "command", commandId: "tailscale-exit-node" }, apps: [], commands: tailscale.commands, providers: { "vertical:tailscale": list } });
-  assert.deepEqual(rows.map((r) => (r.action as unknown as { steps: string[][] }).steps[0]!.slice(-1)[0]), ['""', `"${x("nLamp")}"`, `"${x("nAttic")}"`]);
+  assert.deepEqual(rows.map((r) => (r.action as unknown as { steps: { input: unknown }[] }).steps[0]!.input), ["", x("nLamp"), x("nAttic")]);
 });
 
 test("nothing published names a device by tailscale's own id", () => {

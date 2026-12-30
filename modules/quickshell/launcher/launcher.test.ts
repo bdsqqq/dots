@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { foldItem, maskFields, needles, rankFolded, rankItem, rankString, rankings, type MatchKey } from "./match.ts";
-import { foldCatalog, prepare, results, search, splitPercent, type App, type Command, type Input, type Result, type Scope } from "./results.ts";
+import { foldCatalog, prepare, results, search, splitPercent, type App, type Command, type Input, type Result, type Scope, type Step } from "./results.ts";
 import { commands } from "./commands.ts";
 import { render } from "./build.ts";
 import { tagSymbols } from "./results.ts";
@@ -20,7 +20,7 @@ const root: Scope = { kind: "root" };
 const run = (query: string, scope: Scope = root, extra: Partial<Input> = {}): Result[] =>
   results({ query, scope, apps, commands, providers, ...extra });
 const titles = (rows: readonly Result[]): string[] => rows.map((row) => row.title);
-const steps = (row: Result | undefined): readonly (readonly string[])[] => {
+const steps = (row: Result | undefined): readonly Step[] => {
   assert.ok(row, "expected a row");
   assert.equal(row.action.kind, "exec");
   return row.action.kind === "exec" ? row.action.steps : [];
@@ -271,6 +271,7 @@ test("command ids are unique and every template placeholder is fillable", () => 
   };
   for (const command of commands) {
     for (const argv of command.steps) {
+      if ("vertical" in argv) continue;
       for (const arg of argv) {
         for (const [, name] of arg.matchAll(/\{(\w+)\}/g)) {
           assert.ok(allowed[command.kind].includes(name ?? ""), `${command.id}: {${name}}`);
@@ -338,18 +339,18 @@ test("switch options never look alike: off is the slashed symbol", () => {
   assert.equal(new Set(profiles.map((icon) => JSON.stringify(icon))).size, 3);
 });
 
-test("display entries go through the displays vertical over ipc, with its checks", async () => {
-  const { invokeJson } = await import("../verticals/registry.ts");
+test("display entries go through the displays vertical, with its checks", async () => {
+  const { invokeIn } = await import("../verticals/registry.ts");
   const { adoptIn } = await import("../verticals/registry.ts");
   const { emptyBook } = await import("../verticals/vertical.ts");
   const out = (name: string, logical: object | null) => ({ name, make: "M", model: name, modes: [{ width: 1920, height: 1080, refresh_rate: 60000, is_preferred: true }], current_mode: 0, logical });
   const two = adoptIn("displays", { backend: true, outputs: { "eDP-1": out("eDP-1", { x: 0, y: 0, width: 1280, height: 800, scale: 1.5, transform: "Normal" }), "DP-1": out("DP-1", { x: 1280, y: 0, width: 1920, height: 1080, scale: 1, transform: "Normal" }) } }, 1);
   const lone = adoptIn("displays", { backend: true, outputs: { "eDP-1": out("eDP-1", { x: 0, y: 0, width: 1280, height: 800, scale: 1.5, transform: "Normal" }) } }, 1);
-  const ipc = (row: Result | undefined) => {
+  const call = (row: Result | undefined) => {
     assert.ok(row && row.action.kind === "exec");
-    const argv = row.action.steps[0]!;
-    assert.deepEqual(argv.slice(0, 6), ["qs", "ipc", "call", "controls", "invoke", "displays"]);
-    return { op: argv[6]!, input: argv[7]! };
+    const step = row.action.steps[0]!;
+    assert.ok("vertical" in step && step.vertical === "displays");
+    return step;
   };
   // off asks first (a confirm step); on runs at once.
   const offEntry = commands.find((c) => c.id === "builtin-display-off")!;
@@ -357,14 +358,14 @@ test("display entries go through the displays vertical over ipc, with its checks
   assert.equal(commands.find((c) => c.id === "builtin-display-on")!.kind, "run");
   assert.equal(commands.find((c) => c.id === "swap-displays")!.kind, "confirm");
   const off = run("", { kind: "command", commandId: "builtin-display-off" })[0];
-  const offCall = ipc(off);
-  assert.deepEqual(JSON.parse(offCall.input), { output: "builtin", on: false });
-  assert.deepEqual(invokeJson(emptyBook, "displays", offCall.op, offCall.input, two, 0).start, { accepted: "displays-1" });
+  const offCall = call(off);
+  assert.deepEqual(offCall.input, { output: "builtin", on: false });
+  assert.deepEqual(invokeIn(emptyBook, "displays", offCall.op, offCall.input, two, 0).start, { accepted: "displays-1" });
   // the last output: sleeps, same as a tap.
-  assert.equal(invokeJson(emptyBook, "displays", offCall.op, offCall.input, lone, 0).dispatch?.target, "sleep");
-  const rot = ipc(run("", { kind: "command", commandId: "rotate-display" }).find((r) => r.title === "portrait (90°)"));
-  assert.deepEqual(invokeJson(emptyBook, "displays", rot.op, rot.input, two, 0).dispatch?.target, [{ output: "DP-1", action: "transform", value: "90" }]);
-  const swap = ipc(run("", { kind: "command", commandId: "swap-displays" })[0]);
-  assert.deepEqual(invokeJson(emptyBook, "displays", swap.op, swap.input, two, 0).start, { accepted: "displays-1" });
-  assert.deepEqual(invokeJson(emptyBook, "displays", swap.op, swap.input, lone, 0).start, { error: "unavailable" });
+  assert.equal(invokeIn(emptyBook, "displays", offCall.op, offCall.input, lone, 0).dispatch?.target, "sleep");
+  const rot = call(run("", { kind: "command", commandId: "rotate-display" }).find((r) => r.title === "portrait (90°)"));
+  assert.deepEqual(invokeIn(emptyBook, "displays", rot.op, rot.input, two, 0).dispatch?.target, [{ output: "DP-1", action: "transform", value: "90" }]);
+  const swap = call(run("", { kind: "command", commandId: "swap-displays" })[0]);
+  assert.deepEqual(invokeIn(emptyBook, "displays", swap.op, swap.input, two, 0).start, { accepted: "displays-1" });
+  assert.deepEqual(invokeIn(emptyBook, "displays", swap.op, swap.input, lone, 0).start, { error: "unavailable" });
 });

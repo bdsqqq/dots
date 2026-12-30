@@ -14,6 +14,7 @@
  *   name's owner is our process or somebody else's.
  */
 import { clampPercent, isRecord } from "./ids.ts";
+import type { OpCall } from "../launcher/results.ts";
 import type { Call, Face, Op, RangeControl, Row, Section, Vertical } from "./vertical.ts";
 
 const nightMin = 10;
@@ -374,7 +375,7 @@ function nightSections(s: Night): Section<NightOps>[] {
   ];
 }
 
-const nightInvoke = (op: string, input: string): readonly string[] => ["qs", "ipc", "call", "controls", "invoke", "night", op, input];
+const nightInvoke = (op: keyof NightOps, input: unknown): OpCall => ({ vertical: "night", op, input });
 
 export const night = {
   id: "night",
@@ -397,8 +398,8 @@ export const night = {
   explain: (_op, reason, s) => (reason !== "driver" ? undefined : s === undefined ? "Not supported here" : s.note !== "" ? s.note : undefined),
   sections: nightSections,
   commands: [
-    { id: "night-on", kind: "run", title: "turn on night shift", icon: "sun.horizon.fill", tags: ["display"], keywords: ["night light", "warm", "blue light"], steps: [nightInvoke("setEnabled", "true")] },
-    { id: "night-off", kind: "run", title: "turn off night shift", icon: "sun.horizon", tags: ["display"], keywords: ["night light", "warm", "blue light"], steps: [nightInvoke("setEnabled", "false")] },
-    { id: "night-warmth", kind: "percent", title: "night shift warmth", icon: "sun.horizon.fill", tags: ["display"], keywords: ["color temperature", "tint"], min: nightMin, max: 100, presets: [25, 50, 75, 100], steps: [nightInvoke("setWarmth", "{percent}")] },
+    { id: "night-on", kind: "run", title: "turn on night shift", icon: "sun.horizon.fill", tags: ["display"], keywords: ["night light", "warm", "blue light"], steps: [nightInvoke("setEnabled", true)] },
+    { id: "night-off", kind: "run", title: "turn off night shift", icon: "sun.horizon", tags: ["display"], keywords: ["night light", "warm", "blue light"], steps: [nightInvoke("setEnabled", false)] },
+    { id: "night-warmth", kind: "percent", title: "night shift warmth", icon: "sun.horizon.fill", tags: ["display"], keywords: ["color temperature", "tint"], min: nightMin, max: 100, presets: [25, 50, 75, 100], steps: [nightInvoke("setWarmth", null)] },
   ],
 } satisfies Vertical<Night, NightOps>;

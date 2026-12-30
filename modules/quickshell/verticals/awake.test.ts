@@ -86,10 +86,9 @@ test("a lock that can't be taken says so and stays off", () => {
 test("every launcher choice is input its op takes", () => {
   for (const c of commandsOf([awake])) {
     assert.ok(c.kind === "choose" && "options" in c.source);
-    const [op, input] = c.steps[0]!.slice(6);
     for (const o of c.source.options) {
-      const value: unknown = JSON.parse(input!.replace("{id}", o.id));
-      assert.notEqual(awake.ops[op as "setFor"].parse(value), undefined, `${c.id} ${o.id}`);
+      assert.equal(o.call?.vertical, "awake");
+      assert.notEqual(awake.ops[o.call!.op as "setFor"].parse(o.call!.input), undefined, `${c.id} ${o.id}`);
     }
   }
 });

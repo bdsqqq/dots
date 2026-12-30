@@ -144,7 +144,7 @@ two traps. Logic.js is one scope: prefix private top-level names with the id. an
 
 ## launcher and symbols
 
-each vertical file exports its own launcher commands; [`verticals/commands.ts`](../verticals/commands.ts) collects them from built verticals and [`launcher/commands.ts`](../launcher/commands.ts) spreads that list, so a slice edits neither (it reruns `launcher/build.ts`, which writes them into the bundle as data). every entry is `qs ipc call controls invoke …`, like the [displays entries](../launcher/commands.ts:82).
+each vertical file exports its own launcher commands; [`verticals/commands.ts`](../verticals/commands.ts) collects them from built verticals and [`launcher/commands.ts`](../launcher/commands.ts) spreads that list, so a slice edits neither (it reruns `launcher/build.ts`, which writes them into the bundle as data). every entry is a call, `{ vertical, op, input }`, that [`Runner.qml`](../launcher/Runner.qml) asks of the registry in-process, like the [displays entries](../launcher/commands.ts:82).
 
 | vertical | entries |
 | --- | --- |

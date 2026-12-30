@@ -10,6 +10,7 @@
  */
 import { isRecord, opaqueId, plainName } from "./ids.ts";
 import { watchInit, watchSo, watchStep, type WatchDo, type WatchDown, type WatchEvent, type WatchFail, type WatchRules, type WatchState } from "./watch.ts";
+import type { OpCall } from "../launcher/results.ts";
 import type { Call, Face, Op, Row, Section, Vertical } from "./vertical.ts";
 
 // ---- what one read says.
@@ -247,7 +248,7 @@ function tsSections(s: Tailscale): Section<TailscaleOps>[] {
   return out;
 }
 
-const tsInvoke = (op: string, input: string): readonly string[] => ["qs", "ipc", "call", "controls", "invoke", "tailscale", op, input];
+const tsInvoke = (op: keyof TailscaleOps, input: unknown): OpCall => ({ vertical: "tailscale", op, input });
 
 export const tailscale = {
   id: "tailscale",
@@ -280,11 +281,12 @@ export const tailscale = {
   choices: (s: Tailscale) => (s.live && s.phase === "on"
     ? [{ id: "", title: "none", current: tsUses(s, "") }]
       .concat(s.auto ? [{ id: tsAuto, title: `automatic · ${tsExit(s)?.name ?? "none found yet"}`, current: true }] : [], s.nodes.map((n) => ({ id: n.id, title: n.online ? n.name : `${n.name} · offline`, current: tsUses(s, n.id) })))
+      .map((c) => ({ id: c.id, title: c.title, current: c.current, call: tsInvoke("setExitNode", c.id) }))
     : []),
   sections: tsSections,
   commands: [
-    { id: "tailscale-on", kind: "run", title: "turn on tailscale", icon: "network", tags: ["system"], keywords: ["vpn", "tailnet", "connect"], steps: [tsInvoke("setConnected", "true")] },
-    { id: "tailscale-off", kind: "confirm", title: "turn off tailscale", icon: "network.slash", tags: ["system"], keywords: ["vpn", "tailnet", "disconnect"], confirm: "turn off tailscale · remote access and file sync stop", steps: [tsInvoke("setConnected", "false")] },
-    { id: "tailscale-exit-node", kind: "choose", title: "exit node", icon: "network", tags: ["system"], keywords: ["tailscale", "vpn", "route"], source: { provider: "vertical:tailscale" }, steps: [tsInvoke("setExitNode", '"{id}"')] },
+    { id: "tailscale-on", kind: "run", title: "turn on tailscale", icon: "network", tags: ["system"], keywords: ["vpn", "tailnet", "connect"], steps: [tsInvoke("setConnected", true)] },
+    { id: "tailscale-off", kind: "confirm", title: "turn off tailscale", icon: "network.slash", tags: ["system"], keywords: ["vpn", "tailnet", "disconnect"], confirm: "turn off tailscale · remote access and file sync stop", steps: [tsInvoke("setConnected", false)] },
+    { id: "tailscale-exit-node", kind: "choose", title: "exit node", icon: "network", tags: ["system"], keywords: ["tailscale", "vpn", "route"], source: { provider: "vertical:tailscale" }, steps: [] },
   ],
 } satisfies Vertical<Tailscale, TailscaleOps>;

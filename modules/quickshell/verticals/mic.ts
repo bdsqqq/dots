@@ -12,6 +12,7 @@
  */
 import { handlePattern, isRecord, opaqueId } from "./ids.ts";
 import { wpctlVolume } from "./sound.ts";
+import type { OpCall } from "../launcher/results.ts";
 import type { Call, FailReason, Face, Op, Section, Settle, StartError, Submitted, Vertical } from "./vertical.ts";
 
 export type MicReadback = {
@@ -243,6 +244,7 @@ const micSelectInput: Op<string, Mic> = {
   timeoutMs: 5000,
 };
 
+const micInvoke = (op: keyof MicOps, input: unknown): OpCall => ({ vertical: "mic", op, input });
 const micCall = <K extends keyof MicOps>(op: K, input: MicOps[K]): Call<MicOps> => ({ op, input }) as Call<MicOps>;
 const micWord = (s: Mic): string => (s.muted === null ? (s.unsure ? "Can't tell" : "Checking…") : s.muted ? "Muted" : "On");
 
@@ -266,15 +268,16 @@ export const mic = {
     return undefined;
   },
   // "mute" names the microphone in the row and in the call, so a row picked
-  // after the default changed is stale. its ids are the op's input as JSON.
+  // after the default changed is stale.
   choices: (s: Mic, list: string) =>
     list === "mute"
       ? [true, false].map((muted) => ({
-          id: JSON.stringify({ id: s.current.id, muted }),
+          id: `${s.current.id}:${muted ? "mute" : "unmute"}`,
           title: (muted ? "mute " : "unmute ") + s.current.label,
           icon: muted ? ("microphone.slash.fill" as const) : ("microphone.fill" as const),
+          call: micInvoke("setMuted", { id: s.current.id, muted }),
         }))
-      : s.sources.map((k) => ({ id: k.id, title: k.label, current: k.id === s.current.id })),
+      : s.sources.map((k) => ({ id: k.id, title: k.label, current: k.id === s.current.id, call: micInvoke("selectInput", k.id) })),
   commands: [
     {
       id: "mic-mute",
@@ -284,7 +287,7 @@ export const mic = {
       tags: ["sound", "system"],
       keywords: ["mic", "unmute", "input", "silence"],
       source: { provider: "vertical:mic:mute" },
-      steps: [["qs", "ipc", "call", "controls", "invoke", "mic", "setMuted", "{id}"]],
+      steps: [],
     },
     {
       id: "mic-input",
@@ -294,8 +297,7 @@ export const mic = {
       tags: ["sound", "system"],
       keywords: ["mic", "microphone", "audio", "recording"],
       source: { provider: "vertical:mic" },
-      // the op's input is JSON: a quoted handle.
-      steps: [["qs", "ipc", "call", "controls", "invoke", "mic", "selectInput", '"{id}"']],
+      steps: [],
     },
   ],
   sections: (s: Mic): readonly Section<MicOps>[] => [

@@ -6,6 +6,7 @@
  */
 import { clampPercent, isRecord } from "./ids.ts";
 import type { AmbientReadback } from "./ambient.ts";
+import type { OpCall } from "../launcher/results.ts";
 import type { Call, Face, Op, RangeControl, Row, Section, Settle, Vertical } from "./vertical.ts";
 
 export type DisplayReadback = { backend: boolean; percent: number | null; auto?: AmbientReadback | null; writing?: string };
@@ -47,7 +48,7 @@ const setAuto: Op<boolean, Display> = {
 export function autoNote(a: AmbientReadback): string {
   return a.note !== "" ? a.note : a.busy ? "Turning on" : a.paused ? "Paused: built-in display off" : "";
 }
-const displayInvoke = (input: string): readonly string[] => ["qs", "ipc", "call", "controls", "invoke", "display", "setAuto", input];
+const displayInvoke = (on: boolean): OpCall => ({ vertical: "display", op: "setAuto", input: on });
 const displayCall = (p: number): Call<DisplayOps> => ({ op: "setBrightness", input: clampPercent(p, minBrightness) });
 const displayRange = (s: Display): RangeControl<DisplayOps> => ({ percent: s.percent, min: minBrightness, max: 100, change: displayCall });
 
@@ -68,7 +69,7 @@ export const display = {
     return [{ title: "Brightness", rows }];
   },
   commands: [
-    { id: "auto-brightness-on", kind: "run", title: "turn on auto-brightness", icon: "sun.max.fill", tags: ["display"], keywords: ["ambient light", "backlight"], steps: [displayInvoke("true")] },
-    { id: "auto-brightness-off", kind: "run", title: "turn off auto-brightness", icon: "sun.min.fill", tags: ["display"], keywords: ["ambient light", "backlight"], steps: [displayInvoke("false")] },
+    { id: "auto-brightness-on", kind: "run", title: "turn on auto-brightness", icon: "sun.max.fill", tags: ["display"], keywords: ["ambient light", "backlight"], steps: [displayInvoke(true)] },
+    { id: "auto-brightness-off", kind: "run", title: "turn off auto-brightness", icon: "sun.min.fill", tags: ["display"], keywords: ["ambient light", "backlight"], steps: [displayInvoke(false)] },
   ],
 } satisfies Vertical<Display, DisplayOps>;

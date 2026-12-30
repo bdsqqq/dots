@@ -1,6 +1,8 @@
-// launcher/ResultList.qml: its slots outlive the rows they show. ./run.ts runs it.
+// launcher/ResultList.qml: its slots outlive the rows they show; and
+// launcher/Runner.qml: a command that hangs doesn't hold up the rest. ./run.ts runs it.
 import QtQuick
 import QtTest
+import Quickshell
 import "launcher" as Launcher
 
 Item {
@@ -70,6 +72,34 @@ Item {
             compare(list.ran.length, 0)
             mouseClick(list, 200, 52 + 46 + 10)
             compare(list.ran.join(), "r101")
+        }
+    }
+
+    Loader { id: runner; source: "launcher/Runner.qml" }
+    TestCase {
+        name: "runner"
+        // stubs/Quickshell/Io/Process.qml: nothing here is really run.
+        property var started: []
+        function init() {
+            started = []
+            Quickshell.launched = []
+            Quickshell.run = p => started.push(p)
+            runner.item.stepLimit = 300
+        }
+        function cleanup() { Quickshell.run = null }
+        function ran() { return started.map(p => p.command.join(" ")).join() }
+
+        function test_a_hung_command_holds_nothing_up() {
+            const r = runner.item
+            r.run("hung", "bluetooth", [["bluetoothctl", "power", "on"], ["never"]])
+            r.run("next", "wi-fi", [["nmcli"]])
+            compare(ran(), "bluetoothctl power on")
+            r.run("poweroff", "shut down", [["systemctl", "poweroff"]])
+            compare(ran(), "bluetoothctl power on,systemctl poweroff")
+            const hung = started[0]
+            tryCompare(hung, "killed", 9)
+            compare(ran(), "bluetoothctl power on,systemctl poweroff,nmcli")
+            compare(Quickshell.launched[0].slice(-2)[0], "bluetooth")
         }
     }
 }

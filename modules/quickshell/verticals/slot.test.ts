@@ -39,7 +39,7 @@ const lamp = {
     ...["a", "b", "c"].map((key) => ({ key, label: key, symbol: "xmark" as const, action: set(true) })),
   ],
   sections: (s) => [{ title: "Lamp", rows: [{ key: "power", kind: "toggle", label: "Lamp", checked: s.on, action: set(!s.on) }] }],
-  commands: [{ id: "lamp-on", kind: "run", title: "lamp on", icon: "moon", tags: ["shell"], steps: [["qs", "ipc", "call", "controls", "invoke", "lamp", "setOn", "true"]] }],
+  commands: [{ id: "lamp-on", kind: "run", title: "lamp on", icon: "moon", tags: ["shell"], steps: [{ vertical: "lamp", op: "setOn", input: true }] }],
 } satisfies Vertical<Lamp, LampOps>;
 const ready = (s: Lamp, generation = 1) => adoptWith(lamp, s, generation);
 
@@ -72,13 +72,13 @@ test("a provider made in a LazyLoader gets the registry, not its own null proper
 
 test("a vertical supplies its own launcher choices, live", () => {
   const picks: AnyVertical = Object.assign({}, lamp, {
-    choices: (s: Lamp) => [20, 60].map((n) => ({ id: String(n), title: `${n}%`, current: s.level === n })),
-    commands: [{ id: "lamp-level", kind: "choose", title: "lamp level", icon: "moon", tags: ["shell"], source: { provider: "vertical:lamp" }, steps: [["qs", "ipc", "call", "controls", "invoke", "lamp", "setLevel", "{id}"]] }],
+    choices: (s: Lamp) => [20, 60].map((n) => ({ id: String(n), title: `${n}%`, current: s.level === n, call: { vertical: "lamp", op: "setLevel", input: n } })),
+    commands: [{ id: "lamp-level", kind: "choose", title: "lamp level", icon: "moon", tags: ["shell"], source: { provider: "vertical:lamp" }, steps: [] }],
   });
   const list = choicesIn(picks, ready({ on: true, level: 60 }));
   const rows = results({ query: "", scope: { kind: "command", commandId: "lamp-level" }, apps: [], commands: commandsOf([picks]), providers: { "vertical:lamp": list } });
   assert.deepEqual(rows.map((r) => [r.title, r.subtitle]), [["20%", ""], ["60%", "current"]]);
-  assert.deepEqual(rows[0]!.action, { kind: "exec", commandId: "lamp-level", steps: [["qs", "ipc", "call", "controls", "invoke", "lamp", "setLevel", "20"]] });
+  assert.deepEqual(rows[0]!.action, { kind: "exec", commandId: "lamp-level", steps: [{ vertical: "lamp", op: "setLevel", input: 20 }] });
   assert.deepEqual(choicesIn(picks, { status: "loading" }), []);
   assert.deepEqual(choicesOf("mic", { status: "loading" }), []);
   // a command naming a vertical's choices needs that vertical to have some.
