@@ -1,0 +1,3649 @@
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 1ab4ab8..16f65f7 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -40,7 +40,7 @@ use smithay::input::{tablet, SeatHandler};
+ use smithay::output::Output;
+ use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
+ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+-use smithay::utils::{Logical, Point, Rectangle, Transform, SERIAL_COUNTER};
++use smithay::utils::{Logical, Point, Rectangle, Serial, Transform, SERIAL_COUNTER};
+ use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitor;
+ use smithay::wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint};
+ use smithay::wayland::shell::wlr_layer::{self, Layer};
+@@ -81,6 +81,7 @@ pub mod swipe_tracker;
+ pub(crate) mod touch_overview;
+ pub mod touch_overview_grab;
+ mod touch_pinch;
++pub(crate) mod window_controls;
+ 
+ use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
+ 
+@@ -106,6 +107,22 @@ impl<D: SeatHandler + TabletSeatHandler> AnyStartData<D> {
+         }
+     }
+ 
++    fn copied(&self) -> Self {
++        match self {
++            AnyStartData::Pointer(x) => AnyStartData::Pointer(PointerGrabStartData {
++                focus: None,
++                button: x.button,
++                location: x.location,
++            }),
++            AnyStartData::Touch(x) => AnyStartData::Touch(TouchGrabStartData {
++                focus: None,
++                slot: x.slot,
++                location: x.location,
++            }),
++            AnyStartData::TabletTool(x) => AnyStartData::TabletTool(x.clone()),
++        }
++    }
++
+     pub fn unwrap_pointer(&self) -> &PointerGrabStartData<D> {
+         match self {
+             AnyStartData::Pointer(x) => x,
+@@ -3705,6 +3722,15 @@ impl State {
+             self.niri.pointer_visibility = PointerVisibility::Visible;
+             self.niri.tablet_cursor_location = None;
+ 
++            if !pointer.is_grabbed() {
++                if button == Some(MouseButton::Left)
++                    && self.press_window_control::<I>(&event, serial)
++                {
++                    return;
++                }
++                self.niri.close_window_controls(None);
++            }
++
+             let is_overview_open = self.niri.layout.is_overview_open();
+ 
+             if is_overview_open && !pointer.is_grabbed() && button == Some(MouseButton::Right) {
+@@ -3962,6 +3988,49 @@ impl State {
+         pointer.frame(self);
+     }
+ 
++    fn press_window_control<I: InputBackend>(
++        &mut self,
++        event: &I::PointerButtonEvent,
++        serial: Serial,
++    ) -> bool {
++        let Some(pointer) = self.niri.seat.get_pointer() else {
++            return false;
++        };
++        let location = pointer.current_location();
++        let under = self.niri.contents_under(location);
++        // A game that has locked the mouse has no cursor to click a control with.
++        if let Some((surface, _)) = &under.surface {
++            let constrained = with_pointer_constraint(surface, &pointer, |constraint| {
++                constraint.is_some_and(|constraint| constraint.is_active())
++            });
++            if constrained {
++                return false;
++            }
++        }
++        let Some(control) = self.window_control_for_press(location, &under) else {
++            return false;
++        };
++        let start_data = AnyStartData::Pointer(PointerGrabStartData {
++            focus: None,
++            button: event.button_code(),
++            location,
++        });
++        let time = Duration::from_micros(event.time().micros());
++        let Some(grab) = self.window_control_grab(start_data, control, time, None) else {
++            return false;
++        };
++        pointer.set_grab(self, grab, serial, Focus::Clear);
++        let event = ButtonEvent {
++            button: event.button_code(),
++            state: event.state(),
++            serial,
++            time: event.time(),
++        };
++        pointer.button(self, &event);
++        pointer.frame(self);
++        true
++    }
++
+     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
+         self.niri.cancel_interrupted_release_binds();
+ 
+@@ -5205,6 +5274,37 @@ impl State {
+                 });
+                 MoveGrab::caught(self, start_data, window)
+             });
++            let control = if caught.is_none() {
++                self.window_control_for_press(pos, &under)
++            } else {
++                None
++            };
++            let control = control.and_then(|control| {
++                let start_data = AnyStartData::Touch(TouchGrabStartData {
++                    focus: None,
++                    slot,
++                    location: pos,
++                });
++                let time = Duration::from_micros(evt.time().micros());
++                let edge = self.shell_edge_point(&evt).filter(|point| point.on_edge());
++                self.window_control_grab(start_data, control, time, edge)
++            });
++            if let Some(grab) = control {
++                handle.set_grab(self, grab, serial);
++                handle.down(
++                    self,
++                    None,
++                    &DownEvent {
++                        slot,
++                        location: pos,
++                        serial,
++                        time: evt.time(),
++                    },
++                );
++                self.niri.pointer_visibility = PointerVisibility::Disabled;
++                return;
++            }
++            self.niri.close_window_controls(None);
+             if let Some(grab) = caught {
+                 handle.set_grab(self, grab, serial);
+                 self.niri.queue_redraw_all();
+diff --git a/src/input/move_grab.rs b/src/input/move_grab.rs
+index 6a954bf..48f6bba 100644
+--- a/src/input/move_grab.rs
++++ b/src/input/move_grab.rs
+@@ -34,6 +34,8 @@ pub struct MoveGrab {
+     throw: ThrowTracker,
+     // Set when the finger lifts, as opposed to a cancelled grab.
+     released: Option<Point<f64, Logical>>,
++    // A mouse can throw it, too.
++    pointer_throws: bool,
+ 
+     // Accumulated and applied in frame().
+     new_location: Point<f64, Logical>,
+@@ -71,6 +73,7 @@ impl MoveGrab {
+             move_icon: move_icon.unwrap_or(CursorIcon::Default),
+             throw: ThrowTracker::new(location),
+             released: None,
++            pointer_throws: false,
+             new_location: location,
+             event_timestamp: None,
+             relative_delta: None,
+@@ -92,6 +95,28 @@ impl MoveGrab {
+         Some(grab)
+     }
+ 
++    /// Goes on with a drag from a control of the window.
++    pub(super) fn taken_over(
++        state: &mut State,
++        start_data: AnyStartData<State>,
++        window: &Window,
++        location: Point<f64, Logical>,
++        time: Duration,
++        throw: ThrowTracker,
++    ) -> Option<Self> {
++        let mut grab = Self::new(state, start_data, window.clone(), false, None)?;
++        if !grab.begin_move(state) {
++            return None;
++        }
++        state.niri.layout.interactive_move_let_go();
++        grab.throw = throw;
++        grab.pointer_throws = true;
++        // The next frame moves it all the way from where it started.
++        grab.new_location = location;
++        grab.event_timestamp = Some(time);
++        Some(grab)
++    }
++
+     pub fn is_move(&self) -> bool {
+         self.gesture == GestureState::Move
+     }
+@@ -337,6 +362,10 @@ impl PointerGrab<State> for MoveGrab {
+         handle.motion(data, None, event);
+ 
+         self.new_location = event.location;
++        if self.pointer_throws {
++            let time = Duration::from_micros(event.time.micros());
++            self.throw.push(event.location, time);
++        }
+ 
+         // Relative motion takes precedence over normal motion.
+         if self.relative_delta.is_none() {
+@@ -370,6 +399,10 @@ impl PointerGrab<State> for MoveGrab {
+ 
+         if !handle.current_pressed().contains(&start_data.button) {
+             // The button that initiated the grab was released.
++            if self.pointer_throws {
++                let time = Duration::from_micros(event.time.micros());
++                self.released = Some(self.throw.release(time));
++            }
+             handle.unset_grab(self, data, event.serial, event.time, true);
+             return;
+         }
+diff --git a/src/input/shell_edge.rs b/src/input/shell_edge.rs
+index 6162087..5c3e454 100644
+--- a/src/input/shell_edge.rs
++++ b/src/input/shell_edge.rs
+@@ -8,6 +8,7 @@ use smithay::input::touch::{TouchDownGrab, UpEvent};
+ use smithay::utils::SERIAL_COUNTER;
+ 
+ use super::click_grab::ClickGrab;
++use super::window_controls::WindowControlGrab;
+ use super::{modifiers_from_state, InputBackend};
+ use crate::ipc::shell_edge::Point;
+ use crate::niri::{LockState, State};
+@@ -43,8 +44,12 @@ impl State {
+         // an ordinary press holds this grab until its release. a controller can
+         // hold a mouse button for a whole game, or lose the release.
+         if n.seat.get_pointer().is_some_and(|p| {
+-            p.with_grab(|_, grab| !grab.as_any().is::<ClickGrab<State>>())
+-                .unwrap_or(false)
++            p.with_grab(|_, grab| {
++                let grab = grab.as_any();
++                // A finger takes over from a mouse on a control.
++                !grab.is::<ClickGrab<State>>() && !grab.is::<WindowControlGrab>()
++            })
++            .unwrap_or(false)
+         }) {
+             return Some("pointer_grab");
+         }
+@@ -95,19 +100,24 @@ impl State {
+             && !n.layout.is_overview_open()
+             && n.seat.get_touch().is_some_and(|t| {
+                 // smithay installs this implicit grab on every ordinary app down.
+-                t.with_grab(|_, grab| grab.as_any().is::<TouchDownGrab<State>>())
+-                    .unwrap_or(true)
++                t.with_grab(|_, grab| {
++                    let control = grab.as_any().downcast_ref::<WindowControlGrab>();
++                    grab.as_any().is::<TouchDownGrab<State>>()
++                        || control.is_some_and(|grab| grab.is_shell())
++                })
++                .unwrap_or(true)
+             })
+     }
+ 
+     pub(crate) fn refresh_shell_touch(&mut self) {
+         self.refresh_touch_overview();
++        self.refresh_window_controls();
+         if self.niri.shell_edge.active() && !self.shell_edge_allowed() {
+             self.niri.shell_edge.cancel();
+         }
+     }
+ 
+-    fn shell_edge_point<I: InputBackend>(
++    pub(super) fn shell_edge_point<I: InputBackend>(
+         &self,
+         evt: &impl AbsolutePositionEvent<I>,
+     ) -> Option<Point> {
+@@ -145,7 +155,12 @@ impl State {
+         // only the initial hit matters: revealing a panel must not cancel
+         // the drag that revealed it. never infer ownership from app_id.
+         let pos = self.compute_touch_location(evt).ok_or(None)?;
+-        if let Some((surface, _)) = n.contents_under(pos).surface {
++        let under = n.contents_under(pos);
++        // It hands the touch over if it turns out to be a pull from the bezel.
++        if self.window_control_for_press(pos, &under).is_some() {
++            return Err(None);
++        }
++        if let Some((surface, _)) = under.surface {
+             match get_credentials_for_surface(&surface) {
+                 None => return Err(Some("unknown_owner")),
+                 Some(creds) if creds.pid == pid => return Err(None),
+@@ -187,6 +202,7 @@ impl State {
+             InputEvent::TouchDown { event } => {
+                 let id = (event.device().id(), event.slot().into());
+                 self.release_lost_touches(|held| *held == id);
++                self.niri.cancel_mouse_window_control();
+             }
+             InputEvent::DeviceRemoved { device } => {
+                 let device = device.id();
+diff --git a/src/input/touch_overview.rs b/src/input/touch_overview.rs
+index 7e29203..2e739ee 100644
+--- a/src/input/touch_overview.rs
++++ b/src/input/touch_overview.rs
+@@ -10,6 +10,7 @@ use smithay::output::Output;
+ use smithay::utils::{IsAlive, Logical, Point};
+ 
+ use super::touch_pinch::{Action, Pinch};
++use super::window_controls::WindowControlGrab;
+ use super::{InputBackend, TouchOverviewGrab};
+ use crate::layout::tile::{overview_grip_contains, GRIP_STROKE};
+ use crate::layout::{HitType, SizingMode, TouchSwipe, TouchSwipeOrigin};
+@@ -73,6 +74,7 @@ struct Scan {
+ impl Niri {
+     pub(crate) fn cancel_shell_touch(&mut self) {
+         self.shell_edge.cancel();
++        self.abort_window_control();
+         self.abort_overview_grip();
+         self.cancel_touch_overview();
+     }
+@@ -313,7 +315,9 @@ impl State {
+                 touch
+                     .with_grab(|_, grab| {
+                         let grab = grab.as_any();
++                        let control = grab.downcast_ref::<WindowControlGrab>();
+                         grab.is::<TouchDownGrab<State>>()
++                            || control.is_some_and(|grab| grab.may_be_hand())
+                             || (self.niri.layout.is_overview_open()
+                                 && grab.is::<TouchOverviewGrab>())
+                     })
+diff --git a/src/input/window_controls.rs b/src/input/window_controls.rs
+new file mode 100644
+index 0000000..0a217d8
+--- /dev/null
++++ b/src/input/window_controls.rs
+@@ -0,0 +1,1198 @@
++//! Lights and a resize handle at the corners of windows, for touch and mouse.
++//!
++//! The dots grow into three buttons when tapped. They are drawn in [`render_helpers`], the state
++//! of those that are not at rest is here. Input goes through one grab, so that an app never sees
++//! any part of it.
++//!
++//! [`render_helpers`]: crate::render_helpers::window_controls
++
++use std::time::Duration;
++
++use calloop::timer::{TimeoutAction, Timer};
++use calloop::RegistrationToken;
++use smithay::desktop::Window;
++use smithay::input::pointer::{
++    AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, Focus, GestureHoldBeginEvent,
++    GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
++    GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
++    GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
++    RelativeMotionEvent,
++};
++use smithay::input::touch::{
++    self, GrabStartData as TouchGrabStartData, TouchGrab, TouchInnerHandle,
++};
++use smithay::input::SeatHandler;
++use smithay::output::Output;
++use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
++
++use super::move_grab::MoveGrab;
++use super::swipe_tracker::ThrowTracker;
++use super::{AnyStartData, DOUBLE_CLICK_TIME};
++use crate::ipc::shell_edge::Point as EdgePoint;
++use crate::layout::controls::ControlState;
++use crate::layout::SizingMode;
++use crate::niri::{Niri, PointContents, State};
++use crate::render_helpers::window_controls::LightsFrame;
++
++/// Centers and radius of the lights, from the corner of the window.
++pub(crate) const REST: [(f64, f64); 3] = [(14., 14.), (25., 14.), (36., 14.)];
++const OPEN: [(f64, f64); 3] = [(32., 32.), (80., 32.), (128., 32.)];
++const REST_RADIUS: f64 = 3.6;
++const OPEN_RADIUS: f64 = 20.;
++/// How far from its center an open light takes a touch. No two of them overlap.
++const LIGHT_REACH: f64 = 22.;
++/// What takes a touch, from the corner of the window.
++const REST_TARGET: (f64, f64) = (62., 46.);
++const OPEN_TARGET: (f64, f64) = (156., 62.);
++const MENU_ITEM: (f64, f64) = (62., 44.);
++const MENU_LOC: (f64, f64) = (12., 66.);
++const MENU_STEP: f64 = 70.;
++
++const HOLD_DELAY: Duration = Duration::from_millis(450);
++/// How long an action shows its effect on the icons before the lights shrink.
++const LINGER: Duration = Duration::from_millis(620);
++/// A finger that moves this far no longer holds, or drags the window.
++const HOLD_SLACK: f64 = 8.;
++const DRAG_DISTANCE: f64 = 12.;
++
++/// The outermost part of the screen is always the shell's.
++const SHELL_STRIP: f64 = 8.;
++/// A pull from the bezel that is first seen further in is already moving. One that lands on a
++/// control rests first.
++const PULL_TIME: Duration = Duration::from_millis(30);
++const PULL_DISTANCE: f64 = 10.;
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum ControlPart {
++    Dots,
++    Light(usize),
++    /// Left half, whole screen, right half.
++    Menu(usize),
++    /// Between the buttons, which does nothing.
++    Backdrop,
++    Handle,
++}
++
++/// A value that follows its goal like a weight on a spring.
++#[derive(Debug, Clone, Copy, Default)]
++struct Spring {
++    value: f64,
++    speed: f64,
++}
++
++impl Spring {
++    fn step(&mut self, goal: f64, stiffness: f64, damping: f64, dt: f64) {
++        self.speed += ((goal - self.value) * stiffness - self.speed * damping) * dt;
++        self.value += self.speed * dt;
++    }
++
++    fn off_by(&self, goal: f64) -> f64 {
++        (goal - self.value).abs() + self.speed.abs() * 0.05
++    }
++
++    fn rest_at(&mut self, goal: f64) {
++        *self = Self {
++            value: goal,
++            speed: 0.,
++        };
++    }
++}
++
++#[derive(Debug, Clone, Copy, Default)]
++struct Light {
++    open: Spring,
++    pull: [Spring; 2],
++    pressed: Spring,
++    pull_goal: (f64, f64),
++    pressed_goal: f64,
++}
++
++/// The lights of one window while they are not at rest.
++#[derive(Debug)]
++struct Lights {
++    window: Window,
++    lights: [Light; 3],
++    want_open: bool,
++    want_menu: bool,
++    menu: Spring,
++    fills: Spring,
++    floats: Spring,
++    /// These go to their goal at a fixed rate.
++    blur: f64,
++    held: f64,
++    grey: f64,
++    state: ControlState,
++    focused: bool,
++    opened_at: Duration,
++    shrink_at: Option<Duration>,
++    now: Duration,
++    settled: bool,
++}
++
++impl Lights {
++    fn new(window: Window, state: ControlState, now: Duration) -> Self {
++        let at = |on| Spring {
++            value: f64::from(u8::from(on)),
++            speed: 0.,
++        };
++        Self {
++            window,
++            lights: Default::default(),
++            want_open: false,
++            want_menu: false,
++            menu: Spring::default(),
++            fills: at(state.fills),
++            floats: at(state.floats),
++            blur: 0.,
++            held: 0.,
++            grey: 0.,
++            state,
++            focused: true,
++            opened_at: now,
++            shrink_at: None,
++            now,
++            settled: false,
++        }
++    }
++
++    fn set_open(&mut self, open: bool, menu: bool) {
++        self.want_open = open;
++        self.want_menu = open && menu;
++        self.shrink_at = None;
++        self.settled = false;
++    }
++
++    fn release(&mut self) {
++        for light in &mut self.lights {
++            light.pull_goal = (0., 0.);
++            light.pressed_goal = 0.;
++        }
++        self.settled = false;
++    }
++
++    fn at_rest(&self) -> bool {
++        self.settled && !self.want_open
++    }
++
++    fn advance(&mut self, now: Duration, instantly: bool) {
++        // Frames are drawn for a time ahead of the one that input is handled at.
++        let passed = now.saturating_sub(self.now);
++        if passed.is_zero() && !instantly {
++            return;
++        }
++        self.now = self.now.max(now);
++        if self.shrink_at.is_some_and(|at| at <= now) || (instantly && self.shrink_at.is_some()) {
++            self.set_open(false, false);
++        }
++        if self.settled {
++            return;
++        }
++
++        let on = |on: bool| f64::from(u8::from(on));
++        let (open, menu) = (on(self.want_open), on(self.want_menu));
++        let (fills, floats) = (on(self.state.fills), on(self.state.floats));
++        let grey = on(!self.focused && !self.want_open);
++        // After a pause it goes on from where it was.
++        let passed = passed.as_secs_f64().min(0.032);
++        let steps = (passed / 0.004).ceil().max(1.);
++        let dt = passed / steps;
++        for _ in 0..steps as u32 {
++            for (i, light) in self.lights.iter_mut().enumerate() {
++                let damping = if self.want_open { 17. } else { 26. };
++                light.open.step(open, 300. - 55. * i as f64, damping, dt);
++                let (k, c) = if light.pressed_goal > 0. {
++                    (620., 34.)
++                } else {
++                    (330., 13.)
++                };
++                light.pull[0].step(light.pull_goal.0, k, c, dt);
++                light.pull[1].step(light.pull_goal.1, k, c, dt);
++                light.pressed.step(light.pressed_goal, 420., 22., dt);
++            }
++            self.menu.step(menu, 330., 24., dt);
++            self.fills.step(fills, 330., 24., dt);
++            self.floats.step(floats, 330., 24., dt);
++        }
++        let ramp = |value: &mut f64, goal: f64, time: f64| {
++            let most = passed / time;
++            *value += (goal - *value).clamp(-most, most);
++        };
++        ramp(&mut self.blur, open, 0.22);
++        ramp(&mut self.held, menu, 0.28);
++        ramp(&mut self.grey, grey, 0.12);
++
++        let off = self.lights.iter().map(|light| {
++            let pull =
++                light.pull[0].off_by(light.pull_goal.0) + light.pull[1].off_by(light.pull_goal.1);
++            light.open.off_by(open) + pull * 0.1 + light.pressed.off_by(light.pressed_goal)
++        });
++        let off = off.fold(0., f64::max)
++            + self.menu.off_by(menu)
++            + self.fills.off_by(fills)
++            + self.floats.off_by(floats)
++            + (self.blur - open).abs()
++            + (self.held - menu).abs()
++            + (self.grey - grey).abs();
++        if off > 0.004 && !instantly {
++            return;
++        }
++        for light in &mut self.lights {
++            light.open.rest_at(open);
++            light.pull[0].rest_at(light.pull_goal.0);
++            light.pull[1].rest_at(light.pull_goal.1);
++            light.pressed.rest_at(light.pressed_goal);
++        }
++        self.menu.rest_at(menu);
++        self.fills.rest_at(fills);
++        self.floats.rest_at(floats);
++        (self.blur, self.held, self.grey) = (open, menu, grey);
++        self.settled = true;
++    }
++
++    fn frame(&self) -> LightsFrame {
++        let mut frame = LightsFrame {
++            lights: [[0.; 4]; 3],
++            bases: [[0.; 4]; 3],
++            joint: 0.,
++            radius: 0.,
++            open: 0.,
++            grey: self.grey as f32,
++            icons: [[0.; 4]; 3],
++            fills: self.fills.value as f32,
++            floats: self.floats.value as f32,
++            menu: self.menu.value.max(0.) as f32,
++            current: self.state.current,
++            blur: (self.blur * self.blur * (3. - 2. * self.blur)) as f32,
++            held: (self.held * self.held * (3. - 2. * self.held)) as f32,
++        };
++        let mut most_pulled = 0f64;
++        for (i, light) in self.lights.iter().enumerate() {
++            let open = light.open.value;
++            let lerp = |a: f64, b: f64| a + (b - a) * open;
++            let (x, y) = (lerp(REST[i].0, OPEN[i].0), lerp(REST[i].1, OPEN[i].1));
++            let radius = lerp(REST_RADIUS, OPEN_RADIUS).max(1.);
++            let (dx, dy) = (light.pull[0].value, light.pull[1].value);
++            let pulled = (dx.hypot(dy) / 40.).min(1.);
++            let pressed = light.pressed.value;
++            frame.lights[i] = [
++                x + dx,
++                y + dy,
++                radius * (1. + 0.1 * pressed - 0.1 * pulled),
++                radius * (0.5 + 0.9 * pulled) + 0.01,
++            ]
++            .map(|v| v as f32);
++            frame.bases[i] = [
++                x + dx * 0.12,
++                y + dy * 0.12,
++                radius * (1. - 0.42 * pulled),
++                pulled,
++            ]
++            .map(|v| v as f32);
++            frame.icons[i] = [
++                x + dx,
++                y + dy,
++                open.max(0.1) * (1. + 0.08 * pressed),
++                ((open - 0.45) * 2.4).clamp(0., 1.),
++            ]
++            .map(|v| v as f32);
++            frame.open = frame.open.max(open.clamp(0., 1.) as f32);
++            most_pulled = most_pulled.max(pulled);
++        }
++        frame.radius = frame.lights[1][2];
++        frame.joint = (f64::from(frame.radius) * (0.42 + 0.5 * most_pulled)).max(1.) as f32;
++        frame
++    }
++}
++
++/// The finger or button on a control, for as long as its grab lives.
++#[derive(Debug)]
++struct Press {
++    window: Window,
++    /// The grab of the other kind may still be around, but this isn't its.
++    is_touch: bool,
++    timer: Option<RegistrationToken>,
++    /// It opened the menu, and does nothing else.
++    held: bool,
++}
++
++#[derive(Debug, Default)]
++pub(crate) struct WindowControls {
++    lights: Vec<Lights>,
++    press: Option<Press>,
++    abort: bool,
++}
++
++impl WindowControls {
++    fn lights_mut(&mut self, window: &Window) -> Option<&mut Lights> {
++        self.lights.iter_mut().find(|l| l.window == *window)
++    }
++
++    fn close_all_but(&mut self, window: Option<&Window>) -> bool {
++        let mut closed = false;
++        for lights in &mut self.lights {
++            if lights.want_open && Some(&lights.window) != window {
++                lights.set_open(false, false);
++                closed = true;
++            }
++        }
++        closed
++    }
++
++    pub(crate) fn are_animations_ongoing(&self) -> bool {
++        self.lights
++            .iter()
++            .any(|lights| !lights.settled || lights.shrink_at.is_some())
++    }
++
++    #[cfg(test)]
++    pub(crate) fn is_open(&self, window: &Window) -> bool {
++        self.lights
++            .iter()
++            .any(|l| l.window == *window && l.want_open)
++    }
++
++    #[cfg(test)]
++    pub(crate) fn opened_long_ago(&mut self) {
++        for lights in &mut self.lights {
++            lights.opened_at = Duration::ZERO;
++        }
++    }
++
++    #[cfg(test)]
++    pub(crate) fn is_empty(&self) -> bool {
++        self.lights.is_empty() && self.press.is_none()
++    }
++}
++
++fn within(pos: Point<f64, Logical>, loc: (f64, f64), size: (f64, f64)) -> bool {
++    Rectangle::new(Point::from(loc), size.into()).contains(pos)
++}
++
++impl Niri {
++    /// The control at this point of the screen, with the overview closed. Whatever is above the
++    /// windows has been ruled out already.
++    pub(crate) fn window_control_under(
++        &self,
++        output: &Output,
++        pos: Point<f64, Logical>,
++    ) -> Option<(Window, ControlPart)> {
++        if !self.shell_edge_enabled {
++            return None;
++        }
++        if self.shell_edge.pid().is_some() {
++            let size = self.global_space.output_geometry(output)?.size.to_f64();
++            let depth = pos.x.min(pos.y).min(size.w - pos.x).min(size.h - pos.y);
++            if depth < SHELL_STRIP {
++                return None;
++            }
++        }
++
++        let under = self.layout.window_under(output, pos);
++        if let Some((mapped, hit)) = under {
++            let window = &mapped.window;
++            // Its menus are above its controls.
++            if let crate::layout::HitType::Input { win_pos } = hit {
++                use smithay::desktop::WindowSurfaceType as Type;
++                let popup = Type::POPUP | Type::SUBSURFACE;
++                if window.surface_under(pos - win_pos, popup).is_some() {
++                    return None;
++                }
++            }
++            if let Some(rect) = self.layout.controls_rect(output, window) {
++                if let Some(part) = self.light_at(window, pos - rect.loc) {
++                    return Some((window.clone(), part));
++                }
++            }
++        }
++
++        let focused = &self.layout.focus()?.window;
++        if under.is_some_and(|(mapped, _)| mapped.window != *focused) {
++            return None;
++        }
++        self.layout.resize_handle_under(output, focused, pos)?;
++        Some((focused.clone(), ControlPart::Handle))
++    }
++
++    fn light_at(&self, window: &Window, pos: Point<f64, Logical>) -> Option<ControlPart> {
++        let mut all = self.window_controls.lights.iter();
++        let Some(lights) = all.find(|l| l.window == *window && l.want_open) else {
++            return within(pos, (0., 0.), REST_TARGET).then_some(ControlPart::Dots);
++        };
++        // The red light grows over the dots. A double tap there mustn't close the window.
++        let now = self.clock.now_unadjusted();
++        let since = now.saturating_sub(lights.opened_at);
++        if since < DOUBLE_CLICK_TIME && within(pos, (0., 0.), REST_TARGET) {
++            return Some(ControlPart::Backdrop);
++        }
++        let on = |i: &usize| (pos.x - OPEN[*i].0).hypot(pos.y - OPEN[*i].1) <= LIGHT_REACH;
++        if let Some(i) = (0..3).find(on) {
++            return Some(ControlPart::Light(i));
++        }
++        if within(pos, (0., 0.), OPEN_TARGET) {
++            return Some(ControlPart::Backdrop);
++        }
++        if !lights.want_menu {
++            return None;
++        }
++        let item = |i: &usize| {
++            let loc = (MENU_LOC.0 + MENU_STEP * *i as f64, MENU_LOC.1);
++            within(pos, loc, MENU_ITEM)
++        };
++        if let Some(i) = (0..3).find(item) {
++            return Some(ControlPart::Menu(i));
++        }
++        let size = (MENU_STEP * 3. + MENU_LOC.0, MENU_LOC.1 + MENU_ITEM.1);
++        within(pos, (0., 0.), size).then_some(ControlPart::Backdrop)
++    }
++
++    /// The window that shows a resize handle, in the overview or out of it.
++    pub(crate) fn resize_handle_focus(&self) -> Option<&crate::window::Mapped> {
++        if self.shell_edge_enabled
++            && !self.layout.is_overview_open()
++            && !self.layout.interactive_move_is_moving()
++            && self.layout.overview_zoom() == 1.
++        {
++            return self.layout.focus();
++        }
++        self.overview_grip_focus()
++    }
++
++    pub(crate) fn advance_window_controls(&mut self) {
++        if self.window_controls.lights.is_empty() {
++            return;
++        }
++        let now = self.clock.now();
++        let instantly = self.clock.should_complete_instantly();
++        for lights in &mut self.window_controls.lights {
++            if let Some(state) = self.layout.control_state(&lights.window) {
++                if lights.state != state {
++                    lights.state = state;
++                    lights.settled = false;
++                }
++            }
++            lights.advance(now, instantly);
++        }
++        self.window_controls.lights.retain(|l| !l.at_rest());
++    }
++
++    pub(crate) fn update_window_controls(&mut self) {
++        self.advance_window_controls();
++        let all = &self.window_controls.lights;
++        self.layout.update_controls(self.shell_edge_enabled, |id| {
++            all.iter().find(|l| l.window == *id).map(Lights::frame)
++        });
++    }
++
++    fn set_lights_open(&mut self, window: &Window, open: bool, menu: bool) {
++        if self.window_controls.lights_mut(window).is_none() {
++            if !open {
++                return;
++            }
++            let Some(state) = self.layout.control_state(window) else {
++                return;
++            };
++            let lights = Lights::new(window.clone(), state, self.clock.now());
++            self.window_controls.lights.push(lights);
++        }
++        let now = self.clock.now_unadjusted();
++        if let Some(lights) = self.window_controls.lights_mut(window) {
++            if open && !lights.want_open {
++                lights.opened_at = now;
++            }
++            lights.set_open(open, menu);
++        }
++        self.queue_redraw_all();
++    }
++
++    /// For a press that isn't on a control of this window.
++    pub(crate) fn close_window_controls(&mut self, except: Option<&Window>) {
++        if self.window_controls.close_all_but(except) {
++            self.queue_redraw_all();
++        }
++    }
++
++    pub(crate) fn cancel_window_control_hold(&mut self) {
++        let press = self.window_controls.press.as_mut();
++        if let Some(timer) = press.and_then(|press| press.timer.take()) {
++            self.event_loop.remove(timer);
++        }
++    }
++
++    fn begin_window_control_press(&mut self, window: &Window, part: ControlPart, is_touch: bool) {
++        self.end_window_control_press();
++        self.close_window_controls(Some(window));
++        let mut timer = None;
++        if matches!(part, ControlPart::Dots | ControlPart::Light(_)) {
++            let source = Timer::from_duration(HOLD_DELAY);
++            let res = self.event_loop.insert_source(source, |_, _, state| {
++                state.niri.hold_window_control();
++                TimeoutAction::Drop
++            });
++            timer = res.ok();
++        }
++        self.window_controls.press = Some(Press {
++            window: window.clone(),
++            is_touch,
++            timer,
++            held: false,
++        });
++        if let ControlPart::Light(i) = part {
++            if let Some(lights) = self.window_controls.lights_mut(window) {
++                lights.lights[i].pressed_goal = 1.;
++                lights.shrink_at = None;
++                lights.settled = false;
++            }
++            self.queue_redraw_all();
++        }
++    }
++
++    /// The finger has been resting on the lights.
++    pub(crate) fn hold_window_control(&mut self) {
++        let Some(press) = &mut self.window_controls.press else {
++            return;
++        };
++        // It is being removed by whoever called this.
++        press.timer = None;
++        press.held = true;
++        let window = press.window.clone();
++        if !self.layout.controls_shown(&window) {
++            return;
++        }
++        self.layout.activate_window(&window);
++        if let Some(lights) = self.window_controls.lights_mut(&window) {
++            lights.release();
++        }
++        self.set_lights_open(&window, true, true);
++    }
++
++    fn end_window_control_press(&mut self) {
++        self.cancel_window_control_hold();
++        if let Some(press) = self.window_controls.press.take() {
++            if let Some(lights) = self.window_controls.lights_mut(&press.window) {
++                lights.release();
++                self.queue_redraw_all();
++            }
++        }
++    }
++
++    /// A finger takes over from the mouse. The mouse's grab stays until its release, so that no app
++    /// sees one without a press, but does nothing more.
++    pub(super) fn cancel_mouse_window_control(&mut self) {
++        let press = self.window_controls.press.as_ref();
++        if let Some(window) = press.filter(|p| !p.is_touch).map(|p| p.window.clone()) {
++            self.layout.interactive_resize_end(&window);
++            self.end_window_control_press();
++        }
++    }
++
++    /// The control that a release here is on, wherever the windows have gone since the press.
++    fn window_control_for_release(
++        &self,
++        pos: Point<f64, Logical>,
++    ) -> Option<(Window, ControlPart)> {
++        if self.is_locked()
++            || self.screenshot_ui.is_open()
++            || self.window_mru_ui.is_open()
++            || self.exit_confirm_dialog.is_open()
++            || self.layout.is_overview_open()
++        {
++            return None;
++        }
++        let under = self.contents_under(pos);
++        if under.layer.is_some() || under.hot_corner || under.overview {
++            return None;
++        }
++        let (output, pos) = self.output_under(pos)?;
++        self.window_control_under(output, pos)
++    }
++
++    /// A lock, an output or a device change may intercept the release.
++    pub(super) fn abort_window_control(&mut self) {
++        if self.window_controls.press.is_some() {
++            self.window_controls.abort = true;
++            self.end_window_control_press();
++        }
++    }
++
++    fn act_on_window(&mut self, window: &Window, part: ControlPart) {
++        let Some(state) = self.layout.control_state(window) else {
++            return;
++        };
++        match part {
++            ControlPart::Light(0) => {
++                let mut windows = self.layout.windows();
++                if let Some((_, mapped)) = windows.find(|(_, mapped)| mapped.window == *window) {
++                    mapped.toplevel().send_close();
++                }
++            }
++            ControlPart::Light(1) => {
++                self.layout.set_window_floating(Some(window), !state.floats);
++            }
++            ControlPart::Light(_) => self.layout.toggle_fill(window),
++            ControlPart::Menu(1) if state.fills => (),
++            ControlPart::Menu(1) => self.layout.toggle_fill(window),
++            ControlPart::Menu(i) => self.layout.tile_to_half(window, i == 2),
++            _ => return,
++        }
++        let now = self.clock.now();
++        if let Some(lights) = self.window_controls.lights_mut(window) {
++            lights.shrink_at = Some(now + LINGER);
++            lights.settled = false;
++        }
++        self.queue_redraw_all();
++    }
++}
++
++impl State {
++    /// The control that a press here is for, if nothing else is above it.
++    pub(super) fn window_control_for_press(
++        &self,
++        pos: Point<f64, Logical>,
++        under: &PointContents,
++    ) -> Option<(Window, ControlPart)> {
++        if under.layer.is_some()
++            || under.hot_corner
++            || under.overview
++            || !self.shell_touch_allowed()
++        {
++            return None;
++        }
++        let mods = self.niri.seat.get_keyboard()?.modifier_state();
++        let mod_key = self.backend.mod_key(&self.niri.config.borrow());
++        if super::modifiers_from_state(mods).contains(mod_key.to_modifiers()) {
++            return None;
++        }
++        let (output, pos) = self.niri.output_under(pos)?;
++        self.niri.window_control_under(output, pos)
++    }
++
++    /// Puts a press on a control in a grab of its own.
++    pub(super) fn window_control_grab(
++        &mut self,
++        start_data: AnyStartData<State>,
++        control: (Window, ControlPart),
++        time: Duration,
++        edge: Option<EdgePoint>,
++    ) -> Option<WindowControlGrab> {
++        let (window, part) = control;
++        // One at a time, of touch and mouse.
++        if self.niri.window_controls.press.is_some()
++            || !self.shell_touch_allowed()
++            || !self.niri.layout.has_window(&window)
++        {
++            return None;
++        }
++        let mode = match part {
++            ControlPart::Handle => self.niri.layout.pending_mode(&window),
++            _ => None,
++        };
++        self.niri
++            .begin_window_control_press(&window, part, start_data.is_touch());
++        let location = start_data.location();
++        Some(WindowControlGrab {
++            start_data,
++            window,
++            part,
++            mode,
++            start_time: time,
++            location,
++            far: 0.,
++            throw: ThrowTracker::new(location),
++            edge: edge.filter(|_| self.niri.shell_edge.pid().is_some()),
++            phase: Phase::Pressed,
++        })
++    }
++
++    pub(super) fn refresh_window_controls(&mut self) {
++        if std::mem::take(&mut self.niri.window_controls.abort) {
++            if let Some(touch) = self.niri.seat.get_touch() {
++                if touch.with_grab(|_, grab| grab.as_any().is::<WindowControlGrab>()) == Some(true)
++                {
++                    touch.cancel(self);
++                }
++            }
++            if let Some(pointer) = self.niri.seat.get_pointer() {
++                if pointer.with_grab(|_, grab| grab.as_any().is::<WindowControlGrab>())
++                    == Some(true)
++                {
++                    let time = smithay::backend::input::InputTime::now();
++                    pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
++                }
++            }
++        }
++
++        let n = &mut self.niri;
++        let press = n.window_controls.press.as_ref();
++        if press.is_some_and(|p| p.timer.is_some() && !n.layout.controls_shown(&p.window)) {
++            n.cancel_window_control_hold();
++        }
++        if n.window_controls.lights.is_empty() {
++            return;
++        }
++        if n.is_locked() || n.layout.is_overview_open() {
++            n.window_controls.lights.clear();
++            n.queue_redraw_all();
++            return;
++        }
++        let layout = &n.layout;
++        let focus = layout.focus().map(|mapped| &mapped.window);
++        let mut changed = false;
++        n.window_controls.lights.retain_mut(|lights| {
++            if layout.control_state(&lights.window).is_none() {
++                changed = true;
++                return false;
++            }
++            let focused = focus == Some(&lights.window);
++            if lights.focused != focused {
++                lights.focused = focused;
++                lights.settled = false;
++                changed = true;
++                if !focused {
++                    lights.set_open(false, false);
++                }
++            }
++            true
++        });
++        if changed {
++            n.queue_redraw_all();
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++enum Phase {
++    Pressed,
++    Resizing,
++    /// The shell has it.
++    Shell,
++    /// Another grab goes on with it.
++    Moving,
++    /// Waits for the release and does nothing.
++    Over,
++}
++
++pub struct WindowControlGrab {
++    start_data: AnyStartData<State>,
++    window: Window,
++    part: ControlPart,
++    /// Of the window, when it is pressed by its handle.
++    mode: Option<SizingMode>,
++    start_time: Duration,
++    location: Point<f64, Logical>,
++    /// The furthest it has been from where it started.
++    far: f64,
++    throw: ThrowTracker,
++    /// Where it started, if the shell might want it.
++    edge: Option<EdgePoint>,
++    phase: Phase,
++}
++
++impl WindowControlGrab {
++    pub(super) fn is_shell(&self) -> bool {
++        self.phase == Phase::Shell
++    }
++
++    /// More fingers may still turn this into a gesture of the whole hand.
++    pub(super) fn may_be_hand(&self) -> bool {
++        matches!(self.phase, Phase::Pressed | Phase::Over)
++    }
++
++    /// Whether it came in from the bezel, which is always at speed when it wasn't seen there.
++    fn is_pull(&self, edge: &EdgePoint, by: Point<f64, Logical>, time: Duration) -> bool {
++        if time.saturating_sub(self.start_time) > PULL_TIME {
++            return false;
++        }
++        let pulls = |from: f64, by: f64| from * edge.scale <= 50. && by >= PULL_DISTANCE;
++        pulls(edge.x, by.x)
++            || pulls(edge.width - edge.x, -by.x)
++            || pulls(edge.y, by.y)
++            || pulls(edge.height - edge.y, -by.y)
++    }
++
++    /// Whether a finger has taken over from the mouse and is on a control by now.
++    fn is_replaced(&self, niri: &Niri) -> bool {
++        niri.window_controls.press.is_some() && self.press(niri).is_none()
++    }
++
++    fn press<'a>(&self, niri: &'a Niri) -> Option<&'a Press> {
++        let press = niri.window_controls.press.as_ref();
++        press.filter(|press| press.is_touch == self.start_data.is_touch())
++    }
++
++    /// Returns the grab that goes on with it when it drags the window.
++    fn moved(
++        &mut self,
++        data: &mut State,
++        location: Point<f64, Logical>,
++        time: Duration,
++    ) -> Option<MoveGrab> {
++        self.location = location;
++        self.throw.push(location, time);
++        let by = location - self.start_data.location();
++        let distance = by.x.hypot(by.y);
++        self.far = self.far.max(distance);
++        let niri = &mut data.niri;
++
++        if self.phase == Phase::Resizing {
++            if self.is_replaced(niri)
++                || niri.layout.is_overview_open()
++                || !niri.layout.interactive_resize_update(&self.window, by)
++            {
++                self.give_up(data);
++            } else {
++                niri.queue_redraw_all();
++            }
++            return None;
++        }
++        if self.phase != Phase::Pressed {
++            return None;
++        }
++        if self.press(niri).is_none()
++            || niri.layout.is_overview_open()
++            || !niri.layout.has_window(&self.window)
++        {
++            self.give_up(data);
++            return None;
++        }
++        if self.press(niri).is_some_and(|p| p.held) {
++            return None;
++        }
++
++        if let Some(edge) = &self.edge {
++            if self.is_pull(edge, by, time) {
++                let start = self.start_time.as_millis() as u64;
++                if let Some(edge) = self.edge.take() {
++                    self.give_up(data);
++                    let now = time.as_millis() as u64;
++                    if data
++                        .niri
++                        .shell_edge
++                        .hand_over(edge, (by.x, by.y), start, now)
++                    {
++                        self.phase = Phase::Shell;
++                    }
++                }
++                return None;
++            }
++        }
++
++        if self.far >= HOLD_SLACK {
++            niri.cancel_window_control_hold();
++        }
++        match self.part {
++            ControlPart::Light(i) => {
++                if let Some(lights) = niri.window_controls.lights_mut(&self.window) {
++                    // It resists more the further it is pulled.
++                    let k = 46. / (distance + 46.) * 1.05;
++                    lights.lights[i].pull_goal = (by.x * k, by.y * k);
++                    lights.settled = false;
++                }
++                niri.queue_redraw_all();
++            }
++            ControlPart::Dots if self.far > DRAG_DISTANCE => {
++                self.phase = Phase::Over;
++                niri.layout.activate_window(&self.window);
++                let start_data = self.start_data.copied();
++                let throw = std::mem::replace(&mut self.throw, ThrowTracker::new(location));
++                let grab =
++                    MoveGrab::taken_over(data, start_data, &self.window, location, time, throw);
++                if grab.is_some() {
++                    self.phase = Phase::Moving;
++                }
++                return grab;
++            }
++            ControlPart::Handle if self.far >= HOLD_SLACK => {
++                if self.mode == Some(SizingMode::Normal)
++                    && niri.layout.overview_grip_resize_begin(self.window.clone())
++                {
++                    self.phase = Phase::Resizing;
++                    if !self.start_data.is_touch() {
++                        niri.cursor_manager
++                            .set_cursor_image(CursorImageStatus::Named(CursorIcon::SeResize));
++                    }
++                    niri.layout.interactive_resize_update(&self.window, by);
++                    niri.queue_redraw_all();
++                } else {
++                    self.give_up(data);
++                }
++            }
++            _ => (),
++        }
++        None
++    }
++
++    /// Lets go of everything. What is left of the press does nothing.
++    fn give_up(&mut self, data: &mut State) {
++        if self.phase == Phase::Resizing && !self.is_replaced(&data.niri) {
++            data.niri.layout.interactive_resize_end(&self.window);
++            data.niri.queue_redraw_all();
++        }
++        self.phase = Phase::Over;
++        if self.press(&data.niri).is_some() {
++            data.niri.end_window_control_press();
++        }
++    }
++
++    fn released(&mut self, data: &mut State) {
++        let press = self.press(&data.niri);
++        let acts = self.phase == Phase::Pressed && press.is_some_and(|press| !press.held);
++        self.give_up(data);
++        let niri = &mut data.niri;
++        // The one rule for all of them: it is released on what it pressed, as it is on the screen
++        // by now. The window may be gone, hidden, covered or elsewhere.
++        let on = niri.window_control_for_release(self.location);
++        if !acts || on != Some((self.window.clone(), self.part)) {
++            return;
++        }
++        match self.part {
++            ControlPart::Dots => {
++                niri.layout.activate_window(&self.window);
++                niri.layer_shell_on_demand_focus = None;
++                niri.set_lights_open(&self.window, true, false);
++            }
++            ControlPart::Light(_) | ControlPart::Menu(_) => {
++                niri.act_on_window(&self.window, self.part);
++            }
++            ControlPart::Handle if self.far < HOLD_SLACK => {
++                // Like the one in the overview.
++                if self.mode.is_some_and(|mode| mode.is_maximized()) {
++                    niri.layout.set_maximized(&self.window, false);
++                    niri.queue_redraw_all();
++                }
++            }
++            _ => (),
++        }
++    }
++
++    fn on_ungrab(&mut self, data: &mut State) {
++        let moving = self.phase == Phase::Moving;
++        self.give_up(data);
++        // The next one has set its own already.
++        if !self.start_data.is_touch() && !moving {
++            data.niri
++                .cursor_manager
++                .set_cursor_image(CursorImageStatus::default_named());
++        }
++    }
++}
++
++impl TouchGrab<State> for WindowControlGrab {
++    fn down(
++        &mut self,
++        data: &mut State,
++        handle: &mut TouchInnerHandle<'_, State>,
++        _focus: Option<(<State as SeatHandler>::TouchFocus, Point<f64, Logical>)>,
++        event: &touch::DownEvent,
++    ) {
++        handle.down(data, None, event);
++
++        // Another finger means something else.
++        if event.slot != self.start_data.unwrap_touch().slot && self.phase == Phase::Pressed {
++            self.give_up(data);
++        }
++    }
++
++    fn up(
++        &mut self,
++        data: &mut State,
++        handle: &mut TouchInnerHandle<'_, State>,
++        event: &touch::UpEvent,
++    ) {
++        handle.up(data, event);
++
++        if event.slot == self.start_data.unwrap_touch().slot {
++            self.released(data);
++            handle.unset_grab(self, data);
++        }
++    }
++
++    fn motion(
++        &mut self,
++        data: &mut State,
++        handle: &mut TouchInnerHandle<'_, State>,
++        _focus: Option<(<State as SeatHandler>::TouchFocus, Point<f64, Logical>)>,
++        event: &touch::MotionEvent,
++    ) {
++        handle.motion(data, None, event);
++
++        if event.slot != self.start_data.unwrap_touch().slot {
++            return;
++        }
++        let time = Duration::from_micros(event.time.micros());
++        if let Some(grab) = self.moved(data, event.location, time) {
++            handle.set_grab(self, data, SERIAL_COUNTER.next_serial(), grab);
++        }
++    }
++
++    fn frame(&mut self, data: &mut State, handle: &mut TouchInnerHandle<'_, State>) {
++        handle.frame(data);
++    }
++
++    fn cancel(&mut self, data: &mut State, handle: &mut TouchInnerHandle<'_, State>) {
++        handle.cancel(data);
++        handle.unset_grab(self, data);
++    }
++
++    fn shape(
++        &mut self,
++        data: &mut State,
++        handle: &mut TouchInnerHandle<'_, State>,
++        event: &touch::ShapeEvent,
++    ) {
++        handle.shape(data, event);
++    }
++
++    fn orientation(
++        &mut self,
++        data: &mut State,
++        handle: &mut TouchInnerHandle<'_, State>,
++        event: &touch::OrientationEvent,
++    ) {
++        handle.orientation(data, event);
++    }
++
++    fn start_data(&self) -> &TouchGrabStartData<State> {
++        self.start_data.unwrap_touch()
++    }
++
++    fn unset(&mut self, data: &mut State) {
++        self.on_ungrab(data);
++    }
++}
++
++impl PointerGrab<State> for WindowControlGrab {
++    fn motion(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        _focus: Option<(<State as SeatHandler>::PointerFocus, Point<f64, Logical>)>,
++        event: &MotionEvent,
++    ) {
++        // While the grab is active, no client has pointer focus.
++        handle.motion(data, None, event);
++
++        let time = Duration::from_micros(event.time.micros());
++        if let Some(grab) = self.moved(data, event.location, time) {
++            let serial = SERIAL_COUNTER.next_serial();
++            handle.set_grab(self, data, serial, Focus::Clear, grab);
++        }
++    }
++
++    fn relative_motion(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        _focus: Option<(<State as SeatHandler>::PointerFocus, Point<f64, Logical>)>,
++        event: &RelativeMotionEvent,
++    ) {
++        handle.relative_motion(data, None, event);
++    }
++
++    fn button(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &ButtonEvent,
++    ) {
++        handle.button(data, event);
++
++        let button = self.start_data.unwrap_pointer().button;
++        if !handle.current_pressed().contains(&button) {
++            self.released(data);
++            handle.unset_grab(self, data, event.serial, event.time, true);
++        }
++    }
++
++    fn axis(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        details: AxisFrame,
++    ) {
++        handle.axis(data, details);
++    }
++
++    fn frame(&mut self, data: &mut State, handle: &mut PointerInnerHandle<'_, State>) {
++        handle.frame(data);
++    }
++
++    fn gesture_swipe_begin(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GestureSwipeBeginEvent,
++    ) {
++        handle.gesture_swipe_begin(data, event);
++    }
++
++    fn gesture_swipe_update(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GestureSwipeUpdateEvent,
++    ) {
++        handle.gesture_swipe_update(data, event);
++    }
++
++    fn gesture_swipe_end(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GestureSwipeEndEvent,
++    ) {
++        handle.gesture_swipe_end(data, event);
++    }
++
++    fn gesture_pinch_begin(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GesturePinchBeginEvent,
++    ) {
++        handle.gesture_pinch_begin(data, event);
++    }
++
++    fn gesture_pinch_update(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GesturePinchUpdateEvent,
++    ) {
++        handle.gesture_pinch_update(data, event);
++    }
++
++    fn gesture_pinch_end(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GesturePinchEndEvent,
++    ) {
++        handle.gesture_pinch_end(data, event);
++    }
++
++    fn gesture_hold_begin(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GestureHoldBeginEvent,
++    ) {
++        handle.gesture_hold_begin(data, event);
++    }
++
++    fn gesture_hold_end(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GestureHoldEndEvent,
++    ) {
++        handle.gesture_hold_end(data, event);
++    }
++
++    fn start_data(&self) -> &PointerGrabStartData<State> {
++        self.start_data.unwrap_pointer()
++    }
++
++    fn unset(&mut self, data: &mut State) {
++        self.on_ungrab(data);
++    }
++}
+diff --git a/src/ipc/shell_edge.rs b/src/ipc/shell_edge.rs
+index 9591a04..ef7e2f9 100644
+--- a/src/ipc/shell_edge.rs
++++ b/src/ipc/shell_edge.rs
+@@ -245,6 +245,38 @@ impl ShellEdge {
+         }
+     }
+ 
++    /// Shares the only held contact after all, from where and when it landed.
++    pub(crate) fn hand_over(
++        &mut self,
++        start: Point,
++        by: (f64, f64),
++        start_ms: u64,
++        ms: u64,
++    ) -> bool {
++        if self.peer.is_none() || self.contact.is_some() || self.held.len() != 1 {
++            return false;
++        }
++        let Some(id) = self.held.iter().next().cloned() else {
++            return false;
++        };
++        let now = Point {
++            output: start.output.clone(),
++            x: start.x + by.0,
++            y: start.y + by.1,
++            ..start
++        };
++        self.seq += 1;
++        self.contact = Some(Contact {
++            phase: "down",
++            seq: self.seq,
++            time_ms: start_ms,
++            point: start,
++        });
++        self.emit("down", start_ms);
++        self.motion(id, Some(now), ms);
++        self.active()
++    }
++
+     /// Says why an edge touch wasn't shared, never where it was.
+     pub fn refuse(&mut self, reason: &'static str) {
+         if self.peer.is_some() {
+diff --git a/src/layout/controls.rs b/src/layout/controls.rs
+new file mode 100644
+index 0000000..f28632b
+--- /dev/null
++++ b/src/layout/controls.rs
+@@ -0,0 +1,154 @@
++//! What the controls at the corners of a window need from the layout.
++
++use smithay::output::Output;
++use smithay::utils::{Logical, Point, Rectangle};
++
++use super::tile::Tile;
++use super::{InteractiveMoveState, Layout, LayoutElement, SizingMode};
++use crate::render_helpers::window_controls::{ControlsView, LightsFrame};
++
++/// Smaller windows have no room for the open lights.
++const MIN_SIZE: (f64, f64) = (160., 64.);
++
++#[derive(Debug, Clone, Copy, PartialEq, Default)]
++pub(crate) struct ControlState {
++    /// The green light makes it smaller.
++    pub(crate) fills: bool,
++    pub(crate) floats: bool,
++    /// Which of left half, whole screen and right half it has now.
++    pub(crate) current: Option<usize>,
++}
++
++impl<W: LayoutElement> Tile<W> {
++    pub(crate) fn has_controls(&self) -> bool {
++        let size = self.window_size();
++        !self.controls.broken()
++            && self.overview_grip_mode().is_some()
++            && !self.window().rules().keyed_alpha
++            && size.w >= MIN_SIZE.0
++            && size.h >= MIN_SIZE.1
++    }
++}
++
++impl<W: LayoutElement> Layout<W> {
++    /// Where the window is on this screen, if its corner can be touched there.
++    pub(crate) fn controls_rect(
++        &self,
++        output: &Output,
++        id: &W::Id,
++    ) -> Option<Rectangle<f64, Logical>> {
++        if self.overview_progress.is_some() {
++            return None;
++        }
++        let mon = self.monitor_for_output(output)?;
++        // The one that is being left can still be seen for a while.
++        let active = mon.active_workspace_ref().id();
++        let mut all = mon.workspaces_with_render_geo();
++        all.find(|(ws, _)| ws.id() == active).and_then(|(ws, geo)| {
++            ws.tiles_with_render_positions()
++                .find(|(tile, _, visible)| *visible && tile.window().id() == id)
++                .filter(|(tile, _, _)| tile.has_controls())
++                .map(|(tile, pos, _)| {
++                    let loc = geo.loc + pos + tile.bob_offset() + tile.window_loc();
++                    Rectangle::new(loc, tile.window_size())
++                })
++        })
++    }
++
++    pub(crate) fn controls_shown(&self, id: &W::Id) -> bool {
++        self.monitors()
++            .any(|mon| self.controls_rect(mon.output(), id).is_some())
++    }
++
++    /// Whether this point is on the resize handle of the window, while the overview is closed.
++    pub(crate) fn resize_handle_under(
++        &self,
++        output: &Output,
++        id: &W::Id,
++        point: Point<f64, Logical>,
++    ) -> Option<SizingMode> {
++        if self.overview_progress.is_some() || self.interactive_move_is_moving() {
++            return None;
++        }
++        let mon = self.monitor_for_output(output)?;
++        mon.workspaces_with_render_geo().find_map(|(ws, geo)| {
++            let layer = mon.overview_grip_layer(geo);
++            ws.tiles_with_render_positions()
++                .find(|(tile, _, visible)| *visible && tile.window().id() == id)
++                .and_then(|(tile, pos, _)| tile.resize_handle(layer, pos, point - geo.loc))
++        })
++    }
++
++    pub(crate) fn pending_mode(&self, id: &W::Id) -> Option<SizingMode> {
++        let (_, _, ws) = self.workspaces().find(|(_, _, ws)| ws.has_window(id))?;
++        let tile = ws.tiles().find(|tile| tile.window().id() == id)?;
++        tile.overview_grip_mode()
++    }
++
++    /// Lets a move that has just begun follow the finger, without holding the window back first.
++    pub(crate) fn interactive_move_let_go(&mut self) {
++        if let Some(InteractiveMoveState::Starting { caught, .. }) = &mut self.interactive_move {
++            *caught = true;
++        }
++    }
++
++    pub(crate) fn control_state(&self, id: &W::Id) -> Option<ControlState> {
++        let (mon, _, ws) = self.workspaces().find(|(_, _, ws)| ws.has_window(id))?;
++        let (tile, pos, _) = ws
++            .tiles_with_render_positions()
++            .find(|(tile, _, _)| tile.window().id() == id)?;
++        if !tile.has_controls() || mon.is_none() {
++            return None;
++        }
++        let fills = self.is_filled(id);
++        let floats = !fills && ws.is_floating(id);
++        let half = !fills
++            && ws
++                .scrolling()
++                .columns()
++                .any(|col| col.contains(id) && col.is_about_half_wide());
++        let current = if fills {
++            Some(1)
++        } else if half {
++            // Where it is going to, not where it is.
++            let left = pos.x - tile.render_offset().x;
++            let middle = left + tile.tile_size().w / 2.;
++            Some(if middle < ws.view_size().w / 2. { 0 } else { 2 })
++        } else {
++            None
++        };
++        Some(ControlState {
++            fills,
++            floats,
++            current,
++        })
++    }
++
++    /// Hands every tile what its controls look like. `lights` are those not at rest.
++    pub(crate) fn update_controls(
++        &mut self,
++        enabled: bool,
++        mut lights: impl FnMut(&W::Id) -> Option<LightsFrame>,
++    ) {
++        // They fade out as the overview opens.
++        let alpha = (1. - (1. - self.overview_zoom()) * 5.).clamp(0., 1.) as f32;
++        let focus = self.focus().map(|win| win.id().clone());
++        let mut update = |tile: &mut Tile<W>| {
++            let view = (enabled && alpha > 0. && tile.has_controls()).then(|| {
++                let id = tile.window().id();
++                ControlsView {
++                    lights: lights(id),
++                    grey: focus.as_ref() != Some(id),
++                    alpha,
++                }
++            });
++            tile.controls.set(view);
++        };
++        if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
++            update(&mut move_.tile);
++        }
++        for ws in self.workspaces_mut() {
++            ws.tiles_mut().for_each(&mut update);
++        }
++    }
++}
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index 3bc3466..378cde9 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -78,6 +78,7 @@ use crate::utils::{
+ use crate::window::ResolvedWindowRules;
+ 
+ pub mod closing_window;
++pub(crate) mod controls;
+ pub mod floating;
+ pub mod focus_ring;
+ pub mod insert_hint_element;
+diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+index e557ac2..9f45999 100644
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -4830,6 +4830,14 @@ impl<W: LayoutElement> Column<W> {
+             && self.pending_sizing_mode().is_normal()
+     }
+ 
++    /// Whether it looks half a screen wide, however that was set.
++    pub(super) fn is_about_half_wide(&self) -> bool {
++        let half = self.resolve_column_width(ColumnWidth::Proportion(0.5));
++        !self.is_full_width
++            && self.pending_sizing_mode().is_normal()
++            && (self.resolve_column_width(self.width) - half).abs() <= 1.
++    }
++
+     pub(super) fn width_setting(&self) -> (ColumnWidth, bool) {
+         (self.width, self.is_full_width)
+     }
+diff --git a/src/layout/tile.rs b/src/layout/tile.rs
+index 2a4c638..d07eade 100644
+--- a/src/layout/tile.rs
++++ b/src/layout/tile.rs
+@@ -39,6 +39,7 @@ use crate::render_helpers::shaders::{ProgramType, Shaders};
+ use crate::render_helpers::shadow::ShadowRenderElement;
+ use crate::render_helpers::snapshot::RenderSnapshot;
+ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
++use crate::render_helpers::window_controls::{WindowControls, WindowControlsElement};
+ use crate::render_helpers::xray::{Xray, XrayPos};
+ use crate::render_helpers::{RenderCtx, RenderTarget};
+ use crate::utils::transaction::Transaction;
+@@ -75,8 +76,8 @@ pub struct Tile<W: LayoutElement> {
+     /// The toplevel window itself.
+     window: W,
+ 
+-    /// The overview grip, with the size, corner and unit it was last updated for.
+-    grip: RefCell<Option<((Size<f64, Logical>, [f32; 2], f32), ShaderRenderElement)>>,
++    /// The overview grip, with the size, corner, unit and radius it was last updated for.
++    grip: RefCell<Option<(([f32; 2], [f32; 2], f32, f32), ShaderRenderElement)>>,
+     /// Stable damage identities of the grip that is drawn without the shader.
+     grip_fallback_ids: OnceCell<Box<[Id; 18]>>,
+ 
+@@ -147,6 +148,9 @@ pub struct Tile<W: LayoutElement> {
+     /// What the column was before a throw made it half a screen wide.
+     pub(super) half_tiled: Option<HalfTiled>,
+ 
++    /// The lights at the top left corner.
++    pub(super) controls: WindowControls,
++
+     /// Offset during the initial interactive move rubberband.
+     pub(super) interactive_move_offset: Point<f64, Logical>,
+ 
+@@ -195,6 +199,7 @@ niri_render_elements! {
+         Border = BorderRenderElement,
+         Shadow = ShadowRenderElement,
+         Grip = OverviewGripRenderElement,
++        Controls = WindowControlsElement,
+         ClippedSurface = ClippedSurfaceRenderElement<R>,
+         Offscreen = OffscreenRenderElement,
+         ExtraDamage = ExtraDamage,
+@@ -219,12 +224,20 @@ pub(crate) fn overview_grip_contains(
+     if on_window && rect.contains(point) && (b <= 0. || a.hypot(b) <= 18.) {
+         return true;
+     }
+-    let distance = if b > 0. {
+-        (a.hypot(b) - 18.).abs()
++    grip_distance(rect, point, 18.) <= 1.5
++}
++
++/// How far this is from the middle of the stroke. That and the radius are in units of the grip.
++fn grip_distance(rect: Rectangle<f64, Logical>, point: Point<f64, Logical>, radius: f64) -> f64 {
++    let unit = rect.size.w / 44.;
++    let x = (point.x - rect.loc.x) / unit - 44. + radius;
++    let y = (point.y - rect.loc.y) / unit - 44. + radius;
++    let (a, b) = (x.max(y), x.min(y));
++    if b > 0. {
++        (a.hypot(b) - radius).abs()
+     } else {
+-        (a - 18.).hypot((b + 5.).min(0.))
+-    };
+-    distance <= 1.5
++        (a - radius).hypot((b + 23. - radius).min(0.))
++    }
+ }
+ 
+ #[derive(Debug)]
+@@ -392,6 +405,7 @@ impl<W: LayoutElement> Tile<W> {
+             spread_gave_up: false,
+             unfilled: None,
+             half_tiled: None,
++            controls: WindowControls::new(),
+             interactive_move_offset: Point::from((0., 0.)),
+             carried: Point::from((0., 0.)),
+             unmap_snapshot: None,
+@@ -1486,6 +1500,22 @@ impl<W: LayoutElement> Tile<W> {
+         Some((rect, mode))
+     }
+ 
++    /// Whether this point is on the grip outside of the overview.
++    ///
++    /// The app is in use there, so only a band along the stroke is taken from it.
++    pub(crate) fn resize_handle(
++        &self,
++        layer: RenderLayer,
++        tile_pos: Point<f64, Logical>,
++        point: Point<f64, Logical>,
++    ) -> Option<SizingMode> {
++        const HALF_BAND: f64 = 12.;
++        let (rect, mode) = self.overview_grip(layer, tile_pos)?;
++        let unit = rect.size.w / 44.;
++        let radius = f64::from(self.visual_corner_radius(0.).bottom_right) / unit;
++        (grip_distance(rect, point, radius) <= HALF_BAND).then_some(mode)
++    }
++
+     pub(crate) fn render_overview_grip<R: NiriRenderer>(
+         &self,
+         renderer: &mut R,
+@@ -1552,17 +1582,22 @@ impl<W: LayoutElement> Tile<W> {
+             (drawn(window_loc.y) + drawn(window_size.h) - drawn(loc.y)) as f32,
+         ];
+         let pixels = (unit * zoom * self.scale) as f32;
+-        let params = (size, corner, pixels);
++        let radius = self.visual_corner_radius(0.).bottom_right / unit as f32;
++        let params = ([size.w as f32, size.h as f32], corner, pixels, radius);
+ 
+         let mut grip = self.grip.borrow_mut();
+         let (last, elem) = grip.get_or_insert_with(|| {
+             let elem = ShaderRenderElement::empty(ProgramType::OverviewGrip, Kind::Unspecified);
+-            ((Size::default(), [0.; 2], 0.), elem)
++            (([0.; 2], [0.; 2], 0., 0.), elem)
+         });
+         // An update damages the element, so leave it alone unless it looks different.
+         if *last != params {
+             *last = params;
+-            let uniforms = Rc::new([Uniform::new("corner", corner), Uniform::new("unit", pixels)]);
++            let uniforms = Rc::new([
++                Uniform::new("corner", corner),
++                Uniform::new("unit", pixels),
++                Uniform::new("radius", radius),
++            ]);
+             elem.update(size, None, 1., 1., uniforms, HashMap::new());
+         }
+         push(OverviewGripRenderElement::from(elem.clone().with_location(loc)).into());
+@@ -1628,6 +1663,15 @@ impl<W: LayoutElement> Tile<W> {
+             &mut |elem| push(elem.into()),
+         );
+ 
++        // Below its menus, above everything else of the window.
++        let controls_area = Rectangle::new(window_render_loc, window_size);
++        if let Some(elem) =
++            self.controls
++                .render(ctx.renderer, controls_area, radius.top_left, self.scale)
++        {
++            push(elem.into());
++        }
++
+         // If we're resizing, try to render a shader, or a fallback.
+         let mut pushed_resize = false;
+         if let Some(resize) = &self.resize_animation {
+diff --git a/src/layout/touch.rs b/src/layout/touch.rs
+index c33047a..de50a0a 100644
+--- a/src/layout/touch.rs
++++ b/src/layout/touch.rs
+@@ -459,7 +459,7 @@ impl<W: LayoutElement> Layout<W> {
+         Some((id, position))
+     }
+ 
+-    fn tile_to_half(&mut self, window: &W::Id, right: bool) {
++    pub(crate) fn tile_to_half(&mut self, window: &W::Id, right: bool) {
+         let Some(ws) = self.workspaces_mut().find(|ws| ws.has_window(window)) else {
+             return;
+         };
+diff --git a/src/niri.rs b/src/niri.rs
+index dd983ab..a7e4282 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -515,6 +515,7 @@ pub struct Niri {
+     pub shell_edge_enabled: bool,
+     pub(crate) shell_edge: crate::ipc::shell_edge::ShellEdge,
+     pub(crate) touch_overview: crate::input::touch_overview::TouchOverview,
++    pub(crate) window_controls: crate::input::window_controls::WindowControls,
+     pub ipc_outputs_changed: bool,
+ 
+     pub satellite: Option<Satellite>,
+@@ -3142,6 +3143,7 @@ impl Niri {
+             shell_edge_enabled: env::var_os("NIRI_SHELL_EDGE").is_some_and(|s| s == "1"),
+             shell_edge: Default::default(),
+             touch_overview: Default::default(),
++            window_controls: Default::default(),
+             ipc_outputs_changed: false,
+ 
+             satellite: None,
+@@ -4778,6 +4780,7 @@ impl Niri {
+         self.exit_confirm_dialog.advance_animations();
+         self.screenshot_ui.advance_animations();
+         self.window_mru_ui.advance_animations();
++        self.advance_window_controls();
+ 
+         for state in self.output_state.values_mut() {
+             if let Some(transition) = &mut state.screen_transition {
+@@ -4789,6 +4792,7 @@ impl Niri {
+     }
+ 
+     pub fn update_render_elements(&mut self, output: Option<&Output>) {
++        self.update_window_controls();
+         self.update_xray_render_elements(output);
+         self.layout
+             .update_render_elements_with_corners(output, self.shell_edge_enabled);
+@@ -5189,7 +5193,7 @@ impl Niri {
+             mon.render_workspaces_with_grips(
+                 ctx.r(),
+                 focus_ring,
+-                self.overview_grip_focus().map(|win| &win.window),
++                self.resize_handle_focus().map(|win| &win.window),
+                 &mut |elem| push(elem.into()),
+             );
+ 
+@@ -5407,6 +5411,7 @@ impl Niri {
+             state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
+             state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
+             state.unfinished_animations_remain |= state.screen_transition.is_some();
++            state.unfinished_animations_remain |= self.window_controls.are_animations_ongoing();
+ 
+             // Also keep redrawing if the current cursor is animated.
+             state.unfinished_animations_remain |= self
+diff --git a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/framebuffer_effect.rs
+index 775e400..ba0679b 100644
+--- a/src/render_helpers/framebuffer_effect.rs
++++ b/src/render_helpers/framebuffer_effect.rs
+@@ -12,7 +12,7 @@ use smithay::backend::renderer::utils::CommitCounter;
+ use smithay::backend::renderer::{Frame as _, FrameContext, Offscreen, Texture as _};
+ use smithay::gpu_span_location;
+ use smithay::utils::user_data::UserDataMap;
+-use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform};
++use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Size, Transform};
+ 
+ use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
+ use crate::render_helpers::background_effect::RenderParams;
+@@ -129,6 +129,64 @@ impl FramebufferEffectElement {
+     }
+ }
+ 
++/// Copies a part of the framebuffer, as it lies there, to all of a texture of this size.
++///
++/// Nothing may have been rendered through the frame's renderer guard while it is alive, as that
++/// resets the binding that this copies from.
++pub(super) fn blit_framebuffer(
++    frame: &mut GlesFrame<'_, '_>,
++    dst: Rectangle<i32, Physical>,
++    texture: &GlesTexture,
++    size: Size<i32, Buffer>,
++) -> Result<(), GlesError> {
++    frame.with_context(|gl| unsafe {
++        while gl.GetError() != ffi::NO_ERROR {}
++
++        let mut current_fbo = 0i32;
++        gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut current_fbo as *mut _);
++
++        // BlitFramebuffer is affected by the scissor test, we don't want that.
++        gl.Disable(ffi::SCISSOR_TEST);
++
++        let mut fbo = 0;
++        gl.GenFramebuffers(1, &mut fbo as *mut _);
++        gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fbo);
++
++        gl.FramebufferTexture2D(
++            ffi::DRAW_FRAMEBUFFER,
++            ffi::COLOR_ATTACHMENT0,
++            ffi::TEXTURE_2D,
++            texture.tex_id(),
++            0,
++        );
++
++        gl.BlitFramebuffer(
++            dst.loc.x,
++            dst.loc.y,
++            dst.loc.x + dst.size.w,
++            dst.loc.y + dst.size.h,
++            0,
++            0,
++            size.w,
++            size.h,
++            ffi::COLOR_BUFFER_BIT,
++            ffi::LINEAR,
++        );
++
++        // Restore state set by GlesFrame that we just modified.
++        gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, current_fbo as u32);
++        gl.Enable(ffi::SCISSOR_TEST);
++
++        gl.DeleteFramebuffers(1, &mut fbo as *mut _);
++
++        if gl.GetError() != ffi::NO_ERROR {
++            Err(GlesError::BlitError)
++        } else {
++            Ok(())
++        }
++    })?
++}
++
+ impl Element for FramebufferEffectElement {
+     fn id(&self) -> &Id {
+         &self.id
+@@ -259,53 +317,7 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
+             // want to blit from.
+             drop(guard);
+ 
+-            // Blit the framebuffer contents.
+-            frame.with_context(|gl| unsafe {
+-                while gl.GetError() != ffi::NO_ERROR {}
+-
+-                let mut current_fbo = 0i32;
+-                gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut current_fbo as *mut _);
+-
+-                // BlitFramebuffer is affected by the scissor test, we don't want that.
+-                gl.Disable(ffi::SCISSOR_TEST);
+-
+-                let mut fbo = 0;
+-                gl.GenFramebuffers(1, &mut fbo as *mut _);
+-                gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fbo);
+-
+-                gl.FramebufferTexture2D(
+-                    ffi::DRAW_FRAMEBUFFER,
+-                    ffi::COLOR_ATTACHMENT0,
+-                    ffi::TEXTURE_2D,
+-                    framebuffer.tex_id(),
+-                    0,
+-                );
+-
+-                gl.BlitFramebuffer(
+-                    dst.loc.x,
+-                    dst.loc.y,
+-                    dst.loc.x + dst.size.w,
+-                    dst.loc.y + dst.size.h,
+-                    0,
+-                    0,
+-                    size.w,
+-                    size.h,
+-                    ffi::COLOR_BUFFER_BIT,
+-                    ffi::LINEAR,
+-                );
+-
+-                // Restore state set by GlesFrame that we just modified.
+-                gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, current_fbo as u32);
+-                gl.Enable(ffi::SCISSOR_TEST);
+-
+-                gl.DeleteFramebuffers(1, &mut fbo as *mut _);
+-
+-                if gl.GetError() != ffi::NO_ERROR {
+-                    Err(GlesError::BlitError)
+-                } else {
+-                    Ok(())
+-                }
+-            })??;
++            blit_framebuffer(frame, dst, framebuffer, size)?;
+ 
+             // If blur is off, use the unblurred texture.
+             if self.blur_options.is_none() {
+diff --git a/src/render_helpers/mod.rs b/src/render_helpers/mod.rs
+index e1d47b9..51b84c5 100644
+--- a/src/render_helpers/mod.rs
++++ b/src/render_helpers/mod.rs
+@@ -49,6 +49,7 @@ pub mod snapshot;
+ pub mod solid_color;
+ pub mod surface;
+ pub mod texture;
++pub mod window_controls;
+ pub mod xray;
+ 
+ /// A rendering context.
+diff --git a/src/render_helpers/shaders/mod.rs b/src/render_helpers/shaders/mod.rs
+index 4320d59..5dd003f 100644
+--- a/src/render_helpers/shaders/mod.rs
++++ b/src/render_helpers/shaders/mod.rs
+@@ -20,6 +20,8 @@ pub struct Shaders {
+     pub blur: Option<BlurProgram>,
+     pub wake_prompt: RefCell<Option<ShaderProgram>>,
+     pub overview_grip: Option<ShaderProgram>,
++    /// At rest, open, and open over a blur. All or none.
++    pub window_controls: Option<[ShaderProgram; 3]>,
+     pub custom_resize: RefCell<Option<ShaderProgram>>,
+     pub custom_close: RefCell<Option<ShaderProgram>>,
+     pub custom_open: RefCell<Option<ShaderProgram>>,
+@@ -31,6 +33,9 @@ pub enum ProgramType {
+     Shadow,
+     WakePrompt,
+     OverviewGrip,
++    WindowControlsAtRest,
++    WindowControls,
++    WindowControlsGlass,
+     Resize,
+     Close,
+     Open,
+@@ -175,6 +180,7 @@ impl Shaders {
+             &[
+                 UniformName::new("corner", UniformType::_2f),
+                 UniformName::new("unit", UniformType::_1f),
++                UniformName::new("radius", UniformType::_1f),
+             ],
+             &[],
+         )
+@@ -183,6 +189,20 @@ impl Shaders {
+         })
+         .ok();
+ 
++        let window_controls = [
++            compile_window_controls(renderer, "", &[]),
++            compile_window_controls(renderer, "#define OPEN\n", &[]),
++            compile_window_controls(
++                renderer,
++                "#define OPEN\n#define BACKDROP\n",
++                &["sharp", "soft", "softer"],
++            ),
++        ];
++        let window_controls = match window_controls {
++            [Some(rest), Some(open), Some(glass)] => Some([rest, open, glass]),
++            _ => None,
++        };
++
+         Self {
+             border,
+             shadow,
+@@ -193,6 +213,7 @@ impl Shaders {
+             blur,
+             wake_prompt: RefCell::new(wake_prompt),
+             overview_grip,
++            window_controls,
+             custom_resize: RefCell::new(None),
+             custom_close: RefCell::new(None),
+             custom_open: RefCell::new(None),
+@@ -239,6 +260,11 @@ impl Shaders {
+             ProgramType::Shadow => self.shadow.clone(),
+             ProgramType::WakePrompt => self.wake_prompt.borrow().clone(),
+             ProgramType::OverviewGrip => self.overview_grip.clone(),
++            ProgramType::WindowControlsAtRest => {
++                self.window_controls.as_ref().map(|p| p[0].clone())
++            }
++            ProgramType::WindowControls => self.window_controls.as_ref().map(|p| p[1].clone()),
++            ProgramType::WindowControlsGlass => self.window_controls.as_ref().map(|p| p[2].clone()),
+             ProgramType::Resize => self
+                 .custom_resize
+                 .borrow()
+@@ -258,6 +284,42 @@ pub fn init(renderer: &mut GlesRenderer) {
+     }
+ }
+ 
++fn compile_window_controls(
++    renderer: &mut GlesRenderer,
++    defines: &str,
++    textures: &[&str],
++) -> Option<ShaderProgram> {
++    let src = format!("{defines}{}", include_str!("window_controls.frag"));
++    ShaderProgram::compile(
++        renderer,
++        &src,
++        &[
++            UniformName::new("area", UniformType::_4f),
++            UniformName::new("b0", UniformType::_4f),
++            UniformName::new("b1", UniformType::_4f),
++            UniformName::new("b2", UniformType::_4f),
++            UniformName::new("h0", UniformType::_4f),
++            UniformName::new("h1", UniformType::_4f),
++            UniformName::new("h2", UniformType::_4f),
++            UniformName::new("look", UniformType::_4f),
++            UniformName::new("i0", UniformType::_4f),
++            UniformName::new("i1", UniformType::_4f),
++            UniformName::new("i2", UniformType::_4f),
++            UniformName::new("state", UniformType::_4f),
++            UniformName::new("px", UniformType::_1f),
++            UniformName::new("radius", UniformType::_1f),
++            UniformName::new("veil", UniformType::_3f),
++            UniformName::new("to_tex", UniformType::Matrix3x3),
++            UniformName::new("texel", UniformType::_2f),
++        ],
++        textures,
++    )
++    .map_err(|err| {
++        warn!("error compiling window controls shader: {err:?}");
++    })
++    .ok()
++}
++
+ fn compile_resize_program(
+     renderer: &mut GlesRenderer,
+     src: &str,
+diff --git a/src/render_helpers/shaders/overview_grip.frag b/src/render_helpers/shaders/overview_grip.frag
+index 7a65a2c..6f89b9c 100644
+--- a/src/render_helpers/shaders/overview_grip.frag
++++ b/src/render_helpers/shaders/overview_grip.frag
+@@ -22,8 +22,9 @@ uniform vec2 corner;
+ uniform float unit;
+ 
+ // The same as the window's, so the middle of the stroke is on its edge.
+-const float RADIUS = 18.0;
+-const float LEG = 5.0;
++uniform float radius;
++// How far the stroke reaches along both edges.
++const float REACH = 23.0;
+ const float HALF_WIDTH = 1.5;
+ const float LIGHT = 0.96;
+ const float LIGHT_ALPHA = 0.9;
+@@ -35,12 +36,12 @@ void main() {
+ 
+     // The stroke is symmetric about the diagonal, so only look at the half with the upright leg.
+     // The element is square, but the workspace may crop the height that is in niri_size.
+-    vec2 p = (niri_v_coords * niri_size.x - corner) / unit + RADIUS;
++    vec2 p = (niri_v_coords * niri_size.x - corner) / unit + radius;
+     p = vec2(max(p.x, p.y), min(p.x, p.y));
+ 
+     float dist = p.y > 0.0
+-        ? abs(length(p) - RADIUS)
+-        : length(vec2(p.x - RADIUS, min(p.y + LEG, 0.0)));
++        ? abs(length(p) - radius)
++        : length(vec2(p.x - radius, min(p.y + (REACH - radius), 0.0)));
+ 
+     float stroke = clamp((HALF_WIDTH - dist) / pixel + 0.5, 0.0, 1.0);
+     // At least a physical pixel, or it fades away on small windows.
+diff --git a/src/render_helpers/shaders/window_controls.frag b/src/render_helpers/shaders/window_controls.frag
+new file mode 100644
+index 0000000..cf185b9
+--- /dev/null
++++ b/src/render_helpers/shaders/window_controls.frag
+@@ -0,0 +1,277 @@
++// Three lights at the top left corner of a window. At rest they are dots. Open, they are buttons of
++// tinted glass over a blur that is strongest at the corner. With BACKDROP the window below comes
++// from textures, which also bends it in the glass; without, only the tint is drawn.
++//
++// Lengths are in logical pixels from the corner of the window.
++
++precision highp float;
++
++#if defined(DEBUG_FLAGS)
++uniform float niri_tint;
++#endif
++
++varying vec2 niri_v_coords;
++uniform float niri_alpha;
++
++// Where the element starts, and its size.
++uniform vec4 area;
++// Physical pixels per logical one.
++uniform float px;
++// Of the window, at this corner.
++uniform float radius;
++
++// Each light: center, radius, and how smoothly it joins its base.
++uniform vec4 b0;
++uniform vec4 b1;
++uniform vec4 b2;
++// What stays at its place while it is pulled: center, radius, and how far it is pulled.
++uniform vec4 h0;
++uniform vec4 h1;
++uniform vec4 h2;
++// Smoothness between lights, radius of a light, how open they are, how grey.
++uniform vec4 look;
++
++#if defined(OPEN)
++// Center, scale, opacity.
++uniform vec4 i0;
++uniform vec4 i1;
++uniform vec4 i2;
++// Whether it fills the screen, whether it floats, the menu, the item that is current.
++uniform vec4 state;
++// How strong the blur is, and the size of the area it fades out over.
++uniform vec3 veil;
++#endif
++
++#if defined(BACKDROP)
++uniform sampler2D sharp;
++uniform sampler2D soft;
++uniform sampler2D softer;
++// From positions in the element, in 0..1, to the textures.
++uniform mat3 to_tex;
++uniform vec2 texel;
++#endif
++
++vec3 dist;
++
++float join(float a, float b, float k) {
++    float q = max(k - abs(a - b), 0.0) / k;
++    return min(a, b) - q * q * k * 0.25;
++}
++
++float light(vec2 p, vec4 b, vec4 h) {
++    float d = length(p - b.xy) - b.z;
++    return h.w > 0.001 ? join(d, length(p - h.xy) - h.z, b.w) : d;
++}
++
++float field(vec2 p) {
++    dist = vec3(light(p, b0, h0), light(p, b1, h1), light(p, b2, h2));
++    return join(join(dist.x, dist.y, look.x), dist.z, look.x);
++}
++
++// Premultiplied, `top` over `below`.
++vec4 over(vec4 top, vec4 below) {
++    return top + below * (1.0 - top.a);
++}
++
++float cover(float d) {
++    return clamp(0.5 - d * px, 0.0, 1.0);
++}
++
++float box(vec2 p, vec2 half_size, float r) {
++    vec2 q = abs(p) - half_size + r;
++    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
++}
++
++#if defined(BACKDROP)
++vec2 tex_pos(vec2 p) {
++    vec2 uv = (to_tex * vec3((p - area.xy) / area.zw, 1.0)).xy;
++    return clamp(uv, texel * 0.5, 1.0 - texel * 0.5);
++}
++
++float ramp(float r, float full, float mid, float mid_value, float end) {
++    return r < mid
++        ? mix(1.0, mid_value, smoothstep(full, mid, r))
++        : mix(mid_value, 0.0, smoothstep(mid, end, r));
++}
++#endif
++
++#if defined(OPEN)
++float segment(vec2 p, vec2 a, vec2 b) {
++    vec2 pa = p - a;
++    vec2 ba = b - a;
++    return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
++}
++
++// Icons are drawn on a grid of 24 units, 22 pixels wide.
++vec2 grid(vec2 p, vec4 icon) {
++    return (p - icon.xy) / (icon.z * 22.0 / 24.0) + 12.0;
++}
++
++float ink(float d, float icon_scale) {
++    return clamp(0.5 - d * px * icon_scale * 22.0 / 24.0, 0.0, 1.0);
++}
++
++// A right triangle with this corner, turned about `pivot`.
++float arrow(vec2 p, vec2 pivot, vec2 corner, vec2 dir) {
++    float angle = 3.14159265 * state.x;
++    p -= pivot;
++    p = vec2(p.x * cos(angle) + p.y * sin(angle), p.y * cos(angle) - p.x * sin(angle)) + pivot;
++    vec2 q = (p - corner) * dir;
++    return max(max(-q.x, -q.y), (q.x + q.y - 8.6) * 0.70710678);
++}
++
++vec4 window_icon(vec2 q, vec4 rect, float fill, float strong, float icon_scale) {
++    float d = box(q - rect.xy - rect.zw * 0.5, rect.zw * 0.5, 2.0);
++    vec4 c = vec4(0.0, 0.0, 0.0, fill * ink(d, icon_scale));
++    return over(vec4(0.0, 0.0, 0.0, strong * ink(abs(d) - 0.95, icon_scale)), c);
++}
++
++vec4 icons(vec2 p, float strong) {
++    vec4 c = vec4(0.0);
++    if (i0.w > 0.0) {
++        vec2 q = grid(p, i0);
++        float d = min(segment(q, vec2(6.0), vec2(18.0)), segment(q, vec2(18.0, 6.0), vec2(6.0, 18.0)));
++        c = over(vec4(0.0, 0.0, 0.0, strong * i0.w * ink(d - 1.3, i0.z)), c);
++    }
++    if (i1.w > 0.0) {
++        vec2 q = grid(p, i1);
++        vec4 back = mix(vec4(9.0, 3.5, 11.5, 11.5), vec4(13.0, 4.0, 7.5, 16.0), state.y);
++        vec4 front = mix(vec4(3.5, 9.0, 11.5, 11.5), vec4(3.5, 4.0, 7.5, 16.0), state.y);
++        vec4 both = over(window_icon(q, front, 0.5, strong, i1.z), window_icon(q, back, 0.16, strong, i1.z));
++        c = over(both * i1.w, c);
++    }
++    if (i2.w > 0.0) {
++        vec2 q = grid(p, i2);
++        float d = min(
++            arrow(q, vec2(16.0, 8.0), vec2(19.5, 4.5), vec2(-1.0, 1.0)),
++            arrow(q, vec2(8.0, 16.0), vec2(4.5, 19.5), vec2(1.0, -1.0)));
++        c = over(vec4(0.0, 0.0, 0.0, strong * i2.w * ink(d, i2.z)), c);
++    }
++    return c;
++}
++
++vec4 menu(vec2 p, vec3 back, vec3 front) {
++    float shown = clamp(state.z, 0.0, 1.0);
++    float zoom = 0.9 + 0.1 * state.z;
++    // It drops into place from above.
++    p = (p - vec2(12.0, 66.0 - 10.0 * (1.0 - state.z))) / zoom;
++    float item = floor(clamp(p.x / 70.0, 0.0, 2.0));
++    p.x -= item * 70.0;
++    float current = item == state.w ? 1.0 : 0.0;
++    float d = box(p - vec2(31.0, 22.0), vec2(31.0, 22.0), 10.0) * zoom;
++    float shape = cover(d);
++    if (shape <= 0.0) {
++        return vec4(0.0);
++    }
++    vec4 c = vec4(back, 1.0) * 0.42;
++    float line = mix(1.4, 2.0, current);
++    c = over(vec4(front, 1.0) * mix(0.34, 0.8, current) * (1.0 - cover(d + line)), c);
++    vec2 span = item == 0.0 ? vec2(6.0, 29.76) : item == 1.0 ? vec2(6.0, 56.0) : vec2(32.24, 56.0);
++    vec2 middle = vec2((span.x + span.y) * 0.5, 22.0);
++    float inner = box(p - middle, vec2((span.y - span.x) * 0.5, 16.0), 5.0) * zoom;
++    c = over(vec4(front, 1.0) * mix(0.5, 0.85, current) * cover(inner), c);
++    return c * shape * shown;
++}
++#endif
++
++void main() {
++    vec2 p = area.xy + niri_v_coords * area.zw;
++    float open = look.z;
++    float d = field(p);
++    vec4 color = vec4(0.0);
++    float covered = cover(d);
++
++    vec2 n = vec2(0.0);
++    float edge = 0.0;
++    vec3 near = dist;
++    if (d < 1.0) {
++        float e = 1.0 / px;
++        n = vec2(field(p + vec2(e, 0.0)) - field(p - vec2(e, 0.0)),
++                 field(p + vec2(0.0, e)) - field(p - vec2(0.0, e)));
++        n /= max(length(n), 1e-5);
++        edge = pow(1.0 - clamp(-d / (look.y * 0.62), 0.0, 1.0), 2.0);
++    }
++
++    float solid = 0.35;
++    float strong = 0.7;
++#if defined(OPEN)
++    vec3 back = vec3(0.1);
++    vec3 front = vec3(1.0);
++#endif
++
++#if defined(BACKDROP)
++    // The colors of the window decide those of the controls, as every app has its own.
++    back = (texture2D(softer, tex_pos(vec2(24.0, 20.0))).rgb
++          + texture2D(softer, tex_pos(vec2(80.0, 30.0))).rgb
++          + texture2D(softer, tex_pos(vec2(136.0, 40.0))).rgb
++          + texture2D(softer, tex_pos(vec2(60.0, 80.0))).rgb) * 0.25;
++    float light_window = smoothstep(0.35, 0.6, dot(back, vec3(0.299, 0.587, 0.114)));
++    front = vec3(1.0 - light_window);
++    solid = mix(0.26, 0.44, light_window);
++    strong = mix(0.8, 0.64, light_window);
++
++    // Glass is thickest at its rim and shows what is further in.
++    vec2 seen = p - n * edge * covered * open * 7.0;
++    vec2 uv = tex_pos(seen);
++    vec4 orig = texture2D(sharp, uv);
++    float r = length(seen / veil.yz);
++    float m1 = ramp(r, 0.5, 0.75, 0.5, 1.0) * veil.x;
++    float m2 = ramp(r, 0.36, 0.62, 0.5, 0.88) * veil.x;
++    float m3 = ramp(r, 0.2, 0.46, 0.6, 0.76) * veil.x;
++
++    vec2 o = texel * 1.6;
++    vec4 slight = (texture2D(sharp, uv + o) + texture2D(sharp, uv - o)
++                 + texture2D(sharp, uv + vec2(o.x, -o.y)) + texture2D(sharp, uv + vec2(-o.x, o.y))) * 0.25;
++    color = slight * m1;
++    color = mix(color, vec4(texture2D(soft, uv).rgb, 1.0), m2);
++    vec3 deep = texture2D(softer, uv).rgb;
++    deep = clamp(mix(vec3(dot(deep, vec3(0.299, 0.587, 0.114))), deep, 1.3), 0.0, 1.0);
++    color = mix(color, vec4(mix(deep, back, 0.34), 1.0), m3);
++    // Below the glass the window is displaced, so what is already on screen can't show through.
++    color += orig * (1.0 - color.a) * covered;
++    color *= cover(p.x < radius && p.y < radius ? length(p - radius) - radius : -1.0);
++#endif
++
++#if defined(OPEN)
++    if (state.z > 0.0) {
++        color = over(menu(p, back, front), color);
++    }
++#endif
++
++    // The shadow.
++    float shade = (1.0 - covered) * 0.2 * exp(-max(d, 0.0) / (0.8 + 2.6 * open))
++        * (1.0 - smoothstep(3.0, 9.0, d));
++    color = over(vec4(0.0, 0.0, 0.0, shade), color);
++
++    if (covered > 0.0) {
++        vec3 k = exp(-(near - d) * (0.9 / (1.0 + 3.0 * open) + 0.12));
++        vec3 tint = (k.x * vec3(1.0, 0.322, 0.282) + k.y * vec3(1.0, 0.722, 0.110)
++                   + k.z * vec3(0.141, 0.784, 0.243)) / (k.x + k.y + k.z);
++        tint = mix(tint, vec3(0.588, 0.588, 0.596), look.w);
++
++        float lit = -(n.x * 0.45 + n.y * 0.89);
++        float rim = 0.55 + 0.95 * open;
++        float l = (d + rim * 0.8) / (rim * 0.62);
++        float t = (d + look.y * 0.3) / (look.y * 0.16);
++        float white = exp(-l * l) * (0.16 + 0.84 * pow(abs(lit), 2.2)) * (0.35 + 0.6 * open)
++            + edge * max(0.0, -lit) * 0.275 * open
++            + max(0.0, lit) * exp(-t * t) * 0.3 * open;
++        white = min(white, 1.0);
++        tint = mix(tint * (1.0 - edge * max(0.0, lit) * 0.3 * open), vec3(1.0), white);
++        float a = min(1.0, 0.9 - open * (solid - 0.36 * edge) + white * 0.5) * covered;
++        color = over(vec4(tint * a, a), color);
++    }
++
++#if defined(OPEN)
++    color = over(icons(p, strong), color);
++#endif
++
++    color *= niri_alpha;
++
++#if defined(DEBUG_FLAGS)
++    if (niri_tint == 1.0)
++        color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
++#endif
++
++    gl_FragColor = color;
++}
+diff --git a/src/render_helpers/window_controls.rs b/src/render_helpers/window_controls.rs
+new file mode 100644
+index 0000000..7d0d305
+--- /dev/null
++++ b/src/render_helpers/window_controls.rs
+@@ -0,0 +1,466 @@
++//! Draws the lights at the top left corner of a window.
++//!
++//! At rest that is one small element that never changes. While they are open, one element takes the
++//! corner of the window from the framebuffer, blurs it, and draws everything over it.
++
++use std::cell::{Cell, RefCell};
++use std::collections::HashMap;
++use std::rc::Rc;
++
++use glam::{Mat3, Vec3};
++use smithay::backend::allocator::Fourcc;
++use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement};
++use smithay::backend::renderer::gles::{
++    Capability, GlesError, GlesFrame, GlesRenderer, GlesTexture, Uniform,
++};
++use smithay::backend::renderer::utils::CommitCounter;
++use smithay::backend::renderer::{Frame as _, FrameContext as _, Offscreen, Texture as _};
++use smithay::utils::user_data::UserDataMap;
++use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
++
++use super::blur::{Blur, BlurOptions};
++use super::framebuffer_effect::blit_framebuffer;
++use super::renderer::{AsGlesFrame as _, NiriRenderer};
++use super::shader_element::ShaderRenderElement;
++use super::shaders::{mat3_uniform, ProgramType, Shaders};
++use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
++
++/// The corner that the blur fades out over, without and with the menu.
++const VEIL: [(f64, f64); 2] = [(290., 130.), (390., 230.)];
++/// The dots with their shadows.
++const DOTS: ((f64, f64), (f64, f64)) = ((4., 5.), (42., 19.));
++
++const SOFT: BlurOptions = BlurOptions {
++    passes: 2,
++    offset: 1.,
++};
++const SOFTER: BlurOptions = BlurOptions {
++    passes: 3,
++    offset: 1.9,
++};
++
++/// Everything that decides how the lights of one window look in one frame.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct LightsFrame {
++    /// Center, radius and joint of each light, then the same for what stays behind when pulled.
++    pub lights: [[f32; 4]; 3],
++    pub bases: [[f32; 4]; 3],
++    pub joint: f32,
++    pub radius: f32,
++    /// From dots, at 0, to buttons, at 1.
++    pub open: f32,
++    pub grey: f32,
++    /// Center, scale and opacity.
++    pub icons: [[f32; 4]; 3],
++    pub fills: f32,
++    pub floats: f32,
++    pub menu: f32,
++    /// The layout that the window has now, of those in the menu.
++    pub current: Option<usize>,
++    pub blur: f32,
++    /// How far the blur has grown to make room for the menu.
++    pub held: f32,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct ControlsView {
++    /// `None` is at rest.
++    pub lights: Option<LightsFrame>,
++    pub grey: bool,
++    pub alpha: f32,
++}
++
++/// Belongs to a tile, and remembers what was drawn to only damage what changes.
++#[derive(Debug)]
++pub struct WindowControls {
++    ids: [Id; 2],
++    commit: CommitCounter,
++    view: Option<ControlsView>,
++    /// The dots, and what they were last made for.
++    dots: RefCell<Option<(DotsKey, ShaderRenderElement)>>,
++    /// They can't be drawn, so nothing may be tapped either.
++    broken: Cell<bool>,
++}
++
++/// Where the element starts, its size, the view, the radius and the scale.
++type DotsKey = (
++    Point<f64, Logical>,
++    Size<f64, Logical>,
++    ControlsView,
++    f32,
++    f64,
++);
++
++impl WindowControls {
++    pub fn new() -> Self {
++        Self {
++            ids: [Id::new(), Id::new()],
++            commit: CommitCounter::default(),
++            view: None,
++            dots: RefCell::new(None),
++            broken: Cell::new(false),
++        }
++    }
++
++    pub fn broken(&self) -> bool {
++        self.broken.get()
++    }
++
++    pub fn set(&mut self, view: Option<ControlsView>) {
++        if self.view != view {
++            self.view = view;
++            self.commit.increment();
++        }
++    }
++
++    pub fn render<R: NiriRenderer>(
++        &self,
++        renderer: &mut R,
++        window: Rectangle<f64, Logical>,
++        radius: f32,
++        scale: f64,
++    ) -> Option<WindowControlsElement> {
++        let view = self.view?;
++        let program = Shaders::get(renderer).program(ProgramType::WindowControlsAtRest);
++        self.broken.set(program.is_none());
++        program?;
++        let mut area = match &view.lights {
++            None => Rectangle::new(DOTS.0.into(), DOTS.1.into()),
++            Some(lights) => Rectangle::from_size(Size::from(VEIL[usize::from(lights.held > 0.)])),
++        };
++        area = area.intersection(Rectangle::from_size(window.size))?;
++        let mut elem = WindowControlsElement {
++            id: self.ids[usize::from(view.lights.is_some())].clone(),
++            commit: self.commit,
++            geometry: Rectangle::new(window.loc + area.loc, area.size),
++            offset: area.loc,
++            view,
++            radius,
++            scale,
++            dots: None,
++        };
++        if view.lights.is_none() {
++            let key = (area.loc, area.size, view, radius, scale);
++            let mut dots = self.dots.borrow_mut();
++            if dots.as_ref().is_none_or(|(last, _)| *last != key) {
++                let program = ProgramType::WindowControlsAtRest;
++                *dots = Some((key, elem.shader(program, elem.uniforms(), HashMap::new())));
++            }
++            elem.dots = dots.as_ref().map(|(_, dots)| dots.clone());
++        }
++        Some(elem)
++    }
++}
++
++impl Default for WindowControls {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++#[derive(Debug)]
++pub struct WindowControlsElement {
++    id: Id,
++    commit: CommitCounter,
++    geometry: Rectangle<f64, Logical>,
++    /// From the corner of the window.
++    offset: Point<f64, Logical>,
++    view: ControlsView,
++    radius: f32,
++    scale: f64,
++    /// Made in advance when it is at rest, as it is drawn again for whatever changes below.
++    dots: Option<ShaderRenderElement>,
++}
++
++#[derive(Debug)]
++struct Backdrop {
++    sharp: Option<GlesTexture>,
++    blurs: [Option<Blur>; 2],
++    /// Set once this frame's copy is complete.
++    ready: Option<[GlesTexture; 3]>,
++}
++
++fn dot_lights() -> [[f32; 4]; 3] {
++    super::super::input::window_controls::REST.map(|(x, y)| [x as f32, y as f32, 3.6, 1.8])
++}
++
++fn four(name: &'static str, [a, b, c, d]: [f32; 4]) -> Uniform<'static> {
++    Uniform::new(name, (a, b, c, d))
++}
++
++impl WindowControlsElement {
++    fn shader(
++        &self,
++        program: ProgramType,
++        uniforms: Vec<Uniform<'static>>,
++        textures: HashMap<String, GlesTexture>,
++    ) -> ShaderRenderElement {
++        ShaderRenderElement::new(
++            program,
++            self.geometry.size,
++            None,
++            1.,
++            self.view.alpha,
++            Rc::from(uniforms),
++            textures,
++            Kind::Unspecified,
++        )
++    }
++
++    fn uniforms(&self) -> Vec<Uniform<'static>> {
++        let size = self.geometry.size;
++        let area = [
++            self.offset.x as f32,
++            self.offset.y as f32,
++            size.w as f32,
++            size.h as f32,
++        ];
++        let dots = dot_lights();
++        let (lights, bases, look) = match &self.view.lights {
++            Some(l) => (l.lights, l.bases, [l.joint, l.radius, l.open, l.grey]),
++            None => {
++                let grey = if self.view.grey { 1. } else { 0. };
++                (
++                    dots,
++                    dots.map(|[x, y, r, _]| [x, y, r, 0.]),
++                    [1.512, 3.6, 0., grey],
++                )
++            }
++        };
++        let mut uniforms = vec![
++            four("area", area),
++            Uniform::new("px", self.scale as f32),
++            Uniform::new("radius", self.radius.max(0.01)),
++            four("b0", lights[0]),
++            four("b1", lights[1]),
++            four("b2", lights[2]),
++            four("h0", bases[0]),
++            four("h1", bases[1]),
++            four("h2", bases[2]),
++            four("look", look),
++        ];
++        if let Some(l) = &self.view.lights {
++            let current = l.current.map_or(-1., |i| i as f32);
++            let lerp = |a: f64, b: f64| (a + (b - a) * f64::from(l.held)) as f32;
++            let veil = (
++                l.blur,
++                lerp(VEIL[0].0, VEIL[1].0),
++                lerp(VEIL[0].1, VEIL[1].1),
++            );
++            uniforms.extend([
++                four("i0", l.icons[0]),
++                four("i1", l.icons[1]),
++                four("i2", l.icons[2]),
++                four("state", [l.fills, l.floats, l.menu, current]),
++                Uniform::new("veil", veil),
++            ]);
++        }
++        uniforms
++    }
++}
++
++impl Element for WindowControlsElement {
++    fn id(&self) -> &Id {
++        &self.id
++    }
++
++    fn current_commit(&self) -> CommitCounter {
++        self.commit
++    }
++
++    fn src(&self) -> Rectangle<f64, Buffer> {
++        Rectangle::from_size(Size::from((1., 1.)))
++    }
++
++    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
++        self.geometry.to_physical_precise_round(scale)
++    }
++
++    fn is_framebuffer_effect(&self) -> bool {
++        self.view.lights.is_some()
++    }
++}
++
++/// The part of `dst` that is on screen.
++fn visible(
++    frame: &GlesFrame<'_, '_>,
++    dst: Rectangle<i32, Physical>,
++) -> Option<Rectangle<i32, Physical>> {
++    dst.intersection(Rectangle::from_size(frame.output_size()))
++        .filter(|rect| !rect.is_empty())
++}
++
++impl RenderElement<GlesRenderer> for WindowControlsElement {
++    fn capture_framebuffer(
++        &self,
++        frame: &mut GlesFrame<'_, '_>,
++        _src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        cache: &UserDataMap,
++    ) -> Result<(), GlesError> {
++        let backdrop = cache.get_or_insert::<RefCell<Backdrop>, _>(|| {
++            RefCell::new(Backdrop {
++                sharp: None,
++                blurs: [None, None],
++                ready: None,
++            })
++        });
++        let mut backdrop = backdrop.borrow_mut();
++        let Backdrop {
++            sharp,
++            blurs,
++            ready,
++        } = &mut *backdrop;
++        *ready = None;
++
++        let Some(dst) = visible(frame, dst) else {
++            return Ok(());
++        };
++        if !frame.capabilities().contains(&Capability::Blit) {
++            return Ok(());
++        }
++
++        let output_size = frame.output_size();
++        let from = frame.transformation().transform_rect_in(dst, &output_size);
++        let size = from.size.to_logical(1).to_buffer(1, Transform::Normal);
++
++        let mut guard = frame.renderer();
++        let renderer = guard.as_mut();
++        if sharp.as_ref().is_some_and(|texture| texture.size() != size) {
++            *sharp = None;
++        }
++        let sharp = match sharp {
++            Some(texture) => texture,
++            None => sharp.insert(renderer.create_buffer(Fourcc::Abgr8888, size)?),
++        };
++        for (blur, options) in blurs.iter_mut().zip([SOFT, SOFTER]) {
++            if blur.is_none() {
++                *blur = Blur::new(renderer);
++            }
++            let Some(blur) = blur else {
++                return Ok(());
++            };
++            let create = |fourcc, size| renderer.create_buffer(fourcc, size);
++            if let Err(err) = blur.prepare_textures(create, sharp, options) {
++                warn!("error preparing the blur of window controls: {err:?}");
++                return Ok(());
++            }
++        }
++        // Rendering with the guard would lose the binding that is copied from.
++        drop(guard);
++
++        blit_framebuffer(frame, from, sharp, size)?;
++
++        let mut guard = frame.renderer();
++        let renderer = guard.as_mut();
++        let mut blurred = Vec::with_capacity(2);
++        for (blur, options) in blurs.iter_mut().flatten().zip([SOFT, SOFTER]) {
++            match blur.render(renderer, sharp, options) {
++                Ok(texture) => blurred.push(texture),
++                Err(err) => {
++                    warn!("error blurring below window controls: {err:?}");
++                    return Ok(());
++                }
++            }
++        }
++        if let Ok([soft, softer]) = <[GlesTexture; 2]>::try_from(blurred) {
++            *ready = Some([sharp.clone(), soft, softer]);
++        }
++        Ok(())
++    }
++
++    fn draw(
++        &self,
++        frame: &mut GlesFrame<'_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++        opaque_regions: &[Rectangle<i32, Physical>],
++        cache: Option<&UserDataMap>,
++    ) -> Result<(), GlesError> {
++        if let Some(dots) = &self.dots {
++            let cache = None;
++            return RenderElement::<GlesRenderer>::draw(
++                dots,
++                frame,
++                src,
++                dst,
++                damage,
++                opaque_regions,
++                cache,
++            );
++        }
++
++        let mut uniforms = self.uniforms();
++        let mut textures = HashMap::new();
++        let mut program = ProgramType::WindowControls;
++
++        let backdrop = cache.and_then(|cache| cache.get::<RefCell<Backdrop>>());
++        let ready = backdrop.and_then(|backdrop| backdrop.borrow().ready.clone());
++        if let Some((on_screen, [sharp, soft, softer])) = visible(frame, dst).zip(ready) {
++            let size = sharp.size();
++            let mat = to_texture(src, dst, on_screen, frame.transformation());
++            uniforms.push(mat3_uniform("to_tex", mat));
++            let texel = (1. / size.w as f32, 1. / size.h as f32);
++            uniforms.push(Uniform::new("texel", texel));
++            textures = HashMap::from([
++                ("sharp".to_owned(), sharp),
++                ("soft".to_owned(), soft),
++                ("softer".to_owned(), softer),
++            ]);
++            program = ProgramType::WindowControlsGlass;
++        }
++
++        let elem = self.shader(program, uniforms, textures);
++        RenderElement::<GlesRenderer>::draw(&elem, frame, src, dst, damage, opaque_regions, None)
++    }
++}
++
++/// From the whole element, in 0..1, to a copy of `on_screen` as it lies in the framebuffer.
++fn to_texture(
++    src: Rectangle<f64, Buffer>,
++    dst: Rectangle<i32, Physical>,
++    on_screen: Rectangle<i32, Physical>,
++    transform: Transform,
++) -> Mat3 {
++    let at = |x: f64, y: f64| {
++        // The element may be cropped to `src`, which covers `dst`.
++        let x = (x - src.loc.x) / src.size.w * f64::from(dst.size.w) + f64::from(dst.loc.x);
++        let y = (y - src.loc.y) / src.size.h * f64::from(dst.size.h) + f64::from(dst.loc.y);
++        let x = (x - f64::from(on_screen.loc.x)) / f64::from(on_screen.size.w);
++        let y = (y - f64::from(on_screen.loc.y)) / f64::from(on_screen.size.h);
++        let point = Point::<f64, Logical>::from((x, y));
++        let point = transform.transform_point_in(point, &Size::from((1., 1.)));
++        Vec3::new(point.x as f32, point.y as f32, 1.)
++    };
++    let origin = at(0., 0.);
++    Mat3::from_cols(at(1., 0.) - origin, at(0., 1.) - origin, origin)
++}
++
++impl<'render> RenderElement<TtyRenderer<'render>> for WindowControlsElement {
++    fn capture_framebuffer(
++        &self,
++        frame: &mut TtyFrame<'_, '_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        cache: &UserDataMap,
++    ) -> Result<(), TtyRendererError<'render>> {
++        let frame = frame.as_gles_frame();
++        RenderElement::<GlesRenderer>::capture_framebuffer(&self, frame, src, dst, cache)?;
++        Ok(())
++    }
++
++    fn draw(
++        &self,
++        frame: &mut TtyFrame<'_, '_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++        opaque_regions: &[Rectangle<i32, Physical>],
++        cache: Option<&UserDataMap>,
++    ) -> Result<(), TtyRendererError<'render>> {
++        let frame = frame.as_gles_frame();
++        RenderElement::<GlesRenderer>::draw(&self, frame, src, dst, damage, opaque_regions, cache)?;
++        Ok(())
++    }
++}
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index bf3b4fb..a446d30 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -18,4 +18,5 @@ mod touch_windows;
+ mod transactions;
+ mod virtual_pointer;
+ mod wake_prompt;
++mod window_controls;
+ mod window_opening;
+diff --git a/src/tests/touch_windows.rs b/src/tests/touch_windows.rs
+index fd1dbed..dcb5426 100644
+--- a/src/tests/touch_windows.rs
++++ b/src/tests/touch_windows.rs
+@@ -16,7 +16,7 @@ fn mode(f: &mut Fixture) -> SizingMode {
+ }
+ 
+ /// Whether the active workspace floats its window, and where that is.
+-fn place(f: &mut Fixture) -> (bool, Rectangle<f64, smithay::utils::Logical>) {
++pub(super) fn place(f: &mut Fixture) -> (bool, Rectangle<f64, smithay::utils::Logical>) {
+     let ws = f.niri().layout.active_workspace().unwrap();
+     let id = ws.active_window().unwrap().id().get();
+     let (tile, pos, _) = ws
+@@ -55,7 +55,7 @@ fn spread(f: &mut Fixture, id: ClientId) {
+ }
+ 
+ /// Every window takes the size it was last asked for.
+-fn answer(f: &mut Fixture, id: ClientId) {
++pub(super) fn answer(f: &mut Fixture, id: ClientId) {
+     f.double_roundtrip(id);
+     for window in &mut f.client(id).state.windows {
+         // A closed window, or nothing new.
+diff --git a/src/tests/window_controls.rs b/src/tests/window_controls.rs
+new file mode 100644
+index 0000000..8ad6d8d
+--- /dev/null
++++ b/src/tests/window_controls.rs
+@@ -0,0 +1,593 @@
++//! The lights and the resize handle of windows: who gets a touch, windows that go away in the
++//! middle of one, and that nothing happens at rest.
++
++use std::os::unix::net::UnixStream;
++use std::time::Duration;
++
++use smithay::utils::{Point, Rectangle, Size};
++use wayland_client::protocol::wl_pointer::ButtonState;
++
++use super::client::ClientId;
++use super::touch_overview::*;
++use super::Fixture;
++use crate::input::window_controls::WindowControlGrab;
++use crate::ipc::shell_edge::ShellEdge;
++use crate::layout::LayoutElement as _;
++use niri_ipc::PositionChange;
++
++const RED: (f64, f64) = (32., 32.);
++const YELLOW: (f64, f64) = (80., 32.);
++const GREEN: (f64, f64) = (128., 32.);
++
++/// One window that fills half of the screen, at 16, 16.
++fn client() -> (Fixture, ClientId, Events) {
++    let (mut f, id, events) = touch_client(false);
++    settle(&mut f, id);
++    assert_eq!(corner(&mut f), (16., 16.));
++    (f, id, events)
++}
++
++fn settle(f: &mut Fixture, id: ClientId) {
++    for _ in 0..2 {
++        super::touch_windows::answer(f, id);
++        f.niri_complete_animations();
++    }
++}
++
++fn rect(f: &mut Fixture) -> Rectangle<f64, smithay::utils::Logical> {
++    super::touch_windows::place(f).1
++}
++
++fn corner(f: &mut Fixture) -> (f64, f64) {
++    let loc = rect(f).loc;
++    (loc.x, loc.y)
++}
++
++/// A point of the focused window, from its top left, as a fraction of the screen.
++fn at(f: &mut Fixture, (x, y): (f64, f64)) -> (f64, f64) {
++    let (left, top) = corner(f);
++    ((left + x) / 1000., (top + y) / 1000.)
++}
++
++fn tap(f: &mut Fixture, pos: (f64, f64)) {
++    press(f, pos);
++    release_at(f, pos, 40);
++}
++
++fn open_lights(f: &mut Fixture) {
++    let dots = at(f, (25., 14.));
++    tap(f, dots);
++    let window = f.niri().layout.focus().unwrap().window.clone();
++    assert!(f.niri().window_controls.is_open(&window));
++    f.niri_state().refresh_and_flush_clients();
++    f.niri_complete_animations();
++    f.niri().window_controls.opened_long_ago();
++}
++
++fn is_open(f: &mut Fixture) -> bool {
++    let window = f.niri().layout.focus().unwrap().window.clone();
++    f.niri().window_controls.is_open(&window)
++}
++
++fn seen(f: &mut Fixture, id: ClientId, events: &Events) -> Vec<&'static str> {
++    f.double_roundtrip(id);
++    std::mem::take(&mut *events.lock().unwrap())
++}
++
++fn closes_requested(f: &mut Fixture, id: ClientId) -> bool {
++    f.double_roundtrip(id);
++    f.client(id).state.windows.iter().any(|w| w.close_requested)
++}
++
++fn no_grab(f: &mut Fixture) -> bool {
++    !f.niri().seat.get_touch().unwrap().is_grabbed()
++}
++
++#[test]
++fn touches_on_controls_stay_with_them_and_others_reach_the_app() {
++    let (mut f, id, events) = client();
++    seen(&mut f, id, &events);
++    for pos in [(2., 2.), (25., 14.), (61., 45.)] {
++        let pos = at(&mut f, pos);
++        tap(&mut f, pos);
++        assert!(is_open(&mut f));
++        assert_eq!(seen(&mut f, id, &events), Vec::<&str>::new());
++        // A tap elsewhere closes them, and is the app's as always.
++        let elsewhere = at(&mut f, (300., 400.));
++        tap(&mut f, elsewhere);
++        assert!(!is_open(&mut f));
++        assert!(seen(&mut f, id, &events).contains(&"down"));
++        f.niri_complete_animations();
++        assert!(f.niri().window_controls.is_empty());
++    }
++    // Just outside, and on the window next to the handle.
++    let Size { w, h, .. } = rect(&mut f).size;
++    for pos in [(64., 20.), (20., 48.), (w - 40., h - 40.)] {
++        let pos = at(&mut f, pos);
++        tap(&mut f, pos);
++        assert!(!is_open(&mut f));
++        let events = seen(&mut f, id, &events);
++        assert!(
++            events.contains(&"down") && events.contains(&"up"),
++            "{events:?}"
++        );
++    }
++    assert!(no_grab(&mut f));
++}
++
++#[test]
++fn a_light_acts_once_and_a_pulled_one_not_at_all() {
++    let (mut f, id, events) = client();
++    let before = super::touch_windows::place(&mut f);
++    seen(&mut f, id, &events);
++
++    for light in [RED, YELLOW, GREEN] {
++        open_lights(&mut f);
++        let (from, to) = (
++            at(&mut f, light),
++            at(&mut f, (light.0 + 60., light.1 + 40.)),
++        );
++        press(&mut f, from);
++        motion(&mut f, to, 60);
++        release_at(&mut f, to, 80);
++        // Two fingers, or a cancelled one, mean nothing either.
++        press(&mut f, from);
++        cancel(&mut f, 90);
++        assert!(is_open(&mut f));
++        let elsewhere = at(&mut f, (300., 400.));
++        tap(&mut f, elsewhere);
++        settle(&mut f, id);
++        assert!(!closes_requested(&mut f, id));
++        assert_eq!(super::touch_windows::place(&mut f), before);
++    }
++
++    seen(&mut f, id, &events);
++    open_lights(&mut f);
++    let green = at(&mut f, GREEN);
++    tap(&mut f, green);
++    settle(&mut f, id);
++    let filled = Rectangle::new(Point::from((16., 16.)), Size::from((968., 968.)));
++    assert_eq!(rect(&mut f), filled);
++    let window = f.niri().layout.focus().unwrap();
++    assert!(window.pending_sizing_mode().is_normal());
++    open_lights(&mut f);
++    let green = at(&mut f, GREEN);
++    tap(&mut f, green);
++    settle(&mut f, id);
++    assert_eq!(super::touch_windows::place(&mut f), before);
++
++    for floats in [true, false] {
++        open_lights(&mut f);
++        let yellow = at(&mut f, YELLOW);
++        tap(&mut f, yellow);
++        settle(&mut f, id);
++        assert_eq!(super::touch_windows::place(&mut f).0, floats);
++    }
++
++    open_lights(&mut f);
++    let red = at(&mut f, RED);
++    tap(&mut f, red);
++    assert!(closes_requested(&mut f, id));
++    assert_eq!(seen(&mut f, id, &events), Vec::<&str>::new());
++}
++
++#[test]
++fn a_double_tap_on_the_dots_does_not_close_the_window() {
++    let (mut f, id, events) = client();
++    seen(&mut f, id, &events);
++    let dots = at(&mut f, (25., 14.));
++    tap(&mut f, dots);
++    let now = f.niri().clock.now_unadjusted();
++    f.niri()
++        .clock
++        .set_unadjusted(now + Duration::from_millis(100));
++    f.niri().advance_animations();
++    tap(&mut f, dots);
++    assert!(is_open(&mut f));
++    assert!(!closes_requested(&mut f, id));
++    assert_eq!(seen(&mut f, id, &events), Vec::<&str>::new());
++}
++
++#[test]
++fn a_double_tap_does_not_close_without_animations() {
++    let (mut f, id, _) = client();
++    f.niri().clock.set_complete_instantly(true);
++    let dots = at(&mut f, (25., 14.));
++    tap(&mut f, dots);
++    let now = f.niri().clock.now_unadjusted();
++    f.niri()
++        .clock
++        .set_unadjusted(now + Duration::from_millis(100));
++    f.niri().advance_animations();
++    tap(&mut f, dots);
++    assert!(is_open(&mut f));
++    assert!(!closes_requested(&mut f, id));
++}
++
++#[test]
++fn red_acts_only_on_the_light_that_was_pressed() {
++    let mut closed = Vec::new();
++    for case in ["still", "workspace", "moved away", "between"] {
++        let (mut f, id, events) = client();
++        if case == "moved away" {
++            add_float(&mut f, id, 240.);
++            settle(&mut f, id);
++        }
++        open_lights(&mut f);
++        seen(&mut f, id, &events);
++        let from = if case == "between" { (4., 58.) } else { RED };
++        let pos = at(&mut f, from);
++        press(&mut f, pos);
++        match case {
++            // While the old workspace is still sliding out below the finger.
++            "workspace" => f.niri().layout.switch_workspace(1, true),
++            "moved away" => {
++                let window = f.niri().layout.focus().unwrap().window.clone();
++                let by = PositionChange::AdjustFixed(200.);
++                f.niri()
++                    .layout
++                    .move_floating_window(Some(&window), by, by, false);
++            }
++            _ => (),
++        }
++        release_at(&mut f, pos, 100);
++        if closes_requested(&mut f, id) {
++            closed.push(case);
++        }
++        assert_eq!(seen(&mut f, id, &events), Vec::<&str>::new(), "{case}");
++    }
++    assert_eq!(closed, ["still"]);
++}
++
++#[test]
++fn green_restores_a_maximized_window() {
++    let (mut f, id, _) = client();
++    let before = super::touch_windows::place(&mut f);
++    let window = f.niri().layout.focus().unwrap().window.clone();
++    f.niri().layout.set_maximized(&window, true);
++    settle(&mut f, id);
++    assert_eq!(corner(&mut f), (0., 0.));
++    open_lights(&mut f);
++    let green = at(&mut f, GREEN);
++    tap(&mut f, green);
++    settle(&mut f, id);
++    assert_eq!(super::touch_windows::place(&mut f), before);
++}
++
++#[test]
++fn a_filled_window_goes_back_to_its_side_of_the_screen() {
++    let (mut f, id, _) = client();
++    map_sized_column(&mut f, id, false, (500, 1000));
++    settle(&mut f, id);
++    let before = super::touch_windows::place(&mut f);
++    assert!(before.1.loc.x > 100., "{before:?}");
++    for _ in 0..2 {
++        open_lights(&mut f);
++        let green = at(&mut f, GREEN);
++        tap(&mut f, green);
++        settle(&mut f, id);
++    }
++    assert_eq!(super::touch_windows::place(&mut f), before);
++}
++
++#[test]
++fn a_float_fills_the_screen_and_comes_back_to_its_place() {
++    let (mut f, id, _) = client();
++    add_float(&mut f, id, 240.);
++    settle(&mut f, id);
++    let before = super::touch_windows::place(&mut f);
++    assert!(before.0);
++    for _ in 0..2 {
++        open_lights(&mut f);
++        let green = at(&mut f, GREEN);
++        tap(&mut f, green);
++        settle(&mut f, id);
++    }
++    assert_eq!(super::touch_windows::place(&mut f), before);
++}
++
++#[test]
++fn holding_the_dots_offers_halves() {
++    let (mut f, id, events) = client();
++    seen(&mut f, id, &events);
++    let dots = at(&mut f, (25., 14.));
++    press(&mut f, dots);
++    f.niri().hold_window_control();
++    release_at(&mut f, dots, 600);
++    assert!(is_open(&mut f));
++    let right = at(&mut f, (12. + 140. + 31., 88.));
++    tap(&mut f, right);
++    settle(&mut f, id);
++    let rect = rect(&mut f);
++    assert!((rect.loc.x - 508.).abs() <= 1., "{rect:?}");
++    assert_eq!(seen(&mut f, id, &events), Vec::<&str>::new());
++}
++
++#[test]
++fn dots_drag_and_throw_the_window() {
++    let (mut f, id, events) = client();
++    seen(&mut f, id, &events);
++    let (x, y) = at(&mut f, (25., 14.));
++    press(&mut f, (x, y));
++    for i in 1..=4 {
++        motion(&mut f, (x + 0.05 * f64::from(i), y), 40 + 20 * i);
++    }
++    assert!(f.niri().layout.interactive_move_is_moving());
++    release_at(&mut f, (x + 0.2, y), 125);
++    settle(&mut f, id);
++    assert!(no_grab(&mut f));
++    let rect = rect(&mut f);
++    assert!((rect.loc.x - 508.).abs() <= 1., "{rect:?}");
++    assert_eq!(seen(&mut f, id, &events), Vec::<&str>::new());
++}
++
++#[test]
++fn the_handle_resizes_and_a_mouse_works_too() {
++    let (mut f, id, events) = client();
++    seen(&mut f, id, &events);
++    let size = rect(&mut f).size;
++    let from = at(&mut f, (size.w - 6., size.h - 6.));
++    press(&mut f, from);
++    motion(&mut f, (from.0 + 0.1, from.1), 40);
++    release_at(&mut f, (from.0 + 0.1, from.1), 60);
++    settle(&mut f, id);
++    let wider = rect(&mut f).size.w - size.w;
++    assert!((wider - 100.).abs() <= 1., "{wider}");
++    assert_eq!(seen(&mut f, id, &events), Vec::<&str>::new());
++
++    let click = |f: &mut Fixture, pos: (f64, f64)| {
++        let (x, y) = at(f, pos);
++        for state in [ButtonState::Pressed, ButtonState::Released] {
++            let mouse = f.client(id).state.virtual_pointer();
++            mouse.motion_absolute(0, (x * 1000.) as u32, (y * 1000.) as u32, 1000, 1000);
++            mouse.button(0, 0x110, state);
++            mouse.frame();
++            f.double_roundtrip(id);
++        }
++    };
++    click(&mut f, (25., 14.));
++    assert!(is_open(&mut f));
++    f.niri_complete_animations();
++    f.niri().window_controls.opened_long_ago();
++    click(&mut f, YELLOW);
++    settle(&mut f, id);
++    assert!(super::touch_windows::place(&mut f).0);
++    assert!(!f.niri().seat.get_pointer().unwrap().is_grabbed());
++}
++
++fn phases(reader: &mut impl std::io::BufRead) -> Vec<String> {
++    let mut phases = Vec::new();
++    let mut line = String::new();
++    while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
++        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
++        phases.push(value["phase"].as_str().unwrap().to_owned());
++        line.clear();
++    }
++    phases
++}
++
++/// The dots of a window in the corner of the screen are where the shell listens for pulls.
++#[test]
++fn a_pull_over_the_dots_is_the_shells_and_a_tap_or_drag_is_not() {
++    fn nonblocking(reader: &std::io::BufReader<UnixStream>) {
++        reader.get_ref().set_nonblocking(true).unwrap();
++    }
++    for case in ["tap", "drag", "pull", "strip"] {
++        let (mut f, id, events) = client();
++        let (edge, mut reader) = ShellEdge::test_peer();
++        nonblocking(&reader);
++        f.niri().shell_edge = edge;
++        seen(&mut f, id, &events);
++        let (x, y) = (0.04, 0.03);
++        match case {
++            "tap" => tap(&mut f, (x, y)),
++            "drag" => {
++                press(&mut f, (x, y));
++                // A finger that landed there rests first.
++                for i in 1..=5 {
++                    motion(&mut f, (x, y + 0.02 * f64::from(i)), 60 + 16 * i);
++                }
++                assert!(f.niri().layout.interactive_move_is_moving());
++                release_at(&mut f, (x, y + 0.1), 300);
++            }
++            "pull" => {
++                press(&mut f, (x, y));
++                for i in 1..=5 {
++                    motion(&mut f, (x, y + 0.02 * f64::from(i)), 8 * i);
++                }
++                assert!(!f.niri().layout.interactive_move_is_moving());
++                release_at(&mut f, (x, y + 0.1), 50);
++            }
++            _ => {
++                press(&mut f, (x, 0.004));
++                motion(&mut f, (x, 0.05), 60);
++                release_at(&mut f, (x, 0.05), 80);
++            }
++        }
++        let phases = phases(&mut reader);
++        if matches!(case, "tap" | "drag") {
++            assert_eq!(phases, Vec::<String>::new(), "{case}");
++        } else {
++            assert_eq!(phases.first().map(|p| &**p), Some("down"), "{case}");
++            assert_eq!(phases.last().map(|p| &**p), Some("up"), "{case}");
++        }
++        assert_eq!(is_open(&mut f), case == "tap");
++        assert!(no_grab(&mut f), "{case}");
++        assert_eq!(seen(&mut f, id, &events), Vec::<&str>::new(), "{case}");
++    }
++}
++
++#[test]
++fn a_pull_is_measured_from_the_edges_it_can_come_from() {
++    // Only the upper edge is near enough.
++    for (by, pulls) in [((8., 9.), false), ((15., 12.), true)] {
++        let (mut f, _, _) = client();
++        let (edge, mut reader) = ShellEdge::test_peer();
++        reader.get_ref().set_nonblocking(true).unwrap();
++        f.niri().shell_edge = edge;
++        press(&mut f, (0.06, 0.03));
++        let to = (0.06 + by.0 / 1000., 0.03 + by.1 / 1000.);
++        motion(&mut f, to, 20);
++        release_at(&mut f, to, 100);
++        assert_eq!(phases(&mut reader).is_empty(), !pulls, "{by:?}");
++    }
++}
++
++#[test]
++fn a_pull_works_while_the_mouse_holds_a_control() {
++    for start in [(25., 14.), RED] {
++        let (mut f, id, _) = client();
++        if start == RED {
++            open_lights(&mut f);
++        }
++        let (edge, mut reader) = ShellEdge::test_peer();
++        reader.get_ref().set_nonblocking(true).unwrap();
++        f.niri().shell_edge = edge;
++        let (x, y) = at(&mut f, start);
++        let button = |f: &mut Fixture, state| {
++            let mouse = f.client(id).state.virtual_pointer();
++            mouse.motion_absolute(0, (x * 1000.) as u32, (y * 1000.) as u32, 1000, 1000);
++            mouse.button(0, 0x110, state);
++            mouse.frame();
++            f.double_roundtrip(id);
++        };
++        button(&mut f, ButtonState::Pressed);
++        press(&mut f, (0.5, 0.004));
++        motion(&mut f, (0.5, 0.05), 60);
++        release_at(&mut f, (0.5, 0.05), 80);
++        button(&mut f, ButtonState::Released);
++        assert_eq!(phases(&mut reader).first().unwrap(), "down");
++        assert!(!closes_requested(&mut f, id));
++        // The mouse opened nothing, and a touch elsewhere closes the lights.
++        assert!(!is_open(&mut f));
++        assert!(!f.niri().seat.get_pointer().unwrap().is_grabbed());
++    }
++}
++
++#[test]
++fn a_window_closed_or_screen_lost_in_the_middle_of_anything_is_harmless() {
++    for lost in 0..5 {
++        for part in 0..5 {
++            let (mut f, id, _) = client();
++            let size = rect(&mut f).size;
++            let start = match part {
++                0 | 1 => (25., 14.),
++                2 | 3 => {
++                    open_lights(&mut f);
++                    GREEN
++                }
++                _ => (size.w - 6., size.h - 6.),
++            };
++            let (x, y) = at(&mut f, start);
++            press(&mut f, (x, y));
++            if part == 3 {
++                f.niri().hold_window_control();
++            } else if part != 0 {
++                for i in 1..=3 {
++                    motion(&mut f, (x + 0.02 * f64::from(i), y), 60 + 16 * i);
++                }
++            }
++            match lost {
++                0 => {
++                    let window = f.client(id).state.windows.remove(0);
++                    window.xdg_toplevel.destroy();
++                    window.xdg_surface.destroy();
++                    window.surface.destroy();
++                    f.double_roundtrip(id);
++                }
++                1 => {
++                    let output = f.niri_output(1);
++                    f.niri().remove_output(&output);
++                }
++                2 => f.niri().clear_input_state(),
++                3 => f.niri().reposition_outputs(None),
++                _ => {
++                    f.niri().layout.open_overview();
++                }
++            }
++            f.niri_state().refresh_and_flush_clients();
++            motion(&mut f, (x + 0.1, y), 140);
++            f.niri().hold_window_control();
++            f.niri().update_render_elements(None);
++            release_at(&mut f, (x + 0.1, y), 160);
++            f.niri_state().refresh_and_flush_clients();
++            f.niri_complete_animations();
++            f.niri().update_render_elements(None);
++            assert!(no_grab(&mut f), "{lost} {part}");
++            assert!(
++                !f.niri().layout.interactive_move_is_moving(),
++                "{lost} {part}"
++            );
++            if lost != 0 && lost != 1 {
++                assert!(!f.client(id).state.windows[0].close_requested);
++            }
++        }
++    }
++}
++
++#[test]
++fn nothing_moves_or_is_drawn_again_at_rest() {
++    let (mut f, id, _) = client();
++    f.niri_state().backend.headless().add_renderer().unwrap();
++    f.niri_complete_animations();
++    let elements = |f: &mut Fixture| {
++        use smithay::backend::renderer::element::Element as _;
++        f.niri().update_render_elements(None);
++        let output = f.niri_output(1);
++        let state = f.niri_state();
++        let render = |renderer: &mut smithay::backend::renderer::gles::GlesRenderer| {
++            let ctx = crate::render_helpers::RenderCtx {
++                renderer,
++                target: crate::render_helpers::RenderTarget::Output,
++                xray: None,
++            };
++            let elements = state.niri.render_to_vec(ctx, &output, false);
++            let effects = elements.iter().filter(|e| e.is_framebuffer_effect());
++            let effects = effects.count();
++            let all = elements
++                .iter()
++                .map(|e| (e.id().clone(), e.current_commit()));
++            (all.collect::<Vec<_>>(), effects)
++        };
++        state.backend.with_primary_renderer(render).unwrap()
++    };
++    let before = elements(&mut f);
++    assert_eq!(before.1, 0);
++    let later = f.niri().clock.now_unadjusted() + Duration::from_secs(3);
++    f.niri().clock.set_unadjusted(later);
++    f.niri().advance_animations();
++    assert!(!f.niri().window_controls.are_animations_ongoing());
++    assert_eq!(elements(&mut f), before);
++
++    open_lights(&mut f);
++    // Open, it is still as well.
++    assert!(!f.niri().window_controls.are_animations_ongoing());
++    let open = elements(&mut f);
++    assert_eq!(open.1, 1);
++    assert_eq!(elements(&mut f), open);
++
++    let elsewhere = at(&mut f, (300., 400.));
++    tap(&mut f, elsewhere);
++    assert!(f.niri().window_controls.are_animations_ongoing());
++    f.niri_complete_animations();
++    assert!(f.niri().window_controls.is_empty());
++    assert_eq!(elements(&mut f).1, 0);
++
++    // Games get the whole screen and every touch.
++    let (mut f, id, events) = {
++        drop((f, id));
++        fullscreen_client()
++    };
++    f.niri_state().backend.headless().add_renderer().unwrap();
++    seen(&mut f, id, &events);
++    tap(&mut f, (0.025, 0.014));
++    assert!(f.niri().window_controls.is_empty());
++    assert!(seen(&mut f, id, &events).contains(&"down"));
++    let ws = f.niri().layout.active_workspace().unwrap();
++    assert!(ws.tiles().all(|tile| !tile.has_controls()));
++    let touch = f.niri().seat.get_touch().unwrap();
++    assert_ne!(
++        touch.with_grab(|_, grab| grab.as_any().is::<WindowControlGrab>()),
++        Some(true)
++    );
++}

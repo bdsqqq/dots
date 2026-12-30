@@ -41,6 +41,7 @@
           ./niri-edge-held-button.patch
           ./niri-touch-windows.patch
           ./niri-touch-hand.patch
+          ./niri-window-controls.patch
         ];
         # Compositor.qml checks the running executable's output, not the
         # activated generation: a session may predate the damage fix.
