@@ -349,20 +349,33 @@ TestCase {
         tryVerify(() => Math.abs(row(c, 9).height - row(c, 9).contentH - row(c, 9).gap) < 0.1, 1000)
     }
 
-    // late rows grow in step with the first ones, from nothing to their height.
+    // enter() lays out the opening rows before clearing births. Qt may then
+    // populate more of the list offscreen, even before the next test sample.
     function test_membersGrowTogether() {
         fill(100, 1)
         const c = make()
         c.isOpen = true
         wait(20)
+        const opening = new Set()
+        const v = list(c)
+        c.birthsChanged.connect(() => {
+            if (Object.keys(c.births).length || opening.size) return
+            for (let i = 1; i < v.count; i++) {
+                const r = v.itemAtIndex(i)
+                if (r) opening.add(r.eid)
+            }
+        })
         c.setExpanded("desktop:app0", true)
-        tryVerify(() => list(c).count > 1, 1000)
+        tryVerify(() => opening.size > 1, 1000)
         const seen = Object.create(null)
         for (const end = Date.now() + 400; Date.now() < end; wait(4)) {
             const parts = []
-            for (let i = 1; i < list(c).count; i++) {
-                const r = list(c).itemAtIndex(i)
-                if (r) parts.push(r.height / (r.contentH + r.gap))
+            for (let i = 1; i < v.count; i++) {
+                const r = v.itemAtIndex(i)
+                if (!r) continue
+                const full = r.contentH + r.gap
+                if (opening.has(r.eid)) parts.push(r.height / full)
+                else compare(r.height, full, "late row " + r.eid)
             }
             verify(Math.max(...parts) - Math.min(...parts) < 0.01, parts.map(p => p.toFixed(3)).join())
             seen[parts[0].toFixed(3)] = true

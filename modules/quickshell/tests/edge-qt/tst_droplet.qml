@@ -85,7 +85,10 @@ ShellCase {
         verify(!l.visible, "not inward yet")
         f.to(643, 7, 1)
         tryVerify(() => l.visible && w.pulling, 120, "3px inward")
-        f.to(652, 7, 1).to(652, 140).up()
+        f.to(652, 7, 1)
+        // Deliver the sideways sample before Qt can merge it with the inward one.
+        tryVerify(() => !w.pulling, 120, "12px sideways cancels the preview")
+        f.to(652, 140).up()
         gone("sideways at 12px")
         const send = (state, y, ms) => touch.send(w, state, 640 - place(w).x, y, 10000 + ms)
         send(EventPoint.Pressed, 4, 0)

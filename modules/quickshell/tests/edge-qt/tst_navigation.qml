@@ -784,7 +784,8 @@ ShellCase {
         for (const [a, i] of [[6, -9], [-8, 7], [13, -14], [-13, 15], [2, 3], [0, 0]]) {
             // across the way it goes, and back along it.
             go(f, d.zone, d.to[0] + (up ? a : i), d.to[1] + (up ? i : Math.abs(a)), 2)
-            wait(16)
+            // Qt may still have the last move queued for the next frame.
+            tryVerify(() => feedback().finger.x === f.x && feedback().finger.y === f.y)
             compare(body(), one)
             fuzzyCompare(one.drop.x, one.turned(on(d.zone, d.to[0] + (up ? a : i), 0)).x, 0.6)
         }
