@@ -8,12 +8,11 @@
  use super::{modifiers_from_state, InputBackend};
  use crate::ipc::shell_edge::Point;
  use crate::niri::{LockState, State};
-@@ -12,24 +13,45 @@
+@@ -12,19 +13,39 @@
  
  impl State {
      pub(super) fn shell_touch_allowed(&self) -> bool {
 +        self.shell_edge_refusal().is_none()
-+            && !self.niri.seat.get_pointer().is_some_and(|p| p.is_grabbed())
 +    }
 +
 +    fn shell_edge_refusal(&self) -> Option<&'static str> {
@@ -61,13 +60,7 @@
      }
  
      fn shell_edge_allowed(&self) -> bool {
-         let n = &self.niri;
--        self.shell_touch_allowed()
-+        self.shell_edge_refusal().is_none()
-             && !n.layout.is_overview_open()
-             && n.seat.get_touch().is_some_and(|t| {
-                 // smithay installs this implicit grab on every ordinary app down.
-@@ -48,44 +70,64 @@
+@@ -48,44 +69,64 @@
      fn shell_edge_point<I: InputBackend>(
          &self,
          evt: &impl AbsolutePositionEvent<I>,
@@ -154,7 +147,7 @@
      }
  
      pub(super) fn route_shell_touch<I: InputBackend + 'static>(
-@@ -104,15 +146,21 @@
+@@ -104,15 +145,21 @@
          let first = self.niri.shell_edge.held().is_empty();
          match input {
              InputEvent::TouchDown { event } => {
@@ -314,3 +307,127 @@
  #[test]
  fn shell_edge_cancels_on_output_changes_even_if_dimensions_match() {
      use smithay::output::{Mode, Scale as OutputScale};
+--- a/src/tests/touch_overview.rs
++++ b/src/tests/touch_overview.rs
+@@ -2,6 +2,7 @@
+ 
+ use smithay::backend::input::{InputEvent, InputTime};
+ use smithay::utils::Point;
++use wayland_client::protocol::wl_pointer::{self, WlPointer};
+ use wayland_client::protocol::wl_touch::{self, WlTouch};
+ use wayland_client::{Connection, Dispatch, QueueHandle};
+ 
+@@ -1536,3 +1537,113 @@
+         assert!(f.niri().seat.get_touch().unwrap().is_grabbed());
+     }
+ }
++
++impl Dispatch<WlPointer, Events> for super::client::State {
++    fn event(
++        _: &mut Self,
++        _: &WlPointer,
++        event: wl_pointer::Event,
++        events: &Events,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        use wl_pointer::ButtonState::{Pressed, Released};
++        let kind = match event {
++            wl_pointer::Event::Enter { .. } => "enter",
++            wl_pointer::Event::Leave { .. } => "leave",
++            wl_pointer::Event::Button { state, .. } => match state.into_result().unwrap() {
++                Pressed => "pressed",
++                Released => "released",
++                _ => return,
++            },
++            _ => return,
++        };
++        events.lock().unwrap().push(kind);
++    }
++}
++
++#[test]
++fn a_held_mouse_button_keeps_the_gestures_and_stays_with_its_client() {
++    use smithay::input::pointer::{Focus, GrabStartData};
++    use smithay::utils::SERIAL_COUNTER;
++    use wl_pointer::ButtonState::{Pressed, Released};
++
++    use crate::input::pick_window_grab::PickWindowGrab;
++
++    let (mut f, id, _) = fullscreen_client();
++    let left = focused_id(&mut f);
++    map_column(&mut f, id, true);
++    f.niri().layout.focus_column(2);
++    f.niri_complete_animations();
++    let game = focused_id(&mut f);
++    assert_ne!(left, game);
++
++    let events = Events::default();
++    let client = f.client(id);
++    let seat = client.state.seats.keys().next().unwrap().clone();
++    let _pointer = seat.get_pointer(&client.qh, events.clone());
++    f.double_roundtrip(id);
++    let button = |f: &mut Fixture, state| {
++        let mouse = f.client(id).state.virtual_pointer();
++        mouse.motion_absolute(0, 500, 500, 1000, 1000);
++        mouse.button(0, 0x110, state);
++        mouse.frame();
++        f.double_roundtrip(id);
++    };
++    let pinch = |f: &mut Fixture| {
++        scan(f, 4, 0.25, 0);
++        scan(f, 4, 0.21, 20);
++        scan(f, 4, 0.12, 40);
++        lift(f);
++        f.double_roundtrip(id);
++        f.niri().layout.is_overview_open()
++    };
++    let tap = |f: &mut Fixture| {
++        press(f, (0.5, 0.5));
++        release(f, (0.5, 0.5));
++        f.niri_complete_animations();
++        f.double_roundtrip(id);
++        assert!(!f.niri().layout.is_overview_open());
++        assert_eq!(focused_id(f), game);
++    };
++
++    // The press outlives the overview.
++    button(&mut f, Pressed);
++    assert_eq!(events.lock().unwrap().last(), Some(&"pressed"));
++    events.lock().unwrap().clear();
++    assert!(pinch(&mut f));
++    tap(&mut f);
++    for (dx, focus) in [(0.2, left), (-0.2, game)] {
++        translate(&mut f, 4, 0., 0);
++        translate(&mut f, 4, dx, 20);
++        lift(&mut f);
++        assert_eq!(focused_id(&mut f), focus);
++    }
++    f.double_roundtrip(id);
++    assert!(events.lock().unwrap().is_empty());
++    button(&mut f, Released);
++    assert_eq!(*events.lock().unwrap(), ["released"]);
++    let pointer = f.niri().seat.get_pointer().unwrap();
++    assert!(!pointer.is_grabbed());
++
++    // Or ends inside it, without acting on the overview.
++    button(&mut f, Pressed);
++    assert!(pinch(&mut f));
++    events.lock().unwrap().clear();
++    button(&mut f, Released);
++    assert_eq!(*events.lock().unwrap(), ["released"]);
++    assert!(f.niri().layout.is_overview_open());
++    tap(&mut f);
++
++    // The compositor's own grabs still refuse.
++    let grab = PickWindowGrab::new(GrabStartData {
++        focus: None,
++        button: 0,
++        location: (0., 0.).into(),
++    });
++    let serial = SERIAL_COUNTER.next_serial();
++    pointer.set_grab(f.niri_state(), grab, serial, Focus::Clear);
++    assert!(!pinch(&mut f));
++    pointer.unset_grab(f.niri_state(), serial, InputTime::from_millis(1));
++    assert!(pinch(&mut f));
++}
