@@ -53,6 +53,7 @@ jobs:
           nix flake lock --override-input private-assets "path:$RUNNER_TEMP/private-assets"
 
       - name: evaluate and list x86_64-linux flake checks
+        id: evaluate
         run: |
           set -euo pipefail
           # VM tests expose drvPath but not requiredSystemFeatures on the flake output.
@@ -72,12 +73,56 @@ jobs:
           [ -s "$RUNNER_TEMP/linux-checks" ] || { echo 'no buildable flake checks' >&2; exit 1; }
           echo 'building:'
           cat "$RUNNER_TEMP/linux-checks"
+          echo "key=linux-checks-v1-$(sha256sum < "$RUNNER_TEMP/check-drvs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # Reuse expensive local builds (notably patched niri), not the whole store.
+      # A prefix hit can still supply unchanged paths. Keep the unsigned cache
+      # confined to a bounded substitution pass; the real build runs as usual.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: restore
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: ~/.cache/linux-checks
+          key: ${{ steps.evaluate.outputs.key }}
+          restore-keys: linux-checks-v1-
+
+      - name: substitute cached linux checks
+        if: steps.restore.outputs.cache-matched-key != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          mapfile -t checks < "$RUNNER_TEMP/linux-checks"
+          time timeout -k 5 45 nix build --no-link --keep-going --max-jobs 0 \
+            --extra-substituters "file://$HOME/.cache/linux-checks?trusted=1" \
+            "${checks[@]/#/.#checks.x86_64-linux.}"
 
       - name: build x86_64-linux flake checks without KVM
         run: |
           set -euo pipefail
           mapfile -t checks < "$RUNNER_TEMP/linux-checks"
           node --experimental-strip-types modules/trace-cli/trace-cli.ts run nix-build-linux-checks -- nix build --no-link --keep-going "${checks[@]/#/.#checks.x86_64-linux.}"
+
+      - name: collect unsigned linux build outputs
+        id: collect
+        if: steps.restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          set -eo pipefail
+          cache="$HOME/.cache/linux-checks"
+          if [[ -d "$cache" ]]; then mv "$cache" "$RUNNER_TEMP/old-cache"; fi
+          nix path-info --all --json | jq -r 'to_entries[] | select(.value.deriver and (.value.signatures | length == 0)) | .key' > "$RUNNER_TEMP/paths"
+          cat "$RUNNER_TEMP/paths"
+          time nix copy --no-recursive --stdin --to "file://$HOME/.cache/linux-checks?compression=zstd" < "$RUNNER_TEMP/paths"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.collect.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: ~/.cache/linux-checks
+          key: ${{ steps.evaluate.outputs.key }}
 
       # the recorded spans leave this job as plain data; the export job validates them before anything is sent.
       - name: publish recorded spans
