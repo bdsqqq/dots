@@ -104,7 +104,7 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t checks < "$RUNNER_TEMP/linux-checks"
-          node --experimental-strip-types modules/trace-cli/trace-cli.ts run nix-build-linux-checks -- nix build --no-link --keep-going "${checks[@]/#/.#checks.x86_64-linux.}"
+          node --experimental-strip-types modules/trace-cli/trace-cli.ts run nix-build-linux-checks -- nix build -L --no-link --keep-going "${checks[@]/#/.#checks.x86_64-linux.}"
 
       - name: collect unsigned linux build outputs
         id: collect
