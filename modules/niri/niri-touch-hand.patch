@@ -1,0 +1,1336 @@
+diff --git a/src/input/touch_overview.rs b/src/input/touch_overview.rs
+index 6049849..e5dc61e 100644
+--- a/src/input/touch_overview.rs
++++ b/src/input/touch_overview.rs
+@@ -12,7 +12,7 @@ use smithay::utils::{IsAlive, Logical, Point};
+ use super::touch_pinch::{Action, Pinch};
+ use super::{InputBackend, TouchOverviewGrab};
+ use crate::layout::tile::{overview_grip_contains, GRIP_STROKE};
+-use crate::layout::{HitType, SizingMode, TouchSwipeOrigin};
++use crate::layout::{HitType, SizingMode, TouchSwipe, TouchSwipeOrigin};
+ use crate::niri::{Niri, State};
+ use crate::window::mapped::MappedId;
+ use crate::window::Mapped;
+@@ -44,13 +44,17 @@ enum Phase {
+     Tracking,
+     Pinch,
+     Spread(Window),
+-    Swipe(TouchSwipeOrigin<Window>),
++    Swipe {
++        swipe: TouchSwipe,
++        // Travel when it took over from another swipe, so that nothing jumps.
++        base: f64,
++    },
+     Draining,
+ }
+ 
+ impl Phase {
+     fn claimed(&self) -> bool {
+-        matches!(self, Self::Pinch | Self::Spread(_) | Self::Swipe(_))
++        matches!(self, Self::Pinch | Self::Spread(_) | Self::Swipe { .. })
+     }
+ }
+ 
+@@ -243,8 +247,9 @@ impl Niri {
+             match scan.phase {
+                 Phase::Pinch => self.layout.touch_overview_end(scan.started_open),
+                 Phase::Spread(window) => self.layout.touch_spread_end(&window, false),
+-                Phase::Swipe(origin) => {
+-                    self.layout.touch_swipe_end(&origin, 0);
++                Phase::Swipe { swipe, .. } => {
++                    let origin = scan.swipe_origin.as_ref();
++                    self.layout.touch_hand_end(&scan.output, origin, swipe, 0);
+                 }
+                 _ => return,
+             }
+@@ -346,7 +351,10 @@ impl State {
+             }
+             Phase::Pinch => n.layout.touch_overview_active(),
+             Phase::Spread(ref window) => n.layout.touch_spread_active(&scan.output, window),
+-            Phase::Swipe(ref origin) => n.layout.touch_swipe_active(&scan.output, origin),
++            Phase::Swipe { swipe, .. } => {
++                n.layout
++                    .touch_hand_active(&scan.output, scan.swipe_origin.as_ref(), swipe)
++            }
+             Phase::Draining => true,
+         };
+         if !owns_layout
+@@ -500,6 +508,7 @@ impl State {
+         if !matches!(action, Action::Pass) {
+             scan.deadline = Instant::now() + CLAIMED_IDLE;
+         }
++        let mut restarted = false;
+         match action {
+             Action::Pass => {
+                 if matches!(input, TouchUp { .. }) {
+@@ -531,34 +540,59 @@ impl State {
+                 };
+                 n.layout.touch_spread_end(window, commit);
+             }
+-            Action::SwipeBegin(value) => {
++            Action::SwipeBegin(swipe, value) => {
++                let origin = scan.swipe_origin.as_ref();
++                let mut base = 0.;
++                if let Phase::Swipe { swipe, .. } = scan.phase {
++                    n.layout.touch_hand_end(&scan.output, origin, swipe, 0);
++                    base = value;
++                    restarted = true;
++                }
+                 // Do not cancel the client until the first direction is eligible.
+-                let Some(origin) = scan
+-                    .swipe_origin
+-                    .take()
+-                    .filter(|origin| n.layout.touch_swipe_begin(&scan.output, origin, value))
+-                else {
+-                    n.cancel_touch_overview();
+-                    return false;
++                if !n
++                    .layout
++                    .touch_hand_begin(&scan.output, origin, swipe, value)
++                {
++                    if !restarted {
++                        n.cancel_touch_overview();
++                        return false;
++                    }
++                    // The client has lost these fingers already.
++                    scan.phase = Phase::Draining;
++                    n.queue_redraw_all();
++                    return true;
++                }
++                scan.phase = Phase::Swipe { swipe, base };
++                let time = Duration::from_millis(u64::from(ms));
++                n.layout
++                    .touch_hand_update(&scan.output, swipe, value - base, time);
++            }
++            Action::SwipeUpdate(value) => {
++                let Phase::Swipe { swipe, base } = scan.phase else {
++                    unreachable!()
+                 };
+-                scan.phase = Phase::Swipe(origin);
+-                n.layout.touch_swipe_update(value);
++                let time = Duration::from_millis(u64::from(ms));
++                n.layout
++                    .touch_hand_update(&scan.output, swipe, value - base, time);
+             }
+-            Action::SwipeUpdate(value) => n.layout.touch_swipe_update(value),
+             Action::End(open) => n.layout.touch_overview_end(open),
+             Action::SwipeEnd(direction) => {
+-                let Phase::Swipe(origin) = &scan.phase else {
++                let Phase::Swipe { swipe, .. } = scan.phase else {
+                     unreachable!()
+                 };
+-                if n.layout.touch_swipe_end(origin, direction) {
++                let origin = scan.swipe_origin.as_ref();
++                if n.layout
++                    .touch_hand_end(&scan.output, origin, swipe, direction)
++                {
+                     n.layer_shell_on_demand_focus = None;
+                 }
+             }
+         }
+         if matches!(
+             action,
+-            Action::Begin(_) | Action::SpreadBegin(_) | Action::SwipeBegin(_)
+-        ) {
++            Action::Begin(_) | Action::SpreadBegin(_) | Action::SwipeBegin(..)
++        ) && !restarted
++        {
+             // Smithay needs a pending frame to send wl_touch.cancel. The
+             // recognition scan's motions already reached it, but not frame().
+             t.suppressed.clone_from(n.shell_edge.held());
+diff --git a/src/input/touch_pinch.rs b/src/input/touch_pinch.rs
+index b493b00..e427bbb 100644
+--- a/src/input/touch_pinch.rs
++++ b/src/input/touch_pinch.rs
+@@ -1,3 +1,5 @@
++use crate::layout::TouchSwipe;
++
+ // One eligible touchscreen and one fixed output mapping per sequence. The caller
+ // resets on device/output changes, cancellation, timeout or lost eligibility.
+ #[derive(Debug, PartialEq)]
+@@ -10,10 +12,11 @@ pub(super) enum Action {
+     SpreadBegin(f64),
+     SpreadUpdate(f64),
+     SpreadEnd(bool),
+-    // Signed finger travel beyond slop, in short sides (+right), not focus direction.
+-    SwipeBegin(f64),
++    // Signed finger travel beyond slop, in short sides (+right, +down), not focus direction.
++    // A second begin replaces the first swipe, which hasn't gone far enough to do anything.
++    SwipeBegin(TouchSwipe, f64),
+     SwipeUpdate(f64),
+-    SwipeEnd(i8), // -1 left, 0 cancel, 1 right
++    SwipeEnd(i8), // -1 left or up, 0 cancel, 1 right or down
+     Consume,
+ }
+ 
+@@ -45,6 +48,7 @@ enum Phase {
+         progress: f64,
+     },
+     Swiping {
++        swipe: TouchSwipe,
+         offset: f64,
+         direction: i8,
+     },
+@@ -54,6 +58,12 @@ enum Phase {
+     },
+ }
+ 
++// How long after the first finger the others may land.
++const LANDING_MS: u32 = 240;
++// About 5 mm to claim a swipe and 14 mm to commit it on a 118 mm short side.
++const SLOP: f64 = 0.045;
++const COMMIT: f64 = 0.12;
++
+ #[derive(Default)]
+ pub(super) struct Pinch {
+     contacts: Vec<Contact>,
+@@ -62,6 +72,9 @@ pub(super) struct Pinch {
+     last_ms: u32,
+     first_ms: u32,
+     cohort: usize,
++    // A fifth finger landed on a hand already in motion. It isn't measured, but
++    // five fingers move the window where four switch to another one.
++    late_fifth: bool,
+     // With the overview closed, there is a window that a spread would enlarge.
+     pub(super) can_spread: bool,
+ }
+@@ -99,6 +112,7 @@ impl Pinch {
+         if self.contacts.is_empty() {
+             self.open = open;
+             self.cohort = 0;
++            self.late_fifth = false;
+             self.first_ms = time_ms;
+             self.last_ms = time_ms;
+             self.phase = Phase::Tracking;
+@@ -117,13 +131,22 @@ impl Pinch {
+         }
+         // Do not turn a resting thumb or an existing app zoom into a pinch.
+         if matches!(self.phase, Phase::Tracking)
+-            && (self.open != open || time_ms.wrapping_sub(self.first_ms) > 240)
++            && (self.open != open || time_ms.wrapping_sub(self.first_ms) > LANDING_MS)
+         {
+             return self.finish(false);
+         }
++        // Too late once lifting the other four would already switch.
++        if self.contacts.len() == 5 && time_ms.wrapping_sub(self.first_ms) <= LANDING_MS {
++            self.late_fifth = !self.far();
++        }
+         self.passthrough()
+     }
+ 
++    // Whether the swipe has gone far enough to do something on lift.
++    fn far(&self) -> bool {
++        matches!(self.phase, Phase::Swiping { offset, .. } if offset.abs() + SLOP + 1e-9 >= COMMIT)
++    }
++
+     pub(super) fn motion(&mut self, slot: u32, x: f64, y: f64, time_ms: u32) -> Action {
+         if !self.tick(time_ms) || !valid(x, y) {
+             return self.finish(false);
+@@ -141,7 +164,7 @@ impl Pinch {
+         let previous = match self.phase {
+             Phase::Tracking if self.contacts.len() >= 4 => None,
+             Phase::Claimed { progress } => Some(progress),
+-            Phase::Swiping { offset, .. } => return self.swipe(Some(offset)),
++            Phase::Swiping { swipe, offset, .. } => return self.swipe(Some((swipe, offset))),
+             Phase::Spreading { progress } => return self.spread(Some(progress)),
+             _ => return self.passthrough(),
+         };
+@@ -199,10 +222,7 @@ impl Pinch {
+         }
+     }
+ 
+-    fn swipe(&mut self, previous: Option<f64>) -> Action {
+-        // About 5 mm to claim and 14 mm to commit on a 118 mm short side.
+-        const SLOP: f64 = 0.045;
+-        const COMMIT: f64 = 0.12;
++    fn swipe(&mut self, previous: Option<(TouchSwipe, f64)>) -> Action {
+         let contacts = &self.contacts[..self.cohort];
+         let mut xs = [0.; 5];
+         let mut ys = [0.; 5];
+@@ -216,8 +236,18 @@ impl Pinch {
+             values[..n].sort_unstable_by(f64::total_cmp);
+             (values[(n - 1) / 2] + values[n / 2]) * 0.5
+         };
+-        let x = median(xs);
+-        let y = median(ys);
++        let mut x = median(xs);
++        let mut y = median(ys);
++        // It keeps the axis it was claimed on. From here on, x is along it.
++        let vertical = previous.map_or(y.abs() > x.abs(), |(swipe, _)| swipe.vertical);
++        if vertical {
++            (x, y) = (y, x);
++            (xs, ys) = (ys, xs);
++        }
++        let swipe = TouchSwipe {
++            vertical,
++            moves: self.cohort == 5 || self.late_fifth,
++        };
+         let offset = (x.abs() - SLOP).max(0.).copysign(x);
+         let parallel = x.abs() > SLOP + 1e-9
+             && y.abs() * 2. <= x.abs()
+@@ -231,16 +261,21 @@ impl Pinch {
+             return Action::Pass;
+         }
+         // Continue to track x through a reversal. Check intent again at release:
+-        // turning vertical or losing the quorum must not commit an earlier swipe.
++        // turning to the other axis or losing the quorum must not commit an earlier swipe.
+         let direction = if parallel && x.abs() + 1e-9 >= COMMIT {
+             x.signum() as i8
+         } else {
+             0
+         };
+-        self.phase = Phase::Swiping { offset, direction };
++        self.phase = Phase::Swiping {
++            swipe,
++            offset,
++            direction,
++        };
+         match previous {
+-            None => Action::SwipeBegin(offset),
+-            Some(last) if last == offset => Action::Consume,
++            None => Action::SwipeBegin(swipe, offset),
++            Some((last, _)) if last != swipe => Action::SwipeBegin(swipe, offset),
++            Some((_, last)) if last == offset => Action::Consume,
+             Some(_) => Action::SwipeUpdate(offset),
+         }
+     }
+@@ -259,6 +294,9 @@ impl Pinch {
+             )
+             && i >= self.cohort
+         {
++            // It may just have brushed the screen. But if the hand is far enough
++            // along, this is the first finger to lift.
++            self.late_fifth &= self.far();
+             return Action::Consume;
+         }
+         // Settle from the last displayed frame, not a partial lift scan.
+@@ -359,7 +397,7 @@ fn travel(contacts: &mut [Contact], open: bool, tracking: bool) -> Travel {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{Action::*, Pinch, Point};
++    use super::{Action::*, Pinch, Point, TouchSwipe};
+ 
+     // Synthetic fingertip offsets (mm) from thumb through pinky.
+     const HAND: [Point; 5] = [
+@@ -531,7 +569,13 @@ mod tests {
+             for open in [false, true] {
+                 for short_side in [540., 800., 1200.] {
+                     let mut p = Pinch::default();
+-                    land(&mut p, &hand(1.)[..n], 0, open);
++                    // With the overview closed, a hand that travels swipes.
++                    let start = if open {
++                        hand(1.)
++                    } else {
++                        HAND.map(|(x, y)| (0.51 + x / 118., 0.95 + y / 118.))
++                    };
++                    land(&mut p, &start[..n], 0, open);
+                     for i in 0..72 {
+                         let (s, c) = (i as f64 * 0.17).sin_cos();
+                         let points = HAND.map(|(x, y)| {
+@@ -620,7 +664,7 @@ mod tests {
+                 let drag = hand(1. - 0.15 * k).map(|(x, y)| (x + 0.25 * k, y));
+                 match scan(&mut p, &drag[..n], 10 + i, claimed) {
+                     Pass if !claimed => (),
+-                    SwipeBegin(x) if !claimed && x > 0. => claimed = true,
++                    SwipeBegin(_, x) if !claimed && x > 0. => claimed = true,
+                     SwipeUpdate(x) if claimed && x > 0. => (),
+                     action => panic!("unexpected {action:?}"),
+                 }
+@@ -652,7 +696,7 @@ mod tests {
+                         let action = scan(&mut p, &slide(dx, 0.)[..n], i * 8, i > 10);
+                         match action {
+                             Pass if i <= 9 => continue,
+-                            SwipeBegin(v) if i == 10 => assert!((v - sign * 0.005).abs() < 1e-9),
++                            SwipeBegin(_, v) if i == 10 => assert!((v - sign * 0.005).abs() < 1e-9),
+                             SwipeUpdate(v) if i > 10 => {
+                                 assert!((v - dx + sign * 0.045).abs() < 1e-9)
+                             }
+@@ -699,7 +743,7 @@ mod tests {
+                         }
+                         match scan(&mut p, &points[..n], 56 + i * 8, claimed) {
+                             Pass if !claimed => (),
+-                            SwipeBegin(x) if !claimed && x * sign > 0. => claimed = true,
++                            SwipeBegin(_, x) if !claimed && x * sign > 0. => claimed = true,
+                             SwipeUpdate(_) | Consume if claimed => (),
+                             action => panic!("unexpected {action:?}"),
+                         }
+@@ -714,9 +758,9 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn swipe_requires_four_parallel_tips_and_closed_overview() {
++    fn swipe_requires_four_parallel_tips_one_axis_and_closed_overview() {
+         for n in [3, 4, 5] {
+-            for (dx, dy, open) in [(0.2, 0., true), (0., 0.2, false), (0.2, -0.15, false)] {
++            for (dx, dy, open) in [(0.2, 0., true), (0., 0.2, true), (0.2, -0.15, false)] {
+                 let mut p = Pinch::default();
+                 land(&mut p, &hand(1.)[..n], 0, open);
+                 assert_eq!(scan(&mut p, &slide(dx, dy)[..n], 8, false), Pass);
+@@ -747,12 +791,14 @@ mod tests {
+             land(&mut p, &hand(1.)[..4], 0, false);
+             let claimed = dx > 0.045;
+             let action = scan(&mut p, &slide(dx, 0.)[..4], 8, false);
+-            assert_eq!(matches!(action, SwipeBegin(_)), claimed);
++            assert_eq!(matches!(action, SwipeBegin(..)), claimed);
+             let tail = if claimed { Consume } else { Pass };
+             assert_eq!(p.down(4, 1.5, 0.9, 16, false), tail);
+             assert_eq!(p.frame(), tail);
+             let action = scan(&mut p, &slide(0.18, 0.)[..4], 24, claimed);
+-            assert!(matches!(action, SwipeBegin(x) | SwipeUpdate(x) if (x - 0.135).abs() < 1e-9));
++            assert!(
++                matches!(action, SwipeBegin(_, x) | SwipeUpdate(x) if (x - 0.135).abs() < 1e-9)
++            );
+             assert_eq!(p.motion(4, 0., 0., 32), Consume);
+             assert_eq!(p.frame(), Consume);
+             assert_eq!(p.up(4, 40), Consume);
+@@ -765,6 +811,99 @@ mod tests {
+         }
+     }
+ 
++    fn kind(vertical: bool, moves: bool) -> TouchSwipe {
++        TouchSwipe { vertical, moves }
++    }
++
++    #[test]
++    fn four_fingers_switch_and_five_move_along_either_axis() {
++        for n in [4, 5] {
++            for vertical in [false, true] {
++                for sign in [-1., 1.] {
++                    let at = |v: f64| if vertical { slide(0., v) } else { slide(v, 0.) };
++                    let mut p = Pinch::default();
++                    // Every finger in its own frame, over 200 ms.
++                    for (i, (x, y)) in hand(1.).into_iter().take(n).enumerate() {
++                        assert_eq!(p.down(i as u32, x, y, 50 * i as u32, false), Pass);
++                        assert_eq!(p.frame(), Pass);
++                    }
++                    let SwipeBegin(swipe, v) = scan(&mut p, &at(sign * 0.05)[..n], 210, false)
++                    else {
++                        panic!()
++                    };
++                    assert_eq!(swipe, kind(vertical, n == 5));
++                    assert!((v - sign * 0.005).abs() < 1e-9);
++                    assert!(matches!(
++                        scan(&mut p, &at(sign * 0.15)[..n], 220, true),
++                        SwipeUpdate(_)
++                    ));
++                    // The first lift settles it, whichever finger that is.
++                    assert_eq!(p.up(n as u32 - 1, 230), SwipeEnd(sign as i8));
++                    for slot in 0..n as u32 - 1 {
++                        assert_eq!(p.up(slot, 240 + 20 * slot), Consume);
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn a_late_fifth_finger_moves_only_before_a_switch_is_due() {
++        // How far the four have gone when it lands, when that is, and whether it counts.
++        for (dy, ms, moves) in [
++            (0.03, 100, true),
++            (0.06, 100, true),
++            (0.115, 240, true),
++            (0.115, 241, false),
++            (0.12, 100, false),
++            (0.2, 100, false),
++        ] {
++            let mut p = Pinch::default();
++            land(&mut p, &hand(1.)[..4], 0, false);
++            let claimed = dy > 0.045;
++            let first = scan(&mut p, &slide(0., -dy)[..4], ms - 1, false);
++            assert_eq!(
++                claimed,
++                matches!(first, SwipeBegin(s, _) if s == kind(true, false))
++            );
++            let tail = if claimed { Consume } else { Pass };
++            assert_eq!(p.down(4, 1.2, 0.7, ms, false), tail);
++            match p.frame() {
++                SwipeBegin(swipe, v) if claimed && moves => {
++                    assert_eq!(swipe, kind(true, true));
++                    assert!((v + dy - 0.045).abs() < 1e-9);
++                }
++                action => assert!(action == tail && !(claimed && moves), "{action:?}"),
++            }
++            let next = scan(&mut p, &slide(0., -0.25)[..4], ms + 10, claimed);
++            if claimed {
++                assert!(matches!(next, SwipeUpdate(_)));
++            } else {
++                assert!(matches!(next, SwipeBegin(s, _) if s == kind(true, true)));
++            }
++            // It lifts first, a while before the others: still one move.
++            assert_eq!(p.up(4, ms + 20), Consume);
++            assert_eq!(p.frame(), Consume);
++            assert_eq!(p.up(0, ms + 100), SwipeEnd(-1));
++        }
++    }
++
++    #[test]
++    fn a_fifth_finger_that_only_brushes_the_screen_leaves_a_switch() {
++        let mut p = Pinch::default();
++        land(&mut p, &hand(1.)[..4], 0, false);
++        scan(&mut p, &slide(0.06, 0.)[..4], 20, false);
++        assert_eq!(p.down(4, 1.2, 0.7, 30, false), Consume);
++        assert!(matches!(p.frame(), SwipeBegin(s, _) if s.moves));
++        assert_eq!(p.up(4, 50), Consume);
++        assert!(matches!(p.frame(), SwipeBegin(s, _) if !s.moves));
++        assert!(matches!(
++            scan(&mut p, &slide(0.2, 0.)[..4], 60, true),
++            SwipeUpdate(_)
++        ));
++        assert_eq!(p.up(1, 70), SwipeEnd(1));
++    }
++
+     #[test]
+     fn turning_vertical_or_a_bad_event_cancels_the_swipe() {
+         for fault in 0..5 {
+@@ -772,7 +911,7 @@ mod tests {
+             land(&mut p, &hand(1.), 0, false);
+             assert!(matches!(
+                 scan(&mut p, &slide(-0.2, 0.), 8, false),
+-                SwipeBegin(_)
++                SwipeBegin(..)
+             ));
+             let end = match fault {
+                 0 => {
+diff --git a/src/layout/floating.rs b/src/layout/floating.rs
+index 8846a03..5b3da8a 100644
+--- a/src/layout/floating.rs
++++ b/src/layout/floating.rs
+@@ -978,7 +978,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
+         self.interactive_resize_end(None);
+     }
+ 
+-    fn move_by(&mut self, amount: Point<f64, Logical>) {
++    pub(super) fn move_by(&mut self, amount: Point<f64, Logical>) {
+         let Some(active_id) = &self.active_window_id else {
+             return;
+         };
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index 3790b15..31f3ca5 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -55,6 +55,7 @@ use workspace::{WorkspaceAddWindowTarget, WorkspaceId};
+ 
+ pub use self::monitor::MonitorRenderElement;
+ use self::monitor::{Monitor, WorkspaceSwitch};
++pub(crate) use self::touch::TouchSwipe;
+ use self::workspace::{OutputId, Workspace};
+ use crate::animation::{Animation, Clock};
+ use crate::input::swipe_tracker::SwipeTracker;
+@@ -4907,7 +4908,7 @@ impl<W: LayoutElement> Layout<W> {
+             && self.dnd.is_none()
+             && self.active_monitor_ref().is_some_and(|mon| {
+                 &mon.output == output
+-                    && mon.workspace_switch.is_none()
++                    && !mon.is_switching_by_hand()
+                     && !mon.active_workspace_ref().floating().resizing()
+             })
+     }
+diff --git a/src/layout/monitor.rs b/src/layout/monitor.rs
+index 1094c19..a7d399a 100644
+--- a/src/layout/monitor.rs
++++ b/src/layout/monitor.rs
+@@ -1933,6 +1933,66 @@ impl<W: LayoutElement> Monitor<W> {
+         self.workspace_switch = Some(WorkspaceSwitch::Gesture(gesture));
+     }
+ 
++    /// As opposed to an animation, which a new gesture may interrupt.
++    pub(super) fn is_switching_by_hand(&self) -> bool {
++        matches!(self.workspace_switch, Some(WorkspaceSwitch::Gesture(_)))
++    }
++
++    pub(super) fn touch_switch_active(&self) -> bool {
++        matches!(
++            &self.workspace_switch,
++            Some(WorkspaceSwitch::Gesture(gesture))
++                if !gesture.is_touchpad && gesture.dnd_last_event_time.is_none()
++        )
++    }
++
++    /// The hand is this many logical pixels below where it began.
++    pub(super) fn touch_switch_update(&mut self, travel: f64, timestamp: Duration) {
++        if let Some(WorkspaceSwitch::Gesture(gesture)) = &self.workspace_switch {
++            let delta = -travel - gesture.tracker.pos();
++            self.workspace_switch_gesture_update(delta, timestamp, false);
++        }
++    }
++
++    /// Like a sideways swipe, it settles on the distance, not on the speed. The hand moves the
++    /// workspaces, so downwards goes to the one above.
++    pub(super) fn touch_switch_end(&mut self, direction: i8) -> bool {
++        if !self.touch_switch_active() {
++            return false;
++        }
++        let height = self.workspace_size_with_gap(1.).h;
++        let now = self.clock.now_unadjusted();
++        let Some(WorkspaceSwitch::Gesture(gesture)) = &mut self.workspace_switch else {
++            unreachable!()
++        };
++        // A hand that rested before it lifted has no speed.
++        gesture.tracker.push(0., now);
++        let (min, max) = gesture.min_max(self.workspaces.len());
++        let center = gesture.center_idx as f64;
++        let new_idx = (center - f64::from(direction)).clamp(min, max);
++        let velocity = gesture.tracker.velocity() / height;
++        // Don't let it push past the end that it goes to.
++        let velocity = if (new_idx - gesture.current_idx) * velocity > 0. {
++            velocity
++        } else {
++            0.
++        };
++        let animation = Animation::new(
++            self.clock.clone(),
++            gesture.current_idx,
++            new_idx,
++            velocity,
++            self.options.animations.workspace_switch.0,
++        );
++        let switched = new_idx != center;
++        if switched {
++            self.previous_workspace_id = Some(self.workspaces[self.active_workspace_idx].id());
++        }
++        self.active_workspace_idx = new_idx as usize;
++        self.workspace_switch = Some(WorkspaceSwitch::Animation(animation));
++        switched
++    }
++
+     pub fn dnd_scroll_gesture_begin(&mut self) {
+         if let Some(WorkspaceSwitch::Gesture(WorkspaceSwitchGesture {
+             dnd_last_event_time: Some(_),
+diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+index 12a6e4b..e59c568 100644
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -1199,6 +1199,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+         tile
+     }
+ 
++    pub(super) fn active_column_mut(&mut self) -> Option<&mut Column<W>> {
++        self.columns.get_mut(self.active_column_idx)
++    }
++
+     pub fn active_column(&self) -> Option<&Column<W>> {
+         if self.columns.is_empty() {
+             return None;
+@@ -4543,6 +4547,10 @@ impl<W: LayoutElement> Column<W> {
+         );
+     }
+ 
++    pub(super) fn active_tile_idx(&self) -> usize {
++        self.active_tile_idx
++    }
++
+     pub(super) fn is_half_wide(&self) -> bool {
+         self.width == ColumnWidth::Proportion(0.5)
+             && !self.is_full_width
+@@ -5742,7 +5750,9 @@ impl<W: LayoutElement> Column<W> {
+         zip(&self.tiles, offsets)
+     }
+ 
+-    fn tiles_mut(&mut self) -> impl Iterator<Item = (&mut Tile<W>, Point<f64, Logical>)> + '_ {
++    pub(super) fn tiles_mut(
++        &mut self,
++    ) -> impl Iterator<Item = (&mut Tile<W>, Point<f64, Logical>)> + '_ {
+         let offsets = self.tile_offsets_iter(self.data.iter().copied());
+         zip(&mut self.tiles, offsets)
+     }
+diff --git a/src/layout/tests.rs b/src/layout/tests.rs
+index 1b2c224..013b0d8 100644
+--- a/src/layout/tests.rs
++++ b/src/layout/tests.rs
+@@ -790,6 +790,18 @@ enum Op {
+         window: usize,
+         commit: bool,
+     },
++    TouchHand {
++        vertical: bool,
++        #[proptest(strategy = "-2f64..2f64")]
++        travel: f64,
++        moves: bool,
++    },
++    TouchHandEnd {
++        vertical: bool,
++        #[proptest(strategy = "-1..=1i8")]
++        direction: i8,
++        moves: bool,
++    },
+     DndUpdate {
+         #[proptest(strategy = "1..=5usize")]
+         output_idx: usize,
+@@ -1745,6 +1757,37 @@ impl Op {
+             Op::TouchSpreadEnd { window, commit } => {
+                 layout.touch_spread_end(&window, commit);
+             }
++            Op::TouchHand {
++                vertical,
++                travel,
++                moves,
++            } => {
++                let Some(output) = layout.active_output().cloned() else {
++                    return;
++                };
++                let origin = layout.touch_swipe_origin(&output);
++                let swipe = TouchSwipe {
++                    vertical: vertical || !moves,
++                    moves,
++                };
++                if layout.touch_hand_begin(&output, origin.as_ref(), swipe, travel) {
++                    layout.touch_hand_update(&output, swipe, travel, Duration::ZERO);
++                }
++            }
++            Op::TouchHandEnd {
++                vertical,
++                direction,
++                moves,
++            } => {
++                let Some(output) = layout.active_output().cloned() else {
++                    return;
++                };
++                let swipe = TouchSwipe {
++                    vertical: vertical || !moves,
++                    moves,
++                };
++                layout.touch_hand_end(&output, None, swipe, direction);
++            }
+             Op::DndUpdate { output_idx, px, py } => {
+                 let name = format!("output{output_idx}");
+                 let Some(output) = layout.outputs().find(|o| o.name() == name).cloned() else {
+diff --git a/src/layout/tile.rs b/src/layout/tile.rs
+index 614f01f..7c099ba 100644
+--- a/src/layout/tile.rs
++++ b/src/layout/tile.rs
+@@ -137,6 +137,9 @@ pub struct Tile<W: LayoutElement> {
+     /// Offset during the initial interactive move rubberband.
+     pub(super) interactive_move_offset: Point<f64, Logical>,
+ 
++    /// How far five fingers carry it from its place in the layout.
++    pub(super) carried: Point<f64, Logical>,
++
+     /// Snapshot of the last render for use in the close animation.
+     unmap_snapshot: Option<TileRenderSnapshot>,
+ 
+@@ -379,6 +382,7 @@ impl<W: LayoutElement> Tile<W> {
+             spread: None,
+             half_tiled: None,
+             interactive_move_offset: Point::from((0., 0.)),
++            carried: Point::from((0., 0.)),
+             unmap_snapshot: None,
+             shell_corner_radius: None,
+             rounded_corner_damage: Default::default(),
+@@ -892,7 +896,7 @@ impl<W: LayoutElement> Tile<W> {
+             offset.y += move_.from * move_.anim.value();
+         }
+ 
+-        offset += self.interactive_move_offset;
++        offset += self.interactive_move_offset + self.carried;
+ 
+         offset
+     }
+diff --git a/src/layout/touch.rs b/src/layout/touch.rs
+index 27448b4..ee9eac8 100644
+--- a/src/layout/touch.rs
++++ b/src/layout/touch.rs
+@@ -1,12 +1,15 @@
+ //! Windows that are spread to the whole screen, or thrown, by touch.
+ 
++use std::time::Duration;
++
+ use smithay::output::Output;
+ use smithay::utils::{Logical, Point};
+ 
+ use super::monitor::{InsertPosition, InsertWorkspace};
+ use super::tile::{HalfTiled, Tile};
+-use super::workspace::WorkspaceId;
++use super::workspace::{Workspace, WorkspaceId};
+ use super::{InteractiveMoveState, Layout, LayoutElement, SizeFrac, TouchSwipeOrigin};
++use crate::rubber_band::RubberBand;
+ use crate::utils::output_size;
+ 
+ /// Fingers slower than this leave a window where they let go of it. In short sides of the screen
+@@ -72,7 +75,151 @@ impl Throw {
+     }
+ }
+ 
++/// What a hand of four or five fingers does by moving across the screen.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub(crate) struct TouchSwipe {
++    pub(crate) vertical: bool,
++    /// Five fingers take the window along. Four go to another window, or workspace.
++    pub(crate) moves: bool,
++}
++
+ impl<W: LayoutElement> Layout<W> {
++    /// With the overview closed. `origin` is `None` on an empty workspace.
++    pub(crate) fn touch_hand_begin(
++        &mut self,
++        output: &Output,
++        origin: Option<&TouchSwipeOrigin<W::Id>>,
++        swipe: TouchSwipe,
++        travel: f64,
++    ) -> bool {
++        if !swipe.moves && !swipe.vertical {
++            return origin.is_some_and(|origin| self.touch_swipe_begin(output, origin, travel));
++        }
++        if !self.touch_swipe_allowed(output) {
++            return false;
++        }
++        let mon = self.active_monitor().unwrap();
++        let ws = &mut mon.workspaces[mon.active_workspace_idx];
++        if let Some(origin) = origin {
++            // The first finger may have focused another window.
++            let landed = origin.landed.as_ref().unwrap_or(&origin.window);
++            let focus = ws.active_window().map(|win| win.id());
++            if ws.id() != origin.workspace
++                || (focus != Some(landed) && focus != Some(&origin.window))
++                || !(focus == Some(&origin.window) || ws.activate_window(&origin.window))
++            {
++                return false;
++            }
++        } else if swipe.moves {
++            return false;
++        }
++        if swipe.moves {
++            !ws.scrolling().view_offset().is_gesture() && !ws.scrolling().resizing()
++        } else {
++            mon.workspace_switch_gesture_begin(false);
++            true
++        }
++    }
++
++    pub(crate) fn touch_hand_active(
++        &self,
++        output: &Output,
++        origin: Option<&TouchSwipeOrigin<W::Id>>,
++        swipe: TouchSwipe,
++    ) -> bool {
++        match (swipe.moves, swipe.vertical) {
++            (false, false) => origin.is_some_and(|origin| self.touch_swipe_active(output, origin)),
++            (false, true) => {
++                !self.overview_open
++                    && self
++                        .active_monitor_ref()
++                        .is_some_and(|mon| mon.output() == output && mon.touch_switch_active())
++            }
++            (true, _) => {
++                self.touch_swipe_allowed(output)
++                    && self
++                        .active_workspace()
++                        .zip(origin)
++                        .is_some_and(|(ws, origin)| {
++                            ws.id() == origin.workspace
++                                && ws.active_window().map(|win| win.id()) == Some(&origin.window)
++                        })
++            }
++        }
++    }
++
++    /// `travel` is in short sides of the screen, to the right or down.
++    pub(crate) fn touch_hand_update(
++        &mut self,
++        output: &Output,
++        swipe: TouchSwipe,
++        travel: f64,
++        time: Duration,
++    ) {
++        if !swipe.moves && !swipe.vertical {
++            self.touch_swipe_update(travel);
++            return;
++        }
++        let size = output_size(output);
++        let travel = travel * size.w.min(size.h);
++        let Some(mon) = self.active_monitor() else {
++            return;
++        };
++        if swipe.moves {
++            let idx = mon.active_workspace_idx;
++            let can_leave = (idx > 0, idx + 1 < mon.workspaces.len());
++            mon.workspaces[idx].carry_active(swipe.vertical, travel, can_leave);
++        } else {
++            mon.touch_switch_update(travel, time);
++        }
++    }
++
++    /// Returns whether another window has the focus now.
++    pub(crate) fn touch_hand_end(
++        &mut self,
++        output: &Output,
++        origin: Option<&TouchSwipeOrigin<W::Id>>,
++        swipe: TouchSwipe,
++        direction: i8,
++    ) -> bool {
++        if !swipe.moves {
++            if !swipe.vertical {
++                return origin.is_some_and(|origin| self.touch_swipe_end(origin, direction));
++            }
++            return self
++                .monitors_mut()
++                .find(|mon| mon.output() == output)
++                .is_some_and(|mon| mon.touch_switch_end(direction));
++        }
++
++        // Whatever it does next starts from where the window is on the screen.
++        let mut carried = Point::from((0., 0.));
++        for ws in self.workspaces_mut() {
++            for tile in ws.tiles_mut() {
++                let offset = std::mem::take(&mut tile.carried);
++                if offset != Point::default() {
++                    carried = offset;
++                    tile.animate_move_from(offset);
++                }
++            }
++        }
++        let Some(ws) = self.active_workspace_mut().filter(|_| direction != 0) else {
++            return false;
++        };
++        if ws.floating_is_active() {
++            // It stays where the hand has put it.
++            ws.floating_mut().move_by(carried);
++            return false;
++        }
++        match (swipe.vertical, direction < 0) {
++            (false, true) => self.move_left(true),
++            (false, false) => self.move_right(true),
++            (true, true) => self.move_up_or_to_workspace_up(),
++            (true, false) => self.move_down_or_to_workspace_down(),
++        }
++        false
++    }
++
+     fn tile_mut(&mut self, id: &W::Id) -> Option<&mut Tile<W>> {
+         self.workspaces_mut()
+             .find(|ws| ws.has_window(id))?
+@@ -304,3 +451,48 @@ impl<W: LayoutElement> Layout<W> {
+         self.interactive_move_update(window, still, output.clone(), pos_within_output)
+     }
+ }
++
++impl<W: LayoutElement> Workspace<W> {
++    /// Five fingers move the focused window, or its column when they go sideways. It resists
++    /// where there is nowhere to go. `can_leave` says whether there is a workspace above and below.
++    fn carry_active(&mut self, vertical: bool, travel: f64, can_leave: (bool, bool)) {
++        let size = self.view_size();
++        let floating = self.floating_is_active();
++        let (before, after) = if floating {
++            (true, true)
++        } else if let Some(col) = self.scrolling().active_column() {
++            let (idx, len) = if vertical {
++                (col.active_tile_idx(), col.tiles().count())
++            } else {
++                let idx = self.scrolling().active_column_idx();
++                (idx, self.scrolling().columns().count())
++            };
++            (
++                idx > 0 || (vertical && can_leave.0),
++                idx + 1 < len || (vertical && can_leave.1),
++            )
++        } else {
++            return;
++        };
++        let side = size.w.min(size.h);
++        let band = RubberBand {
++            stiffness: 0.35,
++            limit: side * 0.055,
++        };
++        let reach = if vertical { size.h } else { size.w };
++        let min = if before { -reach } else { 0. };
++        let max = if after { reach } else { 0. };
++        let travel = band.clamp(min, max, travel);
++        let carried = Point::from(if vertical { (0., travel) } else { (travel, 0.) });
++
++        let Some(id) = self.active_window().map(|win| win.id().clone()) else {
++            return;
++        };
++        if floating || vertical {
++            let tile = self.tiles_mut().find(|tile| tile.window().id() == &id);
++            tile.unwrap().carried = carried;
++        } else if let Some(col) = self.scrolling_mut().active_column_mut() {
++            col.tiles_mut().for_each(|(tile, _)| tile.carried = carried);
++        }
++    }
++}
+diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
+index e996076..c8133e4 100644
+--- a/src/layout/workspace.rs
++++ b/src/layout/workspace.rs
+@@ -2054,6 +2054,10 @@ impl<W: LayoutElement> Workspace<W> {
+         &mut self.scrolling
+     }
+ 
++    pub(super) fn floating_mut(&mut self) -> &mut FloatingSpace<W> {
++        &mut self.floating
++    }
++
+     pub fn floating(&self) -> &FloatingSpace<W> {
+         &self.floating
+     }
+diff --git a/src/tests/touch_overview.rs b/src/tests/touch_overview.rs
+index 4d6044b..23823db 100644
+--- a/src/tests/touch_overview.rs
++++ b/src/tests/touch_overview.rs
+@@ -39,6 +39,18 @@ fn point(slot: u32, radius: f64, ms: u32) -> TestTouchEvent {
+     }
+ }
+ 
++/// A finger of a hand that moves as one.
++pub(super) fn hand_finger(f: &mut Fixture, slot: u32, by: (f64, f64), ms: u32, lands: bool) {
++    let mut event = point(slot, 0.1, ms);
++    event.pos.0 += by.0;
++    event.pos.1 += by.1;
++    f.niri_state().process_input_event(if lands {
++        Event::TouchDown { event }
++    } else {
++        Event::TouchMotion { event }
++    });
++}
++
+ pub(super) fn frame(f: &mut Fixture, ms: u32) {
+     f.niri_state().process_input_event(Event::TouchFrame {
+         event: point(0, 0., ms),
+@@ -1153,12 +1165,9 @@ fn float_swipe_uses_nearest_center_and_never_skips_or_moves_a_window() {
+     assert_eq!(geometry.len(), 3);
+     for (dx, expected) in [(-0.3, middle), (-0.3, right), (0.3, middle), (0.3, left)] {
+         let before = focused_id(&mut f);
+-        translate(&mut f, 5, 0., 0);
+-        translate(&mut f, 5, dx, 20);
++        translate(&mut f, 4, 0., 0);
++        translate(&mut f, 4, dx, 20);
+         assert_eq!(focused_id(&mut f), before);
+-        f.niri_state().process_input_event(Event::TouchUp {
+-            event: point(4, 0., 30),
+-        });
+         lift(&mut f);
+         assert_eq!(focused_id(&mut f), expected);
+         assert_eq!(float_geometry(&mut f), geometry);
+@@ -1393,7 +1402,8 @@ fn swipe_abort_refits_the_active_column_after_a_new_strut() {
+ 
+ #[test]
+ fn swipe_moves_real_tiles_and_only_focuses_the_final_neighbour_on_lift() {
+-    for (count, sign) in [(4, -1.), (5, 1.)] {
++    for sign in [-1., 1.] {
++        let count = 4;
+         let mut f = three_columns();
+         translate(&mut f, count, 0., 0);
+         translate(&mut f, count, sign * 0.04, 10);
+@@ -1412,11 +1422,6 @@ fn swipe_moves_real_tiles_and_only_focuses_the_final_neighbour_on_lift() {
+         assert_eq!(focused_tile(&mut f), (1, 0.));
+         translate(&mut f, count, -sign * 0.30, 50);
+         assert!(focused_tile(&mut f).1 * sign < 0.);
+-        if count == 5 {
+-            f.niri_state().process_input_event(Event::TouchUp {
+-                event: point(4, 0., 60),
+-            });
+-        }
+         lift(&mut f);
+         assert_eq!(focused_tile(&mut f), (if sign < 0. { 0 } else { 2 }, 0.));
+         assert!(!f.niri().layout.is_overview_open());
+diff --git a/src/tests/touch_windows.rs b/src/tests/touch_windows.rs
+index 712dc3d..a933153 100644
+--- a/src/tests/touch_windows.rs
++++ b/src/tests/touch_windows.rs
+@@ -552,3 +552,305 @@ fn a_float_thrown_down_glides_on_and_stays_reachable() {
+         Rectangle::from_size((1000., 1000.).into()).contains(rect.loc + Point::from((10., 10.)));
+     assert!(on_screen, "{rect:?}");
+ }
++
++/// A hand of this many fingers, moved by this much of the screen.
++fn hand(f: &mut Fixture, count: u32, (dx, dy): (f64, f64), ms: u32) {
++    for i in 0..count {
++        hand_finger(f, i, (dx, dy), ms, ms == 0);
++    }
++    frame(f, ms);
++}
++
++/// One finger after the other. The first one settles the gesture.
++fn lift_hand(f: &mut Fixture, count: u32) {
++    for i in (0..count).rev() {
++        up(f, i, 100 + 15 * (count - i));
++    }
++}
++
++/// Windows by column, on the workspace with the focus.
++fn columns(f: &mut Fixture) -> Vec<Vec<u64>> {
++    let ws = f.niri().layout.active_workspace().unwrap();
++    let id = |tile: &crate::layout::tile::Tile<crate::window::Mapped>| tile.window().id().get();
++    ws.scrolling()
++        .columns()
++        .map(|col| col.tiles().map(|(tile, _)| id(tile)).collect())
++        .collect()
++}
++
++fn workspace(f: &mut Fixture) -> usize {
++    let mon = f.niri().layout.monitors().next().unwrap();
++    mon.active_workspace_idx()
++}
++
++/// Two columns, the second one with two windows, and the focus on its first.
++fn three_windows() -> (Fixture, ClientId, [u64; 3], Events) {
++    let (mut f, id, events) = settled_client();
++    let a = focused_id(&mut f);
++    map_sized_column(&mut f, id, false, (300, 968));
++    let b = focused_id(&mut f);
++    map_sized_column(&mut f, id, false, (300, 968));
++    let c = focused_id(&mut f);
++    f.niri().layout.consume_or_expel_window_left(None);
++    f.niri().layout.focus_up();
++    settle(&mut f, id);
++    assert_eq!(columns(&mut f), [vec![a], vec![b, c]]);
++    assert_eq!(focused_id(&mut f), b);
++    f.double_roundtrip(id);
++    events.lock().unwrap().clear();
++    (f, id, [a, b, c], events)
++}
++
++#[test]
++fn five_fingers_carry_the_window_and_four_switch() {
++    let (l, r, u, d) = ((-0.2, 0.), (0.2, 0.), (0., -0.2), (0., 0.2));
++    for (count, dir, order, focus, ws) in [
++        (5, l, vec![vec![1, 2], vec![0]], 1, 0),
++        (5, r, vec![vec![0], vec![1, 2]], 1, 0),
++        (5, d, vec![vec![0], vec![2, 1]], 1, 0),
++        // Up is the edge of the column, and the first workspace.
++        (5, u, vec![vec![0], vec![1, 2]], 1, 0),
++        (4, r, vec![vec![0], vec![1, 2]], 0, 0),
++        (4, l, vec![vec![0], vec![1, 2]], 1, 0),
++        // The hand moves the workspaces: up goes to the one below, here an empty one.
++        (4, u, vec![], 9, 1),
++        (4, d, vec![vec![0], vec![1, 2]], 1, 0),
++    ] {
++        let (mut f, id, ids, events) = three_windows();
++        let before = place(&mut f).1;
++        hand(&mut f, count, (0., 0.), 0);
++        hand(&mut f, count, (dir.0 / 2., dir.1 / 2.), 20);
++        assert_eq!(workspace(&mut f), 0);
++        assert_eq!(focused_id(&mut f), ids[1]);
++        assert_eq!(columns(&mut f), [vec![ids[0]], vec![ids[1], ids[2]]]);
++        if count == 5 {
++            // It is under the hand, unless there is nowhere to go.
++            let moved = place(&mut f).1.loc - before.loc;
++            let along = moved.x * dir.0.signum() * dir.0.abs() / 0.2
++                + moved.y * dir.1.signum() * dir.1.abs() / 0.2;
++            let expected = if dir == r || dir == u {
++                1.0..40.
++            } else {
++                54.0..56.
++            };
++            assert!(expected.contains(&along), "{dir:?}: {moved:?}");
++        }
++        hand(&mut f, count, dir, 40);
++        // Nothing jumps when the hand lets go.
++        let held = place(&mut f).1.loc;
++        lift_hand(&mut f, count);
++        if count == 5 {
++            let now = place(&mut f).1.loc;
++            assert!(
++                (now.x - held.x).hypot(now.y - held.y) < 2.,
++                "{dir:?} {held:?} {now:?}"
++            );
++        }
++        f.double_roundtrip(id);
++        let sent: Vec<_> = events.lock().unwrap().clone();
++        assert_eq!(
++            sent.iter().filter(|e| **e == "cancel").count(),
++            1,
++            "{sent:?}"
++        );
++        assert_eq!(sent.last(), Some(&"cancel"));
++        settle(&mut f, id);
++        let order: Vec<Vec<u64>> = order
++            .into_iter()
++            .map(|col| col.into_iter().map(|i: usize| ids[i]).collect())
++            .collect();
++        assert_eq!(columns(&mut f), order, "{count} {dir:?}");
++        assert_eq!(workspace(&mut f), ws);
++        if focus < 3 {
++            assert_eq!(focused_id(&mut f), ids[focus]);
++        }
++        assert!(!f.niri().layout.are_animations_ongoing(None));
++    }
++}
++
++#[test]
++fn five_fingers_take_the_window_to_the_next_workspace_and_back() {
++    let (mut f, id, ids, _) = three_windows();
++    f.niri().layout.focus_down();
++    hand(&mut f, 5, (0., 0.), 0);
++    hand(&mut f, 5, (0., 0.2), 20);
++    lift_hand(&mut f, 5);
++    settle(&mut f, id);
++    assert_eq!((workspace(&mut f), focused_id(&mut f)), (1, ids[2]));
++    assert_eq!(columns(&mut f), [vec![ids[2]]]);
++    hand(&mut f, 5, (0., 0.), 0);
++    hand(&mut f, 5, (0., -0.2), 20);
++    lift_hand(&mut f, 5);
++    settle(&mut f, id);
++    assert_eq!((workspace(&mut f), focused_id(&mut f)), (0, ids[2]));
++}
++
++#[test]
++fn four_fingers_return_from_an_empty_workspace_and_catch_a_switch_in_flight() {
++    let (mut f, id, _, _) = three_windows();
++    hand(&mut f, 4, (0., 0.), 0);
++    hand(&mut f, 4, (0., -0.3), 20);
++    lift_without_settling(&mut f);
++    assert_eq!(workspace(&mut f), 1);
++    assert!(f.niri().layout.are_animations_ongoing(None));
++    // Again right away, back before it has come to rest.
++    hand(&mut f, 4, (0., 0.), 0);
++    hand(&mut f, 4, (0., 0.3), 20);
++    lift_without_settling(&mut f);
++    assert_eq!(workspace(&mut f), 0);
++    settle(&mut f, id);
++    // At rest on the empty one, there is no window but still a way back.
++    f.niri().layout.switch_workspace_down(true);
++    settle(&mut f, id);
++    hand(&mut f, 4, (0., 0.), 0);
++    hand(&mut f, 4, (0., 0.2), 20);
++    lift_without_settling(&mut f);
++    settle(&mut f, id);
++    assert_eq!(workspace(&mut f), 0);
++    assert!(!f.niri().layout.are_animations_ongoing(None));
++}
++
++#[test]
++fn a_late_fifth_finger_moves_without_switching_first() {
++    for (dir, travel) in [
++        ((-1., 0.), 0.1),
++        ((0., 1.), 0.1),
++        ((-1., 0.), 0.15),
++        ((0., -1.), 0.15),
++    ] {
++        let (mut f, id, ids, events) = three_windows();
++        let at = |v: f64| (dir.0 * v, dir.1 * v);
++        hand(&mut f, 4, (0., 0.), 0);
++        hand(&mut f, 4, at(travel), 40);
++        hand_finger(&mut f, 4, at(travel), 60, true);
++        frame(&mut f, 60);
++        hand(&mut f, 4, at(0.25), 80);
++        // The late one is also the first to lift, on its own.
++        lift_hand(&mut f, 5);
++        f.double_roundtrip(id);
++        assert_eq!(
++            events
++                .lock()
++                .unwrap()
++                .iter()
++                .filter(|e| **e == "cancel")
++                .count(),
++            1
++        );
++        settle(&mut f, id);
++        let moved = travel < 0.12;
++        let expected = match dir {
++            _ if !moved => vec![vec![ids[0]], vec![ids[1], ids[2]]],
++            (-1., _) => vec![vec![ids[1], ids[2]], vec![ids[0]]],
++            _ => vec![vec![ids[0]], vec![ids[2], ids[1]]],
++        };
++        if moved || dir.1 == 0. {
++            assert_eq!(columns(&mut f), expected);
++            assert_eq!(focused_id(&mut f), ids[1]);
++        }
++        assert_eq!(workspace(&mut f), usize::from(!moved && dir.1 < 0.));
++    }
++}
++
++#[test]
++fn five_fingers_move_a_float_with_the_hand_and_leave_it_there() {
++    let (mut f, id, _) = settled_client();
++    add_float(&mut f, id, 240.);
++    settle(&mut f, id);
++    let before = place(&mut f).1.loc;
++    hand(&mut f, 5, (0., 0.), 0);
++    hand(&mut f, 5, (0.2, 0.), 20);
++    lift_hand(&mut f, 5);
++    settle(&mut f, id);
++    let (floating, now) = place(&mut f);
++    assert!(floating);
++    assert!(
++        (now.loc.x - before.x - 155.).abs() < 1.,
++        "{before:?} {now:?}"
++    );
++    assert_eq!(now.loc.y, before.y);
++}
++
++#[test]
++fn an_interrupted_hand_puts_everything_back() {
++    for count in [4, 5] {
++        for dir in [(0.2, 0.), (0., -0.2), (0., 0.2)] {
++            for case in 0..5 {
++                let (mut f, id, ids, _) = three_windows();
++                let before = place(&mut f);
++                hand(&mut f, count, (0., 0.), 0);
++                hand(&mut f, count, dir, 20);
++                match case {
++                    0 => hand(&mut f, count, (dir.0 / 4., dir.1 / 4.), 40),
++                    1 => f.niri().clear_input_state(),
++                    2 => cancel(&mut f, 40),
++                    3 => f.niri().reposition_outputs(None),
++                    _ => {
++                        // One finger too many.
++                        hand_finger(&mut f, 4, dir, 30, count == 4);
++                        hand_finger(&mut f, 5, dir, 40, true);
++                        frame(&mut f, 40);
++                    }
++                }
++                lift_without_settling(&mut f);
++                settle(&mut f, id);
++                assert_eq!(
++                    columns(&mut f),
++                    [vec![ids[0]], vec![ids[1], ids[2]]],
++                    "{case}"
++                );
++                assert_eq!(workspace(&mut f), 0, "{count} {dir:?} {case}");
++                assert_eq!(place(&mut f), before, "{count} {dir:?} {case}");
++                assert!(!f.niri().layout.are_animations_ongoing(None));
++            }
++        }
++    }
++}
++
++#[test]
++fn a_hand_across_the_open_overview_does_nothing() {
++    for count in [4, 5] {
++        for dir in [(0.2, 0.), (0., -0.2)] {
++            let (mut f, id, ids, _) = three_windows();
++            f.niri().layout.open_overview();
++            f.niri_complete_animations();
++            hand(&mut f, count, (0., 0.), 0);
++            hand(&mut f, count, dir, 20);
++            lift_without_settling(&mut f);
++            settle(&mut f, id);
++            assert_eq!(columns(&mut f), [vec![ids[0]], vec![ids[1], ids[2]]]);
++        }
++    }
++}
++
++#[test]
++fn a_held_mouse_button_leaves_switches_and_moves_working() {
++    for (count, dir) in [
++        (4, (0.2, 0.)),
++        (4, (0., -0.2)),
++        (5, (-0.2, 0.)),
++        (5, (0., 0.2)),
++    ] {
++        let (mut f, id, [a, b, c], _) = three_windows();
++        mouse_button(&mut f, id, ButtonState::Pressed);
++        // The press focused what it landed on.
++        let window = f.niri().layout.windows().find(|(_, w)| w.id().get() == b);
++        let window = window.unwrap().1.window.clone();
++        f.niri().layout.activate_window(&window);
++        settle(&mut f, id);
++        hand(&mut f, count, (0., 0.), 0);
++        hand(&mut f, count, dir, 20);
++        assert!(button_is_held(&mut f));
++        lift_hand(&mut f, count);
++        settle(&mut f, id);
++        assert!(button_is_held(&mut f), "{count} {dir:?}");
++        match (count, dir.0 != 0.) {
++            (4, true) => assert_eq!(focused_id(&mut f), a),
++            (4, false) => assert_eq!(workspace(&mut f), 1),
++            (_, true) => assert_eq!(columns(&mut f), [vec![b, c], vec![a]]),
++            (_, false) => assert_eq!(columns(&mut f), [vec![a], vec![c, b]]),
++        }
++        mouse_button(&mut f, id, ButtonState::Released);
++        assert!(!f.niri().seat.get_pointer().unwrap().is_grabbed());
++    }
++}

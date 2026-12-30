@@ -152,12 +152,15 @@ let
       )
     fi
 
+    # niri handles four and five fingers itself, and three are the app's.
+    # without any -g, lisgd would run the example bindings compiled into it.
+    if [ "''${#LEGACY[@]}" -eq 0 ]; then
+      echo "lisgd-niri: niri and the shell have every gesture"
+      exit 0
+    fi
+
     exec ${lisgd}/bin/lisgd -d "$TOUCH_DEV" "''${GEOM[@]}" \
-      -t 50 -m 1500 "''${LEGACY[@]}" \
-      -g '3,DU,*,*,R,niri msg action move-window-up-or-to-workspace-up' \
-      -g '3,UD,*,*,R,niri msg action move-window-down-or-to-workspace-down' \
-      -g '3,RL,*,*,R,niri msg action move-column-left' \
-      -g '3,LR,*,*,R,niri msg action move-column-right'
+      -t 50 -m 1500 "''${LEGACY[@]}"
   '';
 
 in if !(lib.hasInfix "linux" hostSystem) then

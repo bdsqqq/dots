@@ -6,7 +6,7 @@
 # what it pins: niri and Qt keep a touch with the 8px surface it landed on
 # after it leaves (legacy center in every rotation). test.py opts in to shell
 # navigation in normal orientation, alongside the four lisgd fallbacks and
-# a three-finger move. we sample the center's slide, mapped layers and niri
+# three fingers left to the app. we sample the center's slide, mapped layers and niri
 # state. with niri's private stream we also check touch delivery to a fullscreen
 # app and pixels during and after a pull, not continuous animation or pop vs
 # retract (../edge-qt). the VM pairs the modes itself, not host activation.

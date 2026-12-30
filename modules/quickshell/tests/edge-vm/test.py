@@ -435,14 +435,14 @@ for x, namespace, target, dismiss in (
     time.sleep(1.5)
     assert namespace not in layers()
 
-# three fingers: lisgd moves the column.
+# three fingers belong to the app.
 user("niri msg action focus-workspace 1")
 open_window()
 expect("column", column(), 2)
 down = " ".join(f"{i}:{EDGE},{0.3 + i * 0.2:.1f}@10" for i in range(3))
 move = " ".join(f"{i}:0.7,{0.3 + i * 0.2:.1f}@150" for i in range(3))
 expect("three fingers", touch(f"{down} {move} 0:up@10 1:up@5 2:up@5"), [])
-expect("column", column(), 1)
+expect("column", column(), 2)
 assert not is_open()
 
 user("niri msg action focus-column-last")
@@ -1009,10 +1009,8 @@ sock = user("printenv NIRI_SOCKET").strip()
 marker = user("systemctl --user show-environment | grep '^NIRI_SHELL_EDGE_SOCKET='").strip()
 expect("session marker", marker, f"NIRI_SHELL_EDGE_SOCKET={sock}")
 machine.succeed(f"systemctl stop {lisgd_unit}")
-user("systemd-run --user --unit=edge-three /run/current-system/sw/bin/lisgd-niri")
-time.sleep(2)
-args = process_args("edge-three", "cmdline")
-expect("only the four three-finger bindings", [args[i + 1].split(",")[0] for i, arg in enumerate(args) if arg == "-g"], ["3"] * 4)
+# with nothing left to bind it ends by itself, and doesn't count as failed.
+user("timeout 20 systemd-run --user --wait --unit=edge-idle /run/current-system/sw/bin/lisgd-niri")
 
 # a client with the same uid and socket but outside quickshell.service must
 # receive one error and EOF, not an idle subscription or any observed events.
