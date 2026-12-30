@@ -50,7 +50,7 @@ export function createQueue(deps: QueueDeps) {
   let hunt: (() => void) | undefined
   /** One extraction at a time: it is disk and CPU heavy, and previews are for a person reading one file at a time. */
   let splitLane: Promise<unknown> = Promise.resolve()
-  /** Names typed for a file whose listening copies were lost; applied again once it is split. */
+  /** Names typed for a file whose listening copies were lost; used if it runs as it is, or applied again once it is split. */
   const remembered = new Map<string, TrackName[]>()
   for (const { speakers, rememberedNames, ...item } of deps.initial ?? []) {
     items.push(item)
@@ -96,10 +96,11 @@ export function createQueue(deps: QueueDeps) {
     splitLane = job
   }
 
-  /** The speakers for one file: what the user named, or undefined to use the configuration. */
+  /** The speakers for one file: what the user named (also when its listening copies were lost since), or undefined to use the configuration. */
   function speakersFor(item: QueueItem): SpeakerTrack[] | undefined {
-    if (!item.review) return undefined
-    const named = item.review.names.map(n => ({ track: n.track, name: n.name.trim() })).filter(n => n.name)
+    const names = item.review?.names ?? remembered.get(item.id)
+    if (!names) return undefined
+    const named = names.map(n => ({ track: n.track, name: n.name.trim() })).filter(n => n.name)
     if (!named.length) throw new QueueError('no-names', 'Name at least one track. A track with no name is left out.')
     return named
   }

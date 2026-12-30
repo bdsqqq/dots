@@ -148,6 +148,18 @@ test('recovery rules: lost listening copies send a file back to split and keep i
   expect(queue.items()[0]!.review!.names).toEqual([{ track: 0, name: '' }, { track: 1, name: 'Alan' }, { track: 2, name: 'bruno' }])
   expect(queue.snapshot()[0]!.rememberedNames).toBeUndefined()
 
+  // Play without splitting again uses them too, never the settings; a file whose names were all cleared is held back
+  const ran: unknown[] = []
+  const nameless = { ...by('lost'), id: 'nameless', name: 'nameless.mkv', rememberedNames: [{ track: 1, name: '' }] }
+  const replay = createQueue({
+    loadConfig: async () => testConfig(), onChange: () => {}, initial: [by('lost'), nameless],
+    transcribe: async (_deps, _config, _input, speakers) => { ran.push(speakers); return { output: 'x' } },
+  })
+  expect(replay.play()).toEqual({ queued: 1, skipped: ['nameless.mkv'] })
+  await until(() => replay.items()[0]!.status === 'saved', 'the played file')
+  expect(ran).toEqual([[{ track: 1, name: 'Alan' }]])
+  expect(replay.snapshot()[1]!.rememberedNames).toEqual([{ track: 1, name: '' }])
+
   // an unreadable queue file
   const file = join(dir, 'state.json')
   await writeFile(file, '{"version":1,"revision":3,"items":[{"id":7}]}')
