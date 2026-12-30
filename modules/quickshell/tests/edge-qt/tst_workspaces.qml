@@ -25,7 +25,7 @@ TestCase {
         socket.connected = true
         verify(probe.streamUp && !probe.replayed)
     }
-    WorkspaceLabels { id: labels; rows: niri.workspaceRows }
+    WorkspaceLabels { id: labels; niriState: niri }
 
     property var replies: []
     Component {
@@ -68,6 +68,14 @@ TestCase {
         compare(model.get(0).id, 5)
         const first = row.children[0], last = row.children[2]
         compare(first.tone, "fg")
+        // Both outputs have index 1. Tap B's while A is focused.
+        socket.path = "/mock/niri"
+        row.children[1].children[0].clicked(null)
+        const request = findChild(niri, '{"Action":{"FocusWorkspace":{"reference":{"Id":7}}}}\n')
+        verify(request !== null)
+        compare(request.path, socket.path)
+        ignoreWarning("NiriState: focus workspace 7 gone")
+        request.parser.read('{"Err":"gone"}')
         send({ WorkspaceActivated: { id: 8, focused: false } })
         verify(model.get(0).isActive && model.get(0).isFocused)
         verify(!model.get(1).isActive && model.get(2).isActive)

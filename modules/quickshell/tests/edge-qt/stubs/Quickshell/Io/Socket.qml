@@ -1,5 +1,6 @@
 import QtQml
 QtObject {
+    objectName: requests[0] ?? ""
     property string path
     property bool connected
     property QtObject parser

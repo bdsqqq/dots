@@ -45,6 +45,47 @@ QtObject {
         return ready && !!screen && Logic.clearOutput(tiles[screen.name], screen.width, screen.height)
     }
 
+    function focusWorkspace(id): void {
+        _focusRequest.createObject(root, { workspaceId: id })
+    }
+
+    // EventStream stops reading requests. Use the same path, a fresh connection per tap.
+    readonly property Component _focusRequest: Component {
+        Socket {
+            id: request
+            required property double workspaceId
+            property bool done: false
+            path: niriSocket.path
+            Component.onCompleted: {
+                if (path) connected = true
+                else finish("NIRI_SOCKET unavailable")
+            }
+            onConnectedChanged: {
+                if (!connected) {
+                    finish("disconnected")
+                    return
+                }
+                write(JSON.stringify({ Action: { FocusWorkspace: { reference: { Id: workspaceId } } } }) + "\n")
+                flush()
+            }
+            onError: error => finish("socket error " + error)
+            readonly property Timer timeout: Timer { running: true; interval: 5000; onTriggered: request.finish("timeout") }
+            parser: SplitParser {
+                onRead: line => {
+                    let reply
+                    try { reply = JSON.parse(line) } catch (_) {}
+                    request.finish(reply?.Ok === "Handled" ? null : reply?.Err ?? "invalid reply")
+                }
+            }
+            function finish(reason): void {
+                if (done) return
+                done = true
+                if (reason !== null) console.warn("NiriState: focus workspace", workspaceId, reason)
+                Qt.callLater(() => request.destroy())
+            }
+        }
+    }
+
     property Socket _socket: Socket {
         id: niriSocket
         path: Quickshell.env("NIRI_SOCKET")

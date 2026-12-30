@@ -1,7 +1,6 @@
 import QtQuick
 import "design" as Design
 import "primitives" as Primitives
-import Quickshell
 
 Item {
     id: root
@@ -9,7 +8,8 @@ Item {
     width: workspacesRow.width
     height: workspacesRow.height
 
-    required property var rows
+    required property var niriState
+    readonly property var rows: niriState?.workspaceRows ?? []
     readonly property ListModel workspaces: ListModel {}
 
     onRowsChanged: reconcile()
@@ -47,10 +47,6 @@ Item {
         if (workspaces.count > list.length) workspaces.remove(list.length, workspaces.count - list.length)
     }
 
-    function focusWorkspace(idx) {
-        Quickshell.execDetached(["niri", "msg", "action", "focus-workspace", idx.toString()])
-    }
-
     Row {
         id: workspacesRow
         spacing: 0
@@ -59,6 +55,7 @@ Item {
             model: workspaces
 
             Primitives.T {
+                required property var model
                 required property int idx
                 required property bool isFocused
 
@@ -70,9 +67,7 @@ Item {
 
                 MouseArea {
                     anchors.fill: parent
-                    onClicked: {
-                        root.focusWorkspace(idx)
-                    }
+                    onClicked: root.niriState.focusWorkspace(model.id)
                 }
             }
         }
