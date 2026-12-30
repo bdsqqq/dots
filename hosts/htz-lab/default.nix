@@ -183,6 +183,9 @@ in
     min-free = 4 * 1024 * 1024 * 1024;
     max-free = 8 * 1024 * 1024 * 1024;
   };
+  # the root disk is small, and these logs also go to Axiom.
+  services.journald.settings.Journal.SystemMaxUse = "512M";
+
   nix.gc.options = "--delete-old";
   system.autoUpgrade.runGarbageCollection = true;
 
