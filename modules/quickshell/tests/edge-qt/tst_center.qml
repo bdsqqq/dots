@@ -326,7 +326,9 @@ TestCase {
         const built = () => { const out = []; for (let i = 1; i < list(c).count; i++) if (list(c).itemAtIndex(i)) out.push(list(c).itemAtIndex(i)); return out }
         tryVerify(() => built().length > 5 && share(built()[0]) > 0.3, 2000)
         const was = built().map(r => r.eid)
-        for (let i = 0; i < 6; i++) history.dismiss(c.rows[1].id)
+        // Qt can prebuild more than six rows below the viewport. Leave one
+        // opening member so a new row must enter alongside it.
+        for (let i = 1; i < was.length; i++) history.dismiss(c.rows[1].id)
         list(c).forceLayout()
         const came = built().filter(r => !was.includes(r.eid))
         verify(came.length > 0, "some came")
