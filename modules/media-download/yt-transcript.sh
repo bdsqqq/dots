@@ -26,7 +26,7 @@ yt_transcript — extract youtube transcript to markdown
 usage: yt_transcript [options] <url>
 
 options:
-  -d, --dir DIR      output directory (default: ~/commonplace/00_inputs)
+  -d, --dir DIR      output directory (default: ~/commonplace/00_inbox)
   -n, --dry-run      show what would be created without creating
   -v, --verbose      show debug output
   -h, --help         show this help
@@ -42,7 +42,7 @@ EOF
 
 # defaults
 TODAY=$(date +%Y-%m-%d)
-INBOX_DIR="$HOME/commonplace/00_inputs"
+INBOX_DIR="$HOME/commonplace/00_inbox"
 DRY_RUN=false
 VERBOSE=false
 URL=""
@@ -57,8 +57,8 @@ TEMP_COOKIES=""
 log() { [[ "$VERBOSE" = true ]] && echo "$@" >&2 || true; }
 
 cleanup() {
-    [[ -n "$TEMP_VTT_FILE" && -f "$TEMP_VTT_FILE" ]] && rm -f "$TEMP_VTT_FILE"
-    [[ -n "$TEMP_COOKIES" && -f "$TEMP_COOKIES" ]] && rm -f "$TEMP_COOKIES"
+    if [[ -n "$TEMP_VTT_FILE" ]]; then rm -f "$TEMP_VTT_FILE"; fi
+    if [[ -n "$TEMP_COOKIES" ]]; then rm -f "$TEMP_COOKIES"; fi
 }
 trap cleanup EXIT
 
@@ -141,14 +141,13 @@ log "fetching video info..."
 log "yt-dlp path: $(command -v yt-dlp)"
 
 YT_EXIT=0
-VIDEO_INFO=$(yt-dlp --print "%(title)s\n%(channel)s\n%(id)s\n%(upload_date>%Y-%m-%d|unknown)s" --skip-download ${cookie_args[@]+"${cookie_args[@]}"} "$URL" 2>&1) || YT_EXIT=$?
+VIDEO_INFO=$(yt-dlp --ignore-config --print "%(title)s" --print "%(channel)s" --print "%(id)s" --print "%(upload_date>%Y-%m-%d|unknown)s" --skip-download ${cookie_args[@]+"${cookie_args[@]}"} "$URL") || YT_EXIT=$?
 
 log "yt-dlp info exit code: $YT_EXIT"
 log "raw output:\n$VIDEO_INFO"
 
 if [[ $YT_EXIT -ne 0 ]]; then
     echo "error: yt-dlp failed to get video info" >&2
-    echo "$VIDEO_INFO" >&2
     exit 1
 fi
 
@@ -196,7 +195,7 @@ find . -maxdepth 1 -type f -name "${TEMP_SUB_PATTERN}.*.vtt" -delete 2>/dev/null
 
 log "downloading subtitles..."
 
-yt_sub_args=(yt-dlp --skip-download --write-auto-subs --sub-langs "en,en-US,en-GB" --sub-format vtt -o "${TEMP_SUB_PATTERN}.%(ext)s")
+yt_sub_args=(yt-dlp --ignore-config --skip-download --write-auto-subs --sub-langs "en,en-US,en-GB" --sub-format vtt -o "${TEMP_SUB_PATTERN}.%(ext)s")
 [[ "$VERBOSE" = false ]] && yt_sub_args+=(--quiet)
 yt_sub_args+=(${cookie_args[@]+"${cookie_args[@]}"} "$URL")
 
