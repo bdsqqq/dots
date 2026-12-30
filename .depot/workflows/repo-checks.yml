@@ -118,13 +118,13 @@ jobs:
           # Exclude obsolete prefix hits and installer outputs. Include unsigned
           # runtime references too: not all of them have a producing derivation.
           mapfile -t drvs < <(cut -f2 "$RUNNER_TEMP/check-drvs")
-          nix-store -qR --include-outputs "${drvs[@]}" | nix path-info --stdin --json |
+          nix-store -qR --include-outputs "${drvs[@]}" | nix path-info --stdin --json --json-format 1 |
             jq -r 'to_entries[] | select(.value.deriver and (.value.signatures | length == 0)) | .key' > built
           test -s built
           mapfile -t built < built
-          nix-store -qR "${built[@]}" | nix path-info --stdin --json |
+          nix-store -qR "${built[@]}" | nix path-info --stdin --json --json-format 1 |
             jq -r 'to_entries[] | select(.value.signatures | length == 0) | .key' | sort -u > paths
-          cat paths
+          echo "caching $(wc -l < paths) unsigned paths"
           mapfile -t paths < paths
           nix-store --query --references "${paths[@]}" | sort -u | comm -23 - paths > refs
           time nix-store --export "${paths[@]}" > outputs
