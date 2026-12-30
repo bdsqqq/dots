@@ -12,6 +12,7 @@ interface Role {
   nativeT3: boolean;
   gogAuth: boolean;
   mounts: string[];
+  requiredMounts: string[];
   units: string[];
   buildDir: string;
   bootstrap: string;
@@ -27,6 +28,9 @@ function assertIndependent(role: Role): void {
   assert.equal(role.nativeT3, true);
   assert.equal(role.gogAuth, false);
   assert.ok(!role.mounts.some((p) => p.startsWith("/mnt/xfs-vdo")));
+  assert.ok(role.mounts.includes("/home/bdsqqq"));
+  // a missing projects volume must not stop the host from booting.
+  assert.deepEqual(role.requiredMounts, ["/"]);
   assert.ok(!role.units.some((p) => p.includes("working-storage")));
   assert.ok(!role.buildDir.includes("xfs-vdo"));
   assert.ok(role.bootstrap.endsWith("/modules/tailscale/tailnet/secrets/machines/htz-lab.yaml"));
@@ -41,7 +45,7 @@ function assertIndependent(role: Role): void {
 
 const fixture: Role = {
   hostname: "htz-lab", nativeT3: true, gogAuth: false,
-  mounts: ["/"], units: [], buildDir: "",
+  mounts: ["/", "/home/bdsqqq", "/mnt/projects", "/tmp"], requiredMounts: ["/"], units: [], buildDir: "",
   bootstrap: "/source/modules/tailscale/tailnet/secrets/machines/htz-lab.yaml",
   sshKeys: ["/etc/ssh/ssh_host_ed25519_key"],
   checkoutSync: ["git fetch origin main", "git -c merge.autoStash=false merge --ff-only origin/main"],
@@ -52,7 +56,8 @@ const fixture: Role = {
 test("role verifier rejects inherited storage and enrollment", () => {
   assertIndependent(fixture);
   for (const change of [
-    { mounts: ["/", "/mnt/xfs-vdo"] },
+    { mounts: [...fixture.mounts, "/mnt/xfs-vdo"] },
+    { requiredMounts: ["/", "/mnt/projects"] },
     { units: ["working-storage-prepare"] },
     { buildDir: "/mnt/xfs-vdo/nix-build" },
     { bootstrap: "/source/modules/tailscale/tailnet/secrets/machines/htz-xfs-lab.yaml" },
@@ -131,6 +136,7 @@ test("evaluated native Linux role is independent and forces its system derivatio
       nativeT3 = c.my.t3Code.nativeService.enable;
       gogAuth = c.my.gog.enable;
       mounts = builtins.attrNames c.fileSystems;
+      requiredMounts = builtins.filter (m: !(builtins.elem "nofail" c.fileSystems.\${m}.options)) (builtins.attrNames c.fileSystems);
       units = builtins.attrNames c.systemd.services;
       buildDir = c.nix.settings."build-dir" or "";
       bootstrap = toString c.sops.secrets.tailscale_auth_key.sopsFile;
