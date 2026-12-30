@@ -12,9 +12,10 @@ let
   gitAsUser = "${pkgs.util-linux}/bin/runuser -u bdsqqq -- ${pkgs.git}/bin/git -C ${checkout}";
 in
 {
-  # Independent agent host: no VDO volume, bind mounts, or identities inherited
-  # from htz-xfs-lab. Its existing workloads must remain independently usable.
+  # Independent agent host: no VDO volume, mounts, or identities inherited from
+  # htz-xfs-lab. Its existing workloads must remain independently usable.
   imports = [
+    ./storage.nix
     (modulesPath + "/profiles/qemu-guest.nix")
     ../../modules/primary-user.nix
     ../../modules/agent-decoy

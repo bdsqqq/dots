@@ -3,9 +3,19 @@
 an independent CX33 agent host, not a renamed `htz-xfs-lab`. the old host remains
 usable with its own volume, tailnet identity, SSH identity, and T3 environment.
 
-- root and working data use this machine's 80 GB disk. the
-  [existing encrypted OpenTofu workspace](../htz-xfs-lab/main.tf) retains both
-  resource addresses; its VDO attachment is pinned to the old host.
+- the OS and `/nix` use this machine's 80 GB disk. `/home/bdsqqq` and `/tmp` are
+  [bind mounts](storage.nix) from a 100 GB Hetzner volume at `/mnt/projects`. it
+  holds a 160 GB XFS filesystem on LVM VDO, which deduplicates and compresses.
+  `df` shows the 160 GB; `vdostats --human-readable` shows the real disk, and
+  `projects-volume-health.service` fails once that is 80% full.
+  home moves as one mount because pnpm hardlinks its store into worktrees, and
+  hardlinks can't cross mounts. the volume can grow but never shrink, and
+  Hetzner offers no backups or snapshots for it.
+- without the volume the host still boots and accepts root SSH, but home is an
+  empty directory made immutable with `chattr +i`, so T3 and agents don't start
+  and nothing can write there. `/tmp` falls back to the root disk.
+- the [existing encrypted OpenTofu workspace](../htz-xfs-lab/main.tf) manages both
+  servers and both volumes; its VDO attachment is pinned to the old host.
 - SSH host keys are generated on this machine. their age recipient grants only
   the credential owners this role consumes. machine enrollment uses its own
   `modules/tailscale/tailnet/secrets/machines/htz-lab.yaml`; no tailnet state is transferred.
