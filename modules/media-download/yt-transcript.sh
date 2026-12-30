@@ -140,8 +140,8 @@ fi
 log "fetching video info..."
 log "yt-dlp path: $(command -v yt-dlp)"
 
-VIDEO_INFO=$(yt-dlp --print "%(title)s\n%(channel)s\n%(id)s\n%(upload_date>%Y-%m-%d|unknown)s" --skip-download ${cookie_args[@]+"${cookie_args[@]}"} "$URL" 2>&1)
-YT_EXIT=$?
+YT_EXIT=0
+VIDEO_INFO=$(yt-dlp --print "%(title)s\n%(channel)s\n%(id)s\n%(upload_date>%Y-%m-%d|unknown)s" --skip-download ${cookie_args[@]+"${cookie_args[@]}"} "$URL" 2>&1) || YT_EXIT=$?
 
 log "yt-dlp info exit code: $YT_EXIT"
 log "raw output:\n$VIDEO_INFO"
@@ -216,6 +216,9 @@ log "subtitles: $TEMP_VTT_FILE"
 
 # prepare frontmatter
 LOWERCASE_CHANNEL=$(echo "$VIDEO_CHANNEL" | tr '[:upper:]' '[:lower:]')
+# left empty when yt-dlp reports no upload date
+PUBLISHED=""
+[[ "$UPLOAD_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && PUBLISHED=" $UPLOAD_DATE"
 
 {
     printf -- '---\n'
@@ -226,7 +229,7 @@ LOWERCASE_CHANNEL=$(echo "$VIDEO_CHANNEL" | tr '[:upper:]' '[:lower:]')
     printf 'status:\n'
     printf '  - "status/unprocessed"\n'
     printf 'created: %s\n' "$TODAY"
-    printf 'published: %s\n' "$TODAY"
+    printf 'published:%s\n' "$PUBLISHED"
     printf 'source: %s\n' "$URL"
     printf 'author:\n'
     printf '  - "%s"\n' "$LOWERCASE_CHANNEL"
