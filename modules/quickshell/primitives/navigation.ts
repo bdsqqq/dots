@@ -7,8 +7,8 @@ import type { Sample } from "./knob.ts";
 const navDistance = 50;
 /** how long a swipe's action may take, from the lift on. the finger itself has all the time it wants. */
 export const navTimeoutMs = 1500;
-/** the finger's depth past which a bead comes no further out of the edge. */
-export const navReach = 79;
+/** the finger's depth past which a bead comes no further out of the edge: it stays a bump on the bezel, 85px high, with no neck to see. */
+export const navReach = 48;
 /** how deep the middle of a bead with a glyph is at least: a swipe along the edge hardly leaves it, and would hide it in the bezel. */
 export const navSeat = 32;
 /** the launcher's own (../launcher/droplet.ts dropTravel, dropBack): px its drop is pulled to open, and the share of the way under which it is taken back. */
@@ -75,14 +75,12 @@ export function navAction(zone: NavZone, direction: NavDirection) {
 
 /**
  * how a bead of radius `r`, its middle `deep` px in, hangs on the bezel. the
- * launcher's neck thins because it is about to let go. this one never does, so
- * it widens as the bead comes out: by its stop it is two thirds as wide. near
- * the edge the bead itself hides it, and a wide one would only blur its outline.
+ * launcher's neck thins because it is about to let go. this one never does, and
+ * the bead stops (`navReach`) while it still hides it.
  */
 export function navNeck(deep: number, r: number): { readonly neck: number; readonly foot: number; readonly shoulder: number } {
   const out = Math.min(Math.max((deep + r) / r, 0), 1);
-  const far = Math.min(Math.max((deep - navSeat) / 28, 0), 1);
-  return { neck: Math.min(15 + (0.68 * r - 15) * far, Math.max(deep + r, 0)), foot: (26 + 14 * far) * out, shoulder: 22 + 2 * far };
+  return { neck: Math.min(15, Math.max(deep + r, 0)), foot: 26 * out, shoulder: 22 };
 }
 
 export type NavAction = NonNullable<ReturnType<typeof navAction>>;

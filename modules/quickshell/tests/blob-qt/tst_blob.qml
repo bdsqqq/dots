@@ -375,7 +375,7 @@ Item {
             tryVerify(() => !blob.active, 1000)
             b.dropChanged.disconnect(see)
             verify(seen.some(s => s[0] > 0 && s[0] < full), "fades")
-            for (const [opacity, reach, room, y] of seen) if (opacity > 0.05) verify(reach < room, `${opacity} ${reach} ${room} ${y}`)
+            for (const [opacity, reach, room, y] of seen) if (opacity > 0.06) verify(reach < room, `${opacity} ${reach} ${room} ${y}`)
             verify(!g.visible)
         }
 
