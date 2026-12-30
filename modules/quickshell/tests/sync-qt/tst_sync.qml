@@ -27,7 +27,7 @@ Item {
         function hold(id, key, on) {}
         function failureFor(id) { return null }
         function status(request) { return "{}" }
-        function invoke(id, op, input) { sent = sent.concat([op + " " + JSON.stringify(input)]); return { accepted: id + "-1" } }
+        function invoke(id, op, input) { sent = sent.concat([[op, input]]); return { accepted: id + "-1" } }
         function detailRun(prev, action, choice, result, prior) { return Logic.detailRun(prev, action, choice, result, prior) }
         function detailSettled(phase, live) { return Logic.detailSettled(phase, live) }
         function rangeCall(id, key, fraction, scope) { return Logic.rangeCall(id, key, avail[id], fraction, scope) }
@@ -80,7 +80,7 @@ Item {
             mouseClick(all(card, isSwitch, [])[0])
             wait(50)
             mouseClick(button("Turn off"))
-            compare(registry.sent, ["setConnected false"])
+            compare(registry.sent, [["setConnected", false]])
         }
 
         function test_on_goes_at_once() {
@@ -89,14 +89,14 @@ Item {
             const s = all(card, isSwitch, [])
             compare(s.length, 1)
             mouseClick(s[0])
-            compare(registry.sent, ["setConnected true"])
+            compare(registry.sent, [["setConnected", true]])
         }
 
         function test_exit_node() {
             registry.show("tailscale", on("on", "x1"))
             wait(50)
             mouseClick(row("None"))
-            compare(registry.sent, ['setExitNode ""'])
+            compare(registry.sent, [["setExitNode", ""]])
         }
 
         function test_nothing_to_switch() {
@@ -131,26 +131,26 @@ Item {
             mouseClick(all(card, isSwitch, [])[0])
             wait(50)
             mouseClick(button("Pause"))
-            compare(registry.sent, ["setPaused true"])
+            compare(registry.sent, [["setPaused", true]])
             registry.show("syncthing", state("paused", 2))
             wait(50)
             compare(all(card, isSwitch, []).length, 1)
             mouseClick(all(card, isSwitch, [])[0])
-            compare(registry.sent, ["setPaused false"])
+            compare(registry.sent, [["setPaused", false]])
         }
 
         function test_some_paused_can_be_resumed() {
             registry.show("syncthing", state("synced", 1))
             wait(50)
             mouseClick(row("Resume all"))
-            compare(registry.sent, ["setPaused false"])
+            compare(registry.sent, [["setPaused", false]])
         }
 
         function test_look_now() {
             registry.show("syncthing", state("synced", 0))
             wait(50)
             mouseClick(row("Look for changes now"))
-            compare(registry.sent, ["rescan null"])
+            compare(registry.sent, [["rescan", null]])
         }
 
         function test_nothing_to_switch() {
@@ -183,10 +183,12 @@ Item {
             registry.sent = []
         }
         function pressed(item, change) {
+            // A new scope can destroy the pressed delegate before release.
+            const at = item.mapToItem(scene, item.width / 2, item.height / 2)
             mousePress(item)
             change()
             wait(50)
-            mouseRelease(item)
+            mouseRelease(scene, at.x, at.y)
             wait(50)
         }
 
@@ -227,7 +229,7 @@ Item {
             show({ displays: both })
             wait(50)
             mouseClick(button("Turn off"))
-            compare(registry.sent, ['setEnabled {"on":false,"output":"eDP-1"}'])
+            compare(registry.sent, [["setEnabled", { on: false, output: "eDP-1" }]])
             card.scope = ""
         }
         Component {
@@ -290,7 +292,7 @@ Item {
             alone.press(2, b, 20, 18).commit()
             alone.release(2, b, 20, 18).commit()
             wait(50)
-            compare(registry.sent, ["setConnected false"])
+            compare(registry.sent, [["setConnected", false]])
         }
         function test_two_switches_with_the_same_call() {
             const night = { unsupported: false, on: false, busy: false, wanted: false, warmth: 50, kelvin: 0, missing: [], note: "", told: false }
@@ -301,7 +303,7 @@ Item {
             pressed(all(card, isSwitch, [])[0], () => card.vertical = "night")
             compare(registry.sent, [])
             mouseClick(all(card, isSwitch, [])[0])
-            compare(registry.sent, ["setEnabled true"])
+            compare(registry.sent, [["setEnabled", true]])
         }
 
         // S7
@@ -313,7 +315,7 @@ Item {
             pressed(s, () => show({ sound: sound(52) }))
             compare(registry.sent, [])
             pressed(s, () => show({ sound: sound(52) }))
-            compare(registry.sent, ["setMuted true"], "a readback of the same one changes nothing")
+            compare(registry.sent, [["setMuted", true]], "a readback of the same one changes nothing")
         }
         function test_volume_is_for_the_output_it_was_pressed_on() {
             card.vertical = "sound"
