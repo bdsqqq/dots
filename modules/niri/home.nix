@@ -82,6 +82,14 @@ let
     '';
   }) else pkgs.lisgd;
   lisgd-niri = pkgs.writeShellScriptBin "lisgd-niri" ''
+    # niri handles four and five fingers itself, three are the app's, and the
+    # stream replaces the one-finger ones. without any -g, lisgd would run the
+    # example bindings compiled into it. there may be no touchscreen yet.
+    if ${edges.active}; then
+      echo "lisgd-niri: niri and the shell have every gesture"
+      exit 0
+    fi
+
     # Some handheld controllers expose their tiny touchpad as a touchscreen.
     # Pick the largest touchscreen so device enumeration cannot redirect gestures
     # away from the built-in display.
@@ -135,29 +143,19 @@ let
 
     # without a session opt-in, keep both the shell's strip fallbacks
     # and direct navigation. the stream replaces all eleven together.
-    LEGACY=()
-    if ! ${edges.active}; then
-      LEGACY=(
-        -g '1,UD,TR,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback topRight'
-        -g '1,RL,R,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback right'
-        -g '1,UD,TL,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback topLeft'
-        -g '1,UD,T,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback top'
-        -g '1,DU,L,*,R,niri msg action focus-window-or-workspace-down'
-        -g '1,UD,L,*,R,niri msg action focus-window-or-workspace-up'
-        -g '1,DU,R,*,R,niri msg action focus-window-or-workspace-down'
-        -g '1,UD,R,*,R,niri msg action focus-window-or-workspace-up'
-        -g '1,RL,B,*,R,niri msg action focus-column-right'
-        -g '1,LR,B,*,R,niri msg action focus-column-left'
-        -g '1,DU,B,*,R,niri msg action toggle-overview'
-      )
-    fi
-
-    # niri handles four and five fingers itself, and three are the app's.
-    # without any -g, lisgd would run the example bindings compiled into it.
-    if [ "''${#LEGACY[@]}" -eq 0 ]; then
-      echo "lisgd-niri: niri and the shell have every gesture"
-      exit 0
-    fi
+    LEGACY=(
+      -g '1,UD,TR,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback topRight'
+      -g '1,RL,R,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback right'
+      -g '1,UD,TL,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback topLeft'
+      -g '1,UD,T,*,R,${pkgs.quickshellWrapped}/bin/qs ipc call edge fallback top'
+      -g '1,DU,L,*,R,niri msg action focus-window-or-workspace-down'
+      -g '1,UD,L,*,R,niri msg action focus-window-or-workspace-up'
+      -g '1,DU,R,*,R,niri msg action focus-window-or-workspace-down'
+      -g '1,UD,R,*,R,niri msg action focus-window-or-workspace-up'
+      -g '1,RL,B,*,R,niri msg action focus-column-right'
+      -g '1,LR,B,*,R,niri msg action focus-column-left'
+      -g '1,DU,B,*,R,niri msg action toggle-overview'
+    )
 
     exec ${lisgd}/bin/lisgd -d "$TOUCH_DEV" "''${GEOM[@]}" \
       -t 50 -m 1500 "''${LEGACY[@]}"

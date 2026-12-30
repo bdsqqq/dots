@@ -86,6 +86,8 @@ test("restarts share the compositor's choice, ignoring stale flags and other soc
       assert.deepEqual(args.filter(arg => /^[2-5],/.test(arg)), []);
       // without bindings lisgd would use its compiled-in ones, so it mustn't run.
       assert.equal(args.includes("-d"), !active);
+      // at login the touchscreen may not be there yet. failing would restart it forever.
+      if (active) run(script.replace("fake", "/nonexistent/*"), env);
     }
   }
 });

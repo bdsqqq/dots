@@ -1,5 +1,5 @@
 diff --git a/src/input/touch_overview.rs b/src/input/touch_overview.rs
-index 6049849..e5dc61e 100644
+index cce1be0..46a4dbb 100644
 --- a/src/input/touch_overview.rs
 +++ b/src/input/touch_overview.rs
 @@ -12,7 +12,7 @@ use smithay::utils::{IsAlive, Logical, Point};
@@ -31,7 +31,7 @@ index 6049849..e5dc61e 100644
      }
  }
  
-@@ -243,8 +247,9 @@ impl Niri {
+@@ -248,8 +252,9 @@ impl Niri {
              match scan.phase {
                  Phase::Pinch => self.layout.touch_overview_end(scan.started_open),
                  Phase::Spread(window) => self.layout.touch_spread_end(&window, false),
@@ -43,7 +43,7 @@ index 6049849..e5dc61e 100644
                  }
                  _ => return,
              }
-@@ -346,7 +351,10 @@ impl State {
+@@ -351,7 +356,10 @@ impl State {
              }
              Phase::Pinch => n.layout.touch_overview_active(),
              Phase::Spread(ref window) => n.layout.touch_spread_active(&scan.output, window),
@@ -55,7 +55,7 @@ index 6049849..e5dc61e 100644
              Phase::Draining => true,
          };
          if !owns_layout
-@@ -500,6 +508,7 @@ impl State {
+@@ -507,6 +515,7 @@ impl State {
          if !matches!(action, Action::Pass) {
              scan.deadline = Instant::now() + CLAIMED_IDLE;
          }
@@ -63,7 +63,7 @@ index 6049849..e5dc61e 100644
          match action {
              Action::Pass => {
                  if matches!(input, TouchUp { .. }) {
-@@ -531,34 +540,59 @@ impl State {
+@@ -538,34 +547,59 @@ impl State {
                  };
                  n.layout.touch_spread_end(window, commit);
              }
@@ -139,7 +139,7 @@ index 6049849..e5dc61e 100644
              // recognition scan's motions already reached it, but not frame().
              t.suppressed.clone_from(n.shell_edge.held());
 diff --git a/src/input/touch_pinch.rs b/src/input/touch_pinch.rs
-index b493b00..e427bbb 100644
+index b493b00..84ec965 100644
 --- a/src/input/touch_pinch.rs
 +++ b/src/input/touch_pinch.rs
 @@ -1,3 +1,5 @@
@@ -184,25 +184,29 @@ index b493b00..e427bbb 100644
  #[derive(Default)]
  pub(super) struct Pinch {
      contacts: Vec<Contact>,
-@@ -62,6 +72,9 @@ pub(super) struct Pinch {
+@@ -62,6 +72,12 @@ pub(super) struct Pinch {
      last_ms: u32,
      first_ms: u32,
      cohort: usize,
-+    // A fifth finger landed on a hand already in motion. It isn't measured, but
-+    // five fingers move the window where four switch to another one.
-+    late_fifth: bool,
++    // How far the hand had gone when a fifth finger landed on it in motion. That
++    // one isn't measured, but if it comes along, five fingers move the window
++    // where four switch to another one.
++    late_fifth: Option<Point>,
++    // It came along far enough, and was the first to lift.
++    fifth_lifted: bool,
      // With the overview closed, there is a window that a spread would enlarge.
      pub(super) can_spread: bool,
  }
-@@ -99,6 +112,7 @@ impl Pinch {
+@@ -99,6 +115,8 @@ impl Pinch {
          if self.contacts.is_empty() {
              self.open = open;
              self.cohort = 0;
-+            self.late_fifth = false;
++            self.late_fifth = None;
++            self.fifth_lifted = false;
              self.first_ms = time_ms;
              self.last_ms = time_ms;
              self.phase = Phase::Tracking;
-@@ -117,13 +131,22 @@ impl Pinch {
+@@ -117,13 +135,66 @@ impl Pinch {
          }
          // Do not turn a resting thumb or an existing app zoom into a pinch.
          if matches!(self.phase, Phase::Tracking)
@@ -213,11 +217,55 @@ index b493b00..e427bbb 100644
          }
 +        // Too late once lifting the other four would already switch.
 +        if self.contacts.len() == 5 && time_ms.wrapping_sub(self.first_ms) <= LANDING_MS {
-+            self.late_fifth = !self.far();
++            self.late_fifth = (!self.far()).then(|| self.hand_travel());
 +        }
          self.passthrough()
      }
  
++    // A single lagging tip shouldn't pull the preview away from the hand.
++    fn hand_travel(&self) -> Point {
++        let contacts = &self.contacts[..self.cohort];
++        let median = |along: fn(&Contact) -> f64| {
++            let n = contacts.len();
++            if n == 0 {
++                return 0.;
++            }
++            let mut values = [0.; 5];
++            for (value, c) in values.iter_mut().zip(contacts) {
++                *value = along(c);
++            }
++            values[..n].sort_unstable_by(f64::total_cmp);
++            (values[(n - 1) / 2] + values[n / 2]) * 0.5
++        };
++        (
++            median(|c| c.pos.0 - c.start.0),
++            median(|c| c.pos.1 - c.start.1),
++        )
++    }
++
++    // Whether all five fingers travel. One that only rests on the screen, or
++    // brushes it, leaves a switch, and so does one that has yet to show it.
++    fn five_travel(&self, vertical: bool, moves: bool) -> bool {
++        let along = |p: Point| if vertical { p.1 } else { p.0 };
++        if self.cohort == 5 {
++            // A swipe isn't claimed unless they all come along.
++            return true;
++        }
++        if self.fifth_lifted {
++            return moves;
++        }
++        let (Some(at), Some(fifth)) = (self.late_fifth, self.contacts.get(4)) else {
++            return false;
++        };
++        let hand = along(self.hand_travel()) - along(at);
++        if hand.abs() < 0.015 {
++            return moves;
++        }
++        // Don't flicker between the two.
++        let share = if moves { 0.25 } else { 0.5 };
++        (along(fifth.pos) - along(fifth.start)) / hand >= share
++    }
++
 +    // Whether the swipe has gone far enough to do something on lift.
 +    fn far(&self) -> bool {
 +        matches!(self.phase, Phase::Swiping { offset, .. } if offset.abs() + SLOP + 1e-9 >= COMMIT)
@@ -226,7 +274,7 @@ index b493b00..e427bbb 100644
      pub(super) fn motion(&mut self, slot: u32, x: f64, y: f64, time_ms: u32) -> Action {
          if !self.tick(time_ms) || !valid(x, y) {
              return self.finish(false);
-@@ -141,7 +164,7 @@ impl Pinch {
+@@ -141,7 +212,7 @@ impl Pinch {
          let previous = match self.phase {
              Phase::Tracking if self.contacts.len() >= 4 => None,
              Phase::Claimed { progress } => Some(progress),
@@ -235,7 +283,7 @@ index b493b00..e427bbb 100644
              Phase::Spreading { progress } => return self.spread(Some(progress)),
              _ => return self.passthrough(),
          };
-@@ -199,10 +222,7 @@ impl Pinch {
+@@ -199,10 +270,7 @@ impl Pinch {
          }
      }
  
@@ -247,14 +295,16 @@ index b493b00..e427bbb 100644
          let contacts = &self.contacts[..self.cohort];
          let mut xs = [0.; 5];
          let mut ys = [0.; 5];
-@@ -216,8 +236,18 @@ impl Pinch {
-             values[..n].sort_unstable_by(f64::total_cmp);
-             (values[(n - 1) / 2] + values[n / 2]) * 0.5
-         };
--        let x = median(xs);
--        let y = median(ys);
-+        let mut x = median(xs);
-+        let mut y = median(ys);
+@@ -210,14 +278,17 @@ impl Pinch {
+             xs[i] = c.pos.0 - c.start.0;
+             ys[i] = c.pos.1 - c.start.1;
+         }
+-        // A single lagging tip shouldn't pull the preview away from the hand.
+-        let median = |mut values: [f64; 5]| {
+-            let n = contacts.len();
+-            values[..n].sort_unstable_by(f64::total_cmp);
+-            (values[(n - 1) / 2] + values[n / 2]) * 0.5
++        let (mut x, mut y) = self.hand_travel();
 +        // It keeps the axis it was claimed on. From here on, x is along it.
 +        let vertical = previous.map_or(y.abs() > x.abs(), |(swipe, _)| swipe.vertical);
 +        if vertical {
@@ -263,12 +313,14 @@ index b493b00..e427bbb 100644
 +        }
 +        let swipe = TouchSwipe {
 +            vertical,
-+            moves: self.cohort == 5 || self.late_fifth,
-+        };
++            moves: self.five_travel(vertical, previous.is_some_and(|(swipe, _)| swipe.moves)),
+         };
+-        let x = median(xs);
+-        let y = median(ys);
          let offset = (x.abs() - SLOP).max(0.).copysign(x);
          let parallel = x.abs() > SLOP + 1e-9
              && y.abs() * 2. <= x.abs()
-@@ -231,16 +261,21 @@ impl Pinch {
+@@ -231,16 +302,21 @@ impl Pinch {
              return Action::Pass;
          }
          // Continue to track x through a reversal. Check intent again at release:
@@ -294,17 +346,19 @@ index b493b00..e427bbb 100644
              Some(_) => Action::SwipeUpdate(offset),
          }
      }
-@@ -259,6 +294,9 @@ impl Pinch {
+@@ -259,6 +335,11 @@ impl Pinch {
              )
              && i >= self.cohort
          {
 +            // It may just have brushed the screen. But if the hand is far enough
 +            // along, this is the first finger to lift.
-+            self.late_fifth &= self.far();
++            self.fifth_lifted = self.contacts.len() == 4 && self.far();
++            // Another one landing later is not this one.
++            self.late_fifth = None;
              return Action::Consume;
          }
          // Settle from the last displayed frame, not a partial lift scan.
-@@ -359,7 +397,7 @@ fn travel(contacts: &mut [Contact], open: bool, tracking: bool) -> Travel {
+@@ -359,7 +440,7 @@ fn travel(contacts: &mut [Contact], open: bool, tracking: bool) -> Travel {
  
  #[cfg(test)]
  mod tests {
@@ -313,7 +367,7 @@ index b493b00..e427bbb 100644
  
      // Synthetic fingertip offsets (mm) from thumb through pinky.
      const HAND: [Point; 5] = [
-@@ -531,7 +569,13 @@ mod tests {
+@@ -531,7 +612,13 @@ mod tests {
              for open in [false, true] {
                  for short_side in [540., 800., 1200.] {
                      let mut p = Pinch::default();
@@ -328,7 +382,7 @@ index b493b00..e427bbb 100644
                      for i in 0..72 {
                          let (s, c) = (i as f64 * 0.17).sin_cos();
                          let points = HAND.map(|(x, y)| {
-@@ -620,7 +664,7 @@ mod tests {
+@@ -620,7 +707,7 @@ mod tests {
                  let drag = hand(1. - 0.15 * k).map(|(x, y)| (x + 0.25 * k, y));
                  match scan(&mut p, &drag[..n], 10 + i, claimed) {
                      Pass if !claimed => (),
@@ -337,7 +391,7 @@ index b493b00..e427bbb 100644
                      SwipeUpdate(x) if claimed && x > 0. => (),
                      action => panic!("unexpected {action:?}"),
                  }
-@@ -652,7 +696,7 @@ mod tests {
+@@ -652,7 +739,7 @@ mod tests {
                          let action = scan(&mut p, &slide(dx, 0.)[..n], i * 8, i > 10);
                          match action {
                              Pass if i <= 9 => continue,
@@ -346,7 +400,7 @@ index b493b00..e427bbb 100644
                              SwipeUpdate(v) if i > 10 => {
                                  assert!((v - dx + sign * 0.045).abs() < 1e-9)
                              }
-@@ -699,7 +743,7 @@ mod tests {
+@@ -699,7 +786,7 @@ mod tests {
                          }
                          match scan(&mut p, &points[..n], 56 + i * 8, claimed) {
                              Pass if !claimed => (),
@@ -355,7 +409,7 @@ index b493b00..e427bbb 100644
                              SwipeUpdate(_) | Consume if claimed => (),
                              action => panic!("unexpected {action:?}"),
                          }
-@@ -714,9 +758,9 @@ mod tests {
+@@ -714,9 +801,9 @@ mod tests {
      }
  
      #[test]
@@ -367,7 +421,7 @@ index b493b00..e427bbb 100644
                  let mut p = Pinch::default();
                  land(&mut p, &hand(1.)[..n], 0, open);
                  assert_eq!(scan(&mut p, &slide(dx, dy)[..n], 8, false), Pass);
-@@ -747,12 +791,14 @@ mod tests {
+@@ -747,12 +834,14 @@ mod tests {
              land(&mut p, &hand(1.)[..4], 0, false);
              let claimed = dx > 0.045;
              let action = scan(&mut p, &slide(dx, 0.)[..4], 8, false);
@@ -384,7 +438,7 @@ index b493b00..e427bbb 100644
              assert_eq!(p.motion(4, 0., 0., 32), Consume);
              assert_eq!(p.frame(), Consume);
              assert_eq!(p.up(4, 40), Consume);
-@@ -765,6 +811,99 @@ mod tests {
+@@ -765,6 +854,133 @@ mod tests {
          }
      }
  
@@ -425,19 +479,24 @@ index b493b00..e427bbb 100644
 +    }
 +
 +    #[test]
-+    fn a_late_fifth_finger_moves_only_before_a_switch_is_due() {
-+        // How far the four have gone when it lands, when that is, and whether it counts.
-+        for (dy, ms, moves) in [
-+            (0.03, 100, true),
-+            (0.06, 100, true),
-+            (0.115, 240, true),
-+            (0.115, 241, false),
-+            (0.12, 100, false),
-+            (0.2, 100, false),
++    fn a_late_fifth_finger_moves_only_if_it_comes_along_before_a_switch_is_due() {
++        // How far the four have gone when it lands, when that is, how much of
++        // their way it goes along, and whether it counts.
++        for (dy, ms, share, moves) in [
++            (0.03, 100, 1., true),
++            (0.06, 100, 1., true),
++            (0.06, 100, 0.7, true),
++            (0.115, 240, 1., true),
++            (0.03, 100, 0., false),
++            (0.06, 100, 0., false),
++            (0.06, 100, 0.2, false),
++            (0.06, 100, -1., false),
++            (0.115, 241, 1., false),
++            (0.12, 100, 1., false),
 +        ] {
 +            let mut p = Pinch::default();
 +            land(&mut p, &hand(1.)[..4], 0, false);
-+            let claimed = dy > 0.045;
++            let mut claimed = dy > 0.045;
 +            let first = scan(&mut p, &slide(0., -dy)[..4], ms - 1, false);
 +            assert_eq!(
 +                claimed,
@@ -445,23 +504,49 @@ index b493b00..e427bbb 100644
 +            );
 +            let tail = if claimed { Consume } else { Pass };
 +            assert_eq!(p.down(4, 1.2, 0.7, ms, false), tail);
-+            match p.frame() {
-+                SwipeBegin(swipe, v) if claimed && moves => {
-+                    assert_eq!(swipe, kind(true, true));
-+                    assert!((v + dy - 0.045).abs() < 1e-9);
++            // It has yet to show what it is there for.
++            assert_eq!(p.frame(), tail);
++            let mut last = kind(true, false);
++            for i in 1..=10 {
++                let y = dy + (0.25 - dy) * f64::from(i) / 10.;
++                let mut points = slide(0., -y);
++                points[4] = (1.2, 0.7 - (y - dy) * share);
++                match scan(&mut p, &points, ms + 10 * i, claimed) {
++                    SwipeBegin(swipe, _) => (claimed, last) = (true, swipe),
++                    SwipeUpdate(_) if claimed => (),
++                    action => assert!(!claimed && action == Pass, "{action:?}"),
 +                }
-+                action => assert!(action == tail && !(claimed && moves), "{action:?}"),
 +            }
-+            let next = scan(&mut p, &slide(0., -0.25)[..4], ms + 10, claimed);
-+            if claimed {
-+                assert!(matches!(next, SwipeUpdate(_)));
-+            } else {
-+                assert!(matches!(next, SwipeBegin(s, _) if s == kind(true, true)));
-+            }
-+            // It lifts first, a while before the others: still one move.
-+            assert_eq!(p.up(4, ms + 20), Consume);
++            assert_eq!(last, kind(true, moves), "{dy} {ms} {share}");
++            // It lifts first, a while before the others: still the same.
++            assert_eq!(p.up(4, ms + 120), Consume);
 +            assert_eq!(p.frame(), Consume);
-+            assert_eq!(p.up(0, ms + 100), SwipeEnd(-1));
++            assert_eq!(p.up(0, ms + 200), SwipeEnd(-1));
++        }
++    }
++
++    #[test]
++    fn five_fingers_that_landed_together_do_not_move_while_one_rests() {
++        for resting in 0..5 {
++            for (dx, dy) in [(0.2, 0.), (-0.2, 0.), (0., 0.2), (0., -0.2)] {
++                let mut p = Pinch::default();
++                land(&mut p, &hand(1.), 0, false);
++                let mut claimed = false;
++                for i in 1..=20 {
++                    let k = f64::from(i) / 20.;
++                    let mut points = slide(dx * k, dy * k);
++                    points[resting] = hand(1.)[resting];
++                    match scan(&mut p, &points, 10 * i, claimed) {
++                        SwipeBegin(swipe, _) => {
++                            assert!(!swipe.moves, "{resting} {dx} {dy} {i}");
++                            claimed = true;
++                        }
++                        // Or it looks like a squeeze.
++                        Begin(_) => break,
++                        _ => (),
++                    }
++                }
++            }
 +        }
 +    }
 +
@@ -469,9 +554,12 @@ index b493b00..e427bbb 100644
 +    fn a_fifth_finger_that_only_brushes_the_screen_leaves_a_switch() {
 +        let mut p = Pinch::default();
 +        land(&mut p, &hand(1.)[..4], 0, false);
-+        scan(&mut p, &slide(0.06, 0.)[..4], 20, false);
++        scan(&mut p, &slide(0.05, 0.)[..4], 20, false);
 +        assert_eq!(p.down(4, 1.2, 0.7, 30, false), Consume);
-+        assert!(matches!(p.frame(), SwipeBegin(s, _) if s.moves));
++        assert_eq!(p.frame(), Consume);
++        let mut points = slide(0.08, 0.);
++        points[4] = (1.23, 0.7);
++        assert!(matches!(scan(&mut p, &points, 40, true), SwipeBegin(s, _) if s.moves));
 +        assert_eq!(p.up(4, 50), Consume);
 +        assert!(matches!(p.frame(), SwipeBegin(s, _) if !s.moves));
 +        assert!(matches!(
@@ -484,7 +572,7 @@ index b493b00..e427bbb 100644
      #[test]
      fn turning_vertical_or_a_bad_event_cancels_the_swipe() {
          for fault in 0..5 {
-@@ -772,7 +911,7 @@ mod tests {
+@@ -772,7 +988,7 @@ mod tests {
              land(&mut p, &hand(1.), 0, false);
              assert!(matches!(
                  scan(&mut p, &slide(-0.2, 0.), 8, false),
@@ -507,7 +595,7 @@ index 8846a03..5b3da8a 100644
              return;
          };
 diff --git a/src/layout/mod.rs b/src/layout/mod.rs
-index 3790b15..31f3ca5 100644
+index 3790b15..72f1a93 100644
 --- a/src/layout/mod.rs
 +++ b/src/layout/mod.rs
 @@ -55,6 +55,7 @@ use workspace::{WorkspaceAddWindowTarget, WorkspaceId};
@@ -527,6 +615,27 @@ index 3790b15..31f3ca5 100644
                      && !mon.active_workspace_ref().floating().resizing()
              })
      }
+@@ -4953,7 +4954,10 @@ impl<W: LayoutElement> Layout<W> {
+         }
+         let ws = self.active_workspace_mut().unwrap();
+         let landed = origin.landed.as_ref().unwrap_or(&origin.window);
+-        if ws.id() != origin.workspace || ws.active_window().map(|w| w.id()) != Some(landed) {
++        // The focus is back on the first window if this hand has already done something else.
++        let focus = ws.active_window().map(|w| w.id());
++        let focused = focus == Some(&origin.window);
++        if ws.id() != origin.workspace || !(focused || focus == Some(landed)) {
+             return false;
+         }
+         if origin.started_floating() {
+@@ -4979,7 +4983,7 @@ impl<W: LayoutElement> Layout<W> {
+                 }
+                 ws.scrolling_mut().touch_swipe_end(0);
+             }
+-            return landed == &origin.window || ws.activate_window(&origin.window);
++            return focused || ws.activate_window(&origin.window);
+         }
+ 
+         if !ws.scrolling_mut().touch_swipe_begin(origin) {
 diff --git a/src/layout/monitor.rs b/src/layout/monitor.rs
 index 1094c19..a7d399a 100644
 --- a/src/layout/monitor.rs
@@ -599,10 +708,10 @@ index 1094c19..a7d399a 100644
          if let Some(WorkspaceSwitch::Gesture(WorkspaceSwitchGesture {
              dnd_last_event_time: Some(_),
 diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
-index 12a6e4b..e59c568 100644
+index 87f4400..60d008e 100644
 --- a/src/layout/scrolling.rs
 +++ b/src/layout/scrolling.rs
-@@ -1199,6 +1199,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -1222,6 +1222,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
          tile
      }
  
@@ -613,7 +722,7 @@ index 12a6e4b..e59c568 100644
      pub fn active_column(&self) -> Option<&Column<W>> {
          if self.columns.is_empty() {
              return None;
-@@ -4543,6 +4547,10 @@ impl<W: LayoutElement> Column<W> {
+@@ -4582,6 +4586,10 @@ impl<W: LayoutElement> Column<W> {
          );
      }
  
@@ -621,10 +730,10 @@ index 12a6e4b..e59c568 100644
 +        self.active_tile_idx
 +    }
 +
-     pub(super) fn is_half_wide(&self) -> bool {
-         self.width == ColumnWidth::Proportion(0.5)
-             && !self.is_full_width
-@@ -5742,7 +5750,9 @@ impl<W: LayoutElement> Column<W> {
+     /// The width it is set to, as far as its windows allow.
+     fn constrained_width(&self) -> f64 {
+         let min = self.tiles.iter().map(|tile| tile.min_size_nonfullscreen().w);
+@@ -5791,7 +5799,9 @@ impl<W: LayoutElement> Column<W> {
          zip(&self.tiles, offsets)
      }
  
@@ -697,10 +806,10 @@ index 1b2c224..013b0d8 100644
                  let name = format!("output{output_idx}");
                  let Some(output) = layout.outputs().find(|o| o.name() == name).cloned() else {
 diff --git a/src/layout/tile.rs b/src/layout/tile.rs
-index 614f01f..7c099ba 100644
+index fdfe89e..8d23aca 100644
 --- a/src/layout/tile.rs
 +++ b/src/layout/tile.rs
-@@ -137,6 +137,9 @@ pub struct Tile<W: LayoutElement> {
+@@ -140,6 +140,9 @@ pub struct Tile<W: LayoutElement> {
      /// Offset during the initial interactive move rubberband.
      pub(super) interactive_move_offset: Point<f64, Logical>,
  
@@ -710,15 +819,15 @@ index 614f01f..7c099ba 100644
      /// Snapshot of the last render for use in the close animation.
      unmap_snapshot: Option<TileRenderSnapshot>,
  
-@@ -379,6 +382,7 @@ impl<W: LayoutElement> Tile<W> {
-             spread: None,
+@@ -383,6 +386,7 @@ impl<W: LayoutElement> Tile<W> {
+             spread_gave_up: false,
              half_tiled: None,
              interactive_move_offset: Point::from((0., 0.)),
 +            carried: Point::from((0., 0.)),
              unmap_snapshot: None,
              shell_corner_radius: None,
              rounded_corner_damage: Default::default(),
-@@ -892,7 +896,7 @@ impl<W: LayoutElement> Tile<W> {
+@@ -905,7 +909,7 @@ impl<W: LayoutElement> Tile<W> {
              offset.y += move_.from * move_.anim.value();
          }
  
@@ -728,7 +837,7 @@ index 614f01f..7c099ba 100644
          offset
      }
 diff --git a/src/layout/touch.rs b/src/layout/touch.rs
-index 27448b4..ee9eac8 100644
+index 1d210dd..f59d859 100644
 --- a/src/layout/touch.rs
 +++ b/src/layout/touch.rs
 @@ -1,12 +1,15 @@
@@ -900,7 +1009,7 @@ index 27448b4..ee9eac8 100644
      fn tile_mut(&mut self, id: &W::Id) -> Option<&mut Tile<W>> {
          self.workspaces_mut()
              .find(|ws| ws.has_window(id))?
-@@ -304,3 +451,48 @@ impl<W: LayoutElement> Layout<W> {
+@@ -312,3 +459,48 @@ impl<W: LayoutElement> Layout<W> {
          self.interactive_move_update(window, still, output.clone(), pos_within_output)
      }
  }
@@ -950,10 +1059,10 @@ index 27448b4..ee9eac8 100644
 +    }
 +}
 diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
-index e996076..c8133e4 100644
+index b6b0c6f..5ddc68c 100644
 --- a/src/layout/workspace.rs
 +++ b/src/layout/workspace.rs
-@@ -2054,6 +2054,10 @@ impl<W: LayoutElement> Workspace<W> {
+@@ -2063,6 +2063,10 @@ impl<W: LayoutElement> Workspace<W> {
          &mut self.scrolling
      }
  
@@ -965,29 +1074,10 @@ index e996076..c8133e4 100644
          &self.floating
      }
 diff --git a/src/tests/touch_overview.rs b/src/tests/touch_overview.rs
-index 4d6044b..23823db 100644
+index 01d3f42..bde1959 100644
 --- a/src/tests/touch_overview.rs
 +++ b/src/tests/touch_overview.rs
-@@ -39,6 +39,18 @@ fn point(slot: u32, radius: f64, ms: u32) -> TestTouchEvent {
-     }
- }
- 
-+/// A finger of a hand that moves as one.
-+pub(super) fn hand_finger(f: &mut Fixture, slot: u32, by: (f64, f64), ms: u32, lands: bool) {
-+    let mut event = point(slot, 0.1, ms);
-+    event.pos.0 += by.0;
-+    event.pos.1 += by.1;
-+    f.niri_state().process_input_event(if lands {
-+        Event::TouchDown { event }
-+    } else {
-+        Event::TouchMotion { event }
-+    });
-+}
-+
- pub(super) fn frame(f: &mut Fixture, ms: u32) {
-     f.niri_state().process_input_event(Event::TouchFrame {
-         event: point(0, 0., ms),
-@@ -1153,12 +1165,9 @@ fn float_swipe_uses_nearest_center_and_never_skips_or_moves_a_window() {
+@@ -1165,12 +1165,9 @@ fn float_swipe_uses_nearest_center_and_never_skips_or_moves_a_window() {
      assert_eq!(geometry.len(), 3);
      for (dx, expected) in [(-0.3, middle), (-0.3, right), (0.3, middle), (0.3, left)] {
          let before = focused_id(&mut f);
@@ -1002,7 +1092,7 @@ index 4d6044b..23823db 100644
          lift(&mut f);
          assert_eq!(focused_id(&mut f), expected);
          assert_eq!(float_geometry(&mut f), geometry);
-@@ -1393,7 +1402,8 @@ fn swipe_abort_refits_the_active_column_after_a_new_strut() {
+@@ -1405,7 +1402,8 @@ fn swipe_abort_refits_the_active_column_after_a_new_strut() {
  
  #[test]
  fn swipe_moves_real_tiles_and_only_focuses_the_final_neighbour_on_lift() {
@@ -1012,7 +1102,7 @@ index 4d6044b..23823db 100644
          let mut f = three_columns();
          translate(&mut f, count, 0., 0);
          translate(&mut f, count, sign * 0.04, 10);
-@@ -1412,11 +1422,6 @@ fn swipe_moves_real_tiles_and_only_focuses_the_final_neighbour_on_lift() {
+@@ -1424,11 +1422,6 @@ fn swipe_moves_real_tiles_and_only_focuses_the_final_neighbour_on_lift() {
          assert_eq!(focused_tile(&mut f), (1, 0.));
          translate(&mut f, count, -sign * 0.30, 50);
          assert!(focused_tile(&mut f).1 * sign < 0.);
@@ -1024,15 +1114,45 @@ index 4d6044b..23823db 100644
          lift(&mut f);
          assert_eq!(focused_tile(&mut f), (if sign < 0. { 0 } else { 2 }, 0.));
          assert!(!f.niri().layout.is_overview_open());
-diff --git a/src/tests/touch_windows.rs b/src/tests/touch_windows.rs
-index 712dc3d..a933153 100644
---- a/src/tests/touch_windows.rs
-+++ b/src/tests/touch_windows.rs
-@@ -552,3 +552,305 @@ fn a_float_thrown_down_glides_on_and_stays_reachable() {
-         Rectangle::from_size((1000., 1000.).into()).contains(rect.loc + Point::from((10., 10.)));
-     assert!(on_screen, "{rect:?}");
+@@ -1753,3 +1746,30 @@ fn a_lost_release_brings_the_gestures_back_without_expiring_a_resting_finger() {
+         assert_eq!(events.iter().filter(|e| **e == "cancel").count(), 1);
+     }
  }
 +
++#[test]
++fn a_fifth_finger_that_brushes_the_screen_does_not_end_a_swipe_from_a_neighbour() {
++    let mut f = half_columns();
++    // The first finger lands on B while A has the focus.
++    translate_at(&mut f, 4, 0.75, 0., 0);
++    assert_eq!(focused_tile(&mut f), (1, 500.));
++    translate_at(&mut f, 4, 0.75, -0.05, 20);
++    let mut fifth = |ms: u32, dx: f64, lands: bool| {
++        let mut event = point(4, 0., ms);
++        event.pos.0 += 0.25 + dx;
++        f.niri_state().process_input_event(if lands {
++            Event::TouchDown { event }
++        } else {
++            Event::TouchMotion { event }
++        });
++    };
++    fifth(30, -0.05, true);
++    fifth(40, -0.09, false);
++    translate_at(&mut f, 4, 0.75, -0.09, 40);
++    up(&mut f, 4, 50);
++    frame(&mut f, 50);
++    translate_at(&mut f, 4, 0.75, -0.2, 60);
++    lift(&mut f);
++    // One to the right of A.
++    assert_eq!(focused_tile(&mut f).0, 1);
++}
+diff --git a/src/tests/touch_windows.rs b/src/tests/touch_windows.rs
+index 2d1b41f..6dc394d 100644
+--- a/src/tests/touch_windows.rs
++++ b/src/tests/touch_windows.rs
+@@ -556,6 +556,308 @@ fn a_float_thrown_down_glides_on_and_stays_reachable() {
+     assert!(on_screen, "{rect:?}");
+ }
+ 
 +/// A hand of this many fingers, moved by this much of the screen.
 +fn hand(f: &mut Fixture, count: u32, (dx, dy): (f64, f64), ms: u32) {
 +    for i in 0..count {
@@ -1204,7 +1324,7 @@ index 712dc3d..a933153 100644
 +        hand(&mut f, 4, at(travel), 40);
 +        hand_finger(&mut f, 4, at(travel), 60, true);
 +        frame(&mut f, 60);
-+        hand(&mut f, 4, at(0.25), 80);
++        hand(&mut f, 5, at(0.25), 80);
 +        // The late one is also the first to lift, on its own.
 +        lift_hand(&mut f, 5);
 +        f.double_roundtrip(id);
@@ -1334,3 +1454,7 @@ index 712dc3d..a933153 100644
 +        assert!(!f.niri().seat.get_pointer().unwrap().is_grabbed());
 +    }
 +}
++
+ /// Lands on a window in flight, and holds still.
+ fn catch_in_flight(f: &mut Fixture, id: ClientId) -> (f64, f64) {
+     press(f, (0.2, 0.3));

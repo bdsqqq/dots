@@ -14,10 +14,10 @@ index 73a79c5..f7169ce 100644
          self.start_time + self.duration
      }
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index 3bd2a6d..3835344 100644
+index ed8577a..1ab4ab8 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -5192,7 +5192,22 @@ impl State {
+@@ -5193,7 +5193,22 @@ impl State {
                  }
              }
          } else if !handle.is_grabbed() {
@@ -25,7 +25,7 @@ index 3bd2a6d..3835344 100644
 +            let thrown = under
 +                .window
 +                .as_ref()
-+                .filter(|_| self.niri.shell_edge_enabled && !self.niri.is_locked());
++                .filter(|_| self.niri.shell_edge_enabled && self.shell_touch_allowed());
 +            let caught = thrown.and_then(|(window, _)| {
 +                let start_data = AnyStartData::Touch(TouchGrabStartData {
 +                    focus: None,
@@ -42,7 +42,7 @@ index 3bd2a6d..3835344 100644
                  let output = output.clone();
  
 diff --git a/src/input/move_grab.rs b/src/input/move_grab.rs
-index b10db89..c27f3e4 100644
+index b10db89..6a954bf 100644
 --- a/src/input/move_grab.rs
 +++ b/src/input/move_grab.rs
 @@ -18,6 +18,7 @@ use smithay::input::{tablet, SeatHandler};
@@ -107,7 +107,18 @@ index b10db89..c27f3e4 100644
              GestureState::ViewOffset => {
                  layout.view_offset_gesture_end(Some(false));
              }
-@@ -492,6 +518,8 @@ impl TouchGrab<State> for MoveGrab {
+@@ -288,6 +314,10 @@ impl MoveGrab {
+             }
+         }
+ 
++        // It may have closed since the last frame.
++        if !data.niri.layout.has_window(&self.window) {
++            return false;
++        }
+         data.niri.layout.toggle_window_floating(Some(&self.window));
+         data.niri.queue_redraw_all();
+ 
+@@ -492,6 +522,8 @@ impl TouchGrab<State> for MoveGrab {
          handle.up(data, event);
  
          if event.slot == self.start_data.unwrap_touch().slot {
@@ -116,7 +127,7 @@ index b10db89..c27f3e4 100644
              handle.unset_grab(self, data);
          }
      }
-@@ -510,7 +538,9 @@ impl TouchGrab<State> for MoveGrab {
+@@ -510,7 +542,9 @@ impl TouchGrab<State> for MoveGrab {
          }
  
          self.new_location = event.location;
@@ -179,7 +190,7 @@ index e4300a7..af7efb6 100644
  struct Event {
      delta: f64,
 diff --git a/src/input/touch_overview.rs b/src/input/touch_overview.rs
-index 436a867..6049849 100644
+index 1356033..cce1be0 100644
 --- a/src/input/touch_overview.rs
 +++ b/src/input/touch_overview.rs
 @@ -43,13 +43,14 @@ struct Grip {
@@ -198,7 +209,7 @@ index 436a867..6049849 100644
      }
  }
  
-@@ -241,6 +242,7 @@ impl Niri {
+@@ -246,6 +247,7 @@ impl Niri {
              self.event_loop.remove(scan.timer);
              match scan.phase {
                  Phase::Pinch => self.layout.touch_overview_end(scan.started_open),
@@ -206,7 +217,7 @@ index 436a867..6049849 100644
                  Phase::Swipe(origin) => {
                      self.layout.touch_swipe_end(&origin, 0);
                  }
-@@ -343,6 +345,7 @@ impl State {
+@@ -348,6 +350,7 @@ impl State {
                      && n.layout.is_overview_open() == scan.started_open
              }
              Phase::Pinch => n.layout.touch_overview_active(),
@@ -214,7 +225,7 @@ index 436a867..6049849 100644
              Phase::Swipe(ref origin) => n.layout.touch_swipe_active(&scan.output, origin),
              Phase::Draining => true,
          };
-@@ -471,6 +474,13 @@ impl State {
+@@ -478,6 +481,13 @@ impl State {
          let t = &mut n.touch_overview;
          let scan = t.scan.as_mut().unwrap();
          let slot = id.1 as u32;
@@ -228,7 +239,7 @@ index 436a867..6049849 100644
          if scan.phase.claimed() && matches!(input, TouchDown { .. }) {
              t.suppressed.insert(id);
          }
-@@ -503,6 +513,24 @@ impl State {
+@@ -510,6 +520,24 @@ impl State {
                  scan.phase = Phase::Pinch;
                  n.layout.touch_overview_update(value);
              }
@@ -253,7 +264,7 @@ index 436a867..6049849 100644
              Action::SwipeBegin(value) => {
                  // Do not cancel the client until the first direction is eligible.
                  let Some(origin) = scan
-@@ -527,12 +555,18 @@ impl State {
+@@ -534,12 +562,18 @@ impl State {
                  }
              }
          }
@@ -275,7 +286,7 @@ index 436a867..6049849 100644
              // all fingers lift, without keeping any gesture coordinates.
              scan.pinch = Pinch::default();
 diff --git a/src/input/touch_overview_grab.rs b/src/input/touch_overview_grab.rs
-index fe38c81..00c2b8c 100644
+index fe38c81..3cf0432 100644
 --- a/src/input/touch_overview_grab.rs
 +++ b/src/input/touch_overview_grab.rs
 @@ -13,6 +13,7 @@ use smithay::input::{tablet, SeatHandler};
@@ -319,7 +330,19 @@ index fe38c81..00c2b8c 100644
              }
          };
  
-@@ -299,6 +310,7 @@ impl TouchGrab<State> for TouchOverviewGrab {
+@@ -279,6 +290,11 @@ impl TouchGrab<State> for TouchOverviewGrab {
+ 
+         if matches!(self.gesture, GestureState::InteractiveMove) {
+             if let Some(window) = &self.window.as_ref() {
++                // It may have closed since the last frame.
++                if !data.niri.layout.has_window(window) {
++                    handle.unset_grab(self, data);
++                    return;
++                }
+                 data.niri.layout.toggle_window_floating(Some(window));
+                 data.niri.queue_redraw_all();
+             }
+@@ -299,6 +315,7 @@ impl TouchGrab<State> for TouchOverviewGrab {
              data.niri.release_overview_grip(self.new_location);
          }
          self.released = !self.multi_touch;
@@ -327,7 +350,7 @@ index fe38c81..00c2b8c 100644
          handle.unset_grab(self, data);
      }
  
-@@ -321,7 +333,9 @@ impl TouchGrab<State> for TouchOverviewGrab {
+@@ -321,7 +338,9 @@ impl TouchGrab<State> for TouchOverviewGrab {
                  .update_overview_grip(self.start_data.location(), event.location);
              return;
          }
@@ -749,22 +772,41 @@ index aec0c6c..3790b15 100644
                  // Interactive move into floating barely animates (it doesn't really move after
                  // being dropped), so setting it as moving between workspaces would just cause it to
 diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
-index 9a0daa6..12a6e4b 100644
+index 9a0daa6..87f4400 100644
 --- a/src/layout/scrolling.rs
 +++ b/src/layout/scrolling.rs
-@@ -47,6 +47,11 @@ pub struct ScrollingSpace<W: LayoutElement> {
+@@ -47,6 +47,9 @@ pub struct ScrollingSpace<W: LayoutElement> {
      /// Ongoing interactive resize.
      interactive_resize: Option<InteractiveResize<W>>,
  
-+    /// A window thrown to a side of the screen, and whether that is the right one.
-+    ///
-+    /// The view waits there until its column is half as wide as the screen.
-+    half_tiling: Option<(W::Id, bool)>,
++    /// A window thrown to a side of the screen, until it has the size for that.
++    half_tiling: Option<HalfTiling<W>>,
 +
      /// Offset of the view computed from the active column.
      ///
      /// Any gaps, including left padding from work area left exclusive zone, is handled
-@@ -336,6 +341,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -321,6 +324,20 @@ struct MoveAnimation {
+     is_between_workspaces: bool,
+ }
+ 
++/// The view waits at that side of the screen until the client has resized.
++#[derive(Debug)]
++struct HalfTiling<W: LayoutElement> {
++    window: W::Id,
++    right: bool,
++    /// How wide the column was.
++    from: f64,
++    /// It may never take the width it is asked for.
++    until: Duration,
++}
++
++/// How long the view waits for a client to resize.
++const HALF_TILING_TIMEOUT: Duration = Duration::from_secs(1);
++
+ impl<W: LayoutElement> ScrollingSpace<W> {
+     pub fn new(
+         view_size: Size<f64, Logical>,
+@@ -336,6 +353,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
              data: Vec::new(),
              active_column_idx: 0,
              interactive_resize: None,
@@ -772,7 +814,32 @@ index 9a0daa6..12a6e4b 100644
              view_offset: ViewOffset::Static(0.),
              activate_prev_column_on_removal: None,
              view_offset_to_restore: None,
-@@ -849,6 +855,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -382,6 +400,16 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+     }
+ 
+     pub fn advance_animations(&mut self) {
++        let now = self.clock.now_unadjusted();
++        if self.half_tiling.take_if(|half| now >= half.until).is_some()
++            && self.interactive_resize.is_none()
++            && !self.view_offset.is_gesture()
++        {
++            // It keeps the width it has, which may not fit there.
++            let config = self.options.animations.horizontal_view_movement.0;
++            self.animate_view_offset_to_column_with_config(None, self.active_column_idx, None, config);
++        }
++
+         if let ViewOffset::Animation(anim) = &self.view_offset {
+             if anim.is_done() {
+                 self.view_offset = ViewOffset::Static(anim.to());
+@@ -427,6 +455,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+         self.view_offset.is_animation_ongoing()
+             || self.columns.iter().any(Column::are_animations_ongoing)
+             || !self.closing_windows.is_empty()
++            || self.half_tiling.is_some()
+     }
+ 
+     pub fn are_transitions_ongoing(&self) -> bool {
+@@ -849,6 +878,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
              self.activate_prev_column_on_removal = None;
              self.view_offset_to_restore = None;
              self.interactive_resize = None;
@@ -780,7 +847,7 @@ index 9a0daa6..12a6e4b 100644
          }
      }
  
-@@ -1460,8 +1467,103 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -1460,8 +1490,119 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                  // FIXME: we will want to skip the animation in some cases here to make continuously
                  // resizing windows not look janky.
                  self.animate_view_offset_to_column_with_config(None, col_idx, None, config);
@@ -789,6 +856,9 @@ index 9a0daa6..12a6e4b 100644
          }
 +
 +        // The client has the size it was spread to: go on from what is on screen.
++        if !self.columns[col_idx].tiles[tile_idx].is_spread() {
++            return;
++        }
 +        let find = |(tile, _): &(&mut Tile<W>, _)| tile.window().id() == window;
 +        let animations = &self.options.animations;
 +        let (resize, view) = (
@@ -853,30 +923,43 @@ index 9a0daa6..12a6e4b 100644
 +        let col = &mut self.columns[idx];
 +        col.set_column_width(SizeChange::SetProportion(50.), None, true);
 +        cancel_resize_for_column(&mut self.interactive_resize, col);
-+        let id = col.tiles[col.active_tile_idx].window().id().clone();
-+        self.half_tiling = Some((id, right));
++        self.half_tiling = Some(HalfTiling {
++            window: col.tiles[col.active_tile_idx].window().id().clone(),
++            right,
++            from: col.width(),
++            until: self.clock.now_unadjusted() + HALF_TILING_TIMEOUT,
++        });
 +        self.align_half_tiled(self.options.animations.window_movement.0);
 +    }
 +
 +    fn align_half_tiled(&mut self, config: niri_config::Animation) {
-+        let Some((id, right)) = &self.half_tiling else {
++        let Some(half) = &self.half_tiling else {
 +            return;
 +        };
-+        let right = *right;
 +        let idx = self.active_column_idx;
 +        let col = &self.columns[idx];
-+        if !col.contains(id) || !col.is_half_wide() || self.is_centering_focused_column() {
++        if !col.contains(&half.window)
++            || !col.is_half_wide()
++            || self.is_centering_focused_column()
++        {
 +            self.half_tiling = None;
 +            return;
 +        }
-+        let width = col.resolve_column_width(col.width);
-+        if (col.width() - width).abs() <= 1. {
-+            // From here on the view is the user's again.
++        // The client may not go as narrow, or answer with a width of its own.
++        let right = half.right;
++        let (now, asked) = (col.width(), col.constrained_width());
++        let width = if (now - half.from).abs() > 1. {
++            now
++        } else {
++            asked
++        };
++        if (now - asked).abs() <= 1. || (now - half.from).abs() > 1. {
++            // It has resized. From here on the view is the user's again.
 +            self.half_tiling = None;
 +        }
 +        let (area, gap) = (self.working_area, self.options.layout.gaps);
 +        let x = if right {
-+            area.size.w - width - gap
++            f64::max(area.size.w - width - gap, gap)
 +        } else {
 +            gap
 +        };
@@ -884,10 +967,20 @@ index 9a0daa6..12a6e4b 100644
      }
  
      pub fn scroll_amount_to_activate(&self, window: &W::Id) -> f64 {
-@@ -4441,6 +4543,16 @@ impl<W: LayoutElement> Column<W> {
+@@ -4441,6 +4582,26 @@ impl<W: LayoutElement> Column<W> {
          );
      }
  
++    /// The width it is set to, as far as its windows allow.
++    fn constrained_width(&self) -> f64 {
++        let min = self.tiles.iter().map(|tile| tile.min_size_nonfullscreen().w);
++        let max = self.tiles.iter().map(|tile| tile.max_size_nonfullscreen().w);
++        let min = min.fold(1., f64::max);
++        let max = max.filter(|w| *w > 0.).fold(f64::INFINITY, f64::min);
++        let width = self.resolve_column_width(self.width);
++        width.min(max).max(min) + self.extra_size().w
++    }
++
 +    pub(super) fn is_half_wide(&self) -> bool {
 +        self.width == ColumnWidth::Proportion(0.5)
 +            && !self.is_full_width
@@ -970,7 +1063,7 @@ index 2cd9e84..1b2c224 100644
                  let name = format!("output{output_idx}");
                  let Some(output) = layout.outputs().find(|o| o.name() == name).cloned() else {
 diff --git a/src/layout/tile.rs b/src/layout/tile.rs
-index a7a2232..614f01f 100644
+index a7a2232..fdfe89e 100644
 --- a/src/layout/tile.rs
 +++ b/src/layout/tile.rs
 @@ -2,10 +2,14 @@ use core::f64;
@@ -996,12 +1089,15 @@ index a7a2232..614f01f 100644
  use super::shadow::Shadow;
  use super::{
      HitType, LayoutElement, LayoutElementRenderElement, LayoutElementRenderSnapshot, Options,
-@@ -123,6 +128,12 @@ pub struct Tile<W: LayoutElement> {
+@@ -123,6 +128,15 @@ pub struct Tile<W: LayoutElement> {
      /// The animation of the tile's opacity.
      pub(super) alpha_animation: Option<AlphaAnimation>,
  
 +    /// Drawn growing to the whole screen, until the client has that size.
 +    spread: Option<Spread>,
++
++    /// The client didn't answer a spread in time, and has yet to be told that it is off.
++    spread_gave_up: bool,
 +
 +    /// What the column was before a throw made it half a screen wide.
 +    pub(super) half_tiled: Option<HalfTiled>,
@@ -1009,7 +1105,7 @@ index a7a2232..614f01f 100644
      /// Offset during the initial interactive move rubberband.
      pub(super) interactive_move_offset: Point<f64, Logical>,
  
-@@ -217,10 +228,55 @@ struct ResizeAnimation {
+@@ -217,10 +231,55 @@ struct ResizeAnimation {
      expanded_progress: Option<Animation>,
  }
  
@@ -1065,7 +1161,7 @@ index a7a2232..614f01f 100644
      /// Whether this animation is for moving the tile between workspaces.
      ///
      /// Controls whether the tile is rendered uncropped and above others.
-@@ -239,6 +295,53 @@ pub(super) struct AlphaAnimation {
+@@ -239,6 +298,53 @@ pub(super) struct AlphaAnimation {
      offscreen: OffscreenBuffer,
  }
  
@@ -1119,16 +1215,17 @@ index a7a2232..614f01f 100644
  impl<W: LayoutElement> Tile<W> {
      pub fn new(
          window: W,
-@@ -273,6 +376,8 @@ impl<W: LayoutElement> Tile<W> {
+@@ -273,6 +379,9 @@ impl<W: LayoutElement> Tile<W> {
              move_x_animation: None,
              move_y_animation: None,
              alpha_animation: None,
 +            spread: None,
++            spread_gave_up: false,
 +            half_tiled: None,
              interactive_move_offset: Point::from((0., 0.)),
              unmap_snapshot: None,
              shell_corner_radius: None,
-@@ -335,10 +440,17 @@ impl<W: LayoutElement> Tile<W> {
+@@ -335,10 +444,17 @@ impl<W: LayoutElement> Tile<W> {
  
      pub fn update_window(&mut self) {
          let prev_sizing_mode = self.sizing_mode;
@@ -1147,7 +1244,7 @@ index a7a2232..614f01f 100644
                  // Compute like in animated_window_size(), but using the snapshot geometry (since
                  // the current one is already overwritten).
                  let mut size = animate_from.size;
-@@ -475,7 +587,124 @@ impl<W: LayoutElement> Tile<W> {
+@@ -475,7 +591,133 @@ impl<W: LayoutElement> Tile<W> {
          self.shadow.update_config(shadow_config);
      }
  
@@ -1168,6 +1265,14 @@ index a7a2232..614f01f 100644
 +
 +    fn spread_size(&self) -> Option<Size<f64, Logical>> {
 +        Some(self.spread_rect(Point::default())?.size)
++    }
++
++    pub(super) fn is_spread(&self) -> bool {
++        self.spread.is_some()
++    }
++
++    pub(super) fn take_spread_gave_up(&mut self) -> bool {
++        std::mem::take(&mut self.spread_gave_up)
 +    }
 +
 +    pub(super) fn is_spread_held(&self) -> bool {
@@ -1256,6 +1361,7 @@ index a7a2232..614f01f 100644
 +            }
 +        };
 +        if give_up {
++            self.spread_gave_up = self.window.pending_sizing_mode().is_maximized();
 +            let config = self.options.animations.window_movement.0;
 +            let anim = Animation::new(self.clock.clone(), spread.value(), 0., 0., config);
 +            let spread = self.spread.as_mut().unwrap();
@@ -1272,7 +1378,7 @@ index a7a2232..614f01f 100644
          if let Some(open) = &mut self.open_animation {
              if open.is_done() {
                  self.open_animation = None;
-@@ -512,6 +741,7 @@ impl<W: LayoutElement> Tile<W> {
+@@ -512,6 +754,7 @@ impl<W: LayoutElement> Tile<W> {
  
      pub fn are_transitions_ongoing(&self) -> bool {
          self.open_animation.is_some()
@@ -1280,7 +1386,7 @@ index a7a2232..614f01f 100644
              || self.resize_animation.is_some()
              || self.move_x_animation.is_some()
              || self.move_y_animation.is_some()
-@@ -699,23 +929,9 @@ impl<W: LayoutElement> Tile<W> {
+@@ -699,23 +942,9 @@ impl<W: LayoutElement> Tile<W> {
      }
  
      pub fn animate_move_x_from_with_config(&mut self, from: f64, config: niri_config::Animation) {
@@ -1307,7 +1413,7 @@ index a7a2232..614f01f 100644
      }
  
      pub fn animate_move_y_from(&mut self, from: f64) {
-@@ -723,23 +939,9 @@ impl<W: LayoutElement> Tile<W> {
+@@ -723,23 +952,9 @@ impl<W: LayoutElement> Tile<W> {
      }
  
      pub fn animate_move_y_from_with_config(&mut self, from: f64, config: niri_config::Animation) {
@@ -1334,7 +1440,7 @@ index a7a2232..614f01f 100644
      }
  
      pub fn offset_move_y_anim_current(&mut self, offset: f64) {
-@@ -1607,7 +1809,39 @@ impl<W: LayoutElement> Tile<W> {
+@@ -1607,7 +1822,39 @@ impl<W: LayoutElement> Tile<W> {
          let mut pushed = false;
          self.window().set_offscreen_data(None);
  
@@ -1377,10 +1483,10 @@ index a7a2232..614f01f 100644
              self.render_inner(
 diff --git a/src/layout/touch.rs b/src/layout/touch.rs
 new file mode 100644
-index 0000000..27448b4
+index 0000000..1d210dd
 --- /dev/null
 +++ b/src/layout/touch.rs
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,314 @@
 +//! Windows that are spread to the whole screen, or thrown, by touch.
 +
 +use smithay::output::Output;
@@ -1549,6 +1655,8 @@ index 0000000..27448b4
 +            _ => None,
 +        };
 +        let Some(output) = output else {
++            // Its last screen is gone.
++            self.interactive_move_end(window);
 +            return;
 +        };
 +        let size = output_size(&output);
@@ -1591,7 +1699,12 @@ index 0000000..27448b4
 +        }
 +        match throw.goal {
 +            ThrowGoal::Coast => return,
-+            ThrowGoal::WholeScreen => self.set_maximized(window, true),
++            ThrowGoal::WholeScreen => {
++                if let Some(ws) = self.workspaces_mut().find(|ws| ws.has_window(window)) {
++                    ws.activate_window(window);
++                    ws.set_maximized(window, true);
++                }
++            }
 +            ThrowGoal::Half { right } => self.tile_to_half(window, right),
 +        }
 +
@@ -1645,8 +1758,9 @@ index 0000000..27448b4
 +        let Some(ws) = self.workspaces_mut().find(|ws| ws.has_window(window)) else {
 +            return;
 +        };
-+        let was_floating = ws.is_floating(window);
++        ws.set_fullscreen(window, false);
 +        ws.set_maximized(window, false);
++        let was_floating = ws.is_floating(window);
 +        // What is on the screen now stays there, on the other half.
 +        let other = ws.scrolling().most_visible_column(window);
 +        ws.set_window_floating(Some(window), false);
@@ -1687,6 +1801,26 @@ index 0000000..27448b4
 +        self.interactive_move_update(window, still, output.clone(), pos_within_output)
 +    }
 +}
+diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
+index e996076..b6b0c6f 100644
+--- a/src/layout/workspace.rs
++++ b/src/layout/workspace.rs
+@@ -379,6 +379,15 @@ impl<W: LayoutElement> Workspace<W> {
+     pub fn advance_animations(&mut self) {
+         self.scrolling.advance_animations();
+         self.floating.advance_animations();
++
++        // Goes back to floating, too, if that is where it was.
++        let gave_up = self.scrolling.tiles_mut().find_map(|tile| {
++            let gave_up = tile.take_spread_gave_up();
++            gave_up.then(|| tile.window().id().clone())
++        });
++        if let Some(id) = gave_up {
++            self.set_maximized(&id, false);
++        }
+     }
+ 
+     pub fn are_animations_ongoing(&self) -> bool {
 diff --git a/src/tests/mod.rs b/src/tests/mod.rs
 index cceac46..bf3b4fb 100644
 --- a/src/tests/mod.rs
@@ -1700,7 +1834,7 @@ index cceac46..bf3b4fb 100644
  mod virtual_pointer;
  mod wake_prompt;
 diff --git a/src/tests/touch_overview.rs b/src/tests/touch_overview.rs
-index 6a297a6..4d6044b 100644
+index 0749007..01d3f42 100644
 --- a/src/tests/touch_overview.rs
 +++ b/src/tests/touch_overview.rs
 @@ -26,8 +26,12 @@ fn setup(open: bool) -> Fixture {
@@ -1717,11 +1851,23 @@ index 6a297a6..4d6044b 100644
      TestTouchEvent {
          time: InputTime::from_millis(ms),
          slot,
-@@ -35,13 +39,13 @@ fn point(slot: u32, radius: f64, ms: u32) -> TestTouchEvent {
+@@ -35,13 +39,25 @@ fn point(slot: u32, radius: f64, ms: u32) -> TestTouchEvent {
      }
  }
  
 -fn frame(f: &mut Fixture, ms: u32) {
++/// A finger of a hand that moves as one.
++pub(super) fn hand_finger(f: &mut Fixture, slot: u32, by: (f64, f64), ms: u32, lands: bool) {
++    let mut event = point(slot, 0.1, ms);
++    event.pos.0 += by.0;
++    event.pos.1 += by.1;
++    f.niri_state().process_input_event(if lands {
++        Event::TouchDown { event }
++    } else {
++        Event::TouchMotion { event }
++    });
++}
++
 +pub(super) fn frame(f: &mut Fixture, ms: u32) {
      f.niri_state().process_input_event(Event::TouchFrame {
          event: point(0, 0., ms),
@@ -1733,7 +1879,7 @@ index 6a297a6..4d6044b 100644
      for i in 0..count {
          let event = point(i, radius, ms);
          f.niri_state().process_input_event(if ms == 0 {
-@@ -53,7 +57,7 @@ fn scan(f: &mut Fixture, count: u32, radius: f64, ms: u32) {
+@@ -53,7 +69,7 @@ fn scan(f: &mut Fixture, count: u32, radius: f64, ms: u32) {
      frame(f, ms);
  }
  
@@ -1742,7 +1888,7 @@ index 6a297a6..4d6044b 100644
      for i in 0..4 {
          f.niri_state().process_input_event(Event::TouchUp {
              event: point(i, 0., 100),
-@@ -62,7 +66,7 @@ fn lift_without_settling(f: &mut Fixture) {
+@@ -62,7 +78,7 @@ fn lift_without_settling(f: &mut Fixture) {
      frame(f, 100);
  }
  
@@ -1751,7 +1897,7 @@ index 6a297a6..4d6044b 100644
      lift_without_settling(f);
      f.niri_complete_animations();
  }
-@@ -207,7 +211,20 @@ fn interruptions_abort_and_drain_without_reopening() {
+@@ -207,7 +223,20 @@ fn interruptions_abort_and_drain_without_reopening() {
      }
  }
  
@@ -1773,7 +1919,7 @@ index 6a297a6..4d6044b 100644
  
  impl Dispatch<WlTouch, Events> for super::client::State {
      fn event(
-@@ -219,7 +236,10 @@ impl Dispatch<WlTouch, Events> for super::client::State {
+@@ -219,7 +248,10 @@ impl Dispatch<WlTouch, Events> for super::client::State {
          _: &QueueHandle<Self>,
      ) {
          let kind = match event {
@@ -1785,7 +1931,7 @@ index 6a297a6..4d6044b 100644
              wl_touch::Event::Motion { .. } => "motion",
              wl_touch::Event::Up { .. } => "up",
              wl_touch::Event::Frame => "frame",
-@@ -230,11 +250,11 @@ impl Dispatch<WlTouch, Events> for super::client::State {
+@@ -230,11 +262,11 @@ impl Dispatch<WlTouch, Events> for super::client::State {
      }
  }
  
@@ -1799,7 +1945,7 @@ index 6a297a6..4d6044b 100644
      let (mut f, id, events) = touch_client(false);
      let window = f.niri().layout.focus().unwrap().window.clone();
      f.niri().layout.set_maximized(&window, true);
-@@ -254,7 +274,7 @@ fn maximized_client() -> (Fixture, super::client::ClientId, Events) {
+@@ -254,7 +286,7 @@ fn maximized_client() -> (Fixture, super::client::ClientId, Events) {
      (f, id, events)
  }
  
@@ -1808,7 +1954,7 @@ index 6a297a6..4d6044b 100644
      let mut f = setup(false);
      let id = f.add_client();
      let client = f.client(id);
-@@ -284,7 +304,7 @@ fn map_column(f: &mut Fixture, id: super::client::ClientId, fullscreen: bool) {
+@@ -284,7 +316,7 @@ fn map_column(f: &mut Fixture, id: super::client::ClientId, fullscreen: bool) {
      map_sized_column(f, id, fullscreen, (width, 1000));
  }
  
@@ -1817,7 +1963,7 @@ index 6a297a6..4d6044b 100644
      f: &mut Fixture,
      id: super::client::ClientId,
      fullscreen: bool,
-@@ -421,11 +441,11 @@ fn translate_at(f: &mut Fixture, count: u32, center: f64, dx: f64, ms: u32) {
+@@ -421,11 +453,11 @@ fn translate_at(f: &mut Fixture, count: u32, center: f64, dx: f64, ms: u32) {
      frame(f, ms);
  }
  
@@ -1831,7 +1977,7 @@ index 6a297a6..4d6044b 100644
      use niri_ipc::PositionChange::SetFixed;
      map_column(f, id, false);
      f.niri().layout.set_window_floating(None, true);
-@@ -490,7 +510,7 @@ fn finger(pos: (f64, f64), ms: u32) -> TestTouchEvent {
+@@ -490,7 +522,7 @@ fn finger(pos: (f64, f64), ms: u32) -> TestTouchEvent {
      }
  }
  
@@ -1840,7 +1986,7 @@ index 6a297a6..4d6044b 100644
      f.niri_state().process_input_event(Event::TouchDown {
          event: finger(pos, 0),
      });
-@@ -498,10 +518,34 @@ fn press(f: &mut Fixture, pos: (f64, f64)) {
+@@ -498,10 +530,34 @@ fn press(f: &mut Fixture, pos: (f64, f64)) {
  }
  
  fn release(f: &mut Fixture, pos: (f64, f64)) {
@@ -1879,10 +2025,10 @@ index 6a297a6..4d6044b 100644
  #[test]
 diff --git a/src/tests/touch_windows.rs b/src/tests/touch_windows.rs
 new file mode 100644
-index 0000000..712dc3d
+index 0000000..2d1b41f
 --- /dev/null
 +++ b/src/tests/touch_windows.rs
-@@ -0,0 +1,554 @@
+@@ -0,0 +1,740 @@
 +//! Spreading a window to the whole screen, and throwing it.
 +
 +use smithay::utils::{Point, Rectangle};
@@ -2180,18 +2326,21 @@ index 0000000..712dc3d
 +        }
 +        match case {
 +            3 => cancel(&mut f, 650),
-+            4 => f.niri().clear_input_state(),
++            4 => {
++                let time = smithay::backend::input::InputTime::from_millis(650);
++                f.niri_state().release_held_inputs(time);
++            }
 +            _ => (),
 +        }
-+        lift_at(
-+            &mut f,
-+            (x, y - 0.2),
-+            if case == 0 {
-+                1410
-+            } else {
-+                910.min(650 + case * 130)
-+            },
-+        );
++        // The interrupted ones are still fast.
++        let ms = match case {
++            0 => 1410,
++            1 => 910,
++            _ => 650,
++        };
++        lift_at(&mut f, (x, y - 0.2), ms);
++        assert!(!f.niri().layout.interactive_move_is_moving(), "{case}");
++        assert!(!f.niri().seat.get_touch().unwrap().is_grabbed(), "{case}");
 +        settle(&mut f, id);
 +        assert!(f.niri().layout.is_overview_open(), "{case}");
 +        let windows: Vec<_> = f
@@ -2436,4 +2585,187 @@ index 0000000..712dc3d
 +    let on_screen =
 +        Rectangle::from_size((1000., 1000.).into()).contains(rect.loc + Point::from((10., 10.)));
 +    assert!(on_screen, "{rect:?}");
++}
++
++/// Lands on a window in flight, and holds still.
++fn catch_in_flight(f: &mut Fixture, id: ClientId) -> (f64, f64) {
++    press(f, (0.2, 0.3));
++    f.double_roundtrip(id);
++    ask_to_move(f, id);
++    drag(
++        f,
++        &[
++            (20, (0.2, 0.7)),
++            (200, (0.2, 0.7)),
++            (220, (0.5, 0.7)),
++            (240, (0.8, 0.7)),
++        ],
++    );
++    lift_at(f, (0.8, 0.7), 245);
++    let (_, rect) = place(f);
++    let middle = rect.loc + rect.size.to_point().downscale(2.);
++    let middle = (middle.x / 1000., middle.y / 1000.);
++    press(f, middle);
++    middle
++}
++
++fn close_window(f: &mut Fixture, id: ClientId) {
++    let window = &f.client(id).state.windows[0];
++    window.attach_null();
++    window.commit();
++    f.double_roundtrip(id);
++}
++
++#[test]
++fn a_second_finger_after_the_dragged_window_closed_ends_the_drag() {
++    for overview in [false, true] {
++        let (mut f, id, _) = settled_client();
++        if overview {
++            pick_up(&mut f);
++        } else {
++            catch_in_flight(&mut f, id);
++        }
++        assert!(f.niri().seat.get_touch().unwrap().is_grabbed());
++        close_window(&mut f, id);
++        hand_finger(&mut f, 1, (0., 0.), 700, true);
++        frame(&mut f, 700);
++        assert!(!f.niri().seat.get_touch().unwrap().is_grabbed());
++        up(&mut f, 0, 710);
++        up(&mut f, 1, 710);
++        frame(&mut f, 710);
++    }
++}
++
++#[test]
++fn unplugging_the_last_screen_under_a_drag_does_not_break_later_ones() {
++    let (mut f, id, _) = settled_client();
++    // Held, but not moved out of its place yet.
++    let pos = pick_up(&mut f);
++    assert!(!f.niri().layout.interactive_move_is_moving());
++    let output = f.niri_output(1);
++    f.niri().remove_output(&output);
++    lift_at(&mut f, pos, 700);
++    f.niri().layout.close_overview();
++    f.add_output(2, (1000, 1000));
++    settle(&mut f, id);
++    throw(&mut f, 0., -0.2);
++    settle(&mut f, id);
++    assert!(mode(&mut f).is_maximized());
++}
++
++#[test]
++fn a_thrown_window_is_not_caught_while_the_mouse_resizes_one() {
++    use smithay::input::pointer::{Focus, GrabStartData};
++    use smithay::utils::SERIAL_COUNTER;
++
++    use crate::input::pick_window_grab::PickWindowGrab;
++
++    let (mut f, id, _) = settled_client();
++    press(&mut f, (0.2, 0.3));
++    f.double_roundtrip(id);
++    ask_to_move(&mut f, id);
++    drag(
++        &mut f,
++        &[
++            (20, (0.2, 0.7)),
++            (200, (0.2, 0.7)),
++            (220, (0.5, 0.7)),
++            (240, (0.8, 0.7)),
++        ],
++    );
++    lift_at(&mut f, (0.8, 0.7), 245);
++    let grab = PickWindowGrab::new(GrabStartData {
++        focus: None,
++        button: 0,
++        location: (0., 0.).into(),
++    });
++    let pointer = f.niri().seat.get_pointer().unwrap();
++    let serial = SERIAL_COUNTER.next_serial();
++    pointer.set_grab(f.niri_state(), grab, serial, Focus::Clear);
++    let (_, rect) = place(&mut f);
++    let middle = rect.loc + rect.size.to_point().downscale(2.);
++    press(&mut f, (middle.x / 1000., middle.y / 1000.));
++    assert!(!f.niri().layout.interactive_move_is_moving());
++}
++
++/// Lets go before the window has left its place.
++fn flick(f: &mut Fixture, dx: f64, dy: f64) {
++    let (x, y) = pick_up(f);
++    drag(f, &[(610, (x + dx, y + dy))]);
++    assert!(!f.niri().layout.interactive_move_is_moving());
++    lift_at(f, (x + dx, y + dy), 612);
++}
++
++#[test]
++fn a_window_flicked_up_takes_the_focus() {
++    let (mut f, id, _) = settled_client();
++    let target = focused_id(&mut f);
++    map_sized_column(&mut f, id, false, (300, 968));
++    settle(&mut f, id);
++    f.niri().layout.focus_left();
++    settle(&mut f, id);
++    f.niri().layout.open_overview();
++    f.niri_complete_animations();
++    let zoom = f.niri().layout.overview_zoom();
++    let (_, rect) = place(&mut f);
++    let middle = rect.loc + rect.size.to_point().downscale(2.);
++    let at = |v: f64| 0.5 + (v / 1000. - 0.5) * zoom;
++    let (x, y) = (at(middle.x), at(middle.y));
++    f.niri().layout.focus_right();
++    f.niri_complete_animations();
++    assert_ne!(focused_id(&mut f), target);
++    press(&mut f, (x, y));
++    drag(&mut f, &[(600, (x, y)), (610, (x, y - 0.015))]);
++    assert!(!f.niri().layout.interactive_move_is_moving());
++    lift_at(&mut f, (x, y - 0.015), 612);
++    settle(&mut f, id);
++    assert_eq!(focused_id(&mut f), target);
++    assert!(mode(&mut f).is_maximized());
++}
++
++#[test]
++fn a_fullscreen_window_flicked_sideways_takes_that_half() {
++    let (mut f, id, _) = fullscreen_client();
++    settle(&mut f, id);
++    flick(&mut f, 0.015, 0.);
++    settle(&mut f, id);
++    assert!(mode(&mut f).is_normal());
++    let (_, rect) = place(&mut f);
++    assert!((rect.size.w - 476.).abs() <= 1., "{rect:?}");
++}
++
++#[test]
++fn a_window_too_wide_for_half_a_screen_stays_on_it() {
++    let (mut f, id, _) = settled_client();
++    let window = &f.client(id).state.windows[0];
++    window.xdg_toplevel.set_min_size(700, 0);
++    window.commit();
++    settle(&mut f, id);
++    throw(&mut f, 0.2, 0.);
++    settle(&mut f, id);
++    let (_, rect) = place(&mut f);
++    assert!((rect.size.w - 700.).abs() <= 1., "{rect:?}");
++    assert!((rect.loc.x - 284.).abs() <= 1., "{rect:?}");
++}
++
++#[test]
++fn a_float_whose_client_ignores_the_spread_floats_again() {
++    let (mut f, id, _) = settled_client();
++    add_float(&mut f, id, 240.);
++    settle(&mut f, id);
++    let before = place(&mut f);
++    scan(&mut f, 4, 0.1, 0);
++    scan(&mut f, 4, 0.25, 20);
++    lift_without_settling(&mut f);
++    f.double_roundtrip(id);
++    let now = f.niri().clock.now_unadjusted();
++    for ms in [900, 1100, 5000, 9000] {
++        let time = now + std::time::Duration::from_millis(ms);
++        f.niri().clock.set_unadjusted(time);
++        f.niri().advance_animations();
++    }
++    assert!(mode(&mut f).is_normal());
++    assert_eq!(place(&mut f), before);
++    settle(&mut f, id);
++    assert_eq!(place(&mut f), before);
 +}
