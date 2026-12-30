@@ -115,9 +115,16 @@ jobs:
           set -eo pipefail
           mkdir -p "$HOME/.cache/linux-checks"
           cd "$HOME/.cache/linux-checks"
-          nix path-info --all --json | jq -r 'to_entries[] | select(.value.deriver and (.value.signatures | length == 0)) | .key' | sort -u > paths
+          # Exclude obsolete prefix hits and installer outputs. Include unsigned
+          # runtime references too: not all of them have a producing derivation.
+          mapfile -t drvs < <(cut -f2 "$RUNNER_TEMP/check-drvs")
+          nix-store -qR --include-outputs "${drvs[@]}" | nix path-info --stdin --json |
+            jq -r 'to_entries[] | select(.value.deriver and (.value.signatures | length == 0)) | .key' > built
+          test -s built
+          mapfile -t built < built
+          nix-store -qR "${built[@]}" | nix path-info --stdin --json |
+            jq -r 'to_entries[] | select(.value.signatures | length == 0) | .key' | sort -u > paths
           cat paths
-          test -s paths
           mapfile -t paths < paths
           nix-store --query --references "${paths[@]}" | sort -u | comm -23 - paths > refs
           time nix-store --export "${paths[@]}" > outputs
