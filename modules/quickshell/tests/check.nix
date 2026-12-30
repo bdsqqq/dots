@@ -62,16 +62,17 @@ let
       export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
       trap 'tail -n 60 "$TMPDIR"/strips-sway-*/*/*.log' ERR
     ''}
-    run=(node --experimental-strip-types quickshell/tests/${lib.escapeShellArg name}/run.ts)
-    ${if pixels then ''
-      set -o pipefail
-      time xvfb-run -a "''${run[@]}" 2>&1 | tee test.log
-      if ! grep -Eq '^Totals: [1-9][0-9]* passed, 0 failed, 0 skipped,' test.log || grep -q '^SKIP ' test.log; then
-        echo 'blob-qt requires all shader and pixel cases to run in CI' >&2
+    set -o pipefail
+    time ${lib.optionalString pixels "xvfb-run -a"} node --experimental-strip-types quickshell/tests/${lib.escapeShellArg name}/run.ts 2>&1 | tee test.log
+    if grep -Eq '^SKIP([ :]|$)|^Totals: .* [1-9][0-9]* skipped,' test.log; then
+      echo 'unexpected skipped UI test' >&2
+      exit 1
+    fi
+    ${lib.optionalString (!sway) ''
+      grep -Eq '^Totals: [1-9][0-9]* passed, 0 failed, 0 skipped,' test.log || {
+        echo 'missing successful Qt test summary' >&2
         exit 1
-      fi
-    '' else ''
-      time "''${run[@]}"
+      }
     ''}
     touch "$out"
   '');

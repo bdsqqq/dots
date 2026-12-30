@@ -7,6 +7,7 @@ import Quickshell
 import Quickshell.Wayland
 import "design" as Design
 import "launcher/LauncherLogic.js" as Drops
+import "primitives/FrameLogic.js" as Frames
 
 ShellCase {
     id: test
@@ -1169,8 +1170,17 @@ ShellCase {
         verify(l.shown.length === 0 && l.card.height < full - 200)
         rest()
         ipc("launcher", "close")
-        wait(d.ms)
-        if (!l.visible) skip("it had left")
+        // Advance only the exit spring, before yielding to Qt. A late frame
+        // could otherwise unmap the launcher before the reopen request.
+        const slide = l.slide, k = slide.tuning
+        compare(slide.target, 0)
+        for (let ms = 0; ms < d.ms; ms += 10) {
+            const next = Frames.springStep({ x: slide.position, v: slide.velocity }, slide.target, k.omega, k.zeta, 0.010)
+            slide.position = next.x
+            slide.velocity = next.v
+        }
+        verify(l.visible && !slide.settled && slide.position > 0)
+        if (d.ms > 0) verify(slide.position < 1 && slide.velocity < 0)
         const was = look()
         let caught = null
         const note = () => { if (caught === null && shell.launcherOpen) caught = look() }
