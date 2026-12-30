@@ -1,0 +1,18 @@
+name: cache isolation test (throwaway)
+on:
+  pull_request:
+  push:
+    branches: [tmp/cache-iso-base]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: depot-ubuntu-24.04
+    steps:
+      - run: mkdir -p ~/iso && echo "written by ${{ github.event_name }} ${{ github.ref }}" > ~/iso/marker
+      # lookup-only: nothing is downloaded.
+      - { id: pr, uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9, with: { path: ~/iso, key: iso-test-1-pull_request, lookup-only: true } }
+      - { id: base, uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9, with: { path: ~/iso, key: iso-test-1-push, lookup-only: true } }
+      - { id: main, uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9, with: { path: ~/.cache/linux-checks, key: none, restore-keys: linux-checks-v1-, lookup-only: true } }
+      - run: echo "RESULT event=${{ github.event_name }} ref=${{ github.ref }} sees_pr_entry=[${{ steps.pr.outputs.cache-matched-key }}] sees_base_entry=[${{ steps.base.outputs.cache-matched-key }}] sees_main_entry=[${{ steps.main.outputs.cache-matched-key }}]"
+      - { uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9, continue-on-error: true, with: { path: ~/iso, key: "iso-test-1-${{ github.event_name }}" } }
