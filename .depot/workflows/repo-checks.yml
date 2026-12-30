@@ -6,8 +6,10 @@
 
 name: repo checks
 
-# flake checks only fail when something builds them, so build every one on
-# every change instead of relying on local `nix flake check`.
+# evaluate every linux check. Depot runners lack /dev/kvm, so build the
+# KVM checks by hand on lgo-z2e: nix build -L .#checks.x86_64-linux.<name>
+# once the org has `kernel: pvm`, verify guest support before moving them back:
+# https://github.com/depot/examples/tree/main/android-emulator-pvm
 on:
   pull_request:
   push:
@@ -50,17 +52,28 @@ jobs:
           mkdir -p "$RUNNER_TEMP/private-assets"
           nix flake lock --override-input private-assets "path:$RUNNER_TEMP/private-assets"
 
-      # every check, enumerated: a new check runs here without editing this file.
-      - name: list x86_64-linux flake checks
+      - name: evaluate and list x86_64-linux flake checks
         run: |
           set -euo pipefail
-          names=$(nix eval --json .#checks.x86_64-linux --apply builtins.attrNames | jq -r '.[]')
-          [ -n "$names" ] || { echo 'no flake checks found' >&2; exit 1; }
-          echo "checks:"; echo "$names"
-          # one attribute per line, for the next step to build.
-          printf '%s\n' "${names}" > "$RUNNER_TEMP/linux-checks"
+          # VM tests expose drvPath but not requiredSystemFeatures on the flake output.
+          nix eval --json .#checks.x86_64-linux --apply 'builtins.mapAttrs (_: c: c.drvPath)' \
+            | jq -r 'to_entries[] | [.key, .value] | @tsv' > "$RUNNER_TEMP/check-drvs"
+          while IFS=$'\t' read -r name drv; do
+            features=$(nix derivation show "$drv" | jq -er '
+              (.derivations // .) | first(.[]) | .env |
+              if .__json then (.__json | fromjson | .requiredSystemFeatures // [] | join(" "))
+              else .requiredSystemFeatures // "" end')
+            if [[ " $features " == *" kvm "* ]]; then
+              echo "skipping $name: requires kvm" >&2
+            else
+              echo "$name"
+            fi
+          done < "$RUNNER_TEMP/check-drvs" > "$RUNNER_TEMP/linux-checks"
+          [ -s "$RUNNER_TEMP/linux-checks" ] || { echo 'no buildable flake checks' >&2; exit 1; }
+          echo 'building:'
+          cat "$RUNNER_TEMP/linux-checks"
 
-      - name: build every x86_64-linux flake check
+      - name: build x86_64-linux flake checks without KVM
         run: |
           set -euo pipefail
           mapfile -t checks < "$RUNNER_TEMP/linux-checks"
