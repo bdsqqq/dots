@@ -1,14 +1,36 @@
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 3bd2a6d..ed8577a 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -1132,6 +1132,7 @@ impl State {
+         );
+ 
+         // Forget the rest of the input state: the releases will never arrive.
++        self.release_lost_touches(|_| true);
+         self.niri.clear_input_state();
+ 
+         for bind in binds {
+diff --git a/src/input/shell_edge.rs b/src/input/shell_edge.rs
+index d4a1732..6162087 100644
 --- a/src/input/shell_edge.rs
 +++ b/src/input/shell_edge.rs
-@@ -4,6 +4,7 @@
+@@ -1,9 +1,13 @@
+ use std::any::TypeId;
+ 
+-use smithay::backend::input::{AbsolutePositionEvent, Device, Event, InputEvent, TouchEvent};
++use smithay::backend::input::{
++    AbsolutePositionEvent, Device, Event, InputEvent, InputTime, TouchEvent, TouchSlot,
++};
  use smithay::backend::libinput::LibinputInputBackend;
- use smithay::input::touch::TouchDownGrab;
+-use smithay::input::touch::TouchDownGrab;
++use smithay::input::touch::{TouchDownGrab, UpEvent};
++use smithay::utils::SERIAL_COUNTER;
  
 +use super::click_grab::ClickGrab;
  use super::{modifiers_from_state, InputBackend};
  use crate::ipc::shell_edge::Point;
  use crate::niri::{LockState, State};
-@@ -12,19 +13,39 @@
+@@ -12,19 +16,77 @@ use crate::utils::get_credentials_for_surface;
  
  impl State {
      pub(super) fn shell_touch_allowed(&self) -> bool {
@@ -57,10 +79,48 @@
 +            return Some("pointer_grab");
 +        }
 +        None
++    }
++
++    /// Lets go of contacts whose release is known to be lost, for the client too.
++    ///
++    /// Resting still is no evidence of that: a finger can hold a game's button for minutes.
++    pub(crate) fn release_lost_touches(&mut self, lost: impl Fn(&(String, i32)) -> bool) {
++        let held = self.niri.shell_edge.held().iter();
++        let lost: Vec<_> = held.filter(|id| lost(id)).cloned().collect();
++        if lost.is_empty() {
++            return;
++        }
++        self.niri.cancel_shell_touch();
++        self.niri.shell_edge.forget(&lost);
++
++        // One that turns out to be there after all mustn't come back halfway.
++        let mut clients = lost;
++        clients.retain(|id| self.niri.suppress_touch(id.clone()));
++        let Some(touch) = self.niri.seat.get_touch() else {
++            return;
++        };
++        // For our own grabs a release would be a tap, or drop the window.
++        let ours = touch.with_grab(|_, grab| !grab.as_any().is::<TouchDownGrab<State>>());
++        if ours == Some(true) {
++            touch.cancel(self);
++            return;
++        }
++        if clients.is_empty() {
++            return;
++        }
++        for (_, slot) in clients {
++            let event = UpEvent {
++                slot: TouchSlot::from(u32::try_from(slot).ok()),
++                serial: SERIAL_COUNTER.next_serial(),
++                time: InputTime::now(),
++            };
++            touch.up(self, &event);
++        }
++        touch.frame(self);
      }
  
      fn shell_edge_allowed(&self) -> bool {
-@@ -48,44 +69,64 @@
+@@ -48,44 +110,64 @@ impl State {
      fn shell_edge_point<I: InputBackend>(
          &self,
          evt: &impl AbsolutePositionEvent<I>,
@@ -147,7 +207,23 @@
      }
  
      pub(super) fn route_shell_touch<I: InputBackend + 'static>(
-@@ -104,15 +145,21 @@
+@@ -100,19 +182,37 @@ impl State {
+         if !self.niri.shell_edge_enabled || !physical {
+             return false;
+         }
++        match input {
++            // The slot can't be reused without a release in between.
++            InputEvent::TouchDown { event } => {
++                let id = (event.device().id(), event.slot().into());
++                self.release_lost_touches(|held| *held == id);
++            }
++            InputEvent::DeviceRemoved { device } => {
++                let device = device.id();
++                self.release_lost_touches(|(held, _)| *held == device);
++            }
++            _ => (),
++        }
+         self.refresh_shell_touch();
          let first = self.niri.shell_edge.held().is_empty();
          match input {
              InputEvent::TouchDown { event } => {
@@ -172,9 +248,52 @@
                  self.niri.shell_edge.motion(
                      (event.device().id(), event.slot().into()),
                      point,
+diff --git a/src/input/touch_overview.rs b/src/input/touch_overview.rs
+index 436a867..1356033 100644
+--- a/src/input/touch_overview.rs
++++ b/src/input/touch_overview.rs
+@@ -232,6 +232,11 @@ impl Niri {
+         }
+     }
+ 
++    /// Swallows what is left of this contact. Returns whether it was still a client's.
++    pub(super) fn suppress_touch(&mut self, id: (String, i32)) -> bool {
++        self.touch_overview.suppressed.insert(id)
++    }
++
+     pub(super) fn touch_overview_candidate(&self) -> bool {
+         self.touch_overview.scan.is_some() && self.shell_edge.held().len() >= 4
+     }
+@@ -457,7 +462,9 @@ impl State {
+             if matches!(input, TouchDown { .. }) {
+                 t.suppressed.insert(id);
+             }
+-            if t.suppressed.is_empty() {
++            // A lost contact may stay suppressed until its slot is used again.
++            let held = self.niri.shell_edge.held();
++            if !held.iter().any(|id| t.suppressed.contains(id)) {
+                 self.niri.cancel_touch_overview();
+             }
+             return true;
+diff --git a/src/ipc/shell_edge.rs b/src/ipc/shell_edge.rs
+index 98ce7aa..9591a04 100644
 --- a/src/ipc/shell_edge.rs
 +++ b/src/ipc/shell_edge.rs
-@@ -238,6 +238,15 @@
+@@ -208,6 +208,13 @@ impl ShellEdge {
+         }
+     }
+ 
++    /// Drops contacts whose release is not going to arrive.
++    pub fn forget(&mut self, lost: &[(String, i32)]) {
++        self.cancel();
++        self.held.retain(|id| !lost.contains(id));
++        self.clear_if_released();
++    }
++
+     pub fn down(&mut self, id: (String, i32), point: Option<Point>, ms: u64) {
+         let first = self.held.is_empty();
+         if !self.held.insert(id) {
+@@ -238,6 +245,15 @@ impl ShellEdge {
          }
      }
  
@@ -190,9 +309,11 @@
      pub fn motion(&mut self, id: (String, i32), point: Option<Point>, ms: u64) {
          let Some(active) = &mut self.contact else {
              return;
+diff --git a/src/ipc/shell_edge/tests.rs b/src/ipc/shell_edge/tests.rs
+index a9681aa..f546fb0 100644
 --- a/src/ipc/shell_edge/tests.rs
 +++ b/src/ipc/shell_edge/tests.rs
-@@ -44,6 +44,10 @@
+@@ -44,6 +44,10 @@ fn next(reader: &mut BufReader<UnixStream>) -> Value {
  }
  
  impl ShellEdge {
@@ -203,9 +324,26 @@
      pub(crate) fn test_contact() -> (Self, BufReader<UnixStream>) {
          let (mut shell, mut reader) = connected();
          shell.down(id(0), Some(point(400., 2.)), 1);
+diff --git a/src/niri.rs b/src/niri.rs
+index 3008c57..dd983ab 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -2618,6 +2618,10 @@ impl State {
+             }
+             Login1ToNiri::PrepareForSleep(start) => {
+                 self.niri.cancel_shell_touch();
++                if start {
++                    // Not on waking up, which a new touch may have done.
++                    self.release_lost_touches(|_| true);
++                }
+                 trace!(
+                     "login1 {}",
+                     if start { "going to sleep" } else { "woke up" }
+diff --git a/src/tests/layer_shell.rs b/src/tests/layer_shell.rs
+index e9c7b4f..3a6c937 100644
 --- a/src/tests/layer_shell.rs
 +++ b/src/tests/layer_shell.rs
-@@ -586,6 +586,101 @@
+@@ -586,6 +586,136 @@ fn shell_edge_survives_layer_commits_and_destroy() {
      assert!(f.niri().shell_edge.active());
  }
  
@@ -304,12 +442,49 @@
 +    assert_eq!(edge_pull(&mut f, &mut reader), ["second_finger"]);
 +}
 +
++#[test]
++fn a_lost_release_frees_the_edge_when_it_is_known_to_be_lost() {
++    use smithay::backend::input::InputTime;
++
++    use super::test_input_backend::TestInputDevice;
++
++    type Event = InputEvent<TestInputBackend>;
++    let pulled = ["down", "move", "up"];
++    for case in 0..3 {
++        let (mut f, mut reader) = edge_fixture();
++        // Rests in the middle of the screen. However long it does, it is still there.
++        let slot = if case == 0 { 0 } else { 1 };
++        let event = edge_touch(slot, 0.5, 0.5);
++        f.niri_state()
++            .process_input_event(Event::TouchDown { event });
++        if slot == 1 {
++            assert_eq!(edge_pull(&mut f, &mut reader), ["second_finger"]);
++        }
++        match case {
++            // The pull below lands in the same slot.
++            0 => (),
++            1 => f.niri_state().release_held_inputs(InputTime::now()),
++            _ => {
++                let device = TestInputDevice("test");
++                f.niri_state()
++                    .process_input_event(Event::DeviceRemoved { device });
++                f.niri().seat.add_touch();
++            }
++        }
++        assert_eq!(edge_pull(&mut f, &mut reader), pulled, "{case}");
++        assert_eq!(edge_pull(&mut f, &mut reader), pulled, "{case}");
++        assert!(!f.niri().seat.get_touch().unwrap().is_grabbed());
++    }
++}
++
  #[test]
  fn shell_edge_cancels_on_output_changes_even_if_dimensions_match() {
      use smithay::output::{Mode, Scale as OutputScale};
+diff --git a/src/tests/touch_overview.rs b/src/tests/touch_overview.rs
+index 66cb55e..0749007 100644
 --- a/src/tests/touch_overview.rs
 +++ b/src/tests/touch_overview.rs
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
  
  use smithay::backend::input::{InputEvent, InputTime};
  use smithay::utils::Point;
@@ -317,7 +492,7 @@
  use wayland_client::protocol::wl_touch::{self, WlTouch};
  use wayland_client::{Connection, Dispatch, QueueHandle};
  
-@@ -1536,3 +1537,113 @@
+@@ -1536,3 +1537,163 @@ fn opt_out_and_three_fingers_keep_the_ordinary_grab() {
          assert!(f.niri().seat.get_touch().unwrap().is_grabbed());
      }
  }
@@ -430,4 +605,54 @@
 +    assert!(!pinch(&mut f));
 +    pointer.unset_grab(f.niri_state(), serial, InputTime::from_millis(1));
 +    assert!(pinch(&mut f));
++}
++
++#[test]
++fn a_lost_release_brings_the_gestures_back_without_expiring_a_resting_finger() {
++    let pinch = |f: &mut Fixture| {
++        scan(f, 4, 0.25, 0);
++        scan(f, 4, 0.21, 20);
++        scan(f, 4, 0.12, 40);
++        lift(f);
++        f.niri().layout.is_overview_open()
++    };
++    for reset in [false, true] {
++        let (mut f, id, events) = fullscreen_client();
++        let slot = if reset { 7 } else { 0 };
++        // Long before the others. The clock wraps.
++        let mut event = point(0, 0., u32::MAX - 60_000);
++        event.slot = slot;
++        f.niri_state()
++            .process_input_event(Event::TouchDown { event });
++        frame(&mut f, 0);
++        f.double_roundtrip(id);
++        if reset {
++            // A thumb on a game's button, for minutes. It stays the game's.
++            assert!(!pinch(&mut f));
++            f.double_roundtrip(id);
++            assert!(!events.lock().unwrap().contains(&"cancel"));
++            events.lock().unwrap().clear();
++            f.niri_state().release_held_inputs(InputTime::now());
++            f.double_roundtrip(id);
++            assert_eq!(*events.lock().unwrap(), ["up", "frame"]);
++            // It was there after all. The game has let go of it.
++            for lifted in [false, true] {
++                let mut event = point(0, 0.1, 100);
++                event.slot = slot;
++                f.niri_state().process_input_event(if lifted {
++                    Event::TouchUp { event }
++                } else {
++                    Event::TouchMotion { event }
++                });
++                frame(&mut f, 100);
++            }
++            f.double_roundtrip(id);
++            assert_eq!(events.lock().unwrap().len(), 2);
++        }
++        assert!(pinch(&mut f), "{reset}");
++        assert!(!f.niri().seat.get_touch().unwrap().is_grabbed());
++        f.double_roundtrip(id);
++        let events = events.lock().unwrap();
++        assert_eq!(events.iter().filter(|e| **e == "cancel").count(), 1);
++    }
 +}
