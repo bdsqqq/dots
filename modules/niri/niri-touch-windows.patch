@@ -636,7 +636,7 @@ index 8846a03..85707d7 100644
          // When resizing by top/left edge, update the position accordingly.
          if let Some(resize) = resize {
 diff --git a/src/layout/mod.rs b/src/layout/mod.rs
-index aec0c6c..6dbee1a 100644
+index aec0c6c..62eb02d 100644
 --- a/src/layout/mod.rs
 +++ b/src/layout/mod.rs
 @@ -50,6 +50,7 @@ use smithay::output::{self, Output};
@@ -716,7 +716,7 @@ index aec0c6c..6dbee1a 100644
                      return true;
                  }
  
-@@ -4169,15 +4180,39 @@ impl<W: LayoutElement> Layout<W> {
+@@ -4169,15 +4180,40 @@ impl<W: LayoutElement> Layout<W> {
                      .find(|ws| ws.has_window(&window_id))
                      .unwrap();
                  ws.set_fullscreen(window, false);
@@ -750,6 +750,7 @@ index aec0c6c..6dbee1a 100644
 +                    (width, is_full_width) = (half.width, half.is_full_width);
 +                }
 +                tile.unfilled = placement;
++                tile.drop_spread();
 +                let origin = MoveOrigin {
 +                    workspace,
 +                    column_idx,
@@ -759,7 +760,7 @@ index aec0c6c..6dbee1a 100644
                  tile.stop_move_animations();
                  tile.interactive_move_offset = Point::from((0., 0.));
                  tile.window().output_enter(&output);
-@@ -4217,6 +4252,7 @@ impl<W: LayoutElement> Layout<W> {
+@@ -4217,6 +4253,7 @@ impl<W: LayoutElement> Layout<W> {
                      width,
                      is_full_width,
                      is_floating,
@@ -767,7 +768,7 @@ index aec0c6c..6dbee1a 100644
                      pointer_ratio_within_window,
                      output_config,
                      workspace_config,
-@@ -4229,6 +4265,9 @@ impl<W: LayoutElement> Layout<W> {
+@@ -4229,6 +4266,9 @@ impl<W: LayoutElement> Layout<W> {
                  }
  
                  self.interactive_move = Some(InteractiveMoveState::Moving(data));
@@ -777,7 +778,7 @@ index aec0c6c..6dbee1a 100644
              }
              InteractiveMoveState::Moving(mut move_) => {
                  if window != move_.tile.window().id() {
-@@ -4290,6 +4329,10 @@ impl<W: LayoutElement> Layout<W> {
+@@ -4290,6 +4330,10 @@ impl<W: LayoutElement> Layout<W> {
      }
  
      pub fn interactive_move_end(&mut self, window: &W::Id) {
@@ -788,7 +789,7 @@ index aec0c6c..6dbee1a 100644
          let Some(move_) = &self.interactive_move else {
              return;
          };
-@@ -4419,6 +4462,16 @@ impl<W: LayoutElement> Layout<W> {
+@@ -4419,6 +4463,16 @@ impl<W: LayoutElement> Layout<W> {
                          (mon, insert_ws, position, Some(ws_geo.loc), zoom)
                      };
  
@@ -805,7 +806,7 @@ index aec0c6c..6dbee1a 100644
                  let win_id = move_.tile.window().id().clone();
                  let tile_render_loc = move_.tile_render_location(zoom);
  
-@@ -4459,9 +4512,31 @@ impl<W: LayoutElement> Layout<W> {
+@@ -4459,9 +4513,31 @@ impl<W: LayoutElement> Layout<W> {
                          tile.floating_pos = None;
  
                          match insert_ws {
@@ -838,7 +839,7 @@ index aec0c6c..6dbee1a 100644
                                      let pos =
                                          mon.workspaces[ws_idx].floating_logical_to_size_frac(pos);
                                      tile.floating_pos = Some(pos);
-@@ -4512,7 +4587,12 @@ impl<W: LayoutElement> Layout<W> {
+@@ -4512,7 +4588,12 @@ impl<W: LayoutElement> Layout<W> {
                      .unwrap();
                  let new_tile_render_loc = ws_geo.loc + tile_offset.upscale(zoom);
  
@@ -853,7 +854,7 @@ index aec0c6c..6dbee1a 100644
                  // Interactive move into floating barely animates (it doesn't really move after
                  // being dropped), so setting it as moving between workspaces would just cause it to
 diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
-index 9a0daa6..b738568 100644
+index 9a0daa6..2d4afe5 100644
 --- a/src/layout/scrolling.rs
 +++ b/src/layout/scrolling.rs
 @@ -47,6 +47,13 @@ pub struct ScrollingSpace<W: LayoutElement> {
@@ -870,18 +871,31 @@ index 9a0daa6..b738568 100644
      /// Offset of the view computed from the active column.
      ///
      /// Any gaps, including left padding from work area left exclusive zone, is handled
-@@ -321,6 +328,32 @@ struct MoveAnimation {
+@@ -198,6 +205,9 @@ pub struct Column<W: LayoutElement> {
+     /// Whether this column is full-width.
+     is_full_width: bool,
+ 
++    /// The last width that didn't fill the screen, for when it has to be smaller again.
++    width_before_full: Option<ColumnWidth>,
++
+     /// Whether this column is going to be fullscreen.
+     ///
+     /// This is the compositor-side fullscreen state, so it changes immediately upon
+@@ -321,6 +331,35 @@ struct MoveAnimation {
      is_between_workspaces: bool,
  }
  
 +/// Where in the strip a window was, to put it back there.
 +#[derive(Debug, Clone, PartialEq)]
-+pub(super) struct ColumnPlace {
++pub(super) struct ColumnPlace<Id> {
 +    id: ColumnId,
 +    tile_idx: usize,
 +    /// Of all windows in the column.
 +    heights: Vec<WindowHeight>,
-+    pub(super) width: ColumnWidth,
++    /// The windows that stayed in the column. Once those have changed, the heights are outdated.
++    left: Vec<(Id, WindowHeight)>,
++    width: ColumnWidth,
++    is_full_width: bool,
 +    /// If the column was the active one.
 +    view_offset: Option<f64>,
 +}
@@ -903,7 +917,7 @@ index 9a0daa6..b738568 100644
  impl<W: LayoutElement> ScrollingSpace<W> {
      pub fn new(
          view_size: Size<f64, Logical>,
-@@ -336,6 +369,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -336,6 +375,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
              data: Vec::new(),
              active_column_idx: 0,
              interactive_resize: None,
@@ -912,7 +926,7 @@ index 9a0daa6..b738568 100644
              view_offset: ViewOffset::Static(0.),
              activate_prev_column_on_removal: None,
              view_offset_to_restore: None,
-@@ -382,6 +417,21 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -382,6 +423,21 @@ impl<W: LayoutElement> ScrollingSpace<W> {
      }
  
      pub fn advance_animations(&mut self) {
@@ -934,7 +948,7 @@ index 9a0daa6..b738568 100644
          if let ViewOffset::Animation(anim) = &self.view_offset {
              if anim.is_done() {
                  self.view_offset = ViewOffset::Static(anim.to());
-@@ -427,6 +477,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -427,6 +483,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
          self.view_offset.is_animation_ongoing()
              || self.columns.iter().any(Column::are_animations_ongoing)
              || !self.closing_windows.is_empty()
@@ -942,7 +956,7 @@ index 9a0daa6..b738568 100644
      }
  
      pub fn are_transitions_ongoing(&self) -> bool {
-@@ -849,6 +900,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -849,6 +906,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
              self.activate_prev_column_on_removal = None;
              self.view_offset_to_restore = None;
              self.interactive_resize = None;
@@ -951,7 +965,7 @@ index 9a0daa6..b738568 100644
          }
      }
  
-@@ -1457,11 +1510,225 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -1457,11 +1516,262 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                      self.animate_view_offset_with_config(col_idx, prev_offset, config);
                  }
  
@@ -967,8 +981,8 @@ index 9a0daa6..b738568 100644
                  // resizing windows not look janky.
                  self.animate_view_offset_to_column_with_config(None, col_idx, None, config);
 +                self.align_half_tiled(config);
-             }
-         }
++            }
++        }
 +
 +        // The client has the size it was spread to: go on from what is on screen.
 +        if !self.columns[col_idx].tiles[tile_idx].is_spread_answered() {
@@ -1016,14 +1030,16 @@ index 9a0daa6..b738568 100644
 +        col.is_some_and(Column::is_filled)
 +    }
 +
-+    pub(super) fn column_place(&self, window: &W::Id) -> Option<ColumnPlace> {
++    pub(super) fn column_place(&self, window: &W::Id) -> Option<ColumnPlace<W::Id>> {
 +        let idx = self.columns.iter().position(|col| col.contains(window))?;
 +        let col = &self.columns[idx];
 +        Some(ColumnPlace {
 +            id: col.id(),
 +            tile_idx: col.position(window)?,
 +            heights: col.data.iter().map(|data| data.height).collect(),
++            left: Vec::new(),
 +            width: col.width,
++            is_full_width: col.is_full_width,
 +            view_offset: (idx == self.active_column_idx).then(|| self.view_offset.target()),
 +        })
 +    }
@@ -1042,42 +1058,71 @@ index 9a0daa6..b738568 100644
 +        self.data[idx].update(col);
 +    }
 +
-+    /// Puts it back where it was. The column may be gone.
-+    pub(super) fn unfill(&mut self, window: &W::Id, place: Option<ColumnPlace>) {
++    /// To call once the window has left that column.
++    pub(super) fn note_what_is_left(&self, place: &mut ColumnPlace<W::Id>) {
++        let col = self.columns.iter().find(|col| col.id() == place.id);
++        place.left = col.map_or_else(Vec::new, Column::heights);
++    }
++
++    /// Whether a window that fills the screen can go back there.
++    pub(super) fn can_go_back(&self, window: &W::Id, place: Option<&ColumnPlace<W::Id>>) -> bool {
++        let Some(col) = self.columns.iter().find(|col| col.contains(window)) else {
++            return false;
++        };
++        let alone = col.tiles.len() == 1;
++        let Some(place) = place else {
++            return alone;
++        };
++        if place.id == col.id() {
++            return col.tiles.len() == place.heights.len();
++        }
++        let Some(old) = self.columns.iter().find(|col| col.id() == place.id) else {
++            // It was the only one there, and a drag has taken the column along.
++            return alone && place.heights.len() == 1;
++        };
++        let is_tabbed = old.display_mode == ColumnDisplay::Tabbed;
++        alone && old.pending_sizing_mode().is_normal() && !(is_tabbed && old.is_filled())
++    }
++
++    /// Puts it back in its place, or else shrinks its column where it is.
++    pub(super) fn unfill(&mut self, window: &W::Id, place: Option<ColumnPlace<W::Id>>) {
 +        self.set_maximized(window, false);
 +        let Some(mut idx) = self.columns.iter().position(|col| col.contains(window)) else {
 +            return;
 +        };
-+        if self.columns[idx].tiles.len() > 1 {
-+            // Tabs all fill the screen, or none does.
-+            return;
-+        }
 +        let was_active = idx == self.active_column_idx;
 +
-+        let shared = place.as_ref().and_then(|place| {
-+            let shared = self.columns.iter().position(|col| col.id() == place.id)?;
-+            let mode = self.columns[shared].pending_sizing_mode();
-+            (shared != idx && mode.is_normal()).then_some(shared)
-+        });
-+        if let Some((shared, place)) = shared.zip(place.as_ref()) {
++        let old = place
++            .as_ref()
++            .and_then(|place| self.columns.iter().position(|col| col.id() == place.id));
++        let outdated = old
++            .zip(place.as_ref())
++            .is_some_and(|(old, place)| self.columns[old].heights() != place.left);
++        if let Some((shared, place)) = old.zip(place.as_ref()).filter(|(old, _)| *old != idx) {
 +            let removed = self.remove_tile_by_idx(idx, 0, Transaction::new(), None);
 +            idx = shared - usize::from(idx < shared);
 +            let tile_idx = place.tile_idx.min(self.columns[idx].tiles.len());
 +            self.add_tile_to_column(idx, Some(tile_idx), removed.tile, was_active);
-+            if self.columns[idx].tiles.len() == place.heights.len() {
++            if !outdated {
 +                self.columns[idx].set_heights(&place.heights);
-+            }
+             }
 +        } else {
 +            let col = &mut self.columns[idx];
 +            cancel_resize_for_column(&mut self.interactive_resize, col);
-+            col.width = place
-+                .as_ref()
-+                .map_or_else(|| col.unfilled_width(), |place| place.width);
-+            col.is_full_width = false;
-+            col.preset_width_idx = None;
-+            match &place {
-+                Some(place) if place.heights.len() == 1 => col.set_heights(&place.heights),
-+                _ => col.update_tile_sizes(true),
++            if let Some(place) = &place {
++                col.width = place.width;
++                col.is_full_width = place.is_full_width;
++                col.preset_width_idx = None;
++                if outdated {
++                    col.update_tile_sizes(true);
++                } else {
++                    col.set_heights(&place.heights);
++                }
++            } else if col.is_filled() {
++                col.width = col.unfilled_width();
++                col.is_full_width = false;
++                col.preset_width_idx = None;
++                col.update_tile_sizes(true);
 +            }
 +        }
 +        self.data[idx].update(&self.columns[idx]);
@@ -1089,10 +1134,16 @@ index 9a0daa6..b738568 100644
 +        }
 +    }
 +
-+    /// Where a window that fills the screen without having been anywhere else goes.
++    /// Where a window that fills the screen shrinks to if it has no place to go back to.
 +    pub(super) fn default_unfilled_area(&self, window: &W::Id) -> Rectangle<f64, Logical> {
 +        let mut area = self.fill_area();
 +        if let Some(col) = self.columns.iter().find(|col| col.contains(window)) {
++            let mut tiles = self.tiles_with_render_positions();
++            if let Some((tile, pos, _)) = tiles.find(|(tile, ..)| tile.window().id() == window) {
++                if tile.sizing_mode().is_normal() {
++                    area = Rectangle::new(pos, tile.tile_size());
++                }
++            }
 +            area.size.w = col.resolve_column_width(col.unfilled_width()).max(1.);
 +        }
 +        area
@@ -1154,7 +1205,7 @@ index 9a0daa6..b738568 100644
 +        {
 +            self.half_tiling = None;
 +            return;
-+        }
+         }
 +        // The client may not go as narrow, or answer with a width of its own.
 +        let right = half.right;
 +        let (now, asked) = (col.width(), col.constrained_width());
@@ -1177,7 +1228,7 @@ index 9a0daa6..b738568 100644
      }
  
      pub fn scroll_amount_to_activate(&self, window: &W::Id) -> f64 {
-@@ -3243,7 +3510,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -3243,7 +3553,8 @@ impl<W: LayoutElement> ScrollingSpace<W> {
          let idx = self.active_column_idx;
          let target = self.column_x(idx) + stationary;
          self.animate_view_offset_to_column(Some(target), idx, None);
@@ -1187,20 +1238,15 @@ index 9a0daa6..b738568 100644
          if switched {
              self.center_column();
          }
-@@ -4179,6 +4447,12 @@ impl From<PresetSize> for ColumnWidth {
-     }
- }
- 
-+impl ColumnWidth {
-+    fn is_full(&self) -> bool {
-+        matches!(self, Self::Proportion(k) if *k >= 1.)
-+    }
-+}
-+
- impl WindowHeight {
-     const fn auto_1() -> Self {
-         Self::Auto { weight: 1. }
-@@ -4441,6 +4715,64 @@ impl<W: LayoutElement> Column<W> {
+@@ -4226,6 +4537,7 @@ impl<W: LayoutElement> Column<W> {
+             width,
+             preset_width_idx,
+             is_full_width,
++            width_before_full: None,
+             is_pending_maximized: false,
+             is_pending_fullscreen: false,
+             display_mode,
+@@ -4441,6 +4753,80 @@ impl<W: LayoutElement> Column<W> {
          );
      }
  
@@ -1224,20 +1270,36 @@ index 9a0daa6..b738568 100644
 +        if self.is_pending_fullscreen || self.is_pending_maximized {
 +            return !self.is_pending_fullscreen;
 +        }
-+        self.tiles.len() == 1
-+            && (self.is_full_width || self.width.is_full())
-+            && matches!(self.data[0].height, WindowHeight::Auto { .. })
++        let is_auto = |data: &TileData| matches!(data.height, WindowHeight::Auto { .. });
++        (self.tiles.len() == 1 || self.display_mode == ColumnDisplay::Tabbed)
++            && (self.is_full_width || self.is_full(self.width))
++            && self.data.iter().all(is_auto)
 +    }
 +
-+    /// Its own width or else that of new windows or else half of the screen, whichever comes first
-+    /// that doesn't fill the screen.
++    fn is_full(&self, width: ColumnWidth) -> bool {
++        let full = self.resolve_column_width(ColumnWidth::Proportion(1.));
++        self.resolve_column_width(width) + 1. > full
++    }
++
++    /// Its own width, the one before that, that of new windows or else half of the screen,
++    /// whichever comes first that doesn't fill the screen.
 +    fn unfilled_width(&self) -> ColumnWidth {
 +        let default = self.options.layout.default_column_width;
-+        [Some(self.width), default.map(ColumnWidth::from)]
-+            .into_iter()
-+            .flatten()
-+            .find(|width| !width.is_full())
++        let widths = [
++            Some(self.width),
++            self.width_before_full,
++            default.map(ColumnWidth::from),
++        ];
++        let mut widths = widths.into_iter().flatten();
++        widths
++            .find(|width| !self.is_full(*width))
 +            .unwrap_or(ColumnWidth::Proportion(0.5))
++    }
++
++    fn heights(&self) -> Vec<(W::Id, WindowHeight)> {
++        zip(&self.tiles, &self.data)
++            .map(|(tile, data)| (tile.window().id().clone(), data.height))
++            .collect()
 +    }
 +
 +    fn set_heights(&mut self, heights: &[WindowHeight]) {
@@ -1265,7 +1327,7 @@ index 9a0daa6..b738568 100644
      pub fn is_pending_fullscreen(&self) -> bool {
          self.is_pending_fullscreen
      }
-@@ -5216,6 +5548,7 @@ impl<W: LayoutElement> Column<W> {
+@@ -5216,6 +5602,7 @@ impl<W: LayoutElement> Column<W> {
      }
  
      fn toggle_full_width(&mut self) {
@@ -1273,7 +1335,7 @@ index 9a0daa6..b738568 100644
          if self.is_pending_maximized {
              // Treat it as unmaximize.
              self.is_pending_maximized = false;
-@@ -5228,6 +5561,7 @@ impl<W: LayoutElement> Column<W> {
+@@ -5228,6 +5615,7 @@ impl<W: LayoutElement> Column<W> {
      }
  
      fn set_column_width(&mut self, change: SizeChange, tile_idx: Option<usize>, animate: bool) {
@@ -1281,8 +1343,19 @@ index 9a0daa6..b738568 100644
          let current = if self.is_full_width || self.is_pending_maximized {
              ColumnWidth::Proportion(1.)
          } else {
+@@ -5270,6 +5658,10 @@ impl<W: LayoutElement> Column<W> {
+             }
+         };
+ 
++        // Not while it is dragged, when that is about as wide.
++        if animate && !self.is_full(self.width) {
++            self.width_before_full = Some(self.width);
++        }
+         self.width = width;
+         self.preset_width_idx = None;
+         self.is_full_width = false;
 diff --git a/src/layout/tests.rs b/src/layout/tests.rs
-index 2cd9e84..195cbfb 100644
+index 2cd9e84..5a7284a 100644
 --- a/src/layout/tests.rs
 +++ b/src/layout/tests.rs
 @@ -761,6 +761,38 @@ enum Op {
@@ -1361,8 +1434,50 @@ index 2cd9e84..195cbfb 100644
              Op::DndUpdate { output_idx, px, py } => {
                  let name = format!("output{output_idx}");
                  let Some(output) = layout.outputs().find(|o| o.name() == name).cloned() else {
+@@ -4929,3 +4991,41 @@ proptest! {
+         check_ops_with_options(options, ops);
+     }
+ }
++
++#[test]
++fn a_window_dragged_out_of_a_pinch_keeps_no_preview() {
++    let layout = check_ops([
++        Op::AddOutput(1),
++        Op::AddWindow {
++            params: TestWindowParams::new(1),
++        },
++        Op::ToggleFill(1),
++        Op::TouchSpreadUpdate {
++            window: 1,
++            fill: false,
++            progress: 0.5,
++        },
++        Op::InteractiveMoveBegin {
++            window: 1,
++            output_idx: 1,
++            px: 0.,
++            py: 0.,
++        },
++        Op::InteractiveMoveUpdate {
++            window: 1,
++            dx: 0.,
++            dy: 1000.,
++            output_idx: 1,
++            px: 0.,
++            py: 0.,
++        },
++        Op::TouchSpreadEnd {
++            window: 1,
++            fill: false,
++            commit: false,
++        },
++        Op::InteractiveMoveEnd { window: 1 },
++    ]);
++    let ws = layout.active_workspace().unwrap();
++    assert!(!ws.tiles().any(|tile| tile.is_spread_held()));
++}
 diff --git a/src/layout/tile.rs b/src/layout/tile.rs
-index 13cd38b..830789a 100644
+index 13cd38b..be96f22 100644
 --- a/src/layout/tile.rs
 +++ b/src/layout/tile.rs
 @@ -2,10 +2,14 @@ use core::f64;
@@ -1401,7 +1516,7 @@ index 13cd38b..830789a 100644
 +    spread_gave_up: bool,
 +
 +    /// Where it was before it filled the screen. It can be out of date when it no longer does.
-+    pub(super) unfilled: Option<Placement>,
++    pub(super) unfilled: Option<Placement<W::Id>>,
 +
 +    /// What the column was before a throw made it half a screen wide.
 +    pub(super) half_tiled: Option<HalfTiled>,
@@ -1547,7 +1662,7 @@ index 13cd38b..830789a 100644
                  // Compute like in animated_window_size(), but using the snapshot geometry (since
                  // the current one is already overwritten).
                  let mut size = animate_from.size;
-@@ -481,7 +600,137 @@ impl<W: LayoutElement> Tile<W> {
+@@ -481,7 +600,143 @@ impl<W: LayoutElement> Tile<W> {
          self.shadow.update_config(shadow_config);
      }
  
@@ -1562,6 +1677,12 @@ index 13cd38b..830789a 100644
 +            Point::from((lerp(from.loc.x, to.loc.x), lerp(from.loc.y, to.loc.y))),
 +            Size::from((lerp(from.size.w, to.size.w), lerp(from.size.h, to.size.h))),
 +        ))
++    }
++
++    /// For when it leaves the layout, where nothing would end it.
++    pub(super) fn drop_spread(&mut self) {
++        self.spread = None;
++        self.spread_gave_up = false;
 +    }
 +
 +    pub(super) fn take_spread_gave_up(&mut self) -> bool {
@@ -1685,7 +1806,7 @@ index 13cd38b..830789a 100644
          if let Some(open) = &mut self.open_animation {
              if open.is_done() {
                  self.open_animation = None;
-@@ -518,6 +767,7 @@ impl<W: LayoutElement> Tile<W> {
+@@ -518,6 +773,7 @@ impl<W: LayoutElement> Tile<W> {
  
      pub fn are_transitions_ongoing(&self) -> bool {
          self.open_animation.is_some()
@@ -1693,7 +1814,7 @@ index 13cd38b..830789a 100644
              || self.resize_animation.is_some()
              || self.move_x_animation.is_some()
              || self.move_y_animation.is_some()
-@@ -554,18 +804,28 @@ impl<W: LayoutElement> Tile<W> {
+@@ -554,18 +810,28 @@ impl<W: LayoutElement> Tile<W> {
      fn shell_corners(&self, view: Rectangle<f64, Logical>, zoom: f64) -> CornerRadius {
          let unit = corner_unit(self.animated_window_size(), zoom);
          let size = self.animated_tile_size();
@@ -1727,7 +1848,7 @@ index 13cd38b..830789a 100644
          };
          CornerRadius {
              top_left: radius(left, top),
-@@ -728,23 +988,9 @@ impl<W: LayoutElement> Tile<W> {
+@@ -728,23 +994,9 @@ impl<W: LayoutElement> Tile<W> {
      }
  
      pub fn animate_move_x_from_with_config(&mut self, from: f64, config: niri_config::Animation) {
@@ -1754,7 +1875,7 @@ index 13cd38b..830789a 100644
      }
  
      pub fn animate_move_y_from(&mut self, from: f64) {
-@@ -752,23 +998,9 @@ impl<W: LayoutElement> Tile<W> {
+@@ -752,23 +1004,9 @@ impl<W: LayoutElement> Tile<W> {
      }
  
      pub fn animate_move_y_from_with_config(&mut self, from: f64, config: niri_config::Animation) {
@@ -1781,7 +1902,7 @@ index 13cd38b..830789a 100644
      }
  
      pub fn offset_move_y_anim_current(&mut self, offset: f64) {
-@@ -1636,7 +1868,39 @@ impl<W: LayoutElement> Tile<W> {
+@@ -1636,7 +1874,39 @@ impl<W: LayoutElement> Tile<W> {
          let mut pushed = false;
          self.window().set_offscreen_data(None);
  
@@ -1824,10 +1945,10 @@ index 13cd38b..830789a 100644
              self.render_inner(
 diff --git a/src/layout/touch.rs b/src/layout/touch.rs
 new file mode 100644
-index 0000000..26a7b22
+index 0000000..0651418
 --- /dev/null
 +++ b/src/layout/touch.rs
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,444 @@
 +//! Windows that are spread to the whole screen, or thrown, by touch.
 +
 +use smithay::output::Output;
@@ -1872,11 +1993,11 @@ index 0000000..26a7b22
 +
 +/// Where a window was before it filled the screen.
 +#[derive(Debug, Clone, PartialEq)]
-+pub(super) struct Placement {
++pub(super) struct Placement<Id> {
 +    /// In the workspace, for the preview.
 +    pub(super) rect: Rectangle<f64, Logical>,
 +    /// `None` if it was floating.
-+    pub(super) column: Option<ColumnPlace>,
++    pub(super) column: Option<ColumnPlace<Id>>,
 +}
 +
 +/// Where a window was before it was dragged.
@@ -1994,9 +2115,7 @@ index 0000000..26a7b22
 +        let to = if fill {
 +            ws.scrolling().fill_area()
 +        } else {
-+            let tile = ws.tiles().find(|tile| tile.window().id() == id);
-+            let place = tile.and_then(|tile| tile.unfilled.as_ref());
-+            place.map_or_else(
++            ws.place_to_go_back(id).map_or_else(
 +                || ws.scrolling().default_unfilled_area(id),
 +                |place| place.rect,
 +            )
@@ -2199,7 +2318,7 @@ index 0000000..26a7b22
 +
 +    /// Where a window is now, to come back to later. `None` for one that has no
 +    /// smaller size now.
-+    pub(super) fn placement(&self, window: &W::Id) -> Option<Placement> {
++    pub(super) fn placement(&self, window: &W::Id) -> Option<Placement<W::Id>> {
 +        let (tile, pos, _) = self
 +            .tiles_with_render_positions()
 +            .find(|(tile, _, _)| tile.window().id() == window)?;
@@ -2217,15 +2336,33 @@ index 0000000..26a7b22
 +    }
 +
 +    /// `placement` is where it goes back to, if that isn't where it is now.
-+    fn fill_from(&mut self, window: &W::Id, placement: Option<Placement>) {
++    fn fill_from(&mut self, window: &W::Id, placement: Option<Placement<W::Id>>) {
 +        let Some(now) = self.placement(window) else {
 +            return;
 +        };
 +        self.set_window_floating(Some(window), false);
 +        self.scrolling_mut().fill(window);
-+        if let Some(tile) = self.tiles_mut().find(|t| t.window().id() == window) {
-+            tile.unfilled = Some(placement.unwrap_or(now));
++        self.remember(window, placement.unwrap_or(now));
++    }
++
++    /// To call once it fills the screen.
++    pub(super) fn remember(&mut self, window: &W::Id, mut placement: Placement<W::Id>) {
++        if let Some(column) = &mut placement.column {
++            self.scrolling().note_what_is_left(column);
 +        }
++        if let Some(tile) = self.tiles_mut().find(|t| t.window().id() == window) {
++            tile.unfilled = Some(placement);
++        }
++    }
++
++    /// Where a window that fills the screen was before, if that is still there and is smaller.
++    fn place_to_go_back(&self, window: &W::Id) -> Option<&Placement<W::Id>> {
++        let tile = self.tiles().find(|tile| tile.window().id() == window)?;
++        let place = tile.unfilled.as_ref()?;
++        let (size, full) = (place.rect.size, self.scrolling().fill_area().size);
++        let is_smaller = size.w + 1. < full.w || size.h + 1. < full.h;
++        let column = place.column.as_ref();
++        (is_smaller && self.scrolling().can_go_back(window, column)).then_some(place)
 +    }
 +
 +    /// For what needs a window that doesn't fill the screen. Leaves alone a width that was set
@@ -2244,8 +2381,10 @@ index 0000000..26a7b22
 +        if !self.is_filled(window) {
 +            return;
 +        }
-+        let tile = self.tiles_mut().find(|t| t.window().id() == window);
-+        let placement = tile.and_then(|tile| tile.unfilled.take());
++        let placement = self.place_to_go_back(window).cloned();
++        if let Some(tile) = self.tiles_mut().find(|t| t.window().id() == window) {
++            tile.unfilled = None;
++        }
 +        match placement {
 +            // Its size and position are the tile's own.
 +            Some(Placement { column: None, .. }) => self.set_window_floating(Some(window), true),
@@ -2255,7 +2394,7 @@ index 0000000..26a7b22
 +    }
 +}
 diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
-index e996076..c010c84 100644
+index e996076..a72a4f7 100644
 --- a/src/layout/workspace.rs
 +++ b/src/layout/workspace.rs
 @@ -379,6 +379,15 @@ impl<W: LayoutElement> Workspace<W> {
@@ -2286,8 +2425,8 @@ index e996076..c010c84 100644
          if was_normal && !tile.window().pending_sizing_mode().is_normal() {
              tile.restore_to_floating = restore_to_floating;
          }
-+        if placement.is_some() {
-+            tile.unfilled = placement;
++        if let Some(placement) = placement {
++            self.remember(window, placement);
 +        }
      }
  
@@ -2496,10 +2635,10 @@ index 88bad86..04c7d4b 100644
  #[test]
 diff --git a/src/tests/touch_windows.rs b/src/tests/touch_windows.rs
 new file mode 100644
-index 0000000..7d1fff0
+index 0000000..97f3f85
 --- /dev/null
 +++ b/src/tests/touch_windows.rs
-@@ -0,0 +1,910 @@
+@@ -0,0 +1,1003 @@
 +//! Spreading a window to the whole screen, and throwing it.
 +
 +use smithay::utils::{Point, Rectangle};
@@ -3409,4 +3548,97 @@ index 0000000..7d1fff0
 +            assert!(f.niri().layout.is_filled(&window), "{case}");
 +        }
 +    }
++}
++
++fn stack(f: &mut Fixture, id: ClientId) {
++    map_sized_column(f, id, false, (500, 968));
++    settle(f, id);
++    f.niri().layout.consume_or_expel_window_left(None);
++    f.niri().layout.focus_up();
++    settle(f, id);
++}
++
++/// Its column is gone, and would be as wide as the screen.
++#[test]
++fn a_pinch_shrinks_a_window_whose_stack_was_as_wide_as_the_screen() {
++    let (mut f, id, _) = settled_client();
++    stack(&mut f, id);
++    f.niri()
++        .layout
++        .set_column_width(niri_ipc::SizeChange::SetProportion(100.));
++    settle(&mut f, id);
++    let target = focused_id(&mut f);
++    spread(&mut f, id);
++    // The first one has the focus.
++    let window = &f.client(id).state.windows[1];
++    window.attach_null();
++    window.commit();
++    f.double_roundtrip(id);
++    settle(&mut f, id);
++    assert_eq!(focused_id(&mut f), target);
++    pinch(&mut f, id);
++    assert!(!f.niri().layout.is_overview_open() && !filled(&mut f));
++    assert_eq!(place(&mut f).1.size, (476., 968.).into());
++}
++
++#[test]
++fn a_pinch_goes_back_to_the_width_before_a_preset_as_wide_as_the_screen() {
++    let (mut f, id, _) = settled_client();
++    for percent in [66.66667, 100.] {
++        let width = niri_ipc::SizeChange::SetProportion(percent);
++        f.niri().layout.set_column_width(width);
++        settle(&mut f, id);
++    }
++    pinch(&mut f, id);
++    assert_eq!(place(&mut f).1.size, (640., 968.).into());
++}
++
++#[test]
++fn a_pinch_shrinks_tabs_together_before_it_opens_the_overview() {
++    let (mut f, id, _) = settled_client();
++    stack(&mut f, id);
++    f.niri().layout.toggle_column_tabbed_display();
++    f.niri().layout.toggle_full_width();
++    settle(&mut f, id);
++    assert!(filled(&mut f));
++    pinch(&mut f, id);
++    assert!(!f.niri().layout.is_overview_open());
++    let ws = f.niri().layout.active_workspace().unwrap();
++    assert_eq!(ws.scrolling().columns().count(), 1);
++    assert!(ws.tiles().all(|tile| tile.tile_size().w < 600.));
++}
++
++#[test]
++fn a_pinch_leaves_a_height_that_was_set_meanwhile() {
++    let (mut f, id, _) = settled_client();
++    stack(&mut f, id);
++    let target = focused_id(&mut f);
++    spread(&mut f, id);
++    f.niri().layout.focus_left();
++    let height = niri_ipc::SizeChange::SetFixed(420);
++    f.niri().layout.set_window_height(None, height);
++    f.niri().layout.focus_right();
++    settle(&mut f, id);
++    assert_eq!(focused_id(&mut f), target);
++    pinch(&mut f, id);
++    let ws = f.niri().layout.active_workspace().unwrap();
++    let other = ws
++        .tiles()
++        .find(|tile| tile.window().id().get() != target)
++        .unwrap();
++    assert_eq!(other.tile_size().h, 420.);
++    assert_eq!(ws.scrolling().columns().count(), 1);
++}
++
++#[test]
++fn a_pinch_goes_back_to_a_low_window_as_wide_as_the_screen() {
++    let (mut f, id, _) = settled_client();
++    let height = niri_ipc::SizeChange::SetFixed(300);
++    f.niri().layout.set_window_height(None, height);
++    f.niri().layout.toggle_full_width();
++    settle(&mut f, id);
++    let before = place(&mut f);
++    spread(&mut f, id);
++    pinch(&mut f, id);
++    assert_eq!(place(&mut f), before);
 +}

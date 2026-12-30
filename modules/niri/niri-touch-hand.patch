@@ -595,7 +595,7 @@ index 85707d7..a0acd1c 100644
              return;
          };
 diff --git a/src/layout/mod.rs b/src/layout/mod.rs
-index 6dbee1a..fed8499 100644
+index 62eb02d..3bc3466 100644
 --- a/src/layout/mod.rs
 +++ b/src/layout/mod.rs
 @@ -55,6 +55,7 @@ use workspace::{WorkspaceAddWindowTarget, WorkspaceId};
@@ -606,7 +606,7 @@ index 6dbee1a..fed8499 100644
  use self::workspace::{OutputId, Workspace};
  use crate::animation::{Animation, Clock};
  use crate::input::swipe_tracker::SwipeTracker;
-@@ -4909,7 +4910,7 @@ impl<W: LayoutElement> Layout<W> {
+@@ -4910,7 +4911,7 @@ impl<W: LayoutElement> Layout<W> {
              && self.dnd.is_none()
              && self.active_monitor_ref().is_some_and(|mon| {
                  &mon.output == output
@@ -615,7 +615,7 @@ index 6dbee1a..fed8499 100644
                      && !mon.active_workspace_ref().floating().resizing()
              })
      }
-@@ -4955,7 +4956,10 @@ impl<W: LayoutElement> Layout<W> {
+@@ -4956,7 +4957,10 @@ impl<W: LayoutElement> Layout<W> {
          }
          let ws = self.active_workspace_mut().unwrap();
          let landed = origin.landed.as_ref().unwrap_or(&origin.window);
@@ -627,7 +627,7 @@ index 6dbee1a..fed8499 100644
              return false;
          }
          if origin.started_floating() {
-@@ -4981,7 +4985,7 @@ impl<W: LayoutElement> Layout<W> {
+@@ -4982,7 +4986,7 @@ impl<W: LayoutElement> Layout<W> {
                  }
                  ws.scrolling_mut().touch_swipe_end(0);
              }
@@ -708,10 +708,10 @@ index 1094c19..a7d399a 100644
          if let Some(WorkspaceSwitch::Gesture(WorkspaceSwitchGesture {
              dnd_last_event_time: Some(_),
 diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
-index b738568..4947799 100644
+index 2d4afe5..e557ac2 100644
 --- a/src/layout/scrolling.rs
 +++ b/src/layout/scrolling.rs
-@@ -1245,6 +1245,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -1251,6 +1251,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
          tile
      }
  
@@ -722,7 +722,7 @@ index b738568..4947799 100644
      pub fn active_column(&self) -> Option<&Column<W>> {
          if self.columns.is_empty() {
              return None;
-@@ -4248,7 +4252,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -4291,7 +4295,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
          &self.options
      }
  
@@ -730,7 +730,7 @@ index b738568..4947799 100644
      pub fn active_column_idx(&self) -> usize {
          self.active_column_idx
      }
-@@ -4715,6 +4718,10 @@ impl<W: LayoutElement> Column<W> {
+@@ -4753,6 +4756,10 @@ impl<W: LayoutElement> Column<W> {
          );
      }
  
@@ -741,7 +741,7 @@ index b738568..4947799 100644
      /// The width it is set to, as far as its windows allow.
      fn constrained_width(&self) -> f64 {
          let min = self
-@@ -5964,7 +5971,9 @@ impl<W: LayoutElement> Column<W> {
+@@ -6022,7 +6029,9 @@ impl<W: LayoutElement> Column<W> {
          zip(&self.tiles, offsets)
      }
  
@@ -753,7 +753,7 @@ index b738568..4947799 100644
          zip(&mut self.tiles, offsets)
      }
 diff --git a/src/layout/tests.rs b/src/layout/tests.rs
-index 195cbfb..d57eb71 100644
+index 5a7284a..994de05 100644
 --- a/src/layout/tests.rs
 +++ b/src/layout/tests.rs
 @@ -793,6 +793,18 @@ enum Op {
@@ -814,7 +814,7 @@ index 195cbfb..d57eb71 100644
                  let name = format!("output{output_idx}");
                  let Some(output) = layout.outputs().find(|o| o.name() == name).cloned() else {
 diff --git a/src/layout/tile.rs b/src/layout/tile.rs
-index 830789a..7da25ba 100644
+index be96f22..2a4c638 100644
 --- a/src/layout/tile.rs
 +++ b/src/layout/tile.rs
 @@ -150,6 +150,9 @@ pub struct Tile<W: LayoutElement> {
@@ -835,7 +835,7 @@ index 830789a..7da25ba 100644
              unmap_snapshot: None,
              shell_corner_radius: None,
              rounded_corner_damage: Default::default(),
-@@ -951,7 +955,7 @@ impl<W: LayoutElement> Tile<W> {
+@@ -957,7 +961,7 @@ impl<W: LayoutElement> Tile<W> {
              offset.y += move_.from * move_.anim.value();
          }
  
@@ -845,7 +845,7 @@ index 830789a..7da25ba 100644
          offset
      }
 diff --git a/src/layout/touch.rs b/src/layout/touch.rs
-index 26a7b22..ca51c92 100644
+index 0651418..c33047a 100644
 --- a/src/layout/touch.rs
 +++ b/src/layout/touch.rs
 @@ -1,5 +1,7 @@
@@ -1016,7 +1016,7 @@ index 26a7b22..ca51c92 100644
      fn tile_mut(&mut self, id: &W::Id) -> Option<&mut Tile<W>> {
          self.workspaces_mut()
              .find(|ws| ws.has_window(id))?
-@@ -423,4 +570,47 @@ impl<W: LayoutElement> Workspace<W> {
+@@ -441,4 +588,47 @@ impl<W: LayoutElement> Workspace<W> {
              None => self.scrolling_mut().unfill(window, None),
          }
      }
@@ -1065,7 +1065,7 @@ index 26a7b22..ca51c92 100644
 +    }
  }
 diff --git a/src/layout/workspace.rs b/src/layout/workspace.rs
-index c010c84..432c568 100644
+index a72a4f7..efd28db 100644
 --- a/src/layout/workspace.rs
 +++ b/src/layout/workspace.rs
 @@ -2067,6 +2067,10 @@ impl<W: LayoutElement> Workspace<W> {
@@ -1152,7 +1152,7 @@ index 04c7d4b..1a83eae 100644
 +    assert_eq!(focused_tile(&mut f).0, 1);
 +}
 diff --git a/src/tests/touch_windows.rs b/src/tests/touch_windows.rs
-index 7d1fff0..69c285b 100644
+index 97f3f85..fd1dbed 100644
 --- a/src/tests/touch_windows.rs
 +++ b/src/tests/touch_windows.rs
 @@ -584,6 +584,308 @@ fn a_float_thrown_down_glides_on_and_stays_reachable() {
