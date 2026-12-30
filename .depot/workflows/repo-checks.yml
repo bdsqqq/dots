@@ -77,7 +77,7 @@ jobs:
 
       # Reuse expensive local builds (notably patched niri), not the whole store.
       # A prefix hit can still supply unchanged paths. Keep the unsigned cache
-      # confined to a bounded substitution pass; the real build runs as usual.
+      # confined to a bounded import; the real build runs as usual.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: restore
         continue-on-error: true
@@ -87,15 +87,18 @@ jobs:
           key: ${{ steps.evaluate.outputs.key }}
           restore-keys: linux-checks-v1-
 
-      - name: substitute cached linux checks
+      - name: import cached linux checks
         if: steps.restore.outputs.cache-matched-key != ''
         continue-on-error: true
         timeout-minutes: 1
         run: |
-          mapfile -t checks < "$RUNNER_TEMP/linux-checks"
-          time timeout -k 5 45 nix build --no-link --keep-going --max-jobs 0 \
-            --extra-substituters "file://$HOME/.cache/linux-checks?trusted=1" \
-            "${checks[@]/#/.#checks.x86_64-linux.}"
+          cd "$HOME/.cache/linux-checks"
+          # Import requires references to exist. Fetch signed dependencies normally.
+          if [[ -s refs ]]; then
+            mapfile -t refs < refs
+            time timeout -k 2 30 nix-store --realise --max-jobs 0 -- "${refs[@]}" > /dev/null
+          fi
+          time timeout -k 2 20 nix-store --import < outputs
 
       - name: build x86_64-linux flake checks without KVM
         run: |
@@ -110,11 +113,14 @@ jobs:
         timeout-minutes: 1
         run: |
           set -eo pipefail
-          cache="$HOME/.cache/linux-checks"
-          if [[ -d "$cache" ]]; then mv "$cache" "$RUNNER_TEMP/old-cache"; fi
-          nix path-info --all --json | jq -r 'to_entries[] | select(.value.deriver and (.value.signatures | length == 0)) | .key' > "$RUNNER_TEMP/paths"
-          cat "$RUNNER_TEMP/paths"
-          time nix copy --no-recursive --stdin --to "file://$HOME/.cache/linux-checks?compression=zstd" < "$RUNNER_TEMP/paths"
+          mkdir -p "$HOME/.cache/linux-checks"
+          cd "$HOME/.cache/linux-checks"
+          nix path-info --all --json | jq -r 'to_entries[] | select(.value.deriver and (.value.signatures | length == 0)) | .key' | sort -u > paths
+          cat paths
+          test -s paths
+          mapfile -t paths < paths
+          nix-store --query --references "${paths[@]}" | sort -u | comm -23 - paths > refs
+          time nix-store --export "${paths[@]}" > outputs
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.collect.outcome == 'success'
