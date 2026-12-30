@@ -711,7 +711,7 @@ diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
 index 87f4400..60d008e 100644
 --- a/src/layout/scrolling.rs
 +++ b/src/layout/scrolling.rs
-@@ -1222,6 +1222,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+@@ -1222,6 +1222,10 @@
          tile
      }
  
@@ -722,7 +722,15 @@ index 87f4400..60d008e 100644
      pub fn active_column(&self) -> Option<&Column<W>> {
          if self.columns.is_empty() {
              return None;
-@@ -4582,6 +4586,10 @@ impl<W: LayoutElement> Column<W> {
+@@ -4121,7 +4125,6 @@
+         &self.options
+     }
+ 
+-    #[cfg(test)]
+     pub fn active_column_idx(&self) -> usize {
+         self.active_column_idx
+     }
+@@ -4582,6 +4585,10 @@
          );
      }
  
@@ -733,7 +741,7 @@ index 87f4400..60d008e 100644
      /// The width it is set to, as far as its windows allow.
      fn constrained_width(&self) -> f64 {
          let min = self.tiles.iter().map(|tile| tile.min_size_nonfullscreen().w);
-@@ -5791,7 +5799,9 @@ impl<W: LayoutElement> Column<W> {
+@@ -5791,7 +5798,9 @@
          zip(&self.tiles, offsets)
      }
  
