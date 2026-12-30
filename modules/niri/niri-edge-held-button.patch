@@ -1,0 +1,316 @@
+--- a/src/input/shell_edge.rs
++++ b/src/input/shell_edge.rs
+@@ -4,6 +4,7 @@
+ use smithay::backend::libinput::LibinputInputBackend;
+ use smithay::input::touch::TouchDownGrab;
+ 
++use super::click_grab::ClickGrab;
+ use super::{modifiers_from_state, InputBackend};
+ use crate::ipc::shell_edge::Point;
+ use crate::niri::{LockState, State};
+@@ -12,24 +13,45 @@
+ 
+ impl State {
+     pub(super) fn shell_touch_allowed(&self) -> bool {
++        self.shell_edge_refusal().is_none()
++            && !self.niri.seat.get_pointer().is_some_and(|p| p.is_grabbed())
++    }
++
++    fn shell_edge_refusal(&self) -> Option<&'static str> {
+         let n = &self.niri;
+-        matches!(n.lock_state, LockState::Unlocked)
+-            && self.backend.is_active()
+-            && n.monitors_active
+-            && !n.is_lid_closed
+-            && !n.should_ignore_power_key()
+-            && matches!(n.wake_prompt, WakePrompt::Off)
+-            && !n.window_mru_ui.is_open()
+-            && !n.screenshot_ui.is_open()
+-            && !n.exit_confirm_dialog.is_open()
+-            && n.popup_grab.is_none()
+-            && !n.seat.get_keyboard().is_some_and(|k| k.is_grabbed())
+-            && !n.seat.get_pointer().is_some_and(|p| p.is_grabbed())
++        if !matches!(n.lock_state, LockState::Unlocked)
++            || !self.backend.is_active()
++            || !n.monitors_active
++            || n.is_lid_closed
++            || n.should_ignore_power_key()
++            || !matches!(n.wake_prompt, WakePrompt::Off)
++        {
++            return Some("session");
++        }
++        if n.window_mru_ui.is_open() || n.screenshot_ui.is_open() || n.exit_confirm_dialog.is_open()
++        {
++            return Some("dialog");
++        }
++        if n.popup_grab.is_some() {
++            return Some("popup_grab");
++        }
++        if n.seat.get_keyboard().is_some_and(|k| k.is_grabbed()) {
++            return Some("keyboard_grab");
++        }
++        // an ordinary press holds this grab until its release. a controller can
++        // hold a mouse button for a whole game, or lose the release.
++        if n.seat.get_pointer().is_some_and(|p| {
++            p.with_grab(|_, grab| !grab.as_any().is::<ClickGrab<State>>())
++                .unwrap_or(false)
++        }) {
++            return Some("pointer_grab");
++        }
++        None
+     }
+ 
+     fn shell_edge_allowed(&self) -> bool {
+         let n = &self.niri;
+-        self.shell_touch_allowed()
++        self.shell_edge_refusal().is_none()
+             && !n.layout.is_overview_open()
+             && n.seat.get_touch().is_some_and(|t| {
+                 // smithay installs this implicit grab on every ordinary app down.
+@@ -48,44 +70,64 @@
+     fn shell_edge_point<I: InputBackend>(
+         &self,
+         evt: &impl AbsolutePositionEvent<I>,
+-        down: bool,
+     ) -> Option<Point> {
+         let n = &self.niri;
+-        let pid = n.shell_edge.pid()?;
+-        if !self.shell_edge_allowed() {
+-            return None;
+-        }
+         // libinput uses output_for_touch. keep that mapping even at the exact
+         // right/bottom boundary, which output_under can assign to a neighbour.
+         let output = n.output_for_touch()?;
+         let geo = n.global_space.output_geometry(output)?;
+         let pos = self.compute_touch_location(evt)?;
+         let local = pos - geo.loc.to_f64();
+-        let point = Point {
++        Some(Point {
+             output: output.name(),
+             width: geo.size.w.into(),
+             height: geo.size.h.into(),
+             scale: output.current_scale().fractional_scale(),
+             x: local.x,
+             y: local.y,
+-        };
+-        if down {
+-            let mods = modifiers_from_state(n.seat.get_keyboard()?.modifier_state());
+-            if !point.on_edge()
+-                || n.seat.get_touch()?.is_grabbed()
+-                || mods.contains(self.backend.mod_key(&n.config.borrow()).to_modifiers())
+-            {
+-                return None;
+-            }
+-            // only the initial hit matters: revealing a panel must not cancel
+-            // the drag that revealed it. never infer ownership from app_id.
+-            if let Some((surface, _)) = n.contents_under(pos).surface {
+-                if get_credentials_for_surface(&surface)?.pid == pid {
+-                    return None;
+-                }
++        })
++    }
++
++    // Err(None): not a refusal, someone else owns this touch.
++    fn shell_edge_down<I: InputBackend>(
++        &self,
++        evt: &impl AbsolutePositionEvent<I>,
++    ) -> Result<Point, Option<&'static str>> {
++        let n = &self.niri;
++        let pid = n.shell_edge.pid().ok_or(None)?;
++        let point = self
++            .shell_edge_point(evt)
++            .filter(Point::on_edge)
++            .ok_or(None)?;
++        if n.layout.is_overview_open() {
++            return Err(None);
++        }
++        // only the initial hit matters: revealing a panel must not cancel
++        // the drag that revealed it. never infer ownership from app_id.
++        let pos = self.compute_touch_location(evt).ok_or(None)?;
++        if let Some((surface, _)) = n.contents_under(pos).surface {
++            match get_credentials_for_surface(&surface) {
++                None => return Err(Some("unknown_owner")),
++                Some(creds) if creds.pid == pid => return Err(None),
++                Some(_) => (),
+             }
+         }
+-        Some(point)
++        if let Some(reason) = self.shell_edge_refusal() {
++            return Err(Some(reason));
++        }
++        if !n.shell_edge.held().is_empty() {
++            return Err(Some("second_finger"));
++        }
++        if n.seat.get_touch().is_none_or(|t| t.is_grabbed()) {
++            return Err(Some("touch_grab"));
++        }
++        let mods = n.seat.get_keyboard().ok_or(None)?.modifier_state();
++        if modifiers_from_state(mods)
++            .contains(self.backend.mod_key(&n.config.borrow()).to_modifiers())
++        {
++            return Err(Some("modifier"));
++        }
++        Ok(point)
+     }
+ 
+     pub(super) fn route_shell_touch<I: InputBackend + 'static>(
+@@ -104,15 +146,21 @@
+         let first = self.niri.shell_edge.held().is_empty();
+         match input {
+             InputEvent::TouchDown { event } => {
+-                let point = self.shell_edge_point(event, true);
++                let point = self.shell_edge_down(event);
++                let refused = point.as_ref().err().copied().flatten();
+                 self.niri.shell_edge.down(
+                     (event.device().id(), event.slot().into()),
+-                    point,
++                    point.ok(),
+                     event.time().micros() / 1000,
+                 );
++                if let Some(reason) = refused {
++                    self.niri.shell_edge.refuse(reason);
++                }
+             }
+             InputEvent::TouchMotion { event } if self.niri.shell_edge.active() => {
+-                let point = self.shell_edge_point(event, false);
++                let point = self
++                    .shell_edge_point(event)
++                    .filter(|_| self.shell_edge_allowed());
+                 self.niri.shell_edge.motion(
+                     (event.device().id(), event.slot().into()),
+                     point,
+--- a/src/ipc/shell_edge.rs
++++ b/src/ipc/shell_edge.rs
+@@ -238,6 +238,15 @@
+         }
+     }
+ 
++    /// Says why an edge touch wasn't shared, never where it was.
++    pub fn refuse(&mut self, reason: &'static str) {
++        if self.peer.is_some() {
++            self.send(serde_json::to_vec(
++                &serde_json::json!({ "phase": "refused", "reason": reason }),
++            ));
++        }
++    }
++
+     pub fn motion(&mut self, id: (String, i32), point: Option<Point>, ms: u64) {
+         let Some(active) = &mut self.contact else {
+             return;
+--- a/src/ipc/shell_edge/tests.rs
++++ b/src/ipc/shell_edge/tests.rs
+@@ -44,6 +44,10 @@
+ }
+ 
+ impl ShellEdge {
++    pub(crate) fn test_peer() -> (Self, BufReader<UnixStream>) {
++        connected()
++    }
++
+     pub(crate) fn test_contact() -> (Self, BufReader<UnixStream>) {
+         let (mut shell, mut reader) = connected();
+         shell.down(id(0), Some(point(400., 2.)), 1);
+--- a/src/tests/layer_shell.rs
++++ b/src/tests/layer_shell.rs
+@@ -586,6 +586,101 @@
+     assert!(f.niri().shell_edge.active());
+ }
+ 
++type EdgeReader = std::io::BufReader<std::os::unix::net::UnixStream>;
++
++fn edge_fixture() -> (Fixture, EdgeReader) {
++    let mut f = Fixture::new();
++    f.add_output(1, (1920, 1080));
++    f.niri().seat.add_touch();
++    f.niri().shell_edge_enabled = true;
++    let (edge, reader) = crate::ipc::shell_edge::ShellEdge::test_peer();
++    f.niri().shell_edge = edge;
++    (f, reader)
++}
++
++fn edge_touch(slot: u32, x: f64, y: f64) -> super::test_input_backend::TestTouchEvent {
++    super::test_input_backend::TestTouchEvent {
++        time: smithay::backend::input::InputTime::from_millis(1),
++        slot,
++        pos: (x, y),
++    }
++}
++
++/// Pulls down from the top edge. Returns the phases the shell saw, or the reason for none.
++fn edge_pull(f: &mut Fixture, reader: &mut EdgeReader) -> Vec<String> {
++    use std::io::BufRead;
++
++    type Event = InputEvent<TestInputBackend>;
++    let state = f.niri_state();
++    let event = edge_touch(0, 0.5, 0.001);
++    state.process_input_event(Event::TouchDown { event });
++    let event = edge_touch(0, 0.5, 0.3);
++    state.process_input_event(Event::TouchMotion { event });
++    let event = edge_touch(0, 0., 0.);
++    state.process_input_event(Event::TouchUp { event });
++
++    let mut seen = Vec::new();
++    let mut line = String::new();
++    while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
++        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
++        let refused = value["phase"] == "refused";
++        if refused {
++            assert_eq!(value.as_object().unwrap().len(), 2, "only the reason");
++        }
++        let key = if refused { "reason" } else { "phase" };
++        seen.push(value[key].as_str().unwrap().to_owned());
++        line.clear();
++    }
++    seen
++}
++
++#[test]
++fn shell_edge_starts_while_a_mouse_button_is_held() {
++    use smithay::backend::input::{ButtonState, InputTime};
++    use smithay::input::pointer::{ButtonEvent, Focus, GrabStartData};
++    use smithay::utils::SERIAL_COUNTER;
++
++    use crate::input::pick_window_grab::PickWindowGrab;
++
++    let (mut f, mut reader) = edge_fixture();
++    let pointer = f.niri().seat.get_pointer().unwrap();
++    let time = InputTime::from_millis(1);
++    let button = |state| ButtonEvent {
++        serial: SERIAL_COUNTER.next_serial(),
++        time,
++        button: 0x110,
++        state,
++    };
++
++    assert_eq!(edge_pull(&mut f, &mut reader), ["down", "move", "up"]);
++    pointer.button(f.niri_state(), &button(ButtonState::Pressed));
++    assert!(pointer.is_grabbed());
++    assert_eq!(edge_pull(&mut f, &mut reader), ["down", "move", "up"]);
++    assert!(
++        pointer.is_grabbed(),
++        "the press still belongs to its client"
++    );
++    pointer.button(f.niri_state(), &button(ButtonState::Released));
++
++    // the compositor's own grabs still win, and say so.
++    let grab = PickWindowGrab::new(GrabStartData {
++        focus: None,
++        button: 0,
++        location: (0., 0.).into(),
++    });
++    let serial = SERIAL_COUNTER.next_serial();
++    pointer.set_grab(f.niri_state(), grab, serial, Focus::Clear);
++    assert_eq!(edge_pull(&mut f, &mut reader), ["pointer_grab"]);
++    pointer.unset_grab(f.niri_state(), serial, time);
++    assert_eq!(edge_pull(&mut f, &mut reader), ["down", "move", "up"]);
++
++    // so does a finger that is already down, away from the edge.
++    let event = edge_touch(1, 0.5, 0.5);
++    f.niri_state()
++        .process_input_event(InputEvent::<TestInputBackend>::TouchDown { event });
++    assert_eq!(edge_pull(&mut f, &mut reader), ["second_finger"]);
++}
++
+ #[test]
+ fn shell_edge_cancels_on_output_changes_even_if_dimensions_match() {
+     use smithay::output::{Mode, Scale as OutputScale};
