@@ -3582,7 +3582,7 @@ index 0000000..8ad6d8d
 +}
 +
 +#[test]
-+fn nothing_moves_or_is_drawn_again_at_rest() {
++fn egl_nothing_moves_or_is_drawn_again_at_rest() {
 +    let (mut f, id, _) = client();
 +    f.niri_state().backend.headless().add_renderer().unwrap();
 +    f.niri_complete_animations();
