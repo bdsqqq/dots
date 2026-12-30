@@ -7,6 +7,7 @@ import { createCompanyMoneyClient } from "./company-money-router.ts";
 import type {
   CompanyMoneyAdapter,
   CompanyMoneyCliRuntime,
+  CompanyMoneyIngestResult,
 } from "./company-money-cli.ts";
 import {
   MAX_NUBANK_STATEMENT_BYTES,
@@ -21,7 +22,6 @@ import {
 } from "./evidence/wise-gmail.ts";
 import { JsonlLedgerStore } from "./ledger/jsonl-store.ts";
 import { NodeSha256Identity } from "./ledger/sha256-identity.ts";
-import type { IngestResultV1 } from "./ledger/ingest.ts";
 import type { ReportQueryV1, ReportV1 } from "./ledger/report.ts";
 import {
   accountAliasForProvider,
@@ -164,7 +164,10 @@ export class CompanyMoneyNodeRuntime implements CompanyMoneyCliRuntime {
     });
   }
 
-  async ingest(adapter: CompanyMoneyAdapter, inputPath: string): Promise<IngestResultV1> {
+  async ingest(
+    adapter: CompanyMoneyAdapter,
+    inputPath: string,
+  ): Promise<CompanyMoneyIngestResult> {
     if (adapter === "nubank-statement") {
       const csv = (await readPrivateInput(inputPath, MAX_NUBANK_STATEMENT_BYTES)).toString(
         "utf8",
@@ -178,7 +181,7 @@ export class CompanyMoneyNodeRuntime implements CompanyMoneyCliRuntime {
         sourceRef,
         csv,
       });
-      return this.client.ledger.ingest(
+      const result = await this.client.ledger.ingest(
         translateNubankStatement(envelope, {
           entityId: this.config.entityId,
           accountAlias,
@@ -186,6 +189,7 @@ export class CompanyMoneyNodeRuntime implements CompanyMoneyCliRuntime {
           classify: (facts) => classifyEvidence(this.config, facts),
         }),
       );
+      return { ...result, inputRetained: true };
     }
 
     const bytes = await readPrivateInput(inputPath, MAX_WISE_ENVELOPE_BYTES);
@@ -200,16 +204,18 @@ export class CompanyMoneyNodeRuntime implements CompanyMoneyCliRuntime {
         ]),
       };
     }
-    const result = await this.client.ledger.ingest(
-      translateWiseGmailEnvelope(envelope, {
-        entityId: this.config.entityId,
-        accountAlias,
-        identity: this.identity,
-        classify: (facts, suggested) => classifyEvidence(this.config, facts, suggested),
-      }),
-    );
-    await rm(resolve(inputPath));
-    return result;
+    const batch = translateWiseGmailEnvelope(envelope, {
+      entityId: this.config.entityId,
+      accountAlias,
+      identity: this.identity,
+      classify: (facts, suggested) => classifyEvidence(this.config, facts, suggested),
+    });
+    const result = await this.client.ledger.ingest(batch);
+    // quarantine entries hold digests, not content, so the input is the only copy.
+    // check the batch: a replayed quarantine is not counted in the result.
+    const inputRetained = batch.quarantine.length > 0;
+    if (!inputRetained) await rm(resolve(inputPath));
+    return { ...result, inputRetained };
   }
 
   async report(query: ReportQueryV1, outputName?: string): Promise<ReportV1> {

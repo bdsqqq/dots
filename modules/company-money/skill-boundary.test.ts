@@ -17,6 +17,6 @@ test("company-money skill is instructions-only, bounded, manual, and read-only",
   assert.match(source, /read-only search, message, and attachment/);
   assert.match(source, /never request Gmail write scopes/);
   assert.match(source, /never .*schedule/i);
-  assert.match(source, /removes the envelope only after a durable ingest or quarantine result/);
+  assert.match(source, /removes the envelope only after every message is durably ingested/);
   assert.doesNotMatch(source, /mcpServers:|allowed-tools:|client_secret|refresh_token/);
 });

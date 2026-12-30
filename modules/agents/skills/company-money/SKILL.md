@@ -21,8 +21,8 @@ orchestrate the installed `company-money` cli. implementation, credentials, and 
 2. materialize only supported Wise notifications in one exact `company-money.wise-gmail-envelope@1` JSON value. include opaque source references, received timestamps, subjects, minimum message bodies, and the privately configured opaque account alias. do not include headers, threads, labels, unrelated messages, attachments, credentials, or query results outside the interval.
 3. create the transient envelope as a regular `0600` file under the private ledger's `state/` directory. do not place it in git or a general temporary directory.
 4. run `company-money ingest --adapter wise-gmail --input <private-envelope>`.
-5. the cli removes the envelope only after a durable ingest or quarantine result. if the command fails, leave it in place and report only that manual recovery is required.
-6. report only the cli's sanitized inserted, duplicate, conflict, quarantine, and link counts.
+5. the cli removes the envelope only after every message is durably ingested. if it prints `inputRetained: true`, something was quarantined and the envelope is the only local copy. if so, or if the command fails, leave it in place and report only that manual recovery is required.
+6. report only the cli's sanitized inserted, duplicate, conflict, quarantine, and link counts, and whether the input was retained.
 
 ## Nubank ingestion
 

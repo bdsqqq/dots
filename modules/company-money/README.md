@@ -22,8 +22,10 @@ names are rejected.
 mailbox collection belongs to the [company-money skill](../agents/skills/company-money/SKILL.md)
 and its existing read-only Gmail workflow. this package receives bounded input;
 it has no mailbox client, provider SDK, OAuth flow, or credentials loader. Wise
-transient envelopes are removed only after a durable ingest or quarantine result;
-Nubank source statements are retained.
+transient envelopes are removed only after every message is durably ingested.
+quarantine records digests, not content, so an envelope with anything quarantined
+is kept and the output says `inputRetained: true`. Nubank source statements are
+always retained.
 
 ## ledger contracts
 

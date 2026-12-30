@@ -3,8 +3,13 @@ import { ReportQueryV1Schema, type ReportV1 } from "./ledger/report.ts";
 
 export type CompanyMoneyAdapter = "nubank-statement" | "wise-gmail";
 
+export type CompanyMoneyIngestResult = IngestResultV1 & {
+  /** the input file is still on disk; for wise, part of it was not recorded. */
+  readonly inputRetained: boolean;
+};
+
 export interface CompanyMoneyCliRuntime {
-  ingest(adapter: CompanyMoneyAdapter, inputPath: string): Promise<IngestResultV1>;
+  ingest(adapter: CompanyMoneyAdapter, inputPath: string): Promise<CompanyMoneyIngestResult>;
   report(query: typeof ReportQueryV1Schema.infer, outputName?: string): Promise<ReportV1>;
 }
 
@@ -97,6 +102,7 @@ export async function runCompanyMoneyCli(
         `${stableJson({
           conflictCount: result.conflictCount,
           duplicateCount: result.duplicateCount,
+          inputRetained: result.inputRetained,
           insertedCount: result.insertedCount,
           linkCount: result.linkCount,
           quarantineCount: result.quarantineCount,

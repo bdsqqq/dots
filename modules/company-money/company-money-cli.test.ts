@@ -16,9 +16,9 @@ import {
   runCompanyMoneyCli,
   type CompanyMoneyCliIO,
   type CompanyMoneyCliRuntime,
+  type CompanyMoneyIngestResult,
 } from "./company-money-cli.ts";
 import { CompanyMoneyNodeRuntime } from "./company-money-node.ts";
-import type { IngestResultV1 } from "./ledger/ingest.ts";
 import type { ReportV1 } from "./ledger/report.ts";
 import type { PrivateConfigV1 } from "./private-config.ts";
 
@@ -32,7 +32,7 @@ function capture() {
   return { io, stdout, stderr };
 }
 
-const result: IngestResultV1 = {
+const result: CompanyMoneyIngestResult = {
   kind: "company-money.ingest-result",
   version: 1,
   committedRevision: "private-revision",
@@ -41,6 +41,7 @@ const result: IngestResultV1 = {
   conflictCount: 0,
   quarantineCount: 3,
   linkCount: 4,
+  inputRetained: true,
 };
 
 const report: ReportV1 = {
@@ -111,6 +112,7 @@ test("default ingest output contains sanitized counts only", async () => {
   assert.deepEqual(JSON.parse(output.stdout[0]), {
     conflictCount: 0,
     duplicateCount: 2,
+    inputRetained: true,
     insertedCount: 1,
     linkCount: 4,
     quarantineCount: 3,
@@ -193,7 +195,9 @@ test("node runtime removes each bounded Wise envelope only after a durable resul
     for (const [index, expected] of [1, 0].entries()) {
       const input = join(root, `envelope-${index}.json`);
       await writeFile(input, JSON.stringify(value), { mode: 0o600 });
-      assert.equal((await runtime.ingest("wise-gmail", input)).insertedCount, expected);
+      const ingested = await runtime.ingest("wise-gmail", input);
+      assert.equal(ingested.insertedCount, expected);
+      assert.equal(ingested.inputRetained, false);
       await assert.rejects(() => lstat(input), { code: "ENOENT" });
     }
 
@@ -214,6 +218,60 @@ test("node runtime removes each bounded Wise envelope only after a durable resul
     assert.equal((await lstat(exportPath)).mode & 0o777, 0o600);
     assert.deepEqual(await readdir(join(root, "exports")), ["january.json"]);
     await assert.rejects(() => runtime.report(query, "../escape.json"), /invalid/);
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("node runtime keeps a Wise input whose content was quarantined as digests only", async () => {
+  const parent = await mkdtemp(join(tmpdir(), "company-money-retained-"));
+  const root = join(parent, "ledger");
+  await mkdir(root, { mode: 0o700 });
+  const envelope = (messages: unknown[]) =>
+    JSON.stringify({
+      kind: "company-money.wise-gmail-envelope",
+      version: 1,
+      accountAlias: "reserve",
+      messages,
+    });
+  const message = (sourceRef: string, subject: string, body: string) => ({
+    sourceRef,
+    receivedAt: "2026-01-10T12:00:00Z",
+    subject,
+    body,
+  });
+  const cases = {
+    "not json": { content: "{ SYNTHETIC-MARKER", inserted: 0 },
+    "unrecognised envelope": {
+      content: JSON.stringify({ unexpected: "SYNTHETIC-MARKER" }),
+      inserted: 0,
+    },
+    "one unsupported message among ingested ones": {
+      content: envelope([
+        message("good", "Wise: received", "date: 2026-01-10\namount: 1.00\ncurrency: BRL"),
+        message("unknown", "Synthetic newsletter", "SYNTHETIC-MARKER"),
+      ]),
+      inserted: 1,
+    },
+  };
+  try {
+    const runtime = new CompanyMoneyNodeRuntime(root, privateConfig());
+    for (const [name, { content, inserted }] of Object.entries(cases)) {
+      const input = join(parent, "envelope.json");
+      await writeFile(input, content, { mode: 0o600 });
+      const first = await runtime.ingest("wise-gmail", input);
+      assert.equal(first.insertedCount, inserted, name);
+      assert.equal(first.quarantineCount, 1, name);
+      assert.equal(first.inputRetained, true, name);
+      assert.equal(await readFile(input, "utf8"), content, name);
+
+      // a retry adds nothing to the ledger and must not delete the only copy either.
+      const replay = await runtime.ingest("wise-gmail", input);
+      assert.equal(replay.inputRetained, true, name);
+      assert.equal(await readFile(input, "utf8"), content, name);
+      await rm(input);
+    }
+    assert.doesNotMatch(await readFile(join(root, "ledger.jsonl"), "utf8"), /SYNTHETIC-MARKER/);
   } finally {
     await rm(parent, { recursive: true, force: true });
   }
@@ -242,6 +300,7 @@ test("node runtime ingests the observed Nubank shape without deleting primary ev
         conflictCount: 0,
         quarantineCount: 0,
         linkCount: 0,
+        inputRetained: true,
       },
     );
     assert.equal((await runtime.ingest("nubank-statement", input)).duplicateCount, 1);
