@@ -10,8 +10,8 @@
  * a config change to that output's block overrides them. the rules file is
  * what survives a replug or a restart: the provider replays it on connect.
  *
- * the last enabled output is never turned off (refused as "denied"): with
- * every output off there is nothing to undo it from.
+ * the last enabled output is never turned off: with every output off there is
+ * nothing to undo it from. asked to, it sleeps instead, and any input wakes it.
  */
 import { isRecord } from "./ids.ts";
 import type { Call, Confirm, Face, Op, Row, Section, Settle, StartError, Vertical } from "./vertical.ts";
@@ -309,12 +309,16 @@ const dispSetEnabled: Op<DisplaysOps["setEnabled"], Displays> = {
   check: (i, s) => {
     const o = resolve(i.output, s);
     if (!o) return "stale";
-    if (!i.on && o.enabled && isLastEnabled(s, o.name)) return "denied";
     return promptBusy("setEnabled", i, s);
   },
-  target: (i, s): Step[] => [{ output: targetName(i.output, s)!, action: i.on ? "on" : "off" }],
+  // the only screen sleeps instead (dispSleep): its output stays enabled.
+  target: (i, s): Step[] | "sleep" => {
+    const name = targetName(i.output, s)!;
+    return !i.on && isLastEnabled(s, name) ? "sleep" : [{ output: name, action: i.on ? "on" : "off" }];
+  },
   noop: (i, s) => resolve(i.output, s)?.enabled === i.on,
   settle: stepSettle((i, s, r): Settle => {
+    if (r.target === "sleep") return "applied";
     const o = targetOutput(s, r.target);
     if (!o) return { failed: "disappeared" };
     return o.enabled === i.on ? "applied" : "pending";
@@ -1619,8 +1623,10 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
         fx.push({ kind: "timer", name: "ddc", ms: ddcDebounceMs });
         break;
       }
-      if (e.op === "sleep") {
+      if (e.op === "sleep" || e.target === "sleep") {
         fx.push({ kind: "sleep" });
+        // nothing changes in the outputs, but only a read settles a request.
+        requestRead();
         break;
       }
       if (e.op === "sendGames") {
@@ -2008,15 +2014,14 @@ export function outputSections(s: Displays, o: Output): Section<DisplaysOps>[] {
   }
   const tail: Row<DisplaysOps>[] = [];
   if (o.enabled && !o.builtin && !isPrimary(s, o)) tail.push({ key: `${o.name}:games`, kind: "button", label: "Move games here", action: dispCall("sendGames", { output: o.name }) });
-  // the only screen on can't be turned off (the safety rule): its switch
-  // puts every screen to sleep instead, woken by any touch or key.
+  // the only screen on sleeps instead (dispSetEnabled), so it asks differently.
   const only = o.enabled && isLastEnabled(s, o.name);
   const on: Row<DisplaysOps> = {
     key: `${o.name}:on`,
     kind: "toggle",
     label: o.enabled ? "On" : "Off",
     checked: o.enabled,
-    action: only ? dispCall("sleep", null) : dispCall("setEnabled", { output: o.name, on: !o.enabled }),
+    action: dispCall("setEnabled", { output: o.name, on: !o.enabled }),
   };
   // off is destructive (the screen goes dark): ask first. on never asks.
   tail.push(o.enabled ? Object.assign(on, { confirm: only ? sleepConfirm : offConfirm(o) }) : on);

@@ -360,8 +360,8 @@ test("display entries go through the displays vertical over ipc, with its checks
   const offCall = ipc(off);
   assert.deepEqual(JSON.parse(offCall.input), { output: "builtin", on: false });
   assert.deepEqual(invokeJson(emptyBook, "displays", offCall.op, offCall.input, two, 0).start, { accepted: "displays-1" });
-  // the last output: refused, same as a tap.
-  assert.deepEqual(invokeJson(emptyBook, "displays", offCall.op, offCall.input, lone, 0).start, { error: "denied" });
+  // the last output: sleeps, same as a tap.
+  assert.equal(invokeJson(emptyBook, "displays", offCall.op, offCall.input, lone, 0).dispatch?.target, "sleep");
   const rot = ipc(run("", { kind: "command", commandId: "rotate-display" }).find((r) => r.title === "portrait (90°)"));
   assert.deepEqual(invokeJson(emptyBook, "displays", rot.op, rot.input, two, 0).dispatch?.target, [{ output: "DP-1", action: "transform", value: "90" }]);
   const swap = ipc(run("", { kind: "command", commandId: "swap-displays" })[0]);

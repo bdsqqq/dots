@@ -135,18 +135,18 @@ test("publish: no serials leave", () => {
   assert.match(out, /"mode":"2560x1440@143998"/);
 });
 
-test("last-output guard: refuse turning off the only enabled output", () => {
+test("last-output guard: the only enabled output sleeps instead of turning off", () => {
   const one = at(fixture(edp()));
-  assert.deepEqual(invokeIn(emptyBook, "displays", "setEnabled", { output: "eDP-1", on: false }, one, 0).start, { error: "denied" });
+  assert.equal(invokeIn(emptyBook, "displays", "setEnabled", { output: "eDP-1", on: false }, one, 0).dispatch?.target, "sleep");
   const extOff = at(fixture(edp(), dp(off)));
-  assert.deepEqual(invokeIn(emptyBook, "displays", "setEnabled", { output: "builtin", on: false }, extOff, 0).start, { error: "denied" });
+  assert.equal(invokeIn(emptyBook, "displays", "setEnabled", { output: "builtin", on: false }, extOff, 0).dispatch?.target, "sleep");
   const both = at(fixture(edp(), dp()));
   const b = invokeIn(emptyBook, "displays", "setEnabled", { output: "builtin", on: false }, both, 0);
   assert.deepEqual(b.start, { accepted: "displays-1" });
   assert.deepEqual(b.dispatch?.target, [{ output: "eDP-1", action: "off" }]);
   // the other one may go off, then it's the last.
   const edpOff = at(fixture(edp(off), dp()));
-  assert.deepEqual(invokeIn(emptyBook, "displays", "setEnabled", { output: "DP-1", on: false }, edpOff, 0).start, { error: "denied" });
+  assert.equal(invokeIn(emptyBook, "displays", "setEnabled", { output: "DP-1", on: false }, edpOff, 0).dispatch?.target, "sleep");
   assert.deepEqual(invokeIn(emptyBook, "displays", "setEnabled", { output: "DP-9", on: true }, both, 0).start, { error: "stale" });
   assert.deepEqual(invokeJson(emptyBook, "displays", "setEnabled", '{"output":"eDP-1;x","on":false}', both, 0).start, { error: "invalid" });
 });
@@ -1310,7 +1310,7 @@ test("panel transform for the edge gestures: the built-in's, only while on", () 
 test("the only screen's off switch sleeps instead of being refused", () => {
   const one = detailOf(emptyBook, "displays", at(fixture(edp())), null, "", "eDP-1");
   const row = one.sections.flatMap((x) => x.rows).find((r) => r.key === "eDP-1:on")!;
-  assert.deepEqual(row.action, { op: "sleep", input: null });
+  assert.deepEqual(row.action, { op: "setEnabled", input: { output: "eDP-1", on: false } }, "the launcher's call: the operation decides");
   assert.equal(row.confirm!.title, "Turn off the screen?");
   // with another screen on, it turns this one off (and the safety rule applies).
   const two = detailOf(emptyBook, "displays", at(fixture(edp(), dp())), null, "", "eDP-1");
@@ -1318,7 +1318,7 @@ test("the only screen's off switch sleeps instead of being refused", () => {
   assert.equal(r2.action!.op, "setEnabled");
   // the op itself: one effect, nothing queued.
   const c = ctlStep(ctlStep(ctlInit(), { kind: "read", ok: true, gen: 0, outputs: fixture(edp()), now: 0 } as CtlEvent).ctl, { kind: "op", request: "r1", op: "sleep", input: null, target: null, now: 1 } as CtlEvent);
-  assert.deepEqual(c.effects.filter((f) => f.kind === "sleep"), [{ kind: "sleep" }]);
+  assert.deepEqual(c.effects.map((f) => f.kind), ["sleep", "read"], "and a read, to settle it");
 });
 
 // ---- auto-rotate's turns: the "auto" job (rotate.ts decides the way).

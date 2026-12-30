@@ -1391,7 +1391,7 @@ const commands = [
     tags: ["display", "power"],
     keywords: ["sleep display", "screen off", "blank", "dpms", "power off monitors"],
     confirm: "turn off screen now · touch or press a key to wake",
-    steps: [["niri", "msg", "action", "power-off-monitors"]],
+    steps: [["qs", "ipc", "call", "controls", "invoke", "displays", "sleep", ""]],
   },
   {
     // games (gamescope, steam) to the primary display (verticals/displays.ts primaryOf).
