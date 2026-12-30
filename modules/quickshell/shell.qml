@@ -632,6 +632,16 @@ ShellRoot {
         }
     }
 
+    // quickshell watches .qml files, not the .js they import: whoever changed only
+    // those asks for the reload. later, as it ends the engine that answers.
+    IpcHandler {
+        target: "shell"
+
+        function reload(): void {
+            Qt.callLater(() => Quickshell.reload(false))
+        }
+    }
+
     // springs moving or held (primitives/Fluid.qml): 0 when idle.
     IpcHandler {
         target: "fluid"
