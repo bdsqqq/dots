@@ -206,8 +206,8 @@ Item {
             wait(50)
             compare(button("Turn off"), null, "nor is the old question back")
         }
-        // S8: alone, turning the built-in off is another action.
-        function test_a_question_goes_with_its_action() {
+        // S8: the same confirmation sends setEnabled once; the last screen sleeps.
+        function test_turn_off_sends_once_when_unplugged_mid_press() {
             const both = displays(["eDP-1", "DP-1"]), alone = displays(["eDP-1"])
             card.vertical = "displays"
             card.scope = "eDP-1"
@@ -220,8 +220,10 @@ Item {
                 verify(button("Turn off"))
             }
             ask()
-            pressed(button("Turn off"), () => show({ displays: alone }))
-            compare(registry.sent, [])
+            pressed(button("Turn off"), () => {
+                registry.avail = { displays: Logic.adoptIn("displays", alone, 1) }
+            })
+            compare(registry.sent, [["setEnabled", { on: false, output: "eDP-1" }]])
             show({ displays: both })
             wait(50)
             compare(button("Turn off"), null, "plugged in again, it isn't asked again")
