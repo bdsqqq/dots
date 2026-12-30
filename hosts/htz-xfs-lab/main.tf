@@ -98,6 +98,25 @@ resource "hcloud_volume" "vdo" {
   }
 }
 
+resource "hcloud_volume" "lab_projects" {
+  name = "htz-lab-projects"
+  # volumes can grow while mounted but never shrink, so start small.
+  size              = 100
+  format            = "ext4"
+  server_id         = hcloud_server.lab.id
+  automount         = false
+  delete_protection = true
+
+  labels = {
+    role      = "projects"
+    lifecycle = "persistent"
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 output "ipv4_address" {
   value = hcloud_server.this.ipv4_address
 }
@@ -112,4 +131,8 @@ output "volume_id" {
 
 output "volume_linux_device" {
   value = hcloud_volume.vdo.linux_device
+}
+
+output "lab_projects_volume_linux_device" {
+  value = hcloud_volume.lab_projects.linux_device
 }
