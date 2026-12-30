@@ -154,6 +154,8 @@ in
     access.tailnet = "owner";
   };
   services.hwmon-metrics.enable = true;
+  # these logs also go to Axiom.
+  services.journald.settings.Journal.SystemMaxUse = "512M";
   my.heliumRemotes = {
     enable = true;
     tabsExtension.enable = true;
