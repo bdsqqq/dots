@@ -4,7 +4,10 @@ an independent CX33 agent host, not a renamed `htz-xfs-lab`. the old host remain
 usable with its own volume, tailnet identity, SSH identity, and T3 environment.
 
 - the OS and `/nix` use this machine's 80 GB disk. `/home/bdsqqq` and `/tmp` are
-  [bind mounts](storage.nix) from a 100 GB ext4 Hetzner volume at `/mnt/projects`.
+  [bind mounts](storage.nix) from a 100 GB Hetzner volume at `/mnt/projects`. it
+  holds a 160 GB XFS filesystem on LVM VDO, which deduplicates and compresses.
+  `df` shows the 160 GB; `vdostats --human-readable` shows the real disk, and
+  `projects-volume-health.service` fails once that is 80% full.
   home moves as one mount because pnpm hardlinks its store into worktrees, and
   hardlinks can't cross mounts. the volume can grow but never shrink, and
   Hetzner offers no backups or snapshots for it.
