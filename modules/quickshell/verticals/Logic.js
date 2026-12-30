@@ -16,7 +16,7 @@
  * matches it.
  */
 
-/** why a submitted request didn't apply. */
+/** why a submitted request didn't apply. "reverted": undone, or dropped with a change that was. */
 
 /** what a fresh readback says about one request. */
 
@@ -99,18 +99,29 @@ function failureOf(book, vertical) {
   return undefined;
 }
 
-/** one vertical's part of the book; `last` itself while that holds the same requests. */
+/** one vertical's part of the book, with what it routed elsewhere; `last` itself while that holds the same requests. */
 function bookOf(last, book, vertical) {
-  const requests = book.requests.filter((r) => r.vertical === vertical);
+  const requests = book.requests.filter((r) => r.vertical === vertical || r.asked?.vertical === vertical);
   const same = last !== undefined && last.requests.length === requests.length && requests.every((r, i) => r === last.requests[i]);
   return same ? last : { seq: book.seq, requests };
+}
+
+/** where a call the state allows goes on to (Op.route); undefined: `begin` takes it as it is, or says why not. */
+function routeOf(v, op, raw, avail) {
+  if (!v || avail.status !== "ready" || !Object.prototype.hasOwnProperty.call(v.ops, op)) return undefined;
+  const def = v.ops[op];
+  const input = def.route ? def.parse(raw) : undefined;
+  if (input === undefined || def.check?.(input, avail.state)) return undefined;
+  const to = def.route (input, avail.state);
+  return to && { to, asked: { vertical: v.id, op, input } };
 }
 
 /**
  * the one checked path. unknown vertical/op and unparsable input are
  * "invalid"; not ready is "unavailable"; another request in flight on the
- * same provider is "busy" (writes are serialized per provider) unless the op
- * replaces it or waits for it; then the op's own check. accepted requests the current state already satisfies
+ * same provider is "busy" (writes are serialized per provider, but for ops
+ * that are `apart`) unless the op replaces it or waits for it; then the op's
+ * own check. accepted requests the current state already satisfies
  * (`noop`) are applied at once and not dispatched: reconnecting the
  * current network would drop it.
  */
@@ -121,6 +132,7 @@ function begin(
   raw,
   avail,
   now,
+  asked,
 ) {
   const fail = (error) => ({ book, start: { error } });
   if (!v || !Object.prototype.hasOwnProperty.call(v.ops, op)) return fail("invalid");
@@ -128,16 +140,17 @@ function begin(
   const input = def.parse(raw);
   if (input === undefined) return fail("invalid");
   if (avail.status !== "ready") return fail("unavailable");
-  const pending = pendingOf(book, v.id);
-  const ends = (r) => r !== undefined && def.replaces !== undefined && def.replaces(input, r);
-  const waits = pending !== undefined && !ends(pending) && def.during === "wait";
-  if (pending && !ends(pending) && !waits) return fail("busy");
+  const inWay = book.requests.filter((r) => r.vertical === v.id && r.phase === "pending" && !r.waits && (r.op === op || (!def.apart && !v.ops[r.op]?.apart)));
+  const ends = (r) => def.replaces !== undefined && def.replaces(input, r);
+  const blocked = inWay.some((r) => !ends(r));
+  const waits = blocked && def.during === "wait";
+  if (blocked && !waits) return fail("busy");
   const refused = def.check?.(input, avail.state);
   if (refused) return fail(refused);
   const seq = book.seq + 1;
   const id = `${v.id}-${seq}`;
-  // with a request in flight the state is about to change: never already there.
-  const already = !pending && def.noop ? def.noop(input, avail.state) : false;
+  // with a request it replaces in flight the state is about to change: never already there.
+  const already = inWay.length === 0 && def.noop ? def.noop(input, avail.state) : false;
   const target = def.target ? def.target(input, avail.state) : input;
   const request = {
     id,
@@ -150,10 +163,11 @@ function begin(
     deadline: now + def.timeoutMs,
     phase: already ? "applied" : "pending",
   };
+  if (asked) request.asked = asked;
   if (waits) request.waits = true;
   const waiting = waitingOf(book, v.id);
   let rest = book;
-  if (pending && !waits) rest = failRequest(rest, pending.id, "replaced");
+  if (!waits) for (const r of inWay) rest = failRequest(rest, r.id, "replaced");
   if (waiting && (waits || ends(waiting))) rest = failRequest(rest, waiting.id, "replaced");
   const begun = { book: { seq, requests: trim([...rest.requests, request]) }, start: { accepted: id } };
   if (!already && !waits) begun.dispatch = { vertical: v.id, request: id, op, input, target };
@@ -1518,7 +1532,11 @@ function adoptDisplay(raw) {
 const setBrightness = {
   parse: (raw) => (typeof raw === "number" && Number.isFinite(raw) && raw >= minBrightness && raw <= 100 ? Math.round(raw) : undefined),
   // auto may be on its way past this very level: then it still has to hear of it.
-  noop: (p, s) => s.percent === p && !(s.auto !== null && s.auto.on),
+  noop: (p, s) => s.percent === p && !(s.auto !== null && (s.auto.on || s.auto.busy)),
+  // turning auto on can take a while, and a level chosen meanwhile is one it keeps.
+  apart: true,
+  // the latest drag wins over one not read back yet.
+  replaces: () => true,
   // brightnessctl rounds through raw steps: ±1 is the same setting.
   settle: (p, s, r) => (s.writing !== r.id && Math.abs(s.percent - p) <= 1 ? "applied" : "pending"),
   timeoutMs: 5000,
@@ -2003,6 +2021,9 @@ const settleOn = (s, t, matches) => {
 /** a change that would open a prompt while one is open: busy (the open one keeps its rollback). */
 const promptBusy = (op, input, s) => (s.confirming === true && revertFor(op, input, s, "", 0) !== null ? "busy" : undefined);
 
+/** the only screen sleeps instead of turning off (dispSleep): its output stays enabled. */
+const sleepsInstead = (i, s) => !i.on && isLastEnabled(s, targetName(i.output, s) ?? "");
+
 const dispSetEnabled = {
   parse: (raw) => {
     if (!isRecord(raw)) return undefined;
@@ -2012,16 +2033,13 @@ const dispSetEnabled = {
   check: (i, s) => {
     const o = resolve(i.output, s);
     if (!o) return "stale";
-    return promptBusy("setEnabled", i, s);
+    // sleeping changes nothing an open prompt would undo.
+    return sleepsInstead(i, s) ? undefined : promptBusy("setEnabled", i, s);
   },
-  // the only screen sleeps instead (dispSleep): its output stays enabled.
-  target: (i, s) => {
-    const name = targetName(i.output, s);
-    return !i.on && isLastEnabled(s, name) ? "sleep" : [{ output: name, action: i.on ? "on" : "off" }];
-  },
+  route: (i, s) => (sleepsInstead(i, s) ? { op: "sleep", input: null } : undefined),
+  target: (i, s) => [{ output: targetName(i.output, s), action: i.on ? "on" : "off" }],
   noop: (i, s) => resolve(i.output, s)?.enabled === i.on,
   settle: stepSettle((i, s, r) => {
-    if (r.target === "sleep") return "applied";
     const o = targetOutput(s, r.target);
     if (!o) return { failed: "disappeared" };
     return o.enabled === i.on ? "applied" : "pending";
@@ -2140,10 +2158,11 @@ const dispSwap = {
 const sameMonitor = (r, o) => r.make === o.make && r.model === o.model;
 const ruleFor = (rules, o) => rules.monitors.find((r) => sameMonitor(r, o));
 
-/** a rule snapshotting the output's current transform/scale/mode. */
+/** a rule snapshotting the output's current transform/scale/mode; one that's off has none, so what was saved stays. */
 function snapshot(base, o) {
   const r = { make: base.make, model: base.model, connect: base.connect, remember: base.remember };
   if (!r.remember) return r;
+  if (!o.enabled) return Object.assign({}, base);
   r.transform = o.transform;
   r.scale = o.scale;
   if (o.current >= 0) r.mode = modeKey(o.modes[o.current]);
@@ -2154,13 +2173,14 @@ function snapshot(base, o) {
 function withRule(rules, o, key, on) {
   return withRuleChange(rules, o, { remember: on });
 }
-/** the rules with one monitor's connect mode changed. */
+/** the rules with one monitor's connect mode changed, and nothing else: its settings now may be ones nobody kept. */
 function withConnect(rules, o, mode) {
   return withRuleChange(rules, o, { connect: mode });
 }
 function withRuleChange(rules, o, change) {
   const prev = ruleFor(rules, o) ?? { make: o.make, model: o.model, connect: "extend", remember: false };
-  const next = snapshot(Object.assign({}, prev, change), o);
+  const changed = Object.assign({}, prev, change);
+  const next = change.remember === undefined ? changed : snapshot(changed, o);
   const rest = rules.monitors.filter((r) => !sameMonitor(r, o));
   return keepMeta(rules, next.connect !== "extend" || next.remember ? rest.concat([next]) : rest);
 }
@@ -2187,6 +2207,9 @@ function primaryOf(s) {
   return p ?? on.find((o) => o.builtin) ?? on[0];
 }
 const isPrimary = (s, o) => primaryOf(s)?.name === o.name;
+
+/** whether `o` is the one saved as primary (primaryOf may be standing in for it, or for none). */
+const isChosenPrimary = (s, o) => s.rules.primary === (o.builtin ? undefined : monitorId(o));
 
 const settleRulesText = (s, target) => (rulesText(s.rules) === (target).text ? "applied" : "pending");
 const connectOf = (rules, o) => ruleFor(rules, o)?.connect ?? "extend";
@@ -2237,17 +2260,19 @@ const dispSetPrimary = {
     const output = parseRef(raw["output"]);
     return output ? { output } : undefined;
   },
-  check: (i, s) => offRefused(i.output, s),
+  // the built-in is the default: choosing it only forgets the other, on or off.
+  check: (i, s) => (resolve(i.output, s)?.builtin ? undefined : offRefused(i.output, s)),
   target: (i, s) => ({ text: rulesText(withPrimary(s.rules, resolve(i.output, s))) }),
-  noop: (i, s) => isPrimary(s, resolve(i.output, s)),
+  noop: (i, s) => isChosenPrimary(s, resolve(i.output, s)),
   settle: (_i, s, r) => settleRulesText(s, r.target),
   timeoutMs: 5000,
 };
 
 /**
- * an external's brightness over DDC/CI (VCP 0x10). the provider debounces and
- * serializes the writes (ddcutil takes 100-300 ms each); settles once the
- * reconciler records the written level.
+ * any output's brightness, whoever asks. the built-in's is the display
+ * vertical's (its backlight, auto-brightness). an external's goes over DDC/CI
+ * (VCP 0x10): the provider debounces and serializes the writes (ddcutil takes
+ * 100-300 ms each); settles once the reconciler records its write.
  */
 const dispSetBrightness = {
   parse: (raw) => {
@@ -2260,16 +2285,21 @@ const dispSetBrightness = {
     const o = resolve(i.output, s);
     if (!o) return "stale";
     if (!o.enabled) return "unavailable";
-    return ddcOf(s, o) !== null ? undefined : "unavailable";
+    return o.builtin || ddcOf(s, o) !== null ? undefined : "unavailable";
   },
+  route: (i, s) => (resolve(i.output, s)?.builtin ? { vertical: "display", op: "setBrightness", input: Math.max(minBrightness, i.percent) } : undefined),
   target: (i, s) => ({ output: targetName(i.output, s), percent: i.percent }),
   noop: (i, s) => ddcOf(s, resolve(i.output, s)) === i.percent,
-  settle: (i, s, r) => {
-    const t = r.target;
-    const d = s.ddc ? s.ddc[t.output] : undefined;
+  // ddcutil and niri's outputs know nothing of each other.
+  apart: true,
+  // the latest drag wins; one for another output is still written.
+  replaces: () => true,
+  // a drag back to where it was is still on its way (`unread`).
+  settle: stepSettle((i, s, r) => {
+    const d = s.ddc?.[(r.target).output];
     if (!d) return { failed: "disappeared" };
     return d.percent === i.percent ? "applied" : "pending";
-  },
+  }),
   timeoutMs: 8000,
 };
 /** an output's DDC brightness: a percent, -1 while unread, null with no DDC. */
@@ -2511,12 +2541,16 @@ function wakeWanted(s, touch) {
   return b !== undefined && !b.enabled;
 }
 
+/** brightness requests ddcutil hasn't written yet. */
+const ddcUnwritten = (c) =>
+  Object.keys(c.ddcWant).map((k) => c.ddcWant[k] .request).concat((c.ddcBusy ? [c.ddcBusy] : []).concat(c.ddcQueue).map((j) => (j.what === "set" ? j.request : ""))).filter((r) => r !== "");
+
 /** what the registry reads: outputs + last-good rules, and whether a change awaits confirmation. */
 function ctlReadback(c) {
   if (c.outputs === null) return c.error !== "" ? { backend: false, outputs: null, error: c.error } : null;
   const ddc = {};
   for (const k of Object.keys(c.ddc)) ddc[k] = { percent: c.ddc[k] .percent };
-  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0, ddc, auto: c.auto.on ? "on" : c.auto.picked ? "picked" : "", unread: c.unread };
+  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0, ddc, auto: c.auto.on ? "on" : c.auto.picked ? "picked" : "", unread: c.unread.concat(ddcUnwritten(c)) };
 }
 
 const stepPattern = /^[A-Za-z0-9-]{1,32}$/;
@@ -2760,7 +2794,7 @@ function ctlStep(prev, e) {
   const dropQueuedFor = (outputs) => {
     c.queue = c.queue.filter((j) => {
       const hit = j.kind !== "undo" && (j.steps.some((st) => outputs.indexOf(st.output) >= 0) || outputs.indexOf(j.promptOn) >= 0);
-      if (hit) fail(j.request, "denied");
+      if (hit) fail(j.request, "reverted");
       return !hit;
     });
   };
@@ -2799,7 +2833,8 @@ function ctlStep(prev, e) {
     const r = promptFor(job, c.state, now);
     if (!r) return true;
     if (c.revert !== null || c.rollback !== null || c.found !== null) {
-      fail(job.request, "denied");
+      // as promptBusy, had it been open when this was asked.
+      fail(job.request, "busy");
       c.job = null;
       return false;
     }
@@ -3185,7 +3220,7 @@ function ctlStep(prev, e) {
         fx.push({ kind: "timer", name: "ddc", ms: ddcDebounceMs });
         break;
       }
-      if (e.op === "sleep" || e.target === "sleep") {
+      if (e.op === "sleep") {
         fx.push({ kind: "sleep" });
         // nothing changes in the outputs, but only a read settles a request.
         requestRead();
@@ -3235,7 +3270,7 @@ function ctlStep(prev, e) {
       if (c.persisting !== 0) {
         // nothing ran yet: drop it, clear the file.
         c.persisting = 0;
-        if (c.job) fail(c.job.request, "denied");
+        if (c.job) fail(c.job.request, "reverted");
         c.job = null;
         persist(null);
         pump(e.now);
@@ -3268,7 +3303,7 @@ function ctlStep(prev, e) {
         c.revert = null;
         if (c.persisting !== 0) {
           c.persisting = 0;
-          if (c.job) fail(c.job.request, "denied");
+          if (c.job) fail(c.job.request, "reverted");
           c.job = null;
           persist(null);
         } else {
@@ -3542,8 +3577,8 @@ function outputSections(s, o) {
           label: "Scale",
           options: presets.map((p) => ({ key: String(p), label: `${p}×`, checked: sameScale(p, o.scale), action: dispCall("setScale", { output: o.name, scale: p }) })),
         },
-        // off again: the built-in becomes primary (the default).
-        { key: `${o.name}:primary`, kind: "toggle", label: "Use as primary display", checked: isPrimary(s, o), action: dispCall("setPrimary", { output: isPrimary(s, o) && !o.builtin ? "builtin" : o.name }) },
+        // the saved choice, which is what it sets. off again: the built-in becomes primary (the default).
+        { key: `${o.name}:primary`, kind: "toggle", label: "Use as primary display", checked: isChosenPrimary(s, o), action: dispCall("setPrimary", { output: isChosenPrimary(s, o) && !o.builtin ? "builtin" : o.name }) },
       ],
     });
   }
@@ -5808,8 +5843,12 @@ function adoptIn(id, raw, generation) {
   return v ? adoptWith(v, raw, generation) : { status: "unavailable", reason: "unknown vertical" };
 }
 
-function invokeIn(book, id, op, raw, avail, now) {
-  return begin(book, verticalOf(id), op, raw, avail, now);
+/** `all`: every vertical's, for a call that goes on to another one (Op.route). */
+function invokeIn(book, id, op, raw, avail, now, all) {
+  const r = routeOf(verticalOf(id), op, raw, avail);
+  if (!r) return begin(book, verticalOf(id), op, raw, avail, now);
+  const to = r.to.vertical ?? id;
+  return begin(book, verticalOf(to), r.to.op, r.to.input, to === id ? avail : all?.[to] ?? { status: "loading" }, now, r.asked);
 }
 
 function resumeIn(book, id, avail, now) {
@@ -5818,10 +5857,10 @@ function resumeIn(book, id, avail, now) {
 }
 
 /** the ipc form: the input is JSON text. */
-function invokeJson(book, id, op, text, avail, now) {
+function invokeJson(book, id, op, text, avail, now, all) {
   const d = decode(text);
   if (!d.ok) return { book, start: { error: "invalid" } };
-  return begin(book, verticalOf(id), op, d.value, avail, now);
+  return invokeIn(book, id, op, d.value, avail, now, all);
 }
 
 /**
@@ -5914,6 +5953,7 @@ function failText(id, op, reason, s) {
   if (own !== undefined) return own;
   if (id === "wifi") return wifiMessage(op, reason, !(typeof s === "object" && s !== null && (s).hardware === false));
   if (id === "displays" && reason === "denied") return "last display on";
+  if (reason === "reverted") return "changed back";
   if (reason === "busy") return "busy";
   if (reason === "stale") return "gone · refreshing";
   if (reason === "disappeared") return "gone";
@@ -5921,6 +5961,15 @@ function failText(id, op, reason, s) {
   if (reason === "denied") return "not allowed";
   if (reason === "unavailable" || reason === "invalid") return "unavailable";
   return "didn't apply · tap to retry";
+}
+
+/**
+ * the failure a view tells of. one replaced by a newer request didn't go
+ * wrong, unless the vertical has its own word for that (record: "stopped").
+ */
+function shownFailure(book, id, s) {
+  const f = failureOf(book, id);
+  return f && f.reason === "replaced" && verticalOf(id)?.explain?.(f.op, f.reason, s ?? undefined) === undefined ? undefined : f;
 }
 
 /**
@@ -5936,8 +5985,12 @@ function stableJson(v) {
   return JSON.stringify(v) ?? "null";
 }
 
-const sameCall = (a, op, input) =>
-  a !== undefined && a.op === op && stableJson(a.input) === stableJson(input);
+/** a request as a view of `id` knows it: what was asked there, wherever it went. */
+const askedOf = (r, id) => (r.asked && r.asked.vertical === id ? r.asked : r);
+const sameCall = (a, r, id) => {
+  const b = r && askedOf(r, id);
+  return b !== undefined && a.op === b.op && stableJson(a.input) === stableJson(b.input);
+};
 
 /** what a range's change acts on, whatever the value: its call at `min`, as text. */
 const rangeTarget = (r) => stableJson(r.change(r.min));
@@ -5974,16 +6027,18 @@ function detailOf(book, id, avail, note, seen, scope = "") {
   if (avail.status === "unavailable") return Object.assign(base, { status: "unavailable", reason: avail.reason });
   const s = avail.state;
   const pending = pendingOf(book, id);
-  const f0 = failureOf(book, id);
+  const f0 = shownFailure(book, id, s);
   const failed = f0 && f0.id !== seen ? f0 : undefined;
   const errorFor = (op, input) => {
     if (note && note.op === op && stableJson(note.input) === stableJson(input)) return failText(id, op, note.reason, s);
-    if (failed && failed.op === op && stableJson(failed.input) === stableJson(input)) return failText(id, op, failed.reason ?? "driver", s);
+    if (failed && sameCall({ op, input }, failed, id)) return failText(id, op, failed.reason ?? "driver", s);
     return "";
   };
-  const rangeError = (op) => {
+  // the display a range is for (displays); the others have one range an op.
+  const outputOf = (x) => (typeof x === "object" && x !== null ? (x).output : undefined);
+  const rangeError = (op, output) => {
     if (note && note.op === op) return failText(id, op, note.reason, s);
-    if (failed && failed.op === op) return failText(id, op, failed.reason ?? "driver", s);
+    if (failed && failed.op === op && outputOf(failed.target) === output) return failText(id, op, failed.reason ?? "driver", s);
     return "";
   };
   let claimed = false;
@@ -5996,16 +6051,17 @@ function detailOf(book, id, avail, note, seen, scope = "") {
         r.kind === "segments"
           ? r.options.map((o) => {
               const a = { op: String(o.action.op), input: o.action.input };
-              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a, symbol: o.symbol ?? "", symbolRotation: o.symbolRotation ?? 0, again: o.again === true };
+              return { key: o.key, label: o.label, checked: o.checked, busy: sameCall(a, pending, id), action: a, symbol: o.symbol ?? "", symbolRotation: o.symbolRotation ?? 0, again: o.again === true };
             })
           : null;
       const segErr = options ? options.map((o) => errorFor(o.action.op, o.action.input)).filter((e) => e !== "")[0] ?? "" : "";
       // a range row stands for every value of its op: any pending or failed one is its.
-      const rangeOp = r.kind === "range" ? String((r.control.change(r.control.percent)).op) : "";
-      const busy = action !== null ? pending !== undefined && sameCall(action, pending.op, pending.input)
+      const ranged = r.kind === "range" ? (r.control.change(r.control.percent)) : null;
+      const rangeOp = ranged ? String(ranged.op) : "", rangeOutput = ranged ? outputOf(ranged.input) : undefined;
+      const busy = action !== null ? sameCall(action, pending, id)
         : options !== null ? options.some((o) => o.busy)
-        : rangeOp !== "" && pending !== undefined && pending.op === rangeOp;
-      const err = action ? errorFor(action.op, action.input) : options ? segErr : rangeOp ? rangeError(rangeOp) : "";
+        : rangeOp !== "" && pending !== undefined && pending.op === rangeOp && outputOf(pending.target) === rangeOutput;
+      const err = action ? errorFor(action.op, action.input) : options ? segErr : rangeOp ? rangeError(rangeOp, rangeOutput) : "";
       if (err) claimed = true;
       const deco = rowSymbol(id, r.key, s);
       rows.push({
@@ -6083,7 +6139,7 @@ const plainCall = (c) => ({ op: String(c.op), input: c.input });
 function actionsOf(v, s, pending) {
   return (v.actions ? v.actions(s) : []).slice(0, 3).map((a) => {
     const action = plainCall(a.action);
-    return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: pending !== undefined && sameCall(action, pending.op, pending.input), action };
+    return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: sameCall(action, pending, v.id), action };
   });
 }
 
@@ -6172,8 +6228,10 @@ function detailSettled(phase, live) {
  */
 function gridText(book, id, mine, note, s) {
   if (note !== "") return note;
-  const f = failureOf(book, id);
-  return mine !== "" && f !== undefined && f.id === mine ? failText(id, f.op, f.reason ?? "driver", s) : "";
+  // one that went on to another vertical is told as that one's.
+  const at = book.requests.find((r) => r.id === mine)?.vertical ?? id, state = at === id ? s : null;
+  const f = shownFailure(book, at, state);
+  return mine !== "" && f !== undefined && f.id === mine ? failText(at, f.op, f.reason ?? "driver", state) : "";
 }
 
 // ---- displays: the provider's and the control center's entry points.

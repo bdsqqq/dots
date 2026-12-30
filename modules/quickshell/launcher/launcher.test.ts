@@ -196,7 +196,7 @@ test("percent values clamp to the command's range", () => {
   assert.deepEqual(steps(run("volume 250")[0]), [
     control("sound", "setVolume", { percent: 100, unmute: true }),
   ]);
-  assert.deepEqual(steps(run("brightness 0")[0]), [["brightnessctl", "set", "3%"]]);
+  assert.deepEqual(steps(run("brightness 0")[0]), [control("displays", "setBrightness", { output: "primary", percent: 0 })]);
 });
 
 test("a number in an app name is not a percent request", () => {
@@ -355,8 +355,6 @@ const direct: Readonly<Record<string, string>> = {
   theme: "toggle-theme switches every app's theme, not only the shell's: no control has it",
   bar: "the shell's own bar over its own ipc: a surface, not a control",
   "display-settings": "opens the displays card: navigation, changes nothing",
-  // being moved to its control by the displays work: goes with that merge.
-  brightness: "not moved yet",
 };
 test("a launcher command asks the control, which decides, and only the listed ones run something themselves", async () => {
   const { verticalOf } = await import("../verticals/registry.ts");
@@ -401,7 +399,7 @@ test("display entries go through the displays vertical, with its checks", async 
   assert.deepEqual(offCall.input, { output: "builtin", on: false });
   assert.deepEqual(invokeIn(emptyBook, "displays", offCall.op, offCall.input, two, 0).start, { accepted: "displays-1" });
   // the last output: sleeps, same as a tap.
-  assert.equal(invokeIn(emptyBook, "displays", offCall.op, offCall.input, lone, 0).dispatch?.target, "sleep");
+  assert.equal(invokeIn(emptyBook, "displays", offCall.op, offCall.input, lone, 0).dispatch?.op, "sleep");
   const rot = call(run("", { kind: "command", commandId: "rotate-display" }).find((r) => r.title === "portrait (90°)"));
   assert.deepEqual(invokeIn(emptyBook, "displays", rot.op, rot.input, two, 0).dispatch?.target, [{ output: "DP-1", action: "transform", value: "90" }]);
   const swap = call(run("", { kind: "command", commandId: "swap-displays" })[0]);

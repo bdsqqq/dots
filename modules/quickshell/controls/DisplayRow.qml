@@ -114,9 +114,7 @@ ColumnLayout {
         known: dr.level >= 0
         target: dr.row ? JSON.stringify([dr.row.output, dr.backlight]) : ""
         onChangeEnd: function(v) {
-            if (!dr.row) return
-            if (dr.backlight) dr.invoked("display", "setBrightness", Math.max(3, Math.round(v * 100)))
-            else dr.invoked("displays", "setBrightness", { output: dr.row.output, percent: Math.round(v * 100) })
+            if (dr.row) dr.invoked("displays", "setBrightness", { output: dr.row.output, percent: Math.round(v * 100) })
         }
     }
 }

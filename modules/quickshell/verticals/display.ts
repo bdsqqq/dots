@@ -27,7 +27,11 @@ export function adoptDisplay(raw: unknown): { state: Display } | { unavailable: 
 const setBrightness: Op<number, Display> = {
   parse: (raw) => (typeof raw === "number" && Number.isFinite(raw) && raw >= minBrightness && raw <= 100 ? Math.round(raw) : undefined),
   // auto may be on its way past this very level: then it still has to hear of it.
-  noop: (p, s) => s.percent === p && !(s.auto !== null && s.auto.on),
+  noop: (p, s) => s.percent === p && !(s.auto !== null && (s.auto.on || s.auto.busy)),
+  // turning auto on can take a while, and a level chosen meanwhile is one it keeps.
+  apart: true,
+  // the latest drag wins over one not read back yet.
+  replaces: () => true,
   // brightnessctl rounds through raw steps: ±1 is the same setting.
   settle: (p, s, r): Settle => (s.writing !== r.id && Math.abs(s.percent - p) <= 1 ? "applied" : "pending"),
   timeoutMs: 5000,

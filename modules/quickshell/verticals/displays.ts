@@ -14,7 +14,8 @@
  * nothing to undo it from. asked to, it sleeps instead, and any input wakes it.
  */
 import { isRecord } from "./ids.ts";
-import type { Call, Confirm, Face, Op, Row, Section, Settle, StartError, Vertical } from "./vertical.ts";
+import { minBrightness } from "./display.ts";
+import type { Call, Confirm, Face, FailReason, Op, Row, Section, Settle, StartError, Vertical } from "./vertical.ts";
 
 export const transforms = ["normal", "90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270"] as const;
 export type Transform = (typeof transforms)[number];
@@ -300,6 +301,9 @@ const settleOn = (s: Displays, t: unknown, matches: (o: Output) => boolean): Set
 /** a change that would open a prompt while one is open: busy (the open one keeps its rollback). */
 const promptBusy = (op: string, input: unknown, s: Displays): StartError | undefined => (s.confirming === true && revertFor(op, input, s, "", 0) !== null ? "busy" : undefined);
 
+/** the only screen sleeps instead of turning off (dispSleep): its output stays enabled. */
+const sleepsInstead = (i: DisplaysOps["setEnabled"], s: Displays): boolean => !i.on && isLastEnabled(s, targetName(i.output, s) ?? "");
+
 const dispSetEnabled: Op<DisplaysOps["setEnabled"], Displays> = {
   parse: (raw) => {
     if (!isRecord(raw)) return undefined;
@@ -309,16 +313,13 @@ const dispSetEnabled: Op<DisplaysOps["setEnabled"], Displays> = {
   check: (i, s) => {
     const o = resolve(i.output, s);
     if (!o) return "stale";
-    return promptBusy("setEnabled", i, s);
+    // sleeping changes nothing an open prompt would undo.
+    return sleepsInstead(i, s) ? undefined : promptBusy("setEnabled", i, s);
   },
-  // the only screen sleeps instead (dispSleep): its output stays enabled.
-  target: (i, s): Step[] | "sleep" => {
-    const name = targetName(i.output, s)!;
-    return !i.on && isLastEnabled(s, name) ? "sleep" : [{ output: name, action: i.on ? "on" : "off" }];
-  },
+  route: (i, s) => (sleepsInstead(i, s) ? { op: "sleep", input: null } : undefined),
+  target: (i, s): Step[] => [{ output: targetName(i.output, s)!, action: i.on ? "on" : "off" }],
   noop: (i, s) => resolve(i.output, s)?.enabled === i.on,
   settle: stepSettle((i, s, r): Settle => {
-    if (r.target === "sleep") return "applied";
     const o = targetOutput(s, r.target);
     if (!o) return { failed: "disappeared" };
     return o.enabled === i.on ? "applied" : "pending";
@@ -437,10 +438,11 @@ const dispSwap: Op<null, Displays> = {
 export const sameMonitor = (r: { make: string; model: string }, o: { make: string; model: string }): boolean => r.make === o.make && r.model === o.model;
 export const ruleFor = (rules: Rules, o: Output): Rule | undefined => rules.monitors.find((r) => sameMonitor(r, o));
 
-/** a rule snapshotting the output's current transform/scale/mode. */
+/** a rule snapshotting the output's current transform/scale/mode; one that's off has none, so what was saved stays. */
 function snapshot(base: Rule, o: Output): Rule {
   const r: Rule = { make: base.make, model: base.model, connect: base.connect, remember: base.remember };
   if (!r.remember) return r;
+  if (!o.enabled) return Object.assign({}, base);
   r.transform = o.transform;
   r.scale = o.scale;
   if (o.current >= 0) r.mode = modeKey(o.modes[o.current]!);
@@ -451,13 +453,14 @@ function snapshot(base: Rule, o: Output): Rule {
 export function withRule(rules: Rules, o: Output, key: "remember", on: boolean): Rules {
   return withRuleChange(rules, o, { remember: on });
 }
-/** the rules with one monitor's connect mode changed. */
+/** the rules with one monitor's connect mode changed, and nothing else: its settings now may be ones nobody kept. */
 export function withConnect(rules: Rules, o: Output, mode: ConnectMode): Rules {
   return withRuleChange(rules, o, { connect: mode });
 }
 function withRuleChange(rules: Rules, o: Output, change: { remember?: boolean; connect?: ConnectMode }): Rules {
   const prev: Rule = ruleFor(rules, o) ?? { make: o.make, model: o.model, connect: "extend", remember: false };
-  const next = snapshot(Object.assign({}, prev, change), o);
+  const changed: Rule = Object.assign({}, prev, change);
+  const next = change.remember === undefined ? changed : snapshot(changed, o);
   const rest = rules.monitors.filter((r) => !sameMonitor(r, o));
   return keepMeta(rules, next.connect !== "extend" || next.remember ? rest.concat([next]) : rest);
 }
@@ -484,6 +487,9 @@ export function primaryOf(s: Displays): Output | undefined {
   return p ?? on.find((o) => o.builtin) ?? on[0];
 }
 export const isPrimary = (s: Displays, o: Output): boolean => primaryOf(s)?.name === o.name;
+
+/** whether `o` is the one saved as primary (primaryOf may be standing in for it, or for none). */
+export const isChosenPrimary = (s: Displays, o: Output): boolean => s.rules.primary === (o.builtin ? undefined : monitorId(o));
 
 const settleRulesText = (s: Displays, target: unknown): Settle => (rulesText(s.rules) === (target as { text: string }).text ? "applied" : "pending");
 export const connectOf = (rules: Rules, o: Output): ConnectMode => ruleFor(rules, o)?.connect ?? "extend";
@@ -534,17 +540,19 @@ const dispSetPrimary: Op<DisplaysOps["setPrimary"], Displays> = {
     const output = parseRef(raw["output"]);
     return output ? { output } : undefined;
   },
-  check: (i, s) => offRefused(i.output, s),
+  // the built-in is the default: choosing it only forgets the other, on or off.
+  check: (i, s) => (resolve(i.output, s)?.builtin ? undefined : offRefused(i.output, s)),
   target: (i, s) => ({ text: rulesText(withPrimary(s.rules, resolve(i.output, s)!)) }),
-  noop: (i, s) => isPrimary(s, resolve(i.output, s)!),
+  noop: (i, s) => isChosenPrimary(s, resolve(i.output, s)!),
   settle: (_i, s, r) => settleRulesText(s, r.target),
   timeoutMs: 5000,
 };
 
 /**
- * an external's brightness over DDC/CI (VCP 0x10). the provider debounces and
- * serializes the writes (ddcutil takes 100-300 ms each); settles once the
- * reconciler records the written level.
+ * any output's brightness, whoever asks. the built-in's is the display
+ * vertical's (its backlight, auto-brightness). an external's goes over DDC/CI
+ * (VCP 0x10): the provider debounces and serializes the writes (ddcutil takes
+ * 100-300 ms each); settles once the reconciler records its write.
  */
 const dispSetBrightness: Op<DisplaysOps["setBrightness"], Displays> = {
   parse: (raw) => {
@@ -557,16 +565,21 @@ const dispSetBrightness: Op<DisplaysOps["setBrightness"], Displays> = {
     const o = resolve(i.output, s);
     if (!o) return "stale";
     if (!o.enabled) return "unavailable";
-    return ddcOf(s, o) !== null ? undefined : "unavailable";
+    return o.builtin || ddcOf(s, o) !== null ? undefined : "unavailable";
   },
+  route: (i, s) => (resolve(i.output, s)?.builtin ? { vertical: "display", op: "setBrightness", input: Math.max(minBrightness, i.percent) } : undefined),
   target: (i, s) => ({ output: targetName(i.output, s)!, percent: i.percent }),
   noop: (i, s) => ddcOf(s, resolve(i.output, s)!) === i.percent,
-  settle: (i, s, r) => {
-    const t = r.target as { output: string };
-    const d = s.ddc ? s.ddc[t.output] : undefined;
+  // ddcutil and niri's outputs know nothing of each other.
+  apart: true,
+  // the latest drag wins; one for another output is still written.
+  replaces: () => true,
+  // a drag back to where it was is still on its way (`unread`).
+  settle: stepSettle((i, s, r) => {
+    const d = s.ddc?.[(r.target as { output: string }).output];
     if (!d) return { failed: "disappeared" };
     return d.percent === i.percent ? "applied" : "pending";
-  },
+  }),
   timeoutMs: 8000,
 };
 /** an output's DDC brightness: a percent, -1 while unread, null with no DDC. */
@@ -816,7 +829,7 @@ export type CtlEffect =
   | { kind: "writeRules"; text: string }
   | { kind: "reloadRules" }
   | { kind: "persist"; pending: Pending | null; token: number }
-  | { kind: "failed"; request: string; reason: "denied" | "disappeared" | "driver" }
+  | { kind: "failed"; request: string; reason: FailReason }
   | { kind: "notify"; text: string }
   | { kind: "games"; request: string; output: string }
   | { kind: "sleep" }
@@ -949,12 +962,16 @@ export function wakeWanted(s: Displays | null, touch: Ctl["touch"]): boolean {
   return b !== undefined && !b.enabled;
 }
 
+/** brightness requests ddcutil hasn't written yet. */
+const ddcUnwritten = (c: Ctl): string[] =>
+  Object.keys(c.ddcWant).map((k) => c.ddcWant[k]!.request).concat((c.ddcBusy ? [c.ddcBusy] : []).concat(c.ddcQueue).map((j) => (j.what === "set" ? j.request : ""))).filter((r) => r !== "");
+
 /** what the registry reads: outputs + last-good rules, and whether a change awaits confirmation. */
 export function ctlReadback(c: Ctl): DisplaysReadback | null {
   if (c.outputs === null) return c.error !== "" ? { backend: false, outputs: null, error: c.error } : null;
   const ddc: Record<string, { percent: number | null }> = {};
   for (const k of Object.keys(c.ddc)) ddc[k] = { percent: c.ddc[k]!.percent };
-  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0, ddc, auto: c.auto.on ? "on" : c.auto.picked ? "picked" : "", unread: c.unread };
+  return { backend: true, outputs: c.outputs, rules: c.rules, confirming: c.revert !== null || c.rollback !== null || c.found !== null || c.persisting !== 0, ddc, auto: c.auto.on ? "on" : c.auto.picked ? "picked" : "", unread: c.unread.concat(ddcUnwritten(c)) };
 }
 
 const stepPattern = /^[A-Za-z0-9-]{1,32}$/;
@@ -1172,7 +1189,7 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
   const log = (text: string): void => {
     fx.push({ kind: "log", text });
   };
-  const fail = (request: string, reason: "denied" | "disappeared" | "driver"): void => {
+  const fail = (request: string, reason: FailReason): void => {
     if (request !== "") fx.push({ kind: "failed", request, reason });
   };
 
@@ -1198,7 +1215,7 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
   const dropQueuedFor = (outputs: readonly string[]): void => {
     c.queue = c.queue.filter((j) => {
       const hit = j.kind !== "undo" && (j.steps.some((st) => outputs.indexOf(st.output) >= 0) || outputs.indexOf(j.promptOn) >= 0);
-      if (hit) fail(j.request, "denied");
+      if (hit) fail(j.request, "reverted");
       return !hit;
     });
   };
@@ -1237,7 +1254,8 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
     const r = promptFor(job, c.state!, now);
     if (!r) return true;
     if (c.revert !== null || c.rollback !== null || c.found !== null) {
-      fail(job.request, "denied");
+      // as promptBusy, had it been open when this was asked.
+      fail(job.request, "busy");
       c.job = null;
       return false;
     }
@@ -1623,7 +1641,7 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
         fx.push({ kind: "timer", name: "ddc", ms: ddcDebounceMs });
         break;
       }
-      if (e.op === "sleep" || e.target === "sleep") {
+      if (e.op === "sleep") {
         fx.push({ kind: "sleep" });
         // nothing changes in the outputs, but only a read settles a request.
         requestRead();
@@ -1673,7 +1691,7 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
       if (c.persisting !== 0) {
         // nothing ran yet: drop it, clear the file.
         c.persisting = 0;
-        if (c.job) fail(c.job.request, "denied");
+        if (c.job) fail(c.job.request, "reverted");
         c.job = null;
         persist(null);
         pump(e.now);
@@ -1706,7 +1724,7 @@ export function ctlStep(prev: Ctl, e: CtlEvent): { ctl: Ctl; effects: CtlEffect[
         c.revert = null;
         if (c.persisting !== 0) {
           c.persisting = 0;
-          if (c.job) fail(c.job.request, "denied");
+          if (c.job) fail(c.job.request, "reverted");
           c.job = null;
           persist(null);
         } else {
@@ -1990,8 +2008,8 @@ export function outputSections(s: Displays, o: Output): Section<DisplaysOps>[] {
           label: "Scale",
           options: presets.map((p) => ({ key: String(p), label: `${p}×`, checked: sameScale(p, o.scale), action: dispCall("setScale", { output: o.name, scale: p }) })),
         },
-        // off again: the built-in becomes primary (the default).
-        { key: `${o.name}:primary`, kind: "toggle", label: "Use as primary display", checked: isPrimary(s, o), action: dispCall("setPrimary", { output: isPrimary(s, o) && !o.builtin ? "builtin" : o.name }) },
+        // the saved choice, which is what it sets. off again: the built-in becomes primary (the default).
+        { key: `${o.name}:primary`, kind: "toggle", label: "Use as primary display", checked: isChosenPrimary(s, o), action: dispCall("setPrimary", { output: isChosenPrimary(s, o) && !o.builtin ? "builtin" : o.name }) },
       ],
     });
   }

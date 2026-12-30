@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { adoptIn, detailOf, displaysPanelTransform, displaysTileShown, invokeIn, invokeJson, observeIn, readOut, statusIn } from "./registry.ts";
 import { emptyBook, failRequest, type Availability } from "./vertical.ts";
+import { commands } from "../launcher/commands.ts";
 import { rotateAsk, rotateInit, rotateStep, type RotateEvent } from "./rotate.ts";
 import {
   displaysSummary,
@@ -137,16 +138,16 @@ test("publish: no serials leave", () => {
 
 test("last-output guard: the only enabled output sleeps instead of turning off", () => {
   const one = at(fixture(edp()));
-  assert.equal(invokeIn(emptyBook, "displays", "setEnabled", { output: "eDP-1", on: false }, one, 0).dispatch?.target, "sleep");
+  assert.equal(invokeIn(emptyBook, "displays", "setEnabled", { output: "eDP-1", on: false }, one, 0).dispatch?.op, "sleep");
   const extOff = at(fixture(edp(), dp(off)));
-  assert.equal(invokeIn(emptyBook, "displays", "setEnabled", { output: "builtin", on: false }, extOff, 0).dispatch?.target, "sleep");
+  assert.equal(invokeIn(emptyBook, "displays", "setEnabled", { output: "builtin", on: false }, extOff, 0).dispatch?.op, "sleep");
   const both = at(fixture(edp(), dp()));
   const b = invokeIn(emptyBook, "displays", "setEnabled", { output: "builtin", on: false }, both, 0);
   assert.deepEqual(b.start, { accepted: "displays-1" });
   assert.deepEqual(b.dispatch?.target, [{ output: "eDP-1", action: "off" }]);
   // the other one may go off, then it's the last.
   const edpOff = at(fixture(edp(off), dp()));
-  assert.equal(invokeIn(emptyBook, "displays", "setEnabled", { output: "DP-1", on: false }, edpOff, 0).dispatch?.target, "sleep");
+  assert.equal(invokeIn(emptyBook, "displays", "setEnabled", { output: "DP-1", on: false }, edpOff, 0).dispatch?.op, "sleep");
   assert.deepEqual(invokeIn(emptyBook, "displays", "setEnabled", { output: "DP-9", on: true }, both, 0).start, { error: "stale" });
   assert.deepEqual(invokeJson(emptyBook, "displays", "setEnabled", '{"output":"eDP-1;x","on":false}', both, 0).start, { error: "invalid" });
 });
@@ -495,7 +496,7 @@ const simOp = (sim: Sim, op: string, input: unknown): string => {
   const a = adoptIn("displays", ctlReadback(sim.ctl), ++opGen);
   const b = invokeIn(emptyBook, "displays", op, input, a, sim.now);
   if ("error" in b.start) return b.start.error;
-  if (b.dispatch) simFeed(sim, { kind: "op", now: 0, request: b.dispatch.request, op, input: b.dispatch.input, target: b.dispatch.target });
+  if (b.dispatch) simFeed(sim, { kind: "op", now: 0, request: b.dispatch.request, op: b.dispatch.op, input: b.dispatch.input, target: b.dispatch.target });
   return "accepted";
 };
 const unplug = (sim: Sim, name: string): void => {
@@ -598,7 +599,7 @@ test("S15: a revert drops queued jobs for the same output", () => {
   simSettle(sim);
   assert.equal(sim.outs["DP-1"]!.enabled, true, "the queued off never ran");
   assert.equal(sim.outs["DP-1"]!.transform, "Normal");
-  assert.ok(sim.failed.some((f) => f.reason === "denied"));
+  assert.ok(sim.failed.some((f) => f.reason === "reverted"));
 });
 
 test("S16: the pending file is written and confirmed before the change runs", () => {
@@ -1281,11 +1282,42 @@ test("ddc: detect once per connect, read once, debounced serialized writes, no p
   assert.deepEqual(timersArmed(sim), []);
 });
 
-test("ddc: the built-in and displays without DDC refuse brightness", () => {
+test("ddc: displays without DDC refuse brightness", () => {
   const a = at(fixture(edp(), dp()));
   assert.deepEqual(invokeIn(emptyBook, "displays", "setBrightness", { output: "DP-1", percent: 10 }, a, 0).start, { error: "unavailable" });
-  assert.deepEqual(invokeIn(emptyBook, "displays", "setBrightness", { output: "eDP-1", percent: 10 }, a, 0).start, { error: "unavailable" });
   assert.deepEqual(invokeIn(emptyBook, "displays", "setBrightness", { output: "DP-1", percent: 101 }, a, 0).start, { error: "invalid" });
+});
+
+test("brightness: one outcome, whether a slider, ipc or the launcher asks, whichever display is primary", () => {
+  const step = commands.find((c) => c.id === "brightness")!.steps[0]!;
+  assert.ok("vertical" in step);
+  const both = fixture(edp(), dp());
+  const g5 = withPrimary(parseRules({ monitors: [] }), st(at(both)).outputs[1]!);
+  const cases = [
+    { rules: { monitors: [] }, name: "eDP-1", sent: (p: number) => ["display", "setBrightness", Math.max(3, p)] },
+    { rules: g5, name: "DP-1", sent: (p: number) => ["displays", "setBrightness", { output: "DP-1", percent: p }] },
+  ];
+  const all = { display: adoptIn("display", { backend: true, percent: 50 }, 1) };
+  for (const { rules, name, sent } of cases) for (const percent of [0, 40, 100]) {
+    const a = adoptIn("displays", { backend: true, outputs: both, rules, ddc: { "DP-1": { percent: 70 } } }, ++gen);
+    const slider = invokeIn(emptyBook, "displays", "setBrightness", { output: name, percent }, a, 0, all);
+    const ipc = invokeJson(emptyBook, "displays", "setBrightness", JSON.stringify({ output: name, percent }), a, 0, all);
+    // the launcher sets the number on its call's input (../launcher/results.ts).
+    const launcher = invokeIn(emptyBook, step.vertical, step.op, Object.assign({}, step.input, { percent }), a, 0, all);
+    for (const b of [slider, ipc, launcher]) assert.deepEqual([b.dispatch!.vertical, b.dispatch!.op, b.dispatch!.target], sent(percent));
+  }
+});
+
+test("setConnect leaves the saved settings alone: during a prompt, and with the monitor off", () => {
+  const saved = { transform: "90", scale: 1.25, mode: "2560x1440@59951" };
+  const rules = ruleG5({ builtinOff: false, remember: true, ...saved });
+  // turned but not kept; and off, with nothing of its own to read.
+  for (const [out, confirming] of [[dp({ logical: { x: 1280, y: 0, width: 2560, height: 1440, scale: 1, transform: "180" } }), true], [dp(off), false]] as const) {
+    const a = adoptIn("displays", { backend: true, outputs: fixture(edp(), out), rules, confirming }, ++gen);
+    const b = invokeIn(emptyBook, "displays", "setConnect", { output: "DP-1", mode: "replace" }, a, 0);
+    const text = (b.dispatch!.target as { text: string }).text;
+    assert.deepEqual(JSON.parse(text).monitors, [{ make: "Samsung Electric Company", model: "Odyssey G5", connect: "replace", remember: true, ...saved }]);
+  }
 });
 
 test("resolution and refresh rate fold to their current choice", () => {

@@ -1,8 +1,7 @@
 // DisplaysList.qml
 // the "Displays" card the brightness tile opens (verticals/displays.ts
 // listRows): one row per connected display, its name and a brightness slider
-// right there (the built-in's backlight through the display vertical, an
-// external's DDC/CI through displays.setBrightness), or "no brightness
+// right there (displays.setBrightness, whichever it is), or "no brightness
 // control" muted. a chevron pushes that display's page. a display that's off
 // shows "off" and a quick "Turn on" (never asks). with two or more, a
 // "Swap displays" row; it asks first when it would turn the built-in off.
@@ -38,11 +37,16 @@ ColumnLayout {
     readonly property string wouldAsk: JSON.stringify(registry.displaysSwapConfirm ?? null)
     onWouldAskChanged: if (asking !== null && JSON.stringify(asking) !== wouldAsk) asking = null
     property string note: ""
+    // the displays request this card sent last: its later failure shows like a
+    // refusal (registry.ts gridText). auto-brightness says its own beside its switch.
+    property string mine: ""
+    readonly property string noteText: registry.gridText("displays", mine, note)
     Timer { id: noteClear; interval: 4000; onTriggered: root.note = "" }
 
     function invoke(id: string, op: string, input: var): void {
         const r = registry.invoke(id, op, input)
         note = r && r.error ? registry.failText(id, op, r.error) : ""
+        if (r && r.accepted) mine = id === "displays" ? r.accepted : ""
         if (note !== "") noteClear.restart()
     }
 
@@ -209,9 +213,9 @@ ColumnLayout {
     }
 
     Primitives.T {
-        visible: root.note !== ""
+        visible: root.noteText !== ""
         ink: root.ink
-        text: root.note
+        text: root.noteText
         size: "footnote"
         tone: "muted"
         Layout.fillWidth: true

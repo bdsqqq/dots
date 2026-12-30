@@ -4,7 +4,7 @@
  * goes through `invoke` here, so they share one parser and one set of checks.
  */
 import type { Choice } from "../launcher/results.ts";
-import { adoptWith, type RangeControl, type Row, begin, decode, failureOf, observe, pendingOf, resume, statusOf, type AnyVertical, type Availability, type Begun, type Book, type Request } from "./vertical.ts";
+import { adoptWith, type RangeControl, type Row, begin, decode, failureOf, observe, pendingOf, resume, routeOf, statusOf, type AnyVertical, type Availability, type Begun, type Book, type Request } from "./vertical.ts";
 import { driverLine, holdMs, needsCredentials, prune, radioGraceMs, rescanHoldMs, wifi, wifiMessage } from "./wifi.ts";
 import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
@@ -50,8 +50,13 @@ export function adoptIn(id: string, raw: unknown, generation: number): Availabil
   return v ? adoptWith(v, raw, generation) : { status: "unavailable", reason: "unknown vertical" };
 }
 
-export function invokeIn(book: Book, id: string, op: string, raw: unknown, avail: Availability<unknown>, now: number) {
-  return begin(book, verticalOf(id), op, raw, avail, now);
+type Avails = { readonly [id: string]: Availability<unknown> | undefined };
+/** `all`: every vertical's, for a call that goes on to another one (Op.route). */
+export function invokeIn(book: Book, id: string, op: string, raw: unknown, avail: Availability<unknown>, now: number, all?: Avails): Begun {
+  const r = routeOf(verticalOf(id), op, raw, avail);
+  if (!r) return begin(book, verticalOf(id), op, raw, avail, now);
+  const to = r.to.vertical ?? id;
+  return begin(book, verticalOf(to), r.to.op, r.to.input, to === id ? avail : all?.[to] ?? { status: "loading" }, now, r.asked);
 }
 
 export function resumeIn(book: Book, id: string, avail: Availability<unknown>, now: number) {
@@ -60,10 +65,10 @@ export function resumeIn(book: Book, id: string, avail: Availability<unknown>, n
 }
 
 /** the ipc form: the input is JSON text. */
-export function invokeJson(book: Book, id: string, op: string, text: string, avail: Availability<unknown>, now: number): Begun {
+export function invokeJson(book: Book, id: string, op: string, text: string, avail: Availability<unknown>, now: number, all?: Avails): Begun {
   const d = decode(text);
   if (!d.ok) return { book, start: { error: "invalid" as const } };
-  return begin(book, verticalOf(id), op, d.value, avail, now);
+  return invokeIn(book, id, op, d.value, avail, now, all);
 }
 
 /**
@@ -156,6 +161,7 @@ export function failText(id: string, op: string, reason: string, s: unknown): st
   if (own !== undefined) return own;
   if (id === "wifi") return wifiMessage(op, reason, !(typeof s === "object" && s !== null && (s as { hardware?: boolean }).hardware === false));
   if (id === "displays" && reason === "denied") return "last display on";
+  if (reason === "reverted") return "changed back";
   if (reason === "busy") return "busy";
   if (reason === "stale") return "gone · refreshing";
   if (reason === "disappeared") return "gone";
@@ -163,6 +169,15 @@ export function failText(id: string, op: string, reason: string, s: unknown): st
   if (reason === "denied") return "not allowed";
   if (reason === "unavailable" || reason === "invalid") return "unavailable";
   return "didn't apply · tap to retry";
+}
+
+/**
+ * the failure a view tells of. one replaced by a newer request didn't go
+ * wrong, unless the vertical has its own word for that (record: "stopped").
+ */
+function shownFailure(book: Book, id: string, s: unknown): Request | undefined {
+  const f = failureOf(book, id);
+  return f && f.reason === "replaced" && verticalOf(id)?.explain?.(f.op, f.reason, s ?? undefined) === undefined ? undefined : f;
 }
 
 /**
@@ -178,8 +193,12 @@ export function stableJson(v: unknown): string {
   return JSON.stringify(v) ?? "null";
 }
 
-const sameCall = (a: { op: unknown; input: unknown } | undefined, op: string, input: unknown): boolean =>
-  a !== undefined && a.op === op && stableJson(a.input) === stableJson(input);
+/** a request as a view of `id` knows it: what was asked there, wherever it went. */
+const askedOf = (r: Request, id: string): { op: string; input: unknown } => (r.asked && r.asked.vertical === id ? r.asked : r);
+const sameCall = (a: { op: unknown; input: unknown }, r: Request | undefined, id: string): boolean => {
+  const b = r && askedOf(r, id);
+  return b !== undefined && a.op === b.op && stableJson(a.input) === stableJson(b.input);
+};
 
 /** what a range's change acts on, whatever the value: its call at `min`, as text. */
 const rangeTarget = (r: RangeControl<any>): string => stableJson(r.change(r.min));
@@ -254,16 +273,18 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
   if (avail.status === "unavailable") return Object.assign(base, { status: "unavailable", reason: avail.reason });
   const s = avail.state;
   const pending = pendingOf(book, id);
-  const f0 = failureOf(book, id);
+  const f0 = shownFailure(book, id, s);
   const failed = f0 && f0.id !== seen ? f0 : undefined;
   const errorFor = (op: string, input: unknown): string => {
     if (note && note.op === op && stableJson(note.input) === stableJson(input)) return failText(id, op, note.reason, s);
-    if (failed && failed.op === op && stableJson(failed.input) === stableJson(input)) return failText(id, op, failed.reason ?? "driver", s);
+    if (failed && sameCall({ op, input }, failed, id)) return failText(id, op, failed.reason ?? "driver", s);
     return "";
   };
-  const rangeError = (op: string): string => {
+  // the display a range is for (displays); the others have one range an op.
+  const outputOf = (x: unknown): unknown => (typeof x === "object" && x !== null ? (x as { output?: unknown }).output : undefined);
+  const rangeError = (op: string, output: unknown): string => {
     if (note && note.op === op) return failText(id, op, note.reason, s);
-    if (failed && failed.op === op) return failText(id, op, failed.reason ?? "driver", s);
+    if (failed && failed.op === op && outputOf(failed.target) === output) return failText(id, op, failed.reason ?? "driver", s);
     return "";
   };
   let claimed = false;
@@ -276,16 +297,17 @@ export function detailOf(book: Book, id: string, avail: Availability<unknown> | 
         r.kind === "segments"
           ? r.options.map((o) => {
               const a = { op: String(o.action.op), input: o.action.input };
-              return { key: o.key, label: o.label, checked: o.checked, busy: pending !== undefined && sameCall(a, pending.op, pending.input), action: a, symbol: o.symbol ?? "", symbolRotation: o.symbolRotation ?? 0, again: o.again === true };
+              return { key: o.key, label: o.label, checked: o.checked, busy: sameCall(a, pending, id), action: a, symbol: o.symbol ?? "", symbolRotation: o.symbolRotation ?? 0, again: o.again === true };
             })
           : null;
       const segErr = options ? options.map((o) => errorFor(o.action.op, o.action.input)).filter((e) => e !== "")[0] ?? "" : "";
       // a range row stands for every value of its op: any pending or failed one is its.
-      const rangeOp = r.kind === "range" ? String((r.control.change(r.control.percent) as { op: unknown }).op) : "";
-      const busy = action !== null ? pending !== undefined && sameCall(action, pending.op, pending.input)
+      const ranged = r.kind === "range" ? (r.control.change(r.control.percent) as { op: unknown; input: unknown }) : null;
+      const rangeOp = ranged ? String(ranged.op) : "", rangeOutput = ranged ? outputOf(ranged.input) : undefined;
+      const busy = action !== null ? sameCall(action, pending, id)
         : options !== null ? options.some((o) => o.busy)
-        : rangeOp !== "" && pending !== undefined && pending.op === rangeOp;
-      const err = action ? errorFor(action.op, action.input) : options ? segErr : rangeOp ? rangeError(rangeOp) : "";
+        : rangeOp !== "" && pending !== undefined && pending.op === rangeOp && outputOf(pending.target) === rangeOutput;
+      const err = action ? errorFor(action.op, action.input) : options ? segErr : rangeOp ? rangeError(rangeOp, rangeOutput) : "";
       if (err) claimed = true;
       const deco = rowSymbol(id, r.key, s);
       rows.push({
@@ -380,7 +402,7 @@ const plainCall = (c: { op: unknown; input: unknown }): { op: string; input: unk
 function actionsOf(v: AnyVertical, s: unknown, pending: Request | undefined): SlotAction[] {
   return (v.actions ? v.actions(s) : []).slice(0, 3).map((a) => {
     const action = plainCall(a.action);
-    return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: pending !== undefined && sameCall(action, pending.op, pending.input), action };
+    return { key: a.key, label: a.label, symbol: a.symbol, enabled: a.disabled !== true, busy: sameCall(action, pending, v.id), action };
   });
 }
 
@@ -471,8 +493,10 @@ export function detailSettled(phase: string, live: boolean): { clear: boolean; b
  */
 export function gridText(book: Book, id: string, mine: string, note: string, s: unknown): string {
   if (note !== "") return note;
-  const f = failureOf(book, id);
-  return mine !== "" && f !== undefined && f.id === mine ? failText(id, f.op, f.reason ?? "driver", s) : "";
+  // one that went on to another vertical is told as that one's.
+  const at = book.requests.find((r) => r.id === mine)?.vertical ?? id, state = at === id ? s : null;
+  const f = shownFailure(book, at, state);
+  return mine !== "" && f !== undefined && f.id === mine ? failText(at, f.op, f.reason ?? "driver", state) : "";
 }
 
 // ---- displays: the provider's and the control center's entry points.

@@ -17,8 +17,8 @@ export type Family = "disc" | "pill" | "member" | "card";
 export type StartError = "invalid" | "busy" | "stale" | "denied" | "unavailable";
 export type Start = { accepted: string } | { error: StartError };
 
-/** why a submitted request didn't apply. */
-export type FailReason = "denied" | "disappeared" | "timeout" | "driver" | "credentials" | "replaced";
+/** why a submitted request didn't apply. "reverted": undone, or dropped with a change that was. */
+export type FailReason = "denied" | "disappeared" | "timeout" | "driver" | "credentials" | "replaced" | "reverted" | "busy";
 
 /** what a fresh readback says about one request. */
 export type Settle = "pending" | "applied" | { failed: FailReason };
@@ -47,10 +47,15 @@ export type Op<T, S> = {
   replaces?(input: T, pending: Request): boolean;
   /** with another request in flight that it doesn't replace, this one waits for its end instead of being refused as busy. one waits per vertical, the latest. */
   during?: "wait";
+  /** after `check`: another op that does this instead (of `vertical`, else this one), which then checks, records and settles it. one hop, never on from there. */
+  route?(input: T, s: S): Route | undefined;
+  /** it touches nothing the vertical's other ops do: it and they run side by side, and only its own kind can be in its way. */
+  apart?: boolean;
   /** ms after which a still-pending request fails with "timeout". */
   timeoutMs: number;
 };
 
+export type Route = { vertical?: string; op: string; input: unknown };
 export type Call<A> = { [K in keyof A]: { op: K; input: A[K] } }[keyof A];
 export type RangeControl<A> = { percent: number; min: number; max: number; change(p: number): Call<A> };
 export type Row<A> = { key: string; label: string; detail?: string } & (
@@ -153,6 +158,8 @@ export type Request = {
   vertical: string;
   op: string;
   input: unknown;
+  /** what was asked for, where a `route` made it this. */
+  asked?: Asked;
   /** readback generation at submission; only later readbacks settle it. */
   after: number;
   /** what `target` resolved at submission; settle sees it. */
@@ -164,6 +171,7 @@ export type Request = {
   waits?: boolean;
   reason?: FailReason;
 };
+export type Asked = { vertical: string; op: string; input: unknown };
 export type Book = { seq: number; requests: readonly Request[] };
 
 export const emptyBook: Book = { seq: 0, requests: [] };
@@ -201,20 +209,31 @@ export function failureOf(book: Book, vertical: string): Request | undefined {
   return undefined;
 }
 
-/** one vertical's part of the book; `last` itself while that holds the same requests. */
+/** one vertical's part of the book, with what it routed elsewhere; `last` itself while that holds the same requests. */
 export function bookOf(last: Book | undefined, book: Book, vertical: string): Book {
-  const requests = book.requests.filter((r) => r.vertical === vertical);
+  const requests = book.requests.filter((r) => r.vertical === vertical || r.asked?.vertical === vertical);
   const same = last !== undefined && last.requests.length === requests.length && requests.every((r, i) => r === last.requests[i]);
   return same ? last : { seq: book.seq, requests };
 }
 
 export type Begun = { book: Book; start: Start; dispatch?: { vertical: string; request: string; op: string; input: unknown; target: unknown } };
 
+/** where a call the state allows goes on to (Op.route); undefined: `begin` takes it as it is, or says why not. */
+export function routeOf(v: AnyVertical | undefined, op: string, raw: unknown, avail: Availability<unknown>): { to: Route; asked: Asked } | undefined {
+  if (!v || avail.status !== "ready" || !Object.prototype.hasOwnProperty.call(v.ops, op)) return undefined;
+  const def = v.ops[op] as Op<unknown, unknown>;
+  const input = def.route ? def.parse(raw) : undefined;
+  if (input === undefined || def.check?.(input, avail.state)) return undefined;
+  const to = def.route!(input, avail.state);
+  return to && { to, asked: { vertical: v.id, op, input } };
+}
+
 /**
  * the one checked path. unknown vertical/op and unparsable input are
  * "invalid"; not ready is "unavailable"; another request in flight on the
- * same provider is "busy" (writes are serialized per provider) unless the op
- * replaces it or waits for it; then the op's own check. accepted requests the current state already satisfies
+ * same provider is "busy" (writes are serialized per provider, but for ops
+ * that are `apart`) unless the op replaces it or waits for it; then the op's
+ * own check. accepted requests the current state already satisfies
  * (`noop`) are applied at once and not dispatched: reconnecting the
  * current network would drop it.
  */
@@ -225,6 +244,7 @@ export function begin(
   raw: unknown,
   avail: Availability<unknown>,
   now: number,
+  asked?: Asked,
 ): Begun {
   const fail = (error: StartError): Begun => ({ book, start: { error } });
   if (!v || !Object.prototype.hasOwnProperty.call(v.ops, op)) return fail("invalid");
@@ -232,16 +252,17 @@ export function begin(
   const input = def.parse(raw);
   if (input === undefined) return fail("invalid");
   if (avail.status !== "ready") return fail("unavailable");
-  const pending = pendingOf(book, v.id);
-  const ends = (r: Request | undefined): boolean => r !== undefined && def.replaces !== undefined && def.replaces(input, r);
-  const waits = pending !== undefined && !ends(pending) && def.during === "wait";
-  if (pending && !ends(pending) && !waits) return fail("busy");
+  const inWay = book.requests.filter((r) => r.vertical === v.id && r.phase === "pending" && !r.waits && (r.op === op || (!def.apart && !v.ops[r.op]?.apart)));
+  const ends = (r: Request): boolean => def.replaces !== undefined && def.replaces(input, r);
+  const blocked = inWay.some((r) => !ends(r));
+  const waits = blocked && def.during === "wait";
+  if (blocked && !waits) return fail("busy");
   const refused = def.check?.(input, avail.state);
   if (refused) return fail(refused);
   const seq = book.seq + 1;
   const id = `${v.id}-${seq}`;
-  // with a request in flight the state is about to change: never already there.
-  const already = !pending && def.noop ? def.noop(input, avail.state) : false;
+  // with a request it replaces in flight the state is about to change: never already there.
+  const already = inWay.length === 0 && def.noop ? def.noop(input, avail.state) : false;
   const target = def.target ? def.target(input, avail.state) : input;
   const request: Request = {
     id,
@@ -254,10 +275,11 @@ export function begin(
     deadline: now + def.timeoutMs,
     phase: already ? "applied" : "pending",
   };
+  if (asked) request.asked = asked;
   if (waits) request.waits = true;
   const waiting = waitingOf(book, v.id);
   let rest = book;
-  if (pending && !waits) rest = failRequest(rest, pending.id, "replaced");
+  if (!waits) for (const r of inWay) rest = failRequest(rest, r.id, "replaced");
   if (waiting && (waits || ends(waiting))) rest = failRequest(rest, waiting.id, "replaced");
   const begun: Begun = { book: { seq, requests: trim([...rest.requests, request]) }, start: { accepted: id } };
   if (!already && !waits) begun.dispatch = { vertical: v.id, request: id, op, input, target };

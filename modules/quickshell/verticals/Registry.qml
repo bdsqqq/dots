@@ -303,7 +303,7 @@ Scope {
     // views: a plain JS value as input. returns { accepted } | { error }.
     function invoke(id: string, op: string, input: var): var {
         catchUp(id)
-        const start = finish(Logic.invokeIn(book, id, op, input, avail[id] ?? { status: "loading" }, Date.now()))
+        const start = finish(Logic.invokeIn(book, id, op, input, avail[id] ?? { status: "loading" }, Date.now(), avail))
         if (start.error) tell(() => report(null, start.error, Logic.requestContext(id, op, input, null, stateOf(id))))
         return start
     }
@@ -311,7 +311,7 @@ Scope {
     // ipc: JSON text in, JSON text out.
     function invokeJson(id: string, op: string, text: string): string {
         catchUp(id)
-        const start = finish(Logic.invokeJson(book, id, op, text, avail[id] ?? { status: "loading" }, Date.now()))
+        const start = finish(Logic.invokeJson(book, id, op, text, avail[id] ?? { status: "loading" }, Date.now(), avail))
         // over ipc both are anybody's text until they name something.
         if (start.error) tell(() => report(null, start.error, { vertical: has(id) ? id : "unknown", action: Logic.verticalOf(id)?.ops[op] ? op : "unknown" }))
         return JSON.stringify(start)

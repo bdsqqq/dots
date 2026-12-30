@@ -68,11 +68,11 @@ export const commands: readonly Command[] = [
     icon: "sun.max.fill",
     tags: ["display", "system"],
     keywords: ["screen", "backlight"],
-    // matches BrightnessModule: below 3% the oled panel reads as off.
-    min: 3,
+    // the primary display, as the control center's tile; the operation keeps the built-in's floor.
+    min: 0,
     max: 100,
     presets: levels,
-    steps: [["brightnessctl", "set", "{percent}%"]],
+    steps: [ask("displays", "setBrightness", { output: "primary" })],
   },
   // displays go through the displays vertical (verticals/displays.ts), so the launcher gets the same checks as the control center: the
   // last enabled output is never turned off, and a rotation or the panel

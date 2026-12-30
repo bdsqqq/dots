@@ -23,8 +23,8 @@ Item {
     readonly property int minimumBrightnessPercent: 3
     // driver: false (a control center with supplied providers) runs no
     // brightnessctl and reads no sysfs. registry: when set, the card shows
-    // the display vertical's readback and writes through `invoke`, so the
-    // registry's provider is the only writer and a preview never reads back.
+    // the display vertical's readback and writes through the registry's
+    // displays.setBrightness, whichever display it is: a preview never writes.
     property bool driver: true
     property var registry: null
     readonly property var vertical: registry ? registry.stateOf("display") : null
@@ -52,7 +52,7 @@ Item {
     property string mine: ""
     property bool open: true
     onOpenChanged: if (!open) { mine = ""; note = "" }
-    readonly property string headerText: registry ? registry.gridText("display", mine, note) : note
+    readonly property string headerText: registry ? registry.gridText("displays", mine, note) : note
     Timer {
         id: noteClear
         interval: 4000
@@ -206,15 +206,9 @@ Item {
                 enabled: brightnessModule.external ? brightnessModule.externalLevel : !brightnessModule.registry || brightnessModule.vertical !== null
                 target: brightnessModule.external ? brightnessModule.tile.output : ""
                 onChangeEnd: function (val) {
-                    if (brightnessModule.external) {
-                        const r = brightnessModule.registry.invoke("displays", "setBrightness", { output: brightnessModule.tile.output, percent: Math.round(val * 100) });
-                        brightnessModule.note = r && r.error ? brightnessModule.registry.failText("displays", "setBrightness", r.error) : "";
-                        if (brightnessModule.note !== "") noteClear.restart();
-                        return;
-                    }
                     if (brightnessModule.registry) {
-                        const r = brightnessModule.registry.invoke("display", "setBrightness", Math.max(brightnessModule.minimumBrightnessPercent, Math.round(val * 100)));
-                        brightnessModule.note = r && r.error ? brightnessModule.registry.failText("display", "setBrightness", r.error) : "";
+                        const r = brightnessModule.registry.invoke("displays", "setBrightness", { output: brightnessModule.tile ? brightnessModule.tile.output : "primary", percent: Math.round(val * 100) });
+                        brightnessModule.note = r && r.error ? brightnessModule.registry.failText("displays", "setBrightness", r.error) : "";
                         if (r && r.accepted) brightnessModule.mine = r.accepted;
                         if (brightnessModule.note !== "") noteClear.restart();
                         return;

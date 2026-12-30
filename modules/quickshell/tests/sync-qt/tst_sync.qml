@@ -244,6 +244,7 @@ Item {
                     property var displaysSwapConfirm: null
                     function stateOf(id) { return null }
                     function displaysRefreshDdc() {}
+                    function gridText(id, mine, note) { return note }
                     function hold(id, key, on) {}
                     function invoke(id, op, input) { sent = sent.concat([op]); return { accepted: "x" } }
                 }
