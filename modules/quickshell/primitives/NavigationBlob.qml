@@ -150,10 +150,7 @@ Item {
             early = true
             phase = "held"
             lit.to(0)
-            if (!caught) {
-                along.snap(turned(finger).x)
-                foot.snap(along.position)
-            }
+            if (!caught) along.snap(turned(finger).x)
             depth.grab("finger", null, shown)
             along.grab("finger", null, turned(finger).x)
             place()
@@ -177,7 +174,6 @@ Item {
             depth.drag("finger", shown)
             const x = turned(finger).x
             along.drag("finger", x)
-            if (foot.target !== x) foot.to(x)
         }
         function retract(quick: bool): void {
             if (phase !== "held") return
@@ -192,7 +188,7 @@ Item {
             phase = "idle"
             full = false
             hint = ""
-            for (const f of [depth, along, foot, seat, mark, lit]) f.snap(0)
+            for (const f of [depth, along, seat, mark, lit]) f.snap(0)
         }
 
         // the launcher's `position`, in px.
@@ -202,8 +198,6 @@ Item {
             onRested: body.home()
         }
         Fluid { id: along }
-        // the neck's foot on the bezel, trailing the finger.
-        Fluid { id: foot }
         // 1: at least as far out as its glyph needs.
         Fluid {
             id: seat
@@ -224,7 +218,8 @@ Item {
             if (phase === "idle") return null
             const deep = Math.min(Math.max(depth.position, 0), Logic.navReach)
             const blob = Drops.dropBlob(deep), y = blob.y + Math.max(Logic.navSeat - blob.y, 0) * seat.position
-            return Object.assign(Drops.dropShape(deep, 0, foot.position, at, y, blob.r), Logic.navNeck(y, blob.r))
+            // it meets the bezel right under itself: a foot that trailed the finger drew a long wedge.
+            return Object.assign(Drops.dropShape(deep, 0, at, at, y, blob.r), Logic.navNeck(y, blob.r))
         }
 
         // 0 black, 1 glass.

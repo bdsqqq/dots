@@ -419,6 +419,7 @@ Item {
                 const at = Qt.point(d.from.x + (d.to.x - d.from.x) * i / 10, d.from.y + (d.to.y - d.from.y) * i / 10)
                 blob.follow(at.x, at.y, d.dir, false)
                 fuzzyCompare(bead(b)[along], at[along], 0.01)
+                compare(b.drop.root, b.drop.x)
             }
         }
 
