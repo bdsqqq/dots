@@ -27,6 +27,7 @@ let
     ln -s ${../../niri/wallpaper.jpg} niri/wallpaper.jpg
     ${lib.optionalString pixels ''
       # Exercise shaders too, with Mesa software OpenGL rather than Qt Quick software.
+      export LD_LIBRARY_PATH=${pkgs.mesa}/lib
       export QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri
     ''}
     ${lib.optionalString sway ''
