@@ -481,7 +481,7 @@ index e9c7b4f..3a6c937 100644
  fn shell_edge_cancels_on_output_changes_even_if_dimensions_match() {
      use smithay::output::{Mode, Scale as OutputScale};
 diff --git a/src/tests/touch_overview.rs b/src/tests/touch_overview.rs
-index 66cb55e..0749007 100644
+index 989fafa..88bad86 100644
 --- a/src/tests/touch_overview.rs
 +++ b/src/tests/touch_overview.rs
 @@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
@@ -492,7 +492,7 @@ index 66cb55e..0749007 100644
  use wayland_client::protocol::wl_touch::{self, WlTouch};
  use wayland_client::{Connection, Dispatch, QueueHandle};
  
-@@ -1536,3 +1537,163 @@ fn opt_out_and_three_fingers_keep_the_ordinary_grab() {
+@@ -1537,3 +1538,163 @@ fn opt_out_and_three_fingers_keep_the_ordinary_grab() {
          assert!(f.niri().seat.get_touch().unwrap().is_grabbed());
      }
  }

@@ -708,10 +708,10 @@ index 1094c19..a7d399a 100644
          if let Some(WorkspaceSwitch::Gesture(WorkspaceSwitchGesture {
              dnd_last_event_time: Some(_),
 diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
-index 87f4400..60d008e 100644
+index 87f4400..289a94f 100644
 --- a/src/layout/scrolling.rs
 +++ b/src/layout/scrolling.rs
-@@ -1222,6 +1222,10 @@
+@@ -1222,6 +1222,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
          tile
      }
  
@@ -722,7 +722,7 @@ index 87f4400..60d008e 100644
      pub fn active_column(&self) -> Option<&Column<W>> {
          if self.columns.is_empty() {
              return None;
-@@ -4121,7 +4125,6 @@
+@@ -4121,7 +4125,6 @@ impl<W: LayoutElement> ScrollingSpace<W> {
          &self.options
      }
  
@@ -730,7 +730,7 @@ index 87f4400..60d008e 100644
      pub fn active_column_idx(&self) -> usize {
          self.active_column_idx
      }
-@@ -4582,6 +4585,10 @@
+@@ -4582,6 +4585,10 @@ impl<W: LayoutElement> Column<W> {
          );
      }
  
@@ -741,7 +741,7 @@ index 87f4400..60d008e 100644
      /// The width it is set to, as far as its windows allow.
      fn constrained_width(&self) -> f64 {
          let min = self.tiles.iter().map(|tile| tile.min_size_nonfullscreen().w);
-@@ -5791,7 +5798,9 @@
+@@ -5791,7 +5798,9 @@ impl<W: LayoutElement> Column<W> {
          zip(&self.tiles, offsets)
      }
  
@@ -814,10 +814,10 @@ index 1b2c224..013b0d8 100644
                  let name = format!("output{output_idx}");
                  let Some(output) = layout.outputs().find(|o| o.name() == name).cloned() else {
 diff --git a/src/layout/tile.rs b/src/layout/tile.rs
-index fdfe89e..8d23aca 100644
+index 0edaf69..3278e14 100644
 --- a/src/layout/tile.rs
 +++ b/src/layout/tile.rs
-@@ -140,6 +140,9 @@ pub struct Tile<W: LayoutElement> {
+@@ -146,6 +146,9 @@ pub struct Tile<W: LayoutElement> {
      /// Offset during the initial interactive move rubberband.
      pub(super) interactive_move_offset: Point<f64, Logical>,
  
@@ -827,7 +827,7 @@ index fdfe89e..8d23aca 100644
      /// Snapshot of the last render for use in the close animation.
      unmap_snapshot: Option<TileRenderSnapshot>,
  
-@@ -383,6 +386,7 @@ impl<W: LayoutElement> Tile<W> {
+@@ -389,6 +392,7 @@ impl<W: LayoutElement> Tile<W> {
              spread_gave_up: false,
              half_tiled: None,
              interactive_move_offset: Point::from((0., 0.)),
@@ -835,7 +835,7 @@ index fdfe89e..8d23aca 100644
              unmap_snapshot: None,
              shell_corner_radius: None,
              rounded_corner_damage: Default::default(),
-@@ -905,7 +909,7 @@ impl<W: LayoutElement> Tile<W> {
+@@ -944,7 +948,7 @@ impl<W: LayoutElement> Tile<W> {
              offset.y += move_.from * move_.anim.value();
          }
  
@@ -1082,10 +1082,10 @@ index b6b0c6f..5ddc68c 100644
          &self.floating
      }
 diff --git a/src/tests/touch_overview.rs b/src/tests/touch_overview.rs
-index 01d3f42..bde1959 100644
+index 04c7d4b..1a83eae 100644
 --- a/src/tests/touch_overview.rs
 +++ b/src/tests/touch_overview.rs
-@@ -1165,12 +1165,9 @@ fn float_swipe_uses_nearest_center_and_never_skips_or_moves_a_window() {
+@@ -1166,12 +1166,9 @@ fn float_swipe_uses_nearest_center_and_never_skips_or_moves_a_window() {
      assert_eq!(geometry.len(), 3);
      for (dx, expected) in [(-0.3, middle), (-0.3, right), (0.3, middle), (0.3, left)] {
          let before = focused_id(&mut f);
@@ -1100,7 +1100,7 @@ index 01d3f42..bde1959 100644
          lift(&mut f);
          assert_eq!(focused_id(&mut f), expected);
          assert_eq!(float_geometry(&mut f), geometry);
-@@ -1405,7 +1402,8 @@ fn swipe_abort_refits_the_active_column_after_a_new_strut() {
+@@ -1406,7 +1403,8 @@ fn swipe_abort_refits_the_active_column_after_a_new_strut() {
  
  #[test]
  fn swipe_moves_real_tiles_and_only_focuses_the_final_neighbour_on_lift() {
@@ -1110,7 +1110,7 @@ index 01d3f42..bde1959 100644
          let mut f = three_columns();
          translate(&mut f, count, 0., 0);
          translate(&mut f, count, sign * 0.04, 10);
-@@ -1424,11 +1422,6 @@ fn swipe_moves_real_tiles_and_only_focuses_the_final_neighbour_on_lift() {
+@@ -1425,11 +1423,6 @@ fn swipe_moves_real_tiles_and_only_focuses_the_final_neighbour_on_lift() {
          assert_eq!(focused_tile(&mut f), (1, 0.));
          translate(&mut f, count, -sign * 0.30, 50);
          assert!(focused_tile(&mut f).1 * sign < 0.);
@@ -1122,7 +1122,7 @@ index 01d3f42..bde1959 100644
          lift(&mut f);
          assert_eq!(focused_tile(&mut f), (if sign < 0. { 0 } else { 2 }, 0.));
          assert!(!f.niri().layout.is_overview_open());
-@@ -1753,3 +1746,30 @@ fn a_lost_release_brings_the_gestures_back_without_expiring_a_resting_finger() {
+@@ -1754,3 +1747,30 @@ fn a_lost_release_brings_the_gestures_back_without_expiring_a_resting_finger() {
          assert_eq!(events.iter().filter(|e| **e == "cancel").count(), 1);
      }
  }

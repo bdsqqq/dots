@@ -688,7 +688,7 @@
 +    }
 +
      pub fn render_workspaces<R: NiriRenderer>(
-         &self,
++        &self,
 +        ctx: RenderCtx<R>,
 +        focus_ring: bool,
 +        push: &mut dyn FnMut(MonitorRenderElement<R>),
@@ -697,7 +697,7 @@
 +    }
 +
 +    pub(crate) fn render_workspaces_with_grips<R: NiriRenderer>(
-+        &self,
+         &self,
          mut ctx: RenderCtx<R>,
          focus_ring: bool,
 +        grip: Option<&W::Id>,
@@ -809,7 +809,7 @@
  use crate::render_helpers::shadow::ShadowRenderElement;
  use crate::render_helpers::snapshot::RenderSnapshot;
  use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
-@@ -35,12 +40,34 @@
+@@ -35,12 +40,40 @@
      baba_is_float_offset, round_logical_in_physical, round_logical_in_physical_max1,
  };
  
@@ -821,6 +821,12 @@
 +const GRIP_OFFSET: f64 = 13.;
 +/// Reaches past the touch target, for the outer half of the stroke and its shadow.
 +const GRIP_AREA: f64 = 39.;
++
++/// Radius of the black corners that the shell draws over the screen: `screenCornerRadius` in
++/// modules/quickshell/design/Tokens.qml. Keep the two equal.
++pub(crate) const SCREEN_CORNER_RADIUS: f64 = 8.;
++/// Radius of a window anywhere else.
++const WINDOW_CORNER_RADIUS: f64 = 18.;
 +
 +/// Workspace units per screen-logical pixel for the shell corner and its grip.
 +/// Shrink both together on small windows, using the whole geometry, not the visible slice.
@@ -844,7 +850,7 @@
      /// The border around the window.
      border: FocusRing,
  
-@@ -102,6 +129,9 @@
+@@ -102,6 +135,9 @@
      /// Snapshot of the last render for use in the close animation.
      unmap_snapshot: Option<TileRenderSnapshot>,
  
@@ -854,10 +860,11 @@
      /// Extra damage for clipped surface corner radius changes.
      rounded_corner_damage: RoundedCornerDamage,
  
-@@ -121,6 +151,14 @@
+@@ -120,6 +156,14 @@
+     pub(super) options: Rc<Options>,
  }
  
- niri_render_elements! {
++niri_render_elements! {
 +    // Its own type, so that it can be told from the rest of the tile.
 +    OverviewGripRenderElement => {
 +        Stroke = ShaderRenderElement,
@@ -865,11 +872,10 @@
 +    }
 +}
 +
-+niri_render_elements! {
+ niri_render_elements! {
      TileRenderElement<R> => {
          LayoutElement = LayoutElementRenderElement<R>,
-         FocusRing = FocusRingRenderElement,
-@@ -129,6 +167,7 @@
+@@ -129,6 +173,7 @@
          Resize = ResizeRenderElement,
          Border = BorderRenderElement,
          Shadow = ShadowRenderElement,
@@ -877,7 +883,7 @@
          ClippedSurface = ClippedSurfaceRenderElement<R>,
          Offscreen = OffscreenRenderElement,
          ExtraDamage = ExtraDamage,
-@@ -139,6 +178,28 @@
+@@ -139,6 +184,28 @@
  pub type TileRenderSnapshot =
      RenderSnapshot<TileRenderElement<GlesRenderer>, TileRenderElement<GlesRenderer>>;
  
@@ -906,7 +912,7 @@
  #[derive(Debug)]
  struct ResizeAnimation {
      anim: Animation,
-@@ -195,6 +256,8 @@
+@@ -195,6 +262,8 @@
  
          Self {
              window,
@@ -915,7 +921,7 @@
              border: FocusRing::new(border_config.into()),
              focus_ring: FocusRing::new(focus_ring_config),
              shadow: Shadow::new(shadow_config),
-@@ -212,6 +275,7 @@
+@@ -212,6 +281,7 @@
              alpha_animation: None,
              interactive_move_offset: Point::from((0., 0.)),
              unmap_snapshot: None,
@@ -923,7 +929,7 @@
              rounded_corner_damage: Default::default(),
              view_size,
              scale,
-@@ -409,13 +473,6 @@
+@@ -409,13 +479,6 @@
  
          let shadow_config = self.options.layout.shadow.merged_with(&rules.shadow);
          self.shadow.update_config(shadow_config);
@@ -937,7 +943,7 @@
      }
  
      pub fn advance_animations(&mut self) {
-@@ -474,7 +531,52 @@
+@@ -474,7 +537,75 @@
                  .is_some_and(|anim| anim.is_between_workspaces)
      }
  
@@ -949,11 +955,34 @@
 +    ) {
 +        self.shell_corner_radius = corner_zoom
 +            .filter(|_| !self.window.rules().keyed_alpha)
-+            .map(|zoom| {
-+                let unit = corner_unit(self.animated_window_size(), zoom);
-+                CornerRadius::from((18. * unit) as f32)
-+            });
++            .map(|zoom| self.shell_corners(view_rect, zoom));
 +        self.update_render_elements(is_active, view_rect);
++    }
++
++    /// A corner in a corner of the screen has the shell's own radius, or the wallpaper would show
++    /// between the two. Away from it, it is rounder.
++    fn shell_corners(&self, view: Rectangle<f64, Logical>, zoom: f64) -> CornerRadius {
++        let unit = corner_unit(self.animated_window_size(), zoom);
++        let size = self.animated_tile_size();
++        // How far the edges are inside of those of the screen. Zooming out takes them further in.
++        let inside = |edge: f64, view: f64| edge * zoom + view * (1. - zoom) / 2.;
++        let left = inside(-view.loc.x, view.size.w);
++        let top = inside(-view.loc.y, view.size.h);
++        let right = inside(view.loc.x + view.size.w - size.w, view.size.w);
++        let bottom = inside(view.loc.y + view.size.h - size.h, view.size.h);
++        // A physical pixel of rounding is no gap.
++        let pixel = 1. / self.scale;
++        let radius = |x: f64, y: f64| {
++            let k = ((x.max(y) - pixel) / (SCREEN_CORNER_RADIUS - pixel)).clamp(0., 1.);
++            let radius = SCREEN_CORNER_RADIUS + (WINDOW_CORNER_RADIUS - SCREEN_CORNER_RADIUS) * k;
++            (radius * unit) as f32
++        };
++        CornerRadius {
++            top_left: radius(left, top),
++            top_right: radius(right, top),
++            bottom_right: radius(right, bottom),
++            bottom_left: radius(left, bottom),
++        }
 +    }
 +
 +    pub(super) fn corner_radius(&self) -> CornerRadius {
@@ -990,7 +1019,7 @@
          let rules = self.window.rules();
          let animated_tile_size = self.animated_tile_size();
          let expanded_progress = self.expanded_progress();
-@@ -503,11 +605,7 @@
+@@ -503,11 +634,7 @@
          //
          // Later, when windows get the surface shape protocol with radii, this issue will happen
          // when that changes between animated commits.
@@ -1003,7 +1032,7 @@
          self.border.update_render_elements(
              border_window_size,
              is_active,
-@@ -522,13 +620,6 @@
+@@ -522,13 +649,6 @@
              1. - expanded_progress as f32,
          );
  
@@ -1017,7 +1046,7 @@
          self.shadow.update_render_elements(
              animated_tile_size,
              is_active,
-@@ -1065,6 +1156,147 @@
+@@ -1065,6 +1185,147 @@
          Point::from((0., y))
      }
  
@@ -1165,7 +1194,7 @@
      fn render_inner<R: NiriRenderer>(
          &self,
          mut ctx: RenderCtx<R>,
-@@ -1112,11 +1344,8 @@
+@@ -1112,11 +1373,8 @@
  
          // Clip to geometry including during the fullscreen animation to help with buggy clients
          // that submit a full-sized buffer before acking the fullscreen state (Firefox).
@@ -1179,7 +1208,7 @@
  
          // Popups go on top, whether it's resize or not.
          self.window.render_popups(
-@@ -1289,11 +1518,7 @@
+@@ -1289,11 +1547,7 @@
              // animated corner radius.
              if fullscreen_progress < 1. && has_border_shader {
                  let border_width = self.visual_border_width().unwrap_or(0.);
@@ -1431,7 +1460,7 @@
      let window = f.client(id).create_window();
      let surface = window.surface.clone();
      if fullscreen {
-@@ -253,12 +298,72 @@
+@@ -253,12 +298,73 @@
      f.roundtrip(id);
      let window = f.client(id).window(&surface);
      window.attach_new_buffer();
@@ -1455,8 +1484,9 @@
 +
 +#[test]
 +fn shell_corners_follow_live_zoom_without_a_client_commit() {
-+    for mut f in [touch_client(false).0, maximized_client().0] {
-+        check_corners(&mut f, 18.);
++    // Without a gap, it is the radius of the black corner that the shell draws there.
++    for (mut f, at_rest) in [(touch_client(false).0, 18.), (maximized_client().0, 8.)] {
++        check_corners(&mut f, at_rest);
 +        for progress in [0.2, 0.6, 0.9, 0.3] {
 +            f.niri().layout.touch_overview_update(progress);
 +            check_corners(&mut f, 18.);
@@ -1505,7 +1535,7 @@
  fn three_columns() -> Fixture {
      let (mut f, id, _) = fullscreen_client();
      map_column(&mut f, id, true);
-@@ -269,7 +374,7 @@
+@@ -269,7 +375,7 @@
      f
  }
  
@@ -1514,7 +1544,7 @@
      let mut config = niri_config::Config::default();
      config.layout.gaps = 0.;
      config.layout.center_focused_column = niri_config::CenterFocusedColumn::Never;
-@@ -277,6 +382,11 @@
+@@ -277,6 +383,11 @@
      f.add_output(1, (1000, 1000));
      f.niri().seat.add_touch();
      f.niri().shell_edge_enabled = true;
@@ -1526,7 +1556,7 @@
      let id = f.add_client();
      for _ in 0..3 {
          map_column(&mut f, id, false);
-@@ -339,6 +449,608 @@
+@@ -339,6 +450,608 @@
      windows
  }
  

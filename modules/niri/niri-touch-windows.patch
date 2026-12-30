@@ -1063,7 +1063,7 @@ index 2cd9e84..1b2c224 100644
                  let name = format!("output{output_idx}");
                  let Some(output) = layout.outputs().find(|o| o.name() == name).cloned() else {
 diff --git a/src/layout/tile.rs b/src/layout/tile.rs
-index a7a2232..fdfe89e 100644
+index 13cd38b..0edaf69 100644
 --- a/src/layout/tile.rs
 +++ b/src/layout/tile.rs
 @@ -2,10 +2,14 @@ use core::f64;
@@ -1089,7 +1089,7 @@ index a7a2232..fdfe89e 100644
  use super::shadow::Shadow;
  use super::{
      HitType, LayoutElement, LayoutElementRenderElement, LayoutElementRenderSnapshot, Options,
-@@ -123,6 +128,15 @@ pub struct Tile<W: LayoutElement> {
+@@ -129,6 +134,15 @@ pub struct Tile<W: LayoutElement> {
      /// The animation of the tile's opacity.
      pub(super) alpha_animation: Option<AlphaAnimation>,
  
@@ -1105,7 +1105,7 @@ index a7a2232..fdfe89e 100644
      /// Offset during the initial interactive move rubberband.
      pub(super) interactive_move_offset: Point<f64, Logical>,
  
-@@ -217,10 +231,55 @@ struct ResizeAnimation {
+@@ -223,10 +237,55 @@ struct ResizeAnimation {
      expanded_progress: Option<Animation>,
  }
  
@@ -1161,7 +1161,7 @@ index a7a2232..fdfe89e 100644
      /// Whether this animation is for moving the tile between workspaces.
      ///
      /// Controls whether the tile is rendered uncropped and above others.
-@@ -239,6 +298,53 @@ pub(super) struct AlphaAnimation {
+@@ -245,6 +304,53 @@ pub(super) struct AlphaAnimation {
      offscreen: OffscreenBuffer,
  }
  
@@ -1215,7 +1215,7 @@ index a7a2232..fdfe89e 100644
  impl<W: LayoutElement> Tile<W> {
      pub fn new(
          window: W,
-@@ -273,6 +379,9 @@ impl<W: LayoutElement> Tile<W> {
+@@ -279,6 +385,9 @@ impl<W: LayoutElement> Tile<W> {
              move_x_animation: None,
              move_y_animation: None,
              alpha_animation: None,
@@ -1225,7 +1225,7 @@ index a7a2232..fdfe89e 100644
              interactive_move_offset: Point::from((0., 0.)),
              unmap_snapshot: None,
              shell_corner_radius: None,
-@@ -335,10 +444,17 @@ impl<W: LayoutElement> Tile<W> {
+@@ -341,10 +450,17 @@ impl<W: LayoutElement> Tile<W> {
  
      pub fn update_window(&mut self) {
          let prev_sizing_mode = self.sizing_mode;
@@ -1244,7 +1244,7 @@ index a7a2232..fdfe89e 100644
                  // Compute like in animated_window_size(), but using the snapshot geometry (since
                  // the current one is already overwritten).
                  let mut size = animate_from.size;
-@@ -475,7 +591,133 @@ impl<W: LayoutElement> Tile<W> {
+@@ -481,7 +597,133 @@ impl<W: LayoutElement> Tile<W> {
          self.shadow.update_config(shadow_config);
      }
  
@@ -1378,7 +1378,7 @@ index a7a2232..fdfe89e 100644
          if let Some(open) = &mut self.open_animation {
              if open.is_done() {
                  self.open_animation = None;
-@@ -512,6 +754,7 @@ impl<W: LayoutElement> Tile<W> {
+@@ -518,6 +760,7 @@ impl<W: LayoutElement> Tile<W> {
  
      pub fn are_transitions_ongoing(&self) -> bool {
          self.open_animation.is_some()
@@ -1386,7 +1386,41 @@ index a7a2232..fdfe89e 100644
              || self.resize_animation.is_some()
              || self.move_x_animation.is_some()
              || self.move_y_animation.is_some()
-@@ -699,23 +942,9 @@ impl<W: LayoutElement> Tile<W> {
+@@ -554,18 +797,28 @@ impl<W: LayoutElement> Tile<W> {
+     fn shell_corners(&self, view: Rectangle<f64, Logical>, zoom: f64) -> CornerRadius {
+         let unit = corner_unit(self.animated_window_size(), zoom);
+         let size = self.animated_tile_size();
++        let location = Point::from((-view.loc.x, -view.loc.y));
++        let shown = self
++            .spread_rect(location)
++            .unwrap_or_else(|| Rectangle::new(location, size));
++        // A spread stretches the corners along with the window. In a corner of the screen, rather
++        // draw one too small, which stays behind the shell's.
++        let stretch_x = shown.size.w / size.w.max(1.);
++        let stretch_y = shown.size.h / size.h.max(1.);
++        let stretch = (stretch_x * stretch_y).sqrt().max(0.01);
++        let at_most = stretch_x.max(stretch_y).max(1.);
+         // How far the edges are inside of those of the screen. Zooming out takes them further in.
+         let inside = |edge: f64, view: f64| edge * zoom + view * (1. - zoom) / 2.;
+-        let left = inside(-view.loc.x, view.size.w);
+-        let top = inside(-view.loc.y, view.size.h);
+-        let right = inside(view.loc.x + view.size.w - size.w, view.size.w);
+-        let bottom = inside(view.loc.y + view.size.h - size.h, view.size.h);
++        let left = inside(shown.loc.x, view.size.w);
++        let top = inside(shown.loc.y, view.size.h);
++        let right = inside(view.size.w - shown.loc.x - shown.size.w, view.size.w);
++        let bottom = inside(view.size.h - shown.loc.y - shown.size.h, view.size.h);
+         // A physical pixel of rounding is no gap.
+         let pixel = 1. / self.scale;
+         let radius = |x: f64, y: f64| {
+             let k = ((x.max(y) - pixel) / (SCREEN_CORNER_RADIUS - pixel)).clamp(0., 1.);
+             let radius = SCREEN_CORNER_RADIUS + (WINDOW_CORNER_RADIUS - SCREEN_CORNER_RADIUS) * k;
+-            (radius * unit) as f32
++            (radius * unit / (at_most + (stretch - at_most) * k)) as f32
+         };
+         CornerRadius {
+             top_left: radius(left, top),
+@@ -728,23 +981,9 @@ impl<W: LayoutElement> Tile<W> {
      }
  
      pub fn animate_move_x_from_with_config(&mut self, from: f64, config: niri_config::Animation) {
@@ -1413,7 +1447,7 @@ index a7a2232..fdfe89e 100644
      }
  
      pub fn animate_move_y_from(&mut self, from: f64) {
-@@ -723,23 +952,9 @@ impl<W: LayoutElement> Tile<W> {
+@@ -752,23 +991,9 @@ impl<W: LayoutElement> Tile<W> {
      }
  
      pub fn animate_move_y_from_with_config(&mut self, from: f64, config: niri_config::Animation) {
@@ -1440,7 +1474,7 @@ index a7a2232..fdfe89e 100644
      }
  
      pub fn offset_move_y_anim_current(&mut self, offset: f64) {
-@@ -1607,7 +1822,39 @@ impl<W: LayoutElement> Tile<W> {
+@@ -1636,7 +1861,39 @@ impl<W: LayoutElement> Tile<W> {
          let mut pushed = false;
          self.window().set_offscreen_data(None);
  
@@ -1834,7 +1868,7 @@ index cceac46..bf3b4fb 100644
  mod virtual_pointer;
  mod wake_prompt;
 diff --git a/src/tests/touch_overview.rs b/src/tests/touch_overview.rs
-index 0749007..01d3f42 100644
+index 88bad86..04c7d4b 100644
 --- a/src/tests/touch_overview.rs
 +++ b/src/tests/touch_overview.rs
 @@ -26,8 +26,12 @@ fn setup(open: bool) -> Fixture {
@@ -1963,7 +1997,7 @@ index 0749007..01d3f42 100644
      f: &mut Fixture,
      id: super::client::ClientId,
      fullscreen: bool,
-@@ -421,11 +453,11 @@ fn translate_at(f: &mut Fixture, count: u32, center: f64, dx: f64, ms: u32) {
+@@ -422,11 +454,11 @@ fn translate_at(f: &mut Fixture, count: u32, center: f64, dx: f64, ms: u32) {
      frame(f, ms);
  }
  
@@ -1977,7 +2011,7 @@ index 0749007..01d3f42 100644
      use niri_ipc::PositionChange::SetFixed;
      map_column(f, id, false);
      f.niri().layout.set_window_floating(None, true);
-@@ -490,7 +522,7 @@ fn finger(pos: (f64, f64), ms: u32) -> TestTouchEvent {
+@@ -491,7 +523,7 @@ fn finger(pos: (f64, f64), ms: u32) -> TestTouchEvent {
      }
  }
  
@@ -1986,7 +2020,7 @@ index 0749007..01d3f42 100644
      f.niri_state().process_input_event(Event::TouchDown {
          event: finger(pos, 0),
      });
-@@ -498,10 +530,34 @@ fn press(f: &mut Fixture, pos: (f64, f64)) {
+@@ -499,10 +531,34 @@ fn press(f: &mut Fixture, pos: (f64, f64)) {
  }
  
  fn release(f: &mut Fixture, pos: (f64, f64)) {
