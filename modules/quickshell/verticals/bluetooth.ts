@@ -51,6 +51,8 @@ const btSetEnabled: Op<boolean, Bluetooth> = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   noop: (next, s) => s.enabled === next,
   settle: (next, s): Settle => (s.enabled === next ? "applied" : "pending"),
+  // the switch doesn't wait for a device or a scan.
+  replaces: (_, pending) => pending.op !== "setEnabled",
   timeoutMs: 8000,
 };
 

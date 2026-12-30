@@ -45,6 +45,8 @@ export type Op<T, S> = {
   settle(input: T, s: S, r: Submitted): Settle;
   /** this request ends the one in flight ("replaced") instead of being refused as busy: a stop during a start. */
   replaces?(input: T, pending: Request): boolean;
+  /** with another request in flight that it doesn't replace, this one waits for its end instead of being refused as busy. one waits per vertical, the latest. */
+  during?: "wait";
   /** ms after which a still-pending request fails with "timeout". */
   timeoutMs: number;
 };
@@ -158,6 +160,8 @@ export type Request = {
   at: number;
   deadline: number;
   phase: Phase;
+  /** pending, but not sent yet: `resume` sends it once the one in flight ended. */
+  waits?: boolean;
   reason?: FailReason;
 };
 export type Book = { seq: number; requests: readonly Request[] };
@@ -179,17 +183,20 @@ function trim(requests: readonly Request[]): Request[] {
   return requests.filter((r) => !drop.has(r));
 }
 
-/** the request a view should show as busy, if any. */
+/** the request in flight, which a view should show as busy, if any. */
 export function pendingOf(book: Book, vertical: string): Request | undefined {
-  return book.requests.find((r) => r.vertical === vertical && r.phase === "pending");
+  return book.requests.find((r) => r.vertical === vertical && r.phase === "pending" && !r.waits);
 }
+const waitingOf = (book: Book, vertical: string): Request | undefined => book.requests.find((r) => r.vertical === vertical && r.phase === "pending" && r.waits);
 
-/** the latest finished request of a vertical that failed, if it's the latest finished. */
+/** the latest finished request of a vertical that failed, if it's the latest finished. one a later request replaced didn't fail: that one answers. */
 export function failureOf(book: Book, vertical: string): Request | undefined {
+  let later = false;
   for (let i = book.requests.length - 1; i >= 0; i--) {
     const r = book.requests[i]!;
-    if (r.vertical !== vertical || r.phase === "pending") continue;
-    return r.phase === "failed" ? r : undefined;
+    if (r.vertical !== vertical) continue;
+    if (r.phase !== "pending") return r.phase === "failed" && !(later && r.reason === "replaced") ? r : undefined;
+    later = true;
   }
   return undefined;
 }
@@ -206,8 +213,8 @@ export type Begun = { book: Book; start: Start; dispatch?: { vertical: string; r
 /**
  * the one checked path. unknown vertical/op and unparsable input are
  * "invalid"; not ready is "unavailable"; another request in flight on the
- * same provider is "busy" (writes are serialized per provider); then the
- * op's own check. accepted requests the current state already satisfies
+ * same provider is "busy" (writes are serialized per provider) unless the op
+ * replaces it or waits for it; then the op's own check. accepted requests the current state already satisfies
  * (`noop`) are applied at once and not dispatched: reconnecting the
  * current network would drop it.
  */
@@ -226,7 +233,9 @@ export function begin(
   if (input === undefined) return fail("invalid");
   if (avail.status !== "ready") return fail("unavailable");
   const pending = pendingOf(book, v.id);
-  if (pending && !(def.replaces && def.replaces(input, pending))) return fail("busy");
+  const ends = (r: Request | undefined): boolean => r !== undefined && def.replaces !== undefined && def.replaces(input, r);
+  const waits = pending !== undefined && !ends(pending) && def.during === "wait";
+  if (pending && !ends(pending) && !waits) return fail("busy");
   const refused = def.check?.(input, avail.state);
   if (refused) return fail(refused);
   const seq = book.seq + 1;
@@ -245,10 +254,37 @@ export function begin(
     deadline: now + def.timeoutMs,
     phase: already ? "applied" : "pending",
   };
-  const rest = pending ? failRequest(book, pending.id, "replaced").requests : book.requests;
-  const begun: Begun = { book: { seq, requests: trim([...rest, request]) }, start: { accepted: id } };
-  if (!already) begun.dispatch = { vertical: v.id, request: id, op, input, target };
+  if (waits) request.waits = true;
+  const waiting = waitingOf(book, v.id);
+  let rest = book;
+  if (pending && !waits) rest = failRequest(rest, pending.id, "replaced");
+  if (waiting && (waits || ends(waiting))) rest = failRequest(rest, waiting.id, "replaced");
+  const begun: Begun = { book: { seq, requests: trim([...rest.requests, request]) }, start: { accepted: id } };
+  if (!already && !waits) begun.dispatch = { vertical: v.id, request: id, op, input, target };
   return begun;
+}
+
+/**
+ * nothing is in flight any more: the vertical's waiting request, if any, goes
+ * through the op again, on the state as it is now. if what it was asked for is
+ * gone, it fails instead of landing on another. its time runs from here.
+ */
+export function resume(book: Book, v: AnyVertical, avail: Availability<unknown>, now: number): Omit<Begun, "start"> | null {
+  const r = waitingOf(book, v.id);
+  if (!r || pendingOf(book, v.id)) return null;
+  const fail = (reason: FailReason) => ({ book: failRequest(book, r.id, reason) });
+  if (avail.status !== "ready") return fail("disappeared");
+  const def = v.ops[r.op] as Op<unknown, unknown>;
+  const refused = def.check?.(r.input, avail.state);
+  if (refused) return fail(refused === "denied" ? "denied" : "disappeared");
+  const s = def.settle(r.input, avail.state, { id: r.id, target: r.target });
+  if (typeof s === "object") return fail(s.failed);
+  const already = def.noop ? def.noop(r.input, avail.state) : false;
+  const target = def.target ? def.target(r.input, avail.state) : r.input;
+  const sent = Object.assign({}, r, { waits: false, target, after: avail.generation, deadline: now + def.timeoutMs, phase: already ? "applied" : "pending" });
+  // last, as if asked now: a volume from while it waited is older news than how this ends.
+  const next: Book = { seq: book.seq, requests: trim([...book.requests.filter((q) => q !== r), sent]) };
+  return already ? { book: next } : { book: next, dispatch: { vertical: v.id, request: r.id, op: r.op, input: r.input, target } };
 }
 
 function update(book: Book, pick: (r: Request) => Request): Book {
@@ -265,7 +301,7 @@ function update(book: Book, pick: (r: Request) => Request): Book {
 export function observe(book: Book, v: AnyVertical, avail: Availability<unknown>): Book {
   if (avail.status !== "ready") return book;
   return update(book, (r) => {
-    if (r.vertical !== v.id || r.phase !== "pending" || avail.generation <= r.after) return r;
+    if (r.vertical !== v.id || r.phase !== "pending" || r.waits || avail.generation <= r.after) return r;
     const def = v.ops[r.op] as Op<unknown, unknown>;
     const s = def.settle(r.input, avail.state, { id: r.id, target: r.target });
     if (s === "pending") return r;
@@ -291,7 +327,7 @@ export function settledBetween(before: Book, after: Book): string[] {
 }
 
 export function expire(book: Book, now: number): Book {
-  return update(book, (r) => (r.phase === "pending" && now >= r.deadline ? Object.assign({}, r, { phase: "failed", reason: "timeout" }) : r));
+  return update(book, (r) => (r.phase === "pending" && !r.waits && now >= r.deadline ? Object.assign({}, r, { phase: "failed", reason: "timeout" }) : r));
 }
 
 export function hasPending(book: Book): boolean {

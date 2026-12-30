@@ -26,11 +26,22 @@ Scope {
         status: source.batteryStatus,
         watts: source.powerDraw,
         profile: source.currentPowerProfile,
+        modeRead: modeRead,
         light: light.readback
     } : null
     signal failed(string request, string reason)
     // what the driver said about the failure it tells of next (Registry.qml report).
     property string failedWhy: ""
+    // battery.ts Battery.modeRead.
+    property string modeRead: ""
+    Connections {
+        target: provider.source?.profileSet ? provider.source : null
+        function onProfileSet(request, why) {
+            if (why === "") { provider.modeRead = request; return }
+            provider.failedWhy = why
+            provider.failed(request, "driver")
+        }
+    }
 
     // holds (Registry.hold): a detail card holds under its screen's key, a
     // shown battery card under "card:" + that key. the read module follows
@@ -61,6 +72,6 @@ Scope {
     function dispatch(request: string, op: string, target: var): void {
         if (op === "setPowerLight") { light.set(request, target); return }
         if (!source) { failed(request, "disappeared"); return }
-        if (op === "setMode") source.setProfile(target)
+        if (op === "setMode" && !source.setProfile(request, target)) failed(request, "driver")
     }
 }

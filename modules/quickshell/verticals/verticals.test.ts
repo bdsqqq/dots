@@ -197,6 +197,16 @@ test("busy: one write in flight per provider", () => {
   assert.deepEqual(invokeIn(r.book, "wifi", "connect", idOf(cafe), ready(), 1).start, { error: "busy" });
 });
 
+test("the switch ends a join or a scan, not another switch", () => {
+  for (const [op, input] of [["connect", idOf(cafe)], ["rescan", null]] as const) {
+    const one = invokeIn(emptyBook, "wifi", op, input, ready(), 0);
+    const off = invokeIn(one.book, "wifi", "setEnabled", false, ready(), 1);
+    assert.equal(off.dispatch?.target, false);
+    assert.deepEqual(settledBetween(one.book, off.book), ["wifi-1"]);
+    assert.deepEqual(invokeIn(off.book, "wifi", "setEnabled", true, ready(), 2).start, { error: "busy" });
+  }
+});
+
 test("failures: driver error, timeout, network disappearing", () => {
   const a = invokeIn(emptyBook, "wifi", "setEnabled", false, ready(), 0);
   const ida = (a.start as { accepted: string }).accepted;

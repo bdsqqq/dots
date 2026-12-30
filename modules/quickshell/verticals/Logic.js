@@ -81,17 +81,20 @@ function trim(requests) {
   return requests.filter((r) => !drop.has(r));
 }
 
-/** the request a view should show as busy, if any. */
+/** the request in flight, which a view should show as busy, if any. */
 function pendingOf(book, vertical) {
-  return book.requests.find((r) => r.vertical === vertical && r.phase === "pending");
+  return book.requests.find((r) => r.vertical === vertical && r.phase === "pending" && !r.waits);
 }
+const waitingOf = (book, vertical) => book.requests.find((r) => r.vertical === vertical && r.phase === "pending" && r.waits);
 
-/** the latest finished request of a vertical that failed, if it's the latest finished. */
+/** the latest finished request of a vertical that failed, if it's the latest finished. one a later request replaced didn't fail: that one answers. */
 function failureOf(book, vertical) {
+  let later = false;
   for (let i = book.requests.length - 1; i >= 0; i--) {
     const r = book.requests[i];
-    if (r.vertical !== vertical || r.phase === "pending") continue;
-    return r.phase === "failed" ? r : undefined;
+    if (r.vertical !== vertical) continue;
+    if (r.phase !== "pending") return r.phase === "failed" && !(later && r.reason === "replaced") ? r : undefined;
+    later = true;
   }
   return undefined;
 }
@@ -106,8 +109,8 @@ function bookOf(last, book, vertical) {
 /**
  * the one checked path. unknown vertical/op and unparsable input are
  * "invalid"; not ready is "unavailable"; another request in flight on the
- * same provider is "busy" (writes are serialized per provider); then the
- * op's own check. accepted requests the current state already satisfies
+ * same provider is "busy" (writes are serialized per provider) unless the op
+ * replaces it or waits for it; then the op's own check. accepted requests the current state already satisfies
  * (`noop`) are applied at once and not dispatched: reconnecting the
  * current network would drop it.
  */
@@ -126,7 +129,9 @@ function begin(
   if (input === undefined) return fail("invalid");
   if (avail.status !== "ready") return fail("unavailable");
   const pending = pendingOf(book, v.id);
-  if (pending && !(def.replaces && def.replaces(input, pending))) return fail("busy");
+  const ends = (r) => r !== undefined && def.replaces !== undefined && def.replaces(input, r);
+  const waits = pending !== undefined && !ends(pending) && def.during === "wait";
+  if (pending && !ends(pending) && !waits) return fail("busy");
   const refused = def.check?.(input, avail.state);
   if (refused) return fail(refused);
   const seq = book.seq + 1;
@@ -145,10 +150,37 @@ function begin(
     deadline: now + def.timeoutMs,
     phase: already ? "applied" : "pending",
   };
-  const rest = pending ? failRequest(book, pending.id, "replaced").requests : book.requests;
-  const begun = { book: { seq, requests: trim([...rest, request]) }, start: { accepted: id } };
-  if (!already) begun.dispatch = { vertical: v.id, request: id, op, input, target };
+  if (waits) request.waits = true;
+  const waiting = waitingOf(book, v.id);
+  let rest = book;
+  if (pending && !waits) rest = failRequest(rest, pending.id, "replaced");
+  if (waiting && (waits || ends(waiting))) rest = failRequest(rest, waiting.id, "replaced");
+  const begun = { book: { seq, requests: trim([...rest.requests, request]) }, start: { accepted: id } };
+  if (!already && !waits) begun.dispatch = { vertical: v.id, request: id, op, input, target };
   return begun;
+}
+
+/**
+ * nothing is in flight any more: the vertical's waiting request, if any, goes
+ * through the op again, on the state as it is now. if what it was asked for is
+ * gone, it fails instead of landing on another. its time runs from here.
+ */
+function resume(book, v, avail, now) {
+  const r = waitingOf(book, v.id);
+  if (!r || pendingOf(book, v.id)) return null;
+  const fail = (reason) => ({ book: failRequest(book, r.id, reason) });
+  if (avail.status !== "ready") return fail("disappeared");
+  const def = v.ops[r.op];
+  const refused = def.check?.(r.input, avail.state);
+  if (refused) return fail(refused === "denied" ? "denied" : "disappeared");
+  const s = def.settle(r.input, avail.state, { id: r.id, target: r.target });
+  if (typeof s === "object") return fail(s.failed);
+  const already = def.noop ? def.noop(r.input, avail.state) : false;
+  const target = def.target ? def.target(r.input, avail.state) : r.input;
+  const sent = Object.assign({}, r, { waits: false, target, after: avail.generation, deadline: now + def.timeoutMs, phase: already ? "applied" : "pending" });
+  // last, as if asked now: a volume from while it waited is older news than how this ends.
+  const next = { seq: book.seq, requests: trim([...book.requests.filter((q) => q !== r), sent]) };
+  return already ? { book: next } : { book: next, dispatch: { vertical: v.id, request: r.id, op: r.op, input: r.input, target } };
 }
 
 function update(book, pick) {
@@ -165,7 +197,7 @@ function update(book, pick) {
 function observe(book, v, avail) {
   if (avail.status !== "ready") return book;
   return update(book, (r) => {
-    if (r.vertical !== v.id || r.phase !== "pending" || avail.generation <= r.after) return r;
+    if (r.vertical !== v.id || r.phase !== "pending" || r.waits || avail.generation <= r.after) return r;
     const def = v.ops[r.op];
     const s = def.settle(r.input, avail.state, { id: r.id, target: r.target });
     if (s === "pending") return r;
@@ -191,7 +223,7 @@ function settledBetween(before, after) {
 }
 
 function expire(book, now) {
-  return update(book, (r) => (r.phase === "pending" && now >= r.deadline ? Object.assign({}, r, { phase: "failed", reason: "timeout" }) : r));
+  return update(book, (r) => (r.phase === "pending" && !r.waits && now >= r.deadline ? Object.assign({}, r, { phase: "failed", reason: "timeout" }) : r));
 }
 
 function hasPending(book) {
@@ -525,6 +557,8 @@ const setEnabled = {
     if (read.value === next) return "applied";
     return read.final ? { failed: "denied" } : "pending";
   },
+  // the switch doesn't wait for a join or a scan.
+  replaces: (_, pending) => pending.op !== "setEnabled",
   timeoutMs: 8000,
 };
 
@@ -755,6 +789,8 @@ const btSetEnabled = {
   parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
   noop: (next, s) => s.enabled === next,
   settle: (next, s) => (s.enabled === next ? "applied" : "pending"),
+  // the switch doesn't wait for a device or a scan.
+  replaces: (_, pending) => pending.op !== "setEnabled",
   timeoutMs: 8000,
 };
 
@@ -855,6 +891,12 @@ const bluetooth = {
 
 /** `volume` is unclamped percent (a 140% sink is 140); views clamp. */
 
+/**
+ * mute, and volume without an `id`, are the default output's when they arrive.
+ * "toggle" becomes one or the other then, never in the driver. `unmute`: to be
+ * heard at that level; without it a muted output stays muted.
+ */
+
 const sinkId = (node, name, gen) => opaqueId("s", [String(node), name, String(gen)]);
 const sinkPattern = handlePattern("s");
 
@@ -883,6 +925,7 @@ function adoptSound(raw) {
     state: {
       sinks,
       current: cur ? cur.id : null,
+      configured: sinks.find((x) => x.node === r.configured)?.id ?? null,
       muted: bound ? h["muted"] === true : false,
       volume: bound ? Math.max(0, Math.round((h["volume"]) * 100)) : 0,
       bound,
@@ -924,48 +967,62 @@ const selectOutput = {
   parse: (raw) => (typeof raw === "string" && sinkPattern.test(raw) ? raw : undefined),
   check: (id, s) => (s.sinks.some((x) => x.id === id) ? undefined : "stale"),
   target: sinkTarget,
-  noop: (id, s) => s.current === id,
+  // in use only because the preferred one is away isn't chosen: that one would take over again.
+  noop: (id, s) => s.current === id && s.configured === id,
   settle: (id, s) => {
-    if (s.current === id) return "applied";
+    if (s.current === id && s.configured === id) return "applied";
     return s.sinks.some((x) => x.id === id) ? "pending" : { failed: "disappeared" };
   },
   timeoutMs: 5000,
 };
 
 const setMuted = {
-  parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
+  parse: (raw) => (typeof raw === "boolean" || raw === "toggle" ? raw : undefined),
   check: (_, s) => (s.bound ? undefined : "unavailable"),
   // the sink it was sent to: a default that changes meanwhile isn't this one.
   target: (next, s) => {
     const k = s.current ? sinkTarget(s.current, s) : undefined;
-    return k && s.current ? { id: s.current, node: k.node, muted: next } : undefined;
+    return k && s.current ? { id: s.current, node: k.node, muted: next === "toggle" ? !s.muted : next } : undefined;
   },
   // `muted` is wpctl's reading: a rejected write left no optimistic value here.
   noop: (next, s) => s.muted === next,
-  settle: (next, s, r) => settleWrite(r.target, s, r.id, (c) => c.muted === next),
+  settle: (_, s, r) => {
+    const t = r.target;
+    return settleWrite(t, s, r.id, (c) => c.muted === t?.muted);
+  },
+  // right after a volume: replacing that could kill its writer halfway.
+  during: "wait",
   timeoutMs: 3000,
 };
 
 const setVolume = {
-  parse: (raw) =>
-    isRecord(raw) && typeof raw["id"] === "string" && sinkPattern.test(raw["id"]) && typeof raw["percent"] === "number" && Number.isFinite(raw["percent"]) && raw["percent"] >= 0 && raw["percent"] <= 100
-      ? { id: raw["id"], percent: Math.round(raw["percent"]) }
-      : undefined,
+  parse: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    const id = raw["id"], percent = raw["percent"], unmute = raw["unmute"];
+    if (id !== undefined && !(typeof id === "string" && sinkPattern.test(id))) return undefined;
+    if (typeof percent !== "number" || !(percent >= 0 && percent <= 100)) return undefined;
+    if (unmute !== undefined && typeof unmute !== "boolean") return undefined;
+    const input = { percent: Math.round(percent) };
+    if (id !== undefined) input.id = id;
+    if (unmute) input.unmute = true;
+    return input;
+  },
   // volume only for the default sink: the one whose audio is bound.
   check: (input, s) => {
-    if (!s.sinks.some((x) => x.id === input.id)) return "stale";
-    if (input.id !== s.current || !s.bound) return "unavailable";
+    if (input.id !== undefined && !s.sinks.some((x) => x.id === input.id)) return "stale";
+    if ((input.id ?? s.current) !== s.current || !s.bound) return "unavailable";
     return undefined;
   },
   target: (input, s) => {
-    const k = sinkTarget(input.id, s);
-    return k ? { id: input.id, node: k.node, percent: input.percent } : undefined;
+    const id = input.id ?? s.current ?? "";
+    const k = sinkTarget(id, s);
+    return k ? Object.assign({ id, node: k.node, percent: input.percent }, input.unmute ? { unmute: true } : {}) : undefined;
   },
   // unclamped: a 140% sink asked for 100% still needs the write.
-  noop: (input, s) => s.current === input.id && s.volume === input.percent,
-  // the latest drag wins over one not confirmed yet.
-  replaces: (_, pending) => pending.op === "setVolume",
-  settle: (input, s, r) => settleWrite(r.target, s, r.id, (c) => Math.round(c.volume * 100) === input.percent),
+  noop: (input, s) => (input.id ?? s.current) === s.current && s.volume === input.percent && !(input.unmute && s.muted),
+  // the latest drag wins over one not confirmed yet; one to be heard also over a mute asked for before it.
+  replaces: (input, pending) => pending.op === "setVolume" || (input.unmute === true && pending.op === "setMuted"),
+  settle: (input, s, r) => settleWrite(r.target, s, r.id, (c) => Math.round(c.volume * 100) === input.percent && !(input.unmute && c.muted)),
   timeoutMs: 3000,
 };
 
@@ -997,6 +1054,7 @@ const sound = {
   // the toggle is "sound on": checked while unmuted. none until that was read.
   toggle: (s) => (s.bound ? { on: !s.muted, of: s.current ?? "", change: (next) => soundCall("setMuted", !next) } : null),
   range: soundRange,
+  choices: (s) => s.sinks.map((k) => ({ id: k.id, title: k.label, current: k.id === s.current, call: { vertical: "sound", op: "selectOutput", input: k.id } })),
   sections(s, _view) {
     const out = [];
     if (s.bound) out.push({ title: "Volume", rows: [{ key: "volume", kind: "range", label: "Volume", detail: s.muted ? "muted" : `${s.volume}%`, control: soundRange(s) }] });
@@ -1601,6 +1659,8 @@ function lightProblem(l) {
 
 const profiles = ["power-saver", "balanced", "performance"];
 
+/** `modeRead`: the setMode request after whose write `profile` was read. */
+
 const profileLabels = { "power-saver": "Low Power", balanced: "Balanced", performance: "Performance" };
 const profileSymbols = { "power-saver": "leaf.fill", balanced: "gauge.with.dots.needle.50percent", performance: "bolt.fill" };
 const isProfile = (raw) => typeof raw === "string" && (profiles).indexOf(raw) >= 0;
@@ -1621,15 +1681,17 @@ function adoptBattery(raw) {
       status,
       watts: Number.isFinite(watts) && watts > 0 ? Math.round(watts * 10) / 10 : 0,
       profile: isProfile(r.profile) ? r.profile : null,
+      modeRead: typeof r.modeRead === "string" ? r.modeRead : "",
       light: r.light ?? null,
     },
   };
 }
 
+// no noop: the mode is read only as a card opens, and others set it too. set
+// again it changes nothing, and the reading after it is this request's own.
 const setMode = {
   parse: (raw) => (isProfile(raw) ? raw : undefined),
-  noop: (p, s) => s.profile === p,
-  settle: (p, s) => (s.profile === p ? "applied" : "pending"),
+  settle: (p, s, r) => (s.modeRead !== r.id ? "pending" : s.profile === p ? "applied" : { failed: "driver" }),
   timeoutMs: 15000,
 };
 
@@ -4834,6 +4896,7 @@ function adoptRecord(raw) {
       file: live ? recordName(seen.path) : "",
       hears: live && (seen.sound === "sound" || seen.sound === "silent") ? seen.sound : "",
       picture: live ? (seen.output === "" ? "Part of the screen" : named(seen.output)) : "",
+      recording: live ? seen.output : "",
       output: recordText(r.output),
       outputLabel: named(recordText(r.output)),
       sound: r.sound !== false,
@@ -4857,13 +4920,17 @@ const recordStarting = (pending) => pending.op === "setRecording" && pending.inp
 /** past the script's slowest answer: a start's own tries (45 s), a stop writing out a long file (90 s). */
 const recordTimeoutMs = 100000;
 
+/** what a start would record is already being recorded. */
+const recordSame = (s, output) => s.phase === "on" && output !== "" && s.recording === output;
 const setRecording = {
   parse: recordBool,
-  check: (on, s) => (on && s.phase !== "on" && s.output === "" ? "unavailable" : undefined),
+  // one at a time: a start doesn't pass off another picture as its own.
+  check: (on, s) => (!on || recordSame(s, s.output) ? undefined : s.phase === "on" ? "busy" : s.output === "" ? "unavailable" : undefined),
   // the output and the sound as they were when pressed.
   target: (on, s) => ({ on, output: s.output, sound: s.sound }),
-  noop: (on, s) => s.phase === (on ? "on" : "off"),
-  settle: (on, s) => (s.phase === (on ? "on" : "off") ? "applied" : "pending"),
+  noop: (on, s) => (on ? recordSame(s, s.output) : s.phase === "off"),
+  // another's that came first: the script says ours didn't start.
+  settle: (on, s, r) => ((on ? recordSame(s, (r.target).output) : s.phase === "off") ? "applied" : "pending"),
   replaces: (on, pending) => !on && recordStarting(pending),
   timeoutMs: recordTimeoutMs,
 };
@@ -4923,6 +4990,7 @@ const record = {
   toggle: (s) => ({ on: recordOn(s), of: s.phase === "off" ? s.output : "", change: (next) => (s.phase === "starting" ? { op: "stopRecording", input: null } : recordSet(next)) }),
   explain: (op, reason, s) => {
     if (op !== "setRecording" && op !== "stopRecording") return undefined;
+    if (reason === "busy" && op === "setRecording" && s && s.phase === "on") return `already recording ${s.recording === "" ? "part of the screen" : s.picture}`;
     if (reason === "unavailable" && s && s.output === "") return "no display to record";
     if (reason === "replaced") return "stopped";
     if (reason === "driver") return op === "setRecording" && !(s && recordOn(s)) ? "couldn't record" : "couldn't stop";
@@ -5742,6 +5810,11 @@ function adoptIn(id, raw, generation) {
 
 function invokeIn(book, id, op, raw, avail, now) {
   return begin(book, verticalOf(id), op, raw, avail, now);
+}
+
+function resumeIn(book, id, avail, now) {
+  const v = verticalOf(id);
+  return v ? resume(book, v, avail, now) : null;
 }
 
 /** the ipc form: the input is JSON text. */

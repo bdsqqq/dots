@@ -42,6 +42,8 @@ export type RecordState = {
   hears: "sound" | "silent" | "";
   /** what is being recorded, in words. */
   picture: string;
+  /** the output being recorded; "" for an area, or nothing. */
+  recording: string;
   output: string;
   outputLabel: string;
   sound: boolean;
@@ -104,6 +106,7 @@ export function adoptRecord(raw: unknown): { state: RecordState } | { unavailabl
       file: live ? recordName(seen.path) : "",
       hears: live && (seen.sound === "sound" || seen.sound === "silent") ? seen.sound : "",
       picture: live ? (seen.output === "" ? "Part of the screen" : named(seen.output)) : "",
+      recording: live ? seen.output : "",
       output: recordText(r.output),
       outputLabel: named(recordText(r.output)),
       sound: r.sound !== false,
@@ -127,13 +130,17 @@ const recordStarting = (pending: Request): boolean => pending.op === "setRecordi
 /** past the script's slowest answer: a start's own tries (45 s), a stop writing out a long file (90 s). */
 const recordTimeoutMs = 100000;
 
+/** what a start would record is already being recorded. */
+const recordSame = (s: RecordState, output: string): boolean => s.phase === "on" && output !== "" && s.recording === output;
 const setRecording: Op<boolean, RecordState> = {
   parse: recordBool,
-  check: (on, s) => (on && s.phase !== "on" && s.output === "" ? "unavailable" : undefined),
+  // one at a time: a start doesn't pass off another picture as its own.
+  check: (on, s) => (!on || recordSame(s, s.output) ? undefined : s.phase === "on" ? "busy" : s.output === "" ? "unavailable" : undefined),
   // the output and the sound as they were when pressed.
   target: (on, s) => ({ on, output: s.output, sound: s.sound }),
-  noop: (on, s) => s.phase === (on ? "on" : "off"),
-  settle: (on, s): Settle => (s.phase === (on ? "on" : "off") ? "applied" : "pending"),
+  noop: (on, s) => (on ? recordSame(s, s.output) : s.phase === "off"),
+  // another's that came first: the script says ours didn't start.
+  settle: (on, s, r): Settle => ((on ? recordSame(s, (r.target as { output: string }).output) : s.phase === "off") ? "applied" : "pending"),
   replaces: (on, pending) => !on && recordStarting(pending),
   timeoutMs: recordTimeoutMs,
 };
@@ -193,6 +200,7 @@ export const record = {
   toggle: (s: RecordState) => ({ on: recordOn(s), of: s.phase === "off" ? s.output : "", change: (next: boolean): Call<RecordOps> => (s.phase === "starting" ? { op: "stopRecording", input: null } : recordSet(next)) }),
   explain: (op: string, reason: string, s: RecordState | undefined): string | undefined => {
     if (op !== "setRecording" && op !== "stopRecording") return undefined;
+    if (reason === "busy" && op === "setRecording" && s && s.phase === "on") return `already recording ${s.recording === "" ? "part of the screen" : s.picture}`;
     if (reason === "unavailable" && s && s.output === "") return "no display to record";
     if (reason === "replaced") return "stopped";
     if (reason === "driver") return op === "setRecording" && !(s && recordOn(s)) ? "couldn't record" : "couldn't stop";

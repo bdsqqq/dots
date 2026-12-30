@@ -88,7 +88,8 @@ Scope {
             if (next !== books[id]) books[id] = next
         }
     }
-    // the only writer of `book` after start: releases settled requests' watchers.
+    // the only writer of `book` after start: releases settled requests' watchers,
+    // then sends what waited for one of them (vertical.ts `during`).
     function commit(next: var): void {
         const done = Logic.settledBetween(book, next)
         book = next
@@ -98,6 +99,20 @@ Scope {
             if (p && p.settled) p.settled(request)
         }
         tell(() => told(done, next))
+        for (const request of done) {
+            const id = next.requests.find(q => q.id === request)?.vertical
+            const waited = id ? Logic.resumeIn(book, id, avail[id], Date.now()) : null
+            if (!waited) continue
+            commit(waited.book)
+            if (waited.dispatch) send(waited.dispatch, avail[id])
+        }
+    }
+    // a provider with `begin` also gets the input and the state it was
+    // checked against (displays: what a revert goes back to).
+    function send(d: var, before: var): void {
+        const p = providers[d.vertical]
+        if (p.begin) p.begin(d.request, d.op, d.input, d.target, before)
+        else p.dispatch(d.request, d.op, d.target)
     }
     // ---- one event per request (../primitives/events.ts), and per refusal. a
     // slider asks once, when it is let go (controls/Slider.qml).
@@ -126,16 +141,14 @@ Scope {
             run.finish(outcome, values)
         } else Events.recordEvent("control.change", "interactive", outcome, r ? Date.now() - r.at : 0, what, values)
     }
-    function reportBegun(begun: var, had: var, before: var): void {
+    function reportBegun(begun: var, before: var): void {
         // a late word about an older request isn't about this one.
         const provider = begun.dispatch ? providers[begun.dispatch.vertical] : null
         if (provider && "failedWhy" in provider) provider.failedWhy = ""
-        // what it replaced ended without a commit.
-        told(Logic.settledBetween(had, begun.book), begun.book)
         const r = begun.book.requests.find(q => q.id === begun.start.accepted)
         if (!r) return
         const what = Logic.requestContext(r.vertical, r.op, r.input, r.target, before)
-        if (!begun.dispatch) report(r, "unchanged", what)
+        if (r.phase === "applied") report(r, "unchanged", what)
         // the driver may have said no already.
         else if (book.requests.some(q => q.id === r.id && q.phase === "pending"))
             asking[r.id] = Events.beginEvent("control.change", "interactive", what, Date.now() - r.at)
@@ -271,15 +284,11 @@ Scope {
     }
 
     function finish(begun: var): var {
-        const before = begun.dispatch ? avail[begun.dispatch.vertical] : null, had = book
+        const before = begun.dispatch ? avail[begun.dispatch.vertical] : null
         const asked = begun.book.requests.find(q => q.id === begun.start.accepted), state = asked ? stateOf(asked.vertical) : null
-        book = begun.book // only adds a request; nothing settles here
-        const d = begun.dispatch
-        // a provider with `begin` also gets the input and the state it was
-        // checked against (displays: what a revert goes back to).
-        if (d && providers[d.vertical].begin) providers[d.vertical].begin(d.request, d.op, d.input, d.target, before)
-        else if (d) providers[d.vertical].dispatch(d.request, d.op, d.target)
-        tell(() => reportBegun(begun, had, state))
+        commit(begun.book) // what it replaced ends here
+        if (begun.dispatch) send(begun.dispatch, before)
+        tell(() => reportBegun(begun, state))
         return begun.start
     }
 

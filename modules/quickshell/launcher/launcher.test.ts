@@ -15,7 +15,13 @@ const apps: App[] = [
   { id: "ghostty.desktop", name: "Ghostty", genericName: "Terminal" },
   { id: "cp.desktop", name: "Cyberpunk 2077" },
 ];
-const providers = { "audio-sinks": [{ id: "54", title: "Speaker", current: true }, { id: "77", title: "Nothing Ear" }] };
+const control = (vertical: string, op: string, input: unknown): Step => ({ vertical, op, input });
+const providers = {
+  "vertical:sound": [
+    { id: "s1", title: "Speaker", current: true, call: { vertical: "sound", op: "selectOutput", input: "s1" } },
+    { id: "s2", title: "Nothing Ear", call: { vertical: "sound", op: "selectOutput", input: "s2" } },
+  ],
+};
 const root: Scope = { kind: "root" };
 const run = (query: string, scope: Scope = root, extra: Partial<Input> = {}): Result[] =>
   results({ query, scope, apps, commands, providers, ...extra });
@@ -181,16 +187,14 @@ test('"volume 80" and "audio 80" both set the output volume in one step', () => 
     const [first] = run(query);
     assert.equal(first?.title, "set volume to 80%", query);
     assert.deepEqual(steps(first), [
-      ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"],
-      ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.80"],
+      control("sound", "setVolume", { percent: 80, unmute: true }),
     ]);
   }
 });
 
 test("percent values clamp to the command's range", () => {
   assert.deepEqual(steps(run("volume 250")[0]), [
-    ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"],
-    ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "1.00"],
+    control("sound", "setVolume", { percent: 100, unmute: true }),
   ]);
   assert.deepEqual(steps(run("brightness 0")[0]), [["brightnessctl", "set", "3%"]]);
 });
@@ -243,10 +247,10 @@ test("inside a step: presets, typed values, choices, confirmation", () => {
   const sinks = run("", outputScope);
   assert.deepEqual(titles(sinks), ["Speaker", "Nothing Ear"]);
   assert.equal(sinks[0]?.subtitle, "current");
-  assert.deepEqual(steps(run("noth", outputScope)[0]), [["wpctl", "set-default", "77"]]);
+  assert.deepEqual(steps(run("noth", outputScope)[0]), [control("sound", "selectOutput", "s2")]);
 
   assert.deepEqual(steps(run("", { kind: "command", commandId: "power-profile" })[1]), [
-    ["systemctl", "start", "legion-power-profile@balanced.service"],
+    control("battery", "setMode", "balanced"),
   ]);
   assert.deepEqual(steps(run("", { kind: "command", commandId: "reboot" })[0]), [["systemctl", "reboot"]]);
 });
@@ -337,6 +341,41 @@ test("switch options never look alike: off is the slashed symbol", () => {
   }
   const profiles = run("", { kind: "command", commandId: "power-profile" }).map((row) => row.icon);
   assert.equal(new Set(profiles.map((icon) => JSON.stringify(icon))).size, 3);
+});
+
+/**
+ * what the launcher may run itself: nothing a control has an operation for. a
+ * new entry here needs a reason why asking that control won't do.
+ */
+const direct: Readonly<Record<string, string>> = {
+  suspend: "systemd's: no control sleeps the machine (displays sleep only turns screens off)",
+  reboot: "systemd's: no control restarts the machine",
+  poweroff: "systemd's: no control shuts the machine down",
+  logout: "niri's: no control ends the session",
+  theme: "toggle-theme switches every app's theme, not only the shell's: no control has it",
+  bar: "the shell's own bar over its own ipc: a surface, not a control",
+  "display-settings": "opens the displays card: navigation, changes nothing",
+  // being moved to its control by the displays work: goes with that merge.
+  brightness: "not moved yet",
+};
+test("a launcher command asks the control, which decides, and only the listed ones run something themselves", async () => {
+  const { verticalOf } = await import("../verticals/registry.ts");
+  const bypass = new Set<string>();
+  for (const command of commands) {
+    const rows = command.kind === "choose" && "options" in command.source ? command.source.options : [];
+    // a choice without a call runs the command's own steps. a provider's choices carry theirs.
+    const own = command.kind !== "choose" || rows.some((o) => !o.call) ? command.steps : [];
+    for (const step of [...own, ...rows.flatMap((o) => (o.call ? [o.call] : []))]) {
+      if (!("vertical" in step)) { bypass.add(command.id); continue; }
+      const op = verticalOf(step.vertical)?.ops[step.op];
+      assert.ok(op, `${command.id}: ${step.vertical} has no ${step.op}`);
+      if (command.kind !== "percent") assert.notEqual(op.parse(step.input), undefined, command.id);
+    }
+    if (command.kind === "percent")
+      for (const step of steps(run("50", { kind: "command", commandId: command.id })[0]))
+        if ("vertical" in step) assert.notEqual(verticalOf(step.vertical)?.ops[step.op]?.parse(step.input), undefined, command.id);
+  }
+  assert.deepEqual([...bypass].sort(), Object.keys(direct).sort());
 });
 
 test("display entries go through the displays vertical, with its checks", async () => {

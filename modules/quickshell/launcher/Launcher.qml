@@ -286,9 +286,8 @@ PanelWindow {
         if (names.length === 0) return noProviders
         const out = {}
         for (const name of names) {
-            if (name === "audio-sinks") out[name] = audioSinks()
             // a vertical's own live options (../verticals/vertical.ts `choices`).
-            else if (name.indexOf("vertical:") === 0 && registry !== null) out[name] = registry.choices(name.slice(9))
+            if (name.indexOf("vertical:") === 0 && registry !== null) out[name] = registry.choices(name.slice(9))
         }
         return out
     }
@@ -304,21 +303,6 @@ PanelWindow {
         if (held !== null) registry.hold(held.id, held.key, true)
     }
     readonly property var rows: Logic.search(catalog, { query: query, scope: current.scope, providers: providers })
-
-    function audioSinks() {
-        const nodes = Pipewire.nodes.values
-        const sinks = []
-        for (let i = 0; i < nodes.length; i++) {
-            const n = nodes[i]
-            if (!n || !n.isSink || !n.audio || n.isStream) continue
-            sinks.push({
-                id: String(n.id),
-                title: n.nickname || n.description || n.name || "unknown",
-                current: n === Pipewire.defaultAudioSink
-            })
-        }
-        return sinks
-    }
 
     // DesktopEntries can finish its first scan after Component.onCompleted.
     // coalesce that burst, but never start a copy under a new finger.

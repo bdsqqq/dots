@@ -89,10 +89,10 @@ test("sameRows compares content, not identity", () => {
 test("only a choose step with a provider reads it", () => {
   assert.deepEqual(providersFor({ kind: "root" }, commands), []);
   assert.deepEqual(providersFor({ kind: "tag", tag: "sound" }, commands), []);
-  assert.deepEqual(providersFor({ kind: "command", commandId: "output-device" }, commands), ["audio-sinks"]);
+  assert.deepEqual(providersFor({ kind: "command", commandId: "output-device" }, commands), ["vertical:sound"]);
   assert.deepEqual(providersFor({ kind: "command", commandId: "wifi" }, commands), []);
   // and no other step's rows depend on providers.
-  const sinks = { "audio-sinks": [{ id: "1", title: "a" }] };
+  const sinks = { "vertical:sound": [{ id: "1", title: "a" }] };
   for (const scope of [{ kind: "root" }, { kind: "tag", tag: "sound" }] as const) {
     assert.deepEqual(results({ query: "", scope, apps: [], commands, providers: sinks }), results({ query: "", scope, apps: [], commands, providers: {} }));
   }
@@ -104,7 +104,7 @@ test("the qml library carries settle and providersFor", () => {
   vm.runInNewContext(`${script}\nthis.settle = settle; this.providersFor = providersFor;`, ctx);
   const s = base({ next: rows(40).filter((_, i) => i !== 0) });
   assert.deepEqual(JSON.stringify(ctx.settle!(s)), JSON.stringify(settle(s)));
-  assert.deepEqual([...ctx.providersFor!({ kind: "command", commandId: "output-device" }, commands)], ["audio-sinks"]);
+  assert.deepEqual([...ctx.providersFor!({ kind: "command", commandId: "output-device" }, commands)], ["vertical:sound"]);
 });
 
 test("navigating during a pending refresh steps from the selected row in the new rows", () => {

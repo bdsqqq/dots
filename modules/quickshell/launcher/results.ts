@@ -79,7 +79,7 @@ export type Command = {
   | { readonly kind: "percent"; readonly min: number; readonly max: number; readonly presets: readonly number[] }
   | {
       readonly kind: "choose";
-      /** `provider`: "audio-sinks", or "vertical:<id>" for a vertical's own `choices` (../verticals/vertical.ts). */
+      /** `provider`: "vertical:<id>" for a vertical's own `choices` (../verticals/vertical.ts). */
       readonly source: { readonly provider: string } | { readonly options: readonly Choice[] };
     }
 );
@@ -128,7 +128,7 @@ export type Catalog = {
 export type Search = {
   readonly query: string;
   readonly scope: Scope;
-  /** dynamic options keyed by provider name, e.g. "audio-sinks", "vertical:mic". */
+  /** dynamic options keyed by provider name, e.g. "vertical:mic". */
   readonly providers: Readonly<Record<string, readonly Choice[]>>;
 };
 export type Input = Search & { readonly apps: readonly App[]; readonly commands: readonly Command[] };

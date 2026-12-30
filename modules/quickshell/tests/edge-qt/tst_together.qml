@@ -250,6 +250,21 @@ ShellCase {
         verify(find(panel().expansionLayer, i => i.hosted === true && i.vertical === "night"))
     }
 
+    // a refused tap says so in the line that is there.
+    function test_a_refused_radio_says_so() {
+        open("controls")
+        registry.refusal = "busy"
+        const said = text => find(panel().contentItem, i => i.text === text && i.visible)
+        find(panel().contentItem, i => i.label === "bluetooth" && "offSymbol" in i).toggled(false)
+        verify(said("bluetooth busy"))
+        panel().gridNote = null
+        verify(!said("bluetooth busy"))
+        panel().openGroup()
+        rest()
+        find(panel().expansionLayer, i => i.label === "wifi" && "offSymbol" in i).toggled(false)
+        verify(find(panel().expansionLayer, i => i.text === "busy" && i.visible))
+    }
+
     // ── the volume
     Component {
         id: sinkType
@@ -354,6 +369,39 @@ ShellCase {
         tryVerify(() => !registry.pendingFor("sound"))
         wait(350)
         verify(sinks[0].audio.volume > 0.7, "no older release came back")
+        Quickshell.run = null
+    }
+    // muted at 100%, then "volume 10" (the launcher's): never heard at 100%.
+    function test_a_level_to_be_heard_comes_before_the_unmute() {
+        pipewire()
+        sinks[0].audio.volume = 1
+        sinks[0].audio.muted = true
+        tryVerify(() => registry.stateOf("sound").muted, 1000)
+        const seen = []
+        sinks[0].audio.mutedChanged.connect(() => seen.push([sinks[0].audio.muted, sinks[0].audio.volume]))
+        verify(registry.invoke("sound", "setVolume", { percent: 10, unmute: true }).accepted)
+        tryVerify(() => registry.pendingFor("sound") === null, 2000)
+        compare(seen, [[false, 0.1]])
+        // a level that isn't taken leaves it muted.
+        sinks[0].audio.muted = true
+        tryVerify(() => registry.stateOf("sound").muted, 1000)
+        const ran = []
+        Quickshell.run = p => { ran.push(p.command.slice(1, 2).join()); if (p.command[1] === "set-volume") Qt.callLater(() => { p.exited(1, 0); p.running = false }); else wpctl(p) }
+        registry.invoke("sound", "setVolume", { percent: 90, unmute: true })
+        tryVerify(() => registry.pendingFor("sound") === null, 5000)
+        verify(ran.indexOf("set-mute") < 0 && sinks[0].audio.muted, ran.join())
+        Quickshell.run = null
+    }
+    function test_a_mute_right_after_a_drag() {
+        pipewire()
+        const ran = []
+        Quickshell.run = p => { if (p.command[1] !== "get-volume") ran.push(p.command.slice(1).join(" ")); wpctl(p) }
+        registry.invoke("sound", "setVolume", { percent: 30 })
+        verify(registry.invoke("sound", "setMuted", true).accepted)
+        compare(ran, ["set-volume 7 0.30"], "the volume's writer goes on alone")
+        tryVerify(() => registry.stateOf("sound").muted && registry.pendingFor("sound") === null, 2000)
+        compare(ran, ["set-volume 7 0.30", "set-mute 7 1"])
+        compare(sinks[0].audio.volume, 0.3)
         Quickshell.run = null
     }
     function test_a_late_read_of_a_recycled_sink() {

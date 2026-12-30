@@ -24,13 +24,15 @@
 //     backend: bool,                       false → unavailable ("no pipewire")
 //     sinks: [{ node: int, name: string, gen: int, label: string }],
 //     current: int,                        default sink's node id, or -1
+//     configured: int,                     the preferred one's, or -1
 //     heard: { node: int, muted: bool, volume: real } | null,   0..1 (may exceed 1)
 //     confirmed: { [request]: { node: int, muted: bool, volume: real, final: bool } }
 //   }
 //   dispatch(request, op, target)
 //     selectOutput { id, node }            → becomes the default sink
 //     setMuted     { id, node, muted }     → write, then confirm under `request`
-//     setVolume    { id, node, percent }   → write percent/100, then confirm under `request`
+//     setVolume    { id, node, percent, unmute? } → write percent/100, then with `unmute`
+//                                          unmute, never before the level took; then confirm
 //   settled(request)                       drop that request's confirmer and readback
 //   failed(request, reason)                "disappeared" | "driver"
 
@@ -81,10 +83,10 @@ Scope {
         gens.seen = live // a removed node's entry goes; re-adding it mints a new gen.
         const d = Pipewire.defaultAudioSink
         const gen = d ? live.find(e => e.o === d)?.g ?? 0 : 0
-        return JSON.stringify({ sinks, current: gen ? d.id : -1, gen })
+        return JSON.stringify({ sinks, current: gen ? d.id : -1, configured: Pipewire.preferredDefaultAudioSink?.id ?? -1, gen })
     }
     readonly property var readback: ({
-        backend: true, sinks: inventory.sinks, current: inventory.current,
+        backend: true, sinks: inventory.sinks, current: inventory.current, configured: inventory.configured,
         heard: heard?.gen === inventory.gen ? heard : null, confirmed
     })
 
@@ -177,12 +179,22 @@ Scope {
             property int node: -1
             property int gen: 0
             property var write: []
+            // after `write` went well: none for [].
+            property var follow: []
             property int tries: 0
             // false once its request settled: output is ignored.
             property bool live: true
             // the write, then the readbacks: a nonzero exit still reads back.
             property Process writer: Process {
                 command: c.write
+                onExited: (code, status) => {
+                    if (!c.live) return
+                    if (c.follow.length > 0 && code === 0 && status === 0) c.follower.running = true
+                    else c.again.start()
+                }
+            }
+            property Process follower: Process {
+                command: c.follow
                 onExited: if (c.live) c.again.start()
             }
             property Process proc: Process {
@@ -208,8 +220,8 @@ Scope {
         }
     }
 
-    function confirm(request: string, node: int, write: var): void {
-        const c = confirmer.createObject(provider, { request: request, node: node, gen: hearGen, write: write })
+    function confirm(request: string, node: int, write: var, follow = []): void {
+        const c = confirmer.createObject(provider, { request: request, node: node, gen: hearGen, write: write, follow: follow })
         const next = Object.assign({}, runs)
         next[request] = c
         runs = next
@@ -236,7 +248,8 @@ Scope {
         for (const r of Object.keys(runs)) settled(r)
         const node = String(target.node)
         if (op === "setMuted") confirm(request, target.node, ["wpctl", "set-mute", node, target.muted ? "1" : "0"])
-        else if (op === "setVolume") confirm(request, target.node, ["wpctl", "set-volume", node, (target.percent / 100).toFixed(2)])
+        else if (op === "setVolume") confirm(request, target.node, ["wpctl", "set-volume", node, (target.percent / 100).toFixed(2)],
+            target.unmute ? ["wpctl", "set-mute", node, "0"] : [])
     }
 
     function settled(request: string): void {
@@ -245,6 +258,7 @@ Scope {
             c.live = false
             c.again.stop()
             if (c.writer.running) c.writer.running = false
+            if (c.follower.running) c.follower.running = false
             if (c.proc.running) c.proc.running = false
             const next = Object.assign({}, runs)
             delete next[request]

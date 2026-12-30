@@ -47,10 +47,23 @@ Item {
         { id: "balanced", symbol: "gauge.with.dots.needle.50percent" },
         { id: "performance", symbol: "bolt.fill" }
     ]
-    function setProfile(id) {
-        if (!driver || currentPowerProfile === id) return
+    // how `request` went: "" once the mode was read after its unit, else what
+    // systemd said of it.
+    signal profileSet(string request, string why)
+    // false: not started, the one before is still at it.
+    function setProfile(request, id) {
+        if (!driver || powerProfileSetter.running) return false
+        powerProfileSetter.request = request
         powerProfileSetter.targetProfile = id
         powerProfileSetter.running = true
+        return true
+    }
+    // `request`: whose write this reading follows, "" for none.
+    function readProfile(request) {
+        if (request !== "") powerProfileReader.after = request
+        // one that runs may have read before the write.
+        if (powerProfileReader.running) powerProfileReader.again = true
+        else powerProfileReader.running = true
     }
 
     implicitHeight: modes.implicitHeight
@@ -74,7 +87,7 @@ Item {
     property bool drawWatched: false
     readonly property bool live: driver && (watched || drawWatched)
     readonly property bool drawShown: driver && drawWatched
-    onLiveChanged: if (live) { read([capacityFile, statusFile]); powerProfileReader.running = true }
+    onLiveChanged: if (live) { read([capacityFile, statusFile]); readProfile("") }
     onDrawShownChanged: {
         powerFile.path = drawShown ? "/sys/class/power_supply/BAT0/power_now" : "";
         if (drawShown) powerFile.waitForJob();
@@ -130,6 +143,8 @@ Item {
 
     Process {
         id: powerProfileReader
+        property string after: ""
+        property bool again: false
         // one line each, or more where files disagree, which is "custom". bash's
         // own read: a cat and a sort for each cost three times the rest.
         command: ["bash", "-c", `
@@ -155,16 +170,32 @@ Item {
                     next = "power-saver";
             }
             if (next !== currentPowerProfile) currentPowerProfile = next;
+            if (again) {
+                again = false;
+                Qt.callLater(() => batteryModule.readProfile(""));
+            } else if (after !== "") {
+                const request = after;
+                after = "";
+                batteryModule.profileSet(request, "");
+            }
         }
     }
 
     Process {
         id: powerProfileSetter
         property string targetProfile: "balanced"
+        property string request: ""
+        property int code: -1
         command: ["systemctl", "start", "legion-power-profile@" + targetProfile + ".service"]
 
-        onExited: function(code, status) {
-            powerProfileReader.running = true;
+        stderr: StdioCollector { id: setError }
+        onExited: function(code, status) { powerProfileSetter.code = status === 0 ? code : -1 }
+        // one that can't start only says this.
+        onRunningChanged: {
+            if (running) { code = -1; return }
+            // a failed unit may have set some of it.
+            batteryModule.readProfile(code === 0 ? request : "");
+            if (code !== 0) batteryModule.profileSet(request, setError.text.trim() || "systemctl exited " + code);
         }
     }
 

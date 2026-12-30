@@ -831,7 +831,7 @@ PanelWindow {
                                 known: face !== null
                                 target: String(checked)
                                 pending: pend !== null && pend.op === "setEnabled"
-                                onToggled: function(next) { controlCenter.registry.invoke("bluetooth", "setEnabled", next) }
+                                onToggled: function(next) { controlCenter.gridInvoke("bluetooth", "setEnabled", next) }
                                 holdEnabled: true
                                 onHeld: controlCenter.openDetail("bluetooth", "connectivity")
                             }
@@ -850,8 +850,10 @@ PanelWindow {
                         title: controlCenter.wifiTitle
                         readonly property var btFace: controlCenter.registry.face("bluetooth")
                         readonly property var btPend: controlCenter.registry.pendingFor("bluetooth")
-                        detail: btFace === null ? "bluetooth…"
-                            : btPend !== null && btPend.op === "setEnabled" ? "bluetooth…"
+                        readonly property string btFault: controlCenter.gridText("bluetooth")
+                        detail: btPend !== null && btPend.op === "setEnabled" ? "bluetooth…"
+                            : btFault !== "" ? "bluetooth " + btFault
+                            : btFace === null ? "bluetooth…"
                             : btFace.on ? (btFace.summary === "on" ? "bluetooth on" : btFace.summary) : "bluetooth off"
                         // the cluster discloses all members, even with radios off.
                         expanded: controlCenter.expanded === "connectivity"
@@ -1340,6 +1342,7 @@ PanelWindow {
                         readonly property var face: controlCenter.registry.face(modelData)
                         readonly property var view: controlCenter.registry.slot(modelData)
                         readonly property var avail: controlCenter.registry.avail[modelData] ?? { status: "loading" }
+                        readonly property string fault: controlCenter.gridText(modelData)
                         Layout.fillWidth: true
                         Layout.preferredHeight: 156
                         Accessible.role: Accessible.Button
@@ -1374,7 +1377,7 @@ PanelWindow {
                             onToggled: {
                                 const t = cell.view.toggle
                                 if (t === null || t.asks) controlCenter.push(cell.modelData)
-                                else controlCenter.registry.invoke(cell.modelData, t.action.op, t.action.input)
+                                else controlCenter.gridInvoke(cell.modelData, t.action.op, t.action.input)
                             }
                             // the disc grabs its own press: hold drills in, no toggle.
                             holdEnabled: true
@@ -1397,7 +1400,8 @@ PanelWindow {
                                 width: parent.width
                                 Primitives.T {
                                     ink: expansion.ink
-                                    text: cell.face !== null ? cell.face.summary
+                                    text: cell.fault !== "" ? cell.fault
+                                        : cell.face !== null ? cell.face.summary
                                         : cell.avail.status === "unavailable" ? "unavailable" : "…"
                                     size: "footnote"
                                     tone: "muted"

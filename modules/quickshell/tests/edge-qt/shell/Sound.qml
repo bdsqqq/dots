@@ -13,6 +13,10 @@ QtObject {
         const done = Logic.settledBetween(book, next)
         book = next
         for (const request of done) provider.settled(request)
+        const waited = done.length > 0 ? Logic.resumeIn(book, "sound", avail, Date.now()) : null
+        if (!waited) return
+        commit(waited.book)
+        if (waited.dispatch) provider.dispatch(waited.dispatch.request, waited.dispatch.op, waited.dispatch.target)
     }
     function adopt(): void {
         avail = Logic.adoptIn("sound", provider.readback, ++generation)
@@ -20,7 +24,7 @@ QtObject {
     }
     function invoke(op: string, input: var): var {
         const begun = Logic.invokeIn(book, "sound", op, input, avail, Date.now())
-        book = begun.book
+        commit(begun.book)
         if (begun.dispatch) provider.dispatch(begun.dispatch.request, op, begun.dispatch.target)
         return begun.start
     }

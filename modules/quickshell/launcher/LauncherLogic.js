@@ -1161,18 +1161,22 @@ const verticalCommands = [
  * add an action here, not in qml; a control center vertical's own actions
  * live in its definition instead (../verticals/commands.ts). every binary used must be on quickshell's
  * PATH (see ../package.nix).
+ *
+ * what a control can do is asked of that control, as a plain-data call: its
+ * checks, its readback, its failures. launcher.test.ts lists the few that run
+ * something themselves, and why.
  */
 
-const defaultSink = "@DEFAULT_AUDIO_SINK@";
-/** an on/off switch; "off" gets the slashed symbol, so the two never look alike. */
-function onOff(on, off) {
+const ask = (vertical, op, input) => ({ vertical, op, input });
+/** a radio's on/off; "off" gets the slashed symbol, so the two never look alike. */
+function onOff(vertical, on, off) {
   return [
-    { id: "on", title: "on", icon: on },
-    { id: "off", title: "off", icon: off },
+    { id: "on", title: "on", icon: on, call: ask(vertical, "setEnabled", true) },
+    { id: "off", title: "off", icon: off, call: ask(vertical, "setEnabled", false) },
   ];
 }
 /** "main": the external in use, else the panel. */
-const turnTo = (transform) => ({ vertical: "displays", op: "setTransform", input: { output: "main", transform } });
+const turnTo = (transform) => ask("displays", "setTransform", { output: "main", transform });
 const levels = [10, 25, 50, 75, 100];
 
 const commands = [
@@ -1186,11 +1190,8 @@ const commands = [
     min: 0,
     max: 100,
     presets: levels,
-    // setting a volume means wanting to hear it, so unmute first.
-    steps: [
-      ["wpctl", "set-mute", defaultSink, "0"],
-      ["wpctl", "set-volume", defaultSink, "{fraction}"],
-    ],
+    // setting a volume means wanting to hear it.
+    steps: [ask("sound", "setVolume", { unmute: true })],
   },
   {
     id: "mute",
@@ -1199,7 +1200,7 @@ const commands = [
     icon: "speaker.slash.fill",
     tags: ["sound"],
     keywords: ["audio", "silence"],
-    steps: [["wpctl", "set-mute", defaultSink, "toggle"]],
+    steps: [ask("sound", "setMuted", "toggle")],
   },
   {
     id: "output-device",
@@ -1208,8 +1209,8 @@ const commands = [
     icon: "airplay.audio",
     tags: ["sound", "system", "bluetooth"],
     keywords: ["audio output", "speakers", "headphones"],
-    source: { provider: "audio-sinks" },
-    steps: [["wpctl", "set-default", "{id}"]],
+    source: { provider: "vertical:sound" },
+    steps: [],
   },
   {
     id: "brightness",
@@ -1315,13 +1316,12 @@ const commands = [
     keywords: ["performance", "battery saver"],
     source: {
       options: [
-        { id: "power-saver", title: "power saver", icon: "leaf.fill" },
-        { id: "balanced", title: "balanced", icon: "gauge.with.dots.needle.50percent" },
-        { id: "performance", title: "performance", icon: "bolt.fill" },
+        { id: "power-saver", title: "power saver", icon: "leaf.fill", call: ask("battery", "setMode", "power-saver") },
+        { id: "balanced", title: "balanced", icon: "gauge.with.dots.needle.50percent", call: ask("battery", "setMode", "balanced") },
+        { id: "performance", title: "performance", icon: "bolt.fill", call: ask("battery", "setMode", "performance") },
       ],
     },
-    // same unit the control center's battery module starts (polkit allows it).
-    steps: [["systemctl", "start", "legion-power-profile@{id}.service"]],
+    steps: [],
   },
   {
     id: "wifi",
@@ -1330,8 +1330,8 @@ const commands = [
     icon: "wifi",
     tags: ["network", "system"],
     keywords: ["wifi", "wireless", "internet"],
-    source: { options: onOff("wifi", "wifi.slash") },
-    steps: [["nmcli", "radio", "wifi", "{id}"]],
+    source: { options: onOff("wifi", "wifi", "wifi.slash") },
+    steps: [],
   },
   {
     id: "bluetooth-power",
@@ -1340,8 +1340,8 @@ const commands = [
     icon: "bluetooth",
     tags: ["bluetooth", "system"],
     keywords: ["bt"],
-    source: { options: onOff("bluetooth", "bluetooth.slash") },
-    steps: [["bluetoothctl", "power", "{id}"]],
+    source: { options: onOff("bluetooth", "bluetooth", "bluetooth.slash") },
+    steps: [],
   },
   {
     id: "theme",

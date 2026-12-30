@@ -49,7 +49,7 @@ test("a start takes the focused output and the sound of the press, and applies o
   assert.deepEqual(b.dispatch!.target, { on: true, output: "DP-1", sound: false });
   const still = observeIn(b.book, "record", avail({ phase: "starting" }, { asked: "start" }, 2));
   assert.equal(still.requests[0]!.phase, "pending");
-  assert.equal(observeIn(still, "record", avail(live, {}, 3)).requests[0]!.phase, "applied");
+  assert.equal(observeIn(still, "record", avail({ ...live, output: "DP-1" }, {}, 3)).requests[0]!.phase, "applied");
 });
 
 test("a press to start is for the output shown, a press to stop for the recording", () => {
@@ -91,6 +91,18 @@ test("only a stop replaces, and only a start", () => {
   // a vertical that says nothing about it refuses, as before.
   const plain = { ...record, ops: { setRecording: { ...record.ops.setRecording, replaces: undefined } } };
   assert.deepEqual(begin(starting, plain as never, "setRecording", false, avail(), 0).start, { error: "busy" });
+});
+
+test("a start while something else records is refused, and says what", () => {
+  for (const [seen, says] of [[{ output: "" }, "already recording part of the screen"], [{ output: "eDP-1" }, "already recording Built-in"]] as const) {
+    const a = avail({ ...live, ...seen }, { output: "DP-1" });
+    assert.deepEqual(press(emptyBook, true, a).start, { error: "busy" });
+    assert.equal(failText("record", "setRecording", "busy", (a as { state: unknown }).state), says);
+    assert.ok(press(emptyBook, false, a).dispatch, "a stop is of whatever records");
+  }
+  // one that came first doesn't settle ours: the script says ours didn't start.
+  const ours = press(emptyBook, true).book;
+  assert.equal(observeIn(ours, "record", avail({ ...live, output: "" }, {}, 2)).requests[0]!.phase, "pending");
 });
 
 test("already there is applied without a dispatch", () => {

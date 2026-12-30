@@ -12,8 +12,9 @@ import type { SymbolName } from "../symbols/names.ts";
 
 export const profiles = ["power-saver", "balanced", "performance"] as const;
 export type Profile = (typeof profiles)[number];
-export type BatteryReadback = { backend: boolean; percent: number; status: string; watts: number; profile: string; light?: PowerLight | null };
-export type Battery = { percent: number; charging: boolean; full: boolean; status: string; watts: number; profile: Profile | null; light: PowerLight | null };
+export type BatteryReadback = { backend: boolean; percent: number; status: string; watts: number; profile: string; modeRead?: string; light?: PowerLight | null };
+/** `modeRead`: the setMode request after whose write `profile` was read. */
+export type Battery = { percent: number; charging: boolean; full: boolean; status: string; watts: number; profile: Profile | null; modeRead: string; light: PowerLight | null };
 export type BatteryOps = { setMode: Profile; setPowerLight: LightPolicy };
 
 const profileLabels: Record<Profile, string> = { "power-saver": "Low Power", balanced: "Balanced", performance: "Performance" };
@@ -36,15 +37,17 @@ export function adoptBattery(raw: unknown): { state: Battery } | { unavailable: 
       status,
       watts: Number.isFinite(watts) && watts > 0 ? Math.round(watts * 10) / 10 : 0,
       profile: isProfile(r.profile) ? r.profile : null,
+      modeRead: typeof r.modeRead === "string" ? r.modeRead : "",
       light: r.light ?? null,
     },
   };
 }
 
+// no noop: the mode is read only as a card opens, and others set it too. set
+// again it changes nothing, and the reading after it is this request's own.
 const setMode: Op<Profile, Battery> = {
   parse: (raw) => (isProfile(raw) ? raw : undefined),
-  noop: (p, s) => s.profile === p,
-  settle: (p, s): Settle => (s.profile === p ? "applied" : "pending"),
+  settle: (p, s, r): Settle => (s.modeRead !== r.id ? "pending" : s.profile === p ? "applied" : { failed: "driver" }),
   timeoutMs: 15000,
 };
 

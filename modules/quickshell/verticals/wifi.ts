@@ -125,6 +125,8 @@ const setEnabled: Op<boolean, Wifi> = {
     if (read.value === next) return "applied";
     return read.final ? { failed: "denied" } : "pending";
   },
+  // the switch doesn't wait for a join or a scan.
+  replaces: (_, pending) => pending.op !== "setEnabled",
   timeoutMs: 8000,
 };
 

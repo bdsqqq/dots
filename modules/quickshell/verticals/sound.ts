@@ -21,6 +21,8 @@ export type SoundReadback = {
   sinks: readonly { node: number; name: string; gen: number; label: string }[];
   /** node id of the default sink, or -1. */
   current: number;
+  /** node id of the sink pipewire was told to prefer, or -1; not `current` while that one can't be used. */
+  configured?: number;
   /**
    * the latest `wpctl get-volume` of a node, or null; it binds the default
    * sink only when `node` is `current`. volume is 0..1 and may exceed 1
@@ -37,8 +39,14 @@ export type SoundReadback = {
 export type Confirmed = { node: number; muted: boolean; volume: number; final: boolean };
 export type Sink = { id: string; label: string; node: number };
 /** `volume` is unclamped percent (a 140% sink is 140); views clamp. */
-export type Sound = { sinks: readonly Sink[]; current: string | null; muted: boolean; volume: number; bound: boolean; confirmed: Readonly<Record<string, Confirmed>> };
-export type SoundOps = { selectOutput: string; setMuted: boolean; setVolume: { id: string; percent: number } };
+export type Sound = { sinks: readonly Sink[]; current: string | null; configured: string | null; muted: boolean; volume: number; bound: boolean; confirmed: Readonly<Record<string, Confirmed>> };
+/**
+ * mute, and volume without an `id`, are the default output's when they arrive.
+ * "toggle" becomes one or the other then, never in the driver. `unmute`: to be
+ * heard at that level; without it a muted output stays muted.
+ */
+export type SoundVolume = { id?: string; percent: number; unmute?: true };
+export type SoundOps = { selectOutput: string; setMuted: boolean | "toggle"; setVolume: SoundVolume };
 
 export const sinkId = (node: number, name: string, gen: number): string => opaqueId("s", [String(node), name, String(gen)]);
 const sinkPattern = handlePattern("s");
@@ -68,6 +76,7 @@ export function adoptSound(raw: unknown): { state: Sound } | { unavailable: stri
     state: {
       sinks,
       current: cur ? cur.id : null,
+      configured: sinks.find((x) => x.node === r.configured)?.id ?? null,
       muted: bound ? h["muted"] === true : false,
       volume: bound ? Math.max(0, Math.round((h["volume"] as number) * 100)) : 0,
       bound,
@@ -110,48 +119,63 @@ const selectOutput: Op<string, Sound> = {
   parse: (raw) => (typeof raw === "string" && sinkPattern.test(raw) ? raw : undefined),
   check: (id, s): StartError | undefined => (s.sinks.some((x) => x.id === id) ? undefined : "stale"),
   target: sinkTarget,
-  noop: (id, s) => s.current === id,
+  // in use only because the preferred one is away isn't chosen: that one would take over again.
+  noop: (id, s) => s.current === id && s.configured === id,
   settle: (id, s): Settle => {
-    if (s.current === id) return "applied";
+    if (s.current === id && s.configured === id) return "applied";
     return s.sinks.some((x) => x.id === id) ? "pending" : { failed: "disappeared" };
   },
   timeoutMs: 5000,
 };
 
-const setMuted: Op<boolean, Sound> = {
-  parse: (raw) => (typeof raw === "boolean" ? raw : undefined),
+type MuteTarget = NodeTarget & { muted: boolean };
+const setMuted: Op<boolean | "toggle", Sound> = {
+  parse: (raw) => (typeof raw === "boolean" || raw === "toggle" ? raw : undefined),
   check: (_, s): StartError | undefined => (s.bound ? undefined : "unavailable"),
   // the sink it was sent to: a default that changes meanwhile isn't this one.
-  target: (next, s) => {
+  target: (next, s): MuteTarget | undefined => {
     const k = s.current ? sinkTarget(s.current, s) : undefined;
-    return k && s.current ? { id: s.current, node: k.node, muted: next } : undefined;
+    return k && s.current ? { id: s.current, node: k.node, muted: next === "toggle" ? !s.muted : next } : undefined;
   },
   // `muted` is wpctl's reading: a rejected write left no optimistic value here.
   noop: (next, s) => s.muted === next,
-  settle: (next, s, r): Settle => settleWrite(r.target as NodeTarget | undefined, s, r.id, (c) => c.muted === next),
+  settle: (_, s, r): Settle => {
+    const t = r.target as MuteTarget | undefined;
+    return settleWrite(t, s, r.id, (c) => c.muted === t?.muted);
+  },
+  // right after a volume: replacing that could kill its writer halfway.
+  during: "wait",
   timeoutMs: 3000,
 };
 
-const setVolume: Op<{ id: string; percent: number }, Sound> = {
-  parse: (raw) =>
-    isRecord(raw) && typeof raw["id"] === "string" && sinkPattern.test(raw["id"]) && typeof raw["percent"] === "number" && Number.isFinite(raw["percent"]) && raw["percent"] >= 0 && raw["percent"] <= 100
-      ? { id: raw["id"], percent: Math.round(raw["percent"]) }
-      : undefined,
+const setVolume: Op<SoundVolume, Sound> = {
+  parse: (raw) => {
+    if (!isRecord(raw)) return undefined;
+    const id = raw["id"], percent = raw["percent"], unmute = raw["unmute"];
+    if (id !== undefined && !(typeof id === "string" && sinkPattern.test(id))) return undefined;
+    if (typeof percent !== "number" || !(percent >= 0 && percent <= 100)) return undefined;
+    if (unmute !== undefined && typeof unmute !== "boolean") return undefined;
+    const input: SoundVolume = { percent: Math.round(percent) };
+    if (id !== undefined) input.id = id;
+    if (unmute) input.unmute = true;
+    return input;
+  },
   // volume only for the default sink: the one whose audio is bound.
   check: (input, s): StartError | undefined => {
-    if (!s.sinks.some((x) => x.id === input.id)) return "stale";
-    if (input.id !== s.current || !s.bound) return "unavailable";
+    if (input.id !== undefined && !s.sinks.some((x) => x.id === input.id)) return "stale";
+    if ((input.id ?? s.current) !== s.current || !s.bound) return "unavailable";
     return undefined;
   },
   target: (input, s) => {
-    const k = sinkTarget(input.id, s);
-    return k ? { id: input.id, node: k.node, percent: input.percent } : undefined;
+    const id = input.id ?? s.current ?? "";
+    const k = sinkTarget(id, s);
+    return k ? Object.assign({ id, node: k.node, percent: input.percent }, input.unmute ? { unmute: true } : {}) : undefined;
   },
   // unclamped: a 140% sink asked for 100% still needs the write.
-  noop: (input, s) => s.current === input.id && s.volume === input.percent,
-  // the latest drag wins over one not confirmed yet.
-  replaces: (_, pending) => pending.op === "setVolume",
-  settle: (input, s, r): Settle => settleWrite(r.target as NodeTarget | undefined, s, r.id, (c) => Math.round(c.volume * 100) === input.percent),
+  noop: (input, s) => (input.id ?? s.current) === s.current && s.volume === input.percent && !(input.unmute && s.muted),
+  // the latest drag wins over one not confirmed yet; one to be heard also over a mute asked for before it.
+  replaces: (input, pending) => pending.op === "setVolume" || (input.unmute === true && pending.op === "setMuted"),
+  settle: (input, s, r): Settle => settleWrite(r.target as NodeTarget | undefined, s, r.id, (c) => Math.round(c.volume * 100) === input.percent && !(input.unmute && c.muted)),
   timeoutMs: 3000,
 };
 
@@ -183,6 +207,7 @@ export const sound = {
   // the toggle is "sound on": checked while unmuted. none until that was read.
   toggle: (s: Sound) => (s.bound ? { on: !s.muted, of: s.current ?? "", change: (next: boolean) => soundCall("setMuted", !next) } : null),
   range: soundRange,
+  choices: (s: Sound) => s.sinks.map((k) => ({ id: k.id, title: k.label, current: k.id === s.current, call: { vertical: "sound", op: "selectOutput", input: k.id } })),
   sections(s: Sound, _view: "detail" | "settings"): readonly Section<SoundOps>[] {
     const out: Section<SoundOps>[] = [];
     if (s.bound) out.push({ title: "Volume", rows: [{ key: "volume", kind: "range", label: "Volume", detail: s.muted ? "muted" : `${s.volume}%`, control: soundRange(s) }] });

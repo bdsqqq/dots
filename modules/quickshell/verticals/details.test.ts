@@ -8,8 +8,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { adoptIn, allVerticals, detailOf, faceOf, invokeIn, invokeJson, observeIn, rangeCall, readOut, slotOf, statusIn } from "./registry.ts";
-import { emptyBook, expire, type Availability } from "./vertical.ts";
+import { adoptIn, allVerticals, detailOf, faceOf, invokeIn, invokeJson, observeIn, rangeCall, readOut, resumeIn, slotOf, statusIn } from "./registry.ts";
+import { emptyBook, expire, failRequest, failureOf, pendingOf, type Availability } from "./vertical.ts";
 import { deviceId } from "./bluetooth.ts";
 import { sinkId, wpctlVolume } from "./sound.ts";
 
@@ -28,7 +28,7 @@ const bt = (over: object = {}) => ({
 const snd = (over: Record<string, unknown> = {}) => {
   const { muted = false, volume = 0.5, ...rest } = over;
   const r: Record<string, unknown> = {
-    backend: true, current: 41,
+    backend: true, current: 41, configured: rest["current"] ?? 41,
     sinks: [{ node: 41, name: "alsa.speakers", gen: 1, label: "Speakers" }, { node: 52, name: "bluez.buds", gen: 2, label: "buds" }],
     ...rest,
   };
@@ -83,13 +83,92 @@ test("sound: recycled node ids are stale, volume bounds, mute targets the sink i
   const v = invokeIn(emptyBook, "sound", "setVolume", { id: speakers, percent: 30 }, a, 0);
   const later = invokeIn(v.book, "sound", "setVolume", { id: speakers, percent: 60 }, a, 0);
   assert.deepEqual(later.dispatch?.input, { id: speakers, percent: 60 }, "the latest volume replaces one not confirmed yet");
-  assert.deepEqual(invokeIn(v.book, "sound", "setMuted", true, a, 0).start, { error: "busy" });
   assert.equal((statusIn(observeIn(v.book, "sound", at("sound", snd({ volume: 0.3, confirmed: { "sound-1": { node: 41, muted: false, volume: 0.3, final: false } } }))), "sound-1") as { phase: string }).phase, "applied");
   const m = invokeIn(emptyBook, "sound", "setMuted", true, a, 0);
   assert.deepEqual(m.dispatch?.target, { id: speakers, node: 41, muted: true });
   const moved = observeIn(m.book, "sound", at("sound", snd({ current: 52, muted: true })));
   assert.deepEqual(statusIn(moved, "sound-1"), { request: "sound-1", vertical: "sound", op: "setMuted", phase: "failed", reason: "disappeared" });
   assert.deepEqual(invokeIn(emptyBook, "sound", "setMuted", true, at("sound", snd({ muted: null, volume: null })), 0).start, { error: "unavailable" });
+});
+
+const speakersId = sinkId(41, "alsa.speakers", 1), budsId = sinkId(52, "bluez.buds", 2);
+
+test("sound: a mute waits for the volume in flight, then goes through the checks anew", () => {
+  const a = at("sound", snd());
+  const v = invokeIn(emptyBook, "sound", "setVolume", { percent: 30 }, a, 0);
+  const m = invokeIn(v.book, "sound", "setMuted", true, a, 10);
+  assert.deepEqual([m.start, m.dispatch], [{ accepted: "sound-2" }, undefined]);
+  assert.equal(pendingOf(m.book, "sound")!.id, "sound-1", "the volume is still the one in flight");
+  assert.equal(resumeIn(m.book, "sound", a, 20), null);
+  // the latest waits, alone. a volume from a drag still going leaves it there.
+  const t = invokeIn(m.book, "sound", "setMuted", "toggle", a, 20);
+  assert.equal(phase(t.book, "sound-2").reason, "replaced");
+  const drag = invokeIn(t.book, "sound", "setVolume", { percent: 35 }, a, 30);
+  assert.deepEqual([phase(drag.book, "sound-1").reason, phase(drag.book, "sound-3").phase], ["replaced", "pending"]);
+  // however the volume ends. its time runs from then.
+  const late = expire(drag.book, 60_000);
+  assert.deepEqual([phase(late, "sound-4").reason, phase(late, "sound-3").phase], ["timeout", "pending"]);
+  const sent = resumeIn(late, "sound", a, 60_000)!;
+  assert.deepEqual(sent.dispatch, { vertical: "sound", request: "sound-3", op: "setMuted", input: "toggle", target: { id: speakersId, node: 41, muted: true } });
+  assert.equal(phase(expire(sent.book, 62_999), "sound-3").phase, "pending");
+  assert.equal(phase(expire(sent.book, 63_000), "sound-3").reason, "timeout");
+  assert.equal(failureOf(failRequest(sent.book, "sound-3", "driver"), "sound")?.id, "sound-3", "though asked for before the volume");
+  // so already by then; the output gone; nothing known.
+  const only = failRequest(m.book, "sound-1", "driver");
+  const done = resumeIn(only, "sound", at("sound", snd({ muted: true })), 50)!;
+  assert.deepEqual([phase(done.book, "sound-2").phase, done.dispatch], ["applied", undefined]);
+  for (const now of [at("sound", snd({ current: 52 })), at("sound", { backend: false }), at("sound", snd({ heard: null }))]) {
+    const r = resumeIn(only, "sound", now, 50)!;
+    assert.deepEqual([phase(r.book, "sound-2").reason, r.dispatch], ["disappeared", undefined]);
+  }
+  // everything else is refused as before.
+  assert.deepEqual(invokeIn(v.book, "sound", "selectOutput", budsId, a, 1).start, { error: "busy" });
+});
+
+test("sound: volume of whatever is the output, and unmuting only when asked", () => {
+  const quiet = at("sound", snd({ muted: true, volume: 0.4 })), loud = at("sound", snd({ volume: 0.4 }));
+  const set = (input: unknown, a: Availability<unknown>) => invokeIn(emptyBook, "sound", "setVolume", input, a, 0);
+  assert.deepEqual(set({ percent: 10, unmute: true }, quiet).dispatch?.target, { id: speakersId, node: 41, percent: 10, unmute: true });
+  assert.deepEqual(set({ percent: 10 }, quiet).dispatch?.target, { id: speakersId, node: 41, percent: 10 });
+  assert.ok(set({ percent: 40, unmute: true }, quiet).dispatch, "the same level, but muted");
+  assert.equal(set({ percent: 40, unmute: true }, loud).dispatch, undefined);
+  assert.equal(set({ percent: 40 }, quiet).dispatch, undefined);
+  for (const bad of [{ percent: 10, unmute: "yes" }, { percent: 10, id: "default" }, { percent: 10, id: null }, {}]) assert.deepEqual(set(bad, loud).start, { error: "invalid" });
+  const book = set({ percent: 10, unmute: true }, quiet).book;
+  const read = (muted: boolean) => observeIn(book, "sound", at("sound", snd({ volume: 0.1, muted, confirmed: { "sound-1": { node: 41, muted, volume: 0.1, final: false } } })));
+  assert.deepEqual([phase(read(true), "sound-1").phase, phase(read(false), "sound-1").phase], ["pending", "applied"]);
+  // to be heard: over a mute from before, in flight or waiting.
+  const muting = invokeIn(emptyBook, "sound", "setMuted", true, loud, 0).book;
+  assert.deepEqual(invokeIn(muting, "sound", "setVolume", { percent: 10 }, loud, 0).start, { error: "busy" });
+  assert.ok(invokeIn(muting, "sound", "setVolume", { percent: 10, unmute: true }, loud, 0).dispatch);
+  const waiting = invokeIn(set({ percent: 10 }, loud).book, "sound", "setMuted", true, loud, 0).book;
+  const over = invokeIn(waiting, "sound", "setVolume", { percent: 20, unmute: true }, loud, 0).book;
+  assert.deepEqual(["sound-1", "sound-2", "sound-3"].map((id) => phase(over, id).phase), ["failed", "failed", "pending"]);
+});
+
+test("sound: mute's toggle becomes one or the other as it arrives", () => {
+  for (const muted of [true, false]) assert.deepEqual(invokeIn(emptyBook, "sound", "setMuted", "toggle", at("sound", snd({ muted })), 0).dispatch?.target, { id: speakersId, node: 41, muted: !muted });
+});
+
+test("sound: an output in use only while the chosen one is away can still be chosen", () => {
+  const away = at("sound", snd({ configured: 99 }));
+  const b = invokeIn(emptyBook, "sound", "selectOutput", speakersId, away, 0);
+  assert.ok(b.dispatch);
+  assert.equal(phase(observeIn(b.book, "sound", at("sound", snd({ configured: 99 }))), "sound-1").phase, "pending");
+  assert.equal(phase(observeIn(b.book, "sound", at("sound", snd())), "sound-1").phase, "applied");
+  assert.equal(invokeIn(emptyBook, "sound", "selectOutput", speakersId, at("sound", snd()), 0).dispatch, undefined);
+});
+
+test("bluetooth: the switch ends a connect or a scan, not another switch", () => {
+  const a = at("bluetooth", bt());
+  for (const [op, input] of [["setConnected", { id: deviceId("AA:BB:CC:00:11:22"), connected: true }], ["setScanning", true]] as const) {
+    const off = invokeIn(invokeIn(emptyBook, "bluetooth", op, input, a, 0).book, "bluetooth", "setEnabled", false, a, 1);
+    assert.equal(off.dispatch?.target, false);
+    assert.equal(phase(off.book, "bluetooth-1").reason, "replaced");
+    // its row isn't blamed while the switch is on its way.
+    assert.equal(failureOf(off.book, "bluetooth"), undefined);
+    assert.deepEqual(invokeIn(off.book, "bluetooth", "setEnabled", true, a, 2).start, { error: "busy" });
+  }
 });
 
 test("display: 3–100, ±1 applies", () => {
@@ -104,9 +183,14 @@ test("display: 3–100, ±1 applies", () => {
 
 test("battery: modes, custom means none checked", () => {
   const a = at("battery", { backend: true, percent: 72, status: "Charging", watts: 12.345, profile: "custom" });
+  const read = (profile: string, modeRead: string) => at("battery", { backend: true, percent: 72, status: "Charging", watts: 12, profile, modeRead });
   assert.deepEqual(invokeIn(emptyBook, "battery", "setMode", "turbo", a, 0).start, { error: "invalid" });
   const b = invokeIn(emptyBook, "battery", "setMode", "performance", a, 0);
-  assert.equal((statusIn(observeIn(b.book, "battery", at("battery", { backend: true, percent: 72, status: "Charging", watts: 12, profile: "performance" })), "battery-1") as { phase: string }).phase, "applied");
+  // only a reading after its own write counts, whatever the mode was said to be.
+  assert.equal(phase(observeIn(b.book, "battery", read("performance", "")), "battery-1").phase, "pending");
+  assert.equal(phase(observeIn(b.book, "battery", read("performance", "battery-1")), "battery-1").phase, "applied");
+  assert.equal(phase(observeIn(b.book, "battery", read("balanced", "battery-1")), "battery-1").reason, "driver");
+  assert.ok(invokeIn(emptyBook, "battery", "setMode", "balanced", read("balanced", ""), 0).dispatch, "others set it too: never taken as done");
   const d = detailOf(emptyBook, "battery", a, null, "");
   assert.equal(d.toggle, null);
   assert.deepEqual(d.sections.map((s) => s.title), ["Battery", "Power Mode"]);
@@ -313,7 +397,7 @@ test("sound: a node removed and re-added under the same id and name retires old 
   assert.ok(invokeIn(emptyBook, "sound", "selectOutput", sinkId(52, "bluez.buds", 3), at("sound", back), 0).dispatch);
   // a pending select of the old appearance fails even when the new one becomes default.
   const sel = invokeIn(emptyBook, "sound", "selectOutput", before, at("sound", snd()), 0);
-  const book = observeIn(sel.book, "sound", at("sound", { ...back, current: 52 }));
+  const book = observeIn(sel.book, "sound", at("sound", { ...back, current: 52, configured: 52 }));
   assert.deepEqual([phase(book, "sound-1").phase, phase(book, "sound-1").reason], ["failed", "disappeared"]);
 });
 

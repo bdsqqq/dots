@@ -4,7 +4,7 @@
  * goes through `invoke` here, so they share one parser and one set of checks.
  */
 import type { Choice } from "../launcher/results.ts";
-import { adoptWith, type RangeControl, type Row, begin, decode, failureOf, observe, pendingOf, statusOf, type AnyVertical, type Availability, type Begun, type Book, type Request } from "./vertical.ts";
+import { adoptWith, type RangeControl, type Row, begin, decode, failureOf, observe, pendingOf, resume, statusOf, type AnyVertical, type Availability, type Begun, type Book, type Request } from "./vertical.ts";
 import { driverLine, holdMs, needsCredentials, prune, radioGraceMs, rescanHoldMs, wifi, wifiMessage } from "./wifi.ts";
 import { bluetooth } from "./bluetooth.ts";
 import { confirmEveryMs, confirmTries, sound, wpctlVolume } from "./sound.ts";
@@ -52,6 +52,11 @@ export function adoptIn(id: string, raw: unknown, generation: number): Availabil
 
 export function invokeIn(book: Book, id: string, op: string, raw: unknown, avail: Availability<unknown>, now: number) {
   return begin(book, verticalOf(id), op, raw, avail, now);
+}
+
+export function resumeIn(book: Book, id: string, avail: Availability<unknown>, now: number) {
+  const v = verticalOf(id);
+  return v ? resume(book, v, avail, now) : null;
 }
 
 /** the ipc form: the input is JSON text. */

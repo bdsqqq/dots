@@ -8,6 +8,7 @@ import Made
 import "controls" as Controls
 import "verticals" as Verticals
 import "verticals/Logic.js" as Logic
+import "primitives/FrameLogic.js" as Events
 
 TestCase {
     id: test
@@ -400,6 +401,76 @@ TestCase {
         say("read true")
         started[2].exited(1, 0)
         compare(phase(r).phase, "applied")
+    }
+    // [action, outcome, reason] of each request's event since the last call.
+    function told() {
+        return Events.takeEventLines(Events.noIdentity).map(l => JSON.parse(l)).filter(e => e.operation === "control.change")
+            .map(e => [e.context.action, e.outcome, e.context.reasonCode ?? ""])
+    }
+    function test_the_switch_ends_a_scan_or_a_join() {
+        begin(5)
+        open()
+        still()
+        told()
+        const scan = registry.invoke("wifi", "rescan", null)
+        const run = started[0]
+        say("before 100")
+        compare(Object.keys(module.scans), [scan.accepted])
+        let off = registry.invoke("wifi", "setEnabled", false)
+        verify(off.accepted)
+        verify(!run.running, "the scan's process is stopped")
+        run.exited(0, 1)
+        still()
+        compare([Object.keys(module.scans).length, Object.keys(module.runs)], [0, [off.accepted]])
+        compare(phase(scan).reason, "replaced")
+        say("read false")
+        tryVerify(() => phase(off).phase === "applied", 100)
+        compare(told(), [["rescan", "skipped", "replaced"], ["setEnabled", "succeeded", ""]])
+        const join = registry.invoke("wifi", "connect", idOf("work"))
+        verify(join.accepted && module.watched !== null)
+        off = registry.invoke("wifi", "setEnabled", false)
+        verify(module.watched === null)
+        say("final true")
+        tryVerify(() => phase(off).phase === "failed", 100)
+        compare(told(), [["connect", "skipped", "replaced"], ["setEnabled", "failed", "denied"]])
+    }
+    // a mute behind a volume (vertical.ts `during`): the real Registry.qml sends it.
+    Component {
+        id: speakerType
+        QtObject {
+            property var sent: []
+            property var released: []
+            property var readback: heard({})
+            signal failed(string request, string reason)
+            function heard(confirmed) { return { backend: true, sinks: [{ node: 4, name: "s", gen: 1, label: "s" }], current: 4, configured: 4, heard: { node: 4, muted: false, volume: 0.5 }, confirmed: confirmed } }
+            function dispatch(request, op, target) { sent = sent.concat([request + " " + op]) }
+            function settled(request) { released = released.concat([request]) }
+        }
+    }
+    function test_a_waiting_request_is_sent_and_told_of_once() {
+        begin(2)
+        const speaker = speakerType.createObject(test)
+        const all = registryType.createObject(test, { supplied: { wifi: module, sound: speaker } })
+        told()
+        all.invoke("sound", "setVolume", { percent: 30 })
+        all.invoke("sound", "setMuted", true)
+        all.invoke("sound", "setMuted", true)
+        compare(speaker.sent, ["sound-1 setVolume"])
+        speaker.readback = speaker.heard({ "sound-1": { node: 4, muted: false, volume: 0.3, final: false } })
+        compare(speaker.sent, ["sound-1 setVolume", "sound-3 setMuted"])
+        speaker.failed("sound-3", "driver")
+        compare(speaker.released, ["sound-2", "sound-1", "sound-3"])
+        compare(told(), [["setMuted", "skipped", "replaced"], ["setVolume", "succeeded", ""], ["setMuted", "failed", "driver"]])
+        // it goes when the one before fails, too, and nothing is left behind.
+        all.invoke("sound", "setVolume", { percent: 40 })
+        all.invoke("sound", "setMuted", true)
+        speaker.failed("sound-4", "driver")
+        compare(speaker.sent.length, 4)
+        speaker.failed("sound-5", "driver")
+        compare(told().length, 2)
+        compare(Object.keys(all.asking).length, 0)
+        all.destroy()
+        speaker.destroy()
     }
     function test_a_rescan_settles_and_its_hold_ends() {
         begin(20)
