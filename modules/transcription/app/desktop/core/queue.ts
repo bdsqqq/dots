@@ -101,7 +101,7 @@ export function createQueue(deps: QueueDeps) {
     const names = item.review?.names ?? remembered.get(item.id)
     if (!names) return undefined
     const named = names.map(n => ({ track: n.track, name: n.name.trim() })).filter(n => n.name)
-    if (!named.length) throw new QueueError('no-names', 'Name at least one track. A track with no name is left out.')
+    if (!named.length) throw new QueueError('no-names', `Name at least one track of ${item.name}. A track with no name is left out.`)
     return named
   }
 
@@ -122,6 +122,8 @@ export function createQueue(deps: QueueDeps) {
   }
 
   function approve(item: QueueItem, speakers: SpeakerTrack[] | undefined) {
+    // A split still in flight is no longer wanted: its previews would only be thrown away.
+    splitting.get(item.id)?.abort()
     if (speakers) chosen.set(item.id, speakers)
     remembered.delete(item.id)
     deps.dropPreviews?.(item.id)
@@ -162,13 +164,20 @@ export function createQueue(deps: QueueDeps) {
   return {
     /**
      * Paths already waiting or processing are not added twice.
-     * `stage` holds the files for review ('split' = the next step splits tracks); without it they run at once.
+     * `stage` holds the files for review ('split' = the next step splits tracks); without it they run at once,
+     * including a file already staged, with the names it has. One reviewed but left unnamed refuses the whole call.
      */
     add(paths: readonly string[], stage?: 'split' | 'transcribe'): QueueItem[] {
-      const added = paths.map(raw => {
-        const path = resolve(raw)
-        const existing = items.find(i => i.path === path && (i.status === 'staged' || i.status === 'queued' || i.status === 'processing'))
-        if (existing) return existing
+      const resolved = paths.map(path => resolve(path))
+      const active = (path: string) => items.find(i => i.path === path && (i.status === 'staged' || i.status === 'queued' || i.status === 'processing'))
+      // Judged before anything is added or started.
+      if (!stage) for (const path of resolved) { const item = active(path); if (item?.status === 'staged') speakersFor(item) }
+      const added = resolved.map(path => {
+        const existing = active(path)
+        if (existing) {
+          if (!stage && existing.status === 'staged') approve(existing, speakersFor(existing))
+          return existing
+        }
         const item: QueueItem = { id: randomUUID(), path, name: basename(path), status: stage ? 'staged' : 'queued', ...(stage ? { next: stage } : {}), queuedAt: now().toISOString() }
         items.push(item); deps.onChange({ ...item }); changed()
         return item
@@ -205,8 +214,6 @@ export function createQueue(deps: QueueDeps) {
       for (const item of items.filter(i => i.status === 'staged')) {
         let speakers: SpeakerTrack[] | undefined
         try { speakers = speakersFor(item) } catch { skipped.push(item.name); continue }
-        // A split still in flight is no longer wanted: its previews would only be thrown away.
-        splitting.get(item.id)?.abort()
         approve(item, speakers); queued++
       }
       if (queued) void drain()

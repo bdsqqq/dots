@@ -137,9 +137,9 @@ export const contracts = {
     input: Empty, output: type({ revision: 'number', items: QueueItemSchema.array() }), failures: [], effect: 'read',
   }),
   'queue.add': op({
-    summary: 'Add recordings by absolute path. They wait for review unless mode is "run" (or the setting says immediate); "run" starts transcription, which uses the GPU. Paths must be inside the allowed folders.',
+    summary: 'Add recordings by absolute path. They wait for review unless mode is "run" (or the setting says immediate); "run" starts transcription, which uses the GPU, also for a file already waiting, with the names it has. Paths must be inside the allowed folders.',
     input: type({ paths: '1 <= string[] <= 500', 'mode?': "'review' | 'run'" }), output: QueueItemSchema.array(),
-    failures: ['invalid-input', 'denied', 'unavailable'], effect: 'write', cli: { positional: 'paths', paths: true },
+    failures: ['invalid-input', 'denied', 'conflict', 'unavailable'], effect: 'write', cli: { positional: 'paths', paths: true },
   }),
   'queue.advance': op({
     summary: 'Perform a waiting file\'s next step: split its tracks into listening copies, or (once split) send it to be transcribed with its names. Optional names are applied first.',
