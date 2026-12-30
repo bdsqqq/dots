@@ -2,7 +2,7 @@ import { basename, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Config, SpeakerTrack } from './config.ts'
 import type { TranscribeDeps } from './transcribe.ts'
-import type { QueueItem, TrackName, TrackPreview } from './protocol.ts'
+import type { ItemNames, QueueItem, TrackName, TrackPreview } from './protocol.ts'
 
 /** A queue item as it is written to disk: plus the speakers chosen in review, and names typed before listening copies were lost. */
 export type PersistedItem = QueueItem & { speakers?: SpeakerTrack[]; rememberedNames?: TrackName[] }
@@ -104,6 +104,22 @@ export function createQueue(deps: QueueDeps) {
     return named
   }
 
+  /** The review these names can be applied to, or the reason they cannot. Changes nothing. */
+  function reviewFor(item: QueueItem, names: readonly TrackName[]) {
+    if (item.status !== 'staged' || !item.review) throw new QueueError('not-advanceable', 'Split this file before naming its tracks.')
+    const known = new Set(item.review.tracks.map(t => t.index))
+    const bad = names.find(n => !known.has(n.track))
+    if (bad) throw new QueueError('invalid-names', `This file has no track ${bad.track}.`)
+    return item.review
+  }
+
+  function applyNames(item: QueueItem, names: readonly TrackName[]) {
+    const review = reviewFor(item, names)
+    const merged = new Map(review.names.map(n => [n.track, n.name]))
+    for (const n of names) merged.set(n.track, n.name)
+    update(item, { review: { ...review, names: review.tracks.map(t => ({ track: t.index, name: merged.get(t.index) ?? '' })) } })
+  }
+
   function approve(item: QueueItem, speakers: SpeakerTrack[] | undefined) {
     if (speakers) chosen.set(item.id, speakers)
     remembered.delete(item.id)
@@ -171,20 +187,18 @@ export function createQueue(deps: QueueDeps) {
     /** Names tracks of a staged file. An empty name leaves that track out of the transcript. */
     setNames(id: string, names: readonly TrackName[]): QueueItem {
       const item = find(id)
-      if (item.status !== 'staged' || !item.review) throw new QueueError('not-advanceable', 'Split this file before naming its tracks.')
-      const known = new Set(item.review.tracks.map(t => t.index))
-      const bad = names.find(n => !known.has(n.track))
-      if (bad) throw new QueueError('invalid-names', `This file has no track ${bad.track}.`)
-      const merged = new Map(item.review.names.map(n => [n.track, n.name]))
-      for (const n of names) merged.set(n.track, n.name)
-      update(item, { review: { ...item.review, names: item.review.tracks.map(t => ({ track: t.index, name: merged.get(t.index) ?? '' })) } })
+      applyNames(item, names)
       return { ...item }
     },
     /**
      * Sends every staged file on with what is known: the names given in review, otherwise the configured speakers.
      * A file that was reviewed but has no names stays staged and is reported, so nothing is transcribed as nobody.
+     * `names` are applied first. They are all judged before anything changes: one that is refused starts nothing.
      */
-    play(): { queued: number; skipped: string[] } {
+    play(names: ItemNames = []): { queued: number; skipped: string[] } {
+      const naming = names.map(n => ({ item: find(n.itemId), names: n.names }))
+      for (const n of naming) reviewFor(n.item, n.names)
+      for (const n of naming) applyNames(n.item, n.names)
       let queued = 0
       const skipped: string[] = []
       for (const item of items.filter(i => i.status === 'staged')) {

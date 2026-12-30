@@ -305,6 +305,27 @@ test('staged files wait: nothing runs until they are stepped forward, named, or 
   void c
 })
 
+test('play applies the names sent with it before starting; if any is refused, nothing starts or changes', async () => {
+  const transcribed: unknown[] = []
+  const idle = Promise.withResolvers<void>()
+  const queue = createQueue({
+    loadConfig: async () => defaultConfig,
+    transcribe: async (_d, _c, path, speakers) => { transcribed.push({ path, speakers }); return { output: path + '.md' } },
+    split: async id => fakeTracks(id), onChange: () => {}, onIdle: () => idle.resolve(),
+  })
+  const [a, b] = queue.add(['/x/a', '/x/b'], 'split') as [QueueItem, QueueItem]
+  queue.advance(a.id); while (!queue.items()[0]!.review) await sleep(1)
+  const before = queue.items()
+  const good = { itemId: a.id, names: [{ track: 1, name: 'Watts' }] }
+  expect(() => queue.play([good, { itemId: a.id, names: [{ track: 9, name: 'ghost' }] }])).toThrow('no track 9')
+  expect(() => queue.play([good, { itemId: b.id, names: [{ track: 1, name: 'x' }] }])).toThrow('Split this file')
+  expect(() => queue.play([good, { itemId: 'nope', names: [] }])).toThrow('No such queue item')
+  expect(queue.items()).toEqual(before)
+  expect(queue.play([good])).toEqual({ queued: 2, skipped: [] })
+  await idle.promise
+  expect(transcribed).toEqual([{ path: '/x/a', speakers: [{ track: 1, name: 'Watts' }, { track: 2, name: 'bruno' }] }, { path: '/x/b', speakers: undefined }])
+})
+
 test('cancelling a staged file stops its split, deletes its previews and never transcribes it', async () => {
   const gate = Promise.withResolvers<void>()
   let aborted = false

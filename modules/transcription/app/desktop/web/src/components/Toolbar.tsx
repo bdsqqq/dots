@@ -37,8 +37,15 @@ function ServerToolbar({ actions }: { actions: Pick<ToolbarActions, 'add' | 'set
     ...actions,
     async play() {
       // What was typed a moment ago (names, settings) applies to these files.
-      await Promise.all([...session.names.ids().map(id => session.names.flush(id)), session.settings.flush()])
-      const result = await session.client.call('queue.play', {})
+      const [drafts] = await Promise.all([
+        Promise.all(session.names.ids().map(async itemId => ({ itemId, names: await session.names.flush(itemId) }))),
+        session.settings.flush(),
+      ])
+      // Names whose own save failed go along with Play, so no file runs without them.
+      // A file that left review meanwhile (another window ran or cancelled it) has nothing left to name.
+      const reviewing = new Set(session.client.state.get().items.filter(i => i.status === 'staged' && i.review).map(i => i.id))
+      const unsaved = drafts.filter(draft => draft.names.length && reviewing.has(draft.itemId))
+      const result = await session.client.call('queue.play', unsaved.length ? { names: unsaved } : {})
       if (!result.ok) return session.report(result.failure.message)
       if (result.value.skipped.length) session.report(`Not started: ${result.value.skipped.join(', ')}. Name at least one track in each, or cancel them.`)
     },

@@ -53,7 +53,7 @@ function handlers(deps: OperationDeps): Handlers {
       return queue.advance(input.itemId)
     },
     'queue.setNames': input => queue.setNames(input.itemId, input.names),
-    'queue.play': () => queue.play(),
+    'queue.play': input => queue.play(input.names),
     'queue.cancel': input => queue.cancel(input.itemId),
     'queue.cancelAll': () => queue.cancelAll(),
     'queue.retry': input => queue.retry(input.itemId),

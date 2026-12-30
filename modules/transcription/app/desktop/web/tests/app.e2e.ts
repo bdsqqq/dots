@@ -90,6 +90,28 @@ test('Play sends every waiting file on: reviewed files with their names, the res
   expect(await values(row(page, 'beta.mkv').locator('.name-field'))).toEqual(['', '', ''])
 })
 
+test('Play sends along names whose own save failed; if Play is refused too, nothing runs and the text stays', async ({ app, page }) => {
+  await app.reviewed('alpha.mkv')
+  await app.open(page)
+  const refusal = { status: 409, contentType: 'application/json', body: JSON.stringify({ ok: false, failure: { kind: 'conflict', code: 'test', message: 'not now' } }) }
+  await page.route('**/api/op/queue.setNames', route => route.fulfill(refusal))
+  await page.route('**/api/op/queue.play', route => route.fulfill(refusal))
+  const name = row(page, 'alpha.mkv').locator('[aria-label="Name for track 1"]')
+  await name.fill('Watts')
+  await expect(row(page, 'alpha.mkv').locator('[data-slot="names-error"]')).toHaveText('Not saved: not now')
+
+  await page.locator('[data-action="play"]').click()
+  await expect(page.locator('[data-slot="banner"]')).toHaveText('not now')
+  await expect(name).toHaveValue('Watts')
+  expect(await serverStatus(app, 'alpha.mkv')).toBe('staged')
+
+  await page.unroute('**/api/op/queue.play')
+  await page.locator('[data-action="play"]').click()
+  await expect(row(page, 'alpha.mkv')).toHaveAttribute('data-status', 'saved')
+  const text = readFileSync(app.transcript('alpha.mkv'), 'utf8')
+  expect(text).toContain('**Watts:**'); expect(text).not.toContain('ana')
+})
+
 test('typed names survive a refetch, a refresh on focus and another window; a rejected save keeps the text and says why', async ({ app, page, context }) => {
   const id = await app.reviewed('alpha.mkv')
   await app.open(page)

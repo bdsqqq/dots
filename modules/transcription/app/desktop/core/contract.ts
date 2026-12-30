@@ -30,6 +30,9 @@ export type TrackPreview = typeof TrackPreviewSchema.infer
 export const TrackNameSchema = type({ track: 'number.integer >= 0', name: 'string <= 200' })
 export type TrackName = typeof TrackNameSchema.infer
 const TrackNames = TrackNameSchema.array().atMostLength(64)
+/** Names for tracks of several files at once. */
+const ItemNames = type({ itemId: 'string > 0', names: TrackNames }).array()
+export type ItemNames = typeof ItemNames.infer
 
 export const ReviewSchema = type({ split: 'boolean', tracks: TrackPreviewSchema.array(), names: TrackNameSchema.array() })
 export type Review = typeof ReviewSchema.infer
@@ -149,8 +152,9 @@ export const contracts = {
     failures: ['invalid-input', 'not-found', 'conflict'], effect: 'write',
   }),
   'queue.play': op({
-    summary: 'Send every waiting file to be transcribed (uses the GPU): reviewed files with their names, the rest with the settings. Files reviewed but left unnamed are held back and listed in "skipped".',
-    input: Empty, output: type({ queued: 'number', skipped: 'string[]' }), failures: [], effect: 'write',
+    summary: 'Send every waiting file to be transcribed (uses the GPU): reviewed files with their names, the rest with the settings. Files reviewed but left unnamed are held back and listed in "skipped". Optional names are applied first; if any is refused, nothing starts.',
+    input: type({ 'names?': ItemNames }), output: type({ queued: 'number', skipped: 'string[]' }),
+    failures: ['invalid-input', 'not-found', 'conflict'], effect: 'write',
   }),
   'queue.cancel': op({
     summary: 'Cancel one file that has not started. Its typed names and listening copies are discarded.',
