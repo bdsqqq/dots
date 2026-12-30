@@ -39,7 +39,21 @@ QtObject {
         c?.strip?.end(false, null)
     }
 
+    // why niri kept the last edge touch to itself. one event per reason until
+    // a touch comes through: a game may refuse many.
+    property string refusal: ""
+    function refused(reason): void {
+        if (typeof reason !== "string" || reason === refusal) return
+        refusal = reason
+        try { Logic.recordEvent("edge.pull", "interactive", "skipped", 0, { trigger: "stream", reasonCode: reason }) }
+        catch (e) { console.warn("edge stream: no event: " + e) }
+    }
+
     function accept(e): void {
+        if (e?.phase === "refused") {
+            refused(e.reason)
+            return
+        }
         if (!Number.isSafeInteger(e?.seq) || e.seq < 0) {
             drop()
             return
@@ -64,6 +78,7 @@ QtObject {
         }
         const c = contact
         if (e.phase === "down") {
+            refusal = ""
             const fresh = e.seq > lastSeq
             lastSeq = Math.max(lastSeq, e.seq)
             if (c || !fresh || busy || conflict) {

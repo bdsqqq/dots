@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import Quickshell
+import "primitives/FrameLogic.js" as Logic
 
 ShellCase {
     id: test
@@ -503,6 +504,26 @@ ShellCase {
         feed(up + up + batch + up)
         compare(commands, [d.action])
         compare(shell.surfaces.wanted, "none")
+    }
+
+    function pulls() {
+        return Logic.takeEventLines(Logic.noIdentity).map(l => JSON.parse(l)).filter(e => e.operation === "edge.pull")
+            .map(e => [e.outcome, e.context.trigger, e.context.reasonCode ?? ""].join(" "))
+    }
+    function test_refused() {
+        connect()
+        pulls()
+        const refuse = reason => feed(JSON.stringify({ phase: "refused", reason }) + "\n")
+        refuse("pointer_grab")
+        refuse("pointer_grab")
+        refuse("second_finger")
+        verify(shell.edgeStreamReady)
+        compare(pulls(), ["skipped stream pointer_grab", "skipped stream second_finger"])
+        feed(event("down", 1276, 300, 100) + event("move", 1000, 300, 300) + event("up", 1000, 300, 400))
+        compare(shell.surfaces.wanted, "center")
+        compare(pulls(), ["succeeded stream "])
+        refuse("second_finger")
+        compare(pulls(), ["skipped stream second_finger"])
     }
 
     function test_waiting_for_capture() {

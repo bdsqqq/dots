@@ -490,6 +490,7 @@ ShellRoot {
     component CornerPull: Primitives.EdgePull {
         required property var host
         zone: "right"
+        by: host.streamSize ? "stream" : "strip"
         owner: "center"
         showing: host.mapped
         observed: host.observed

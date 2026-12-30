@@ -141,6 +141,7 @@ PanelWindow {
     Primitives.EdgePull {
         id: puller
         zone: strip.zone
+        by: strip.streamSize ? "stream" : "strip"
         top: strip.top
         bezel: strip.top ? strip.barInset - (surface ? surface.lead : 0) : observed ? strip.extent.width : strip.width
         showing: strip.mapped
