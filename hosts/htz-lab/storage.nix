@@ -75,6 +75,8 @@ in
   systemd.services.projects-volume-health = {
     description = "Check VDO physical capacity and root headroom";
     path = [
+      # vdostats reads the volume through dmsetup.
+      pkgs.lvm2_vdo
       pkgs.util-linux
       pkgs.vdo
     ];
