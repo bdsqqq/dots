@@ -84,8 +84,8 @@ test("restarts share the compositor's choice, ignoring stale flags and other soc
       const args = run(script, env).split("\n");
       assert.equal(args.filter(arg => arg.startsWith("1,")).length, active ? 0 : singles);
       assert.deepEqual(args.filter(arg => arg.startsWith("3,")), [
-        "3,DU,*,*,R,niri msg action move-window-down-or-to-workspace-up",
-        "3,UD,*,*,R,niri msg action move-window-up-or-to-workspace-down",
+        "3,DU,*,*,R,niri msg action move-window-up-or-to-workspace-up",
+        "3,UD,*,*,R,niri msg action move-window-down-or-to-workspace-down",
         "3,RL,*,*,R,niri msg action move-column-left",
         "3,LR,*,*,R,niri msg action move-column-right",
       ]);

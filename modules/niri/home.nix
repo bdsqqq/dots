@@ -154,8 +154,8 @@ let
 
     exec ${lisgd}/bin/lisgd -d "$TOUCH_DEV" "''${GEOM[@]}" \
       -t 50 -m 1500 "''${LEGACY[@]}" \
-      -g '3,DU,*,*,R,niri msg action move-window-down-or-to-workspace-up' \
-      -g '3,UD,*,*,R,niri msg action move-window-up-or-to-workspace-down' \
+      -g '3,DU,*,*,R,niri msg action move-window-up-or-to-workspace-up' \
+      -g '3,UD,*,*,R,niri msg action move-window-down-or-to-workspace-down' \
       -g '3,RL,*,*,R,niri msg action move-column-left' \
       -g '3,LR,*,*,R,niri msg action move-column-right'
   '';
