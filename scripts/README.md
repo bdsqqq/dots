@@ -8,4 +8,3 @@ owns it. Change the script there; change the header here.
 | command | owner |
 |---|---|
 | `download-media.sh` | `modules/media-download/download-media.sh` |
-| `yt_transcript.sh` | `modules/media-download/yt-transcript.sh` |
