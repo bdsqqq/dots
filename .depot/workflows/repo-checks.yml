@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   credential-checks:
-    runs-on: depot-ubuntu-24.04
+    runs-on: depot-ubuntu-24.04-16
     env:
       TRACE_CLI_STORE: /tmp/trace-cli-spans.jsonl
       TRACE_CLI_RUNNER: depot-linux
