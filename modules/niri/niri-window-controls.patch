@@ -390,7 +390,7 @@ index 6162087..61f2d13 100644
              InputEvent::DeviceRemoved { device } => {
                  let device = device.id();
 diff --git a/src/input/touch_overview.rs b/src/input/touch_overview.rs
-index 7e29203..6cc7ba6 100644
+index 7e29203..ea2d24a 100644
 --- a/src/input/touch_overview.rs
 +++ b/src/input/touch_overview.rs
 @@ -10,6 +10,7 @@ use smithay::output::Output;
@@ -401,7 +401,16 @@ index 7e29203..6cc7ba6 100644
  use super::{InputBackend, TouchOverviewGrab};
  use crate::layout::tile::{overview_grip_contains, GRIP_STROKE};
  use crate::layout::{HitType, SizingMode, TouchSwipe, TouchSwipeOrigin};
-@@ -73,6 +74,7 @@ struct Scan {
+@@ -27,6 +28,8 @@ pub(crate) struct TouchOverview {
+     abort_grab: bool,
+     // After cancellation only slot identities survive, never positions. Even a
+     // late lift after lock or rotation mustn't activate a new client or UI.
++    // Only that lift or the next down in the slot may take one out: until then
++    // it also says that the release never came.
+     suppressed: HashSet<(String, i32)>,
+     skip_frame: Option<bool>,
+ }
+@@ -73,6 +76,7 @@ struct Scan {
  impl Niri {
      pub(crate) fn cancel_shell_touch(&mut self) {
          self.shell_edge.cancel();
@@ -409,7 +418,7 @@ index 7e29203..6cc7ba6 100644
          self.abort_overview_grip();
          self.cancel_touch_overview();
      }
-@@ -247,7 +249,7 @@ impl Niri {
+@@ -247,7 +251,7 @@ impl Niri {
          self.touch_overview.scan.is_some() && self.shell_edge.held().len() >= 4
      }
  
@@ -418,7 +427,7 @@ index 7e29203..6cc7ba6 100644
          if let Some(scan) = self.touch_overview.scan.take() {
              self.event_loop.remove(scan.timer);
              match scan.phase {
-@@ -313,7 +315,9 @@ impl State {
+@@ -313,7 +317,9 @@ impl State {
                  touch
                      .with_grab(|_, grab| {
                          let grab = grab.as_any();
@@ -428,8 +437,33 @@ index 7e29203..6cc7ba6 100644
                              || (self.niri.layout.is_overview_open()
                                  && grab.is::<TouchOverviewGrab>())
                      })
-@@ -437,7 +441,7 @@ impl State {
-             TouchUp { .. } | TouchCancel { .. } => t.suppressed.remove(&id),
+@@ -401,17 +407,7 @@ impl State {
+             TouchUp { event } => (event.device().id(), i32::from(event.slot()), event.time()),
+             TouchCancel { event } => (event.device().id(), i32::from(event.slot()), event.time()),
+             TouchFrame { event } => (event.device().id(), -1, event.time()),
+-            DeviceRemoved { device } => {
+-                self.niri.abort_overview_grip();
+-                self.niri.cancel_touch_overview();
+-                let id = device.id();
+-                self.niri
+-                    .touch_overview
+-                    .suppressed
+-                    .retain(|(dev, _)| *dev != id);
+-                return false;
+-            }
+-            DeviceAdded { .. } | GestureSwipeBegin { .. } => {
++            DeviceAdded { .. } | DeviceRemoved { .. } | GestureSwipeBegin { .. } => {
+                 self.niri.abort_overview_grip();
+                 self.niri.cancel_touch_overview();
+                 return false;
+@@ -434,10 +430,12 @@ impl State {
+         }
+         let t = &mut n.touch_overview;
+         let suppressed = match input {
+-            TouchUp { .. } | TouchCancel { .. } => t.suppressed.remove(&id),
++            TouchUp { .. } => t.suppressed.remove(&id),
++            // The finger may still be there, as when the touchscreen goes away.
++            TouchCancel { .. } => !t.suppressed.insert(id.clone()),
              TouchDown { .. } => {
                  // A new down supersedes a lost up for that exact slot.
 -                t.suppressed.remove(&id);
@@ -437,6 +471,15 @@ index 7e29203..6cc7ba6 100644
                  false
              }
              TouchMotion { .. } => t.suppressed.contains(&id),
+@@ -609,7 +607,7 @@ impl State {
+         {
+             // Smithay needs a pending frame to send wl_touch.cancel. The
+             // recognition scan's motions already reached it, but not frame().
+-            t.suppressed.clone_from(n.shell_edge.held());
++            t.suppressed.extend(n.shell_edge.held().iter().cloned());
+             n.seat.get_touch().unwrap().cancel(self);
+         } else if matches!(
+             action,
 diff --git a/src/input/touch_overview_grab.rs b/src/input/touch_overview_grab.rs
 index 3cf0432..b1bfef1 100644
 --- a/src/input/touch_overview_grab.rs
@@ -4199,10 +4242,10 @@ index fd1dbed..dcb5426 100644
          // A closed window, or nothing new.
 diff --git a/src/tests/window_controls.rs b/src/tests/window_controls.rs
 new file mode 100644
-index 0000000..9199469
+index 0000000..e0830d1
 --- /dev/null
 +++ b/src/tests/window_controls.rs
-@@ -0,0 +1,1312 @@
+@@ -0,0 +1,1424 @@
 +//! The lights and the resize handle of windows: who gets a touch, windows that go away in the
 +//! middle of one, and that nothing happens at rest.
 +
@@ -4874,6 +4917,118 @@ index 0000000..9199469
 +        }
 +    }
 +    assert!(acted.is_empty(), "{acted:?}");
++}
++
++#[test]
++fn a_lost_finger_is_remembered_until_its_slot_is_used_or_it_is_lifted() {
++    use smithay::backend::input::{InputEvent as Event, InputTime};
++
++    use super::test_input_backend::TestInputDevice;
++
++    let mut closed = Vec::new();
++    for between in ["nothing", "pinch", "cancel", "device", "cancel, device"] {
++        for then in ["found", "lifted", "found in the app"] {
++            // Nothing more comes from one that was cancelled, or whose device is gone.
++            if then == "lifted" && !["nothing", "pinch"].contains(&between) {
++                continue;
++            }
++            let (mut f, id, events) = client();
++            open_lights(&mut f);
++            finger(&mut f, 0, CLOSE, 0, Some(false));
++            f.niri().hold_window_control();
++            if !between.starts_with("cancel") {
++                let idle = crate::input::window_controls::FINGER_IDLE;
++                let now = std::time::Instant::now();
++                f.niri_state().expire_window_control_fingers(now + idle);
++                assert!(f.niri().shell_edge.held().is_empty());
++            }
++            match between {
++                "pinch" => {
++                    for (ms, radius) in [(11_000, 0.25), (11_040, 0.21), (11_080, 0.25)] {
++                        for slot in 1..5 {
++                            let x = if slot & 1 == 0 { -radius } else { radius };
++                            let y = if slot & 2 == 0 { -radius } else { radius };
++                            let event = TestTouchEvent {
++                                time: InputTime::from_millis(ms),
++                                slot,
++                                pos: (0.5 + x, 0.5 + y),
++                            };
++                            let event: Event<TestInputBackend> = if ms == 11_000 {
++                                Event::TouchDown { event }
++                            } else {
++                                Event::TouchMotion { event }
++                            };
++                            f.niri_state().process_input_event(event);
++                        }
++                        frame(&mut f, ms);
++                        let active = f.niri().layout.touch_overview_active();
++                        assert_eq!(active, ms > 11_000);
++                    }
++                    for slot in 1..5 {
++                        finger(&mut f, slot, CLOSE, 11_100, Some(true));
++                    }
++                }
++                _ => {
++                    if between.starts_with("cancel") {
++                        cancel(&mut f, 11_000);
++                    }
++                    if between.ends_with("device") {
++                        let device = TestInputDevice("test");
++                        f.niri_state().process_input_event(
++                            Event::<TestInputBackend>::DeviceRemoved { device },
++                        );
++                        f.niri().seat.add_touch();
++                    }
++                }
++            }
++            f.niri_state().refresh_and_flush_clients();
++            f.niri_complete_animations();
++            settle(&mut f, id);
++            if !is_open(&mut f) {
++                finger(&mut f, 1, (25., 14.), 11_500, Some(false));
++                finger(&mut f, 1, (25., 14.), 11_540, Some(true));
++                f.niri_complete_animations();
++            }
++            assert!(is_open(&mut f), "{between}, {then}");
++            f.niri().window_controls.opened_long_ago();
++            assert!(!closes_requested(&mut f, id));
++
++            match then {
++                "lifted" => finger(&mut f, 0, CLOSE, 11_800, Some(true)),
++                "found in the app" => {
++                    // It gets the whole touch, as from any finger.
++                    seen(&mut f, id, &events);
++                    finger(&mut f, 0, (300., 400.), 12_000, Some(false));
++                    finger(&mut f, 0, (300., 410.), 12_020, None);
++                    finger(&mut f, 0, (300., 410.), 12_040, Some(true));
++                    let events = seen(&mut f, id, &events);
++                    let touch = ["down", "frame", "motion", "frame", "up", "frame"];
++                    // This client doesn't ask for the touchscreen again after it was gone.
++                    if !between.contains("device") {
++                        assert_eq!(events, touch, "{between}");
++                    }
++                    finger(&mut f, 0, (25., 14.), 12_100, Some(false));
++                    finger(&mut f, 0, (25., 14.), 12_140, Some(true));
++                    f.niri_complete_animations();
++                    f.niri().window_controls.opened_long_ago();
++                }
++                _ => {
++                    finger(&mut f, 0, CLOSE, 12_000, Some(false));
++                    finger(&mut f, 0, CLOSE, 12_040, Some(true));
++                    if closes_requested(&mut f, id) {
++                        closed.push(between);
++                        continue;
++                    }
++                }
++            }
++            assert!(!closes_requested(&mut f, id));
++            // The next tap is as good as any.
++            finger(&mut f, 0, CLOSE, 13_000, Some(false));
++            finger(&mut f, 0, CLOSE, 13_040, Some(true));
++            assert!(closes_requested(&mut f, id), "{between}, {then}");
++        }
++    }
++    assert!(closed.is_empty(), "{closed:?}");
 +}
 +
 +#[test]
