@@ -4,6 +4,7 @@
 import QtQuick
 import QtTest
 import Quickshell
+import "design" as Design
 
 TestCase {
     id: test
@@ -384,5 +385,36 @@ TestCase {
         }
         verify("1.000" in seen)
         verify(Object.keys(seen).length > 1, "it moves")
+    }
+    function test_the_list_stretches_past_its_start() {
+        fill(20, 20)
+        const c = make()
+        c.isOpen = true
+        tryVerify(() => c.slide.still && c.usable)
+        wait(50)
+        const l = list(c)
+        verify(l.interactive)
+        const past = () => l.contentItem.mapToItem(l, 0, 0).y + l.contentY
+        const at = l.contentY, extent = l.contentHeight
+        const t = touchEvent(c.contentItem)
+        t.press(0, l, 100, 100).commit()
+        for (let i = 1; i <= 10; i++) { wait(16); t.move(0, l, 100, 100 + i * 10).commit() }
+        wait(40)
+        verify(past() > 40 && past() < 50, "stretched: " + past())
+        // another finger changes nothing by landing or lifting.
+        const was = past()
+        t.stationary(0).press(1, l, 200, 100).commit()
+        wait(40)
+        compare(past(), was)
+        t.stationary(0).release(1, l, 200, 100).commit()
+        wait(40)
+        compare(past(), was)
+        t.release(0, l, 100, 100 + 100).commit()
+        tryVerify(() => past() === 0 && !l.moving)
+        compare(Design.Motion.active, 0)
+        compare(l.contentY, at)
+        compare(l.contentHeight, extent)
+        compare(closes, 0)
+        verify(c.isOpen)
     }
 }

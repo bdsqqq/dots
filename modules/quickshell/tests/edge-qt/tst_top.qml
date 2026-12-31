@@ -1418,6 +1418,72 @@ TestCase {
         verify(wanted)
     }
 
+    // past its end the grid stretches, its glass with it, and nothing else changes.
+    function test_a_list_stretches_past_its_end() {
+        open()
+        panel.height = 300
+        wait(40)
+        const grid = find(panel.contentItem, i => "flickableDirection" in i)
+        const past = () => grid.contentItem.mapToItem(grid, 0, 0).y + grid.contentY
+        const end = grid.contentHeight - grid.height
+        let t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 60)
+        drag(t, 0, panel, 200, 60, 160, 10)
+        wait(40)
+        const one = past()
+        verify(Math.abs(one - Logic.stretchOf(100, 200)) < 6, "by the rule: " + one)
+        compare(grid.contentY, 0)
+        compare(panel.glassTop, panel.panelTopGap + one, "its glass too")
+        // another finger takes over.
+        t.stationary(0).press(1, panel.ground, 300, 60).commit()
+        wait(40)
+        compare(past(), one, "landing")
+        for (let i = 1; i <= 8; i++) { wait(16); t.stationary(0).move(1, panel.ground, 300, 60 + i * 12.5).commit() }
+        wait(40)
+        const two = past()
+        verify(Math.abs(two - Logic.stretchOf(Logic.unstretch(one, 200) + 100, 200)) < 1.5, "it goes on: " + one + " to " + two)
+        t.release(0, panel.ground, 200, 160).stationary(1).commit()
+        wait(40)
+        compare(past(), two, "lifting one")
+        t.release(1, panel.ground, 300, 160).commit()
+        // caught on its way home, and taken back into the grid.
+        tryVerify(() => past() < two / 2)
+        t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 200)
+        const caught = past()
+        verify(caught > 0)
+        wait(40)
+        compare(past(), caught, "held")
+        t.move(0, panel.ground, 200, 199).commit()
+        wait(40)
+        verify(past() <= caught && past() > caught - 2, "no jump: " + caught + " to " + past())
+        drag(t, 0, panel, 200, 199, 80, 12)
+        wait(40)
+        compare(past(), 0)
+        verify(grid.contentY > 10 && grid.contentY < 119, "scrolls on: " + grid.contentY)
+        wait(150)
+        up(t, 0, panel, 200, 80)
+        // thrown at the end, a little.
+        grid.contentY = end - 30
+        t = touchEvent(panel.contentItem)
+        down(t, 0, panel, 200, 250)
+        drag(t, 0, panel, 200, 250, 210, 4)
+        up(t, 0, panel, 200, 210)
+        let most = 0
+        for (let n = 0; n < 300 && (n < 20 || grid.moving || Design.Motion.active > 0); n++) { most = Math.max(most, -past()); wait(4) }
+        verify(most > 2 && most < 60, "thrown: " + most)
+        compare(past(), 0)
+        compare(grid.contentY, end)
+        verify(!grid.moving)
+        compare(Design.Motion.active, 0, "nothing runs")
+        compare(registry.calls.length, 0, "nothing was pressed")
+        compare(panel.slide.position, 1)
+        verify(wanted)
+        // a wheel stops there.
+        mouseWheel(grid, 200, 100, 0, -600)
+        for (let n = 0; n < 40; n++) { compare(past(), 0); wait(8) }
+    }
+
     // ── taps outside
     function tap(window, x, y) {
         const t = touchEvent(window.contentItem)

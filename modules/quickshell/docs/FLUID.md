@@ -125,7 +125,7 @@ with `QS_EDGE_STREAM=1` too, [niri's passive stream](../EdgeStream.qml) covers e
 | bar | top-left zone down; drag up on the bar | 32 | `snapTarget` | none |
 | expansion card | drag up or down, on it or beside it ([layers](#layers-under-one-finger)) | [stretches](./MOTION-MATERIAL.md), out of shape | the finger past 96px (`gooCommit`), projected, into its tile; else home, both on the [goo spring](../controlcenter/goo.ts:19) | — |
 | toasts | horizontal swipe on a card | card width | projected past half → dismiss with its velocity | rubber-band toward the screen centre |
-| lists (center, grid, picker) | Flickable | — | Flickable's own | overshoot drawn through `rubberband`, layout extent unchanged |
+| lists (center, grid, picker) | Flickable | — | Flickable's own | a finger's drag [stretches](./MOTION-MATERIAL.md) what is drawn past an end, a flick brings its speed; layout extent and scroll position unchanged ([Overscroll](../primitives/Overscroll.qml)) |
 | buttons, discs, tiles, rows | press | — | `press` spring | — |
 | slider, switch | [as today](../primitives/knob.ts) | — | — | slider knob rubber-bands 0–8px past either end |
 

@@ -3,6 +3,7 @@
 import QtQuick
 import QtTest
 import Quickshell
+import "design" as Design
 import "launcher" as Launcher
 
 Item {
@@ -30,6 +31,29 @@ Item {
         function shown() { return all().filter(i => i.visible).sort((a, b) => a.y - b.y) }
         function init() { list.rows = rows(30, 0); list.contentY = -52; list.currentIndex = 0; list.ran = []; wait(20) }
 
+        function test_it_stretches_past_its_start() {
+        const past = () => list.contentItem.mapToItem(list, 0, 0).y + list.contentY
+        const at = list.contentY, extent = list.contentHeight
+        const t = touchEvent(list)
+        t.press(0, list, 100, 100).commit()
+        for (let i = 1; i <= 10; i++) { wait(16); t.move(0, list, 100, 100 + i * 10).commit() }
+        wait(40)
+        verify(past() > 40 && past() < 50, "stretched: " + past())
+        // another finger changes nothing by landing or lifting.
+        const was = past()
+        t.stationary(0).press(1, list, 200, 100).commit()
+        wait(40)
+        compare(past(), was)
+        t.stationary(0).release(1, list, 200, 100).commit()
+        wait(40)
+        compare(past(), was)
+        t.release(0, list, 100, 100 + 100).commit()
+        tryVerify(() => past() === 0 && !list.moving)
+        compare(Design.Motion.active, 0)
+        compare(list.contentY, at)
+        compare(list.contentHeight, extent)
+            compare(list.ran.length, 0)
+        }
         function test_every_row_in_view_is_its_own() {
             for (const y of [-52, 0, 37.5, 500, list.contentHeight - list.height]) {
                 list.contentY = y

@@ -41,7 +41,7 @@ Flickable {
     contentHeight: Math.max(0, count * (rowHeight + spacing) - spacing)
     clip: true
     // flick is the touch path: the reason this launcher exists.
-    boundsBehavior: Flickable.StopAtBounds
+    Primitives.Overscroll { target: root }
     flickableDirection: Flickable.VerticalFlick
 
     function forceLayout(): void {}

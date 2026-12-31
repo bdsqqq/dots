@@ -583,7 +583,7 @@ PanelWindow {
                 model: rowModel
                 spacing: 0
                 interactive: contentHeight + topMargin > height + 0.5
-                boundsBehavior: Flickable.StopAtBounds
+                Primitives.Overscroll { id: past; target: notificationList }
                 // rows recede at the title row's bottom: the first card's top.
                 readonly property real headerBottom: topMargin
 
@@ -768,7 +768,7 @@ PanelWindow {
                     // lifts, shrinks about its top centre, dims and blurs while
                     // the next row, drawn in front, covers it. one transform
                     // for the row's ink and the same rects for its glass.
-                    readonly property real viewY: y - notificationList.contentY
+                    readonly property real viewY: y - notificationList.contentY + past.offset
                     readonly property var recession: Logic.recede(viewY, contentH, gap, notificationList.headerBottom)
                     readonly property var span: Logic.visibleSpan(recession, viewY, contentH, gap)
                     z: index

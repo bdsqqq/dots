@@ -560,7 +560,7 @@ PanelWindow {
                 model: rowModel
                 spacing: 0
                 interactive: contentHeight + topMargin > height + 0.5
-                boundsBehavior: Flickable.StopAtBounds
+                Primitives.Overscroll { id: past; target: list }
                 readonly property real headerBottom: topMargin
 
                 function blurRows(): var {
@@ -708,7 +708,7 @@ PanelWindow {
                     }
                     Behavior on height { id: grow; enabled: row.made && !row.birth; NumberAnimation { duration: 150; easing.type: Easing.OutQuint } }
 
-                    readonly property real viewY: y - list.contentY
+                    readonly property real viewY: y - list.contentY + past.offset
                     readonly property var recession: Logic.recede(viewY, contentH, gap, list.headerBottom)
                     readonly property var span: Logic.visibleSpan(recession, viewY, contentH, gap)
                     z: index

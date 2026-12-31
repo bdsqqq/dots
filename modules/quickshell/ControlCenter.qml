@@ -607,9 +607,11 @@ PanelWindow {
     // screen, not the window: that has no height yet as it maps, and a pull
     // measured against it is a wild throw.
     readonly property real restBottom: Math.min(screen.height - inset.position, grid.height - Grid.padding)
+    // where the grid is drawn: scrolled, and stretched past an end.
+    readonly property real scrolled: flickable.contentY - past.offset
     // the grid's span in the viewport: scrolling and expansion move it (and
     // the glass with it) over the frozen snapshot; the pixels stay put.
-    readonly property real glassTop: panelTopGap - flickable.contentY
+    readonly property real glassTop: panelTopGap - scrolled
     readonly property real glassBottom: glassTop + grid.height - Grid.padding - panelTopGap
     // one painter's outlines, relative to its strip's top and the window's
     // left edge. a lifted slot has none: it is the expansion card while
@@ -707,7 +709,7 @@ PanelWindow {
         anchors.fill: parent
         edge: inset.position
         fades: !(controlCenter.beneath && controlCenter.bar.letsThrough)
-        crossed: inset.position > 0 && motion.revealed && (controlCenter.slideY < 0 || flickable.contentY > 0 || pages.layers.some(card => card.cardRect !== null && card.cardRect.y < 0))
+        crossed: inset.position > 0 && motion.revealed && (controlCenter.slideY < 0 || controlCenter.scrolled > 0 || pages.layers.some(card => card.cardRect !== null && card.cardRect.y < 0))
     }
 
     // a grid taller than the screen ends where it does at rest, on its way too:
@@ -740,7 +742,7 @@ PanelWindow {
                 required property int index
                 readonly property var draw: controlCenter.panelGrid.draws[index] ?? { y: 0, height: 0, keys: [] }
                 x: -spec.spill
-                y: draw.y - flickable.contentY - spec.spill
+                y: draw.y - controlCenter.scrolled - spec.spill
                 width: stack.width + spec.spill * 2
                 height: draw.height + spec.spill * 2
                 visible: shapes.length > 0
@@ -759,7 +761,7 @@ PanelWindow {
             contentWidth: width
             contentHeight: controlCenter.grid.height
             // `cut` cuts it, and `page` where the bar is.
-            boundsBehavior: Flickable.StopAtBounds
+            Primitives.Overscroll { id: past; target: flickable }
             // disabled, qt takes the grab of what is pressed or held in it.
             enabled: !expansion.active
             // the grid holds still under a card, collapsing too; closing ends
@@ -1117,7 +1119,7 @@ PanelWindow {
         readonly property var slot: controlCenter.lifted === "" ? null : controlCenter.slotOf(controlCenter.lifted)
         source: slot === null ? null : {
             x: slot.rect.x,
-            y: slot.rect.y - flickable.contentY,
+            y: slot.rect.y - controlCenter.scrolled,
             width: slot.rect.width,
             height: slot.rect.height
         }
@@ -1215,7 +1217,7 @@ PanelWindow {
             case "sound": return { rect: grid.sound, item: soundCard, radius: 28 }
         }
         // in the viewport's top right, wherever the grid is scrolled.
-        if (key === Grid.unplacedKey) return { rect: Grid.unplacedRect(panelWidth, panelTopGap + flickable.contentY), item: null, radius: 6 }
+        if (key === Grid.unplacedKey) return { rect: Grid.unplacedRect(panelWidth, panelTopGap + scrolled), item: null, radius: 6 }
         for (let i = 0; i < slotTiles.count; i++) {
             const item = slotTiles.itemAt(i)
             if (item && item.tile.key === key) return { rect: item.tile.rect, item: item, radius: item.tile.radius }

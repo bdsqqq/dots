@@ -411,7 +411,7 @@ Item {
                         contentWidth: width
                         contentHeight: body.item ? body.item.implicitHeight : root.source.height
                         interactive: xp.scrolls && !root.pinned
-                        boundsBehavior: Flickable.StopAtBounds
+                        Primitives.Overscroll { target: list }
                         clip: xp.scrolls
                         layer.enabled: xp.moving
                         layer.smooth: true
