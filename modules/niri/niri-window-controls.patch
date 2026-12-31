@@ -327,10 +327,10 @@ index 7e29203..2e739ee 100644
                      })
 diff --git a/src/input/window_controls.rs b/src/input/window_controls.rs
 new file mode 100644
-index 0000000..a0a69c6
+index 0000000..51b8e56
 --- /dev/null
 +++ b/src/input/window_controls.rs
-@@ -0,0 +1,1393 @@
+@@ -0,0 +1,1457 @@
 +//! Lights and a resize handle at the corners of windows, for touch and mouse.
 +//!
 +//! The dots grow into three buttons when tapped. They are drawn in [`render_helpers`], the state
@@ -339,7 +339,7 @@ index 0000000..a0a69c6
 +//!
 +//! [`render_helpers`]: crate::render_helpers::window_controls
 +
-+use std::time::Duration;
++use std::time::{Duration, Instant};
 +
 +use calloop::timer::{TimeoutAction, Timer};
 +use calloop::RegistrationToken;
@@ -408,6 +408,9 @@ index 0000000..a0a69c6
 +const OPEN_TARGET: (f64, f64) = (156., 62.);
 +
 +const HOLD_DELAY: Duration = Duration::from_millis(450);
++/// A finger that isn't heard of for so long may have been lifted unnoticed. As for the gestures of
++/// the whole hand.
++pub(crate) const FINGER_IDLE: Duration = Duration::from_secs(10);
 +/// How long an action shows its effect on the icons before the lights shrink.
 +const LINGER: Duration = Duration::from_millis(620);
 +/// A finger that moves this far no longer holds, or drags the window.
@@ -548,6 +551,32 @@ index 0000000..a0a69c6
 +            light.pressed_goal = 0.;
 +        }
 +        self.settled = false;
++    }
++
++    /// The light that is drawn here. Where two of them run together, it is the one whose color is
++    /// seen, as in the shader.
++    fn drawn_at(&self, pos: Point<f64, Logical>) -> Option<usize> {
++        let frame = self.frame();
++        let distance = |i: usize| {
++            let [head_x, head_y, tail_x, tail_y] = frame.lights[i].map(f64::from);
++            let (x, y) = (head_x - tail_x, head_y - tail_y);
++            let (px, py) = (pos.x - tail_x, pos.y - tail_y);
++            let along = (px * x + py * y) / (x * x + y * y).max(f64::MIN_POSITIVE);
++            let along = along.clamp(0., 1.);
++            (px - x * along).hypot(py - y * along) - f64::from(frame.radii[i])
++        };
++        (0..3)
++            .map(|i| (i, distance(i)))
++            .filter(|(_, distance)| *distance <= LIGHT_REACH - LIGHT_RADIUS)
++            .min_by(|a, b| a.1.total_cmp(&b.1))
++            .map(|(i, _)| i)
++    }
++
++    /// Whether a light is a button now: open, in its place and still, as far as one can see.
++    fn is_button(&self, i: usize) -> bool {
++        let light = &self.lights[i];
++        let pull = light.pull[0].off_by(0.) + light.pull[1].off_by(0.);
++        self.want_open && light.open.off_by(1.) < 0.05 && pull < 0.025
 +    }
 +
 +    fn at_rest(&self) -> bool {
@@ -698,6 +727,8 @@ index 0000000..a0a69c6
 +    lights: Vec<Lights>,
 +    press: Option<Press>,
 +    abort: bool,
++    /// Whether one is running, for the fingers on a control.
++    finger_timer: bool,
 +}
 +
 +impl WindowControls {
@@ -783,6 +814,17 @@ index 0000000..a0a69c6
 +                    return Some((window.clone(), part));
 +                }
 +            }
++        } else {
++            // A light may be pulled out of its window.
++            let mut all = self.window_controls.lights.iter().filter(|l| l.want_open);
++            let light = all.find_map(|l| {
++                let rect = self.layout.controls_rect(output, &l.window)?;
++                let i = l.drawn_at(pos - rect.loc)?;
++                Some((l.window.clone(), ControlPart::Light(i)))
++            });
++            if light.is_some() {
++                return light;
++            }
 +        }
 +
 +        let focused = &self.layout.focus()?.window;
@@ -812,8 +854,7 @@ index 0000000..a0a69c6
 +        if since < DOUBLE_CLICK_TIME && within(pos, (0., 0.), REST_TARGET) {
 +            return Some(ControlPart::Backdrop);
 +        }
-+        let on = |i: &usize| (pos.x - OPEN[*i].0).hypot(pos.y - OPEN[*i].1) <= LIGHT_REACH;
-+        if let Some(i) = (0..3).find(on) {
++        if let Some(i) = lights.drawn_at(pos) {
 +            return Some(ControlPart::Light(i));
 +        }
 +        if within(pos, (0., 0.), OPEN_TARGET) {
@@ -904,43 +945,6 @@ index 0000000..a0a69c6
 +        if let Some(timer) = press.and_then(|press| press.timer.take()) {
 +            self.event_loop.remove(timer);
 +        }
-+    }
-+
-+    /// The light that is still stretched and is drawn here, to catch it.
-+    fn stretched_light_at(
-+        &self,
-+        pos: Point<f64, Logical>,
-+        under: &PointContents,
-+    ) -> Option<(Window, ControlPart)> {
-+        let mut all = self.window_controls.lights.iter();
-+        let lights = all.find(|l| l.want_open && !l.settled)?;
-+        let window = &lights.window;
-+        if matches!(&under.window, Some((other, _)) if other != window) {
-+            return None;
-+        }
-+        let is_stretched = |i: &usize| lights.lights[*i].pull.iter().any(|p| p.value != 0.);
-+        let i = (0..3)
-+            .filter(is_stretched)
-+            .find(|i| self.is_on_pulled_light(window, *i, pos))?;
-+        Some((window.clone(), ControlPart::Light(i)))
-+    }
-+
-+    /// Whether this is on the light, wherever it is pulled to.
-+    fn is_on_pulled_light(&self, window: &Window, i: usize, pos: Point<f64, Logical>) -> bool {
-+        let lights = &self.window_controls.lights;
-+        let light = lights.iter().find(|l| l.window == *window);
-+        let rect = self
-+            .output_under(pos)
-+            .and_then(|(output, pos)| Some((self.layout.controls_rect(output, window)?, pos)));
-+        let (Some(light), Some((rect, pos))) = (light, rect) else {
-+            return false;
-+        };
-+        let [x, y] = light.lights[i].pull.map(|p| p.value * LIGHT_RADIUS * 2.);
-+        let pos = pos - rect.loc - Point::from(OPEN[i]);
-+        // Nearest to the line from its place to where it is.
-+        let along = (pos.x * x + pos.y * y) / (x * x + y * y).max(f64::MIN_POSITIVE);
-+        let along = along.clamp(0., 1.);
-+        (pos.x - x * along).hypot(pos.y - y * along) <= LIGHT_REACH
 +    }
 +
 +    /// Returns how far a finger would have moved to pull it to where it is.
@@ -1038,7 +1042,16 @@ index 0000000..a0a69c6
 +            return None;
 +        }
 +        let (output, pos) = self.output_under(pos)?;
-+        self.window_control_under(output, pos)
++        let (window, part) = self.window_control_under(output, pos)?;
++        // A pulled light follows the finger, but is only pressed in its place.
++        if let ControlPart::Light(i) = part {
++            let rect = self.layout.controls_rect(output, &window)?;
++            let by = pos - rect.loc - Point::from(OPEN[i]);
++            if by.x.hypot(by.y) > LIGHT_REACH {
++                return None;
++            }
++        }
++        Some((window, part))
 +    }
 +
 +    /// A lock, an output or a device change may intercept the release.
@@ -1097,13 +1110,47 @@ index 0000000..a0a69c6
 +        if super::modifiers_from_state(mods).contains(mod_key.to_modifiers()) {
 +            return None;
 +        }
-+        let (output, within) = self.niri.output_under(pos)?;
-+        if !self.niri.is_shell_strip(output, within) {
-+            if let Some(light) = self.niri.stretched_light_at(pos, under) {
-+                return Some(light);
++        let (output, pos) = self.niri.output_under(pos)?;
++        self.niri.window_control_under(output, pos)
++    }
++
++    /// Lets go of a control when a finger on it hasn't been heard of for long, as its release may
++    /// be lost. Other touches would join it otherwise. Returns when to look again.
++    pub(crate) fn expire_window_control_fingers(&mut self, now: Instant) -> Option<Instant> {
++        let touch = self.niri.seat.get_touch()?;
++        let fingers = || {
++            touch.with_grab(|_, grab| {
++                let grab = grab.as_any().downcast_ref::<WindowControlGrab>()?;
++                let fingers = grab.fingers.iter().map(|f| (f.slot, f.seen + FINGER_IDLE));
++                Some(fingers.collect::<Vec<_>>())
++            })?
++        };
++        let mut lost = fingers()?;
++        lost.retain(|(_, deadline)| *deadline <= now);
++        if !lost.is_empty() {
++            let is_lost = |slot: i32| lost.iter().any(|(lost, _)| i32::from(*lost) == slot);
++            self.release_lost_touches(|(_, slot)| is_lost(*slot));
++            // If it wasn't known to be down anymore.
++            if fingers().is_some() {
++                touch.cancel(self);
 +            }
 +        }
-+        self.niri.window_control_under(output, within)
++        fingers()?.into_iter().map(|(_, deadline)| deadline).min()
++    }
++
++    fn watch_window_control_fingers(&mut self) {
++        if self.niri.window_controls.finger_timer {
++            return;
++        }
++        let source = Timer::from_duration(FINGER_IDLE);
++        let res = self.niri.event_loop.insert_source(source, |_, _, state| {
++            if let Some(next) = state.expire_window_control_fingers(Instant::now()) {
++                return TimeoutAction::ToInstant(next);
++            }
++            state.niri.window_controls.finger_timer = false;
++            TimeoutAction::Drop
++        });
++        self.niri.window_controls.finger_timer = res.is_ok();
 +    }
 +
 +    /// Puts a press on a control in a grab of its own.
@@ -1114,7 +1161,7 @@ index 0000000..a0a69c6
 +        time: Duration,
 +        edge: Option<EdgePoint>,
 +    ) -> Option<WindowControlGrab> {
-+        let (window, part) = control.clone();
++        let (window, part) = control;
 +        // One at a time, of touch and mouse.
 +        if self.niri.window_controls.press.is_some()
 +            || !self.shell_touch_allowed()
@@ -1127,6 +1174,12 @@ index 0000000..a0a69c6
 +            _ => None,
 +        };
 +        let is_touch = start_data.is_touch();
++        // One that still moves is only caught. Red mustn't close what was meant to be pulled.
++        let lights = self.niri.window_controls.lights_mut(&window);
++        let only_pulls = match part {
++            ControlPart::Light(i) => !lights.is_some_and(|lights| lights.is_button(i)),
++            _ => false,
++        };
 +        let pulled = self
 +            .niri
 +            .begin_window_control_press(&window, part, is_touch);
@@ -1135,13 +1188,11 @@ index 0000000..a0a69c6
 +            AnyStartData::Touch(start_data) => start_data.slot,
 +            _ => TouchSlot::from(None),
 +        };
-+        // It is caught on its way back, where it isn't a button.
-+        let mut only_pulls = false;
-+        if pulled != Point::default() {
-+            only_pulls = self.niri.window_control_for_release(location) != Some(control);
-+            if only_pulls {
-+                self.niri.cancel_window_control_hold();
-+            }
++        if only_pulls {
++            self.niri.cancel_window_control_hold();
++        }
++        if is_touch {
++            self.watch_window_control_fingers();
 +        }
 +        Some(WindowControlGrab {
 +            start_data,
@@ -1151,11 +1202,8 @@ index 0000000..a0a69c6
 +            start_time: time,
 +            location,
 +            travel: pulled,
-+            fingers: vec![Finger {
-+                slot,
-+                location,
-+                pulled_at: location,
-+            }],
++            fingers: vec![Finger::new(slot, location)],
++            lifted: Vec::new(),
 +            only_pulls,
 +            far: 0.,
 +            throw: ThrowTracker::new(location),
@@ -1238,6 +1286,19 @@ index 0000000..a0a69c6
 +    location: Point<f64, Logical>,
 +    /// Where it was when it last pulled.
 +    pulled_at: Point<f64, Logical>,
++    /// When it was last heard of.
++    seen: Instant,
++}
++
++impl Finger {
++    fn new(slot: TouchSlot, location: Point<f64, Logical>) -> Self {
++        Self {
++            slot,
++            location,
++            pulled_at: location,
++            seen: Instant::now(),
++        }
++    }
 +}
 +
 +pub struct WindowControlGrab {
@@ -1251,6 +1312,8 @@ index 0000000..a0a69c6
 +    /// How far a light has been pulled, by all fingers together.
 +    travel: Point<f64, Logical>,
 +    fingers: Vec<Finger>,
++    /// Those that were lifted since the last frame, which may have moved in it as well.
++    lifted: Vec<Finger>,
 +    /// Another finger has joined, or it was caught in the middle. No button is pressed like that.
 +    only_pulls: bool,
 +    /// The furthest it has been from where it started.
@@ -1389,10 +1452,11 @@ index 0000000..a0a69c6
 +    fn finger_moved(&mut self, slot: TouchSlot, location: Point<f64, Logical>) {
 +        if let Some(finger) = self.fingers.iter_mut().find(|f| f.slot == slot) {
 +            finger.location = location;
++            finger.seen = Instant::now();
 +        }
 +    }
 +
-+    /// The fingers that moved since the last time pull a light by their mean, from where it is.
++    /// The fingers that moved in this frame pull a light by their mean, from where it is.
 +    /// Those that are still only hold it, so putting one down or lifting it changes nothing.
 +    fn pull(&mut self, data: &mut State) {
 +        let ControlPart::Light(i) = self.part else {
@@ -1400,7 +1464,8 @@ index 0000000..a0a69c6
 +        };
 +        let mut by = Point::<f64, Logical>::default();
 +        let mut moved = 0.;
-+        for finger in &mut self.fingers {
++        let mut lifted = std::mem::take(&mut self.lifted);
++        for finger in self.fingers.iter_mut().chain(&mut lifted) {
 +            if finger.location != finger.pulled_at {
 +                by += finger.location - finger.pulled_at;
 +                finger.pulled_at = finger.location;
@@ -1498,11 +1563,7 @@ index 0000000..a0a69c6
 +        }
 +        let holds = self.press(&data.niri).is_some_and(|press| !press.held);
 +        if holds && matches!(self.part, ControlPart::Light(_)) {
-+            self.fingers.push(Finger {
-+                slot: event.slot,
-+                location: event.location,
-+                pulled_at: event.location,
-+            });
++            self.fingers.push(Finger::new(event.slot, event.location));
 +            self.only_pulls = true;
 +            self.edge = None;
 +            data.niri.cancel_window_control_hold();
@@ -1520,12 +1581,15 @@ index 0000000..a0a69c6
 +    ) {
 +        handle.up(data, event);
 +
-+        self.pull(data);
-+        let before = self.fingers.len();
-+        self.fingers.retain(|finger| finger.slot != event.slot);
-+        if before > 0 && self.fingers.is_empty() {
++        let Some(i) = self.fingers.iter().position(|f| f.slot == event.slot) else {
++            return;
++        };
++        let finger = self.fingers.remove(i);
++        if self.fingers.is_empty() {
 +            self.released(data);
 +            handle.unset_grab(self, data);
++        } else {
++            self.lifted.push(finger);
 +        }
 +    }
 +
@@ -2476,10 +2540,10 @@ index e1d47b9..cb9aa59 100644
  /// A rendering context.
 diff --git a/src/render_helpers/overview_grip.rs b/src/render_helpers/overview_grip.rs
 new file mode 100644
-index 0000000..3423f8b
+index 0000000..39c7c78
 --- /dev/null
 +++ b/src/render_helpers/overview_grip.rs
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,145 @@
 +//! Draws the grip at the bottom right corner of a window, in a tone that shows on what is there.
 +
 +use std::collections::HashMap;
@@ -2564,7 +2628,8 @@ index 0000000..3423f8b
 +        dst: Rectangle<i32, Physical>,
 +        cache: &UserDataMap,
 +    ) -> Result<(), GlesError> {
-+        Backdrop::capture(frame, dst, cache, &[SOFT])
++        Backdrop::capture(frame, dst, cache, &[SOFT]);
++        Ok(())
 +    }
 +
 +    fn draw(
@@ -3204,10 +3269,10 @@ index 0000000..ab63085
 +}
 diff --git a/src/render_helpers/window_controls.rs b/src/render_helpers/window_controls.rs
 new file mode 100644
-index 0000000..886785a
+index 0000000..5f42d6f
 --- /dev/null
 +++ b/src/render_helpers/window_controls.rs
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,546 @@
 +//! Draws the lights at the top left corner of a window.
 +//!
 +//! At rest that is one small element that never changes. While they are open, one element takes the
@@ -3404,20 +3469,33 @@ index 0000000..886785a
 +
 +impl Backdrop {
 +    /// Everything below has been drawn by now, and nothing of the element itself.
++    ///
++    /// If this fails, the element is drawn without it. That is no reason to lose the whole frame.
 +    pub(super) fn capture(
 +        frame: &mut GlesFrame<'_, '_>,
 +        dst: Rectangle<i32, Physical>,
 +        cache: &UserDataMap,
 +        options: &[BlurOptions],
-+    ) -> Result<(), GlesError> {
++    ) {
 +        let backdrop = cache.get_or_insert::<RefCell<Self>, _>(Default::default);
 +        let mut backdrop = backdrop.borrow_mut();
++        backdrop.ready = None;
++        if let Err(err) = backdrop.try_capture(frame, dst, options) {
++            warn!("error copying what is below window controls: {err:?}");
++        }
++    }
++
++    fn try_capture(
++        &mut self,
++        frame: &mut GlesFrame<'_, '_>,
++        dst: Rectangle<i32, Physical>,
++        options: &[BlurOptions],
++    ) -> Result<(), GlesError> {
 +        let Self {
 +            sharp,
 +            blurs,
 +            ready,
-+        } = &mut *backdrop;
-+        *ready = None;
++        } = self;
 +
 +        let Some(dst) = visible(frame, dst) else {
 +            return Ok(());
@@ -3642,7 +3720,8 @@ index 0000000..886785a
 +        dst: Rectangle<i32, Physical>,
 +        cache: &UserDataMap,
 +    ) -> Result<(), GlesError> {
-+        Backdrop::capture(frame, self.on_window(src, dst), cache, &[SOFT, SOFTER])
++        Backdrop::capture(frame, self.on_window(src, dst), cache, &[SOFT, SOFTER]);
++        Ok(())
 +    }
 +
 +    fn draw(
@@ -3692,6 +3771,13 @@ index 0000000..886785a
 +    on_screen: Rectangle<i32, Physical>,
 +    transform: Transform,
 +) -> Mat3 {
++    // Smithay turns points the other way than rectangles for these two, and what was copied is a
++    // rectangle.
++    let transform = match transform {
++        Transform::Flipped90 => Transform::Flipped270,
++        Transform::Flipped270 => Transform::Flipped90,
++        other => other,
++    };
 +    let at = |x: f64, y: f64| {
 +        // The element may be cropped to `src`, which covers `dst`.
 +        let x = (x - src.loc.x) / src.size.w * f64::from(dst.size.w) + f64::from(dst.loc.x);
@@ -3767,18 +3853,25 @@ index fd1dbed..dcb5426 100644
          // A closed window, or nothing new.
 diff --git a/src/tests/window_controls.rs b/src/tests/window_controls.rs
 new file mode 100644
-index 0000000..22fcff9
+index 0000000..6330b1c
 --- /dev/null
 +++ b/src/tests/window_controls.rs
-@@ -0,0 +1,724 @@
+@@ -0,0 +1,1004 @@
 +//! The lights and the resize handle of windows: who gets a touch, windows that go away in the
 +//! middle of one, and that nothing happens at rest.
 +
 +use std::os::unix::net::UnixStream;
 +use std::time::Duration;
 +
++use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
++use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_positioner::{
++    self, XdgPositioner,
++};
++use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 +use smithay::utils::{Point, Rectangle, Size};
 +use wayland_client::protocol::wl_pointer::ButtonState;
++use wayland_client::protocol::wl_surface::WlSurface;
++use wayland_client::{Connection, Dispatch, QueueHandle};
 +
 +use super::client::ClientId;
 +use super::test_input_backend::{TestInputBackend, TestTouchEvent};
@@ -3947,21 +4040,6 @@ index 0000000..22fcff9
 +
 +#[test]
 +fn a_light_is_caught_where_it_is_and_pulled_on_by_the_next_finger() {
-+    use smithay::backend::input::InputEvent as Event;
-+    let finger = |f: &mut Fixture, slot: u32, (x, y): (f64, f64), ms: u32, up: Option<bool>| {
-+        let event = TestTouchEvent {
-+            time: smithay::backend::input::InputTime::from_millis(ms),
-+            slot,
-+            pos: at(f, (x, y)),
-+        };
-+        let event: Event<TestInputBackend> = match up {
-+            Some(false) => Event::TouchDown { event },
-+            Some(true) => Event::TouchUp { event },
-+            None => Event::TouchMotion { event },
-+        };
-+        f.niri_state().process_input_event(event);
-+        frame(f, ms);
-+    };
 +    // The next frame, that much later.
 +    let after = |f: &mut Fixture, ms: u64| {
 +        let now = f.niri().clock.now_unadjusted() + Duration::from_millis(ms);
@@ -4040,6 +4118,294 @@ index 0000000..22fcff9
 +    assert!(no_grab(&mut f));
 +    assert!(is_open(&mut f));
 +    assert!(!closes_requested(&mut f, id));
++}
++
++fn finger(f: &mut Fixture, slot: u32, (x, y): (f64, f64), ms: u32, up: Option<bool>) {
++    use smithay::backend::input::InputEvent as Event;
++    let event = TestTouchEvent {
++        time: smithay::backend::input::InputTime::from_millis(ms),
++        slot,
++        pos: at(f, (x, y)),
++    };
++    let event: Event<TestInputBackend> = match up {
++        Some(false) => Event::TouchDown { event },
++        Some(true) => Event::TouchUp { event },
++        None => Event::TouchMotion { event },
++    };
++    f.niri_state().process_input_event(event);
++    frame(f, ms);
++}
++
++fn frames(f: &mut Fixture, count: u32) {
++    for _ in 0..count {
++        let now = f.niri().clock.now_unadjusted() + Duration::from_millis(16);
++        f.niri().clock.set_unadjusted(now);
++        f.niri().advance_animations();
++    }
++}
++
++#[test]
++fn a_light_that_is_not_at_rest_is_only_pulled() {
++    // Yellow springs back over the place of red, which does as well.
++    let (mut f, id, _) = client();
++    open_lights(&mut f);
++    finger(&mut f, 0, RED, 0, Some(false));
++    finger(&mut f, 0, (32., 320.), 40, None);
++    f.niri_complete_animations();
++    finger(&mut f, 0, (32., 320.), 60, Some(true));
++    finger(&mut f, 0, YELLOW, 80, Some(false));
++    finger(&mut f, 0, (1., 32.), 120, None);
++    frames(&mut f, 12);
++    finger(&mut f, 0, (1., 32.), 300, Some(true));
++    let on = at(&mut f, (51., 32.));
++    tap(&mut f, on);
++    assert!(!closes_requested(&mut f, id));
++
++    // Any of them, caught at its own place.
++    for light in [RED, YELLOW, GREEN] {
++        let (mut f, id, _) = client();
++        let before = super::touch_windows::place(&mut f);
++        open_lights(&mut f);
++        finger(&mut f, 0, light, 0, Some(false));
++        finger(&mut f, 0, (light.0, 200.), 40, None);
++        frames(&mut f, 12);
++        finger(&mut f, 0, (light.0, 200.), 300, Some(true));
++        frames(&mut f, 3);
++        let on = at(&mut f, light);
++        tap(&mut f, on);
++        assert!(!closes_requested(&mut f, id));
++        settle(&mut f, id);
++        assert_eq!(super::touch_windows::place(&mut f), before);
++        // And it is a button again once it rests.
++        if light == RED {
++            tap(&mut f, on);
++            assert!(closes_requested(&mut f, id));
++        }
++    }
++}
++
++#[test]
++fn only_a_press_on_a_resting_red_light_closes() {
++    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
++    let mut random = |below: u64| {
++        seed ^= seed << 13;
++        seed ^= seed >> 7;
++        seed ^= seed << 17;
++        (seed >> 20) % below
++    };
++    let mut closes = 0;
++    for _ in 0..12 {
++        let (mut f, id, _) = client();
++        open_lights(&mut f);
++        let mut down: Vec<(u32, (f64, f64))> = Vec::new();
++        // Whether what is held began on the red light, and nothing but it.
++        let mut on_red = false;
++        for step in 0..150 {
++            let ms = step * 20;
++            match random(8) {
++                0..=2 if down.len() < 3 => {
++                    let slot = (0..3).find(|s| down.iter().all(|d| d.0 != *s)).unwrap();
++                    let mut pos = [RED, YELLOW, GREEN, (51., 32.)][random(4) as usize];
++                    pos.0 += random(21) as f64 - 10.;
++                    pos.1 += random(21) as f64 - 10.;
++                    let first = down.is_empty();
++                    if first && !is_open(&mut f) {
++                        f.niri_complete_animations();
++                        open_lights(&mut f);
++                    }
++                    // How deep it is in each light, from how far that is stretched.
++                    let depths = [RED, YELLOW, GREEN].map(|seat| {
++                        let i = ((seat.0 - 32.) / 48.) as usize;
++                        let (x, y) = f.niri().window_controls.stretched(i);
++                        let s = x.hypot(y);
++                        let (px, py) = (pos.0 - seat.0, pos.1 - seat.1);
++                        let along = (px * x + py * y) / 40. / (s * s).max(1e-12);
++                        let along = along.clamp(0., 1.) * 40.;
++                        let away = (px - x * along).hypot(py - y * along);
++                        (away - 20. / (1. + s).sqrt(), s)
++                    });
++                    let nearest = depths[1].0.min(depths[2].0);
++                    on_red = first && depths[0].1 < 0.02 && depths[0].0 < nearest + 4.;
++                    finger(&mut f, slot, pos, ms, Some(false));
++                    down.push((slot, pos));
++                }
++                3 | 4 if !down.is_empty() => {
++                    let i = random(down.len() as u64) as usize;
++                    let far = [4., 40., 300.][random(3) as usize];
++                    let by = |r: u64| (r as f64 / 50. - 1.) * far;
++                    let (x, y) = down[i].1;
++                    down[i].1 = (
++                        (x + by(random(101))).clamp(0., 480.),
++                        (y + by(random(101))).clamp(0., 900.),
++                    );
++                    let (slot, pos) = down[i];
++                    finger(&mut f, slot, pos, ms, None);
++                }
++                5 | 6 if !down.is_empty() => {
++                    let i = random(down.len() as u64) as usize;
++                    let (slot, pos) = down.swap_remove(i);
++                    finger(&mut f, slot, pos, ms, Some(true));
++                    if closes_requested(&mut f, id) {
++                        assert!(on_red && down.is_empty(), "step {step}");
++                        closes += 1;
++                        for window in &mut f.client(id).state.windows {
++                            window.close_requested = false;
++                        }
++                    }
++                }
++                _ => {
++                    let count = [1, 4, 60][random(3) as usize];
++                    frames(&mut f, count);
++                }
++            }
++            // The other two may have changed it.
++            settle_size(&mut f, id);
++        }
++    }
++    assert!(closes > 3, "{closes}");
++}
++
++/// Lets the app follow without finishing any animation.
++fn settle_size(f: &mut Fixture, id: ClientId) {
++    super::touch_windows::answer(f, id);
++}
++
++#[test]
++fn a_control_whose_release_is_lost_lets_go_of_the_touchscreen() {
++    for start in [RED, (25., 14.)] {
++        let (mut f, id, events) = client();
++        let (lost, other) = if start == RED {
++            open_lights(&mut f);
++            finger(&mut f, 0, start, 0, Some(false));
++            finger(&mut f, 1, (40., 40.), 20, Some(false));
++            finger(&mut f, 0, start, 40, Some(true));
++            (1, 0)
++        } else {
++            finger(&mut f, 0, start, 0, Some(false));
++            (0, 1)
++        };
++        let since = std::time::Instant::now();
++        assert!(!no_grab(&mut f));
++        seen(&mut f, id, &events);
++        let app = (300., 400.);
++        // These don't keep it alive.
++        for i in 1..5 {
++            finger(&mut f, other, app, 100 * i, Some(false));
++            finger(&mut f, other, app, 100 * i + 40, Some(true));
++        }
++        let idle = crate::input::window_controls::FINGER_IDLE;
++        f.niri_state().expire_window_control_fingers(since + idle);
++        assert!(no_grab(&mut f), "{lost}");
++        assert!(f.niri().shell_edge.held().is_empty());
++        seen(&mut f, id, &events);
++        finger(&mut f, other, app, 11_000, Some(false));
++        finger(&mut f, other, app, 11_040, Some(true));
++        let events = seen(&mut f, id, &events);
++        assert!(
++            events.contains(&"down") && events.contains(&"up"),
++            "{events:?}"
++        );
++        assert!(!closes_requested(&mut f, id));
++    }
++}
++
++struct Menu(WlSurface);
++
++impl Dispatch<XdgSurface, Menu> for super::client::State {
++    fn event(
++        _: &mut Self,
++        xdg_surface: &XdgSurface,
++        event: xdg_surface::Event,
++        menu: &Menu,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if let xdg_surface::Event::Configure { serial } = event {
++            xdg_surface.ack_configure(serial);
++            menu.0.commit();
++        }
++    }
++}
++wayland_client::delegate_noop!(super::client::State: ignore XdgPopup);
++wayland_client::delegate_noop!(super::client::State: XdgPositioner);
++
++#[test]
++fn a_menu_over_a_returning_light_gets_the_tap() {
++    let (mut f, id, events) = client();
++    open_lights(&mut f);
++
++    // It covers the way that the red light is pulled, but not its place.
++    let client = f.client(id);
++    let surface = client.state.create_surface();
++    let shell = client.state.xdg_wm_base.clone().unwrap();
++    let positioner = shell.create_positioner(&client.qh, ());
++    positioner.set_size(100, 100);
++    positioner.set_anchor_rect(4, 54, 1, 1);
++    positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
++    positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
++    let xdg_surface = shell.get_xdg_surface(&surface, &client.qh, Menu(surface.clone()));
++    let window = &client.state.windows[0];
++    let _popup = xdg_surface.get_popup(Some(&window.xdg_surface), &positioner, &client.qh, ());
++    surface.commit();
++    f.double_roundtrip(id);
++    let client = f.client(id);
++    let spbm = client.state.spbm.clone().unwrap();
++    let buffer = spbm.create_u32_rgba_buffer(0, 0, 0, u32::MAX, &client.qh, ());
++    let viewporter = client.state.viewporter.clone().unwrap();
++    let viewport = viewporter.get_viewport(&surface, &client.qh, ());
++    viewport.set_destination(100, 100);
++    surface.attach(Some(&buffer), 0, 0);
++    surface.commit();
++    f.double_roundtrip(id);
++
++    finger(&mut f, 0, RED, 0, Some(false));
++    finger(&mut f, 0, (32., 400.), 40, None);
++    f.niri_complete_animations();
++    finger(&mut f, 0, (32., 400.), 60, Some(true));
++    assert!(f.niri().window_controls.stretched(0).1 > 0.5);
++    seen(&mut f, id, &events);
++    finger(&mut f, 0, (32., 62.), 80, Some(false));
++    finger(&mut f, 0, (32., 62.), 100, Some(true));
++    let events = seen(&mut f, id, &events);
++    assert!(
++        events.contains(&"down") && events.contains(&"up"),
++        "{events:?}"
++    );
++}
++
++#[test]
++fn fingers_that_move_in_one_frame_pull_once_by_their_mean() {
++    use smithay::backend::input::InputEvent as Event;
++    let (mut f, _, _) = client();
++    open_lights(&mut f);
++    finger(&mut f, 0, RED, 0, Some(false));
++    for slot in [1, 2] {
++        finger(&mut f, slot, RED, 20, Some(false));
++    }
++    // One of those that moved is lifted, and another one that didn't.
++    let events = [
++        (0, 62., false),
++        (1, 32., true),
++        (2, 62., false),
++        (0, 62., true),
++    ];
++    for (slot, y, up) in events {
++        let event = TestTouchEvent {
++            time: smithay::backend::input::InputTime::from_millis(40),
++            slot,
++            pos: at(&mut f, (32., y)),
++        };
++        let event: Event<TestInputBackend> = if up {
++            Event::TouchUp { event }
++        } else {
++            Event::TouchMotion { event }
++        };
++        f.niri_state().process_input_event(event);
++    }
++    frame(&mut f, 40);
++    f.niri_complete_animations();
++    let travel = crate::material::travel(f.niri().window_controls.stretched(0).1, 40.);
++    assert!((travel - 30.).abs() < 0.1, "{travel}");
 +}
 +
 +#[test]
