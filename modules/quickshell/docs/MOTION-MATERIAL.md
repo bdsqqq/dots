@@ -95,7 +95,7 @@ against today everything but the bead gives more, up to 6× at 400px; the bead g
 
 no build dependency. one table of vectors, two readers.
 
-- `primitives/material.ts`: `materialX = 0.06`, `materialReach = 200`, `stretch(d, L)` and `unstretch(y, L)` in px, `friction(s)`. the `min(L, reach)` is inside the first two, so no caller can skip it. niri's `src/material.rs` is the same three, in fractions of the size it is given.
+- `primitives/material.ts`: `materialX = 0.06`, `materialReach = 200`, `stretchOf(d, L)` (`stretch` is taken: the knob's, in the same bundle) and `unstretch(y, L)` in px, `friction(s)`. the `min(L, reach)` is inside the first two, so no caller can skip it. niri's `src/material.rs` is the same three, in fractions of the size it is given.
 - vectors, `[d, L, px]`, both sides to 1e-4 and back through the inverse: `[2, 40, 1.7552] [50, 40, 14.5139] [400, 40, 28.0224] [150, 102, 39.5356] [1200, 102, 74.2576] [50, 200, 30.8510] [150, 352, 57.6932] [400, 1280, 87.1118] [6000, 1280, 177.4320]`.
 - "the same fraction at any size" holds only up to `reach`: a test of it stops at 200.
 - shell: `primitives/material.vectors.json`, read by `material.test.ts`. niri: the same rows in a `#[cfg(test)]`; sharing the file through `postPatch` in [default.nix](../../niri/default.nix) is optional. niri's tests run in the build, I THINK(?): `doCheck` evaluates true.
