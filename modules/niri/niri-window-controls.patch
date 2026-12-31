@@ -356,10 +356,10 @@ index 7e29203..2e739ee 100644
                      })
 diff --git a/src/input/window_controls.rs b/src/input/window_controls.rs
 new file mode 100644
-index 0000000..52c581a
+index 0000000..828de41
 --- /dev/null
 +++ b/src/input/window_controls.rs
-@@ -0,0 +1,1502 @@
+@@ -0,0 +1,1501 @@
 +//! Lights and a resize handle at the corners of windows, for touch and mouse.
 +//!
 +//! The dots grow into three buttons when tapped. They are drawn in [`render_helpers`], the state
@@ -512,7 +512,7 @@ index 0000000..52c581a
 +    /// These go to their goal at a fixed rate.
 +    blur: f64,
 +    held: f64,
-+    grey: f64,
++    dim: f64,
 +    state: ControlState,
 +    focused: bool,
 +    opened_at: Duration,
@@ -557,7 +557,7 @@ index 0000000..52c581a
 +            floats: at(state.floats),
 +            blur: 0.,
 +            held: 0.,
-+            grey: 0.,
++            dim: 0.,
 +            state,
 +            focused: true,
 +            opened_at: now,
@@ -582,8 +582,7 @@ index 0000000..52c581a
 +        self.settled = false;
 +    }
 +
-+    /// The light that is drawn here. Where two of them run together, it is the one whose color is
-+    /// seen, as in the shader.
++    /// The light that is drawn here. Where two of them run together, it is the nearest.
 +    fn drawn_at(&self, pos: Point<f64, Logical>) -> Option<usize> {
 +        let frame = self.frame();
 +        let distance = |i: usize| {
@@ -629,7 +628,7 @@ index 0000000..52c581a
 +        let on = |on: bool| f64::from(u8::from(on));
 +        let (open, menu) = (on(self.want_open), on(self.want_menu));
 +        let (fills, floats) = (on(self.state.fills), on(self.state.floats));
-+        let grey = on(!self.focused && !self.want_open);
++        let dim = on(!self.focused && !self.want_open);
 +        // After a pause it goes on from where it was.
 +        let passed = passed.as_secs_f64().min(0.032);
 +        let steps = (passed / 0.004).ceil().max(1.);
@@ -657,7 +656,7 @@ index 0000000..52c581a
 +        };
 +        ramp(&mut self.blur, open, 0.22);
 +        ramp(&mut self.held, menu, 0.28);
-+        ramp(&mut self.grey, grey, 0.12);
++        ramp(&mut self.dim, dim, 0.12);
 +
 +        let off = self.lights.iter().map(|light| {
 +            let pull =
@@ -670,7 +669,7 @@ index 0000000..52c581a
 +            + self.floats.off_by(floats)
 +            + (self.blur - open).abs()
 +            + (self.held - menu).abs()
-+            + (self.grey - grey).abs();
++            + (self.dim - dim).abs();
 +        if off > 0.004 && !instantly {
 +            return;
 +        }
@@ -683,7 +682,7 @@ index 0000000..52c581a
 +        self.menu.rest_at(menu);
 +        self.fills.rest_at(fills);
 +        self.floats.rest_at(floats);
-+        (self.blur, self.held, self.grey) = (open, menu, grey);
++        (self.blur, self.held, self.dim) = (open, menu, dim);
 +        self.settled = true;
 +    }
 +
@@ -694,7 +693,7 @@ index 0000000..52c581a
 +            joint: 0.,
 +            radius: 0.,
 +            open: 0.,
-+            grey: self.grey as f32,
++            dim: self.dim as f32,
 +            icons: [[0.; 4]; 3],
 +            fills: self.fills.value as f32,
 +            floats: self.floats.value as f32,
@@ -887,7 +886,7 @@ index 0000000..52c581a
 +        let Some(lights) = all.find(|l| l.window == *window && l.want_open) else {
 +            return within(pos, (0., 0.), REST_TARGET).then_some(ControlPart::Dots);
 +        };
-+        // The red light grows over the dots. A double tap there mustn't close the window.
++        // The one that closes grows over the dots. A double tap there mustn't close the window.
 +        let now = self.clock.now_unadjusted();
 +        let since = now.saturating_sub(lights.opened_at);
 +        if since < DOUBLE_CLICK_TIME && within(pos, (0., 0.), REST_TARGET) {
@@ -1248,7 +1247,7 @@ index 0000000..52c581a
 +            _ => None,
 +        };
 +        let is_touch = start_data.is_touch();
-+        // One that still moves is only caught. Red mustn't close what was meant to be pulled.
++        // One that still moves is only caught. Nothing may close that was meant to be pulled.
 +        let lights = self.niri.window_controls.lights_mut(&window);
 +        let only_pulls = match part {
 +            ControlPart::Light(i) => !lights.is_some_and(|lights| lights.is_button(i)),
@@ -1907,7 +1906,7 @@ index 9591a04..ef7e2f9 100644
          if self.peer.is_some() {
 diff --git a/src/layout/controls.rs b/src/layout/controls.rs
 new file mode 100644
-index 0000000..0223880
+index 0000000..c7ee179
 --- /dev/null
 +++ b/src/layout/controls.rs
 @@ -0,0 +1,152 @@
@@ -1923,7 +1922,7 @@ index 0000000..0223880
 +
 +#[derive(Debug, Clone, Copy, PartialEq, Default)]
 +pub(crate) struct ControlState {
-+    /// The green light makes it smaller.
++    /// The third light makes it smaller.
 +    pub(crate) fills: bool,
 +    pub(crate) floats: bool,
 +    /// Which of left half, whole screen and right half it has now.
@@ -2049,7 +2048,7 @@ index 0000000..0223880
 +                let id = tile.window().id();
 +                ControlsView {
 +                    lights: lights(id),
-+                    grey: focus.as_ref() != Some(id),
++                    dim: focus.as_ref() != Some(id),
 +                    alpha,
 +                }
 +            });
@@ -2764,7 +2763,7 @@ index 0000000..39c7c78
 +    }
 +}
 diff --git a/src/render_helpers/shaders/mod.rs b/src/render_helpers/shaders/mod.rs
-index 4320d59..9e22369 100644
+index 4320d59..1b0efcb 100644
 --- a/src/render_helpers/shaders/mod.rs
 +++ b/src/render_helpers/shaders/mod.rs
 @@ -19,7 +19,10 @@ pub struct Shaders {
@@ -2774,12 +2773,12 @@ index 4320d59..9e22369 100644
 -    pub overview_grip: Option<ShaderProgram>,
 +    /// In one tone, and in one that suits what is behind it.
 +    pub overview_grip: [Option<ShaderProgram>; 2],
-+    /// At rest, open, and open over a blur. All or none.
-+    pub window_controls: Option<[ShaderProgram; 3]>,
++    /// At rest, open, open over a blur, and whether that is light or dark. All or none.
++    pub window_controls: Option<[ShaderProgram; 4]>,
      pub custom_resize: RefCell<Option<ShaderProgram>>,
      pub custom_close: RefCell<Option<ShaderProgram>>,
      pub custom_open: RefCell<Option<ShaderProgram>>,
-@@ -31,6 +34,10 @@ pub enum ProgramType {
+@@ -31,6 +34,11 @@ pub enum ProgramType {
      Shadow,
      WakePrompt,
      OverviewGrip,
@@ -2787,10 +2786,11 @@ index 4320d59..9e22369 100644
 +    WindowControlsAtRest,
 +    WindowControls,
 +    WindowControlsGlass,
++    WindowControlsTone,
      Resize,
      Close,
      Open,
-@@ -169,19 +176,24 @@ impl Shaders {
+@@ -169,19 +177,29 @@ impl Shaders {
          })
          .ok();
  
@@ -2818,17 +2818,22 @@ index 4320d59..9e22369 100644
 +            compile_window_controls(
 +                renderer,
 +                "#define OPEN\n#define BACKDROP\n",
-+                &["sharp", "soft", "softer"],
++                &["sharp", "soft", "softer", "tone"],
++            ),
++            compile_window_controls(
++                renderer,
++                "#define OPEN\n#define BACKDROP\n#define TONE\n",
++                &["softer"],
 +            ),
 +        ];
 +        let window_controls = match window_controls {
-+            [Some(rest), Some(open), Some(glass)] => Some([rest, open, glass]),
++            [Some(rest), Some(open), Some(glass), Some(tone)] => Some([rest, open, glass, tone]),
 +            _ => None,
 +        };
  
          Self {
              border,
-@@ -193,6 +205,7 @@ impl Shaders {
+@@ -193,6 +211,7 @@ impl Shaders {
              blur,
              wake_prompt: RefCell::new(wake_prompt),
              overview_grip,
@@ -2836,7 +2841,7 @@ index 4320d59..9e22369 100644
              custom_resize: RefCell::new(None),
              custom_close: RefCell::new(None),
              custom_open: RefCell::new(None),
-@@ -238,7 +251,13 @@ impl Shaders {
+@@ -238,7 +257,14 @@ impl Shaders {
              ProgramType::Border => self.border.clone(),
              ProgramType::Shadow => self.shadow.clone(),
              ProgramType::WakePrompt => self.wake_prompt.borrow().clone(),
@@ -2848,10 +2853,11 @@ index 4320d59..9e22369 100644
 +            }
 +            ProgramType::WindowControls => self.window_controls.as_ref().map(|p| p[1].clone()),
 +            ProgramType::WindowControlsGlass => self.window_controls.as_ref().map(|p| p[2].clone()),
++            ProgramType::WindowControlsTone => self.window_controls.as_ref().map(|p| p[3].clone()),
              ProgramType::Resize => self
                  .custom_resize
                  .borrow()
-@@ -258,6 +277,78 @@ pub fn init(renderer: &mut GlesRenderer) {
+@@ -258,6 +284,79 @@ pub fn init(renderer: &mut GlesRenderer) {
      }
  }
  
@@ -2916,6 +2922,7 @@ index 4320d59..9e22369 100644
 +            UniformName::new("radius", UniformType::_1f),
 +            UniformName::new("window", UniformType::_2f),
 +            UniformName::new("veil", UniformType::_3f),
++            UniformName::new("band", UniformType::_2f),
 +            UniformName::new("to_tex", UniformType::Matrix3x3),
 +            UniformName::new("texel", UniformType::_2f),
 +        ],
@@ -3055,12 +3062,12 @@ index 7a65a2c..8d19c31 100644
      if (niri_tint == 1.0)
 diff --git a/src/render_helpers/shaders/window_controls.frag b/src/render_helpers/shaders/window_controls.frag
 new file mode 100644
-index 0000000..ab63085
+index 0000000..501989c
 --- /dev/null
 +++ b/src/render_helpers/shaders/window_controls.frag
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,320 @@
 +// Three lights at the top left corner of a window. At rest they are dots. Open, they are buttons of
-+// tinted glass over a blur that is strongest at the corner. With BACKDROP the window below comes
++// neutral glass over a blur that is strongest at the corner. With BACKDROP the window below comes
 +// from textures, which also bends it in the glass; without, only the tint is drawn.
 +//
 +// Lengths are in logical pixels from the corner of the window. The sizes of things at rest are defined
@@ -3089,7 +3096,7 @@ index 0000000..ab63085
 +uniform vec4 b1;
 +uniform vec4 b2;
 +uniform vec3 radii;
-+// Smoothness between lights, radius of a light, how open they are, how grey.
++// Smoothness between lights, radius of a light, how open they are, how much fainter the dots are.
 +uniform vec4 look;
 +
 +#if defined(OPEN)
@@ -3107,12 +3114,17 @@ index 0000000..ab63085
 +uniform sampler2D sharp;
 +uniform sampler2D soft;
 +uniform sampler2D softer;
++#if defined(TONE)
++// Below the first the controls become dark, above the second light.
++uniform vec2 band;
++#else
++// One pixel: white if the controls are light, black if they are dark.
++uniform sampler2D tone;
++#endif
 +// From positions in the element, in 0..1, to the textures.
 +uniform mat3 to_tex;
 +uniform vec2 texel;
 +#endif
-+
-+vec3 dist;
 +
 +float join(float a, float b, float k) {
 +    float q = max(k - abs(a - b), 0.0) / k;
@@ -3130,7 +3142,7 @@ index 0000000..ab63085
 +}
 +
 +float field(vec2 p) {
-+    dist = vec3(light(p, b0, radii.x), light(p, b1, radii.y), light(p, b2, radii.z));
++    vec3 dist = vec3(light(p, b0, radii.x), light(p, b1, radii.y), light(p, b2, radii.z));
 +    return join(join(dist.x, dist.y, look.x), dist.z, look.x);
 +}
 +
@@ -3149,9 +3161,22 @@ index 0000000..ab63085
 +}
 +
 +#if defined(BACKDROP)
++// As bright as a gray of this value.
++float brightness(vec3 color) {
++    return pow(dot(pow(max(color, 0.0), vec3(2.2)), vec3(0.2126, 0.7152, 0.0722)), 1.0 / 2.2);
++}
++
 +vec2 tex_pos(vec2 p) {
 +    vec2 uv = (to_tex * vec3((p - area.xy) / area.zw, 1.0)).xy;
 +    return clamp(uv, texel * 0.5, 1.0 - texel * 0.5);
++}
++
++// The color of the window behind all the lights.
++vec3 behind_all() {
++    return (texture2D(softer, tex_pos(LIGHT * vec2(1.6, 1.6))).rgb
++          + texture2D(softer, tex_pos(LIGHT * vec2(4.0, 1.6))).rgb
++          + texture2D(softer, tex_pos(LIGHT * vec2(6.4, 1.6))).rgb
++          + texture2D(softer, tex_pos(LIGHT * vec2(4.0, 3.5))).rgb) * 0.25;
 +}
 +
 +float ramp(float r, float full, float mid, float mid_value, float end) {
@@ -3182,37 +3207,40 @@ index 0000000..ab63085
 +    return max(max(-q.x, -q.y), (q.x + q.y - 8.6) * 0.70710678);
 +}
 +
-+vec4 window_icon(vec2 q, vec4 rect, float fill, float strong, float icon_scale) {
++// The icons are drawn as how much ink there is, in one color for all of them.
++float window_icon(vec2 q, vec4 rect, float fill, float icon_scale) {
 +    float d = box(q - rect.xy - rect.zw * 0.5, rect.zw * 0.5, 2.0);
-+    vec4 c = vec4(0.0, 0.0, 0.0, fill * ink(d, icon_scale));
-+    return over(vec4(0.0, 0.0, 0.0, strong * ink(abs(d) - 0.95, icon_scale)), c);
++    return max(fill * ink(d, icon_scale), ink(abs(d) - 0.95, icon_scale));
 +}
 +
-+vec4 icons(vec2 p, float strong) {
-+    vec4 c = vec4(0.0);
++float icons(vec2 p) {
++    float c = 0.0;
 +    if (i0.w > 0.0) {
 +        vec2 q = grid(p, i0);
 +        float d = min(segment(q, vec2(6.0), vec2(18.0)), segment(q, vec2(18.0, 6.0), vec2(6.0, 18.0)));
-+        c = over(vec4(0.0, 0.0, 0.0, strong * i0.w * ink(d - 1.3, i0.z)), c);
++        c = max(c, i0.w * ink(d - 1.3, i0.z));
 +    }
 +    if (i1.w > 0.0) {
 +        vec2 q = grid(p, i1);
 +        vec4 back = mix(vec4(9.0, 3.5, 11.5, 11.5), vec4(13.0, 4.0, 7.5, 16.0), state.y);
 +        vec4 front = mix(vec4(3.5, 9.0, 11.5, 11.5), vec4(3.5, 4.0, 7.5, 16.0), state.y);
-+        vec4 both = over(window_icon(q, front, 0.5, strong, i1.z), window_icon(q, back, 0.16, strong, i1.z));
-+        c = over(both * i1.w, c);
++        float top = window_icon(q, front, 0.5, i1.z);
++        // The one in front hides the lines of the other.
++        float below = window_icon(q, back, 0.16, i1.z)
++            * (1.0 - ink(box(q - front.xy - front.zw * 0.5, front.zw * 0.5, 2.0), i1.z));
++        c = max(c, i1.w * max(top, below));
 +    }
 +    if (i2.w > 0.0) {
 +        vec2 q = grid(p, i2);
 +        float d = min(
 +            arrow(q, vec2(16.0, 8.0), vec2(19.5, 4.5), vec2(-1.0, 1.0)),
 +            arrow(q, vec2(8.0, 16.0), vec2(4.5, 19.5), vec2(1.0, -1.0)));
-+        c = over(vec4(0.0, 0.0, 0.0, strong * i2.w * ink(d, i2.z)), c);
++        c = max(c, i2.w * ink(d, i2.z));
 +    }
 +    return c;
 +}
 +
-+vec4 menu(vec2 p, vec3 back, vec3 front) {
++vec4 menu(vec2 p, vec4 back, vec3 front) {
 +    float shown = clamp(state.z, 0.0, 1.0);
 +    // An item is drawn on a grid of 62 by 44 units.
 +    float unit = MENU_ITEM.y / 44.0;
@@ -3227,7 +3255,7 @@ index 0000000..ab63085
 +    if (shape <= 0.0) {
 +        return vec4(0.0);
 +    }
-+    vec4 c = vec4(back, 1.0) * 0.42;
++    vec4 c = back;
 +    float line = mix(1.4, 2.0, current);
 +    c = over(vec4(front, 1.0) * mix(0.34, 0.8, current) * (1.0 - cover(d + line * unit)), c);
 +    vec2 span = item == 0.0 ? vec2(6.0, 29.76) : item == 1.0 ? vec2(6.0, 56.0) : vec2(32.24, 56.0);
@@ -3238,6 +3266,18 @@ index 0000000..ab63085
 +}
 +#endif
 +
++#if defined(TONE)
++// What is behind all of them decides together whether they are light with dark icons or dark with
++// light ones. There is nothing between, as icons wouldn't show on that. Near the middle they stay
++// what they were, or they would flicker when text scrolls by.
++void main() {
++    float b = brightness(behind_all());
++    if (b >= band.x && b <= band.y) {
++        discard;
++    }
++    gl_FragColor = vec4(vec3(b > band.y ? 1.0 : 0.0), 1.0);
++}
++#else
 +void main() {
 +    vec2 p = area.xy + niri_v_coords * area.zw;
 +    float open = look.z;
@@ -3247,7 +3287,6 @@ index 0000000..ab63085
 +
 +    vec2 n = vec2(0.0);
 +    float edge = 0.0;
-+    vec3 near = dist;
 +    if (d < 1.0) {
 +        float e = 1.0 / px;
 +        n = vec2(field(p + vec2(e, 0.0)) - field(p - vec2(e, 0.0)),
@@ -3256,23 +3295,17 @@ index 0000000..ab63085
 +        edge = pow(1.0 - clamp(-d / (look.y * 0.62), 0.0, 1.0), 2.0);
 +    }
 +
-+    float solid = 0.35;
-+    float strong = 0.7;
 +#if defined(OPEN)
-+    vec3 back = vec3(0.1);
 +    vec3 front = vec3(1.0);
 +#endif
++    // The dots are dark with a light ring around them, so that one of both shows on anything.
++    float solid = 0.9;
++    vec3 glass = vec3(0.22);
++    float faint = 1.0 - 0.45 * look.w;
 +
 +#if defined(BACKDROP)
-+    // The colors of the window decide those of the controls, as every app has its own.
-+    back = (texture2D(softer, tex_pos(LIGHT * vec2(1.2, 1.0))).rgb
-+          + texture2D(softer, tex_pos(LIGHT * vec2(4.0, 1.5))).rgb
-+          + texture2D(softer, tex_pos(LIGHT * vec2(6.8, 2.0))).rgb
-+          + texture2D(softer, tex_pos(LIGHT * vec2(3.0, 4.0))).rgb) * 0.25;
-+    float light_window = smoothstep(0.35, 0.6, dot(back, vec3(0.299, 0.587, 0.114)));
-+    front = vec3(1.0 - light_window);
-+    solid = mix(0.26, 0.44, light_window);
-+    strong = mix(0.8, 0.64, light_window);
++    bool is_light = texture2D(tone, vec2(0.5)).r > 0.5;
++    front = vec3(is_light ? 0.0 : 1.0);
 +
 +    // Glass is thickest at its rim and shows what is further in.
 +    vec2 seen = p - n * edge * covered * open * LIGHT * 0.35;
@@ -3290,31 +3323,42 @@ index 0000000..ab63085
 +    color = mix(color, vec4(texture2D(soft, uv).rgb, 1.0), m2);
 +    vec3 deep = texture2D(softer, uv).rgb;
 +    deep = clamp(mix(vec3(dot(deep, vec3(0.299, 0.587, 0.114))), deep, 1.3), 0.0, 1.0);
-+    color = mix(color, vec4(mix(deep, back, 0.34), 1.0), m3);
++    color = mix(color, vec4(mix(deep, behind_all(), 0.34), 1.0), m3);
 +    // Only the window is blurred, but a light may be pulled out of it.
 +    vec2 beyond = p - window;
 +    color *= cover(max(length(max(radius - p, 0.0)) - radius, max(beyond.x, beyond.y)));
-+    // Below the glass all is displaced, so what is already on screen can't show through.
-+    color += orig * (1.0 - color.a) * covered;
++    vec3 behind = color.rgb + orig.rgb * (1.0 - color.a);
++    vec3 clear = mix(behind, vec3(is_light ? 0.8 : 0.3), 0.55);
++    // Where the window is of another tone than on the whole, the glass still is one that the icons
++    // can be read on.
++    float value = brightness(clear);
++    clear = is_light
++        ? mix(clear, vec3(1.0), clamp((0.62 - value) / (1.0 - value), 0.0, 1.0))
++        : clear * min(1.0, 0.4 / max(value, 0.01));
++    glass = mix(mix(behind, glass, solid), clear, open);
++    // It is displaced below the glass, so what is already on screen can't show through.
++    solid = 1.0;
++    vec4 plate = vec4(clear, 1.0);
++#elif defined(OPEN)
++    glass = mix(glass, vec3(0.16), open);
++    solid = mix(solid, 0.8, open);
++    vec4 plate = vec4(vec3(0.16), 1.0) * 0.8;
 +#endif
 +
 +#if defined(OPEN)
 +    if (state.z > 0.0) {
-+        color = over(menu(p, back, front), color);
++        color = over(menu(p, plate, front), color);
 +    }
 +#endif
 +
 +    // The shadow.
 +    float shade = (1.0 - covered) * 0.2 * exp(-max(d, 0.0) / (look.y * mix(0.22, 0.17, open)))
-+        * (1.0 - smoothstep(0.15, 0.45, d / (look.y * mix(5.5, 1.0, open))));
++        * (1.0 - smoothstep(0.15, 0.45, d / (look.y * mix(5.5, 1.0, open)))) * faint;
 +    color = over(vec4(0.0, 0.0, 0.0, shade), color);
++    float ring = (cover(d - look.y * 0.25) - covered) * 0.9 * (1.0 - open) * faint;
++    color = over(vec4(ring), color);
 +
 +    if (covered > 0.0) {
-+        vec3 k = exp(-(near - d) * mix(3.7, 6.9, open) / look.y);
-+        vec3 tint = (k.x * vec3(1.0, 0.322, 0.282) + k.y * vec3(1.0, 0.722, 0.110)
-+                   + k.z * vec3(0.141, 0.784, 0.243)) / (k.x + k.y + k.z);
-+        tint = mix(tint, vec3(0.588, 0.588, 0.596), look.w);
-+
 +        float lit = -(n.x * 0.45 + n.y * 0.89);
 +        float rim = look.y * mix(0.153, 0.075, open);
 +        float l = (d + rim * 0.8) / (rim * 0.62);
@@ -3322,14 +3366,14 @@ index 0000000..ab63085
 +        float white = exp(-l * l) * (0.16 + 0.84 * pow(abs(lit), 2.2)) * (0.35 + 0.6 * open)
 +            + edge * max(0.0, -lit) * 0.275 * open
 +            + max(0.0, lit) * exp(-t * t) * 0.3 * open;
-+        white = min(white, 1.0);
-+        tint = mix(tint * (1.0 - edge * max(0.0, lit) * 0.3 * open), vec3(1.0), white);
-+        float a = min(1.0, 0.9 - open * (solid - 0.36 * edge) + white * 0.5) * covered;
-+        color = over(vec4(tint * a, a), color);
++        white = min(white, 1.0) * mix(0.3, 1.0, open);
++        glass = mix(glass * (1.0 - edge * max(0.0, lit) * 0.3 * open), vec3(1.0), white);
++        float a = min(1.0, solid + white * 0.5) * covered * faint;
++        color = over(vec4(glass * a, a), color);
 +    }
 +
 +#if defined(OPEN)
-+    color = over(icons(p, strong), color);
++    color = over(vec4(front, 1.0) * icons(p) * 0.95, color);
 +#endif
 +
 +    color *= niri_alpha;
@@ -3341,12 +3385,13 @@ index 0000000..ab63085
 +
 +    gl_FragColor = color;
 +}
++#endif
 diff --git a/src/render_helpers/window_controls.rs b/src/render_helpers/window_controls.rs
 new file mode 100644
-index 0000000..5f42d6f
+index 0000000..96dcbad
 --- /dev/null
 +++ b/src/render_helpers/window_controls.rs
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,626 @@
 +//! Draws the lights at the top left corner of a window.
 +//!
 +//! At rest that is one small element that never changes. While they are open, one element takes the
@@ -3363,7 +3408,9 @@ index 0000000..5f42d6f
 +    Capability, GlesError, GlesFrame, GlesRenderer, GlesTexture, Uniform,
 +};
 +use smithay::backend::renderer::utils::CommitCounter;
-+use smithay::backend::renderer::{Frame as _, FrameContext as _, Offscreen, Texture as _};
++use smithay::backend::renderer::{
++    Bind as _, Frame as _, FrameContext as _, Offscreen as _, Renderer as _, Texture as _,
++};
 +use smithay::utils::user_data::UserDataMap;
 +use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 +
@@ -3393,6 +3440,11 @@ index 0000000..5f42d6f
 +    offset: 1.9,
 +};
 +
++/// The brightness of what is behind the lights that turns them dark or light, when they open and from
++/// then on.
++const TONE_FIRST: (f32, f32) = (0.47, 0.47);
++const TONE_BAND: (f32, f32) = (0.42, 0.52);
++
 +/// Everything that decides how the lights of one window look in one frame.
 +#[derive(Debug, Clone, Copy, PartialEq)]
 +pub struct LightsFrame {
@@ -3403,7 +3455,7 @@ index 0000000..5f42d6f
 +    pub radius: f32,
 +    /// From dots, at 0, to buttons, at 1.
 +    pub open: f32,
-+    pub grey: f32,
++    pub dim: f32,
 +    /// Center, scale and opacity.
 +    pub icons: [[f32; 4]; 3],
 +    pub fills: f32,
@@ -3420,7 +3472,8 @@ index 0000000..5f42d6f
 +pub struct ControlsView {
 +    /// `None` is at rest.
 +    pub lights: Option<LightsFrame>,
-+    pub grey: bool,
++    /// Another window has the focus, so the dots are fainter.
++    pub dim: bool,
 +    pub alpha: f32,
 +}
 +
@@ -3539,6 +3592,8 @@ index 0000000..5f42d6f
 +    blurs: Vec<Blur>,
 +    /// The copy and its blurs, once all of them are complete.
 +    ready: Option<Vec<GlesTexture>>,
++    /// Whether the lights are light or dark, which outlasts a frame.
++    tone: Option<GlesTexture>,
 +}
 +
 +impl Backdrop {
@@ -3569,6 +3624,7 @@ index 0000000..5f42d6f
 +            sharp,
 +            blurs,
 +            ready,
++            tone: _,
 +        } = self;
 +
 +        let Some(dst) = visible(frame, dst) else {
@@ -3707,6 +3763,65 @@ index 0000000..5f42d6f
 +        Rectangle::from_extremities((x(0.), y(0.)), (x(self.window.w), y(self.window.h)))
 +    }
 +
++    /// Draws one pixel that says whether the lights are light or dark. It is left alone when what is
++    /// behind them is close to the middle.
++    fn choose_tone(
++        &self,
++        frame: &mut GlesFrame<'_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        cache: &UserDataMap,
++    ) -> Result<(), GlesError> {
++        let names = ["sharp", "soft", "softer"];
++        let copied = self.on_window(src, dst);
++        let Some((mut textures, position)) =
++            Backdrop::textures(frame, src, dst, copied, Some(cache), &names)
++        else {
++            return Ok(());
++        };
++        textures.retain(|name, _| name == "softer");
++        let Some(backdrop) = cache.get::<RefCell<Backdrop>>() else {
++            return Ok(());
++        };
++        // It is only kept once it has been drawn.
++        let last = backdrop.borrow_mut().tone.take();
++        let band = if last.is_some() {
++            TONE_BAND
++        } else {
++            TONE_FIRST
++        };
++
++        let mut uniforms = self.uniforms();
++        uniforms.extend(position);
++        uniforms.push(Uniform::new("band", band));
++        let elem = self.shader(ProgramType::WindowControlsTone, uniforms, textures);
++
++        let mut guard = frame.renderer();
++        let renderer = guard.as_mut();
++        let mut tone = match last {
++            Some(tone) => tone,
++            None => renderer.create_buffer(Fourcc::Abgr8888, Size::from((1, 1)))?,
++        };
++        {
++            let mut target = renderer.bind(&mut tone)?;
++            let pixel = Rectangle::from_size(Size::from((1, 1)));
++            let mut frame = renderer.render(&mut target, pixel.size, Transform::Normal)?;
++            let src = Rectangle::from_size(Size::from((1., 1.)));
++            RenderElement::<GlesRenderer>::draw(
++                &elem,
++                &mut frame,
++                src,
++                pixel,
++                &[pixel],
++                &[],
++                None,
++            )?;
++            let _ = frame.finish()?;
++        }
++        backdrop.borrow_mut().tone = Some(tone);
++        Ok(())
++    }
++
 +    fn uniforms(&self) -> Vec<Uniform<'static>> {
 +        let size = self.geometry.size;
 +        let area = [
@@ -3718,10 +3833,10 @@ index 0000000..5f42d6f
 +        let dots = dot_lights();
 +        let radius = DOT_RADIUS as f32;
 +        let (lights, radii, look) = match &self.view.lights {
-+            Some(l) => (l.lights, l.radii, [l.joint, l.radius, l.open, l.grey]),
++            Some(l) => (l.lights, l.radii, [l.joint, l.radius, l.open, l.dim]),
 +            None => {
-+                let grey = if self.view.grey { 1. } else { 0. };
-+                (dots, [radius; 3], [radius * 0.42, radius, 0., grey])
++                let dim = if self.view.dim { 1. } else { 0. };
++                (dots, [radius; 3], [radius * 0.42, radius, 0., dim])
 +            }
 +        };
 +        let mut uniforms = vec![
@@ -3795,6 +3910,12 @@ index 0000000..5f42d6f
 +        cache: &UserDataMap,
 +    ) -> Result<(), GlesError> {
 +        Backdrop::capture(frame, self.on_window(src, dst), cache, &[SOFT, SOFTER]);
++        if let Err(err) = self.choose_tone(frame, src, dst, cache) {
++            warn!("error choosing the tone of window controls: {err:?}");
++            if let Some(backdrop) = cache.get::<RefCell<Backdrop>>() {
++                backdrop.borrow_mut().ready = None;
++            }
++        }
 +        Ok(())
 +    }
 +
@@ -3828,9 +3949,13 @@ index 0000000..5f42d6f
 +        if let Some((behind, position)) =
 +            Backdrop::textures(frame, src, dst, self.on_window(src, dst), cache, &names)
 +        {
-+            uniforms.extend(position);
-+            textures = behind;
-+            program = ProgramType::WindowControlsGlass;
++            let backdrop = cache.and_then(|cache| cache.get::<RefCell<Backdrop>>());
++            if let Some(tone) = backdrop.and_then(|b| b.borrow().tone.clone()) {
++                uniforms.extend(position);
++                textures = behind;
++                textures.insert("tone".to_owned(), tone);
++                program = ProgramType::WindowControlsGlass;
++            }
 +        }
 +
 +        let elem = self.shader(program, uniforms, textures);
@@ -3927,7 +4052,7 @@ index fd1dbed..dcb5426 100644
          // A closed window, or nothing new.
 diff --git a/src/tests/window_controls.rs b/src/tests/window_controls.rs
 new file mode 100644
-index 0000000..b08767d
+index 0000000..bca1412
 --- /dev/null
 +++ b/src/tests/window_controls.rs
 @@ -0,0 +1,1071 @@
@@ -3956,9 +4081,9 @@ index 0000000..b08767d
 +use crate::layout::LayoutElement as _;
 +use niri_ipc::PositionChange;
 +
-+const RED: (f64, f64) = (32., 32.);
-+const YELLOW: (f64, f64) = (80., 32.);
-+const GREEN: (f64, f64) = (128., 32.);
++const CLOSE: (f64, f64) = (32., 32.);
++const FLOAT: (f64, f64) = (80., 32.);
++const FILL: (f64, f64) = (128., 32.);
 +
 +/// One window that fills half of the screen, at 16, 16.
 +fn client() -> (Fixture, ClientId, Events) {
@@ -4062,7 +4187,7 @@ index 0000000..b08767d
 +    let before = super::touch_windows::place(&mut f);
 +    seen(&mut f, id, &events);
 +
-+    for light in [RED, YELLOW, GREEN] {
++    for light in [CLOSE, FLOAT, FILL] {
 +        open_lights(&mut f);
 +        let (from, to) = (
 +            at(&mut f, light),
@@ -4084,30 +4209,30 @@ index 0000000..b08767d
 +
 +    seen(&mut f, id, &events);
 +    open_lights(&mut f);
-+    let green = at(&mut f, GREEN);
-+    tap(&mut f, green);
++    let fill = at(&mut f, FILL);
++    tap(&mut f, fill);
 +    settle(&mut f, id);
 +    let filled = Rectangle::new(Point::from((16., 16.)), Size::from((968., 968.)));
 +    assert_eq!(rect(&mut f), filled);
 +    let window = f.niri().layout.focus().unwrap();
 +    assert!(window.pending_sizing_mode().is_normal());
 +    open_lights(&mut f);
-+    let green = at(&mut f, GREEN);
-+    tap(&mut f, green);
++    let fill = at(&mut f, FILL);
++    tap(&mut f, fill);
 +    settle(&mut f, id);
 +    assert_eq!(super::touch_windows::place(&mut f), before);
 +
 +    for floats in [true, false] {
 +        open_lights(&mut f);
-+        let yellow = at(&mut f, YELLOW);
-+        tap(&mut f, yellow);
++        let float = at(&mut f, FLOAT);
++        tap(&mut f, float);
 +        settle(&mut f, id);
 +        assert_eq!(super::touch_windows::place(&mut f).0, floats);
 +    }
 +
 +    open_lights(&mut f);
-+    let red = at(&mut f, RED);
-+    tap(&mut f, red);
++    let close = at(&mut f, CLOSE);
++    tap(&mut f, close);
 +    assert!(closes_requested(&mut f, id));
 +    assert_eq!(seen(&mut f, id, &events), Vec::<&str>::new());
 +}
@@ -4125,7 +4250,7 @@ index 0000000..b08767d
 +
 +    let (mut f, id, _) = client();
 +    open_lights(&mut f);
-+    let (x, y) = RED;
++    let (x, y) = CLOSE;
 +    // One finger after the other, each from where the light is by then.
 +    finger(&mut f, 0, (x, y), 0, Some(false));
 +    finger(&mut f, 0, (x, y + 60.), 40, None);
@@ -4176,7 +4301,7 @@ index 0000000..b08767d
 +    for _ in 0..10 {
 +        assert!(near(after(&mut f, 16), caught));
 +    }
-+    // Another finger that takes over on the red light, even without a pull, doesn't press it.
++    // Another finger that takes over on the close light, even without a pull, doesn't press it.
 +    finger(&mut f, 1, (x, y), ms + 52, Some(false));
 +    finger(&mut f, 0, (on.0, on.1 + 1.), ms + 54, Some(true));
 +    finger(&mut f, 1, (x, y), ms + 56, Some(true));
@@ -4220,14 +4345,14 @@ index 0000000..b08767d
 +
 +#[test]
 +fn a_light_that_is_not_at_rest_is_only_pulled() {
-+    // Yellow springs back over the place of red, which does as well.
++    // Float springs back over the place of close, which does as well.
 +    let (mut f, id, _) = client();
 +    open_lights(&mut f);
-+    finger(&mut f, 0, RED, 0, Some(false));
++    finger(&mut f, 0, CLOSE, 0, Some(false));
 +    finger(&mut f, 0, (32., 320.), 40, None);
 +    f.niri_complete_animations();
 +    finger(&mut f, 0, (32., 320.), 60, Some(true));
-+    finger(&mut f, 0, YELLOW, 80, Some(false));
++    finger(&mut f, 0, FLOAT, 80, Some(false));
 +    finger(&mut f, 0, (1., 32.), 120, None);
 +    frames(&mut f, 12);
 +    finger(&mut f, 0, (1., 32.), 300, Some(true));
@@ -4236,7 +4361,7 @@ index 0000000..b08767d
 +    assert!(!closes_requested(&mut f, id));
 +
 +    // Any of them, caught at its own place.
-+    for light in [RED, YELLOW, GREEN] {
++    for light in [CLOSE, FLOAT, FILL] {
 +        let (mut f, id, _) = client();
 +        let before = super::touch_windows::place(&mut f);
 +        open_lights(&mut f);
@@ -4251,7 +4376,7 @@ index 0000000..b08767d
 +        settle(&mut f, id);
 +        assert_eq!(super::touch_windows::place(&mut f), before);
 +        // And it is a button again once it rests.
-+        if light == RED {
++        if light == CLOSE {
 +            tap(&mut f, on);
 +            assert!(closes_requested(&mut f, id));
 +        }
@@ -4259,7 +4384,7 @@ index 0000000..b08767d
 +}
 +
 +#[test]
-+fn only_a_press_on_a_resting_red_light_closes() {
++fn only_a_press_on_a_resting_close_light_closes() {
 +    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
 +    let mut random = |below: u64| {
 +        seed ^= seed << 13;
@@ -4272,14 +4397,14 @@ index 0000000..b08767d
 +        let (mut f, id, _) = client();
 +        open_lights(&mut f);
 +        let mut down: Vec<(u32, (f64, f64))> = Vec::new();
-+        // Whether what is held began on the red light, and nothing but it.
-+        let mut on_red = false;
++        // Whether what is held began on the close light, and nothing but it.
++        let mut on_close = false;
 +        for step in 0..150 {
 +            let ms = step * 20;
 +            match random(8) {
 +                0..=2 if down.len() < 3 => {
 +                    let slot = (0..3).find(|s| down.iter().all(|d| d.0 != *s)).unwrap();
-+                    let mut pos = [RED, YELLOW, GREEN, (51., 32.)][random(4) as usize];
++                    let mut pos = [CLOSE, FLOAT, FILL, (51., 32.)][random(4) as usize];
 +                    pos.0 += random(21) as f64 - 10.;
 +                    pos.1 += random(21) as f64 - 10.;
 +                    let first = down.is_empty();
@@ -4288,7 +4413,7 @@ index 0000000..b08767d
 +                        open_lights(&mut f);
 +                    }
 +                    // How deep it is in each light, from how far that is stretched.
-+                    let depths = [RED, YELLOW, GREEN].map(|seat| {
++                    let depths = [CLOSE, FLOAT, FILL].map(|seat| {
 +                        let i = ((seat.0 - 32.) / 48.) as usize;
 +                        let (x, y) = f.niri().window_controls.stretched(i);
 +                        let s = x.hypot(y);
@@ -4299,7 +4424,7 @@ index 0000000..b08767d
 +                        (away - 20. / (1. + s).sqrt(), s)
 +                    });
 +                    let nearest = depths[1].0.min(depths[2].0);
-+                    on_red = first && depths[0].1 < 0.02 && depths[0].0 < nearest + 4.;
++                    on_close = first && depths[0].1 < 0.02 && depths[0].0 < nearest + 4.;
 +                    finger(&mut f, slot, pos, ms, Some(false));
 +                    down.push((slot, pos));
 +                }
@@ -4320,7 +4445,7 @@ index 0000000..b08767d
 +                    let (slot, pos) = down.swap_remove(i);
 +                    finger(&mut f, slot, pos, ms, Some(true));
 +                    if closes_requested(&mut f, id) {
-+                        assert!(on_red && down.is_empty(), "step {step}");
++                        assert!(on_close && down.is_empty(), "step {step}");
 +                        closes += 1;
 +                        for window in &mut f.client(id).state.windows {
 +                            window.close_requested = false;
@@ -4346,9 +4471,9 @@ index 0000000..b08767d
 +
 +#[test]
 +fn a_control_whose_release_is_lost_lets_go_of_the_touchscreen() {
-+    for start in [RED, (25., 14.)] {
++    for start in [CLOSE, (25., 14.)] {
 +        let (mut f, id, events) = client();
-+        let (lost, other) = if start == RED {
++        let (lost, other) = if start == CLOSE {
 +            open_lights(&mut f);
 +            finger(&mut f, 0, start, 0, Some(false));
 +            finger(&mut f, 1, (40., 40.), 20, Some(false));
@@ -4425,8 +4550,8 @@ index 0000000..b08767d
 +    let (mut f, id, _) = client();
 +    f.niri().window_controls.finger_idle = Some(idle);
 +    open_lights(&mut f);
-+    finger(&mut f, 0, RED, 0, Some(false));
-+    finger(&mut f, 1, RED, 20, Some(false));
++    finger(&mut f, 0, CLOSE, 0, Some(false));
++    finger(&mut f, 1, CLOSE, 20, Some(false));
 +    std::thread::sleep(idle + Duration::from_millis(20));
 +    finger(&mut f, 1, (32., 62.), 10_000, None);
 +    f.niri_complete_animations();
@@ -4444,8 +4569,8 @@ index 0000000..b08767d
 +    assert!((travel - 60.).abs() < 0.1, "{travel}");
 +    finger(&mut f, 0, (32., 300.), 10_060, Some(true));
 +    assert!(!no_grab(&mut f));
-+    finger(&mut f, 1, RED, 10_080, None);
-+    finger(&mut f, 1, RED, 10_100, Some(true));
++    finger(&mut f, 1, CLOSE, 10_080, None);
++    finger(&mut f, 1, CLOSE, 10_100, Some(true));
 +    assert!(no_grab(&mut f));
 +    assert!(!closes_requested(&mut f, id));
 +}
@@ -4475,7 +4600,7 @@ index 0000000..b08767d
 +    let (mut f, id, events) = client();
 +    open_lights(&mut f);
 +
-+    // It covers the way that the red light is pulled, but not its place.
++    // It covers the way that the close light is pulled, but not its place.
 +    let client = f.client(id);
 +    let surface = client.state.create_surface();
 +    let shell = client.state.xdg_wm_base.clone().unwrap();
@@ -4499,7 +4624,7 @@ index 0000000..b08767d
 +    surface.commit();
 +    f.double_roundtrip(id);
 +
-+    finger(&mut f, 0, RED, 0, Some(false));
++    finger(&mut f, 0, CLOSE, 0, Some(false));
 +    finger(&mut f, 0, (32., 400.), 40, None);
 +    f.niri_complete_animations();
 +    finger(&mut f, 0, (32., 400.), 60, Some(true));
@@ -4519,9 +4644,9 @@ index 0000000..b08767d
 +    use smithay::backend::input::InputEvent as Event;
 +    let (mut f, _, _) = client();
 +    open_lights(&mut f);
-+    finger(&mut f, 0, RED, 0, Some(false));
++    finger(&mut f, 0, CLOSE, 0, Some(false));
 +    for slot in [1, 2] {
-+        finger(&mut f, slot, RED, 20, Some(false));
++        finger(&mut f, slot, CLOSE, 20, Some(false));
 +    }
 +    // One of those that moved is lifted, and another one that didn't.
 +    let events = [
@@ -4583,7 +4708,7 @@ index 0000000..b08767d
 +}
 +
 +#[test]
-+fn red_acts_only_on_the_light_that_was_pressed() {
++fn close_acts_only_on_the_light_that_was_pressed() {
 +    let mut closed = Vec::new();
 +    for case in ["still", "workspace", "moved away", "between"] {
 +        let (mut f, id, events) = client();
@@ -4593,7 +4718,7 @@ index 0000000..b08767d
 +        }
 +        open_lights(&mut f);
 +        seen(&mut f, id, &events);
-+        let from = if case == "between" { (4., 58.) } else { RED };
++        let from = if case == "between" { (4., 58.) } else { CLOSE };
 +        let pos = at(&mut f, from);
 +        press(&mut f, pos);
 +        match case {
@@ -4618,7 +4743,7 @@ index 0000000..b08767d
 +}
 +
 +#[test]
-+fn green_restores_a_maximized_window() {
++fn fill_restores_a_maximized_window() {
 +    let (mut f, id, _) = client();
 +    let before = super::touch_windows::place(&mut f);
 +    let window = f.niri().layout.focus().unwrap().window.clone();
@@ -4626,8 +4751,8 @@ index 0000000..b08767d
 +    settle(&mut f, id);
 +    assert_eq!(corner(&mut f), (0., 0.));
 +    open_lights(&mut f);
-+    let green = at(&mut f, GREEN);
-+    tap(&mut f, green);
++    let fill = at(&mut f, FILL);
++    tap(&mut f, fill);
 +    settle(&mut f, id);
 +    assert_eq!(super::touch_windows::place(&mut f), before);
 +}
@@ -4641,8 +4766,8 @@ index 0000000..b08767d
 +    assert!(before.1.loc.x > 100., "{before:?}");
 +    for _ in 0..2 {
 +        open_lights(&mut f);
-+        let green = at(&mut f, GREEN);
-+        tap(&mut f, green);
++        let fill = at(&mut f, FILL);
++        tap(&mut f, fill);
 +        settle(&mut f, id);
 +    }
 +    assert_eq!(super::touch_windows::place(&mut f), before);
@@ -4657,8 +4782,8 @@ index 0000000..b08767d
 +    assert!(before.0);
 +    for _ in 0..2 {
 +        open_lights(&mut f);
-+        let green = at(&mut f, GREEN);
-+        tap(&mut f, green);
++        let fill = at(&mut f, FILL);
++        tap(&mut f, fill);
 +        settle(&mut f, id);
 +    }
 +    assert_eq!(super::touch_windows::place(&mut f), before);
@@ -4727,7 +4852,7 @@ index 0000000..b08767d
 +    assert!(is_open(&mut f));
 +    f.niri_complete_animations();
 +    f.niri().window_controls.opened_long_ago();
-+    click(&mut f, YELLOW);
++    click(&mut f, FLOAT);
 +    settle(&mut f, id);
 +    assert!(super::touch_windows::place(&mut f).0);
 +    assert!(!f.niri().seat.get_pointer().unwrap().is_grabbed());
@@ -4813,9 +4938,9 @@ index 0000000..b08767d
 +
 +#[test]
 +fn a_pull_works_while_the_mouse_holds_a_control() {
-+    for start in [(25., 14.), RED] {
++    for start in [(25., 14.), CLOSE] {
 +        let (mut f, id, _) = client();
-+        if start == RED {
++        if start == CLOSE {
 +            open_lights(&mut f);
 +        }
 +        let (edge, mut reader) = ShellEdge::test_peer();
@@ -4852,7 +4977,7 @@ index 0000000..b08767d
 +                0 | 1 => (25., 14.),
 +                2 | 3 => {
 +                    open_lights(&mut f);
-+                    GREEN
++                    FILL
 +                }
 +                _ => (size.w - 6., size.h - 6.),
 +            };
