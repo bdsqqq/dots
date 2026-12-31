@@ -257,7 +257,7 @@ index 6a954bf..aa71011 100644
  
      fn frame(&mut self, data: &mut State, handle: &mut TouchInnerHandle<'_, State>) {
 diff --git a/src/input/shell_edge.rs b/src/input/shell_edge.rs
-index 6162087..d035090 100644
+index 6162087..61f2d13 100644
 --- a/src/input/shell_edge.rs
 +++ b/src/input/shell_edge.rs
 @@ -8,6 +8,7 @@ use smithay::input::touch::{TouchDownGrab, UpEvent};
@@ -372,7 +372,16 @@ index 6162087..d035090 100644
              match get_credentials_for_surface(&surface) {
                  None => return Err(Some("unknown_owner")),
                  Some(creds) if creds.pid == pid => return Err(None),
-@@ -187,6 +220,7 @@ impl State {
+@@ -179,6 +212,8 @@ impl State {
+         let physical = physical
+             || TypeId::of::<I>()
+                 == TypeId::of::<crate::tests::test_input_backend::TestInputBackend>();
++        // It is about this event only.
++        self.niri.window_controls.replaces_lost = false;
+         if !self.niri.shell_edge_enabled || !physical {
+             return false;
+         }
+@@ -187,6 +222,7 @@ impl State {
              InputEvent::TouchDown { event } => {
                  let id = (event.device().id(), event.slot().into());
                  self.release_lost_touches(|held| *held == id);
@@ -381,7 +390,7 @@ index 6162087..d035090 100644
              InputEvent::DeviceRemoved { device } => {
                  let device = device.id();
 diff --git a/src/input/touch_overview.rs b/src/input/touch_overview.rs
-index 7e29203..e64c09f 100644
+index 7e29203..6cc7ba6 100644
 --- a/src/input/touch_overview.rs
 +++ b/src/input/touch_overview.rs
 @@ -10,6 +10,7 @@ use smithay::output::Output;
@@ -419,6 +428,15 @@ index 7e29203..e64c09f 100644
                              || (self.niri.layout.is_overview_open()
                                  && grab.is::<TouchOverviewGrab>())
                      })
+@@ -437,7 +441,7 @@ impl State {
+             TouchUp { .. } | TouchCancel { .. } => t.suppressed.remove(&id),
+             TouchDown { .. } => {
+                 // A new down supersedes a lost up for that exact slot.
+-                t.suppressed.remove(&id);
++                n.window_controls.replaces_lost = t.suppressed.remove(&id);
+                 false
+             }
+             TouchMotion { .. } => t.suppressed.contains(&id),
 diff --git a/src/input/touch_overview_grab.rs b/src/input/touch_overview_grab.rs
 index 3cf0432..b1bfef1 100644
 --- a/src/input/touch_overview_grab.rs
@@ -483,10 +501,10 @@ index 3cf0432..b1bfef1 100644
                  .update_overview_grip(self.start_data.location(), event.location);
 diff --git a/src/input/window_controls.rs b/src/input/window_controls.rs
 new file mode 100644
-index 0000000..382e9ee
+index 0000000..f3c1ca8
 --- /dev/null
 +++ b/src/input/window_controls.rs
-@@ -0,0 +1,1481 @@
+@@ -0,0 +1,1490 @@
 +//! Lights and a resize handle at the corners of windows, for touch and mouse.
 +//!
 +//! The dots grow into three buttons when tapped. They are drawn in [`render_helpers`], the state
@@ -882,6 +900,9 @@ index 0000000..382e9ee
 +    lights: Vec<Lights>,
 +    press: Option<Press>,
 +    abort: bool,
++    /// The touch down that is being handled is in the slot of a finger whose release never came.
++    /// It may well be the same finger, found again.
++    pub(super) replaces_lost: bool,
 +    /// Whether one is running, for the fingers on a control.
 +    finger_timer: bool,
 +    #[cfg(test)]
@@ -1349,10 +1370,15 @@ index 0000000..382e9ee
 +            _ => None,
 +        };
 +        let is_touch = start_data.is_touch();
-+        // One that still moves is only caught. Nothing may close that was meant to be pulled.
++        // One that still moves is only caught. Nothing may close that was meant to be pulled, or act
++        // that was meant to be held.
++        let replaces_lost = self.niri.window_controls.replaces_lost;
 +        let lights = self.niri.window_controls.lights_mut(&window);
 +        let only_pulls = match part {
-+            ControlPart::Light(i) => !lights.is_some_and(|lights| lights.is_button(i)),
++            ControlPart::Light(i) => {
++                replaces_lost || !lights.is_some_and(|lights| lights.is_button(i))
++            }
++            ControlPart::Menu(_) => replaces_lost,
 +            _ => false,
 +        };
 +        let pulled = self
@@ -1489,7 +1515,8 @@ index 0000000..382e9ee
 +    fingers: Vec<Finger>,
 +    /// Those that were lifted since the last frame, which may have moved in it as well.
 +    lifted: Vec<Finger>,
-+    /// Another finger has joined, or it was caught in the middle. No button is pressed like that.
++    /// Another finger has joined, it was caught in the middle, or it replaces a lost finger. No
++    /// button is pressed like that.
 +    only_pulls: bool,
 +    /// The furthest it has been from where it started.
 +    far: f64,
@@ -4172,10 +4199,10 @@ index fd1dbed..dcb5426 100644
          // A closed window, or nothing new.
 diff --git a/src/tests/window_controls.rs b/src/tests/window_controls.rs
 new file mode 100644
-index 0000000..a0765ec
+index 0000000..9199469
 --- /dev/null
 +++ b/src/tests/window_controls.rs
-@@ -0,0 +1,1210 @@
+@@ -0,0 +1,1312 @@
 +//! The lights and the resize handle of windows: who gets a touch, windows that go away in the
 +//! middle of one, and that nothing happens at rest.
 +
@@ -4773,6 +4800,108 @@ index 0000000..a0765ec
 +        finger(&mut f, 0, CLOSE, 340, Some(true));
 +        assert!(closes_requested(&mut f, id));
 +    }
++}
++
++#[test]
++fn no_light_or_menu_acts_from_a_finger_that_replaced_a_lost_one() {
++    let menu = |i: f64| (12. + 70. * i + 31., 88.);
++    let mut acted = Vec::new();
++    for (name, on) in [
++        ("close", CLOSE),
++        ("float", FLOAT),
++        ("fill", FILL),
++        ("left half", menu(0.)),
++        ("whole screen", menu(1.)),
++        ("right half", menu(2.)),
++    ] {
++        for lost in ["pressed", "held", "given up", "dots held"] {
++            let is_menu = on.1 > 60.;
++            if is_menu && lost == "held" {
++                continue;
++            }
++            let (mut f, id, _) = client();
++            add_float(&mut f, id, 400.);
++            settle(&mut f, id);
++            let before = super::touch_windows::place(&mut f);
++            let mut down = on;
++            if lost == "dots held" {
++                // The lights open below the finger.
++                down = (25., 14.);
++            } else {
++                open_lights(&mut f);
++                if is_menu {
++                    finger(&mut f, 0, FLOAT, 0, Some(false));
++                    f.niri().hold_window_control();
++                    finger(&mut f, 0, FLOAT, 600, Some(true));
++                    f.niri_complete_animations();
++                }
++            }
++            finger(&mut f, 0, down, 900, Some(false));
++            match lost {
++                "held" | "dots held" => f.niri().hold_window_control(),
++                "given up" => {
++                    let idle = crate::input::window_controls::FINGER_IDLE;
++                    let now = std::time::Instant::now();
++                    f.niri_state().expire_window_control_fingers(now + idle);
++                    assert!(f.niri().shell_edge.held().is_empty());
++                }
++                _ => (),
++            }
++            f.niri_complete_animations();
++            f.niri().window_controls.opened_long_ago();
++
++            // The release never came.
++            finger(&mut f, 0, on, 1000, Some(false));
++            assert!(!no_grab(&mut f));
++            finger(&mut f, 0, on, 1040, Some(true));
++            assert!(no_grab(&mut f));
++            settle(&mut f, id);
++            if closes_requested(&mut f, id) || super::touch_windows::place(&mut f) != before {
++                acted.push((name, lost));
++                continue;
++            }
++
++            // The next tap is as good as any.
++            assert!(is_open(&mut f), "{name} {lost}");
++            finger(&mut f, 0, on, 1100, Some(false));
++            finger(&mut f, 0, on, 1140, Some(true));
++            settle(&mut f, id);
++            assert!(
++                closes_requested(&mut f, id) || super::touch_windows::place(&mut f) != before,
++                "{name} {lost}"
++            );
++            assert_eq!(closes_requested(&mut f, id), name == "close");
++        }
++    }
++    assert!(acted.is_empty(), "{acted:?}");
++}
++
++#[test]
++fn a_tap_on_close_closes_after_a_lost_finger_was_replaced_elsewhere() {
++    let (mut f, id, events) = client();
++    open_lights(&mut f);
++    finger(&mut f, 0, CLOSE, 0, Some(false));
++    seen(&mut f, id, &events);
++    let app = (300., 400.);
++    finger(&mut f, 0, app, 100, Some(false));
++    finger(&mut f, 0, app, 140, Some(true));
++    let events = seen(&mut f, id, &events);
++    assert!(
++        events.contains(&"down") && events.contains(&"up"),
++        "{events:?}"
++    );
++    assert!(!closes_requested(&mut f, id));
++
++    // The dots open the lights for one that replaces another, too.
++    finger(&mut f, 0, app, 200, Some(false));
++    finger(&mut f, 0, (25., 14.), 300, Some(false));
++    finger(&mut f, 0, (25., 14.), 340, Some(true));
++    assert!(is_open(&mut f));
++    f.niri_complete_animations();
++    f.niri().window_controls.opened_long_ago();
++    finger(&mut f, 0, CLOSE, 400, Some(false));
++    finger(&mut f, 0, CLOSE, 440, Some(true));
++    assert!(closes_requested(&mut f, id));
 +}
 +
 +#[test]
