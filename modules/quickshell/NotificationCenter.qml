@@ -69,6 +69,9 @@ PanelWindow {
     // this center draws that seam now: the bar leaves its band below the
     // strip to it (Bar.qml centerSeam), so neither darkens it twice.
     readonly property bool seamShown: barShown && barVeiled && snapshot.revealed && progress > 0.001
+    // it paints its blur there, darkened as the bar darkens it: a bar that draws
+    // a veil alone leaves it out (Bar.qml centerFade), whichever is on top.
+    readonly property bool fadeShown: barShown && snapshot.revealed && edgeBlur.visible
     // the right band's strength, for the bar's strip: the center neither
     // paints nor takes input there (the bar's clock and taps stay live), so
     // the bar draws this band under its own content (Bar.qml centerBand).

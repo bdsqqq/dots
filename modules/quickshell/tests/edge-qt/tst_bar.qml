@@ -48,6 +48,7 @@ ShellCase {
     function cleanup() {
         Quickshell.screen.width = 1280
         Quickshell.screen.height = 800
+        Quickshell.blurs = false
         Quickshell.screen.name = "eDP-1"
         Quickshell.screens = [Quickshell.screen]
         shell.destroy()
@@ -145,6 +146,77 @@ ShellCase {
         const capture = find(panel().contentItem, i => "glassColumn" in i)
         compare(capture.copyBounds.width, 500)
         compare(capture.copyBounds.x, 780)
+    }
+    // ── what blurs behind the bar: niri, or the bar's own capture
+    function capture() { return find(bar().contentItem, i => "mipmap" in i) }
+    function veil() { return find(bar().contentItem, i => "handoffBelow" in i) }
+    function blur() { return find(bar().contentItem, i => String(i.source ?? "").endsWith("NiriBlur.qml")).item.blur }
+    function test_niri_blurs_behind_the_bar() {
+        Quickshell.blurs = true
+        ipc("bar", "show")
+        for (let i = 0; i < 60 && (i < 5 || bar().slide.active); i++) {
+            verify(!capture().mapped, "never captures")
+            fuzzyCompare(blur().topBand, 48 * bar().slide.progress, 0.001)
+            wait(8)
+        }
+        rest()
+        capture().texture = bar().contentItem
+        verify(!pass().visible)
+        verify(veil().visible)
+        compare(blur().window, bar())
+        verify(blur().enabled)
+        compare(blur().topBand, 48)
+        compare(blur().topBlur, Logic.barBlurMax)
+        compare(blur().rightProgress, 0)
+        // the same veil as the pass has.
+        for (const p of ["band", "progress", "veilMax", "topBand", "topVeilMax", "cornerRadius", "texelScale"]) compare(veil()[p], pass()[p], p)
+
+        ipc("notifications", "open")
+        rest()
+        compare(blur().rightBand, pass().band)
+        verify(blur().rightBand > 0)
+        compare(blur().rightProgress, 1)
+        compare(blur().rightBlur, Logic.edgeBlurMax)
+        ipc("notifications", "close")
+        rest()
+
+        shell.niriState.fullscreen = true
+        verify(!blur().enabled, "a fullscreen window stays sharp")
+        verify(veil().visible)
+        verify(!capture().mapped)
+        shell.niriState.fullscreen = false
+        verify(blur().enabled)
+    }
+    function test_an_older_niri_doesnt() {
+        ipc("bar", "show")
+        rest()
+        capture().texture = bar().contentItem
+        verify(capture().mapped)
+        verify(pass().visible)
+        verify(!veil().visible)
+        // niri changes under a running shell, both ways.
+        Quickshell.blurs = true
+        verify(!capture().mapped)
+        verify(!pass().visible)
+        verify(veil().visible)
+        Quickshell.blurs = false
+        verify(capture().mapped)
+        verify(pass().visible)
+        verify(!veil().visible)
+    }
+    // a veil can't fade what is under it: that does it by itself.
+    function test_the_veil_over_a_panel() {
+        Quickshell.blurs = true
+        open("controls")
+        ipc("bar", "show")
+        rest()
+        verify(above("bar", "control-center"))
+        capture().texture = bar().contentItem
+        finger(0, 1100, 300).to(1100, 120)
+        wait(100)
+        verify(page().crossed)
+        verify(page().fades)
+        verify(!bar().letsThrough)
     }
     function test_a_panel_over_the_bar_fades_out() {
         ipc("bar", "show")

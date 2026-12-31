@@ -1,0 +1,97 @@
+// the bar's veil alone (primitives/shaders/edgeveil.frag) over what niri blurs,
+// against center.ts and against the pass that blurs and darkens in one
+// (edgeblur.frag). ./run.ts runs it.
+import QtQuick
+import QtTest
+import "primitives/FrameLogic.js" as Logic
+
+Item {
+    id: scene
+    width: 640
+    height: 96
+    property real progress: 0
+    property real level: 1
+    property bool onePass: false
+    readonly property real topBand: Logic.barBand(32)
+
+    Rectangle { id: flat; anchors.fill: parent; color: Qt.rgba(scene.level, scene.level, scene.level, 1) }
+    ShaderEffectSource { id: seen; anchors.fill: parent; visible: false; sourceItem: flat }
+    ShaderEffect {
+        id: veil
+        anchors.fill: parent
+        visible: !scene.onePass
+        readonly property size size: Qt.size(width, height)
+        readonly property point origin: Qt.point(0, 0)
+        readonly property size backdropSize: Qt.size(640, 800)
+        readonly property real band: 500
+        readonly property real progress: scene.progress
+        readonly property real veilMax: Logic.edgeVeilMax
+        readonly property real texelScale: 1
+        readonly property real topBand: scene.topBand
+        readonly property real topVeilMax: Logic.barVeilMax
+        readonly property real cornerRadius: 0
+        readonly property real seamFade: 0
+        readonly property real handoffBelow: 0
+        readonly property real handoffBand: 0
+        fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
+    }
+    ShaderEffect {
+        anchors.fill: parent
+        visible: scene.onePass
+        readonly property Item source: seen
+        readonly property real sourceScaleX: 1
+        readonly property real sourceScaleY: 1
+        readonly property size size: veil.size
+        readonly property point origin: veil.origin
+        readonly property size backdropSize: veil.backdropSize
+        readonly property real band: veil.band
+        readonly property real progress: veil.progress
+        readonly property real blurMax: Logic.edgeBlurMax
+        readonly property real veilMax: veil.veilMax
+        readonly property real texelScale: 1
+        readonly property real topBand: veil.topBand
+        readonly property real topBlurMax: Logic.barBlurMax
+        readonly property real topVeilMax: veil.topVeilMax
+        readonly property real seamFade: 0
+        readonly property point under: Qt.point(0, 0)
+        readonly property real cornerRadius: 0
+        fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
+    }
+
+    TestCase {
+        name: "veil"
+        when: windowShown
+
+        // per 8×8 block, so the dither averages out.
+        function worst(d) {
+            scene.level = d.level
+            scene.progress = d.progress
+            scene.onePass = d.onePass
+            wait(50)
+            const shot = grabImage(scene)
+            let most = 0
+            for (let by = 0; by < scene.height; by += 8) for (let bx = 0; bx < scene.width; bx += 8) {
+                let off = 0
+                for (let y = by; y < by + 8; y++) for (let x = bx; x < bx + 8; x++) {
+                    const right = Logic.edgeAt(scene.width - x - 0.5, veil.band, scene.progress)
+                    const top = Logic.edgeAt(y + 0.5, scene.topBand, 1, Logic.barBlurMax, Logic.barVeilMax)
+                    off += shot.red(x, y) - Math.round(d.level * 255) * (1 - Logic.edgeMix(right, top).veil)
+                }
+                most = Math.max(most, Math.abs(off / 64))
+            }
+            return most
+        }
+        function test_the_veil_is_center_ts_data() {
+            const all = []
+            for (const level of [1, 0.6, 0.2]) for (const progress of [0, 0.5, 1]) for (const onePass of [false, true])
+                all.push({ tag: `${onePass ? "one pass" : "veil"} ${level} ${progress}`, level, progress, onePass })
+            return all
+        }
+        function test_the_veil_is_center_ts(d) {
+            if (scene.GraphicsInfo.api === GraphicsInfo.Software) skip("no shaders on this platform")
+            const off = worst(d)
+            console.info(`off by ${off.toFixed(3)} of 255`)
+            verify(off <= 1, "off by " + off)
+        }
+    }
+}

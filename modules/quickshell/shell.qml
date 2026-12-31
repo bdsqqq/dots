@@ -826,6 +826,7 @@ ShellRoot {
             centerBand: center && center.visible ? center.band : 0
             centerProgress: center && center.visible ? center.edgeProgress : 0
             centerSeam: center ? center.seamShown : false
+            centerFade: center ? center.fadeShown : false
             onControlCenterToggled: root.toggle("controls", false, "bar")
         }
     }

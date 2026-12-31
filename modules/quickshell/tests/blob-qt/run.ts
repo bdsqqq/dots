@@ -1,5 +1,6 @@
 /**
- * runs tst_blob.qml against the real primitives/NavigationBlob.qml, with
+ * runs tst_blob.qml against the real primitives/NavigationBlob.qml, and
+ * tst_veil.qml against the bar's shaders, with
  * ../edge-qt/stubs for Quickshell's types and a stand-in design/Compositor.qml.
  * offscreen qt has no shaders, so the pixels are skipped there; under a
  * compositor (any, headless too) they are checked:
@@ -20,8 +21,9 @@ const dir = mkdtempSync(join(tmpdir(), "blob-qt-"));
 try {
   for (const part of ["design", "primitives", "launcher"]) cpSync(join(shell, part), join(dir, part), { recursive: true });
   writeFileSync(join(dir, "design/Compositor.qml"), "pragma Singleton\nimport QtQml\nQtObject { property bool liveCapture: false; property bool probed: true }\n");
-  copyFileSync(join(here, "tst_blob.qml"), join(dir, "tst_blob.qml"));
-  const run = spawnSync(runner, ["-input", join(dir, "tst_blob.qml"), "-import", join(here, "../edge-qt/stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
+  for (const file of ["tst_blob.qml", "tst_veil.qml"]) copyFileSync(join(here, file), join(dir, file));
+  // the directory: every tst_*.qml in it, in one run.
+  const run = spawnSync(runner, ["-input", dir, "-import", join(here, "../edge-qt/stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
     stdio: "inherit",
     env: Object.assign({ QT_QPA_PLATFORM: "offscreen" }, process.env),
     timeout: 400_000,

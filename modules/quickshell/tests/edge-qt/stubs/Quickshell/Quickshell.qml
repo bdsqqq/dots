@@ -5,6 +5,8 @@ QtObject {
     property var launched: []
     // captures land as their window maps (../../shell/GlassBackdrop.qml).
     property bool captures: false
+    // the running niri blurs behind the bar (Wayland/EdgeBlur.qml).
+    property bool blurs: false
     // told of each Process as it starts, so a test can answer for the machine.
     property var run: null
     property var screens: [root.screen]

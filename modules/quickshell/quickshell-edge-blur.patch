@@ -1,0 +1,516 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,7 +1,8 @@
+ cmake_minimum_required(VERSION 3.20)
+ project(quickshell VERSION "0.3.2" LANGUAGES CXX C)
+ 
+-set(UNRELEASED_FEATURES)
++# asked for with hasVersion(0, 3, ["niri-edge-blur"]), which older builds answer too.
++set(UNRELEASED_FEATURES niri-edge-blur)
+ 
+ set(QT_MIN_VERSION "6.6.0")
+ set(CMAKE_CXX_STANDARD 20)
+--- a/src/wayland/CMakeLists.txt
++++ b/src/wayland/CMakeLists.txt
+@@ -123,6 +123,9 @@
+ add_subdirectory(background_effect)
+ list(APPEND WAYLAND_MODULES Quickshell.Wayland._BackgroundEffect)
+ 
++add_subdirectory(edge_blur)
++list(APPEND WAYLAND_MODULES Quickshell.Wayland._EdgeBlur)
++
+ add_subdirectory(idle_inhibit)
+ list(APPEND WAYLAND_MODULES Quickshell.Wayland._IdleInhibitor)
+ 
+--- /dev/null
++++ b/src/wayland/edge_blur/CMakeLists.txt
+@@ -0,0 +1,25 @@
++qt_add_library(quickshell-wayland-edge-blur STATIC
++	manager.cpp
++	qml.cpp
++)
++
++qt_add_qml_module(quickshell-wayland-edge-blur
++	URI Quickshell.Wayland._EdgeBlur
++	VERSION 0.1
++	DEPENDENCIES QtQml
++)
++
++qs_add_module_deps_light(quickshell-wayland-edge-blur quickshell-core)
++
++install_qml_module(quickshell-wayland-edge-blur)
++
++wl_proto(wlp-edge-blur niri-edge-blur-v1 "${CMAKE_CURRENT_SOURCE_DIR}")
++
++target_link_libraries(quickshell-wayland-edge-blur PRIVATE
++	Qt::Quick Qt::WaylandClient Qt::WaylandClientPrivate wayland-client
++	wlp-edge-blur
++)
++
++qs_module_pch(quickshell-wayland-edge-blur)
++
++target_link_libraries(quickshell PRIVATE quickshell-wayland-edge-blurplugin)
+--- /dev/null
++++ b/src/wayland/edge_blur/manager.cpp
+@@ -0,0 +1,63 @@
++#include "manager.hpp"
++#include <memory>
++#include <optional>
++
++#include <private/qwaylandwindow_p.h>
++#include <qmutex.h>
++#include <qwayland-niri-edge-blur-v1.h>
++#include <qwaylandclientextension.h>
++#include <wayland-util.h>
++
++namespace qs::wayland::edge_blur::impl {
++
++EdgeBlurSurface::EdgeBlurSurface(::niri_edge_blur_v1* object)
++    : QtWayland::niri_edge_blur_v1(object) {}
++
++EdgeBlurSurface::~EdgeBlurSurface() {
++	if (this->isInitialized()) this->destroy();
++}
++
++void EdgeBlurSurface::setState(const std::optional<EdgeBlurState>& state) {
++	auto lock = QMutexLocker(&this->mutex);
++	this->state = state;
++}
++
++void EdgeBlurSurface::synchronize() {
++	auto lock = QMutexLocker(&this->mutex);
++	this->synchronized = this->state;
++}
++
++void EdgeBlurSurface::send() {
++	auto lock = QMutexLocker(&this->mutex);
++	if (!this->isInitialized()) return;
++	// The first one always goes out: an object from before a reload may have set another.
++	if (this->wasSent && this->synchronized == this->sent) return;
++	this->sent = this->synchronized;
++	this->wasSent = true;
++
++	if (this->sent) {
++		this->set(
++		    wl_fixed_from_double(this->sent->topBand),
++		    wl_fixed_from_double(this->sent->topBlur),
++		    wl_fixed_from_double(this->sent->rightBand),
++		    wl_fixed_from_double(this->sent->rightProgress),
++		    wl_fixed_from_double(this->sent->rightBlur)
++		);
++	} else {
++		this->unset();
++	}
++}
++
++EdgeBlurManager::EdgeBlurManager(): QWaylandClientExtensionTemplate(1) { this->initialize(); }
++
++std::shared_ptr<EdgeBlurSurface>
++EdgeBlurManager::createSurface(QtWaylandClient::QWaylandWindow* window) {
++	return std::make_shared<EdgeBlurSurface>(this->get_edge_blur(window->surface()));
++}
++
++EdgeBlurManager* EdgeBlurManager::instance() {
++	static auto* instance = new EdgeBlurManager(); // NOLINT
++	return instance;
++}
++
++} // namespace qs::wayland::edge_blur::impl
+--- /dev/null
++++ b/src/wayland/edge_blur/manager.hpp
+@@ -0,0 +1,66 @@
++#pragma once
++
++#include <memory>
++#include <optional>
++
++#include <private/qwaylandwindow_p.h>
++#include <qmutex.h>
++#include <qobject.h>
++#include <qtclasshelpermacros.h>
++#include <qtmetamacros.h>
++#include <qwayland-niri-edge-blur-v1.h>
++#include <qwaylandclientextension.h>
++
++namespace qs::wayland::edge_blur::impl {
++
++struct EdgeBlurState {
++	qreal topBand = 0;
++	qreal topBlur = 0;
++	qreal rightBand = 0;
++	qreal rightProgress = 0;
++	qreal rightBlur = 0;
++
++	bool operator==(const EdgeBlurState& other) const = default;
++};
++
++/// The blur of one wl_surface. `state` nullopt blurs nothing.
++///
++/// The values have to go out between the commit of the last frame and that of the one drawn with
++/// them. The gui thread is ahead of the first by up to a frame, so the render thread sends them:
++/// it takes them in when the scene is synchronized, and sends them right before the swap.
++class EdgeBlurSurface: public QtWayland::niri_edge_blur_v1 {
++public:
++	explicit EdgeBlurSurface(::niri_edge_blur_v1* object);
++	~EdgeBlurSurface() override;
++	Q_DISABLE_COPY_MOVE(EdgeBlurSurface);
++
++	/// On the gui thread.
++	void setState(const std::optional<EdgeBlurState>& state);
++	/// On the render thread, while the gui thread waits.
++	void synchronize();
++	/// On the render thread, with the frame done but not swapped.
++	void send();
++
++private:
++	QMutex mutex;
++	std::optional<EdgeBlurState> state;
++	std::optional<EdgeBlurState> synchronized;
++	std::optional<EdgeBlurState> sent;
++	bool wasSent = false;
++};
++
++class EdgeBlurManager
++    : public QWaylandClientExtensionTemplate<EdgeBlurManager>
++    , public QtWayland::niri_edge_blur_manager_v1 {
++	Q_OBJECT;
++
++public:
++	explicit EdgeBlurManager();
++
++	std::shared_ptr<EdgeBlurSurface> createSurface(QtWaylandClient::QWaylandWindow* window);
++
++	/// Its `isActive()` says whether the running compositor has the protocol.
++	static EdgeBlurManager* instance();
++};
++
++} // namespace qs::wayland::edge_blur::impl
+--- /dev/null
++++ b/src/wayland/edge_blur/niri-edge-blur-v1.xml
+@@ -0,0 +1,61 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="niri_edge_blur_v1">
++  <description summary="blur what is behind a layer surface, more towards an edge">
++    A private protocol between this niri and the shell that runs on it.
++
++    What is behind the surface is blurred in the same frame it is drawn in, so
++    nothing trails behind it. Only the blur is drawn. Everything else, like
++    darkening it, is up to the surface.
++
++    Nothing here is a protocol error: a mistake must not end a shell.
++  </description>
++
++  <interface name="niri_edge_blur_manager_v1" version="1">
++    <request name="destroy" type="destructor">
++      <description summary="the objects made with it stay"/>
++    </request>
++
++    <request name="get_edge_blur">
++      <description summary="blur behind this surface">
++        A surface has one of these objects. With another one, the older one does
++        nothing any more, and what it had set stays until the new one sets or
++        unsets it.
++
++        Only surfaces on the top and overlay layers are blurred behind.
++      </description>
++      <arg name="id" type="new_id" interface="niri_edge_blur_v1"/>
++      <arg name="surface" type="object" interface="wl_surface"/>
++    </request>
++  </interface>
++
++  <interface name="niri_edge_blur_v1" version="1">
++    <description summary="the blur behind one surface">
++      Everything here is double-buffered, and applied by wl_surface.commit.
++    </description>
++
++    <request name="destroy" type="destructor">
++      <description summary="the same as unset"/>
++    </request>
++
++    <request name="set">
++      <description summary="set two bands">
++        One from the top edge of the surface down, one from its right edge to
++        the left. A band is as wide as this, in surface-local coordinates. The
++        radius falls smoothly from that at the edge to nothing at the end of the
++        band. The right one is multiplied by its progress, from 0 to 1. Where
++        both are, the larger radius counts.
++
++        A value that makes no sense is replaced by the closest one that does.
++      </description>
++      <arg name="top_band" type="fixed"/>
++      <arg name="top_blur" type="fixed" summary="radius at the edge"/>
++      <arg name="right_band" type="fixed"/>
++      <arg name="right_progress" type="fixed"/>
++      <arg name="right_blur" type="fixed" summary="radius at the edge"/>
++    </request>
++
++    <request name="unset">
++      <description summary="blur nothing"/>
++    </request>
++  </interface>
++</protocol>
+--- /dev/null
++++ b/src/wayland/edge_blur/qml.cpp
+@@ -0,0 +1,159 @@
++#include "qml.hpp"
++#include <optional>
++
++#include <private/qwaylandwindow_p.h>
++#include <qnamespace.h>
++#include <qobject.h>
++#include <qquickwindow.h>
++#include <qtmetamacros.h>
++#include <qwindow.h>
++
++#include "../../window/proxywindow.hpp"
++#include "manager.hpp"
++
++using QtWaylandClient::QWaylandWindow;
++
++namespace qs::wayland::edge_blur {
++
++EdgeBlur::EdgeBlur(QObject* parent): QObject(parent) {
++	QObject::connect(
++	    impl::EdgeBlurManager::instance(),
++	    &impl::EdgeBlurManager::activeChanged,
++	    this,
++	    [this]() {
++		    if (this->waylandWindow && this->waylandWindow->surface()) this->onSurfaceCreated();
++		    emit this->supportedChanged();
++	    }
++	);
++
++	for (auto signal:
++	     {&EdgeBlur::enabledChanged,
++	      &EdgeBlur::topBandChanged,
++	      &EdgeBlur::topBlurChanged,
++	      &EdgeBlur::rightBandChanged,
++	      &EdgeBlur::rightProgressChanged,
++	      &EdgeBlur::rightBlurChanged})
++	{
++		QObject::connect(this, signal, this, &EdgeBlur::update);
++	}
++}
++
++EdgeBlur::~EdgeBlur() {
++	// What was blurred stays until the next commit, which something has to ask for.
++	if (this->surface && this->quickWindow) this->quickWindow->update();
++}
++
++QObject* EdgeBlur::window() const { return this->mWindow; }
++
++bool EdgeBlur::supported() const { return impl::EdgeBlurManager::instance()->isActive(); }
++
++void EdgeBlur::setWindow(QObject* window) {
++	if (window == this->mWindow) return;
++
++	this->disconnectWindow();
++	if (this->proxyWindow) QObject::disconnect(this->proxyWindow, nullptr, this, nullptr);
++
++	this->mWindow = window;
++	this->proxyWindow = ProxyWindowBase::forObject(window);
++
++	if (this->proxyWindow) {
++		auto* proxy = this->proxyWindow.get();
++		QObject::connect(proxy, &ProxyWindowBase::windowConnected, this, &EdgeBlur::onWindowConnected);
++		QObject::connect(proxy, &ProxyWindowBase::windowDestroyed, this, &EdgeBlur::onWindowDestroyed);
++		if (proxy->backingWindow()) this->onWindowConnected();
++	}
++
++	emit this->windowChanged();
++}
++
++void EdgeBlur::disconnectWindow() {
++	this->onSurfaceDestroyed();
++	if (this->waylandWindow) QObject::disconnect(this->waylandWindow, nullptr, this, nullptr);
++	if (this->quickWindow) QObject::disconnect(this->quickWindow, nullptr, this, nullptr);
++	this->waylandWindow = nullptr;
++	this->quickWindow = nullptr;
++}
++
++void EdgeBlur::onWindowDestroyed() { this->disconnectWindow(); }
++
++void EdgeBlur::onWindowConnected() {
++	auto* window = this->proxyWindow->backingWindow();
++	if (window != this->quickWindow) {
++		this->disconnectWindow();
++		this->quickWindow = window;
++		QObject::connect(window, &QWindow::visibleChanged, this, &EdgeBlur::onWindowVisibleChanged);
++	}
++	this->onWindowVisibleChanged();
++}
++
++void EdgeBlur::onWindowVisibleChanged() {
++	// This is emitted before the window is created.
++	if (this->quickWindow->isVisible() && !this->quickWindow->handle()) this->quickWindow->create();
++	auto* window = dynamic_cast<QWaylandWindow*>(this->quickWindow->handle());
++	if (!window || window == this->waylandWindow) return;
++	if (this->waylandWindow) QObject::disconnect(this->waylandWindow, nullptr, this, nullptr);
++	this->waylandWindow = window;
++
++	QObject::connect(window, &QWaylandWindow::surfaceCreated, this, &EdgeBlur::onSurfaceCreated);
++	QObject::connect(window, &QWaylandWindow::surfaceDestroyed, this, &EdgeBlur::onSurfaceDestroyed);
++	if (window->surface()) this->onSurfaceCreated();
++}
++
++void EdgeBlur::onSurfaceCreated() {
++	this->onSurfaceDestroyed();
++	auto* manager = impl::EdgeBlurManager::instance();
++	if (!manager->isActive()) return;
++
++	this->surface = manager->createSurface(this->waylandWindow);
++
++	// Both are emitted by the render thread. The surface outlives a frame it is drawn in.
++	auto* window = this->quickWindow.get();
++	auto surface = this->surface;
++	QObject::connect(
++	    window,
++	    &QQuickWindow::beforeSynchronizing,
++	    this,
++	    [surface]() { surface->synchronize(); },
++	    Qt::DirectConnection
++	);
++	QObject::connect(
++	    window,
++	    &QQuickWindow::afterRendering,
++	    this,
++	    [surface]() { surface->send(); },
++	    Qt::DirectConnection
++	);
++
++	this->update();
++}
++
++void EdgeBlur::onSurfaceDestroyed() {
++	if (!this->surface) return;
++	if (this->quickWindow) {
++		auto* window = this->quickWindow.get();
++		QObject::disconnect(window, &QQuickWindow::beforeSynchronizing, this, nullptr);
++		QObject::disconnect(window, &QQuickWindow::afterRendering, this, nullptr);
++	}
++	this->surface = nullptr;
++}
++
++void EdgeBlur::update() {
++	if (!this->surface || !this->quickWindow) return;
++
++	auto state = std::optional<impl::EdgeBlurState>();
++	if (this->bEnabled) {
++		state = impl::EdgeBlurState {
++		    .topBand = this->bTopBand,
++		    .topBlur = this->bTopBlur,
++		    .rightBand = this->bRightBand,
++		    .rightProgress = this->bRightProgress,
++		    .rightBlur = this->bRightBlur,
++		};
++	}
++	this->surface->setState(state);
++
++	// It goes out with a frame, even if nothing else in that changed.
++	this->quickWindow->update();
++}
++
++} // namespace qs::wayland::edge_blur
+--- /dev/null
++++ b/src/wayland/edge_blur/qml.hpp
+@@ -0,0 +1,100 @@
++#pragma once
++
++#include <memory>
++
++#include <private/qwaylandwindow_p.h>
++#include <qobject.h>
++#include <qpointer.h>
++#include <qproperty.h>
++#include <qqmlintegration.h>
++#include <qquickwindow.h>
++#include <qtmetamacros.h>
++
++#include "../../window/proxywindow.hpp"
++#include "manager.hpp"
++
++namespace qs::wayland::edge_blur {
++
++///! Lets niri blur what is behind the edges of a window.
++/// The compositor blurs what is behind the window in the same frame it draws it in. Only the blur is
++/// drawn, and only by a niri with the private niri-edge-blur-v1 protocol.
++///
++/// The values are applied together with the frame of the window that is drawn with them.
++class EdgeBlur: public QObject {
++	Q_OBJECT;
++	// clang-format off
++	/// The window to blur behind.
++	Q_PROPERTY(QObject* window READ window WRITE setWindow NOTIFY windowChanged);
++	/// If the running compositor can do it. Nothing is blurred if not.
++	Q_PROPERTY(bool supported READ supported NOTIFY supportedChanged);
++	/// If anything should be blurred. Defaults to true.
++	Q_PROPERTY(bool enabled READ default WRITE default NOTIFY enabledChanged BINDABLE bindableEnabled);
++	/// How far the blur reaches from the top edge down, 0 for none.
++	Q_PROPERTY(qreal topBand READ default WRITE default NOTIFY topBandChanged BINDABLE bindableTopBand);
++	/// Its radius at the top edge.
++	Q_PROPERTY(qreal topBlur READ default WRITE default NOTIFY topBlurChanged BINDABLE bindableTopBlur);
++	/// How far the blur reaches from the right edge to the left, 0 for none.
++	Q_PROPERTY(qreal rightBand READ default WRITE default NOTIFY rightBandChanged BINDABLE bindableRightBand);
++	/// 0 to 1, multiplies the radius of the right band.
++	Q_PROPERTY(qreal rightProgress READ default WRITE default NOTIFY rightProgressChanged BINDABLE bindableRightProgress);
++	/// Its radius at the right edge.
++	Q_PROPERTY(qreal rightBlur READ default WRITE default NOTIFY rightBlurChanged BINDABLE bindableRightBlur);
++	// clang-format on
++	QML_ELEMENT;
++
++public:
++	explicit EdgeBlur(QObject* parent = nullptr);
++	~EdgeBlur() override;
++	Q_DISABLE_COPY_MOVE(EdgeBlur);
++
++	[[nodiscard]] QObject* window() const;
++	void setWindow(QObject* window);
++
++	[[nodiscard]] bool supported() const;
++
++	QBindable<bool> bindableEnabled() { return &this->bEnabled; }
++	QBindable<qreal> bindableTopBand() { return &this->bTopBand; }
++	QBindable<qreal> bindableTopBlur() { return &this->bTopBlur; }
++	QBindable<qreal> bindableRightBand() { return &this->bRightBand; }
++	QBindable<qreal> bindableRightProgress() { return &this->bRightProgress; }
++	QBindable<qreal> bindableRightBlur() { return &this->bRightBlur; }
++
++signals:
++	void windowChanged();
++	void supportedChanged();
++	void enabledChanged();
++	void topBandChanged();
++	void topBlurChanged();
++	void rightBandChanged();
++	void rightProgressChanged();
++	void rightBlurChanged();
++
++private slots:
++	void onWindowConnected();
++	void onWindowDestroyed();
++	void onWindowVisibleChanged();
++	void onSurfaceCreated();
++	void onSurfaceDestroyed();
++	void update();
++
++private:
++	void disconnectWindow();
++
++	QPointer<QObject> mWindow;
++	QPointer<ProxyWindowBase> proxyWindow;
++	QPointer<QQuickWindow> quickWindow;
++	QPointer<QtWaylandClient::QWaylandWindow> waylandWindow;
++	// Shared with the render thread, which may be in the middle of a frame when this goes away.
++	std::shared_ptr<impl::EdgeBlurSurface> surface;
++
++	// clang-format off
++	Q_OBJECT_BINDABLE_PROPERTY_WITH_ARGS(EdgeBlur, bool, bEnabled, true, &EdgeBlur::enabledChanged);
++	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bTopBand, &EdgeBlur::topBandChanged);
++	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bTopBlur, &EdgeBlur::topBlurChanged);
++	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bRightBand, &EdgeBlur::rightBandChanged);
++	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bRightProgress, &EdgeBlur::rightProgressChanged);
++	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bRightBlur, &EdgeBlur::rightBlurChanged);
++	// clang-format on
++};
++
++} // namespace qs::wayland::edge_blur

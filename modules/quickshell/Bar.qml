@@ -35,6 +35,9 @@ PanelWindow {
     // the center draws its band below the strip itself (NotificationCenter.qml
     // seamShown): the veil leaves it to it.
     property bool centerSeam: false
+    // the center paints the whole fade below the strip in its band, the bar's
+    // too (NotificationCenter.qml fadeShown).
+    property bool centerFade: false
     // open or asked for, on every output; `pulled`: a finger has this one.
     property bool barVisible: false
     property bool pulled: false
@@ -114,7 +117,7 @@ PanelWindow {
     Primitives.Slide {
         id: motion
         isOpen: bar.barVisible || bar.pulled
-        revealed: wallpaper.revealed
+        revealed: bar.blurred || wallpaper.revealed
         travel: bar.barHeight
         size: travel
         onCloseRequested: bar.closeRequested()
@@ -199,7 +202,23 @@ PanelWindow {
     mask: Primitives.Cover { item: motion.usable ? strip : nothing; holes: bar.holes }
     Item { id: nothing; width: 0; height: 0 }
 
-    // the live output (niri hides the bar from capture), mipmapped for the
+    // niri blurs what is behind the bar itself, in the frame it draws the
+    // windows in: then the bar captures nothing and draws its veil alone. over
+    // a fullscreen window nothing is blurred.
+    readonly property bool blurred: niriBlur.item?.supported ?? false
+    Loader {
+        id: niriBlur
+        source: Qt.resolvedUrl("primitives/NiriBlur.qml")
+        onLoaded: {
+            item.window = bar
+            item.ask = Qt.binding(() => bar.isFullscreen ? null : {
+                topBand: pass.topBand, topBlurMax: pass.topBlurMax,
+                band: pass.band, progress: pass.progress, blurMax: pass.blurMax
+            })
+        }
+    }
+
+    // without that, the live output (niri hides the bar from capture), mipmapped for the
     // blur. the wallpaper stands in when no capture lands, and always with
     // liveBackdrop off (a frozen capture of an always-mapped bar would keep
     // whatever was on screen at login). keep the path in step with
@@ -207,7 +226,7 @@ PanelWindow {
     Primitives.GlassBackdrop {
         id: wallpaper
         screen: bar.screen
-        mapped: bar.visible
+        mapped: bar.visible && !bar.blurred
         mipmap: true
         // 48 rows + up to 28 of right-band blur + half a level-4 texel.
         // Keep the full output's mip grid and a power-of-two UV divisor.
@@ -239,7 +258,7 @@ PanelWindow {
         readonly property real sourceScaleY: wallpaper.sourceScaleY
         width: bar.width
         height: bar.shownBand
-        visible: source !== null && !bar.isFullscreen
+        visible: source !== null && !bar.isFullscreen && !bar.blurred
         readonly property size size: Qt.size(width, height)
         readonly property point origin: Qt.point(0, 0)
         readonly property size backdropSize: Qt.size(wallpaper.width, wallpaper.height)
@@ -257,17 +276,17 @@ PanelWindow {
         readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeblur.frag.qsb")
     }
-    // over a fullscreen window the capture is frozen, so the bar draws only
-    // the darkening, translucent, and the window shows through live
+    // over niri's blur, and over a fullscreen window, where the capture is
+    // frozen, the bar draws only the darkening, translucent, and what is there
+    // shows through live
     // (center.ts veilAlpha): the same bands without a sampler (primitives/shaders/edgeveil.frag), so
-    // no capture is bound while fullscreen. with the center open over the
-    // fullscreen window, the center's band below the strip is the center's
+    // no capture is bound. with the center open, its band below the strip is the center's
     // (NotificationCenter.qml seamFade): the bar draws nothing there, so
     // either surface on top composites the same (center.ts seamComposite).
     ShaderEffect {
         width: bar.width
         height: bar.shownBand
-        visible: bar.isFullscreen
+        visible: bar.isFullscreen || bar.blurred
         readonly property size size: Qt.size(width, height)
         readonly property point origin: Qt.point(0, 0)
         readonly property size backdropSize: Qt.size(wallpaper.width, wallpaper.height)
@@ -279,7 +298,7 @@ PanelWindow {
         readonly property real topVeilMax: Logic.barVeilMax
         readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
         readonly property real seamFade: 0
-        readonly property real handoffBelow: bar.centerSeam ? bar.barHeight : 0
+        readonly property real handoffBelow: (bar.isFullscreen ? bar.centerSeam : bar.centerFade) ? bar.barHeight : 0
         readonly property real handoffBand: bar.centerBand
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
     }
@@ -287,7 +306,7 @@ PanelWindow {
     Rectangle {
         width: bar.width
         height: bar.band * motion.progress
-        visible: wallpaper.texture === null && !bar.isFullscreen
+        visible: wallpaper.texture === null && !bar.isFullscreen && !bar.blurred
         gradient: Gradient {
             GradientStop { position: 0; color: Qt.rgba(0, 0, 0, Logic.barVeilMax) }
             GradientStop { position: 1; color: "transparent" }
