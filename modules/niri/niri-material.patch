@@ -1,0 +1,1186 @@
+diff --git a/src/layout/mod.rs b/src/layout/mod.rs
+index 378cde9..aed02ce 100644
+--- a/src/layout/mod.rs
++++ b/src/layout/mod.rs
+@@ -60,6 +60,7 @@ use self::workspace::{OutputId, Workspace};
+ use crate::animation::{Animation, Clock};
+ use crate::input::swipe_tracker::SwipeTracker;
+ use crate::layout::scrolling::ScrollDirection;
++use crate::material::{self, Track};
+ use crate::niri_render_elements;
+ use crate::render_helpers::background_effect::BackgroundEffectElement;
+ use crate::render_helpers::offscreen::OffscreenData;
+@@ -69,7 +70,6 @@ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderEleme
+ use crate::render_helpers::texture::TextureBuffer;
+ use crate::render_helpers::xray::{Xray, XrayPos};
+ use crate::render_helpers::{BakedBuffer, RenderCtx};
+-use crate::rubber_band::RubberBand;
+ use crate::utils::transaction::{Transaction, TransactionBlocker};
+ use crate::utils::{
+     ensure_min_max_size_maybe_zero, output_matches_name, output_size,
+@@ -106,9 +106,12 @@ const INTERACTIVE_MOVE_ALPHA: f64 = 0.75;
+ /// Amount of touchpad movement to toggle the overview.
+ const OVERVIEW_GESTURE_MOVEMENT: f64 = 300.;
+ 
+-const OVERVIEW_GESTURE_RUBBER_BAND: RubberBand = RubberBand {
+-    stiffness: 0.5,
+-    limit: 0.05,
++/// From closed to open. The whole movement is what is stretched.
++const OVERVIEW_GESTURE_TRACK: Track = Track {
++    min: 0.,
++    max: 1.,
++    unit: OVERVIEW_GESTURE_MOVEMENT,
++    size: OVERVIEW_GESTURE_MOVEMENT,
+ };
+ 
+ /// Size-relative units.
+@@ -412,12 +415,14 @@ pub struct Options {
+ #[allow(clippy::large_enum_variant)]
+ #[derive(Debug)]
+ enum InteractiveMoveState<W: LayoutElement> {
+-    /// Initial rubberbanding; the window remains in the layout.
++    /// It stretches from its place; the window remains in the layout.
+     Starting {
+         /// The window we're moving.
+         window_id: W::Id,
+         /// Current pointer delta from the starting location.
+         pointer_delta: Point<f64, Logical>,
++        /// How far a pointer would have moved to pull it to where it was caught.
++        pulled: Point<f64, Logical>,
+         /// Pointer location within the visual window geometry as ratio from geometry size.
+         ///
+         /// This helps the pointer remain inside the window as it resizes.
+@@ -2580,6 +2585,7 @@ impl<W: LayoutElement> Layout<W> {
+                 InteractiveMoveState::Starting {
+                     window_id,
+                     pointer_delta: _,
++                    pulled: _,
+                     pointer_ratio_within_window: _,
+                     caught: _,
+                 } => {
+@@ -3962,8 +3968,8 @@ impl<W: LayoutElement> Layout<W> {
+ 
+         let total_height = OVERVIEW_GESTURE_MOVEMENT;
+         let pos = gesture.tracker.pos() / total_height;
+-        let new_value = gesture.start + pos;
+-        let new_value = OVERVIEW_GESTURE_RUBBER_BAND.clamp(0., 1., new_value);
++        let track = OVERVIEW_GESTURE_TRACK;
++        let new_value = track.place(track.travel(gesture.start) + pos);
+ 
+         if gesture.value == new_value {
+             return Some(false);
+@@ -3990,11 +3996,11 @@ impl<W: LayoutElement> Layout<W> {
+         let current_pos = gesture.tracker.pos() / total_height;
+         let pos = gesture.tracker.projected_end_pos() / total_height;
+ 
+-        let new_value = gesture.start + pos;
+-        let new_value = new_value.clamp(0., 1.).round();
++        let track = OVERVIEW_GESTURE_TRACK;
++        // However far it was stretched when it was caught, it takes as much to close.
++        let new_value = (gesture.start.clamp(0., 1.) + pos).clamp(0., 1.).round();
+ 
+-        velocity *=
+-            OVERVIEW_GESTURE_RUBBER_BAND.clamp_derivative(0., 1., gesture.start + current_pos);
++        velocity *= track.give(track.travel(gesture.start) + current_pos);
+ 
+         self.overview_open = new_value == 1.;
+         self.overview_progress = Some(OverviewProgress::Animation(Animation::new(
+@@ -4051,9 +4057,26 @@ impl<W: LayoutElement> Layout<W> {
+             f64::clamp(pointer_offset_within_window.y / window_size.h, 0., 1.),
+         );
+ 
++        let pulled = if is_floating {
++            None
++        } else {
++            let size = tile.tile_expected_or_current_size().upscale(zoom);
++            let caught = tile.caught_offset();
++            caught.and_then(|offset| material::pulled_by(offset.upscale(zoom), size))
++        };
++        if pulled.is_some() {
++            let tile = self
++                .workspaces_mut()
++                .flat_map(|ws| ws.tiles_mut())
++                .find(|tile| tile.window().id() == &window_id)
++                .unwrap();
++            tile.interactive_move_offset = tile.take_move_offset();
++        }
++
+         self.interactive_move = Some(InteractiveMoveState::Starting {
+             window_id,
+             pointer_delta: Point::from((0., 0.)),
++            pulled: pulled.unwrap_or_default().downscale(zoom),
+             pointer_ratio_within_window,
+             caught: false,
+         });
+@@ -4087,6 +4110,7 @@ impl<W: LayoutElement> Layout<W> {
+             InteractiveMoveState::Starting {
+                 window_id,
+                 mut pointer_delta,
++                pulled,
+                 pointer_ratio_within_window,
+                 caught,
+             } => {
+@@ -4094,6 +4118,7 @@ impl<W: LayoutElement> Layout<W> {
+                     self.interactive_move = Some(InteractiveMoveState::Starting {
+                         window_id,
+                         pointer_delta,
++                        pulled,
+                         pointer_ratio_within_window,
+                         caught,
+                     });
+@@ -4108,12 +4133,6 @@ impl<W: LayoutElement> Layout<W> {
+                 let (cx, cy) = (pointer_delta.x, pointer_delta.y);
+                 let sq_dist = cx * cx + cy * cy;
+ 
+-                let factor = RubberBand {
+-                    stiffness: 1.0,
+-                    limit: 0.5,
+-                }
+-                .band(sq_dist / INTERACTIVE_MOVE_START_THRESHOLD);
+-
+                 let (is_floating, tile, workspace_config) = self
+                     .workspaces_mut()
+                     .find(|ws| ws.has_window(&window_id))
+@@ -4128,12 +4147,15 @@ impl<W: LayoutElement> Layout<W> {
+                         )
+                     })
+                     .unwrap();
+-                tile.interactive_move_offset = pointer_delta.upscale(factor);
++                let size = tile.tile_expected_or_current_size().upscale(zoom);
++                let travel = (pulled + pointer_delta).upscale(zoom);
++                tile.interactive_move_offset = material::pull(travel, size).downscale(zoom);
+ 
+                 // Put it back to be able to easily return.
+                 self.interactive_move = Some(InteractiveMoveState::Starting {
+                     window_id: window_id.clone(),
+                     pointer_delta,
++                    pulled,
+                     pointer_ratio_within_window,
+                     caught,
+                 });
+@@ -4148,7 +4170,7 @@ impl<W: LayoutElement> Layout<W> {
+                     .and_then(|mon| mon.layout_config().cloned());
+ 
+                 // If the pointer is currently on the window's own output, then we can animate the
+-                // window movement from its current (rubberbanded and possibly moved away) position
++                // window movement from its current (stretched and possibly moved away) position
+                 // to the pointer. Otherwise, we just teleport it as the layout code is not aware
+                 // of monitor positions.
+                 //
+diff --git a/src/layout/monitor.rs b/src/layout/monitor.rs
+index a7d399a..1b2bd38 100644
+--- a/src/layout/monitor.rs
++++ b/src/layout/monitor.rs
+@@ -21,13 +21,13 @@ use super::{compute_overview_zoom, ActivateWindow, HitType, LayoutElement, Optio
+ use crate::animation::{Animation, Clock};
+ use crate::input::swipe_tracker::SwipeTracker;
+ use crate::layout::RenderLayer;
++use crate::material::Track;
+ use crate::niri_render_elements;
+ use crate::render_helpers::renderer::NiriRenderer;
+ use crate::render_helpers::shadow::ShadowRenderElement;
+ use crate::render_helpers::solid_color::SolidColorRenderElement;
+ use crate::render_helpers::xray::XrayPos;
+ use crate::render_helpers::RenderCtx;
+-use crate::rubber_band::RubberBand;
+ use crate::utils::transaction::Transaction;
+ use crate::utils::{
+     output_size, round_logical_in_physical, round_logical_in_physical_max1, ResizeEdge,
+@@ -36,11 +36,6 @@ use crate::utils::{
+ /// Amount of touchpad movement to scroll the height of one workspace.
+ const WORKSPACE_GESTURE_MOVEMENT: f64 = 300.;
+ 
+-const WORKSPACE_GESTURE_RUBBER_BAND: RubberBand = RubberBand {
+-    stiffness: 0.5,
+-    limit: 0.05,
+-};
+-
+ /// Amount of DnD edge scrolling to scroll the height of one workspace.
+ ///
+ /// This constant is tied to the default dnd-edge-workspace-switch max-speed setting.
+@@ -248,6 +243,20 @@ impl WorkspaceSwitchGesture {
+         }
+     }
+ 
++    /// Along the fractional workspace index. `height` is that of a workspace with its gap.
++    fn track(&self, workspace_count: usize, height: f64, screen: f64, zoom: f64) -> Track {
++        let (min, max) = self.min_max(workspace_count);
++        // It may have been caught on its way from a workspace further away.
++        let caught = self.start_idx.clamp(0., (workspace_count - 1) as f64);
++        Track {
++            min: min.min(caught),
++            max: max.max(caught),
++            unit: height * zoom,
++            size: screen * zoom,
++        }
++        .with_caught(self.start_idx)
++    }
++
+     fn animate_from(&mut self, from: f64, clock: Clock, config: niri_config::Animation) {
+         let current = self.animation.as_ref().map_or(0., Animation::value);
+         self.animation = Some(Animation::new(clock, from + current, 0., 0., config));
+@@ -1961,6 +1970,7 @@ impl<W: LayoutElement> Monitor<W> {
+             return false;
+         }
+         let height = self.workspace_size_with_gap(1.).h;
++        let zoom = self.overview_zoom();
+         let now = self.clock.now_unadjusted();
+         let Some(WorkspaceSwitch::Gesture(gesture)) = &mut self.workspace_switch else {
+             unreachable!()
+@@ -1970,7 +1980,9 @@ impl<W: LayoutElement> Monitor<W> {
+         let (min, max) = gesture.min_max(self.workspaces.len());
+         let center = gesture.center_idx as f64;
+         let new_idx = (center - f64::from(direction)).clamp(min, max);
+-        let velocity = gesture.tracker.velocity() / height;
++        let track = gesture.track(self.workspaces.len(), height, self.view_size.h, zoom);
++        let travel = track.travel(gesture.current_idx);
++        let velocity = gesture.tracker.velocity() / height * track.give(travel);
+         // Don't let it push past the end that it goes to.
+         let velocity = if (new_idx - gesture.current_idx) * velocity > 0. {
+             velocity
+@@ -2040,10 +2052,11 @@ impl<W: LayoutElement> Monitor<W> {
+         }
+ 
+         let zoom = self.overview_zoom();
++        let height = self.workspace_size_with_gap(1.).h;
+         let total_height = if gesture.is_touchpad {
+             WORKSPACE_GESTURE_MOVEMENT
+         } else {
+-            self.workspace_size_with_gap(1.).h
++            height
+         };
+ 
+         let Some(WorkspaceSwitch::Gesture(gesture)) = &mut self.workspace_switch else {
+@@ -2058,16 +2071,12 @@ impl<W: LayoutElement> Monitor<W> {
+         };
+ 
+         let delta_y = delta_y / delta_scale;
+-        let mut rubber_band = WORKSPACE_GESTURE_RUBBER_BAND;
+-        rubber_band.limit /= zoom;
+-
+         gesture.tracker.push(delta_y, timestamp);
+ 
+         let pos = gesture.tracker.pos() / total_height;
+ 
+-        let (min, max) = gesture.min_max(self.workspaces.len());
+-        let new_idx = gesture.start_idx + pos;
+-        let new_idx = rubber_band.clamp(min, max, new_idx);
++        let track = gesture.track(self.workspaces.len(), height, self.view_size.h, zoom);
++        let new_idx = track.place(track.travel(gesture.start_idx) + pos);
+ 
+         if gesture.current_idx == new_idx {
+             return Some(false);
+@@ -2153,6 +2162,8 @@ impl<W: LayoutElement> Monitor<W> {
+         let unclamped = gesture.start_idx + pos;
+ 
+         let (min, max) = gesture.min_max(self.workspaces.len());
++        // It may have been caught past the end.
++        let (min, max) = (min.min(gesture.current_idx), max.max(gesture.current_idx));
+         let clamped = unclamped.clamp(min, max);
+ 
+         // Make sure that DnD scrolling too much outside the min/max does not "build up".
+@@ -2172,12 +2183,13 @@ impl<W: LayoutElement> Monitor<W> {
+         }
+ 
+         let zoom = self.overview_zoom();
++        let height = self.workspace_size_with_gap(1.).h;
+         let total_height = if gesture.dnd_last_event_time.is_some() {
+             WORKSPACE_DND_EDGE_SCROLL_MOVEMENT
+         } else if gesture.is_touchpad {
+             WORKSPACE_GESTURE_MOVEMENT
+         } else {
+-            self.workspace_size_with_gap(1.).h
++            height
+         };
+ 
+         let Some(WorkspaceSwitch::Gesture(gesture)) = &mut self.workspace_switch else {
+@@ -2188,20 +2200,24 @@ impl<W: LayoutElement> Monitor<W> {
+         let now = self.clock.now_unadjusted();
+         gesture.tracker.push(0., now);
+ 
+-        let mut rubber_band = WORKSPACE_GESTURE_RUBBER_BAND;
+-        rubber_band.limit /= zoom;
+-
+         let mut velocity = gesture.tracker.velocity() / total_height;
+         let current_pos = gesture.tracker.pos() / total_height;
+         let pos = gesture.tracker.projected_end_pos() / total_height;
+ 
++        let track = gesture.track(self.workspaces.len(), height, self.view_size.h, zoom);
+         let (min, max) = gesture.min_max(self.workspaces.len());
+-        let new_idx = gesture.start_idx + pos;
+-
+-        let new_idx = new_idx.clamp(min, max);
++        let (from, travel) = if gesture.dnd_last_event_time.is_some() {
++            // It scrolls on its own, and doesn't stretch.
++            (gesture.start_idx, gesture.start_idx)
++        } else {
++            // However far it was stretched when it was caught, it takes as much to switch.
++            let from = gesture.start_idx.clamp(min, max);
++            (from, track.travel(gesture.start_idx))
++        };
++        let new_idx = (from + pos).clamp(min, max);
+         let new_idx = new_idx.round() as usize;
+ 
+-        velocity *= rubber_band.clamp_derivative(min, max, gesture.start_idx + current_pos);
++        velocity *= track.give(travel + current_pos);
+ 
+         if self.active_workspace_idx != new_idx {
+             self.previous_workspace_id = Some(self.workspaces[self.active_workspace_idx].id());
+diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+index 9f45999..04a89d0 100644
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -19,11 +19,11 @@ use super::{ConfigureIntent, HitType, InteractiveResizeData, LayoutElement, Opti
+ use crate::animation::{Animation, Clock};
+ use crate::input::swipe_tracker::SwipeTracker;
+ use crate::layout::{RenderLayer, SizingMode};
++use crate::material::Track;
+ use crate::niri_render_elements;
+ use crate::render_helpers::renderer::NiriRenderer;
+ use crate::render_helpers::xray::XrayPos;
+ use crate::render_helpers::RenderCtx;
+-use crate::rubber_band::RubberBand;
+ use crate::utils::id::IdCounter;
+ use crate::utils::transaction::{Transaction, TransactionBlocker};
+ use crate::utils::ResizeEdge;
+@@ -3522,18 +3522,18 @@ impl<W: LayoutElement> ScrollingSpace<W> {
+         let i = self.active_column_idx;
+         let distance =
+             |other: &ColumnData| (self.data[i].width + other.width) / 2. + self.options.layout.gaps;
+-        let left = i.checked_sub(1).map_or(0., |j| distance(&self.data[j]));
+-        let right = self.data.get(i + 1).map_or(0., distance);
+-        let band = RubberBand {
+-            stiffness: 0.35,
+-            limit: unit * 0.055,
+-        };
+         // A caught spring may already be partway to an adjacent column.
+         // Resist only beyond that neighbour, not a second full column away.
+-        let remaining = *stationary - *origin;
+-        let min = (remaining - left).min(0.);
+-        let max = (remaining + right).max(0.);
+-        *current = *origin + band.clamp(min, max, -travel * unit);
++        let left = i.checked_sub(1).map(|j| distance(&self.data[j]));
++        let right = self.data.get(i + 1).map(distance);
++        let track = Track {
++            min: left.map_or(*stationary, |by| (*stationary - by).min(*origin)),
++            max: right.map_or(*stationary, |by| (*stationary + by).max(*origin)),
++            unit: 1.,
++            size: self.view_size.w,
++        }
++        .with_caught(*origin);
++        *current = track.place(track.travel(*origin) - travel * unit);
+     }
+ 
+     pub(super) fn touch_swipe_end(&mut self, direction: i8) -> bool {
+@@ -4873,6 +4873,18 @@ impl<W: LayoutElement> Column<W> {
+         offset
+     }
+ 
++    /// Stops it where it is, for a finger that takes it from there. Not between workspaces: they
++    /// move too.
++    pub(super) fn take_move_offset(&mut self) -> Point<f64, Logical> {
++        if self.is_moving_between_workspaces() {
++            return Point::default();
++        }
++        let offset = self.render_offset();
++        self.move_x_animation = None;
++        self.move_y_animation = None;
++        offset
++    }
++
+     pub fn animate_move_from(&mut self, from: Point<f64, Logical>) {
+         self.animate_move_from_with_config(from, self.options.animations.window_movement.0);
+     }
+diff --git a/src/layout/tile.rs b/src/layout/tile.rs
+index 926a4a4..8b64775 100644
+--- a/src/layout/tile.rs
++++ b/src/layout/tile.rs
+@@ -150,12 +150,15 @@ pub struct Tile<W: LayoutElement> {
+     /// The lights at the top left corner.
+     pub(super) controls: WindowControls,
+ 
+-    /// Offset during the initial interactive move rubberband.
++    /// Offset while an interactive move only stretches it from its place.
+     pub(super) interactive_move_offset: Point<f64, Logical>,
+ 
+     /// How far five fingers carry it from its place in the layout.
+     pub(super) carried: Point<f64, Logical>,
+ 
++    /// Where they caught it, in the direction that they carry it.
++    pub(super) carried_from: f64,
++
+     /// Snapshot of the last render for use in the close animation.
+     unmap_snapshot: Option<TileRenderSnapshot>,
+ 
+@@ -407,6 +410,7 @@ impl<W: LayoutElement> Tile<W> {
+             controls: WindowControls::new(),
+             interactive_move_offset: Point::from((0., 0.)),
+             carried: Point::from((0., 0.)),
++            carried_from: 0.,
+             unmap_snapshot: None,
+             shell_corner_radius: None,
+             rounded_corner_damage: Default::default(),
+@@ -965,18 +969,7 @@ impl<W: LayoutElement> Tile<W> {
+     }
+ 
+     pub fn render_offset(&self) -> Point<f64, Logical> {
+-        let mut offset = Point::from((0., 0.));
+-
+-        if let Some(move_) = &self.move_x_animation {
+-            offset.x += move_.from * move_.anim.value();
+-        }
+-        if let Some(move_) = &self.move_y_animation {
+-            offset.y += move_.from * move_.anim.value();
+-        }
+-
+-        offset += self.interactive_move_offset + self.carried;
+-
+-        offset
++        self.move_offset() + self.interactive_move_offset + self.carried
+     }
+ 
+     pub fn start_open_animation(&mut self) {
+@@ -1042,6 +1035,34 @@ impl<W: LayoutElement> Tile<W> {
+         self.move_y_animation = None;
+     }
+ 
++    /// How far it still has to go to its place, for a finger that stops it there. Not between
++    /// workspaces: they move too.
++    pub(super) fn caught_offset(&self) -> Option<Point<f64, Logical>> {
++        let anims = [&self.move_x_animation, &self.move_y_animation];
++        let mut anims = anims.into_iter().flatten().peekable();
++        anims.peek()?;
++        let stays = |anim: &MoveAnimation| anim.thrown || !anim.is_between_workspaces;
++        anims.all(stays).then(|| self.move_offset())
++    }
++
++    /// Stops it there.
++    pub(super) fn take_move_offset(&mut self) -> Point<f64, Logical> {
++        let offset = self.move_offset();
++        self.stop_move_animations();
++        offset
++    }
++
++    fn move_offset(&self) -> Point<f64, Logical> {
++        let offset = |anim: &Option<MoveAnimation>| {
++            anim.as_ref()
++                .map_or(0., |move_| move_.from * move_.anim.value())
++        };
++        Point::from((
++            offset(&self.move_x_animation),
++            offset(&self.move_y_animation),
++        ))
++    }
++
+     pub fn set_anim_y_between_workspaces(&mut self) {
+         if let Some(anim) = &mut self.move_y_animation {
+             anim.is_between_workspaces = true;
+diff --git a/src/layout/touch.rs b/src/layout/touch.rs
+index de50a0a..e232d4e 100644
+--- a/src/layout/touch.rs
++++ b/src/layout/touch.rs
+@@ -3,14 +3,14 @@
+ use std::time::Duration;
+ 
+ use smithay::output::Output;
+-use smithay::utils::{Logical, Point, Rectangle};
++use smithay::utils::{Logical, Point, Rectangle, Size};
+ 
+ use super::monitor::{InsertPosition, InsertWorkspace};
+ use super::scrolling::ColumnPlace;
+ use super::tile::{HalfTiled, Tile};
+ use super::workspace::{Workspace, WorkspaceId};
+ use super::{InteractiveMoveState, Layout, LayoutElement, SizeFrac, TouchSwipeOrigin};
+-use crate::rubber_band::RubberBand;
++use crate::material::{self, Track};
+ use crate::utils::output_size;
+ 
+ /// Fingers slower than this leave a window where they let go of it. In short sides of the screen
+@@ -125,7 +125,11 @@ impl<W: LayoutElement> Layout<W> {
+             return false;
+         }
+         if swipe.moves {
+-            !ws.scrolling().view_offset().is_gesture() && !ws.scrolling().resizing()
++            if ws.scrolling().view_offset().is_gesture() || ws.scrolling().resizing() {
++                return false;
++            }
++            ws.catch_active(swipe.vertical);
++            true
+         } else {
+             mon.workspace_switch_gesture_begin(false);
+             true
+@@ -373,16 +377,23 @@ impl<W: LayoutElement> Layout<W> {
+         let zoom = self.overview_zoom();
+         let in_place = match &self.interactive_move {
+             // It has not left its place yet, so there is nowhere to coast to.
+-            Some(InteractiveMoveState::Starting { .. }) => {
++            Some(InteractiveMoveState::Starting {
++                pulled,
++                pointer_delta,
++                ..
++            }) => {
++                let travel = (*pulled + *pointer_delta).upscale(zoom);
+                 if throw.goal == ThrowGoal::Coast {
+                     self.interactive_move_end(window);
+                     return;
+                 }
+-                let offset = self
+-                    .tile_mut(window)
+-                    .map(|tile| tile.interactive_move_offset);
++                let from = self.tile_mut(window).map(|tile| {
++                    let size = tile.tile_expected_or_current_size().upscale(zoom);
++                    let speed = material::pull_speed(travel, size, throw.speed);
++                    (tile.interactive_move_offset, speed)
++                });
+                 self.interactive_move_end(window);
+-                offset
++                from
+             }
+             _ => {
+                 self.interactive_move_end_with(window, Some(throw));
+@@ -393,9 +404,9 @@ impl<W: LayoutElement> Layout<W> {
+         let Some(tile) = self.tile_mut(window) else {
+             return;
+         };
+-        if let Some(offset) = in_place {
++        if let Some((offset, speed)) = in_place {
+             tile.stop_move_animations();
+-            tile.throw_from(offset, throw.speed.downscale(zoom));
++            tile.throw_from(offset, speed.downscale(zoom));
+         }
+         match throw.goal {
+             ThrowGoal::Coast => return,
+@@ -589,6 +600,39 @@ impl<W: LayoutElement> Workspace<W> {
+         }
+     }
+ 
++    /// Stops the focused window, or its column, for five fingers that take it from there.
++    fn catch_active(&mut self, vertical: bool) {
++        let Some(id) = self.active_window().map(|win| win.id().clone()) else {
++            return;
++        };
++        let along = |point: Point<f64, Logical>| if vertical { point.y } else { point.x };
++        // It may be on its way to another column.
++        let mut column_offset = Point::default();
++        let mut tiles: Vec<&mut Tile<W>> = if vertical || self.floating_is_active() {
++            let is_it = |tile: &&mut Tile<W>| tile.window().id() == &id;
++            self.tiles_mut().filter(is_it).collect()
++        } else {
++            let col = self.scrolling_mut().active_column_mut().unwrap();
++            column_offset = col.take_move_offset();
++            col.tiles_mut().map(|(tile, _)| tile).collect()
++        };
++        let it = tiles.iter().find(|tile| tile.window().id() == &id).unwrap();
++        let from = along(it.caught_offset().unwrap_or_default() + column_offset);
++        let held = Point::from(if vertical { (0., from) } else { (from, 0.) });
++        for tile in &mut tiles {
++            // Whatever isn't in the direction of the hand still goes home.
++            let mut rest = column_offset - held;
++            if tile.caught_offset().is_some() {
++                rest += tile.take_move_offset();
++            }
++            if rest != Point::default() {
++                tile.animate_move_from(rest);
++            }
++            tile.carried_from = from;
++            tile.carried = held;
++        }
++    }
++
+     /// Five fingers move the focused window, or its column when they go sideways. It resists
+     /// where there is nowhere to go. `can_leave` says whether there is a workspace above and below.
+     fn carry_active(&mut self, vertical: bool, travel: f64, can_leave: (bool, bool)) {
+@@ -610,20 +654,23 @@ impl<W: LayoutElement> Workspace<W> {
+         } else {
+             return;
+         };
+-        let side = size.w.min(size.h);
+-        let band = RubberBand {
+-            stiffness: 0.35,
+-            limit: side * 0.055,
+-        };
+-        let reach = if vertical { size.h } else { size.w };
+-        let min = if before { -reach } else { 0. };
+-        let max = if after { reach } else { 0. };
+-        let travel = band.clamp(min, max, travel);
+-        let carried = Point::from(if vertical { (0., travel) } else { (travel, 0.) });
+-
+         let Some(id) = self.active_window().map(|win| win.id().clone()) else {
+             return;
+         };
++        let tile = self.tiles().find(|tile| tile.window().id() == &id).unwrap();
++        let (from, length) = (tile.carried_from, tile.tile_expected_or_current_size());
++        let along = |size: Size<f64, Logical>| if vertical { size.h } else { size.w };
++        let reach = along(size);
++        let track = Track {
++            min: if before { -reach } else { 0. },
++            max: if after { reach } else { 0. },
++            unit: 1.,
++            size: along(length),
++        }
++        .with_caught(from);
++        let place = track.place(track.travel(from) + travel);
++        let carried = Point::from(if vertical { (0., place) } else { (place, 0.) });
++
+         if floating || vertical {
+             let tile = self.tiles_mut().find(|tile| tile.window().id() == &id);
+             tile.unwrap().carried = carried;
+diff --git a/src/lib.rs b/src/lib.rs
+index c033e2f..5970a1a 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -19,7 +19,6 @@ pub mod material;
+ pub mod niri;
+ pub mod protocols;
+ pub mod render_helpers;
+-pub mod rubber_band;
+ #[cfg(feature = "xdp-gnome-screencast")]
+ pub mod screencasting;
+ pub mod ui;
+diff --git a/src/material.rs b/src/material.rs
+index 338aee9..707c26b 100644
+--- a/src/material.rs
++++ b/src/material.rs
+@@ -3,6 +3,8 @@
+ //! The one place that knows the formula. Everything else only knows how far something is stretched,
+ //! as a fraction of its size at rest, so that things of any size behave alike.
+ 
++use smithay::utils::{Logical, Point, Size};
++
+ /// How much the friction grows for each percent stretched.
+ const FRICTION: f64 = 0.06;
+ /// Things give more the larger they are, up to this size in logical pixels. Like the finger that
+@@ -38,6 +40,110 @@ pub fn travel(stretch: f64, size: f64) -> f64 {
+     finite_or_zero(travel, size)
+ }
+ 
++/// How much further it stretches for each bit that the finger moves on.
++fn give(travel: f64, size: f64) -> f64 {
++    let give = 1. / (1. + rate() * travel / size.min(REACH));
++    finite_or_zero(give, size)
++}
++
++/// Something that comes along with a finger from one end to the other, and stretches past them.
++#[derive(Debug, Clone, Copy)]
++pub struct Track {
++    pub min: f64,
++    pub max: f64,
++    /// Logical pixels on the screen in one unit of the ends.
++    pub unit: f64,
++    /// Of what is pulled, at rest and along the pull, in logical pixels on the screen.
++    pub size: f64,
++}
++
++impl Track {
++    /// Where it is when a finger has gone this far.
++    pub fn place(&self, travel: f64) -> f64 {
++        let end = travel.clamp(self.min, self.max);
++        let past = (travel - end) * self.unit;
++        if past == 0. {
++            return travel;
++        }
++        end + (stretch(past.abs(), self.size) * self.size).copysign(past) / self.unit
++    }
++
++    /// The inverse: how far a finger that catches it here has gone.
++    pub fn travel(&self, place: f64) -> f64 {
++        let end = place.clamp(self.min, self.max);
++        let past = (place - end) * self.unit;
++        if past == 0. {
++            return place;
++        }
++        end + travel(past.abs() / self.size, self.size).copysign(past) / self.unit
++    }
++
++    /// How fast it goes for the speed of a finger that has gone this far.
++    pub fn give(&self, travel: f64) -> f64 {
++        let past = travel - travel.clamp(self.min, self.max);
++        give(past.abs() * self.unit, self.size)
++    }
++
++    /// What is caught further out than all of it that counts would take a finger dozens of times
++    /// that. It is on its way from somewhere else, so it comes along from there.
++    pub fn with_caught(mut self, place: f64) -> Self {
++        let past = (place - place.clamp(self.min, self.max)) * self.unit;
++        if past.abs() > self.size.min(REACH) {
++            self.min = self.min.min(place);
++            self.max = self.max.max(place);
++        }
++        self
++    }
++}
++
++/// The length of something through its middle, in this direction.
++fn length_along(size: Size<f64, Logical>, direction: Point<f64, Logical>) -> f64 {
++    let (x, y) = (direction.x.abs() / size.w, direction.y.abs() / size.h);
++    direction.x.hypot(direction.y) / x.max(y)
++}
++
++/// How far something is pulled from its place, in any direction.
++pub fn pull(travel: Point<f64, Logical>, size: Size<f64, Logical>) -> Point<f64, Logical> {
++    let distance = travel.x.hypot(travel.y);
++    if distance == 0. {
++        return travel;
++    }
++    let length = length_along(size, travel);
++    travel.upscale(stretch(distance, length) * length / distance)
++}
++
++/// The inverse. `None` for what is on its way from somewhere else, as in [`Track::with_caught`].
++pub fn pulled_by(
++    place: Point<f64, Logical>,
++    size: Size<f64, Logical>,
++) -> Option<Point<f64, Logical>> {
++    let distance = place.x.hypot(place.y);
++    if distance == 0. {
++        return Some(place);
++    }
++    let length = length_along(size, place);
++    let by = travel(distance / length, length);
++    (distance <= length.min(REACH)).then(|| place.upscale(by / distance))
++}
++
++/// The speed of what is pulled, for the speed of the finger. As if it had this length all around.
++pub fn pull_speed(
++    travel: Point<f64, Logical>,
++    size: Size<f64, Logical>,
++    speed: Point<f64, Logical>,
++) -> Point<f64, Logical> {
++    let distance = travel.x.hypot(travel.y);
++    if distance == 0. {
++        return speed;
++    }
++    let length = length_along(size, travel);
++    let outwards = travel.downscale(distance);
++    let away = outwards.upscale(speed.x * outwards.x + speed.y * outwards.y);
++    let around = speed - away;
++    away.upscale(give(distance, length))
++        + around.upscale(stretch(distance, length) * length / distance)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -71,6 +177,59 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn a_track_is_left_and_entered_without_a_jump() {
++        let track = Track {
++            min: -1.,
++            max: 2.,
++            unit: 880.,
++            size: 800.,
++        };
++        assert_eq!([-1., 0.3, 2.].map(|at| track.place(at)), [-1., 0.3, 2.]);
++        assert!(((track.place(2. + 150. / 880.) - 2.) * 880. - 57.6932).abs() < 1e-4);
++        for i in -300..400 {
++            let at = f64::from(i) * 0.01;
++            let place = track.place(at);
++            assert!((track.travel(place) - at).abs() < 1e-9);
++            // The speed is that of the curve itself.
++            let speed = (track.place(at + 1e-7) - track.place(at - 1e-7)) / 2e-7;
++            if (at + 1.).abs() > 1e-6 && (at - 2.).abs() > 1e-6 {
++                assert!((speed - track.give(at)).abs() < 1e-5, "{at}");
++            }
++        }
++        // On its way from elsewhere.
++        assert_eq!(track.with_caught(3.).place(2.9), 2.9);
++        assert_eq!(track.with_caught(2.1).max, 2.);
++        assert_eq!(track.with_caught(1e6).place(1e6), 1e6);
++        // Two fingers in turns get as far as one that goes all the way.
++        let turns = (0..20).fold(2., |place, _| {
++            let track = track.with_caught(place);
++            track.place(track.travel(place) + 0.5)
++        });
++        assert!((turns - track.place(12.)).abs() < 1e-9);
++    }
++
++    #[test]
++    fn a_pull_goes_where_the_finger_goes_and_can_be_caught() {
++        let size = Size::from((120., 600.));
++        for (x, y) in [(50., 0.), (0., -150.), (-90., 300.), (0.001, 0.)] {
++            let by = Point::from((x, y));
++            let place = pull(by, size);
++            let back = pulled_by(place, size).unwrap();
++            assert!((back.x - x).abs() < 1e-6 && (back.y - y).abs() < 1e-6);
++            // Its length is that of the thing in this direction.
++            let speed = Point::from((30., -70.));
++            let next = pull(by + speed.upscale(1e-6), size) - place;
++            let expected = pull_speed(by, size, speed);
++            if x == 0. || y == 0. {
++                assert!((next.x / 1e-6 - expected.x).abs() < 0.01, "{by:?}");
++                assert!((next.y / 1e-6 - expected.y).abs() < 0.01, "{by:?}");
++            }
++        }
++        assert!((pull(Point::from((50., 0.)), Size::from((40., 9.))).x - 14.5139).abs() < 1e-4);
++        assert_eq!(pulled_by(Point::from((121., 0.)), size), None);
++    }
++
+     #[test]
+     fn it_stretches_by_the_same_fraction_at_any_size() {
+         for travel in [0.1, 0.5, 3., 50.] {
+diff --git a/src/rubber_band.rs b/src/rubber_band.rs
+deleted file mode 100644
+index 1543d71..0000000
+--- a/src/rubber_band.rs
++++ /dev/null
+@@ -1,39 +0,0 @@
+-#[derive(Debug, Clone, Copy)]
+-pub struct RubberBand {
+-    pub stiffness: f64,
+-    pub limit: f64,
+-}
+-
+-impl RubberBand {
+-    pub fn band(&self, x: f64) -> f64 {
+-        let c = self.stiffness;
+-        let d = self.limit;
+-
+-        (1. - (1. / (x * c / d + 1.))) * d
+-    }
+-
+-    pub fn derivative(&self, x: f64) -> f64 {
+-        let c = self.stiffness;
+-        let d = self.limit;
+-
+-        c * d * d / (c * x + d).powi(2)
+-    }
+-
+-    pub fn clamp(&self, min: f64, max: f64, x: f64) -> f64 {
+-        let clamped = x.clamp(min, max);
+-        let sign = if x < clamped { -1. } else { 1. };
+-        let diff = (x - clamped).abs();
+-
+-        clamped + sign * self.band(diff)
+-    }
+-
+-    pub fn clamp_derivative(&self, min: f64, max: f64, x: f64) -> f64 {
+-        if min <= x && x <= max {
+-            return 1.;
+-        }
+-
+-        let clamped = x.clamp(min, max);
+-        let diff = (x - clamped).abs();
+-        self.derivative(diff)
+-    }
+-}
+diff --git a/src/tests/material.rs b/src/tests/material.rs
+new file mode 100644
+index 0000000..1452b2d
+--- /dev/null
++++ b/src/tests/material.rs
+@@ -0,0 +1,286 @@
++//! Whatever stretches past its end under fingers: how far, what happens when it is caught on its
++//! way back, and that nothing stays stretched.
++
++use std::time::Duration;
++
++use smithay::utils::Point;
++
++use super::client::ClientId;
++use super::touch_overview::*;
++use super::touch_windows::{answer, place};
++use super::Fixture;
++use crate::material::stretch;
++
++/// Four fingers sideways and up, five sideways and up, a touchpad, and a finger on a window.
++#[derive(Debug, Clone, Copy, PartialEq)]
++enum Surface {
++    Strip,
++    Workspace,
++    Carry(bool),
++    TouchpadWorkspace,
++    Overview,
++    Window,
++}
++use Surface::*;
++
++const ALL: [Surface; 7] = [
++    Strip,
++    Workspace,
++    Carry(false),
++    Carry(true),
++    TouchpadWorkspace,
++    Overview,
++    Window,
++];
++/// What a hand moves before anything follows it, on a screen of 1000 by 1000.
++const SLOP: f64 = 45.;
++
++struct Pull {
++    f: Fixture,
++    surface: Surface,
++    rest: f64,
++    ms: u32,
++}
++
++fn settle(f: &mut Fixture, id: ClientId) {
++    for _ in 0..2 {
++        answer(f, id);
++        f.niri_complete_animations();
++    }
++}
++
++impl Pull {
++    fn new(surface: Surface) -> Self {
++        let (mut f, id, _) = touch_client(false);
++        settle(&mut f, id);
++        // The one below is the last one, and is empty.
++        if matches!(surface, Workspace | TouchpadWorkspace) {
++            f.niri().layout.switch_workspace_down(false);
++            f.niri_complete_animations();
++        }
++        let now = f.niri().clock.now_unadjusted();
++        f.niri().clock.set_unadjusted(now);
++        let mut pull = Self {
++            f,
++            surface,
++            rest: 0.,
++            ms: 0,
++        };
++        pull.rest = pull.at();
++        pull
++    }
++
++    fn fingers(&self) -> u32 {
++        match self.surface {
++            Strip | Workspace => 4,
++            Carry(_) => 5,
++            _ => 0,
++        }
++    }
++
++    /// In logical pixels, except for the overview: of the movement that opens it.
++    fn at(&mut self) -> f64 {
++        let layout = &self.f.niri().layout;
++        let mon = layout.active_monitor_ref().unwrap();
++        match self.surface {
++            Workspace | TouchpadWorkspace => mon.workspace_render_idx() * 1100.,
++            Overview => (1. - mon.overview_zoom()) / 0.5 * 300.,
++            Carry(true) => -place(&mut self.f).1.loc.y,
++            _ => -place(&mut self.f).1.loc.x,
++        }
++    }
++
++    fn begin(&mut self) {
++        let layout = &mut self.f.niri().layout;
++        let output = layout.active_output().unwrap().clone();
++        match self.surface {
++            TouchpadWorkspace => layout.workspace_switch_gesture_begin(&output, true),
++            Overview => layout.overview_gesture_begin(),
++            Window => {
++                let window = layout.focus().unwrap().window.clone();
++                let pos = Point::from((300., 300.));
++                assert!(layout.interactive_move_begin(window, &output, pos));
++            }
++            _ => {
++                self.ms = 0;
++                self.hand(0.);
++            }
++        }
++    }
++
++    fn hand(&mut self, by: f64) {
++        let by = by / 1000.;
++        let by = match self.surface {
++            Workspace | Carry(true) => (0., -by),
++            _ => (-by, 0.),
++        };
++        for slot in 0..self.fingers() {
++            hand_finger(&mut self.f, slot, by, self.ms, self.ms == 0);
++        }
++        frame(&mut self.f, self.ms);
++        self.ms += 20;
++    }
++
++    /// `by` is what the fingers move on, `total` since they landed.
++    fn pull(&mut self, by: f64, total: f64) {
++        let layout = &mut self.f.niri().layout;
++        let time = Duration::from_millis(1);
++        match self.surface {
++            TouchpadWorkspace => {
++                layout.workspace_switch_gesture_update(by * 300. / 1100., time, true);
++            }
++            Overview => {
++                layout.overview_gesture_update(by, time);
++            }
++            Window => {
++                let window = layout.focus().unwrap().window.clone();
++                let output = layout.active_output().unwrap().clone();
++                let pos = Point::from((300. - total, 300.));
++                let delta = Point::from((-by, 0.));
++                layout.interactive_move_update(&window, delta, output, pos);
++            }
++            _ => self.hand(SLOP + total),
++        }
++    }
++
++    fn release(&mut self, order: &[u32]) {
++        let layout = &mut self.f.niri().layout;
++        match self.surface {
++            TouchpadWorkspace => assert!(layout.workspace_switch_gesture_end(Some(true)).is_some()),
++            Overview => assert!(layout.overview_gesture_end()),
++            Window => {
++                let window = layout.focus().unwrap().window.clone();
++                layout.interactive_move_end(&window);
++            }
++            _ => {
++                for slot in order {
++                    self.ms += 5;
++                    up(&mut self.f, *slot, self.ms);
++                }
++            }
++        }
++    }
++
++    fn wait(&mut self, ms: u64) {
++        let now = self.f.niri().clock.now_unadjusted() + Duration::from_millis(ms);
++        self.f.niri().clock.set_unadjusted(now);
++        self.f.niri().advance_animations();
++    }
++
++    /// A finger that lands past an end has the overview open already.
++    fn open_first(&mut self) {
++        if self.surface == Overview {
++            self.f.niri().layout.open_overview();
++            self.f.niri_complete_animations();
++            self.rest = 300.;
++        }
++    }
++}
++
++/// The length at rest of what is pulled.
++fn size(surface: Surface) -> f64 {
++    match surface {
++        Strip | Workspace | TouchpadWorkspace => 1000.,
++        Carry(false) | Window => 500.,
++        Carry(true) => 968.,
++        Overview => 300.,
++    }
++}
++
++#[test]
++fn everything_stretches_by_the_same_rule() {
++    for surface in ALL {
++        for by in [2., 50., 150., 250.] {
++            let mut pull = Pull::new(surface);
++            pull.open_first();
++            pull.begin();
++            pull.pull(by, by);
++            let expected = stretch(by, size(surface)) * size(surface);
++            let stretched = pull.at() - pull.rest;
++            // Windows are drawn on whole pixels.
++            assert!(
++                (stretched - expected).abs() <= 0.51,
++                "{surface:?} {by}: {stretched} {expected}"
++            );
++            // Back at the end it is where it was, without a remainder.
++            pull.pull(-by, 0.);
++            assert!((pull.at() - pull.rest).abs() < 1e-6, "{surface:?} {by}");
++        }
++    }
++}
++
++#[test]
++fn a_catch_at_any_stretch_does_not_jump() {
++    let mut jumps = Vec::new();
++    for surface in ALL {
++        for by in [20., 90., 240.] {
++            for ms in [1, 16, 60, 120] {
++                let mut pull = Pull::new(surface);
++                pull.open_first();
++                pull.begin();
++                pull.pull(by, by);
++                let order: Vec<u32> = (0..pull.fingers()).collect();
++                pull.release(&order);
++                pull.wait(ms);
++                let before = pull.at();
++                pull.begin();
++                // A hand is only noticed once it moves.
++                pull.pull(0.01, 0.01);
++                let after = pull.at();
++                if (after - before).abs() > 1.01 {
++                    jumps.push(format!("{surface:?} {by} {ms}: {before} -> {after}"));
++                }
++                // And it stops there.
++                pull.wait(200);
++                if (pull.at() - after).abs() > 1e-6 {
++                    jumps.push(format!("{surface:?} {by} {ms}: goes on from {after}"));
++                }
++                // As far back as the inverse says, it is at the end again.
++                pull.release(&order);
++                pull.wait(5000);
++                pull.f.niri_complete_animations();
++                assert!(
++                    (pull.at() - pull.rest).abs() < 1e-6,
++                    "{surface:?} {by} {ms}"
++                );
++            }
++        }
++    }
++    assert!(jumps.is_empty(), "{jumps:#?}");
++}
++
++fn orders(of: Vec<u32>) -> Vec<Vec<u32>> {
++    if of.len() < 2 {
++        return vec![of];
++    }
++    let mut all = Vec::new();
++    for first in &of {
++        let rest = of.iter().copied().filter(|slot| slot != first).collect();
++        for mut order in orders(rest) {
++            order.insert(0, *first);
++            all.push(order);
++        }
++    }
++    all
++}
++
++#[test]
++fn fingers_lifted_in_any_order_leave_nothing_stretched() {
++    for surface in [Strip, Workspace, Carry(false)] {
++        let mut pull = Pull::new(surface);
++        for order in orders((0..pull.fingers()).collect()) {
++            pull.begin();
++            pull.pull(140., 140.);
++            assert!((pull.at() - pull.rest).abs() > 50., "{surface:?} {order:?}");
++            pull.release(&order);
++            pull.f.niri_complete_animations();
++            let f = &mut pull.f;
++            assert!(!f.niri().layout.are_animations_ongoing(None));
++            assert!(!f.niri().seat.get_touch().unwrap().is_grabbed());
++            assert!(
++                (pull.at() - pull.rest).abs() < 1e-6,
++                "{surface:?} {order:?}"
++            );
++        }
++    }
++}
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index a446d30..a9388ed 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -10,6 +10,7 @@ mod binds;
+ mod floating;
+ mod fullscreen;
+ mod layer_shell;
++mod material;
+ mod pointer_warping;
+ mod power_key;
+ mod remove_output;
+diff --git a/src/tests/touch_overview.rs b/src/tests/touch_overview.rs
+index 1a83eae..0ea422d 100644
+--- a/src/tests/touch_overview.rs
++++ b/src/tests/touch_overview.rs
+@@ -1438,7 +1438,8 @@ fn swipe_stops_after_one_column_and_resists_an_empty_edge() {
+     translate(&mut f, 4, 0.35, 20);
+     let (idx, stretch) = focused_tile(&mut f);
+     assert_eq!(idx, 0);
+-    assert!(0. < stretch && stretch < 55.);
++    let expected = crate::material::stretch(305., 1000.) * 1000.;
++    assert!((stretch - expected).abs() <= 0.51);
+     lift(&mut f);
+     assert_eq!(focused_tile(&mut f), (0, 0.));
+ 
