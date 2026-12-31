@@ -1,5 +1,5 @@
 diff --git a/src/layout/mod.rs b/src/layout/mod.rs
-index 378cde9..aed02ce 100644
+index 378cde9..4ce969f 100644
 --- a/src/layout/mod.rs
 +++ b/src/layout/mod.rs
 @@ -60,6 +60,7 @@ use self::workspace::{OutputId, Workspace};
@@ -167,8 +167,23 @@ index 378cde9..aed02ce 100644
                  // to the pointer. Otherwise, we just teleport it as the layout code is not aware
                  // of monitor positions.
                  //
+@@ -5507,9 +5529,10 @@ fn compute_overview_zoom(options: &Options, overview_progress: Option<f64>) -> f
+     // Clamp to some sane values.
+     let zoom = options.overview.zoom.clamp(0.0001, 0.75);
+ 
+-    if let Some(p) = overview_progress {
+-        (1. - p * (1. - zoom)).max(0.0001)
+-    } else {
+-        1.
++    match overview_progress {
++        // Past open, it is stretched by this fraction, and the workspaces shrink by as much.
++        Some(p) if p > 1. => zoom / p,
++        Some(p) => 1. - p * (1. - zoom),
++        None => 1.,
+     }
+ }
 diff --git a/src/layout/monitor.rs b/src/layout/monitor.rs
-index a7d399a..1b2bd38 100644
+index a7d399a..3bfdb3e 100644
 --- a/src/layout/monitor.rs
 +++ b/src/layout/monitor.rs
 @@ -21,13 +21,13 @@ use super::{compute_overview_zoom, ActivateWindow, HitType, LayoutElement, Optio
@@ -294,7 +309,7 @@ index a7d399a..1b2bd38 100644
          };
  
          let Some(WorkspaceSwitch::Gesture(gesture)) = &mut self.workspace_switch else {
-@@ -2188,20 +2200,24 @@ impl<W: LayoutElement> Monitor<W> {
+@@ -2188,20 +2200,25 @@ impl<W: LayoutElement> Monitor<W> {
          let now = self.clock.now_unadjusted();
          gesture.tracker.push(0., now);
  
@@ -306,18 +321,19 @@ index a7d399a..1b2bd38 100644
          let pos = gesture.tracker.projected_end_pos() / total_height;
  
 +        let track = gesture.track(self.workspaces.len(), height, self.view_size.h, zoom);
-         let (min, max) = gesture.min_max(self.workspaces.len());
--        let new_idx = gesture.start_idx + pos;
--
--        let new_idx = new_idx.clamp(min, max);
++        let last_idx = (self.workspaces.len() - 1) as f64;
 +        let (from, travel) = if gesture.dnd_last_event_time.is_some() {
 +            // It scrolls on its own, and doesn't stretch.
 +            (gesture.start_idx, gesture.start_idx)
 +        } else {
 +            // However far it was stretched when it was caught, it takes as much to switch.
-+            let from = gesture.start_idx.clamp(min, max);
++            let from = gesture.start_idx.clamp(0., last_idx);
 +            (from, track.travel(gesture.start_idx))
 +        };
+         let (min, max) = gesture.min_max(self.workspaces.len());
+-        let new_idx = gesture.start_idx + pos;
+-
+-        let new_idx = new_idx.clamp(min, max);
 +        let new_idx = (from + pos).clamp(min, max);
          let new_idx = new_idx.round() as usize;
  
@@ -868,10 +884,10 @@ index 1543d71..0000000
 -}
 diff --git a/src/tests/material.rs b/src/tests/material.rs
 new file mode 100644
-index 0000000..1452b2d
+index 0000000..db5961b
 --- /dev/null
 +++ b/src/tests/material.rs
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,378 @@
 +//! Whatever stretches past its end under fingers: how far, what happens when it is caught on its
 +//! way back, and that nothing stays stretched.
 +
@@ -958,7 +974,10 @@ index 0000000..1452b2d
 +        let mon = layout.active_monitor_ref().unwrap();
 +        match self.surface {
 +            Workspace | TouchpadWorkspace => mon.workspace_render_idx() * 1100.,
-+            Overview => (1. - mon.overview_zoom()) / 0.5 * 300.,
++            Overview => match mon.overview_zoom() {
++                zoom if zoom < 0.5 => 0.5 / zoom * 300.,
++                zoom => (1. - zoom) / 0.5 * 300.,
++            },
 +            Carry(true) => -place(&mut self.f).1.loc.y,
 +            _ => -place(&mut self.f).1.loc.x,
 +        }
@@ -1156,6 +1175,95 @@ index 0000000..1452b2d
 +                "{surface:?} {order:?}"
 +            );
 +        }
++    }
++}
++
++#[test]
++fn a_pull_shrinks_the_overview_by_the_same_ratio_at_any_zoom() {
++    for open in [0.01, 0.2, 0.5, 0.75] {
++        for by in [50., 300., 6000., 1e9] {
++            let mut config = niri_config::Config::default();
++            config.overview.zoom = open;
++            let mut f = Fixture::with_config(config);
++            f.add_output(1, (1000, 1000));
++            let layout = &mut f.niri().layout;
++            layout.overview_gesture_begin();
++            layout.overview_gesture_update(300., Duration::from_millis(1));
++            assert!((layout.overview_zoom() - open).abs() < 1e-9);
++            layout.overview_gesture_update(by, Duration::from_millis(2));
++            let zoom = layout.overview_zoom();
++            let expected = open / (1. + stretch(by, 300.));
++            assert!((zoom / expected - 1.).abs() < 1e-9, "{open} {by}: {zoom}");
++            // It is still there to be touched.
++            if open >= 0.2 && by <= 6000. {
++                let mon = layout.active_monitor_ref().unwrap();
++                assert!(mon.workspace_under(Point::from((500., 500.))).is_some());
++            }
++            // Caught where it is.
++            layout.overview_gesture_begin();
++            layout.overview_gesture_update(1e-6, Duration::from_millis(3));
++            assert!(
++                (layout.overview_zoom() / zoom - 1.).abs() < 1e-6,
++                "{open} {by}"
++            );
++        }
++    }
++}
++
++/// Five workspaces, and a switch from one to another that is caught after a while. Returns where
++/// it was caught.
++fn catch_a_switch(from: usize, to: usize, ms: u64, is_touchpad: bool) -> (Fixture, f64) {
++    let names = ["a", "b", "c", "d"].map(|name| format!("workspace \"{name}\"\n"));
++    let mut f = Fixture::with_config(niri_config::Config::parse_mem(&names.concat()).unwrap());
++    f.add_output(1, (1000, 1000));
++    f.niri().layout.switch_workspace(from, false);
++    f.niri_complete_animations();
++    let now = f.niri().clock.now_unadjusted();
++    f.niri().clock.set_unadjusted(now);
++    let layout = &mut f.niri().layout;
++    layout.switch_workspace(to, true);
++    f.niri()
++        .clock
++        .set_unadjusted(now + Duration::from_millis(ms));
++    f.niri().advance_animations();
++    let layout = &mut f.niri().layout;
++    let output = layout.active_output().unwrap().clone();
++    let at = layout.active_monitor_ref().unwrap().workspace_render_idx();
++    layout.workspace_switch_gesture_begin(&output, is_touchpad);
++    (f, at)
++}
++
++/// Moves on by this many workspaces, and lets go after a pause.
++fn release_after(f: &mut Fixture, by: f64, pause: u64, is_touchpad: bool) -> usize {
++    let now = f.niri().clock.now_unadjusted();
++    let unit = if is_touchpad { 300. } else { 1100. };
++    for i in 1..=4 {
++        let time = now + Duration::from_millis(i * 10);
++        let layout = &mut f.niri().layout;
++        layout.workspace_switch_gesture_update(by * unit / 4., time, is_touchpad);
++    }
++    f.niri()
++        .clock
++        .set_unadjusted(now + Duration::from_millis(40 + pause));
++    let layout = &mut f.niri().layout;
++    layout.workspace_switch_gesture_end(Some(is_touchpad));
++    layout.active_monitor_ref().unwrap().active_workspace_idx()
++}
++
++#[test]
++fn a_switch_caught_far_from_its_goal_goes_to_the_nearest_neighbour_of_it() {
++    for is_touchpad in [true, false] {
++        let mut caught_early = false;
++        for ms in (0..200).step_by(4) {
++            for by in [0.6, -0.6] {
++                let (mut f, at) = catch_a_switch(0, 4, ms, is_touchpad);
++                let to = release_after(&mut f, by, 500, is_touchpad);
++                let expected = (at + by).clamp(3., 4.).round() as usize;
++                assert_eq!(to, expected, "{at} {by}");
++                caught_early |= at > 0. && at + by < 2.;
++            }
++        }
++        assert!(caught_early);
 +    }
 +}
 diff --git a/src/tests/mod.rs b/src/tests/mod.rs
