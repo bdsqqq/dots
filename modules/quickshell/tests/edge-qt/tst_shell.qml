@@ -591,6 +591,53 @@ ShellCase {
         registry.displaysPrompt = null
         tryVerify(() => host("notifications").visible, 1000, "then it comes")
     }
+    function test_the_notices_stretch_past_their_ends() {
+        const all = []
+        for (let i = 0; i < 14; i++) {
+            const n = noticeType.createObject(shell, { id: ++ids, summary: "n" + ids, appName: "app" + ids })
+            all.push(n)
+            shell.data.find(d => "trackedNotifications" in d).notification(n)
+        }
+        const n = host("notifications")
+        rest()
+        const l = find(n.contentItem, i => i.objectName === "notificationList")
+        tryVerify(() => l.interactive)
+        wait(400)
+        const slop = Application.styleHints.startDragDistance
+        const drawn = () => -l.contentItem.mapToItem(l, 0, 0).y
+        for (const way of [1, -1]) {
+            l.contentY = way > 0 ? l.originY - l.topMargin : l.originY + l.contentHeight - l.height
+            wait(50)
+            const from = l.contentY, x = l.width / 2
+            let y = way > 0 ? 80 : l.height - 80
+            const t = touchEvent(n.contentItem)
+            const pull = (px, steps) => {
+                for (let i = 0; i < steps; i++) {
+                    const was = drawn(), by = way * px / steps
+                    y += by
+                    t.move(0, l, x, y).commit()
+                    wait(25)
+                    const went = was - drawn()
+                    verify(went * by > -0.01 && Math.abs(went) <= Math.abs(by) + 0.01, "the finger " + by + ", the list " + went)
+                }
+            }
+            t.press(0, l, x, y).commit()
+            pull(slop + 50, 10)
+            fuzzyCompare(from - drawn(), way * 30.9, 0.1)
+            pull(100, 10)
+            fuzzyCompare(from - drawn(), way * 57.7, 0.1)
+            compare(l.contentY, from)
+            // back through the end, into the list.
+            pull(-190, 19)
+            fuzzyCompare(way * (drawn() - from), 40, 0.1)
+            pull(100, 10)
+            wait(120)
+            t.release(0, l, x, y).commit()
+            tryVerify(() => Math.abs(drawn() - from) < 0.001 && !l.moving && Design.Motion.active === 0)
+        }
+        compare(n.notifications.length, 14)
+        for (const it of all) compare(it.closes, 0)
+    }
     // ── S25: its time doesn't run while nobody can read it.
     function test_a_notice_does_not_expire_behind_the_prompt() {
         send()

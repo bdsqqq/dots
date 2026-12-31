@@ -1370,6 +1370,50 @@ TestCase {
         up(more, 1, panel, 200, 300)
         verify(wanted)
     }
+    function test_a_cards_list_stretches_past_its_ends() {
+        registry.cardHeight = 1500
+        open()
+        panel.openDetail("wifi")
+        tryVerify(() => panel.expansionLayer.progress === 1)
+        tryCompare(Design.Motion, "active", 0)
+        const list = find(panel.expansionLayer, i => "flickableDirection" in i)
+        verify(list.interactive)
+        const slop = Application.styleHints.startDragDistance
+        const drawn = () => -list.contentItem.mapToItem(list, 0, 0).y
+        for (const way of [1, -1]) {
+            list.contentY = way > 0 ? list.originY - list.topMargin : list.originY + list.contentHeight - list.height
+            wait(50)
+            const from = list.contentY, x = list.width / 2
+            let y = way > 0 ? 80 : list.height - 80
+            const t = touchEvent(panel.contentItem)
+            const pull = (px, steps) => {
+                for (let i = 0; i < steps; i++) {
+                    const was = drawn(), by = way * px / steps
+                    y += by
+                    t.move(0, list, x, y).commit()
+                    wait(25)
+                    const went = was - drawn()
+                    verify(went * by > -0.01 && Math.abs(went) <= Math.abs(by) + 0.01, "the finger " + by + ", the list " + went)
+                }
+            }
+            t.press(0, list, x, y).commit()
+            pull(slop + 50, 10)
+            fuzzyCompare(from - drawn(), way * 30.9, 0.1)
+            pull(100, 10)
+            fuzzyCompare(from - drawn(), way * 57.7, 0.1)
+            compare(list.contentY, from)
+            // back through the end, into the list.
+            pull(-190, 19)
+            fuzzyCompare(way * (drawn() - from), 40, 0.1)
+            pull(100, 10)
+            wait(120)
+            t.release(0, list, x, y).commit()
+            tryVerify(() => Math.abs(drawn() - from) < 0.001 && !list.moving && Design.Motion.active === 0)
+        }
+        compare(panel.slide.position, 1)
+        verify(panel.expanded !== "")
+        verify(wanted)
+    }
     // too tall for the room under the list's title, a page scrolls; its header drags it.
     function test_a_tall_page_is_dragged_by_its_header() {
         registry.cardHeight = 900
