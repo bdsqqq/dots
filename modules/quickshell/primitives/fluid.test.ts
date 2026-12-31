@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
-import { flick, maxResponse, minResponse, noSwipe, pressScale, project, resist, rubberband, snapTarget, spring, springRests, swipeCancel, swipeDown, swipeDrag, swipeShown, swipeUp, trackSample, unresist, type Tuning } from "./fluid.ts";
+import { flick, maxResponse, minResponse, noSwipe, pressScale, project, resist, rubberband, sharedStep, snapTarget, spring, springRests, swipeCancel, swipeDown, swipeDrag, swipeShown, swipeUp, trackSample, unresist, type Tuning } from "./fluid.ts";
 import { springSettled, springStep, type Sample, type Spring } from "./knob.ts";
 
 // Tokens.qml's three, plus GlassMotion's.
@@ -191,4 +191,11 @@ test("FrameLogic.js carries it to qml", () => {
 test("FrameLogic.js avoids what Qt 6.12's QML engine lacks", () => {
   const js = renderLogic();
   for (const m of [".flat(", ".flatMap(", ".findLast(", ".at(", "catch {", "{ ..."]) assert.ok(!js.includes(m), `FrameLogic.js uses ${m}`);
+});
+
+test("fingers that move pull by their mean, one that trembles holds", () => {
+  assert.deepEqual(sharedStep([]), { u: 0, v: 0 });
+  assert.deepEqual(sharedStep([{ u: 10, v: 0 }, { u: 0, v: 0 }]), { u: 10, v: 0 });
+  assert.deepEqual(sharedStep([{ u: 10, v: 4 }, { u: 6, v: 0 }]), { u: 8, v: 2 });
+  assert.deepEqual(sharedStep([{ u: 10, v: 0 }, { u: -0.4, v: 0.4 }]), { u: 10, v: 0 });
 });

@@ -56,8 +56,12 @@
 //   its velocity once it is. `open` false: nothing comes of it, or of one
 //   still waiting to be drawn. to close, the shell drops isOpen first. does
 //   nothing to a pull that isn't `by`'s
-// @fn landed(u), lifted(), cleared() - the window's fingers (Fingers.qml); u is
-//   px along the slide, growing toward the bezel
+// @prop shared - read-only: several fingers have it, stretched. those that move pull
+//   by their mean, the others hold, and the last one's lift takes it home: whose
+//   the release would be nobody can say, so it closes nothing
+// @fn landed(u, v, id), moved(u, v, id), lifted(), cleared() - the window's fingers
+//   (Fingers.qml); u is px along the slide, growing toward the bezel, v across it.
+//   without an id a second finger ends a drag, stretched or not
 // @fn yieldSwipe() - that finger is somebody else's until it lifts: it drags
 //   nothing here, and what it dragged comes back
 // @fn arrive() - be home now, without a move
@@ -95,6 +99,10 @@ Fluid {
     property var pull: null
     property var puller: null
     property var swipe: Logic.noSwipe
+    readonly property bool shared: swipe.phase === "cancelled" && holder === "drag"
+    // where each finger is, and how far each has gone since the surface last moved.
+    property var points: ({})
+    property var steps: ({})
     readonly property bool usable: isOpen && pull === null && revealed && there.position > 0
 
     signal opening()
@@ -112,10 +120,30 @@ Fluid {
         // still open though this finger didn't open it (`bar show` mid-pull).
         materialize()
     }
-    function landed(u: real): void {
+    function landed(u: real, v: var, id: var): void {
+        step()
+        points[id] = { u: u, v: v }
+        const joins = shared || id !== undefined && holder === "drag" && (breadth > 0 || position > 1)
         swipe = Logic.swipeDown(swipe, u, Date.now())
         // a second finger off the surface leaves the drag its grab.
-        if (swipe.phase === "cancelled") yieldSwipe()
+        if (swipe.phase === "cancelled" && !joins) yieldSwipe()
+    }
+    function moved(u: real, v: real, id: int): void {
+        const was = points[id]
+        points[id] = { u: u, v: v }
+        if (!shared || !was) return
+        steps[id] = { u: (steps[id]?.u ?? 0) + u - was.u, v: (steps[id]?.v ?? 0) + v - was.v }
+        // fingers that move at once come one by one.
+        Qt.callLater(step)
+    }
+    // from what is drawn: nothing to hand over from one finger to another.
+    function step(): void {
+        const by = Logic.sharedStep(Object.values(steps))
+        steps = {}
+        if (!shared || by.u === 0 && by.v === 0) return
+        if (!(breadth > 0)) return drag("drag", Logic.dragPosition(position, by.u, travel, size))
+        stray.drag("drag", Logic.stretchOf(Logic.unstretch(stray.position, size) + by.u, size))
+        sway.drag("drag", Logic.stretchOf(Logic.unstretch(sway.position, breadth) + by.v, breadth))
     }
     function yieldSwipe(): void {
         swipe = Logic.swipeCancel(swipe)
@@ -140,8 +168,16 @@ Fluid {
         there.snap(1)
         snap(1)
     }
-    function lifted(): void { swipe = Logic.swipeUp(swipe) }
-    function cleared(): void { swipe = Logic.noSwipe }
+    function lifted(): void {
+        step()
+        swipe = Logic.swipeUp(swipe)
+        if (shared && swipe.fingers === 0) letBack()
+    }
+    function cleared(): void {
+        const left = shared
+        swipe = Logic.noSwipe
+        if (left) letBack()
+    }
     function forceUnmap(): void {
         if (!mapped || isOpen) return
         snap(0)

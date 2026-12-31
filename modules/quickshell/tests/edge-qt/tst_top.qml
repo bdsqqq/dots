@@ -776,6 +776,7 @@ TestCase {
         verify(panel.room + c.x - spill >= 0, "nor by the window")
         verify(card().cardRect.width > home.width * 0.9)
         t.stationary(0).press(1, panel.ground, 300, 600).commit()
+        t.release(0, panel.ground, 56, y + 300).release(1, panel.ground, 300, 600).commit()
         for (let n = 0; !card().sheet.still && n < 400; n++) {
             const p = off(card(), home)
             most = Math.max(most, Math.abs(p.x), Math.abs(p.y))
@@ -783,7 +784,6 @@ TestCase {
         }
         verify(most < Logic.stretchOf(300, 200) + 1, "nor springing back: " + most)
         compare(JSON.stringify(card().cardRect), JSON.stringify(home))
-        t.release(0, panel.ground, 56, y + 300).release(1, panel.ground, 300, 600).commit()
     }
     // every item under `item` for which `is` holds.
     function all(item, is) {
@@ -920,12 +920,12 @@ TestCase {
         drag(t, 0, panel, 200, 340, 580, 4)
         compare(card().sheet.holder, "drag")
         t.stationary(0).press(1, panel.ground, 300, 600).commit()
+        t.release(0, panel.ground, 200, 580).release(1, panel.ground, 300, 600).commit()
         compare(card().sheet.holder, null)
         let least = 1
         for (let n = 0; !card().sheet.still && n < 400; n++) { least = Math.min(least, card().sheet.position); wait(4) }
         verify(least > 0.99, "back to " + least)
         verify(card().shown)
-        t.release(0, panel.ground, 200, 580).release(1, panel.ground, 300, 600).commit()
     }
     // a tall card's header takes a drag as far down as it is drawn, also while it opens.
     function test_the_header_is_where_it_is_drawn() {
@@ -1266,19 +1266,38 @@ TestCase {
         tryVerify(() => !card().active)
         panelStill("closed")
     }
-    function test_a_second_finger_lets_the_card_go() {
-        openCard()
+    // two fingers taking turns: the one that moves pulls, the other holds, and
+    // none that lands or lifts moves it. the last one lets go, and closes nothing.
+    function test_two_fingers_staircase_data() { return [{ tag: "card" }, { tag: "panel" }] }
+    function test_two_fingers_staircase(d) {
+        if (d.tag === "card") openCard()
+        else open()
+        const home = d.tag === "card" ? card().cardRect : null
+        const at = () => home ? off(card(), home).y : panel.slideY
         const t = touchEvent(panel.contentItem)
-        down(t, 0, panel, 200, 340)
-        drag(t, 0, panel, 200, 340, 500, 8)
-        compare(card().sheet.holder, "drag")
-        t.stationary(0).press(1, panel.ground, 300, 600).commit()
-        compare(card().sheet.holder, null)
-        t.release(0, panel.ground, 200, 500).release(1, panel.ground, 300, 600).commit()
-        wait(50)
-        verify(card().shown, "nor is either a tap")
-        tryVerify(() => card().sheet.still && card().progress === 1)
-        panelStill("two fingers")
+        const still = (do_, what) => { const was = at(); do_(); wait(40); verify(Math.abs(at() - was) < 0.01, what + ": " + was + " to " + at()) }
+        const walk = (id, other, from, to) => {
+            for (let i = 1; i <= 8; i++) { wait(16); t.stationary(other).move(id, panel.ground, id ? 300 : 200, from + (to - from) * i / 8).commit() }
+            wait(40)
+        }
+        down(t, 0, panel, 200, 300)
+        drag(t, 0, panel, 200, 300, 400, 8)
+        wait(40)
+        const one = at()
+        verify(one > 30)
+        still(() => t.stationary(0).press(1, panel.ground, 300, 300).commit(), "landing")
+        walk(1, 0, 300, 400)
+        const two = at()
+        verify(Math.abs(two - Logic.stretchOf(Logic.unstretch(one, 200) + 100, 200)) < 1.5, "it goes on: " + one + " to " + two)
+        still(() => t.release(0, panel.ground, 200, 400).stationary(1).commit(), "lifting one")
+        still(() => t.press(0, panel.ground, 200, 300).stationary(1).commit(), "and back")
+        walk(0, 1, 300, 400)
+        verify(at() > two + 8, "and on")
+        t.release(0, panel.ground, 200, 400).release(1, panel.ground, 300, 400).commit()
+        verify(wanted && (!home || card().shown), "it closes nothing")
+        tryVerify(() => home ? card().sheet.still : panel.slide.still)
+        verify(Math.abs(at()) < 0.01, "home: " + at())
+        panelStill("let go")
     }
     // Escape, or a tap elsewhere, takes the card from the finger: it moves nothing more.
     function test_the_card_closed_under_the_finger_data() { return [{ tag: "Escape" }, { tag: "closed" }] }

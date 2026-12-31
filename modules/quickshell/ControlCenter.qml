@@ -1184,13 +1184,17 @@ PanelWindow {
             for (const card of pages.layers) card.sheet.cleared()
             watch.reset()
         }
-        onLanded: (x, y) => {
+        onLanded: (x, y, device, id) => {
             if (motion.swipe.fingers === 0) controlCenter.gripAt(x - controlCenter.room, y)
             watch.landed(x, y)
-            motion.landed(-y)
-            for (const card of pages.layers) card.sheet.landed(-y)
+            motion.landed(-y, x, id)
+            for (const card of pages.layers) card.sheet.landed(-y, x, id)
         }
-        onMoved: (x, y) => watch.moved(x, y)
+        onMoved: (x, y, velocity, id) => {
+            watch.moved(x, y)
+            motion.moved(-y, x, id)
+            for (const card of pages.layers) card.sheet.moved(-y, x, id)
+        }
         onLifted: (released) => {
             motion.lifted()
             if (motion.swipe.fingers === 0) controlCenter.unpin()

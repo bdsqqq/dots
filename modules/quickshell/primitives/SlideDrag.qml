@@ -63,10 +63,12 @@ DragHandler {
         }
     }
     onGrabChanged: (transition, point) => {
-        if (transition === PointerDevice.CancelGrabExclusive) abandon()
+        // a second finger takes it from this handler, and may land after that in the
+        // same event (Slide `shared`).
+        if (transition === PointerDevice.CancelGrabExclusive) Qt.callLater(root.abandon)
         else if (transition === PointerDevice.UngrabExclusive) {
             if (point.state === EventPoint.Released) commit()
-            else abandon()
+            else Qt.callLater(root.abandon)
         }
     }
     function follow(): void {
@@ -88,6 +90,6 @@ DragHandler {
         if (to === 0 && slide.isOpen) slide.closeRequested()
     }
     function abandon(): void {
-        if (!active) slide.letBack()
+        if (!active && !slide.shared) slide.letBack()
     }
 }

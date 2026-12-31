@@ -112,7 +112,8 @@ export function trackSample(samples: readonly Sample[], next: Sample): Sample[] 
  * - pressed: one finger, not recognised as a drag. a tap is still possible
  * - dragging: it moves the surface
  * - cancelled: a second finger landed, or the surface closed under it. no
- *   drag and no tap until every finger lifts and one lands anew
+ *   drag and no tap until every finger lifts and one lands anew. one that was
+ *   stretched stays with the fingers (Slide.qml `shared`)
  *
  * the last finger's up leaves the phase as it was: qt may report it before or
  * after the tap or the drag's release in that same event, and those must still
@@ -170,6 +171,15 @@ export function swipeDrag(s: Swipe, x: number, from: number, threshold: number):
 /** px the surface moves under a drag with the finger at `x`; the finger's own move, which velocity and projection use, is `x - s.x`. */
 export function swipeShown(s: Swipe, x: number): number {
   return x - s.x - s.slop;
+}
+
+/** how far fingers on one stretched thing pull it together: the mean of those that moved. one that holds is never quite still, so less than a quarter of the furthest is none. */
+export function sharedStep(steps: readonly { readonly u: number; readonly v: number }[]): { readonly u: number; readonly v: number } {
+  const far = steps.map((s) => Math.hypot(s.u, s.v));
+  const most = Math.max(0, ...far);
+  const moved = steps.filter((_, i) => far[i]! > 0 && far[i]! >= most / 4);
+  const n = Math.max(moved.length, 1);
+  return { u: moved.reduce((a, s) => a + s.u, 0) / n, v: moved.reduce((a, s) => a + s.v, 0) / n };
 }
 
 /**

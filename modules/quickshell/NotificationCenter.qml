@@ -489,10 +489,13 @@ PanelWindow {
                 motion.lifted()
                 watch.lifted(released)
             }
-            onMoved: (x, y) => watch.moved(x, y)
-            onLanded: (x, y) => {
+            onMoved: (x, y, velocity, id) => {
+                watch.moved(x, y)
+                motion.moved(x, y, id)
+            }
+            onLanded: (x, y, device, id) => {
                 watch.landed(x, y)
-                motion.landed(x)
+                motion.landed(x, y, id)
             }
         }
 
