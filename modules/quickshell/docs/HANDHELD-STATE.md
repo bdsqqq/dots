@@ -10,12 +10,12 @@ the goals and what wins between them: [AGENTS.md](../AGENTS.md).
 | --- | --- |
 | rule and vectors, edge blobs | live |
 | panels and cards past home, with two fingers | live. glass while stretched, smoothness and the wider control center window's cost are unmeasured |
-| lists | being built, one finger first |
-| niri: columns, workspaces, overview, tiled windows | built (`142709a1`), waits for the lights: `src/material.rs` is in their patch |
-| window lights and resize handle | lost-finger fixes committed (`30deeb9f`), neutral look being made |
-| launcher's top blob | last. Igor sees it before it ships |
+| lists | live, with two fingers. feel and smoothness on the device are unmeasured |
+| niri: columns, workspaces, overview, tiled windows | installed, starts at the next login |
+| window lights and resize handle | installed with the neutral look, starts at the next login |
+| launcher's top blob | a comparison is being made. Igor sees it before it ships |
 
-installed and waiting for a login: gapless corners, fill within the gaps, pinch to shrink.
+installed and waiting for a login: gapless corners, fill within the gaps, pinch to shrink, the window lights and niri's gestures. none of it has been tried on the device.
 
 ## what Igor decided
 
@@ -35,19 +35,20 @@ installed and waiting for a login: gapless corners, fill within the gaps, pinch 
 
 - a light acts only if it was open and still when pressed. close needs press and release on the same light of the same window.
 - the panel can lose a finger's release. every grab needs its own way out, also after it hands over to another grab.
+- a slot whose release was lost stays marked until its own next down or up. a light or menu entry never acts from it, at the cost of one ignored tap.
+- a finger held perfectly still for 10 s on a light, a caught window or in the overview loses its hold.
 - a failed texture or copy draws plain; it never fails the frame.
 - niri changes get one crash review of what changed, before they are installed.
 
 ## next
 
-1. lists: ship.
-2. neutral lights: join with `142709a1`, one review of the changes since `5dd421ee` and `72ce20d6`, a picture for Igor, build on the device, install. if the lights have another serious defect, split `src/material.rs` out and install niri's gestures without them.
-3. after his next login: corners, fill, pinch, and edge gestures over fullscreen Steam.
-4. launcher's top blob, as a comparison first.
+1. after his next login: lights, niri's gestures, corners, fill, pinch, and edge gestures over fullscreen Steam.
+2. launcher's top blob, as a comparison first.
 
 ## later
 
 - record why an operation was refused or failed, and who asked, in one place.
+- niri: a finger lost during a 4 or 5 finger gesture blocks new hand gestures and edge pulls until its slot is reused.
 - displays: only one of two concurrent requests shows as busy.
 - theme can be half light, half dark after boot; `toggle-theme` should own that state.
 - notifications can't be opened with only an external display; edge gestures on a second touch panel.
