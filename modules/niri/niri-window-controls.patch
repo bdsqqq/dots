@@ -147,27 +147,39 @@ index 1ab4ab8..16f65f7 100644
                  handle.set_grab(self, grab, serial);
                  self.niri.queue_redraw_all();
 diff --git a/src/input/move_grab.rs b/src/input/move_grab.rs
-index 6a954bf..48f6bba 100644
+index 6a954bf..45ef85c 100644
 --- a/src/input/move_grab.rs
 +++ b/src/input/move_grab.rs
-@@ -34,6 +34,8 @@ pub struct MoveGrab {
+@@ -1,6 +1,6 @@
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+-use smithay::backend::input::{ButtonState, InputTime};
++use smithay::backend::input::{ButtonState, InputTime, TouchSlot};
+ use smithay::desktop::Window;
+ use smithay::input::pointer::{
+     AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, GestureHoldBeginEvent,
+@@ -34,6 +34,10 @@ pub struct MoveGrab {
      throw: ThrowTracker,
      // Set when the finger lifts, as opposed to a cancelled grab.
      released: Option<Point<f64, Logical>>,
 +    // A mouse can throw it, too.
 +    pointer_throws: bool,
++    // When the finger was last heard of, for a drag from a control. Its release may be lost.
++    seen: Option<Instant>,
  
      // Accumulated and applied in frame().
      new_location: Point<f64, Logical>,
-@@ -71,6 +73,7 @@ impl MoveGrab {
+@@ -71,6 +75,8 @@ impl MoveGrab {
              move_icon: move_icon.unwrap_or(CursorIcon::Default),
              throw: ThrowTracker::new(location),
              released: None,
 +            pointer_throws: false,
++            seen: None,
              new_location: location,
              event_timestamp: None,
              relative_delta: None,
-@@ -92,6 +95,28 @@ impl MoveGrab {
+@@ -92,6 +98,37 @@ impl MoveGrab {
          Some(grab)
      }
  
@@ -187,16 +199,25 @@ index 6a954bf..48f6bba 100644
 +        state.niri.layout.interactive_move_let_go();
 +        grab.throw = throw;
 +        grab.pointer_throws = true;
++        grab.seen = Some(Instant::now());
 +        // The next frame moves it all the way from where it started.
 +        grab.new_location = location;
 +        grab.event_timestamp = Some(time);
 +        Some(grab)
 +    }
 +
++    /// The finger that drags the window from a control, and when it was last heard of.
++    pub(super) fn control_finger(&self) -> Option<(TouchSlot, Instant)> {
++        let AnyStartData::Touch(start_data) = &self.start_data else {
++            return None;
++        };
++        Some((start_data.slot, self.seen?))
++    }
++
      pub fn is_move(&self) -> bool {
          self.gesture == GestureState::Move
      }
-@@ -337,6 +362,10 @@ impl PointerGrab<State> for MoveGrab {
+@@ -337,6 +374,10 @@ impl PointerGrab<State> for MoveGrab {
          handle.motion(data, None, event);
  
          self.new_location = event.location;
@@ -207,7 +228,7 @@ index 6a954bf..48f6bba 100644
  
          // Relative motion takes precedence over normal motion.
          if self.relative_delta.is_none() {
-@@ -370,6 +399,10 @@ impl PointerGrab<State> for MoveGrab {
+@@ -370,6 +411,10 @@ impl PointerGrab<State> for MoveGrab {
  
          if !handle.current_pressed().contains(&start_data.button) {
              // The button that initiated the grab was released.
@@ -218,6 +239,14 @@ index 6a954bf..48f6bba 100644
              handle.unset_grab(self, data, event.serial, event.time, true);
              return;
          }
+@@ -545,6 +590,7 @@ impl TouchGrab<State> for MoveGrab {
+         let time = Duration::from_micros(event.time.micros());
+         self.throw.push(event.location, time);
+         self.event_timestamp = Some(time);
++        self.seen = self.seen.map(|_| Instant::now());
+     }
+ 
+     fn frame(&mut self, data: &mut State, handle: &mut TouchInnerHandle<'_, State>) {
 diff --git a/src/input/shell_edge.rs b/src/input/shell_edge.rs
 index 6162087..5c3e454 100644
 --- a/src/input/shell_edge.rs
@@ -327,10 +356,10 @@ index 7e29203..2e739ee 100644
                      })
 diff --git a/src/input/window_controls.rs b/src/input/window_controls.rs
 new file mode 100644
-index 0000000..51b8e56
+index 0000000..52c581a
 --- /dev/null
 +++ b/src/input/window_controls.rs
-@@ -0,0 +1,1457 @@
+@@ -0,0 +1,1502 @@
 +//! Lights and a resize handle at the corners of windows, for touch and mouse.
 +//!
 +//! The dots grow into three buttons when tapped. They are drawn in [`render_helpers`], the state
@@ -729,9 +758,19 @@ index 0000000..51b8e56
 +    abort: bool,
 +    /// Whether one is running, for the fingers on a control.
 +    finger_timer: bool,
++    #[cfg(test)]
++    pub(crate) finger_idle: Option<Duration>,
 +}
 +
 +impl WindowControls {
++    fn finger_idle(&self) -> Duration {
++        #[cfg(test)]
++        if let Some(idle) = self.finger_idle {
++            return idle;
++        }
++        FINGER_IDLE
++    }
++
 +    fn lights_mut(&mut self, window: &Window) -> Option<&mut Lights> {
 +        self.lights.iter_mut().find(|l| l.window == *window)
 +    }
@@ -1114,20 +1153,33 @@ index 0000000..51b8e56
 +        self.niri.window_control_under(output, pos)
 +    }
 +
-+    /// Lets go of a control when a finger on it hasn't been heard of for long, as its release may
-+    /// be lost. Other touches would join it otherwise. Returns when to look again.
++    /// Lets go of a finger on a control, or one that drags a window from there, when it hasn't been
++    /// heard of for long, as its release may be lost. Other touches would join it otherwise.
++    /// Returns when to look again.
 +    pub(crate) fn expire_window_control_fingers(&mut self, now: Instant) -> Option<Instant> {
 +        let touch = self.niri.seat.get_touch()?;
++        let idle = self.niri.window_controls.finger_idle();
 +        let fingers = || {
 +            touch.with_grab(|_, grab| {
-+                let grab = grab.as_any().downcast_ref::<WindowControlGrab>()?;
-+                let fingers = grab.fingers.iter().map(|f| (f.slot, f.seen + FINGER_IDLE));
++                let grab = grab.as_any();
++                if let Some(grab) = grab.downcast_ref::<MoveGrab>() {
++                    let (slot, seen) = grab.control_finger()?;
++                    return Some(vec![(slot, seen + idle)]);
++                }
++                let grab = grab.downcast_ref::<WindowControlGrab>()?;
++                let fingers = grab.fingers.iter().map(|f| (f.slot, f.seen + idle));
 +                Some(fingers.collect::<Vec<_>>())
 +            })?
 +        };
-+        let mut lost = fingers()?;
++        let all = fingers()?;
++        let mut lost = all.clone();
 +        lost.retain(|(_, deadline)| *deadline <= now);
-+        if !lost.is_empty() {
++        if lost.len() < all.len() {
++            // The others still pull a light. Without this one it stays where it is.
++            for (slot, _) in lost {
++                self.forget_finger(slot);
++            }
++        } else if !lost.is_empty() {
 +            let is_lost = |slot: i32| lost.iter().any(|(lost, _)| i32::from(*lost) == slot);
 +            self.release_lost_touches(|(_, slot)| is_lost(*slot));
 +            // If it wasn't known to be down anymore.
@@ -1138,11 +1190,33 @@ index 0000000..51b8e56
 +        fingers()?.into_iter().map(|(_, deadline)| deadline).min()
 +    }
 +
++    fn forget_finger(&mut self, slot: TouchSlot) {
++        let held = self.niri.shell_edge.held().iter();
++        let ids: Vec<_> = held
++            .filter(|(_, held)| *held == i32::from(slot))
++            .cloned()
++            .collect();
++        self.niri.shell_edge.forget(&ids);
++        // It may be there after all.
++        for id in ids {
++            self.niri.suppress_touch(id);
++        }
++        if let Some(touch) = self.niri.seat.get_touch() {
++            let event = touch::UpEvent {
++                slot,
++                serial: SERIAL_COUNTER.next_serial(),
++                time: smithay::backend::input::InputTime::now(),
++            };
++            touch.up(self, &event);
++            touch.frame(self);
++        }
++    }
++
 +    fn watch_window_control_fingers(&mut self) {
 +        if self.niri.window_controls.finger_timer {
 +            return;
 +        }
-+        let source = Timer::from_duration(FINGER_IDLE);
++        let source = Timer::from_duration(self.niri.window_controls.finger_idle());
 +        let res = self.niri.event_loop.insert_source(source, |_, _, state| {
 +            if let Some(next) = state.expire_window_control_fingers(Instant::now()) {
 +                return TimeoutAction::ToInstant(next);
@@ -3853,10 +3927,10 @@ index fd1dbed..dcb5426 100644
          // A closed window, or nothing new.
 diff --git a/src/tests/window_controls.rs b/src/tests/window_controls.rs
 new file mode 100644
-index 0000000..6330b1c
+index 0000000..b08767d
 --- /dev/null
 +++ b/src/tests/window_controls.rs
-@@ -0,0 +1,1004 @@
+@@ -0,0 +1,1071 @@
 +//! The lights and the resize handle of windows: who gets a touch, windows that go away in the
 +//! middle of one, and that nothing happens at rest.
 +
@@ -4307,6 +4381,73 @@ index 0000000..6330b1c
 +        );
 +        assert!(!closes_requested(&mut f, id));
 +    }
++}
++
++#[test]
++fn a_window_dragged_by_the_dots_is_put_down_when_the_release_is_lost() {
++    let idle = Duration::from_millis(200);
++    let (mut f, id, events) = client();
++    add_float(&mut f, id, 240.);
++    settle(&mut f, id);
++    f.niri().window_controls.finger_idle = Some(idle);
++    let start = corner(&mut f);
++    let (x, y) = at(&mut f, (25., 14.));
++    press(&mut f, (x, y));
++    for i in 1..=4 {
++        motion(&mut f, (x + 0.03 * f64::from(i), y), 40 + 20 * i);
++    }
++    assert!(f.niri().layout.interactive_move_is_moving());
++    // It comes along smoothly at first, and is put down where it is drawn.
++    f.niri_complete_animations();
++    // It was fast, but nobody threw it.
++    std::thread::sleep(idle + Duration::from_millis(20));
++    // Its timers don't wake the loop around it.
++    f.state.server.dispatch();
++    assert!(!f.niri().layout.interactive_move_is_moving());
++    assert!(no_grab(&mut f));
++    let end = corner(&mut f);
++    f.niri_complete_animations();
++    assert_eq!(corner(&mut f), end);
++    assert!((end.0 - start.0 - 120.).abs() < 1., "{start:?} {end:?}");
++    seen(&mut f, id, &events);
++    for i in 0..2 {
++        finger(&mut f, 1, (100., 150.), 11_000 + 100 * i, Some(false));
++        finger(&mut f, 1, (100., 150.), 11_040 + 100 * i, Some(true));
++    }
++    let events = seen(&mut f, id, &events);
++    assert_eq!(events.iter().filter(|e| **e == "down").count(), 2);
++    assert_eq!(corner(&mut f), end);
++}
++
++#[test]
++fn a_finger_that_is_lost_leaves_the_light_to_the_others() {
++    let idle = Duration::from_millis(500);
++    let (mut f, id, _) = client();
++    f.niri().window_controls.finger_idle = Some(idle);
++    open_lights(&mut f);
++    finger(&mut f, 0, RED, 0, Some(false));
++    finger(&mut f, 1, RED, 20, Some(false));
++    std::thread::sleep(idle + Duration::from_millis(20));
++    finger(&mut f, 1, (32., 62.), 10_000, None);
++    f.niri_complete_animations();
++    let held = f.niri().window_controls.stretched(0);
++    // Its timers don't wake the loop around it.
++    f.state.server.dispatch();
++    f.niri_complete_animations();
++    assert!(!no_grab(&mut f));
++    assert_eq!(f.niri().window_controls.stretched(0), held);
++    // The other one goes on alone. The lost one was there after all, but is out of it.
++    finger(&mut f, 0, (32., 300.), 10_020, None);
++    finger(&mut f, 1, (32., 92.), 10_040, None);
++    f.niri_complete_animations();
++    let travel = crate::material::travel(f.niri().window_controls.stretched(0).1, 40.);
++    assert!((travel - 60.).abs() < 0.1, "{travel}");
++    finger(&mut f, 0, (32., 300.), 10_060, Some(true));
++    assert!(!no_grab(&mut f));
++    finger(&mut f, 1, RED, 10_080, None);
++    finger(&mut f, 1, RED, 10_100, Some(true));
++    assert!(no_grab(&mut f));
++    assert!(!closes_requested(&mut f, id));
 +}
 +
 +struct Menu(WlSurface);
