@@ -18,6 +18,7 @@
 // @prop base - the first card's ExpansionLayer
 // @prop panel - its usable rect; each card is `step` px further in than the one
 //   below, whose title stays in view (goo.ts stackPanel)
+// @prop roam - each card's (ExpansionLayer.qml)
 // @prop layers - read-only: every card's ExpansionLayer, topmost first, base last
 // @prop views - read-only: what they show, bottom first, without the base's
 // @prop topmost - read-only: the top open one's view, or ""
@@ -45,6 +46,7 @@ Item {
     required property var base
     property var panel: null
     property Item backdrop: null
+    property real roam: 0
     property int step: Design.Theme.t.space2
 
     readonly property var layers: {
@@ -211,6 +213,7 @@ Item {
                         return { x: p.x + by, y: p.y + by, width: p.width - by * 2, height: p.height - by * 2 }
                     }
                     under: page.below ? page.below.target : null
+                    roam: root.roam
                     preferredWidth: panel.width
                     wanted: page.open ? "page" : ""
                     sourceKey: "page"

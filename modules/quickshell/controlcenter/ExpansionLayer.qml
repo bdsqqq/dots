@@ -26,8 +26,8 @@
 // re-renders only when the grid's scene changes (a static desktop: never).
 //
 // a finger may take it either way along y, also mid-morph (`sheet`, dragged by
-// the window's SlideDrag): the card gives a few px and gets out of shape (goo.ts
-// gooLean), the morph waiting where it was. how far and fast the finger went
+// the window's SlideDrag): the card stretches off its place (../primitives/material.ts)
+// and gets out of shape (goo.ts gooLean), the morph waiting where it was. how far and fast the finger went
 // decides whether a release springs it home or into the slot.
 //
 // input: the rows wait until the card has arrived (goo.ts
@@ -61,6 +61,7 @@
 //   width; its implicitHeight sizes the card (scrolls past the panel). the
 //   detail cards load through this, nothing else
 // @prop backdrop - the window's GlassBackdrop texture
+// @prop roam - the furthest fingers are expected to stretch it, px: past it, it is cut
 // @prop active - read-only: the layer exists (shown or still collapsing)
 // @prop sheet - read-only: the card's primitives/Slide.qml, for the finger on it
 // @fn covers(x, y) - the card, as it is now, is under that point of this item
@@ -133,6 +134,7 @@ Item {
     property Item grid: null
     property var panel: null
     property real preferredWidth: 0
+    property real roam: 0
     property Component content: null
     property Item backdrop: null
     property bool covered: false
@@ -190,7 +192,8 @@ Item {
         back: Grid.gooSpring
         travel: Grid.gooTravel
         closeFrom: 1 - Grid.gooCommit / Grid.gooTravel
-        give: Grid.gooReach
+        size: root.target ? root.target.height : 1
+        breadth: root.target ? root.target.width : 1
         onUnmapped: root.closed()
         onCloseRequested: root.thrown()
     }
@@ -214,16 +217,21 @@ Item {
                 width: root.preferredWidth,
                 height: list.contentHeight
             }, root.under ? Grid.stackPanel(root.panel, root.under, list.contentHeight) : root.panel)
-            readonly property var frame: Grid.gooLean(Grid.gooFrame(root.source, target, root.sourceRadius, root.radius, m), motion.sway.position * motion.give, -motion.stray.position * motion.give)
+            readonly property var frame: Grid.gooLean(Grid.gooFrame(root.source, target, root.sourceRadius, root.radius, m), motion.sway.position, -motion.stray.position,
+                motion.sway.position / Math.min(motion.breadth, Logic.materialReach), motion.stray.position / Math.min(motion.size, Logic.materialReach))
             readonly property real openRadius: Math.min(root.radius, target.width / 2, target.height / 2)
             readonly property var metrics: ({ topLeft: openRadius, topRight: openRadius, bottomRight: openRadius, bottomLeft: openRadius, padding: 0, border: 0 })
-            // everything this expansion can touch, fixed while it lasts: both
-            // endpoints, the overshoot, a finger's pull, the shadow and the
-            // blur's taps. the glass, the grid capture and the ink's clip all
-            // size to it, so nothing reallocates per frame.
+            // everything this expansion can touch: both endpoints, the overshoot,
+            // the shadow and the blur's taps, and as far as a finger can take it
+            // while one does. the glass, the grid capture and the ink's clip all
+            // size to it, so nothing reallocates per frame. none of it right of the panel
+            // or below: that is off the screen.
+            readonly property bool astray: !motion.stray.settled || !motion.sway.settled
             readonly property var area: {
-                const r = Grid.growRect(Grid.unionRect(root.source, target), spec.spill + Grid.gooOvershoot + Grid.gooReach)
-                return { x: Math.floor(r.x), y: Math.floor(r.y), width: Math.ceil(r.width), height: Math.ceil(r.height) }
+                const r = Grid.growRect(Grid.unionRect(root.source, target), spec.spill + Grid.gooOvershoot + (astray ? root.roam : 0))
+                const right = astray ? Math.min(r.x + r.width, root.width) : r.x + r.width
+                const bottom = astray ? Math.min(r.y + r.height, root.height) : r.y + r.height
+                return { x: Math.floor(r.x), y: Math.floor(r.y), width: Math.ceil(right - r.x), height: Math.ceil(bottom - r.y) }
             }
             readonly property real pixelRatio: Window.window ? Window.window.devicePixelRatio : 1
             function local(r) { return Qt.vector4d(r.x - area.x, r.y - area.y, r.width, r.height) }

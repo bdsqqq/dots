@@ -336,12 +336,12 @@ ShellCase {
         rest()
         ipc("bar", "show")
         ipc("control-center", "open")
-        for (let i = 0; i < 30; i++) { compare(gridTop() + Logic.slideOffset(panel().slide.position, panel().slide.travel), 32); wait(4) }
+        for (let i = 0; i < 30; i++) { compare(gridTop() + panel().slide.offset, 32); wait(4) }
         rest()
     }
     function test_the_bar_under_a_held_pull() {
         // where the panel ends, the finger's place.
-        const edge = () => panel().slide.position * panel().slide.travel - panel().slide.lead + gridTop() + Logic.slideOffset(panel().slide.position, panel().slide.travel)
+        const edge = () => panel().slide.position * panel().slide.travel - panel().slide.lead + gridTop() + panel().slide.offset
         const f = finger(0, 1100, 4).to(1100, 200)
         wait(300)
         fuzzyCompare(edge(), 200, 1)

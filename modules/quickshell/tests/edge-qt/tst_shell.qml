@@ -27,7 +27,7 @@ ShellCase {
         rest()
         open("controls")
         const s = find(panel().contentItem, i => "tickSnapShare" in i && i.visible)
-        const p = s.mapToItem(null, s.width * 0.5, s.height / 2)
+        const p = s.mapToItem(panel().ground, s.width * 0.5, s.height / 2)
         const g = finger(1, 860 + p.x, p.y).to(860 + p.x + 80, p.y)
         verify(s.pressed)
         ipc("control-center", "close")
@@ -337,7 +337,7 @@ ShellCase {
         rest()
         const layer = panel().expansionLayer
         const disc = find(layer, i => i.label === "wifi" && "holdEnabled" in i)
-        const p = disc.mapToItem(null, disc.width / 2, disc.height / 2)
+        const p = disc.mapToItem(panel().ground, disc.width / 2, disc.height / 2)
         const f = finger(0, 860 + p.x, p.y)
         tryVerify(() => panel().topView === "wifi", 1000)
         f.to(860 + p.x, 0, 12)

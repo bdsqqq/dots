@@ -6,7 +6,8 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barUnder, underBar, cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, centerSync, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, modelRuns, slideOffset, dragPosition, centerDismiss } from "./center.ts";
+import { barUnder, underBar, cornerCover, seamComposite, seamFallback, seamLayer, seamWeight, veilAlpha, edgeMix, barBand, barBlurMax, barFadePast, barVeilMax, centerOrder, centerSync, edgeAt, edgeBand, edgeBlurMax, edgeVeilMax, historyMatch, holdStable, modelOps, modelRuns, dragPosition, centerDismiss } from "./center.ts";
+import { stretchOf } from "./material.ts";
 import { snapTarget } from "./fluid.ts";
 import type { ModelOp } from "./center.ts";
 import { groupSlots, scrollAnchor, stableAfterArrival } from "./stack.ts";
@@ -117,40 +118,26 @@ test("barBand never goes negative", () => {
   assert.equal(barBand(-5), barFadePast);
 });
 
-test("the column slides in from the bezel", () => {
-  assert.equal(slideOffset(0, 352), 352);
-  assert.equal(slideOffset(1, 352), 0);
-  assert.equal(slideOffset(0.5, 352), 176);
-  assert.ok(slideOffset(1.05, 352) < 0, "an overshoot carries it past home");
-});
-
-test("large slides ease into 32px of overtravel for both the finger and the spring", () => {
-  for (const travel of [352, 700]) {
-    const held = dragPosition(1, -travel, travel);
-    const offset = slideOffset(held, travel);
-    assert.ok(Math.abs(slideOffset(1 + 0.01 / travel, travel) + 0.01) < 0.00001);
-    assert.ok(offset < 0 && offset > -32);
-    assert.ok(Math.abs(slideOffset(dragPosition(held, 0, travel), travel) - offset) < 1e-9);
-    assert.ok(slideOffset(1.4, travel) < offset);
-    assert.ok(Math.abs(slideOffset(1000, travel) + 32) < 0.01);
+test("a drag moves the column 1:1 out, and past home it stretches by the rule", () => {
+  assert.equal(dragPosition(1, 176, 352, 352), 0.5);
+  assert.ok(Math.abs(dragPosition(0.6, 0, 352, 352) - 0.6) < 1e-12, "taken mid-flight, it doesn't jump");
+  for (const [travel, size] of [[352, 352], [740, 700], [120, 90]] as const) for (const d of [2, 50, 150, 400]) {
+    assert.ok(Math.abs((dragPosition(1, -d, travel, size) - 1) * travel - stretchOf(d, size)) < 1e-9, `${d}`);
+    assert.ok(Math.abs((dragPosition(0.5, -travel / 2 - d, travel, size) - 1) * travel - stretchOf(d, size)) < 1e-9, "counted from home");
   }
-  for (const travel of [32, 100]) assert.equal(slideOffset(1.25, travel), -travel / 4);
 });
 
-test("a drag moves the column 1:1 out and rubber-bands inward", () => {
-  assert.equal(dragPosition(1, 176, 352), 0.5);
-  assert.equal(dragPosition(0.6, 0, 352), 0.6, "taken mid-flight, it doesn't jump");
-  const inward = dragPosition(1, -352, 352);
-  assert.ok(inward > 1 && inward < 1.3);
-});
-
-test("taken past home, the column doesn't jump", () => {
-  for (const from of [1.01, 1.068, 1.16, 1.25]) assert.ok(Math.abs(dragPosition(from, 0, 352) - from) < 1e-9, `${from}`);
-  assert.ok(dragPosition(1.16, 20, 352) < 1.16);
+test("caught at any stretch, the column doesn't jump, and goes on as if never let go", () => {
+  for (const d of [1, 50, 150, 400, 3000]) {
+    const held = dragPosition(1, -d, 352, 352);
+    assert.ok(Math.abs(dragPosition(held, 0, 352, 352) - held) < 1e-9, `${d}`);
+    assert.ok(Math.abs(dragPosition(held, -80, 352, 352) - dragPosition(1, -d - 80, 352, 352)) < 1e-9, `${d}`);
+    assert.ok(dragPosition(held, 20, 352, 352) < held);
+  }
 });
 
 test("a slow drag closes past a third of the column", () => {
-  const release = (dx: number) => snapTarget(dragPosition(1, dx, 352), 0, 1 - centerDismiss);
+  const release = (dx: number) => snapTarget(dragPosition(1, dx, 352, 352), 0, 1 - centerDismiss);
   assert.equal(release(352 / 3 - 2), 1);
   assert.equal(release(352 / 3 + 2), 0);
 });
@@ -159,7 +146,7 @@ test("the column and its backdrop come and go together", () => {
   const travel = 352;
   const gap = 16;
   for (let p = 0; p <= 1; p += 0.001) {
-    const shown = travel - slideOffset(p, travel);
+    const shown = p * travel;
     const veil = edgeAt(0, 512, p).veil * 255;
     // no cards yet: the bezel is darkened by less than 5 of 255.
     if (shown <= gap) assert.ok(veil < 5, `${p}`);

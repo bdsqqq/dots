@@ -115,7 +115,7 @@ ShellRoot {
     function centerOn(screen): var { return hostOn(centerHosts, screen) }
 
     // the control center's width on `screen`, for the left slot's fit.
-    function controlsWidthOn(screen): real { return hostOn(controlCenters, screen)?.implicitWidth ?? 0 }
+    function controlsWidthOn(screen): real { return hostOn(controlCenters, screen)?.panelWidth ?? 0 }
 
     // who takes which part of an output, topmost first: the display prompt, the
     // notices, the bar, the strips, then whoever owns the screen. windows on a

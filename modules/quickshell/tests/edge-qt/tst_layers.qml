@@ -94,12 +94,12 @@ TestCase {
         wait(30)
     }
     function press(x, y, window) {
-        const w = (window ?? panel).contentItem
+        const w = window ? window.contentItem : panel.ground
         const t = touchEvent(w)
         t.press(1, w, x, y).commit()
         return { up: () => t.release(1, w, x, y).commit(), to: (nx, ny) => { t.move(1, w, nx, ny).commit(); x = nx; y = ny } }
     }
-    function centre(item) { return item.mapToItem(null, item.width / 2, item.height / 2) }
+    function centre(item) { return item.mapToItem(panel.ground, item.width / 2, item.height / 2) }
     readonly property var disc: ({ x: 64, y: 58 })
 
     // ── S1: what is not drawn yet takes nothing.

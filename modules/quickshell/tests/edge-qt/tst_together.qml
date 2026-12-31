@@ -9,6 +9,7 @@ import Quickshell.Services.Pipewire
 import "design" as Design
 import "verticals" as Shell
 import "verticals/Logic.js" as Verticals
+import "primitives/FrameLogic.js" as Logic
 
 ShellCase {
     id: test
@@ -50,16 +51,15 @@ ShellCase {
         compare(f.on, "control-center")
         f.to(1070, 20, 16)
         wait(300)
-        verify(topOf(over) < was - 8 && topOf(over) >= was - 20, "a little way after the finger: " + topOf(over))
-        verify(!page().crossed, "never as far as the bar")
+        verify(topOf(over) < was - 40 && topOf(over) > was - Logic.stretchOf(was, 200), "by the rule: " + was + " to " + topOf(over))
+        verify(!page().crossed, "not as far as the bar")
         compare(topOf(base), below, "only the top one")
         f.to(1070, was + 20, 16).up()
         rest()
         fuzzyCompare(topOf(over), was, 0.01)
     }
     // one that rests right below the bar still reaches under it, by a drag: on
-    // the panel's first row, or any too tall for a low output. one stacked on
-    // another can't: it rests 8px further down, and gives 13 at most.
+    // the panel's first row, or any too tall for a low output.
     function test_a_card_goes_under_the_bar_data() { return [{ tag: "first row", low: false }, { tag: "low output", low: true }] }
     function test_a_card_goes_under_the_bar(d) {
         if (d.low) {

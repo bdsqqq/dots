@@ -99,15 +99,17 @@ TestCase {
     function hasInput(window) {
         return window.wlr_keyboardFocus !== WlrKeyboardFocus.None || (window.mask.item !== null && window.mask.item.width > 0)
     }
+    // the control center's window has room beside the panel.
+    function at(window) { return window.ground ?? window.contentItem }
     // finger `id` down `window` from y to y, in 16ms steps.
     function drag(t, id, window, x, from, to, steps) {
         for (let i = 1; i <= steps; i++) {
             wait(16)
-            t.move(id, window.contentItem, x, from + (to - from) * i / steps).commit()
+            t.move(id, at(window), x, from + (to - from) * i / steps).commit()
         }
     }
-    function down(t, id, window, x, y) { t.press(id, window.contentItem, x, y).commit() }
-    function up(t, id, window, x, y) { t.release(id, window.contentItem, x, y).commit() }
+    function down(t, id, window, x, y) { t.press(id, at(window), x, y).commit() }
+    function up(t, id, window, x, y) { t.release(id, at(window), x, y).commit() }
     function open() {
         set(true)
         backdrop(panel).landed = true
@@ -233,7 +235,7 @@ TestCase {
         tryVerify(() => hasInput(panel), 200)
         verify(there.position < 0.8)
         // on the wi-fi disc as it is drawn.
-        const p = whole().mapToItem(null, 64, 58)
+        const p = whole().mapToItem(panel.ground, 64, 58)
         tap(panel, p.x, p.y)
         compare(registry.calls.length, 1)
     }
@@ -560,7 +562,7 @@ TestCase {
         let last = panel.slideY
         for (let y = 20; y <= 90; y += 7) {
             wait(8)
-            t.move(0, panel.contentItem, 200, y).commit()
+            t.move(0, panel.ground, 200, y).commit()
             verify(panel.slideY >= last - 0.01, "never back: " + last + " to " + panel.slideY)
             last = panel.slideY
         }
@@ -574,9 +576,9 @@ TestCase {
         const t = touchEvent(panel.contentItem)
         down(t, 0, panel, 120, 390)
         drag(t, 0, panel, 120, 390, 200, 8)
-        t.stationary(0).press(1, panel.contentItem, 300, 600).commit()
+        t.stationary(0).press(1, panel.ground, 300, 600).commit()
         verify(!panel.slide.held)
-        t.release(0, panel.contentItem, 120, 200).release(1, panel.contentItem, 300, 600).commit()
+        t.release(0, panel.ground, 120, 200).release(1, panel.ground, 300, 600).commit()
         wait(50)
         verify(wanted, "nor is either a tap outside")
         tryVerify(() => panel.slide.position === 1)
@@ -602,7 +604,7 @@ TestCase {
         const at = panel.slide.position
         // from the bezel, its hidden lead included, as any pull.
         verify(Math.abs(at - left - (60 + panel.slide.lead) / panel.slide.travel) < 0.02, "1:1 from where it was: " + left + " to " + at)
-        old.release(0, panel.contentItem, 120, 300).commit()
+        old.release(0, panel.ground, 120, 300).commit()
         compare(panel.slide.holder, "strip")
         wait(100)
         verify(Math.abs(panel.slide.position - at) < 0.001, "left there")
@@ -618,11 +620,11 @@ TestCase {
     function test_a_slider_being_set_keeps_the_finger() {
         open()
         const s = slider()
-        const p = s.mapToItem(panel.contentItem, s.width * 0.5, s.height / 2)
+        const p = s.mapToItem(panel.ground, s.width * 0.5, s.height / 2)
         const t = touchEvent(panel.contentItem)
         down(t, 0, panel, p.x, p.y)
-        for (let i = 1; i <= 8; i++) { wait(16); t.move(0, panel.contentItem, p.x + i * 8, p.y).commit() }
-        for (let i = 1; i <= 12; i++) { wait(16); t.move(0, panel.contentItem, p.x + 64, p.y - i * 10).commit() }
+        for (let i = 1; i <= 8; i++) { wait(16); t.move(0, panel.ground, p.x + i * 8, p.y).commit() }
+        for (let i = 1; i <= 12; i++) { wait(16); t.move(0, panel.ground, p.x + 64, p.y - i * 10).commit() }
         compare(panel.slide.position, 1)
         compare(panel.slide.holder, null)
         up(t, 0, panel, p.x + 64, p.y - 120)
@@ -633,7 +635,7 @@ TestCase {
     function test_a_drag_up_from_a_slider_sets_nothing() {
         open()
         const s = slider()
-        const p = s.mapToItem(panel.contentItem, s.width * 0.8, s.height / 2)
+        const p = s.mapToItem(panel.ground, s.width * 0.8, s.height / 2)
         const t = touchEvent(panel.contentItem)
         down(t, 0, panel, p.x, p.y)
         drag(t, 0, panel, p.x, p.y, p.y - 200, 10)
@@ -737,7 +739,7 @@ TestCase {
                 down(t, far, panel, 200, y)
                 for (let i = 1; i <= 8; i++) {
                     wait(16)
-                    t.move(far, panel.contentItem, 200 + i * 6, y + far * i / 8).commit()
+                    t.move(far, panel.ground, 200 + i * 6, y + far * i / 8).commit()
                     onCard(l)
                 }
                 compare(l.sheet.holder, "drag")
@@ -750,8 +752,8 @@ TestCase {
             wait(20)
         }
     }
-    // however far the finger goes, and whichever way.
-    function test_a_card_stays_near_its_place() {
+    // whichever way it goes, and the glass, its capture and its ink have room for it.
+    function test_a_card_stretches_by_the_rule() {
         openCard()
         const home = card().cardRect, y = home.y + home.height / 2
         const t = touchEvent(panel.contentItem)
@@ -759,23 +761,29 @@ TestCase {
         let most = 0
         for (let i = 1; i <= 12; i++) {
             wait(16)
-            t.move(0, panel.contentItem, 200 - i * 12, y + i * 25).commit()
+            t.move(0, panel.ground, 200 - i * 12, y + i * 25).commit()
             const o = off(card(), home)
             most = Math.max(most, Math.abs(o.x), Math.abs(o.y))
         }
+        // qt hands touch moves over once a frame.
+        wait(40)
         const o = off(card(), home)
-        verify(o.y > 12 && o.x < -8, "both ways: " + o.x + ", " + o.y)
-        verify(most < Grid.gooReach, "at most " + most)
+        const slop = Application.styleHints.startDragDistance
+        verify(Math.abs(o.y - Logic.stretchOf(300 - slop, home.height)) < 2 && Math.abs(o.x + Logic.stretchOf(144, home.width)) < 5, "both ways: " + o.x + ", " + o.y)
+        const spill = Design.Theme.t.liquidGlass.spill, c = card().cardRect
+        for (const i of all(card(), i => "card" in i && "bevel" in i || i.layer.enabled && i.width > c.width + spill))
+            verify(i.x <= c.x - spill && i.y <= c.y - spill && i.x + i.width >= Math.min(c.x + c.width + spill, card().width) && i.y + i.height >= Math.min(c.y + c.height + spill, card().height), "uncut")
+        verify(panel.room + c.x - spill >= 0, "nor by the window")
         verify(card().cardRect.width > home.width * 0.9)
-        t.stationary(0).press(1, panel.contentItem, 300, 600).commit()
+        t.stationary(0).press(1, panel.ground, 300, 600).commit()
         for (let n = 0; !card().sheet.still && n < 400; n++) {
             const p = off(card(), home)
             most = Math.max(most, Math.abs(p.x), Math.abs(p.y))
             wait(4)
         }
-        verify(most < Grid.gooReach + 1, "nor springing back: " + most)
+        verify(most < Logic.stretchOf(300, 200) + 1, "nor springing back: " + most)
         compare(JSON.stringify(card().cardRect), JSON.stringify(home))
-        t.release(0, panel.contentItem, 56, y + 300).release(1, panel.contentItem, 300, 600).commit()
+        t.release(0, panel.ground, 56, y + 300).release(1, panel.ground, 300, 600).commit()
     }
     // every item under `item` for which `is` holds.
     function all(item, is) {
@@ -828,7 +836,7 @@ TestCase {
         if (d.tag === "beside") tap(panel, 4, 780)
         else if (d.tag === "flick") {
             down(t, 0, panel, 200, y)
-            for (let i = 1; i <= 4; i++) { wait(16); t.move(0, panel.contentItem, 200, y + i * 20).commit(); look() }
+            for (let i = 1; i <= 4; i++) { wait(16); t.move(0, panel.ground, 200, y + i * 20).commit(); look() }
             up(t, 0, panel, 200, y + 80)
         } else if (d.tag === "panel") {
             set(false)
@@ -840,7 +848,7 @@ TestCase {
             tryVerify(() => card().progress < 0.7)
             const at = card().cardRect
             down(t, 1, panel, 200, at.y + 20)
-            for (let i = 1; i <= 6; i++) { wait(8); t.move(1, panel.contentItem, 200, at.y + 20 + i * 5).commit(); look() }
+            for (let i = 1; i <= 6; i++) { wait(8); t.move(1, panel.ground, 200, at.y + 20 + i * 5).commit(); look() }
             up(t, 1, panel, 200, at.y + 50)
         }
         if (d.tag === "reopened") {
@@ -880,8 +888,8 @@ TestCase {
         verify(frames > 5)
         alone(list)
     }
-    // what is left of the last pull and a new one the same way are no more than one.
-    function test_pulled_again_on_its_way_home_it_stays_near() {
+    // a pull goes on from what is left of the last one.
+    function test_pulled_again_on_its_way_home_it_goes_on() {
         openCard()
         const home = card().cardRect, y = home.y + home.height / 2
         let t = touchEvent(panel.contentItem)
@@ -893,12 +901,12 @@ TestCase {
         down(t, 1, panel, 200, y)
         let most = 0
         for (let i = 1; i <= 10; i++) {
-            t.move(1, panel.contentItem, 200, y + i * 8).commit()
+            t.move(1, panel.ground, 200, y + i * 8).commit()
             most = Math.max(most, off(card(), home).y)
             wait(4)
         }
         compare(card().sheet.holder, "drag")
-        verify(most > 8 && most <= Grid.gooReach + 0.01, "at most " + most)
+        verify(most > 30 && most <= Logic.stretchOf(160, 200), "at most " + most)
         wait(120)
         up(t, 1, panel, 200, y + 80)
         tryVerify(() => card().sheet.still)
@@ -911,13 +919,13 @@ TestCase {
         down(t, 0, panel, 200, 340)
         drag(t, 0, panel, 200, 340, 580, 4)
         compare(card().sheet.holder, "drag")
-        t.stationary(0).press(1, panel.contentItem, 300, 600).commit()
+        t.stationary(0).press(1, panel.ground, 300, 600).commit()
         compare(card().sheet.holder, null)
         let least = 1
         for (let n = 0; !card().sheet.still && n < 400; n++) { least = Math.min(least, card().sheet.position); wait(4) }
         verify(least > 0.99, "back to " + least)
         verify(card().shown)
-        t.release(0, panel.contentItem, 200, 580).release(1, panel.contentItem, 300, 600).commit()
+        t.release(0, panel.ground, 200, 580).release(1, panel.ground, 300, 600).commit()
     }
     // a tall card's header takes a drag as far down as it is drawn, also while it opens.
     function test_the_header_is_where_it_is_drawn() {
@@ -946,10 +954,11 @@ TestCase {
         up(t, 0, panel, 200, y + 80)
         t = touchEvent(panel.contentItem)
         down(t, 1, panel, 200, y)
-        const jump = taken(() => { for (let i = 1; i <= 20; i++) { wait(4); t.move(1, panel.contentItem, 200, y - i * 2).commit() } })
+        const jump = taken(() => { for (let i = 1; i <= 20; i++) { wait(4); t.move(1, panel.ground, 200, y - i * 2).commit() } })
         verify(jump.by >= 0 && jump.by < 4, "moves by " + jump.by)
         wait(200)
-        verify(off(card(), home).y < -4, "and it is where the finger has it")
+        const left = off(card(), home).y
+        verify(left > -20 && left < Logic.stretchOf(70, 200) - 10, "and it is where the finger has it: " + left)
         up(t, 1, panel, 200, y - 40)
         tryVerify(() => card().sheet.still)
         verify(card().shown)
@@ -969,7 +978,7 @@ TestCase {
         wait(20)
         compare(card().sheet.holder, "drag")
         const went = off(card(), home).y * d.way
-        verify(went > 6 && went < 13, "a few px, the way the finger went: " + went)
+        verify(went > 26 && went < Logic.stretchOf(60, 200), "the way the finger went: " + went)
         verify(card().cardRect.width < home.width && card().cardRect.height < home.height, "smaller")
         onCard(card())
         panelStill("under it")
@@ -985,7 +994,7 @@ TestCase {
         drag(t, 1, panel, 200, y, y + 130 * d.way, 10)
         wait(120)
         const at = card().cardRect
-        verify(Math.abs(off(card(), home).y) < Grid.gooReach)
+        verify(Math.abs(off(card(), home).y) < Logic.stretchOf(130, 200))
         up(t, 1, panel, 200, y + 130 * d.way)
         compare(panel.expanded, "", "dismissed")
         verify(Math.abs(card().cardRect.y - at.y) < 1, "from where it was")
@@ -1234,7 +1243,7 @@ TestCase {
         tryVerify(() => card().sheet.position > 0.4)
         const t = touchEvent(panel.contentItem)
         down(t, 0, panel, 200, 340)
-        const caught = taken(() => { for (let y = 342; y <= 354; y += 4) { wait(8); t.move(0, panel.contentItem, 200, y).commit() } })
+        const caught = taken(() => { for (let y = 342; y <= 354; y += 4) { wait(8); t.move(0, panel.ground, 200, y).commit() } })
         verify(caught.by > 0 && caught.by < 4, "taken where it is: " + caught.by)
         const at = card().sheet.position
         verify(at > 0.4 && at < 1, "caught mid-morph: " + at)
@@ -1263,9 +1272,9 @@ TestCase {
         down(t, 0, panel, 200, 340)
         drag(t, 0, panel, 200, 340, 500, 8)
         compare(card().sheet.holder, "drag")
-        t.stationary(0).press(1, panel.contentItem, 300, 600).commit()
+        t.stationary(0).press(1, panel.ground, 300, 600).commit()
         compare(card().sheet.holder, null)
-        t.release(0, panel.contentItem, 200, 500).release(1, panel.contentItem, 300, 600).commit()
+        t.release(0, panel.ground, 200, 500).release(1, panel.ground, 300, 600).commit()
         wait(50)
         verify(card().shown, "nor is either a tap")
         tryVerify(() => card().sheet.still && card().progress === 1)
@@ -1393,8 +1402,8 @@ TestCase {
     // ── taps outside
     function tap(window, x, y) {
         const t = touchEvent(window.contentItem)
-        t.press(9, window.contentItem, x, y).commit()
-        t.release(9, window.contentItem, x, y).commit()
+        t.press(9, at(window), x, y).commit()
+        t.release(9, at(window), x, y).commit()
     }
     function test_tap_outside() {
         open()

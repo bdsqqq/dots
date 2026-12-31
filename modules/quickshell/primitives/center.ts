@@ -11,7 +11,7 @@
  * the band's inner edge untouched. ./shaders/edgeblur.frag mirrors edgeAt.
  * the bar uses the same pass from the top bezel (barBand, barVeilMax).
  */
-import { resist, unresist } from "./fluid.ts";
+import { stretchOf, unstretch } from "./material.ts";
 
 import { groupSlots, type GroupSlot } from "./stack.ts";
 
@@ -83,26 +83,19 @@ export function underBar(y: number, strip: number): number {
   return centerSmooth((y - strip) / barUnder + 0.5);
 }
 
-/** limit both spring and finger past home in pixels, without changing the position a regrab inherits. */
-export function slideOffset(position: number, travel: number): number {
-  const offset = (1 - position) * travel;
-  // the bar and launcher already fit their whole drag band inside the limit.
-  const limit = 32;
-  if (offset >= 0 || travel * 0.3 <= limit) return offset;
-  return offset / (1 - offset / limit);
-}
-
 /** the column's travel, as a fraction, that a slow drag out must cover to close it. */
 export const centerDismiss = 1 / 3;
 
 /**
  * the column's position under a drag of `dx` px (> 0 toward the bezel) that
- * took it at `from`: 1:1 on the way out, rubber-banded left of home, at most
- * .3 in position units before slideOffset. `from` taken past home is
- * already resisted: at dx 0 it stays put.
+ * took it at `from`: 1:1 on the way out; past home it stretches as something
+ * `size` px long (material.ts). a position is what is drawn, there too, so one
+ * taken past home stays put at dx 0.
  */
-export function dragPosition(from: number, dx: number, travel: number): number {
-  return resist(unresist(from, -Infinity, 1, 0.3) - dx / travel, -Infinity, 1, 0.3);
+export function dragPosition(from: number, dx: number, travel: number, size: number): number {
+  const past = (from - 1) * travel;
+  const pulled = (past > 0 ? unstretch(past, size) : past) - dx;
+  return 1 + (pulled > 0 ? stretchOf(pulled, size) : pulled) / travel;
 }
 
 /**

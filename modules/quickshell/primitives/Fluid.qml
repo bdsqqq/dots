@@ -16,6 +16,8 @@
 // @prop velocity - units/s
 // @prop target - read-only: where it's headed
 // @prop tuning - { omega, zeta }, default Tokens fluidSurface
+// @prop grain - this close to the target is there; set it where the unit isn't a
+//   surface's whole way
 // @prop holder, held - read-only: which gesture has it, or null; whether one has
 // @prop settled - read-only: at the target and still
 // @signal rested(at) - settled at `at`, or snapped there from elsewhere
@@ -44,6 +46,7 @@ Item {
     property real velocity: 0
     property var tuning: Design.Theme.t.fluidSurface
     readonly property real progress: Math.min(Math.max(position, 0), 1)
+    property real grain: 0.002
     readonly property alias target: core.target
     readonly property alias holder: core.holder
     readonly property bool held: core.holder !== null
@@ -127,7 +130,7 @@ Item {
             if (root.held) {
                 const t = Design.Theme.t.fluidTrack
                 const lag = Logic.springStep({ x: core.lag, v: core.lagVelocity }, 0, t.omega, t.zeta, frameTime)
-                const there = !Logic.springRests(t) || Logic.springSettled(lag, 0, 0.002)
+                const there = !Logic.springRests(t) || Logic.springSettled(lag, 0, root.grain)
                 core.lag = there ? 0 : lag.x
                 core.lagVelocity = there ? 0 : lag.v
                 root.position = core.finger - core.lag
@@ -136,7 +139,7 @@ Item {
             }
             const k = core.how ?? root.tuning
             const s = Logic.springStep({ x: root.position, v: root.velocity }, core.target, k.omega, k.zeta, frameTime)
-            if (!Logic.springRests(k) || Logic.springSettled(s, core.target, 0.002)) {
+            if (!Logic.springRests(k) || Logic.springSettled(s, core.target, root.grain)) {
                 root.position = core.target
                 root.velocity = 0
                 running = false

@@ -14,7 +14,7 @@
 export const dropTravel = 100;
 /** torn off, it is taken back above this position: under 1, so it can't flicker at the threshold. */
 export const dropBack = 0.75;
-/** the panel's travel per position past 1: about 1:1 with the finger right after the tear (center.ts dragPosition slows it by .55). */
+/** the panel's travel per position past 1: about 1:1 with the finger right after the tear (edge.ts edgePosition slows it by .55). */
 const floatRate = 177;
 /** and the furthest it goes. */
 const floatMax = 72;

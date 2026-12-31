@@ -672,9 +672,7 @@ function gooFrame(source, target, sourceRadius, radius, m) {
 const gooTravel = 480;
 /** px a finger must have gone, slowly, for its release to dismiss the card. */
 const gooCommit = 96;
-/** the furthest a finger takes a card off its place, px each way: it rubber-bands toward this (iOS 26's control center: 13pt at most seen). */
-const gooReach = 16;
-/** out there it is this much longer along the pull and narrower across (iOS 26: 2.4% at 12.5pt, nothing yet at 6.5: with the square)… */
+/** stretched by its whole size a card is this much longer along the pull and narrower across, and by part of it that much less… */
 const gooStretch = 0.04;
 /** …and this much smaller, toward leaving. */
 const gooShrink = 0.06;
@@ -693,18 +691,17 @@ function stackPanel(panel, below, contentHeight) {
   return rect(panel.x, top, panel.width, bottom - top);
 }
 
-/** the frame with its card pulled `dx`, `dy` px off its path by a finger, and out of shape by it. that fades out near the slot, where the card must land. */
-function gooLean(f, dx, dy) {
+/** the frame with its card pulled `dx`, `dy` px off its path by a finger, and out of shape by them as fractions `sx`, `sy` of its size (../primitives/material.ts). that fades out near the slot, where the card must land. */
+function gooLean(f, dx, dy, sx, sy) {
   const near = clamp(f.optical * 5, 0, 1);
-  // caught springing back, what is left of one pull adds to the next.
-  const x = clamp(dx, -gooReach, gooReach) * near;
-  const y = clamp(dy, -gooReach, gooReach) * near;
+  const x = dx * near;
+  const y = dy * near;
   if (x === 0 && y === 0) return f;
-  const xx = (x / gooReach) ** 2;
-  const yy = (y / gooReach) ** 2;
-  const size = 1 - gooShrink * Math.min(xx + yy, 1);
-  const width = f.card.width * size * (1 + gooStretch * (xx - yy));
-  const height = f.card.height * size * (1 + gooStretch * (yy - xx));
+  const across = Math.abs(sx) * near;
+  const along = Math.abs(sy) * near;
+  const size = 1 - gooShrink * Math.hypot(across, along);
+  const width = f.card.width * size * (1 + gooStretch * (across - along));
+  const height = f.card.height * size * (1 + gooStretch * (along - across));
   const card = rect(f.card.x + x + (f.card.width - width) / 2, f.card.y + y + (f.card.height - height) / 2, width, height);
   return {
     source: f.source,

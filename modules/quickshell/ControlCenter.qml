@@ -142,6 +142,7 @@ PanelWindow {
         // is past the bezel.
         lead: Design.Theme.t.liquidGlass.spill
         travel: Math.max(controlCenter.restBottom, expansion.cardRect ? expansion.cardRect.y + expansion.cardRect.height : 0) + lead
+        size: travel - lead - controlCenter.panelTopGap
         openFrom: Logic.edgeOpenFrom(travel)
         closeFrom: 1 - Logic.edgeOpenFrom(travel)
         onOpening: controlCenter.keepClear(true)
@@ -392,7 +393,7 @@ PanelWindow {
     // every tile rests at its span: expansion lifts out of the grid instead of
     // growing a tile, so nothing here depends on what's open.
     readonly property var panelGrid: Grid.layoutPanel({
-        width: width,
+        width: panelWidth,
         top: panelTopGap,
         // nothing until the first read: its stand-in would flash.
         slots: layoutFile.revision > 0 ? layoutFile.layout.slots : [],
@@ -469,7 +470,20 @@ PanelWindow {
         function onMappedChanged() { controlCenter.beneath = controlCenter.mapped }
     }
 
-    implicitWidth: Grid.panelWidth(screen.width)
+    readonly property real panelWidth: Grid.panelWidth(screen.width)
+    // how far fingers taking turns, five times across this screen, stretch a card
+    // (primitives/material.ts), and the window's room beside the panel for one there.
+    readonly property real roam: Math.ceil(Logic.stretchOf(5 * Math.max(screen.width, screen.height), Infinity))
+    readonly property real room: Math.min(roam + Design.Theme.t.liquidGlass.spill, screen.width - panelWidth)
+    implicitWidth: panelWidth + room
+    // the panel's own part of the window.
+    readonly property alias ground: ground
+    Item {
+        id: ground
+        x: controlCenter.room
+        width: controlCenter.panelWidth
+        height: controlCenter.height
+    }
 
     visible: mapped
     color: "transparent"
@@ -479,7 +493,7 @@ PanelWindow {
 
     exclusiveZone: 0
 
-    // the whole window: a tap outside the tiles closes rather than reaching the
+    // all of the panel's part: a tap outside the tiles closes rather than reaching the
     // app below. nothing under a pulling finger, before the glass shows, or
     // while it leaves.
     mask: Primitives.Cover {
@@ -515,9 +529,9 @@ PanelWindow {
         mask: Primitives.Cover {
             item: elsewhere
             holes: controlCenter.holes.concat([{
-                x: controlCenter.screen.width - controlCenter.width,
+                x: controlCenter.screen.width - controlCenter.panelWidth,
                 y: controlCenter.topInset,
-                width: controlCenter.width,
+                width: controlCenter.panelWidth,
                 height: controlCenter.screen.height - controlCenter.topInset
             }])
         }
@@ -568,11 +582,12 @@ PanelWindow {
         id: snapshot
         screen: controlCenter.screen
         mapped: controlCenter.visible
-        glassColumn: controlCenter.implicitWidth
+        // not the room beside it: a stretched card has the lens's own slack there.
+        glassColumn: controlCenter.panelWidth
         // 12px gaps isolate every tile's gradient stencil. the expansion
         // has its own sampler and can shrink to a sliver: keep the column.
-        copyBounds: !expansion.active && pages.layers.length === 1 && controlCenter.width === Grid.fullWidth
-            ? Qt.rect(outputOrigin.x - 80, 0, controlCenter.width + 80, height) : null
+        copyBounds: !expansion.active && pages.layers.length === 1 && controlCenter.panelWidth === Grid.fullWidth
+            ? Qt.rect(outputOrigin.x + controlCenter.room - 80, 0, controlCenter.panelWidth + 80, height) : null
         outputOrigin: Qt.point(controlCenter.screen.width - controlCenter.width, controlCenter.screen.height - controlCenter.height)
     }
 
@@ -628,7 +643,7 @@ PanelWindow {
     // here, under everything, whatever took the press.
     Item {
         id: stage
-        anchors.fill: parent
+        anchors.fill: ground
         anchors.topMargin: controlCenter.topInset
         Primitives.SlideDrag {
             slide: controlCenter.grip ?? motion
@@ -671,8 +686,9 @@ PanelWindow {
         readonly property bool settling: !snapshot.revealed
         slide: motion
         parent: page.body
+        x: controlCenter.room
         y: inset.position + controlCenter.slideY
-        width: controlCenter.width
+        width: controlCenter.panelWidth
         height: controlCenter.height - inset.position
         edge: Item.Top
     }
@@ -1117,6 +1133,7 @@ PanelWindow {
         })
         // detail cards and the group want the panel's width.
         preferredWidth: width - Grid.padding * 2
+        roam: controlCenter.roam
         content: expansionContent
         covered: pages.layers[0] !== expansion
         // Esc/back pop one level (the Shortcut above usually wins).
@@ -1154,6 +1171,7 @@ PanelWindow {
         base: expansion
         onDropping: (card) => { if (controlCenter.grip === card.sheet) controlCenter.grip = null }
         panel: expansion.panel
+        roam: controlCenter.roam
         backdrop: snapshot.texture
     }
 
@@ -1167,7 +1185,7 @@ PanelWindow {
             watch.reset()
         }
         onLanded: (x, y) => {
-            if (motion.swipe.fingers === 0) controlCenter.gripAt(x, y)
+            if (motion.swipe.fingers === 0) controlCenter.gripAt(x - controlCenter.room, y)
             watch.landed(x, y)
             motion.landed(-y)
             for (const card of pages.layers) card.sheet.landed(-y)
@@ -1193,7 +1211,7 @@ PanelWindow {
             case "sound": return { rect: grid.sound, item: soundCard, radius: 28 }
         }
         // in the viewport's top right, wherever the grid is scrolled.
-        if (key === Grid.unplacedKey) return { rect: Grid.unplacedRect(width, panelTopGap + flickable.contentY), item: null, radius: 6 }
+        if (key === Grid.unplacedKey) return { rect: Grid.unplacedRect(panelWidth, panelTopGap + flickable.contentY), item: null, radius: 6 }
         for (let i = 0; i < slotTiles.count; i++) {
             const item = slotTiles.itemAt(i)
             if (item && item.tile.key === key) return { rect: item.tile.rect, item: item, radius: item.tile.radius }

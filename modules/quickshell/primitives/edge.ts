@@ -10,7 +10,7 @@
  */
 import { flickWindowMs, type Sample } from "./knob.ts";
 import type { Swipe } from "./fluid.ts";
-import { flick, noSwipe, snapTarget, swipeCancel, swipeDown, swipeDrag, swipeUp, trackSample } from "./fluid.ts";
+import { flick, noSwipe, resist, snapTarget, swipeCancel, swipeDown, swipeDrag, swipeUp, trackSample, unresist } from "./fluid.ts";
 import { dragPosition } from "./center.ts";
 
 /** a strip's thickness, px: niri's outer gap (../../niri/home.nix `gaps`), so it covers no tiled window. */
@@ -85,13 +85,18 @@ export function edgeDownWithin(p: EdgePull, x: number, y: number, t: number, rea
   return x < -reach ? edgeCancel(next) : next;
 }
 
-/** the surface's position with the finger `x` px from the bezel, on a surface found at `from`. */
-export function edgePosition(from: number, x: number, travel: number): number {
-  return dragPosition(from, x, travel);
+/**
+ * the surface's position with the finger `x` px from the bezel, on a surface found
+ * at `from`. past home it stretches as something `size` px long; the launcher
+ * passes none, as its drop hangs by a curve of its own (../launcher/droplet.ts).
+ */
+export function edgePosition(from: number, x: number, travel: number, size: number = 0): number {
+  if (size > 0) return dragPosition(from, x, travel, size);
+  return resist(unresist(from, -Infinity, 1, 0.3) - x / travel, -Infinity, 1, 0.3);
 }
 
-/** the finger moved to (x, y) at `speed` inward and `sideSpeed` along the edge, px/s. `position` is where the surface is taken from when the pull starts. */
-export function edgeMove(p: EdgePull, x: number, y: number, t: number, position: number, travel: number, speed?: number, sideSpeed?: number): EdgePull {
+/** the finger moved to (x, y) at `speed` inward and `sideSpeed` along the edge, px/s. `position` is where the surface is taken from when the pull starts, `size` its Slide's. */
+export function edgeMove(p: EdgePull, x: number, y: number, t: number, position: number, travel: number, speed?: number, sideSpeed?: number, size?: number): EdgePull {
   const dx = x - p.swipe.x;
   const dy = y - p.y;
   let swipe = p.swipe;
@@ -101,10 +106,10 @@ export function edgeMove(p: EdgePull, x: number, y: number, t: number, position:
     // no threshold absorbed: nothing was under the finger to jump.
     if (axis === "pull") swipe = swipeDrag(swipe, x, position, 0);
     else if (axis === "other") swipe = swipeCancel(swipe);
-    if (swipe.phase === "dragging") samples = [{ t: swipe.t, x: edgePosition(swipe.from, swipe.x, travel) }];
+    if (swipe.phase === "dragging") samples = [{ t: swipe.t, x: edgePosition(swipe.from, swipe.x, travel, size) }];
   }
   if (swipe.phase !== "dragging") return { swipe, y: p.y, dx, dy, at: p.at, samples: p.samples, thrown: p.thrown };
-  const at = edgePosition(swipe.from, x, travel);
+  const at = edgePosition(swipe.from, x, travel, size);
   // PointHandler doesn't expose the move's timestamp. estimate its duration
   // from travel and Qt velocity, including time spent moving along the edge.
   let ms = Infinity;

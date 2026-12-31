@@ -140,7 +140,7 @@ QtObject {
         // wl_touch.up has no position. its velocity can point back to (0, 0).
         const speed = velocity ? (top ? velocity.y : -velocity.x) : undefined
         const along = velocity ? side(velocity.x, velocity.y) : undefined
-        pull = Logic.edgeMove(pull, out(x, y), side(x, y), now, elbow === null && surface && surface.mapped && !surface.underFinger ? surface.position : 0, surface ? surface.travel : 1, speed, along)
+        pull = Logic.edgeMove(pull, out(x, y), side(x, y), now, elbow === null && surface && surface.mapped && !surface.underFinger ? surface.position : 0, surface ? surface.travel : 1, speed, along, surface?.size)
         // leave an upward start to the bar's close drag. sideways drift gets
         // the full axis slop before edgeMove cancels the hold.
         if (candidate && by === "bar" && pull.dx >= Logic.launcherSlop) hold.stop()

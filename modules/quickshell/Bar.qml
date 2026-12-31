@@ -116,6 +116,7 @@ PanelWindow {
         isOpen: bar.barVisible || bar.pulled
         revealed: wallpaper.revealed
         travel: bar.barHeight
+        size: travel
         onCloseRequested: bar.closeRequested()
         // the mask stops new touches; one that is down stays with the window.
         // its content lets go by `enabled`, the rest here.
@@ -296,7 +297,7 @@ PanelWindow {
     // the strip the bar's content and taps occupy; the fade hangs below it.
     Item {
         id: strip
-        y: -Logic.slideOffset(motion.progress, bar.barHeight)
+        y: (motion.progress - 1) * bar.barHeight
         width: bar.width
         height: bar.barHeight
         Primitives.SlideDrag { slide: motion; upward: true }

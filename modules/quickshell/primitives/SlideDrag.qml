@@ -38,6 +38,9 @@ DragHandler {
         return upward ? centroid.scenePosition.x : centroid.scenePosition.y
     }
     property real besideFrom: 0
+    // px of finger that have it as far off home as it was found.
+    property real strayFrom: 0
+    property real swayFrom: 0
     onCentroidChanged: if (active) follow()
     onActiveChanged: {
         if (active) {
@@ -46,10 +49,11 @@ DragHandler {
             if (slide.swipe.phase !== "dragging") return
             slide.grab("drag", slide.swipe.t)
             besideFrom = beside()
-            if (slide.give > 0) {
-                // caught off home, it catches up with the finger from there.
-                slide.stray.grab("drag", slide.swipe.t, 0)
-                slide.sway.grab("drag", slide.swipe.t, 0)
+            if (slide.breadth > 0) {
+                strayFrom = Logic.unstretch(slide.stray.position, slide.size)
+                swayFrom = Logic.unstretch(slide.sway.position, slide.breadth)
+                slide.stray.grab("drag", slide.swipe.t)
+                slide.sway.grab("drag", slide.swipe.t)
             }
             follow()
         } else {
@@ -69,12 +73,12 @@ DragHandler {
         if (!dragging) return
         const u = along()
         const shown = Logic.swipeShown(slide.swipe, u), raw = u - slide.swipe.x
-        const at = (du) => Logic.dragPosition(slide.swipe.from, du, slide.travel)
-        if (!(slide.give > 0)) return slide.drag("drag", at(shown), at(raw))
-        // drawn, it hardly moves; the release goes by the finger.
+        const at = (du) => Logic.dragPosition(slide.swipe.from, du, slide.travel, slide.size)
+        if (!(slide.breadth > 0)) return slide.drag("drag", at(shown), at(raw))
+        // drawn, only its stretch moves; the release goes by the finger.
         slide.drag("drag", slide.swipe.from, at(Math.abs(raw)))
-        slide.stray.drag("drag", Logic.resist(shown / slide.give, 0, 0, 1))
-        slide.sway.drag("drag", Logic.resist((beside() - besideFrom) / slide.give, 0, 0, 1))
+        slide.stray.drag("drag", Logic.stretchOf(strayFrom + shown, slide.size))
+        slide.sway.drag("drag", Logic.stretchOf(swayFrom + beside() - besideFrom, slide.breadth))
     }
     function commit(): void {
         if (!dragging) return

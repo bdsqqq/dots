@@ -2145,26 +2145,19 @@ function underBar(y, strip) {
   return centerSmooth((y - strip) / barUnder + 0.5);
 }
 
-/** limit both spring and finger past home in pixels, without changing the position a regrab inherits. */
-function slideOffset(position, travel) {
-  const offset = (1 - position) * travel;
-  // the bar and launcher already fit their whole drag band inside the limit.
-  const limit = 32;
-  if (offset >= 0 || travel * 0.3 <= limit) return offset;
-  return offset / (1 - offset / limit);
-}
-
 /** the column's travel, as a fraction, that a slow drag out must cover to close it. */
 const centerDismiss = 1 / 3;
 
 /**
  * the column's position under a drag of `dx` px (> 0 toward the bezel) that
- * took it at `from`: 1:1 on the way out, rubber-banded left of home, at most
- * .3 in position units before slideOffset. `from` taken past home is
- * already resisted: at dx 0 it stays put.
+ * took it at `from`: 1:1 on the way out; past home it stretches as something
+ * `size` px long (material.ts). a position is what is drawn, there too, so one
+ * taken past home stays put at dx 0.
  */
-function dragPosition(from, dx, travel) {
-  return resist(unresist(from, -Infinity, 1, 0.3) - dx / travel, -Infinity, 1, 0.3);
+function dragPosition(from, dx, travel, size) {
+  const past = (from - 1) * travel;
+  const pulled = (past > 0 ? unstretch(past, size) : past) - dx;
+  return 1 + (pulled > 0 ? stretchOf(pulled, size) : pulled) / travel;
 }
 
 /**
@@ -2513,13 +2506,18 @@ function edgeDownWithin(p, x, y, t, reach) {
   return x < -reach ? edgeCancel(next) : next;
 }
 
-/** the surface's position with the finger `x` px from the bezel, on a surface found at `from`. */
-function edgePosition(from, x, travel) {
-  return dragPosition(from, x, travel);
+/**
+ * the surface's position with the finger `x` px from the bezel, on a surface found
+ * at `from`. past home it stretches as something `size` px long; the launcher
+ * passes none, as its drop hangs by a curve of its own (../launcher/droplet.ts).
+ */
+function edgePosition(from, x, travel, size = 0) {
+  if (size > 0) return dragPosition(from, x, travel, size);
+  return resist(unresist(from, -Infinity, 1, 0.3) - x / travel, -Infinity, 1, 0.3);
 }
 
-/** the finger moved to (x, y) at `speed` inward and `sideSpeed` along the edge, px/s. `position` is where the surface is taken from when the pull starts. */
-function edgeMove(p, x, y, t, position, travel, speed, sideSpeed) {
+/** the finger moved to (x, y) at `speed` inward and `sideSpeed` along the edge, px/s. `position` is where the surface is taken from when the pull starts, `size` its Slide's. */
+function edgeMove(p, x, y, t, position, travel, speed, sideSpeed, size) {
   const dx = x - p.swipe.x;
   const dy = y - p.y;
   let swipe = p.swipe;
@@ -2529,10 +2527,10 @@ function edgeMove(p, x, y, t, position, travel, speed, sideSpeed) {
     // no threshold absorbed: nothing was under the finger to jump.
     if (axis === "pull") swipe = swipeDrag(swipe, x, position, 0);
     else if (axis === "other") swipe = swipeCancel(swipe);
-    if (swipe.phase === "dragging") samples = [{ t: swipe.t, x: edgePosition(swipe.from, swipe.x, travel) }];
+    if (swipe.phase === "dragging") samples = [{ t: swipe.t, x: edgePosition(swipe.from, swipe.x, travel, size) }];
   }
   if (swipe.phase !== "dragging") return { swipe, y: p.y, dx, dy, at: p.at, samples: p.samples, thrown: p.thrown };
-  const at = edgePosition(swipe.from, x, travel);
+  const at = edgePosition(swipe.from, x, travel, size);
   // PointHandler doesn't expose the move's timestamp. estimate its duration
   // from travel and Qt velocity, including time spent moving along the edge.
   let ms = Infinity;

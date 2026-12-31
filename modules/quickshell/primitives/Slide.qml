@@ -29,14 +29,15 @@
 // @prop keyed - a key or IPC asked for the next change of `isOpen`: from rest it
 //   happens at once. one in flight turns around on its spring instead
 // @prop back - the tuning a finger's release brings it home with
-// @prop give - px a drag may take it off home, any way: it rubber-bands toward
-//   that and `position` stays where it was taken. 0: it goes along the slide with
-//   the finger. either way `travel` px of finger are the whole way out for the
-//   release
+// @prop size - px it is long at rest along the slide: past home it stretches as
+//   something that long (material.ts)
+// @prop breadth - px it is across the slide, if a drag stretches it off home any way
+//   and `position` stays where it was taken. 0: it goes along the slide with the
+//   finger. either way `travel` px of finger are the whole way out for the release
 // @prop there - read-only: the Fluid above, 1 where `near` is 0
-// @prop stray, sway - read-only: the Fluids it is off home by with `give`, 1 being
-//   that: along the slide, growing toward the bezel as `landed` does; and across
-//   it, growing right or down
+// @prop stray, sway - read-only: the Fluids it is off home by with `breadth`, px:
+//   along the slide, growing toward the bezel as `landed` does; and across it,
+//   growing right or down
 // @prop offset - read-only: px out from home, toward the bezel
 // @prop still - read-only: none of its fluids moves or is held
 // @prop mapped - read-only: the window's visibility
@@ -79,11 +80,12 @@ Fluid {
     property real near: 0
     property bool keyed: false
     property var back: Design.Theme.t.fluidRelease
-    property real give: 0
+    property real size: 0
+    property real breadth: 0
     readonly property alias there: presence
     readonly property alias stray: lean
     readonly property alias sway: across
-    readonly property real offset: Logic.slideOffset(position, travel) + (1 - there.position) * away
+    readonly property real offset: (1 - position) * travel + (1 - there.position) * away
     readonly property bool still: settled && there.settled && stray.settled && sway.settled
     // px `there` covers. a throw goes further, so it leaves as fast as the finger.
     property real away: near
@@ -122,8 +124,8 @@ Fluid {
     // a drag gives up: home, or on out if it was leaving.
     function letBack(): void {
         const home = isOpen ? 1 : 0
-        // with `give` it stood still, whatever the finger's speed.
-        if (give > 0 && holder === "drag") to(home, back, 0)
+        // with `breadth` it stood still, whatever the finger's speed.
+        if (breadth > 0 && holder === "drag") to(home, back, 0)
         else drop("drag", home, back)
         settleStray()
     }
@@ -207,8 +209,8 @@ Fluid {
         tuning: Design.Theme.t.layerEnter
         onRested: (at) => { if (at <= 0 && !root.isOpen && root.mapped) root.unmap() }
     }
-    Fluid { id: lean }
-    Fluid { id: across }
+    Fluid { id: lean; grain: 0.03 }
+    Fluid { id: across; grain: 0.03 }
 
     function materialize(): void {
         if (!isOpen || !revealed) return
