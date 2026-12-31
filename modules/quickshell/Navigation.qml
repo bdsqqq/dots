@@ -106,6 +106,30 @@ PanelWindow {
     }
     // where the finger is. a rest on the edge shows a bead, too.
     property point finger
+    // a second finger on the same edge can take over the bead and stretch it on. it is
+    // only the bead's: the action went with the first finger's swipe, as nobody can say
+    // whose it would be. a third ends it, long before a hand of four or five is niri's.
+    readonly property bool shared: nav.swipe.phase === "cancelled" && blob.phase === "held"
+    // where each finger is, and how far each has gone since the bead last moved.
+    property var points: ({})
+    property var steps: ({})
+    function share(): void {
+        hold.stop()
+        steps = {}
+        nav = Logic.navCancel(nav)
+        blob.follow(finger.x, finger.y, null, false)
+        cancelled()
+        tell("skipped", "cancelled")
+    }
+    // the bead goes along with the finger that went furthest: one that holds is never quite still.
+    function step(): void {
+        const all = Object.values(steps)
+        steps = {}
+        if (!shared || !all.length) return
+        const most = all.reduce((a, b) => Math.hypot(b.x, b.y) > Math.hypot(a.x, a.y) ? b : a)
+        finger = Qt.point(finger.x + most.x, finger.y + most.y)
+        blob.follow(finger.x, finger.y, null, false)
+    }
     Timer { id: hold; interval: Logic.edgeHoldMs; onTriggered: root.show() }
     function show(): void {
         hold.stop()
@@ -116,7 +140,9 @@ PanelWindow {
         // more than a touch.
         if (gesture) gesture.mine = gesture.mine ?? true
     }
-    function landed(zone: string, x: real, y: real, source: var, scale: real, now = Date.now(), observed = false): void {
+    function landed(zone: string, x: real, y: real, source: var, scale: real, now = Date.now(), observed = false, id = ""): void {
+        step()
+        points[id] = Qt.point(x, y)
         if (source?.type === PointerDevice.TouchScreen) {
             if (zone === "right" || (zone === "bottom" && (screen.width - x) * scale <= Logic.lisgdEdge)) fallbacks.right = true
             // lisgd checks TL and TR before the generic top binding.
@@ -127,7 +153,8 @@ PanelWindow {
         }
         nav = Logic.navDown(nav, zone, x, y, now, scale, screen.height)
         if (nav.swipe.fingers !== 1) {
-            cancel()
+            if (nav.swipe.fingers === 2 && blob.phase === "held" && zone === landedZone && !blocked && !streaming && !observed) share()
+            else cancel()
             return
         }
         device = source
@@ -141,6 +168,7 @@ PanelWindow {
         hold.restart()
         try { gesture = { run: Logic.beginEvent("workspace.gesture", "interactive", {}, Date.now() - now), zone: zone, mine: null } }
         catch (e) { console.warn("navigation: no event: " + e) }
+        if (blob.catches(zone, x, y)) show()
     }
     readonly property bool canRezone: nav.swipe.fingers === 1 && nav.swipe.phase !== "cancelled" && !nav.inward
         && !nav.turned && nav.progress < 1 && Math.max(nav.peak, Math.abs(nav.pivot.x - nav.swipe.x), Math.abs(nav.pivot.y - nav.y)) <= Logic.navStartSlop
@@ -152,7 +180,14 @@ PanelWindow {
         nav = Object.assign({}, nav, { zone, leg: null, settled: null, direction: null, peak: 0, along: 0, progress: 0, full: false, inward: false })
         if (blob.phase === "held") show()
     }
-    function moved(x: real, y: real, panelArmed = false, now = Date.now()): void {
+    function moved(x: real, y: real, panelArmed = false, now = Date.now(), id = ""): void {
+        const was = points[id]
+        points[id] = Qt.point(x, y)
+        if (shared && was) {
+            steps[id] = Qt.point((steps[id]?.x ?? 0) + x - was.x, (steps[id]?.y ?? 0) + y - was.y)
+            // fingers that move at once come one by one.
+            Qt.callLater(step)
+        }
         if (!nav.swipe.fingers || nav.swipe.phase === "cancelled") return
         nav = Logic.navMove(nav, x, y, now, panelArmed)
         finger = Qt.point(x, y)
@@ -174,12 +209,14 @@ PanelWindow {
     // `handed`: the finger goes on as a pull, which tells of it.
     function lifted(released: bool, point: var, now = Date.now(), handed = false): bool {
         if (!nav.swipe.fingers) return false
+        step()
         hold.stop()
         const observed = streaming
         const result = Logic.navUp(nav, released && (observed || point?.device === device), now, point)
         nav = result.nav
         if (nav.swipe.fingers) return false
         releaseFallbacks()
+        points = {}
         device = null
         streaming = false
         const streamBound = observed || overviewOverGame

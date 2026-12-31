@@ -616,9 +616,11 @@ ShellCase {
         const w = feedback()
         const a = finger(0, 4, 400).to(4, 300)
         const b = finger(1, 4, 500)
-        compare(bead().phase, "retracting")
+        compare(bead().phase, "held")
+        verify(!body().full, "it would still act")
         b.up()
         a.to(4, 200).up()
+        compare(bead().phase, "retracting")
         tryCompare(w, "visible", false)
         const d = finger(0, 4, 400).to(4, 300)
         shell.niriState.ready = false
@@ -627,69 +629,124 @@ ShellCase {
         d.up()
         compare(commands.length, 0)
     }
-    // ── one rule, the launcher's (launcher/Launcher.qml), on every edge.
-    // `a` px along the edge from where it lands, `d` px into the screen.
+    // ── one rule on every edge. `a` px along the edge from where it lands, `d` px into the screen.
     function on(zone, a, d) {
-        return zone === "top" ? Qt.point(640 + a, d) : zone === "bottom" ? Qt.point(640 + a, 800 - d) : Qt.point(zone === "left" ? d : 1280 - d, 420 + a)
+        return zone === "bottom" ? Qt.point(640 + a, 800 - d) : Qt.point(zone === "left" ? d : 1280 - d, 420 + a)
     }
-    // where its middle is from the finger, once nothing moves: [along, inward].
-    function offset(zone, a, d) {
-        tryVerify(() => still(zone), 2000)
-        const p = on(zone, a, d)
-        if (zone === "top") return [launcherDrop().x - p.x, launcherDrop().y - p.y]
-        const b = body(), c = b.mapToItem(feedback().contentItem, b.drop.x, b.drop.y)
-        return zone === "bottom" ? [c.x - p.x, p.y - c.y] : [c.y - p.y, zone === "left" ? c.x - p.x : p.x - c.x]
-    }
-    function launcherDrop() { return host("launcher").hang }
     function body() { return bead().children.find(b => b.phase === "held") }
     property string was: ""
     function still(zone) {
-        const now = JSON.stringify(zone === "top" ? launcherDrop() : body()?.drop), same = now === was
+        const now = JSON.stringify(body()?.drop) ?? "", same = now === was
         was = now
         if (!same) wait(40)
-        return same && now !== undefined
+        return same && now !== ""
     }
-    readonly property var inwardPath: [[0, 4], [2, 8], [4, 20], [-6, 40], [10, 60], [6, 80], [0, 97], [4, 70], [0, 20]]
-    function replay(zone, path, into) {
-        const out = [], at = on(zone, 0, 4)
-        const f = finger(0, at.x, at.y)
-        tryVerify(() => zone === "top" ? host("launcher").poured && !!launcherDrop() : !!body(), 600, "a rest shows it")
-        for (const [a, d] of path) {
-            const p = on(zone, a, d + (into ?? 0))
-            f.to(p.x, p.y, 3)
-            wait(30)
-            out.push(offset(zone, a, d + (into ?? 0)))
-        }
-        // back, or it would open the launcher.
-        f.to(at.x, at.y)
-        f.up()
-        return out
-    }
-    function test_offsets_are_the_launchers() {
-        const path = inwardPath.filter(p => p[1] <= Logic.navReach)
-        const top = replay("top", path)
-        rest()
-        const left = replay("left", path)
-        rest()
-        for (let i = 0; i < path.length; i++) for (const k of [0, 1])
-            verify(Math.abs(top[i][k] - left[i][k]) < 1, `${path[i]}: ${top[i]} ${left[i]}`)
-    }
-    // the finger goes on, the bead doesn't, and stays on the edge.
-    function test_hard_stop_data() { return [{ tag: "left", zone: "left" }, { tag: "bottom", zone: "bottom" }] }
-    function test_hard_stop(d) {
-        const f = go(begin(d.zone), d.zone, 0, Logic.navReach)
-        tryVerify(() => still(d.zone))
-        const stop = body().drop
-        for (const deep of [120, 300, 600]) {
+    // it stretches as the rule has it (primitives/navigation.ts), always a bit more, and stays on the edge.
+    function test_stretches_data() { return ["left", "bottom"].map(zone => ({ tag: zone, zone })) }
+    function test_stretches(d) {
+        const f = begin(d.zone)
+        let was = null
+        for (const deep of [40, 60, 120, 300, 600]) {
             go(f, d.zone, 0, deep)
-            tryVerify(() => still(d.zone))
-            for (const k of ["x", "y", "r"]) fuzzyCompare(body().drop[k], stop[k], 0.1, k)
-            compare(body().drop.tear, 0)
-            verify(body().drop.neck > 0)
+            tryVerify(() => still(d.zone), 2000)
+            const drop = body().drop, want = Logic.beadShape(Logic.beadDepth(deep), bead().hint ? 1 : 0)
+            for (const k of ["y", "r", "tip", "neck"]) fuzzyCompare(drop[k], want[k], 0.5, k)
+            verify(!was || drop.tip > was.tip, `stopped at ${deep}`)
+            compare(drop.tear, 0)
+            compare(drop.root, drop.x)
+            was = drop
         }
         go(f, d.zone, 90, 600)
         tryVerify(() => Math.abs(body().drop.x - body().turned(on(d.zone, 90, 600)).x) < 0.6, 600, "along the edge it still follows")
         f.up()
+        rest()
+    }
+    // fingers take turns: whichever moves pulls it on from where it is.
+    function test_staircase_data() { return ["left", "right", "bottom"].map(zone => ({ tag: zone, zone })) }
+    function test_staircase(d) {
+        const same = (was, when) => {
+            wait(60)
+            compare(bead().phase, "held", when)
+            for (const k of ["x", "tip", "r"]) fuzzyCompare(body().drop[k], was[k], 0.6, when + ": " + k)
+        }
+        // on the right the first finger's way in is the center's; the bead's second one has any.
+        const away = d.zone === "right" ? 60 : 0
+        let out = away ? 14 : 80
+        let a = go(begin(d.zone), d.zone, away, out)
+        tryVerify(() => still(d.zone))
+        const one = body()
+        for (let n = 1; n <= 3; n++) {
+            const was = body().drop, p = on(d.zone, away + 40, 4), b = finger(n % 2, p.x, p.y)
+            same(was, "landed")
+            a.up()
+            same(was, "lifted")
+            go(b, d.zone, away + 40, 124)
+            out += 120
+            tryVerify(() => still(d.zone))
+            compare(body(), one)
+            fuzzyCompare(body().drop.tip, Logic.beadShape(Logic.beadDepth(out), bead().hint ? 1 : 0).tip, 1)
+            verify(body().drop.tip > was.tip)
+            a = b
+        }
+        a.up()
+        compare(bead().phase, "retracting")
+        if (d.zone === "right") ipc("edge", "fallback", "right")
+        rest()
+        compare(commands.length, 0)
+        compare(shell.surfaces.wanted, "none")
+        // and the next swipe is a swipe.
+        const w = ways.find(w => w.zone === d.zone)
+        go(begin(d.zone), d.zone, ...w.to).up()
+        compare(commands.map(c => c[3]), [w.action])
+        confirm()
+    }
+    function test_two_fingers_pull_once() {
+        const a = go(begin("bottom"), "bottom", 0, 80), p = on("bottom", 60, 4), b = finger(1, p.x, p.y)
+        const w = feedback(), was = w.finger.y, strip = host("edge:bottom").contentItem
+        wait(30)
+        // both 30px up, in one event.
+        a.y -= 30
+        b.y -= 30
+        touchEvent(strip).move(0, strip, a.x, a.y - 792).move(1, strip, b.x, b.y - 792).commit()
+        tryVerify(() => w.finger.y !== was)
+        wait(30)
+        compare(was - w.finger.y, 30)
+        b.up()
+        a.up()
+        rest()
+        compare(commands.length, 0)
+    }
+    // a hand on the way to being niri's: from the third finger on there is no bead, and never an action.
+    function test_a_hand_is_not_a_staircase() {
+        const fingers = [go(begin("bottom"), "bottom", 60, 80)]
+        for (let i = 1; i < 5; i++) {
+            const p = on("bottom", 40 * i, 4)
+            fingers.push(finger(i, p.x, p.y))
+            compare(bead().phase, i === 1 ? "held" : "retracting")
+        }
+        fingers.forEach((f, i) => go(f, "bottom", 40 * i, 300))
+        tryCompare(feedback(), "visible", false)
+        for (const f of fingers) f.up()
+        rest()
+        compare(commands.length, 0)
+        compare(shell.surfaces.wanted, "none")
+    }
+    function test_caught_going_back() {
+        go(begin("left"), "left", 0, 200).up()
+        const one = bead().children.find(b => b.phase === "retracting"), was = one.drop.tip
+        tryVerify(() => one.drop.tip < was - 5)
+        const at = one.drop.tip, p = on("left", 10, 4), g = finger(1, p.x, p.y)
+        compare(body(), one)
+        const caught = one.drop.tip
+        verify(at - caught < 12 && caught <= at, `${at} ${caught}`)
+        tryVerify(() => still("left"))
+        fuzzyCompare(one.drop.tip, caught, 0.5, "it stays as it was drawn")
+        // on from there, not from the finger's own.
+        go(g, "left", 10, 60)
+        tryVerify(() => still("left"))
+        verify(one.drop.tip > at)
+        g.up()
+        compare(commands.length, 0)
         rest()
     }
     function test_shows_as_the_launcher_data() { return ["left", "right", "bottom"].map(zone => ({ tag: zone, zone })) }
@@ -750,7 +807,8 @@ ShellCase {
         // back at the bezel it keeps its glyph.
         wait(400)
         compare(one.hint, hint)
-        verify(one.drop.y >= Logic.navSeat - 0.5)
+        const least = Logic.beadShape(0, 1)
+        verify(one.drop.tip >= least.tip - 0.5 && one.drop.mark >= least.mark - 0.5)
         f.up()
         compare(commands.length, 0)
         rest()

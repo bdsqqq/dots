@@ -37,6 +37,8 @@ Item {
         ]
         function drawn() { return blob.children.filter(b => b.drop) }
         function held() { return blob.children.find(b => b.phase === "held") }
+        // what a finger that deep has out, with and without a glyph.
+        function shape(deep, told) { return Logic.beadShape(Logic.beadDepth(deep), told ? 1 : 0) }
         // the bead's middle on the output.
         function bead(body) { return body.mapToItem(scene, body.drop.x, body.drop.y) }
         property string was: ""
@@ -72,7 +74,8 @@ Item {
             fuzzyCompare(at[along], d.to[along], 0.01)
             compare(b.drop.tear, 0)
             verify(b.drop.neck > 0)
-            verify(Math.abs(at[inward] - (d.zone === "bottom" ? 400 : d.zone === "left" ? 0 : 640)) >= Logic.navSeat - 0.5)
+            const off = p => Math.abs(p[inward] - (d.zone === "bottom" ? 400 : d.zone === "left" ? 0 : 640))
+            fuzzyCompare(off(at), Math.abs(shape(off(d.to), true).y), 0.5)
             // it still waits to be told, and moves nothing.
             const was = JSON.stringify(b.drop)
             wait(300)
@@ -194,12 +197,11 @@ Item {
                 still()
                 compare(blob.hint, "")
                 verify(!sign(held()).visible)
-                // launcher/droplet.ts dropBlob, of the finger as the launcher shows it.
-                fuzzyCompare(held().drop.y, Drops.dropBlob(Math.min(Logic.previewDepth(i), Logic.navReach)).y, i < 40 ? 0.02 : 0.01)
+                fuzzyCompare(held().drop.y, shape(i < 40 ? Logic.previewDepth(i) : i, false).y, 0.02)
                 compare(held().drop.tear, 0)
             }
         }
-        // along the edge wherever the finger is, into the screen no further than its stop.
+        // along the edge wherever the finger is, into the screen as far as the rule has it.
         function test_everywhere_data() { return test_plain_data() }
         function test_everywhere(d) {
             const bottom = d.zone === "bottom", span = bottom ? 640 : 400, room = bottom ? 400 : 640
@@ -210,7 +212,7 @@ Item {
                 still()
                 const b = held(), c = bead(b), r = b.drop.r, along = bottom ? c.x : c.y, inward = bottom ? 400 - c.y : d.zone === "left" ? c.x : 640 - c.x
                 fuzzyCompare(along, Math.min(Math.max(a, 60), span - 60), 0.01)
-                fuzzyCompare(inward, Math.max(Drops.dropBlob(Math.min(i, Logic.navReach)).y, Logic.navSeat), 1)
+                fuzzyCompare(inward, shape(i, true).y, 1)
                 verify(along - r >= 0 && along + r <= span, `cut: ${c}`)
             }
         }
@@ -236,35 +238,37 @@ Item {
             const bottom = d.zone === "bottom"
             painting.visible = true
             blob.backdrop = seen
-            swipe(d)
-            const b = held(), at = bead(b), into = bottom ? Qt.point(0, -1) : Qt.point(d.zone === "left" ? 1 : -1, 0)
+            // deep enough for some of it to be clear.
+            swipe(Object.assign({}, d, { to: bottom ? Qt.point(d.to.x, 250) : Qt.point(d.zone === "left" ? 150 : 490, d.to.y) }))
+            const b = held(), at = bead(b), clear = b.drop.tip - b.drop.y - 23, into = bottom ? Qt.point(0, -1) : Qt.point(d.zone === "left" ? 1 : -1, 0)
             const spot = (far, side) => Qt.point(Math.round(at.x + into.x * far + (bottom ? side : 0)), Math.round(at.y + into.y * far + (bottom ? 0 : side)))
             const read = (shot, far, side) => { const p = spot(far, side); return shot.pixel(p.x, p.y) }
             // which of the four it is, however dark.
             const name = c => {
                 const most = Math.max(c.r, c.g, c.b)
-                verify(most > 0.12, `black: ${c}`)
+                verify(most > 0.06, `black: ${c}`)
                 return [c.r, c.g, c.b].map(v => v > most * 0.6 ? 1 : 0).join("")
             }
             const painted = p => p.y < painting.cross.y ? p.x < painting.cross.x ? "100" : "010" : p.x < painting.cross.x ? "001" : "110"
             // inside the bevel it shows what is under it, each way up.
-            painting.cross = spot(21, 0)
+            painting.cross = spot(clear, 0)
             wait(50)
             let shot = grabImage(scene)
             const all = new Set()
-            for (const far of [14, 28]) for (const side of [-20, 20]) {
+            for (const far of [clear - 7, clear + 7]) for (const side of [-20, 20]) {
                 all.add(painted(spot(far, side)))
                 compare(name(read(shot, far, side)), painted(spot(far, side)), `${far}, ${side}`)
             }
             compare(all.size, 4)
-            // in the bevel, what is further in: a lens, not a window.
+            // in the bevel, what is further in, at the very rim mirrored: a lens, not a window.
             const rim = b.drop.r - 4
             painting.cross = spot(rim - 1.5, 0)
             wait(50)
             shot = grabImage(scene)
-            for (const side of [-6, 6]) {
+            for (const side of [-9, 9]) {
                 verify(painted(spot(rim, side)) !== painted(spot(rim - 8, side)))
-                compare(name(read(shot, rim, side)), painted(spot(rim - 8, side)), `unbent, ${side}`)
+                const seen = name(read(shot, rim, side))
+                verify([-side, side].some(s => seen === painted(spot(rim - 8, s))), `unbent, ${side}: ${seen}`)
             }
             const near = read(shot, 2 - Math.floor(b.drop.y), 8)
             verify(near.r + near.g + near.b < 0.1, `not the bezel's: ${near}`)
@@ -272,12 +276,12 @@ Item {
             painting.visible = false
             wait(50)
             shot = grabImage(scene)
-            const white = read(shot, 28, 8)
-            verify(Math.min(white.r, white.g, white.b) > 0.1, `frozen: ${white}`)
+            const white = read(shot, clear, 8)
+            verify(Math.min(white.r, white.g, white.b) > 0.06, `frozen: ${white}`)
             blob.backdrop = null
             still()
             shot = grabImage(scene)
-            compare(read(shot, 28, 8), "#000000")
+            compare(read(shot, clear, 8), "#000000")
         }
         // over white, the worst there is: what is around the glyph is still dark enough.
         function test_glass_reads_data() { return swipes }
@@ -297,7 +301,7 @@ Item {
         // sooner than it is gone: the same bead turns around, from where it is.
         function test_caught() {
             blob.begin("right", 636, 120)
-            blob.follow(630, 180, "down", true)
+            blob.follow(536, 180, "down", true)
             still()
             const b = held()
             blob.retract()
@@ -312,6 +316,10 @@ Item {
             compare(blob.hint, "workspace-up")
             still()
             fuzzyCompare(bead(b).y, 190, 0.01)
+            // as if this finger had pulled all of it.
+            blob.follow(528, 190, "down", false)
+            still()
+            verify(b.drop.y > shape(112, true).y, "started over")
             blob.retract()
             tryVerify(() => !blob.active, 1000)
         }
@@ -369,7 +377,7 @@ Item {
             const full = g.shown
             const seen = []
             // how far the glyph reaches from the middle of what shows, and how far that goes.
-            const see = () => { if (b.drop) seen.push([g.shown, 12 * g.scale, Math.min(b.drop.r, (b.drop.y + b.drop.r) / 2), b.drop.y]) }
+            const see = () => { if (b.drop) seen.push([g.shown, 12 * g.scale, Math.min(b.drop.r, b.drop.mark, b.drop.tip - b.drop.mark), b.drop.y]) }
             b.dropChanged.connect(see)
             blob.retract()
             tryVerify(() => !blob.active, 1000)

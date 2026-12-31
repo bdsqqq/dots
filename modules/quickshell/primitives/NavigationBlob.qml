@@ -1,12 +1,12 @@
 // NavigationBlob.qml
-// what a navigation swipe looks like: the launcher's drop (launcher/droplet.ts), in
-// the same field, shader and springs, on a neck that never thins, turned to the edge it hangs
-// from. it only draws: the caller recognises the gesture and runs the action.
+// what a navigation swipe looks like: a bead of the bezel's own black, in the field,
+// shader and springs of the launcher's drop (launcher/droplet.ts), turned to the edge it
+// hangs from. it only draws: the caller recognises the gesture and runs the action.
 //
-// one rule on every edge: it is under the finger, as the launcher's, from the first
-// frame to the lift, and only that takes it away. it never leaves the edge: it comes
-// out as far as `navReach` (navigation.ts) and stops there, wherever the finger goes
-// on to. a glyph it has shown stays, bright while letting go would act, dim while not.
+// one rule on every edge: it is under the finger along it, from the first frame to the
+// lift, and only that takes it away. it never leaves the edge: it stretches into the
+// screen, ever harder (material.ts, by navigation.ts beadDepth). a glyph it has shown
+// stays, bright while letting go would act, dim while not.
 //
 // a new contact never waits for the last one's end: that plays out where it is, on a
 // second body.
@@ -30,10 +30,11 @@
 // @prop hint - read-only: the glyph the newest bead shows, named for the action:
 //   "workspace-up" | "workspace-down" | "column-left" | "column-right" |
 //   "overview", or "" for none. it stays through the bead's end
+// @fn catches(zone, x, y) - whether one is going back in there, for `begin` to catch
 // @fn begin(zone, x, y) - a bead comes out of "left", "right" or "bottom" under the
 //   finger that landed there. here and below x and y are px in the parent, which it
 //   fills. one still held goes back in; one going back into the same edge near the
-//   finger is caught where it is
+//   finger is caught where it is, and stretches on from there
 // @fn follow(x, y, direction, full) - it moved. direction: "left", "right", "up",
 //   "down", or null while undecided. a way with no action leaves the glyph as it was.
 //   full: letting go would act
@@ -61,6 +62,7 @@ Item {
     readonly property string phase: core.current.phase
     readonly property string hint: core.current.hint
 
+    function catches(zone: string, x: real, y: real): bool { return core.current.near(zone, x, y) }
     function begin(zone: string, x: real, y: real): void {
         if (!["left", "right", "bottom"].includes(zone)) {
             console.warn("NavigationBlob: no zone", zone)
@@ -138,7 +140,7 @@ Item {
             return Qt.point(x - p.x, y - p.y)
         }
         function near(zone: string, x: real, y: real): bool {
-            return phase === "retracting" && body.zone === zone && Math.hypot(x - finger.x, y - finger.y) <= 96
+            return phase === "retracting" && body.zone === zone && Math.abs(turned(Qt.point(x, y)).x - along.position) <= Logic.beadSize
         }
 
         function begin(zone: string, x: real, y: real): void {
@@ -151,27 +153,33 @@ Item {
             phase = "held"
             lit.to(0)
             if (!caught) along.snap(turned(finger).x)
-            depth.grab("finger", null, shown)
+            ahead = 0
+            // the room its last glyph left goes with this pull, or it would sink under the finger.
+            if (caught) seat.to(seat.position, null, 0)
+            if (caught) ahead = Math.max(Logic.beadTravel(depth.position) - travel, 0)
+            depth.grab("finger", null, Logic.beadDepth(travel))
             along.grab("finger", null, turned(finger).x)
             place()
         }
         function follow(x: real, y: real, hint: string, direction: var, full: bool): void {
             if (phase !== "held") return
             // as the launcher's: one that starts past the slop has no preview.
-            if (finger === landed && Math.max(Math.abs(x - landed.x), Math.abs(y - landed.y)) >= Logic.edgeSlop) early = false
+            if (finger === landed && !ahead && Math.max(Math.abs(x - landed.x), Math.abs(y - landed.y)) >= Logic.edgeSlop) early = false
             finger = Qt.point(x, y)
             if (direction && hint) body.hint = hint
             body.full = full
             place()
         }
-        // where the finger has it.
-        readonly property real shown: {
+        // how far it had been pulled already when this finger caught it.
+        property real ahead: 0
+        // how far the finger has pulled it.
+        readonly property real travel: {
             const deep = turned(finger).y
-            return Math.min(early && deep < 40 ? Logic.previewDepth(deep) : deep, Logic.navReach)
+            return (early && deep < 40 ? Logic.previewDepth(deep) : deep) + ahead
         }
         function place(): void {
             if (phase !== "held") return
-            depth.drag("finger", shown)
+            depth.drag("finger", Logic.beadDepth(travel))
             const x = turned(finger).x
             along.drag("finger", x)
         }
@@ -179,7 +187,7 @@ Item {
             if (phase !== "held") return
             phase = "retracting"
             depth.to(0, quick ? Drops.dropExit : null)
-            if (quick) seat.to(0, Drops.dropExit)
+            seat.to(0, quick ? Drops.dropExit : null)
             along.to(along.position)
         }
         // the last px are too few to see.
@@ -191,14 +199,14 @@ Item {
             for (const f of [depth, along, seat, mark, lit]) f.snap(0)
         }
 
-        // the launcher's `position`, in px.
+        // how deep it is, px.
         Fluid {
             id: depth
             onPositionChanged: body.home()
             onRested: body.home()
         }
         Fluid { id: along }
-        // 1: at least as far out as its glyph needs.
+        // 1: it makes room for its glyph.
         Fluid {
             id: seat
             tuning: Design.Theme.t.layerEnter
@@ -216,10 +224,8 @@ Item {
         // launcher/droplet.ts Drop.
         readonly property var drop: {
             if (phase === "idle") return null
-            const deep = Math.min(Math.max(depth.position, 0), Logic.navReach)
-            const blob = Drops.dropBlob(deep), y = blob.y + Math.max(Logic.navSeat - blob.y, 0) * seat.position
             // it meets the bezel right under itself: a foot that trailed the finger drew a long wedge.
-            return Object.assign(Drops.dropShape(deep, 0, at, at, y, blob.r), Logic.navNeck(y, blob.r))
+            return Object.assign({ root: at, x: at, tear: 0, shoulder: 0 }, Logic.beadShape(Math.max(depth.position, 0), seat.position))
         }
 
         // 0 black, 1 glass.
@@ -264,7 +270,7 @@ Item {
         }
 
         LiquidGlass {
-            readonly property var drop: body.drop ?? { root: 0, x: 0, y: 0, r: 0, neck: -1, tear: 1, foot: 0, shoulder: 0 }
+            readonly property var drop: body.drop ?? { root: 0, x: 0, y: 0, r: 0, neck: -1, tear: 1, foot: 0, shoulder: 0, tip: 0, fade: 0 }
             // the smooth minimums' most.
             readonly property real room: drop.r + drop.foot + 2
             readonly property real start: Math.floor(Math.min(drop.root, drop.x) - room)
@@ -274,12 +280,12 @@ Item {
             visible: body.drop !== null
             x: start
             width: Math.ceil(Math.max(drop.root, drop.x) + room) - start
-            height: Math.max(Math.ceil(drop.y + drop.r + drop.shoulder / 4 + 2), 1)
+            height: Math.max(Math.ceil(drop.tip + 2), 1)
             backdrop: behind.item ? view : null
             // the same hairline as the launcher's drop, even over black. turned, the light
             // would come from elsewhere on each edge: it is as bright all around.
             spec: Object.assign({}, Design.Theme.t.liquidGlass, { spill: 0, shadow: 0, edgeLight: 0, rimLit: 0.35, rimQuiet: 0.35, rimDamp: 0.35, glare: 0 })
-            tint: ({ attached: { top: Math.max(drop.y + drop.r, 24) }, startVeil: 1, endVeil: clear })
+            tint: ({ attached: { top: Math.max(drop.fade, 24) }, startVeil: 1, endVeil: clear })
             // the shader draws nothing without a shape: one far off the output, whose size
             // is the bead's for the bevel's.
             shapes: [{ x: -9999, y: -9999, width: 98, height: 98, metrics: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 } }]
@@ -290,9 +296,10 @@ Item {
             shown: Math.min(Math.max(mark.position, 0), 1) * (0.5 + 0.5 * Math.min(Math.max(lit.position, 0), 1))
             name: body.hint
             x: body.at - width / 2
-            y: (body.drop?.y ?? 0) - height / 2
+            y: (body.drop?.mark ?? 0) - height / 2
             rotation: -body.rotation
-            scale: 0.6 + 0.4 * mark.position
+            // going in, the bead closes on it.
+            scale: Math.min(0.6 + 0.4 * mark.position, Math.min(body.drop?.mark ?? 0, (body.drop?.tip ?? 0) - (body.drop?.mark ?? 0)) / 13)
         }
     }
 

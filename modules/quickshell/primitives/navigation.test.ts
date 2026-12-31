@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
-import { navCancel, navCorner, navDown, navMove, navStart, navUp, noNav, type NavAction, type Navigation } from "./navigation.ts";
+import { dropField } from "../launcher/droplet.ts";
+import { beadDepth, beadShape, beadTravel, navCancel, navCorner, navDown, navMove, navStart, navUp, noNav, type NavAction, type Navigation } from "./navigation.ts";
 
 test("overlapping corners resolve by bezel distance, never by input source or sample count", () => {
   for (const scale of [1, 1.25, 1.5, 2]) {
@@ -454,6 +455,43 @@ test("a held finger has all the time it wants, and acts when it lifts", () => {
     const p = stroke("bottom", dx, dy);
     assert.equal(navUp(p, true, 60_000).action, action);
     assert.equal(navUp(navMove(p, 200 + dx, 400 + dy, 5000), true, 5010, { lastTimestamp: 100, timestamp: 5110 }).action, action);
+  }
+});
+
+test("a bead never runs ahead of the finger, always gives more, and can be caught anywhere", () => {
+  let was = 0;
+  for (let d = 1; d <= 800; d++) {
+    const depth = beadDepth(d);
+    assert.ok(depth > was && depth <= d, `${d}`);
+    assert.ok(Math.abs(beadTravel(depth) - d) < 1e-6, `caught at ${d}`);
+    was = depth;
+  }
+  assert.equal(beadDepth(-5), 0);
+});
+
+test("a bead has no neck and never leaves the bezel, and its glyph is inside it", () => {
+  // how wide it is, `y` px in.
+  const half = (y: number, s: Parameters<typeof dropField>[2]) => {
+    let lo = 0, hi = 400;
+    while (hi - lo > 0.01) { const x = (lo + hi) / 2; if (dropField(x, y, s) < 0) lo = x; else hi = x; }
+    return lo;
+  };
+  for (const seat of [0, 0.5, 1]) {
+    let tip = -1;
+    for (const d of [0, 2, 5, 10, 20, 35, 50, 70, 100, 150, 250, 400, 800, 5000]) {
+      const b = beadShape(beadDepth(d), seat);
+      const s = { root: 0, x: 0, tear: 0, shoulder: 0, ...b };
+      assert.ok(b.tip > tip, `${d}: ${b.tip} after ${tip}`);
+      tip = b.tip;
+      let was = Infinity;
+      for (let y = 0; y < b.tip - 1; y++) {
+        const w = half(y, s);
+        assert.ok(w > 0, `${d}: apart at ${y}`);
+        assert.ok(w <= was + 0.02, `${d}: a neck at ${y}, ${was} then ${w}`);
+        was = w;
+      }
+      if (seat === 1) for (const [x, y] of [[12, -12], [12, 12]] as const) assert.ok(dropField(x, b.mark + y, s) < 0, `${d}: the glyph sticks out`);
+    }
   }
 });
 

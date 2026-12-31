@@ -11,8 +11,9 @@
 //
 // @prop showing - the surface is mapped
 // @signal reset() - none is down: the surface just came or went
-// @signal landed(x, y, device) - a finger came down, at this scene point
-// @signal moved(x, y, velocity) - one that is down moved there, at this velocity in px/s
+// @signal landed(x, y, device, id) - a finger came down, at this scene point. `id` tells it
+//   from the others that are down
+// @signal moved(x, y, velocity, id) - one that is down moved there, at this velocity in px/s
 // @signal lifted(released, point) - one went up, with its event point; false: cancelled
 // @signal tapped(x, y) - one came down and went up in place, and no other did
 //   meanwhile; after its lifted()
@@ -25,8 +26,8 @@ Item {
 
     property bool showing: false
     signal reset()
-    signal landed(real x, real y, var device)
-    signal moved(real x, real y, vector2d velocity)
+    signal landed(real x, real y, var device, int id)
+    signal moved(real x, real y, vector2d velocity, int id)
     signal lifted(bool released, var point)
     signal tapped(real x, real y)
 
@@ -34,14 +35,14 @@ Item {
     // where the only finger landed; null once it moved or another joined it.
     property var spot: null
     function untap(): void { spot = null }
-    function land(x: real, y: real, device: var): void {
+    function land(x: real, y: real, device: var, id: int): void {
         fingers++
         spot = fingers === 1 ? { x: x, y: y } : null
-        landed(x, y, device)
+        landed(x, y, device, id)
     }
-    function move(x: real, y: real, velocity: vector2d): void {
+    function move(x: real, y: real, velocity: vector2d, id: int): void {
         if (spot && Math.max(Math.abs(x - spot.x), Math.abs(y - spot.y)) >= Application.styleHints.startDragDistance) spot = null
-        moved(x, y, velocity)
+        moved(x, y, velocity, id)
     }
     function lift(point: var): void {
         const released = point?.state === EventPoint.Released
@@ -70,17 +71,18 @@ Item {
             root.reset()
         }
         delegate: PointHandler {
+            required property int index
             property bool down: false
             parent: root
             onActiveChanged: {
                 if (active) {
                     down = true
-                    root.land(point.scenePosition.x, point.scenePosition.y, point.device)
+                    root.land(point.scenePosition.x, point.scenePosition.y, point.device, index)
                 }
                 // a release reports its ungrab next, in this same event.
                 else Qt.callLater(root.sweep)
             }
-            onPointChanged: if (active && down) root.move(point.scenePosition.x, point.scenePosition.y, point.velocity)
+            onPointChanged: if (active && down) root.move(point.scenePosition.x, point.scenePosition.y, point.velocity, index)
             onGrabChanged: (transition, point) => {
                 if (transition === PointerDevice.UngrabPassive || transition === PointerDevice.UngrabExclusive) up(point)
                 else if (transition === PointerDevice.CancelGrabPassive || transition === PointerDevice.CancelGrabExclusive) up(null)

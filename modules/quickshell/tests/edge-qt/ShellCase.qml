@@ -113,10 +113,10 @@ TestCase {
         const o = place(hit.w)
         // one sequence per window: the others down on it stay where they are.
         const t = touchEvent(hit.w.contentItem)
-        const others = () => { for (const g of down) if (g.w === hit.w && g.id !== id) t.stationary(g.id); return t }
+        const others = () => { for (const g of down) if (g.w === hit.w && g.id !== id) t.move(g.id, hit.w.contentItem, g.f.x - o.x, g.f.y - o.y); return t }
         others().press(id, hit.w.contentItem, x - o.x, y - o.y).commit()
-        down = down.concat([{ w: hit.w, id: id }])
         const f = { on: hit.name, x: x, y: y }
+        down = down.concat([{ w: hit.w, id: id, f: f }])
         f.to = (nx, ny, steps) => {
             const fx = f.x, fy = f.y
             for (let i = 1; i <= (steps || 8); i++) {

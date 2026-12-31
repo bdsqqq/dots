@@ -166,7 +166,7 @@ PanelWindow {
     // fraction of a pixel. Test every band against the same down event.
     property var streamSize: null
     readonly property var extent: streamSize ?? screen
-    function begin(x: real, y: real, device: var, scale: real, now: double, size = null, inset = 0): void {
+    function begin(x: real, y: real, device: var, scale: real, now: double, size = null, inset = 0, id = 0): void {
         const streamed = size !== null
         streamSize = size
         barInset = inset
@@ -187,9 +187,9 @@ PanelWindow {
             cornerPull.reach = Logic.lisgdEdge / scale
             cornerPull.landed(x, y, true, now)
         }
-        if (navigating) navigation.landed(navZone, globalX, globalY, device, scale, now, streamed)
+        if (navigating) navigation.landed(navZone, globalX, globalY, device, scale, now, streamed, zone + id)
     }
-    function move(x: real, y: real, velocity: var, now: double): void {
+    function move(x: real, y: real, velocity: var, now: double, id = 0): void {
         const origin = observed ? Qt.point(0, 0) : mask.origin
         const globalX = x + origin.x, globalY = y + origin.y
         if (topCorner) {
@@ -198,7 +198,7 @@ PanelWindow {
             const up = dy <= -Logic.launcherSlop && Logic.edgeVertical(dx, dy, Logic.navLeniency)
             if (up && !navigating) {
                 navZone = c.x < extent.width / 2 ? "left" : "right"
-                navigation.landed(navZone, c.x, c.y, c.device, c.scale, c.now, c.streamed)
+                navigation.landed(navZone, c.x, c.y, c.device, c.scale, c.now, c.streamed, zone + id)
             } else if (!up && navigating) {
                 navigation.lifted(false, null, now, true)
                 navZone = ""
@@ -210,7 +210,7 @@ PanelWindow {
             if (navigation.canRezone && extent.height - nav.y <= Logic.lisgdEdge / nav.scale)
                 navigation.rezone(Logic.navCorner(nav, navZone, extent.width, globalX, globalY))
             const panel = ownsRight ? rightPull : null
-            navigation.moved(globalX, globalY, !!panel?.pulling && panel.pull.at >= panel.surface.openFrom, now)
+            navigation.moved(globalX, globalY, !!panel?.pulling && panel.pull.at >= panel.surface.openFrom, now, zone + id)
             if (!panel) return
             const next = navigation.nav
             if (next.swipe.phase === "cancelled") return
@@ -257,15 +257,15 @@ PanelWindow {
                 strip.topCorner = null
             }
         }
-        onLanded: (x, y, device) => {
+        onLanded: (x, y, device, id) => {
             if (fingers === 1) ignored = strip.suppress || device?.type !== PointerDevice.TouchScreen
             strip.nativeTouch = !ignored && fingers === 1 && device?.type === PointerDevice.TouchScreen && !strip.navigation?.overviewOverGame
             if (strip.suppress) untap()
-            if (!ignored) strip.begin(x, y, device, strip.devicePixelRatio, Date.now())
+            if (!ignored) strip.begin(x, y, device, strip.devicePixelRatio, Date.now(), null, 0, id)
         }
-        onMoved: (x, y, velocity) => {
+        onMoved: (x, y, velocity, id) => {
             if (ignored) return
-            strip.move(x, y, velocity, Date.now())
+            strip.move(x, y, velocity, Date.now(), id)
             if (strip.nativeTouch && strip.navigating && strip.navigation.nav.swipe.phase === "dragging") strip.nativeDrag = true
         }
         onLifted: (released, point) => {

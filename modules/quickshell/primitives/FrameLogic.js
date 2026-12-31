@@ -2829,10 +2829,8 @@ function noticeColumn(x, top, width) {
 const navDistance = 50;
 /** how long a swipe's action may take, from the lift on. the finger itself has all the time it wants. */
 const navTimeoutMs = 1500;
-/** the finger's depth past which a bead comes no further out of the edge: it stays a bump on the bezel, 85px high, with no neck to see. */
-const navReach = 48;
-/** how deep the middle of a bead with a glyph is at least: a swipe along the edge hardly leaves it, and would hide it in the bezel. */
-const navSeat = 32;
+/** a bead's diameter at rest, px. all else about its shape is a share of it. */
+const beadSize = 102;
 /** the launcher's own (../launcher/droplet.ts dropTravel, dropBack): px its drop is pulled to open, and the share of the way under which it is taken back. */
 const navTravel = 100;
 const navBack = 0.75;
@@ -2891,14 +2889,39 @@ function navAction(zone, direction) {
   return null;
 }
 
+/** how deep a bead is under a finger that pulled it `travel` px from the bezel. */
+function beadDepth(travel) {
+  return stretchOf(Math.max(travel, 0), beadSize);
+}
+
+/** the travel that has it that deep: where a finger catching it goes on from. */
+function beadTravel(depth) {
+  return unstretch(Math.max(depth, 0), beadSize);
+}
+
 /**
- * how a bead of radius `r`, its middle `deep` px in, hangs on the bezel. the
- * launcher's neck thins because it is about to let go. this one never does, and
- * the bead stops (`navReach`) while it still hides it.
+ * a bead `depth` px deep, as ../launcher/droplet.ts Drop: a dome on the bezel, and
+ * a column with a round end further out. as wide as the bead all the way, so there
+ * is no neck, and thinner the more it is stretched: it is the same liquid. at 0 it
+ * is wholly behind the bezel. `seat`, 0..1: how much of the room its glyph needs it
+ * makes. `tip` is its far end; `mark`, the middle of what shows; `fade`, over how
+ * many px the bezel's black leaves it.
  */
-function navNeck(deep, r) {
-  const out = Math.min(Math.max((deep + r) / r, 0), 1);
-  return { neck: Math.min(15, Math.max(deep + r, 0)), foot: 26 * out, shoulder: 22 };
+function beadShape(depth, seat) {
+  const r = beadSize / 2 / Math.sqrt(1 + depth / beadSize);
+  const behind = 1 - Math.min(depth / beadSize, 1);
+  const own = depth - (beadSize / 2) * behind * behind + r;
+  // not the larger of the two: it would sit still under a finger until its own were.
+  const tip = own + (Math.hypot(own, 0.45 * beadSize) - own) * seat;
+  const y = tip - r;
+  return {
+    y, r, tip,
+    neck: Math.min(r, tip),
+    foot: (beadSize / 4) * Math.min(tip / r, 1),
+    mark: Math.max(tip / 2, y),
+    // a glyph is white, and may have a white window behind it.
+    fade: tip + Math.max(0.8 * beadSize - tip, 0) * seat,
+  };
 }
 
 const navOrigin = { x: 0, y: 0, t: 0 };
