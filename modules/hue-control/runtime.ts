@@ -143,7 +143,6 @@ export class HueRuntime {
       return;
     }
     if (this.#connectPromise) return this.#connectPromise;
-    // An explicit user reconnect starts a fresh, bounded recovery window.
     this.#retryAttempts = 0;
     this.#reconnectDelay = 1_000;
     return this.#attemptConnection();
@@ -289,15 +288,13 @@ export class HueRuntime {
     if (this.#canRetry(reasonCode) && !this.#reconnectTimer) {
       const delay = this.#reconnectDelay;
       this.#retryAttempts += 1;
-      this.#reconnectDelay = Math.min(this.#reconnectDelay * 2, 30_000);
+      this.#reconnectDelay = Math.min(delay * 2, 5 * 60_000);
       this.#reconnectTimer = setTimeout(() => {
         this.#reconnectTimer = null;
         void this.#backgroundReconnect();
       }, delay);
       this.#reconnectTimer.unref();
     } else if (!this.#stopped && !this.#reconnectTimer) {
-      // launchd already recovers crashes. Hardware/permission failures need intervention,
-      // not daemon restarts (which would merely reset this budget).
       this.#flushFailures();
       this.#events.begin("runtime.recovery").finish("degraded", {
         ...this.#readiness(), reasonCode, action: "manual_intervention",
@@ -307,7 +304,7 @@ export class HueRuntime {
   }
 
   #canRetry(reasonCode: string): boolean {
-    return !this.#stopped && this.#retryAttempts < 5
+    return !this.#stopped
       && reasonCode !== "bluetooth_unavailable" && reasonCode !== "bluetooth_permission_denied";
   }
 

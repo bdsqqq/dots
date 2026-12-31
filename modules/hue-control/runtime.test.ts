@@ -283,28 +283,36 @@ test("automatic BLE retry keeps exponential delay and emits only bounded complet
   }
 });
 
-test("automatic transient recovery has a finite budget and explicit reconnect can recover", async (t) => {
+test("a bulb missing for a day reconnects automatically with a five-minute backoff cap", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
   const directory = await mkdtemp(join(tmpdir(), "hue-bounded-"));
   const adapter = new FakeAdapter();
   adapter.failConnect = true;
   const capture = captureEvents();
   const runtime = new HueRuntime(adapter, join(directory, "state.json"), capture);
-  const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const expectRetry = async (delay: number) => {
+    const before = adapter.connectedIds.length;
+    t.mock.timers.tick(delay - 1);
+    await settle();
+    assert.equal(adapter.connectedIds.length, before);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(adapter.connectedIds.length, before + 1);
+  };
   try {
     await runtime.enroll("private-id");
-    for (const delay of [1000, 2000, 4000, 8000, 16000]) {
-      t.mock.timers.tick(delay);
-      await settle();
-    }
-    assert.equal(adapter.connectedIds.length, 6);
-    t.mock.timers.tick(24 * 60 * 60_000);
-    await settle();
-    assert.equal(adapter.connectedIds.length, 6, "no retry loop after exhaustion");
+    for (let delay = 1000; delay < 300_000; delay *= 2) await expectRetry(delay);
+    for (let i = 0; i < 24 * 12; i++) await expectRetry(300_000);
     assert.equal(runtime.snapshot().status, "unavailable");
-    assert.equal(capture.emitted().find(e => e.operation === "runtime.recovery")?.context.action, "manual_intervention");
+    assert.ok(!capture.emitted().some(e => e.operation === "runtime.recovery"));
     adapter.failConnect = false;
-    await runtime.reconnect();
+    await expectRetry(300_000);
+    assert.equal(runtime.snapshot().status, "available");
+
+    adapter.lost!();
+    await settle();
+    await expectRetry(1000);
     assert.equal(runtime.snapshot().status, "available");
   } finally {
     await runtime.stop();

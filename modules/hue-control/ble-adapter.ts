@@ -69,11 +69,21 @@ class WebBluetoothConnection implements HueBleConnection {
     ) {
       return new TextEncoder().encode(this.#name);
     }
-    try {
-      return bytes(await this.#characteristic(characteristic).readValue());
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`failed to read ${characteristic}: ${message}`);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return bytes(await this.#characteristic(characteristic).readValue());
+      } catch (error) {
+        // webbluetooth 3.7 dereferences data.buffer when SimpleBLE returns undefined.
+        const missingValue = error instanceof TypeError &&
+          error.message === "Cannot read properties of undefined (reading 'buffer')";
+        if (missingValue && attempt === 0 && this.#server.connected) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          if (this.#server.connected) continue;
+        }
+        const message = missingValue ? "native Bluetooth read returned no data"
+          : error instanceof Error ? error.message : String(error);
+        throw new Error(`failed to read ${characteristic}: ${message}`, { cause: error });
+      }
     }
   }
 
