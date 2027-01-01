@@ -141,14 +141,28 @@
  
          let bob_offset = self.bob_offset();
          let location = location + bob_offset;
-@@ -280,12 +285,45 @@ impl MappedLayer {
+@@ -280,12 +285,51 @@ impl MappedLayer {
          })
      }
  
 +    /// Whether there is glass below the surface, if this target shows it.
-+    pub fn has_shell_glass(&self, target: RenderTarget) -> bool {
++    pub fn has_shell_glass(&self, target: RenderTarget, location: Point<f64, Logical>) -> bool {
 +        !target.should_block_out(self.rules.block_out_from)
-+            && with_states(self.surface.wl_surface(), has_glass)
++            && with_states(self.surface.wl_surface(), |states| {
++                has_glass(states, &self.glass_place(location))
++            })
++    }
++
++    fn glass_place(&self, location: Point<f64, Logical>) -> SurfacePlace {
++        let location = (location + self.bob_offset())
++            .to_physical_precise_round(self.scale)
++            .to_logical(self.scale);
++        SurfacePlace {
++            geometry: Rectangle::new(location, self.block_out_buffer.size()),
++            view: self.view_size,
++            scale: self.scale,
++            alpha: self.rules.opacity.unwrap_or(1.).clamp(0., 1.),
++        }
 +    }
 +
 +    /// The glass below the surface, if this target shows it.
@@ -163,15 +177,7 @@
 +            return;
 +        }
 +
-+        let location = (location + self.bob_offset())
-+            .to_physical_precise_round(self.scale)
-+            .to_logical(self.scale);
-+        let place = SurfacePlace {
-+            geometry: Rectangle::new(location, self.block_out_buffer.size()),
-+            view: self.view_size,
-+            scale: self.scale,
-+            alpha: self.rules.opacity.unwrap_or(1.).clamp(0., 1.),
-+        };
++        let place = self.glass_place(location);
 +        with_states(self.surface.wl_surface(), |states| {
 +            glass.render_lenses(states, place, push)
 +        });
@@ -187,7 +193,7 @@
          push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
      ) {
          if ctx.target.should_block_out(self.rules.block_out_from) {
-@@ -293,7 +331,7 @@ impl MappedLayer {
+@@ -293,7 +337,7 @@ impl MappedLayer {
          }
  
          let scale = Scale::from(self.scale);
@@ -196,7 +202,7 @@
  
          let bob_offset = self.bob_offset();
          let location = location + bob_offset;
-@@ -309,7 +347,7 @@ impl MappedLayer {
+@@ -309,7 +353,7 @@ impl MappedLayer {
              let alpha = match popup {
                  PopupKind::Xdg(_) => alpha * popup_rules.opacity.unwrap_or(1.).clamp(0., 1.),
                  // IME popups aren't affected by the layer opacity.
@@ -282,7 +288,7 @@
          // The overlay layer elements go next.
          push_popups_from_layer!(Layer::Overlay);
          push_normal_from_layer!(Layer::Overlay);
-@@ -5352,6 +5369,49 @@ impl Niri {
+@@ -5352,6 +5369,52 @@ impl Niri {
              })
      }
  
@@ -297,20 +303,23 @@
 +            &[Layer::Top, Layer::Overlay]
 +        };
 +        let mapped = |layer| self.layers_in_render_order(layer_map, layer, false);
-+        let has_glass = layers
-+            .iter()
-+            .any(|layer| mapped(*layer).any(|(mapped, _)| mapped.has_shell_glass(target)));
-+        let is_of_shell = |mapped: &MappedLayer| {
-+            RenderTarget::SelfCapture.should_hide(mapped.rules().block_out_from)
-+                || mapped.has_shell_glass(target)
++        let has_glass = |(mapped, geo): &(&MappedLayer, Rectangle<i32, Logical>)| {
++            mapped.has_shell_glass(target, geo.loc.to_f64())
++        };
++        let is_of_shell = |layer: &(&MappedLayer, Rectangle<i32, Logical>)| {
++            RenderTarget::SelfCapture.should_hide(layer.0.rules().block_out_from)
++                || has_glass(layer)
 +        };
 +        let lowest = layers.iter().find_map(|layer| {
 +            let of_shell = mapped(*layer)
 +                .enumerate()
-+                .filter(|(_, (mapped, _))| is_of_shell(mapped));
++                .filter(|(_, layer)| is_of_shell(layer));
 +            of_shell.last().map(|(i, _)| (*layer, i))
 +        });
-+        let lowest = lowest.filter(|_| has_glass);
++        let any_glass = layers
++            .iter()
++            .any(|layer| mapped(*layer).any(|layer| has_glass(&layer)));
++        let lowest = lowest.filter(|_| any_glass);
 +        self.shell_glass.begin_frame(output, lowest);
 +    }
 +
@@ -332,7 +341,7 @@
      fn render_layer_normal<R: NiriRenderer>(
          &self,
          mut ctx: RenderCtx<R>,
-@@ -5383,7 +5443,13 @@ impl Niri {
+@@ -5383,7 +5446,13 @@ impl Niri {
          for (i, (mapped, geo)) in layers.enumerate() {
              let loc = geo.loc.to_f64();
              let xray_pos = xray_pos.offset(loc);
@@ -347,7 +356,7 @@
  
              if let Some(last_hidden) = last_hidden {
                  blurs.extend(mapped.render_edge_blur(ctx.target, loc));
-@@ -5393,6 +5459,12 @@ impl Niri {
+@@ -5393,6 +5462,12 @@ impl Niri {
                      }
                  }
              }
@@ -360,7 +369,7 @@
          }
      }
  
-@@ -5409,7 +5481,8 @@ impl Niri {
+@@ -5409,7 +5484,8 @@ impl Niri {
          for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
              let loc = geo.loc.to_f64();
              let xray_pos = xray_pos.offset(loc);
@@ -728,27 +737,41 @@
 +        assert!(!Lens::new(&[0; FLOATS * 4]).unwrap().is_visible());
 +    }
 +}
+--- a/src/render_helpers/framebuffer_effect.rs
++++ b/src/render_helpers/framebuffer_effect.rs
+@@ -140,7 +140,9 @@ pub(super) fn blit_framebuffer(
+     size: Size<i32, Buffer>,
+ ) -> Result<(), GlesError> {
+     frame.with_context(|gl| unsafe {
+-        while gl.GetError() != ffi::NO_ERROR {}
++        if !super::shell_glass::drain_errors(|| gl.GetError()) {
++            return Err(GlesError::BlitError);
++        }
+ 
+         let mut current_fbo = 0i32;
+         gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut current_fbo as *mut _);
 --- /dev/null
 +++ b/src/render_helpers/glass_timer.rs
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,430 @@
 +//! How long the GPU takes for the shell's glass. Off unless someone wants to know:
 +//!
-+//!     touch $XDG_RUNTIME_DIR/niri-glass-time && tail -f $XDG_RUNTIME_DIR/niri-glass-time
++//!     touch $XDG_RUNTIME_DIR/niri-glass-time
 +//!
-+//! There is a line for every second in which glass is drawn, until the file is removed.
++//! Then there is a line in the log for every second in which glass is drawn, until the file is
++//! removed, or five minutes after it was touched. The file is only ever looked at, never opened, so
++//! whatever is there can't block.
 +
 +use std::cell::{Cell, RefCell};
 +use std::collections::{BTreeMap, VecDeque};
 +use std::ffi::CStr;
-+use std::fs::OpenOptions;
-+use std::io::Write as _;
 +use std::path::{Path, PathBuf};
-+use std::time::{Duration, Instant};
++use std::time::{Duration, Instant, SystemTime};
 +
 +use smithay::backend::renderer::gles::{ffi, GlesFrame};
 +
 +const PERIOD: Duration = Duration::from_secs(1);
-+/// More than the GPU is ever behind. Past that, nothing is measured.
++const ON_FOR: Duration = Duration::from_secs(5 * 60);
++/// More than the GPU is ever behind. Past that, whole frames aren't measured.
 +const MAX_PENDING: usize = 512;
 +
 +#[derive(Debug, Clone, Copy, PartialEq)]
@@ -769,19 +792,39 @@
 +}
 +
 +pub struct GlassTimer {
-+    file: Option<PathBuf>,
++    can_measure: bool,
++    switch: Option<PathBuf>,
 +    is_on: Cell<bool>,
 +    looked_at: Cell<Option<Instant>>,
 +    state: RefCell<State>,
 +}
 +
++#[derive(Debug, Default, Clone, Copy, PartialEq)]
++struct Spent {
++    /// Nanoseconds of copies and of lenses.
++    work: [u64; 2],
++    /// Some of it is not known.
++    is_spoiled: bool,
++}
++
 +#[derive(Default)]
 +struct State {
 +    unused: Vec<Query>,
++    /// In the order of the frames, as those are drawn one after the other.
 +    pending: VecDeque<Measured>,
-+    /// Nanoseconds of copies and of lenses, by frame.
-+    frames: BTreeMap<u64, [u64; 2]>,
++    frames: BTreeMap<u64, Spent>,
++    /// The frame that is being drawn.
++    current: u64,
++    /// Nothing more of this frame is measured.
++    refused: Option<u64>,
 +    since: Option<Instant>,
++}
++
++#[cfg(test)]
++thread_local! {
++    /// The switch of timers that are made from now on.
++    pub static SWITCH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
++    pub static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 +}
 +
 +impl GlassTimer {
@@ -790,59 +833,100 @@
 +            let extensions = gl.GetString(ffi::EXTENSIONS);
 +            (!extensions.is_null()).then(|| CStr::from_ptr(extensions.cast()).to_string_lossy())
 +        };
-+        let can_measure = extensions.is_some_and(|all| {
++        let has_queries = extensions.is_some_and(|all| {
 +            all.split(' ')
 +                .any(|name| name == "GL_EXT_disjoint_timer_query")
 +        });
-+        let dir = can_measure.then(|| std::env::var_os("XDG_RUNTIME_DIR"));
++        let can_measure = has_queries && {
++            let mut bits = 0;
++            unsafe { gl.GetQueryivEXT(ffi::TIMESTAMP_EXT, ffi::QUERY_COUNTER_BITS_EXT, &mut bits) };
++            bits > 0
++        };
++        let dir = std::env::var_os("XDG_RUNTIME_DIR");
++        let switch = dir.map(|dir| Path::new(&dir).join("niri-glass-time"));
++        #[cfg(test)]
++        let switch = switch.and(SWITCH.with_borrow(|switch| switch.clone()));
 +        Self {
-+            file: dir
-+                .flatten()
-+                .map(|dir| Path::new(&dir).join("niri-glass-time")),
++            can_measure,
++            switch,
 +            is_on: Cell::new(false),
 +            looked_at: Cell::new(None),
 +            state: Default::default(),
 +        }
 +    }
 +
-+    pub fn begin(&self, frame: &mut GlesFrame<'_, '_>) -> Option<Started> {
-+        let file = self.file.as_ref()?;
-+        let now = Instant::now();
-+        if self.looked_at.get().is_none_or(|at| now - at >= PERIOD) {
-+            self.looked_at.set(Some(now));
-+            self.is_on.set(file.exists());
-+        }
-+        if !self.is_on.get() || self.state.borrow().pending.len() >= MAX_PENDING {
++    pub fn begin(&self, frame: &mut GlesFrame<'_, '_>, number: u64) -> Option<Started> {
++        self.look();
++        if !self.is_on.get() {
 +            return None;
 +        }
-+        self.stamp(frame).map(Started)
++        let may_start = frame.with_context(|gl| {
++            let state = &mut *self.state.borrow_mut();
++            let times = |measured: &Measured| unsafe { times(gl, measured) };
++            state.start(number, times, || was_disjoint(gl))
++        });
++        if !may_start.unwrap_or(false) {
++            return None;
++        }
++        let started = self.stamp(frame).map(Started);
++        if started.is_none() {
++            self.state.borrow_mut().refuse();
++        }
++        started
 +    }
 +
-+    pub fn end(
-+        &self,
-+        frame: &mut GlesFrame<'_, '_>,
-+        started: Option<Started>,
-+        work: Work,
-+        number: u64,
-+    ) {
++    pub fn end(&self, frame: &mut GlesFrame<'_, '_>, started: Option<Started>, work: Work) {
 +        let Some(Started(from)) = started else {
 +            return;
 +        };
-+        let Some(to) = self.stamp(frame) else {
++        let to = self.stamp(frame);
++        let state = &mut *self.state.borrow_mut();
++        let Some(to) = to else {
++            state.unused.push(from);
++            state.refuse();
 +            return;
 +        };
-+        let state = &mut *self.state.borrow_mut();
 +        state.pending.push_back(Measured {
-+            frame: number,
++            frame: state.current,
 +            work,
 +            from,
 +            to,
 +        });
-+        let _ = frame.with_context(|gl| state.collect(gl));
-+        self.write(state);
++
++        let now = Instant::now();
++        if now - *state.since.get_or_insert(now) >= PERIOD {
++            state.since = Some(now);
++            if let Some(line) = line(&state.take_whole()) {
++                info!("shell glass: {line}");
++                #[cfg(test)]
++                LINES.with_borrow_mut(|lines| lines.push(line));
++            }
++        }
++    }
++
++    /// Looks whether someone wants to know, now and then.
++    fn look(&self) {
++        let now = Instant::now();
++        if self.looked_at.get().is_some_and(|at| now - at < PERIOD) {
++            return;
++        }
++        self.looked_at.set(Some(now));
++        let wanted = self.switch.as_deref().is_some_and(is_wanted);
++        if wanted != self.is_on.get() {
++            self.state.borrow_mut().reset();
++            match (wanted, self.can_measure) {
++                (true, true) => info!("shell glass: measuring"),
++                (true, false) => info!("shell glass: this GPU can't be measured"),
++                (false, _) => info!("shell glass: no longer measuring"),
++            }
++        }
++        self.is_on.set(wanted);
 +    }
 +
 +    fn stamp(&self, frame: &mut GlesFrame<'_, '_>) -> Option<Query> {
++        if !self.can_measure {
++            return None;
++        }
 +        let unused = self.state.borrow_mut().unused.pop();
 +        let stamp = frame.with_context(|gl| unsafe {
 +            let query = unused.unwrap_or_else(|| {
@@ -855,56 +939,124 @@
 +        });
 +        stamp.ok()
 +    }
++}
 +
-+    fn write(&self, state: &mut State) {
-+        let now = Instant::now();
-+        let since = *state.since.get_or_insert(now);
-+        if now - since < PERIOD {
-+            return;
-+        }
-+        state.since = Some(now);
-+        let Some(line) = line(&std::mem::take(&mut state.frames)) else {
-+            return;
-+        };
-+        // Not created: without the file, nobody wants to know.
-+        let file = self.file.as_ref().unwrap();
-+        if let Ok(mut file) = OpenOptions::new().append(true).open(file) {
-+            let _ = writeln!(file, "{line}");
-+        }
++/// Whether there is a file that was touched a short while ago. Links aren't followed.
++fn is_wanted(switch: &Path) -> bool {
++    let Ok(found) = switch.symlink_metadata() else {
++        return false;
++    };
++    let touched = found.modified().ok();
++    let age = touched.and_then(|at| SystemTime::now().duration_since(at).ok());
++    found.is_file() && age.is_some_and(|age| age < ON_FOR)
++}
++
++/// When it started and ended, if the GPU is done with it.
++unsafe fn times(gl: &ffi::Gles2, measured: &Measured) -> Option<[i64; 2]> {
++    let mut available = 0;
++    gl.GetQueryObjectuivEXT(measured.to, ffi::QUERY_RESULT_AVAILABLE, &mut available);
++    if available == 0 {
++        return None;
 +    }
++    let mut times = [0i64; 2];
++    gl.GetQueryObjecti64vEXT(measured.from, ffi::QUERY_RESULT, &mut times[0]);
++    gl.GetQueryObjecti64vEXT(measured.to, ffi::QUERY_RESULT, &mut times[1]);
++    Some(times)
++}
++
++/// Whether the GPU's clock was unreliable at any time since this was last asked.
++fn was_disjoint(gl: &ffi::Gles2) -> bool {
++    let mut disjoint = 0;
++    unsafe { gl.GetIntegerv(ffi::GPU_DISJOINT_EXT, &mut disjoint) };
++    disjoint != 0
 +}
 +
 +impl State {
 +    /// Takes what the GPU is done with.
-+    fn collect(&mut self, gl: &ffi::Gles2) {
-+        while let Some(measured) = self.pending.front() {
-+            let [from, to] = [measured.from, measured.to];
-+            let mut times = [0i64; 2];
-+            unsafe {
-+                let mut available = 0;
-+                gl.GetQueryObjectuivEXT(to, ffi::QUERY_RESULT_AVAILABLE, &mut available);
-+                if available == 0 {
-+                    break;
-+                }
-+                gl.GetQueryObjecti64vEXT(from, ffi::QUERY_RESULT, &mut times[0]);
-+                gl.GetQueryObjecti64vEXT(to, ffi::QUERY_RESULT, &mut times[1]);
-+            }
-+            let time = u64::try_from(times[1] - times[0]).unwrap_or(0);
-+            self.frames.entry(measured.frame).or_default()[measured.work as usize] += time;
-+            self.unused.extend([from, to]);
-+            self.pending.pop_front();
++    fn collect(
++        &mut self,
++        mut times: impl FnMut(&Measured) -> Option<[i64; 2]>,
++        was_disjoint: impl FnOnce() -> bool,
++    ) {
++        if self.pending.is_empty() {
++            return;
 +        }
++        let mut done = Vec::new();
++        while let Some(times) = self.pending.front().and_then(&mut times) {
++            done.push((self.pending.pop_front().unwrap(), times));
++        }
++        // Only known once the times were read. Then what is still to come is wrong, too.
++        if was_disjoint() {
++            let done = done.into_iter().map(|(measured, _)| measured);
++            for measured in done.chain(self.pending.drain(..)) {
++                self.frames.entry(measured.frame).or_default().is_spoiled = true;
++                self.unused.extend([measured.from, measured.to]);
++            }
++            return;
++        }
++        for (measured, [from, to]) in done {
++            let spent = self.frames.entry(measured.frame).or_default();
++            match u64::try_from(to - from) {
++                Ok(time) => spent.work[measured.work as usize] += time,
++                Err(_) => spent.is_spoiled = true,
++            }
++            self.unused.extend([measured.from, measured.to]);
++        }
++    }
++
++    /// Whether some work of this frame can be measured.
++    fn start(
++        &mut self,
++        number: u64,
++        times: impl FnMut(&Measured) -> Option<[i64; 2]>,
++        was_disjoint: impl FnOnce() -> bool,
++    ) -> bool {
++        self.current = number;
++        // First of all, as it makes room for more.
++        self.collect(times, was_disjoint);
++        if self.pending.len() >= MAX_PENDING {
++            self.refuse();
++        }
++        self.refused != Some(number)
++    }
++
++    /// A frame of which something is missing isn't measured at all.
++    fn refuse(&mut self) {
++        self.refused = Some(self.current);
++        if self.pending.iter().any(|m| m.frame == self.current) {
++            self.frames.entry(self.current).or_default();
++        }
++        if let Some(spent) = self.frames.get_mut(&self.current) {
++            spent.is_spoiled = true;
++        }
++    }
++
++    /// The frames of which everything is known by now. The others stay for later.
++    fn take_whole(&mut self) -> Vec<[u64; 2]> {
++        let pending = self.pending.front().map(|measured| measured.frame);
++        let first_open = pending.map_or(self.current, |frame| frame.min(self.current));
++        let open = self.frames.split_off(&first_open);
++        let whole = std::mem::replace(&mut self.frames, open);
++        let whole = whole.into_values().filter(|spent| !spent.is_spoiled);
++        whole.map(|spent| spent.work).collect()
++    }
++
++    fn reset(&mut self) {
++        let pending = self.pending.drain(..);
++        self.unused.extend(pending.flat_map(|m| [m.from, m.to]));
++        self.frames.clear();
++        self.since = None;
 +    }
 +}
 +
-+fn line(frames: &BTreeMap<u64, [u64; 2]>) -> Option<String> {
++fn line(frames: &[[u64; 2]]) -> Option<String> {
 +    let count = frames.len();
 +    if count == 0 {
 +        return None;
 +    }
 +    let ms = |ns: u64| ns as f64 / 1e6;
-+    let mean = |work: Work| ms(frames.values().map(|f| f[work as usize]).sum()) / count as f64;
-+    let mut totals: Vec<u64> = frames.values().map(|[copy, lens]| copy + lens).collect();
++    let mean = |work: Work| ms(frames.iter().map(|f| f[work as usize]).sum()) / count as f64;
++    let mut totals: Vec<u64> = frames.iter().map(|[copy, lens]| copy + lens).collect();
 +    totals.sort_unstable();
 +    Some(format!(
 +        "{count} frames, ms per frame: copy {:.3} lens {:.3} both {:.3} 95% {:.3} most {:.3}",
@@ -918,16 +1070,117 @@
 +
 +#[cfg(test)]
 +mod tests {
++    use std::fs::{self, File};
++
 +    use super::*;
++
++    const MS: i64 = 1_000_000;
++
++    /// What the GPU says about everything it was given before.
++    type Before = Option<[i64; 2]>;
++
++    /// Some work of a frame, if it can be measured.
++    fn work(state: &mut State, frame: u64, work: Work, before: Before) -> bool {
++        let can = state.start(frame, |_| before, || false);
++        if can {
++            state.pending.push_back(Measured {
++                frame,
++                work,
++                from: 0,
++                to: 0,
++            });
++        }
++        can
++    }
 +
 +    #[test]
 +    fn a_line_is_about_whole_frames() {
-+        assert_eq!(line(&BTreeMap::new()), None);
-+        let frames = BTreeMap::from([(1, [1_000_000, 500_000]), (2, [0, 500_000])]);
++        assert_eq!(line(&[]), None);
 +        assert_eq!(
-+            line(&frames).unwrap(),
++            line(&[[1_000_000, 500_000], [0, 500_000]]).unwrap(),
 +            "2 frames, ms per frame: copy 0.500 lens 0.500 both 1.000 95% 1.500 most 1.500"
 +        );
++    }
++
++    #[test]
++    fn a_frame_between_two_reports_counts_once() {
++        let mut state = State::default();
++        // 1 ms is known when the report is due, 2 ms more come after it.
++        assert!(work(&mut state, 1, Work::Copy, None));
++        assert!(work(&mut state, 1, Work::Lens, Some([0, MS])));
++        assert_eq!(state.take_whole(), [[0; 2]; 0], "it is still drawn");
++        assert!(work(&mut state, 2, Work::Copy, None));
++        assert_eq!(state.take_whole(), [[0; 2]; 0], "the GPU isn't done");
++        assert!(work(&mut state, 3, Work::Copy, Some([MS, 3 * MS])));
++        assert_eq!(state.take_whole(), [[1_000_000, 2_000_000], [2_000_000, 0]]);
++        assert_eq!(state.take_whole(), [[0; 2]; 0], "only once");
++    }
++
++    #[test]
++    fn a_disjoint_measurement_is_discarded() {
++        let mut state = State::default();
++        work(&mut state, 1, Work::Copy, None);
++        work(&mut state, 2, Work::Copy, Some([0, MS]));
++        work(&mut state, 2, Work::Lens, Some([0, MS]));
++        work(&mut state, 3, Work::Copy, None);
++        // 2 is done, and 3 isn't.
++        let mut results = [Some([0, 900 * MS]), None].into_iter();
++        state.start(4, |_| results.next().unwrap(), || true);
++        assert!(state.pending.is_empty());
++        assert_eq!(state.take_whole(), [[1_000_000, 0]], "only the first");
++
++        // A clock that runs backwards isn't 0 ms.
++        work(&mut state, 5, Work::Copy, None);
++        work(&mut state, 6, Work::Copy, Some([MS, 0]));
++        work(&mut state, 7, Work::Copy, Some([0, MS]));
++        assert_eq!(state.take_whole(), [[1_000_000, 0]]);
++    }
++
++    #[test]
++    fn a_gpu_that_is_behind_is_measured_again_later() {
++        let mut state = State::default();
++        for _ in 0..MAX_PENDING {
++            assert!(work(&mut state, 1, Work::Lens, None));
++        }
++        for frame in 1..2000 {
++            assert!(!work(&mut state, frame, Work::Lens, None), "{frame}");
++        }
++        assert!(state.frames.len() <= 1, "{}", state.frames.len());
++        // There is room again, but this frame has already lost some.
++        assert!(!work(&mut state, 1999, Work::Lens, Some([0, MS])));
++        assert!(work(&mut state, 2000, Work::Lens, None));
++        work(&mut state, 2001, Work::Lens, Some([0, MS]));
++        assert_eq!(state.take_whole(), [[0, 1_000_000]], "without the first");
++    }
++
++    #[test]
++    fn only_a_file_that_was_just_touched_is_a_switch() {
++        let dir = tempfile_dir("switch");
++        let switch = dir.join("switch");
++        assert!(!is_wanted(&switch));
++
++        let file = File::create(&switch).unwrap();
++        assert!(is_wanted(&switch));
++        let set = |at| file.set_modified(at).unwrap();
++        set(SystemTime::now() - ON_FOR + Duration::from_secs(20));
++        assert!(is_wanted(&switch));
++        set(SystemTime::now() - ON_FOR);
++        assert!(!is_wanted(&switch), "forgotten");
++        set(SystemTime::now() + Duration::from_secs(3600));
++        assert!(!is_wanted(&switch), "it would stay on for longer");
++
++        set(SystemTime::now());
++        let link = dir.join("link");
++        std::os::unix::fs::symlink(&switch, &link).unwrap();
++        assert!(!is_wanted(&link));
++        assert!(!is_wanted(&dir));
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    fn tempfile_dir(name: &str) -> PathBuf {
++        let dir = std::env::temp_dir().join(format!("niri-glass-{name}-{}", std::process::id()));
++        fs::create_dir_all(&dir).unwrap();
++        dir
 +    }
 +}
 --- a/src/render_helpers/mod.rs
@@ -1428,7 +1681,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shell_glass.rs
-@@ -0,0 +1,786 @@
+@@ -0,0 +1,823 @@
 +//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
 +//!
 +//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
@@ -1474,6 +1727,9 @@
 +
 +/// How many lenses of an output can refract all that is below them.
 +const MAX_OWN_COPIES: usize = 4;
++
++/// More than there are kinds of errors, each of which is there once at most.
++const MAX_ERRORS: usize = 32;
 +
 +pub struct ShellGlassProgram {
 +    program: ffi::types::GLuint,
@@ -1680,14 +1936,9 @@
 +            drawn.resize_with(lenses.len(), Default::default);
 +        }
 +
-+        let output = Rectangle::from_size(place.view.to_physical_precise_round(place.scale));
++        let output = place.output();
 +        for (lens, drawn) in lenses.iter().zip(&mut *drawn).rev() {
-+            let mut lens = *lens;
-+            lens.0[0][3] *= place.alpha;
-+            if !lens.is_visible() {
-+                continue;
-+            }
-+            let Some(geometry) = on_output(&lens, &place, output) else {
++            let Some((lens, geometry)) = seen(lens, &place) else {
 +                continue;
 +            };
 +            let area = copied(&lens, geometry, place.scale, output);
@@ -1758,8 +2009,28 @@
 +    }
 +}
 +
-+pub fn has_glass(states: &SurfaceData) -> bool {
-+    shell_glass(states).iter().any(Lens::is_visible)
++impl SurfacePlace {
++    fn output(&self) -> Rectangle<i32, Physical> {
++        Rectangle::from_size(self.view.to_physical_precise_round(self.scale))
++    }
++}
++
++/// Whether any of it can be seen there.
++pub fn has_glass(states: &SurfaceData, place: &SurfacePlace) -> bool {
++    shell_glass(states)
++        .iter()
++        .any(|lens| seen(lens, place).is_some())
++}
++
++/// A lens with the opacity of its surface and where it is, if it can be seen.
++fn seen(lens: &Lens, place: &SurfacePlace) -> Option<(Lens, Rectangle<i32, Physical>)> {
++    let mut lens = *lens;
++    lens.0[0][3] *= place.alpha;
++    if !lens.is_visible() {
++        return None;
++    }
++    let geometry = on_output(&lens, place, place.output())?;
++    Some((lens, geometry))
 +}
 +
 +/// A rectangle of the lens, on the output.
@@ -1791,7 +2062,9 @@
 +) -> Option<Rectangle<i32, Physical>> {
 +    let [w, h, ..] = lens.0[1];
 +    placed(lens, [0., 0., w, h], place)
-+        .intersection(clip(lens, place))?
++        .intersection(clip(lens, place))
++        // Before it is rounded up to whole pixels.
++        .filter(|rect| !rect.is_empty())?
 +        .to_physical(place.scale)
 +        .to_i32_up::<i32>()
 +        .intersection(output)
@@ -1803,6 +2076,8 @@
 +    /// Copies the whole output, to compare with.
 +    pub static COPY_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 +    pub static FAIL_TO_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    /// How often an error was returned, if that never ends. 0 if it does.
++    pub static ENDLESS_ERRORS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 +    pub static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 +}
 +
@@ -1854,6 +2129,21 @@
 +    along_slope.max(refracted) + lens.blur() + 2.
 +}
 +
++/// Forgets the errors of others, unless there are always more, as without a context.
++pub(super) fn drain_errors(mut next: impl FnMut() -> ffi::types::GLenum) -> bool {
++    #[cfg(test)]
++    let mut next = || {
++        let calls = ENDLESS_ERRORS.get();
++        if calls == 0 {
++            return next();
++        }
++        assert!(calls < 1000, "it never stops");
++        ENDLESS_ERRORS.set(calls + 1);
++        ffi::INVALID_OPERATION
++    };
++    (0..MAX_ERRORS).any(|_| next() == ffi::NO_ERROR)
++}
++
 +/// Whatever fails here fails again in the next frame.
 +fn warn_once(err: anyhow::Error) {
 +    static WARN: Once = Once::new();
@@ -1896,7 +2186,7 @@
 +        }
 +    };
 +
-+    let time = program.timer.begin(frame);
++    let time = program.timer.begin(frame, number);
 +    let res = blit_framebuffer(frame, from, &texture, size).context("error copying what is below");
 +    let res = res.and_then(|()| {
 +        frame.with_context(|gl| unsafe {
@@ -1922,7 +2212,7 @@
 +            Ok(())
 +        })?
 +    });
-+    program.timer.end(frame, time, Work::Copy, number);
++    program.timer.end(frame, time, Work::Copy);
 +    res?;
 +
 +    let whole = Rectangle::from_size(Size::from((1., 1.)));
@@ -1971,10 +2261,10 @@
 +        let mut lens = *self.lens;
 +        lens.0[3][3] = if texture.is_some() { 1. } else { 0. };
 +
-+        let time = program.timer.begin(frame);
++        let time = program.timer.begin(frame, self.number);
 +        let location = gpu_span_location!("draw shell glass");
 +        let res = frame.with_profiled_context(location, |gl| unsafe {
-+            while gl.GetError() != ffi::NO_ERROR {}
++            ensure!(drain_errors(|| gl.GetError()), "errors without an end");
 +
 +            gl.UseProgram(program.program);
 +            gl.Enable(ffi::BLEND);
@@ -2006,7 +2296,7 @@
 +            ensure!(err == ffi::NO_ERROR, "error {err:#x} drawing");
 +            Ok(())
 +        });
-+        program.timer.end(frame, time, Work::Lens, self.number);
++        program.timer.end(frame, time, Work::Lens);
 +        res?
 +    }
 +
@@ -2217,17 +2507,16 @@
 +}
 --- a/src/tests/mod.rs
 +++ b/src/tests/mod.rs
-@@ -15,6 +15,7 @@ mod material;
- mod pointer_warping;
- mod power_key;
- mod remove_output;
+@@ -22,3 +22,6 @@ mod virtual_pointer;
+ mod wake_prompt;
+ mod window_controls;
+ mod window_opening;
++
++// By itself, so that patches that add others next to each other still apply.
 +mod shell_glass;
- mod touch_overview;
- mod touch_windows;
- mod transactions;
 --- /dev/null
 +++ b/src/tests/shell_glass.rs
-@@ -0,0 +1,984 @@
+@@ -0,0 +1,1135 @@
 +//! The glass of the shell: that it is of the same frame as what is behind it and what is on it, and
 +//! that nothing it does or fails to do harms that frame.
 +
@@ -2249,6 +2538,7 @@
 +use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 +use smithay::utils::Size;
 +use wayland_client::delegate_noop;
++use wayland_client::protocol::wl_region::WlRegion;
 +use wayland_client::protocol::wl_registry::WlRegistry;
 +use wayland_client::protocol::wl_shm::{Format, WlShm};
 +use wayland_client::protocol::wl_shm_pool::WlShmPool;
@@ -2259,12 +2549,14 @@
 +use crate::protocols::raw::niri_shell_glass::v1::client::niri_shell_glass_manager_v1::NiriShellGlassManagerV1;
 +use crate::protocols::raw::niri_shell_glass::v1::client::niri_shell_glass_v1::NiriShellGlassV1;
 +use crate::protocols::shell_glass::VECTORS;
++use crate::render_helpers::glass_timer::{LINES, SWITCH};
 +use crate::render_helpers::shaders::Shaders;
-+use crate::render_helpers::shell_glass::{COPIES, COPY_ALL, FAIL_TO_COPY};
++use crate::render_helpers::shell_glass::{COPIES, COPY_ALL, ENDLESS_ERRORS, FAIL_TO_COPY};
 +use crate::render_helpers::{copy_framebuffer, RenderCtx, RenderTarget};
 +
 +delegate_noop!(ClientState: NiriShellGlassManagerV1);
 +delegate_noop!(ClientState: NiriShellGlassV1);
++delegate_noop!(ClientState: WlRegion);
 +delegate_noop!(ClientState: ignore WlShm);
 +delegate_noop!(ClientState: WlShmPool);
 +
@@ -2958,6 +3250,150 @@
 +    assert_eq!(scene.effects(), 0);
 +}
 +
++/// What nobody sees can't make niri draw what is behind an opaque panel.
++#[test]
++fn egl_shell_glass_that_is_not_seen_costs_nothing() {
++    let mut scene = Scene::new("scale 1.5");
++    let grey = [u32::MAX / 2, u32::MAX / 2, u32::MAX / 2, u32::MAX];
++    let id = scene.id;
++    let panel = layer(&mut scene.f, id, Layer::Top, "panel", 700, grey);
++    let compositor = scene.f.client(id).state.compositor.clone().unwrap();
++    let client = scene.f.client(id);
++    let all = compositor.create_region(&client.qh, ());
++    all.add(0, 0, 4000, 4000);
++    panel.set_opaque_region(Some(&all));
++    panel.commit();
++    scene.f.double_roundtrip(id);
++
++    let whole = pill(300., 200.);
++    let unseen = [
++        ("no lens", vec![]),
++        (
++            "right of the output",
++            vec![with(whole, |lens| lens[0][0] = 9000.)],
++        ),
++        ("above it", vec![with(whole, |lens| lens[0][1] = -300.)]),
++        ("no width", vec![with(whole, |lens| lens[1][0] = 0.)]),
++        ("no height", vec![with(whole, |lens| lens[1][1] = 0.)]),
++        (
++            "an empty clip",
++            vec![with(whole, |lens| lens[2] = [310.3, 205.3, 0., 10.])],
++        ),
++        (
++            "a clip elsewhere",
++            vec![with(whole, |lens| lens[2] = [900., 500., 50., 50.])],
++        ),
++        ("no opacity", vec![with(whole, |lens| lens[0][3] = 0.)]),
++    ];
++    for (what, lenses) in unseen {
++        scene.set(&lenses);
++        let mut screen = scene.screen();
++        let before = scene.draw(&mut screen).1;
++        scene.move_window(160.);
++        let (drawn, after) = scene.draw(&mut screen);
++        assert!(!drawn, "{what}");
++        assert_same(&after, &before, what);
++        assert_eq!(scene.effects(), 0, "{what}");
++        scene.move_window(150.);
++    }
++
++    // One that is seen needs what is there.
++    scene.set(&[whole]);
++    let mut screen = scene.screen();
++    let before = scene.draw(&mut screen).1;
++    scene.move_window(160.);
++    let (drawn, after) = scene.draw(&mut screen);
++    assert!(drawn && after != before);
++}
++
++/// Measures while it is asked to, and nothing at the switch can hold up a frame.
++#[test]
++fn egl_shell_glass_is_timed() {
++    let dir = std::env::temp_dir().join(format!("niri-glass-timer-{}", std::process::id()));
++    std::fs::create_dir_all(&dir).unwrap();
++    let switch = dir.join("switch");
++    let pipe = dir.join("pipe");
++    let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
++    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
++    SWITCH.set(Some(switch.clone()));
++    let mut scene = Scene::new("scale 1.5");
++    let mut screen = scene.screen();
++
++    let mut by = 0.;
++    let mut draw_for = |scene: &mut Scene, time: std::time::Duration| {
++        let start = std::time::Instant::now();
++        while start.elapsed() < time {
++            by = if by == 0. { 10. } else { 0. };
++            scene.set(&[pill(300. + by, 200.)]);
++            assert!(scene.draw(&mut screen).0);
++        }
++    };
++    let second = std::time::Duration::from_secs(1);
++    draw_for(&mut scene, second * 2);
++    assert_eq!(LINES.take(), [""; 0], "off");
++
++    // A pipe that nobody reads, by itself and behind a link.
++    for linked in [false, true] {
++        if linked {
++            std::os::unix::fs::symlink(&pipe, &switch).unwrap();
++        } else {
++            std::fs::rename(&pipe, &switch).unwrap();
++        }
++        let (done, is_done) = std::sync::mpsc::channel::<()>();
++        let at = switch.clone();
++        let watch = std::thread::spawn(move || {
++            let late = is_done.recv_timeout(second * 20)
++                == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
++            // Lets go of whoever waits for it.
++            use std::os::unix::fs::OpenOptionsExt as _;
++            let mut options = File::options();
++            let reader = late.then(|| options.read(true).custom_flags(libc::O_NONBLOCK).open(at));
++            // For as long as the test runs.
++            std::mem::forget(reader);
++            late
++        });
++        draw_for(&mut scene, second * 3);
++        let _ = done.send(());
++        assert!(
++            !watch.join().unwrap(),
++            "a pipe held up the frame, linked: {linked}"
++        );
++        assert_eq!(LINES.take(), [""; 0], "a pipe is no switch");
++        if linked {
++            std::fs::remove_file(&switch).unwrap();
++        } else {
++            std::fs::rename(&switch, &pipe).unwrap();
++        }
++    }
++
++    File::create(&switch).unwrap();
++    draw_for(&mut scene, second * 4);
++    let lines = LINES.take();
++    assert!(!lines.is_empty(), "on");
++    for line in &lines {
++        let words: Vec<_> = line.split(' ').collect();
++        let value = |name| {
++            let at = words.iter().position(|word| *word == name).unwrap();
++            words[at + 1].parse::<f64>().unwrap()
++        };
++        assert!(words[0].parse::<usize>().unwrap() > 0, "{line}");
++        assert!(value("copy") > 0. && value("lens") > 0., "{line}");
++        assert!(value("most") >= value("95%"), "{line}");
++    }
++    assert_eq!(
++        std::fs::metadata(&switch).unwrap().len(),
++        0,
++        "it is only looked at"
++    );
++
++    std::fs::remove_file(&switch).unwrap();
++    draw_for(&mut scene, second * 2);
++    LINES.take();
++    draw_for(&mut scene, second * 2);
++    assert_eq!(LINES.take(), [""; 0], "off again");
++    std::fs::remove_dir_all(&dir).unwrap();
++}
++
 +#[test]
 +fn egl_shell_glass_over_fullscreen() {
 +    let mut scene = Scene::new("scale 1.5");
@@ -3068,6 +3504,10 @@
 +    scene.move_window(150.);
 +    check(&scene.draw(&mut screen).1, "no copy any more");
 +    FAIL_TO_COPY.set(false);
++
++    ENDLESS_ERRORS.set(1);
++    check(&scene.fresh(), "errors without an end");
++    assert!(ENDLESS_ERRORS.replace(0) > 1);
 +
 +    let program = scene.renderer(|r| Shaders::get(r).shell_glass.take());
 +    assert!(program.is_some());
