@@ -1605,7 +1605,8 @@ function dropBody(px, py, s) {
 /**
  * the same, leaning: behind the wall that leads, each layer is drawn out towards
  * the foot; ahead of it the flare is pressed against the wall, to
- * flare / (flare + tail) of its width, so it steepens and never quite goes.
+ * flare / (flare + tail) of its width, or it would spread as the back does. the
+ * smooth minimum with the bezel takes that back: as drawn, the front hardly moves.
  */
 function dropLeant(px, py, s, lean) {
   const way = lean < 0 ? -1 : 1;

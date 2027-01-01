@@ -1,7 +1,7 @@
 // NavigationBlob.qml
 // what a navigation swipe looks like: a bead of the bezel's own black, in the shape,
 // shader and springs of the launcher's drop (launcher/droplet.ts), turned to the edge it
-// hangs from. moved along it, its foot trails and its front gives way. it only draws: the caller recognises the gesture and runs the action.
+// hangs from. moved along it, its foot trails. it only draws: the caller recognises the gesture and runs the action.
 //
 // one rule on every edge: it is under the finger along it, from the first frame to the
 // lift, and only that takes it away. it never leaves the edge: it stretches into the
@@ -223,7 +223,7 @@ Item {
         Fluid { id: mark; tuning: Design.Theme.t.layerEnter }
         Fluid { id: lit; tuning: Design.Theme.t.layerEnter }
 
-        // all of it on the output.
+        // its body on the output; in a corner the flare runs off it.
         readonly property real margin: 60
         function within(x: real, most: real): real { return Math.max(Math.min(x, most - margin), margin) }
         readonly property real at: within(along.position, zone === "bottom" ? parent.width : parent.height)

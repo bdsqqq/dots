@@ -24,6 +24,8 @@ Item {
     }
     ShaderEffectSource { id: seen; anchors.fill: parent; visible: false; sourceItem: painting.visible ? painting : backdrop }
     Primitives.NavigationBlob { id: blob; anchors.fill: parent }
+    property int frames: 0
+    Connections { target: scene.Window.window; function onFrameSwapped() { scene.frames++ } }
 
     TestCase {
         name: "blob"
@@ -38,7 +40,7 @@ Item {
         function drawn() { return blob.children.filter(b => b.drop) }
         function held() { return blob.children.find(b => b.phase === "held") }
         // what a finger that deep has out, with and without a glyph.
-        function shape(deep, told) { return Logic.beadShape(Logic.beadDepth(deep), told ? 1 : 0) }
+        function shape(deep, told) { return Drops.dropTall(Logic.beadShape(Logic.beadDepth(deep), told ? 1 : 0).tip, 0) }
         // the bead's middle on the output.
         function bead(body) { return body.mapToItem(scene, body.drop.x, body.drop.y) }
         property string was: ""
@@ -401,7 +403,8 @@ Item {
             backdrop.color = "black"
             try {
                 swipe(d)
-                const at = bead(held())
+                // where its glyph is: its own middle can be behind the bezel.
+                const b = held(), at = b.mapToItem(scene, b.drop.x, b.drop.mark)
                 const shot = grabImage(scene)
                 // outside the sign, scan across the free sides of the bead.
                 for (const sign of [-1, 1]) {
@@ -429,6 +432,77 @@ Item {
                 fuzzyCompare(bead(b)[along], at[along], 0.01)
                 compare(b.drop.root, b.drop.x)
             }
+        }
+
+        // along the edge: the foot trails, whichever way; a stop, and it is under the head again.
+        function slide(d, from, to, steps) {
+            const b = held(), bottom = d.zone === "bottom"
+            for (let i = 1; i <= steps; i++) {
+                const a = from + (to - from) * i / steps
+                blob.follow(bottom ? a : d.from.x, bottom ? d.from.y : a, null, false)
+                const at = bead(b), want = Math.min(Math.max(a, 60), (bottom ? 640 : 400) - 60)
+                fuzzyCompare(bottom ? at.x : at.y, want, 0.01, "the head is the finger's")
+                wait(8)
+                const s = b.drop
+                for (let y = 0; y < s.tip - 1; y += 4) verify(Drops.dropField(s.x, y, s) < 0, `off the bezel at ${y}: ${JSON.stringify(s)}`)
+            }
+            return b
+        }
+        // how far its black goes along the bezel, each way on the output.
+        function spread(b) {
+            const out = { less: 0, more: 0 }
+            for (const way of [-1, 1]) for (let i = 1; i < 300 && Drops.dropField(b.drop.x + way * i, 1, b.drop) < 0; i++) {
+                const p = b.mapToItem(scene, b.drop.x + way * i, 1), c = b.mapToItem(scene, b.drop.x, 1)
+                out[p.x + p.y < c.x + c.y ? "less" : "more"] = i
+            }
+            return out
+        }
+        function test_trails_data() {
+            const out = []
+            for (const zone of ["left", "right", "bottom"]) for (const deep of [20, 66, 200]) out.push({ tag: `${zone} ${deep}`, zone, deep })
+            return out
+        }
+        function test_trails(d) {
+            const bottom = d.zone === "bottom", most = bottom ? 640 : 400
+            const s = { zone: d.zone, from: bottom ? Qt.point(100, 400 - d.deep) : Qt.point(d.zone === "left" ? d.deep : 640 - d.deep, 100) }
+            // from the bezel, or it would show ahead of the finger until it had moved.
+            blob.begin(d.zone, bottom ? 100 : s.from.x < 320 ? 4 : 636, bottom ? 396 : 100)
+            blob.follow(s.from.x, s.from.y, null, false)
+            still()
+            const b = held(), rest = spread(b)
+            fuzzyCompare(rest.less, rest.more, 1)
+            slide(s, 100, 300, 16)
+            let now = spread(b)
+            verify(now.less > rest.less + 5 && Math.abs(now.more - rest.more) < (now.less - rest.less) / 2, `on: ${JSON.stringify([rest, now])}`)
+            slide(s, 300, 100, 16)
+            now = spread(b)
+            verify(now.more > rest.more + 5 && Math.abs(now.less - rest.less) < (now.more - rest.more) / 2, `back: ${JSON.stringify([rest, now])}`)
+            still()
+            compare(JSON.stringify(spread(b)), JSON.stringify(rest))
+            fuzzyCompare(b.drop.lean, 0, 0.01)
+            // into both corners, and lifted in one while it still trails.
+            slide(s, 100, most, 16)
+            slide(s, most, 0, 16)
+            blob.retract()
+            tryVerify(() => !blob.active, 1000)
+            compare(Design.Motion.active, 0)
+        }
+        // nothing is drawn again once it is still, nor once it is gone.
+        function test_idle_data() { return swipes }
+        function test_idle(d) {
+            swipe(d)
+            tryCompare(held().drop, "lean", 0, 2000)
+            wait(200)
+            let was = scene.frames
+            verify(was > 0)
+            wait(400)
+            compare(scene.frames, was, "still, it draws")
+            blob.retract()
+            tryVerify(() => !blob.active, 1000)
+            wait(100)
+            was = scene.frames
+            wait(400)
+            compare(scene.frames, was, "gone, it draws")
         }
 
         // a rotation is at once.

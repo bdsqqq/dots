@@ -2909,8 +2909,7 @@ function beadTravel(depth) {
 
 /**
  * how tall a bead `depth` px deep is: its outline is the launcher's drop of that
- * height (../launcher/droplet.ts dropTall). thinner the more it is stretched: it is
- * the same liquid. at 0 it is wholly behind the bezel. `seat`, 0..1: how much of the
+ * height (../launcher/droplet.ts dropTall). at 0 it is wholly behind the bezel. `seat`, 0..1: how much of the
  * room its glyph needs it makes. `tip` is its far end; `fade`, over how many px the
  * bezel's black leaves it.
  */
