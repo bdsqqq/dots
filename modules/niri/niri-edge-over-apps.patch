@@ -1,0 +1,1614 @@
+--- a/src/input/shell_edge.rs
++++ b/src/input/shell_edge.rs
+@@ -1,59 +1,127 @@
+ use std::any::TypeId;
+ 
+ use smithay::backend::input::{
+-    AbsolutePositionEvent, Device, Event, InputEvent, InputTime, TouchEvent, TouchSlot,
++    AbsolutePositionEvent, Device, DeviceCapability, Event, InputEvent, InputTime, TouchEvent,
++    TouchSlot,
+ };
+ use smithay::backend::libinput::LibinputInputBackend;
+-use smithay::input::touch::{TouchDownGrab, UpEvent};
++use smithay::desktop::{PopupKeyboardGrab, PopupPointerGrab, PopupUngrabStrategy};
++use smithay::input::keyboard::KeyboardGrab;
++use smithay::input::pointer::PointerGrab;
++use smithay::input::touch::{MotionEvent, TouchDownGrab, UpEvent};
+ use smithay::utils::SERIAL_COUNTER;
+ 
+ use super::click_grab::ClickGrab;
+ use super::window_controls::WindowControlGrab;
+-use super::{modifiers_from_state, InputBackend};
++use super::InputBackend;
+ use crate::ipc::shell_edge::Point;
++use crate::layout::LayoutElement as _;
+ use crate::niri::{LockState, State};
+ use crate::ui::wake_prompt::WakePrompt;
+ use crate::utils::get_credentials_for_surface;
+ 
+ impl State {
++    /// Whether a press may be for a control of a window.
+     pub(super) fn shell_touch_allowed(&self) -> bool {
++        let n = &self.niri;
+         self.shell_edge_refusal().is_none()
++            && n.popup_grab.is_none()
++            && !n.seat.get_keyboard().is_some_and(|k| k.is_grabbed())
++            && !self.pointer_grab_in_the_way()
+     }
+ 
+-    fn shell_edge_refusal(&self) -> Option<&'static str> {
++    /// Why the shell's gestures wait. An app must never be able to cause any of these.
++    pub(super) fn shell_edge_refusal(&self) -> Option<&'static str> {
+         let n = &self.niri;
++        // Nothing of the shell is on the screen, or the touch is meant to wake it up.
+         if !matches!(n.lock_state, LockState::Unlocked)
+             || !self.backend.is_active()
+             || !n.monitors_active
+             || n.is_lid_closed
+-            || n.should_ignore_power_key()
+             || !matches!(n.wake_prompt, WakePrompt::Off)
+         {
+             return Some("session");
+         }
++        // They are above the shell, and take every touch.
+         if n.window_mru_ui.is_open() || n.screenshot_ui.is_open() || n.exit_confirm_dialog.is_open()
+         {
+             return Some("dialog");
+         }
+-        if n.popup_grab.is_some() {
+-            return Some("popup_grab");
+-        }
+-        if n.seat.get_keyboard().is_some_and(|k| k.is_grabbed()) {
+-            return Some("keyboard_grab");
+-        }
+-        // an ordinary press holds this grab until its release. a controller can
+-        // hold a mouse button for a whole game, or lose the release.
+-        if n.seat.get_pointer().is_some_and(|p| {
+-            p.with_grab(|_, grab| {
++        None
++    }
++
++    /// A press that is only held is in nobody's way: a controller can hold one for a whole game.
++    /// And a finger takes over from a mouse on a control by itself.
++    fn pointer_grab_in_the_way(&self) -> bool {
++        let pointer = self.niri.seat.get_pointer();
++        let in_the_way = pointer.and_then(|pointer| {
++            pointer.with_grab(|_, grab| {
+                 let grab = grab.as_any();
+-                // A finger takes over from a mouse on a control.
+                 !grab.is::<ClickGrab<State>>() && !grab.is::<WindowControlGrab>()
+             })
+-            .unwrap_or(false)
+-        }) {
+-            return Some("pointer_grab");
++        });
++        in_the_way.unwrap_or(false)
++    }
++
++    /// Takes all fingers away from the clients, and ends what they were in the middle of.
++    pub(super) fn take_touch_from_clients(&mut self) {
++        if let Some(mut popup) = self.niri.popup_grab.take() {
++            popup.grab.ungrab(PopupUngrabStrategy::All);
++        }
++        self.end_popup_seat_grabs();
++        if self.pointer_grab_in_the_way() {
++            let pointer = self.niri.seat.get_pointer().unwrap();
++            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
++        }
++
++        let Some(touch) = self.niri.seat.get_touch() else {
++            return;
++        };
++        // A drag would keep the cancel from its client.
++        touch.unset_grab(self);
++        let held = self.niri.shell_edge.held();
++        let held = held.iter().map(|(id, h)| (id.clone(), h.at, h.told));
++        let mut any = false;
++        for (id, at, told) in held.collect::<Vec<_>>() {
++            let slot = TouchSlot::from(u32::try_from(id.1).ok());
++            if !self.niri.suppress_touch(id) {
++                continue;
++            }
++            // Smithay cancels only those that have done something since the last frame, and would
++            // keep a still one for the client, which has lost them all.
++            any |= at.is_some();
++            if let Some(location) = at.filter(|_| !told) {
++                let event = MotionEvent {
++                    slot,
++                    location,
++                    time: InputTime::now(),
++                };
++                touch.motion(self, None, &event);
++            }
++        }
++        if any {
++            touch.cancel(self);
++        }
++    }
++
++    /// Ends the grabs of a menu that has closed. Smithay does it only with the next event from the
++    /// mouse or the keyboard, which may never come.
++    pub(crate) fn end_popup_seat_grabs(&mut self) {
++        let seat = self.niri.seat.clone();
++        if let Some(pointer) = seat.get_pointer() {
++            let is_popup = |grab: &dyn PointerGrab<State>| grab.is::<PopupPointerGrab<State>>();
++            if pointer.with_grab(|_, grab| is_popup(grab)) == Some(true) {
++                pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
++            }
++        }
++        if let Some(keyboard) = seat.get_keyboard() {
++            let is_popup = |grab: &dyn KeyboardGrab<State>| grab.is::<PopupKeyboardGrab<State>>();
++            if keyboard.with_grab(|_, grab| is_popup(grab)) == Some(true) {
++                keyboard.unset_grab(self);
++                let focus = self.niri.keyboard_focus.surface().cloned();
++                keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
++            }
+         }
+-        None
+     }
+ 
+     /// Lets go of contacts whose release is known to be lost, for the client too.
+@@ -62,7 +130,7 @@
+     ///
+     /// A grab of ours ends with the last finger that it follows, and goes on without the others.
+     pub(crate) fn release_lost_touches(&mut self, lost: impl Fn(&(String, i32)) -> bool) {
+-        let held = self.niri.shell_edge.held().iter();
++        let held = self.niri.shell_edge.held().keys();
+         let lost: Vec<_> = held.filter(|id| lost(id)).cloned().collect();
+         if lost.is_empty() {
+             return;
+@@ -113,17 +181,32 @@
+     }
+ 
+     fn shell_edge_allowed(&self) -> bool {
++        self.shell_edge_refusal().is_none()
++            && !self.niri.layout.is_overview_open()
++            && !self.edge_finger_drags_window()
++    }
++
++    /// Whether the finger has turned out to drag something, like a titlebar near the bezel.
++    ///
++    /// Only beside the shell's own strips. A window that fills the screen leaves no room for them,
++    /// and could keep the edges for itself that way.
++    fn edge_finger_drags_window(&self) -> bool {
+         let n = &self.niri;
+-        self.shell_touch_allowed()
+-            && !n.layout.is_overview_open()
+-            && n.seat.get_touch().is_some_and(|t| {
+-                // smithay installs this implicit grab on every ordinary app down.
+-                t.with_grab(|_, grab| {
+-                    let control = grab.as_any().downcast_ref::<WindowControlGrab>();
+-                    grab.as_any().is::<TouchDownGrab<State>>()
+-                        || control.is_some_and(|grab| grab.is_shell())
+-                })
+-                .unwrap_or(true)
++        let output = n.output_for_touch();
++        let fills = output
++            .and_then(|output| n.layout.monitor_for_output(output))
++            .is_none_or(|mon| {
++                let mut windows = mon.active_workspace_ref().windows();
++                windows.any(|win| !win.sizing_mode().is_normal())
++            });
++        !fills
++            && n.seat.get_touch().is_some_and(|touch| {
++                let drags = touch.with_grab(|_, grab| {
++                    !grab.is::<TouchDownGrab<State>>()
++                        && !grab.is::<WindowControlGrab>()
++                        && n.shell_edge.is_contact(grab.start_data().slot.into())
++                });
++                drags.unwrap_or(false)
+             })
+     }
+ 
+@@ -179,26 +262,22 @@
+             return Err(None);
+         }
+         if let Some((surface, _)) = under.surface {
+-            match get_credentials_for_surface(&surface) {
+-                None => return Err(Some("unknown_owner")),
+-                Some(creds) if creds.pid == pid => return Err(None),
+-                Some(_) => (),
++            // An app that has just died has none.
++            if get_credentials_for_surface(&surface).is_some_and(|creds| creds.pid == pid) {
++                return Err(None);
+             }
+         }
+         if let Some(reason) = self.shell_edge_refusal() {
+             return Err(Some(reason));
+         }
+-        if !n.shell_edge.held().is_empty() {
+-            return Err(Some("second_finger"));
+-        }
+-        if n.seat.get_touch().is_none_or(|t| t.is_grabbed()) {
+-            return Err(Some("touch_grab"));
++        // The shell has a finger already.
++        let ms = evt.time().micros() / 1000;
++        if !n.shell_edge.is_replaceable(ms) {
++            return Err(None);
+         }
+-        let mods = n.seat.get_keyboard().ok_or(None)?.modifier_state();
+-        if modifiers_from_state(mods)
+-            .contains(self.backend.mod_key(&n.config.borrow()).to_modifiers())
+-        {
+-            return Err(Some("modifier"));
++        // A hand is for the compositor. Only fingers that land together are one.
++        if n.hand_has_touch() || n.shell_edge.may_be_hand(ms) {
++            return Err(Some("second_finger"));
+         }
+         Ok(point)
+     }
+@@ -231,7 +310,7 @@
+             _ => (),
+         }
+         self.refresh_shell_touch();
+-        let first = self.niri.shell_edge.held().is_empty();
++        let first = self.niri.is_first_finger();
+         match input {
+             InputEvent::TouchDown { event } => {
+                 let point = self.shell_edge_down(event);
+@@ -254,6 +333,19 @@
+                     point,
+                     event.time().micros() / 1000,
+                 );
++                let id = (event.device().id(), event.slot().into());
++                if self.niri.shell_edge.is_pull()
++                    && self.niri.shell_edge.is_contact(id.1)
++                    && !self.niri.is_suppressed(&id)
++                {
++                    // X11 has no cancel, and Xwayland lifts the finger instead. That is no click
++                    // once it has moved.
++                    if let Some(at) = self.compute_touch_location(event) {
++                        self.niri.shell_edge.note(&id, at, false);
++                    }
++                    self.niri.cancel_touch_overview();
++                    self.take_touch_from_clients();
++                }
+             }
+             InputEvent::TouchUp { event } => self.niri.shell_edge.up(
+                 (event.device().id(), event.slot().into()),
+@@ -265,12 +357,38 @@
+                 event.time().micros() / 1000,
+                 true,
+             ),
+-            InputEvent::DeviceAdded { .. } => self.niri.shell_edge.device_changed(None),
++            // A game's virtual controller comes and goes as it likes.
++            InputEvent::DeviceAdded { device }
++                if device.has_capability(DeviceCapability::Touch) =>
++            {
++                self.niri.shell_edge.cancel()
++            }
+             InputEvent::DeviceRemoved { device } => {
+-                self.niri.shell_edge.device_changed(Some(device.id()))
++                self.niri.shell_edge.device_removed(&device.id())
+             }
+             _ => (),
+         }
+-        self.route_touch_overview(input, first)
++        let consumed = self.route_touch_overview(input, first);
++        if !consumed {
++            let (id, at) = match input {
++                InputEvent::TouchDown { event } => (
++                    (event.device().id(), event.slot().into()),
++                    self.compute_touch_location(event),
++                ),
++                InputEvent::TouchMotion { event } => (
++                    (event.device().id(), event.slot().into()),
++                    self.compute_touch_location(event),
++                ),
++                InputEvent::TouchFrame { .. } => {
++                    self.niri.shell_edge.frame();
++                    return false;
++                }
++                _ => return false,
++            };
++            if let Some(at) = at {
++                self.niri.shell_edge.note(&id, at, true);
++            }
++        }
++        consumed
+     }
+ }
+--- a/src/input/touch_overview.rs
++++ b/src/input/touch_overview.rs
+@@ -3,7 +3,9 @@
+ 
+ use calloop::timer::{TimeoutAction, Timer};
+ use calloop::RegistrationToken;
+-use smithay::backend::input::{AbsolutePositionEvent, Device, Event, InputEvent, TouchEvent};
++use smithay::backend::input::{
++    AbsolutePositionEvent, Device, DeviceCapability, Event, InputEvent, TouchEvent,
++};
+ use smithay::desktop::Window;
+ use smithay::input::touch::TouchDownGrab;
+ use smithay::output::Output;
+@@ -162,7 +164,7 @@
+         let Some(scan) = &self.touch_overview.scan else {
+             return false;
+         };
+-        if !scan.started_open || self.shell_edge.held().len() != 1 {
++        if !scan.started_open || self.fingers().count() != 1 {
+             return false;
+         }
+         let Some((mapped, mode)) = self.grip_under(pos) else {
+@@ -229,7 +231,7 @@
+         if self.touch_overview.grip.is_some() {
+             self.touch_overview
+                 .suppressed
+-                .extend(self.shell_edge.held().iter().cloned());
++                .extend(self.shell_edge.held().keys().cloned());
+             self.touch_overview.abort_grab = true;
+             self.cancel_overview_grip();
+         }
+@@ -247,6 +249,30 @@
+         self.touch_overview.suppressed.insert(id)
+     }
+ 
++    pub(super) fn is_suppressed(&self, id: &(String, i32)) -> bool {
++        self.touch_overview.suppressed.contains(id)
++    }
++
++    /// Whether a gesture of the whole hand is going on.
++    pub(super) fn hand_has_touch(&self) -> bool {
++        let scan = self.touch_overview.scan.as_ref();
++        scan.is_some_and(|scan| scan.phase.claimed())
++    }
++
++    /// Those that are down and mean something. The rest was taken from everyone, and may be lost.
++    fn fingers(&self) -> impl Iterator<Item = &(String, i32)> {
++        let held = self.shell_edge.held().keys();
++        held.filter(|id| !self.is_suppressed(id))
++    }
++
++    /// Whether the next finger to land may be the first of a hand.
++    pub(super) fn is_first_finger(&self) -> bool {
++        self.shell_edge.held().is_empty()
++            || (self.touch_overview.scan.is_none()
++                && !self.shell_edge.active()
++                && self.fingers().next().is_none())
++    }
++
+     pub(super) fn touch_overview_candidate(&self) -> bool {
+         self.touch_overview.scan.is_some() && self.shell_edge.held().len() >= 4
+     }
+@@ -268,7 +294,7 @@
+     }
+ 
+     pub(super) fn note_touch_activation(&mut self, window: &Window) {
+-        if self.shell_edge.held().len() == 1 {
++        if self.fingers().count() == 1 {
+             if let Some(scan) = &mut self.touch_overview.scan {
+                 if let Some(origin) = &mut scan.swipe_origin {
+                     origin.landed = Some(window.clone());
+@@ -312,7 +338,7 @@
+ 
+ impl State {
+     fn touch_overview_allowed(&self) -> bool {
+-        self.shell_touch_allowed()
++        self.shell_edge_refusal().is_none()
+             && self.niri.seat.get_touch().is_some_and(|touch| {
+                 touch
+                     .with_grab(|_, grab| {
+@@ -407,6 +433,16 @@
+             TouchUp { event } => (event.device().id(), i32::from(event.slot()), event.time()),
+             TouchCancel { event } => (event.device().id(), i32::from(event.slot()), event.time()),
+             TouchFrame { event } => (event.device().id(), -1, event.time()),
++            // Only a touchscreen changes anything here. Others come and go with a game.
++            DeviceAdded { device } if !device.has_capability(DeviceCapability::Touch) => {
++                return false;
++            }
++            DeviceRemoved { device }
++                if (self.niri.touch_overview.scan.as_ref())
++                    .is_none_or(|scan| scan.device != device.id()) =>
++            {
++                return false;
++            }
+             DeviceAdded { .. } | DeviceRemoved { .. } | GestureSwipeBegin { .. } => {
+                 self.niri.abort_overview_grip();
+                 self.niri.cancel_touch_overview();
+@@ -476,11 +512,18 @@
+             }
+             // A lost contact may stay suppressed until its slot is used again.
+             let held = self.niri.shell_edge.held();
+-            if !held.iter().any(|id| t.suppressed.contains(id)) {
++            if !held.keys().any(|id| t.suppressed.contains(id)) {
+                 self.niri.cancel_touch_overview();
+             }
+             return true;
+         }
++        // One that was taken from everyone before this began, and only rests there.
++        if matches!(input, TouchMotion { .. } | TouchUp { .. })
++            && t.suppressed.contains(&id)
++            && !scan.pinch.has(id.1 as u32)
++        {
++            return true;
++        }
+         let point = match input {
+             TouchDown { event } => self.pinch_point(event),
+             TouchMotion { event } => self.pinch_point(event),
+@@ -605,10 +648,7 @@
+             Action::Begin(_) | Action::SpreadBegin(_) | Action::SwipeBegin(..)
+         ) && !restarted
+         {
+-            // Smithay needs a pending frame to send wl_touch.cancel. The
+-            // recognition scan's motions already reached it, but not frame().
+-            t.suppressed.extend(n.shell_edge.held().iter().cloned());
+-            n.seat.get_touch().unwrap().cancel(self);
++            self.take_touch_from_clients();
+         } else if matches!(
+             action,
+             Action::End(_) | Action::SpreadEnd(_) | Action::SwipeEnd(_)
+--- a/src/input/touch_pinch.rs
++++ b/src/input/touch_pinch.rs
+@@ -119,6 +119,10 @@
+         valid
+     }
+ 
++    pub(super) fn has(&self, slot: u32) -> bool {
++        self.contacts.iter().any(|c| c.slot == slot)
++    }
++
+     pub(super) fn down(&mut self, slot: u32, x: f64, y: f64, time_ms: u32, open: bool) -> Action {
+         if self.contacts.is_empty() {
+             self.open = open;
+--- a/src/input/window_controls.rs
++++ b/src/input/window_controls.rs
+@@ -1101,10 +1101,11 @@
+                 if let Some(edge) = self.edge.take() {
+                     self.give_up(data);
+                     let now = time.as_millis() as u64;
++                    let slot = self.start_data.unwrap_touch().slot.into();
+                     if data
+                         .niri
+                         .shell_edge
+-                        .hand_over(edge, (by.x, by.y), start, now)
++                        .hand_over(slot, edge, (by.x, by.y), start, now)
+                     {
+                         self.phase = Phase::Shell;
+                     }
+--- a/src/ipc/shell_edge/tests.rs
++++ b/src/ipc/shell_edge/tests.rs
+@@ -48,6 +48,17 @@
+         connected()
+     }
+ 
++    /// One that the clients of a fixture, which are all in this process, aren't taken for.
++    pub(crate) fn test_other_process() -> (Self, BufReader<UnixStream>) {
++        let (mut shell, reader) = connected();
++        shell.peer.as_mut().unwrap().pid = -1;
++        (shell, reader)
++    }
++
++    pub(crate) fn adopt(&mut self, next: Self) {
++        self.peer = next.peer;
++    }
++
+     pub(crate) fn test_contact() -> (Self, BufReader<UnixStream>) {
+         let (mut shell, mut reader) = connected();
+         shell.down(id(0), Some(point(400., 2.)), 1);
+@@ -137,7 +148,7 @@
+     shell.up(id(1), 7, false);
+     shell.down(id(0), None, 8);
+     shell.down(id(1), Some(point(0., 0.)), 9);
+-    shell.device_changed(Some("event0".into()));
++    shell.device_removed("event0");
+     shell.down(id(0), Some(point(2., 2.)), 10);
+     shell.up(id(0), 11, true);
+     assert_eq!(next(&mut reader)["phase"], "down");
+@@ -173,7 +184,7 @@
+             shell.up(id(2), 7, cancel);
+             assert_eq!(next(&mut reader), json!({"phase":"clear", "seq":1}));
+             shell.up(id(2), 8, true);
+-            shell.device_changed(Some("event0".into()));
++            shell.device_removed("event0");
+             quiet(&mut reader);
+             shell.down(id(0), Some(point(0., 0.)), 9);
+             assert_eq!(next(&mut reader)["seq"], 2);
+@@ -188,10 +199,9 @@
+     shell.down(("event1".into(), 0), None, 2);
+     assert_eq!(next(&mut reader)["phase"], "down");
+     assert_eq!(next(&mut reader), json!({"phase":"blocked", "seq":1}));
+-    shell.device_changed(Some("event1".into()));
+-    shell.device_changed(None);
++    shell.device_removed("event1");
+     quiet(&mut reader);
+-    shell.device_changed(Some("event0".into()));
++    shell.device_removed("event0");
+     assert_eq!(next(&mut reader), json!({"phase":"clear", "seq":1}));
+     quiet(&mut reader);
+ }
+@@ -218,7 +228,7 @@
+     shell.peer = replacement.peer;
+     shell.up(id(0), 7, false);
+     shell.down(id(2), Some(point(0., 0.)), 8);
+-    shell.device_changed(Some("event0".into()));
++    shell.device_removed("event0");
+     quiet(&mut reader);
+     shell.down(id(0), Some(point(1., 2.)), 9);
+     assert_eq!(next(&mut reader)["seq"], 2);
+@@ -259,3 +269,24 @@
+     }
+     assert!(shell.pid().is_none());
+ }
++
++#[test]
++fn a_later_finger_neither_blocks_a_pull_nor_waits_for_a_lost_one() {
++    let (mut shell, mut reader) = connected();
++    shell.down(id(0), Some(point(400., 2.)), 1);
++    shell.motion(id(0), Some(point(400., 60.)), 20);
++    assert!(shell.is_pull());
++    for phase in ["down", "move"] {
++        assert_eq!(next(&mut reader)["phase"], phase);
++    }
++    // somebody else's, even at an edge.
++    shell.down(id(1), Some(point(0., 300.)), 1000);
++    quiet(&mut reader);
++    assert!(shell.is_contact(0));
++    shell.up(id(1), 1100, false);
++    // that one went quiet long ago.
++    shell.down(id(2), Some(point(0., 300.)), 20_000);
++    assert_eq!(next(&mut reader)["phase"], "cancel");
++    let down = next(&mut reader);
++    assert_eq!((&down["phase"], &down["seq"]), (&json!("down"), &json!(2)));
++}
+--- a/src/ipc/shell_edge.rs
++++ b/src/ipc/shell_edge.rs
+@@ -1,4 +1,4 @@
+-use std::collections::HashSet;
++use std::collections::HashMap;
+ use std::io::Write;
+ use std::net::Shutdown;
+ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+@@ -11,12 +11,21 @@
+ use smithay::reexports::rustix::event::{poll, PollFd, PollFlags, Timespec};
+ use smithay::reexports::rustix::net::sockopt::socket_peercred;
+ use smithay::reexports::rustix::process::geteuid;
++use smithay::utils::{Logical, Point as SmithayPoint};
+ 
+ use crate::utils::get_monotonic_time;
+ 
+ #[cfg(test)]
+ mod tests;
+ 
++/// Fingers that land this close together may be a hand, which is niri's.
++const LANDING_MS: u64 = 240;
++/// A pull that rests for this long may have lost its release.
++const IDLE_MS: u64 = 10_000;
++/// The shell's own slops (edge.ts): where a pull is settled, and where the launcher's begins.
++const SLOP: f64 = 12.;
++const LAUNCHER_SLOP: f64 = 3.;
++
+ // the service wrapper includes niri, so pinning its store hash here would make a cycle.
+ fn is_shell(uid: u32, cgroup: &str, exe: &Path) -> bool {
+     let expected = format!(
+@@ -127,9 +136,36 @@
+     }
+ }
+ 
++/// Whose a contact is.
++#[derive(Clone, Copy, PartialEq)]
++enum Owner {
++    /// The app's, until it is clear what it is.
++    Undecided,
++    /// It went in from the top, but not far enough to take it from the app.
++    Inward,
++    App,
++    Shell,
++}
++
++pub(crate) struct Held {
++    landed_ms: u64,
++    /// Where it is, if a client has it.
++    pub at: Option<SmithayPoint<f64, Logical>>,
++    /// The client has heard of that since the last frame.
++    pub told: bool,
++}
++
+ #[derive(Serialize)]
+ #[serde(rename_all = "camelCase")]
+ struct Contact {
++    #[serde(skip)]
++    id: (String, i32),
++    #[serde(skip)]
++    landed_ms: u64,
++    #[serde(skip)]
++    start: (f64, f64),
++    #[serde(skip)]
++    owner: Owner,
+     phase: &'static str,
+     seq: u64,
+     time_ms: u64,
+@@ -137,12 +173,41 @@
+     point: Point,
+ }
+ 
++impl Contact {
++    /// Settles whose it is the way the shell does (edge.ts, navigation.ts), so that the app loses
++    /// it before anything can come of it in both.
++    fn settle(&mut self) {
++        if matches!(self.owner, Owner::App | Owner::Shell) {
++            return;
++        }
++        let (x, y) = self.start;
++        let p = &self.point;
++        let (across, inward) = ((p.x - x).abs(), p.y - y);
++        let far = across.max(inward.abs()) >= SLOP;
++        // The sides and the bottom have a use for every direction. The top only has pulls.
++        let only_top = x.min(p.width - x).min(p.height - y) * p.scale > 50.;
++        if only_top && self.owner == Owner::Undecided {
++            let quarter = (p.width / 4.).round();
++            let launcher = x >= quarter && x < p.width - quarter;
++            let slop = if launcher { LAUNCHER_SLOP } else { SLOP };
++            if inward >= slop && inward >= across {
++                self.owner = Owner::Inward;
++            } else if far {
++                self.owner = Owner::App;
++            }
++        }
++        if far && self.owner != Owner::App {
++            self.owner = Owner::Shell;
++        }
++    }
++}
++
+ #[derive(Default)]
+ pub(crate) struct ShellEdge {
+     peer: Option<Peer>,
+-    // observe occupancy even while locked or disconnected, never the positions
+-    // of those contacts. libinput slots are per device, not per seat.
+-    held: HashSet<(String, i32)>,
++    // observe occupancy even while locked or disconnected, and never share the
++    // positions of those contacts. libinput slots are per device, not per seat.
++    held: HashMap<(String, i32), Held>,
+     contact: Option<Contact>,
+     blocked: Option<u64>,
+     seq: u64,
+@@ -192,7 +257,7 @@
+         self.peer.as_ref().map(|p| p.pid)
+     }
+ 
+-    pub(crate) fn held(&self) -> &HashSet<(String, i32)> {
++    pub(crate) fn held(&self) -> &HashMap<(String, i32), Held> {
+         &self.held
+     }
+ 
+@@ -200,42 +265,104 @@
+         self.contact.is_some()
+     }
+ 
+-    pub fn device_changed(&mut self, removed: Option<String>) {
+-        self.cancel();
+-        if let Some(device) = removed {
+-            self.held.retain(|(dev, _)| *dev != device);
+-            self.clear_if_released();
++    pub fn is_contact(&self, slot: i32) -> bool {
++        matches!(&self.contact, Some(contact) if contact.id.1 == slot)
++    }
++
++    /// Whether the contact has turned into a pull, which the app must not get.
++    pub fn is_pull(&self) -> bool {
++        matches!(&self.contact, Some(contact) if contact.owner == Owner::Shell)
++    }
++
++    /// Whether another finger at the edge takes over. One that only rests there, as on a button of
++    /// a game, or that may be lost, doesn't keep the edges for itself.
++    pub fn is_replaceable(&self, ms: u64) -> bool {
++        self.contact.as_ref().is_none_or(|contact| {
++            contact.owner != Owner::Shell || ms.saturating_sub(contact.time_ms) > IDLE_MS
++        })
++    }
++
++    /// Whether a finger that lands now may be one of a hand.
++    pub fn may_be_hand(&self, ms: u64) -> bool {
++        let mut held = self.held.values();
++        held.any(|held| ms.saturating_sub(held.landed_ms) <= LANDING_MS)
++    }
++
++    /// Remembers where a finger of a client is, and whether the client knows.
++    pub fn note(&mut self, id: &(String, i32), at: SmithayPoint<f64, Logical>, told: bool) {
++        if let Some(held) = self.held.get_mut(id) {
++            held.at = Some(at);
++            held.told = told;
++        }
++    }
++
++    pub fn frame(&mut self) {
++        for held in self.held.values_mut() {
++            held.told = false;
++        }
++    }
++
++    pub fn device_removed(&mut self, device: &str) {
++        if matches!(&self.contact, Some(contact) if contact.id.0 == device) {
++            self.cancel();
+         }
++        self.held.retain(|(dev, _), _| dev != device);
++        self.clear_if_released();
+     }
+ 
+     /// Drops contacts whose release is not going to arrive.
+     pub fn forget(&mut self, lost: &[(String, i32)]) {
+-        self.cancel();
+-        self.held.retain(|id| !lost.contains(id));
++        if matches!(&self.contact, Some(contact) if lost.contains(&contact.id)) {
++            self.cancel();
++        }
++        self.held.retain(|id, _| !lost.contains(id));
+         self.clear_if_released();
+     }
+ 
+     pub fn down(&mut self, id: (String, i32), point: Option<Point>, ms: u64) {
+-        let first = self.held.is_empty();
+-        if !self.held.insert(id) {
++        let hand = self.may_be_hand(ms);
++        let held = Held {
++            landed_ms: ms,
++            at: None,
++            told: false,
++        };
++        if self.held.insert(id.clone(), held).is_some() {
+             self.cancel();
+             return;
+         }
+-        if !first {
++        if let Some(contact) = &self.contact {
+             // tell the shell how long the overlap lasts, even if a third finger joins.
+-            // only the stream that saw the original down gets this pair.
+-            if let Some(contact) = self.contact.take() {
+-                self.blocked = Some(contact.seq);
+-                self.signal("blocked", contact.seq);
++            // only the stream that saw the original down gets this pair. a finger that
++            // comes later, or after the pull was clear, is somebody else's.
++            let seq = contact.seq;
++            if contact.owner != Owner::Shell && ms.saturating_sub(contact.landed_ms) <= LANDING_MS {
++                self.contact = None;
++                self.blocked = Some(seq);
++                self.signal("blocked", seq);
++                return;
++            }
++            if point.is_none() || !self.is_replaceable(ms) {
++                return;
+             }
++            self.cancel();
++        }
++        if hand {
+             return;
+         }
++        // what is left of that hand just rests there, or its release was lost.
++        if let Some(seq) = self.blocked.take() {
++            self.signal("clear", seq);
++        }
+         if self.peer.is_none() {
+             return;
+         }
+         if let Some(point) = point.filter(Point::on_edge) {
+             self.seq += 1;
+             self.contact = Some(Contact {
++                id,
++                landed_ms: ms,
++                start: (point.x, point.y),
++                owner: Owner::Undecided,
+                 phase: "down",
+                 seq: self.seq,
+                 time_ms: ms,
+@@ -245,18 +372,19 @@
+         }
+     }
+ 
+-    /// Shares the only held contact after all, from where and when it landed.
++    /// Shares this contact after all, from where and when it landed.
+     pub(crate) fn hand_over(
+         &mut self,
++        slot: i32,
+         start: Point,
+         by: (f64, f64),
+         start_ms: u64,
+         ms: u64,
+     ) -> bool {
+-        if self.peer.is_none() || self.contact.is_some() || self.held.len() != 1 {
++        if self.peer.is_none() || self.contact.is_some() {
+             return false;
+         }
+-        let Some(id) = self.held.iter().next().cloned() else {
++        let Some(id) = self.held.keys().find(|id| id.1 == slot).cloned() else {
+             return false;
+         };
+         let now = Point {
+@@ -267,6 +395,11 @@
+         };
+         self.seq += 1;
+         self.contact = Some(Contact {
++            id: id.clone(),
++            landed_ms: start_ms,
++            start: (start.x, start.y),
++            // no app had it.
++            owner: Owner::Shell,
+             phase: "down",
+             seq: self.seq,
+             time_ms: start_ms,
+@@ -287,18 +420,19 @@
+     }
+ 
+     pub fn motion(&mut self, id: (String, i32), point: Option<Point>, ms: u64) {
+-        let Some(active) = &mut self.contact else {
++        let Some(active) = self.contact.as_mut().filter(|c| c.id == id) else {
+             return;
+         };
+         if let Some(p) = point.filter(|p| {
+             p.valid()
+-                && self.held.contains(&id)
++                && self.held.contains_key(&id)
+                 && p.output == active.point.output
+                 && p.scale == active.point.scale
+                 && p.width == active.point.width
+                 && p.height == active.point.height
+         }) {
+             active.point = p;
++            active.settle();
+             self.emit("move", ms);
+         } else {
+             self.cancel();
+@@ -306,11 +440,14 @@
+     }
+ 
+     pub fn up(&mut self, id: (String, i32), ms: u64, cancelled: bool) {
+-        if self.held.remove(&id) && !cancelled {
+-            self.emit("up", ms);
+-            self.contact = None;
+-        } else {
+-            self.cancel();
++        let known = self.held.remove(&id).is_some();
++        if matches!(&self.contact, Some(contact) if contact.id == id) {
++            if known && !cancelled {
++                self.emit("up", ms);
++                self.contact = None;
++            } else {
++                self.cancel();
++            }
+         }
+         self.clear_if_released();
+     }
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -1379,6 +1379,9 @@
+         if let Some(grab) = &mut self.niri.popup_grab {
+             if grab.grab.has_ended() {
+                 self.niri.popup_grab = None;
++                if self.niri.shell_edge_enabled {
++                    self.end_popup_seat_grabs();
++                }
+             }
+         }
+     }
+--- a/src/tests/layer_shell.rs
++++ b/src/tests/layer_shell.rs
+@@ -662,7 +662,7 @@
+     );
+     pointer.button(f.niri_state(), &button(ButtonState::Released));
+ 
+-    // the compositor's own grabs still win, and say so.
++    // a pick is given up.
+     let grab = PickWindowGrab::new(GrabStartData {
+         focus: None,
+         button: 0,
+@@ -670,11 +670,11 @@
+     });
+     let serial = SERIAL_COUNTER.next_serial();
+     pointer.set_grab(f.niri_state(), grab, serial, Focus::Clear);
+-    assert_eq!(edge_pull(&mut f, &mut reader), ["pointer_grab"]);
+-    pointer.unset_grab(f.niri_state(), serial, time);
++    assert_eq!(edge_pull(&mut f, &mut reader), ["down", "move", "up"]);
++    assert!(!pointer.is_grabbed());
+     assert_eq!(edge_pull(&mut f, &mut reader), ["down", "move", "up"]);
+ 
+-    // so does a finger that is already down, away from the edge.
++    // a finger that has just landed elsewhere may be the first of a hand.
+     let event = edge_touch(1, 0.5, 0.5);
+     f.niri_state()
+         .process_input_event(InputEvent::<TestInputBackend>::TouchDown { event });
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -14,6 +14,7 @@
+ mod pointer_warping;
+ mod power_key;
+ mod remove_output;
++mod shell_edge;
+ mod touch_overview;
+ mod touch_windows;
+ mod transactions;
+--- a/src/tests/shell_edge.rs
++++ b/src/tests/shell_edge.rs
+@@ -0,0 +1,661 @@
++//! No client may stop the shell's pulls from the edges, and none gets a finger that the shell has.
++
++use std::io::{BufRead, BufReader};
++use std::os::fd::OwnedFd;
++use std::os::unix::net::UnixStream;
++use std::sync::{Arc, Mutex};
++
++use smithay::backend::input::{ButtonState, InputEvent, InputTime};
++use smithay::input::dnd::{DnDGrab, DndAction, Source, SourceMetadata};
++use smithay::input::pointer::{Focus, GrabStartData};
++use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_confined_pointer_v1::ZwpConfinedPointerV1;
++use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_v1::ZwpLockedPointerV1;
++use smithay::reexports::wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{
++    Lifetime, ZwpPointerConstraintsV1,
++};
++use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
++use smithay::utils::{IsAlive, SERIAL_COUNTER};
++use smithay::wayland::pointer_constraints::with_pointer_constraint;
++use wayland_client::protocol::wl_pointer::{self, WlPointer};
++use wayland_client::protocol::wl_registry::{self, WlRegistry};
++use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle};
++
++use super::client::ClientId;
++use super::test_input_backend::{TestInputBackend, TestInputDevice, TestTouchEvent};
++use super::touch_overview::*;
++use super::window_controls::Menu;
++use super::Fixture;
++use crate::input::move_grab::MoveGrab;
++use crate::input::pick_window_grab::PickWindowGrab;
++use crate::input::resize_grab::ResizeGrab;
++use crate::input::AnyStartData;
++use crate::ipc::shell_edge::ShellEdge;
++
++type Event = InputEvent<TestInputBackend>;
++type Reader = BufReader<UnixStream>;
++
++const PULLED: [&str; 4] = ["down", "move", "move", "up"];
++const EDGE: (f64, f64) = (0.5, 0.001);
++
++/// A game over the whole screen, and the shell.
++fn game() -> (Fixture, ClientId, Events, Reader) {
++    let (mut f, id, events) = fullscreen_client();
++    let (edge, reader) = ShellEdge::test_other_process();
++    f.niri().shell_edge = edge;
++    f.double_roundtrip(id);
++    events.lock().unwrap().clear();
++    (f, id, events, reader)
++}
++
++fn finger(f: &mut Fixture, slot: u32, pos: (f64, f64), ms: u32, up: Option<bool>) {
++    let event = TestTouchEvent {
++        time: InputTime::from_millis(ms),
++        slot,
++        pos,
++    };
++    f.niri_state().process_input_event(match up {
++        Some(true) => Event::TouchUp { event },
++        Some(false) => Event::TouchDown { event },
++        None => Event::TouchMotion { event },
++    });
++    frame(f, ms);
++    f.niri_state().refresh_and_flush_clients();
++}
++
++fn phases(reader: &mut Reader) -> Vec<String> {
++    let mut phases = Vec::new();
++    let mut line = String::new();
++    while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
++        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
++        let refused = value["phase"] == "refused";
++        let key = if refused { "reason" } else { "phase" };
++        phases.push(value[key].as_str().unwrap().to_owned());
++        line.clear();
++    }
++    phases
++}
++
++/// Pulls down from the top edge.
++fn pull(f: &mut Fixture, slot: u32, ms: u32, reader: &mut Reader) -> Vec<String> {
++    finger(f, slot, EDGE, ms, Some(false));
++    finger(f, slot, (0.5, 0.03), ms + 20, None);
++    finger(f, slot, (0.5, 0.3), ms + 40, None);
++    finger(f, slot, (0.5, 0.3), ms + 60, Some(true));
++    phases(reader)
++}
++
++fn seen(f: &mut Fixture, id: ClientId, events: &Events) -> Vec<&'static str> {
++    f.double_roundtrip(id);
++    std::mem::take(&mut *events.lock().unwrap())
++}
++
++#[derive(Clone, Default)]
++struct Presses(Arc<Mutex<(u32, Vec<&'static str>)>>);
++
++impl Dispatch<WlPointer, Presses> for super::client::State {
++    fn event(
++        _: &mut Self,
++        _: &WlPointer,
++        event: wl_pointer::Event,
++        presses: &Presses,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if let wl_pointer::Event::Button { serial, state, .. } = event {
++            let mut presses = presses.0.lock().unwrap();
++            let pressed = state.into_result().unwrap() == wl_pointer::ButtonState::Pressed;
++            if pressed {
++                presses.0 = serial;
++            }
++            presses.1.push(if pressed { "pressed" } else { "released" });
++        }
++    }
++}
++
++/// A registry that binds nothing by itself.
++struct Bare;
++
++impl Dispatch<WlRegistry, Bare> for super::client::State {
++    fn event(
++        _: &mut Self,
++        _: &WlRegistry,
++        _: wl_registry::Event,
++        _: &Bare,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++    }
++}
++
++wayland_client::delegate_noop!(super::client::State: ZwpPointerConstraintsV1);
++wayland_client::delegate_noop!(super::client::State: ignore ZwpLockedPointerV1);
++wayland_client::delegate_noop!(super::client::State: ignore ZwpConfinedPointerV1);
++
++/// Like a game that looks around with the mouse, or keeps it inside.
++fn constrain(f: &mut Fixture, id: ClientId, locks: bool) {
++    let client = f.client(id);
++    let qh = client.qh.clone();
++    let name = ZwpPointerConstraintsV1::interface().name;
++    let mut globals = client.state.globals.iter();
++    let global = globals
++        .find(|global| global.interface == name)
++        .unwrap()
++        .name;
++    let registry = client.display.get_registry(&qh, Bare);
++    let constraints: ZwpPointerConstraintsV1 = registry.bind(global, 1, &qh, ());
++    let pointer = client
++        .state
++        .seats
++        .keys()
++        .next()
++        .unwrap()
++        .get_pointer(&qh, Presses::default());
++    let surface = client.state.windows[0].surface.clone();
++    if locks {
++        constraints.lock_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ());
++    } else {
++        constraints.confine_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ());
++    }
++    f.double_roundtrip(id);
++    assert!(is_constrained(f));
++}
++
++fn is_constrained(f: &mut Fixture) -> bool {
++    let pointer = f.niri().seat.get_pointer().unwrap();
++    pointer.current_focus().is_some_and(|surface| {
++        with_pointer_constraint(&surface, &pointer, |c| c.is_some_and(|c| c.is_active()))
++    })
++}
++
++fn watch_mouse(f: &mut Fixture, id: ClientId) -> Presses {
++    let presses = Presses::default();
++    let client = f.client(id);
++    let seat = client.state.seats.keys().next().unwrap().clone();
++    let _pointer = seat.get_pointer(&client.qh, presses.clone());
++    f.double_roundtrip(id);
++    presses
++}
++
++fn button(f: &mut Fixture, id: ClientId, state: ButtonState) {
++    let state = match state {
++        ButtonState::Pressed => wl_pointer::ButtonState::Pressed,
++        ButtonState::Released => wl_pointer::ButtonState::Released,
++    };
++    let mouse = f.client(id).state.virtual_pointer();
++    mouse.motion_absolute(0, 500, 500, 1000, 1000);
++    mouse.button(0, 0x110, state);
++    mouse.frame();
++    f.double_roundtrip(id);
++}
++
++fn menu(f: &mut Fixture, id: ClientId, serial: u32) -> XdgPopup {
++    let client = f.client(id);
++    let surface = client.state.create_surface();
++    let shell = client.state.xdg_wm_base.clone().unwrap();
++    let positioner = shell.create_positioner(&client.qh, ());
++    positioner.set_size(100, 100);
++    positioner.set_anchor_rect(400, 400, 1, 1);
++    let xdg_surface = shell.get_xdg_surface(&surface, &client.qh, Menu(surface.clone()));
++    let window = &client.state.windows[0];
++    let popup = xdg_surface.get_popup(Some(&window.xdg_surface), &positioner, &client.qh, ());
++    popup.grab(client.state.seats.keys().next().unwrap(), serial);
++    surface.commit();
++    f.double_roundtrip(id);
++    popup
++}
++
++fn grabbed(f: &mut Fixture) -> (bool, bool, bool) {
++    let seat = &f.niri().seat;
++    (
++        seat.get_pointer().unwrap().is_grabbed(),
++        seat.get_keyboard().unwrap().is_grabbed(),
++        seat.get_touch().unwrap().is_grabbed(),
++    )
++}
++
++#[derive(Default)]
++struct Drag(Arc<Mutex<Vec<&'static str>>>);
++
++impl IsAlive for Drag {
++    fn alive(&self) -> bool {
++        true
++    }
++}
++
++impl Source for Drag {
++    fn metadata(&self) -> Option<SourceMetadata> {
++        Some(SourceMetadata {
++            mime_types: vec!["text/plain".into()],
++            ..Default::default()
++        })
++    }
++    fn choose_action(&self, _: DndAction) {}
++    fn send(&self, _: &str, _: OwnedFd) {}
++    fn drop_performed(&self) {
++        self.0.lock().unwrap().push("dropped");
++    }
++    fn cancel(&self) {
++        self.0.lock().unwrap().push("cancelled");
++    }
++    fn finished(&self) {}
++}
++
++#[test]
++fn no_grab_of_a_client_stops_a_pull() {
++    let mut refused = Vec::new();
++    for case in ["click", "move", "resize", "drag", "menu", "pick"] {
++        let (mut f, id, events, mut reader) = game();
++        let presses = watch_mouse(&mut f, id);
++        // A controller holds it, and its release may never come.
++        button(&mut f, id, ButtonState::Pressed);
++        let serial = presses.0.lock().unwrap().0;
++        assert_ne!(serial, 0);
++        let pointer = f.niri().seat.get_pointer().unwrap();
++        let drag = Drag::default();
++        let dragged = drag.0.clone();
++        let start = pointer.grab_start_data().unwrap();
++        let next = SERIAL_COUNTER.next_serial();
++        let mut picked = None;
++        match case {
++            // What an X11 game can do by _NET_WM_MOVERESIZE.
++            "move" => {
++                let client = f.client(id);
++                let seat = client.state.seats.keys().next().unwrap().clone();
++                client.state.windows[0].xdg_toplevel._move(&seat, serial);
++                f.double_roundtrip(id);
++                let moves = pointer.with_grab(|_, grab| grab.as_any().is::<MoveGrab>());
++                assert_eq!(moves, Some(true));
++            }
++            "resize" => {
++                let window = f.niri().layout.focus().unwrap().window.clone();
++                let grab = ResizeGrab::new(AnyStartData::Pointer(start), window);
++                pointer.set_grab(f.niri_state(), grab, next, Focus::Clear);
++            }
++            "drag" => {
++                let niri = f.niri();
++                let (dh, seat) = (niri.display_handle.clone(), niri.seat.clone());
++                let grab = DnDGrab::new_pointer(&dh, start, drag, seat);
++                pointer.set_grab(f.niri_state(), grab, next, Focus::Keep);
++            }
++            "menu" => {
++                menu(&mut f, id, serial);
++                assert!(f.niri().popup_grab.is_some());
++                assert!(grabbed(&mut f).1);
++            }
++            "pick" => {
++                let (tx, rx) = async_channel::bounded(1);
++                f.niri().pick_window = Some(tx);
++                let start = GrabStartData {
++                    focus: None,
++                    button: 0,
++                    location: (0., 0.).into(),
++                };
++                pointer.set_grab(
++                    f.niri_state(),
++                    PickWindowGrab::new(start),
++                    next,
++                    Focus::Clear,
++                );
++                picked = Some(rx);
++            }
++            _ => (),
++        }
++        seen(&mut f, id, &events);
++
++        // Tell of all that are in the way, not only the first.
++        finger(&mut f, 0, EDGE, 100, Some(false));
++        finger(&mut f, 0, EDGE, 110, Some(true));
++        let phases_seen = phases(&mut reader);
++        if phases_seen != ["down", "up"] {
++            refused.push((case, phases_seen));
++            continue;
++        }
++        seen(&mut f, id, &events);
++
++        // A tap at the edge is the game's, and changes nothing else. Only a resize ends, since a
++        // window over the whole screen has none.
++        if case != "resize" {
++            finger(&mut f, 0, EDGE, 1000, Some(false));
++            finger(&mut f, 0, EDGE, 1060, Some(true));
++            assert_eq!(phases(&mut reader), ["down", "up"], "{case}");
++            assert_eq!(
++                seen(&mut f, id, &events),
++                ["down", "frame", "up", "frame"],
++                "{case}"
++            );
++            assert!(pointer.is_grabbed(), "{case}");
++        }
++
++        for ms in [2000, 3000] {
++            assert_eq!(pull(&mut f, 0, ms, &mut reader), PULLED, "{case}");
++            let events = seen(&mut f, id, &events);
++            assert_eq!(events.last(), Some(&"cancel"), "{case} {events:?}");
++            assert_eq!(
++                events.iter().filter(|e| **e == "cancel").count(),
++                1,
++                "{case}"
++            );
++        }
++        // A press that is only held is in nobody's way.
++        let (mouse, keyboard, touch) = grabbed(&mut f);
++        assert_eq!(
++            (mouse, keyboard, touch),
++            (case == "click", false, false),
++            "{case}"
++        );
++        assert!(f.niri().popup_grab.is_none());
++        assert!(!f.niri().layout.interactive_move_is_moving());
++        if case == "drag" {
++            assert_eq!(*dragged.lock().unwrap(), ["cancelled"]);
++        }
++        if let Some(rx) = picked {
++            assert!(rx.try_recv().unwrap().is_none());
++        }
++        // The client hears of the release if it comes after all, and the next click is whole.
++        button(&mut f, id, ButtonState::Released);
++        assert_eq!(
++            presses.0.lock().unwrap().1,
++            ["pressed", "released"],
++            "{case}"
++        );
++        button(&mut f, id, ButtonState::Pressed);
++        button(&mut f, id, ButtonState::Released);
++        assert_eq!(presses.0.lock().unwrap().1.len(), 4, "{case}");
++        assert!(!pointer.is_grabbed(), "{case}");
++    }
++    assert!(refused.is_empty(), "{refused:?}");
++}
++
++#[test]
++fn a_game_that_has_the_mouse_stops_no_pull() {
++    for locks in [true, false] {
++        for held in [None, Some("button"), Some("move")] {
++            let case = format!("{locks} {held:?}");
++            let (mut f, id, events, mut reader) = game();
++            let presses = watch_mouse(&mut f, id);
++            button(&mut f, id, ButtonState::Pressed);
++            let serial = presses.0.lock().unwrap().0;
++            if held.is_none() {
++                button(&mut f, id, ButtonState::Released);
++            }
++            constrain(&mut f, id, locks);
++            if held == Some("move") {
++                let client = f.client(id);
++                let seat = client.state.seats.keys().next().unwrap().clone();
++                client.state.windows[0].xdg_toplevel._move(&seat, serial);
++                f.double_roundtrip(id);
++                let pointer = f.niri().seat.get_pointer().unwrap();
++                let moves = pointer.with_grab(|_, grab| grab.as_any().is::<MoveGrab>());
++                assert_eq!(moves, Some(true));
++            }
++            seen(&mut f, id, &events);
++            assert_eq!(pull(&mut f, 0, 1000, &mut reader), PULLED, "{case}");
++            assert_eq!(seen(&mut f, id, &events).last(), Some(&"cancel"), "{case}");
++            // Any touch hides the mouse. The game has it back as soon as it moves.
++            button(&mut f, id, ButtonState::Released);
++            assert!(is_constrained(&mut f), "{case}");
++        }
++    }
++}
++
++#[test]
++fn a_menu_that_closed_leaves_no_grab_behind() {
++    let (mut f, id, _, mut reader) = game();
++    let presses = watch_mouse(&mut f, id);
++    button(&mut f, id, ButtonState::Pressed);
++    let serial = presses.0.lock().unwrap().0;
++    let menu = menu(&mut f, id, serial);
++    button(&mut f, id, ButtonState::Released);
++    assert_eq!(grabbed(&mut f), (true, true, false));
++    menu.destroy();
++    f.double_roundtrip(id);
++    f.niri_state().refresh_and_flush_clients();
++    // Without another word from the mouse or a key.
++    assert_eq!(grabbed(&mut f), (false, false, false));
++    let focus = f.niri().seat.get_keyboard().unwrap().current_focus();
++    let window = f.niri().layout.focus().unwrap();
++    assert_eq!(focus.as_ref(), Some(window.toplevel().wl_surface()));
++    assert_eq!(pull(&mut f, 0, 1000, &mut reader), PULLED);
++}
++
++#[test]
++fn the_app_keeps_a_tap_a_hold_and_what_the_shell_has_no_use_for() {
++    // Where it goes from the edge, and whether the shell takes it.
++    let cases = [
++        ((0.5, 0.001), (0.5, 0.01), false),
++        ((0.5, 0.001), (0.7, 0.02), false),
++        ((0.5, 0.001), (0.5, 0.02), true),
++        ((0.001, 0.5), (0.001, 0.509), false),
++        ((0.001, 0.5), (0.001, 0.52), true),
++        ((0.999, 0.5), (0.98, 0.5), true),
++        ((0.5, 0.999), (0.52, 0.999), true),
++        ((0.5, 0.999), (0.5, 0.98), true),
++        ((0.5, 0.5), (0.5, 0.9), false),
++    ];
++    for (from, to, takes) in cases {
++        let (mut f, id, events, _reader) = game();
++        finger(&mut f, 0, from, 0, Some(false));
++        // Held for as long as it likes.
++        for ms in [500, 9000] {
++            finger(&mut f, 0, from, ms, None);
++        }
++        finger(&mut f, 0, to, 9020, None);
++        finger(&mut f, 0, to, 9040, None);
++        finger(&mut f, 0, to, 9060, Some(true));
++        let events = seen(&mut f, id, &events);
++        let count = |kind| events.iter().filter(|e| **e == kind).count();
++        assert_eq!(count("cancel"), usize::from(takes), "{from:?} {to:?}");
++        assert_eq!(count("up"), usize::from(!takes), "{from:?} {to:?}");
++        if takes {
++            assert_eq!(events.last(), Some(&"cancel"));
++        }
++        assert!(!grabbed(&mut f).2);
++    }
++}
++
++#[test]
++fn a_flick_within_one_frame_is_no_tap_for_the_app() {
++    let (mut f, id, events, mut reader) = game();
++    for (ms, pos, up) in [
++        (1, EDGE, Some(false)),
++        (9, (0.5, 0.2), None),
++        (9, (0.5, 0.2), Some(true)),
++    ] {
++        let event = TestTouchEvent {
++            time: InputTime::from_millis(ms),
++            slot: 0,
++            pos,
++        };
++        f.niri_state().process_input_event(match up {
++            Some(true) => Event::TouchUp { event },
++            Some(false) => Event::TouchDown { event },
++            None => Event::TouchMotion { event },
++        });
++    }
++    frame(&mut f, 9);
++    assert_eq!(phases(&mut reader), ["down", "move", "up"]);
++    let events = seen(&mut f, id, &events);
++    assert_eq!(events.last(), Some(&"cancel"));
++    assert!(!events.contains(&"up"), "{events:?}");
++}
++
++#[test]
++fn a_finger_held_in_the_game_stops_no_pull() {
++    let (mut f, id, events, mut reader) = game();
++    finger(&mut f, 1, (0.2, 0.7), 0, Some(false));
++    // Fingers that land together are a hand, or the game's own pinch.
++    finger(&mut f, 0, EDGE, 100, Some(false));
++    finger(&mut f, 0, EDGE, 110, Some(true));
++    assert_eq!(phases(&mut reader), ["second_finger"]);
++
++    assert_eq!(pull(&mut f, 0, 1000, &mut reader), PULLED);
++    // It has lost both, and hears no more of the one that is still there.
++    finger(&mut f, 1, (0.2, 0.8), 1100, None);
++    let events_seen = seen(&mut f, id, &events);
++    assert_eq!(events_seen.last(), Some(&"cancel"));
++    assert_eq!(events_seen.iter().filter(|e| **e == "cancel").count(), 1);
++
++    // A tap in the game while the shell has the other finger.
++    finger(&mut f, 0, EDGE, 2000, Some(false));
++    finger(&mut f, 0, (0.5, 0.1), 2020, None);
++    finger(&mut f, 2, (0.8, 0.8), 2100, Some(false));
++    finger(&mut f, 2, (0.8, 0.8), 2140, Some(true));
++    finger(&mut f, 0, (0.5, 0.3), 2160, None);
++    finger(&mut f, 0, (0.5, 0.3), 2180, Some(true));
++    assert_eq!(phases(&mut reader), PULLED);
++    let events = seen(&mut f, id, &events);
++    assert!(
++        events.ends_with(&["down", "frame", "up", "frame"]),
++        "{events:?}"
++    );
++    finger(&mut f, 1, (0.2, 0.8), 2200, Some(true));
++    assert!(f.niri().shell_edge.held().is_empty());
++    assert!(!grabbed(&mut f).2);
++}
++
++#[test]
++fn a_still_finger_is_cancelled_too_when_the_client_moves_its_window() {
++    let (mut f, id, events, mut reader) = game();
++    finger(&mut f, 1, (0.2, 0.7), 0, Some(false));
++    f.double_roundtrip(id);
++    ask_to_move(&mut f, id);
++    seen(&mut f, id, &events);
++    assert_eq!(pull(&mut f, 0, 1000, &mut reader), PULLED);
++    assert_eq!(seen(&mut f, id, &events).last(), Some(&"cancel"));
++    assert!(!grabbed(&mut f).2);
++    assert!(!f.niri().layout.interactive_move_is_moving());
++    finger(&mut f, 1, (0.2, 0.7), 1100, Some(true));
++    assert!(seen(&mut f, id, &events).is_empty());
++}
++
++#[test]
++fn a_hand_at_the_edge_is_still_a_hand() {
++    // One finger of it lands at the edge: first, or last.
++    for at_edge in [0, 3] {
++        let (mut f, _, _, mut reader) = game();
++        let ys = |slot: u32, by: f64| if slot == at_edge { 0.02 + by } else { 0.1 + by };
++        for (step, by) in [0., 0.01, 0.06, 0.12, 0.2].into_iter().enumerate() {
++            let ms = step as u32 * 20;
++            for slot in 0..4 {
++                let event = TestTouchEvent {
++                    time: InputTime::from_millis(ms),
++                    slot,
++                    pos: (0.2 + 0.1 * f64::from(slot), ys(slot, by)),
++                };
++                f.niri_state().process_input_event(if step == 0 {
++                    Event::TouchDown { event }
++                } else {
++                    Event::TouchMotion { event }
++                });
++            }
++            frame(&mut f, ms);
++        }
++        let phases = phases(&mut reader);
++        assert!(!phases.contains(&"move".to_owned()), "{at_edge} {phases:?}");
++        assert!(f.niri().shell_edge.pid().is_some());
++        lift(&mut f);
++    }
++}
++
++#[test]
++fn a_lost_finger_of_a_hand_stops_neither_pulls_nor_the_next_hand() {
++    let (mut f, _, _, mut reader) = game();
++    let pinch = |f: &mut Fixture, from: u32, ms: u32, slots: std::ops::Range<u32>| {
++        for (radius, at) in [(0.25, 0), (0.21, 20), (0.11, 40)] {
++            for slot in slots.clone() {
++                let sign = |bit: u32| {
++                    if (slot - from) & bit == 0 {
++                        -radius
++                    } else {
++                        radius
++                    }
++                };
++                let event = TestTouchEvent {
++                    time: InputTime::from_millis(ms + at),
++                    slot,
++                    pos: (0.5 + sign(1), 0.5 + sign(2)),
++                };
++                f.niri_state().process_input_event(if at == 0 {
++                    Event::TouchDown { event }
++                } else {
++                    Event::TouchMotion { event }
++                });
++            }
++            frame(f, ms + at);
++        }
++    };
++    pinch(&mut f, 0, 0, 0..4);
++    assert!(f.niri().layout.touch_overview_active());
++    for slot in 0..3 {
++        finger(&mut f, slot, (0.5, 0.5), 100, Some(true));
++    }
++    f.niri_complete_animations();
++    f.niri().layout.close_overview();
++    f.niri_complete_animations();
++    // Slot 3 never lifts.
++    assert_eq!(f.niri().shell_edge.held().len(), 1);
++    assert_eq!(pull(&mut f, 4, 1000, &mut reader), PULLED);
++
++    f.niri().cancel_shell_touch();
++    pinch(&mut f, 4, 20_000, 4..8);
++    assert!(f.niri().layout.touch_overview_active());
++}
++
++#[test]
++fn a_new_game_controller_does_not_end_a_pull() {
++    let (mut f, _, _, mut reader) = game();
++    finger(&mut f, 0, EDGE, 0, Some(false));
++    finger(&mut f, 0, (0.5, 0.1), 20, None);
++    for device in ["pad", "mouse"] {
++        let device = TestInputDevice(device);
++        f.niri_state()
++            .process_input_event(Event::DeviceAdded { device });
++    }
++    let device = TestInputDevice("pad");
++    f.niri_state()
++        .process_input_event(Event::DeviceRemoved { device });
++    finger(&mut f, 0, (0.5, 0.3), 40, None);
++    finger(&mut f, 0, (0.5, 0.3), 60, Some(true));
++    assert_eq!(phases(&mut reader), PULLED);
++}
++
++#[test]
++fn a_pull_works_right_after_suspend() {
++    use crate::utils::get_monotonic_time;
++
++    let (mut f, id, events, mut reader) = game();
++    // Going to sleep in the middle of one, whose release is lost.
++    finger(&mut f, 0, EDGE, 0, Some(false));
++    finger(&mut f, 0, (0.5, 0.1), 20, None);
++    f.niri().cancel_shell_touch();
++    f.niri_state().release_held_inputs(InputTime::now());
++    assert_eq!(phases(&mut reader), ["down", "move", "cancel"]);
++    seen(&mut f, id, &events);
++    // The power button is deaf for a while after waking up. Touch isn't.
++    for until in [
++        get_monotonic_time() + std::time::Duration::from_secs(3),
++        std::time::Duration::MAX,
++    ] {
++        f.niri().ignore_power_key_until = Some(until);
++        assert_eq!(pull(&mut f, 0, 1000, &mut reader), PULLED);
++        assert_eq!(seen(&mut f, id, &events).last(), Some(&"cancel"));
++    }
++}
++
++#[test]
++fn a_shell_that_dies_with_a_finger_leaves_the_next_one_to_its_successor() {
++    let (mut f, id, events, reader) = game();
++    finger(&mut f, 0, EDGE, 0, Some(false));
++    finger(&mut f, 0, (0.5, 0.1), 20, None);
++    drop(reader);
++    finger(&mut f, 0, (0.5, 0.2), 40, None);
++    assert!(f.niri().shell_edge.pid().is_none());
++    let (next, mut reader) = ShellEdge::test_other_process();
++    f.niri().shell_edge.adopt(next);
++    // The rest of the old one is nobody's.
++    finger(&mut f, 0, (0.5, 0.3), 60, None);
++    finger(&mut f, 0, (0.5, 0.3), 80, Some(true));
++    assert!(phases(&mut reader).is_empty());
++    assert_eq!(seen(&mut f, id, &events).last(), Some(&"cancel"));
++    assert_eq!(pull(&mut f, 0, 1000, &mut reader), PULLED);
++}
+--- a/src/tests/touch_overview.rs
++++ b/src/tests/touch_overview.rs
+@@ -1686,7 +1686,7 @@
+     assert!(f.niri().layout.is_overview_open());
+     tap(&mut f);
+ 
+-    // The compositor's own grabs still refuse.
++    // A pick is given up.
+     let grab = PickWindowGrab::new(GrabStartData {
+         focus: None,
+         button: 0,
+@@ -1694,9 +1694,8 @@
+     });
+     let serial = SERIAL_COUNTER.next_serial();
+     pointer.set_grab(f.niri_state(), grab, serial, Focus::Clear);
+-    assert!(!pinch(&mut f));
+-    pointer.unset_grab(f.niri_state(), serial, InputTime::from_millis(1));
+     assert!(pinch(&mut f));
++    assert!(!pointer.is_grabbed());
+ }
+ 
+ #[test]
+--- a/src/tests/window_controls.rs
++++ b/src/tests/window_controls.rs
+@@ -870,7 +870,7 @@
+     }
+ }
+ 
+-struct Menu(WlSurface);
++pub(super) struct Menu(pub(super) WlSurface);
+ 
+ impl Dispatch<XdgSurface, Menu> for super::client::State {
+     fn event(

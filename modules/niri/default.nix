@@ -45,6 +45,8 @@
           ./niri-material.patch
           # blurs behind the shell's bar in the frame the windows are drawn in.
           ./niri-edge-blur.patch
+          # no app can stop the shell's pulls from the edges.
+          ./niri-edge-over-apps.patch
         ];
         # Compositor.qml checks the running executable's output, not the
         # activated generation: a session may predate the damage fix.

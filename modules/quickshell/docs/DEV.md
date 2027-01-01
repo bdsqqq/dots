@@ -93,7 +93,7 @@ pulls and fallbacks, not every touch. `durationMs` measures shell handling time,
 finger speed: batched events can have distinct input timestamps. test the first
 launcher pull separately; it uses the cached app list rather than rebuilding mid-drag.
 over a fullscreen window the touches come from niri: `trigger: stream`. one that niri
-kept to itself is `skipped` with its reason, such as `pointer_grab` or
+kept to itself is `skipped` with its reason, such as `session`, `dialog` or
 `second_finger`, once a minute until a touch comes through again.
 
 ## nested niri on lgo-z2e

@@ -27,6 +27,7 @@ installed and waiting for a login: gapless corners, fill within the gaps, pinch 
 - **finger map:** 4 switch, 5 move, 3 belong to the app. a 4–5 finger pinch opens the overview, but on a filled window the first pinch shrinks it. in true fullscreen a pinch always goes to the overview.
 - **fill** means the working area inside the gaps. only true fullscreen is edge to edge and square.
 - **the black screen corners are always visible,** over games too. window corners are concentric with them.
+- **an app can never stop the shell's edge gestures.** only niri's own states may: locked, asleep, waking, lid, monitors off, screenshot, exit dialog, switcher, overview.
 - **edge blobs** start under the finger, never leave the bezel, and have no neck and no trail. lifting is the only way they go.
 - **the launcher's top blob is "perfect".** show him before changing its feel.
 - **install as you go** once a slice's review is clean. never log him out, restart niri or interrupt a game.
@@ -48,7 +49,6 @@ installed and waiting for a login: gapless corners, fill within the gaps, pinch 
 ## later
 
 - record why an operation was refused or failed, and who asked, in one place.
-- niri: a finger lost during a 4 or 5 finger gesture blocks new hand gestures and edge pulls until its slot is reused.
 - displays: only one of two concurrent requests shows as busy.
 - theme can be half light, half dark after boot; `toggle-theme` should own that state.
 - notifications can't be opened with only an external display; edge gestures on a second touch panel.
