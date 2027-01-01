@@ -434,9 +434,14 @@ in
         '';
       };
 
+      # the touchscreen is the built-in panel's. unset, niri gives touch to the
+      # first output, and sorts outputs by make and model: a monitor can be first.
+      # outputs with a position come before those without, so this one is first.
+      programs.niri.settings.input.touch.map-to-output = "eDP-1";
       programs.niri.settings.outputs."eDP-1" = {
         scale = 1.5;
         variable-refresh-rate = true;
+        position = { x = 0; y = 0; };
       };
       # the volume buttons turn with the screen (modules/niri/volume-key).
       programs.niri.settings.binds =
