@@ -4,7 +4,7 @@
 // 0, alpha veil), with no sampler: whatever is under the surface shows
 // through live and no capture is bound. the bar uses it over a fullscreen
 // window, where its capture is frozen (../../Bar.qml, center.ts veilAlpha),
-// and the notification center as its black fallback when no capture lands
+// and the notification center over niri's blur, and when no capture lands
 // by the deadline (../../NotificationCenter.qml, center.ts seamFallback). the
 // bands, corners and seam are edgeblur.frag's, the same math.
 //

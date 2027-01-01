@@ -224,7 +224,9 @@ PanelWindow {
             item.window = bar
             item.ask = Qt.binding(() => bar.isFullscreen ? null : {
                 topBand: pass.topBand, topBlurMax: pass.topBlurMax,
-                band: pass.band, progress: pass.progress, blurMax: pass.blurMax
+                band: pass.band, progress: pass.progress, blurMax: pass.blurMax,
+                // what the center darkens, it blurs (NotificationCenter.qml niriBlurs).
+                part: bar.centerPaints ? 2 : 0, partWidth: bar.centerPaintedBand, partTop: bar.centerPaintedTop
             })
         }
     }

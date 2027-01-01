@@ -13,6 +13,7 @@ the goals and what wins between them: [AGENTS.md](../AGENTS.md).
 | lists | live, with two fingers. feel and smoothness on the device are unmeasured |
 | niri: columns, workspaces, overview, tiled windows | installed, starts at the next login |
 | window lights and resize handle | installed with the neutral look, starts at the next login |
+| blur behind the bar and the notification center | drawn by niri, in the windows' own frame. not installed; needs a login. cost on the device is unmeasured |
 | launcher's top blob | a comparison is being made. Igor sees it before it ships |
 
 installed and waiting for a login: gapless corners, fill within the gaps, pinch to shrink, the window lights and niri's gestures. none of it has been tried on the device.
@@ -27,6 +28,7 @@ installed and waiting for a login: gapless corners, fill within the gaps, pinch 
 - **finger map:** 4 switch, 5 move, 3 belong to the app. a 4–5 finger pinch opens the overview, but on a filled window the first pinch shrinks it. in true fullscreen a pinch always goes to the overview.
 - **fill** means the working area inside the gaps. only true fullscreen is edge to edge and square.
 - **the black screen corners are always visible,** over games too. window corners are concentric with them.
+- **blur is niri's, glass is separate.** "go with this for "blur" in general. not to be confused with glass". a plain blur of what is behind a surface is drawn by niri in the same frame, never from the shell's capture ([MATERIAL.md](MATERIAL.md#blur-is-not-glass)).
 - **edge blobs** start under the finger, never leave the bezel, and have no neck and no trail. lifting is the only way they go.
 - **the launcher's top blob is "perfect".** show him before changing its feel.
 - **install as you go** once a slice's review is clean. never log him out, restart niri or interrupt a game.
