@@ -321,6 +321,6 @@ test("light ink reads over a white window, the lowest row too", () => {
 });
 
 test("liquidglass.frag has the same field", () => {
-  const src = readFileSync(new URL("../primitives/shaders/liquidglass.frag", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../primitives/shaders/glass-shape.glsl", import.meta.url), "utf8");
   for (const line of ["h * h / (4.0 * k)", "smin(p.y + 1.0, smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w), pourNeck.z)", "(1.0 - pourNeck.y) * 0.5", "- pourDrop.w;"]) assert.ok(src.includes(line), line);
 });

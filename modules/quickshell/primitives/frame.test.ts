@@ -407,7 +407,7 @@ test("the edge light doesn't shimmer: as much light wherever the line falls betw
 });
 
 test("liquidglass.frag has the same edge light", () => {
-  const src = readFileSync(new URL("./shaders/liquidglass.frag", import.meta.url), "utf8");
+  const src = readFileSync(new URL("./shaders/glass-shade.glsl", import.meta.url), "utf8");
   for (const line of ["smoothstep(edgeLight.y, edgeLight.z, n2.y)", "max(clamp(dU + 1.5, 0.0, 1.0), edgeLight.w * exp(-max(-dU, 0.0) / 1.5))", "edgeLight.x * below * line * (1.0 - v * v) * m"]) assert.ok(src.includes(line), line);
   // an open card's has it as constants.
   const goo = readFileSync(new URL("./shaders/googlass.frag", import.meta.url), "utf8");

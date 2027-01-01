@@ -16,8 +16,8 @@
 #
 # quickshell-screencopy-output.patch, quickshell-icc-buffer-constraints.patch,
 # quickshell-screencopy-frame-interval.patch, quickshell-screencopy-region.patch,
-# quickshell-ipc-subcommand-fallthrough.patch, quickshell-input-only.patch and
-# quickshell-edge-blur.patch
+# quickshell-ipc-subcommand-fallthrough.patch, quickshell-input-only.patch,
+# quickshell-edge-blur.patch and quickshell-shell-glass.patch
 # apply everywhere; hosts can add more
 # through inputs.quickshellPatches (modules/headless-desktop does).
 inputs: final: prev: {
@@ -34,6 +34,7 @@ inputs: final: prev: {
           ./quickshell-ipc-subcommand-fallthrough.patch
           ./quickshell-input-only.patch
           ./quickshell-edge-blur.patch
+          ./quickshell-shell-glass.patch
         ]
         ++ (inputs.quickshellPatches or [ ]);
     });

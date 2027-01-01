@@ -241,6 +241,36 @@ function hangingStack(width, height, radius, overscan, lap = 16) {
  * every depth and tapers back to the edge fade over `taper` px either side.
  */
 
+/** what one glass is drawn with, in the names of shaders/liquidglass.frag; lengths in its own px. */
+
+/**
+ * the same glass as niri takes it: 28 vectors in the order of
+ * ../../niri/niri-shell-glass.patch's niri-shell-glass-v1.xml. quickshell fills
+ * in where it is, its opacity and its clip (0 and 2) as the frame is made.
+ */
+function niriLens(g) {
+  const { packed, tint, spec: s } = g;
+  const none = [0, 0, 0, 0];
+  const [drop, neck, from] = g.pour ?? [none, none, [0, 0, 0] ];
+  const vectors = [
+    none,
+    [g.width, g.height, packed.count, g.merge],
+    none,
+    [0, 0, g.progress, 0],
+    ...packed.rects,
+    ...packed.radii,
+    drop, neck, [...from, 0],
+    tint.ramp, tint.veil, tint.edges, tint.contact, tint.bridge,
+    [s.bevelMax, s.bevelShare, s.bevelDepth, s.refraction],
+    [s.rimLit, s.rimBottom, s.rimQuiet, s.rimDamp],
+    [s.edgeLight, s.edgeFrom, s.edgeFull, s.edgeGlow],
+    [s.ior, s.fresnel, s.contact, s.glare],
+    [s.glareRadius, s.shadow, s.shadowRadius, 0],
+    [...g.light, 0, s.shadowOffsetY],
+  ];
+  return vectors.reduce ((all, vector) => all.concat(vector), []);
+}
+
 /** a contact span along x and its shoulder taper, px. */
 
 /** the tokens a tint resolves against (design/Tokens.qml liquidGlass). */

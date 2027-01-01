@@ -1,0 +1,621 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
+ project(quickshell VERSION "0.3.2" LANGUAGES CXX C)
+ 
+ # asked for with hasVersion(0, 3, ["niri-edge-blur"]), which older builds answer too.
+-set(UNRELEASED_FEATURES niri-edge-blur)
++set(UNRELEASED_FEATURES niri-edge-blur niri-shell-glass)
+ 
+ set(QT_MIN_VERSION "6.6.0")
+ set(CMAKE_CXX_STANDARD 20)
+--- a/src/wayland/CMakeLists.txt
++++ b/src/wayland/CMakeLists.txt
+@@ -126,6 +126,9 @@ list(APPEND WAYLAND_MODULES Quickshell.Wayland._BackgroundEffect)
+ add_subdirectory(edge_blur)
+ list(APPEND WAYLAND_MODULES Quickshell.Wayland._EdgeBlur)
+ 
++add_subdirectory(shell_glass)
++list(APPEND WAYLAND_MODULES Quickshell.Wayland._ShellGlass)
++
+ add_subdirectory(idle_inhibit)
+ list(APPEND WAYLAND_MODULES Quickshell.Wayland._IdleInhibitor)
+ 
+--- /dev/null
++++ b/src/wayland/shell_glass/CMakeLists.txt
+@@ -0,0 +1,26 @@
++qt_add_library(quickshell-wayland-shell-glass STATIC
++	manager.cpp
++	window.cpp
++	qml.cpp
++)
++
++qt_add_qml_module(quickshell-wayland-shell-glass
++	URI Quickshell.Wayland._ShellGlass
++	VERSION 0.1
++	DEPENDENCIES QtQuick
++)
++
++qs_add_module_deps_light(quickshell-wayland-shell-glass quickshell-core)
++
++install_qml_module(quickshell-wayland-shell-glass)
++
++wl_proto(wlp-shell-glass niri-shell-glass-v1 "${CMAKE_CURRENT_SOURCE_DIR}")
++
++target_link_libraries(quickshell-wayland-shell-glass PRIVATE
++	Qt::Quick Qt::QuickPrivate Qt::WaylandClient Qt::WaylandClientPrivate wayland-client
++	wlp-shell-glass
++)
++
++qs_module_pch(quickshell-wayland-shell-glass)
++
++target_link_libraries(quickshell PRIVATE quickshell-wayland-shell-glassplugin)
+--- /dev/null
++++ b/src/wayland/shell_glass/manager.cpp
+@@ -0,0 +1,49 @@
++#include "manager.hpp"
++#include <memory>
++
++#include <private/qwaylandwindow_p.h>
++#include <qbytearray.h>
++#include <qlist.h>
++#include <qmutex.h>
++#include <qwayland-niri-shell-glass-v1.h>
++#include <qwaylandclientextension.h>
++
++namespace qs::wayland::shell_glass::impl {
++
++GlassSurface::GlassSurface(::niri_shell_glass_v1* object): QtWayland::niri_shell_glass_v1(object) {}
++
++GlassSurface::~GlassSurface() {
++	if (this->isInitialized()) this->destroy();
++}
++
++void GlassSurface::synchronize(const QList<Lens>& lenses) {
++	auto lock = QMutexLocker(&this->mutex);
++	this->synchronized = lenses;
++}
++
++void GlassSurface::send() {
++	auto lock = QMutexLocker(&this->mutex);
++	if (!this->isInitialized()) return;
++	// The first one always goes out: an object from before a reload may have set another.
++	if (this->wasSent && this->synchronized == this->sent) return;
++	this->sent = this->synchronized;
++	this->wasSent = true;
++
++	for (const auto& lens: this->sent) {
++		this->lens(QByteArray(reinterpret_cast<const char*>(lens.data()), sizeof(Lens))); // NOLINT
++	}
++	this->set();
++}
++
++GlassManager::GlassManager(): QWaylandClientExtensionTemplate(1) { this->initialize(); }
++
++std::shared_ptr<GlassSurface> GlassManager::createSurface(QtWaylandClient::QWaylandWindow* window) {
++	return std::make_shared<GlassSurface>(this->get_glass(window->surface()));
++}
++
++GlassManager* GlassManager::instance() {
++	static auto* instance = new GlassManager(); // NOLINT
++	return instance;
++}
++
++} // namespace qs::wayland::shell_glass::impl
+--- /dev/null
++++ b/src/wayland/shell_glass/manager.hpp
+@@ -0,0 +1,57 @@
++#pragma once
++
++#include <array>
++#include <memory>
++
++#include <private/qwaylandwindow_p.h>
++#include <qlist.h>
++#include <qmutex.h>
++#include <qobject.h>
++#include <qtclasshelpermacros.h>
++#include <qtmetamacros.h>
++#include <qwayland-niri-shell-glass-v1.h>
++#include <qwaylandclientextension.h>
++
++namespace qs::wayland::shell_glass::impl {
++
++/// The values of one lens, in the order of the protocol.
++using Lens = std::array<float, 28 * 4>;
++
++/// The glass of one wl_surface.
++///
++/// It has to go out between the commit of the last frame and that of the one drawn with it. The gui
++/// thread is ahead of the first by up to a frame, so the render thread sends it: it takes it in when
++/// the scene is synchronized, and sends it right before the swap.
++class GlassSurface: public QtWayland::niri_shell_glass_v1 {
++public:
++	explicit GlassSurface(::niri_shell_glass_v1* object);
++	~GlassSurface() override;
++	Q_DISABLE_COPY_MOVE(GlassSurface);
++
++	/// On the render thread, while the gui thread waits.
++	void synchronize(const QList<Lens>& lenses);
++	/// On the render thread, with the frame done but not swapped.
++	void send();
++
++private:
++	QMutex mutex;
++	QList<Lens> synchronized;
++	QList<Lens> sent;
++	bool wasSent = false;
++};
++
++class GlassManager
++    : public QWaylandClientExtensionTemplate<GlassManager>
++    , public QtWayland::niri_shell_glass_manager_v1 {
++	Q_OBJECT;
++
++public:
++	explicit GlassManager();
++
++	std::shared_ptr<GlassSurface> createSurface(QtWaylandClient::QWaylandWindow* window);
++
++	/// Its `isActive()` says whether the running compositor draws glass.
++	static GlassManager* instance();
++};
++
++} // namespace qs::wayland::shell_glass::impl
+--- /dev/null
++++ b/src/wayland/shell_glass/niri-shell-glass-v1.xml
+@@ -0,0 +1,83 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="niri_shell_glass_v1">
++  <description summary="glass behind what a layer surface draws">
++    A private protocol between this niri and the shell that runs on it.
++
++    The glass is drawn directly below its surface, in the frame that what it
++    refracts is drawn in, so nothing trails behind it. What is on the glass is
++    up to the surface.
++
++    It is only there if niri can draw it. If that fails later, the glass is
++    black, so that light content on it stays readable.
++
++    Nothing here is a protocol error: a mistake must not end a shell.
++  </description>
++
++  <interface name="niri_shell_glass_manager_v1" version="1">
++    <request name="destroy" type="destructor">
++      <description summary="the objects made with it stay"/>
++    </request>
++
++    <request name="get_glass">
++      <description summary="glass behind this surface">
++        A surface has one of these objects. With another one, the older one does
++        nothing any more, and its glass stays until the new one sets its own.
++
++        Only surfaces on the top and overlay layers have glass.
++      </description>
++      <arg name="id" type="new_id" interface="niri_shell_glass_v1"/>
++      <arg name="surface" type="object" interface="wl_surface"/>
++    </request>
++  </interface>
++
++  <interface name="niri_shell_glass_v1" version="1">
++    <description summary="the glass behind one surface">
++      An ordered list of lenses, each drawn over the ones before it. It is
++      double-buffered, and applied by wl_surface.commit.
++    </description>
++
++    <request name="destroy" type="destructor">
++      <description summary="the same as set without lenses"/>
++    </request>
++
++    <request name="set">
++      <description summary="replace the glass">
++        The glass is now the lenses since the last set, or nothing if there are
++        none. A commit by another thread can't come between them.
++      </description>
++    </request>
++
++    <request name="lens">
++      <description summary="a lens for the next set, over the others">
++        28 vectors of 4 floats of 32 bits, as they are in memory. All lengths are
++        logical pixels. Those of the surface are its local coordinates, all
++        others are the lens's own, where its top left is 0, 0.
++
++        0: where its top left is on the surface (x, y), its clockwise quarter
++           turns around that, its opacity
++        1: its size (w, h), how many shapes it has (0 to 5), how far they merge
++        2: a rectangle of the surface that it is cut to (x, y, w, h)
++        3: what it refracts (0: what is below all of the shell, 1: all that is
++           below it), the radius that is blurred with, its progress (0 to 1), 0
++        4 to 8: the shapes (x, y, w, h)
++        9 to 13: their radii (top left, top right, bottom right, bottom left)
++        14, 15, 16: pourDrop, pourNeck, pourFrom
++        17 to 21: tintRamp, tintVeil, tintEdges, tintContact, tintBridge
++        22: bevel (x, y, z), refraction
++        23, 24: rim, edgeLight
++        25: ior, fresnel, contact, glare
++        26: glareRadius, shadow, shadowRadius, 0
++        27: light (x, y), shadowOffset (x, y)
++
++        From 14 on, these are the values of the same names in the shell's
++        liquidglass.frag.
++
++        A value that makes no sense is replaced by the closest one that does. A
++        shorter array is ignored, as are more than 32 lenses, and everything
++        after the 28 vectors. What a lens refracts can only be all that is below
++        it for 4 lenses of an output.
++      </description>
++      <arg name="values" type="array"/>
++    </request>
++  </interface>
++</protocol>
+--- /dev/null
++++ b/src/wayland/shell_glass/qml.cpp
+@@ -0,0 +1,73 @@
++#include "qml.hpp"
++#include <algorithm>
++#include <optional>
++#include <tuple>
++
++#include <qlist.h>
++#include <qobject.h>
++#include <qquickitem.h>
++#include <qquickwindow.h>
++#include <qtmetamacros.h>
++#include <qtypes.h>
++
++#include "manager.hpp"
++#include "window.hpp"
++
++namespace qs::wayland::shell_glass {
++
++ShellGlass::ShellGlass(QQuickItem* parent): QQuickItem(parent) {
++	QObject::connect(
++	    impl::GlassManager::instance(),
++	    &impl::GlassManager::activeChanged,
++	    this,
++	    &ShellGlass::supportedChanged
++	);
++}
++
++ShellGlass::~ShellGlass() { this->setGlassWindow(nullptr); }
++
++bool ShellGlass::supported() const { return impl::GlassManager::instance()->isActive(); }
++
++QList<qreal> ShellGlass::values() const { return this->mValues; }
++
++void ShellGlass::setValues(const QList<qreal>& values) {
++	if (values == this->mValues) return;
++	this->mValues = values;
++
++	this->mLens = std::nullopt;
++	if (values.size() == std::tuple_size_v<impl::Lens>) {
++		auto& lens = this->mLens.emplace();
++		std::ranges::transform(values, lens.begin(), [](qreal v) { return static_cast<float>(v); });
++	}
++
++	this->redraw();
++	emit this->valuesChanged();
++}
++
++const std::optional<impl::Lens>& ShellGlass::lens() const { return this->mLens; }
++
++void ShellGlass::itemChange(ItemChange change, const ItemChangeData& data) {
++	if (change == ItemSceneChange) {
++		this->setGlassWindow(data.window ? GlassWindow::of(data.window) : nullptr);
++	}
++	QQuickItem::itemChange(change, data);
++}
++
++void ShellGlass::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) {
++	this->redraw();
++	QQuickItem::geometryChange(newGeometry, oldGeometry);
++}
++
++void ShellGlass::setGlassWindow(GlassWindow* window) {
++	if (window == this->glassWindow) return;
++	if (this->glassWindow) this->glassWindow->remove(this);
++	this->glassWindow = window;
++	if (window) window->add(this);
++}
++
++// Nothing of the scene graph changes with these, and without that there would be no frame.
++void ShellGlass::redraw() {
++	if (this->window()) this->window()->update();
++}
++
++} // namespace qs::wayland::shell_glass
+--- /dev/null
++++ b/src/wayland/shell_glass/qml.hpp
+@@ -0,0 +1,65 @@
++#pragma once
++
++#include <optional>
++
++#include <qlist.h>
++#include <qpointer.h>
++#include <qqmlintegration.h>
++#include <qquickitem.h>
++#include <qtclasshelpermacros.h>
++#include <qtmetamacros.h>
++#include <qtypes.h>
++
++#include "manager.hpp"
++#include "window.hpp"
++
++namespace qs::wayland::shell_glass {
++
++///! Glass that niri draws below a window.
++/// It is drawn where this item is, below all that the window draws, and refracts what is behind the
++/// window in the same frame. Several are drawn over each other as the window would. Only a niri with
++/// the private niri-shell-glass-v1 protocol has it.
++///
++/// The place, the opacity and the clips are taken from the scene with every frame, and applied
++/// together with it. The item can be turned by quarters, but not scaled.
++class ShellGlass: public QQuickItem {
++	Q_OBJECT;
++	// clang-format off
++	/// If the running compositor can draw it. Nothing is drawn if not.
++	Q_PROPERTY(bool supported READ supported NOTIFY supportedChanged);
++	/// The 28 vectors of 4 numbers of the protocol. The first and the third, and the size in the second,
++	/// are overwritten. Nothing is drawn with any other number of them.
++	Q_PROPERTY(QList<qreal> values READ values WRITE setValues NOTIFY valuesChanged);
++	// clang-format on
++	QML_ELEMENT;
++
++public:
++	explicit ShellGlass(QQuickItem* parent = nullptr);
++	~ShellGlass() override;
++	Q_DISABLE_COPY_MOVE(ShellGlass);
++
++	[[nodiscard]] bool supported() const;
++
++	[[nodiscard]] QList<qreal> values() const;
++	void setValues(const QList<qreal>& values);
++
++	[[nodiscard]] const std::optional<impl::Lens>& lens() const;
++
++signals:
++	void supportedChanged();
++	void valuesChanged();
++
++protected:
++	void itemChange(ItemChange change, const ItemChangeData& data) override;
++	void geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) override;
++
++private:
++	void setGlassWindow(GlassWindow* window);
++	void redraw();
++
++	QList<qreal> mValues;
++	std::optional<impl::Lens> mLens;
++	QPointer<GlassWindow> glassWindow;
++};
++
++} // namespace qs::wayland::shell_glass
+--- /dev/null
++++ b/src/wayland/shell_glass/window.cpp
+@@ -0,0 +1,164 @@
++#include "window.hpp"
++
++#include <private/qquickitem_p.h>
++#include <private/qwaylandwindow_p.h>
++#include <qlist.h>
++#include <qmath.h>
++#include <qnamespace.h>
++#include <qobject.h>
++#include <qquickitem.h>
++#include <qquickwindow.h>
++#include <qrect.h>
++#include <qset.h>
++#include <qtmetamacros.h>
++#include <qtransform.h>
++#include <qwindow.h>
++
++#include "manager.hpp"
++#include "qml.hpp"
++
++using QtWaylandClient::QWaylandWindow;
++
++namespace qs::wayland::shell_glass {
++
++GlassWindow* GlassWindow::of(QQuickWindow* window) {
++	auto* glass = window->findChild<GlassWindow*>(Qt::FindDirectChildrenOnly);
++	return glass ? glass : new GlassWindow(window);
++}
++
++GlassWindow::GlassWindow(QQuickWindow* window): QObject(window), window(window) {
++	QObject::connect(
++	    impl::GlassManager::instance(),
++	    &impl::GlassManager::activeChanged,
++	    this,
++	    [this]() {
++		    if (this->waylandWindow && this->waylandWindow->surface()) this->onSurfaceCreated();
++	    }
++	);
++	QObject::connect(window, &QWindow::visibleChanged, this, &GlassWindow::onWindowVisibleChanged);
++	this->onWindowVisibleChanged();
++}
++
++void GlassWindow::add(ShellGlass* glass) {
++	this->glasses.append(glass);
++	this->window->update();
++}
++
++void GlassWindow::remove(ShellGlass* glass) {
++	this->glasses.removeOne(glass);
++	// What was drawn stays until the next commit, which something has to ask for.
++	this->window->update();
++}
++
++void GlassWindow::onWindowVisibleChanged() {
++	// This is emitted before the window is created.
++	if (this->window->isVisible() && !this->window->handle()) this->window->create();
++	auto* window = dynamic_cast<QWaylandWindow*>(this->window->handle());
++	if (!window || window == this->waylandWindow) return;
++	if (this->waylandWindow) QObject::disconnect(this->waylandWindow, nullptr, this, nullptr);
++	this->waylandWindow = window;
++
++	QObject::connect(window, &QWaylandWindow::surfaceCreated, this, &GlassWindow::onSurfaceCreated);
++	QObject::connect(
++	    window,
++	    &QWaylandWindow::surfaceDestroyed,
++	    this,
++	    &GlassWindow::onSurfaceDestroyed
++	);
++	if (window->surface()) this->onSurfaceCreated();
++}
++
++void GlassWindow::onSurfaceCreated() {
++	this->onSurfaceDestroyed();
++	auto* manager = impl::GlassManager::instance();
++	if (!manager->isActive()) return;
++
++	this->surface = manager->createSurface(this->waylandWindow);
++
++	// Both are emitted by the render thread. The gui thread waits during the first.
++	auto surface = this->surface;
++	QObject::connect(
++	    this->window,
++	    &QQuickWindow::beforeSynchronizing,
++	    this,
++	    [this, surface]() { surface->synchronize(this->collect()); },
++	    Qt::DirectConnection
++	);
++	QObject::connect(
++	    this->window,
++	    &QQuickWindow::afterRendering,
++	    this,
++	    [surface]() { surface->send(); },
++	    Qt::DirectConnection
++	);
++
++	this->window->update();
++}
++
++void GlassWindow::onSurfaceDestroyed() {
++	if (!this->surface) return;
++	QObject::disconnect(this->window, &QQuickWindow::beforeSynchronizing, this, nullptr);
++	QObject::disconnect(this->window, &QQuickWindow::afterRendering, this, nullptr);
++	this->surface = nullptr;
++}
++
++QList<impl::Lens> GlassWindow::collect() const {
++	auto lenses = QList<impl::Lens>();
++	// Only what leads to the glass is looked through.
++	auto path = QSet<const QQuickItem*>();
++	for (const auto* glass: this->glasses) {
++		for (const QQuickItem* item = glass; item && !path.contains(item); item = item->parentItem()) {
++			path.insert(item);
++		}
++	}
++	if (path.isEmpty()) return lenses;
++
++	auto* root = this->window->contentItem();
++	this->collectFrom(root, path, 1, QRectF(QPointF(), this->window->size()), lenses);
++	return lenses;
++}
++
++// In the order that Qt paints in: an item is over its children with a negative z.
++void GlassWindow::collectFrom(
++    QQuickItem* item,
++    const QSet<const QQuickItem*>& path,
++    qreal opacity,
++    QRectF clip,
++    QList<impl::Lens>& lenses
++) const {
++	if (!path.contains(item) || !item->isVisible()) return;
++	opacity *= item->opacity();
++	if (item->clip()) clip &= item->mapRectToScene(item->clipRect());
++	if (opacity <= 0 || clip.isEmpty()) return;
++
++	const auto children = QQuickItemPrivate::get(item)->paintOrderChildItems();
++	auto child = children.begin();
++	for (; child != children.end() && (*child)->z() < 0; ++child) {
++		this->collectFrom(*child, path, opacity, clip, lenses);
++	}
++
++	const auto* glass = qobject_cast<ShellGlass*>(item);
++	if (glass && glass->lens()) {
++		auto lens = *glass->lens();
++		const auto place = item->itemTransform(nullptr, nullptr);
++		const auto origin = place.map(QPointF());
++		const auto quarters = qRound(qAtan2(place.m12(), place.m11()) / M_PI_2);
++		lens[0] = static_cast<float>(origin.x());
++		lens[1] = static_cast<float>(origin.y());
++		lens[2] = static_cast<float>((quarters + 4) % 4);
++		lens[3] = static_cast<float>(opacity);
++		lens[4] = static_cast<float>(item->width());
++		lens[5] = static_cast<float>(item->height());
++		lens[8] = static_cast<float>(clip.x());
++		lens[9] = static_cast<float>(clip.y());
++		lens[10] = static_cast<float>(clip.width());
++		lens[11] = static_cast<float>(clip.height());
++		lenses.append(lens);
++	}
++
++	for (; child != children.end(); ++child) {
++		this->collectFrom(*child, path, opacity, clip, lenses);
++	}
++}
++
++} // namespace qs::wayland::shell_glass
+--- /dev/null
++++ b/src/wayland/shell_glass/window.hpp
+@@ -0,0 +1,57 @@
++#pragma once
++
++#include <memory>
++
++#include <private/qwaylandwindow_p.h>
++#include <qlist.h>
++#include <qobject.h>
++#include <qpointer.h>
++#include <qquickitem.h>
++#include <qquickwindow.h>
++#include <qrect.h>
++#include <qset.h>
++#include <qtclasshelpermacros.h>
++#include <qtmetamacros.h>
++
++#include "manager.hpp"
++
++namespace qs::wayland::shell_glass {
++
++class ShellGlass;
++
++/// Collects the glass of a window whenever its scene is synchronized, as the window paints it then.
++class GlassWindow: public QObject {
++	Q_OBJECT;
++
++public:
++	/// The one of this window, which lives as long as that does.
++	static GlassWindow* of(QQuickWindow* window);
++
++	void add(ShellGlass* glass);
++	void remove(ShellGlass* glass);
++
++private slots:
++	void onWindowVisibleChanged();
++	void onSurfaceCreated();
++	void onSurfaceDestroyed();
++
++private:
++	explicit GlassWindow(QQuickWindow* window);
++
++	[[nodiscard]] QList<impl::Lens> collect() const;
++	void collectFrom(
++	    QQuickItem* item,
++	    const QSet<const QQuickItem*>& path,
++	    qreal opacity,
++	    QRectF clip,
++	    QList<impl::Lens>& lenses
++	) const;
++
++	QQuickWindow* window;
++	QList<ShellGlass*> glasses;
++	QPointer<QtWaylandClient::QWaylandWindow> waylandWindow;
++	// Shared with the render thread, which may be in the middle of a frame when this goes away.
++	std::shared_ptr<impl::GlassSurface> surface;
++};
++
++} // namespace qs::wayland::shell_glass
