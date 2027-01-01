@@ -51,10 +51,12 @@ glass over the desktop can be drawn by niri instead, below the window and in the
 - **one look:** both draw [glass-shape.glsl](../primitives/shaders/glass-shape.glsl) and [glass-shade.glsl](../primitives/shaders/glass-shade.glsl). the niri patch has copies; `build-shaders.ts --check` and [niriglass.test.ts](../primitives/niriglass.test.ts) fail if they differ.
 - **behind it is the desktop** and nothing of the shell, as in a capture. the window's own ink can't be refracted. niri copies the desktop once per frame for all glass, and only when it changes.
 - **without it** (an older niri or quickshell, or a shader that didn't compile) `LiquidGlass` draws on its capture as before. if niri fails later, the glass is black.
-- **its cost** on a device, in ms of GPU time per frame, once a second while glass is redrawn:
+- **its cost** on a device, in ms of GPU time per frame, is a line in niri's log, once a second while glass is redrawn. it switches itself off five minutes after the `touch`:
 
 ```sh
-f=/run/user/1000/niri-glass-time; touch $f; tail -f $f; rm $f
+touch /run/user/1000/niri-glass-time      # on
+journalctl --user -u niri -f -g 'shell glass'
+rm /run/user/1000/niri-glass-time         # off
 ```
 
 ## proposed assignments, both themes
