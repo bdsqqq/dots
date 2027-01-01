@@ -12,6 +12,7 @@ Item {
     property real progress: 0
     property real level: 1
     property bool onePass: false
+    property real handoff: 0
     readonly property real topBand: Logic.barBand(32)
 
     Rectangle { id: flat; anchors.fill: parent; color: Qt.rgba(scene.level, scene.level, scene.level, 1) }
@@ -31,8 +32,8 @@ Item {
         readonly property real topVeilMax: Logic.barVeilMax
         readonly property real cornerRadius: 0
         readonly property real seamFade: 0
-        readonly property real handoffBelow: 0
-        readonly property real handoffBand: 0
+        readonly property real handoffBelow: scene.handoff
+        readonly property real handoffBand: band
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
     }
     ShaderEffect {
@@ -80,6 +81,22 @@ Item {
                 most = Math.max(most, Math.abs(off / 64))
             }
             return most
+        }
+        // what the notification center paints itself: from that row down, all of
+        // it with a hair above 0 (Bar.qml handoffBelow).
+        function test_the_center_has_its_band_data() { return [{ tag: "all", from: 0.001 }, { tag: "below the strip", from: 32 }] }
+        function test_the_center_has_its_band(d) {
+            if (scene.GraphicsInfo.api === GraphicsInfo.Software) skip("no shaders on this platform")
+            scene.level = 1
+            scene.progress = 1
+            scene.onePass = false
+            scene.handoff = d.from
+            wait(50)
+            const shot = grabImage(scene), edge = scene.width - veil.band
+            for (let y = 0; y < scene.height; y++) for (const x of [edge, 400, 639])
+                compare(shot.red(x, y) === 255, y >= d.from - 0.5, x + "," + y)
+            verify(shot.red(edge - 1, 0) < 60, "beside it the bar's own")
+            scene.handoff = 0
         }
         function test_the_veil_is_center_ts_data() {
             const all = []

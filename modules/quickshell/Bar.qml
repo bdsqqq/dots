@@ -35,9 +35,16 @@ PanelWindow {
     // the center draws its band below the strip itself (NotificationCenter.qml
     // seamShown): the veil leaves it to it.
     property bool centerSeam: false
-    // the center paints the whole fade below the strip in its band, the bar's
-    // too (NotificationCenter.qml fadeShown).
-    property bool centerFade: false
+    // the center paints its band (NotificationCenter.qml paints).
+    property bool centerPaints: false
+    // what the center leaves to the bar, and how far in the bar's fade is, which
+    // the center paints in its band. a veil hides nothing, so under niri's blur
+    // each pixel there is one surface's: the strip is the bar's from its first
+    // frame until it unmaps, and the center's else. a bar that draws its own
+    // capture covers the center, so there it goes by what is asked for.
+    readonly property real centerInset: (blurred ? seen.on : barVisible) ? barHeight : 0
+    readonly property real centerFade: blurred ? motion.progress : barVisible ? 1 : 0
+    Primitives.Settled { id: seen; item: strip; known: bar.blurred }
     // open or asked for, on every output; `pulled`: a finger has this one.
     property bool barVisible: false
     property bool pulled: false
@@ -298,7 +305,9 @@ PanelWindow {
         readonly property real topVeilMax: Logic.barVeilMax
         readonly property real cornerRadius: Design.Theme.t.screenCornerRadius
         readonly property real seamFade: 0
-        readonly property real handoffBelow: (bar.isFullscreen ? bar.centerSeam : bar.centerFade) ? bar.barHeight : 0
+        // all of it, until the strip is the bar's; 0 would be none.
+        readonly property real handoffBelow: !bar.blurred ? (bar.centerSeam ? bar.barHeight : 0)
+            : bar.centerPaints ? Math.max(bar.centerInset, 0.001) : 0
         readonly property real handoffBand: bar.centerBand
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
     }

@@ -368,7 +368,11 @@ ShellRoot {
             isOpen: root.centerOpen && root.popupOn(modelData) && (!root.prompted(modelData) || mapped)
             keyboardYield: root.displaysPromptOwner !== ""
             history: notificationHistory
+            readonly property var bar: root.hostOn(barHosts, modelData)
             topInset: root.barInsetOn(modelData)
+            paintInset: bar?.centerInset ?? 0
+            barFade: bar?.centerFade ?? 0
+            barBlurred: bar?.blurred ?? false
             holes: visible ? root.claimsOver(modelData) : []
             barVeiled: root.niriState.fullscreenOn(modelData)
             onCloseRequested: root.request("center", false, false, "dismiss")
@@ -826,7 +830,7 @@ ShellRoot {
             centerBand: center && center.visible ? center.band : 0
             centerProgress: center && center.visible ? center.edgeProgress : 0
             centerSeam: center ? center.seamShown : false
-            centerFade: center ? center.fadeShown : false
+            centerPaints: center ? center.paints : false
             onControlCenterToggled: root.toggle("controls", false, "bar")
         }
     }

@@ -61,7 +61,7 @@ PanelWindow {
     property bool keyboardYield: false
     // the bar shows above this output: the center leaves its strip to it (no
     // paint, no input there) and carries the bar's fade below it.
-    readonly property bool barShown: topInset > 0
+    readonly property bool barShown: paintInset > 0
     // the bar is a veil over a live fullscreen window on this output (Bar.qml
     // edgeveil.frag): the center's blur fades in below its strip (center.ts
     // seamWeight) instead of stepping from live pixels to captured blur.
@@ -69,9 +69,15 @@ PanelWindow {
     // this center draws that seam now: the bar leaves its band below the
     // strip to it (Bar.qml centerSeam), so neither darkens it twice.
     readonly property bool seamShown: barShown && barVeiled && snapshot.revealed && progress > 0.001
-    // it paints its blur there, darkened as the bar darkens it: a bar that draws
-    // a veil alone leaves it out (Bar.qml centerFade), whichever is on top.
-    readonly property bool fadeShown: barShown && snapshot.revealed && edgeBlur.visible
+    // over niri's blur the bar is a veil too (Bar.qml blurred), and leaves this
+    // band below `paintInset` to the center while it paints, whichever is on top.
+    property bool barBlurred: false
+    readonly property bool paints: snapshot.revealed && progress > 0.001
+    // where it starts, which the bar says (Bar.qml centerInset): its strip is the
+    // bar's for longer than the column makes room for it (`topInset`).
+    property real paintInset: topInset
+    // how far in the bar's fade is, 0..1 (Bar.qml centerFade).
+    property real barFade: barShown ? 1 : 0
     // the right band's strength, for the bar's strip: the center neither
     // paints nor takes input there (the bar's clock and taps stay live), so
     // the bar draws this band under its own content (Bar.qml centerBand).
@@ -411,7 +417,7 @@ PanelWindow {
             // pixels would smear the dither.
             readonly property real grid: snapshot.pixelRatio
             x: Math.floor((center.width - center.band) * grid) / grid
-            y: Math.floor(center.topInset * grid) / grid
+            y: Math.floor(center.paintInset * grid) / grid
             width: Math.ceil((center.width - x) * grid) / grid
             height: Math.ceil((center.height - y) * grid) / grid
             visible: texture !== null && center.progress > 0.001
@@ -427,7 +433,7 @@ PanelWindow {
             // the bar's top band too while it shows (Bar.qml): the center
             // covers the fade below the bar's strip, which niri hides from its
             // capture, so it redraws the bar's blur there, not the raw window.
-            readonly property real topBand: center.barShown ? Logic.barBand(Design.Theme.t.barHeight) : 0
+            readonly property real topBand: Logic.barBand(Design.Theme.t.barHeight) * center.barFade
             readonly property real topBlurMax: Logic.barBlurMax
             readonly property real topVeilMax: Logic.barVeilMax
             readonly property real seamFade: center.barShown && center.barVeiled ? Logic.barFadePast : 0
@@ -470,8 +476,8 @@ PanelWindow {
             readonly property real progress: edgeBlur.progress
             readonly property real veilMax: Logic.edgeVeilMax
             readonly property real texelScale: snapshot.pixelRatio
-            // the bar's band only matters for the seam under its veil.
-            readonly property real topBand: edgeBlur.seamFade > 0 ? edgeBlur.topBand : 0
+            // the bar's band only matters under its veil.
+            readonly property real topBand: center.barBlurred || edgeBlur.seamFade > 0 ? edgeBlur.topBand : 0
             readonly property real topVeilMax: Logic.barVeilMax
             readonly property real cornerRadius: 0
             readonly property real seamFade: edgeBlur.seamFade

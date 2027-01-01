@@ -204,6 +204,107 @@ ShellCase {
         verify(pass().visible)
         verify(!veil().visible)
     }
+    // ── the bar and the notification center share the right band
+    // what one of their passes draws at a point of the output, over white, as
+    // edgeblur.frag and edgeveil.frag do it: { rgb, a }, premultiplied.
+    function drawn(e, x, y) {
+        const px = x - e.origin.x, py = y - e.origin.y
+        if (!e.visible || e.parent.opacity === 0 || px < 0 || py < 0 || px >= e.width || py >= e.height) return { rgb: 0, a: 0 }
+        const right = Logic.edgeAt(e.width - px, e.band, e.progress, 0, e.veilMax).veil
+        const top = (at) => Logic.edgeAt(at, e.topBand, 1, 0, e.topVeilMax).veil
+        const strip = top(e.origin.y), k = e.seamFade > 0 ? Logic.seamWeight(top(y), strip) : 1
+        const veil = e.seamFade > 0 ? right : Math.max(right, top(y)), window = (1 - k) * Math.max(right, strip)
+        if ("blurMax" in e) return { rgb: k * (1 - veil), a: k + window }
+        if (e.handoffBelow > 0 && y >= e.handoffBelow && e.width - px < e.handoffBand) return { rgb: 0, a: 0 }
+        return { rgb: 0, a: k * veil + window }
+    }
+    function passes(name) {
+        const all = []
+        const walk = (i) => { if ("topVeilMax" in i) all.push(i); for (const c of i.children) walk(c) }
+        walk(host(name).contentItem)
+        return host(name).visible ? all : []
+    }
+    // white, 0..1, through all that both draw there.
+    function light(x, y) {
+        const names = above("bar", "notification-center") ? ["notification-center", "bar"] : ["bar", "notification-center"]
+        let c = 1
+        for (const name of names) for (const e of passes(name)) {
+            const l = drawn(e, x, y)
+            c = l.rgb + (1 - l.a) * c
+        }
+        return c
+    }
+    // every row of the bar's band, from the bezel to past the center's: each
+    // darkened once, by the larger of the two as they are now.
+    function once(what) {
+        const center = host("notification-center"), p = bar().slide.progress
+        for (const x of [1279.5, 1200.5, 1000.5, 770.5, 700.5]) for (let y = 0.5; y < 60; y++) {
+            const right = center.visible ? Logic.edgeAt(1280 - x, center.band, center.edgeProgress).veil : 0
+            const top = (at) => bar().visible ? Logic.edgeAt(at, 48 * p, 1, 0, Logic.barVeilMax).veil : 0
+            let want = 1 - Math.max(right, top(y))
+            // over a fullscreen window the center goes from it to its blur there.
+            if (shell.niriState.fullscreen && right > 0 && y > 32) want = Logic.seamComposite(1, 1, right, top(y), top(32))
+            // with captures the center covers a bar below it that is on its way out.
+            if (!Quickshell.blurs && right > 0 && !shell.barVisible && !above("bar", "notification-center")) want = 1 - right
+            const got = light(x, y)
+            if (Math.abs(got - want) > 0.5 / 255) {
+                console.info(what + ": " + Math.round(got * 255) + " of 255 at " + x + "," + y + ", want " + Math.round(want * 255) + ", the bar at " + p.toFixed(2))
+                return false
+            }
+        }
+        return true
+    }
+    function test_the_right_band_is_darkened_once_data() {
+        const all = []
+        for (const blurs of [true, false]) for (const state of ["center then bar", "bar then center", "held", "hiding", "hiding below", "center comes and goes"])
+            all.push({ tag: state + (blurs ? ", niri blurs" : ", captures"), state: state, blurs: blurs, texture: true, full: false })
+        // no capture landed for the center; a game under both.
+        for (const state of ["bar then center", "held", "hiding"])
+            all.push({ tag: state + ", no texture", state: state, blurs: true, texture: false, full: false })
+        // nothing pulls the bar in over a game.
+        for (const state of ["bar then center", "hiding"])
+            all.push({ tag: state + ", fullscreen", state: state, blurs: true, texture: true, full: true })
+        return all
+    }
+    function test_the_right_band_is_darkened_once(d) {
+        Quickshell.blurs = d.blurs
+        shell.niriState.fullscreen = d.full
+        const center = host("notification-center")
+        capture().texture = bar().contentItem
+        if (d.texture) find(center.contentItem, i => "mipmap" in i).texture = center.contentItem
+        const wrong = []
+        const check = (what) => { if (!once(what)) wrong.push(what) }
+        const moving = (what) => {
+            for (let i = 0; i < 90 && (i < 4 || bar().slide.active || center.slide.active); i++) { check(what); wait(8) }
+            rest()
+            check(what + ", at rest")
+        }
+        const barFirst = ["bar then center", "hiding below", "center comes and goes"].includes(d.state)
+        if (barFirst) { ipc("bar", "show"); rest() }
+        ipc("notifications", "open")
+        moving("the center opens")
+        if (d.state === "held") {
+            const f = finger(0, 100, 4).to(100, 20)
+            wait(300)
+            const p = bar().slide.progress
+            verify(p > 0.2 && p < 0.9 && !shell.barVisible, "held at " + p)
+            check("held")
+            f.to(100, 200).up()
+            moving("let go")
+        } else if (!barFirst) {
+            ipc("bar", "show")
+            moving("the bar comes")
+        }
+        if (d.state.startsWith("hiding")) {
+            ipc("bar", "hide")
+            moving("the bar goes")
+        }
+        if (d.state === "center comes and goes") {
+            ipc("notifications", "close")
+            moving("the center closes")
+        }
+        compare(wrong.filter((w, i) => wrong.indexOf(w) === i).join("; "), "")
+    }
     // a veil can't fade what is under it: that does it by itself.
     function test_the_veil_over_a_panel() {
         Quickshell.blurs = true
