@@ -808,8 +808,8 @@ ShellCase {
         // back at the bezel it keeps its glyph.
         wait(400)
         compare(one.hint, hint)
-        const least = Logic.beadShape(0, 1)
-        verify(one.drop.tip >= least.tip - 0.5 && one.drop.mark >= least.mark - 0.5)
+        const least = Logic.beadShape(0, 1).tip
+        verify(one.drop.tip >= least - 0.5 && one.drop.mark >= least / 2 - 0.5)
         f.up()
         compare(commands.length, 0)
         rest()
