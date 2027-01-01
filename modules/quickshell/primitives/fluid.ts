@@ -57,36 +57,6 @@ export function project(velocity: number, deceleration: number = decelerationNor
   return ((velocity / 1000) * deceleration) / (1 - deceleration);
 }
 
-/**
- * displayed overshoot for a raw one of `over` (≥ 0) past a bound:
- * (1 − 1 / (over · c / dim + 1)) · dim. monotone, bounded by `dim`, slope c
- * at 0. 803 describes the behaviour (?time=1021) but shows no formula; this
- * one and c = 0.55 are the commonly quoted UIScrollView curve, not Apple's text.
- */
-export function rubberband(over: number, dim: number, c: number = 0.55): number {
-  if (over <= 0 || dim <= 0) return 0;
-  return (1 - 1 / ((over * c) / dim + 1)) * dim;
-}
-
-/** raw position → displayed: identity inside [lo, hi], rubber-banded outside. */
-export function resist(x: number, lo: number, hi: number, dim: number): number {
-  if (x < lo) return lo - rubberband(lo - x, dim);
-  if (x > hi) return hi + rubberband(x - hi, dim);
-  return x;
-}
-
-/** displayed position → raw: undoes `resist`, up to 99.9% of `dim` (at `dim` the finger would be infinitely far). */
-export function unresist(x: number, lo: number, hi: number, dim: number, c: number = 0.55): number {
-  const raw = (y: number) => {
-    const d = Math.min(y, dim * 0.999);
-    return (d * dim) / (c * (dim - d));
-  };
-  if (dim <= 0) return x;
-  if (x < lo) return lo - raw(lo - x);
-  if (x > hi) return hi + raw(x - hi);
-  return x;
-}
-
 /** open (1) or closed (0) from a 0..1 position and its velocity in 1/s: open when the projected rest reaches `openFrom`. */
 export function snapTarget(position: number, velocity: number, openFrom: number = 0.5): 0 | 1 {
   return position + project(velocity) >= openFrom ? 1 : 0;

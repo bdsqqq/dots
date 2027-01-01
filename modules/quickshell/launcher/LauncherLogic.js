@@ -1483,10 +1483,6 @@ function settle(s) {
 const dropTravel = 100;
 /** torn off, it is taken back above this position: under 1, so it can't flicker at the threshold. */
 const dropBack = 0.75;
-/** the panel's travel per position past 1: about 1:1 with the finger right after the tear (edge.ts edgePosition slows it by .55). */
-const floatRate = 177;
-/** and the furthest it goes. */
-const floatMax = 72;
 
 function dropSmooth(t) {
   const u = Math.min(Math.max(t, 0), 1);
@@ -1502,13 +1498,6 @@ function dropTorn(torn, open, held, position) {
 /** the position a release must reach, projected, to open. */
 function dropOpenFrom(torn) {
   return torn ? dropBack : 1;
-}
-
-/** how far the panel hangs from its place under a finger that holds on, px: it follows the finger, ever more slowly. 0 at position 1. */
-function dropFloat(position) {
-  const x = (position - 1) * floatRate;
-  const over = Math.abs(x);
-  return Math.sign(x) * (1 - 1 / (over / floatMax + 1)) * floatMax;
 }
 
 /** the drop's radius: what grows is how much of it is out. */

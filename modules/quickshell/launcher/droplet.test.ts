@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dropBack, dropBlob, dropClear, dropExit, dropFade, dropField, dropFloat, dropInk, dropOpenFrom, dropPlace, dropShadow, dropShape, dropTorn, dropTravel, dropVeil, iconPlace, type Drop } from "./droplet.ts";
+import { dropBack, dropBlob, dropClear, dropExit, dropFade, dropField, dropInk, dropOpenFrom, dropPlace, dropShadow, dropShape, dropTorn, dropTravel, dropVeil, iconPlace, type Drop } from "./droplet.ts";
 import { gooFrame, roundedRectDistance } from "../controlcenter/goo.ts";
 import { rect } from "../controlcenter/grid.ts";
 import { spring, type Tuning } from "../primitives/fluid.ts";
@@ -135,7 +135,7 @@ test("pulled, reversed and let go in any order, the outline never jumps", () => 
       step(morph, torn ? 1 : 0, torn ? spring(0.45, 0.3) : spring(0.35));
       step(anchor, fx, spring(0.35));
       const d = slide.x * dropTravel, b = dropBlob(d);
-      const f = gooFrame(rect(fx - b.r, b.y - b.r, b.r * 2, b.r * 2), { ...place, y: place.y + dropFloat(slide.x) }, b.r, 24, morph.x);
+      const f = gooFrame(rect(fx - b.r, b.y - b.r, b.r * 2, b.r * 2), { ...place, y: place.y + (slide.x - 1) * dropTravel }, b.r, 24, morph.x);
       const cap = Math.min(b.r, f.card.height / 2);
       const s = dropShape(d, morph.x, anchor.x, f.card.x + f.card.width / 2, f.card.y + cap, cap);
       const now: number[] = [];
@@ -179,15 +179,6 @@ test("it tears off at 100px, and is taken back only above 75", () => {
   assert.equal(dropTorn(true, false, true, 1.2), false, "closed under the finger");
   assert.equal(dropOpenFrom(false), 1);
   assert.equal(dropOpenFrom(true), dropBack);
-});
-
-test("the panel hangs from its place and never goes far", () => {
-  assert.equal(dropFloat(1), 0);
-  let last = -Infinity;
-  for (let p = -1; p < 6; p += 0.05) {
-    assert.ok(dropFloat(p) > last && Math.abs(dropFloat(p)) < 72);
-    last = dropFloat(p);
-  }
 });
 
 test("the glass starts as the very drop the black one ends as", () => {

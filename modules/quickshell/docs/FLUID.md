@@ -23,14 +23,14 @@
 | respond instantly to every touch, taps included | [803 5:33](https://developer.apple.com/videos/play/wwdc2018/803/?time=333) | press reacts on touch-down, not on release; a surface maps on the first strip sample |
 | any motion can be redirected mid-flight | [803 7:06](https://developer.apple.com/videos/play/wwdc2018/803/?time=426) | no animation locks input; grabbing a moving surface takes it over where it is |
 | the release target is the projected position, not the current one | [803 15:30](https://developer.apple.com/videos/play/wwdc2018/803/?time=930) | `project`, below. a short fast flick opens; a long slow drag that reverses closes |
-| boundaries resist softly instead of stopping | [803 17:01](https://developer.apple.com/videos/play/wwdc2018/803/?time=1021) | `rubberband`, below, past every rest position and list end |
+| boundaries resist softly instead of stopping | [803 17:01](https://developer.apple.com/videos/play/wwdc2018/803/?time=1021) | [one rule](./MOTION-MATERIAL.md), past every rest position and list end |
 | two parameters, duration (response) and bounce; a retarget keeps the velocity it had | [10158](https://developer.apple.com/videos/play/wwdc2023/10158/) | `spring(response, bounce)`; bounce 0 for surfaces, a little for release and press |
 | interactive glass reacts "by scaling, bouncing, and shimmering" | [323 19:31](https://developer.apple.com/videos/play/wwdc2025/323/?time=1171) | press squish, release overshoot, a glare that follows the touch point |
 | shapes in one container blend and morph; a toggled shape is "re-absorbed" | [323 19:51](https://developer.apple.com/videos/play/wwdc2025/323/?time=1191), [20:35](https://developer.apple.com/videos/play/wwdc2025/323/?time=1235) | droplet ↔ bezel and droplet → field are one smooth-min field, like the [expansion](../controlcenter/goo.ts:79) |
 | "a black droplet oozed down and followed my finger" | [engadget](https://www.engadget.com/2190638/siri-ai-first-look-how-apples-rebuilt-ai-powered-assistant-behaves-across-iphone-ipad-and-mac) | the droplet spec |
 | motion is optional | [HIG motion](https://developer.apple.com/design/human-interface-guidelines/motion#Best-practices) | reduced motion: springs snap, tracking stays 1:1, no squish or droplet neck |
 
-the formulas below are I THINK(?) the ones Apple shows (803's `project` slide, 10158's conversion slide) and UIScrollView's rubber band; I did not re-read the slides. the tests pin our numbers either way.
+the formulas below are I THINK(?) the ones Apple shows (803's `project` slide, 10158's conversion slide); I did not re-read the slides. the tests pin our numbers either way.
 
 ## contracts
 
@@ -43,10 +43,6 @@ type Tuning = { readonly omega: number; readonly zeta: number }
 function spring(response: number, bounce?: number): Tuning
 /** where a release at `velocity` (units/s) comes to rest: v · d / (1000 · (1 − d)), d = 0.998 → 0.499 · v. */
 function project(velocity: number, deceleration?: number): number
-/** displayed overshoot for a raw one of `over` past a bound: (1 − 1 / (over · c / dim + 1)) · dim, c = 0.55. */
-function rubberband(over: number, dim: number, c?: number): number
-/** raw position → displayed: identity inside [lo, hi], rubberband outside. */
-function resist(x: number, lo: number, hi: number, dim: number): number
 /** open or closed, from position 0..1 and velocity in 1/s: position + project(velocity) ≥ openFrom, .5 by default. */
 function snapTarget(position: number, velocity: number, openFrom?: number): 0 | 1
 /** velocity over the last 80ms of samples; knob.ts releaseVelocity, in units/s. */
@@ -121,7 +117,7 @@ with `QS_EDGE_STREAM=1` too, [niri's passive stream](../EdgeStream.qml) covers e
 | --- | --- | --- | --- | --- |
 | notification center | right strip in; drag the column out ([SlideDrag](../primitives/SlideDrag.qml)) | column width | `snapTarget`, opening from 120px or halfway, whichever comes first, closing past a third (`centerDismiss` in [center.ts](../primitives/center.ts)) | [stretches](./MOTION-MATERIAL.md) past open, its backdrop staying on the bezel |
 | control center | top-right zone down; drag up on the panel | its own height, so its lower edge sits under the finger | `snapTarget`, 120px or halfway, whichever comes first, in either direction ([`edgeOpenFrom`](../primitives/edge.ts)) | [stretches](./MOTION-MATERIAL.md) below open; under a finger tiles and glass move whole, no fade, like the [center's](../NotificationCenter.qml); an open card takes the drag first, below |
-| launcher | droplet, below. no drag back: a tap outside, Escape or its toggle closes it | 100 to detach | detach test, below | the panel hangs on after the finger, at most 72px from its place |
+| launcher | droplet, below. no drag back: a tap outside, Escape or its toggle closes it | 100 to detach | detach test, below | past where it tears off the panel [stretches](./MOTION-MATERIAL.md) after the finger |
 | bar | top-left zone down; drag up on the bar | 32 | `snapTarget` | none |
 | expansion card | drag up or down, on it or beside it ([layers](#layers-under-one-finger)) | [stretches](./MOTION-MATERIAL.md), out of shape | the finger past 96px (`gooCommit`), projected, into its tile; else home, both on the [goo spring](../controlcenter/goo.ts:19) | — |
 | toasts | horizontal swipe on a card | card width | projected past half → dismiss with its velocity | rubber-band toward the screen centre |
@@ -186,7 +182,7 @@ attached, it is **bezel black** at the bezel and glass at its end, the [bezel bl
 two springs, both in [Launcher.qml](../launcher/Launcher.qml); the shapes are [droplet.ts](../launcher/droplet.ts), pinned by its tests. `position` is the launcher's [Slide](../primitives/Slide.qml) over `D = 100` px, held by the finger; `m` is the morph, 0 a drop, 1 the panel, and always springs. `d` = position × D, the finger's depth.
 
 1. **bulge (d < 12).** nothing yet; at 12 the axis locks, the launcher window maps (empty mask, no keyboard) and the edge bulges under the finger.
-2. **attached (d < D).** one field, drawn by the launcher's own [LiquidGlass](../primitives/LiquidGlass.qml) (`pour`), in the same pass as the panel it turns into: a neck and a drop of radius 51, both joined to the bezel by a smooth minimum of up to 57. the drop starts wholly behind the bezel and comes out at up to twice the finger's speed, slowing to it, so that its centre is under the finger as it tears off. the neck is as wide as the drop until the centre is 62px down: first a bulge with wide feet, then a finger with straight sides. only then does a waist form just under the bezel, and it lets go at 60% of the drop's width; held past that (no capture yet) it never gets under 55%. the drop goes with the finger, rubber-banded past the middle half; the foot trails it on a spring, so a sideways pull slants the neck.
+2. **attached (d < D).** one field, drawn by the launcher's own [LiquidGlass](../primitives/LiquidGlass.qml) (`pour`), in the same pass as the panel it turns into: a neck and a drop of radius 51, both joined to the bezel by a smooth minimum of up to 57. the drop starts wholly behind the bezel and comes out at up to twice the finger's speed, slowing to it, so that its centre is under the finger as it tears off. the neck is as wide as the drop until the centre is 62px down: first a bulge with wide feet, then a finger with straight sides. only then does a waist form just under the bezel, and it lets go at 60% of the drop's width; held past that (no capture yet) it never gets under 55%. the drop goes with the finger, stretched past the middle half; the foot trails it on a spring, so a sideways pull slants the neck.
 
    the numbers are fitted to siri's droplet on an iPad mini, measured row by row in a 60 fps recording (a pt there and a logical px here are about the same size). the outline is within 4px a side of it down the whole pull, but at the feet just before the tear, where ours are up to 7 narrower. [the tests](../launcher/droplet.test.ts) pin five depths of it.
    **its glass.** black until the first live capture; then the veil opens from the bottom up on a spring (`seen`). its fade is the `attached: top` tint, t^2.5 over 97px from the bezel, however deep it hangs; as the waist forms the black comes 32px further down (`dropFade`), within .12 of siri's all the way. with frozen glass, or no capture, it stays black.
@@ -194,7 +190,7 @@ two springs, both in [Launcher.qml](../launcher/Launcher.qml); the shapes are [d
 3. **tear (d ≥ D while held, or `position + project(v) ≥ 1` on release).** `m` springs to 1 on `droplet`, once there is a capture to see through: the neck goes back to both ends, and the launcher's own glass takes the drop's outline over and grows it into the panel with [`gooFrame`](../controlcenter/goo.ts), its corners going from the drop's to the panel's. it is one rounded card, search field and results in it, however it was opened.
    **where.** where it tore off ([`dropPlace`](../launcher/droplet.ts)): its middle the drop's, its top the drop's top (54px down), growing down and to both sides, moved only as far as it takes to stay 32px off the output's edges. it stays there while it is open; what its results need changes its height alone, up to 480px or the output's edge, then they scroll.
    **its glass.** the drop's: black at its top, see-through at its bottom, the same t^2.5 stretched from the drop over the card's height, whatever that is ([`dropFade`](../launcher/droplet.ts)). its lower end keeps a veil of .47 (`dropClear`) where a hanging drop has .1: over a white window the lowest row's white ink needs that for 4.5:1, its muted ink for 3:1. the ink scales with the outline and comes in over `m` .4 to .9: nothing fades on a clock of its own.
-4. **still held.** the panel hangs on after the finger, ever more slowly (`dropFloat`). pulled back above 75px `m` turns around and the drop is taken back; between 75 and 100 it stays what it was. let go there, a torn one opens.
+4. **still held.** the panel hangs on after the finger and [stretches](./MOTION-MATERIAL.md), ever harder: 31 / 58 / 78px with the finger at 150 / 250 / 400. a second finger ends the pull, as on any strip. pulled back above 75px `m` turns around and the drop is taken back; between 75 and 100 it stays what it was. let go there, a torn one opens.
 5. **let go.** input and keyboard are the launcher's from the release, and never before it. rows and the way back take taps from `m` .9; keys don't wait.
 6. **let go early.** drop and neck go back into the edge on `surface`, then the window unmaps.
 7. **settled.** both springs exactly at 1, it is the resting launcher again, pixel for pixel.

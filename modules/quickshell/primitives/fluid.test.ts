@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
-import { flick, maxResponse, minResponse, noSwipe, pressScale, project, resist, rubberband, sharedStep, snapTarget, spring, springRests, swipeCancel, swipeDown, swipeDrag, swipeShown, swipeUp, trackSample, unresist, type Tuning } from "./fluid.ts";
+import { flick, maxResponse, minResponse, noSwipe, pressScale, project, sharedStep, snapTarget, spring, springRests, swipeCancel, swipeDown, swipeDrag, swipeShown, swipeUp, trackSample, type Tuning } from "./fluid.ts";
 import { springSettled, springStep, type Sample, type Spring } from "./knob.ts";
 
 // Tokens.qml's three, plus GlassMotion's.
@@ -78,27 +78,6 @@ test("projection is 803's formula", () => {
   assert.equal(project(0), 0);
   assert.equal(project(-1000), -project(1000));
   assert.ok(project(1000, 0.99) < project(1000));
-});
-
-test("the rubber band is monotone, softer than the finger and bounded", () => {
-  let last = 0;
-  for (let over = 1; over < 5000; over += 7) {
-    const y = rubberband(over, 300);
-    assert.ok(y > last && y < over && y < 300, `${over}`);
-    last = y;
-  }
-  assert.equal(rubberband(0, 300), 0);
-  assert.equal(rubberband(-5, 300), 0);
-  assert.equal(rubberband(5, 0), 0);
-  assert.equal(resist(0.4, 0, 1, 1), 0.4);
-  assert.ok(resist(1.5, 0, 1, 1) > 1 && resist(1.5, 0, 1, 1) < 1.5);
-  assert.ok(Math.abs(resist(-0.5, 0, 1, 1) + (resist(1.5, 0, 1, 1) - 1)) < 1e-12, "same both ends");
-  assert.equal(resist(-3, -Infinity, 1, 1), -3);
-});
-
-test("unresist undoes resist", () => {
-  for (const x of [-2, -0.1, 0, 0.5, 1, 1.05, 1.4, 3]) assert.ok(Math.abs(unresist(resist(x, 0, 1, 0.3), 0, 1, 0.3) - x) < 1e-9, `${x}`);
-  assert.ok(isFinite(unresist(5, 0, 1, 0.3)), "past what a finger can reach");
 });
 
 test("a release goes where it was headed, not where it is", () => {
@@ -185,7 +164,7 @@ test("the press swells small controls, barely moves wide ones, and flips by sign
 test("FrameLogic.js carries it to qml", () => {
   const ctx: Record<string, unknown> = {};
   vm.runInNewContext(renderLogic().replace(/^\.pragma library$/m, ""), ctx);
-  for (const f of ["spring", "project", "rubberband", "resist", "snapTarget", "flick", "trackSample", "pressScale", "dragPosition", "springRests", "swipeDown", "swipeUp", "swipeCancel", "swipeDrag", "swipeShown"]) assert.equal(typeof ctx[f], "function", f);
+  for (const f of ["spring", "project", "snapTarget", "flick", "trackSample", "pressScale", "dragPosition", "springRests", "swipeDown", "swipeUp", "swipeCancel", "swipeDrag", "swipeShown"]) assert.equal(typeof ctx[f], "function", f);
 });
 
 test("FrameLogic.js avoids what Qt 6.12's QML engine lacks", () => {

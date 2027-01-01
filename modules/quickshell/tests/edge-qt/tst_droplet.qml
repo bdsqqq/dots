@@ -433,6 +433,39 @@ ShellCase {
         f.up()
         opened("caught up")
     }
+    // ── past where it tears off it stretches (docs/MOTION-MATERIAL.md)
+    function test_it_stretches_data() {
+        const out = []
+        for (const on of ["strip", "bar"]) for (const [y, hang] of [[100, 0], [150, 30.9], [250, 57.7], [400, 78.1]]) out.push({ tag: on + ", " + y, on: on, y: y, hang: hang })
+        return out
+    }
+    function test_it_stretches(d) {
+        if (d.on === "bar") {
+            ipc("bar", "show")
+            rest()
+        }
+        const l = launcher(), f = finger(0, 640, 4).to(640, d.y, 20)
+        // it catches up with the finger first.
+        tryVerify(() => Math.abs((l.slide.position - 1) * 100 - d.hang) < 0.5, 1500)
+        wait(100)
+        fuzzyCompare((l.slide.position - 1) * 100, d.hang, 0.5)
+        f.to(640, 90)
+        tryVerify(() => Math.abs(l.slide.position * 100 - 90) < 0.5, 1500, "and back 1:1")
+        // held still: no throw.
+        wait(200)
+        f.up()
+        opened("torn, it opens")
+    }
+    function test_far_sideways() {
+        const l = launcher(), f = finger(0, 640, 4).to(640, 90)
+        for (const [x, want] of [[900, 900], [1200, 1031.3], [80, 248.7]]) {
+            f.to(x, 90, 20)
+            wait(50)
+            fuzzyCompare(l.dropX, want, 0.3, "the finger at " + x)
+        }
+        f.to(640, 60).up()
+        gone("let go")
+    }
     function test_second_finger() {
         const f = finger(0, 640, 4).to(640, 120)
         const g = finger(1, 700, 4)

@@ -122,6 +122,8 @@ PanelWindow {
         // capture would have it in.
         revealed: snapshot.revealed || root.poured && mapped && snapshot.live && snapshot.probed
         travel: Logic.dropTravel
+        // as long as it may get: its rows can change under the finger.
+        size: stack.maxHeight
         tuning: root.dismissed ? Logic.dropExit : root.trigger && root.isOpen ? Design.Theme.t.fluidRelease : Design.Theme.t.fluidSurface
         underFinger: true
         openFrom: Logic.dropOpenFrom(root.torn)
@@ -131,7 +133,8 @@ PanelWindow {
                 // the last panel is over: this one starts from the edge.
                 if (root.dismissed) forceUnmap()
                 const quarter = Frames.edgeQuarter(root.screen.width)
-                const x = Frames.resist(pull.y + pull.dy, quarter, root.screen.width - quarter, 60)
+                const finger = pull.y + pull.dy, within = Math.min(Math.max(finger, quarter), root.screen.width - quarter)
+                const x = within + Frames.stretchOf(finger - within, stack.width)
                 if (!mapped) anchor.snap(x)
                 else {
                     if (!root.pulled) {
@@ -579,7 +582,7 @@ PanelWindow {
         readonly property int emptyHeight: 44
 
         x: place ? place.x : (parent.width - width) / 2
-        y: (place ? place.y : Math.round((root.screen.height - maxHeight) / 2)) + (root.poured ? Logic.dropFloat(root.depth) : 0)
+        y: (place ? place.y : Math.round((root.screen.height - maxHeight) / 2)) + (root.poured ? (root.depth - 1) * Logic.dropTravel : 0)
         width: Math.min(root.screen.width - Design.Theme.t.space8 * 2, 460)
         height: Math.min(maxHeight, chromeHeight + Math.max(emptyHeight, list.contentHeight))
         // hidden, not invisible, while the snapshot is taken: the search field
