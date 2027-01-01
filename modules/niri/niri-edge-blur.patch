@@ -1,6 +1,6 @@
 --- a/resources/niri-edge-blur-v1.xml
 +++ b/resources/niri-edge-blur-v1.xml
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,89 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="niri_edge_blur_v1">
 +  <description summary="blur what is behind a layer surface, more towards an edge">
@@ -13,7 +13,7 @@
 +    Nothing here is a protocol error: a mistake must not end a shell.
 +  </description>
 +
-+  <interface name="niri_edge_blur_manager_v1" version="1">
++  <interface name="niri_edge_blur_manager_v1" version="2">
 +    <request name="destroy" type="destructor">
 +      <description summary="the objects made with it stay"/>
 +    </request>
@@ -25,13 +25,16 @@
 +        unsets it.
 +
 +        Only surfaces on the top and overlay layers are blurred behind.
++
++        From version 2 on, the surfaces of a layer share one blur: where the
++        parts of several are, only that of the topmost is drawn.
 +      </description>
 +      <arg name="id" type="new_id" interface="niri_edge_blur_v1"/>
 +      <arg name="surface" type="object" interface="wl_surface"/>
 +    </request>
 +  </interface>
 +
-+  <interface name="niri_edge_blur_v1" version="1">
++  <interface name="niri_edge_blur_v1" version="2">
 +    <description summary="the blur behind one surface">
 +      Everything here is double-buffered, and applied by wl_surface.commit.
 +    </description>
@@ -60,6 +63,31 @@
 +    <request name="unset">
 +      <description summary="blur nothing"/>
 +    </request>
++
++    <enum name="part" since="2">
++      <entry name="all" value="0"/>
++      <entry name="corner" value="1" summary="only the corner"/>
++      <entry name="rest" value="2" summary="all but the corner"/>
++    </enum>
++
++    <request name="set_part" since="2">
++      <description summary="blur behind a part of the surface">
++        For two surfaces that share the edges of an output: each blurs what it
++        darkens, in the same commit, and nothing is blurred twice. The corner is
++        the bottom right one, `width` wide, from `top` down.
++
++        With a `fade` above `top`, the radius grows from nothing at `top` to all
++        of it at `fade`, by as much as that of a top band which ends there falls.
++        For a corner below something that isn't blurred.
++
++        It is `all` at first, and set and unset don't change it. An unknown part
++        is `all`.
++      </description>
++      <arg name="part" type="uint" enum="part"/>
++      <arg name="width" type="fixed"/>
++      <arg name="top" type="fixed" summary="from the top edge"/>
++      <arg name="fade" type="fixed" summary="from the top edge, or 0"/>
++    </request>
 +  </interface>
 +</protocol>
 --- a/src/layer/mapped.rs
@@ -73,11 +101,12 @@
  use smithay::wayland::shell::wlr_layer::{ExclusiveZone, Layer};
  
  use super::ResolvedLayerRules;
-@@ -12,12 +12,13 @@
+@@ -12,12 +12,14 @@
  use crate::layout::shadow::Shadow;
  use crate::niri_render_elements;
  use crate::render_helpers::background_effect::BackgroundEffectElement;
-+use crate::render_helpers::edge_blur::EdgeBlurElement;
++use crate::render_helpers::damage::ExtraDamage;
++use crate::render_helpers::edge_blur::{Ask, EdgeBlurElement};
  use crate::render_helpers::renderer::NiriRenderer;
  use crate::render_helpers::shadow::ShadowRenderElement;
  use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
@@ -88,24 +117,21 @@
  use crate::utils::{baba_is_float_offset, round_logical_in_physical};
  
  #[derive(Debug)]
-@@ -61,6 +62,7 @@
+@@ -61,6 +63,8 @@
          SolidColor = SolidColorRenderElement,
          Shadow = ShadowRenderElement,
          BackgroundEffect = BackgroundEffectElement,
 +        EdgeBlur = EdgeBlurElement,
++        ExtraDamage = ExtraDamage,
      }
  }
  
-@@ -259,6 +261,25 @@
+@@ -259,6 +263,36 @@
          );
      }
  
 +    /// What the surface asks to be blurred behind it, if this target shows it.
-+    pub fn render_edge_blur(
-+        &self,
-+        target: RenderTarget,
-+        location: Point<f64, Logical>,
-+    ) -> Option<EdgeBlurElement> {
++    pub fn edge_blur(&self, target: RenderTarget, location: Point<f64, Logical>) -> Option<Ask> {
 +        if target.should_block_out(self.rules.block_out_from) {
 +            return None;
 +        }
@@ -115,8 +141,23 @@
 +            .to_logical(self.scale);
 +        let geometry = Rectangle::new(location, self.block_out_buffer.size());
 +        with_states(self.surface.wl_surface(), |states| {
-+            EdgeBlurElement::new(states, geometry, self.view_size, self.scale)
++            Ask::new(states, geometry)
 +        })
++    }
++
++    /// The blur of all the surfaces in its layer, of which this is the lowest that asks for some.
++    pub fn render_edge_blur<R: NiriRenderer>(
++        &self,
++        asks: Vec<Ask>,
++        push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
++    ) {
++        let blur = with_states(self.surface.wl_surface(), |states| {
++            EdgeBlurElement::new(states, asks, self.view_size, self.scale)
++        });
++        if let Some((damage, blur)) = blur {
++            push(damage.into());
++            push(blur.into());
++        }
 +    }
 +
      pub fn render_popups<R: NiriRenderer>(
@@ -157,7 +198,7 @@
              #[cfg(test)]
              single_pixel_buffer_state,
  
-@@ -5357,10 +5362,37 @@
+@@ -5357,10 +5362,43 @@
          for_backdrop: bool,
          push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
      ) {
@@ -166,18 +207,27 @@
 +        let can_blur = matches!(layer, Layer::Top | Layer::Overlay);
 +        // A shell that hides its surfaces from its own captures doesn't want them in the blur
 +        // either: they may have a blur already, and would be darkened twice. So it goes below all of
-+        // them, and what is blurred is the same as what it would capture.
++        // them, and what is blurred is the same as what it would capture. The blur of all surfaces is
++        // drawn at once, or one would blur that of another again.
 +        let hidden = |mapped: &MappedLayer| {
 +            RenderTarget::SelfCapture.should_hide(mapped.rules().block_out_from)
 +        };
-+        let last_hidden = can_blur.then(|| {
-+            self.layers_in_render_order(layer_map, layer, for_backdrop)
-+                .enumerate()
-+                .filter(|(_, (mapped, _))| hidden(mapped))
-+                .last()
-+                .map_or(0, |(i, _)| i)
-+        });
-+        let mut blurs = Vec::new();
++        let mut asks = Vec::new();
++        let mut lowest = None;
++        let mut last = None;
++        if can_blur {
++            let layers = self.layers_in_render_order(layer_map, layer, for_backdrop);
++            for (i, (mapped, geo)) in layers.enumerate() {
++                let ask = mapped.edge_blur(ctx.target, geo.loc.to_f64());
++                if ask.is_some() {
++                    lowest = Some(mapped);
++                }
++                if ask.is_some() || hidden(mapped) {
++                    last = Some(i);
++                }
++                asks.extend(ask);
++            }
++        }
 +
 +        let layers = self.layers_in_render_order(layer_map, layer, for_backdrop);
 +        for (i, (mapped, geo)) in layers.enumerate() {
@@ -185,12 +235,9 @@
              let xray_pos = xray_pos.offset(loc);
              mapped.render_normal(ctx.r(), ns, loc, xray_pos, push);
 +
-+            if let Some(last_hidden) = last_hidden {
-+                blurs.extend(mapped.render_edge_blur(ctx.target, loc));
-+                if i >= last_hidden {
-+                    for blur in blurs.drain(..) {
-+                        push(blur.into());
-+                    }
++            if Some(i) == last {
++                if let Some(lowest) = lowest {
++                    lowest.render_edge_blur(mem::take(&mut asks), push);
 +                }
 +            }
          }
@@ -198,7 +245,7 @@
  
 --- a/src/protocols/edge_blur.rs
 +++ b/src/protocols/edge_blur.rs
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,284 @@
 +//! What a layer surface asks to be blurred behind it, see `niri-edge-blur-v1.xml`.
 +
 +use std::sync::Mutex;
@@ -216,11 +263,29 @@
 +};
 +use super::raw::niri_edge_blur::v1::server::niri_edge_blur_v1::{self, NiriEdgeBlurV1};
 +
-+const VERSION: u32 = 1;
++const VERSION: u32 = 2;
 +
 +/// Wider than any output, and a radius that is still cheap to make room for.
 +const MAX_BAND: f64 = 16384.;
 +const MAX_BLUR: f64 = 64.;
++
++/// The values of `niri_edge_blur_v1.part`.
++#[derive(Debug, Default, Clone, Copy, PartialEq)]
++pub enum Part {
++    #[default]
++    All,
++    Corner,
++    Rest,
++}
++
++/// Which part of its surface is blurred. In logical pixels, and always within bounds.
++#[derive(Debug, Default, Clone, Copy, PartialEq)]
++pub struct Share {
++    pub part: Part,
++    pub width: f64,
++    pub top: f64,
++    pub fade: f64,
++}
 +
 +/// In logical pixels, and always within bounds.
 +#[derive(Debug, Clone, Copy, PartialEq)]
@@ -230,6 +295,16 @@
 +    pub right_band: f64,
 +    pub right_progress: f64,
 +    pub right_blur: f64,
++    pub share: Share,
++}
++
++/// This is also 0 for NaN.
++fn within(value: f64, max: f64) -> f64 {
++    if value > 0. {
++        value.min(max)
++    } else {
++        0.
++    }
 +}
 +
 +impl EdgeBlur {
@@ -240,14 +315,13 @@
 +        right_progress: f64,
 +        right_blur: f64,
 +    ) -> Self {
-+        // This is also false for NaN.
-+        let within = |value: f64, max: f64| if value > 0. { value.min(max) } else { 0. };
 +        Self {
 +            top_band: within(top_band, MAX_BAND),
 +            top_blur: within(top_blur, MAX_BLUR),
 +            right_band: within(right_band, MAX_BAND),
 +            right_progress: within(right_progress, 1.),
 +            right_blur: within(right_blur, MAX_BLUR),
++            share: Share::default(),
 +        }
 +    }
 +
@@ -259,7 +333,10 @@
 +
 +/// Goes with the buffer of the same commit.
 +#[derive(Debug, Default, Clone, Copy)]
-+struct CachedEdgeBlur(Option<EdgeBlur>);
++struct CachedEdgeBlur {
++    blur: Option<EdgeBlur>,
++    share: Share,
++}
 +
 +impl Cacheable for CachedEdgeBlur {
 +    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
@@ -281,7 +358,8 @@
 +    if !cached.has::<CachedEdgeBlur>() {
 +        return None;
 +    }
-+    cached.get::<CachedEdgeBlur>().current().0
++    let CachedEdgeBlur { blur, share } = *cached.get::<CachedEdgeBlur>().current();
++    blur.map(|blur| EdgeBlur { share, ..blur })
 +}
 +
 +pub struct EdgeBlurManagerState {}
@@ -363,7 +441,7 @@
 +}
 +
 +impl EdgeBlurObject {
-+    fn set(&self, object: &NiriEdgeBlurV1, blur: Option<EdgeBlur>) {
++    fn change(&self, object: &NiriEdgeBlurV1, f: impl FnOnce(&mut CachedEdgeBlur)) {
 +        let Ok(surface) = self.surface.upgrade() else {
 +            return;
 +        };
@@ -371,7 +449,7 @@
 +            let owner = states.data_map.get::<Owner>();
 +            if owner.is_some_and(|owner| *owner.0.lock().unwrap() == Some(object.id())) {
 +                let mut cached = states.cached_state.get::<CachedEdgeBlur>();
-+                cached.pending().0 = blur;
++                f(cached.pending());
 +            }
 +        });
 +    }
@@ -399,14 +477,32 @@
 +            } => {
 +                let blur =
 +                    EdgeBlur::new(top_band, top_blur, right_band, right_progress, right_blur);
-+                self.set(object, Some(blur));
++                self.change(object, |pending| pending.blur = Some(blur));
 +            }
-+            niri_edge_blur_v1::Request::Unset => self.set(object, None),
++            niri_edge_blur_v1::Request::Unset => self.change(object, |pending| pending.blur = None),
++            niri_edge_blur_v1::Request::SetPart {
++                part,
++                width,
++                top,
++                fade,
++            } => {
++                let share = Share {
++                    part: match part.into_result() {
++                        Ok(niri_edge_blur_v1::Part::Corner) => Part::Corner,
++                        Ok(niri_edge_blur_v1::Part::Rest) => Part::Rest,
++                        _ => Part::All,
++                    },
++                    width: within(width, MAX_BAND),
++                    top: within(top, MAX_BAND),
++                    fade: within(fade, MAX_BAND),
++                };
++                self.change(object, |pending| pending.share = share);
++            }
 +        }
 +    }
 +
 +    fn destroyed(&self, _state: &mut D, _client: ClientId, object: &NiriEdgeBlurV1) {
-+        self.set(object, None);
++        self.change(object, |pending| *pending = CachedEdgeBlur::default());
 +    }
 +}
 +
@@ -497,7 +593,7 @@
 +}
 --- a/src/render_helpers/edge_blur.rs
 +++ b/src/render_helpers/edge_blur.rs
-@@ -0,0 +1,402 @@
+@@ -0,0 +1,476 @@
 +//! Blurs what is behind the edges of a layer surface, see `niri-edge-blur-v1.xml`.
 +//!
 +//! The element copies its part of the framebuffer once everything below has been drawn, makes
@@ -517,15 +613,16 @@
 +use smithay::backend::renderer::{Frame as _, FrameContext as _, Offscreen as _, Texture as _};
 +use smithay::gpu_span_location;
 +use smithay::utils::user_data::UserDataMap;
-+use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Size, Transform};
++use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 +use smithay::wayland::compositor::SurfaceData;
 +
++use super::damage::ExtraDamage;
 +use super::framebuffer_effect::blit_framebuffer;
 +use super::renderer::AsGlesFrame as _;
 +use super::shaders::Shaders;
 +use super::window_controls::{to_texture, visible};
 +use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
-+use crate::protocols::edge_blur::{edge_blur, EdgeBlur};
++use crate::protocols::edge_blur::{edge_blur, EdgeBlur, Part};
 +
 +/// The copy starts and ends on multiples of this, in physical pixels. Otherwise its mipmaps would be
 +/// of other pixels whenever its size changes, and what is behind would flicker.
@@ -543,6 +640,7 @@
 +    scale: ffi::types::GLint,
 +    top: ffi::types::GLint,
 +    right: ffi::types::GLint,
++    fade: ffi::types::GLint,
 +    vert: ffi::types::GLint,
 +}
 +
@@ -566,74 +664,123 @@
 +                scale: uniform(c"scale"),
 +                top: uniform(c"top"),
 +                right: uniform(c"right"),
++                fade: uniform(c"fade"),
 +                vert: gl.GetAttribLocation(program, c"vert".as_ptr()),
 +            })
 +        })?
 +    }
 +}
 +
-+/// What was last drawn behind a surface, to only damage what changes. The place of the surface is a
-+/// part of that, as the element can stay the same when it changes.
-+struct Drawn(
-+    Mutex<(
-+        Id,
-+        CommitCounter,
-+        Option<(EdgeBlur, Rectangle<f64, Logical>)>,
-+    )>,
-+);
++/// What one surface asks for, and where that is. Rectangles are on the output, in logical pixels.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Ask {
++    blur: EdgeBlur,
++    surface: Rectangle<f64, Logical>,
++}
 +
-+/// Rectangles are on the output, in logical pixels.
++impl Ask {
++    /// `surface` starts and ends on whole physical pixels.
++    pub fn new(states: &SurfaceData, surface: Rectangle<f64, Logical>) -> Option<Self> {
++        let blur = edge_blur(states).filter(EdgeBlur::is_visible)?;
++        Some(Self { blur, surface })
++    }
++
++    /// The part of the surface that is blurred.
++    fn rects(&self) -> [Rectangle<f64, Logical>; 2] {
++        let Rectangle { loc, size } = self.surface;
++        let share = &self.blur.share;
++        let (w, h) = (share.width.min(size.w), share.top.min(size.h));
++        let rect = |x, y, w, h| Rectangle::new(loc + Point::from((x, y)), Size::from((w, h)));
++        match share.part {
++            Part::All => [self.surface, Rectangle::default()],
++            Part::Corner => [rect(size.w - w, h, w, size.h - h), Rectangle::default()],
++            Part::Rest => [rect(0., 0., size.w, h), rect(0., h, size.w - w, size.h - h)],
++        }
++    }
++}
++
++/// What was last drawn for the surfaces of a layer, to only damage what changes. The lowest of them
++/// keeps it.
++struct Drawn(Mutex<(Id, ExtraDamage, Vec<Ask>)>);
++
++/// All the blur of a layer. If each surface had its own, the later one would copy the earlier.
 +#[derive(Debug)]
 +pub struct EdgeBlurElement {
 +    id: Id,
-+    commit: CommitCounter,
-+    blur: EdgeBlur,
++    /// From the topmost surface to the lowest.
++    asks: Vec<Ask>,
 +    /// What is copied, which is all that the blur can reach.
 +    area: Rectangle<f64, Logical>,
-+    surface: Rectangle<f64, Logical>,
 +    view: Size<f64, Logical>,
 +    scale: f64,
 +}
 +
 +impl EdgeBlurElement {
-+    /// `surface` starts and ends on whole physical pixels.
++    /// `states` are those of the lowest surface that asks.
++    ///
++    /// The damage goes above the element. What is below it is only copied for damage from there, and
++    /// not when nothing but the blur changes.
 +    pub fn new(
 +        states: &SurfaceData,
-+        surface: Rectangle<f64, Logical>,
++        asks: Vec<Ask>,
 +        view: Size<f64, Logical>,
 +        scale: f64,
-+    ) -> Option<Self> {
-+        let blur = edge_blur(states).filter(EdgeBlur::is_visible)?;
-+        let area = copied(&blur, surface, view, scale)?;
++    ) -> Option<(ExtraDamage, Self)> {
++        let areas = asks.iter().filter_map(|ask| copied(ask, view, scale));
++        let area = areas.reduce(Rectangle::merge)?;
 +
-+        let drawn = states
-+            .data_map
-+            .get_or_insert_threadsafe(|| Drawn(Mutex::new((Id::new(), Default::default(), None))));
-+        let (id, commit, last) = &mut *drawn.0.lock().unwrap();
-+        if *last != Some((blur, surface)) {
-+            *last = Some((blur, surface));
-+            commit.increment();
++        let drawn = states.data_map.get_or_insert_threadsafe(|| {
++            Drawn(Mutex::new((Id::new(), ExtraDamage::new(), Vec::new())))
++        });
++        let (id, damage, last) = &mut *drawn.0.lock().unwrap();
++        if *last != asks {
++            last.clone_from(&asks);
++            damage.damage_all();
 +        }
 +
-+        Some(Self {
++        let element = Self {
 +            id: id.clone(),
-+            commit: *commit,
-+            blur,
++            asks,
 +            area,
-+            surface,
 +            view,
 +            scale,
-+        })
++        };
++        Some((damage.render(area), element))
++    }
++
++    /// Where each of them draws, in physical pixels of the element, and without what those above it
++    /// draw.
++    fn parts(&self) -> Vec<Vec<Rectangle<i32, Physical>>> {
++        let px = |v: f64| (v * self.scale).round() as i32;
++        let origin = Point::from((px(self.area.loc.x), px(self.area.loc.y)));
++        let mut above = Vec::new();
++        let mut parts = Vec::new();
++        for ask in &self.asks {
++            let rects = ask.rects().map(|rect| {
++                let end = rect.loc + rect.size.to_point();
++                let mut rect = Rectangle::from_extremities(
++                    (px(rect.loc.x), px(rect.loc.y)),
++                    (px(end.x), px(end.y)),
++                );
++                rect.loc -= origin;
++                rect
++            });
++            let rects = rects.into_iter().filter(|rect| !rect.is_empty());
++            let rects: Vec<_> = rects.collect();
++            parts.push(Rectangle::subtract_rects_many(
++                rects.iter().copied(),
++                above.iter().copied(),
++            ));
++            above.extend(rects);
++        }
++        parts
 +    }
 +}
 +
-+/// The bands, and as far around them as the blur reads.
-+fn copied(
-+    blur: &EdgeBlur,
-+    surface: Rectangle<f64, Logical>,
-+    view: Size<f64, Logical>,
-+    scale: f64,
-+) -> Option<Rectangle<f64, Logical>> {
++/// The bands, and as far around them as the blur reads. The progress of the right one doesn't matter,
++/// so nothing is copied again while it grows.
++fn copied(ask: &Ask, view: Size<f64, Logical>, scale: f64) -> Option<Rectangle<f64, Logical>> {
++    let Ask { blur, surface } = ask;
 +    let Size { w, h, .. } = surface.size;
 +    let top = (blur.top_band * blur.top_blur > 0.)
 +        .then(|| Rectangle::from_size(Size::from((w, blur.top_band.min(h)))));
@@ -646,15 +793,14 @@
 +        (top, right) => top.or(right)?,
 +    };
 +    bands.loc += surface.loc;
++    if blur.share.part == Part::Corner {
++        bands = bands.intersection(ask.rects()[0])?;
++    }
 +
 +    // The taps, and half a texel of the coarsest level they read, which is no larger than the
 +    // distance between them.
 +    let top = if top.is_some() { blur.top_blur } else { 0. };
-+    let right = if right.is_some() {
-+        blur.right_blur * blur.right_progress
-+    } else {
-+        0.
-+    };
++    let right = if right.is_some() { blur.right_blur } else { 0. };
 +    let reach = top.max(right) * (1. + 0.1f64.sqrt());
 +
 +    let grid = GRID / scale;
@@ -672,6 +818,12 @@
 +    texture: Option<GlesTexture>,
 +    /// Whether the texture has this frame, and its mipmaps.
 +    ready: bool,
++}
++
++#[cfg(test)]
++thread_local! {
++    /// How often something was copied.
++    pub static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 +}
 +
 +/// Whatever fails here fails again in the next frame.
@@ -725,6 +877,8 @@
 +
 +        copied.texture = Some(texture);
 +        copied.ready = true;
++        #[cfg(test)]
++        COPIES.set(COPIES.get() + 1);
 +        Ok(())
 +    }
 +
@@ -747,17 +901,28 @@
 +        let to_tex = to_texture(src, dst, on_screen, frame.transformation());
 +
 +        let mut vertices = Vec::with_capacity(damage.len() * 12);
-+        for rect in damage {
-+            let (x, y) = (rect.loc.x as f32, rect.loc.y as f32);
-+            let (w, h) = (rect.size.w as f32, rect.size.h as f32);
-+            let (r, b) = (x + w, y + h);
-+            vertices.extend([x, y, r, y, x, b, x, b, r, y, r, b]);
++        let mut draws = Vec::with_capacity(self.asks.len());
++        for (ask, part) in self.asks.iter().zip(self.parts()) {
++            let start = vertices.len() / 2;
++            for rect in &part {
++                for rect in damage.iter().filter_map(|d| d.intersection(*rect)) {
++                    let (x, y) = (rect.loc.x as f32, rect.loc.y as f32);
++                    let (w, h) = (rect.size.w as f32, rect.size.h as f32);
++                    let (r, b) = (x + w, y + h);
++                    vertices.extend([x, y, r, y, x, b, x, b, r, y, r, b]);
++                }
++            }
++            let count = vertices.len() / 2 - start;
++            if count > 0 {
++                draws.push((ask, start as i32, count as i32));
++            }
++        }
++        if draws.is_empty() {
++            return Ok(());
 +        }
 +
 +        let rect = |r: Rectangle<f64, Logical>| [r.loc.x, r.loc.y, r.size.w, r.size.h];
 +        let area = rect(self.area).map(|v| v as f32);
-+        let surface = rect(self.surface).map(|v| v as f32);
-+        let blur = &self.blur;
 +
 +        let location = gpu_span_location!("draw edge blur");
 +        frame.with_profiled_context(location, |gl| unsafe {
@@ -781,23 +946,27 @@
 +            mat3(shader.to_tex, &to_tex);
 +            gl.Uniform1i(shader.tex, 0);
 +            gl.Uniform4fv(shader.area, 1, area.as_ptr());
-+            gl.Uniform4fv(shader.surface, 1, surface.as_ptr());
 +            gl.Uniform2f(shader.view, self.view.w as f32, self.view.h as f32);
 +            gl.Uniform1f(shader.scale, self.scale as f32);
-+            gl.Uniform2f(shader.top, blur.top_band as f32, blur.top_blur as f32);
-+            gl.Uniform3f(
-+                shader.right,
-+                blur.right_band as f32,
-+                blur.right_blur as f32,
-+                blur.right_progress as f32,
-+            );
 +
 +            let vert = shader.vert as u32;
 +            gl.EnableVertexAttribArray(vert);
 +            gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
 +            gl.VertexAttribDivisor(vert, 0);
 +            gl.VertexAttribPointer(vert, 2, ffi::FLOAT, ffi::FALSE, 0, vertices.as_ptr().cast());
-+            gl.DrawArrays(ffi::TRIANGLES, 0, (vertices.len() / 2) as i32);
++            for (Ask { blur, surface }, start, count) in draws {
++                let surface = rect(*surface).map(|v| v as f32);
++                gl.Uniform4fv(shader.surface, 1, surface.as_ptr());
++                gl.Uniform2f(shader.top, blur.top_band as f32, blur.top_blur as f32);
++                gl.Uniform3f(
++                    shader.right,
++                    blur.right_band as f32,
++                    blur.right_blur as f32,
++                    blur.right_progress as f32,
++                );
++                gl.Uniform2f(shader.fade, blur.share.top as f32, blur.share.fade as f32);
++                gl.DrawArrays(ffi::TRIANGLES, start, count);
++            }
 +            gl.DisableVertexAttribArray(vert);
 +            gl.BindTexture(ffi::TEXTURE_2D, 0);
 +
@@ -814,7 +983,8 @@
 +    }
 +
 +    fn current_commit(&self) -> CommitCounter {
-+        self.commit
++        // It never changes by itself, see `new`.
++        CommitCounter::default()
 +    }
 +
 +    fn src(&self) -> Rectangle<f64, Buffer> {
@@ -912,7 +1082,7 @@
  pub mod gradient_fade_texture;
 --- a/src/render_helpers/shaders/edge_blur.frag
 +++ b/src/render_helpers/shaders/edge_blur.frag
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,59 @@
 +#version 300 es
 +// The blur of the shell's edgeblur.frag: the same bands, curve and taps, but nothing else of it. The
 +// shell darkens it on its own surface.
@@ -931,6 +1101,7 @@
 +uniform float scale;
 +uniform vec2 top; // The band and its radius at the edge.
 +uniform vec3 right; // The same, and the progress.
++uniform vec2 fade; // From where to where the radius grows in, or 0.
 +
 +const int TAPS = 20;
 +const float GOLDEN = 2.39996323;
@@ -949,6 +1120,8 @@
 +    vec2 q = area.xy + (floor(v_px) + 0.5) / scale;
 +    float r = max(right.y * strength(surface.x + surface.z - q.x, right.x) * right.z,
 +                  top.y * strength(q.y - surface.y, top.x));
++    float from = strength(fade.x, fade.y);
++    if (from > 0.0) r *= clamp(1.0 - strength(q.y - surface.y, fade.y) / from, 0.0, 1.0);
 +    vec2 inside = step(surface.xy, q) * step(q, surface.xy + surface.zw);
 +    if (r < 0.05 || inside.x * inside.y == 0.0) {
 +        color = vec4(0.0);
@@ -1046,7 +1219,7 @@
      on_screen: Rectangle<i32, Physical>,
 --- a/src/tests/edge_blur.rs
 +++ b/src/tests/edge_blur.rs
-@@ -0,0 +1,596 @@
+@@ -0,0 +1,808 @@
 +//! The blur behind the edges of a layer surface: that it is of the same frame, and that nothing it
 +//! does or fails to do harms that frame.
 +
@@ -1066,7 +1239,8 @@
 +use super::client::{ClientId, LayerConfigureProps, State as ClientState};
 +use super::Fixture;
 +use crate::protocols::raw::niri_edge_blur::v1::client::niri_edge_blur_manager_v1::NiriEdgeBlurManagerV1;
-+use crate::protocols::raw::niri_edge_blur::v1::client::niri_edge_blur_v1::NiriEdgeBlurV1;
++use crate::protocols::raw::niri_edge_blur::v1::client::niri_edge_blur_v1::{NiriEdgeBlurV1, Part};
++use crate::render_helpers::edge_blur::COPIES;
 +use crate::render_helpers::shaders::Shaders;
 +use crate::render_helpers::{copy_framebuffer, RenderCtx, RenderTarget};
 +
@@ -1076,6 +1250,8 @@
 +/// What the bar asks for, and the center with it.
 +const BAR: [f64; 5] = [48., 24., 0., 0., 0.];
 +const BOTH: [f64; 5] = [48., 24., 520., 1., 28.];
++/// The height of the bar's strip. Below it, the center has its band for itself.
++const STRIP: f64 = 32.;
 +const WHITE: [u32; 3] = [u32::MAX; 3];
 +
 +struct Scene {
@@ -1178,7 +1354,7 @@
 +            .iter()
 +            .find(|g| g.interface == "niri_edge_blur_manager_v1");
 +        let registry = client.display.get_registry(&client.qh, ());
-+        let manager: NiriEdgeBlurManagerV1 = registry.bind(global.unwrap().name, 1, &client.qh, ());
++        let manager: NiriEdgeBlurManagerV1 = registry.bind(global.unwrap().name, 2, &client.qh, ());
 +
 +        let window = f.client(id).create_window();
 +        let surface = window.surface.clone();
@@ -1234,6 +1410,23 @@
 +
 +    fn commit(&mut self) {
 +        self.bar.commit();
++        self.f.double_roundtrip(self.id);
++    }
++
++    /// The notification center, as large as the output and above the bar.
++    fn center(&mut self) -> (WlSurface, NiriEdgeBlurV1) {
++        let size = self.output.current_transform();
++        let size = size.transform_size(self.output.current_mode().unwrap().size);
++        let height = f64::from(size.h) / self.output.current_scale().fractional_scale();
++        let center = layer(&mut self.f, self.id, "panel", height.ceil() as u16, [0; 4]);
++        let client = self.f.client(self.id);
++        let blur = self.manager.get_edge_blur(&center, &client.qh, ());
++        (center, blur)
++    }
++
++    fn ask(&mut self, surface: &WlSurface, blur: &NiriEdgeBlurV1, [a, b, c, d, e]: [f64; 5]) {
++        blur.set(a, b, c, d, e);
++        surface.commit();
 +        self.f.double_roundtrip(self.id);
 +    }
 +
@@ -1642,6 +1835,198 @@
 +        let after = scene.draw(&mut screen, RenderTarget::Output).1;
 +        assert_same(&after, &plain, &format!("{part}"));
 +    }
++}
++
++/// What one surface over all of the output would have for both bands.
++fn as_one(output: &str, x: f64, blur: [f64; 5]) -> Pixels {
++    let mut scene = Scene::new(output);
++    let (center, object) = scene.center();
++    scene.ask(&center, &object, blur);
++    scene.move_window(x);
++    scene.fresh()
++}
++
++#[test]
++fn egl_edge_blur_of_two_surfaces_is_one() {
++    for output in [
++        "scale 1",
++        "scale 1.5",
++        "scale 1.25",
++        "scale 1.5; transform \"90\"",
++    ] {
++        let mut scene = Scene::new(output);
++        let logical = scene.f.niri().global_space.output_geometry(&scene.output);
++        // Under the seam, on both sides of where the center's band ends.
++        let at = f64::from(logical.unwrap().size.w) - 620.;
++        let (center, object) = scene.center();
++        scene.blur.set_part(Part::Rest, 520., STRIP, 0.);
++        scene.set(BOTH);
++        object.set_part(Part::Corner, 520., STRIP, 0.);
++        scene.ask(&center, &object, BOTH);
++        let mut screen = scene.screen();
++        for x in [at, at + 1., at + 30., at + 180., at - 7.] {
++            scene.move_window(x);
++            let next = scene.draw(&mut screen, RenderTarget::Output).1;
++            assert_same(&next, &scene.fresh(), &format!("{output} {x}: fresh"));
++            let one = as_one(output, x, BOTH);
++            assert_same(&next, &one, &format!("{output} {x}: one surface"));
++            assert!(next != scene.plain(BOTH));
++        }
++
++        // While one of them has the corner already, or still: never twice, never stale.
++        scene.move_window(at);
++        let one = as_one(output, at, BOTH);
++        for part in [Part::All, Part::Rest] {
++            scene.blur.set_part(part, 520., STRIP, 0.);
++            scene.commit();
++            let next = scene.draw(&mut screen, RenderTarget::Output).1;
++            assert_same(&next, &one, &format!("{output} {part:?}"));
++        }
++        for part in [Part::All, Part::Corner] {
++            object.set_part(part, 520., STRIP, 0.);
++            center.commit();
++            scene.f.double_roundtrip(scene.id);
++            let next = scene.draw(&mut screen, RenderTarget::Output).1;
++            assert_same(&next, &one, &format!("{output} {part:?}"));
++        }
++
++        // It opens and closes, and both of them follow.
++        for progress in [0.8, 0.3, 0.001, 0.5] {
++            let both = [48., 24., 520., progress, 28.];
++            scene.set(both);
++            scene.ask(&center, &object, both);
++            let next = scene.draw(&mut screen, RenderTarget::Output).1;
++            assert_same(
++                &next,
++                &scene.fresh(),
++                &format!("{output} {progress}: fresh"),
++            );
++            let one = as_one(output, at, both);
++            assert_same(&next, &one, &format!("{output} {progress}: one surface"));
++        }
++
++        // The bar goes, then the center.
++        scene.blur.unset();
++        scene.commit();
++        object.set_part(Part::All, 0., 0., 0.);
++        scene.ask(&center, &object, [0., 0., 520., 1., 28.]);
++        let alone = scene.draw(&mut screen, RenderTarget::Output).1;
++        let one = as_one(output, at, [0., 0., 520., 1., 28.]);
++        assert_same(&alone, &one, &format!("{output}: the center alone"));
++        center.attach(None, 0, 0);
++        center.commit();
++        scene.f.double_roundtrip(scene.id);
++        let none = scene.draw(&mut screen, RenderTarget::Output).1;
++        scene.blur.unset();
++        scene.commit();
++        assert_same(&none, &scene.fresh(), &format!("{output}: none"));
++    }
++}
++
++#[test]
++fn egl_edge_blur_is_not_copied_again_for_its_values() {
++    let mut scene = Scene::new("scale 1.5");
++    let (center, object) = scene.center();
++    object.set_part(Part::Corner, 520., STRIP, 0.);
++    scene.move_window(700.);
++    scene.ask(&center, &object, [0., 0., 520., 0.1, 28.]);
++    let mut screen = scene.screen();
++    scene.draw(&mut screen, RenderTarget::Output);
++    for progress in [0.2, 0.6, 1., 0.4] {
++        scene.ask(&center, &object, [0., 0., 520., progress, 28.]);
++        let copies = COPIES.get();
++        let (drawn, next) = scene.draw(&mut screen, RenderTarget::Output);
++        assert!(drawn);
++        assert_eq!(COPIES.get(), copies, "nothing behind it changed");
++        assert_same(&next, &scene.fresh(), &format!("{progress}"));
++    }
++    scene.move_window(720.);
++    let copies = COPIES.get();
++    scene.draw(&mut screen, RenderTarget::Output);
++    assert_eq!(COPIES.get(), copies + 1);
++    let copies = COPIES.get();
++    assert!(!scene.draw(&mut screen, RenderTarget::Output).0);
++    assert_eq!(COPIES.get(), copies);
++}
++
++#[test]
++fn egl_edge_blur_grows_in_below_what_has_none() {
++    let mut scene = Scene::new("scale 1.5");
++    // Its left edge is in the band, and its top above all of it.
++    scene.move_window(1000.);
++    let (center, object) = scene.center();
++    let plain = scene.fresh();
++    object.set_part(Part::Corner, 520., STRIP, 0.);
++    scene.ask(&center, &object, BOTH);
++    let hard = scene.fresh();
++    object.set_part(Part::Corner, 520., STRIP, 48.);
++    scene.ask(&center, &object, BOTH);
++    let soft = scene.fresh();
++
++    let changed = |pixels: &Pixels, row: usize| {
++        let pair = pixels
++            .rows(row..row + 1)
++            .iter()
++            .zip(plain.rows(row..row + 1));
++        pair.map(|(a, b)| usize::from(a.abs_diff(*b)))
++            .sum::<usize>()
++    };
++    assert!(hard.rows(0..48) == plain.rows(0..48));
++    assert!(soft.rows(0..48) == plain.rows(0..48));
++    let (soft_steps, hard_steps): (Vec<_>, Vec<_>) = (48..73)
++        .map(|y| (changed(&soft, y), changed(&hard, y)))
++        .unzip();
++    assert!(
++        soft_steps[0] * 20 < hard_steps[0],
++        "{soft_steps:?} {hard_steps:?}"
++    );
++    assert!(soft_steps[0] < soft_steps[8] && soft_steps[8] < soft_steps[20]);
++    // From the end of the fade on, it is all there.
++    assert!(soft.rows(72..1200) == hard.rows(72..1200));
++}
++
++#[test]
++fn egl_edge_blur_part_goes_with_the_buffer() {
++    let mut scene = Scene::new("scale 1.5");
++    let (center, object) = scene.center();
++    scene.move_window(1000.);
++    scene.ask(&center, &object, BOTH);
++    let mut screen = scene.screen();
++    let all = scene.draw(&mut screen, RenderTarget::Output).1;
++    object.set_part(Part::Corner, 520., STRIP, 0.);
++    scene.f.double_roundtrip(scene.id);
++    assert!(!scene.draw(&mut screen, RenderTarget::Output).0);
++    center.commit();
++    scene.f.double_roundtrip(scene.id);
++    let corner = scene.draw(&mut screen, RenderTarget::Output).1;
++    assert!(corner != all);
++    // It stays over unset and set.
++    object.unset();
++    center.commit();
++    scene.ask(&center, &object, BOTH);
++    let again = scene.draw(&mut screen, RenderTarget::Output).1;
++    assert_same(&again, &corner, "the part");
++    // Anything else is all of it, like in version 1.
++    for v in [f64::NAN, f64::INFINITY, -1., 1e9] {
++        object.set_part(Part::Rest, v, v, v);
++        scene.ask(&center, &object, BOTH);
++        scene.draw(&mut screen, RenderTarget::Output);
++        object.set_part(Part::Corner, v, v, v);
++        scene.ask(&center, &object, BOTH);
++        scene.draw(&mut screen, RenderTarget::Output);
++    }
++    object.destroy();
++    let client = scene.f.client(scene.id);
++    let registry = client.display.get_registry(&client.qh, ());
++    let globals = &client.state.globals;
++    let global = globals
++        .iter()
++        .find(|g| g.interface == "niri_edge_blur_manager_v1");
++    let old: NiriEdgeBlurManagerV1 = registry.bind(global.unwrap().name, 1, &client.qh, ());
++    let object = old.get_edge_blur(&center, &client.qh, ());
++    scene.ask(&center, &object, BOTH);
++    let old = scene.draw(&mut screen, RenderTarget::Output).1;
++    assert_same(&old, &all, "version 1");
 +}
 --- a/src/tests/mod.rs
 +++ b/src/tests/mod.rs
