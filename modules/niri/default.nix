@@ -45,6 +45,8 @@
           ./niri-material.patch
           # blurs behind the shell's bar in the frame the windows are drawn in.
           ./niri-edge-blur.patch
+          # and the shell's glass, from the same source as the shell draws it.
+          ./niri-shell-glass.patch
         ];
         # Compositor.qml checks the running executable's output, not the
         # activated generation: a session may predate the damage fix.
