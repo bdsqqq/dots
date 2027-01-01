@@ -529,20 +529,17 @@ ShellCase {
         refuse("second_finger")
         compare(pulls(), ["skipped stream second_finger"])
     }
-    // the window never hears of the lift, as when a touchscreen sleeps under it.
-    function test_lost_lift() {
+    // however long a finger rests on the shell, a tap from niri doesn't close what it opened.
+    function test_long_hold() {
         connect(false)
-        const f = finger(0, 4, 300)
-        verify(stream.busy)
-        const pull = seq => feed(event("down", 1276, 300, 100, seq) + event("move", 1000, 300, 300, seq) + event("up", 1000, 300, 400, seq))
-        pull(1)
-        compare(shell.surfaces.wanted, "none")
-        stream.overlap = true
-        stream.busySince -= stream.staleMs
-        pull(2)
-        compare(shell.surfaces.wanted, "center")
-        f.up()
-        verify(!stream.busy && !stream.conflict)
+        const f = finger(0, 640, 3).to(640, 65)
+        const strip = host("edge:top"), slide = host("launcher").slide
+        tryCompare(slide, "holder", "strip")
+        feed(event("down", 640, 20, 10200) + event("up", 640, 20, 10260))
+        compare(slide.holder, "strip")
+        verify(strip.pulling)
+        f.to(668, 140).up()
+        compare(shell.surfaces.wanted, "launcher")
     }
     // the all-clear of a hand never came, but niri has moved on.
     function test_lost_clear() {

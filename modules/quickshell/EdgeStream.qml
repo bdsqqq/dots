@@ -20,12 +20,7 @@ QtObject {
     property double blockedSeq: -1
     property bool overlap: false
     readonly property bool conflict: blockedSeq >= 0 || overlap
-    // a window can lose the lift of a finger. one that has been on the shell for
-    // this long stops no pull from niri.
-    readonly property int staleMs: 10000
-    property double busySince: 0
     onBusyChanged: {
-        busySince = busy ? Date.now() : 0
         if (!busy) overlap = false
         else if (contact || blockedSeq >= 0) {
             overlap = true
@@ -91,9 +86,7 @@ QtObject {
             lastSeq = Math.max(lastSeq, e.seq)
             // niri sends no new touch while it still blocks an older one.
             if (fresh) blockedSeq = -1
-            const stale = busy && Date.now() - busySince >= staleMs
-            if (fresh && stale) overlap = false
-            if (c || !fresh || (busy && !stale) || conflict) {
+            if (c || !fresh || busy || conflict) {
                 cancel()
                 return
             }
