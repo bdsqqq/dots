@@ -37,6 +37,10 @@ PanelWindow {
     property bool centerSeam: false
     // the center paints its band (NotificationCenter.qml paints).
     property bool centerPaints: false
+    // from where, to the physical px (NotificationCenter.qml paintedTop): or both
+    // would darken the row and the column it starts with.
+    property real centerPaintedTop: 0
+    property real centerPaintedBand: 0
     // what the center leaves to the bar, and how far in the bar's fade is, which
     // the center paints in its band. a veil hides nothing, so under niri's blur
     // each pixel there is one surface's: the strip is the bar's from its first
@@ -307,8 +311,8 @@ PanelWindow {
         readonly property real seamFade: 0
         // all of it, until the strip is the bar's; 0 would be none.
         readonly property real handoffBelow: !bar.blurred ? (bar.centerSeam ? bar.barHeight : 0)
-            : bar.centerPaints ? Math.max(bar.centerInset, 0.001) : 0
-        readonly property real handoffBand: bar.centerBand
+            : bar.centerPaints ? Math.max(bar.centerPaintedTop, 0.001) : 0
+        readonly property real handoffBand: bar.blurred ? bar.centerPaintedBand : bar.centerBand
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
     }
     // the black fallback (no capture or wallpaper yet): the veil alone.

@@ -82,6 +82,10 @@ PanelWindow {
     // paints nor takes input there (the bar's clock and taps stay live), so
     // the bar draws this band under its own content (Bar.qml centerBand).
     readonly property real edgeProgress: progress
+    // where the band really starts, and how far in from the bezel: on whole
+    // physical px, so up to one further than `paintInset` and `band` say.
+    readonly property real paintedTop: edgeBlur.y
+    readonly property real paintedBand: width - edgeBlur.x
 
     signal closeRequested()
     // the exit has played and the window left: the shell settles after this.

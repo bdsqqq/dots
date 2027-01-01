@@ -831,6 +831,8 @@ ShellRoot {
             centerProgress: center && center.visible ? center.edgeProgress : 0
             centerSeam: center ? center.seamShown : false
             centerPaints: center ? center.paints : false
+            centerPaintedTop: center ? center.paintedTop : 0
+            centerPaintedBand: center ? center.paintedBand : 0
             onControlCenterToggled: root.toggle("controls", false, "bar")
         }
     }

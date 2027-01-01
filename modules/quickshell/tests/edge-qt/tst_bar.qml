@@ -235,20 +235,24 @@ ShellCase {
         return c
     }
     // every row of the bar's band, from the bezel to past the center's: each
-    // darkened once, by the larger of the two as they are now.
-    function once(what) {
-        const center = host("notification-center"), p = bar().slide.progress
-        for (const x of [1279.5, 1200.5, 1000.5, 770.5, 700.5]) for (let y = 0.5; y < 60; y++) {
-            const right = center.visible ? Logic.edgeAt(1280 - x, center.band, center.edgeProgress).veil : 0
+    // physical pixel darkened once, by the larger of the two as they are now.
+    // the center is on whole ones, so both may be a part of one off.
+    function once(what, scale, columns) {
+        const center = host("notification-center"), p = bar().slide.progress, width = bar().width
+        const edge = Math.floor((width - center.band) * scale), strip = Math.floor(32 * scale) / scale
+        const off = (Number.isInteger(scale) ? 0.5 : 1) / 255
+        for (const px of [columns - 1, columns - 80, edge + 200, edge + 1, edge, edge - 1, edge - 70]) for (let py = 0; py < 60 * scale; py++) {
+            const x = (px + 0.5) / scale, y = (py + 0.5) / scale
+            const right = center.visible ? Logic.edgeAt(width - x, center.band, center.edgeProgress).veil : 0
             const top = (at) => bar().visible ? Logic.edgeAt(at, 48 * p, 1, 0, Logic.barVeilMax).veil : 0
             let want = 1 - Math.max(right, top(y))
             // over a fullscreen window the center goes from it to its blur there.
-            if (shell.niriState.fullscreen && right > 0 && y > 32) want = Logic.seamComposite(1, 1, right, top(y), top(32))
+            if (shell.niriState.fullscreen && right > 0 && y > strip) want = Logic.seamComposite(1, 1, right, top(y), top(strip))
             // with captures the center covers a bar below it that is on its way out.
             if (!Quickshell.blurs && right > 0 && !shell.barVisible && !above("bar", "notification-center")) want = 1 - right
             const got = light(x, y)
-            if (Math.abs(got - want) > 0.5 / 255) {
-                console.info(what + ": " + Math.round(got * 255) + " of 255 at " + x + "," + y + ", want " + Math.round(want * 255) + ", the bar at " + p.toFixed(2))
+            if (Math.abs(got - want) > off) {
+                console.info(what + ": " + Math.round(got * 255) + " of 255 at pixel " + px + "," + py + ", want " + Math.round(want * 255) + ", the bar at " + p.toFixed(2))
                 return false
             }
         }
@@ -264,6 +268,11 @@ ShellCase {
         // nothing pulls the bar in over a game.
         for (const state of ["bar then center", "hiding"])
             all.push({ tag: state + ", fullscreen", state: state, blurs: true, texture: true, full: true })
+        // an output's pixels, its scale, and neither edge of the center's band
+        // has to be on a whole one. niri rounds the logical size.
+        for (const [scale, width, height] of [[1, 1920, 1200], [1.25, 1024, 768], [4 / 3, 1920, 1200], [1.5, 2560, 1600], [1.75, 1920, 1200], [2, 1920, 1200]])
+            for (const state of ["center then bar", "held", "hiding", "hiding below"])
+                all.push({ tag: state + ", at " + scale.toFixed(2), state: state, blurs: true, texture: true, full: false, scale: scale, width: width, height: height })
         return all
     }
     function test_the_right_band_is_darkened_once(d) {
@@ -271,9 +280,15 @@ ShellCase {
         shell.niriState.fullscreen = d.full
         const center = host("notification-center")
         capture().texture = bar().contentItem
-        if (d.texture) find(center.contentItem, i => "mipmap" in i).texture = center.contentItem
+        const snapshot = find(center.contentItem, i => "mipmap" in i), scale = d.scale ?? 1
+        if (d.texture) snapshot.texture = center.contentItem
+        if (d.scale) {
+            capture().pixelRatio = snapshot.pixelRatio = scale
+            bar().width = center.width = Math.round(d.width / scale)
+            center.height = Math.round(d.height / scale)
+        }
         const wrong = []
-        const check = (what) => { if (!once(what)) wrong.push(what) }
+        const check = (what) => { if (!once(what, scale, d.width ?? 1280)) wrong.push(what) }
         const moving = (what) => {
             for (let i = 0; i < 90 && (i < 4 || bar().slide.active || center.slide.active); i++) { check(what); wait(8) }
             rest()
