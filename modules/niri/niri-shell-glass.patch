@@ -755,7 +755,7 @@
 @@ -0,0 +1,430 @@
 +//! How long the GPU takes for the shell's glass. Off unless someone wants to know:
 +//!
-+//!     touch $XDG_RUNTIME_DIR/niri-glass-time
++//! `touch $XDG_RUNTIME_DIR/niri-glass-time`
 +//!
 +//! Then there is a line in the log for every second in which glass is drawn, until the file is
 +//! removed, or five minutes after it was touched. The file is only ever looked at, never opened, so
