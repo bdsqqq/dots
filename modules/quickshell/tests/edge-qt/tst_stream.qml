@@ -524,6 +524,35 @@ ShellCase {
         compare(pulls(), ["succeeded stream "])
         refuse("second_finger")
         compare(pulls(), ["skipped stream second_finger"])
+        stream.refusedAt -= 60000
+        refuse("second_finger")
+        refuse("second_finger")
+        compare(pulls(), ["skipped stream second_finger"])
+    }
+    // the window never hears of the lift, as when a touchscreen sleeps under it.
+    function test_lost_lift() {
+        connect(false)
+        const f = finger(0, 4, 300)
+        verify(stream.busy)
+        const pull = seq => feed(event("down", 1276, 300, 100, seq) + event("move", 1000, 300, 300, seq) + event("up", 1000, 300, 400, seq))
+        pull(1)
+        compare(shell.surfaces.wanted, "none")
+        stream.overlap = true
+        stream.busySince -= stream.staleMs
+        pull(2)
+        compare(shell.surfaces.wanted, "center")
+        f.up()
+        verify(!stream.busy && !stream.conflict)
+    }
+    // the all-clear of a hand never came, but niri has moved on.
+    function test_lost_clear() {
+        connect()
+        feed(event("down", 20, 300, 100))
+        block("blocked")
+        verify(stream.conflict)
+        feed(event("down", 1276, 300, 200, 2) + event("move", 1000, 300, 400, 2) + event("up", 1000, 300, 500, 2))
+        verify(!stream.conflict)
+        compare(shell.surfaces.wanted, "center")
     }
 
     function test_waiting_for_capture() {

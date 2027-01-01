@@ -94,7 +94,7 @@ finger speed: batched events can have distinct input timestamps. test the first
 launcher pull separately; it uses the cached app list rather than rebuilding mid-drag.
 over a fullscreen window the touches come from niri: `trigger: stream`. one that niri
 kept to itself is `skipped` with its reason, such as `pointer_grab` or
-`second_finger`, once until a touch comes through again.
+`second_finger`, once a minute until a touch comes through again.
 
 ## nested niri on lgo-z2e
 
