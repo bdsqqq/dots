@@ -507,29 +507,32 @@ describe("rule 2: renderers give content only", () => {
   });
 
   it("cuts long arguments and then adds search queries or a file count", () => {
+    type Suffix = [args: Record<string, unknown>, shown: string];
+    const files: Suffix[] = [
+      [{ files: ["a.ts"] }, "(1 file)"],
+      [{ files: ["a.ts", "b.ts"] }, "(2 files)"],
+    ];
+    const queries: Suffix[] = [
+      [{ search_queries: ["rows", "cells"] }, "[rows, cells]"],
+    ];
     const previews = [
       {
         tool: webSearch,
         name: "web_search",
         key: "objective",
         max: 70,
-        suffixes: [[{ search_queries: ["rows", "cells"] }, "[rows, cells]"]],
+        suffixes: queries,
       },
       ...agents.map(({ tool, name, args }) => ({
         tool,
         name,
         key: Object.keys(args).at(-1)!,
         max: tool === codeReview ? 70 : 80,
-        suffixes: ["oracle", "code_review"].includes(name)
-          ? [
-              [{ files: ["a.ts"] }, "(1 file)"],
-              [{ files: ["a.ts", "b.ts"] }, "(2 files)"],
-            ]
-          : [],
+        suffixes: ["oracle", "code_review"].includes(name) ? files : [],
       })),
-    ] as const;
+    ];
     for (const { tool, name, key, max, suffixes } of previews)
-      for (const [extra, suffix] of [[{}, ""], ...suffixes] as const)
+      for (const [extra, suffix] of [[{}, ""] as Suffix, ...suffixes])
         for (const length of [max, max + 1]) {
           const args = { [key]: "x".repeat(length), ...extra };
           const shown = "x".repeat(max) + (length > max ? "..." : "");
