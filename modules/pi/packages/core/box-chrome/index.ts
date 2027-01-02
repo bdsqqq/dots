@@ -15,23 +15,6 @@ export type BoxChromeStyle = { dim: (s: string) => string };
 
 export type MeasuredText = { text: string; width: number };
 
-export function boxTop(args: {
-  variant: BoxChromeVariant;
-  style: BoxChromeStyle;
-  innerWidth?: number;
-  header?: MeasuredText;
-}): string {
-  const { variant, style, innerWidth = 0, header } = args;
-  if (variant === "open") {
-    return header
-      ? style.dim("╭─[") + header.text + style.dim("]")
-      : style.dim("╭─");
-  }
-  if (!header) return style.dim("╭" + "─".repeat(innerWidth) + "╮");
-  const right = Math.max(0, innerWidth - 1 - header.width);
-  return style.dim("╭─") + header.text + style.dim("─".repeat(right) + "╮");
-}
-
 export function boxRow(args: {
   variant: BoxChromeVariant;
   style: BoxChromeStyle;
@@ -80,62 +63,11 @@ export function boxBorderLR(args: {
   );
 }
 
-export function boxBottom(args: {
-  variant: BoxChromeVariant;
-  style: BoxChromeStyle;
-  innerWidth?: number;
-  footer?: MeasuredText;
-}): string {
-  const { variant, style, innerWidth = 0, footer } = args;
-  if (variant === "open") return style.dim("╰────");
-  if (!footer) return style.dim("╰" + "─".repeat(innerWidth) + "╯");
-  const left = Math.max(0, Math.floor((innerWidth - footer.width) / 2));
-  const right = Math.max(0, innerWidth - left - footer.width);
-  return (
-    style.dim("╰" + "─".repeat(left)) +
-    footer.text +
-    style.dim("─".repeat(right) + "╯")
-  );
-}
-
 if (import.meta.vitest) {
   const { describe, it, expect } = import.meta.vitest;
 
   // identity style for testing raw output
   const identity = { dim: (s: string) => s };
-
-  describe("boxTop", () => {
-    it("open variant without header", () => {
-      expect(boxTop({ variant: "open", style: identity })).toBe("╭─");
-    });
-
-    it("open variant with header", () => {
-      expect(
-        boxTop({
-          variant: "open",
-          style: identity,
-          header: { text: "title", width: 5 },
-        }),
-      ).toBe("╭─[title]");
-    });
-
-    it("closed variant without header", () => {
-      expect(
-        boxTop({ variant: "closed", style: identity, innerWidth: 5 }),
-      ).toBe("╭─────╮");
-    });
-
-    it("closed variant with header", () => {
-      expect(
-        boxTop({
-          variant: "closed",
-          style: identity,
-          innerWidth: 10,
-          header: { text: "hi", width: 2 },
-        }),
-      ).toBe("╭─hi───────╮");
-    });
-  });
 
   describe("boxRow", () => {
     it("open variant", () => {
@@ -206,40 +138,6 @@ if (import.meta.vitest) {
           right: { text: "X", width: 1 },
         }),
       ).toBe("╭────╮");
-    });
-  });
-
-  describe("boxBottom", () => {
-    it("open variant", () => {
-      expect(boxBottom({ variant: "open", style: identity })).toBe("╰────");
-    });
-
-    it("closed variant without footer", () => {
-      expect(
-        boxBottom({ variant: "closed", style: identity, innerWidth: 5 }),
-      ).toBe("╰─────╯");
-    });
-
-    it("closed variant with centered footer", () => {
-      expect(
-        boxBottom({
-          variant: "closed",
-          style: identity,
-          innerWidth: 10,
-          footer: { text: "ok", width: 2 },
-        }),
-      ).toBe("╰────ok────╯");
-    });
-
-    it("footer centering handles odd widths", () => {
-      expect(
-        boxBottom({
-          variant: "closed",
-          style: identity,
-          innerWidth: 9,
-          footer: { text: "ok", width: 2 },
-        }),
-      ).toBe("╰───ok────╯");
     });
   });
 }
