@@ -93,6 +93,9 @@ export function getCodexRequestTools(payload: unknown): CodexToolDeclaration[] {
 
 if (import.meta.vitest) {
   const { it, expect, vi } = import.meta.vitest;
+  // Each test awaits a full extension load, which takes over 10s on a loaded
+  // machine. The tests end when the load resolves; this is only a ceiling.
+  vi.setConfig({ testTimeout: 60_000 });
   const { InMemoryCredentialStore, normalizeContext } =
     await import("@earendil-works/pi-ai");
   const { stream } =
