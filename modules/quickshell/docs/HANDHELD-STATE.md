@@ -14,7 +14,7 @@ the goals and what wins between them: [AGENTS.md](../AGENTS.md).
 | niri: columns, workspaces, overview, tiled windows | installed, starts at the next login |
 | window lights and resize handle | installed with the neutral look, starts at the next login |
 | blur behind the bar and the notification center | drawn by niri, in the windows' own frame. not installed; needs a login. cost on the device is unmeasured |
-| launcher's top blob | a comparison is being made. Igor sees it before it ships |
+| launcher's top blob | built by the rule: he tried it beside the old one and chose it |
 
 installed and waiting for a login: gapless corners, fill within the gaps, pinch to shrink, the window lights and niri's gestures. none of it has been tried on the device.
 
@@ -30,7 +30,7 @@ installed and waiting for a login: gapless corners, fill within the gaps, pinch 
 - **the black screen corners are always visible,** over games too. window corners are concentric with them.
 - **blur is niri's, glass is separate.** "go with this for "blur" in general. not to be confused with glass". a plain blur of what is behind a surface is drawn by niri in the same frame, never from the shell's capture ([MATERIAL.md](MATERIAL.md#blur-is-not-glass)).
 - **edge blobs** start under the finger, never leave the bezel, and have no neck and no trail. lifting is the only way they go.
-- **the launcher's top blob is "perfect".** show him before changing its feel.
+- **the launcher's top blob follows the rule too.** up to where it lets go, at 100px, it is as it was.
 - **install as you go** once a slice's review is clean. never log him out, restart niri or interrupt a game.
 
 ## what the reviews taught
@@ -45,7 +45,6 @@ installed and waiting for a login: gapless corners, fill within the gaps, pinch 
 ## next
 
 1. after his next login: lights, niri's gestures, corners, fill, pinch, and edge gestures over fullscreen Steam.
-2. launcher's top blob, as a comparison first.
 
 ## later
 

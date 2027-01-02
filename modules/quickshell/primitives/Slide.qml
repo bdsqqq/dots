@@ -20,6 +20,8 @@
 // @prop travel - px it moves between 0 and 1
 // @prop lead - px of that hidden past its visible edge (a shadow), so the visible
 //   edge is what sits under a pulling finger
+// @prop blank - px of `travel` that bring in only its shadow or the gap around it
+//   (`lead`, if nobody says)
 // @prop underFinger - a pull that finds it on its way out brings it under the
 //   finger, instead of moving it on from where it is
 // @prop openFrom - a pull let go opens from this position, projected
@@ -43,12 +45,17 @@
 // @prop mapped - read-only: the window's visibility
 // @prop usable - read-only: takes input and focus: not under a pulling finger,
 //   nor while nothing is drawn, or none of it has arrived yet
+// @prop hidden - read-only: a finger has dragged all there is to see of it past the
+//   bezel, and no 12px of it are back since. its lift can get lost, so it may stay there
+// @prop takes - read-only: usable and not hidden, so its window may have touch and keys
 // @prop pull - read-only: the edge finger's primitives/edge.ts EdgePull, or
 //   null: held, or let go (`thrown`) before the reveal and waiting for it
 // @prop swipe - read-only: the fingers on the surface's own window (fluid.ts Swipe)
 // @signal opening() - about to show, from closed
 // @signal unmapped() - the exit has played and the window left
 // @signal closeRequested() - dragged back
+// @signal lost() - while `hidden`, a pull took it or it was closed: no finger on its
+//   window has it any more
 // @fn pullTo(pull, by) - the edge finger has the surface at `pull.at`. may come
 //   before the shell opens it. `by`: the EdgePull it is, whose pull this is
 //   from here on
@@ -61,7 +68,8 @@
 //   the release would be nobody can say, so it closes nothing
 // @fn landed(u, v, id), moved(u, v, id), lifted(), cleared() - the window's fingers
 //   (Fingers.qml); u is px along the slide, growing toward the bezel, v across it.
-//   without an id a second finger ends a drag, stretched or not
+//   without an id a second finger ends a drag, stretched or not.
+//   cleared, a drag is over without a lift, and gives up
 // @fn yieldSwipe() - that finger is somebody else's until it lifts: it drags
 //   nothing here, and what it dragged comes back
 // @fn arrive() - be home now, without a move
@@ -78,6 +86,7 @@ Fluid {
     property bool revealed: true
     property real travel: 1
     property real lead: 0
+    property real blank: lead
     property bool underFinger: false
     property real openFrom: 0.5
     property real closeFrom: 0.5
@@ -104,14 +113,28 @@ Fluid {
     property var points: ({})
     property var steps: ({})
     readonly property bool usable: isOpen && pull === null && revealed && there.position > 0
+    property bool hidden: false
+    // px of it on screen. a finger can rest right at 0: without the 12 every pixel it
+    // trembles would give the keyboard away and take it back. and one that lets go of it
+    // out there is about to close it.
+    readonly property real shows: travel - blank - offset
+    onShowsChanged: see()
+    onHolderChanged: see()
+    function see(): void {
+        if (shows >= Logic.edgeSlop) hidden = false
+        else if (shows <= 0 && holder === "drag") hidden = true
+    }
+    readonly property bool takes: usable && !hidden
 
     signal opening()
     signal unmapped()
     signal closeRequested()
+    signal lost()
 
     function pullTo(next: var, by: var): void {
         puller = by
         pull = next
+        if (hidden && holder === "drag") lost()
         materialize()
     }
     function pullEnd(last: var, open: bool, by: var): void {
@@ -174,7 +197,7 @@ Fluid {
         if (shared && swipe.fingers === 0) letBack()
     }
     function cleared(): void {
-        const left = shared
+        const left = holder === "drag"
         swipe = Logic.noSwipe
         if (left) letBack()
     }
@@ -185,6 +208,7 @@ Fluid {
     }
     function unmap(): void {
         mapped = false
+        hidden = false
         if (near > 0) {
             snap(0)
             there.snap(0)
@@ -223,6 +247,7 @@ Fluid {
             return
         }
         pull = null
+        if (hidden && holder === "drag") lost()
         // a finger still down doesn't carry over into a reopening.
         swipe = Logic.swipeCancel(swipe)
         settleStray()

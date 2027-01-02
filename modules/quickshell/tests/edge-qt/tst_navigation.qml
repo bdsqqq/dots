@@ -3,6 +3,7 @@ import QtTest
 import Touch
 import Quickshell
 import "primitives/FrameLogic.js" as Logic
+import "launcher/LauncherLogic.js" as Drops
 import "design" as Design
 
 ShellCase {
@@ -649,7 +650,7 @@ ShellCase {
         for (const deep of [40, 60, 120, 300, 600]) {
             go(f, d.zone, 0, deep)
             tryVerify(() => still(d.zone), 2000)
-            const drop = body().drop, want = Logic.beadShape(Logic.beadDepth(deep), bead().hint ? 1 : 0)
+            const drop = body().drop, tip = Logic.beadShape(Logic.beadDepth(deep), bead().hint ? 1 : 0).tip, want = Object.assign(Drops.dropTall(tip, 0), { tip })
             for (const k of ["y", "r", "tip", "neck"]) fuzzyCompare(drop[k], want[k], 0.5, k)
             verify(!was || drop.tip > was.tip, `stopped at ${deep}`)
             compare(drop.tear, 0)
@@ -807,8 +808,8 @@ ShellCase {
         // back at the bezel it keeps its glyph.
         wait(400)
         compare(one.hint, hint)
-        const least = Logic.beadShape(0, 1)
-        verify(one.drop.tip >= least.tip - 0.5 && one.drop.mark >= least.mark - 0.5)
+        const least = Logic.beadShape(0, 1).tip
+        verify(one.drop.tip >= least - 0.5 && one.drop.mark >= least / 2 - 0.5)
         f.up()
         compare(commands.length, 0)
         rest()

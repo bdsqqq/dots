@@ -486,6 +486,8 @@ PanelWindow {
         }
     }
 
+    function retire(): void { fingers.retire() }
+
     // the top edge's zones, as the strips have them, and the bar's own drag.
     // A second finger cancels whichever took the first.
     Primitives.Fingers {

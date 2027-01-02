@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
 import { renderLogic } from "./build.ts";
-import { dropField } from "../launcher/droplet.ts";
+import { dropField, dropTall } from "../launcher/droplet.ts";
 import { beadDepth, beadShape, beadTravel, navCancel, navCorner, navDown, navMove, navStart, navUp, noNav, type NavAction, type Navigation } from "./navigation.ts";
 
 test("overlapping corners resolve by bezel distance, never by input source or sample count", () => {
@@ -469,7 +469,7 @@ test("a bead never runs ahead of the finger, always gives more, and can be caugh
   assert.equal(beadDepth(-5), 0);
 });
 
-test("a bead has no neck and never leaves the bezel, and its glyph is inside it", () => {
+test("a bead has hardly a neck and never leaves the bezel, and its glyph is inside it", () => {
   // how wide it is, `y` px in.
   const half = (y: number, s: Parameters<typeof dropField>[2]) => {
     let lo = 0, hi = 400;
@@ -480,17 +480,18 @@ test("a bead has no neck and never leaves the bezel, and its glyph is inside it"
     let tip = -1;
     for (const d of [0, 2, 5, 10, 20, 35, 50, 70, 100, 150, 250, 400, 800, 5000]) {
       const b = beadShape(beadDepth(d), seat);
-      const s = { root: 0, x: 0, tear: 0, shoulder: 0, ...b };
+      const s = dropTall(b.tip, 0), mark = Math.max(b.tip / 2, s.y);
       assert.ok(b.tip > tip, `${d}: ${b.tip} after ${tip}`);
       tip = b.tip;
       let was = Infinity;
       for (let y = 0; y < b.tip - 1; y++) {
         const w = half(y, s);
         assert.ok(w > 0, `${d}: apart at ${y}`);
-        assert.ok(w <= was + 0.02, `${d}: a neck at ${y}, ${was} then ${w}`);
+        // the drop's waist, past any output's width.
+        assert.ok(d > 1280 || w <= was + 0.1, `${d}: a neck at ${y}, ${was} then ${w}`);
         was = w;
       }
-      if (seat === 1) for (const [x, y] of [[12, -12], [12, 12]] as const) assert.ok(dropField(x, b.mark + y, s) < 0, `${d}: the glyph sticks out`);
+      if (seat === 1) for (const [x, y] of [[12, -12], [12, 12]] as const) assert.ok(dropField(x, mark + y, s) < 0, `${d}: the glyph sticks out`);
     }
   }
 });

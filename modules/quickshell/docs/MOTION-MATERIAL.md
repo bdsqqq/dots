@@ -81,7 +81,7 @@ px for a finger at 50 / 150 / 400. "plate" is any S = 200: 31 / 58 / 87. niri pa
 | list past its end | 300 viewport | [nothing](../NotificationCenter.qml:559) | 35 / 70 / 112 | plate | stiffer |
 | control center past home | ~780 tall | as the center, wall at 28 | 42 / 101 / 185 | plate | half |
 | expansion card | 388 wide | [12 / 14 / 15](../primitives/SlideDrag.qml:76), wall at 16 | not in it | plate | — |
-| launcher: x, and its hang after the tear | 460 wide | [19 / 35 / 47](../launcher/Launcher.qml:134), wall at 60; hang at most 72 | not in it | plate, shown to him first | — |
+| launcher: x, and its hang after the tear | 460 wide, 480 tall | was 19 / 35 / 47, wall at 60; hang at most 72 | on a page of its own | plate | — |
 | column strip past its end (niri) | 1280 | 13 / 24 / 33 ([niri-touch-swipe.patch](../../niri/niri-touch-swipe.patch):892) | not in it | plate | — |
 | workspace past the last, five-finger carry with nowhere to go (niri) | 800, 1280 | 15 / 26 / 33 (`src/layout/monitor.rs:39`) | not in it | plate | — |
 | overview gesture past open (niri) | 300 of travel | 9 / 13 / 14 (`src/layout/mod.rs:109`) | not in it | plate | — |
@@ -110,7 +110,7 @@ each ships alone. shell slices go live on a reload, niri slices need a logout. e
 3. **two fingers and plates past home** — `primitives/{fluid.ts,Slide.qml,SlideDrag.qml,EdgePull.qml,center.ts}`, `NotificationCenter.qml`, `ControlCenter.qml`, `controlcenter/{goo.ts,ExpansionLayer.qml}`. `slideOffset`'s 32, `dragPosition`'s .3 and `gooReach` go. risk: a card past its old 16px clamp needs its clip to grow. check: `center.test.ts` catches at any stretch without a jump; an edge-qt case walks two touch points.
 4. **lists** — the five Flickables. overshoot drawn through `stretch`, layout extent unchanged. risk: Flickable's own overshoot fights it; `StopAtBounds` may stay with the offset drawn by hand. check: one list in edge-qt.
 5. **niri strips** — `niri-touch-swipe.patch`, `niri-touch-hand.patch`, upstream's workspace and overview bands. catches go through the inverse, which also stops the workspace and overview jumping inward when caught past an end (read from the code, not run). risk: release velocity is scaled by the band's derivative; that becomes `1 / friction`. check: the existing `touch_overview` stretch test.
-6. **launcher** — x and the hang through the rule. shown to him on the device before it ships: he called it perfect. `launcher/{droplet.ts,Launcher.qml}`.
+6. **launcher** — x and the hang through the rule, tried side by side with the old one before it shipped. carried 1:1 to where it tears off at 100px, stretched from there. a second finger still ends the pull. check: tst_droplet "past where it tears off".
 
 ## decided, and what is left for his hand
 

@@ -137,6 +137,13 @@ PanelWindow {
         untap()
     }
     function untap(): void { all.untap() }
+    function retire(): void {
+        if (!contacts) return
+        all.retire()
+        if (navigating) navigation?.reset()
+        navZone = ""
+        topCorner = null
+    }
 
     Primitives.EdgePull {
         id: puller
