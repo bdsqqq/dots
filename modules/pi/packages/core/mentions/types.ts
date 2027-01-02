@@ -1,5 +1,3 @@
-import type { MentionableSession } from "./session-index";
-
 export type MentionKind = "commit" | "session";
 
 export interface MentionToken {
@@ -61,17 +59,3 @@ export type ResolvedMention =
   | ResolvedCommitMentionResult
   | ResolvedSessionMentionResult
   | UnresolvedMentionResult;
-
-export function toResolvedSessionMention(
-  session: MentionableSession,
-): ResolvedSessionMention {
-  return {
-    sessionId: session.sessionId,
-    sessionName: session.sessionName,
-    workspace: session.workspace,
-    startedAt: session.startedAt,
-    updatedAt: session.updatedAt,
-    firstUserMessage: session.firstUserMessage,
-    parentSessionPath: session.parentSessionPath,
-  };
-}

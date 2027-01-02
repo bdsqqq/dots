@@ -14,10 +14,6 @@ export type CommitLookupResult =
 
 const commitIndexCache = createCache<string, CommitIndex>();
 
-export function clearCommitIndexCache(): void {
-  commitIndexCache.clear();
-}
-
 function runGit(cwd: string, args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], {
     encoding: "utf8",
