@@ -104,7 +104,7 @@
 +} // namespace qs::wayland::shell_glass::impl
 --- /dev/null
 +++ b/src/wayland/shell_glass/manager.hpp
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,59 @@
 +#pragma once
 +
 +#include <array>
@@ -148,7 +148,9 @@
 +};
 +
 +class GlassManager
-+    : public QWaylandClientExtensionTemplate<GlassManager>
++    : public QWaylandClientExtensionTemplate<
++          GlassManager,
++          &QtWayland::niri_shell_glass_manager_v1::destroy>
 +    , public QtWayland::niri_shell_glass_manager_v1 {
 +	Q_OBJECT;
 +
