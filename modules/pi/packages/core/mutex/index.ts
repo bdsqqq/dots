@@ -106,24 +106,17 @@ if (import.meta.vitest) {
           return id;
         });
 
-      const start = Date.now();
       const results = await Promise.all([
         makeOp("/tmp/path-a.txt", "a", 50),
         makeOp("/tmp/path-b.txt", "b", 50),
         makeOp("/tmp/path-c.txt", "c", 50),
       ]);
-      const elapsed = Date.now() - start;
 
       expect(results).toEqual(["a", "b", "c"]);
 
-      // all should complete in ~50ms (parallel), not ~150ms (serial)
-      expect(elapsed).toBeLessThan(120);
-
       // all starts should come before all ends (parallel execution)
-      const starts = order.filter((o) => o.endsWith("-start"));
-      const ends = order.filter((o) => o.endsWith("-end"));
-      expect(starts).toHaveLength(3);
-      expect(ends).toHaveLength(3);
+      expect(order.slice(0, 3)).toEqual(["a-start", "b-start", "c-start"]);
+      expect(order).toHaveLength(6);
     });
 
     it("handles same path resolved differently", async () => {

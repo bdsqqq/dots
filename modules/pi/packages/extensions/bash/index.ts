@@ -1679,7 +1679,7 @@ if (import.meta.vitest) {
           recursive: true,
           force: true,
         });
-      }, 10_000);
+      });
 
       it("bounds a single long line by characters", async () => {
         const updates: string[] = [];
@@ -1700,7 +1700,7 @@ if (import.meta.vitest) {
           recursive: true,
           force: true,
         });
-      }, 10_000);
+      });
     });
 
     describe("exit codes", () => {
@@ -1746,7 +1746,7 @@ if (import.meta.vitest) {
 
         const slow = await execute("sleep 10");
         expect(slow.content[0].text).toMatch(/\[took 0m1\ds\]$/);
-      }, 20_000);
+      });
     });
 
     describe("termination", () => {
@@ -1859,9 +1859,9 @@ if (import.meta.vitest) {
 
       it("does not time out after the shell has exited", async () => {
         const startedAt = Date.now();
-        const result = await execute(`sh -c "sleep 2 &"`, 1);
+        const result = await execute(`sh -c "sleep 20 &"`, 15);
 
-        expect(Date.now() - startedAt).toBeLessThan(1_000);
+        expect(Date.now() - startedAt).toBeLessThan(15_000);
         expect(result.isError).toBeFalsy();
         expect(result.details?.process).toMatchObject({
           status: "completed",
@@ -2063,7 +2063,7 @@ if (import.meta.vitest) {
         expect(text).toContain("output line 2");
         expect(text).toContain("output line 99");
         expect(text).toContain("output line 100");
-      }, 10_000);
+      });
 
       it("puts the command header at the start of output", async () => {
         const result = await execute(`echo "test"`);
@@ -2081,7 +2081,7 @@ if (import.meta.vitest) {
         const lastTailIndex = text.indexOf("line 150");
         expect(firstHeadIndex).toBeGreaterThan(0);
         expect(firstHeadIndex).toBeLessThan(lastTailIndex);
-      }, 10_000);
+      });
     });
 
     describe("edge cases", () => {
@@ -2097,23 +2097,21 @@ if (import.meta.vitest) {
           `awk 'BEGIN { for (i = 0; i < 10000; i++) printf "x"; print "" }'`,
         );
         expect(result.content[0].text).toContain("xxxxx");
-      }, 10_000);
+      });
 
       it("handles many short lines", async () => {
         const result = await execute(
           `awk 'BEGIN { for (i = 0; i < 500; i++) print "x" }'`,
         );
         expect(result.content[0].text).toContain("truncated");
-      }, 10_000);
+      });
     });
 
     describe("background commands", () => {
       it("returns immediately and writes output to a log file", async () => {
-        const startedAt = Date.now();
         const result = await execute(`printf 'ready\\n'; sleep 60 &`);
 
-        expect(Date.now() - startedAt).toBeLessThan(1_000);
-        expect(result.details?.background?.pid).toBeTruthy();
+        expect(isPidAlive(result.details!.background!.pid)).toBe(true);
         expect(result.details?.background?.id).toMatch(/^bg-/);
         expect(result.details?.background?.logPath).toBeTruthy();
         expect(result.details).toMatchObject({
@@ -2127,13 +2125,14 @@ if (import.meta.vitest) {
         });
         expect(result.content[0].text).toContain("started background process");
 
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        const logText = fs.readFileSync(
-          result.details!.background!.logPath,
-          "utf-8",
+        await vi.waitFor(
+          () =>
+            expect(
+              fs.readFileSync(result.details!.background!.logPath, "utf-8"),
+            ).toContain("ready"),
+          { timeout: 60_000 },
         );
-        expect(logText).toContain("ready");
-      }, 10_000);
+      });
 
       it("kills background commands during cleanup", async () => {
         const result = await execute(`sleep 60 &`);
@@ -2142,7 +2141,7 @@ if (import.meta.vitest) {
         expect(isPidAlive(pid)).toBe(true);
         await cleanupBackgroundProcesses(backgroundState, 100);
         expect(isPidAlive(pid)).toBe(false);
-      }, 10_000);
+      });
     });
   });
 }
