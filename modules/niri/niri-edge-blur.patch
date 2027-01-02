@@ -1729,7 +1729,7 @@
      on_screen: Rectangle<i32, Physical>,
 --- /dev/null
 +++ b/src/tests/edge_blur.rs
-@@ -0,0 +1,965 @@
+@@ -0,0 +1,971 @@
 +//! The blur behind the edges of a layer surface: that it is of the same frame, and that nothing it
 +//! does or fails to do harms that frame.
 +
@@ -2536,7 +2536,13 @@
 +        let (center, object) = scene.center();
 +        scene.set(BAR);
 +        scene.ask(&center, &object, SIDE);
-+        for (x, y) in [(620., 8.), (521., 8.), (300., 8.), (333.3, 61.7), (207., 400.)] {
++        for (x, y) in [
++            (620., 8.),
++            (521., 8.),
++            (300., 8.),
++            (333.3, 61.7),
++            (207., 400.),
++        ] {
 +            let x = width - x;
 +            scene.move_window_to(x, y);
 +            let fast = scene.fresh();
