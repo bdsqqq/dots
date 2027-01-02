@@ -142,6 +142,7 @@ PanelWindow {
         // is past the bezel.
         lead: Design.Theme.t.liquidGlass.spill
         travel: Math.max(controlCenter.restBottom, expansion.cardRect ? expansion.cardRect.y + expansion.cardRect.height : 0) + lead
+        blank: travel - Math.max(Math.min(controlCenter.screen.height - inset.position, controlCenter.glassBottom), expansion.cardRect ? expansion.cardRect.y + expansion.cardRect.height : 0)
         size: travel - lead - controlCenter.panelTopGap
         openFrom: Logic.edgeOpenFrom(travel)
         closeFrom: 1 - Logic.edgeOpenFrom(travel)
@@ -156,6 +157,7 @@ PanelWindow {
             controlCenter.unmapped()
         }
         onCloseRequested: controlCenter.closeRequested()
+        onLost: fingers.retire()
         onUsableChanged: if (!usable) controlCenter.letGo()
     }
     // the mask stops new touches; one that is down stays with the window, so a
@@ -494,15 +496,15 @@ PanelWindow {
     exclusiveZone: 0
 
     // all of the panel's part: a tap outside the tiles closes rather than reaching the
-    // app below. nothing under a pulling finger, before the glass shows, or
-    // while it leaves.
+    // app below. nothing under a pulling finger, before the glass shows,
+    // while it leaves, or once a finger has dragged it out of sight.
     mask: Primitives.Cover {
-        item: motion.usable ? stage : nothing
+        item: motion.takes ? stage : nothing
         holes: controlCenter.holes
         origin: Qt.point(controlCenter.screen.width - controlCenter.width, 0)
     }
     // Esc/back closes a card, then the panel.
-    WlrLayershell.keyboardFocus: !motion.usable ? WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: !motion.takes ? WlrKeyboardFocus.None
         : keyboardYield ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
     // the rest of the output, for a tap outside: all of it, less the panel's
@@ -521,7 +523,7 @@ PanelWindow {
             right: true
         }
         exclusionMode: ExclusionMode.Ignore
-        visible: motion.usable
+        visible: motion.takes
         color: "transparent"
         WlrLayershell.layer: controlCenter.overFullscreen ? WlrLayer.Overlay : WlrLayer.Top
         WlrLayershell.namespace: "quickshell-outside"
@@ -1177,7 +1179,9 @@ PanelWindow {
         backdrop: snapshot.texture
     }
 
+    function retire(): void { fingers.retire() }
     Primitives.Fingers {
+        id: fingers
         anchors.fill: parent
         showing: motion.mapped
         onReset: {

@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import Quickshell
+import Quickshell.Wayland
 import "primitives/FrameLogic.js" as Logic
 
 ShellCase {
@@ -777,6 +778,208 @@ ShellCase {
         feed('{"Ok":"Handled"}\n')
         feed(event("move", 20, 450, 240, 2) + event("up", 20, 450, 250, 2))
         compare(commands, [])
+    }
+    // a pull as niri streams it. a finger never told to lift is one whose lift was lost.
+    function sent(phase, x, y, timeMs, seq) { feed(event(phase, x, y, timeMs, seq)) }
+    function wanted() { return shell.surfaces.wanted }
+    function takesIn(w) { return w.mask.item.width > 0 && w.mask.item.height > 0 }
+    function streamed(seq) {
+        sent("down", 640, 4, seq * 1000, seq)
+        sent("move", 640, 60, seq * 1000 + 30, seq)
+        sent("move", 640, 180, seq * 1000 + 90, seq)
+        sent("up", 640, 180, seq * 1000 + 100, seq)
+        rest()
+        return wanted()
+    }
+    function test_dragged_out_it_takes_nothing_data() {
+        const out = []
+        for (const which of ["controls", "center"]) for (const then of ["a pull", "its own pull", "screens off", "ipc close", "ipc toggle", "ipc open", "back"]) out.push({ tag: which + ", " + then, which: which, then: then })
+        return out
+    }
+    function test_dragged_out_it_takes_nothing(d) {
+        connect(false)
+        const cc = d.which === "controls", name = cc ? "control-center" : "notifications"
+        open(d.which)
+        const w = cc ? panel() : host("notification-center"), s = w.slide
+        const f = cc ? finger(1, 1070, 780).to(1070, 680) : finger(1, 1281 - s.travel, 780).to(1100, 780)
+        wait(300)
+        verify(takesIn(w) && s.holder === "drag")
+        // all but the shadow, or the gap before the cards.
+        const left = cc ? s.lead - 1 : 12, out = (1 - s.position) * s.travel
+        if (cc) f.to(1070, 680 - (s.travel - left - out), 20)
+        else f.to(1100 + s.travel - left - out, 780, 20)
+        tryVerify(() => Math.abs(s.position * s.travel - left) < 1, 1000, "where the finger has it")
+        verify(!takesIn(w) && w.visible, "nothing of it to see, nothing it takes")
+        compare(w.wlr_keyboardFocus, WlrKeyboardFocus.None)
+        compare(at(500, 500), "")
+        if (d.then === "back") {
+            // it was there all along: it goes on with it.
+            if (cc) f.to(1070, 680); else f.to(1100, 780)
+            verify(takesIn(w))
+            f.up()
+            rest()
+            compare(wanted(), d.which)
+            compare(s.position, 1)
+            return
+        }
+        verify(!stream.busy)
+        if (d.then === "a pull") compare(streamed(1), "launcher")
+        else if (d.then === "its own pull") {
+            const [x, y, tx, ty] = cc ? [1100, 4, 1100, 500] : [1276, 400, 800, 400]
+            sent("down", x, y, 1000)
+            sent("move", (x + tx) / 2, (y + ty) / 2, 1060)
+            sent("move", tx, ty, 1120)
+            sent("up", tx, ty, 1400)
+            rest()
+            compare(wanted(), d.which)
+            verify(takesIn(w) && s.position === 1)
+        } else if (d.then === "ipc open") {
+            ipc(name, "open")
+            rest()
+            compare(wanted(), d.which)
+            verify(takesIn(w) && s.position === 1 && s.swipe.fingers === 0)
+            // qt still has the lost one down, and its id is the next finger's: that one
+            // only ends it. the one after drags.
+            const drag = () => { (cc ? finger(1, 1070, 780).to(1070, 380, 30) : finger(1, 1281 - s.travel, 780).to(1270, 780, 30)).up(); rest() }
+            drag()
+            if (wanted() !== "none") drag()
+            compare(wanted(), "none")
+        } else {
+            if (d.then === "screens off") {
+                shell.niriState.monitorsOn = false
+                tryVerify(() => !stream.socket.connected)
+                shell.niriState.monitorsOn = true
+                feed('{"Ok":"Handled"}\n')
+            }
+            else if (d.then === "ipc close") ipc(name, "close")
+            else ipc(name, cc ? "toggleControlCenter" : "toggleCenter")
+            rest()
+            compare(wanted(), "none")
+            compare(streamed(1), "launcher")
+        }
+        verify(!stream.busy)
+    }
+    // a pull whose lift was lost, and every ending by name: no finger counts any more,
+    // and the next pull is an ordinary one. one that was there after all is nobody's.
+    function test_named_nobody_has_it_data() {
+        const out = []
+        for (const on of ["strip", "bar"]) for (const by of ["launcher open", "launcher search", "launcher close", "launcher toggle", "control-center open", "screens off", "rotation"]) out.push({ tag: on + ", " + by, on: on, by: by })
+        return out
+    }
+    function test_named_nobody_has_it(d) {
+        connect(false)
+        if (d.on === "bar") {
+            ipc("bar", "show")
+            rest()
+        }
+        const w = host(d.on === "bar" ? "bar" : "edge:top"), f = finger(0, 640, 4).to(640, 170)
+        const [target, call] = d.by.split(" ")
+        if (d.by === "screens off") {
+                shell.niriState.monitorsOn = false
+                tryVerify(() => !stream.socket.connected)
+                shell.niriState.monitorsOn = true
+                feed('{"Ok":"Handled"}\n')
+            }
+        else if (d.by === "rotation") { Quickshell.screen.orientation = 1; Quickshell.screen.orientation = 0 }
+        else if (call === "search") ipc(target, call, "x")
+        else ipc(target, call)
+        compare(w.contacts, 0)
+        verify(!w.following && !stream.busy)
+        const then = wanted()
+        f.to(640, 300).up()
+        rest()
+        compare(wanted(), then)
+        compare(w.contacts, 0)
+        ipc("launcher", "close")
+        ipc("control-center", "close")
+        rest()
+        compare(streamed(1), "launcher")
+    }
+    // a close that closes nothing ends nobody's pull.
+    function test_closing_nothing_data() { return ["bar", "launcher", "pressed", "streamed", "bottom"].map(tag => ({ tag: tag })) }
+    function test_closing_nothing(d) {
+        connect(false)
+        const all = (but) => { for (const t of ["notifications", "control-center", "launcher", "bar"]) if (t !== but) ipc(t, t === "bar" ? "hide" : "close") }
+        if (d.tag === "streamed") {
+            sent("down", 640, 15, 1000)
+            all()
+            sent("move", 640, 60, 1100)
+            all("launcher")
+            sent("move", 640, 180, 1200)
+            sent("up", 640, 180, 1300)
+            rest()
+            compare(wanted(), "launcher")
+            return
+        }
+        const f = d.tag === "bottom" ? finger(0, 640, 797) : finger(0, d.tag === "bar" ? 160 : 640, 4)
+        if (d.tag === "pressed") all()
+        if (d.tag === "bottom") f.to(640, 750)
+        else f.to(f.x, 70)
+        const w = host(d.tag === "bar" ? "edge:topLeft" : d.tag === "bottom" ? "edge:bottom" : "edge:top")
+        compare(w.contacts, 1)
+        all(d.tag === "pressed" ? "launcher" : d.tag)
+        compare(w.contacts, 1)
+        f.to(f.x, d.tag === "bottom" ? 600 : 180)
+        f.up()
+        rest()
+        if (d.tag === "bottom") verify(commands.length > 0)
+        else if (d.tag === "bar") verify(shell.barVisible)
+        else compare(wanted(), "launcher")
+    }
+    // right where the last of it goes off screen, a finger that trembles changes nothing,
+    // nor does one that lets go beyond it: the keyboard goes once.
+    function test_trembling_data() {
+        const out = []
+        for (const which of ["controls", "center"]) for (const then of ["back", "let go"]) out.push({ tag: which + ", " + then, which: which, then: then })
+        return out
+    }
+    function test_trembling(d) {
+        connect(false)
+        const cc = d.which === "controls"
+        open(d.which)
+        const w = cc ? panel() : host("notification-center"), s = w.slide, asked = []
+        const note = () => asked.push(w.wlr_keyboardFocus)
+        w.wlr_keyboardFocusChanged.connect(note)
+        const f = cc ? finger(1, 1070, 780).to(1070, 680) : finger(1, 1281 - s.travel, 780).to(1100, 780)
+        wait(200)
+        // px of it on screen.
+        const show = (px, steps) => { const by = px - (s.travel - s.blank - s.offset); if (cc) f.to(1070, f.y + by, steps); else f.to(f.x - by, 780, steps); wait(60) }
+        show(1, 20)
+        for (let i = 0; i < 4; i++) { show(-1, 1); show(1, 1) }
+        compare(asked, [WlrKeyboardFocus.None])
+        verify(s.hidden && !takesIn(w))
+        if (d.then === "back") {
+            show(20, 4)
+            compare(asked.length, 2)
+            verify(takesIn(w))
+            show(1, 4)
+            compare(asked.length, 2)
+            if (cc) f.to(1070, 680); else f.to(1100, 780)
+        }
+        else show(-5, 1)
+        f.up()
+        rest()
+        compare(asked.length, d.then === "back" ? 2 : 1)
+        compare(wanted(), d.then === "back" ? d.which : "none")
+        verify(!s.hidden)
+    }
+    // closed without a name: what was lost on the edge that opened it goes with it.
+    function test_closed_nobody_has_it_data() { return [{ tag: "strip" }, { tag: "bar" }] }
+    function test_closed_nobody_has_it(d) {
+        connect(false)
+        if (d.tag === "bar") {
+            ipc("bar", "show")
+            rest()
+        }
+        const w = host(d.tag === "bar" ? "bar" : "edge:top")
+        finger(0, 640, 4).to(640, 170)
+        compare(w.contacts, 1)
+        shell.closeLauncher("dismiss")
+        rest()
+        compare(wanted(), "none")
+        compare(w.contacts, 0)
+        verify(!stream.busy)
+        compare(streamed(1), "launcher")
     }
     function test_native_second() {
         connect(false)
