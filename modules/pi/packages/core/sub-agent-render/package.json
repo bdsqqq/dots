@@ -9,7 +9,6 @@
     "@bds_pi/tool-cost": "workspace:*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "catalog:",
-    "vitest": "^5.1.0"
+    "@earendil-works/pi-ai": "catalog:"
   }
 }
