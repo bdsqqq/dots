@@ -758,6 +758,7 @@ if (import.meta.vitest) {
   const { Type } = await import("typebox");
   const pause = (ms = 10) =>
     new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const realNow = performance.now.bind(performance);
   const cleanup: (() => Promise<unknown>)[] = [];
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -796,7 +797,27 @@ if (import.meta.vitest) {
       references: span.attributes,
     };
   }
+  /**
+   * The SDK stamps one span from several clock reads, so a stall between two of
+   * them shifts that span against its parent. Here all reads in one synchronous
+   * step agree, which leaves only the real order of events to compare.
+   */
+  function steadyClock() {
+    let step: number | undefined;
+    const now = () => {
+      if (step === undefined) {
+        step = realNow();
+        queueMicrotask(() => (step = undefined));
+      }
+      return step;
+    };
+    vi.spyOn(performance, "now").mockImplementation(now);
+    vi.spyOn(Date, "now").mockImplementation(() =>
+      Math.floor(performance.timeOrigin + now()),
+    );
+  }
   async function fixture(options: FixtureOptions = {}) {
+    steadyClock();
     const root = await mkdtemp(join(tmpdir(), "pi-trace-"));
     cleanup.push(() => rm(root, { recursive: true, force: true }));
     const manager = options.manager ?? sdk.SessionManager.create(root, root);
