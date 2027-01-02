@@ -98,7 +98,6 @@
       "./dist/extensions/runtime-reload.js",
       "./dist/extensions/session-history.js",
       "./dist/extensions/session-name.js",
-      "./dist/extensions/session-recap.js",
       "./dist/extensions/session-settlement.js",
       "./dist/extensions/skill.js",
       "./dist/extensions/system-prompt.js",

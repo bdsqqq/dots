@@ -60,8 +60,5 @@
       "source": "~/commonplace/01_files/nix/modules/rea",
       "extensions": []
     }
-  ],
-  "@bds_pi/session-recap": {
-    "enabled": false
-  }
+  ]
 }
