@@ -656,7 +656,8 @@ export function createReadWebPageTool(
       return new Text(
         theme.fg(
           "toolTitle",
-          `read_web_page ${args.url ?? args.urls?.join(", ") ?? "continuation"}`,
+          theme.bold("read_web_page ") +
+            (args.url ?? args.urls?.join(", ") ?? "continuation"),
         ),
         0,
         0,

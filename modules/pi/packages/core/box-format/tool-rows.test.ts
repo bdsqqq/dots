@@ -547,14 +547,14 @@ describe("rule 2: renderers give content only", () => {
     });
   });
 
-  it("read_web_page call row is not bold (today)", () => {
+  it("read_web_page shows a bold name and its URL in the same color", () => {
     sweep(2, [only(web[1]!)], (view) => {
       const cells = callCells(view);
       expect(joined(cells), view.at).toBe(`read_web_page${DOCS}`);
       expect(
         joined(cells.filter((cell) => cell.bold)),
         `${view.at}: bold text`,
-      ).toBe("");
+      ).toBe("read_web_page");
       expect(
         new Set(cells.map((cell) => cell.fg)).size,
         `${view.at}: colors in the row`,

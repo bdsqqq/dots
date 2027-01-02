@@ -10,8 +10,8 @@ wraps the text whole so colors and links can span lines.
 2. **renderers give content only.** the call row is the bold tool name plus a
    dim argument ([sub-agents](../sub-agent-render/index.ts),
    [github](../../extensions/github/index.ts)). exceptions: bash shows
-   `$ command`, skill shows `using <name> skill`, and `read_web_page` is one
-   unbolded title color.
+   `$ command`, skill shows `using <name> skill`, and the `read_web_page`
+   argument keeps the title color.
 3. **collapsed output keeps both ends.** 3 wrapped rows of head, 5 of tail,
    `· ··· N more lines` between; ctrl+o shows all. covers bash, github, skill,
    `web_search` and `read_web_page`. ([index.ts](index.ts))
