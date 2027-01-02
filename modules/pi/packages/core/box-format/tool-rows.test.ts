@@ -1108,20 +1108,52 @@ describe("rule 7: bash shows a compound command as a tree", () => {
     });
   });
 
-  it("keeps timed-out output that starts with `$ `", () => {
-    // a timeout reports the output without the command header.
-    const output = ["$ make", "out 1", "", "out 2", "", "timed out"];
-    const c = {
-      ...shell,
-      title: "timed out",
-      result: {
-        ...text(output.join("\n"), true),
-        details: { command: shell.args.cmd },
-      },
-    };
+  const bashCase = (title: string, output: string, details?: object): Case => ({
+    ...shell,
+    title,
+    result: { ...text(output), details },
+  });
+
+  it("keeps the blank row after a command with a trailing newline", () => {
+    const command = "printf 'ok'\n";
+    const c = bashCase("trailing newline", `$ ${command}\n\nok`, { command });
     sweep(7, [c], (view) => {
-      expect(texts(view.result), view.at).toEqual(output);
+      expect(texts(view.result), view.at).toEqual(["", "ok"]);
     });
+  });
+
+  it("strips a `$ ` paragraph that is not the known command", () => {
+    const output = "$ cmd\n\nout";
+    const cases = [
+      { ...bashCase("streaming", output), isPartial: true },
+      bashCase("no metadata", output),
+      bashCase("other command", output, { command: "other" }),
+      bashCase("other command, blank line", output, { command: "a\n\nb" }),
+      bashCase("aborted", output, {
+        command: "other",
+        process: { status: "aborted" },
+      }),
+    ];
+    sweep(7, cases, (view) => {
+      expect(texts(view.result), view.at).toEqual(["out"]);
+    });
+  });
+
+  it("keeps timed-out output that starts with `$ `", () => {
+    // a timeout reports the output without the command header, so even an
+    // exact match is output.
+    for (const command of ["make", "make all", "make\n\nmake all"]) {
+      const output = `$ ${command}\n\nout\n\ntimed out`;
+      const cases = [command, "other"].map((known) =>
+        bashCase(`timed out, ran ${JSON.stringify(known)}`, output, {
+          command: known,
+          process: { status: "timed_out" },
+        }),
+      );
+      sweep(7, cases, (view) => {
+        expect(texts(view.result), view.at).toEqual(output.split("\n"));
+      });
+    }
   });
 });
 
