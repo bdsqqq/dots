@@ -81,14 +81,12 @@ export async function loadCredentials(): Promise<Credentials> {
       await readFile("/run/secrets/mymind_privatekey", "utf8"),
     );
   } catch (error) {
-    if (
-      !(
-        error &&
-        typeof error === "object" &&
-        "code" in error &&
-        ["ENOENT", "EACCES"].includes(String(error.code))
-      )
-    )
+    if (!(
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      ["ENOENT", "EACCES"].includes(String(error.code))
+    ))
       throw error;
   }
   const file = await credentialFile();

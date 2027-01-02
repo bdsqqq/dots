@@ -15,7 +15,15 @@
           "input": ["text", "image"],
           "contextWindow": 500000,
           "maxTokens": 128000,
-          "thinkingLevelMap": { "off": null, "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max" }
+          "thinkingLevelMap": {
+            "off": null,
+            "minimal": "low",
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+          }
         },
         {
           "id": "gpt-6-astra",
@@ -24,7 +32,15 @@
           "input": ["text", "image"],
           "contextWindow": 272000,
           "maxTokens": 128000,
-          "thinkingLevelMap": { "off": null, "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max" }
+          "thinkingLevelMap": {
+            "off": null,
+            "minimal": "low",
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+          }
         },
         {
           "id": "gpt-6-luna",
@@ -33,7 +49,15 @@
           "input": ["text", "image"],
           "contextWindow": 272000,
           "maxTokens": 128000,
-          "thinkingLevelMap": { "off": "none", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max" }
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": "low",
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+          }
         }
       ]
     }
