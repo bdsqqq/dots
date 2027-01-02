@@ -14,58 +14,6 @@ const DEFAULT_HEAD_LINES = 50;
 const DEFAULT_TAIL_LINES = 50;
 
 /**
- * truncate an array to head + tail, returning formatted result.
- * simpler than OutputBuffer — for when you have all items upfront (not streaming).
- *
- * @param items - array to truncate
- * @param maxItems - total items to show (split evenly between head/tail)
- * @returns { head, tail, truncated, truncatedCount }
- */
-export function headTail<T>(
-  items: T[],
-  maxItems: number = 100,
-): { head: T[]; tail: T[]; truncated: T[]; truncatedCount: number } {
-  const total = items.length;
-  if (total <= maxItems) {
-    return { head: items, tail: [], truncated: [], truncatedCount: 0 };
-  }
-
-  const half = Math.floor(maxItems / 2);
-  const head = items.slice(0, half);
-  const tail = items.slice(-half);
-  const truncated = items.slice(half, -half);
-
-  return { head, tail, truncated, truncatedCount: truncated.length };
-}
-
-/**
- * format head+tail arrays with truncation marker.
- * returns a single string with items joined by newlines.
- */
-export function formatHeadTail<T>(
-  items: T[],
-  maxItems: number = 100,
-  truncatedMsg: (count: number) => string = (n) =>
-    `... [${n} lines truncated] ...`,
-): string {
-  const { head, tail, truncatedCount } = headTail(items, maxItems);
-
-  if (truncatedCount === 0) {
-    return head.map(String).join("\n");
-  }
-
-  const parts = [
-    ...head.map(String),
-    "",
-    truncatedMsg(truncatedCount),
-    "",
-    ...tail.map(String),
-  ];
-
-  return parts.join("\n");
-}
-
-/**
  * truncate raw text to head + tail by characters.
  * for when you have a single string (not lines) that needs truncation.
  */
@@ -527,77 +475,6 @@ if (import.meta.vitest) {
         // \r is kept as part of the line content
         expect(text).toBe("line1\r\nline2\r");
       });
-    });
-  });
-
-  // ============================================================
-  // headTail and formatHeadTail helpers
-  // ============================================================
-
-  describe("headTail helper", () => {
-    it("returns all items when under limit", () => {
-      const items = [1, 2, 3, 4, 5];
-      const { head, tail, truncated, truncatedCount } = headTail(items, 10);
-      expect(head).toEqual([1, 2, 3, 4, 5]);
-      expect(tail).toEqual([]);
-      expect(truncated).toEqual([]);
-      expect(truncatedCount).toBe(0);
-    });
-
-    it("splits evenly at limit", () => {
-      const items = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-      const { head, tail, truncatedCount } = headTail(items, 10);
-      expect(head).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-      expect(tail).toEqual([]);
-      expect(truncatedCount).toBe(0);
-    });
-
-    it("splits into head + tail when over limit", () => {
-      const items = Array.from({ length: 100 }, (_, i) => i + 1);
-      const { head, tail, truncated, truncatedCount } = headTail(items, 20);
-      expect(head).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-      expect(tail).toEqual([91, 92, 93, 94, 95, 96, 97, 98, 99, 100]);
-      expect(truncatedCount).toBe(80);
-      expect(truncated.length).toBe(80);
-    });
-
-    it("uses even split for head and tail", () => {
-      const items = Array.from({ length: 100 }, (_, i) => i + 1);
-      const { head, tail, truncatedCount } = headTail(items, 21);
-      expect(head.length).toBe(10); // floor(21/2)
-      expect(tail.length).toBe(10); // floor(21/2)
-      expect(truncatedCount).toBe(80);
-    });
-  });
-
-  describe("formatHeadTail helper", () => {
-    it("joins items when under limit", () => {
-      const items = ["a", "b", "c"];
-      const result = formatHeadTail(items, 10);
-      expect(result).toBe("a\nb\nc");
-    });
-
-    it("formats with truncation marker when over limit", () => {
-      const items = Array.from({ length: 100 }, (_, i) => `item ${i + 1}`);
-      const result = formatHeadTail(items, 20);
-      expect(result).toContain("item 1");
-      expect(result).toContain("item 10");
-      expect(result).toContain("item 91");
-      expect(result).toContain("item 100");
-      expect(result).toContain("80 lines truncated");
-      // verify ordering
-      expect(result.indexOf("item 10")).toBeLessThan(
-        result.indexOf("truncated"),
-      );
-      expect(result.indexOf("truncated")).toBeLessThan(
-        result.indexOf("item 91"),
-      );
-    });
-
-    it("uses custom truncation message", () => {
-      const items = Array.from({ length: 50 }, () => `x`);
-      const result = formatHeadTail(items, 10, (n) => `-- ${n} hidden --`);
-      expect(result).toContain("-- 40 hidden --");
     });
   });
 }

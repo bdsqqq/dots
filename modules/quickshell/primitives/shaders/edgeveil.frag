@@ -4,9 +4,13 @@
 // 0, alpha veil), with no sampler: whatever is under the surface shows
 // through live and no capture is bound. the bar uses it over a fullscreen
 // window, where its capture is frozen (../../Bar.qml, center.ts veilAlpha),
-// and the notification center as its black fallback when no capture lands
+// and the notification center over niri's blur, and when no capture lands
 // by the deadline (../../NotificationCenter.qml, center.ts seamFallback). the
 // bands, corners and seam are edgeblur.frag's, the same math.
+//
+// `besides` > 0 (the center over niri's blur): the bar draws its top band itself,
+// so this only adds what that lacks. through both of them one sees the same as
+// through the darker of the two, whichever surface is on top or a frame late.
 //
 // `handoffBelow` > 0 (the bar as a veil while the center is open): from this
 // backdrop y down, the right `handoffBand` px are the center's (its seam,
@@ -33,7 +37,9 @@ layout(std140, binding = 0) uniform buf {
     float topBand;      // the top band, from the output's top edge, 0 = off
     float topVeilMax;   // its darkening at the top bezel
     float cornerRadius; // the output's corner cutouts, logical px, 0 = off
-    float seamFade;     // > 0: the seam under a veiled bar, from the top row
+    float seamFade;     // > 0: the seam under a veiled bar
+    float seamTop;      // the output's y it starts at, the strip's edge
+    float besides;      // > 0: another surface draws the top band
     float handoffBelow; // the center's seam from this y down, 0 = off
     float handoffBand;  // its width from the right bezel
 };
@@ -61,13 +67,14 @@ void main() {
     float rv = veilMax * sr;
     float tv = topVeilMax * st;
     float a = max(rv, tv);
-    if (seamFade > 0.0) {
+    if (seamFade > 0.0 && q.y >= seamTop) {
         // edgeblur.frag's seam with the window for the blur: a lerp at the
         // weight the bar's veil has faded by this row.
-        float sv = topBand > 0.0 ? topVeilMax * smoothUnit(1.0 - max(0.0, origin.y) / topBand) : 0.0;
+        float sv = topBand > 0.0 ? topVeilMax * smoothUnit(1.0 - max(0.0, seamTop) / topBand) : 0.0;
         float k = sv > 0.0 ? clamp(1.0 - tv / sv, 0.0, 1.0) : 1.0;
         a = 1.0 - (1.0 - k) * (1.0 - max(rv, sv)) - k * (1.0 - rv);
     }
+    if (besides > 0.0) a = 1.0 - (1.0 - a) / (1.0 - tv);
     if (handoffBelow > 0.0 && q.y >= handoffBelow && size.x - p.x < handoffBand) a = 0.0;
     vec4 c = vec4(0.0, 0.0, 0.0, a);
     fragColor = dithered(mix(c, vec4(0.0, 0.0, 0.0, 1.0), cornerCover(q)) * qt_Opacity, q * texelScale);

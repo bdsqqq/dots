@@ -1,6 +1,6 @@
---- a/resources/niri-edge-blur-v1.xml
+--- /dev/null
 +++ b/resources/niri-edge-blur-v1.xml
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,84 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="niri_edge_blur_v1">
 +  <description summary="blur what is behind a layer surface, more towards an edge">
@@ -13,7 +13,7 @@
 +    Nothing here is a protocol error: a mistake must not end a shell.
 +  </description>
 +
-+  <interface name="niri_edge_blur_manager_v1" version="1">
++  <interface name="niri_edge_blur_manager_v1" version="2">
 +    <request name="destroy" type="destructor">
 +      <description summary="the objects made with it stay"/>
 +    </request>
@@ -25,13 +25,16 @@
 +        unsets it.
 +
 +        Only surfaces on the top and overlay layers are blurred behind.
++
++        From version 2 on, the surfaces of a layer share one blur: where several
++        ask for some, the largest radius counts. No more than four can.
 +      </description>
 +      <arg name="id" type="new_id" interface="niri_edge_blur_v1"/>
 +      <arg name="surface" type="object" interface="wl_surface"/>
 +    </request>
 +  </interface>
 +
-+  <interface name="niri_edge_blur_v1" version="1">
++  <interface name="niri_edge_blur_v1" version="2">
 +    <description summary="the blur behind one surface">
 +      Everything here is double-buffered, and applied by wl_surface.commit.
 +    </description>
@@ -60,11 +63,31 @@
 +    <request name="unset">
 +      <description summary="blur nothing"/>
 +    </request>
++
++    <request name="set_seam" since="2">
++      <description summary="start below something that isn't blurred">
++        Nothing is blurred above `top`. From there to `end` the blur comes in, as
++        much as the strength of a top band that ends there falls: its radius
++        grows, and what is behind goes from sharp to blurred.
++
++        The surface darkens both, the sharp by the larger of the veils and the
++        blurred by the right one. Here are the veils at the edges of their bands,
++        from 0 to 1, so that what is seen through them is that mix. The right
++        one is multiplied by the progress of its band.
++
++        With an `end` of 0 there is no seam, as at first. set and unset don't
++        change it.
++      </description>
++      <arg name="top" type="fixed" summary="from the top edge"/>
++      <arg name="end" type="fixed" summary="from the top edge, or 0"/>
++      <arg name="top_veil" type="fixed"/>
++      <arg name="right_veil" type="fixed"/>
++    </request>
 +  </interface>
 +</protocol>
 --- a/src/layer/mapped.rs
 +++ b/src/layer/mapped.rs
-@@ -4,7 +4,7 @@
+@@ -4,7 +4,7 @@ use smithay::backend::renderer::element:
  use smithay::backend::renderer::element::Kind;
  use smithay::desktop::{LayerSurface, PopupKind, PopupManager};
  use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
@@ -73,11 +96,11 @@
  use smithay::wayland::shell::wlr_layer::{ExclusiveZone, Layer};
  
  use super::ResolvedLayerRules;
-@@ -12,12 +12,13 @@
+@@ -12,12 +12,13 @@ use crate::animation::Clock;
  use crate::layout::shadow::Shadow;
  use crate::niri_render_elements;
  use crate::render_helpers::background_effect::BackgroundEffectElement;
-+use crate::render_helpers::edge_blur::EdgeBlurElement;
++use crate::render_helpers::edge_blur::{Ask, EdgeBlurElement};
  use crate::render_helpers::renderer::NiriRenderer;
  use crate::render_helpers::shadow::ShadowRenderElement;
  use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
@@ -88,7 +111,7 @@
  use crate::utils::{baba_is_float_offset, round_logical_in_physical};
  
  #[derive(Debug)]
-@@ -61,6 +62,7 @@
+@@ -61,6 +62,7 @@ niri_render_elements! {
          SolidColor = SolidColorRenderElement,
          Shadow = ShadowRenderElement,
          BackgroundEffect = BackgroundEffectElement,
@@ -96,16 +119,12 @@
      }
  }
  
-@@ -259,6 +261,25 @@
+@@ -259,6 +261,33 @@ impl MappedLayer {
          );
      }
  
 +    /// What the surface asks to be blurred behind it, if this target shows it.
-+    pub fn render_edge_blur(
-+        &self,
-+        target: RenderTarget,
-+        location: Point<f64, Logical>,
-+    ) -> Option<EdgeBlurElement> {
++    pub fn edge_blur(&self, target: RenderTarget, location: Point<f64, Logical>) -> Option<Ask> {
 +        if target.should_block_out(self.rules.block_out_from) {
 +            return None;
 +        }
@@ -115,8 +134,20 @@
 +            .to_logical(self.scale);
 +        let geometry = Rectangle::new(location, self.block_out_buffer.size());
 +        with_states(self.surface.wl_surface(), |states| {
-+            EdgeBlurElement::new(states, geometry, self.view_size, self.scale)
++            Ask::new(states, geometry)
 +        })
++    }
++
++    /// The blur of all the surfaces in its layer, of which this is the lowest that asks for some.
++    pub fn render_edge_blur<R: NiriRenderer>(
++        &self,
++        asks: Vec<Ask>,
++        push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
++    ) {
++        let blur = with_states(self.surface.wl_surface(), |states| {
++            EdgeBlurElement::new(states, asks, self.view_size, self.scale)
++        });
++        blur.into_iter().for_each(|element| push(element.into()));
 +    }
 +
      pub fn render_popups<R: NiriRenderer>(
@@ -124,7 +155,7 @@
          mut ctx: RenderCtx<R>,
 --- a/src/niri.rs
 +++ b/src/niri.rs
-@@ -161,6 +161,7 @@
+@@ -161,6 +161,7 @@ use crate::layout::{
      HitType, Layout, LayoutElement as _, LayoutElementRenderElement, MonitorRenderElement,
  };
  use crate::niri_render_elements;
@@ -132,7 +163,7 @@
  use crate::protocols::ext_workspace::{self, ExtWorkspaceManagerState};
  use crate::protocols::foreign_toplevel::{self, ForeignToplevelManagerState};
  use crate::protocols::gamma_control::GammaControlManagerState;
-@@ -384,6 +385,7 @@
+@@ -384,6 +385,7 @@ pub struct Niri {
      pub gamma_control_manager_state: GammaControlManagerState,
      pub activation_state: XdgActivationState,
      pub mutter_x11_interop_state: MutterX11InteropManagerState,
@@ -140,7 +171,7 @@
  
      // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
      // particular, shaders will need to learn about the single pixel buffer. Also, it must be
-@@ -2830,6 +2832,8 @@
+@@ -2830,6 +2832,8 @@ impl Niri {
  
          let mutter_x11_interop_state =
              MutterX11InteropManagerState::new::<State, _>(&display_handle, move |_| true);
@@ -149,7 +180,7 @@
  
          #[cfg(test)]
          let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(&display_handle);
-@@ -3070,6 +3074,7 @@
+@@ -3070,6 +3074,7 @@ impl Niri {
              gamma_control_manager_state,
              activation_state,
              mutter_x11_interop_state,
@@ -157,7 +188,7 @@
              #[cfg(test)]
              single_pixel_buffer_state,
  
-@@ -5357,10 +5362,37 @@
+@@ -5357,10 +5362,43 @@ impl Niri {
          for_backdrop: bool,
          push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
      ) {
@@ -166,18 +197,27 @@
 +        let can_blur = matches!(layer, Layer::Top | Layer::Overlay);
 +        // A shell that hides its surfaces from its own captures doesn't want them in the blur
 +        // either: they may have a blur already, and would be darkened twice. So it goes below all of
-+        // them, and what is blurred is the same as what it would capture.
++        // them, and what is blurred is the same as what it would capture. The blur of all surfaces is
++        // drawn at once, or one would blur that of another again.
 +        let hidden = |mapped: &MappedLayer| {
 +            RenderTarget::SelfCapture.should_hide(mapped.rules().block_out_from)
 +        };
-+        let last_hidden = can_blur.then(|| {
-+            self.layers_in_render_order(layer_map, layer, for_backdrop)
-+                .enumerate()
-+                .filter(|(_, (mapped, _))| hidden(mapped))
-+                .last()
-+                .map_or(0, |(i, _)| i)
-+        });
-+        let mut blurs = Vec::new();
++        let mut asks = Vec::new();
++        let mut lowest = None;
++        let mut last = None;
++        if can_blur {
++            let layers = self.layers_in_render_order(layer_map, layer, for_backdrop);
++            for (i, (mapped, geo)) in layers.enumerate() {
++                let ask = mapped.edge_blur(ctx.target, geo.loc.to_f64());
++                if ask.is_some() {
++                    lowest = Some(mapped);
++                }
++                if ask.is_some() || hidden(mapped) {
++                    last = Some(i);
++                }
++                asks.extend(ask);
++            }
++        }
 +
 +        let layers = self.layers_in_render_order(layer_map, layer, for_backdrop);
 +        for (i, (mapped, geo)) in layers.enumerate() {
@@ -185,20 +225,17 @@
              let xray_pos = xray_pos.offset(loc);
              mapped.render_normal(ctx.r(), ns, loc, xray_pos, push);
 +
-+            if let Some(last_hidden) = last_hidden {
-+                blurs.extend(mapped.render_edge_blur(ctx.target, loc));
-+                if i >= last_hidden {
-+                    for blur in blurs.drain(..) {
-+                        push(blur.into());
-+                    }
++            if Some(i) == last {
++                if let Some(lowest) = lowest {
++                    lowest.render_edge_blur(mem::take(&mut asks), push);
 +                }
 +            }
          }
      }
  
---- a/src/protocols/edge_blur.rs
+--- /dev/null
 +++ b/src/protocols/edge_blur.rs
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,272 @@
 +//! What a layer surface asks to be blurred behind it, see `niri-edge-blur-v1.xml`.
 +
 +use std::sync::Mutex;
@@ -216,11 +253,21 @@
 +};
 +use super::raw::niri_edge_blur::v1::server::niri_edge_blur_v1::{self, NiriEdgeBlurV1};
 +
-+const VERSION: u32 = 1;
++const VERSION: u32 = 2;
 +
 +/// Wider than any output, and a radius that is still cheap to make room for.
 +const MAX_BAND: f64 = 16384.;
 +const MAX_BLUR: f64 = 64.;
++
++/// Where the blur starts below something that has none. In logical pixels, and always within bounds.
++#[derive(Debug, Default, Clone, Copy, PartialEq)]
++pub struct Seam {
++    pub top: f64,
++    /// 0 if there is none.
++    pub end: f64,
++    pub top_veil: f64,
++    pub right_veil: f64,
++}
 +
 +/// In logical pixels, and always within bounds.
 +#[derive(Debug, Clone, Copy, PartialEq)]
@@ -230,6 +277,16 @@
 +    pub right_band: f64,
 +    pub right_progress: f64,
 +    pub right_blur: f64,
++    pub seam: Seam,
++}
++
++/// This is also 0 for NaN.
++fn within(value: f64, max: f64) -> f64 {
++    if value > 0. {
++        value.min(max)
++    } else {
++        0.
++    }
 +}
 +
 +impl EdgeBlur {
@@ -240,14 +297,13 @@
 +        right_progress: f64,
 +        right_blur: f64,
 +    ) -> Self {
-+        // This is also false for NaN.
-+        let within = |value: f64, max: f64| if value > 0. { value.min(max) } else { 0. };
 +        Self {
 +            top_band: within(top_band, MAX_BAND),
 +            top_blur: within(top_blur, MAX_BLUR),
 +            right_band: within(right_band, MAX_BAND),
 +            right_progress: within(right_progress, 1.),
 +            right_blur: within(right_blur, MAX_BLUR),
++            seam: Seam::default(),
 +        }
 +    }
 +
@@ -259,7 +315,10 @@
 +
 +/// Goes with the buffer of the same commit.
 +#[derive(Debug, Default, Clone, Copy)]
-+struct CachedEdgeBlur(Option<EdgeBlur>);
++struct CachedEdgeBlur {
++    blur: Option<EdgeBlur>,
++    seam: Seam,
++}
 +
 +impl Cacheable for CachedEdgeBlur {
 +    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
@@ -281,7 +340,8 @@
 +    if !cached.has::<CachedEdgeBlur>() {
 +        return None;
 +    }
-+    cached.get::<CachedEdgeBlur>().current().0
++    let CachedEdgeBlur { blur, seam } = *cached.get::<CachedEdgeBlur>().current();
++    blur.map(|blur| EdgeBlur { seam, ..blur })
 +}
 +
 +pub struct EdgeBlurManagerState {}
@@ -363,7 +423,7 @@
 +}
 +
 +impl EdgeBlurObject {
-+    fn set(&self, object: &NiriEdgeBlurV1, blur: Option<EdgeBlur>) {
++    fn change(&self, object: &NiriEdgeBlurV1, f: impl FnOnce(&mut CachedEdgeBlur)) {
 +        let Ok(surface) = self.surface.upgrade() else {
 +            return;
 +        };
@@ -371,7 +431,7 @@
 +            let owner = states.data_map.get::<Owner>();
 +            if owner.is_some_and(|owner| *owner.0.lock().unwrap() == Some(object.id())) {
 +                let mut cached = states.cached_state.get::<CachedEdgeBlur>();
-+                cached.pending().0 = blur;
++                f(cached.pending());
 +            }
 +        });
 +    }
@@ -399,14 +459,28 @@
 +            } => {
 +                let blur =
 +                    EdgeBlur::new(top_band, top_blur, right_band, right_progress, right_blur);
-+                self.set(object, Some(blur));
++                self.change(object, |pending| pending.blur = Some(blur));
 +            }
-+            niri_edge_blur_v1::Request::Unset => self.set(object, None),
++            niri_edge_blur_v1::Request::Unset => self.change(object, |pending| pending.blur = None),
++            niri_edge_blur_v1::Request::SetSeam {
++                top,
++                end,
++                top_veil,
++                right_veil,
++            } => {
++                let seam = Seam {
++                    top: within(top, MAX_BAND),
++                    end: within(end, MAX_BAND),
++                    top_veil: within(top_veil, 1.),
++                    right_veil: within(right_veil, 1.),
++                };
++                self.change(object, |pending| pending.seam = seam);
++            }
 +        }
 +    }
 +
 +    fn destroyed(&self, _state: &mut D, _client: ClientId, object: &NiriEdgeBlurV1) {
-+        self.set(object, None);
++        self.change(object, |pending| *pending = CachedEdgeBlur::default());
 +    }
 +}
 +
@@ -443,7 +517,7 @@
  pub mod gamma_control;
 --- a/src/protocols/raw.rs
 +++ b/src/protocols/raw.rs
-@@ -23,3 +23,51 @@
+@@ -23,3 +23,51 @@ pub mod mutter_x11_interop {
          }
      }
  }
@@ -495,16 +569,21 @@
 +        }
 +    }
 +}
---- a/src/render_helpers/edge_blur.rs
+--- /dev/null
 +++ b/src/render_helpers/edge_blur.rs
-@@ -0,0 +1,402 @@
-+//! Blurs what is behind the edges of a layer surface, see `niri-edge-blur-v1.xml`.
+@@ -0,0 +1,676 @@
++//! Blurs what is behind the edges of layer surfaces, see `niri-edge-blur-v1.xml`.
 +//!
-+//! The element copies its part of the framebuffer once everything below has been drawn, makes
-+//! mipmaps of that, and draws the blur over it. So it always shows the frame that it is a part of.
++//! The top bands of all surfaces are one band, and so are the right ones. Every pixel is that of the
++//! band with the larger radius there. Each band has two elements: the lower copies what the band can
++//! reach of the framebuffer, once everything below has been drawn, and blurs that into a texture. The
++//! upper draws the texture. Both copies are below both draws, so what is blurred has no blur in it,
++//! and always is the frame that the blur is a part of.
 +
 +use std::cell::RefCell;
-+use std::sync::{Mutex, Once};
++use std::ffi::CStr;
++use std::rc::Rc;
++use std::sync::{Arc, Mutex, Once};
 +
 +use anyhow::{ensure, Context as _};
 +use glam::{Mat3, Vec2};
@@ -517,161 +596,253 @@
 +use smithay::backend::renderer::{Frame as _, FrameContext as _, Offscreen as _, Texture as _};
 +use smithay::gpu_span_location;
 +use smithay::utils::user_data::UserDataMap;
-+use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Size, Transform};
++use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 +use smithay::wayland::compositor::SurfaceData;
 +
 +use super::framebuffer_effect::blit_framebuffer;
++use super::gpu_timer::{GpuTimer, Work};
 +use super::renderer::AsGlesFrame as _;
 +use super::shaders::Shaders;
-+use super::window_controls::{to_texture, visible};
++use super::window_controls::to_texture;
 +use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
-+use crate::protocols::edge_blur::{edge_blur, EdgeBlur};
++use crate::protocols::edge_blur::{edge_blur, EdgeBlur, Seam};
 +
-+/// The copy starts and ends on multiples of this, in physical pixels. Otherwise its mipmaps would be
-+/// of other pixels whenever its size changes, and what is behind would flicker.
-+const GRID: f64 = 64.;
++/// A copy starts and ends on multiples of this, in physical pixels. Otherwise its mipmaps would be of
++/// other pixels than those of the other copy, and there would be a seam.
++const GRID: i32 = 64;
++
++/// As many surfaces as the shader has room for.
++const MAX_ASKS: usize = 4;
 +
 +#[derive(Debug, Clone)]
 +pub struct EdgeBlurProgram {
-+    program: ffi::types::GLuint,
-+    matrix: ffi::types::GLint,
-+    tex: ffi::types::GLint,
-+    to_tex: ffi::types::GLint,
-+    area: ffi::types::GLint,
-+    surface: ffi::types::GLint,
-+    view: ffi::types::GLint,
-+    scale: ffi::types::GLint,
-+    top: ffi::types::GLint,
-+    right: ffi::types::GLint,
-+    vert: ffi::types::GLint,
++    blur: ffi::types::GLuint,
++    draw: ffi::types::GLuint,
++    timer: Rc<GpuTimer>,
 +}
 +
 +impl EdgeBlurProgram {
 +    pub fn compile(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
++        Self::compile_with(renderer, include_str!("shaders/edge_blur.frag"))
++    }
++
++    /// Without anything at half the resolution.
++    #[cfg(test)]
++    pub fn compile_exact(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
++        let shader = include_str!("shaders/edge_blur.frag");
++        let exact = shader.replace("COARSE_FROM = 18.0", "COARSE_FROM = 1e9");
++        assert_ne!(shader, exact);
++        Self::compile_with(renderer, &exact)
++    }
++
++    fn compile_with(renderer: &mut GlesRenderer, blur: &str) -> Result<Self, GlesError> {
 +        renderer.with_context(|gl| unsafe {
-+            let program = link_program(
-+                gl,
-+                include_str!("shaders/edge_blur.vert"),
-+                include_str!("shaders/edge_blur.frag"),
-+            )?;
-+            let uniform = |name: &std::ffi::CStr| gl.GetUniformLocation(program, name.as_ptr());
++            let vert = include_str!("shaders/edge_blur.vert");
 +            Ok(Self {
-+                program,
-+                matrix: uniform(c"matrix"),
-+                tex: uniform(c"tex"),
-+                to_tex: uniform(c"to_tex"),
-+                area: uniform(c"area"),
-+                surface: uniform(c"surface"),
-+                view: uniform(c"view"),
-+                scale: uniform(c"scale"),
-+                top: uniform(c"top"),
-+                right: uniform(c"right"),
-+                vert: gl.GetAttribLocation(program, c"vert".as_ptr()),
++                blur: link_program(gl, vert, blur)?,
++                draw: link_program(gl, vert, include_str!("shaders/edge_blur_draw.frag"))?,
++                timer: Rc::new(GpuTimer::new(gl, "edge blur", "niri-glass-time")),
 +            })
 +        })?
 +    }
 +}
 +
-+/// What was last drawn behind a surface, to only damage what changes. The place of the surface is a
-+/// part of that, as the element can stay the same when it changes.
-+struct Drawn(
-+    Mutex<(
-+        Id,
-+        CommitCounter,
-+        Option<(EdgeBlur, Rectangle<f64, Logical>)>,
-+    )>,
-+);
++/// What one surface asks for, and where that is. Rectangles are on the output, in logical pixels.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Ask {
++    blur: EdgeBlur,
++    surface: Rectangle<f64, Logical>,
++}
 +
-+/// Rectangles are on the output, in logical pixels.
++impl Ask {
++    /// `surface` starts and ends on whole physical pixels.
++    pub fn new(states: &SurfaceData, surface: Rectangle<f64, Logical>) -> Option<Self> {
++        let blur = edge_blur(states).filter(EdgeBlur::is_visible)?;
++        Some(Self { blur, surface })
++    }
++
++    /// Where the surface has this band, and as far around that as it is blurred from.
++    fn rects(&self, band: Band) -> Option<[Rectangle<f64, Logical>; 2]> {
++        let Rectangle { loc, size } = self.surface;
++        let right = self.blur.right_band.min(size.w);
++        let (rect, len, radius) = match band {
++            Band::Top => {
++                let (len, radius) = (self.blur.top_band, self.blur.top_blur);
++                let rect = Rectangle::from_size((size.w, len.min(size.h)).into());
++                (rect, len, radius)
++            }
++            Band::Right => {
++                // Its progress doesn't matter, so nothing is copied again while it grows.
++                let len = self.blur.right_band * f64::from(self.blur.right_progress > 0.);
++                let rect = Rectangle::new((size.w - right, 0.).into(), (right, size.h).into());
++                (rect, len, self.blur.right_blur)
++            }
++        };
++        if len * radius <= 0. || rect.is_empty() {
++            return None;
++        }
++
++        // The taps, and the texels of the coarsest level that they read, are within twice the radius.
++        // Towards the end of the band that falls by at most 9/8 of how far the end is away. And a few
++        // pixels more are for those of half the resolution, which are a little further out.
++        let reach = radius * 2. + 4.;
++        let past = (radius * 2.25 - len).max(0.) + 4.;
++        let (mut from, mut to) = (rect.loc, rect.loc + rect.size.to_point());
++        from -= Point::from((reach, reach));
++        to += Point::from((reach, reach));
++        match band {
++            Band::Top => to.y += past - reach,
++            Band::Right => from.x += reach - past,
++        }
++        let at = |rect: Rectangle<f64, Logical>| Rectangle::new(rect.loc + loc, rect.size);
++        Some([rect, Rectangle::from_extremities(from, to)].map(at))
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++enum Band {
++    Top,
++    Right,
++}
++
++/// What was last drawn for the surfaces of a layer, to only damage what changes. The lowest of them
++/// keeps it.
++#[derive(Default)]
++struct Drawn(Mutex<DrawnState>);
++
++struct DrawnState {
++    /// For each band, those of the copy and of the blur.
++    ids: [[Id; 2]; 2],
++    commit: CommitCounter,
++    asks: Arc<[Ask]>,
++}
++
++impl Default for DrawnState {
++    fn default() -> Self {
++        Self {
++            ids: std::array::from_fn(|_| [Id::new(), Id::new()]),
++            commit: CommitCounter::default(),
++            asks: Arc::new([]),
++        }
++    }
++}
++
++/// One of the two elements of a band. They know each other only within one frame.
 +#[derive(Debug)]
 +pub struct EdgeBlurElement {
 +    id: Id,
 +    commit: CommitCounter,
-+    blur: EdgeBlur,
-+    /// What is copied, which is all that the blur can reach.
-+    area: Rectangle<f64, Logical>,
-+    surface: Rectangle<f64, Logical>,
++    band: Band,
++    is_copy: bool,
++    asks: Arc<[Ask]>,
++    /// Where it is, and where the blur is. In physical pixels of the output.
++    geometry: Rectangle<i32, Physical>,
++    area: Rectangle<i32, Physical>,
 +    view: Size<f64, Logical>,
 +    scale: f64,
++    /// The finished blur. The lower element gets it from the damage tracker that draws both, and is
++    /// drawn whenever the upper one is.
++    finished: Rc<RefCell<Option<GlesTexture>>>,
 +}
 +
 +impl EdgeBlurElement {
-+    /// `surface` starts and ends on whole physical pixels.
++    /// From the topmost element to the lowest. `asks` are in that order too, and `states` those of the
++    /// lowest surface that asks.
 +    pub fn new(
 +        states: &SurfaceData,
-+        surface: Rectangle<f64, Logical>,
++        mut asks: Vec<Ask>,
 +        view: Size<f64, Logical>,
 +        scale: f64,
-+    ) -> Option<Self> {
-+        let blur = edge_blur(states).filter(EdgeBlur::is_visible)?;
-+        let area = copied(&blur, surface, view, scale)?;
-+
-+        let drawn = states
-+            .data_map
-+            .get_or_insert_threadsafe(|| Drawn(Mutex::new((Id::new(), Default::default(), None))));
-+        let (id, commit, last) = &mut *drawn.0.lock().unwrap();
-+        if *last != Some((blur, surface)) {
-+            *last = Some((blur, surface));
-+            commit.increment();
++    ) -> Vec<Self> {
++        asks.truncate(MAX_ASKS);
++        let drawn = states.data_map.get_or_insert_threadsafe(Drawn::default);
++        let drawn = &mut *drawn.0.lock().unwrap();
++        if *drawn.asks != *asks {
++            drawn.asks = asks.into();
++            drawn.commit.increment();
 +        }
 +
-+        Some(Self {
-+            id: id.clone(),
-+            commit: *commit,
-+            blur,
-+            area,
-+            surface,
-+            view,
-+            scale,
-+        })
++        // What is captured is damaged, and everything above with it that overlaps. So the larger one is
++        // the lowest: the top band alone is often all that changes.
++        let (mut copies, mut blurs) = (Vec::new(), Vec::new());
++        for (band, [copy, blur]) in [Band::Top, Band::Right].into_iter().zip(&drawn.ids) {
++            let rects = drawn.asks.iter().filter_map(|ask| ask.rects(band));
++            let both = rects.reduce(|[a, b], [c, d]| [a.merge(c), b.merge(d)]);
++            let Some([area, reach]) = both else {
++                continue;
++            };
++            let on_screen = Rectangle::from_size(pixels(view, scale));
++            let inside = |rect, grid| outwards(rect, scale, grid).intersection(on_screen);
++            // On even pixels, as half the resolution always has to be that of the same ones.
++            let (Some(area), Some(reach)) = (inside(area, 2), inside(reach, 1)) else {
++                continue;
++            };
++            let blur = Self {
++                id: blur.clone(),
++                commit: drawn.commit,
++                band,
++                is_copy: false,
++                asks: drawn.asks.clone(),
++                geometry: area,
++                area,
++                view,
++                scale,
++                finished: Rc::default(),
++            };
++            copies.push(Self {
++                id: copy.clone(),
++                // What is below is only copied for damage from there, and not for other values.
++                commit: CommitCounter::default(),
++                is_copy: true,
++                geometry: reach,
++                asks: blur.asks.clone(),
++                finished: blur.finished.clone(),
++                ..blur
++            });
++            blurs.push(blur);
++        }
++        blurs.extend(copies);
++        blurs
 +    }
 +}
 +
-+/// The bands, and as far around them as the blur reads.
-+fn copied(
-+    blur: &EdgeBlur,
-+    surface: Rectangle<f64, Logical>,
-+    view: Size<f64, Logical>,
-+    scale: f64,
-+) -> Option<Rectangle<f64, Logical>> {
-+    let Size { w, h, .. } = surface.size;
-+    let top = (blur.top_band * blur.top_blur > 0.)
-+        .then(|| Rectangle::from_size(Size::from((w, blur.top_band.min(h)))));
-+    let right = (blur.right_band * blur.right_progress * blur.right_blur > 0.).then(|| {
-+        let band = blur.right_band.min(w);
-+        Rectangle::new((w - band, 0.).into(), (band, h).into())
-+    });
-+    let mut bands = match (top, right) {
-+        (Some(top), Some(right)) => top.merge(right),
-+        (top, right) => top.or(right)?,
-+    };
-+    bands.loc += surface.loc;
-+
-+    // The taps, and half a texel of the coarsest level they read, which is no larger than the
-+    // distance between them.
-+    let top = if top.is_some() { blur.top_blur } else { 0. };
-+    let right = if right.is_some() {
-+        blur.right_blur * blur.right_progress
-+    } else {
-+        0.
-+    };
-+    let reach = top.max(right) * (1. + 0.1f64.sqrt());
-+
-+    let grid = GRID / scale;
-+    let start = |at: f64| ((at - reach) / grid).floor() * grid;
-+    let end = |at: f64| ((at + reach) / grid).ceil() * grid;
-+    let (from, to) = (bands.loc, bands.loc + bands.size.to_point());
-+    Rectangle::from_extremities((start(from.x), start(from.y)), (end(to.x), end(to.y)))
-+        .intersection(Rectangle::from_size(view))
-+        .filter(|area| !area.is_empty())
++fn pixels(size: Size<f64, Logical>, scale: f64) -> Size<i32, Physical> {
++    size.to_physical_precise_round(scale)
 +}
 +
-+/// What is below, kept by the damage tracker for as long as that stays the same.
++/// All the pixels that it touches, and then from and to multiples of `grid`.
++fn outwards(rect: Rectangle<f64, Logical>, scale: f64, grid: i32) -> Rectangle<i32, Physical> {
++    let rect = rect.to_physical(scale);
++    let (from, to) = (rect.loc, rect.loc + rect.size);
++    let grid = f64::from(grid);
++    // A scale that isn't exact must not add a pixel.
++    let start = |at: f64| (((at + 0.01) / grid).floor() * grid) as i32;
++    let end = |at: f64| (((at - 0.01) / grid).ceil() * grid) as i32;
++    Rectangle::from_extremities((start(from.x), start(from.y)), (end(to.x), end(to.y)))
++}
++
++/// What the damage tracker keeps of a band, for as long as nothing below changes.
 +#[derive(Debug, Default)]
-+struct Copied {
-+    texture: Option<GlesTexture>,
-+    /// Whether the texture has this frame, and its mipmaps.
-+    ready: bool,
++struct Kept {
++    /// What is below with its mipmaps, and where that is.
++    copy: Option<(GlesTexture, Rectangle<i32, Physical>)>,
++    /// What the blur was made of, if it is finished.
++    asks: Option<(Arc<[Ask]>, Rectangle<i32, Physical>)>,
++    blur: Option<GlesTexture>,
++    coarse: Option<GlesTexture>,
++}
++
++#[cfg(test)]
++thread_local! {
++    /// The pixels that were copied, and that were blurred at all or half the resolution.
++    pub static WORK: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
++}
++
++#[cfg(test)]
++fn count(work: usize, size: Size<i32, Buffer>) {
++    let mut all = WORK.get();
++    all[work] += (size.w * size.h) as usize;
++    WORK.set(all);
 +}
 +
 +/// Whatever fails here fails again in the next frame.
@@ -680,131 +851,276 @@
 +    WARN.call_once(|| warn!("not blurring behind the edges of layer surfaces: {err:?}"));
 +}
 +
++/// Forgets the errors of others. A context that is lost has one every time it is asked.
++fn drain_errors(mut next: impl FnMut() -> ffi::types::GLenum) -> anyhow::Result<()> {
++    let ended = (0..32).any(|_| next() == ffi::NO_ERROR);
++    ensure!(ended, "errors without an end");
++    Ok(())
++}
++
++fn check(gl: &ffi::Gles2, what: &str) -> anyhow::Result<()> {
++    let err = unsafe { gl.GetError() };
++    ensure!(err == ffi::NO_ERROR, "error {err:#x} {what}");
++    Ok(())
++}
++
++/// The texture if it has this size, or a new one.
++fn sized(
++    frame: &mut GlesFrame<'_, '_>,
++    texture: Option<GlesTexture>,
++    size: Size<i32, Buffer>,
++) -> anyhow::Result<GlesTexture> {
++    if let Some(texture) = texture.filter(|texture| texture.size() == size) {
++        return Ok(texture);
++    }
++    let mut guard = frame.renderer();
++    let texture = guard.as_mut().create_buffer(Fourcc::Abgr8888, size);
++    texture.context("error creating a texture")
++}
++
++unsafe fn use_texture(gl: &ffi::Gles2, unit: u32, texture: &GlesTexture, min_filter: u32) {
++    gl.ActiveTexture(ffi::TEXTURE0 + unit);
++    gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
++    for (name, value) in [
++        (ffi::TEXTURE_MIN_FILTER, min_filter),
++        (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
++        (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
++        (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
++    ] {
++        gl.TexParameteri(ffi::TEXTURE_2D, name, value as i32);
++    }
++}
++
++unsafe fn draw_triangles(
++    gl: &ffi::Gles2,
++    program: ffi::types::GLuint,
++    matrix: &Mat3,
++    rects: impl Iterator<Item = Rectangle<i32, Physical>>,
++) {
++    let mut vertices = Vec::new();
++    for rect in rects {
++        let (x, y) = (rect.loc.x as f32, rect.loc.y as f32);
++        let (r, b) = (x + rect.size.w as f32, y + rect.size.h as f32);
++        vertices.extend([x, y, r, y, x, b, x, b, r, y, r, b]);
++    }
++    let at = gl.GetUniformLocation(program, c"matrix".as_ptr());
++    gl.UniformMatrix3fv(at, 1, ffi::FALSE, matrix.as_ref().as_ptr());
++    let vert = gl.GetAttribLocation(program, c"vert".as_ptr()) as u32;
++    gl.EnableVertexAttribArray(vert);
++    gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
++    gl.VertexAttribDivisor(vert, 0);
++    gl.VertexAttribPointer(vert, 2, ffi::FLOAT, ffi::FALSE, 0, vertices.as_ptr().cast());
++    gl.DrawArrays(ffi::TRIANGLES, 0, vertices.len() as i32 / 2);
++    gl.DisableVertexAttribArray(vert);
++}
++
++fn program(frame: &mut GlesFrame<'_, '_>) -> anyhow::Result<EdgeBlurProgram> {
++    let program = Shaders::get_from_frame(frame).edge_blur.borrow().clone();
++    program.context("no shader")
++}
++
 +impl EdgeBlurElement {
 +    fn try_capture(
 +        &self,
 +        frame: &mut GlesFrame<'_, '_>,
-+        dst: Rectangle<i32, Physical>,
-+        copied: &mut Copied,
++        offset: Point<i32, Physical>,
++        kept: &mut Kept,
 +    ) -> anyhow::Result<()> {
-+        copied.ready = false;
-+        ensure!(
-+            Shaders::get_from_frame(frame).edge_blur.borrow().is_some(),
-+            "no shader"
-+        );
++        kept.asks = None;
++        let last = kept.copy.take().map(|(texture, _)| texture);
++        let program = program(frame)?;
 +        ensure!(
 +            frame.capabilities().contains(&Capability::Blit),
 +            "the renderer can't copy a framebuffer"
 +        );
-+        let Some(dst) = visible(frame, dst) else {
-+            return Ok(());
-+        };
 +
-+        let output_size = frame.output_size();
-+        let from = frame.transformation().transform_rect_in(dst, &output_size);
++        // All that the blur needs of it is in the element. The rest, which may have anything of the
++        // last frame, is only there for the grid.
++        let whole = self.geometry.to_f64().to_logical(1.);
++        let mut area = outwards(whole, 1., GRID);
++        area.loc += offset;
++        let output = Rectangle::from_size(frame.output_size());
++        let area = area.intersection(output).context("nothing to copy")?;
++        let from = frame.transformation().transform_rect_in(area, &output.size);
 +        let size = from.size.to_logical(1).to_buffer(1, Transform::Normal);
-+        let texture = match copied.texture.take().filter(|tex| tex.size() == size) {
-+            Some(texture) => texture,
-+            None => {
-+                let mut guard = frame.renderer();
-+                let texture = guard.as_mut().create_buffer(Fourcc::Abgr8888, size);
-+                texture.context("error creating the texture")?
-+            }
-+        };
++        let texture = sized(frame, last, size)?;
 +
++        let time = program.timer.begin(frame);
++        frame.with_context(|gl| drain_errors(|| unsafe { gl.GetError() }))??;
 +        blit_framebuffer(frame, from, &texture, size).context("error copying what is below")?;
 +        frame.with_context(|gl| unsafe {
 +            gl.ActiveTexture(ffi::TEXTURE0);
 +            gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
 +            gl.GenerateMipmap(ffi::TEXTURE_2D);
 +            gl.BindTexture(ffi::TEXTURE_2D, 0);
-+            let err = gl.GetError();
-+            ensure!(err == ffi::NO_ERROR, "error {err:#x} making mipmaps");
-+            Ok(())
++            check(gl, "making mipmaps")
 +        })??;
++        program.timer.end(frame, time, Work::Copy);
 +
-+        copied.texture = Some(texture);
-+        copied.ready = true;
++        kept.copy = Some((texture, area));
++        #[cfg(test)]
++        count(0, size);
 +        Ok(())
++    }
++
++    /// Blurs the copy, unless that was done before.
++    fn try_finish(
++        &self,
++        frame: &mut GlesFrame<'_, '_>,
++        offset: Point<i32, Physical>,
++        kept: &mut Kept,
++    ) -> anyhow::Result<()> {
++        let Some((copy, copied)) = &kept.copy else {
++            return Ok(());
++        };
++        let made_of = (self.asks.clone(), self.area);
++        if kept.asks.as_ref() == Some(&made_of) {
++            return Ok(());
++        }
++        kept.asks = None;
++
++        let program = program(frame)?;
++        let size = self.area.size;
++        let half = Size::<i32, Physical>::from(((size.w + 1) / 2, (size.h + 1) / 2));
++        let buffer = |size: Size<i32, Physical>| size.to_logical(1).to_buffer(1, Transform::Normal);
++        let blur = sized(frame, kept.blur.take(), buffer(size))?;
++        let coarse = sized(frame, kept.coarse.take(), buffer(half))?;
++
++        let view = pixels(self.view, self.scale);
++        let on_output = Rectangle::new(offset, view);
++        let unit = Rectangle::from_size(Size::from((1., 1.)));
++        let to_tex = to_texture(unit, on_output, *copied, frame.transformation());
++
++        let time = program.timer.begin(frame);
++        frame.with_context(|gl| unsafe {
++            drain_errors(|| gl.GetError())?;
++            let mut last_fbo = 0;
++            gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut last_fbo);
++            let mut last_viewport = [0; 4];
++            gl.GetIntegerv(ffi::VIEWPORT, last_viewport.as_mut_ptr());
++            let mut fbo = 0;
++            gl.GenFramebuffers(1, &mut fbo);
++            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fbo);
++            gl.Disable(ffi::SCISSOR_TEST);
++            gl.Disable(ffi::BLEND);
++
++            gl.UseProgram(program.blur);
++            use_texture(gl, 0, copy, ffi::LINEAR_MIPMAP_LINEAR);
++            self.set_uniforms(gl, program.blur, view, &to_tex);
++            let at = |name: &CStr| gl.GetUniformLocation(program.blur, name.as_ptr());
++            gl.Uniform2f(at(c"coarse_size"), half.w as f32, half.h as f32);
++            for (is_coarse, texture, size) in [(true, &coarse, half), (false, &blur, size)] {
++                if !is_coarse {
++                    use_texture(gl, 1, &coarse, ffi::LINEAR);
++                }
++                gl.FramebufferTexture2D(
++                    ffi::DRAW_FRAMEBUFFER,
++                    ffi::COLOR_ATTACHMENT0,
++                    ffi::TEXTURE_2D,
++                    texture.tex_id(),
++                    0,
++                );
++                gl.Viewport(0, 0, size.w, size.h);
++                gl.Uniform1i(at(c"is_coarse"), i32::from(is_coarse));
++                let step = if is_coarse { 2. } else { 1. };
++                let Point { x, y, .. } = self.area.loc;
++                gl.Uniform3f(at(c"grid"), x as f32, y as f32, step);
++                let matrix = Mat3::from_translation(Vec2::new(-1., -1.))
++                    * Mat3::from_scale(Vec2::new(2. / size.w as f32, 2. / size.h as f32));
++                let all = Rectangle::from_size(size);
++                draw_triangles(gl, program.blur, &matrix, std::iter::once(all));
++            }
++
++            gl.BindTexture(ffi::TEXTURE_2D, 0);
++            gl.ActiveTexture(ffi::TEXTURE0);
++            gl.BindTexture(ffi::TEXTURE_2D, 0);
++            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, last_fbo as u32);
++            gl.DeleteFramebuffers(1, &fbo);
++            let [x, y, w, h] = last_viewport;
++            gl.Viewport(x, y, w, h);
++            gl.Enable(ffi::SCISSOR_TEST);
++            gl.Enable(ffi::BLEND);
++            check(gl, "blurring")
++        })??;
++        program.timer.end(frame, time, Work::Blur);
++
++        #[cfg(test)]
++        [size, half]
++            .into_iter()
++            .for_each(|size| count(1, buffer(size)));
++        kept.blur = Some(blur);
++        kept.coarse = Some(coarse);
++        kept.asks = Some(made_of);
++        Ok(())
++    }
++
++    unsafe fn set_uniforms(
++        &self,
++        gl: &ffi::Gles2,
++        program: ffi::types::GLuint,
++        view: Size<i32, Physical>,
++        to_tex: &Mat3,
++    ) {
++        let at = |name: &CStr| gl.GetUniformLocation(program, name.as_ptr());
++        gl.Uniform1i(at(c"is_right"), i32::from(self.band == Band::Right));
++        gl.Uniform1i(at(c"tex"), 0);
++        gl.Uniform1i(at(c"coarse"), 1);
++        gl.UniformMatrix3fv(at(c"to_tex"), 1, ffi::FALSE, to_tex.as_ref().as_ptr());
++        gl.Uniform2f(at(c"view"), view.w as f32, view.h as f32);
++        gl.Uniform1f(at(c"scale"), self.scale as f32);
++
++        let count = self.asks.len() as i32;
++        let vec4s = |name: &CStr, of: &dyn Fn(&Ask) -> [f64; 4]| {
++            let values: Vec<_> = self
++                .asks
++                .iter()
++                .map(|ask| of(ask).map(|v| v as f32))
++                .collect();
++            gl.Uniform4fv(at(name), count, values.as_ptr().cast());
++        };
++        gl.Uniform1i(at(c"asks"), count);
++        let scaled = |values: [f64; 4]| values.map(|v| v * self.scale);
++        vec4s(c"surface", &|Ask { surface: s, .. }| {
++            scaled([s.loc.x, s.loc.y, s.size.w, s.size.h])
++        });
++        vec4s(c"bands", &|Ask { blur: b, .. }| {
++            let right_blur = b.right_blur * b.right_progress;
++            scaled([b.top_band, b.top_blur, b.right_band, right_blur])
++        });
++        vec4s(c"seam", &|Ask { blur, .. }| {
++            let Seam { top, end, .. } = blur.seam;
++            let right_veil = blur.seam.right_veil * blur.right_progress;
++            [
++                top * self.scale,
++                end * self.scale,
++                blur.seam.top_veil,
++                right_veil,
++            ]
++        });
 +    }
 +
 +    fn try_draw(
 +        &self,
 +        frame: &mut GlesFrame<'_, '_>,
-+        src: Rectangle<f64, Buffer>,
 +        dst: Rectangle<i32, Physical>,
 +        damage: &[Rectangle<i32, Physical>],
 +        texture: &GlesTexture,
 +    ) -> anyhow::Result<()> {
-+        let Some(on_screen) = visible(frame, dst) else {
-+            return Ok(());
-+        };
-+        let shader = Shaders::get_from_frame(frame).edge_blur.borrow().clone();
-+        let shader = shader.context("no shader")?;
-+
++        let program = program(frame)?;
 +        let matrix = Mat3::from_cols_array(frame.projection())
 +            * Mat3::from_translation(Vec2::new(dst.loc.x as f32, dst.loc.y as f32));
-+        let to_tex = to_texture(src, dst, on_screen, frame.transformation());
-+
-+        let mut vertices = Vec::with_capacity(damage.len() * 12);
-+        for rect in damage {
-+            let (x, y) = (rect.loc.x as f32, rect.loc.y as f32);
-+            let (w, h) = (rect.size.w as f32, rect.size.h as f32);
-+            let (r, b) = (x + w, y + h);
-+            vertices.extend([x, y, r, y, x, b, x, b, r, y, r, b]);
-+        }
-+
-+        let rect = |r: Rectangle<f64, Logical>| [r.loc.x, r.loc.y, r.size.w, r.size.h];
-+        let area = rect(self.area).map(|v| v as f32);
-+        let surface = rect(self.surface).map(|v| v as f32);
-+        let blur = &self.blur;
-+
-+        let location = gpu_span_location!("draw edge blur");
-+        frame.with_profiled_context(location, |gl| unsafe {
-+            while gl.GetError() != ffi::NO_ERROR {}
-+
-+            gl.UseProgram(shader.program);
-+            gl.ActiveTexture(ffi::TEXTURE0);
-+            gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
-+            for (name, value) in [
-+                (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR_MIPMAP_LINEAR),
-+                (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
-+                (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
-+                (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
-+            ] {
-+                gl.TexParameteri(ffi::TEXTURE_2D, name, value as i32);
-+            }
-+
-+            let mat3 =
-+                |at, mat: &Mat3| gl.UniformMatrix3fv(at, 1, ffi::FALSE, mat.as_ref().as_ptr());
-+            mat3(shader.matrix, &matrix);
-+            mat3(shader.to_tex, &to_tex);
-+            gl.Uniform1i(shader.tex, 0);
-+            gl.Uniform4fv(shader.area, 1, area.as_ptr());
-+            gl.Uniform4fv(shader.surface, 1, surface.as_ptr());
-+            gl.Uniform2f(shader.view, self.view.w as f32, self.view.h as f32);
-+            gl.Uniform1f(shader.scale, self.scale as f32);
-+            gl.Uniform2f(shader.top, blur.top_band as f32, blur.top_blur as f32);
-+            gl.Uniform3f(
-+                shader.right,
-+                blur.right_band as f32,
-+                blur.right_blur as f32,
-+                blur.right_progress as f32,
-+            );
-+
-+            let vert = shader.vert as u32;
-+            gl.EnableVertexAttribArray(vert);
-+            gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
-+            gl.VertexAttribDivisor(vert, 0);
-+            gl.VertexAttribPointer(vert, 2, ffi::FLOAT, ffi::FALSE, 0, vertices.as_ptr().cast());
-+            gl.DrawArrays(ffi::TRIANGLES, 0, (vertices.len() / 2) as i32);
-+            gl.DisableVertexAttribArray(vert);
++        let time = program.timer.begin(frame);
++        frame.with_context(|gl| unsafe {
++            drain_errors(|| gl.GetError())?;
++            gl.UseProgram(program.draw);
++            use_texture(gl, 0, texture, ffi::NEAREST);
++            gl.Uniform1i(gl.GetUniformLocation(program.draw, c"tex".as_ptr()), 0);
++            draw_triangles(gl, program.draw, &matrix, damage.iter().copied());
 +            gl.BindTexture(ffi::TEXTURE_2D, 0);
-+
-+            let err = gl.GetError();
-+            ensure!(err == ffi::NO_ERROR, "error {err:#x} drawing");
-+            Ok(())
-+        })?
++            check(gl, "drawing")
++        })??;
++        program.timer.end(frame, time, Work::Draw);
++        Ok(())
 +    }
 +}
 +
@@ -821,12 +1137,12 @@
 +        Rectangle::from_size(Size::from((1., 1.)))
 +    }
 +
-+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-+        self.area.to_physical_precise_round(scale)
++    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
++        self.geometry
 +    }
 +
 +    fn is_framebuffer_effect(&self) -> bool {
-+        true
++        self.is_copy
 +    }
 +}
 +
@@ -840,10 +1156,11 @@
 +        cache: &UserDataMap,
 +    ) -> Result<(), GlesError> {
 +        let _span = tracy_client::span!("EdgeBlurElement::capture_framebuffer");
-+        let copied = cache.get_or_insert::<RefCell<Copied>, _>(Default::default);
++        let kept = cache.get_or_insert::<RefCell<Kept>, _>(Default::default);
 +        let location = gpu_span_location!("EdgeBlurElement::capture_framebuffer");
++        let offset = dst.loc - self.geometry.loc;
 +        let res = frame.with_gpu_span(location, |frame| {
-+            self.try_capture(frame, dst, &mut copied.borrow_mut())
++            self.try_capture(frame, offset, &mut kept.borrow_mut())
 +        });
 +        if let Err(err) = res {
 +            warn_once(err);
@@ -854,20 +1171,33 @@
 +    fn draw(
 +        &self,
 +        frame: &mut GlesFrame<'_, '_>,
-+        src: Rectangle<f64, Buffer>,
++        _src: Rectangle<f64, Buffer>,
 +        dst: Rectangle<i32, Physical>,
 +        damage: &[Rectangle<i32, Physical>],
 +        _opaque_regions: &[Rectangle<i32, Physical>],
 +        cache: Option<&UserDataMap>,
 +    ) -> Result<(), GlesError> {
-+        let Some(copied) = cache.and_then(|cache| cache.get::<RefCell<Copied>>()) else {
-+            return Ok(());
-+        };
-+        let copied = copied.borrow();
-+        if let Some(texture) = copied.texture.as_ref().filter(|_| copied.ready) {
-+            if let Err(err) = self.try_draw(frame, src, dst, damage, texture) {
-+                warn_once(err);
++        let _span = tracy_client::span!("EdgeBlurElement::draw");
++        let location = gpu_span_location!("EdgeBlurElement::draw");
++        let res = frame.with_gpu_span(location, |frame| {
++            if !self.is_copy {
++                let finished = self.finished.borrow();
++                let draw = |texture| self.try_draw(frame, dst, damage, texture);
++                return finished.as_ref().map_or(Ok(()), draw);
 +            }
++            *self.finished.borrow_mut() = None;
++            let Some(kept) = cache.and_then(|cache| cache.get::<RefCell<Kept>>()) else {
++                return Ok(());
++            };
++            let kept = &mut *kept.borrow_mut();
++            self.try_finish(frame, dst.loc - self.geometry.loc, kept)?;
++            if kept.asks.is_some() {
++                self.finished.borrow_mut().clone_from(&kept.blur);
++            }
++            Ok(())
++        });
++        if let Err(err) = res {
++            warn_once(err);
 +        }
 +        Ok(())
 +    }
@@ -900,40 +1230,336 @@
 +        Ok(())
 +    }
 +}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn errors_without_an_end_are_given_up_on() {
++        let mut left = 3;
++        let some = drain_errors(|| {
++            left -= 1;
++            [ffi::NO_ERROR, ffi::INVALID_VALUE][usize::from(left > 0)]
++        });
++        assert!(some.is_ok());
++        assert_eq!(left, 0);
++        // What a context that was lost says, each time.
++        assert!(drain_errors(|| 0x0507).is_err());
++    }
++}
+--- /dev/null
++++ b/src/render_helpers/gpu_timer.rs
+@@ -0,0 +1,259 @@
++//! How long the GPU takes for a part of what is drawn. Off unless someone wants to know, by touching
++//! a file in `$XDG_RUNTIME_DIR`.
++//!
++//! Then there is a line in the log for every second in which that part is drawn, until the file is
++//! removed, or five minutes after it was touched. The file is only ever looked at, never opened, so
++//! whatever is there can't block.
++
++use std::cell::{Cell, RefCell};
++use std::collections::VecDeque;
++use std::ffi::CStr;
++use std::path::{Path, PathBuf};
++use std::time::{Duration, Instant, SystemTime};
++
++use smithay::backend::renderer::gles::{ffi, GlesFrame};
++
++const PERIOD: Duration = Duration::from_secs(1);
++const ON_FOR: Duration = Duration::from_secs(5 * 60);
++/// More than the GPU is ever behind. Nothing else is measured until it has caught up.
++const MAX_PENDING: usize = 512;
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum Work {
++    Copy,
++    Blur,
++    Draw,
++}
++
++const NAMES: [&str; 3] = ["copies", "blurs", "draws"];
++
++type Query = ffi::types::GLuint;
++
++#[derive(Debug)]
++pub struct GpuTimer {
++    name: &'static str,
++    can_measure: bool,
++    switch: Option<PathBuf>,
++    is_on: Cell<bool>,
++    looked_at: Cell<Option<Instant>>,
++    state: RefCell<State>,
++}
++
++#[derive(Debug, Default)]
++struct State {
++    unused: Vec<Query>,
++    pending: VecDeque<(Work, [Query; 2])>,
++    /// How often there was some of each work, and the nanoseconds of all of it.
++    spent: [(u32, u64); 3],
++    since: Option<Instant>,
++}
++
++#[cfg(test)]
++thread_local! {
++    /// The switch of all timers, looked at every time.
++    pub static SWITCH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
++    pub static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
++}
++
++impl GpuTimer {
++    pub fn new(gl: &ffi::Gles2, name: &'static str, switch: &str) -> Self {
++        let extensions = unsafe {
++            let extensions = gl.GetString(ffi::EXTENSIONS);
++            (!extensions.is_null()).then(|| CStr::from_ptr(extensions.cast()).to_string_lossy())
++        };
++        let mut has = extensions.iter().flat_map(|all| all.split(' '));
++        let mut bits = 0;
++        if has.any(|name| name == "GL_EXT_disjoint_timer_query") {
++            unsafe { gl.GetQueryivEXT(ffi::TIMESTAMP_EXT, ffi::QUERY_COUNTER_BITS_EXT, &mut bits) };
++        }
++        let dir = std::env::var_os("XDG_RUNTIME_DIR");
++        Self {
++            name,
++            can_measure: bits > 0,
++            switch: dir.map(|dir| Path::new(&dir).join(switch)),
++            is_on: Cell::new(false),
++            looked_at: Cell::new(None),
++            state: RefCell::default(),
++        }
++    }
++
++    /// Without an `end`, as after an error, it isn't measured.
++    pub fn begin(&self, frame: &mut GlesFrame<'_, '_>) -> Option<Query> {
++        self.look();
++        if !self.is_on.get() || !self.can_measure {
++            return None;
++        }
++        let state = &mut *self.state.borrow_mut();
++        let may_start = frame.with_context(|gl| {
++            state.collect(gl);
++            state.pending.len() < MAX_PENDING
++        });
++        may_start.ok()?.then(|| state.stamp(frame))?
++    }
++
++    pub fn end(&self, frame: &mut GlesFrame<'_, '_>, started: Option<Query>, work: Work) {
++        let Some(from) = started else {
++            return;
++        };
++        let state = &mut *self.state.borrow_mut();
++        let Some(to) = state.stamp(frame) else {
++            return;
++        };
++        state.pending.push_back((work, [from, to]));
++
++        let now = Instant::now();
++        let period = now - *state.since.get_or_insert(now);
++        let period_is_over = cfg!(test) || period >= PERIOD;
++        if period_is_over {
++            state.since = Some(now);
++            if let Some(line) = line(std::mem::take(&mut state.spent)) {
++                info!("{}: {line}", self.name);
++                #[cfg(test)]
++                LINES.with_borrow_mut(|lines| lines.push(line));
++            }
++        }
++    }
++
++    /// Looks whether someone wants to know, now and then.
++    fn look(&self) {
++        let switch = self.switch.as_deref();
++        #[cfg(test)]
++        let switch = SWITCH.with_borrow(|test| switch.and(test.clone()));
++        #[cfg(test)]
++        let switch = switch.as_deref();
++        #[cfg(test)]
++        self.looked_at.set(None);
++
++        let now = Instant::now();
++        if self.looked_at.get().is_some_and(|at| now - at < PERIOD) {
++            return;
++        }
++        self.looked_at.set(Some(now));
++        let wanted = switch.is_some_and(is_wanted);
++        if wanted != self.is_on.replace(wanted) {
++            self.state.borrow_mut().reset();
++            let says = match (wanted, self.can_measure) {
++                (true, true) => "measuring",
++                (true, false) => "this GPU can't be measured",
++                (false, _) => "no longer measuring",
++            };
++            info!("{}: {says}", self.name);
++        }
++    }
++}
++
++/// Whether there is a file that was touched a short while ago. Links aren't followed.
++fn is_wanted(switch: &Path) -> bool {
++    let Ok(found) = switch.symlink_metadata() else {
++        return false;
++    };
++    let touched = found.modified().ok();
++    let age = touched.and_then(|at| SystemTime::now().duration_since(at).ok());
++    found.is_file() && age.is_some_and(|age| age < ON_FOR)
++}
++
++impl State {
++    fn stamp(&mut self, frame: &mut GlesFrame<'_, '_>) -> Option<Query> {
++        let unused = self.unused.pop();
++        let stamp = frame.with_context(|gl| unsafe {
++            let query = unused.unwrap_or_else(|| {
++                let mut query = 0;
++                gl.GenQueriesEXT(1, &mut query);
++                query
++            });
++            gl.QueryCounterEXT(query, ffi::TIMESTAMP_EXT);
++            query
++        });
++        stamp.ok()
++    }
++
++    /// Takes what the GPU is done with.
++    fn collect(&mut self, gl: &ffi::Gles2) {
++        let mut done = Vec::new();
++        while let Some((work, [from, to])) = self.pending.front().copied() {
++            let mut times = [0i64; 2];
++            unsafe {
++                let mut available = 0;
++                gl.GetQueryObjectuivEXT(to, ffi::QUERY_RESULT_AVAILABLE, &mut available);
++                if available == 0 {
++                    break;
++                }
++                gl.GetQueryObjecti64vEXT(from, ffi::QUERY_RESULT, &mut times[0]);
++                gl.GetQueryObjecti64vEXT(to, ffi::QUERY_RESULT, &mut times[1]);
++            }
++            self.pending.pop_front();
++            self.unused.extend([from, to]);
++            done.push((work, times));
++        }
++        // Whether the clock was unreliable since this was last asked. Only known once the times were
++        // read, and then what is still to come is wrong, too.
++        let mut disjoint = 0;
++        unsafe { gl.GetIntegerv(ffi::GPU_DISJOINT_EXT, &mut disjoint) };
++        if disjoint != 0 {
++            let pending = self.pending.drain(..);
++            self.unused.extend(pending.flat_map(|(_, both)| both));
++            return;
++        }
++        for (work, [from, to]) in done {
++            let Ok(time) = u64::try_from(to - from) else {
++                continue;
++            };
++            let (count, all) = &mut self.spent[work as usize];
++            *count += 1;
++            *all += time;
++        }
++    }
++
++    fn reset(&mut self) {
++        let pending = self.pending.drain(..);
++        self.unused.extend(pending.flat_map(|(_, both)| both));
++        self.spent = Default::default();
++        self.since = None;
++    }
++}
++
++fn line(spent: [(u32, u64); 3]) -> Option<String> {
++    let ms = |ns: u64| ns as f64 / 1e6;
++    let each = NAMES.iter().zip(spent).filter(|(_, (count, _))| *count > 0);
++    let each: Vec<_> = each
++        .map(|(name, (count, all))| {
++            let mean = ms(all) / f64::from(count);
++            format!("{count} {name} of {mean:.3} ms")
++        })
++        .collect();
++    let all = ms(spent.iter().map(|(_, all)| all).sum());
++    (!each.is_empty()).then(|| format!("{}, {all:.3} ms in all", each.join(", ")))
++}
++
++#[cfg(test)]
++mod tests {
++    use std::fs::{self, File};
++
++    use super::*;
++
++    #[test]
++    fn a_line_has_only_what_there_was() {
++        assert_eq!(line([(0, 0); 3]), None);
++        assert_eq!(
++            line([(2, 1_000_000), (0, 0), (4, 500_000)]).unwrap(),
++            "2 copies of 0.500 ms, 4 draws of 0.125 ms, 1.500 ms in all"
++        );
++    }
++
++    #[test]
++    fn only_a_file_that_was_just_touched_is_a_switch() {
++        let dir = std::env::temp_dir().join(format!("niri-gpu-timer-{}", std::process::id()));
++        fs::create_dir_all(&dir).unwrap();
++        let switch = dir.join("switch");
++        assert!(!is_wanted(&switch));
++        let file = File::create(&switch).unwrap();
++        assert!(is_wanted(&switch));
++        file.set_modified(SystemTime::now() - ON_FOR).unwrap();
++        assert!(!is_wanted(&switch), "forgotten");
++        let later = SystemTime::now() + Duration::from_secs(3600);
++        file.set_modified(later).unwrap();
++        assert!(!is_wanted(&switch), "it would stay on for longer");
++        assert!(!is_wanted(&dir));
++        fs::remove_dir_all(&dir).unwrap();
++    }
++}
 --- a/src/render_helpers/mod.rs
 +++ b/src/render_helpers/mod.rs
-@@ -32,6 +32,7 @@
+@@ -32,8 +32,10 @@ pub mod border;
  pub mod clipped_surface;
  pub mod damage;
  pub mod debug;
 +pub mod edge_blur;
  pub mod effect_buffer;
  pub mod framebuffer_effect;
++pub mod gpu_timer;
  pub mod gradient_fade_texture;
---- a/src/render_helpers/shaders/edge_blur.frag
+ pub mod memory;
+ pub mod offscreen;
+--- /dev/null
 +++ b/src/render_helpers/shaders/edge_blur.frag
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,111 @@
 +#version 300 es
 +// The blur of the shell's edgeblur.frag: the same bands, curve and taps, but nothing else of it. The
 +// shell darkens it on its own surface.
 +precision highp float;
++precision highp int;
 +precision highp sampler2D;
 +
 +in vec2 v_px;
 +out vec4 color;
 +
-+// Lengths are in logical pixels, places are on the output.
++// Everything is in physical pixels of the output.
++uniform bool is_coarse; // Only at half the resolution, for the pass after this one.
++uniform bool is_right; // The band that this is for.
++uniform vec3 grid; // Where the pixels that are drawn start, and how large they are.
 +uniform sampler2D tex;
-+uniform mat3 to_tex; // From the element, in 0..1, to the copy of what is below.
-+uniform vec4 area; // The element.
-+uniform vec4 surface;
++uniform mat3 to_tex; // From the output, in 0..1, to the copy of what is below.
++uniform sampler2D coarse;
++uniform vec2 coarse_size;
 +uniform vec2 view; // The size of the output.
 +uniform float scale;
-+uniform vec2 top; // The band and its radius at the edge.
-+uniform vec3 right; // The same, and the progress.
++
++// What the surfaces ask for.
++const int ASKS = 4;
++uniform int asks;
++uniform vec4 surface[ASKS];
++uniform vec4 bands[ASKS]; // The top band and its radius at the edge, and the same for the right one.
++uniform vec4 seam[ASKS]; // From where to where it comes in, and the veils of the two bands.
 +
 +const int TAPS = 20;
 +const float GOLDEN = 2.39996323;
++// From this radius on, half the resolution can't be told from all of it. A pixel needs those next to
++// it, where the radius is a little smaller, or the other band's is a little larger.
++const float COARSE_FROM = 18.0;
++const float NEXT = 3.0;
 +
 +float smooth_unit(float t) {
 +    float u = clamp(t, 0.0, 1.0);
@@ -944,32 +1570,74 @@
 +    return band > 0.0 ? smooth_unit(1.0 - max(0.0, distance) / band) : 0.0;
 +}
 +
++// The largest radius of the top bands and of the right ones, and how much of what is there is the
++// blurred image. The rest is the sharp one.
++vec3 blur_at(vec2 q) {
++    vec3 most = vec3(0.0);
++    for (int i = 0; i < asks; i++) {
++        vec2 at = q - surface[i].xy;
++        vec2 size = surface[i].zw;
++        // Those next to the ones that are drawn may be just outside.
++        float slack = is_coarse ? 2.0 : 0.0;
++        if (any(lessThan(at, vec2(-slack))) || any(greaterThan(at, size + slack))) continue;
++        float right = strength(size.x - at.x, bands[i].z);
++        vec2 r = vec2(bands[i].y * strength(at.y, bands[i].x), bands[i].w * right);
++        float share = 1.0;
++        if (seam[i].y > 0.0) {
++            if (at.y < seam[i].x) continue;
++            float from = strength(seam[i].x, seam[i].y);
++            float k = from > 0.0 ? clamp(1.0 - strength(at.y, seam[i].y) / from, 0.0, 1.0) : 1.0;
++            r *= k;
++            // The surface darkens all of it by one veil, so that has to be taken out of the mix.
++            float veil = seam[i].w * right;
++            float blurred = k * (1.0 - veil);
++            float sharp = (1.0 - k) * (1.0 - max(veil, seam[i].z * from));
++            share = blurred / max(blurred + sharp, 1e-4);
++        }
++        if (max(r.x, r.y) > max(most.x, most.y)) most.z = share;
++        most.xy = max(most.xy, r);
++    }
++    return most;
++}
++
 +void main() {
++    color = vec4(0.0);
 +    // Interpolation depends on the rectangle that is drawn, and this must not.
-+    vec2 q = area.xy + (floor(v_px) + 0.5) / scale;
-+    float r = max(right.y * strength(surface.x + surface.z - q.x, right.x) * right.z,
-+                  top.y * strength(q.y - surface.y, top.x));
-+    vec2 inside = step(surface.xy, q) * step(q, surface.xy + surface.zw);
-+    if (r < 0.05 || inside.x * inside.y == 0.0) {
-+        color = vec4(0.0);
-+        return;
++    vec2 q = grid.xy + (floor(v_px) + 0.5) * grid.z;
++    vec3 blur = blur_at(q);
++    float r = max(blur.x, blur.y);
++    float share = blur.z;
++    // Between two pixels of half the resolution.
++    float change = fwidth(r);
++    if (is_coarse) {
++        if (r < COARSE_FROM - NEXT || (is_right ? blur.y : blur.x) < r - NEXT || change > NEXT) return;
++        share = 1.0;
++    } else {
++        // Every pixel is that of one band.
++        if (r < 0.05 * scale || is_right != (blur.y >= blur.x)) return;
++        // The outermost ones have none next to them on one side.
++        vec2 at = v_px * 0.5;
++        bool is_inside = at == clamp(at, vec2(0.5), coarse_size - 0.5);
++        if (r >= COARSE_FROM && share > 0.999 && is_inside) {
++            color = textureLod(coarse, at / coarse_size, 0.0);
++            // Else some of it isn't there, as the radius changes too fast.
++            if (color.a > 0.999) return;
++        }
 +    }
 +    // A Vogel disk, from a level that is about as coarse as the taps are apart.
-+    float lod = max(0.0, log2(r * scale / sqrt(float(TAPS) * 0.5)));
-+    vec4 sum = vec4(0.0);
++    float lod = max(0.0, log2(r / sqrt(float(TAPS) * 0.5)));
++    vec3 sum = vec3(0.0);
 +    for (int i = 0; i < TAPS; i++) {
 +        float k = float(i) + 0.5;
 +        float a = k * GOLDEN;
 +        vec2 at = q + vec2(cos(a), sin(a)) * r * sqrt(k / float(TAPS));
 +        // Past the output there is more of its edge.
-+        at = clamp(at, vec2(0.5), view - vec2(0.5));
-+        // Divided in this order, it rounds like it does in the shell.
-+        vec2 unit = at / view * (view / area.zw) - area.xy / area.zw;
-+        sum += textureLod(tex, (to_tex * vec3(unit, 1.0)).xy, lod);
++        at = clamp(at, vec2(0.5 * scale), view - vec2(0.5 * scale));
++        sum += textureLod(tex, (to_tex * vec3(at / view, 1.0)).xy, lod).rgb;
 +    }
-+    color = vec4(sum.rgb / float(TAPS), 1.0);
++    color = vec4(sum / float(TAPS) * share, share);
 +}
---- a/src/render_helpers/shaders/edge_blur.vert
+--- /dev/null
 +++ b/src/render_helpers/shaders/edge_blur.vert
 @@ -0,0 +1,13 @@
 +#version 300 es
@@ -985,9 +1653,24 @@
 +    v_px = vert;
 +    gl_Position = vec4((matrix * vec3(vert, 1.0)).xy, 0.0, 1.0);
 +}
+--- /dev/null
++++ b/src/render_helpers/shaders/edge_blur_draw.frag
+@@ -0,0 +1,12 @@
++#version 300 es
++// The finished blur of edge_blur.frag, as it is.
++precision highp float;
++
++in vec2 v_px;
++out vec4 color;
++
++uniform sampler2D tex;
++
++void main() {
++    color = texelFetch(tex, ivec2(floor(v_px)), 0);
++}
 --- a/src/render_helpers/shaders/mod.rs
 +++ b/src/render_helpers/shaders/mod.rs
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,7 @@ use smithay::backend::renderer::gles::{
  use super::renderer::NiriRenderer;
  use super::shader_element::ShaderProgram;
  use crate::render_helpers::blur::BlurProgram;
@@ -995,7 +1678,7 @@
  
  pub struct Shaders {
      pub border: Option<ShaderProgram>,
-@@ -18,6 +19,7 @@
+@@ -18,6 +19,7 @@ pub struct Shaders {
      pub resize: Option<ShaderProgram>,
      pub gradient_fade: Option<GlesTexProgram>,
      pub blur: Option<BlurProgram>,
@@ -1003,7 +1686,7 @@
      pub wake_prompt: RefCell<Option<ShaderProgram>>,
      /// In one tone, and in one that suits what is behind it.
      pub overview_grip: [Option<ShaderProgram>; 2],
-@@ -160,6 +162,12 @@
+@@ -160,6 +162,12 @@ impl Shaders {
              })
              .ok();
  
@@ -1016,7 +1699,7 @@
          let wake_prompt = ShaderProgram::compile(
              renderer,
              include_str!("wake_prompt.frag"),
-@@ -209,6 +217,7 @@
+@@ -209,6 +217,7 @@ impl Shaders {
              resize,
              gradient_fade,
              blur,
@@ -1026,7 +1709,7 @@
              window_controls,
 --- a/src/render_helpers/window_controls.rs
 +++ b/src/render_helpers/window_controls.rs
-@@ -499,7 +499,7 @@
+@@ -499,7 +499,7 @@ impl Element for WindowControlsElement {
  }
  
  /// The part of `dst` that is on screen.
@@ -1035,7 +1718,7 @@
      frame: &GlesFrame<'_, '_>,
      dst: Rectangle<i32, Physical>,
  ) -> Option<Rectangle<i32, Physical>> {
-@@ -570,7 +570,7 @@
+@@ -570,7 +570,7 @@ impl RenderElement<GlesRenderer> for Win
  }
  
  /// From the whole element, in 0..1, to a copy of `on_screen` as it lies in the framebuffer.
@@ -1044,9 +1727,9 @@
      src: Rectangle<f64, Buffer>,
      dst: Rectangle<i32, Physical>,
      on_screen: Rectangle<i32, Physical>,
---- a/src/tests/edge_blur.rs
+--- /dev/null
 +++ b/src/tests/edge_blur.rs
-@@ -0,0 +1,596 @@
+@@ -0,0 +1,971 @@
 +//! The blur behind the edges of a layer surface: that it is of the same frame, and that nothing it
 +//! does or fails to do harms that frame.
 +
@@ -1067,6 +1750,8 @@
 +use super::Fixture;
 +use crate::protocols::raw::niri_edge_blur::v1::client::niri_edge_blur_manager_v1::NiriEdgeBlurManagerV1;
 +use crate::protocols::raw::niri_edge_blur::v1::client::niri_edge_blur_v1::NiriEdgeBlurV1;
++use crate::render_helpers::edge_blur::{EdgeBlurProgram, WORK};
++use crate::render_helpers::gpu_timer::{LINES, SWITCH};
 +use crate::render_helpers::shaders::Shaders;
 +use crate::render_helpers::{copy_framebuffer, RenderCtx, RenderTarget};
 +
@@ -1076,6 +1761,9 @@
 +/// What the bar asks for, and the center with it.
 +const BAR: [f64; 5] = [48., 24., 0., 0., 0.];
 +const BOTH: [f64; 5] = [48., 24., 520., 1., 28.];
++const SIDE: [f64; 5] = [0., 0., 520., 1., 28.];
++/// Where the seam under a bar that isn't blurred starts and ends, and the veils.
++const SEAM: [f64; 4] = [32., 48., 0.8, 0.38];
 +const WHITE: [u32; 3] = [u32::MAX; 3];
 +
 +struct Scene {
@@ -1178,7 +1866,7 @@
 +            .iter()
 +            .find(|g| g.interface == "niri_edge_blur_manager_v1");
 +        let registry = client.display.get_registry(&client.qh, ());
-+        let manager: NiriEdgeBlurManagerV1 = registry.bind(global.unwrap().name, 1, &client.qh, ());
++        let manager: NiriEdgeBlurManagerV1 = registry.bind(global.unwrap().name, 2, &client.qh, ());
 +
 +        let window = f.client(id).create_window();
 +        let surface = window.surface.clone();
@@ -1218,9 +1906,13 @@
 +    }
 +
 +    fn move_window(&mut self, x: f64) {
++        self.move_window_to(x, 8.);
++    }
++
++    fn move_window_to(&mut self, x: f64, y: f64) {
 +        let to = PositionChange::SetFixed;
 +        let layout = &mut self.f.niri().layout;
-+        layout.move_floating_window(None, to(x), to(8.), false);
++        layout.move_floating_window(None, to(x), to(y), false);
 +        self.f.niri_complete_animations();
 +        let (floating, rect) = super::touch_windows::place(&mut self.f);
 +        assert!(floating);
@@ -1234,6 +1926,23 @@
 +
 +    fn commit(&mut self) {
 +        self.bar.commit();
++        self.f.double_roundtrip(self.id);
++    }
++
++    /// The notification center, as large as the output and above the bar.
++    fn center(&mut self) -> (WlSurface, NiriEdgeBlurV1) {
++        let size = self.output.current_transform();
++        let size = size.transform_size(self.output.current_mode().unwrap().size);
++        let height = f64::from(size.h) / self.output.current_scale().fractional_scale();
++        let center = layer(&mut self.f, self.id, "panel", height.ceil() as u16, [0; 4]);
++        let client = self.f.client(self.id);
++        let blur = self.manager.get_edge_blur(&center, &client.qh, ());
++        (center, blur)
++    }
++
++    fn ask(&mut self, surface: &WlSurface, blur: &NiriEdgeBlurV1, [a, b, c, d, e]: [f64; 5]) {
++        blur.set(a, b, c, d, e);
++        surface.commit();
 +        self.f.double_roundtrip(self.id);
 +    }
 +
@@ -1643,9 +2352,358 @@
 +        assert_same(&after, &plain, &format!("{part}"));
 +    }
 +}
++
++/// What one surface over all of the output would have for both bands.
++fn as_one(output: &str, x: f64, blur: [f64; 5]) -> Pixels {
++    let mut scene = Scene::new(output);
++    let (center, object) = scene.center();
++    scene.ask(&center, &object, blur);
++    scene.move_window(x);
++    scene.fresh()
++}
++
++#[test]
++fn egl_edge_blur_of_two_surfaces_is_one() {
++    for output in [
++        "scale 1",
++        "scale 1.5",
++        "scale 1.25",
++        "scale 1.5; transform \"90\"",
++    ] {
++        let mut scene = Scene::new(output);
++        let logical = scene.f.niri().global_space.output_geometry(&scene.output);
++        // Under both, on both sides of where the center's band ends.
++        let at = f64::from(logical.unwrap().size.w) - 620.;
++        let (center, object) = scene.center();
++        scene.set(BAR);
++        scene.ask(&center, &object, SIDE);
++        let mut screen = scene.screen();
++        for x in [at, at + 1., at + 30., at + 180., at - 7.] {
++            scene.move_window(x);
++            let next = scene.draw(&mut screen, RenderTarget::Output).1;
++            assert_same(&next, &scene.fresh(), &format!("{output} {x}: fresh"));
++            let one = as_one(output, x, BOTH);
++            assert_same(&next, &one, &format!("{output} {x}: one surface"));
++            assert!(next != scene.plain(BAR));
++        }
++
++        // They can't commit together. Whichever asks for more, or is late to ask for less, no pixel is
++        // blurred twice or not at all.
++        scene.move_window(at);
++        let one = as_one(output, at, BOTH);
++        for (bar, side) in [(BOTH, SIDE), (BOTH, BOTH), (BAR, BOTH), (BAR, SIDE)] {
++            scene.set(bar);
++            scene.ask(&center, &object, side);
++            let next = scene.draw(&mut screen, RenderTarget::Output).1;
++            assert_same(&next, &one, &format!("{output} {bar:?} {side:?}"));
++        }
++
++        // It opens and closes, and both of them follow.
++        for progress in [0.8, 0.3, 0.001, 0.5] {
++            let both = [48., 24., 520., progress, 28.];
++            scene.set(both);
++            scene.ask(&center, &object, [0., 0., 520., progress, 28.]);
++            let next = scene.draw(&mut screen, RenderTarget::Output).1;
++            let what = format!("{output} {progress}");
++            assert_same(&next, &scene.fresh(), &format!("{what}: fresh"));
++            let one = as_one(output, at, both);
++            assert_same(&next, &one, &format!("{what}: one surface"));
++        }
++
++        // The bar goes, then the center.
++        scene.blur.unset();
++        scene.commit();
++        scene.ask(&center, &object, SIDE);
++        let alone = scene.draw(&mut screen, RenderTarget::Output).1;
++        let one = as_one(output, at, SIDE);
++        assert_same(&alone, &one, &format!("{output}: the center alone"));
++        center.attach(None, 0, 0);
++        center.commit();
++        scene.f.double_roundtrip(scene.id);
++        let none = scene.draw(&mut screen, RenderTarget::Output).1;
++        scene.blur.unset();
++        scene.commit();
++        assert_same(&none, &scene.fresh(), &format!("{output}: none"));
++    }
++}
++
++/// While the center comes and goes, the frames between its commits and the bar's have all of the bar's
++/// blur.
++#[test]
++fn egl_edge_blur_has_no_gap_while_it_is_handed_over() {
++    let mut scene = Scene::new("scale 1.5");
++    let (center, object) = scene.center();
++    scene.move_window(1000.);
++    scene.set(BAR);
++    let mut screen = scene.screen();
++    let bar = scene.draw(&mut screen, RenderTarget::Output).1;
++    let hair = [0., 0., 520., 0.001, 28.];
++    for (who, blur) in [
++        ("center", Some(hair)),
++        ("bar", Some([48., 24., 520., 0.001, 28.])),
++        ("center", None),
++        ("bar", Some(BAR)),
++    ] {
++        match (who, blur) {
++            ("bar", Some(blur)) => scene.set(blur),
++            (_, Some(blur)) => scene.ask(&center, &object, blur),
++            (_, None) => {
++                object.unset();
++                center.commit();
++                scene.f.double_roundtrip(scene.id);
++            }
++        }
++        let next = scene.draw(&mut screen, RenderTarget::Output).1;
++        assert_same(&next, &bar, &format!("after the {who}'s {blur:?}"));
++    }
++}
++
++/// The pixels that are copied and blurred for the next frame.
++fn work(scene: &mut Scene, screen: &mut Screen, change: impl FnOnce(&mut Scene)) -> [usize; 2] {
++    scene.draw(screen, RenderTarget::Output);
++    change(scene);
++    WORK.set([0; 2]);
++    assert!(scene.draw(screen, RenderTarget::Output).0);
++    let work = WORK.get();
++    let next = scene.draw(screen, RenderTarget::Output).1;
++    assert_same(&next, &scene.fresh(), "fresh");
++    work
++}
++
++#[test]
++fn egl_edge_blur_costs_only_what_changes() {
++    const TOP: usize = 1920 * 128;
++    const RIGHT: usize = 832 * 1200;
++    let mut scene = Scene::new("scale 1.5");
++    let (center, object) = scene.center();
++    scene.set(BAR);
++    scene.ask(&center, &object, SIDE);
++    let mut screen = scene.screen();
++    let layout_to = |x: f64, y: f64| {
++        move |scene: &mut Scene| {
++            let to = PositionChange::SetFixed;
++            let layout = &mut scene.f.niri().layout;
++            layout.move_floating_window(None, to(x), to(y), false);
++            scene.f.niri_complete_animations();
++        }
++    };
++
++    // Outside of both, up to what they can reach.
++    for (x, y) in [(40., 400.), (355., 400.), (355., 58.)] {
++        layout_to(x, y)(&mut scene);
++        let near = work(&mut scene, &mut screen, layout_to(x - 1., y));
++        assert_eq!(near, [0; 2], "next to both, at {x} {y}");
++    }
++    // Under one of them.
++    layout_to(40., 8.)(&mut scene);
++    let [copied, shaded] = work(&mut scene, &mut screen, layout_to(41., 8.));
++    assert_eq!(copied, TOP);
++    assert!(shaded <= 1920 * 72 * 5 / 4, "{shaded}");
++    layout_to(800., 400.)(&mut scene);
++    let [copied, shaded] = work(&mut scene, &mut screen, layout_to(801., 400.));
++    assert!(copied <= TOP + RIGHT, "{copied}");
++    assert!(shaded <= (1920 * 72 + 780 * 1200) * 5 / 4, "{shaded}");
++
++    // Something above them.
++    let id = scene.id;
++    let card = layer(&mut scene.f, id, "panel", 200, [u32::MAX / 2; 4]);
++    let above = work(&mut scene, &mut screen, |scene| {
++        let layer = scene.f.client(id).layer(&card);
++        let (spbm, qh) = (&layer.spbm, &layer.qh);
++        let buffer = spbm.create_u32_rgba_buffer(u32::MAX / 2, 0, 0, u32::MAX / 2, qh, ());
++        layer.surface.attach(Some(&buffer), 0, 0);
++        layer.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
++        layer.commit();
++        scene.f.double_roundtrip(id);
++    });
++    assert_eq!(above, [0; 2], "only a card changed");
++
++    // Its values: what is below it is still the same.
++    let [copied, shaded] = work(&mut scene, &mut screen, |scene| {
++        scene.ask(&center, &object, [0., 0., 520., 0.4, 28.]);
++    });
++    assert_eq!(copied, 0);
++    assert!(shaded > 0);
++}
++
++/// Half the resolution looks like all of it.
++#[test]
++fn egl_edge_blur_is_close_to_every_tap() {
++    for output in ["scale 1", "scale 1.5", "scale 2"] {
++        let mut scene = Scene::new(output);
++        let logical = scene.f.niri().global_space.output_geometry(&scene.output);
++        let width = f64::from(logical.unwrap().size.w);
++        let (center, object) = scene.center();
++        scene.set(BAR);
++        scene.ask(&center, &object, SIDE);
++        for (x, y) in [
++            (620., 8.),
++            (521., 8.),
++            (300., 8.),
++            (333.3, 61.7),
++            (207., 400.),
++        ] {
++            let x = width - x;
++            scene.move_window_to(x, y);
++            let fast = scene.fresh();
++            let program = scene.renderer(|r| {
++                let all = EdgeBlurProgram::compile_exact(r).unwrap();
++                Shaders::get(r).edge_blur.replace(Some(all))
++            });
++            let exact = scene.fresh();
++            scene.renderer(|r| Shaders::get(r).edge_blur.replace(program));
++            assert!(fast != exact, "{output} {x} {y}: nothing was faster");
++            let off = fast.data.iter().zip(&exact.data);
++            let most = off.map(|(a, b)| a.abs_diff(*b)).max().unwrap();
++            assert!(most <= 2, "{output} {x} {y}: {most}");
++        }
++    }
++}
++
++/// How dark the veil of the center is at a row under a bar that isn't blurred, as in the shell.
++fn seam_veil(y: f64, x: f64) -> f64 {
++    let smooth = |t: f64| t.clamp(0., 1.).powi(2) * (3. - 2. * t.clamp(0., 1.));
++    let [from, end, top, right] = SEAM;
++    let right = right * smooth(1. - (1280. - x) / 520.);
++    let (here, strip) = (top * smooth(1. - y / end), top * smooth(1. - from / end));
++    if y < from {
++        return here.max(right);
++    }
++    let k = 1. - here / strip;
++    1. - (1. - k) * (1. - strip.max(right)) - k * (1. - right)
++}
++
++#[test]
++fn egl_edge_blur_comes_in_without_a_seam() {
++    let mut scene = Scene::new("scale 1.5");
++    let (center, object) = scene.center();
++    let [from, end, top, right] = SEAM;
++    for x in [960., 1000., 860.] {
++        scene.move_window(x);
++        let plain = {
++            object.unset();
++            center.commit();
++            scene.f.double_roundtrip(scene.id);
++            scene.fresh()
++        };
++        scene.ask(&center, &object, BOTH);
++        let hard = scene.fresh();
++        object.set_seam(from, end, top, right);
++        scene.ask(&center, &object, BOTH);
++        let soft = scene.fresh();
++
++        // Sharp above it, and all there below.
++        assert!(soft.rows(0..48) == plain.rows(0..48));
++        assert!(soft.rows(72..1200) == hard.rows(72..1200));
++        // What is seen changes as little from one row to the next as the veil itself.
++        let seen = |x: usize, y: usize| {
++            let veil = seam_veil((y as f64 + 0.5) / 1.5, (x as f64 + 0.5) / 1.5);
++            f64::from(soft.at(x, y)) * (1. - veil)
++        };
++        for y in 47..73 {
++            for x in 1140..1920 {
++                let step = (seen(x, y) - seen(x, y - 1)).abs();
++                let veil = |y: usize| seam_veil((y as f64 + 0.5) / 1.5, (x as f64 + 0.5) / 1.5);
++                let allowed = 9. + 255. * (veil(y) - veil(y - 1)).abs();
++                assert!(step <= allowed, "{x},{y}: {step} of {allowed}");
++            }
++        }
++        // In the first row, next to nothing of the blur.
++        for x in 1140..1920 {
++            let off = soft.at(x, 48).abs_diff(plain.at(x, 48));
++            assert!(off <= 3, "{x}: {off}");
++        }
++        object.set_seam(0., 0., 0., 0.);
++    }
++}
++
++#[test]
++fn egl_edge_blur_seam_goes_with_the_buffer() {
++    let mut scene = Scene::new("scale 1.5");
++    let (center, object) = scene.center();
++    scene.move_window(1000.);
++    scene.ask(&center, &object, BOTH);
++    let mut screen = scene.screen();
++    let all = scene.draw(&mut screen, RenderTarget::Output).1;
++    let [a, b, c, d] = SEAM;
++    object.set_seam(a, b, c, d);
++    scene.f.double_roundtrip(scene.id);
++    assert!(!scene.draw(&mut screen, RenderTarget::Output).0);
++    center.commit();
++    scene.f.double_roundtrip(scene.id);
++    let seam = scene.draw(&mut screen, RenderTarget::Output).1;
++    assert!(seam != all);
++    // It stays over unset and set.
++    object.unset();
++    center.commit();
++    scene.ask(&center, &object, BOTH);
++    let again = scene.draw(&mut screen, RenderTarget::Output).1;
++    assert_same(&again, &seam, "the seam");
++    for v in [f64::NAN, f64::INFINITY, -1., 1e9, 0.01] {
++        for values in [[v; 4], [32., v, v, v], [v, 48., v, v]] {
++            let [a, b, c, d] = values;
++            object.set_seam(a, b, c, d);
++            scene.ask(&center, &object, BOTH);
++            scene.draw(&mut screen, RenderTarget::Output);
++        }
++    }
++    object.destroy();
++    let client = scene.f.client(scene.id);
++    let registry = client.display.get_registry(&client.qh, ());
++    let globals = &client.state.globals;
++    let global = globals
++        .iter()
++        .find(|g| g.interface == "niri_edge_blur_manager_v1");
++    let old: NiriEdgeBlurManagerV1 = registry.bind(global.unwrap().name, 1, &client.qh, ());
++    let object = old.get_edge_blur(&center, &client.qh, ());
++    scene.ask(&center, &object, BOTH);
++    let old = scene.draw(&mut screen, RenderTarget::Output).1;
++    assert_same(&old, &all, "version 1");
++}
++
++#[test]
++fn egl_edge_blur_of_many_surfaces() {
++    let mut scene = Scene::new("scale 1.5");
++    scene.set(BAR);
++    let one = scene.fresh();
++    for _ in 0..6 {
++        let (center, object) = scene.center();
++        scene.ask(&center, &object, BAR);
++    }
++    assert_same(&scene.fresh(), &one, "the same of each");
++}
++
++#[test]
++fn egl_edge_blur_is_timed() {
++    let dir = std::env::temp_dir().join(format!("niri-edge-blur-{}", std::process::id()));
++    std::fs::create_dir_all(&dir).unwrap();
++    let switch = dir.join("switch");
++    SWITCH.set(Some(switch.clone()));
++
++    let mut scene = Scene::new("scale 1.5");
++    scene.set(BAR);
++    let mut screen = scene.screen();
++    let mut lines = |scene: &mut Scene| {
++        for x in [310., 320., 330., 340.] {
++            scene.move_window(x);
++            assert!(scene.draw(&mut screen, RenderTarget::Output).0);
++            scene.renderer(|r| r.with_context(|gl| unsafe { gl.Finish() }).unwrap());
++        }
++        LINES.take()
++    };
++    assert_eq!(lines(&mut scene), [""; 0], "off");
++    std::fs::File::create(&switch).unwrap();
++    let all = lines(&mut scene).join("\n");
++    eprintln!("{all}");
++    for work in ["copies", "blurs", "draws"] {
++        assert!(all.contains(work), "{all}");
++    }
++    std::fs::remove_dir_all(&dir).unwrap();
++    assert_eq!(lines(&mut scene), [""; 0], "off again");
++}
 --- a/src/tests/mod.rs
 +++ b/src/tests/mod.rs
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,7 @@ pub(crate) mod test_input_backend;
  
  mod animations;
  mod binds;

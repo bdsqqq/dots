@@ -7,7 +7,7 @@
  * inside renderCall/renderResult at runtime, never during
  * execute()-only tests.
  *
- * usage: import { getText, getContainer } from "@bds_pi/tui";
+ * usage: import { getText } from "@bds_pi/tui";
  *        return getText()("hello", 0, 0);
  */
 
@@ -26,16 +26,6 @@ export function getText(): new (
   paddingY: number,
 ) => any {
   return tui().Text;
-}
-
-/** lazy Container constructor */
-export function getContainer(): new (...args: any[]) => any {
-  return tui().Container;
-}
-
-/** lazy Markdown constructor */
-export function getMarkdown(): new (...args: any[]) => any {
-  return tui().Markdown;
 }
 
 /** lazy ANSI-aware single-line truncation */

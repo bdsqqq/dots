@@ -525,6 +525,32 @@ ShellCase {
         compare(pulls(), ["succeeded stream "])
         refuse("second_finger")
         compare(pulls(), ["skipped stream second_finger"])
+        stream.refusedAt -= 60000
+        refuse("second_finger")
+        refuse("second_finger")
+        compare(pulls(), ["skipped stream second_finger"])
+    }
+    // however long a finger rests on the shell, a tap from niri doesn't close what it opened.
+    function test_long_hold() {
+        connect(false)
+        const f = finger(0, 640, 3).to(640, 65)
+        const strip = host("edge:top"), slide = host("launcher").slide
+        tryCompare(slide, "holder", "strip")
+        feed(event("down", 640, 20, 10200) + event("up", 640, 20, 10260))
+        compare(slide.holder, "strip")
+        verify(strip.pulling)
+        f.to(668, 140).up()
+        compare(shell.surfaces.wanted, "launcher")
+    }
+    // the all-clear of a hand never came, but niri has moved on.
+    function test_lost_clear() {
+        connect()
+        feed(event("down", 20, 300, 100))
+        block("blocked")
+        verify(stream.conflict)
+        feed(event("down", 1276, 300, 200, 2) + event("move", 1000, 300, 400, 2) + event("up", 1000, 300, 500, 2))
+        verify(!stream.conflict)
+        compare(shell.surfaces.wanted, "center")
     }
 
     function test_waiting_for_capture() {

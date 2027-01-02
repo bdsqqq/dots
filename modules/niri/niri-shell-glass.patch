@@ -107,7 +107,7 @@
 --- a/src/layer/mapped.rs
 +++ b/src/layer/mapped.rs
 @@ -15,6 +15,9 @@ use crate::render_helpers::background_effect::BackgroundEffectElement;
- use crate::render_helpers::edge_blur::EdgeBlurElement;
+ use crate::render_helpers::edge_blur::{Ask, EdgeBlurElement};
  use crate::render_helpers::renderer::NiriRenderer;
  use crate::render_helpers::shadow::ShadowRenderElement;
 +use crate::render_helpers::shell_glass::{
@@ -141,8 +141,8 @@
  
          let bob_offset = self.bob_offset();
          let location = location + bob_offset;
-@@ -280,12 +285,51 @@ impl MappedLayer {
-         })
+@@ -288,12 +293,51 @@ impl MappedLayer {
+         blur.into_iter().for_each(|element| push(element.into()));
      }
  
 +    /// Whether there is glass below the surface, if this target shows it.
@@ -193,7 +193,7 @@
          push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
      ) {
          if ctx.target.should_block_out(self.rules.block_out_from) {
-@@ -293,7 +337,7 @@ impl MappedLayer {
+@@ -301,7 +345,7 @@ impl MappedLayer {
          }
  
          let scale = Scale::from(self.scale);
@@ -202,7 +202,7 @@
  
          let bob_offset = self.bob_offset();
          let location = location + bob_offset;
-@@ -309,7 +353,7 @@ impl MappedLayer {
+@@ -317,7 +361,7 @@ impl MappedLayer {
              let alpha = match popup {
                  PopupKind::Xdg(_) => alpha * popup_rules.opacity.unwrap_or(1.).clamp(0., 1.),
                  // IME popups aren't affected by the layer opacity.
@@ -235,7 +235,7 @@
  
      // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
      // particular, shaders will need to learn about the single pixel buffer. Also, it must be
-@@ -3075,6 +3079,7 @@ impl Niri {
+@@ -3079,6 +3083,7 @@ impl Niri {
              activation_state,
              mutter_x11_interop_state,
              edge_blur_state,
@@ -243,7 +243,7 @@
              #[cfg(test)]
              single_pixel_buffer_state,
  
-@@ -4981,9 +4986,14 @@ impl Niri {
+@@ -4986,9 +4991,14 @@ impl Niri {
                  ($layer:expr) => {{
                      for (mapped, geo) in self.lock_screen_layers(&layer_map, $layer) {
                          let loc = geo.loc.to_f64();
@@ -261,7 +261,7 @@
                      }
                  }};
              }
-@@ -4991,9 +5001,14 @@ impl Niri {
+@@ -4996,9 +5006,14 @@ impl Niri {
                  ($layer:expr) => {{
                      for (mapped, geo) in self.lock_screen_layers(&layer_map, $layer) {
                          let loc = geo.loc.to_f64();
@@ -279,7 +279,7 @@
                      }
                  }};
              }
-@@ -5144,6 +5159,8 @@ impl Niri {
+@@ -5149,6 +5164,8 @@ impl Niri {
              }};
          }
  
@@ -288,7 +288,7 @@
          // The overlay layer elements go next.
          push_popups_from_layer!(Layer::Overlay);
          push_normal_from_layer!(Layer::Overlay);
-@@ -5352,6 +5369,52 @@ impl Niri {
+@@ -5357,6 +5374,52 @@ impl Niri {
              })
      }
  
@@ -341,7 +341,7 @@
      fn render_layer_normal<R: NiriRenderer>(
          &self,
          mut ctx: RenderCtx<R>,
-@@ -5383,7 +5446,13 @@ impl Niri {
+@@ -5397,13 +5460,25 @@ impl Niri {
          for (i, (mapped, geo)) in layers.enumerate() {
              let loc = geo.loc.to_f64();
              let xray_pos = xray_pos.offset(loc);
@@ -354,10 +354,9 @@
 +                mapped.render_shell_glass(glass, ctx.target, loc, &mut |elem| push(elem.into()));
 +            }
  
-             if let Some(last_hidden) = last_hidden {
-                 blurs.extend(mapped.render_edge_blur(ctx.target, loc));
-@@ -5393,6 +5462,12 @@ impl Niri {
-                     }
+             if Some(i) == last {
+                 if let Some(lowest) = lowest {
+                     lowest.render_edge_blur(mem::take(&mut asks), push);
                  }
              }
 +            if can_blur {
@@ -369,7 +368,7 @@
          }
      }
  
-@@ -5409,7 +5484,8 @@ impl Niri {
+@@ -5420,7 +5495,8 @@ impl Niri {
          for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
              let loc = geo.loc.to_f64();
              let xray_pos = xray_pos.offset(loc);
@@ -379,7 +378,7 @@
          }
      }
  
-@@ -6371,6 +6447,7 @@ impl Niri {
+@@ -6382,6 +6458,7 @@ impl Niri {
  
          let mut screencopy_state = mem::take(&mut self.screencopy_state);
  
@@ -387,7 +386,7 @@
          screencopy_state.with_queues_mut(arriving, |queue| {
              let (damage_tracker, screencopy) = queue.split();
              if let Some(screencopy) = screencopy {
-@@ -6431,6 +6508,7 @@ impl Niri {
+@@ -6442,6 +6519,7 @@ impl Niri {
              }
          });
  
@@ -1297,10 +1296,10 @@
  pub mod effect_buffer;
  pub mod framebuffer_effect;
 +pub mod glass_timer;
+ pub mod gpu_timer;
  pub mod gradient_fade_texture;
  pub mod memory;
- pub mod offscreen;
-@@ -47,6 +48,7 @@ pub mod resources;
+@@ -48,6 +49,7 @@ pub mod resources;
  pub mod shader_element;
  pub mod shaders;
  pub mod shadow;
@@ -2733,7 +2732,7 @@
 +}
 --- a/src/tests/mod.rs
 +++ b/src/tests/mod.rs
-@@ -22,3 +22,6 @@ mod virtual_pointer;
+@@ -23,3 +23,6 @@ mod virtual_pointer;
  mod wake_prompt;
  mod window_controls;
  mod window_opening;

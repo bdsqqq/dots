@@ -52,7 +52,7 @@
 +target_link_libraries(quickshell PRIVATE quickshell-wayland-edge-blurplugin)
 --- /dev/null
 +++ b/src/wayland/edge_blur/manager.cpp
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,76 @@
 +#include "manager.hpp"
 +#include <memory>
 +#include <optional>
@@ -91,6 +91,14 @@
 +	this->wasSent = true;
 +
 +	if (this->sent) {
++		if (this->version() >= NIRI_EDGE_BLUR_V1_SET_SEAM_SINCE_VERSION) {
++			this->set_seam(
++			    wl_fixed_from_double(this->sent->seamTop),
++			    wl_fixed_from_double(this->sent->seamEnd),
++			    wl_fixed_from_double(this->sent->topVeil),
++			    wl_fixed_from_double(this->sent->rightVeil)
++			);
++		}
 +		this->set(
 +		    wl_fixed_from_double(this->sent->topBand),
 +		    wl_fixed_from_double(this->sent->topBlur),
@@ -103,11 +111,16 @@
 +	}
 +}
 +
-+EdgeBlurManager::EdgeBlurManager(): QWaylandClientExtensionTemplate(1) { this->initialize(); }
++EdgeBlurManager::EdgeBlurManager(): QWaylandClientExtensionTemplate(2) { this->initialize(); }
 +
 +std::shared_ptr<EdgeBlurSurface>
 +EdgeBlurManager::createSurface(QtWaylandClient::QWaylandWindow* window) {
 +	return std::make_shared<EdgeBlurSurface>(this->get_edge_blur(window->surface()));
++}
++
++bool EdgeBlurManager::hasSeam() const {
++	// The one that is bound: the extension has a version() as well.
++	return this->isActive() && this->niri_edge_blur_manager_v1::version() >= 2;
 +}
 +
 +EdgeBlurManager* EdgeBlurManager::instance() {
@@ -118,7 +131,7 @@
 +} // namespace qs::wayland::edge_blur::impl
 --- /dev/null
 +++ b/src/wayland/edge_blur/manager.hpp
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,74 @@
 +#pragma once
 +
 +#include <memory>
@@ -140,6 +153,11 @@
 +	qreal rightBand = 0;
 +	qreal rightProgress = 0;
 +	qreal rightBlur = 0;
++	// Only sent to a compositor that has it, see `EdgeBlurManager::hasSeam`.
++	qreal seamTop = 0;
++	qreal seamEnd = 0;
++	qreal topVeil = 0;
++	qreal rightVeil = 0;
 +
 +	bool operator==(const EdgeBlurState& other) const = default;
 +};
@@ -180,6 +198,9 @@
 +
 +	std::shared_ptr<EdgeBlurSurface> createSurface(QtWaylandClient::QWaylandWindow* window);
 +
++	/// If the blur of several surfaces is one, and can start below the top of a surface.
++	[[nodiscard]] bool hasSeam() const;
++
 +	/// Its `isActive()` says whether the running compositor has the protocol.
 +	static EdgeBlurManager* instance();
 +};
@@ -187,7 +208,7 @@
 +} // namespace qs::wayland::edge_blur::impl
 --- /dev/null
 +++ b/src/wayland/edge_blur/niri-edge-blur-v1.xml
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,84 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="niri_edge_blur_v1">
 +  <description summary="blur what is behind a layer surface, more towards an edge">
@@ -200,7 +221,7 @@
 +    Nothing here is a protocol error: a mistake must not end a shell.
 +  </description>
 +
-+  <interface name="niri_edge_blur_manager_v1" version="1">
++  <interface name="niri_edge_blur_manager_v1" version="2">
 +    <request name="destroy" type="destructor">
 +      <description summary="the objects made with it stay"/>
 +    </request>
@@ -212,13 +233,16 @@
 +        unsets it.
 +
 +        Only surfaces on the top and overlay layers are blurred behind.
++
++        From version 2 on, the surfaces of a layer share one blur: where several
++        ask for some, the largest radius counts. No more than four can.
 +      </description>
 +      <arg name="id" type="new_id" interface="niri_edge_blur_v1"/>
 +      <arg name="surface" type="object" interface="wl_surface"/>
 +    </request>
 +  </interface>
 +
-+  <interface name="niri_edge_blur_v1" version="1">
++  <interface name="niri_edge_blur_v1" version="2">
 +    <description summary="the blur behind one surface">
 +      Everything here is double-buffered, and applied by wl_surface.commit.
 +    </description>
@@ -247,11 +271,31 @@
 +    <request name="unset">
 +      <description summary="blur nothing"/>
 +    </request>
++
++    <request name="set_seam" since="2">
++      <description summary="start below something that isn't blurred">
++        Nothing is blurred above `top`. From there to `end` the blur comes in, as
++        much as the strength of a top band that ends there falls: its radius
++        grows, and what is behind goes from sharp to blurred.
++
++        The surface darkens both, the sharp by the larger of the veils and the
++        blurred by the right one. Here are the veils at the edges of their bands,
++        from 0 to 1, so that what is seen through them is that mix. The right
++        one is multiplied by the progress of its band.
++
++        With an `end` of 0 there is no seam, as at first. set and unset don't
++        change it.
++      </description>
++      <arg name="top" type="fixed" summary="from the top edge"/>
++      <arg name="end" type="fixed" summary="from the top edge, or 0"/>
++      <arg name="top_veil" type="fixed"/>
++      <arg name="right_veil" type="fixed"/>
++    </request>
 +  </interface>
 +</protocol>
 --- /dev/null
 +++ b/src/wayland/edge_blur/qml.cpp
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,169 @@
 +#include "qml.hpp"
 +#include <optional>
 +
@@ -286,7 +330,11 @@
 +	      &EdgeBlur::topBlurChanged,
 +	      &EdgeBlur::rightBandChanged,
 +	      &EdgeBlur::rightProgressChanged,
-+	      &EdgeBlur::rightBlurChanged})
++	      &EdgeBlur::rightBlurChanged,
++	      &EdgeBlur::seamTopChanged,
++	      &EdgeBlur::seamEndChanged,
++	      &EdgeBlur::topVeilChanged,
++	      &EdgeBlur::rightVeilChanged})
 +	{
 +		QObject::connect(this, signal, this, &EdgeBlur::update);
 +	}
@@ -300,6 +348,8 @@
 +QObject* EdgeBlur::window() const { return this->mWindow; }
 +
 +bool EdgeBlur::supported() const { return impl::EdgeBlurManager::instance()->isActive(); }
++
++bool EdgeBlur::seamSupported() const { return impl::EdgeBlurManager::instance()->hasSeam(); }
 +
 +void EdgeBlur::setWindow(QObject* window) {
 +	if (window == this->mWindow) return;
@@ -402,6 +452,10 @@
 +		    .rightBand = this->bRightBand,
 +		    .rightProgress = this->bRightProgress,
 +		    .rightBlur = this->bRightBlur,
++		    .seamTop = this->bSeamTop,
++		    .seamEnd = this->bSeamEnd,
++		    .topVeil = this->bTopVeil,
++		    .rightVeil = this->bRightVeil,
 +		};
 +	}
 +	this->surface->setState(state);
@@ -413,7 +467,7 @@
 +} // namespace qs::wayland::edge_blur
 --- /dev/null
 +++ b/src/wayland/edge_blur/qml.hpp
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,124 @@
 +#pragma once
 +
 +#include <memory>
@@ -443,6 +497,8 @@
 +	Q_PROPERTY(QObject* window READ window WRITE setWindow NOTIFY windowChanged);
 +	/// If the running compositor can do it. Nothing is blurred if not.
 +	Q_PROPERTY(bool supported READ supported NOTIFY supportedChanged);
++	/// If the blur of several windows is one, by the largest radius, and can have a seam.
++	Q_PROPERTY(bool seamSupported READ seamSupported NOTIFY supportedChanged);
 +	/// If anything should be blurred. Defaults to true.
 +	Q_PROPERTY(bool enabled READ default WRITE default NOTIFY enabledChanged BINDABLE bindableEnabled);
 +	/// How far the blur reaches from the top edge down, 0 for none.
@@ -455,6 +511,15 @@
 +	Q_PROPERTY(qreal rightProgress READ default WRITE default NOTIFY rightProgressChanged BINDABLE bindableRightProgress);
 +	/// Its radius at the right edge.
 +	Q_PROPERTY(qreal rightBlur READ default WRITE default NOTIFY rightBlurChanged BINDABLE bindableRightBlur);
++	/// Where the blur starts below something that has none, from the top edge. Does nothing if not
++	/// [supported](#prop.seamSupported).
++	Q_PROPERTY(qreal seamTop READ default WRITE default NOTIFY seamTopChanged BINDABLE bindableSeamTop);
++	/// Where all of it is there. 0 for no seam.
++	Q_PROPERTY(qreal seamEnd READ default WRITE default NOTIFY seamEndChanged BINDABLE bindableSeamEnd);
++	/// How much the window darkens at the top edge, 0 to 1. Only matters for a seam.
++	Q_PROPERTY(qreal topVeil READ default WRITE default NOTIFY topVeilChanged BINDABLE bindableTopVeil);
++	/// And at the right edge, with all of [rightProgress](#prop.rightProgress).
++	Q_PROPERTY(qreal rightVeil READ default WRITE default NOTIFY rightVeilChanged BINDABLE bindableRightVeil);
 +	// clang-format on
 +	QML_ELEMENT;
 +
@@ -467,6 +532,7 @@
 +	void setWindow(QObject* window);
 +
 +	[[nodiscard]] bool supported() const;
++	[[nodiscard]] bool seamSupported() const;
 +
 +	QBindable<bool> bindableEnabled() { return &this->bEnabled; }
 +	QBindable<qreal> bindableTopBand() { return &this->bTopBand; }
@@ -474,6 +540,10 @@
 +	QBindable<qreal> bindableRightBand() { return &this->bRightBand; }
 +	QBindable<qreal> bindableRightProgress() { return &this->bRightProgress; }
 +	QBindable<qreal> bindableRightBlur() { return &this->bRightBlur; }
++	QBindable<qreal> bindableSeamTop() { return &this->bSeamTop; }
++	QBindable<qreal> bindableSeamEnd() { return &this->bSeamEnd; }
++	QBindable<qreal> bindableTopVeil() { return &this->bTopVeil; }
++	QBindable<qreal> bindableRightVeil() { return &this->bRightVeil; }
 +
 +signals:
 +	void windowChanged();
@@ -484,6 +554,10 @@
 +	void rightBandChanged();
 +	void rightProgressChanged();
 +	void rightBlurChanged();
++	void seamTopChanged();
++	void seamEndChanged();
++	void topVeilChanged();
++	void rightVeilChanged();
 +
 +private slots:
 +	void onWindowConnected();
@@ -510,6 +584,10 @@
 +	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bRightBand, &EdgeBlur::rightBandChanged);
 +	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bRightProgress, &EdgeBlur::rightProgressChanged);
 +	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bRightBlur, &EdgeBlur::rightBlurChanged);
++	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bSeamTop, &EdgeBlur::seamTopChanged);
++	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bSeamEnd, &EdgeBlur::seamEndChanged);
++	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bTopVeil, &EdgeBlur::topVeilChanged);
++	Q_OBJECT_BINDABLE_PROPERTY(EdgeBlur, qreal, bRightVeil, &EdgeBlur::rightVeilChanged);
 +	// clang-format on
 +};
 +

@@ -13,6 +13,9 @@ Item {
     property real level: 1
     property bool onePass: false
     property real handoff: 0
+    // the bar's veil has only its top band, and the center's is there as well.
+    property bool two: false
+    property real seamTop: 0
     readonly property real topBand: Logic.barBand(32)
 
     Rectangle { id: flat; anchors.fill: parent; color: Qt.rgba(scene.level, scene.level, scene.level, 1) }
@@ -25,16 +28,38 @@ Item {
         readonly property point origin: Qt.point(0, 0)
         readonly property size backdropSize: Qt.size(640, 800)
         readonly property real band: 500
-        readonly property real progress: scene.progress
+        readonly property real progress: scene.two ? 0 : scene.progress
         readonly property real veilMax: Logic.edgeVeilMax
         readonly property real texelScale: 1
         readonly property real topBand: scene.topBand
         readonly property real topVeilMax: Logic.barVeilMax
         readonly property real cornerRadius: 0
         readonly property real seamFade: 0
+        readonly property real seamTop: 0
+        readonly property real besides: 0
         readonly property real handoffBelow: scene.handoff
         readonly property real handoffBand: band
         fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
+    }
+    ShaderEffect {
+        anchors.fill: parent
+        visible: scene.two
+        readonly property size size: veil.size
+        readonly property point origin: veil.origin
+        readonly property size backdropSize: veil.backdropSize
+        readonly property real band: veil.band
+        readonly property real progress: scene.progress
+        readonly property real veilMax: veil.veilMax
+        readonly property real texelScale: 1
+        readonly property real topBand: veil.topBand
+        readonly property real topVeilMax: veil.topVeilMax
+        readonly property real cornerRadius: 0
+        readonly property real seamTop: scene.seamTop
+        readonly property real seamFade: seamTop > 0 ? topBand - seamTop : 0
+        readonly property real besides: 1
+        readonly property real handoffBelow: 0
+        readonly property real handoffBand: 0
+        fragmentShader: veil.fragmentShader
     }
     ShaderEffect {
         anchors.fill: parent
@@ -46,7 +71,7 @@ Item {
         readonly property point origin: veil.origin
         readonly property size backdropSize: veil.backdropSize
         readonly property real band: veil.band
-        readonly property real progress: veil.progress
+        readonly property real progress: scene.progress
         readonly property real blurMax: Logic.edgeBlurMax
         readonly property real veilMax: veil.veilMax
         readonly property real texelScale: 1
@@ -68,6 +93,8 @@ Item {
             scene.level = d.level
             scene.progress = d.progress
             scene.onePass = d.onePass
+            scene.two = d.two ?? false
+            scene.seamTop = d.seamTop ?? 0
             wait(50)
             const shot = grabImage(scene)
             let most = 0
@@ -76,7 +103,9 @@ Item {
                 for (let y = by; y < by + 8; y++) for (let x = bx; x < bx + 8; x++) {
                     const right = Logic.edgeAt(scene.width - x - 0.5, veil.band, scene.progress)
                     const top = Logic.edgeAt(y + 0.5, scene.topBand, 1, Logic.barBlurMax, Logic.barVeilMax)
-                    off += shot.red(x, y) - Math.round(d.level * 255) * (1 - Logic.edgeMix(right, top).veil)
+                    const strip = scene.seamTop > 0 && y + 0.5 >= scene.seamTop ? Logic.edgeAt(scene.seamTop, scene.topBand, 1, Logic.barBlurMax, Logic.barVeilMax).veil : 0
+                    const seen = strip > 0 ? Logic.seamComposite(1, 1, right.veil, top.veil, strip) : 1 - Logic.edgeMix(right, top).veil
+                    off += shot.red(x, y) - Math.round(d.level * 255) * seen
                 }
                 most = Math.max(most, Math.abs(off / 64))
             }
@@ -102,6 +131,8 @@ Item {
             const all = []
             for (const level of [1, 0.6, 0.2]) for (const progress of [0, 0.5, 1]) for (const onePass of [false, true])
                 all.push({ tag: `${onePass ? "one pass" : "veil"} ${level} ${progress}`, level, progress, onePass })
+            for (const level of [1, 0.6]) for (const progress of [0.5, 1]) for (const seamTop of [0, 32])
+                all.push({ tag: `two veils${seamTop > 0 ? ", seam" : ""} ${level} ${progress}`, level, progress, onePass: false, two: true, seamTop })
             return all
         }
         function test_the_veil_is_center_ts(d) {

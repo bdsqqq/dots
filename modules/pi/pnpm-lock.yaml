@@ -220,9 +220,6 @@ importers:
       defuddle:
         specifier: ^0.19.13
         version: 0.19.13
-      diff:
-        specifier: ^9.0.0
-        version: 9.0.0
       evlog:
         specifier: ^2.39.0
         version: 2.39.0(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
@@ -410,10 +407,6 @@ importers:
   packages/core/sessions: {}
 
   packages/core/show:
-    dependencies:
-      '@earendil-works/pi-tui':
-        specifier: 'catalog:'
-        version: 1.11.0(patch_hash=621d6666e708ebd59ff33eb6c5cac6abe3d79593ac46bec177e3c7f29c620ad3)
     devDependencies:
       vitest:
         specifier: ^5.1.0
@@ -441,11 +434,20 @@ importers:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
 
+  packages/core/tool-failure:
+    devDependencies:
+      vitest:
+        specifier: ^5.1.0
+        version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
+
   packages/core/tool-policy:
     dependencies:
       '@bds_pi/fs':
         specifier: workspace:*
         version: link:../fs
+      '@bds_pi/tool-failure':
+        specifier: workspace:*
+        version: link:../tool-failure
     devDependencies:
       vitest:
         specifier: ^5.1.0
@@ -486,6 +488,9 @@ importers:
       '@bds_pi/prompt-patch':
         specifier: workspace:*
         version: link:../../core/prompt-patch
+      '@bds_pi/tool-failure':
+        specifier: workspace:*
+        version: link:../../core/tool-failure
       '@bds_pi/tool-policy':
         specifier: workspace:*
         version: link:../../core/tool-policy
@@ -533,9 +538,6 @@ importers:
 
   packages/extensions/delegate:
     dependencies:
-      '@bds_pi/bash':
-        specifier: workspace:*
-        version: link:../bash
       '@bds_pi/config':
         specifier: workspace:*
         version: link:../../core/config
@@ -692,9 +694,6 @@ importers:
 
   packages/extensions/read:
     dependencies:
-      '@bds_pi/box-format':
-        specifier: workspace:*
-        version: link:../../core/box-format
       '@bds_pi/config':
         specifier: workspace:*
         version: link:../../core/config
@@ -704,6 +703,9 @@ importers:
       '@bds_pi/prompt-patch':
         specifier: workspace:*
         version: link:../../core/prompt-patch
+      '@bds_pi/tool-failure':
+        specifier: workspace:*
+        version: link:../../core/tool-failure
       '@bds_pi/tool-policy':
         specifier: workspace:*
         version: link:../../core/tool-policy
@@ -714,18 +716,12 @@ importers:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
         version: 1.11.0(patch_hash=7995f078f81b973cb93977779b740a30366cb883e27bd7718fbbc8f62bd69039)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
-      '@earendil-works/pi-tui':
-        specifier: 'catalog:'
-        version: 1.11.0(patch_hash=621d6666e708ebd59ff33eb6c5cac6abe3d79593ac46bec177e3c7f29c620ad3)
       vitest:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
 
   packages/extensions/read-web-page:
     dependencies:
-      '@bds_pi/box-format':
-        specifier: workspace:*
-        version: link:../../core/box-format
       '@bds_pi/config':
         specifier: workspace:*
         version: link:../../core/config
@@ -835,9 +831,6 @@ importers:
 
   packages/extensions/web-search:
     dependencies:
-      '@bds_pi/box-format':
-        specifier: workspace:*
-        version: link:../../core/box-format
       '@bds_pi/config':
         specifier: workspace:*
         version: link:../../core/config
@@ -1880,10 +1873,6 @@ packages:
 
   diff@8.0.4:
     resolution: {integrity: sha512-DPi0FmjiSU5EvQV0++GFDOJ9ASQUVFh5kD+OzOnYdi7n3Wpm9hWWGfB/O2blfHcMVTL5WkQXSnRiK9makhrcnw==}
-    engines: {node: '>=0.3.1'}
-
-  diff@9.0.0:
-    resolution: {integrity: sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==}
     engines: {node: '>=0.3.1'}
 
   dom-serializer@2.0.0:
@@ -3512,8 +3501,6 @@ snapshots:
   detect-libc@2.1.2: {}
 
   diff@8.0.4: {}
-
-  diff@9.0.0: {}
 
   dom-serializer@2.0.0:
     dependencies:
