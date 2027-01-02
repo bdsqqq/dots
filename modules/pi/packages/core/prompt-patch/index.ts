@@ -36,6 +36,14 @@ export function withPromptPatch<T extends TSchema, D>(
     patched.outputSchema = resultSchema;
     patched.execute = async (...args) => {
       const result = await tool.execute(...args);
+      // a refused call (`failedToolResult`) opts out with an explicit undefined,
+      // so that a codemode script's call rejects instead of resolving.
+      if (
+        result.isError &&
+        "structuredContent" in result &&
+        result.structuredContent === undefined
+      )
+        return result;
       return {
         ...result,
         structuredContent: JSON.parse(
@@ -398,6 +406,32 @@ if (import.meta.vitest) {
       const patched = withPromptPatch(tool);
       expect(patched.name).toBe("test_tool");
       expect(patched.label).toBe(tool.label);
+    });
+
+    it("adds no structured content to a refused call, so scripts reject on it", async () => {
+      const refuse = (extra: object) =>
+        withPromptPatch({
+          name: "refuses",
+          label: "refuses",
+          description: "refuses",
+          parameters: Type.Object({}),
+          async execute() {
+            return {
+              content: [{ type: "text" as const, text: "no" }],
+              details: {},
+              isError: true,
+              ...extra,
+            };
+          },
+        }).execute("call", {}, undefined, undefined, {} as never);
+
+      expect(
+        (await refuse({ structuredContent: undefined })).structuredContent,
+      ).toBeUndefined();
+      expect((await refuse({})).structuredContent).toEqual({
+        content: [{ type: "text", text: "no" }],
+        details: {},
+      });
     });
 
     it("preserves image blocks, metadata, errors and execute arguments for scripts", async () => {

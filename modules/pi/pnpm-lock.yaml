@@ -441,6 +441,12 @@ importers:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
 
+  packages/core/tool-failure:
+    devDependencies:
+      vitest:
+        specifier: ^5.1.0
+        version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
+
   packages/core/tool-policy:
     dependencies:
       '@bds_pi/fs':
