@@ -410,10 +410,6 @@ importers:
   packages/core/sessions: {}
 
   packages/core/show:
-    dependencies:
-      '@earendil-works/pi-tui':
-        specifier: 'catalog:'
-        version: 1.11.0(patch_hash=621d6666e708ebd59ff33eb6c5cac6abe3d79593ac46bec177e3c7f29c620ad3)
     devDependencies:
       vitest:
         specifier: ^5.1.0
