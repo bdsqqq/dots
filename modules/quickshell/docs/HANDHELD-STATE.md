@@ -38,7 +38,16 @@ installed and waiting for a login: gapless corners, fill within the gaps, pinch 
 - the panel can lose a finger's release. every grab needs its own way out, also after it hands over to another grab.
 - a slot whose release was lost stays marked until its own next down or up. a light or menu entry never acts from it, at the cost of one ignored tap.
 - a finger held perfectly still for 10 s on a light, a caught window or in the overview loses its hold.
-- an app gets all of an edge touch or none of it, as X11 apps take a cancelled one for a click. niri keeps it for up to 120 ms: 12 px inward makes it the shell's, anything else the app's. with no other finger down, a slower swipe can still become the shell's from 240 to 500 ms, and only then does the app see a cancel. later it is the app's until it lifts. beside a window that isn't fullscreen there is no such end.
+- an app gets all of an edge touch or none of it, as X11 apps take a cancelled one for a click. niri keeps it for up to 120 ms. over a fullscreen app, by when it has come in 12 logical px (18 of the panel at scale 1.5):
+
+  | after landing | the only finger | another finger is down |
+  | --- | --- | --- |
+  | before 120 ms | the shell's, and the app sees nothing | the same, unless the two landed within 240 ms of each other |
+  | 120 to 240 ms | the shell's at 240 ms, with a cancel. the app's if it lifts or another one lands before that | the app's |
+  | 240 to 500 ms | the shell's, with a cancel | the app's |
+  | later | the app's until it lifts | the app's |
+
+  two fingers that land within 240 ms of each other are a hand, and the app's, even if one starts at an edge. what became the app's at 120 ms because of another finger stays so when that one lifts. beside a window that isn't fullscreen the 500 ms don't apply.
 - a cancel is for all fingers of an app. so a pull never sends one while the app has another finger.
 - over a fullscreen app, moving along an edge belongs to the app. so workspaces don't switch from the sides there, unless the finger comes in first.
 - a failed texture or copy draws plain; it never fails the frame.
