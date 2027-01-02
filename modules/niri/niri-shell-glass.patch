@@ -179,7 +179,7 @@
 +
 +        let place = self.glass_place(location);
 +        with_states(self.surface.wl_surface(), |states| {
-+            glass.render_lenses(states, place, push)
++            glass.render_lenses(states, target, place, push)
 +        });
 +    }
 +
@@ -1809,7 +1809,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shell_glass.rs
-@@ -0,0 +1,920 @@
+@@ -0,0 +1,923 @@
 +//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
 +//!
 +//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
@@ -2002,7 +2002,8 @@
 +#[derive(Default)]
 +struct DrawnLens {
 +    lens: Drawn<(Lens, Rectangle<f64, Logical>, f64)>,
-+    copy: Drawn<bool>,
++    /// By render target, as one that fails doesn't say how often another was tried.
++    copies: [Drawn<bool>; RenderTarget::COUNT],
 +}
 +
 +#[derive(Default)]
@@ -2075,6 +2076,7 @@
 +    pub fn render_lenses(
 +        &self,
 +        states: &SurfaceData,
++        target: RenderTarget,
 +        place: SurfacePlace,
 +        push: &mut dyn FnMut(ShellGlassElement),
 +    ) {
@@ -2128,16 +2130,17 @@
 +            });
 +            if own {
 +                let mipmaps = lens.blur() > 0.;
-+                drawn.copy.update(mipmaps, again);
++                let copy = &mut drawn.copies[target as usize];
++                copy.update(mipmaps, again);
 +                push(ShellGlassElement {
-+                    id: drawn.copy.id.clone(),
-+                    commit: drawn.copy.commit,
++                    id: copy.id.clone(),
++                    commit: copy.commit,
 +                    geometry: area,
 +                    frame: frame.number,
 +                    part: Part::Copy {
 +                        mipmaps,
 +                        shared,
-+                        tries: drawn.copy.tries.clone(),
++                        tries: copy.tries.clone(),
 +                    },
 +                });
 +            }
@@ -2741,7 +2744,7 @@
 +mod shell_glass;
 --- /dev/null
 +++ b/src/tests/shell_glass.rs
-@@ -0,0 +1,1501 @@
+@@ -0,0 +1,1519 @@
 +//! The glass of the shell: that it is of the same frame as what is behind it and what is on it, and
 +//! that nothing it does or fails to do harms that frame.
 +
@@ -3626,6 +3629,24 @@
 +        assert!(!scene.draw(&mut screen).0);
 +    }
 +    std::fs::remove_file(&lines).unwrap();
++}
++
++#[test]
++fn egl_shell_glass_that_fails_in_a_capture_is_still_tried_on_screen() {
++    let whole = pill(300., 200.);
++    for lens in [whole, with(whole, |lens| lens[3][0] = 1.)] {
++        let mut scene = Scene::new("scale 1.5");
++        scene.set(&[lens]);
++        FAIL_TO_COPY.set(true);
++        scene.fresh_for(RenderTarget::ScreenCapture);
++        let mut screen = scene.screen();
++        COPIES.set(0);
++        for i in 0..8 {
++            assert_eq!(scene.draw(&mut screen).0, i < 4, "{i}");
++        }
++        assert_eq!(COPIES.get(), 4);
++        FAIL_TO_COPY.set(false);
++    }
 +}
 +
 +#[test]
