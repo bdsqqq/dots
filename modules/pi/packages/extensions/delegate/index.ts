@@ -526,6 +526,6 @@ if (import.meta.vitest) {
       } finally {
         fs.rmSync(testFile, { force: true });
       }
-    }, 120_000);
+    });
   });
 }

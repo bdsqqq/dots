@@ -1347,7 +1347,7 @@ if (import.meta.vitest) {
       } finally {
         await rm(temporary, { recursive: true, force: true });
       }
-    }, 30000);
+    });
 
     it("bounds expanded native codemode visual rows without interpreting opaque output", async () => {
       const { load, make, rows, result, visibleWidth } = await sdk();

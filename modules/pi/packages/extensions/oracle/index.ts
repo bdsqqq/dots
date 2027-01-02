@@ -653,6 +653,6 @@ if (import.meta.vitest) {
         getToolCalls(result.messages).some((call) => call.name === "oracle"),
       ).toBe(true);
       expect(getFinalOutput(result.messages).trim().length).toBeGreaterThan(0);
-    }, 120_000);
+    });
   });
 }

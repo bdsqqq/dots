@@ -988,7 +988,6 @@ if (import.meta.vitest) {
   // Children end on an event (a receipt, settlement or exit), never on this:
   // startup alone can take many seconds on a loaded machine.
   const CHILD_CEILING_MS = 60_000;
-  const childTests = { timeout: CHILD_CEILING_MS + 10_000 };
 
   const makeTmpDir = () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-spawn-test-"));
@@ -1179,7 +1178,7 @@ if (import.meta.vitest) {
     });
   });
 
-  describe("piSpawn lifecycle", childTests, () => {
+  describe("piSpawn lifecycle", () => {
     const emit = (event: unknown) =>
       `process.stdout.write(${JSON.stringify(JSON.stringify(event) + "\n")});`;
     const assistantEnd = (stopReason: string, errorMessage?: string) => ({
@@ -1814,7 +1813,7 @@ if (import.meta.vitest) {
     );
   });
 
-  describe("child tool registry", childTests, () => {
+  describe("child tool registry", () => {
     const extensionNames = [
       "read",
       "bash",

@@ -767,7 +767,6 @@ if (import.meta.vitest) {
   // Child processes end on their own exit, never on this: startup alone can
   // take many seconds on a loaded machine.
   const CHILD_CEILING_MS = 60_000;
-  const childTest = { timeout: CHILD_CEILING_MS + 10_000 };
   const variants = [
     "source",
     ...(process.env.PI_TEST_BUILT_TOOLS === "1" ? ["built"] : []),
@@ -1848,7 +1847,6 @@ for await (const line of lines) {
 
   it.each(variants)(
     "observes actual %s child execution with inherited context and a fresh native identity",
-    childTest,
     async (variant) => {
       const { piSpawn } =
         variant === "built"
@@ -2792,7 +2790,6 @@ text({ read: await tools.read({ path: "vault.txt" }) });`,
   });
   it.each(variants)(
     "links and renders a real pi CLI child under the %s tool that spawned it",
-    childTest,
     async (variant) => {
       // Built: both processes load dist, and the spawn goes through the bundled piSpawn.
       const { piSpawn } =
