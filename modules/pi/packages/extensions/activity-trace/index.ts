@@ -22,6 +22,7 @@ import {
   type SpawnTraceRequest,
   type InheritedActivity,
 } from "../../core/pi-spawn/trace";
+import { readToolFailure, TOOL_FAILURE_CAUSES } from "../../core/tool-failure";
 import { JournalTelemetry, MAX_ACTIVE, MAX_SPANS } from "./journal";
 const text = (description: string) =>
   ({ type: "string", description }) as const;
@@ -117,6 +118,15 @@ const ACTIVITY_SCHEMA = defineTelemetrySchema({
             "interrupted",
           ],
         },
+        failureCause: {
+          ...text(
+            "Why a tool call failed, as the tool stated it; absent on success and on calls that never ended",
+          ),
+          values: TOOL_FAILURE_CAUSES,
+        },
+        policyRule: text(
+          "Rule behind a policy_rejected cause: its id, or sha256:<16 hex> of its matcher",
+        ),
         toolName: text(
           "Tool name, or sha256:<16 hex> of a name outside the diagnostic alphabet",
         ),
@@ -260,7 +270,8 @@ function outputShape(
   | "outputImageBlocks"
 > {
   if (!value || typeof value !== "object") return { outputKind: typeof value };
-  // Only the SDK's content envelope is inspected, never details/structuredContent.
+  // Only the SDK's content envelope is inspected, never structuredContent. Of details, the
+  // tool_execution_end handler reads the failure statement and nothing else.
   const content = (value as { content?: unknown }).content;
   if (!Array.isArray(content)) return { outputKind: "object" };
   let text = 0,
@@ -635,6 +646,14 @@ export default function activityTrace(pi: ExtensionAPI): void {
           : event.durationMs === undefined
             ? "not_executed"
             : "tool_error";
+    if (event.isError) {
+      // A cause is a code; the message stays in the tool result, found by toolCallId.
+      const failure = readToolFailure(event.result);
+      span.attributes.failureCause =
+        failure?.cause ??
+        (event.durationMs === undefined ? "not_executed" : "unknown");
+      if (failure?.policyRule) span.attributes.policyRule = failure.policyRule;
+    }
     await persist(span, result);
   });
   pi.on("turn_end", async (event) => {
@@ -886,6 +905,8 @@ if (import.meta.vitest) {
       execute,
     });
   }
+  /** Units of one serialized tool span entry: these measure about 1,650, live ones up to 1,772. */
+  const SPAN_ENTRY_BOUND = 2048;
   const ok = () => ({
     content: [{ type: "text" as const, text: "PRIVATE_RESULT" }],
     details: undefined,
@@ -2290,6 +2311,227 @@ session.dispose();
     release();
     await prompt;
     expect((await f.journal()).spans).toEqual(before.spans);
+    expect(f.errors).toEqual([]);
+  });
+  const POLICY_RULES = [
+    {
+      id: "no-push",
+      tool: "bash",
+      matches: { cmd: "git push*" },
+      action: "reject" as const,
+      message: "ask first",
+    },
+    {
+      tool: "bash",
+      matches: { cmd: "rm *" },
+      action: "reject" as const,
+      message: "use trash",
+    },
+    {
+      id: "no-vault",
+      tool: "read",
+      matches: { path: "*/vault.txt" },
+      action: "reject" as const,
+    },
+    {
+      tool: "read",
+      matches: { path: "*/attic.txt" },
+      action: "reject" as const,
+    },
+  ];
+  /** The real bash and read tools, as registered, over a mocked policy file. */
+  async function policyFixture(codemode = false) {
+    const toolPolicy = await import("../../core/tool-policy");
+    const { withPromptPatch } = await import("../../core/prompt-patch");
+    const { createBashTool } = await import("../bash");
+    const { createReadTool } = await import("../read");
+    vi.spyOn(toolPolicy, "loadToolPolicy").mockReturnValue(POLICY_RULES);
+    const f = await fixture({
+      codemode,
+      extra: (pi) => {
+        pi.registerTool(withPromptPatch(createBashTool()));
+        pi.registerTool(withPromptPatch(createReadTool()));
+      },
+    });
+    const digest = (index: number) =>
+      toolPolicy.policyRuleIdentifier(POLICY_RULES[index]!);
+    return { ...f, digest };
+  }
+  const causes = (spans: ReturnType<typeof project>[]) =>
+    Object.fromEntries(
+      spans
+        .filter((span) => span.operation === "tool")
+        .map((span) => [
+          span.attributes.toolCallId,
+          [span.attributes.failureCause, span.attributes.policyRule],
+        ]),
+    );
+
+  it("names the cause of a failed call, and the rule behind a policy rejection", async () => {
+    const f = await policyFixture();
+    f.session.setActiveToolsByName(["bash", "read"]);
+    f.faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("bash", { cmd: "git push" }, { id: "bash-id" }),
+          fauxToolCall("bash", { cmd: "rm foo" }, { id: "bash-digest" }),
+          fauxToolCall("read", { path: "vault.txt" }, { id: "read-id" }),
+          fauxToolCall("read", { path: "attic.txt" }, { id: "read-digest" }),
+          fauxToolCall("bash", { cmd: "exit 3" }, { id: "exit" }),
+          fauxToolCall("bash", { cmd: "true", cwd: "/no/dir" }, { id: "cwd" }),
+          fauxToolCall("bash", { cmd: "true" }, { id: "fine" }),
+          fauxToolCall("read", { path: "missing.txt" }, { id: "thrown" }),
+          fauxToolCall("read", {}, { id: "invalid" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("done"),
+    ]);
+    await f.session.prompt("rejected calls");
+    const { spans, entries } = await f.journal();
+    expect(f.digest(1)).toMatch(/^sha256:[a-f0-9]{16}$/);
+    expect(causes(spans)).toEqual({
+      "bash-id": ["policy_rejected", "no-push"],
+      "bash-digest": ["policy_rejected", f.digest(1)],
+      "read-id": ["policy_rejected", "no-vault"],
+      "read-digest": ["policy_rejected", f.digest(3)],
+      exit: ["nonzero_exit", undefined],
+      cwd: ["invalid_arguments", undefined],
+      fine: [undefined, undefined],
+      thrown: ["unknown", undefined],
+      invalid: ["not_executed", undefined],
+    });
+    const rejected = spans.find(
+      (span) => span.attributes.toolCallId === "bash-id",
+    )!;
+    expect(rejected.attributes).toMatchObject({
+      outcome: "error",
+      failureCategory: "tool_error",
+    });
+    // The text is one lookup away, unchanged from when bash threw it.
+    expect(
+      entries.find((entry) => entry.message?.toolCallId === "bash-id").message
+        .content,
+    ).toEqual([{ type: "text", text: "command rejected: ask first" }]);
+    expect(f.errors).toEqual([]);
+  });
+
+  it("names the same cause and rule on a call nested in a codemode script", async () => {
+    const f = await policyFixture(true);
+    f.session.setActiveToolsByName(["bash", "read", "codemode"]);
+    f.faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall(
+          "codemode",
+          {
+            code: `for (const cmd of ["git push", "rm foo"])
+  try { await tools.bash({ cmd }); text("resolved"); }
+  catch (error) { text("rejected with " + error.message); }
+await Promise.allSettled([tools.read({ path: "vault.txt" })]);`,
+          },
+          { id: "script" },
+        ),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("done"),
+    ]);
+    await f.session.prompt("nested rejections");
+    const { spans, entries } = await f.journal();
+    expect(causes(spans)).toEqual({
+      script: [undefined, undefined],
+      "script/1": ["policy_rejected", "no-push"],
+      "script/2": ["policy_rejected", f.digest(1)],
+      "script/3": ["policy_rejected", "no-vault"],
+    });
+    const nested = spans.filter(
+      (span) => span.attributes.invocationKind === "nested_tool",
+    );
+    expect(nested).toHaveLength(3);
+    const owner = entries.find(
+      (entry) => entry.message?.toolCallId === "script",
+    ).message;
+    expect(
+      nested.map(
+        (span) =>
+          owner.nestedCalls.calls.find(
+            (call: { id: string }) => call.id === span.attributes.toolCallId,
+          ).error,
+      ),
+    ).toEqual([
+      "command rejected: ask first",
+      "command rejected: use trash",
+      "path rejected by tool policy.",
+    ]);
+    // A refused bash call still rejects inside the script, as a throw did.
+    const output = JSON.stringify(owner.content);
+    expect(output).toContain("rejected with command rejected: ask first");
+    expect(output).not.toContain("resolved");
+    expect(f.errors).toEqual([]);
+  });
+
+  it("keeps a failed call's span small and free of its message, whatever the tool returns", async () => {
+    // Every 64-unit slice is distinctive, so any copied excerpt is recognizable.
+    const message = Array.from({ length: 20_000 }, (_, index) =>
+      index.toString(36).padStart(5, "q"),
+    ).join("");
+    expect(message).toHaveLength(100_000);
+    const states = (failure: unknown) => async () => ({
+      content: [{ type: "text" as const, text: message }],
+      details: { failure },
+      isError: true,
+    });
+    const f = await fixture({
+      extra: (pi) => {
+        tool(pi, "throws", async () => {
+          throw new Error(message);
+        });
+        tool(pi, "off_set", states({ cause: message, policyRule: message }));
+        tool(pi, "text_statement", states(message));
+        tool(
+          pi,
+          "huge_rule",
+          states({ cause: "policy_rejected", policyRule: message, message }),
+        );
+      },
+    });
+    const names = ["throws", "off_set", "text_statement", "huge_rule"];
+    f.session.setActiveToolsByName(names);
+    f.faux.setResponses([
+      fauxAssistantMessage(
+        names.map((name) => fauxToolCall(name, {}, { id: name })),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("done"),
+    ]);
+    await f.session.prompt("oversized failures");
+    const { spans, entries } = await f.journal();
+    expect(causes(spans)).toEqual({
+      throws: ["unknown", undefined],
+      off_set: ["unknown", undefined],
+      text_statement: ["unknown", undefined],
+      huge_rule: ["policy_rejected", undefined],
+    });
+    const failed = entries.filter(
+      (entry) =>
+        entry.customType === TRACE_ENTRY &&
+        entry.data.attributes.operation === "tool",
+    );
+    expect(failed).toHaveLength(names.length);
+    for (const entry of failed) {
+      const line = JSON.stringify(entry);
+      expect(line.length).toBeLessThan(SPAN_ENTRY_BOUND);
+      for (let at = 0; at + 64 <= line.length; at++)
+        if (message.includes(line.slice(at, at + 64)))
+          expect.fail(`span copies the message: ${line.slice(at, at + 64)}`);
+      // What the span leaves out is in the tool result it points to.
+      expect(
+        entries.filter(
+          (other) =>
+            other.message?.role === "toolResult" &&
+            other.message.toolCallId === entry.data.attributes.toolCallId,
+        ),
+      ).toHaveLength(1);
+    }
     expect(f.errors).toEqual([]);
   });
   it("keeps a bounded identity for tool names outside the diagnostic alphabet", async () => {
