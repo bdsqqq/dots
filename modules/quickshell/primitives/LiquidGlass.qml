@@ -104,7 +104,9 @@ ShaderEffect {
 
     // resolved here: a bare relative url resolves against whichever file
     // instantiates this (launcher/, the shell root), not primitives/.
-    fragmentShader: Qt.resolvedUrl("shaders/liquidglass.frag.qsb")
+    // Qt keeps a shader by its url for as long as the process lives, hot reloads
+    // included: a new uniform needs a new fragment here, or the old shader draws on.
+    fragmentShader: Qt.resolvedUrl("shaders/liquidglass.frag.qsb#lean")
 
     // something to bind the sampler to when there's no snapshot; the shader
     // ignores it (hasBackdrop = 0).

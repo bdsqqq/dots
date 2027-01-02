@@ -487,6 +487,33 @@ Item {
             tryVerify(() => !blob.active, 1000)
             compare(Design.Motion.active, 0)
         }
+        // what the shader draws is launcher/droplet.ts's field, all of it: none cut off by the glass's own bounds.
+        function test_drawn_data() { return test_plain_data() }
+        function test_drawn(d) {
+            if (scene.GraphicsInfo.api === GraphicsInfo.Software) skip("no shaders on this platform")
+            const bottom = d.zone === "bottom", mid = bottom ? Qt.point(320, 396) : Qt.point(d.zone === "left" ? 4 : 636, 200)
+            blob.begin(d.zone, mid.x, mid.y)
+            still()
+            const b = held(), [depth, along, foot, seat] = b.children.filter(c => "grain" in c), glass = b.children.find(c => "pour" in c)
+            for (const tall of [12, 16, 23, 35, 46, 80, 145]) for (const lag of [0, 20, 155, -20, -155]) {
+                let lo = 0, hi = 400
+                for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (Logic.beadShape(m, 0).tip < tall) lo = m; else hi = m }
+                depth.snap(lo); seat.snap(0); foot.snap(along.position - lag)
+                const s = b.drop, why = `${tall} tall, ${lag} behind`
+                fuzzyCompare(s.tip, tall, 0.01)
+                for (let x = s.x - 260; x <= s.x + 260; x += 1) for (const y of [0.5, 1.5, 2.5, 4, 8, s.tip + 1, s.tip + 3, s.tip + 5])
+                    if (Drops.dropField(x, y, s) < 0) verify(x > glass.x && x < glass.x + glass.width && y < glass.height, `${why}: cut at ${x}, ${y}`)
+                wait(40)
+                const shot = grabImage(scene), dpr = scene.Window.window.devicePixelRatio
+                for (let i = 2; i < (bottom ? 640 : 400) - 2; i += 2) for (let j = 1; j < tall + 8; j += 2) {
+                    const p = bottom ? Qt.point(i, 400 - j) : Qt.point(d.zone === "left" ? j : 640 - j, i)
+                    const px = Qt.point(Math.floor(p.x * dpr), Math.floor(p.y * dpr)), at = b.mapFromItem(scene, (px.x + 0.5) / dpr, (px.y + 0.5) / dpr)
+                    const f = Drops.dropField(at.x, at.y, s), light = shot.red(px.x, px.y)
+                    if (f < -1.5) verify(light < 128, `${why}: clear at ${at}, ${f}`)
+                    if (f > 1.5) verify(light > 240, `${why}: loose at ${at}, ${f}`)
+                }
+            }
+        }
         // nothing is drawn again once it is still, nor once it is gone.
         function test_idle_data() { return swipes }
         function test_idle(d) {

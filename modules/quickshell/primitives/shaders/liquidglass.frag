@@ -144,20 +144,22 @@ float pourBody(vec2 p) {
 
 float pourLeant(vec2 p) {
     float way = pourLean < 0.0 ? -1.0 : 1.0;
-    float lay = 1.0 - clamp(p.y / max(pourDrop.y + pourDrop.z, 1.0), 0.0, 1.0);
+    float lay = 1.0 - min(p.y / max(pourDrop.y + pourDrop.z, 1.0), 1.0);
     float tail = abs(pourLean) * lay * lay;
     float flare = max(pourNeck.z * 0.5, 1.0);
     float wide = 2.0 * (pourDrop.z + pourNeck.z * 0.5);
     float past = (p.x - pourDrop.x) * way - pourDrop.z;
-    p.x = pourDrop.x + way * (pourDrop.z + past * (past < 0.0 ? wide / (wide + tail) : (flare + tail) / flare));
+    float back = wide / (wide + tail);
+    p.x = pourDrop.x + way * (pourDrop.z + back * past - ((flare + tail) / flare - back) * smin(-past, 0.0, 8.0));
     return pourBody(p);
 }
 
 float pourField(vec2 p) {
     if (abs(pourLean) <= 0.01) return smin(p.y + 1.0, pourBody(p), pourNeck.z);
-    vec2 h = vec2(0.5, 0.0);
-    float slope = length(vec2(pourLeant(p + h.xy) - pourLeant(p - h.xy), pourLeant(p + h.yx) - pourLeant(p - h.yx)));
-    return smin(p.y + 1.0, pourLeant(p) / clamp(slope, 0.4, 3.0), pourNeck.z);
+    vec2 h = vec2(6.0, 0.0);
+    vec2 v = vec2(0.0, 0.5);
+    float slope = length(vec2((pourLeant(p + h) - pourLeant(p - h)) / 12.0, pourLeant(p + v) - pourLeant(p - v)));
+    return smin(p.y + 1.0, pourLeant(p) / max(smin(slope, 3.0, 1.0), 0.4), pourNeck.z);
 }
 
 // one field for the whole stack: fill, normals, contact, shadow and rim all

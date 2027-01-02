@@ -1575,7 +1575,8 @@ function dropTall(tip, x) {
 
 /** the share of its lean a layer `y` px from the bezel has: all of it there, none at the drop's far end. */
 function dropLay(y, s) {
-  const lay = 1 - Math.min(Math.max(y / Math.max(s.y + s.r, 1), 0), 1);
+  // not held at the bezel: dropField's slope, measured across it, would jump there.
+  const lay = 1 - Math.min(y / Math.max(s.y + s.r, 1), 1);
   return lay * lay;
 }
 
@@ -1607,6 +1608,7 @@ function dropBody(px, py, s) {
  * the foot; ahead of it the flare is pressed against the wall, to
  * flare / (flare + tail) of its width, or it would spread as the back does. the
  * smooth minimum with the bezel takes that back: as drawn, the front hardly moves.
+ * one turns into the other over 8px: a corner there is a notch in the outline.
  */
 function dropLeant(px, py, s, lean) {
   const way = lean < 0 ? -1 : 1;
@@ -1614,7 +1616,8 @@ function dropLeant(px, py, s, lean) {
   const flare = Math.max(s.foot / 2, 1);
   const wide = 2 * (s.r + s.foot / 2);
   const past = (px - s.x) * way - s.r;
-  return dropBody(s.x + way * (s.r + past * (past < 0 ? wide / (wide + tail) : (flare + tail) / flare)), py, s);
+  const back = wide / (wide + tail);
+  return dropBody(s.x + way * (s.r + back * past - ((flare + tail) / flare - back) * dropMin(-past, 0, 8)), py, s);
 }
 
 /**
@@ -1625,8 +1628,9 @@ function dropField(px, py, s) {
   const lean = s.lean ?? 0;
   if (Math.abs(lean) <= 0.01) return dropMin(py + 1, dropBody(px, py, s), s.foot);
   // drawn out it is no distance any more: back to px by its own slope, so rim and bevel keep their width.
-  const slope = Math.hypot(dropLeant(px + 0.5, py, s, lean) - dropLeant(px - 0.5, py, s, lean), dropLeant(px, py + 0.5, s, lean) - dropLeant(px, py - 0.5, s, lean));
-  return dropMin(py + 1, dropLeant(px, py, s, lean) / Math.min(Math.max(slope, 0.4), 3), s.foot);
+  // along the edge it is measured over 12px: wherever the slope jumps, the outline would.
+  const slope = Math.hypot((dropLeant(px + 6, py, s, lean) - dropLeant(px - 6, py, s, lean)) / 12, dropLeant(px, py + 0.5, s, lean) - dropLeant(px, py - 0.5, s, lean));
+  return dropMin(py + 1, dropLeant(px, py, s, lean) / Math.max(dropMin(slope, 3, 1), 0.4), s.foot);
 }
 
 /** the veil at the lower edge of one out of the bar's icon: black as it leaves the bar, the panel's own once it is that. */

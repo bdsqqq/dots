@@ -280,16 +280,17 @@ Item {
 
         LiquidGlass {
             readonly property var drop: body.drop ?? { root: 0, x: 0, y: 0, r: 0, neck: -1, tear: 1, foot: 0, shoulder: 0, lean: 0, tip: 0, fade: 0 }
-            // the smooth minimums' most, and the tail's.
+            // the smooth minimums' most, and the tail's: that is all on one side, and there up to twice the lean.
             readonly property real room: drop.r + drop.foot + 2 + Math.abs(drop.lean)
-            readonly property real start: Math.floor(Math.min(drop.root, drop.x) - room)
+            readonly property real start: Math.floor(Math.min(drop.root, drop.x) - drop.lean - room)
             // the black is the bezel's, running into it: whole at the edge, gone at its far side.
             readonly property real clear: 1 - 0.9 * Math.min(Math.max(seen.position, 0), 1)
 
             visible: body.drop !== null
             x: start
-            width: Math.ceil(Math.max(drop.root, drop.x) + room) - start
-            height: Math.max(Math.ceil(drop.tip + 2), 1)
+            width: Math.ceil(Math.max(drop.root, drop.x) - drop.lean + room) - start
+            // where the neck joins the drop it swells it.
+            height: Math.max(Math.ceil(drop.tip + drop.shoulder / 4 + 2), 1)
             backdrop: behind.item ? view : null
             // the same hairline as the launcher's drop, even over black. turned, the light
             // would come from elsewhere on each edge: it is as bright all around.
