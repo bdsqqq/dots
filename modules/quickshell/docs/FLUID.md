@@ -23,14 +23,14 @@
 | respond instantly to every touch, taps included | [803 5:33](https://developer.apple.com/videos/play/wwdc2018/803/?time=333) | press reacts on touch-down, not on release; a surface maps on the first strip sample |
 | any motion can be redirected mid-flight | [803 7:06](https://developer.apple.com/videos/play/wwdc2018/803/?time=426) | no animation locks input; grabbing a moving surface takes it over where it is |
 | the release target is the projected position, not the current one | [803 15:30](https://developer.apple.com/videos/play/wwdc2018/803/?time=930) | `project`, below. a short fast flick opens; a long slow drag that reverses closes |
-| boundaries resist softly instead of stopping | [803 17:01](https://developer.apple.com/videos/play/wwdc2018/803/?time=1021) | [one rule](./MOTION-MATERIAL.md), past every rest position and list end |
+| boundaries resist softly instead of stopping | [803 17:01](https://developer.apple.com/videos/play/wwdc2018/803/?time=1021) | [one rule](./MOTION-MATERIAL.md), past every rest position and list end; `rubberband`, below, in the launcher's release |
 | two parameters, duration (response) and bounce; a retarget keeps the velocity it had | [10158](https://developer.apple.com/videos/play/wwdc2023/10158/) | `spring(response, bounce)`; bounce 0 for surfaces, a little for release and press |
 | interactive glass reacts "by scaling, bouncing, and shimmering" | [323 19:31](https://developer.apple.com/videos/play/wwdc2025/323/?time=1171) | press squish, release overshoot, a glare that follows the touch point |
 | shapes in one container blend and morph; a toggled shape is "re-absorbed" | [323 19:51](https://developer.apple.com/videos/play/wwdc2025/323/?time=1191), [20:35](https://developer.apple.com/videos/play/wwdc2025/323/?time=1235) | droplet ↔ bezel and droplet → field are one smooth-min field, like the [expansion](../controlcenter/goo.ts:79) |
 | "a black droplet oozed down and followed my finger" | [engadget](https://www.engadget.com/2190638/siri-ai-first-look-how-apples-rebuilt-ai-powered-assistant-behaves-across-iphone-ipad-and-mac) | the droplet spec |
 | motion is optional | [HIG motion](https://developer.apple.com/design/human-interface-guidelines/motion#Best-practices) | reduced motion: springs snap, tracking stays 1:1, no squish or droplet neck |
 
-the formulas below are I THINK(?) the ones Apple shows (803's `project` slide, 10158's conversion slide); I did not re-read the slides. the tests pin our numbers either way.
+the formulas below are I THINK(?) the ones Apple shows (803's `project` slide, 10158's conversion slide) and UIScrollView's rubber band; I did not re-read the slides. the tests pin our numbers either way.
 
 ## contracts
 
@@ -43,6 +43,10 @@ type Tuning = { readonly omega: number; readonly zeta: number }
 function spring(response: number, bounce?: number): Tuning
 /** where a release at `velocity` (units/s) comes to rest: v · d / (1000 · (1 − d)), d = 0.998 → 0.499 · v. */
 function project(velocity: number, deceleration?: number): number
+/** displayed overshoot for a raw one of `over` past a bound: (1 − 1 / (over · c / dim + 1)) · dim, c = 0.55. */
+function rubberband(over: number, dim: number, c?: number): number
+/** raw position → displayed: identity inside [lo, hi], rubberband outside. */
+function resist(x: number, lo: number, hi: number, dim: number): number
 /** open or closed, from position 0..1 and velocity in 1/s: position + project(velocity) ≥ openFrom, .5 by default. */
 function snapTarget(position: number, velocity: number, openFrom?: number): 0 | 1
 /** velocity over the last 80ms of samples; knob.ts releaseVelocity, in units/s. */
@@ -190,7 +194,7 @@ two springs, both in [Launcher.qml](../launcher/Launcher.qml); the shapes are [d
 3. **tear (d ≥ D while held, or `position + project(v) ≥ 1` on release).** `m` springs to 1 on `droplet`, once there is a capture to see through: the neck goes back to both ends, and the launcher's own glass takes the drop's outline over and grows it into the panel with [`gooFrame`](../controlcenter/goo.ts), its corners going from the drop's to the panel's. it is one rounded card, search field and results in it, however it was opened.
    **where.** where it tore off ([`dropPlace`](../launcher/droplet.ts)): its middle the drop's, its top the drop's top (54px down), growing down and to both sides, moved only as far as it takes to stay 32px off the output's edges. it stays there while it is open; what its results need changes its height alone, up to 480px or the output's edge, then they scroll.
    **its glass.** the drop's: black at its top, see-through at its bottom, the same t^2.5 stretched from the drop over the card's height, whatever that is ([`dropFade`](../launcher/droplet.ts)). its lower end keeps a veil of .47 (`dropClear`) where a hanging drop has .1: over a white window the lowest row's white ink needs that for 4.5:1, its muted ink for 3:1. the ink scales with the outline and comes in over `m` .4 to .9: nothing fades on a clock of its own.
-4. **still held.** the panel hangs on after the finger and [stretches](./MOTION-MATERIAL.md), ever harder: 31 / 58 / 78px with the finger at 150 / 250 / 400. a second finger ends the pull, as on any strip. pulled back above 75px `m` turns around and the drop is taken back; between 75 and 100 it stays what it was. let go there, a torn one opens.
+4. **still held.** the panel hangs on after the finger and [stretches](./MOTION-MATERIAL.md), ever harder: 31 / 58 / 78px with the finger at 150 / 250 / 400. only the drawing stretches (`hangs` in [Launcher.qml](../launcher/Launcher.qml)): what a release does goes by the same position as ever. a second finger ends the pull, as on any strip. pulled back above 75px `m` turns around and the drop is taken back; between 75 and 100 it stays what it was. let go there, a torn one opens.
 5. **let go.** input and keyboard are the launcher's from the release, and never before it. rows and the way back take taps from `m` .9; keys don't wait.
 6. **let go early.** drop and neck go back into the edge on `surface`, then the window unmaps.
 7. **settled.** both springs exactly at 1, it is the resting launcher again, pixel for pixel.

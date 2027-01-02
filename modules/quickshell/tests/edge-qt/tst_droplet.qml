@@ -445,17 +445,18 @@ ShellCase {
             rest()
         }
         const l = launcher(), f = finger(0, 640, 4).to(640, d.y, 20)
-        // it catches up with the finger first.
-        tryVerify(() => Math.abs((l.slide.position - 1) * 100 - d.hang) < 0.5, 1500)
-        wait(100)
-        fuzzyCompare((l.slide.position - 1) * 100, d.hang, 0.5)
+        tryVerify(() => l.torn && morph().settled && morph().position === 1, 2500)
+        fuzzyCompare(look().y - homeY, d.hang, 0.3)
         f.to(640, 90)
         tryVerify(() => Math.abs(l.slide.position * 100 - 90) < 0.5, 1500, "and back 1:1")
+        fuzzyCompare(look().y - homeY, Drops.dropFloat(l.slide.position), 0.01)
         // held still: no throw.
         wait(200)
         f.up()
         opened("torn, it opens")
     }
+    // the top of the panel where it tore off (droplet.ts dropPlace).
+    readonly property real homeY: 54
     function test_far_sideways() {
         const l = launcher(), f = finger(0, 640, 4).to(640, 90)
         for (const [x, want] of [[900, 900], [1200, 1031.3], [80, 248.7]]) {

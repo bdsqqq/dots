@@ -14,6 +14,10 @@
 export const dropTravel = 100;
 /** torn off, it is taken back above this position: under 1, so it can't flicker at the threshold. */
 export const dropBack = 0.75;
+/** the panel's travel per position past 1: about 1:1 with the finger right after the tear (edge.ts edgePosition slows it by .55). */
+const floatRate = 177;
+/** and the furthest it goes. */
+const floatMax = 72;
 
 function dropSmooth(t: number): number {
   const u = Math.min(Math.max(t, 0), 1);
@@ -29,6 +33,13 @@ export function dropTorn(torn: boolean, open: boolean, held: boolean, position: 
 /** the position a release must reach, projected, to open. */
 export function dropOpenFrom(torn: boolean): number {
   return torn ? dropBack : 1;
+}
+
+/** how far the panel hangs from its place on its way home or back into the drop, px. 0 at position 1. under a finger past that it stretches instead (Launcher.qml `hangs`). */
+export function dropFloat(position: number): number {
+  const x = (position - 1) * floatRate;
+  const over = Math.abs(x);
+  return Math.sign(x) * (1 - 1 / (over / floatMax + 1)) * floatMax;
 }
 
 /** the drop's radius: what grows is how much of it is out. */

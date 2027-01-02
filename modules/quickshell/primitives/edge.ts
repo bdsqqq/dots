@@ -10,7 +10,7 @@
  */
 import { flickWindowMs, type Sample } from "./knob.ts";
 import type { Swipe } from "./fluid.ts";
-import { flick, noSwipe, snapTarget, swipeCancel, swipeDown, swipeDrag, swipeUp, trackSample } from "./fluid.ts";
+import { flick, noSwipe, resist, snapTarget, swipeCancel, swipeDown, swipeDrag, swipeUp, trackSample, unresist } from "./fluid.ts";
 import { dragPosition } from "./center.ts";
 
 /** a strip's thickness, px: niri's outer gap (../../niri/home.nix `gaps`), so it covers no tiled window. */
@@ -87,11 +87,17 @@ export function edgeDownWithin(p: EdgePull, x: number, y: number, t: number, rea
 
 /**
  * the surface's position with the finger `x` px from the bezel, on a surface found
- * at `from`. past home it stretches as something `size` px long: as much as
- * anything does if nobody says.
+ * at `from`. past home it stretches as something `size` px long; the launcher
+ * passes none, as its drop hangs by a curve of its own (../launcher/droplet.ts).
  */
-export function edgePosition(from: number, x: number, travel: number, size: number = Infinity): number {
-  return dragPosition(from, x, travel, size);
+export function edgePosition(from: number, x: number, travel: number, size: number = 0): number {
+  if (size > 0) return dragPosition(from, x, travel, size);
+  return resist(unresist(from, -Infinity, 1, 0.3) - x / travel, -Infinity, 1, 0.3);
+}
+
+/** how many travels from the bezel the finger is that has a surface without a `size` at `position`. */
+export function edgeReach(position: number): number {
+  return unresist(position, -Infinity, 1, 0.3);
 }
 
 /** the finger moved to (x, y) at `speed` inward and `sideSpeed` along the edge, px/s. `position` is where the surface is taken from when the pull starts, `size` its Slide's. */

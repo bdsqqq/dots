@@ -122,13 +122,12 @@ PanelWindow {
         // capture would have it in.
         revealed: snapshot.revealed || root.poured && mapped && snapshot.live && snapshot.probed
         travel: Logic.dropTravel
-        // as long as it may get: its rows can change under the finger.
-        size: stack.maxHeight
         tuning: root.dismissed ? Logic.dropExit : root.trigger && root.isOpen ? Design.Theme.t.fluidRelease : Design.Theme.t.fluidSurface
         underFinger: true
         openFrom: Logic.dropOpenFrom(root.torn)
         onOpening: root.trigger = root.asked
         onPullChanged: {
+            root.slack = pull !== null && pull.thrown === null ? 0 : root.slack || root.slackAt(position)
             if (pull !== null) {
                 // the last panel is over: this one starts from the edge.
                 if (root.dismissed) forceUnmap()
@@ -192,6 +191,18 @@ PanelWindow {
     // the finger's depth; dismissed on its way out of the drop, what it was then.
     property real leftAt: 1
     readonly property real depth: poured && dismissed ? leftAt : motion.position
+    // how far the panel hangs from its place, px. past where it tore off it stretches
+    // after the finger (docs/MOTION-MATERIAL.md). only this is stretched: the slide, and
+    // so what a release does, knows nothing of it.
+    readonly property real hangs: depth <= 1 ? Logic.dropFloat(depth) : slack ? Logic.dropFloat(depth) * slack : stretched(depth)
+    function stretched(at: real): real {
+        // as long as it may get: its rows can change under the finger.
+        return Frames.stretchOf(Math.min((Frames.edgeReach(at) - 1) * Logic.dropTravel, screen.height), stack.maxHeight)
+    }
+    // 0 under a finger. let go, it goes home by dropFloat, from where the stretch was:
+    // a throw may take it further than any finger does, where `stretched` runs wild.
+    property real slack: 1
+    function slackAt(at: real): real { return at > 1 ? stretched(at) / Logic.dropFloat(at) : 1 }
     // how much of its place it is out of, and what is left to see of it there.
     readonly property real out: poured ? dismissed ? 1 - motion.position / leftAt : 0 : 1 - motion.position
     readonly property real grown: Math.min(Math.max(1 - out, 0), 1)
@@ -582,7 +593,7 @@ PanelWindow {
         readonly property int emptyHeight: 44
 
         x: place ? place.x : (parent.width - width) / 2
-        y: (place ? place.y : Math.round((root.screen.height - maxHeight) / 2)) + (root.poured ? (root.depth - 1) * Logic.dropTravel : 0)
+        y: (place ? place.y : Math.round((root.screen.height - maxHeight) / 2)) + (root.poured ? root.hangs : 0)
         width: Math.min(root.screen.width - Design.Theme.t.space8 * 2, 460)
         height: Math.min(maxHeight, chromeHeight + Math.max(emptyHeight, list.contentHeight))
         // hidden, not invisible, while the snapshot is taken: the search field

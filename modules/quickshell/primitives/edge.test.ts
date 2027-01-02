@@ -8,7 +8,7 @@ import vm from "node:vm";
 import { renderLogic } from "./build.ts";
 import { dropOpenFrom, dropTravel } from "../launcher/droplet.ts";
 import type { EdgePull } from "./edge.ts";
-import { edgeAxis, edgeCancel, edgeCommit, edgeDown, edgeDownWithin, edgeFallback, edgeMove, edgeOpenFrom, edgeOpens, edgeQuarter, edgeUp, edgeVelocity, edgeVertical, launcherPreview, launcherSlop, noPull } from "./edge.ts";
+import { edgeAxis, edgeCancel, edgeCommit, edgeDown, edgeDownWithin, edgeFallback, edgeMove, edgeOpenFrom, edgeOpens, edgeReach, edgeQuarter, edgeUp, edgeVelocity, edgeVertical, launcherPreview, launcherSlop, noPull } from "./edge.ts";
 
 const travel = 352;
 type Step = readonly [x: number, y: number, t: number];
@@ -69,25 +69,23 @@ test("launcher: a hold adds only visual depth and rejoins the finger before tear
   }
 });
 
-test("launcher: 1:1 to where it tears off, then the material's stretch, and back the same way", () => {
-  const down = edgeDown(noPull, 0, 640, 0);
-  const at = (d: number, was = down) => edgeMove(was, -d, 640, 200, 0, dropTravel, undefined, undefined, 480);
-  for (const d of [12, 25, 50, 75, 99, 100]) assert.ok(Math.abs(at(d).at * dropTravel - d) < 1e-9, `${d}`);
-  for (const [d, hang] of [[150, 30.8510], [250, 57.6932], [400, 78.4]] as const)
-    assert.ok(Math.abs((at(d).at - 1) * dropTravel - hang) < 0.3, `${d}: ${(at(d).at - 1) * dropTravel}`);
-  assert.ok(Math.abs(at(80, at(400)).at - 0.8) < 1e-9, "back");
+test("launcher: the finger is found back from where its pull has the surface", () => {
+  for (const d of [20, 75, 100, 150, 250, 400, 800]) {
+    const p = edgeMove(edgeDown(noPull, 0, 640, 0), -d, 640, 200, 0, dropTravel);
+    assert.ok(Math.abs(edgeReach(p.at) * dropTravel - d) < 1e-6, `${d}`);
+  }
 });
 
 test("a pull puts the surface's edge under the finger from the bezel", () => {
   assert.equal(pull([[-4, 400, 0], [-10, 400, 8]]).swipe.phase, "pressed");
   const p = pull([[-4, 400, 0], [-10, 400, 8], [-16, 401, 16]]);
   assert.equal(p.swipe.phase, "dragging");
-  assert.ok(Math.abs(p.at - 16 / travel) < 1e-9);
+  assert.equal(p.at, 16 / travel);
   const far = edgeMove(p, -travel / 2, 430, 24, 0, travel);
   assert.equal(far.at, 0.5);
   assert.equal(edgeMove(far, -88, 430, 32, 0, travel).at, 0.25, "and back");
   const past = edgeMove(far, -travel * 2, 430, 40, 0, travel);
-  assert.ok(past.at > 1 && past.at < 2, "past open it resists");
+  assert.ok(past.at > 1 && past.at < 1.3, "past open it resists");
 });
 
 test("a pull takes a surface that is mid-exit from where it is", () => {
