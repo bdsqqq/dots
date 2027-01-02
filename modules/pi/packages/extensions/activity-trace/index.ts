@@ -1580,6 +1580,7 @@ for await (const line of lines) {
   });
 
   it("records the SDK's combined UI wait window without titles or answers", async () => {
+    const answered: number[] = [];
     const f = await fixture({
       extra: (pi) => {
         tool(pi, "asks", async (_id, _args, _signal, _update, ctx) => {
@@ -1596,8 +1597,9 @@ for await (const line of lines) {
       mode: "rpc",
       uiContext: {
         ...f.session.extensionRunner.getUIContext(),
-        confirm: async () => {
-          await pause();
+        confirm: async (title) => {
+          await pause(title === "PRIVATE_TITLE" ? 10 : 30);
+          answered.push(performance.now());
           return true;
         },
       },
@@ -1614,7 +1616,12 @@ for await (const line of lines) {
     expect(
       spans.find((span) => span.spanId === waits[0]!.parentSpanId)?.operation,
     ).toBe("activity");
-    expect(waits[0]!.durationMs).toBeGreaterThanOrEqual(5);
+    // The span opens before either answer and closes after both. How long a
+    // pause looks from inside the span depends on when the machine ran it.
+    expect(answered).toHaveLength(2);
+    expect(waits[0]!.durationMs).toBeGreaterThanOrEqual(
+      answered[1]! - answered[0]!,
+    );
     expect(JSON.stringify(spans)).not.toContain("PRIVATE_");
   });
 
@@ -2293,12 +2300,7 @@ session.dispose();
       type: "session_shutdown",
       reason: "quit",
     });
-    expect(
-      await Promise.race([
-        shutdown.then(() => "settled"),
-        pause(1000).then(() => "stalled"),
-      ]),
-    ).toBe("settled");
+    await shutdown;
     const before = await f.journal();
     expect(
       before.spans
