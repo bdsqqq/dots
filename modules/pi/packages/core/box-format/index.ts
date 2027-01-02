@@ -1721,6 +1721,101 @@ if (import.meta.vitest) {
       }
     });
 
+    it.each(["kitty", "iterm2"] as const)(
+      "dispatches framed %s images through the regular screen",
+      async (protocol) => {
+        const { load, make, result } = await sdk();
+        const {
+          getCapabilities,
+          setCapabilities,
+          getCellDimensions,
+          setCellDimensions,
+          stripTerminalSequences,
+        } = await import("@earendil-works/pi-tui");
+        const { TuiMainScreen } = await import(
+          new URL(
+            "./tui-main-screen.js",
+            import.meta.resolve("@earendil-works/pi-tui"),
+          ).href
+        );
+        const { createReadToolDefinition } = await load("core/tools/read.js");
+        const previous = getCapabilities();
+        const cells = getCellDimensions();
+        const png = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jq6kAAAAASUVORK5CYII=",
+          "base64",
+        );
+        png.writeUInt32BE(80, 16);
+        png.writeUInt32BE(80, 20);
+        try {
+          setCapabilities({ ...previous, images: protocol });
+          setCellDimensions({ widthPx: 8, heightPx: 16 });
+          let raw = "";
+          const terminal = {
+            columns: 40,
+            rows: 100,
+            write(data: string) {
+              raw += data;
+            },
+            hideCursor() {},
+            showCursor() {},
+          };
+          const tui = new TuiMainScreen(terminal, false);
+          tui.stopped = false;
+          const row = make(createReadToolDefinition(process.cwd()), "read", {
+            path: "image.png",
+          });
+          row.setImageWidthCells(12);
+          row.updateResult({
+            ...result(""),
+            content: [
+              {
+                type: "image",
+                mimeType: "image/png",
+                data: png.toString("base64"),
+              },
+            ],
+          });
+          tui.addChild(row);
+          const token = protocol === "kitty" ? "\x1b_Ga=T" : "\x1b]1337;File=";
+          for (const width of [40, 20, 40]) {
+            terminal.columns = width;
+            for (const expanded of [false, true]) {
+              row.setExpanded(expanded);
+              row.setOutputPad(expanded ? 1 : 2);
+              const lines: string[] = row.render(width, false);
+              const plain = lines.map(stripTerminalSequences);
+              const anchors = lines.flatMap((line, index) =>
+                line.includes(token) ? [index] : [],
+              );
+              expect(anchors).toHaveLength(1);
+              expect(plain.at(-1)?.trim()).toBe("╰────");
+              expect(plain[anchors[0]!]!.trim()).toBe("│");
+              if (protocol === "kitty") {
+                // The gutter must not end the image's row reservation early.
+                const imageRows = Number(
+                  lines[anchors[0]!]!.match(/,r=(\d+)/)?.[1],
+                );
+                expect(imageRows).toBeGreaterThan(1);
+                expect(tui.getKittyImageReservedRows(lines, anchors[0]!)).toBe(
+                  imageRows,
+                );
+              }
+              raw = "";
+              tui.doRender();
+              expect(raw).toContain(token);
+              expect(raw).toContain("╰────");
+              // Cover a full repaint as well as the differential expansion repaint.
+              if (expanded) tui.resetRenderState();
+            }
+          }
+        } finally {
+          setCapabilities(previous);
+          setCellDimensions(cells);
+        }
+      },
+    );
+
     it("keeps cropped native images and their gutter in the actual fullscreen scroller", async () => {
       const { make, result } = await sdk();
       const {
