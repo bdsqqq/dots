@@ -94,33 +94,6 @@ export function ghApi<T = any>(
   }
 }
 
-/**
- * paginated gh api call. collects items across pages.
- * github REST APIs return arrays for list endpoints.
- */
-export function ghApiPaginated<T = any>(
-  endpoint: string,
-  opts?: {
-    params?: Record<string, string | number>;
-    limit?: number;
-    offset?: number;
-  },
-): T[] {
-  const limit = opts?.limit ?? 30;
-  const offset = opts?.offset ?? 0;
-  const perPage = Math.min(limit, 100);
-  const page = Math.floor(offset / perPage) + 1;
-
-  const params: Record<string, string | number> = {
-    ...opts?.params,
-    per_page: perPage,
-    page,
-  };
-
-  const result = ghApi<T[]>(endpoint, { params });
-  return Array.isArray(result) ? result.slice(0, limit) : [];
-}
-
 /** decode base64 content from github contents API. */
 export function decodeBase64Content(encoded: string): string {
   return Buffer.from(encoded.replace(/\n/g, ""), "base64").toString("utf-8");
