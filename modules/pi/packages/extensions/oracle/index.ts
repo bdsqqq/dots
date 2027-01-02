@@ -19,7 +19,6 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 
-import { Container, Text } from "@earendil-works/pi-tui";
 import { Type, type TObject } from "typebox";
 import {
   getEnabledExtensionConfig,
@@ -38,11 +37,9 @@ import { withPromptPatch } from "@bds_pi/prompt-patch";
 import {
   applySessionMeta,
   getFinalOutput,
-  renderAgentTree,
-  renderSubAgentFallback,
-  readSubAgentResult,
   registerSubAgentErrorNormalization,
   subAgentProgress,
+  subAgentRenderers,
   subAgentResult,
   type SingleResult,
 } from "@bds_pi/sub-agent-render";
@@ -241,33 +238,12 @@ export function createOracleTool(
       return subAgentResult(text, singleResult, isError);
     },
 
-    renderCall(args: any, theme: any) {
-      const preview = args.task
-        ? args.task.length > 80
-          ? `${args.task.slice(0, 80)}...`
-          : args.task
-        : "...";
-      let text =
-        theme.fg("toolTitle", theme.bold("oracle ")) + theme.fg("dim", preview);
-      if (args.files?.length) {
-        text += theme.fg(
-          "muted",
-          ` (${args.files.length} file${args.files.length > 1 ? "s" : ""})`,
-        );
-      }
-      return new Text(text, 0, 0);
-    },
-
-    renderResult(result: any, { expanded }: { expanded: boolean }, theme: any) {
-      const details = readSubAgentResult(result.details);
-      if (!details) return renderSubAgentFallback(result, theme);
-      const container = new Container();
-      renderAgentTree(details, container, expanded, theme, {
-        label: "oracle",
-        header: "none",
-      });
-      return container;
-    },
+    ...subAgentRenderers({
+      label: "oracle",
+      preview: "task",
+      max: 80,
+      showFileCount: true,
+    }),
   };
 }
 

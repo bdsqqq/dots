@@ -110,48 +110,6 @@ export function listDirectory(dirPath: string, maxEntries: number): string {
   return headTailList(names, maxEntries).join("\n");
 }
 
-export interface WalkDirOptions {
-  filter?(entry: fs.Dirent, absolutePath: string): boolean;
-  stopWhen?(entry: fs.Dirent, absolutePath: string): boolean;
-}
-
-/**
- * tiny recursive walker for local package internals.
- *
- * this is intentionally literal: no hidden ignore rules, no async layer, no
- * glob language. callers keep ownership of filtering and early-stop policy.
- */
-export function walkDirSync(
-  rootDir: string,
-  options: WalkDirOptions = {},
-): string[] {
-  const matches: string[] = [];
-
-  const walk = (dir: string): boolean => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const absolutePath = path.join(dir, entry.name);
-
-      if (options.stopWhen?.(entry, absolutePath)) {
-        matches.push(absolutePath);
-        return true;
-      }
-
-      if (options.filter?.(entry, absolutePath)) {
-        matches.push(absolutePath);
-      }
-
-      if (entry.isDirectory() && walk(absolutePath)) {
-        return true;
-      }
-    }
-
-    return false;
-  };
-
-  walk(rootDir);
-  return matches;
-}
-
 // inline tests live here so the helper seam can move without depending on the
 // read tool package for coverage.
 if (import.meta.vitest) {
@@ -308,38 +266,6 @@ if (import.meta.vitest) {
           "e.txt",
         ].join("\n"),
       );
-    });
-  });
-
-  describe("walkDirSync", () => {
-    it("collects matching files recursively", () => {
-      const dir = makeTmpDir();
-      mkdirSync(join(dir, "a", "b"), { recursive: true });
-      writeFileSync(join(dir, "root.jsonl"), "x");
-      writeFileSync(join(dir, "a", "b", "leaf.jsonl"), "x");
-      writeFileSync(join(dir, "a", "b", "leaf.txt"), "x");
-
-      expect(
-        walkDirSync(dir, {
-          filter: (entry) => entry.isFile() && entry.name.endsWith(".jsonl"),
-        })
-          .map((file) => path.basename(file))
-          .sort(),
-      ).toEqual(["leaf.jsonl", "root.jsonl"]);
-    });
-
-    it("stops after the first stopWhen match", () => {
-      const dir = makeTmpDir();
-      mkdirSync(join(dir, "a", "b"), { recursive: true });
-      writeFileSync(join(dir, "a", "b", "target.jsonl"), "x");
-      writeFileSync(join(dir, "a", "b", "later.jsonl"), "x");
-
-      const matches = walkDirSync(dir, {
-        stopWhen: (entry) => entry.isFile() && entry.name === "target.jsonl",
-      });
-
-      expect(matches).toHaveLength(1);
-      expect(path.basename(matches[0]!)).toBe("target.jsonl");
     });
   });
 }

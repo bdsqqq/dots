@@ -26,20 +26,7 @@ import {
   addLineNumbers,
   truncate,
 } from "@bds_pi/github-api";
-import {
-  sectionRendererWindowed,
-  textSection,
-  osc8Link,
-  type ContentSection,
-  type SectionLine,
-  type Excerpt,
-} from "@bds_pi/box-format";
-
-/** collapsed: head 3 + tail 5 = 8 visual lines */
-const COLLAPSED_EXCERPTS: Excerpt[] = [
-  { focus: "head" as const, context: 3 },
-  { focus: "tail" as const, context: 5 },
-];
+import { osc8Link, windowedResult } from "@bds_pi/box-format";
 
 // --- typed params interfaces ---
 
@@ -191,36 +178,11 @@ export function createReadGithubTool(): ToolDefinition<any> {
       );
     },
 
-    renderResult(
-      result: any,
-      { expanded }: { expanded: boolean },
-      _theme: any,
-    ) {
-      const content = result.content?.[0];
-      if (!content || content.type !== "text")
-        return new Text("(no output)", 0, 0);
-
-      // parse numbered lines into SectionLine[] with gutters
-      const parsed: SectionLine[] = content.text
-        .split("\n")
-        .map((line: string) => {
-          const m = line.match(/^(\s*\d+): (.*)$/);
-          if (m && m[1] && m[2] !== undefined)
-            return { gutter: m[1].trim(), text: m[2], highlight: true };
-          return { text: line, highlight: true };
-        });
-
-      const section: ContentSection = { blocks: [{ lines: parsed }] };
-      return sectionRendererWindowed(
-        () => [section],
-        {
-          collapsed: { excerpts: COLLAPSED_EXCERPTS },
-          expanded: {},
-        },
-        undefined,
-        expanded,
-      );
-    },
+    renderResult: (result, options) =>
+      windowedResult(result, options, (line) => {
+        const [, gutter, text = line] = line.match(/^\s*(\d+): (.*)$/) ?? [];
+        return { gutter, text };
+      }),
   };
 }
 
@@ -342,24 +304,7 @@ export function createSearchGithubTool(): ToolDefinition<any> {
       );
     },
 
-    renderResult(
-      result: any,
-      { expanded }: { expanded: boolean },
-      _theme: any,
-    ) {
-      const content = result.content?.[0];
-      if (!content || content.type !== "text")
-        return new Text("(no output)", 0, 0);
-      return sectionRendererWindowed(
-        () => [textSection(undefined, content.text)],
-        {
-          collapsed: { excerpts: COLLAPSED_EXCERPTS },
-          expanded: {},
-        },
-        undefined,
-        expanded,
-      );
-    },
+    renderResult: (result, options) => windowedResult(result, options),
   };
 }
 
@@ -442,24 +387,7 @@ export function createListDirectoryGithubTool(): ToolDefinition<any> {
       );
     },
 
-    renderResult(
-      result: any,
-      { expanded }: { expanded: boolean },
-      _theme: any,
-    ) {
-      const content = result.content?.[0];
-      if (!content || content.type !== "text")
-        return new Text("(no output)", 0, 0);
-      return sectionRendererWindowed(
-        () => [textSection(undefined, content.text)],
-        {
-          collapsed: { excerpts: COLLAPSED_EXCERPTS },
-          expanded: {},
-        },
-        undefined,
-        expanded,
-      );
-    },
+    renderResult: (result, options) => windowedResult(result, options),
   };
 }
 
@@ -568,24 +496,7 @@ export function createListRepositoriesTool(): ToolDefinition<any> {
       );
     },
 
-    renderResult(
-      result: any,
-      { expanded }: { expanded: boolean },
-      _theme: any,
-    ) {
-      const content = result.content?.[0];
-      if (!content || content.type !== "text")
-        return new Text("(no output)", 0, 0);
-      return sectionRendererWindowed(
-        () => [textSection(undefined, content.text)],
-        {
-          collapsed: { excerpts: COLLAPSED_EXCERPTS },
-          expanded: {},
-        },
-        undefined,
-        expanded,
-      );
-    },
+    renderResult: (result, options) => windowedResult(result, options),
   };
 }
 
@@ -678,24 +589,7 @@ export function createGlobGithubTool(): ToolDefinition<any> {
       );
     },
 
-    renderResult(
-      result: any,
-      { expanded }: { expanded: boolean },
-      _theme: any,
-    ) {
-      const content = result.content?.[0];
-      if (!content || content.type !== "text")
-        return new Text("(no output)", 0, 0);
-      return sectionRendererWindowed(
-        () => [textSection(undefined, content.text)],
-        {
-          collapsed: { excerpts: COLLAPSED_EXCERPTS },
-          expanded: {},
-        },
-        undefined,
-        expanded,
-      );
-    },
+    renderResult: (result, options) => windowedResult(result, options),
   };
 }
 
@@ -824,24 +718,7 @@ export function createCommitSearchTool(): ToolDefinition<any> {
       );
     },
 
-    renderResult(
-      result: any,
-      { expanded }: { expanded: boolean },
-      _theme: any,
-    ) {
-      const content = result.content?.[0];
-      if (!content || content.type !== "text")
-        return new Text("(no output)", 0, 0);
-      return sectionRendererWindowed(
-        () => [textSection(undefined, content.text)],
-        {
-          collapsed: { excerpts: COLLAPSED_EXCERPTS },
-          expanded: {},
-        },
-        undefined,
-        expanded,
-      );
-    },
+    renderResult: (result, options) => windowedResult(result, options),
   };
 }
 
@@ -936,24 +813,7 @@ export function createDiffTool(): ToolDefinition<any> {
       );
     },
 
-    renderResult(
-      result: any,
-      { expanded }: { expanded: boolean },
-      _theme: any,
-    ) {
-      const content = result.content?.[0];
-      if (!content || content.type !== "text")
-        return new Text("(no output)", 0, 0);
-      return sectionRendererWindowed(
-        () => [textSection(undefined, content.text)],
-        {
-          collapsed: { excerpts: COLLAPSED_EXCERPTS },
-          expanded: {},
-        },
-        undefined,
-        expanded,
-      );
-    },
+    renderResult: (result, options) => windowedResult(result, options),
   };
 }
 

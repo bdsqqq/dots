@@ -23,7 +23,7 @@ import type {
   ExtensionAPI,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Text } from "@earendil-works/pi-tui";
+import { Container } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
   getEnabledExtensionConfig,
@@ -41,12 +41,9 @@ import { withPromptPatch } from "@bds_pi/prompt-patch";
 import {
   applySessionMeta,
   getFinalOutput,
-  getResultOutput,
-  renderAgentTree,
-  renderSubAgentFallback,
-  readSubAgentResult,
   registerSubAgentErrorNormalization,
   subAgentProgress,
+  subAgentRenderers,
   subAgentResult,
   type SingleResult,
 } from "@bds_pi/sub-agent-render";
@@ -386,41 +383,13 @@ export function createCodeReviewTool(
       return subAgentResult(text, singleResult, isError);
     },
 
-    renderCall(args: any, theme: any) {
-      const desc = args.diff_description || "...";
-      const preview = desc.length > 70 ? `${desc.slice(0, 70)}...` : desc;
-      let text =
-        theme.fg("toolTitle", theme.bold("code_review ")) +
-        theme.fg("dim", preview);
-      if (args.files?.length) {
-        text += theme.fg(
-          "muted",
-          ` (${args.files.length} file${args.files.length > 1 ? "s" : ""})`,
-        );
-      }
-      return new Text(text, 0, 0);
-    },
-
-    renderResult(result: any, { expanded }: { expanded: boolean }, theme: any) {
-      const details = readSubAgentResult(result.details);
-      if (!details) return renderSubAgentFallback(result, theme);
-
-      const container = new Container();
-
-      // parse Markdown comments from output for summary line
-      const output = getResultOutput(details);
-      const comments = parseReviewMarkdown(output);
-      if (comments.length > 0) {
-        const summary = formatReviewSummary(comments);
-        container.addChild(new Text(theme.fg("accent", summary), 0, 0));
-      }
-
-      renderAgentTree(details, container, expanded, theme, {
-        label: "code_review",
-        header: "none",
-      });
-      return container;
-    },
+    ...subAgentRenderers({
+      label: "code_review",
+      preview: "diff_description",
+      max: 70,
+      showFileCount: true,
+      summarize: (output) => formatReviewSummary(parseReviewMarkdown(output)),
+    }),
   };
 }
 

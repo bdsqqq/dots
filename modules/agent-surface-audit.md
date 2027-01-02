@@ -66,8 +66,6 @@ still needs assessment against actual tasks.
 - [git/default.nix:50](git/default.nix#L50): Git preferences inline,
   mixed with generated credential-helper and executable paths. split ordinary
   preferences from required wiring before proposing a native writable file.
-- [tmux/default.nix:475](tmux/default.nix#L475): plugin and main
-  `extraConfig` strings, including Nix-derived commands.
 - [niri/home.nix:261](niri/home.nix#L261): typed compositor settings;
   additional raw KDL and dconf settings are in the same module.
   [niri/default.nix:75](niri/default.nix#L75) also generates the terminal

@@ -37,9 +37,7 @@ in
     ../../modules/git
     ../../modules/tealdeer
     ../../modules/trash
-    (import ../../modules/zmx).module
     ../../modules/direnv
-    ../../modules/tmux
     ../../modules/agents
     ../../modules/gog
     ../../modules/wacli

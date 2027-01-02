@@ -1,0 +1,273 @@
+=== compound command, 30 lines · 80 columns · collapsed
+
+ ✓ $ cd /tmp &&
+ │ ├ $ ls -la |
+ │ ├ $ head -40 &&
+ │ ╰ $ echo done (timeout 30s)
+ │ line 1
+ │ line 2
+ │ line 3
+ │ · ··· 22 more lines
+ │ line 26
+ │ line 27
+ │ line 28
+ │ line 29
+ │ line 30
+ ╰────
+
+=== compound command, 30 lines · 80 columns · expanded
+
+ ✓ $ cd /tmp && ls -la | head -40 && echo done (timeout 30s)
+ │ line 1
+ │ line 2
+ │ line 3
+ │ line 4
+ │ line 5
+ │ line 6
+ │ line 7
+ │ line 8
+ │ line 9
+ │ line 10
+ │ line 11
+ │ line 12
+ │ line 13
+ │ line 14
+ │ line 15
+ │ line 16
+ │ line 17
+ │ line 18
+ │ line 19
+ │ line 20
+ │ line 21
+ │ line 22
+ │ line 23
+ │ line 24
+ │ line 25
+ │ line 26
+ │ line 27
+ │ line 28
+ │ line 29
+ │ line 30
+ ╰────
+
+=== compound command, 30 lines · 20 columns · collapsed
+
+ ✓ $ cd /tmp &&
+ │ ├ $ ls -la |
+ │ ├ $ head -40 &&
+ │ ╰ $ echo done (…
+ │ line 1
+ │ line 2
+ │ line 3
+ │ · ··· 22 more l…
+ │ line 26
+ │ line 27
+ │ line 28
+ │ line 29
+ │ line 30
+ ╰────
+
+=== compound command, 30 lines · 20 columns · expanded
+
+ ✓ $ cd /tmp && ls
+ │ -la | head -40
+ │ && echo done
+ │ (timeout 30s)
+ │ line 1
+ │ line 2
+ │ line 3
+ │ line 4
+ │ line 5
+ │ line 6
+ │ line 7
+ │ line 8
+ │ line 9
+ │ line 10
+ │ line 11
+ │ line 12
+ │ line 13
+ │ line 14
+ │ line 15
+ │ line 16
+ │ line 17
+ │ line 18
+ │ line 19
+ │ line 20
+ │ line 21
+ │ line 22
+ │ line 23
+ │ line 24
+ │ line 25
+ │ line 26
+ │ line 27
+ │ line 28
+ │ line 29
+ │ line 30
+ ╰────
+
+=== compound command, 30 lines and a wrapped one · 80 columns · collapsed
+
+ ✓ $ cd /tmp &&
+ │ ├ $ ls -la |
+ │ ├ $ head -40 &&
+ │ ╰ $ echo done (timeout 30s)
+ │ line 1
+ │ line 2
+ │ line 3
+ │ · ··· 25 more lines
+ │ line 29
+ │ line 30
+ │ a very long line that wraps
+ │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+ ╰────
+
+=== compound command, 30 lines and a wrapped one · 80 columns · expanded
+
+ ✓ $ cd /tmp && ls -la | head -40 && echo done (timeout 30s)
+ │ line 1
+ │ line 2
+ │ line 3
+ │ line 4
+ │ line 5
+ │ line 6
+ │ line 7
+ │ line 8
+ │ line 9
+ │ line 10
+ │ line 11
+ │ line 12
+ │ line 13
+ │ line 14
+ │ line 15
+ │ line 16
+ │ line 17
+ │ line 18
+ │ line 19
+ │ line 20
+ │ line 21
+ │ line 22
+ │ line 23
+ │ line 24
+ │ line 25
+ │ line 26
+ │ line 27
+ │ line 28
+ │ line 29
+ │ line 30
+ │ a very long line that wraps
+ │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+ ╰────
+
+=== compound command, 30 lines and a wrapped one · 20 columns · collapsed
+
+ ✓ $ cd /tmp &&
+ │ ├ $ ls -la |
+ │ ├ $ head -40 &&
+ │ ╰ $ echo done (…
+ │ line 1
+ │ line 2
+ │ line 3
+ │ · ··· 32 more l…
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxx
+ ╰────
+
+=== compound command, 30 lines and a wrapped one · 20 columns · expanded
+
+ ✓ $ cd /tmp && ls
+ │ -la | head -40
+ │ && echo done
+ │ (timeout 30s)
+ │ line 1
+ │ line 2
+ │ line 3
+ │ line 4
+ │ line 5
+ │ line 6
+ │ line 7
+ │ line 8
+ │ line 9
+ │ line 10
+ │ line 11
+ │ line 12
+ │ line 13
+ │ line 14
+ │ line 15
+ │ line 16
+ │ line 17
+ │ line 18
+ │ line 19
+ │ line 20
+ │ line 21
+ │ line 22
+ │ line 23
+ │ line 24
+ │ line 25
+ │ line 26
+ │ line 27
+ │ line 28
+ │ line 29
+ │ line 30
+ │ a very long line
+ │ that wraps
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxxxxxxxxxx
+ │ xxxxxxxx
+ ╰────
+
+=== linked output · 80 columns · collapsed and expanded
+
+ ✓ $ gh pr view
+ │ see pull request 1 for details
+ ╰────
+
+=== linked output · 20 columns · collapsed and expanded
+
+ ✓ $ gh pr view
+ │ see pull request
+ │ 1 for details
+ ╰────
+
+=== error · 80 columns · collapsed and expanded
+
+ ✕ $ exit 23
+ │ boom
+ │ [exit code 23]
+ ╰────
+
+=== error · 20 columns · collapsed and expanded
+
+ ✕ $ exit 23
+ │ boom
+ │ [exit code 23]
+ ╰────
+
+=== pending · 80 columns · collapsed and expanded
+
+ ● $ sleep 5
+
+=== pending · 20 columns · collapsed and expanded
+
+ ● $ sleep 5
+
+=== empty output · 80 columns · collapsed and expanded
+
+ ✓ $ true
+ │ (no output)
+ ╰────
+
+=== empty output · 20 columns · collapsed and expanded
+
+ ✓ $ true
+ │ (no output)
+ ╰────

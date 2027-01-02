@@ -13,6 +13,7 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { windowedText } from "@bds_pi/box-format";
 import {
   clearConfigCache,
   getEnabledExtensionConfig,
@@ -415,9 +416,10 @@ export function createWebSearchTool(
       return new Text(text, 0, 0);
     },
 
-    renderResult(result: any) {
-      const text = result.content?.[0];
-      return new Text(text?.type === "text" ? text.text : "(no output)", 0, 0);
+    renderResult(result: any, options: any) {
+      const content = result.content?.[0];
+      const text = content?.type === "text" ? content.text : "(no output)";
+      return windowedText(text, options);
     },
   };
 }

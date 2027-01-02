@@ -18,7 +18,6 @@ import type {
   ExtensionAPI,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
   getEnabledExtensionConfig,
@@ -36,11 +35,9 @@ import { withPromptPatch } from "@bds_pi/prompt-patch";
 import {
   applySessionMeta,
   getFinalOutput,
-  renderAgentTree,
-  renderSubAgentFallback,
-  readSubAgentResult,
   registerSubAgentErrorNormalization,
   subAgentProgress,
+  subAgentRenderers,
   subAgentResult,
   type SingleResult,
 } from "@bds_pi/sub-agent-render";
@@ -232,30 +229,7 @@ export function createLibrarianTool(
       return subAgentResult(text, singleResult, isError);
     },
 
-    renderCall(args: any, theme: any) {
-      const preview = args.query
-        ? args.query.length > 80
-          ? `${args.query.slice(0, 80)}...`
-          : args.query
-        : "...";
-      return new Text(
-        theme.fg("toolTitle", theme.bold("librarian ")) +
-          theme.fg("dim", preview),
-        0,
-        0,
-      );
-    },
-
-    renderResult(result: any, { expanded }: { expanded: boolean }, theme: any) {
-      const details = readSubAgentResult(result.details);
-      if (!details) return renderSubAgentFallback(result, theme);
-      const container = new Container();
-      renderAgentTree(details, container, expanded, theme, {
-        label: "librarian",
-        header: "none",
-      });
-      return container;
-    },
+    ...subAgentRenderers({ label: "librarian", preview: "query", max: 80 }),
   };
 }
 

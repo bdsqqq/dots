@@ -14,11 +14,11 @@ import type { Message, Usage } from "@earendil-works/pi-ai";
 import {
   getMarkdownTheme,
   type ExtensionAPI,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   Container,
-  MarkerColumn,
   Markdown,
   Text,
   stripTerminalSequences,
@@ -621,7 +621,7 @@ export function getToolDisplayItems(messages: unknown[]): ToolDisplayItem[] {
   });
 }
 
-export function getResultOutput(result: SingleResult): string {
+function getResultOutput(result: SingleResult): string {
   return result.output ?? getFinalOutput(result.messages ?? []);
 }
 
@@ -653,7 +653,7 @@ function trimBlankLines(text: string): string {
   return lines.slice(start, end).join("\n");
 }
 
-export function renderSubAgentFallback(result: any, _theme: any): Component {
+function renderSubAgentFallback(result: any): Component {
   const text =
     trimBlankLines(
       result.content
@@ -671,36 +671,11 @@ export function renderAgentTree(
   container: Container,
   showExpanded: boolean,
   theme: any,
-  labelOrOpts?:
-    | string
-    | {
-        label?: string;
-        header?: "full" | "none";
-        summary?: "tree" | "plain";
-      },
 ): void {
   const fg = theme.fg.bind(theme);
-  const opts =
-    typeof labelOrOpts === "string"
-      ? {
-          label: labelOrOpts,
-          header: "full" as const,
-          summary: "plain" as const,
-        }
-      : {
-          label: labelOrOpts?.label,
-          header: labelOrOpts?.header ?? ("full" as const),
-          summary: labelOrOpts?.summary ?? ("plain" as const),
-        };
   const mdTheme = getMarkdownTheme();
   const output = trimBlankLines(getResultOutput(r)) || "(no output)";
-  const markdown = new Markdown(output, 0, 0, mdTheme);
-  const answer =
-    opts.summary === "tree"
-      ? new MarkerColumn(fg("muted", "├"), markdown, {
-          continuationMarker: fg("muted", "│"),
-        })
-      : markdown;
+  const answer = new Markdown(output, 0, 0, mdTheme);
   const task = new Text(fg("dim", `Task: ${r.task}`), 0, 0);
   const isError =
     r.lifecycle?.status === "failed" ||
@@ -781,8 +756,6 @@ export function renderAgentTree(
         );
         rows.push(...rendered.slice(-tail));
       };
-      if (opts.header === "full")
-        line(fg("toolTitle", theme.bold(opts.label ?? r.agent)));
       // Failure reasons must not follow a long successful-looking partial answer.
       if (isError) section(error, 3);
       section(answer, showExpanded ? 26 : 8);
@@ -813,6 +786,42 @@ export function renderAgentTree(
       error.invalidate();
     },
   });
+}
+
+/** the call row and result body shared by every sub-agent tool. */
+export function subAgentRenderers(options: {
+  label: string;
+  /** name of the argument previewed in the call row. */
+  preview: string;
+  /** preview characters kept before "...". */
+  max: number;
+  showFileCount?: boolean;
+  /** headline above the result; an empty string adds no row. */
+  summarize?: (output: string) => string;
+}): Required<Pick<ToolDefinition, "renderCall" | "renderResult">> {
+  const { label, preview, max, showFileCount, summarize } = options;
+  return {
+    renderCall(args: any, theme) {
+      const value = args[preview] || "...";
+      const shown = value.length > max ? `${value.slice(0, max)}...` : value;
+      let text =
+        theme.fg("toolTitle", theme.bold(`${label} `)) + theme.fg("dim", shown);
+      const files = showFileCount ? args.files?.length : 0;
+      if (files)
+        text += theme.fg("muted", ` (${files} file${files > 1 ? "s" : ""})`);
+      return new Text(text, 0, 0);
+    },
+    renderResult(result, { expanded }, theme) {
+      const details = readSubAgentResult(result.details);
+      if (!details) return renderSubAgentFallback(result);
+      const container = new Container();
+      const summary = summarize?.(getResultOutput(details));
+      if (summary)
+        container.addChild(new Text(theme.fg("accent", summary), 0, 0));
+      renderAgentTree(details, container, expanded, theme);
+      return container;
+    },
+  };
 }
 
 // --- inline tests ---
@@ -853,15 +862,12 @@ if (import.meta.vitest) {
     });
 
     it("returns detail-less content without a parent frame", () => {
-      const component = renderSubAgentFallback(
-        {
-          content: [
-            { type: "text", text: "first line" },
-            { type: "text", text: "second line" },
-          ],
-        },
-        mockTheme,
-      );
+      const component = renderSubAgentFallback({
+        content: [
+          { type: "text", text: "first line" },
+          { type: "text", text: "second line" },
+        ],
+      });
 
       expect(component.render(40).map((line) => line.trimEnd())).toEqual([
         "first line",
@@ -891,7 +897,7 @@ if (import.meta.vitest) {
       };
       const container = new Container();
 
-      renderAgentTree(result, container, false, mockTheme, { header: "none" });
+      renderAgentTree(result, container, false, mockTheme);
 
       expect(container.render(40).map((line) => line.trimEnd())).toEqual([
         "summary line one",
@@ -899,7 +905,7 @@ if (import.meta.vitest) {
       ]);
     });
 
-    it("keeps summary connectors and bounds task context separately", () => {
+    it("keeps activity rows on one line when they do not fit", () => {
       const result: SingleResult = {
         agent: "delegate",
         task: "verify settlement and abort findings",
@@ -926,17 +932,14 @@ if (import.meta.vitest) {
       };
       const container = new Container();
 
-      renderAgentTree(result, container, true, mockTheme, {
-        header: "none",
-        summary: "tree",
-      });
+      renderAgentTree(result, container, true, mockTheme);
 
       expect(
         container
           .render(20)
           .map((line) => stripTerminalSequences(line).trimEnd()),
       ).toEqual([
-        "├ (no output)",
+        "(no output)",
         "╰ ⋯ Grep /failure/ …",
         "/tool-output for fu…",
       ]);
@@ -969,9 +972,7 @@ if (import.meta.vitest) {
       };
       const container = new Container();
 
-      renderAgentTree(result, container, false, mockTheme, {
-        header: "none",
-      });
+      renderAgentTree(result, container, false, mockTheme);
 
       const rows = container
         .render(80)
@@ -1003,9 +1004,7 @@ if (import.meta.vitest) {
       };
       const container = new Container();
 
-      renderAgentTree(result, container, false, mockTheme, {
-        header: "none",
-      });
+      renderAgentTree(result, container, false, mockTheme);
 
       expect(container.render(80).map((line) => line.trimEnd())).toEqual([
         "[aborted]",
@@ -1076,9 +1075,7 @@ if (import.meta.vitest) {
     });
     const view = (source: SingleResult, expanded: boolean) => {
       const container = new Container();
-      renderAgentTree(source, container, expanded, mockTheme, {
-        header: "none",
-      });
+      renderAgentTree(source, container, expanded, mockTheme);
       return container;
     };
 
@@ -1996,7 +1993,7 @@ if (import.meta.vitest) {
         },
       ]);
       const rendered = new Container();
-      renderAgentTree(old!, rendered, true, mockTheme, { header: "none" });
+      renderAgentTree(old!, rendered, true, mockTheme);
       expect(rendered.render(60).join("\n")).toContain("src/main.ts");
       expect(rendered.render(60).join("\n")).toContain("legacy final");
     });
@@ -2099,11 +2096,11 @@ if (import.meta.vitest) {
       if (!details) throw new Error("expected a valid shared result");
 
       const collapsed = new Container();
-      renderAgentTree(details, collapsed, false, mockTheme, { header: "none" });
+      renderAgentTree(details, collapsed, false, mockTheme);
       expect(collapsed.render(40).join("\n")).toContain("answer");
 
       const expanded = new Container();
-      renderAgentTree(details, expanded, true, mockTheme, { header: "none" });
+      renderAgentTree(details, expanded, true, mockTheme);
       expect(expanded.render(40).join("\n")).not.toContain(
         "explain the call path",
       );

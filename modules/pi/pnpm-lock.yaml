@@ -282,9 +282,6 @@ importers:
 
   packages/core/box-format:
     dependencies:
-      '@bds_pi/show':
-        specifier: workspace:*
-        version: link:../show
       '@earendil-works/pi-tui':
         specifier: 'catalog:'
         version: 1.11.0(patch_hash=621d6666e708ebd59ff33eb6c5cac6abe3d79593ac46bec177e3c7f29c620ad3)
@@ -338,13 +335,6 @@ importers:
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
 
   packages/core/mentions:
-    dependencies:
-      '@bds_pi/fs':
-        specifier: workspace:*
-        version: link:../fs
-      '@bds_pi/sessions':
-        specifier: workspace:*
-        version: link:../sessions
     devDependencies:
       vitest:
         specifier: ^5.1.0
@@ -390,12 +380,6 @@ importers:
 
   packages/core/sessions: {}
 
-  packages/core/show:
-    devDependencies:
-      vitest:
-        specifier: ^5.1.0
-        version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
-
   packages/core/sub-agent-render:
     dependencies:
       '@bds_pi/pi-spawn':
@@ -437,8 +421,6 @@ importers:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
 
-  packages/core/tui: {}
-
   packages/core/web-retrieval:
     dependencies:
       typebox:
@@ -478,9 +460,6 @@ importers:
       '@bds_pi/tool-policy':
         specifier: workspace:*
         version: link:../../core/tool-policy
-      '@bds_pi/tui':
-        specifier: workspace:*
-        version: link:../../core/tui
       typebox:
         specifier: 'catalog:'
         version: 1.4.10
@@ -488,6 +467,9 @@ importers:
       '@earendil-works/pi-coding-agent':
         specifier: 'catalog:'
         version: 1.11.0(patch_hash=7995f078f81b973cb93977779b740a30366cb883e27bd7718fbbc8f62bd69039)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
+      '@earendil-works/pi-tui':
+        specifier: 'catalog:'
+        version: 1.11.0(patch_hash=621d6666e708ebd59ff33eb6c5cac6abe3d79593ac46bec177e3c7f29c620ad3)
       vitest:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
@@ -706,6 +688,9 @@ importers:
 
   packages/extensions/read-web-page:
     dependencies:
+      '@bds_pi/box-format':
+        specifier: workspace:*
+        version: link:../../core/box-format
       '@bds_pi/config':
         specifier: workspace:*
         version: link:../../core/config
@@ -758,9 +743,6 @@ importers:
       '@bds_pi/config':
         specifier: workspace:*
         version: link:../../core/config
-      '@bds_pi/mentions':
-        specifier: workspace:*
-        version: link:../../core/mentions
       '@earendil-works/pi-ai':
         specifier: 'catalog:'
         version: 1.11.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)
@@ -815,6 +797,9 @@ importers:
 
   packages/extensions/web-search:
     dependencies:
+      '@bds_pi/box-format':
+        specifier: workspace:*
+        version: link:../../core/box-format
       '@bds_pi/config':
         specifier: workspace:*
         version: link:../../core/config
@@ -837,15 +822,6 @@ importers:
       vitest:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
-
-  packages/extensions/zmx:
-    devDependencies:
-      '@earendil-works/pi-coding-agent':
-        specifier: 'catalog:'
-        version: 1.11.0(patch_hash=7995f078f81b973cb93977779b740a30366cb883e27bd7718fbbc8f62bd69039)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)
-      '@earendil-works/pi-tui':
-        specifier: 'catalog:'
-        version: 1.11.0(patch_hash=621d6666e708ebd59ff33eb6c5cac6abe3d79593ac46bec177e3c7f29c620ad3)
 
 packages:
 

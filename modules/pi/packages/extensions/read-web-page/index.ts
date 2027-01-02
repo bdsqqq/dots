@@ -8,6 +8,7 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { windowedText } from "@bds_pi/box-format";
 import {
   Type,
   type Static,
@@ -661,15 +662,12 @@ export function createReadWebPageTool(
         0,
       );
     },
-    renderResult(result) {
-      return new Text(
-        result.content
-          .filter((c) => c.type === "text")
-          .map((c) => c.text)
-          .join("\n"),
-        0,
-        0,
-      );
+    renderResult(result, options) {
+      const text = result.content
+        .filter((c) => c.type === "text")
+        .map((c) => c.text)
+        .join("\n");
+      return windowedText(text, options);
     },
   };
 }

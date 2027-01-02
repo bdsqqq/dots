@@ -1,284 +1,109 @@
 /**
- * Diagnostic content sections: labels, line-number gutters and visual-line
- * excerpts. The transcript shell owns lifecycle markers, padding and framing.
+ * Shared content for tool rows: windowed text results and terminal links. The
+ * transcript shell owns status markers, padding and framing.
  */
 
 import {
   Text,
   truncateToWidth,
-  visibleWidth as nativeVisibleWidth,
+  visibleWidth,
   type Component,
 } from "@earendil-works/pi-tui";
-import { windowItems, type Excerpt } from "@bds_pi/show";
 
-const DIM = "\x1b[2m";
-const RST = "\x1b[0m";
+/** terminal rows a collapsed result keeps at each end. */
+const HEAD_ROWS = 3;
+const TAIL_ROWS = 5;
 
-function visibleWidth(text: string): number {
-  return nativeVisibleWidth(text.replace(/\t/g, "    "));
-}
+const dim = (text: string) => `\x1b[2m${text}\x1b[0m`;
 
-export interface SectionLine {
-  /** optional gutter text (e.g., line number). right-aligned to gutter width. */
-  gutter?: string;
-  /** line content */
+/** one line of output, before wrapping. */
+export interface ResultLine {
   text: string;
-  /** when true, gutter + content render at base color instead of dim */
-  highlight?: boolean;
+  /** shown right-aligned before a `│` on the line's first row, e.g. a line number. */
+  gutter?: string | undefined;
 }
 
-export interface SectionBlock {
-  lines: SectionLine[];
-}
-
-export interface ContentSection {
-  /** Optional section label, without an enclosing frame. */
-  header?: string;
-  /** contiguous blocks. gaps between blocks show · elision marker. */
-  blocks: SectionBlock[];
-}
-
-// --- visual-line-aware rendering (show + box-format pipeline) ---
-
-/** re-export Excerpt so consumers import from box-format only */
-export type { Excerpt };
-
-/** intermediate visual line produced by expanding SectionLine text */
-interface VisualSectionLine {
-  text: string;
-  gutter: string;
-  highlight: boolean;
-  isElision: boolean;
-  isGap: boolean;
+/** replaces the middle of rendered rows with an omission row. */
+function windowRows(
+  rows: readonly string[],
+  width: number,
+  indent = 0,
+): readonly string[] {
+  const hidden = rows.length - HEAD_ROWS - TAIL_ROWS;
+  if (hidden <= 0) return rows;
+  const omission = dim(`${" ".repeat(indent)}· ··· ${hidden} more lines`);
+  return [
+    ...rows.slice(0, HEAD_ROWS),
+    truncateToWidth(omission, width, "…"),
+    ...rows.slice(-TAIL_ROWS),
+  ];
 }
 
 /**
- * expand a block's logical SectionLine[] to visual lines at contentWidth.
- * wrapping is done by pi-tui's Text.render(). first visual line of
- * a wrapped logical line gets the gutter; continuation lines get "".
+ * Renders text as one `Text`, windowed when collapsed. Unlike
+ * `windowedResult`, it wraps the text whole, so CRLF stays one line break and
+ * colors and links that span lines carry over to later rows.
  */
-function expandBlock(
-  block: SectionBlock,
-  contentWidth: number,
-): VisualSectionLine[] {
-  const result: VisualSectionLine[] = [];
-  for (const line of block.lines) {
-    const visualLines =
-      contentWidth > 0 && line.text !== ""
-        ? new Text(line.text, 0, 0).render(contentWidth)
-        : [line.text];
-
-    for (let i = 0; i < visualLines.length; i++) {
-      const visualLine = visualLines[i];
-      if (visualLine === undefined) continue;
-      result.push({
-        text: visualLine,
-        gutter: i === 0 ? (line.gutter ?? "") : "",
-        highlight: line.highlight ?? false,
-        isElision: false,
-        isGap: false,
-      });
-    }
-  }
-  return result;
-}
-
-/**
- * compute the chrome prefix width for a given gutter width.
- * with gutter:  "  42 │ " = gutterWidth + 3
- * without:      no prefix
- */
-function chromeWidth(gutterWidth: number): number {
-  return gutterWidth > 0 ? gutterWidth + 3 : 0;
-}
-
-export interface SectionWindowOptions {
-  /** max sections to show (rest get "… N more" footer) */
-  maxSections?: number;
-  /**
-   * excerpts applied independently to each block's visual lines.
-   * e.g., [{ focus: "head", context: 12 }, { focus: "tail", context: 13 }]
-   * caps each block at 25 visual lines (head 12 + tail 13).
-   */
-  excerpts?: Excerpt[];
-}
-
-/**
- * Visual-line-aware content renderer.
- *
- * Compute gutter width, wrap content, then window each block independently.
- *
- * wraps content to fit width
- * via pi-tui Text.render(). truncateToWidth is kept as a safety net.
- *
- * usage:
- *   formatSectionsWindowed(
- *     sections,
- *     { excerpts: [{ focus: "head", context: 12 }, { focus: "tail", context: 13 }] },
- *     ["some notice"],
- *     90,
- *   )
- */
-export function formatSectionsWindowed(
-  sections: ContentSection[],
-  opts: SectionWindowOptions = {},
-  notices?: string[],
-  width?: number,
-): string {
-  const maxSections = opts.maxSections ?? sections.length;
-  const excerpts = opts.excerpts ?? [];
-  const shown = sections.slice(0, maxSections);
-  const out: string[] = [];
-
-  const safeWidth = width != null ? Math.max(0, width) : undefined;
-  if (safeWidth === 0) return "";
-  const clamp = (line: string): string =>
-    safeWidth != null ? truncateToWidth(line, safeWidth, "…") : line;
-
-  const chrome = { dim: (s: string) => `${DIM}${s}${RST}` };
-
-  for (let si = 0; si < shown.length; si++) {
-    const section = shown[si];
-    if (!section) continue;
-
-    // compute gutter width from all lines (before any windowing)
-    const allGutters = section.blocks.flatMap((b) =>
-      b.lines.map((l) => l.gutter ?? ""),
-    );
-    const gw = Math.max(0, ...allGutters.map((g) => g.length));
-    const pad = " ".repeat(gw);
-
-    // compute content width for visual-line expansion
-    const cw = chromeWidth(gw);
-    const contentWidth = safeWidth != null ? Math.max(1, safeWidth - cw) : 80;
-
-    if (si > 0) out.push("");
-
-    // Section labels are content; the transcript shell owns the outer frame.
-    if (section.header != null) out.push(clamp(chrome.dim(section.header)));
-
-    for (let bi = 0; bi < section.blocks.length; bi++) {
-      const block = section.blocks[bi];
-      if (!block) continue;
-      // gap marker between blocks
-      if (bi > 0) {
-        out.push(gw > 0 ? `${DIM}${pad} ·${RST}` : `${DIM}·${RST}`);
-      }
-
-      // expand to visual lines at content width
-      const expanded = expandBlock(block, contentWidth);
-
-      // apply per-block excerpts
-      const windowed =
-        excerpts.length > 0
-          ? windowItems(expanded, excerpts, (count): VisualSectionLine => ({
-              text: `· ··· ${count} more lines`,
-              gutter: "",
-              highlight: false,
-              isElision: true,
-              isGap: false,
-            }))
-          : { items: expanded, skippedRanges: [] as Array<[number, number]> };
-
-      // render each visual line with chrome
-      for (const vl of windowed.items) {
-        if (vl.isElision) {
-          const prefix = gw > 0 ? `${pad} ` : "";
-          out.push(`${DIM}${prefix}${vl.text}${RST}`);
-        } else if (gw > 0) {
-          const gutter = vl.gutter.padStart(gw);
-          if (vl.highlight) {
-            out.push(clamp(`${gutter} ${DIM}│${RST} ${vl.text}`));
-          } else {
-            out.push(clamp(`${DIM}${gutter} │ ${vl.text}${RST}`));
-          }
-        } else {
-          if (vl.highlight) {
-            out.push(clamp(vl.text));
-          } else {
-            out.push(clamp(`${DIM}${vl.text}${RST}`));
-          }
-        }
-      }
-    }
-  }
-
-  // section elision
-  if (sections.length > maxSections) {
-    const rem = sections.length - maxSections;
-    out.push(`${DIM}… ${rem} more${RST}`);
-  }
-
-  if (notices?.length) {
-    out.push("");
-    out.push(clamp(`${DIM}[${notices.join(". ")}]${RST}`));
-  }
-
-  return out.map(clamp).join("\n");
-}
-
-/**
- * convenience: wrap a single text block in a box section with no gutter.
- * all lines get highlight=true (base color) by default.
- */
-export function textSection(
-  header: string | undefined,
+export function windowedText(
   text: string,
-  dim = false,
-): ContentSection {
+  { expanded }: { expanded: boolean },
+): Component {
+  const full = new Text(text, 0, 0);
+  if (expanded) return full;
   return {
-    ...(header != null && { header }),
-    blocks: [
-      {
-        lines: text.split("\n").map((line) => ({
-          text: line,
-          highlight: !dim,
-        })),
-      },
-    ],
+    render: (width) => windowRows(full.render(width), width),
+    invalidate: () => full.invalidate(),
   };
 }
 
 /**
- * Content-only section renderer; the transcript shell owns the outer frame.
- * Caches by (width, expanded).
+ * Renders a tool's text result. Collapsed, it keeps the first and last rows,
+ * because commands and errors tend to explain themselves at the ends.
+ *
+ * Returns content only: the transcript shell adds the status marker, rail and
+ * footer. `toLine` styles a line or splits off its gutter. It runs per render,
+ * so theme colors stay current.
  */
-export function sectionRendererWindowed(
-  buildSections: () => ContentSection[],
-  opts: { collapsed: SectionWindowOptions; expanded: SectionWindowOptions },
-  notices?: string[],
-  expanded: boolean = false,
-): Component & { invalidate(): void } {
-  let cachedWidth: number | undefined;
-  let cachedExpanded: boolean | undefined;
-  let cachedLines: string[] | undefined;
+export function windowedResult(
+  result: { content: readonly { type: string; text?: string }[] },
+  { expanded }: { expanded: boolean },
+  toLine: (line: string) => ResultLine = (text) => ({ text }),
+): Component {
+  const content = result.content?.[0];
+  if (content?.type !== "text") return new Text("(no output)", 0, 0);
+  const source = content.text ?? "";
+  let cached: { width: number; rows: string[] } | undefined;
 
   return {
-    render(width: number): string[] {
+    render(width) {
       if (width <= 0) return [];
-      if (
-        cachedLines !== undefined &&
-        cachedExpanded === expanded &&
-        cachedWidth === width
-      ) {
-        return cachedLines;
-      }
-      const sections = buildSections();
-      const visual = formatSectionsWindowed(
-        sections,
-        expanded ? opts.expanded : opts.collapsed,
-        notices,
-        width,
+      if (cached?.width === width) return cached.rows;
+
+      const lines = source.split("\n").map(toLine);
+      const gutterWidth = lines.reduce(
+        (max, { gutter = "" }) => Math.max(max, gutter.length),
+        0,
       );
-      cachedLines = visual.split("\n");
-      cachedExpanded = expanded;
-      cachedWidth = width;
-      return cachedLines;
+      const textWidth = Math.max(1, width - (gutterWidth && gutterWidth + 3));
+      const rows = lines.flatMap(({ text, gutter = "" }) => {
+        const wrapped = text ? new Text(text, 0, 0).render(textWidth) : [""];
+        if (!gutterWidth) return wrapped;
+        return wrapped.map(
+          (row, i) =>
+            `${(i ? "" : gutter).padStart(gutterWidth)} ${dim("│")} ${row}`,
+        );
+      });
+
+      const shown = expanded
+        ? rows
+        : windowRows(rows, width, gutterWidth && gutterWidth + 1);
+      // a gutter can be wider than the terminal.
+      const clamped = shown.map((row) => truncateToWidth(row, width, "…"));
+      cached = { width, rows: clamped.length ? clamped : [""] };
+      return cached.rows;
     },
     invalidate() {
-      cachedLines = undefined;
-      cachedExpanded = undefined;
-      cachedWidth = undefined;
+      cached = undefined;
     },
   };
 }
@@ -605,7 +430,7 @@ if (import.meta.vitest) {
         "modes/interactive/components/visual-truncate.js",
       );
       const before = await import(
-        new URL("./rendering-preview-before.ts", import.meta.url).href
+        new URL("./preview-before.fixture.ts", import.meta.url).href
       );
       const text = Array.from({ length: 30 }, (_, n) => `ROW_${n}`).join("\n");
       const accepts = (implementation: any) => {
@@ -1896,6 +1721,101 @@ if (import.meta.vitest) {
       }
     });
 
+    it.each(["kitty", "iterm2"] as const)(
+      "dispatches framed %s images through the regular screen",
+      async (protocol) => {
+        const { load, make, result } = await sdk();
+        const {
+          getCapabilities,
+          setCapabilities,
+          getCellDimensions,
+          setCellDimensions,
+          stripTerminalSequences,
+        } = await import("@earendil-works/pi-tui");
+        const { TuiMainScreen } = await import(
+          new URL(
+            "./tui-main-screen.js",
+            import.meta.resolve("@earendil-works/pi-tui"),
+          ).href
+        );
+        const { createReadToolDefinition } = await load("core/tools/read.js");
+        const previous = getCapabilities();
+        const cells = getCellDimensions();
+        const png = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jq6kAAAAASUVORK5CYII=",
+          "base64",
+        );
+        png.writeUInt32BE(80, 16);
+        png.writeUInt32BE(80, 20);
+        try {
+          setCapabilities({ ...previous, images: protocol });
+          setCellDimensions({ widthPx: 8, heightPx: 16 });
+          let raw = "";
+          const terminal = {
+            columns: 40,
+            rows: 100,
+            write(data: string) {
+              raw += data;
+            },
+            hideCursor() {},
+            showCursor() {},
+          };
+          const tui = new TuiMainScreen(terminal, false);
+          tui.stopped = false;
+          const row = make(createReadToolDefinition(process.cwd()), "read", {
+            path: "image.png",
+          });
+          row.setImageWidthCells(12);
+          row.updateResult({
+            ...result(""),
+            content: [
+              {
+                type: "image",
+                mimeType: "image/png",
+                data: png.toString("base64"),
+              },
+            ],
+          });
+          tui.addChild(row);
+          const token = protocol === "kitty" ? "\x1b_Ga=T" : "\x1b]1337;File=";
+          for (const width of [40, 20, 40]) {
+            terminal.columns = width;
+            for (const expanded of [false, true]) {
+              row.setExpanded(expanded);
+              row.setOutputPad(expanded ? 1 : 2);
+              const lines: string[] = row.render(width, false);
+              const plain = lines.map(stripTerminalSequences);
+              const anchors = lines.flatMap((line, index) =>
+                line.includes(token) ? [index] : [],
+              );
+              expect(anchors).toHaveLength(1);
+              expect(plain.at(-1)?.trim()).toBe("╰────");
+              expect(plain[anchors[0]!]!.trim()).toBe("│");
+              if (protocol === "kitty") {
+                // The gutter must not end the image's row reservation early.
+                const imageRows = Number(
+                  lines[anchors[0]!]!.match(/,r=(\d+)/)?.[1],
+                );
+                expect(imageRows).toBeGreaterThan(1);
+                expect(tui.getKittyImageReservedRows(lines, anchors[0]!)).toBe(
+                  imageRows,
+                );
+              }
+              raw = "";
+              tui.doRender();
+              expect(raw).toContain(token);
+              expect(raw).toContain("╰────");
+              // Cover a full repaint as well as the differential expansion repaint.
+              if (expanded) tui.resetRenderState();
+            }
+          }
+        } finally {
+          setCapabilities(previous);
+          setCellDimensions(cells);
+        }
+      },
+    );
+
     it("keeps cropped native images and their gutter in the actual fullscreen scroller", async () => {
       const { make, result } = await sdk();
       const {
@@ -2663,29 +2583,6 @@ if (import.meta.vitest) {
     });
   });
 
-  describe("visibleWidth", () => {
-    it("counts plain text characters", () => {
-      expect(visibleWidth("hello")).toBe(5);
-      expect(visibleWidth("")).toBe(0);
-    });
-
-    it("expands tabs to TAB_WIDTH", () => {
-      expect(visibleWidth("\t")).toBe(4);
-      expect(visibleWidth("a\tb")).toBe(6); // a + 4 (tab) + b
-    });
-
-    it("ignores ANSI SGR sequences", () => {
-      expect(visibleWidth("\x1b[31mred\x1b[0m")).toBe(3);
-      expect(visibleWidth("\x1b[1;32mgreen\x1b[0m")).toBe(5);
-    });
-
-    it("ignores OSC 8 hyperlink sequences", () => {
-      expect(
-        visibleWidth("\x1b]8;;https://example.com\x07link\x1b]8;;\x07"),
-      ).toBe(4);
-    });
-  });
-
   describe("truncateToWidth", () => {
     it("returns text unchanged if within width", () => {
       expect(truncateToWidth("hello", 10)).toBe("hello");
@@ -2713,17 +2610,6 @@ if (import.meta.vitest) {
     });
   });
 
-  describe("chromeWidth", () => {
-    it("reserves no outer chrome for unguttered content", () => {
-      expect(chromeWidth(0)).toBe(0);
-    });
-
-    it("returns gutterWidth + 3 for gutter", () => {
-      expect(chromeWidth(3)).toBe(6); // "  42 │ " = 3 + 3
-      expect(chromeWidth(5)).toBe(8);
-    });
-  });
-
   describe("osc8Link", () => {
     it("wraps text in OSC 8 hyperlink", () => {
       const result = osc8Link("https://example.com", "click me");
@@ -2738,138 +2624,63 @@ if (import.meta.vitest) {
     });
   });
 
-  describe("textSection", () => {
-    it("creates section with header and text", () => {
-      const section = textSection("Title", "line1\nline2");
-      expect(section.header).toBe("Title");
-      expect(section.blocks).toHaveLength(1);
-      expect(section.blocks[0]?.lines).toHaveLength(2);
-    });
+  describe("windowedResult", () => {
+    const render = (
+      text: string,
+      { expanded = false, width = 80 } = {},
+      toLine?: (line: string) => ResultLine,
+    ) =>
+      windowedResult(
+        { content: [{ type: "text", text }] },
+        { expanded },
+        toLine,
+      ).render(width);
+    const plain = (rows: readonly string[]) =>
+      rows.map((row) => row.replace(/\x1b\[[0-9;]*m/g, "").trimEnd());
+    const lines = (count: number) =>
+      Array.from({ length: count }, (_, i) => `line ${i + 1}`);
 
-    it("creates headless section when header is undefined", () => {
-      const section = textSection(undefined, "content");
-      expect(section.header).toBeUndefined();
-    });
-
-    it("sets highlight=true by default", () => {
-      const section = textSection("Title", "text");
-      expect(section.blocks[0]?.lines[0]?.highlight).toBe(true);
-    });
-
-    it("sets highlight=false when dim=true", () => {
-      const section = textSection("Title", "text", true);
-      expect(section.blocks[0]?.lines[0]?.highlight).toBe(false);
-    });
-  });
-
-  describe("formatSectionsWindowed", () => {
-    it("renders single section with header", () => {
-      const sections: ContentSection[] = [
-        {
-          header: "Test",
-          blocks: [{ lines: [{ text: "hello" }] }],
-        },
-      ];
-      const result = formatSectionsWindowed(sections, {}, undefined, 80);
-      expect(result).toContain("Test");
-      expect(result).toContain("hello");
-    });
-
-    it("renders gutter with line numbers", () => {
-      const sections: ContentSection[] = [
-        {
-          header: "File",
-          blocks: [
-            {
-              lines: [
-                { gutter: "1", text: "first", highlight: true },
-                { gutter: "2", text: "second", highlight: false },
-              ],
-            },
-          ],
-        },
-      ];
-      const result = formatSectionsWindowed(sections, {}, undefined, 80);
-      expect(result).toContain("1");
-      expect(result).toContain("2");
-      expect(result).toContain("first");
-      expect(result).toContain("second");
-    });
-
-    it("respects maxSections option", () => {
-      const sections: ContentSection[] = [
-        { header: "A", blocks: [{ lines: [{ text: "a" }] }] },
-        { header: "B", blocks: [{ lines: [{ text: "b" }] }] },
-        { header: "C", blocks: [{ lines: [{ text: "c" }] }] },
-      ];
-      const result = formatSectionsWindowed(
-        sections,
-        { maxSections: 2 },
-        undefined,
-        80,
+    it("keeps both ends when collapsed and everything when expanded", () => {
+      expect(plain(render(lines(20).join("\n")))).toEqual([
+        ...lines(3),
+        "· ··· 12 more lines",
+        ...lines(20).slice(-5),
+      ]);
+      expect(plain(render(lines(8).join("\n")))).toEqual(lines(8));
+      expect(plain(render(lines(20).join("\n"), { expanded: true }))).toEqual(
+        lines(20),
       );
-      expect(result).toContain("A");
-      expect(result).toContain("B");
-      expect(result).not.toContain("C");
-      expect(result).toContain("… 1 more");
     });
 
-    it("preserves labels, gutters, links and excerpts without an outer frame", () => {
-      const sections: ContentSection[] = [
-        {
-          header: "file.ts",
-          blocks: [
-            {
-              lines: Array.from({ length: 20 }, (_, index) => ({
-                gutter: String(index + 1),
-                text: osc8Link("https://example.com", `line ${index + 1} 界界`),
-                highlight: true,
-              })),
-            },
-          ],
-        },
-      ];
-      const opts = {
-        excerpts: [
-          { focus: "head" as const, context: 2 },
-          { focus: "tail" as const, context: 2 },
-        ],
-      };
-      const text = formatSectionsWindowed(sections, opts, undefined, 80);
-      expect(text).toContain("file.ts");
-      expect(text).toContain(" 1 ");
-      expect(text).toContain("20 ");
-      expect(text).toContain("more lines");
-      expect(text).toContain("\x1b]8;;https://example.com\x07");
-      expect(text).not.toMatch(/[╭╰]/);
-      expect(
-        formatSectionsWindowed(
-          [textSection(undefined, "abcdefgh")],
-          {},
-          undefined,
-          8,
-        ).replace(/\x1b\[[0-9;]*m/g, ""),
-      ).toBe("abcdefgh");
-      for (const width of [1, 2, 3, 8, 20]) {
+    it("counts wrapped rows, not source lines", () => {
+      expect(plain(render("x".repeat(100), { width: 10 }))).toEqual([
+        ...Array(3).fill("x".repeat(10)),
+        "· ··· 2 m…",
+        ...Array(5).fill("x".repeat(10)),
+      ]);
+    });
+
+    it("aligns gutters, leaves continuation rows blank and never exceeds the width", () => {
+      const toLine = (line: string) => ({
+        gutter: line.slice(5),
+        text: osc8Link("https://example.com", `${line} 界界`),
+      });
+      const text = lines(20).join("\n");
+      const rows = plain(render(text, { width: 12 }, toLine));
+      expect(rows[0]).toContain(" 1 │ ");
+      expect(rows[1]).toContain("   │ ");
+      expect(rows[3]).toMatch(/^ {3}· ···/);
+      for (const width of [0, 1, 2, 3, 8, 20])
         expect(
-          formatSectionsWindowed(sections, opts, ["notice"], width)
-            .split("\n")
-            .every((line) => nativeVisibleWidth(line) <= width),
+          render(text, { width }, toLine).every(
+            (row) => visibleWidth(row) <= width,
+          ),
         ).toBe(true);
-      }
     });
 
-    it("appends notices", () => {
-      const sections: ContentSection[] = [
-        { header: "Test", blocks: [{ lines: [{ text: "content" }] }] },
-      ];
-      const result = formatSectionsWindowed(
-        sections,
-        {},
-        ["Notice 1", "Notice 2"],
-        80,
-      );
-      expect(result).toContain("[Notice 1. Notice 2]");
+    it("says so when the result has no text", () => {
+      const empty = windowedResult({ content: [] }, { expanded: false });
+      expect(plain(empty.render(80))).toEqual(["(no output)"]);
     });
   });
 }

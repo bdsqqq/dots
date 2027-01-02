@@ -18,7 +18,6 @@ import {
   setGlobalSettingsPath,
   type ExtensionConfigSchema,
 } from "@bds_pi/config";
-import { clearSessionMentionCache } from "@bds_pi/mentions";
 
 type SessionNameExtConfig = {
   model: { provider: string; id: string };
@@ -281,7 +280,6 @@ function sessionNameExtension(
   pi.on("session_start", abortTitle);
   pi.on("session_before_tree", abortTitle);
   pi.on("session_shutdown", abortTitle);
-  pi.on("session_info_changed", clearSessionMentionCache);
 }
 
 export default sessionNameExtension;
@@ -395,7 +393,6 @@ if (import.meta.vitest) {
         "agent_settled",
         "input",
         "session_before_tree",
-        "session_info_changed",
         "session_shutdown",
         "session_start",
       ]);

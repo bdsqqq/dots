@@ -22,20 +22,6 @@
   let
     graphicalLinux = pkgs.stdenv.hostPlatform.isLinux && headMode == "graphical";
   in {
-    # define my.defaultShell option here, derived from enabled shell programs
-    # other modules (tmux, etc.) can reference config.my.defaultShell
-    options.my.defaultShell = lib.mkOption {
-      type = lib.types.package;
-      default = if config.programs.zsh.enable then
-        config.programs.zsh.package
-      else if config.programs.fish.enable then
-        config.programs.fish.package
-      else
-        pkgs.bash;
-      description =
-        "Default shell package, derived from whichever shell is enabled";
-    };
-
     config = {
       xdg.enable = true;
       xdg.userDirs = if pkgs.stdenv.hostPlatform.isDarwin then
@@ -143,7 +129,7 @@
             ignoreSpace = true;
           };
           initContent = ''
-                   # disable XON/XOFF so ctrl+s is available for keybinds (e.g. sesh)
+                   # disable XON/XOFF so ctrl+s is available for keybinds
                    stty -ixon 2>/dev/null
 
                    export AMI_INSTALL="$HOME/.ami"

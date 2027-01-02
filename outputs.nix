@@ -38,7 +38,6 @@ inputs@{ self, flake-parts, stylix, ... }:
               overlays = [
                 nodeOverlay
                 (import ./modules/nix/unstable.nix inputs)
-                (import ./modules/zmx).overlay
                 (import ./modules/o11y/axiom-cli.nix)
               ];
             };
@@ -54,7 +53,6 @@ inputs@{ self, flake-parts, stylix, ... }:
               overlays = [
                 nodeOverlay
                 (import ./modules/nix/unstable.nix inputs)
-                (import ./modules/zmx).overlay
                 (import ./modules/o11y/axiom-cli.nix)
               ];
             };
@@ -487,7 +485,6 @@ inputs@{ self, flake-parts, stylix, ... }:
                   config.allowUnfree = true;
                   overlays = [
                     (import ./modules/nix/unstable.nix inputs)
-                    (import ./modules/zmx).overlay
                   ];
                 };
               }
@@ -509,7 +506,6 @@ inputs@{ self, flake-parts, stylix, ... }:
                   config.allowUnfree = true;
                   overlays = [
                     (import ./modules/nix/unstable.nix inputs)
-                    (import ./modules/zmx).overlay
                   ];
                 };
               }
@@ -531,7 +527,6 @@ inputs@{ self, flake-parts, stylix, ... }:
                 nixpkgs.hostPlatform = "x86_64-linux";
                 nixpkgs.overlays = [
                   (import ./modules/nix/unstable.nix inputs)
-                  (import ./modules/zmx).overlay
                 ];
                 system.configurationRevision = flakeRevision;
 
@@ -567,7 +562,6 @@ inputs@{ self, flake-parts, stylix, ... }:
                 nixpkgs.hostPlatform = "x86_64-linux";
                 nixpkgs.overlays = [
                   (import ./modules/nix/unstable.nix inputs)
-                  (import ./modules/zmx).overlay
                   (import ./modules/quickshell/package.nix inputs)
                 ];
                 system.configurationRevision = flakeRevision;
