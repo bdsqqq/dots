@@ -23,8 +23,8 @@ wraps the text whole so colors and links can span lines.
    tools get none: they print no line numbers, and `search_github` fragments
    come from an API that gives none. `read` keeps pi's native view. ([github](../../extensions/github/index.ts))
 7. **bash shows a compound command as a tree**, `├ $` / `╰ $`, when collapsed
-   and in full when expanded. the result never repeats the command. known
-   gap: if the command contains a blank line, the part after it still shows. ([bash](../../extensions/bash/index.ts))
+   and in full when expanded. the result never repeats the command.
+   ([bash](../../extensions/bash/index.ts))
 8. **sub-agents lead with the failure reason, then the answer**, at 8 rows
    collapsed and 26 expanded. successful child calls show while running or
    expanded; failed ones always, and they get the 3 / 12 call rows first. the

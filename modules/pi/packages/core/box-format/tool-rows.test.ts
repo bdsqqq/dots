@@ -403,7 +403,13 @@ function toolCase(
   }
   // while streaming, bash sends bare output; the command header comes at the end.
   const header = tool === bash && !isPartial ? `$ ${String(args.cmd)}\n\n` : "";
-  return { ...c, result: text(header + output, isError) };
+  return {
+    ...c,
+    result: {
+      ...text(header + output, isError),
+      ...(header && { details: { command: args.cmd } }),
+    },
+  };
 }
 const imageCase = (on: {
   tool: ToolDefinition<any>;
@@ -1069,10 +1075,29 @@ describe("rule 7: bash shows a compound command as a tree", () => {
     }
   });
 
-  it("blank line in command leaks the rest (today)", () => {
+  it("hides a command that contains a blank line", () => {
     const on = { tool: bash, args: { cmd: "run1 t001\n\nrun2 t002" } };
-    sweep(7, [toolCase(on, "ok", "blank line", "out 1")], (view) => {
-      expect(texts(view.result), view.at).toEqual(["run2 t002", "", "out 1"]);
+    const cases = (["ok", "error"] as const).map((state) =>
+      toolCase(on, state, "blank line", "out 1"),
+    );
+    sweep(7, cases, (view) => {
+      expect(texts(view.result), view.at).toEqual(["out 1"]);
+    });
+  });
+
+  it("keeps timed-out output that starts with `$ `", () => {
+    // a timeout reports the output without the command header.
+    const output = ["$ make", "out 1", "", "out 2", "", "timed out"];
+    const c = {
+      ...shell,
+      title: "timed out",
+      result: {
+        ...text(output.join("\n"), true),
+        details: { command: shell.args.cmd },
+      },
+    };
+    sweep(7, [c], (view) => {
+      expect(texts(view.result), view.at).toEqual(output);
     });
   });
 });

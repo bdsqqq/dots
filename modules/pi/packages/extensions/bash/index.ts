@@ -719,11 +719,10 @@ export function createBashTool(
     renderResult(result: any, options: any, theme: any) {
       const content = result.content?.[0];
       let text: string = content?.type === "text" ? content.text : "";
-      // strip `$ command\n\n` prefix — renderCall already shows it
-      if (text.startsWith("$ ")) {
-        const sep = text.indexOf("\n\n");
-        if (sep !== -1) text = text.slice(sep + 2);
-      }
+      // renderCall already shows the command. Match the whole header: a command
+      // can contain blank lines, and output can start with "$ ".
+      const header = `$ ${result.details?.command}\n\n`;
+      if (text.startsWith(header)) text = text.slice(header.length);
       if (!text || text === "(no output)") {
         return new Text(theme.fg("dim", "(no output)"), 0, 0);
       }
