@@ -87,3 +87,87 @@
  ␛[38;2;157;165;169m│␛[39m paragraph 24 of the page                                                     ⏎
  ␛[38;2;157;165;169m│␛[39m paragraph 25 of the page                                                     ⏎
  ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
+
+=== web_search, CRLF, cut · 80 columns · collapsed
+⏎
+ ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225m␛[1mweb_search ␛[22m␛[39m␛[38;2;126;136;142mshort objective␛[39m                                                   ⏎
+ ␛[38;2;157;165;169m│␛[39m line 1                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 2                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 3                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[2m· ··· 4 more lines␛[0m                                                           ⏎
+ ␛[38;2;157;165;169m│␛[39m line 8                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 9                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 10                                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m line 11                                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m line 12                                                                      ⏎
+ ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
+
+=== web_search, CRLF, cut · 80 columns · expanded
+⏎
+ ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225m␛[1mweb_search ␛[22m␛[39m␛[38;2;126;136;142mshort objective␛[39m                                                   ⏎
+ ␛[38;2;157;165;169m│␛[39m line 1                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 2                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 3                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 4                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 5                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 6                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 7                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 8                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 9                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 10                                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m line 11                                                                      ⏎
+ ␛[38;2;157;165;169m│␛[39m line 12                                                                      ⏎
+ ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
+
+=== read_web_page, CRLF, not cut · 80 columns · collapsed and expanded
+⏎
+ ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225mread_web_page https://example.com/docs␛[39m                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 1                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 2                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 3                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 4                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 5                                                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m line 6                                                                       ⏎
+ ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
+
+=== web_search, color and link across lines, not cut · 80 columns · collapsed and expanded
+⏎
+ ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225m␛[1mweb_search ␛[22m␛[39m␛[38;2;126;136;142mshort objective␛[39m                                                   ⏎
+ ␛[38;2;157;165;169m│␛[39m plain                                                                        ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31mred ␛]8;;https://example.com␇linked 1                                                                 ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 2                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 3                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 4␛]8;;␇␛[39m                                                                     ⏎
+ ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
+
+=== read_web_page, color and link across lines, cut · 80 columns · collapsed
+⏎
+ ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225mread_web_page https://example.com/docs␛[39m                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m plain                                                                        ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31mred ␛]8;;https://example.com␇linked 1                                                                 ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 2                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[2m· ··· 5 more lines␛[0m                                                           ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 8                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 9                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 10                                                                    ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 11                                                                    ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 12␛]8;;␇␛[39m                                                                    ⏎
+ ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎
+
+=== read_web_page, color and link across lines, cut · 80 columns · expanded
+⏎
+ ␛[38;2;104;183;141m✓␛[39m ␛[38;2;222;224;225mread_web_page https://example.com/docs␛[39m                                       ⏎
+ ␛[38;2;157;165;169m│␛[39m plain                                                                        ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31mred ␛]8;;https://example.com␇linked 1                                                                 ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 2                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 3                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 4                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 5                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 6                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 7                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 8                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 9                                                                     ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 10                                                                    ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 11                                                                    ⏎
+ ␛[38;2;157;165;169m│␛[39m ␛[31m␛]8;;https://example.com␇linked 12␛]8;;␇␛[39m                                                                    ⏎
+ ␛[38;2;157;165;169m╰────␛[39m                                                                          ⏎

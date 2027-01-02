@@ -199,10 +199,25 @@ const githubCases: Case[] = [
 
 // --- web ---
 
+const webSearch = createWebSearchTool(
+  {} as Parameters<typeof createWebSearchTool>[0],
+);
+const readWebPage = createReadWebPageTool() as ToolDefinition<any>;
+const searchArgs = { objective: "short objective" };
+const pageArgs = { url: "https://example.com/docs" };
+const crlf = (count: number) =>
+  numbered(count, (n) => `line ${n}`).replaceAll("\n", "\r\n");
+/** one color and one link, each opened on an early line and closed on the last. */
+const spanning = (count: number) =>
+  `plain\n\x1b[31mred ${osc8Link(
+    "https://example.com",
+    numbered(count, (n) => `linked ${n}`),
+  )}\x1b[39m`;
+
 const webCases: Case[] = [
   {
     title: "web_search, 25 lines",
-    tool: createWebSearchTool({} as Parameters<typeof createWebSearchTool>[0]),
+    tool: webSearch,
     args: {
       objective: LONG_PROMPT,
       search_queries: ["pi agent", "tool renderer"],
@@ -211,9 +226,33 @@ const webCases: Case[] = [
   },
   {
     title: "read_web_page, 25 lines",
-    tool: createReadWebPageTool() as ToolDefinition<any>,
-    args: { url: "https://example.com/docs" },
+    tool: readWebPage,
+    args: pageArgs,
     result: text(numbered(25, (n) => `paragraph ${n} of the page`)),
+  },
+  {
+    title: "web_search, CRLF, cut",
+    tool: webSearch,
+    args: searchArgs,
+    result: text(crlf(12)),
+  },
+  {
+    title: "read_web_page, CRLF, not cut",
+    tool: readWebPage,
+    args: pageArgs,
+    result: text(crlf(6)),
+  },
+  {
+    title: "web_search, color and link across lines, not cut",
+    tool: webSearch,
+    args: searchArgs,
+    result: text(spanning(4)),
+  },
+  {
+    title: "read_web_page, color and link across lines, cut",
+    tool: readWebPage,
+    args: pageArgs,
+    result: text(spanning(12)),
   },
 ];
 

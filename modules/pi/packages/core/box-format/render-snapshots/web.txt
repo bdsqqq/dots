@@ -268,3 +268,180 @@
  │ paragraph 25 of
  │ the page
  ╰────
+
+=== web_search, CRLF, cut · 80 columns · collapsed
+
+ ✓ web_search short objective
+ │ line 1
+ │ line 2
+ │ line 3
+ │ · ··· 4 more lines
+ │ line 8
+ │ line 9
+ │ line 10
+ │ line 11
+ │ line 12
+ ╰────
+
+=== web_search, CRLF, cut · 80 columns · expanded
+
+ ✓ web_search short objective
+ │ line 1
+ │ line 2
+ │ line 3
+ │ line 4
+ │ line 5
+ │ line 6
+ │ line 7
+ │ line 8
+ │ line 9
+ │ line 10
+ │ line 11
+ │ line 12
+ ╰────
+
+=== web_search, CRLF, cut · 20 columns · collapsed
+
+ ✓ web_search short
+ │ objective
+ │ line 1
+ │ line 2
+ │ line 3
+ │ · ··· 4 more li…
+ │ line 8
+ │ line 9
+ │ line 10
+ │ line 11
+ │ line 12
+ ╰────
+
+=== web_search, CRLF, cut · 20 columns · expanded
+
+ ✓ web_search short
+ │ objective
+ │ line 1
+ │ line 2
+ │ line 3
+ │ line 4
+ │ line 5
+ │ line 6
+ │ line 7
+ │ line 8
+ │ line 9
+ │ line 10
+ │ line 11
+ │ line 12
+ ╰────
+
+=== read_web_page, CRLF, not cut · 80 columns · collapsed and expanded
+
+ ✓ read_web_page https://example.com/docs
+ │ line 1
+ │ line 2
+ │ line 3
+ │ line 4
+ │ line 5
+ │ line 6
+ ╰────
+
+=== read_web_page, CRLF, not cut · 20 columns · collapsed and expanded
+
+ ✓ read_web_page
+ │ https://example.
+ │ com/docs
+ │ line 1
+ │ line 2
+ │ line 3
+ │ line 4
+ │ line 5
+ │ line 6
+ ╰────
+
+=== web_search, color and link across lines, not cut · 80 columns · collapsed and expanded
+
+ ✓ web_search short objective
+ │ plain
+ │ red linked 1
+ │ linked 2
+ │ linked 3
+ │ linked 4
+ ╰────
+
+=== web_search, color and link across lines, not cut · 20 columns · collapsed and expanded
+
+ ✓ web_search short
+ │ objective
+ │ plain
+ │ red linked 1
+ │ linked 2
+ │ linked 3
+ │ linked 4
+ ╰────
+
+=== read_web_page, color and link across lines, cut · 80 columns · collapsed
+
+ ✓ read_web_page https://example.com/docs
+ │ plain
+ │ red linked 1
+ │ linked 2
+ │ · ··· 5 more lines
+ │ linked 8
+ │ linked 9
+ │ linked 10
+ │ linked 11
+ │ linked 12
+ ╰────
+
+=== read_web_page, color and link across lines, cut · 80 columns · expanded
+
+ ✓ read_web_page https://example.com/docs
+ │ plain
+ │ red linked 1
+ │ linked 2
+ │ linked 3
+ │ linked 4
+ │ linked 5
+ │ linked 6
+ │ linked 7
+ │ linked 8
+ │ linked 9
+ │ linked 10
+ │ linked 11
+ │ linked 12
+ ╰────
+
+=== read_web_page, color and link across lines, cut · 20 columns · collapsed
+
+ ✓ read_web_page
+ │ https://example.
+ │ com/docs
+ │ plain
+ │ red linked 1
+ │ linked 2
+ │ · ··· 5 more li…
+ │ linked 8
+ │ linked 9
+ │ linked 10
+ │ linked 11
+ │ linked 12
+ ╰────
+
+=== read_web_page, color and link across lines, cut · 20 columns · expanded
+
+ ✓ read_web_page
+ │ https://example.
+ │ com/docs
+ │ plain
+ │ red linked 1
+ │ linked 2
+ │ linked 3
+ │ linked 4
+ │ linked 5
+ │ linked 6
+ │ linked 7
+ │ linked 8
+ │ linked 9
+ │ linked 10
+ │ linked 11
+ │ linked 12
+ ╰────

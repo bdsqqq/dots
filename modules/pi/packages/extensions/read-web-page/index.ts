@@ -8,7 +8,7 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { windowedResult } from "@bds_pi/box-format";
+import { windowedText } from "@bds_pi/box-format";
 import {
   Type,
   type Static,
@@ -667,13 +667,7 @@ export function createReadWebPageTool(
         .filter((c) => c.type === "text")
         .map((c) => c.text)
         .join("\n");
-      if (options.expanded || !text.trim()) return new Text(text, 0, 0);
-      return windowedResult(
-        { content: [{ type: "text", text }] },
-        options,
-        // a whitespace-only line stays a blank row, as it is when expanded.
-        (line) => ({ text: line.trim() && line }),
-      );
+      return windowedText(text, options);
     },
   };
 }

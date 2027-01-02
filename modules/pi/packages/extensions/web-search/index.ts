@@ -13,7 +13,7 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { windowedResult } from "@bds_pi/box-format";
+import { windowedText } from "@bds_pi/box-format";
 import {
   clearConfigCache,
   getEnabledExtensionConfig,
@@ -419,13 +419,7 @@ export function createWebSearchTool(
     renderResult(result: any, options: any) {
       const content = result.content?.[0];
       const text = content?.type === "text" ? content.text : "(no output)";
-      if (options.expanded || !text.trim()) return new Text(text, 0, 0);
-      return windowedResult(
-        { content: [{ type: "text", text }] },
-        options,
-        // a whitespace-only line stays a blank row, as it is when expanded.
-        (line) => ({ text: line.trim() && line }),
-      );
+      return windowedText(text, options);
     },
   };
 }

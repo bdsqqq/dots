@@ -1,7 +1,8 @@
 # tool rows
 
 how tool calls look in the transcript. `windowedResult` in [index.ts](index.ts)
-is the shared result renderer.
+is the shared result renderer; `windowedText` cuts web results the same way, but
+wraps the text whole so colors and links can span lines.
 
 1. **the shell owns the chrome.** ` ●` pulses while pending, `✓` / `✕` once
    settled, `│` rail, one `╰────` footer, no background boxes.

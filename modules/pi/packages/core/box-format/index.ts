@@ -23,6 +23,39 @@ export interface ResultLine {
   gutter?: string | undefined;
 }
 
+/** replaces the middle of rendered rows with an omission row. */
+function windowRows(
+  rows: readonly string[],
+  width: number,
+  indent = 0,
+): readonly string[] {
+  const hidden = rows.length - HEAD_ROWS - TAIL_ROWS;
+  if (hidden <= 0) return rows;
+  const omission = dim(`${" ".repeat(indent)}· ··· ${hidden} more lines`);
+  return [
+    ...rows.slice(0, HEAD_ROWS),
+    truncateToWidth(omission, width, "…"),
+    ...rows.slice(-TAIL_ROWS),
+  ];
+}
+
+/**
+ * Renders text as one `Text`, windowed when collapsed. Unlike
+ * `windowedResult`, it wraps the text whole, so CRLF stays one line break and
+ * colors and links that span lines carry over to later rows.
+ */
+export function windowedText(
+  text: string,
+  { expanded }: { expanded: boolean },
+): Component {
+  const full = new Text(text, 0, 0);
+  if (expanded) return full;
+  return {
+    render: (width) => windowRows(full.render(width), width),
+    invalidate: () => full.invalidate(),
+  };
+}
+
 /**
  * Renders a tool's text result. Collapsed, it keeps the first and last rows,
  * because commands and errors tend to explain themselves at the ends.
@@ -61,17 +94,11 @@ export function windowedResult(
         );
       });
 
-      const hidden = rows.length - HEAD_ROWS - TAIL_ROWS;
-      if (!expanded && hidden > 0) {
-        const indent = " ".repeat(gutterWidth && gutterWidth + 1);
-        rows.splice(
-          HEAD_ROWS,
-          hidden,
-          dim(`${indent}· ··· ${hidden} more lines`),
-        );
-      }
+      const shown = expanded
+        ? rows
+        : windowRows(rows, width, gutterWidth && gutterWidth + 1);
       // a gutter can be wider than the terminal.
-      const clamped = rows.map((row) => truncateToWidth(row, width, "…"));
+      const clamped = shown.map((row) => truncateToWidth(row, width, "…"));
       cached = { width, rows: clamped.length ? clamped : [""] };
       return cached.rows;
     },
