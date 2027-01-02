@@ -403,7 +403,7 @@ if (import.meta.vitest) {
         "modes/interactive/components/visual-truncate.js",
       );
       const before = await import(
-        new URL("./rendering-preview-before.ts", import.meta.url).href
+        new URL("./preview-before.fixture.ts", import.meta.url).href
       );
       const text = Array.from({ length: 30 }, (_, n) => `ROW_${n}`).join("\n");
       const accepts = (implementation: any) => {
