@@ -18,9 +18,11 @@
 // the last bit only and clears up as it does, the backdrop with it, all on one
 // Fluid; by a key or IPC it is there, or gone, at once (primitives/Slide.qml
 // `near`, `keyed`). a group opens in the list, not over it, so a drag on one is
-// the column's. the backdrop is one
-// ShaderEffect over the live capture's mipmapped texture, only as wide as the
-// band.
+// the column's. niri blurs the backdrop, in the frame it draws the windows in
+// (primitives/NiriBlur.qml), and the center only its veil over it; the live
+// capture is for the cards' glass, and runs while there is a card. without that
+// niri the backdrop is one ShaderEffect over the capture's mipmapped texture,
+// only as wide as the band.
 //
 // TODO: widgets below the notifications (calendar, batteries, reminders in
 // the refs) are out of scope for now.
@@ -68,11 +70,11 @@ PanelWindow {
     property bool barVeiled: false
     // this center draws that seam now: the bar leaves its band below the
     // strip to it (Bar.qml centerSeam), so neither darkens it twice.
-    readonly property bool seamShown: barShown && barVeiled && snapshot.revealed && progress > 0.001
+    readonly property bool seamShown: barShown && barVeiled && revealed && progress > 0.001
     // over niri's blur the bar is a veil too (Bar.qml blurred), and leaves this
     // band below `paintInset` to the center while it paints, whichever is on top.
     property bool barBlurred: false
-    readonly property bool paints: snapshot.revealed && progress > 0.001
+    readonly property bool paints: revealed && progress > 0.001
     // where it starts, which the bar says (Bar.qml centerInset): its strip is the
     // bar's for longer than the column makes room for it (`topInset`).
     property real paintInset: topInset
@@ -86,6 +88,48 @@ PanelWindow {
     // physical px, so up to one further than `paintInset` and `band` say.
     readonly property real paintedTop: edgeBlur.y
     readonly property real paintedBand: width - edgeBlur.x
+
+    // niri blurs behind the whole band, and where the bar's is too, by the larger
+    // radius. the veil does alike (shaders/edgeveil.frag `besides`): the bar draws
+    // its own, all of it and always, and the center what that lacks. nothing is
+    // handed over, which two windows can't do in one frame. a niri that only
+    // blurs behind the bar leaves the center its capture.
+    readonly property bool niriBlurs: niriBlur.item?.shares ?? false
+    // under a veiled bar, as far in as that is: where the blur starts, the strip's
+    // edge, and where it is all there.
+    readonly property real seamTop: barVeiled ? Design.Theme.t.barHeight * barFade : 0
+    readonly property real seamEnd: barVeiled ? Logic.barBand(Design.Theme.t.barHeight) * barFade : 0
+    Loader {
+        id: niriBlur
+        source: Qt.resolvedUrl("primitives/NiriBlur.qml")
+        onLoaded: {
+            item.window = center
+            item.ask = Qt.binding(() => !center.niriBlurs || !center.paints ? null : {
+                band: veil.band, progress: veil.progress, blurMax: edgeBlur.blurMax,
+                seamTop: center.seamTop, seamEnd: center.seamEnd, topVeil: veil.topVeilMax, rightVeil: veil.veilMax
+            })
+        }
+    }
+    // some card's glass needs the capture.
+    readonly property bool lensed: rows.length > 0
+    // it runs from the first one until the window unmaps, without a card too:
+    // paused it would keep an old frame, and nothing tells when the next one is
+    // in, so a card could show the old one and jump.
+    property bool captures: false
+    // the center can be drawn. over niri's blur only cards wait for a capture,
+    // and once it shows, only they do.
+    property bool revealed: false
+    function look(): void {
+        if (!mapped) {
+            captures = revealed = false
+            return
+        }
+        if (lensed || !niriBlurs) captures = true
+        if (!captures || snapshot.revealed) revealed = true
+    }
+    onNiriBlursChanged: look()
+    onLensedChanged: look()
+    readonly property bool glassFresh: !niriBlurs || snapshot.revealed
 
     signal closeRequested()
     // the exit has played and the window left: the shell settles after this.
@@ -114,7 +158,7 @@ PanelWindow {
     Primitives.Slide {
         id: motion
         isOpen: center.isOpen
-        revealed: snapshot.revealed
+        revealed: center.revealed
         travel: center.columnWidth
         blank: center.sideGap
         size: travel
@@ -141,6 +185,7 @@ PanelWindow {
         // revealed without a capture, the first showing doesn't animate. only
         // here: a reopening mid-exit turns around, capture or not.
         function onRevealedChanged(): void {
+            center.look()
             if (center.isOpen && motion.pull === null && snapshot.revealed && snapshot.timedOut && !snapshot.texture) motion.arrive()
         }
     }
@@ -182,7 +227,7 @@ PanelWindow {
     Primitives.GlassBackdrop {
         id: snapshot
         screen: center.screen
-        mapped: center.visible
+        mapped: center.visible && center.captures
         mipmap: true
         // the softened band itself feeds the cards. leave a tap radius and
         // half a level-4 texel outside it, on an integral physical pixel.
@@ -326,6 +371,7 @@ PanelWindow {
     // next opening, one at a time until the backdrop is there to show them on.
     property bool lacking: false
     onMappedChanged: {
+        look()
         if (!mapped) lacking = Object.keys(expanded).length > 0
         else if (lacking && snapshot.revealed) catchUp(Infinity)
     }
@@ -395,7 +441,7 @@ PanelWindow {
     Item {
         id: stage
         anchors.fill: parent
-        opacity: snapshot.revealed ? 1 : 0
+        opacity: center.revealed ? 1 : 0
         focus: true
         Keys.onEscapePressed: {
             center.escaping = true
@@ -416,6 +462,9 @@ PanelWindow {
         // strip (the bar draws this band there itself). drawn once into
         // `blurred`, which paints it and is what the cards refract, so they
         // sit on the softened backdrop as macOS's do (one pass, one blit).
+        // where niri blurs, nothing paints it and it is the cards' alone: the
+        // capture has neither niri's blur nor the veil in it, so they refract
+        // each once.
         ShaderEffect {
             id: edgeBlur
             readonly property Item texture: snapshot.texture
@@ -427,7 +476,7 @@ PanelWindow {
             y: Math.floor(center.paintInset * grid) / grid
             width: Math.ceil((center.width - x) * grid) / grid
             height: Math.ceil((center.height - y) * grid) / grid
-            visible: texture !== null && center.progress > 0.001
+            visible: texture !== null && center.progress > 0.001 && (!center.niriBlurs || center.lensed)
             readonly property size size: Qt.size(width, height)
             readonly property point origin: Qt.point(x, y)
             readonly property size backdropSize: Qt.size(snapshot.width, snapshot.height)
@@ -458,7 +507,7 @@ PanelWindow {
             y: edgeBlur.y
             width: edgeBlur.width
             height: edgeBlur.height
-            visible: edgeBlur.visible
+            visible: edgeBlur.visible && !center.niriBlurs
             sourceItem: edgeBlur.visible ? edgeBlur : null
             hideSource: true
             live: true
@@ -466,18 +515,20 @@ PanelWindow {
         }
         // what the cards refract: the softened band, or the black face.
         readonly property Item cardBackdrop: snapshot.texture ? blurred : null
-        // the black fallback (no capture by the deadline): the veil alone,
-        // without a sampler (primitives/shaders/edgeveil.frag), and under a
-        // veiled bar the same seam as edgeBlur with the window for the blur
+        // over niri's blur, and the black fallback (no capture by the deadline):
+        // the veil alone, without a sampler (primitives/shaders/edgeveil.frag),
+        // and under a veiled bar the same seam as edgeBlur, where niri mixes the
+        // window and the blur, and the window is all there is in the fallback
         // (center.ts seamFallback).
         ShaderEffect {
+            id: veil
             x: edgeBlur.x
-            y: edgeBlur.y
+            y: center.niriBlurs ? 0 : edgeBlur.y
             width: edgeBlur.width
-            height: edgeBlur.height
-            visible: snapshot.texture === null && center.progress > 0.001
-            readonly property size size: edgeBlur.size
-            readonly property point origin: edgeBlur.origin
+            height: Math.ceil((center.height - y) * edgeBlur.grid) / edgeBlur.grid
+            visible: (center.niriBlurs || snapshot.texture === null) && center.progress > 0.001
+            readonly property size size: Qt.size(width, height)
+            readonly property point origin: Qt.point(x, y)
             readonly property size backdropSize: Qt.size(center.width, center.height)
             readonly property real band: width
             readonly property real progress: edgeBlur.progress
@@ -486,8 +537,12 @@ PanelWindow {
             // the bar's band only matters under its veil.
             readonly property real topBand: center.barBlurred || edgeBlur.seamFade > 0 ? edgeBlur.topBand : 0
             readonly property real topVeilMax: Logic.barVeilMax
+            // translucent: the corners show through, and would be drawn twice.
             readonly property real cornerRadius: 0
-            readonly property real seamFade: edgeBlur.seamFade
+            readonly property real seamFade: center.niriBlurs ? center.seamEnd - center.seamTop : edgeBlur.seamFade
+            readonly property real seamTop: center.niriBlurs ? center.seamTop : y
+            // the bar's own veil is there as well.
+            readonly property real besides: center.niriBlurs ? 1 : 0
             readonly property real handoffBelow: 0
             readonly property real handoffBand: 0
             fragmentShader: Qt.resolvedUrl("primitives/shaders/edgeveil.frag.qsb")
@@ -568,6 +623,7 @@ PanelWindow {
             ListView {
                 id: list
                 objectName: "centerList"
+                opacity: center.glassFresh ? 1 : 0
                 readonly property real inset: 10
                 x: center.sideGap - inset
                 y: titleRow.y + titleRow.height - topMargin
