@@ -1880,7 +1880,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shell_glass.rs
-@@ -0,0 +1,981 @@
+@@ -0,0 +1,985 @@
 +//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
 +//!
 +//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
@@ -2584,6 +2584,10 @@
 +    ) -> anyhow::Result<()> {
 +        let program = program(frame).context("no shader")?;
 +        let texture = copy.and_then(|copy| copy.texture.as_ref());
++        if texture.is_none() {
++            // The copy failed, maybe in a frame before this one. Black takes less time than glass.
++            program.timer.discard(self.number);
++        }
 +        #[cfg(test)]
 +        PIXELS.set([PIXELS.get()[0], PIXELS.get()[1] + pixels(damage)]);
 +
@@ -4236,7 +4240,7 @@
 +        let words: Vec<_> = line.split(' ').collect();
 +        let value = |name| {
 +            let at = words.iter().position(|word| *word == name).unwrap();
-+            words[at + 1].parse::<f64>().unwrap()
++            words[at + 1].trim_end_matches(',').parse::<f64>().unwrap()
 +        };
 +        assert!(words[0].parse::<usize>().unwrap() > 0, "{line}");
 +        assert!(value("copy") > 0. && value("lens") > 0., "{line}");
