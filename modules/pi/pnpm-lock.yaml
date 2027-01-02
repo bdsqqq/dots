@@ -338,13 +338,6 @@ importers:
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
 
   packages/core/mentions:
-    dependencies:
-      '@bds_pi/fs':
-        specifier: workspace:*
-        version: link:../fs
-      '@bds_pi/sessions':
-        specifier: workspace:*
-        version: link:../sessions
     devDependencies:
       vitest:
         specifier: ^5.1.0
@@ -758,9 +751,6 @@ importers:
       '@bds_pi/config':
         specifier: workspace:*
         version: link:../../core/config
-      '@bds_pi/mentions':
-        specifier: workspace:*
-        version: link:../../core/mentions
       '@earendil-works/pi-ai':
         specifier: 'catalog:'
         version: 1.11.0(patch_hash=0adda743e05cdf6dad245c681bbcd65b9aaab8fd812b0f4938149c897b1c2b59)(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)

@@ -1,6 +1,5 @@
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { CommitIndex } from "./commit-index";
-import type { MentionableSession } from "./session-index";
 import type { MentionKind, MentionToken, ResolvedMention } from "./types";
 
 const mentionKinds = [
@@ -19,8 +18,6 @@ export function isMentionKind(kind: string): kind is MentionKind {
 export interface MentionSourceContext {
   cwd: string;
   commitIndex?: CommitIndex | null;
-  sessionsDir?: string;
-  sessions?: MentionableSession[] | null;
   gitEnabled?: boolean;
 }
 

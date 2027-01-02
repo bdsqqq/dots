@@ -9,7 +9,6 @@
   "dependencies": {
     "@bds_pi/background-completion": "workspace:*",
     "@bds_pi/config": "workspace:*",
-    "@bds_pi/mentions": "workspace:*",
     "@earendil-works/pi-ai": "catalog:"
   },
   "devDependencies": {
