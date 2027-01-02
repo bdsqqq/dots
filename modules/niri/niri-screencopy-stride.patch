@@ -1,0 +1,509 @@
+--- a/src/protocols/screencopy.rs
++++ b/src/protocols/screencopy.rs
+@@ -32,6 +32,12 @@ fn screencopy_shm_buffer_stride(size: Si
+     size.w * 4
+ }
+ 
++/// Clients may pad rows, as some can only allocate aligned ones. `render_to_shm()` skips the
++/// padding, and checks that the rows are inside the pool.
++fn is_shm_stride_valid(stride: i32, size: Size<i32, Physical>) -> bool {
++    stride >= screencopy_shm_buffer_stride(size) && stride % 4 == 0
++}
++
+ /// Inactivity timeout for considering a screencopy cast as stopped.
+ ///
+ /// xdg-desktop-portal-wlr keeps the screencopy manager alive across casts, so there's no way to
+@@ -570,7 +576,7 @@ where
+             buffer_data.format == Format::Xrgb8888
+                 && buffer_data.width == size.w
+                 && buffer_data.height == size.h
+-                && buffer_data.stride == screencopy_shm_buffer_stride(size)
++                && is_shm_stride_valid(buffer_data.stride, size)
+         })
+         .unwrap_or(false)
+         {
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -26,3 +26,5 @@ mod window_opening;
+ 
+ // By itself, so that patches that add others next to each other still apply.
+ mod shell_glass;
++
++mod screencopy;
+--- /dev/null
++++ b/src/tests/screencopy.rs
+@@ -0,0 +1,474 @@
++//! Captures into shared memory whose rows are padded, as Qt's are to 256 bytes.
++
++use std::fs::File;
++use std::os::fd::{AsFd as _, FromRawFd as _};
++use std::os::unix::fs::FileExt as _;
++use std::panic::{catch_unwind, AssertUnwindSafe};
++use std::sync::{Arc, Mutex};
++
++use niri_config::Config;
++use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_image_capture_source_v1::ExtImageCaptureSourceV1;
++use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::client::ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
++use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::{
++    self, ExtImageCopyCaptureFrameV1,
++};
++use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::{
++    ExtImageCopyCaptureManagerV1, Options,
++};
++use smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1;
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
++use smithay::reexports::wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
++    self, ZwlrScreencopyFrameV1,
++};
++use smithay::reexports::wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
++use wayland_client::protocol::wl_buffer::WlBuffer;
++use wayland_client::protocol::wl_shm::{Format, WlShm};
++use wayland_client::protocol::wl_surface::WlSurface;
++use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle};
++
++use super::client::{ClientId, LayerConfigureProps, State as ClientState};
++use super::Fixture;
++use crate::niri::RedrawState;
++
++/// What is in the client's memory that isn't the picture's.
++const UNTOUCHED: u8 = 0xa5;
++/// Before the buffer and after it, in the same pool.
++const AROUND: i32 = 512;
++
++#[derive(Default)]
++struct Seen {
++    /// Width, height and stride.
++    advertised: Option<[u32; 3]>,
++    is_ready: bool,
++}
++type Shared = Arc<Mutex<Seen>>;
++
++impl Dispatch<ZwlrScreencopyFrameV1, Shared> for ClientState {
++    fn event(
++        _: &mut Self,
++        _: &ZwlrScreencopyFrameV1,
++        event: zwlr_screencopy_frame_v1::Event,
++        seen: &Shared,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        use zwlr_screencopy_frame_v1::Event;
++        let mut seen = seen.lock().unwrap();
++        match event {
++            Event::Buffer {
++                width,
++                height,
++                stride,
++                ..
++            } => seen.advertised = Some([width, height, stride]),
++            Event::Ready { .. } => seen.is_ready = true,
++            Event::Failed => panic!("the capture failed"),
++            _ => (),
++        }
++    }
++}
++
++impl Dispatch<ExtImageCopyCaptureFrameV1, Shared> for ClientState {
++    fn event(
++        _: &mut Self,
++        _: &ExtImageCopyCaptureFrameV1,
++        event: ext_image_copy_capture_frame_v1::Event,
++        seen: &Shared,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        use ext_image_copy_capture_frame_v1::Event;
++        match event {
++            Event::Ready => seen.lock().unwrap().is_ready = true,
++            Event::Failed { reason } => panic!("the capture failed: {reason:?}"),
++            _ => (),
++        }
++    }
++}
++
++delegate_noop!(ClientState: ExtImageCaptureSourceV1);
++delegate_noop!(ClientState: ExtOutputImageCaptureSourceManagerV1);
++delegate_noop!(ClientState: ExtImageCopyCaptureManagerV1);
++delegate_noop!(ClientState: ignore ExtImageCopyCaptureSessionV1);
++
++/// A buffer of a client, and all of the pool it is in.
++struct Memory {
++    file: File,
++    buffer: WlBuffer,
++    width: i32,
++    height: i32,
++    stride: i32,
++}
++
++impl Memory {
++    /// The picture without the padding. Nothing else may have been written.
++    fn pixels(&self, what: &str) -> Vec<u8> {
++        let mut pool = vec![0; self.file.metadata().unwrap().len() as usize];
++        self.file.read_exact_at(&mut pool, 0).unwrap();
++        let mut pixels = Vec::new();
++        let (row, stride) = (self.width as usize * 4, self.stride as usize);
++        let untouched = |bytes: &[u8]| bytes.iter().all(|byte| *byte == UNTOUCHED);
++        let (before, rest) = pool.split_at(AROUND as usize);
++        let (rows, after) = rest.split_at(stride * self.height as usize);
++        assert!(untouched(before), "{what}: written before the buffer");
++        assert!(untouched(after), "{what}: written after the buffer");
++        for (y, line) in rows.chunks(stride).enumerate() {
++            assert!(untouched(&line[row..]), "{what}: padding of row {y}");
++            pixels.extend_from_slice(&line[..row]);
++        }
++        pixels
++    }
++}
++
++struct Scene {
++    f: Fixture,
++    /// Shows a picture over the whole output, and a panel that is hidden from itself.
++    shell: ClientId,
++    surface: WlSurface,
++}
++
++impl Scene {
++    fn new(output: &str, size: (u16, u16)) -> Self {
++        let config = format!(
++            r##"
++            animations {{ off; }}
++            hotkey-overlay {{ skip-at-startup; }}
++            output "headless-1" {{ {output}; }}
++            layer-rule {{
++                match namespace="^panel$"
++                block-out-from "self-capture" kind="hide"
++            }}
++            "##
++        );
++        let mut f = Fixture::with_config(Config::parse_mem(&config).unwrap());
++        f.niri_state().backend.headless().add_renderer().unwrap();
++        f.add_output(1, size);
++        let shell = f.add_client();
++        f.double_roundtrip(shell);
++
++        let mut surfaces = Vec::new();
++        for (layer, namespace, height) in
++            [(Layer::Top, "picture", 0), (Layer::Overlay, "panel", 99)]
++        {
++            let layer = f.client(shell).create_layer(None, layer, namespace);
++            let surface = layer.surface.clone();
++            let sides = Anchor::Top | Anchor::Left | Anchor::Right;
++            layer.set_configure_props(LayerConfigureProps {
++                size: Some((0, height)),
++                anchor: Some(if height == 0 { Anchor::all() } else { sides }),
++                exclusive_zone: Some(-1),
++                ..Default::default()
++            });
++            layer.commit();
++            f.double_roundtrip(shell);
++            let layer = f.client(shell).layer(&surface);
++            let (width, height) = layer.configures_received.last().unwrap().1.size;
++            let max = u32::MAX;
++            let red = layer
++                .spbm
++                .create_u32_rgba_buffer(max, 0, 0, max, &layer.qh, ());
++            layer.surface.attach(Some(&red), 0, 0);
++            layer.set_size(width as u16, height as u16);
++            layer.ack_last_and_commit();
++            f.double_roundtrip(shell);
++            surfaces.push(surface);
++        }
++        let surface = surfaces.swap_remove(0);
++        let mut scene = Self { f, shell, surface };
++        scene.show(1);
++        scene
++    }
++
++    fn bind<T: Proxy + 'static>(&mut self, id: ClientId, version: u32) -> T
++    where
++        ClientState: Dispatch<T, ()>,
++    {
++        let client = self.f.client(id);
++        let globals = &client.state.globals;
++        let global = globals.iter().find(|g| g.interface == T::interface().name);
++        let registry = client.display.get_registry(&client.qh, ());
++        registry.bind(global.unwrap().name, version, &client.qh, ())
++    }
++
++    fn memory(&mut self, id: ClientId, width: i32, height: i32, stride: i32) -> Memory {
++        let len = AROUND * 2 + stride * height;
++        let format = Format::Xrgb8888;
++        let params = [AROUND, width, height, stride];
++        let (file, buffer) = self.buffer(id, len, params, format);
++        Memory {
++            file,
++            buffer,
++            width,
++            height,
++            stride,
++        }
++    }
++
++    fn buffer(
++        &mut self,
++        id: ClientId,
++        len: i32,
++        [offset, width, height, stride]: [i32; 4],
++        format: Format,
++    ) -> (File, WlBuffer) {
++        let shm: WlShm = self.bind(id, 1);
++        let file = unsafe { File::from_raw_fd(libc::memfd_create(c"capture".as_ptr(), 0)) };
++        file.write_all_at(&vec![UNTOUCHED; len as usize], 0)
++            .unwrap();
++        let client = self.f.client(id);
++        let pool = shm.create_pool(file.as_fd(), len, &client.qh, ());
++        let buffer = pool.create_buffer(offset, width, height, stride, format, &client.qh, ());
++        (file, buffer)
++    }
++
++    /// No two pixels next to each other are the same, nor two pictures.
++    fn show(&mut self, seed: u32) {
++        let (w, h) = (97, 61);
++        let id = self.shell;
++        let (file, buffer) = self.buffer(id, w * h * 4, [0, w, h, w * 4], Format::Xrgb8888);
++        let mut bytes = Vec::new();
++        for i in 0..(w * h) as u32 {
++            let color = i.wrapping_add(seed * 7919).wrapping_mul(2_654_435_761);
++            bytes.extend_from_slice(&color.to_le_bytes());
++        }
++        file.write_all_at(&bytes, 0).unwrap();
++        self.surface.attach(Some(&buffer), 0, 0);
++        self.surface.damage_buffer(0, 0, w, h);
++        self.surface.commit();
++        self.f.double_roundtrip(id);
++        self.redraw();
++    }
++
++    fn rest(&mut self) {
++        let output = self.f.niri_output(1);
++        let state = self.f.niri().output_state.get_mut(&output).unwrap();
++        state.redraw_state = RedrawState::Idle;
++        state.unfinished_animations_remain = false;
++    }
++
++    fn redraw(&mut self) {
++        self.rest();
++        let output = self.f.niri_output(1);
++        self.f.niri().queue_redraw(&output);
++        self.f.double_roundtrip(self.shell);
++        self.rest();
++    }
++
++    /// Asks for a part of the output. The size is what niri wants.
++    fn ask(
++        &mut self,
++        id: ClientId,
++        manager: &ZwlrScreencopyManagerV1,
++        [x, y, w, h]: [i32; 4],
++        size: (i32, i32),
++    ) -> (ZwlrScreencopyFrameV1, Shared) {
++        let seen = Shared::default();
++        let client = self.f.client(id);
++        let output = client.output("headless-1");
++        let frame = manager.capture_output_region(0, &output, x, y, w, h, &client.qh, seen.clone());
++        self.f.double_roundtrip(id);
++        let (w, h) = (size.0 as u32, size.1 as u32);
++        // The stride it says is still without padding.
++        assert_eq!(seen.lock().unwrap().advertised, Some([w, h, w * 4]));
++        (frame, seen)
++    }
++}
++
++/// The output, the region and the buffer that niri wants for it, and the stride of Qt.
++type Case = (&'static str, (u16, u16), [i32; 4], (i32, i32), i32);
++const CASES: [Case; 3] = [
++    // The notification center's.
++    (
++        "scale 1.5",
++        (1920, 1200),
++        [732, 0, 548, 800],
++        (822, 1200),
++        3328,
++    ),
++    // The width of the buffer is the region's height.
++    (
++        "scale 1.5; transform \"90\"",
++        (2160, 3840),
++        [1920, 0, 640, 1440],
++        (2160, 960),
++        8704,
++    ),
++    // 640 is meant for a scale of 1.5.
++    (
++        "scale 1.25",
++        (1920, 1200),
++        [896, 0, 640, 960],
++        (800, 1200),
++        3328,
++    ),
++];
++
++fn padded_rows(i: usize) {
++    let (output, mode, region, size, stride) = CASES[i];
++    let mut scene = Scene::new(output, mode);
++    let other = scene.f.add_client();
++    scene.f.double_roundtrip(other);
++    let mut pictures = Vec::new();
++    for (i, id) in [other, scene.shell].into_iter().enumerate() {
++        let plain: ZwlrScreencopyManagerV1 = scene.bind(id, 3);
++        let manager: ZwlrScreencopyManagerV1 = scene.bind(id, 3);
++        let expect = |scene: &mut Scene| {
++            let memory = scene.memory(id, size.0, size.1, size.0 * 4);
++            let (frame, seen) = scene.ask(id, &plain, region, size);
++            frame.copy(&memory.buffer);
++            scene.f.double_roundtrip(id);
++            assert!(seen.lock().unwrap().is_ready);
++            memory.pixels("not padded")
++        };
++
++        scene.show(1);
++        let first = expect(&mut scene);
++        pictures.push(first.clone());
++        // At once, the second time as it arrives, and the third time with the next change.
++        for what in ["copy", "copy_with_damage", "copy_with_damage that waits"] {
++            let what = format!("{output}, {i}, {what}");
++            let memory = scene.memory(id, size.0, size.1, stride);
++            // Any copy counts as seen by its manager, which then waits for the next change.
++            let is_copy = what.ends_with("copy");
++            let manager = if is_copy { &plain } else { &manager };
++            let (frame, seen) = scene.ask(id, manager, region, size);
++            scene.rest();
++            if is_copy {
++                frame.copy(&memory.buffer);
++            } else {
++                frame.copy_with_damage(&memory.buffer);
++            }
++            scene.f.double_roundtrip(id);
++            let waits = what.ends_with("waits");
++            assert_eq!(seen.lock().unwrap().is_ready, !waits, "{what}");
++            let mut expected = first.clone();
++            if waits {
++                scene.show(2 + i as u32);
++                scene.f.double_roundtrip(id);
++                assert!(seen.lock().unwrap().is_ready, "{what}: never came");
++                expected = expect(&mut scene);
++                assert!(expected != first, "{what}: nothing changed");
++            }
++            assert!(memory.pixels(&what) == expected, "{what}: other pixels");
++        }
++    }
++    assert!(
++        pictures[0] != pictures[1],
++        "the panel isn't hidden from itself"
++    );
++}
++
++#[test]
++fn egl_screencopy_takes_padded_rows() {
++    padded_rows(0);
++}
++
++#[test]
++fn egl_screencopy_takes_padded_rows_of_a_rotated_output() {
++    padded_rows(1);
++}
++
++#[test]
++fn egl_screencopy_takes_padded_rows_at_another_scale() {
++    padded_rows(2);
++}
++
++#[test]
++fn egl_image_copy_capture_leaves_the_padding_alone() {
++    let (w, h) = (1366, 768);
++    let mut scene = Scene::new("scale 1.5", (w as u16, h as u16));
++    let id = scene.f.add_client();
++    scene.f.double_roundtrip(id);
++    let sources: ExtOutputImageCaptureSourceManagerV1 = scene.bind(id, 1);
++    let manager: ExtImageCopyCaptureManagerV1 = scene.bind(id, 1);
++    let mut pictures = Vec::new();
++    for stride in [w * 4, 5632] {
++        let memory = scene.memory(id, w, h, stride);
++        let client = scene.f.client(id);
++        let output = client.output("headless-1");
++        let source = sources.create_source(&output, &client.qh, ());
++        let session = manager.create_session(&source, Options::empty(), &client.qh, ());
++        scene.f.double_roundtrip(id);
++        let seen = Shared::default();
++        let frame = session.create_frame(&scene.f.client(id).qh, seen.clone());
++        frame.attach_buffer(&memory.buffer);
++        frame.damage_buffer(0, 0, w, h);
++        frame.capture();
++        scene.f.double_roundtrip(id);
++        scene.redraw();
++        scene.f.double_roundtrip(id);
++        assert!(seen.lock().unwrap().is_ready, "{stride}");
++        pictures.push(memory.pixels(&format!("stride {stride}")));
++    }
++    assert!(pictures[0] == pictures[1], "other pixels");
++}
++
++#[test]
++fn egl_screencopy_refuses_what_does_not_fit() {
++    let (output, mode, region, size, stride) = CASES[0];
++    let (w, h) = size;
++    let all = stride * h;
++    let x = Format::Xrgb8888;
++    let (shm, niri) = ("wl_shm_pool", "zwlr_screencopy_frame_v1");
++    // The pool's length, the buffer's offset, size and stride, and who refuses it.
++    let cases = [
++        ("a row too short", all, [0, w, h, w * 4 - 4], x, shm),
++        ("less than a row", all, [0, w, h, w * 4 - 1], x, shm),
++        ("no stride", all, [0, w, h, 0], x, shm),
++        ("negative stride", all, [0, w, h, -stride], x, shm),
++        ("pool too short", all - 1, [0, w, h, stride], x, shm),
++        ("offset too large", all, [4, w, h, stride], x, shm),
++        (
++            "last row not padded",
++            all - stride + w * 4,
++            [0, w, h, stride],
++            x,
++            shm,
++        ),
++        ("negative offset", all, [-4, w, h, stride], x, shm),
++        ("overflow", all, [0, w, h, i32::MAX - 3], x, shm),
++        ("wraps to fit", all, [0, w, h, (1 << 30) + stride], x, shm),
++        (
++            "not whole pixels",
++            all + 2 * h,
++            [0, w, h, stride + 2],
++            x,
++            niri,
++        ),
++        ("padded, less wide", all, [0, w - 1, h, stride], x, niri),
++        ("padded, less high", all, [0, w, h - 1, stride], x, niri),
++        (
++            "padded, alpha",
++            all,
++            [0, w, h, stride],
++            Format::Argb8888,
++            niri,
++        ),
++    ];
++    for (what, len, params, format, by) in cases {
++        for with_damage in [false, true] {
++            let mut scene = Scene::new(output, mode);
++            let id = scene.f.add_client();
++            scene.f.double_roundtrip(id);
++            let manager: ZwlrScreencopyManagerV1 = scene.bind(id, 3);
++            let (frame, seen) = scene.ask(id, &manager, region, size);
++            scene.rest();
++            let (file, buffer) = scene.buffer(id, len, params, format);
++            if with_damage {
++                frame.copy_with_damage(&buffer);
++            } else {
++                frame.copy(&buffer);
++            }
++            // The client panics with the protocol error.
++            let refused = catch_unwind(AssertUnwindSafe(|| scene.f.double_roundtrip(id)));
++            let error = refused.expect_err(what);
++            let error = error.downcast_ref::<String>().expect(what);
++            assert!(error.contains(by), "{what}: {error}");
++            assert!(!seen.lock().unwrap().is_ready, "{what}");
++            let mut pool = vec![0; len as usize];
++            file.read_exact_at(&mut pool, 0).unwrap();
++            assert!(pool.iter().all(|byte| *byte == UNTOUCHED), "{what}");
++        }
++    }
++}

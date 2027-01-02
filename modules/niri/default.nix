@@ -49,6 +49,8 @@
           ./niri-edge-over-apps.patch
           # and the shell's glass, from the same source as the shell draws it.
           ./niri-shell-glass.patch
+          # takes the padded rows of Qt's shared memory. upstreamable.
+          ./niri-screencopy-stride.patch
         ];
         # Compositor.qml checks the running executable's output, not the
         # activated generation: a session may predate the damage fix.
