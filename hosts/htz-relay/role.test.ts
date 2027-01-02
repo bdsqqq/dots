@@ -89,7 +89,7 @@ function evaluate(injectTool = false): Role {
 function assertInfrastructureOnly(role: Role): void {
   // Service closures may contain Node; installing its developer bootstrap in a
   // user's profile is a different contract and would recreate the broad role.
-  const forbidden = /^(hunkdiff|nodejs|pnpm|mise|gogcli|goplaces|openhue-cli|xurl|wacli|zmx|yazi|fastfetch|httpie|lazygit|neovim|nix-ld)$/;
+  const forbidden = /^(hunkdiff|nodejs|pnpm|mise|gogcli|goplaces|openhue-cli|xurl|wacli|yazi|fastfetch|httpie|lazygit|neovim|nix-ld)$/;
   assert.deepEqual(role.packages.filter((name) => forbidden.test(name)), [], "relay must not install agent/developer tools");
   const prefixes = [".agents/", ".claude/", ".codex/", ".pi/", ".config/agents/"];
   assert.deepEqual(role.homeFiles.filter((name) => prefixes.some((prefix) => name.startsWith(prefix))), []);

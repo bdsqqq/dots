@@ -131,13 +131,7 @@ follow `modules/pi/AGENTS.md` and these consumption boundaries:
   add nix verification only where nix consumes the changed content;
 - `modules/pi/default.nix`: evaluate an affected host; build the home-manager
   activation package when changing generated activation behavior. a full host
-  build is not automatic;
-- `packages/extensions/zmx/package.json`: evaluate the bin/export contract read
-  by `modules/zmx/default.nix`; build the `zmx-rows` wrapper when its generated
-  content or selected source changes;
-- `packages/extensions/zmx/zmx-rows.ts`: run pi checks and build its consuming
-  `zmx-rows` wrapper because nix copies this entrypoint into the store.
-  building `pkgs.zmx` alone does not cover that wrapper.
+  build is not automatic.
 
 ### reporting and limits
 
