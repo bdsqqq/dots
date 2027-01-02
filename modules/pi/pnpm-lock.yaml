@@ -419,12 +419,6 @@ importers:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(jiti@2.7.0)(yaml@2.9.0))
 
-  packages/core/show-renderer:
-    dependencies:
-      '@bds_pi/show':
-        specifier: workspace:*
-        version: link:../show
-
   packages/core/sub-agent-render:
     dependencies:
       '@bds_pi/pi-spawn':
