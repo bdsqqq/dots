@@ -1,6 +1,6 @@
 --- a/src/input/edge_hold.rs
 +++ b/src/input/edge_hold.rs
-@@ -0,0 +1,403 @@
+@@ -0,0 +1,476 @@
 +//! Decides whose a touch at the edge is before an app hears of it.
 +//!
 +//! A swipe in from the edge is the shell's, and everything else is the app's. Taking a touch back
@@ -14,12 +14,14 @@
 +use calloop::RegistrationToken;
 +use smithay::backend::input::{InputTime, TouchSlot};
 +use smithay::input::touch::TouchDownGrab;
++use smithay::output::Output;
 +use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 +use smithay::utils::{IsAlive as _, Logical, Point};
 +
 +use crate::ipc::shell_edge::{Point as EdgePoint, EDGE_PX, LANDING_MS};
 +use crate::layout::{LayoutElement as _, SizingMode};
 +use crate::niri::{Niri, State};
++use crate::window::mapped::MappedId;
 +
 +/// For how long the app waits. A swipe that is slower than 100 px/s takes longer to show.
 +const KEEP_MS: u64 = 120;
@@ -51,15 +53,29 @@
 +    landed_ms: u64,
 +    landed: Instant,
 +    start: EdgePoint,
-+    /// Whether the window under it covers the screen. Only swipes inward are the shell's there.
-+    fullscreen: bool,
 +    /// Who was going to get it.
-+    target: Option<WlSurface>,
++    target: Target,
++    /// The last that the shell has seen of it, once it has come in far enough.
++    inward: Option<EdgePoint>,
 +    /// The shell still has an older finger, which may be lost.
 +    replaces: bool,
 +    phase: Phase,
 +    kept: Vec<Kept>,
 +    timer: RegistrationToken,
++}
++
++/// What a finger lands on. The app doesn't get a touch that was meant for something else.
++#[derive(PartialEq)]
++struct Target {
++    surface: Option<WlSurface>,
++    window: Option<(MappedId, SizingMode)>,
++    output: Option<Output>,
++}
++
++impl Target {
++    fn mode(&self) -> SizingMode {
++        self.window.map_or(SizingMode::Normal, |(_, mode)| mode)
++    }
 +}
 +
 +#[derive(PartialEq)]
@@ -77,7 +93,8 @@
 +    fn ends_ms(&self) -> Option<u64> {
 +        match self.phase {
 +            Phase::Waiting => Some(KEEP_MS),
-+            Phase::Late => self.fullscreen.then_some(LATE_MS),
++            Phase::Late if self.inward.is_some() => Some(LANDING_MS),
++            Phase::Late => self.target.mode().is_fullscreen().then_some(LATE_MS),
 +            Phase::Claimed => Some(LANDING_MS + 1),
 +        }
 +    }
@@ -102,7 +119,7 @@
 +            return Verdict::Wait;
 +        }
 +        // Without a game there, the shell has a use for every way from the sides and the bottom.
-+        if self.fullscreen || only_top(start) {
++        if self.target.mode().is_fullscreen() || only_top(start) {
 +            Verdict::App
 +        } else {
 +            Verdict::Shell
@@ -140,6 +157,12 @@
 +        hold.is_some_and(|hold| hold.phase == Phase::Claimed && hold.id == *id)
 +    }
 +
++    /// Whether it ends as the app's, although it has come in from the edge.
++    pub(super) fn came_in_too_slowly(&self, id: &(String, i32)) -> bool {
++        let hold = self.edge_hold.as_ref();
++        hold.is_some_and(|hold| hold.inward.is_some() && hold.id == *id)
++    }
++
 +    pub(super) fn keep_touch(&mut self, kept: Kept) {
 +        if let Some(hold) = self.edge_hold.as_mut().filter(|hold| hold.keeps()) {
 +            hold.kept.push(kept);
@@ -153,13 +176,8 @@
 +        }
 +    }
 +
-+    fn sizing_mode_under(&self, pos: Point<f64, Logical>) -> SizingMode {
-+        let window = self.contents_under(pos).window;
-+        let mapped = window.and_then(|(window, _)| {
-+            let mut windows = self.layout.windows();
-+            windows.find(|(_, mapped)| mapped.window == window)
-+        });
-+        mapped.map_or(SizingMode::Normal, |(_, mapped)| mapped.sizing_mode())
++    fn other_finger_is_down(&self, id: &(String, i32)) -> bool {
++        self.shell_edge.held().keys().any(|held| held != id)
 +    }
 +}
 +
@@ -180,10 +198,20 @@
 +        focus.unwrap_or_else(|| Some(self.niri.contents_under(pos).surface?.0))
 +    }
 +
-+    /// The window, as its surfaces come and go.
-+    fn hold_target(&self, pos: Point<f64, Logical>) -> Option<WlSurface> {
-+        let surface = self.touch_target(pos)?;
-+        Some(self.niri.find_root_shell_surface(&surface))
++    /// The window, as its surfaces come and go. It needn't be the one under the finger.
++    fn hold_target(&self, pos: Point<f64, Logical>) -> Target {
++        let n = &self.niri;
++        let surface = self.touch_target(pos);
++        let surface = surface.map(|surface| n.find_root_shell_surface(&surface));
++        let mapped = match &surface {
++            Some(surface) => n.layout.find_window_and_output(surface).map(|(win, _)| win),
++            None => n.window_under(pos),
++        };
++        Target {
++            window: mapped.map(|mapped| (mapped.id(), mapped.sizing_mode())),
++            output: n.output_under(pos).map(|(output, _)| output.clone()),
++            surface,
++        }
 +    }
 +
 +    pub(super) fn start_edge_hold(
@@ -193,9 +221,13 @@
 +        start: EdgePoint,
 +        ms: u64,
 +    ) {
-+        let mode = self.niri.sizing_mode_under(pos);
-+        // The titlebars are up there, and only the app knows whether it drags one.
-+        let phase = if !mode.is_normal() || !only_top(&start) {
++        let target = self.hold_target(pos);
++        // The titlebars are up there, and only the app knows whether it drags one. With another
++        // finger down it has to wait, as it can't lose only this one later.
++        let phase = if !target.mode().is_normal()
++            || !only_top(&start)
++            || self.niri.other_finger_is_down(&id)
++        {
 +            Phase::Waiting
 +        } else {
 +            Phase::Late
@@ -223,8 +255,8 @@
 +            landed_ms: ms,
 +            landed: Instant::now(),
 +            start,
-+            fullscreen: mode.is_fullscreen(),
-+            target: self.hold_target(pos),
++            target,
++            inward: None,
 +            phase,
 +            kept: Vec::new(),
 +            timer,
@@ -244,8 +276,18 @@
 +                return;
 +            }
 +            match hold.phase {
++                // A cancel would be for all fingers of the app.
++                Phase::Waiting if self.niri.other_finger_is_down(&hold.id) => {
++                    self.give_up_edge_hold()
++                }
 +                Phase::Waiting => self.replay_edge_hold(),
-+                Phase::Late => self.give_up_edge_hold(),
++                Phase::Late => {
++                    let (id, landed_ms) = (hold.id.clone(), hold.landed_ms);
++                    match hold.inward.clone() {
++                        Some(now) => self.claim_edge_hold(&id, &now, landed_ms + age),
++                        None => self.give_up_edge_hold(),
++                    };
++                }
 +                Phase::Claimed => {
 +                    self.niri.drop_edge_hold();
 +                    self.niri.cancel_touch_overview();
@@ -264,17 +306,24 @@
 +        }
 +    }
 +
-+    /// Gives the app all that it was waiting for, as it was.
++    /// Gives the app all that it was waiting for, as it was. With their own times: another finger
++    /// that moved in the meantime may have told it of a later one already.
 +    fn replay_edge_hold(&mut self) {
 +        let Some(hold) = self.niri.edge_hold.as_mut().filter(|hold| hold.keeps()) else {
 +            return;
 +        };
 +        hold.phase = Phase::Late;
 +        let kept = mem::take(&mut hold.kept);
-+        let (id, target) = (hold.id.clone(), hold.target.clone());
++        let id = hold.id.clone();
 +        if let Some(Kept::Down(pos, ..)) = kept.first() {
-+            // It was for a window that is gone.
-+            if self.hold_target(*pos) != target {
++            // It was for a window that is gone, or has changed.
++            let now = self.hold_target(*pos);
++            if self
++                .niri
++                .edge_hold
++                .as_ref()
++                .is_none_or(|hold| hold.target != now)
++            {
 +                self.niri.suppress_touch(id);
 +                return;
 +            }
@@ -349,44 +398,68 @@
 +        if hold.phase == Phase::Claimed {
 +            return false;
 +        }
-+        let mut verdict = hold.judge(now);
-+        // The older finger is there after all.
-+        let edge = &self.niri.shell_edge;
-+        if hold.replaces && verdict == Verdict::Shell && edge.active() && !edge.is_idle(ms) {
-+            verdict = Verdict::App;
-+        }
++        // It has come in already.
++        let verdict = match hold.inward {
++            Some(_) => Verdict::Shell,
++            None => hold.judge(now),
++        };
 +        match verdict {
 +            Verdict::Wait => false,
 +            Verdict::App => {
 +                self.give_up_edge_hold();
 +                true
 +            }
-+            Verdict::Shell => {
-+                let (start, landed_ms) = (hold.start.clone(), hold.landed_ms);
-+                let replaces = hold.replaces;
-+                // The app has this finger, or another one that it drags a window with.
-+                let taken = hold.phase == Phase::Late || self.touch_grab_in_the_way();
-+                let hold = self.niri.edge_hold.as_mut().unwrap();
-+                hold.phase = if taken { hold.phase } else { Phase::Claimed };
-+                hold.replaces = false;
-+                if replaces {
-+                    let by = (now.x - start.x, now.y - start.y);
-+                    let edge = &mut self.niri.shell_edge;
-+                    edge.cancel();
-+                    edge.hand_over(id, start, by, landed_ms, ms);
-+                } else {
-+                    self.niri.shell_edge.claim();
++            // The app has it, and others may still join it there. A titlebar's can't wait, as a
++            // flick is over by then.
++            Verdict::Shell
++                if hold.phase == Phase::Late
++                    && ms.saturating_sub(hold.landed_ms) < LANDING_MS
++                    && !(hold.target.mode().is_normal() && only_top(&hold.start)) =>
++            {
++                self.niri.edge_hold.as_mut().unwrap().inward = Some(now.clone());
++                false
++            }
++            Verdict::Shell => self.claim_edge_hold(id, now, ms),
++        }
++    }
++
++    /// Returns whether the shell needs to hear no more of this motion.
++    fn claim_edge_hold(&mut self, id: &(String, i32), now: &EdgePoint, ms: u64) -> bool {
++        let Some(hold) = &mut self.niri.edge_hold else {
++            return false;
++        };
++        let (start, landed_ms) = (hold.start.clone(), hold.landed_ms);
++        let replaces = mem::take(&mut hold.replaces);
++        let late = hold.phase == Phase::Late;
++        // The older finger is there after all.
++        let edge = &self.niri.shell_edge;
++        if replaces && edge.active() && !edge.is_idle(ms) {
++            self.give_up_edge_hold();
++            return true;
++        }
++        if replaces {
++            let by = (now.x - start.x, now.y - start.y);
++            let edge = &mut self.niri.shell_edge;
++            edge.cancel();
++            edge.hand_over(id, start, by, landed_ms, ms);
++        } else {
++            self.niri.shell_edge.claim();
++        }
++        if late {
++            self.niri.drop_edge_hold();
++            self.niri.cancel_touch_overview();
++            self.take_touch_from_clients();
++        } else {
++            self.niri.edge_hold.as_mut().unwrap().phase = Phase::Claimed;
++            self.end_grabs_in_the_way();
++            // Another finger that drags something goes back to its app.
++            if self.touch_grab_in_the_way() {
++                if let Some(touch) = self.niri.seat.get_touch() {
++                    touch.unset_grab(self);
 +                }
-+                if taken {
-+                    self.niri.drop_edge_hold();
-+                    self.niri.cancel_touch_overview();
-+                    self.take_touch_from_clients();
-+                } else {
-+                    self.end_grabs_in_the_way();
-+                }
-+                replaces
 +            }
 +        }
++        replaces
 +    }
 +
 +    /// Returns whether the app never hears of this touch.
@@ -564,7 +637,7 @@
          };
 --- a/src/input/shell_edge.rs
 +++ b/src/input/shell_edge.rs
-@@ -1,59 +1,150 @@
+@@ -1,59 +1,156 @@
  use std::any::TypeId;
  
  use smithay::backend::input::{
@@ -683,11 +756,17 @@
 +    /// Takes all fingers away from the clients, and ends what they were in the middle of.
 +    pub(super) fn take_touch_from_clients(&mut self) {
 +        self.end_grabs_in_the_way();
++        // A drag would keep the cancel from its client.
++        if let Some(touch) = self.niri.seat.get_touch() {
++            touch.unset_grab(self);
++        }
++        self.cancel_touch_for_clients();
++    }
++
++    fn cancel_touch_for_clients(&mut self) {
 +        let Some(touch) = self.niri.seat.get_touch() else {
 +            return;
 +        };
-+        // A drag would keep the cancel from its client.
-+        touch.unset_grab(self);
 +        let held = self.niri.shell_edge.held();
 +        let held = held.iter().map(|(id, h)| (id.clone(), h.at, h.told));
 +        let mut any = false;
@@ -735,7 +814,7 @@
      }
  
      /// Lets go of contacts whose release is known to be lost, for the client too.
-@@ -62,7 +153,7 @@
+@@ -62,7 +159,7 @@
      ///
      /// A grab of ours ends with the last finger that it follows, and goes on without the others.
      pub(crate) fn release_lost_touches(&mut self, lost: impl Fn(&(String, i32)) -> bool) {
@@ -744,7 +823,7 @@
          let lost: Vec<_> = held.filter(|id| lost(id)).cloned().collect();
          if lost.is_empty() {
              return;
-@@ -85,6 +176,9 @@
+@@ -85,6 +182,9 @@
          } else {
              self.niri.cancel_shell_touch();
          }
@@ -754,7 +833,7 @@
          self.niri.shell_edge.forget(&lost);
  
          // One that turns out to be there after all mustn't come back halfway.
-@@ -113,17 +207,32 @@
+@@ -113,17 +213,32 @@
      }
  
      fn shell_edge_allowed(&self) -> bool {
@@ -797,7 +876,7 @@
              })
      }
  
-@@ -133,6 +242,7 @@
+@@ -133,6 +248,7 @@
          if self.niri.shell_edge.active() && !self.shell_edge_allowed() {
              self.niri.shell_edge.cancel();
          }
@@ -805,7 +884,7 @@
      }
  
      pub(super) fn shell_edge_point<I: InputBackend>(
-@@ -173,32 +283,30 @@
+@@ -173,32 +289,30 @@
          // only the initial hit matters: revealing a panel must not cancel
          // the drag that revealed it. never infer ownership from app_id.
          let pos = self.compute_touch_location(evt).ok_or(None)?;
@@ -854,7 +933,7 @@
          }
          Ok(point)
      }
-@@ -231,46 +339,110 @@
+@@ -231,46 +345,115 @@
              _ => (),
          }
          self.refresh_shell_touch();
@@ -918,27 +997,38 @@
 -                    point,
 -                    event.time().micros() / 1000,
 -                );
-+                let id = (event.device().id(), event.slot().into());
-+                let ms = event.time().micros() / 1000;
-+                if !self.judge_edge_hold(&id, point.as_ref(), ms) {
-+                    self.niri.shell_edge.motion(id, point, ms);
-+                }
-             }
-             InputEvent::TouchUp { event } => self.niri.shell_edge.up(
-                 (event.device().id(), event.slot().into()),
-                 event.time().micros() / 1000,
-                 false,
-             ),
+-            }
+-            InputEvent::TouchUp { event } => self.niri.shell_edge.up(
+-                (event.device().id(), event.slot().into()),
+-                event.time().micros() / 1000,
+-                false,
+-            ),
 -            InputEvent::TouchCancel { event } => self.niri.shell_edge.up(
 -                (event.device().id(), event.slot().into()),
 -                event.time().micros() / 1000,
 -                true,
 -            ),
 -            InputEvent::DeviceAdded { .. } => self.niri.shell_edge.device_changed(None),
++                let id = (event.device().id(), event.slot().into());
++                let ms = event.time().micros() / 1000;
++                if !self.judge_edge_hold(&id, point.as_ref(), ms) {
++                    self.niri.shell_edge.motion(id, point, ms);
++                }
++            }
++            InputEvent::TouchUp { event } => {
++                let id = (event.device().id(), event.slot().into());
++                // Only one of them may act on it, and the app has it.
++                let cancelled = self.niri.came_in_too_slowly(&id);
++                let ms = event.time().micros() / 1000;
++                self.niri.shell_edge.up(id, ms, cancelled);
++            }
 +            InputEvent::TouchCancel { event } => {
 +                let id = (event.device().id(), event.slot().into());
 +                if self.niri.is_kept(&id) {
 +                    self.niri.drop_edge_hold();
++                } else if !self.niri.is_suppressed(&id) && !self.touch_grab_in_the_way() {
++                    // It is for all fingers of the app.
++                    self.cancel_touch_for_clients();
 +                }
 +                let ms = event.time().micros() / 1000;
 +                self.niri.shell_edge.up(id, ms, true);
@@ -1009,7 +1099,13 @@
  }
  
  struct Grip {
-@@ -75,6 +77,7 @@
+@@ -71,10 +73,13 @@
+     phase: Phase,
+     deadline: Instant,
+     timer: RegistrationToken,
++    // These were there before it, and nobody's. They have no part in it until they land again.
++    resting: HashSet<(String, i32)>,
+ }
  
  impl Niri {
      pub(crate) fn cancel_shell_touch(&mut self) {
@@ -1017,7 +1113,7 @@
          self.shell_edge.cancel();
          self.abort_window_control();
          self.abort_overview_grip();
-@@ -162,7 +165,7 @@
+@@ -162,7 +167,7 @@
          let Some(scan) = &self.touch_overview.scan else {
              return false;
          };
@@ -1026,7 +1122,7 @@
              return false;
          }
          let Some((mapped, mode)) = self.grip_under(pos) else {
-@@ -229,7 +232,7 @@
+@@ -229,7 +234,7 @@
          if self.touch_overview.grip.is_some() {
              self.touch_overview
                  .suppressed
@@ -1035,7 +1131,7 @@
              self.touch_overview.abort_grab = true;
              self.cancel_overview_grip();
          }
-@@ -247,6 +250,30 @@
+@@ -247,6 +252,30 @@
          self.touch_overview.suppressed.insert(id)
      }
  
@@ -1066,7 +1162,7 @@
      pub(super) fn touch_overview_candidate(&self) -> bool {
          self.touch_overview.scan.is_some() && self.shell_edge.held().len() >= 4
      }
-@@ -268,7 +295,7 @@
+@@ -268,7 +297,7 @@
      }
  
      pub(super) fn note_touch_activation(&mut self, window: &Window) {
@@ -1075,7 +1171,32 @@
              if let Some(scan) = &mut self.touch_overview.scan {
                  if let Some(origin) = &mut scan.swipe_origin {
                      origin.landed = Some(window.clone());
-@@ -312,7 +339,7 @@
+@@ -277,7 +306,7 @@
+         }
+     }
+ 
+-    fn start_touch_overview(&mut self, device: String) {
++    fn start_touch_overview(&mut self, id: &(String, i32)) {
+         let Some(output) = self.output_for_touch().cloned() else {
+             return;
+         };
+@@ -300,7 +329,14 @@
+         self.touch_overview.scan = Some(Scan {
+             pinch: Pinch::default(),
+             swipe_origin: self.layout.touch_swipe_origin(&output),
+-            device,
++            resting: self
++                .shell_edge
++                .held()
++                .keys()
++                .filter(|held| *held != id)
++                .cloned()
++                .collect(),
++            device: id.0.clone(),
+             output,
+             started_open: self.layout.is_overview_open(),
+             phase: Phase::Tracking,
+@@ -312,7 +348,7 @@
  
  impl State {
      fn touch_overview_allowed(&self) -> bool {
@@ -1084,7 +1205,7 @@
              && self.niri.seat.get_touch().is_some_and(|touch| {
                  touch
                      .with_grab(|_, grab| {
-@@ -399,6 +426,7 @@
+@@ -399,6 +435,7 @@
          &mut self,
          input: &InputEvent<I>,
          first: bool,
@@ -1092,7 +1213,7 @@
      ) -> bool {
          use InputEvent::*;
          let (device, slot, time) = match input {
-@@ -407,6 +435,16 @@
+@@ -407,6 +444,16 @@
              TouchUp { event } => (event.device().id(), i32::from(event.slot()), event.time()),
              TouchCancel { event } => (event.device().id(), i32::from(event.slot()), event.time()),
              TouchFrame { event } => (event.device().id(), -1, event.time()),
@@ -1109,8 +1230,12 @@
              DeviceAdded { .. } | DeviceRemoved { .. } | GestureSwipeBegin { .. } => {
                  self.niri.abort_overview_grip();
                  self.niri.cancel_touch_overview();
-@@ -451,12 +489,13 @@
-             self.niri.start_touch_overview(id.0.clone());
+@@ -448,15 +495,16 @@
+             && n.layout.can_start_touch_overview()
+             && self.touch_overview_allowed()
+         {
+-            self.niri.start_touch_overview(id.0.clone());
++            self.niri.start_touch_overview(&id);
          }
          let consume =
 -            self.sample_touch_overview(input, id, (time.micros() / 1000) as u32) || suppressed;
@@ -1125,7 +1250,7 @@
          }
          consume
      }
-@@ -466,6 +505,7 @@
+@@ -466,21 +514,35 @@
          input: &InputEvent<I>,
          id: (String, i32),
          ms: u32,
@@ -1133,12 +1258,22 @@
      ) -> bool {
          use InputEvent::*;
          let t = &mut self.niri.touch_overview;
-@@ -476,11 +516,18 @@
+-        let Some(scan) = &t.scan else { return false };
++        let Some(scan) = &mut t.scan else {
++            return false;
++        };
++        if matches!(input, TouchDown { .. }) {
++            scan.resting.remove(&id);
++        }
+         if matches!(scan.phase, Phase::Draining) {
+             if matches!(input, TouchDown { .. }) {
+                 t.suppressed.insert(id);
              }
              // A lost contact may stay suppressed until its slot is used again.
              let held = self.niri.shell_edge.held();
 -            if !held.iter().any(|id| t.suppressed.contains(id)) {
-+            if !held.keys().any(|id| t.suppressed.contains(id)) {
++            let mut held = held.keys().filter(|id| !scan.resting.contains(id));
++            if !held.any(|id| t.suppressed.contains(id)) {
                  self.niri.cancel_touch_overview();
              }
              return true;
@@ -1153,7 +1288,7 @@
          let point = match input {
              TouchDown { event } => self.pinch_point(event),
              TouchMotion { event } => self.pinch_point(event),
-@@ -605,10 +652,7 @@
+@@ -605,10 +667,7 @@
              Action::Begin(_) | Action::SpreadBegin(_) | Action::SwipeBegin(..)
          ) && !restarted
          {
@@ -1664,7 +1799,7 @@
  mod transactions;
 --- a/src/tests/shell_edge.rs
 +++ b/src/tests/shell_edge.rs
-@@ -0,0 +1,1185 @@
+@@ -0,0 +1,1392 @@
 +//! No client may stop the shell's pulls from the edges, and none gets a finger that the shell has.
 +
 +use std::io::{BufRead, BufReader};
@@ -2252,58 +2387,269 @@
 +    assert!(heard(&mut f, id, &app).is_empty());
 +    assert_eq!(phases(&mut reader), PULLED);
 +
++    // However late.
++    let slow = [(x, 500., 1000), (x + 3., 500., 1130), (x + 30., 500., 2000)];
++    stroke(&mut f, 0, &slow);
++    assert_eq!(heard(&mut f, id, &app).last().unwrap(), "cancel");
++    assert_eq!(phases(&mut reader), PULLED);
++
 +    // A titlebar isn't kept waiting, and keeps a drag along it.
-+    finger(&mut f, 0, (0.4, y / 1000.), 1000, Some(false));
++    finger(&mut f, 0, (0.4, y / 1000.), 3000, Some(false));
 +    assert_eq!(heard(&mut f, id, &app).len(), 2);
-+    finger(&mut f, 0, (0.45, y / 1000.), 1020, None);
-+    finger(&mut f, 0, (0.45, 0.3), 1040, None);
-+    finger(&mut f, 0, (0.45, 0.3), 1050, Some(true));
++    finger(&mut f, 0, (0.45, y / 1000.), 3020, None);
++    finger(&mut f, 0, (0.45, 0.3), 3040, None);
++    finger(&mut f, 0, (0.45, 0.3), 3050, Some(true));
 +    let heard = heard(&mut f, id, &app);
 +    assert!(!heard.contains(&"cancel".to_owned()), "{heard:?}");
 +    assert_eq!(heard.len(), 6);
 +    assert_eq!(phases(&mut reader), ["down", "cancel"]);
++
++    // But not with another finger there, as a cancel would be for both.
++    finger(&mut f, 1, (0.3, 0.5), 4000, Some(false));
++    f.double_roundtrip(id);
++    app.0.lock().unwrap().clear();
++    let down = [(400., y, 5000), (400., y + 30., 5020), (400., 300., 5040)];
++    stroke(&mut f, 0, &down);
++    assert!(app.0.lock().unwrap().is_empty());
++    f.double_roundtrip(id);
++    assert!(app.0.lock().unwrap().is_empty());
++    assert_eq!(phases(&mut reader), PULLED);
 +}
 +
 +#[test]
 +fn a_slow_pull_cancels_where_the_game_last_saw_it() {
-+    // Slower than 100 px/s, and then as late as it may be.
-+    for end in [150, 499] {
++    type Points = &'static [(f64, f64, u32)];
++    // Until 240 ms it may still become a hand. What it did by then counts.
++    let early: Points = &[(5., 500., 0), (10., 500., 125), (30., 500., 150)];
++    let late: Points = &[(5., 500., 0), (10., 500., 125), (18., 500., 499)];
++    for (points, seen) in [(early, 3), (late, 2)] {
 +        let (mut f, id, _, mut reader) = game();
 +        let app = listen(&mut f, id);
-+        let points = [
-+            (5., 500., 0),
-+            (10., 500., 125),
-+            (18., 500., end),
-+            (300., 500., end + 20),
-+        ];
-+        stroke(&mut f, 0, &points);
-+        let expected = [
-+            "down 0 5,500 0",
-+            "frame",
-+            "motion 0 10,500 125",
-+            "frame",
-+            "motion 0 10,500",
-+            "cancel",
-+        ];
++        let mut all = points.to_vec();
++        all.push((300., 500., 510));
++        stroke(&mut f, 0, &all);
++        let mut expected = whole(0, &points[..seen]);
++        expected.truncate(2 * seen);
 +        let heard = heard(&mut f, id, &app);
-+        assert_eq!(heard.len(), expected.len(), "{heard:?}");
-+        for (heard, expected) in heard.iter().zip(expected) {
-+            assert!(heard.starts_with(expected), "{heard} {expected}");
-+        }
++        assert_eq!(heard[..2 * seen], expected);
++        let at = format!("motion 0 {:.0},500 ", points[seen - 1].0);
++        assert!(heard[2 * seen].starts_with(&at), "{heard:?}");
++        assert_eq!(heard[2 * seen + 1..], ["cancel"]);
 +        assert_eq!(phases(&mut reader), ["down", "move", "move", "move", "up"]);
 +    }
-+    // Later than that, it is the game's.
++
++    // It needs no other event for that.
 +    let (mut f, id, _, mut reader) = game();
 +    let app = listen(&mut f, id);
-+    let points = [
-+        (5., 500., 0),
-+        (10., 500., 125),
-+        (18., 500., 500),
-+        (300., 500., 520),
++    for (i, (x, y, ms)) in early.iter().enumerate() {
++        let pos = (x / 1000., y / 1000.);
++        finger(&mut f, 0, pos, *ms, (i == 0).then_some(false));
++    }
++    assert!(!heard(&mut f, id, &app).contains(&"cancel".to_owned()));
++    std::thread::sleep(std::time::Duration::from_millis(260));
++    f.dispatch();
++    assert_eq!(heard(&mut f, id, &app).last().unwrap(), "cancel");
++    finger(&mut f, 0, (0.3, 0.5), 300, None);
++    finger(&mut f, 0, (0.3, 0.5), 310, Some(true));
++    assert!(heard(&mut f, id, &app).is_empty());
++    assert_eq!(phases(&mut reader), ["down", "move", "move", "move", "up"]);
++
++    // Too late, or over too soon. Only one of the two may act on it.
++    let games: [Points; 2] = [
++        &[
++            (5., 500., 0),
++            (10., 500., 125),
++            (18., 500., 500),
++            (300., 500., 520),
++        ],
++        &[(5., 500., 0), (10., 500., 125), (300., 500., 200)],
 +    ];
-+    stroke(&mut f, 0, &points);
-+    assert_eq!(heard(&mut f, id, &app), whole(0, &points));
-+    assert_eq!(phases(&mut reader), ["down", "move", "cancel"]);
++    for points in games {
++        let (mut f, id, _, mut reader) = game();
++        let app = listen(&mut f, id);
++        stroke(&mut f, 0, points);
++        assert_eq!(heard(&mut f, id, &app), whole(0, points));
++        assert_eq!(phases(&mut reader).last().unwrap(), "cancel");
++    }
++}
++
++#[test]
++fn a_late_pull_never_takes_the_games_other_finger() {
++    for start in [60, 125, 200, 300] {
++        let (mut f, id, _, mut reader) = game();
++        let app = listen(&mut f, id);
++        finger(&mut f, 1, (0.5, 0.5), 0, Some(false));
++        let points = [
++            (5., 500., 1000),
++            (30., 500., 1000 + start),
++            (300., 500., 1400),
++        ];
++        stroke(&mut f, 0, &points);
++        finger(&mut f, 1, (0.5, 0.6), 1500, None);
++        finger(&mut f, 1, (0.5, 0.6), 1510, Some(true));
++        let mut expected = vec!["down 1 500,500 0".to_owned(), "frame".to_owned()];
++        if start > 120 {
++            expected.extend(whole(0, &points));
++        }
++        expected
++            .extend(["motion 1 500,600 1500", "frame", "up 1 1510", "frame"].map(str::to_owned));
++        assert_eq!(heard(&mut f, id, &app), expected, "{start}");
++        let pulled = start < 120;
++        assert_eq!(
++            phases(&mut reader).last().unwrap() == "up",
++            pulled,
++            "{start}"
++        );
++    }
++}
++
++#[test]
++fn a_second_finger_after_a_slow_start_makes_a_pinch() {
++    let (mut f, id, _, mut reader) = game();
++    let app = listen(&mut f, id);
++    for (x, ms) in [(5., 0), (10., 125), (30., 150)] {
++        finger(&mut f, 0, (x / 1000., 0.5), ms, (ms == 0).then_some(false));
++    }
++    finger(&mut f, 1, (0.5, 0.5), 200, Some(false));
++    finger(&mut f, 0, (0.1, 0.5), 250, None);
++    finger(&mut f, 1, (0.4, 0.5), 260, None);
++    finger(&mut f, 1, (0.4, 0.5), 270, Some(true));
++    finger(&mut f, 0, (0.1, 0.5), 280, Some(true));
++    let expected = [
++        "down 0 5,500 0",
++        "motion 0 10,500 125",
++        "motion 0 30,500 150",
++        "down 1 500,500 200",
++        "motion 0 100,500 250",
++        "motion 1 400,500 260",
++        "up 1 270",
++        "up 0 280",
++    ];
++    let expected: Vec<_> = expected.into_iter().flat_map(|e| [e, "frame"]).collect();
++    assert_eq!(heard(&mut f, id, &app), expected);
++    assert_eq!(
++        phases(&mut reader),
++        ["down", "move", "move", "blocked", "clear"]
++    );
++}
++
++/// Slot 4 rests on the screen, and is nobody's: it is what is left of a hand.
++fn game_that_lost_a_thumb() -> (Fixture, ClientId, Reader) {
++    let (mut f, id, _, mut reader) = game();
++    for (ms, radius) in [(0, 0.25), (20, 0.21), (40, 0.15), (60, 0.1)] {
++        scan(&mut f, 5, radius, ms);
++    }
++    assert!(f.niri().layout.touch_overview_active());
++    lift(&mut f);
++    f.niri().cancel_shell_touch();
++    f.niri().layout.close_overview();
++    f.niri_complete_animations();
++    f.double_roundtrip(id);
++    phases(&mut reader);
++    (f, id, reader)
++}
++
++#[test]
++fn a_finger_from_before_a_hand_does_not_delay_the_next_tap() {
++    let (mut f, _, mut reader) = game_that_lost_a_thumb();
++    for (radius, ms) in [(0.25, 2000), (0.21, 2020), (0.15, 2040), (0.1, 2060)] {
++        for slot in 0..4 {
++            let sign = |bit: u32| if slot & bit == 0 { -radius } else { radius };
++            let event = TestTouchEvent {
++                time: InputTime::from_millis(ms),
++                slot,
++                pos: (0.5 + sign(1), 0.5 + sign(2)),
++            };
++            f.niri_state().process_input_event(if ms == 2000 {
++                Event::TouchDown { event }
++            } else {
++                Event::TouchMotion { event }
++            });
++        }
++        frame(&mut f, ms);
++    }
++    for slot in 0..4 {
++        finger(&mut f, slot, (0.5, 0.5), 2080, Some(true));
++    }
++    f.niri_complete_animations();
++    assert!(f.niri().layout.is_overview_open());
++    phases(&mut reader);
++
++    finger(&mut f, 0, (0.5, 0.5), 3000, Some(false));
++    finger(&mut f, 0, (0.5, 0.5), 3040, Some(true));
++    assert!(!f.niri().layout.is_overview_open());
++}
++
++#[test]
++fn a_touch_is_not_replayed_to_what_has_changed() {
++    for case in ["nothing", "fullscreen"] {
++        let (mut f, id, _, _reader) = game();
++        let app = listen(&mut f, id);
++        finger(&mut f, 0, (0.04, 0.5), 0, Some(false));
++        if case == "fullscreen" {
++            let surface = f.client(id).state.windows[0].surface.clone();
++            f.client(id).window(&surface).unset_fullscreen();
++            f.double_roundtrip(id);
++            let window = f.client(id).window(&surface);
++            window.attach_new_buffer();
++            window.set_size(1000, 1000);
++            window.ack_last_and_commit();
++            f.double_roundtrip(id);
++            f.niri_complete_animations();
++            let under = f.niri().contents_under((40., 500.).into());
++            assert!(under.surface.is_some());
++            let mapped = f.niri().layout.focus().unwrap();
++            assert!(!mapped.sizing_mode().is_fullscreen());
++        }
++        finger(&mut f, 0, (0.04, 0.5), 40, Some(true));
++        let heard = heard(&mut f, id, &app);
++        assert_eq!(heard.is_empty(), case != "nothing", "{case} {heard:?}");
++    }
++}
++
++#[test]
++fn a_finger_that_joins_the_game_waits_over_a_strip_too() {
++    let (mut f, shell, _) = fullscreen_client();
++    let (edge, mut reader) = ShellEdge::test_peer();
++    f.niri().shell_edge = edge;
++    let game = f.add_stranger();
++    f.double_roundtrip(game);
++    map_sized_column(&mut f, game, true, (1000, 1000));
++    let action = niri_config::Action::FocusColumnRight;
++    f.niri_state().do_action(action, false, InputTime::now());
++    f.niri_complete_animations();
++    strip(&mut f, shell, Anchor::Top, (1000, 50));
++    let app = listen(&mut f, game);
++    finger(&mut f, 1, (0.5, 0.5), 0, Some(false));
++    assert_eq!(heard(&mut f, game, &app).len(), 2);
++
++    stroke(
++        &mut f,
++        0,
++        &[(500., 5., 1000), (500., 30., 1020), (500., 300., 1040)],
++    );
++    assert!(heard(&mut f, game, &app).is_empty());
++    assert_eq!(phases(&mut reader), PULLED);
++    let along = [(500., 5., 2000), (530., 5., 2020), (700., 5., 2040)];
++    stroke(&mut f, 0, &along);
++    assert_eq!(heard(&mut f, game, &app), whole(0, &along));
++}
++
++#[test]
++fn a_still_finger_that_the_touchscreen_cancels_ends_for_the_game() {
++    let (mut f, id, _, _reader) = game();
++    let app = listen(&mut f, id);
++    finger(&mut f, 0, (0.5, 0.5), 0, Some(false));
++    assert_eq!(heard(&mut f, id, &app).len(), 2);
++    let event = TestTouchEvent {
++        time: InputTime::from_millis(100),
++        slot: 0,
++        pos: (0.5, 0.5),
++    };
++    f.niri_state()
++        .process_input_event(Event::TouchCancel { event });
++    frame(&mut f, 100);
++    assert_eq!(heard(&mut f, id, &app).last().unwrap(), "cancel");
 +}
 +
 +#[test]
@@ -2450,15 +2796,7 @@
 +
 +#[test]
 +fn a_finger_from_before_a_hand_may_lift_during_it() {
-+    let (mut f, _, _, mut reader) = game();
-+    finger(&mut f, 9, (0.2, 0.7), 0, Some(false));
-+    // A slow pull takes the thumb from the game too.
-+    stroke(
-+        &mut f,
-+        0,
-+        &[(5., 500., 1000), (20., 500., 1200), (300., 500., 1220)],
-+    );
-+    assert_eq!(phases(&mut reader), PULLED);
++    let (mut f, _, _) = game_that_lost_a_thumb();
 +    for (radius, ms) in [(0.25, 2000), (0.21, 2020), (0.15, 2040)] {
 +        for slot in 0..4 {
 +            let sign = |bit: u32| if slot & bit == 0 { -radius } else { radius };
@@ -2476,7 +2814,7 @@
 +        frame(&mut f, ms);
 +    }
 +    assert!(f.niri().layout.touch_overview_active());
-+    finger(&mut f, 9, (0.2, 0.7), 2060, Some(true));
++    finger(&mut f, 4, (0.2, 0.7), 2060, Some(true));
 +    assert!(f.niri().layout.touch_overview_active());
 +}
 +
@@ -2511,6 +2849,23 @@
 +    assert!(heard(&mut f, id, &app).is_empty());
 +}
 +
++fn strip(f: &mut Fixture, id: ClientId, anchor: Anchor, (width, height): (u16, u16)) {
++    let strip = f.client(id).create_layer(None, Layer::Overlay, "strip");
++    let surface = strip.surface.clone();
++    strip.set_configure_props(LayerConfigureProps {
++        anchor: Some(anchor),
++        size: Some((width.into(), height.into())),
++        ..Default::default()
++    });
++    strip.commit();
++    f.roundtrip(id);
++    let strip = f.client(id).layer(&surface);
++    strip.attach_new_buffer();
++    strip.set_size(width, height);
++    strip.ack_last_and_commit();
++    f.double_roundtrip(id);
++}
++
 +#[test]
 +fn a_pull_on_a_strip_works_with_a_finger_in_the_game() {
 +    for held in [false, true] {
@@ -2525,20 +2880,7 @@
 +        let action = niri_config::Action::FocusColumnRight;
 +        f.niri_state().do_action(action, false, InputTime::now());
 +        f.niri_complete_animations();
-+        let strip = f.client(shell).create_layer(None, Layer::Overlay, "strip");
-+        let surface = strip.surface.clone();
-+        strip.set_configure_props(LayerConfigureProps {
-+            anchor: Some(Anchor::Left),
-+            size: Some((50, 1000)),
-+            ..Default::default()
-+        });
-+        strip.commit();
-+        f.roundtrip(shell);
-+        let strip = f.client(shell).layer(&surface);
-+        strip.attach_new_buffer();
-+        strip.set_size(50, 1000);
-+        strip.ack_last_and_commit();
-+        f.double_roundtrip(shell);
++        strip(&mut f, shell, Anchor::Left, (50, 1000));
 +        let app = listen(&mut f, game);
 +        if held {
 +            finger(&mut f, 1, (0.5, 0.5), 0, Some(false));
@@ -2705,18 +3047,18 @@
 +}
 +
 +#[test]
-+fn a_still_finger_is_cancelled_too_when_the_client_moves_its_window() {
++fn a_finger_that_drags_its_window_goes_back_to_the_client() {
 +    let (mut f, id, events, mut reader) = game();
 +    finger(&mut f, 1, (0.2, 0.7), 0, Some(false));
 +    f.double_roundtrip(id);
 +    ask_to_move(&mut f, id);
 +    seen(&mut f, id, &events);
 +    assert_eq!(pull(&mut f, 0, 1000, &mut reader), PULLED);
-+    assert_eq!(seen(&mut f, id, &events).last(), Some(&"cancel"));
 +    assert!(!grabbed(&mut f).2);
 +    assert!(!f.niri().layout.interactive_move_is_moving());
-+    finger(&mut f, 1, (0.2, 0.7), 1100, Some(true));
 +    assert!(seen(&mut f, id, &events).is_empty());
++    finger(&mut f, 1, (0.2, 0.7), 1100, Some(true));
++    assert_eq!(seen(&mut f, id, &events), ["up", "frame"]);
 +}
 +
 +#[test]
