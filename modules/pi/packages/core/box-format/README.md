@@ -18,8 +18,9 @@ wraps the text whole so colors and links can span lines.
 4. **rows never exceed the width**, down to 20 columns.
    ([rule tests](tool-rows.test.ts))
 5. **links are OSC 8**, through `osc8Link`. ([index.ts](index.ts))
-6. **`read_github` files get a `12 │` line-number gutter.** `read` keeps pi's
-   native view. ([github](../../extensions/github/index.ts))
+6. **`read_github` files get a `12 │` line-number gutter.** the other github
+   tools get none: they print no line numbers, and `search_github` fragments
+   come from an API that gives none. `read` keeps pi's native view. ([github](../../extensions/github/index.ts))
 7. **bash shows a compound command as a tree**, `├ $` / `╰ $`, when collapsed
    and in full when expanded. the result never repeats the command. known
    gap: if the command contains a blank line, the part after it still shows. ([bash](../../extensions/bash/index.ts))

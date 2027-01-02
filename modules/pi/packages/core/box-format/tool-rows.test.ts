@@ -934,7 +934,7 @@ describe("rule 6: read_github files get a line-number gutter", () => {
       });
   });
 
-  it("only read_github has the gutter (today)", () => {
+  it("other github tools print no line numbers, so their text stays as given", () => {
     const input = numbered(30, token);
     for (const on of github.slice(1))
       sweep(6, [toolCase(on, "ok", "numbered lines", input)], (view) => {
