@@ -35,7 +35,7 @@ export function dropOpenFrom(torn: boolean): number {
   return torn ? dropBack : 1;
 }
 
-/** how far the panel hangs from its place under a finger that holds on, px: it follows the finger, ever more slowly. 0 at position 1. */
+/** how far the panel hangs from its place on its way home or back into the drop, px. 0 at position 1. under a finger past that it stretches instead (Launcher.qml `hangs`). */
 export function dropFloat(position: number): number {
   const x = (position - 1) * floatRate;
   const over = Math.abs(x);
@@ -74,6 +74,8 @@ export type Drop = {
   /** smooth-min k where they meet the bezel, and the neck the drop. */
   readonly foot: number;
   readonly shoulder: number;
+  /** px its foot trails it along the bezel, signed the way it goes: only an edge's bead has one (../primitives/NavigationBlob.qml). */
+  readonly lean?: number;
 };
 
 /**
@@ -97,6 +99,35 @@ export function dropShape(d: number, m: number, root: number, x: number, y: numb
   };
 }
 
+/** the finger's depth at which the drop is `tip` px tall: past where the launcher's lets go, as much deeper. */
+function dropFor(tip: number): number {
+  const last = dropBlob(dropTravel);
+  if (tip >= last.y + last.r) return dropTravel + tip - last.y - last.r;
+  let lo = -60;
+  let hi = dropTravel;
+  for (let i = 0; i < 40; i++) {
+    const d = (lo + hi) / 2;
+    const b = dropBlob(d);
+    if (b.y + b.r < tip) lo = d;
+    else hi = d;
+  }
+  return lo;
+}
+
+/** the drop hanging at `x`, `tip` px tall, for what has its own rule for how tall. */
+export function dropTall(tip: number, x: number): Drop {
+  const d = dropFor(tip);
+  const b = dropBlob(d);
+  return dropShape(d, 0, x, x, b.y, b.r);
+}
+
+/** the share of its lean a layer `y` px from the bezel has: all of it there, none at the drop's far end. */
+export function dropLay(y: number, s: Drop): number {
+  // not held at the bezel: dropField's slope, measured across it, would jump there.
+  const lay = 1 - Math.min(y / Math.max(s.y + s.r, 1), 1);
+  return lay * lay;
+}
+
 function dropMin(a: number, b: number, k: number): number {
   if (!(k > 0)) return Math.min(a, b);
   const h = Math.max(k - Math.abs(a - b), 0);
@@ -111,16 +142,45 @@ function dropSegment(px: number, py: number, ax: number, ay: number, bx: number,
   return Math.hypot(px - ax - dx * t, py - ay - dy * t);
 }
 
+/** the neck and the drop. */
+function dropBody(px: number, py: number, s: Drop): number {
+  const half = (1 - s.tear) / 2;
+  const mx = (s.x - s.root) * half;
+  const my = s.y * half;
+  const neck = Math.min(dropSegment(px, py, s.root, 0, s.root + mx, my), dropSegment(px, py, s.x, s.y, s.x - mx, s.y - my)) - s.neck;
+  return dropMin(neck, Math.hypot(px - s.x, py - s.y) - s.r, s.shoulder);
+}
+
+/**
+ * the same, leaning: behind the wall that leads, each layer is drawn out towards
+ * the foot; ahead of it the flare is pressed against the wall, to
+ * flare / (flare + tail) of its width, or it would spread as the back does. the
+ * smooth minimum with the bezel takes that back: as drawn, the front hardly moves.
+ * one turns into the other over 8px: a corner there is a notch in the outline.
+ */
+function dropLeant(px: number, py: number, s: Drop, lean: number): number {
+  const way = lean < 0 ? -1 : 1;
+  const tail = Math.abs(lean) * dropLay(py, s);
+  const flare = Math.max(s.foot / 2, 1);
+  const wide = 2 * (s.r + s.foot / 2);
+  const past = (px - s.x) * way - s.r;
+  const back = wide / (wide + tail);
+  return dropBody(s.x + way * (s.r + back * past - ((flare + tail) / flare - back) * dropMin(-past, 0, 8)), py, s);
+}
+
 /**
  * signed distance to the black, negative inside: the neck, the drop, and the
  * bezel (from 1px off screen, so its edge isn't drawn).
  */
 export function dropField(px: number, py: number, s: Drop): number {
-  const half = (1 - s.tear) / 2;
-  const mx = (s.x - s.root) * half;
-  const my = s.y * half;
-  const neck = Math.min(dropSegment(px, py, s.root, 0, s.root + mx, my), dropSegment(px, py, s.x, s.y, s.x - mx, s.y - my)) - s.neck;
-  return dropMin(py + 1, dropMin(neck, Math.hypot(px - s.x, py - s.y) - s.r, s.shoulder), s.foot);
+  const lean = s.lean ?? 0;
+  if (Math.abs(lean) <= 0.01) return dropMin(py + 1, dropBody(px, py, s), s.foot);
+  // drawn out it is no distance any more: back to px by its own slope, so rim and bevel keep their width.
+  // along the edge it is measured over 12px: wherever the slope jumps, the outline would.
+  const slope = Math.hypot((dropLeant(px + 6, py, s, lean) - dropLeant(px - 6, py, s, lean)) / 12, dropLeant(px, py + 0.5, s, lean) - dropLeant(px, py - 0.5, s, lean));
+  // at rest the field isn't divided: it comes in over the first 2px of lean, or the foot jumps as it settles.
+  const by = dropSmooth((Math.abs(lean) - 0.01) / 1.99);
+  return dropMin(py + 1, dropLeant(px, py, s, lean) / (1 + (Math.max(dropMin(slope, 3, 1), 0.4) - 1) * by), s.foot);
 }
 
 /** the veil at the lower edge of one out of the bar's icon: black as it leaves the bar, the panel's own once it is that. */

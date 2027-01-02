@@ -17,6 +17,8 @@
 // @signal lifted(released, point) - one went up, with its event point; false: cancelled
 // @signal tapped(x, y) - one came down and went up in place, and no other did
 //   meanwhile; after its lifted()
+// @fn retire() - what they were at is over, as no lift may come: none counts as down any
+//   more, reset() says so, and only one that lands after this is told of
 // @fn untap() - the finger that is down no longer makes a tap
 
 import QtQuick
@@ -35,6 +37,15 @@ Item {
     // where the only finger landed; null once it moved or another joined it.
     property var spot: null
     function untap(): void { spot = null }
+    property bool renewing: false
+    function retire(): void {
+        if (!fingers) return
+        for (let i = 0; i < handlers.count; i++) if (handlers.objectAt(i)) handlers.objectAt(i).down = false
+        // qt has a lost one down for good, and its handler with it: new ones take the
+        // next press, and no finger that is down already.
+        renewing = true
+        renewing = false
+    }
     function land(x: real, y: real, device: var, id: int): void {
         fingers++
         spot = fingers === 1 ? { x: x, y: y } : null
@@ -64,7 +75,7 @@ Item {
     Instantiator {
         id: handlers
         model: 10
-        active: root.showing
+        active: root.showing && !root.renewing
         onActiveChanged: {
             root.fingers = 0
             root.spot = null

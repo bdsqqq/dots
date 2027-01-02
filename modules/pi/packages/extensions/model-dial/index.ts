@@ -118,6 +118,46 @@ if (import.meta.vitest) {
     model("claude-code", "claude-opus-5-6"),
     model("claude-code", "claude-fable-5-2"),
   ];
+  // two of the three steps replay history through pi-claude-code, which pi loads
+  // from this workspace's node_modules (see "packages" in settings.json).
+  describe("the claude-code package the dial routes to", () => {
+    const user = (content: string) =>
+      ({ role: "user", content, timestamp: 0 }) as const;
+    const interrupted = (stopReason: "toolUse" | "aborted") => ({
+      role: "assistant",
+      stopReason,
+      content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
+    });
+    const replay = async (stopReason: "toolUse" | "aborted") => {
+      const path = "@earendil-works/pi-claude-code/src/transcript.ts";
+      const { prepareMessages, prepareFrames } = await import(path);
+      const messages = [user("go"), interrupted(stopReason), user("continue")];
+      const blocks = prepareFrames(
+        prepareMessages(messages, model("claude-code", "claude-opus-5-6")),
+      ).flatMap((frame: { message: { content: unknown } }) =>
+        Array.isArray(frame.message.content) ? frame.message.content : [],
+      ) as { type: string; tool_use_id?: string; id?: string }[];
+      return {
+        calls: blocks.filter((b) => b.type === "tool_use").map((b) => b.id),
+        results: blocks
+          .filter((b) => b.type === "tool_result")
+          .map((b) => b.tool_use_id),
+      };
+    };
+
+    // claude rejects a tool_use with no tool_result (status 400), which is how a
+    // restart left sessions unable to continue in december 2026.
+    it("answers a tool call that was cut off before its result", async () => {
+      const { calls, results } = await replay("toolUse");
+      expect(calls).toHaveLength(1);
+      expect(results).toEqual(calls);
+    });
+
+    it("drops the tool call of an aborted turn", async () => {
+      expect(await replay("aborted")).toEqual({ calls: [], results: [] });
+    });
+  });
+
   const registry = (models = catalog): Registry => ({
     find: ((provider: string, id: string) =>
       models.find(

@@ -87,6 +87,7 @@ ShaderEffect {
     readonly property vector4d pourDrop: pour ? Qt.vector4d(pour.drop.x, pour.drop.y, pour.drop.r, pour.drop.neck) : Qt.vector4d(0, 0, 0, 0)
     readonly property vector4d pourNeck: pour ? Qt.vector4d(pour.drop.root, pour.drop.tear, pour.drop.foot, pour.drop.shoulder) : Qt.vector4d(0, 0, 0, 0)
     readonly property vector3d pourFrom: pour ? Qt.vector3d(pour.x + spill, pour.y + spill, 1) : Qt.vector3d(0, 0, 0)
+    readonly property real pourLean: pour?.drop.lean ?? 0
     readonly property vector4d bevel: Qt.vector4d(spec.bevelMax, spec.bevelShare, spec.bevelDepth, 0)
     readonly property real refraction: spec.refraction
     readonly property real ior: spec.ior
@@ -103,7 +104,9 @@ ShaderEffect {
 
     // resolved here: a bare relative url resolves against whichever file
     // instantiates this (launcher/, the shell root), not primitives/.
-    fragmentShader: Qt.resolvedUrl("shaders/liquidglass.frag.qsb")
+    // Qt keeps a shader by its url for as long as the process lives, hot reloads
+    // included: a new uniform needs a new fragment here, or the old shader draws on.
+    fragmentShader: Qt.resolvedUrl("shaders/liquidglass.frag.qsb#lean")
 
     // something to bind the sampler to when there's no snapshot; the shader
     // ignores it (hasBackdrop = 0).

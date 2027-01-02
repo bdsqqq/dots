@@ -1,7 +1,7 @@
 // NavigationBlob.qml
-// what a navigation swipe looks like: a bead of the bezel's own black, in the field,
+// what a navigation swipe looks like: a bead of the bezel's own black, in the shape,
 // shader and springs of the launcher's drop (launcher/droplet.ts), turned to the edge it
-// hangs from. it only draws: the caller recognises the gesture and runs the action.
+// hangs from. moved along it, its foot trails. it only draws: the caller recognises the gesture and runs the action.
 //
 // one rule on every edge: it is under the finger along it, from the first frame to the
 // lift, and only that takes it away. it never leaves the edge: it stretches into the
@@ -152,7 +152,10 @@ Item {
             early = true
             phase = "held"
             lit.to(0)
-            if (!caught) along.snap(turned(finger).x)
+            if (!caught) {
+                along.snap(turned(finger).x)
+                foot.snap(turned(finger).x)
+            }
             ahead = 0
             // the room its last glyph left goes with this pull, or it would sink under the finger.
             if (caught) seat.to(seat.position, null, 0)
@@ -182,6 +185,7 @@ Item {
             depth.drag("finger", Logic.beadDepth(travel))
             const x = turned(finger).x
             along.drag("finger", x)
+            if (foot.target !== x) foot.to(x)
         }
         function retract(quick: bool): void {
             if (phase !== "held") return
@@ -196,7 +200,7 @@ Item {
             phase = "idle"
             full = false
             hint = ""
-            for (const f of [depth, along, seat, mark, lit]) f.snap(0)
+            for (const f of [depth, along, foot, seat, mark, lit]) f.snap(0)
         }
 
         // how deep it is, px.
@@ -206,6 +210,8 @@ Item {
             onRested: body.home()
         }
         Fluid { id: along }
+        // on the bezel, after the finger: the launcher's `anchor`.
+        Fluid { id: foot }
         // 1: it makes room for its glyph.
         Fluid {
             id: seat
@@ -217,15 +223,18 @@ Item {
         Fluid { id: mark; tuning: Design.Theme.t.layerEnter }
         Fluid { id: lit; tuning: Design.Theme.t.layerEnter }
 
-        // all of it on the output.
+        // its body on the output; in a corner the flare runs off it.
         readonly property real margin: 60
         function within(x: real, most: real): real { return Math.max(Math.min(x, most - margin), margin) }
         readonly property real at: within(along.position, zone === "bottom" ? parent.width : parent.height)
-        // launcher/droplet.ts Drop.
+        // a lag is a pull like any other: it stretches the bead by the one rule (material.ts).
+        readonly property real lean: Logic.stretchOf(along.position - foot.position, Logic.beadSize)
+        // launcher/droplet.ts Drop, and beadShape's. `mark`: the middle of what shows.
         readonly property var drop: {
             if (phase === "idle") return null
-            // it meets the bezel right under itself: a foot that trailed the finger drew a long wedge.
-            return Object.assign({ root: at, x: at, tear: 0, shoulder: 0 }, Logic.beadShape(Math.max(depth.position, 0), seat.position))
+            const s = Logic.beadShape(Math.max(depth.position, 0), seat.position)
+            const d = Drops.dropTall(s.tip, at)
+            return Object.assign(d, s, { lean: lean, mark: Math.max(s.tip / 2, d.y) })
         }
 
         // 0 black, 1 glass.
@@ -270,17 +279,18 @@ Item {
         }
 
         LiquidGlass {
-            readonly property var drop: body.drop ?? { root: 0, x: 0, y: 0, r: 0, neck: -1, tear: 1, foot: 0, shoulder: 0, tip: 0, fade: 0 }
-            // the smooth minimums' most.
-            readonly property real room: drop.r + drop.foot + 2
-            readonly property real start: Math.floor(Math.min(drop.root, drop.x) - room)
+            readonly property var drop: body.drop ?? { root: 0, x: 0, y: 0, r: 0, neck: -1, tear: 1, foot: 0, shoulder: 0, lean: 0, tip: 0, fade: 0 }
+            // the smooth minimums' most, and the tail's: that is all on one side, and there up to twice the lean.
+            readonly property real room: drop.r + drop.foot + 2 + Math.abs(drop.lean)
+            readonly property real start: Math.floor(Math.min(drop.root, drop.x) - drop.lean - room)
             // the black is the bezel's, running into it: whole at the edge, gone at its far side.
             readonly property real clear: 1 - 0.9 * Math.min(Math.max(seen.position, 0), 1)
 
             visible: body.drop !== null
             x: start
-            width: Math.ceil(Math.max(drop.root, drop.x) + room) - start
-            height: Math.max(Math.ceil(drop.tip + 2), 1)
+            width: Math.ceil(Math.max(drop.root, drop.x) - drop.lean + room) - start
+            // where the neck joins the drop it swells it.
+            height: Math.max(Math.ceil(drop.tip + drop.shoulder / 4 + 2), 1)
             backdrop: behind.item ? view : null
             // the same hairline as the launcher's drop, even over black. turned, the light
             // would come from elsewhere on each edge: it is as bright all around.
@@ -295,7 +305,8 @@ Item {
         Sign {
             shown: Math.min(Math.max(mark.position, 0), 1) * (0.5 + 0.5 * Math.min(Math.max(lit.position, 0), 1))
             name: body.hint
-            x: body.at - width / 2
+            // it rides the layer it is on: the middle of one drawn out moves by half of that.
+            x: body.at - (body.drop ? body.drop.lean * Drops.dropLay(body.drop.mark, body.drop) / 2 : 0) - width / 2
             y: (body.drop?.mark ?? 0) - height / 2
             rotation: -body.rotation
             // going in, the bead closes on it.

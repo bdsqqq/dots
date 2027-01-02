@@ -2526,6 +2526,11 @@ function edgePosition(from, x, travel, size = 0) {
   return resist(unresist(from, -Infinity, 1, 0.3) - x / travel, -Infinity, 1, 0.3);
 }
 
+/** how many travels from the bezel the finger is that has a surface without a `size` at `position`. */
+function edgeReach(position) {
+  return unresist(position, -Infinity, 1, 0.3);
+}
+
 /** the finger moved to (x, y) at `speed` inward and `sideSpeed` along the edge, px/s. `position` is where the surface is taken from when the pull starts, `size` its Slide's. */
 function edgeMove(p, x, y, t, position, travel, speed, sideSpeed, size) {
   const dx = x - p.swipe.x;
@@ -2908,12 +2913,10 @@ function beadTravel(depth) {
 }
 
 /**
- * a bead `depth` px deep, as ../launcher/droplet.ts Drop: a dome on the bezel, and
- * a column with a round end further out. as wide as the bead all the way, so there
- * is no neck, and thinner the more it is stretched: it is the same liquid. at 0 it
- * is wholly behind the bezel. `seat`, 0..1: how much of the room its glyph needs it
- * makes. `tip` is its far end; `mark`, the middle of what shows; `fade`, over how
- * many px the bezel's black leaves it.
+ * how tall a bead `depth` px deep is: its outline is the launcher's drop of that
+ * height (../launcher/droplet.ts dropTall). at 0 it is wholly behind the bezel. `seat`, 0..1: how much of the
+ * room its glyph needs it makes. `tip` is its far end; `fade`, over how many px the
+ * bezel's black leaves it.
  */
 function beadShape(depth, seat) {
   const r = beadSize / 2 / Math.sqrt(1 + depth / beadSize);
@@ -2921,12 +2924,8 @@ function beadShape(depth, seat) {
   const own = depth - (beadSize / 2) * behind * behind + r;
   // not the larger of the two: it would sit still under a finger until its own were.
   const tip = own + (Math.hypot(own, 0.45 * beadSize) - own) * seat;
-  const y = tip - r;
   return {
-    y, r, tip,
-    neck: Math.min(r, tip),
-    foot: (beadSize / 4) * Math.min(tip / r, 1),
-    mark: Math.max(tip / 2, y),
+    tip,
     // a glyph is white, and may have a white window behind it.
     fade: tip + Math.max(0.8 * beadSize - tip, 0) * seat,
   };

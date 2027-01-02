@@ -91,6 +91,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 pourDrop;      // x, y, radius, the neck's half width, in output px
     vec4 pourNeck;      // root x, tear, smooth-min k at the bezel, and at the drop
     vec3 pourFrom;      // the output's origin in item px, on
+    float pourLean;     // px its foot trails it, signed the way it goes; 0: none, and the field is as without it
     vec4 edgeLight;     // siri's line along the bottom: strength (0 = none), the normal's y where it starts and is full, glow inside it
 };
 layout(binding = 1) uniform sampler2D backdropSource;
@@ -131,14 +132,35 @@ float segment(vec2 p, vec2 a, vec2 b) {
     return length(p - a - d * t);
 }
 
-// the bezel (from 1px off screen, so its edge isn't drawn), the neck and the
-// drop. droplet.ts `dropField` is the same field, and its tests pin it; change
-// them together.
-float pourField(vec2 p) {
+// the neck and the drop, and the two leaning; then with the bezel (from 1px off
+// screen, so its edge isn't drawn). droplet.ts `dropBody`, `dropLeant` and
+// `dropField` are the same, and its tests pin them; change them together.
+float pourBody(vec2 p) {
     vec2 a = vec2(pourNeck.x, 0.0);
     vec2 part = (pourDrop.xy - a) * ((1.0 - pourNeck.y) * 0.5);
     float n = min(segment(p, a, a + part), segment(p, pourDrop.xy, pourDrop.xy - part)) - pourDrop.w;
-    return smin(p.y + 1.0, smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w), pourNeck.z);
+    return smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w);
+}
+
+float pourLeant(vec2 p) {
+    float way = pourLean < 0.0 ? -1.0 : 1.0;
+    float lay = 1.0 - min(p.y / max(pourDrop.y + pourDrop.z, 1.0), 1.0);
+    float tail = abs(pourLean) * lay * lay;
+    float flare = max(pourNeck.z * 0.5, 1.0);
+    float wide = 2.0 * (pourDrop.z + pourNeck.z * 0.5);
+    float past = (p.x - pourDrop.x) * way - pourDrop.z;
+    float back = wide / (wide + tail);
+    p.x = pourDrop.x + way * (pourDrop.z + back * past - ((flare + tail) / flare - back) * smin(-past, 0.0, 8.0));
+    return pourBody(p);
+}
+
+float pourField(vec2 p) {
+    if (abs(pourLean) <= 0.01) return smin(p.y + 1.0, pourBody(p), pourNeck.z);
+    vec2 h = vec2(6.0, 0.0);
+    vec2 v = vec2(0.0, 0.5);
+    float slope = length(vec2((pourLeant(p + h) - pourLeant(p - h)) / 12.0, pourLeant(p + v) - pourLeant(p - v)));
+    float by = smoothstep(0.01, 2.0, abs(pourLean));
+    return smin(p.y + 1.0, pourLeant(p) / mix(1.0, max(smin(slope, 3.0, 1.0), 0.4), by), pourNeck.z);
 }
 
 // one field for the whole stack: fill, normals, contact, shadow and rim all

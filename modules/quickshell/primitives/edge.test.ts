@@ -8,7 +8,7 @@ import vm from "node:vm";
 import { renderLogic } from "./build.ts";
 import { dropOpenFrom, dropTravel } from "../launcher/droplet.ts";
 import type { EdgePull } from "./edge.ts";
-import { edgeAxis, edgeCancel, edgeCommit, edgeDown, edgeDownWithin, edgeFallback, edgeMove, edgeOpenFrom, edgeOpens, edgeQuarter, edgeUp, edgeVelocity, edgeVertical, launcherPreview, launcherSlop, noPull } from "./edge.ts";
+import { edgeAxis, edgeCancel, edgeCommit, edgeDown, edgeDownWithin, edgeFallback, edgeMove, edgeOpenFrom, edgeOpens, edgeReach, edgeQuarter, edgeUp, edgeVelocity, edgeVertical, launcherPreview, launcherSlop, noPull } from "./edge.ts";
 
 const travel = 352;
 type Step = readonly [x: number, y: number, t: number];
@@ -66,6 +66,13 @@ test("launcher: a hold adds only visual depth and rejoins the finger before tear
     assert.ok(at > last && at - last <= 0.010001);
     if (d >= 40) assert.equal(at, p.at);
     last = at;
+  }
+});
+
+test("launcher: the finger is found back from where its pull has the surface", () => {
+  for (const d of [20, 75, 100, 150, 250, 400, 800]) {
+    const p = edgeMove(edgeDown(noPull, 0, 640, 0), -d, 640, 200, 0, dropTravel);
+    assert.ok(Math.abs(edgeReach(p.at) * dropTravel - d) < 1e-6, `${d}`);
   }
 });
 
