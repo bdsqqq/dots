@@ -7,11 +7,6 @@ export interface CommitIndex {
   commits: ResolvedCommitMention[];
 }
 
-export type CommitLookupResult =
-  | { status: "resolved"; commit: ResolvedCommitMention }
-  | { status: "ambiguous"; matches: ResolvedCommitMention[] }
-  | { status: "not_found" };
-
 const commitIndexCache = createCache<string, CommitIndex>();
 
 function runGit(cwd: string, args: string[]): string {
@@ -57,21 +52,6 @@ export function getCommitIndex(cwd: string): CommitIndex | null {
       runGit(root, ["log", "--all", "--format=%H%x09%cI%x09%s"]),
     ),
   }));
-}
-
-export function lookupCommitByPrefix(
-  prefix: string,
-  index: CommitIndex,
-): CommitLookupResult {
-  const normalized = prefix.trim().toLowerCase();
-  if (!/^[0-9a-f]+$/.test(normalized)) return { status: "not_found" };
-
-  const matches = index.commits.filter((commit) =>
-    commit.sha.startsWith(normalized),
-  );
-  if (matches.length === 0) return { status: "not_found" };
-  if (matches.length === 1) return { status: "resolved", commit: matches[0]! };
-  return { status: "ambiguous", matches };
 }
 
 if (import.meta.vitest) {

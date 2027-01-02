@@ -1,6 +1,6 @@
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { CommitIndex } from "./commit-index";
-import type { MentionKind, MentionToken, ResolvedMention } from "./types";
+import type { MentionKind } from "./types";
 
 const mentionKinds = [
   "commit",
@@ -29,8 +29,4 @@ export interface MentionSource {
     query: string,
     context: MentionSourceContext,
   ): AutocompleteItem[] | Promise<AutocompleteItem[]>;
-  resolve(
-    token: MentionToken,
-    context: MentionSourceContext,
-  ): ResolvedMention | Promise<ResolvedMention>;
 }
