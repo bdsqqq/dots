@@ -74,7 +74,7 @@ try {
     role: "toolResult",
     toolCallId: "large",
     toolName: "fixture",
-    content: [{ type: "text", text: '\"\\\\\\n😀'.repeat(6000) }],
+    content: [{ type: "text", text: '"\\\\\\n😀'.repeat(6000) }],
     isError: false,
     timestamp: Date.now(),
   });
