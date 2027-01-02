@@ -1260,7 +1260,7 @@ describe("rule 8: sub-agents lead with the failure reason, then the answer", () 
         });
   });
 
-  it("failed code_review shows its summary above the failure (today)", () => {
+  it("failed code_review shows the reason, then its summary, then the answer", () => {
     const output = range(2)
       .map((n) => `### comment\n- **severity:** high\n- **text:** item ${n}`)
       .join("\n");
@@ -1268,15 +1268,13 @@ describe("rule 8: sub-agents lead with the failure reason, then the answer", () 
     const c = settled(on, "failed with comments", { ...failure, output });
     sweep(8, [c], (view) => {
       const rows = texts(view.result);
-      const reason = rows.indexOf("[error] busy");
+      const answer = rows.findIndex((row) => row.includes("### comment"));
+      expect(rows[0], `${view.at}: reason first`).toBe("[error] busy");
       // the summary wraps at 20 columns.
-      expect(rows.slice(0, reason).join(" "), `${view.at}: summary first`).toBe(
-        "2 comments: 2 high",
-      );
       expect(
-        rows.findIndex((row) => row.includes("comment") && !/^\d/.test(row)),
-        `${view.at}: then the reason, then the answer`,
-      ).toBe(reason + 1);
+        rows.slice(1, answer).join(" "),
+        `${view.at}: summary, then the answer`,
+      ).toBe("2 comments: 2 high");
     });
   });
 });

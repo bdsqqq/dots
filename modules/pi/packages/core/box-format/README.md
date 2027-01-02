@@ -29,8 +29,8 @@ wraps the text whole so colors and links can span lines.
    expanded; failed ones always, and they get the 3 / 12 call rows first. the
    rest become `… N calls omitted (M failed)`. the `/tool-output` hint appears only
    when something is cut or hidden. no usage footer.
-   exception: `code_review` puts its summary line first whenever the output has
-   parseable comments, even above a failure reason.
+   `code_review` adds a summary line above the answer when the output has
+   parseable comments.
    ([sub-agent-render](../sub-agent-render/index.ts))
 9. **empty output says `(no output)`** in bash, sub-agents and the shell
    fallback. `windowedResult` says it only when there is no text part; an empty

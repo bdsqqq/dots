@@ -671,11 +671,14 @@ export function renderAgentTree(
   container: Container,
   showExpanded: boolean,
   theme: any,
+  /** headline between the failure reason and the answer. */
+  summary?: string,
 ): void {
   const fg = theme.fg.bind(theme);
   const mdTheme = getMarkdownTheme();
   const output = trimBlankLines(getResultOutput(r)) || "(no output)";
   const answer = new Markdown(output, 0, 0, mdTheme);
+  const headline = new Text(summary ? fg("accent", summary) : "", 0, 0);
   const task = new Text(fg("dim", `Task: ${r.task}`), 0, 0);
   const isError =
     r.lifecycle?.status === "failed" ||
@@ -758,6 +761,7 @@ export function renderAgentTree(
       };
       // Failure reasons must not follow a long successful-looking partial answer.
       if (isError) section(error, 3);
+      rows.push(...headline.render(width));
       section(answer, showExpanded ? 26 : 8);
       // Short task text is already the call title; expansion earns only additional context.
       if (
@@ -781,6 +785,7 @@ export function renderAgentTree(
       return rows;
     },
     invalidate() {
+      headline.invalidate();
       answer.invalidate();
       task.invalidate();
       error.invalidate();
@@ -796,7 +801,7 @@ export function subAgentRenderers(options: {
   /** preview characters kept before "...". */
   max: number;
   showFileCount?: boolean;
-  /** headline above the result; an empty string adds no row. */
+  /** headline above the answer; an empty string adds no row. */
   summarize?: (output: string) => string;
 }): Required<Pick<ToolDefinition, "renderCall" | "renderResult">> {
   const { label, preview, max, showFileCount, summarize } = options;
@@ -816,9 +821,7 @@ export function subAgentRenderers(options: {
       if (!details) return renderSubAgentFallback(result);
       const container = new Container();
       const summary = summarize?.(getResultOutput(details));
-      if (summary)
-        container.addChild(new Text(theme.fg("accent", summary), 0, 0));
-      renderAgentTree(details, container, expanded, theme);
+      renderAgentTree(details, container, expanded, theme, summary);
       return container;
     },
   };
