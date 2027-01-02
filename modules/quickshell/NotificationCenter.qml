@@ -112,8 +112,9 @@ PanelWindow {
     }
     // some card's glass needs the capture.
     readonly property bool lensed: rows.length > 0
-    // it runs from the first one until the window unmaps, as its source can't be
-    // cycled before; paused without a card.
+    // it runs from the first one until the window unmaps, without a card too:
+    // paused it would keep an old frame, and nothing tells when the next one is
+    // in, so a card could show the old one and jump.
     property bool captures: false
     // the center can be drawn. over niri's blur only cards wait for a capture,
     // and once it shows, only they do.
@@ -127,14 +128,8 @@ PanelWindow {
         if (!captures || snapshot.revealed) revealed = true
     }
     onNiriBlursChanged: look()
-    onLensedChanged: {
-        if (lensed && captures) resumed.restart()
-        look()
-    }
-    // a paused capture has an old frame, and nothing tells when the next one is
-    // in: niri sends none if nothing changed, else within a frame or two.
-    Timer { id: resumed; interval: 50 }
-    readonly property bool glassFresh: !niriBlurs || snapshot.revealed && !resumed.running
+    onLensedChanged: look()
+    readonly property bool glassFresh: !niriBlurs || snapshot.revealed
 
     signal closeRequested()
     // the exit has played and the window left: the shell settles after this.
@@ -233,7 +228,6 @@ PanelWindow {
         id: snapshot
         screen: center.screen
         mapped: center.visible && center.captures
-        active: !center.niriBlurs || center.lensed
         mipmap: true
         // the softened band itself feeds the cards. leave a tap radius and
         // half a level-4 texel outside it, on an integral physical pixel.

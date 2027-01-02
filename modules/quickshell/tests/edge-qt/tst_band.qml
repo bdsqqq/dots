@@ -112,8 +112,7 @@ ShellCase {
         tryVerify(() => { glass.length = 0; walk(host("notification-center").contentItem); return glass.length > 0 })
         for (const g of glass) compare(g.backdrop, softened())
         host("notification-center").history.clearAll()
-        tryVerify(() => !side().active)
-        verify(!sidePass().visible)
+        tryVerify(() => !sidePass().visible)
         // under the veil over a game it comes in from the strip.
         shell.niriState.fullscreen = true
         verify(!blur().enabled)
@@ -174,14 +173,15 @@ ShellCase {
         compare(host("notification-center").slide.position, 1)
         side().landed = true
         compare(list().opacity, 1)
-        // without a card it pauses, and isn't taken down while mapped.
+        // from then on it runs, so the next card never has an old frame behind
+        // it, however long a new one would take.
         host("notification-center").history.clearAll()
-        tryVerify(() => !side().active)
-        verify(side().mapped)
+        tryVerify(() => !host("notification-center").lensed)
+        for (let i = 0; i < 20; i++) { verify(side().mapped && side().active); wait(10) }
         send()
-        tryVerify(() => side().active)
-        compare(list().opacity, 0, "its last frame is old")
-        tryCompare(list(), "opacity", 1)
+        tryVerify(() => host("notification-center").lensed)
+        verify(side().mapped && side().active)
+        compare(list().opacity, 1)
         ipc("notifications", "close")
         rest()
         verify(!side().mapped)

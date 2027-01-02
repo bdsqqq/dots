@@ -8,7 +8,7 @@ two materials, kept apart (Igor, 2026-12-31: "go with this for "blur" in general
 
 - **blur** is what is behind a surface, soft and darkened toward an edge: the bar and the notification center's band. niri draws it, in the same frame as the windows, so it never trails ([niri-edge-blur.patch](../../niri/niri-edge-blur.patch), asked for by [NiriBlur.qml](../primitives/NiriBlur.qml)). the shell draws only the veil over it, and captures nothing for it. a new surface that blurs the live screen does it this way.
 - **glass** bends and lights what is behind it ([LiquidGlass](../primitives/LiquidGlass.qml)): cards, launcher, control center, notices, volume. it samples the shell's own capture ([GlassBackdrop](../primitives/GlassBackdrop.qml)).
-- a surface can have both. the notification center's cards refract the softened band, so they blur and darken their own capture: it has neither niri's blur nor the veil in it. that capture starts with the first card and pauses without one; an empty center has none, and never waits for it.
+- a surface can have both. the notification center's cards refract the softened band, so they blur and darken their own capture: it has neither niri's blur nor the veil in it. that capture starts with the first card and runs until the center closes; a center that had no card has none, and never waits for it.
 - **nothing is handed over.** two windows can't change in the same frame, so the bar and the center each ask for and draw all of their own band, whatever the other does. where they meet, niri blurs once, by the larger radius, and the center's veil adds only what the bar's lacks (`besides` in [edgeveil.frag](../primitives/shaders/edgeveil.frag)).
 
 ## bezel bleed
