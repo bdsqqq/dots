@@ -14,7 +14,8 @@
 //
 // @prop registry - the shell's verticals (../verticals/Registry.qml)
 // @prop place - osd.ts OsdPlace, on a window that covers the output
-// @prop backdrop - what the glass refracts (GlassBackdrop's texture), or null
+// @prop backdrop - what the glass refracts (GlassBackdrop's texture), or null.
+//   not read where niri draws the glass (../primitives/NiriGlass.qml)
 // @prop progress - materialize, 0..1
 // @prop closing - it is leaving and takes no more input
 // @prop held - read-only: a finger or a button is on it, or a pointer that moved there
@@ -109,6 +110,7 @@ Item {
             height: r.height + root.spill * 2
             spec: Design.Theme.t.liquidGlass
             backdrop: root.backdrop
+            byNiri: true
             progress: root.progress
             metrics: Object.assign({ padding: 0, border: 0 }, root.outline.radii)
             tint: {

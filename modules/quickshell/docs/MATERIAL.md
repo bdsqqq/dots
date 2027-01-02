@@ -39,10 +39,25 @@ source pixels and mean RGB (0–255), not alpha. settings below are proposed fit
 
 - one `tint` per `LiquidGlass` or [Frame](../primitives/Frame.qml:113), not per lobe: joined shapes share one continuous ramp. `stained` (default, black veil .94), `clear` (a faint grey veil, `clearVeil` .38), or `fade(from, to, startVeil, endVeil)`.
 - endpoints are fractions of visible bounds excluding [bar overscan](../Bar.qml:56) and spill. project the **undisplaced** pixel onto the segment, clamp t to 0–1 and mix veils by t^2.5 for the late opening in 1. default .99 → 0; coincident endpoints use the start value.
-- keep [Snell and depth/slope correction](../primitives/shaders/liquidglass.frag:145). start bevel width w = min(14 logical px, 16% of shortest side), thickness 3w, IOR 1.5, refraction 2, inversion allowed. target peak travel ≈.58 of a small pill's height. no frost, saturation adjustment or centre displacement.
-- combine refraction, Fresnel, contact and glare **before** the veil; clamp RGB, lift toward white by .03 for clear glass, then multiply by (1 − veil). remove [rimVeil and the late raw-colour mixes](../primitives/shaders/liquidglass.frag:182). keep centre samples free of edge lighting. null source: opaque black interior, no lift.
+- keep [Snell and depth/slope correction](../primitives/shaders/glass-shade.glsl:88). start bevel width w = min(14 logical px, 16% of shortest side), thickness 3w, IOR 1.5, refraction 2, inversion allowed. target peak travel ≈.58 of a small pill's height. no frost, saturation adjustment or centre displacement.
+- combine refraction, Fresnel, contact and glare **before** the veil; clamp RGB, lift toward white by .03 for clear glass, then multiply by (1 − veil). remove [rimVeil and the late raw-colour mixes](../primitives/shaders/glass-shade.glsl:124). keep centre samples free of edge lighting. null source: opaque black interior, no lift.
 - last, draw a white 1 logical px inner rim: .40 at top-left, .42 along the bottom, .10 on quiet sides; scale by (1 − .88 × veil). keep coverage and the exterior shadow separate. no wallpaper in the glint.
 - the **edge light** (`edgeLight` in [Tokens.qml](../design/Tokens.qml), 0 = off) is a second, brighter line along the bottom only, on all glass (an open card's too, [googlass.frag](../primitives/shaders/googlass.frag)): none on black, stained glass or where a hanging panel goes on, and none on the bar, a blur without an edge, or the [knob lens](../primitives/shaders/knoblens.frag), whose bottom rests on its track. white added after the veil, so the veil doesn't swallow it, and the content's colour stays in it. it needs an outline facing down, so on a wide panel it runs the straight bottom edge and ends in the corners.
+
+## drawn by niri
+
+glass over the desktop can be drawn by niri instead, below the window and in the frame it draws the desktop in: it refracts that frame, not a capture of an earlier one, so it can't trail ([niri-shell-glass.patch](../../niri/niri-shell-glass.patch), asked for by [NiriGlass.qml](../primitives/NiriGlass.qml) through `LiquidGlass.byNiri`). so far only the [volume OSD](../overlays/OsdVolume.qml) is.
+
+- **one look:** both draw [glass-shape.glsl](../primitives/shaders/glass-shape.glsl) and [glass-shade.glsl](../primitives/shaders/glass-shade.glsl). the niri patch has copies; `build-shaders.ts --check` and [niriglass.test.ts](../primitives/niriglass.test.ts) fail if they differ.
+- **behind it is the desktop** and nothing of the shell, as in a capture. the window's own ink can't be refracted. niri copies the desktop once per frame for all glass, and only when it changes.
+- **without it** (an older niri or quickshell, or a shader that didn't compile) `LiquidGlass` draws on its capture as before. if niri fails later, the glass is black.
+- **its cost** on a device, in ms of GPU time per frame, is a line in niri's log, once a second while glass is redrawn. it switches itself off five minutes after the `touch`:
+
+```sh
+touch /run/user/1000/niri-glass-time      # on
+journalctl --user -u niri -f -g 'shell glass'
+rm /run/user/1000/niri-glass-time         # off
+```
 
 ## proposed assignments, both themes
 
@@ -60,7 +75,7 @@ content on glass is always light ([glassInk](../design/Tokens.qml:187)); the vei
 
 ## two draws for two outlines
 
-- [union](../primitives/shaders/liquidglass.frag:109) hides enclosed rims. draw a second, tightly bounded `LiquidGlass` between body and controls using the [same texture](../primitives/GlassBackdrop.qml:46). batch up to five nearby disjoint lenses per draw, never another capture.
+- [union](../primitives/shaders/glass-shape.glsl:58) hides enclosed rims. draw a second, tightly bounded `LiquidGlass` between body and controls using the [same texture](../primitives/GlassBackdrop.qml:46). batch up to five nearby disjoint lenses per draw, never another capture.
 - displace independently, reapply the parent veil, then lift .10 toward white and add the inset rim. this approximates a flat parent without punching through black. track scroll, resize and ancestor movement in [origin](../primitives/LiquidGlass.qml:56). keep row highlights flat.
 - keep [five named rect/radii pairs](../primitives/shaders/liquidglass.frag:45). replace `veil`/`rimVeil` with two aligned `vec4`s: endpoints in painter px (translate the parent segment into child space), then start veil, end veil, base lift, inset lift. bind as QML `vector4d`. no new samplers or shape arrays.
 - default `merge=0`: branch to plain minimum **before** [division by k](../primitives/glass.ts:71). keep one grouped card draw, scroll mapping and hit mask. nothing opts in: the launcher, which did, is one card. halfway across each 8px card gap distance must be +4, not −2: shadow allowed, no face or rim.
