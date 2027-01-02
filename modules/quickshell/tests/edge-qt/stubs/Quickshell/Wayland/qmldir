@@ -3,3 +3,4 @@ ScreencopyView 1.0 ScreencopyView.qml
 WlrLayer 1.0 WlrLayer.qml
 WlrKeyboardFocus 1.0 WlrKeyboardFocus.qml
 EdgeBlur 1.0 EdgeBlur.qml
+ShellGlass 1.0 ShellGlass.qml

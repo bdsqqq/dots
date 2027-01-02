@@ -469,7 +469,7 @@ test("a layer leans by its share: all at the bezel, none at the far end", () => 
 });
 
 test("liquidglass.frag has the same field", () => {
-  const src = readFileSync(new URL("../primitives/shaders/liquidglass.frag", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../primitives/shaders/glass-shape.glsl", import.meta.url), "utf8");
   for (const line of ["h * h / (4.0 * k)", "smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w)", "(1.0 - pourNeck.y) * 0.5", "- pourDrop.w;",
     "if (abs(pourLean) <= 0.01) return smin(p.y + 1.0, pourBody(p), pourNeck.z);",
     "float lay = 1.0 - min(p.y / max(pourDrop.y + pourDrop.z, 1.0), 1.0);", "float tail = abs(pourLean) * lay * lay;",

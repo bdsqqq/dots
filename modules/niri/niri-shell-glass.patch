@@ -1,0 +1,4246 @@
+--- /dev/null
++++ b/resources/niri-shell-glass-v1.xml
+@@ -0,0 +1,83 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="niri_shell_glass_v1">
++  <description summary="glass behind what a layer surface draws">
++    A private protocol between this niri and the shell that runs on it.
++
++    The glass is drawn directly below its surface, in the frame that what it
++    refracts is drawn in, so nothing trails behind it. What is on the glass is
++    up to the surface.
++
++    It is only there if niri can draw it. If that fails later, the glass is
++    black, so that light content on it stays readable.
++
++    Nothing here is a protocol error: a mistake must not end a shell.
++  </description>
++
++  <interface name="niri_shell_glass_manager_v1" version="1">
++    <request name="destroy" type="destructor">
++      <description summary="the objects made with it stay"/>
++    </request>
++
++    <request name="get_glass">
++      <description summary="glass behind this surface">
++        A surface has one of these objects. With another one, the older one does
++        nothing any more, and its glass stays until the new one sets its own.
++
++        Only surfaces on the top and overlay layers have glass.
++      </description>
++      <arg name="id" type="new_id" interface="niri_shell_glass_v1"/>
++      <arg name="surface" type="object" interface="wl_surface"/>
++    </request>
++  </interface>
++
++  <interface name="niri_shell_glass_v1" version="1">
++    <description summary="the glass behind one surface">
++      An ordered list of lenses, each drawn over the ones before it. It is
++      double-buffered, and applied by wl_surface.commit.
++    </description>
++
++    <request name="destroy" type="destructor">
++      <description summary="the same as set without lenses"/>
++    </request>
++
++    <request name="set">
++      <description summary="replace the glass">
++        The glass is now the lenses since the last set, or nothing if there are
++        none. A commit by another thread can't come between them.
++      </description>
++    </request>
++
++    <request name="lens">
++      <description summary="a lens for the next set, over the others">
++        28 vectors of 4 floats of 32 bits, as they are in memory. All lengths are
++        logical pixels. Those of the surface are its local coordinates, all
++        others are the lens's own, where its top left is 0, 0.
++
++        0: where its top left is on the surface (x, y), its clockwise quarter
++           turns around that, its opacity
++        1: its size (w, h), how many shapes it has (0 to 5), how far they merge
++        2: a rectangle of the surface that it is cut to (x, y, w, h)
++        3: what it refracts (0: what is below all of the shell, 1: all that is
++           below it), the radius that is blurred with, its progress (0 to 1), 0
++        4 to 8: the shapes (x, y, w, h)
++        9 to 13: their radii (top left, top right, bottom right, bottom left)
++        14, 15, 16: pourDrop, pourNeck, pourFrom
++        17 to 21: tintRamp, tintVeil, tintEdges, tintContact, tintBridge
++        22: bevel (x, y, z), refraction
++        23, 24: rim, edgeLight
++        25: ior, fresnel, contact, glare
++        26: glareRadius, shadow, shadowRadius, 0
++        27: light (x, y), shadowOffset (x, y)
++
++        From 14 on, these are the values of the same names in the shell's
++        liquidglass.frag.
++
++        A value that makes no sense is replaced by the closest one that does. A
++        shorter array is ignored, as are more than 32 lenses, and everything
++        after the 28 vectors. What a lens refracts can only be all that is below
++        it for 4 lenses of an output.
++      </description>
++      <arg name="values" type="array"/>
++    </request>
++  </interface>
++</protocol>
+--- a/src/backend/tty.rs
++++ b/src/backend/tty.rs
+@@ -878,6 +878,7 @@ impl Tty {
+             drop(config);
+ 
+             niri.update_shaders();
++            niri.update_shell_glass(renderer.as_gles_renderer());
+ 
+             // Create the dmabuf global.
+             let primary_formats = renderer.dmabuf_formats();
+--- a/src/backend/winit.rs
++++ b/src/backend/winit.rs
+@@ -215,6 +215,7 @@ impl Winit {
+         drop(config);
+ 
+         niri.update_shaders();
++        niri.update_shell_glass(self.backend.renderer());
+ 
+         // Winit creates a single EGL display, so its render node cannot change.
+         self.render_node = match self.fetch_render_node() {
+--- a/src/layer/mapped.rs
++++ b/src/layer/mapped.rs
+@@ -15,6 +15,9 @@ use crate::render_helpers::background_effect::BackgroundEffectElement;
+ use crate::render_helpers::edge_blur::EdgeBlurElement;
+ use crate::render_helpers::renderer::NiriRenderer;
+ use crate::render_helpers::shadow::ShadowRenderElement;
++use crate::render_helpers::shell_glass::{
++    has_glass, ShellGlassElement, ShellGlassState, SurfacePlace,
++};
+ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
+ use crate::render_helpers::surface::push_elements_from_surface_tree;
+ use crate::render_helpers::xray::XrayPos;
+@@ -63,6 +66,7 @@ niri_render_elements! {
+         Shadow = ShadowRenderElement,
+         BackgroundEffect = BackgroundEffectElement,
+         EdgeBlur = EdgeBlurElement,
++        ShellGlass = ShellGlassElement,
+     }
+ }
+ 
+@@ -192,6 +196,7 @@ impl MappedLayer {
+         ns: Option<usize>,
+         location: Point<f64, Logical>,
+         xray_pos: XrayPos,
++        most_alpha: f32,
+         push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
+     ) {
+         if ctx.target.should_hide(self.rules.block_out_from) {
+@@ -199,7 +204,7 @@ impl MappedLayer {
+         }
+ 
+         let scale = Scale::from(self.scale);
+-        let alpha = self.rules.opacity.unwrap_or(1.).clamp(0., 1.);
++        let alpha = self.rules.opacity.unwrap_or(1.).clamp(0., most_alpha);
+ 
+         let bob_offset = self.bob_offset();
+         let location = location + bob_offset;
+@@ -280,12 +285,51 @@ impl MappedLayer {
+         })
+     }
+ 
++    /// Whether there is glass below the surface, if this target shows it.
++    pub fn has_shell_glass(&self, target: RenderTarget, location: Point<f64, Logical>) -> bool {
++        !target.should_block_out(self.rules.block_out_from)
++            && with_states(self.surface.wl_surface(), |states| {
++                has_glass(states, &self.glass_place(location))
++            })
++    }
++
++    fn glass_place(&self, location: Point<f64, Logical>) -> SurfacePlace {
++        let location = (location + self.bob_offset())
++            .to_physical_precise_round(self.scale)
++            .to_logical(self.scale);
++        SurfacePlace {
++            geometry: Rectangle::new(location, self.block_out_buffer.size()),
++            view: self.view_size,
++            scale: self.scale,
++            alpha: self.rules.opacity.unwrap_or(1.).clamp(0., 1.),
++        }
++    }
++
++    /// The glass below the surface, if this target shows it.
++    pub fn render_shell_glass(
++        &self,
++        glass: &ShellGlassState,
++        target: RenderTarget,
++        location: Point<f64, Logical>,
++        push: &mut dyn FnMut(ShellGlassElement),
++    ) {
++        if target.should_block_out(self.rules.block_out_from) {
++            return;
++        }
++
++        let place = self.glass_place(location);
++        with_states(self.surface.wl_surface(), |states| {
++            glass.render_lenses(states, place, push)
++        });
++    }
++
+     pub fn render_popups<R: NiriRenderer>(
+         &self,
+         mut ctx: RenderCtx<R>,
+         ns: Option<usize>,
+         location: Point<f64, Logical>,
+         xray_pos: XrayPos,
++        most_alpha: f32,
+         push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
+     ) {
+         if ctx.target.should_block_out(self.rules.block_out_from) {
+@@ -293,7 +337,7 @@ impl MappedLayer {
+         }
+ 
+         let scale = Scale::from(self.scale);
+-        let alpha = self.rules.opacity.unwrap_or(1.).clamp(0., 1.);
++        let alpha = self.rules.opacity.unwrap_or(1.).clamp(0., most_alpha);
+ 
+         let bob_offset = self.bob_offset();
+         let location = location + bob_offset;
+@@ -309,7 +353,7 @@ impl MappedLayer {
+             let alpha = match popup {
+                 PopupKind::Xdg(_) => alpha * popup_rules.opacity.unwrap_or(1.).clamp(0., 1.),
+                 // IME popups aren't affected by the layer opacity.
+-                PopupKind::InputMethod(_) => 1.,
++                PopupKind::InputMethod(_) => most_alpha,
+             };
+ 
+             let surface = popup.wl_surface();
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -168,10 +168,13 @@ use crate::protocols::gamma_control::GammaControlManagerState;
+ use crate::protocols::mutter_x11_interop::MutterX11InteropManagerState;
+ use crate::protocols::output_management::OutputManagementManagerState;
+ use crate::protocols::screencopy::{Screencopy, ScreencopyManagerState};
++use crate::protocols::shell_glass::ShellGlassGlobal;
+ use crate::render_helpers::blur::BlurOptions;
+ use crate::render_helpers::debug::push_opaque_regions;
+ use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
+ use crate::render_helpers::renderer::NiriRenderer;
++use crate::render_helpers::shaders::Shaders;
++use crate::render_helpers::shell_glass::ShellGlassState;
+ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
+ use crate::render_helpers::surface::push_elements_from_surface_tree;
+ use crate::render_helpers::texture::TextureBuffer;
+@@ -386,6 +389,7 @@ pub struct Niri {
+     pub activation_state: XdgActivationState,
+     pub mutter_x11_interop_state: MutterX11InteropManagerState,
+     pub edge_blur_state: EdgeBlurManagerState,
++    pub shell_glass: ShellGlassState,
+ 
+     // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
+     // particular, shaders will need to learn about the single pixel buffer. Also, it must be
+@@ -3075,6 +3079,7 @@ impl Niri {
+             activation_state,
+             mutter_x11_interop_state,
+             edge_blur_state,
++            shell_glass: Default::default(),
+             #[cfg(test)]
+             single_pixel_buffer_state,
+ 
+@@ -4981,9 +4986,14 @@ impl Niri {
+                 ($layer:expr) => {{
+                     for (mapped, geo) in self.lock_screen_layers(&layer_map, $layer) {
+                         let loc = geo.loc.to_f64();
+-                        mapped.render_popups(ctx.r(), None, loc, XrayPos::default(), &mut |elem| {
+-                            push(elem.into())
+-                        });
++                        mapped.render_popups(
++                            ctx.r(),
++                            None,
++                            loc,
++                            XrayPos::default(),
++                            1.,
++                            &mut |elem| push(elem.into()),
++                        );
+                     }
+                 }};
+             }
+@@ -4991,9 +5001,14 @@ impl Niri {
+                 ($layer:expr) => {{
+                     for (mapped, geo) in self.lock_screen_layers(&layer_map, $layer) {
+                         let loc = geo.loc.to_f64();
+-                        mapped.render_normal(ctx.r(), None, loc, XrayPos::default(), &mut |elem| {
+-                            push(elem.into())
+-                        });
++                        mapped.render_normal(
++                            ctx.r(),
++                            None,
++                            loc,
++                            XrayPos::default(),
++                            1.,
++                            &mut |elem| push(elem.into()),
++                        );
+                     }
+                 }};
+             }
+@@ -5144,6 +5159,8 @@ impl Niri {
+             }};
+         }
+ 
++        self.begin_shell_glass(output, &layer_map, ctx.target);
++
+         // The overlay layer elements go next.
+         push_popups_from_layer!(Layer::Overlay);
+         push_normal_from_layer!(Layer::Overlay);
+@@ -5352,6 +5369,52 @@ impl Niri {
+             })
+     }
+ 
++    /// Finds where to copy what the shell's glass refracts: below everything that the shell hides from
++    /// its own captures, as if it captured the screen itself.
++    fn begin_shell_glass(&self, output: &Output, layer_map: &LayerMap, target: RenderTarget) {
++        // Nothing of the top layer is drawn below a fullscreen window.
++        let mon = self.layout.monitor_for_output(output).unwrap();
++        let layers: &[Layer] = if mon.render_above_top_layer() {
++            &[Layer::Overlay]
++        } else {
++            &[Layer::Top, Layer::Overlay]
++        };
++        let mapped = |layer| self.layers_in_render_order(layer_map, layer, false);
++        let has_glass = |(mapped, geo): &(&MappedLayer, Rectangle<i32, Logical>)| {
++            mapped.has_shell_glass(target, geo.loc.to_f64())
++        };
++        let is_of_shell = |layer: &(&MappedLayer, Rectangle<i32, Logical>)| {
++            RenderTarget::SelfCapture.should_hide(layer.0.rules().block_out_from)
++                || has_glass(layer)
++        };
++        let lowest = layers.iter().find_map(|layer| {
++            let of_shell = mapped(*layer)
++                .enumerate()
++                .filter(|(_, layer)| is_of_shell(layer));
++            of_shell.last().map(|(i, _)| (*layer, i))
++        });
++        let any_glass = layers
++            .iter()
++            .any(|layer| mapped(*layer).any(|layer| has_glass(&layer)));
++        let lowest = lowest.filter(|_| any_glass);
++        self.shell_glass.begin_frame(output, lowest);
++    }
++
++    /// Lets the shell ask for glass, if this renderer can draw it.
++    pub fn update_shell_glass(&mut self, renderer: &mut GlesRenderer) {
++        let can_draw = Shaders::get(renderer).shell_glass.borrow().is_some();
++        let global = &mut self.shell_glass.global;
++        if !can_draw {
++            if let Some(global) = global.take() {
++                self.display_handle.disable_global::<State>(global);
++            }
++        } else if global.is_none() {
++            let filter = |client: &Client| !client.get_data::<ClientState>().unwrap().restricted;
++            let display = &self.display_handle;
++            *global = Some(ShellGlassGlobal::create::<State, _>(display, filter));
++        }
++    }
++
+     fn render_layer_normal<R: NiriRenderer>(
+         &self,
+         mut ctx: RenderCtx<R>,
+@@ -5383,7 +5446,13 @@ impl Niri {
+         for (i, (mapped, geo)) in layers.enumerate() {
+             let loc = geo.loc.to_f64();
+             let xray_pos = xray_pos.offset(loc);
+-            mapped.render_normal(ctx.r(), ns, loc, xray_pos, push);
++            let most_alpha = self.shell_glass.most_alpha();
++            mapped.render_normal(ctx.r(), ns, loc, xray_pos, most_alpha, push);
++
++            if can_blur {
++                let glass = &self.shell_glass;
++                mapped.render_shell_glass(glass, ctx.target, loc, &mut |elem| push(elem.into()));
++            }
+ 
+             if let Some(last_hidden) = last_hidden {
+                 blurs.extend(mapped.render_edge_blur(ctx.target, loc));
+@@ -5393,6 +5462,12 @@ impl Niri {
+                     }
+                 }
+             }
++            if can_blur {
++                let copy = self.shell_glass.render_copy((layer, i), ctx.target);
++                if let Some(copy) = copy {
++                    push(copy.into());
++                }
++            }
+         }
+     }
+ 
+@@ -5409,7 +5484,8 @@ impl Niri {
+         for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
+             let loc = geo.loc.to_f64();
+             let xray_pos = xray_pos.offset(loc);
+-            mapped.render_popups(ctx.r(), ns, loc, xray_pos, push);
++            let most_alpha = self.shell_glass.most_alpha();
++            mapped.render_popups(ctx.r(), ns, loc, xray_pos, most_alpha, push);
+         }
+     }
+ 
+@@ -6371,6 +6447,7 @@ impl Niri {
+ 
+         let mut screencopy_state = mem::take(&mut self.screencopy_state);
+ 
++        self.shell_glass.is_asked.set(arriving.is_some());
+         screencopy_state.with_queues_mut(arriving, |queue| {
+             let (damage_tracker, screencopy) = queue.split();
+             if let Some(screencopy) = screencopy {
+@@ -6431,6 +6508,7 @@ impl Niri {
+             }
+         });
+ 
++        self.shell_glass.is_asked.set(false);
+         self.screencopy_state = screencopy_state;
+     }
+ 
+--- a/src/protocols/mod.rs
++++ b/src/protocols/mod.rs
+@@ -5,6 +5,7 @@ pub mod gamma_control;
+ pub mod mutter_x11_interop;
+ pub mod output_management;
+ pub mod screencopy;
++pub mod shell_glass;
+ 
+ pub mod raw;
+ 
+--- a/src/protocols/raw.rs
++++ b/src/protocols/raw.rs
+@@ -71,3 +71,51 @@ pub mod niri_edge_blur {
+         }
+     }
+ }
++
++pub mod niri_shell_glass {
++    pub mod v1 {
++        pub use self::generated::server;
++        #[cfg(test)]
++        pub use self::generated_client::client;
++
++        mod generated {
++            pub mod server {
++                #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]
++                #![allow(non_upper_case_globals, non_snake_case, unused_imports)]
++                #![allow(missing_docs, clippy::all)]
++
++                use smithay::reexports::wayland_server;
++                use wayland_server::protocol::*;
++
++                pub mod __interfaces {
++                    use smithay::reexports::wayland_server;
++                    use wayland_server::protocol::__interfaces::*;
++                    wayland_scanner::generate_interfaces!("resources/niri-shell-glass-v1.xml");
++                }
++                use self::__interfaces::*;
++
++                wayland_scanner::generate_server_code!("resources/niri-shell-glass-v1.xml");
++            }
++        }
++
++        #[cfg(test)]
++        mod generated_client {
++            pub mod client {
++                #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]
++                #![allow(non_upper_case_globals, non_snake_case, unused_imports)]
++                #![allow(missing_docs, clippy::all)]
++
++                use wayland_client;
++                use wayland_client::protocol::*;
++
++                pub mod __interfaces {
++                    use wayland_client::protocol::__interfaces::*;
++                    wayland_scanner::generate_interfaces!("resources/niri-shell-glass-v1.xml");
++                }
++                use self::__interfaces::*;
++
++                wayland_scanner::generate_client_code!("resources/niri-shell-glass-v1.xml");
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/src/protocols/shell_glass.rs
+@@ -0,0 +1,291 @@
++//! The glass a layer surface asks for behind it, see `niri-shell-glass-v1.xml`.
++
++use std::sync::{Arc, Mutex};
++
++use smithay::reexports::wayland_server::backend::{ClientId, GlobalId, ObjectId};
++use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
++use smithay::reexports::wayland_server::{
++    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, Weak,
++};
++use smithay::wayland::compositor::{with_states, Cacheable, SurfaceData};
++use smithay::wayland::{Dispatch2, GlobalDispatch2};
++
++use super::raw::niri_shell_glass::v1::server::niri_shell_glass_manager_v1::{
++    self, NiriShellGlassManagerV1,
++};
++use super::raw::niri_shell_glass::v1::server::niri_shell_glass_v1::{self, NiriShellGlassV1};
++
++const VERSION: u32 = 1;
++const MAX_LENSES: usize = 32;
++pub const VECTORS: usize = 28;
++const FLOATS: usize = VECTORS * 4;
++
++/// Further than any output is wide.
++const FAR: f32 = 32768.;
++
++/// The least and the most of every value, in the order of the protocol.
++#[rustfmt::skip]
++const BOUNDS: [[(f32, f32); 4]; VECTORS] = {
++    const PLACE: (f32, f32) = (-FAR, FAR);
++    const LENGTH: (f32, f32) = (0., FAR);
++    const UNIT: (f32, f32) = (0., 1.);
++    const SIGNED: (f32, f32) = (-1., 1.);
++    const NONE: (f32, f32) = (0., 0.);
++    const PLACES: [(f32, f32); 4] = [PLACE; 4];
++    const RECT: [(f32, f32); 4] = [PLACE, PLACE, LENGTH, LENGTH];
++    [
++        [PLACE, PLACE, (0., 3.), UNIT],
++        [LENGTH, LENGTH, (0., 5.), (0., 1024.)],
++        RECT,
++        [UNIT, (0., 64.), UNIT, NONE],
++        RECT, RECT, RECT, RECT, RECT,
++        PLACES, PLACES, PLACES, PLACES, PLACES,
++        PLACES, PLACES, PLACES,
++        PLACES, [UNIT; 4], [LENGTH; 4], PLACES, [PLACE, PLACE, (1e-3, FAR), UNIT],
++        [(0., 64.), UNIT, (0., 8.), (0., 8.)],
++        [UNIT; 4],
++        [UNIT, SIGNED, (-1., 1.01), UNIT],
++        [(1., 3.), (0., 4.), (0., 8.), (0., 4.)],
++        [(0., 64.), UNIT, (1e-3, 128.), NONE],
++        [SIGNED, SIGNED, (-128., 128.), (-128., 128.)],
++    ]
++};
++
++/// The values of one lens, always within bounds.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Lens(pub [[f32; 4]; VECTORS]);
++
++impl Lens {
++    pub fn new(bytes: &[u8]) -> Option<Self> {
++        let bytes = bytes.get(..FLOATS * 4)?;
++        let mut floats = bytes
++            .chunks_exact(4)
++            .map(|b| f32::from_ne_bytes(b.try_into().unwrap()));
++        let mut lens = BOUNDS.map(|vector| {
++            vector.map(|(min, max)| {
++                let value = floats.next().unwrap();
++                let value = if value.is_nan() { min.max(0.) } else { value };
++                value.clamp(min, max)
++            })
++        });
++        for (vector, at) in [(0, 2), (1, 2), (3, 0), (16, 2)] {
++            lens[vector][at] = lens[vector][at].round();
++        }
++        // The shader goes from one to the other.
++        lens[24][2] = lens[24][2].max(lens[24][1] + 1e-3);
++        Some(Self(lens))
++    }
++
++    pub fn quarter_turns(&self) -> usize {
++        self.0[0][2] as usize
++    }
++
++    pub fn opacity(&self) -> f32 {
++        self.0[0][3]
++    }
++
++    pub fn refracts_all_below(&self) -> bool {
++        self.0[3][0] > 0.
++    }
++
++    pub fn blur(&self) -> f32 {
++        self.0[3][1]
++    }
++
++    /// The live ones, each with its radii.
++    pub fn shapes(&self) -> impl Iterator<Item = ([f32; 4], [f32; 4])> + '_ {
++        (0..self.0[1][2] as usize).map(|i| (self.0[4 + i], self.0[9 + i]))
++    }
++
++    pub fn has_pour(&self) -> bool {
++        self.0[16][2] > 0.
++    }
++
++    pub fn is_visible(&self) -> bool {
++        // Before it has progressed it is as clear as air, except for the black at an edge.
++        let begun = self.0[3][2] > 0. || self.0[19].iter().any(|length| *length > 0.);
++        self.opacity() > 0. && self.0[1][2] > 0. && begun
++    }
++}
++
++/// Goes with the buffer of the same commit.
++#[derive(Debug, Default, Clone)]
++struct CachedGlass(Arc<Vec<Lens>>);
++
++impl Cacheable for CachedGlass {
++    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
++        self.clone()
++    }
++
++    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
++        *into = self;
++    }
++}
++
++/// The object that a surface listens to.
++#[derive(Default)]
++struct Owner(Mutex<Option<ObjectId>>);
++
++/// What the last commit of a surface asked for, from the bottom up.
++pub fn shell_glass(states: &SurfaceData) -> Arc<Vec<Lens>> {
++    let cached = &states.cached_state;
++    if !cached.has::<CachedGlass>() {
++        return Default::default();
++    }
++    cached.get::<CachedGlass>().current().0.clone()
++}
++
++pub struct ShellGlassGlobal {
++    filter: Box<dyn for<'c> Fn(&'c Client) -> bool + Send + Sync>,
++}
++
++pub struct ShellGlassManager;
++
++pub struct ShellGlassObject {
++    surface: Weak<WlSurface>,
++    /// For the next `set`.
++    lenses: Mutex<Vec<Lens>>,
++}
++
++impl ShellGlassGlobal {
++    pub fn create<D, F>(display: &DisplayHandle, filter: F) -> GlobalId
++    where
++        D: GlobalDispatch<NiriShellGlassManagerV1, ShellGlassGlobal>,
++        D: 'static,
++        F: for<'c> Fn(&'c Client) -> bool + Send + Sync + 'static,
++    {
++        let global = Self {
++            filter: Box::new(filter),
++        };
++        display.create_global::<D, NiriShellGlassManagerV1, _>(VERSION, global)
++    }
++}
++
++impl<D> GlobalDispatch2<NiriShellGlassManagerV1, D> for ShellGlassGlobal
++where
++    D: Dispatch<NiriShellGlassManagerV1, ShellGlassManager>,
++    D: 'static,
++{
++    fn bind(
++        &self,
++        _state: &mut D,
++        _handle: &DisplayHandle,
++        _client: &Client,
++        manager: New<NiriShellGlassManagerV1>,
++        data_init: &mut DataInit<'_, D>,
++    ) {
++        data_init.init(manager, ShellGlassManager);
++    }
++
++    fn can_view(&self, client: &Client) -> bool {
++        (self.filter)(client)
++    }
++}
++
++impl<D> Dispatch2<NiriShellGlassManagerV1, D> for ShellGlassManager
++where
++    D: Dispatch<NiriShellGlassV1, ShellGlassObject>,
++    D: 'static,
++{
++    fn request(
++        &self,
++        _state: &mut D,
++        _client: &Client,
++        _manager: &NiriShellGlassManagerV1,
++        request: niri_shell_glass_manager_v1::Request,
++        _dhandle: &DisplayHandle,
++        data_init: &mut DataInit<'_, D>,
++    ) {
++        match request {
++            niri_shell_glass_manager_v1::Request::Destroy => (),
++            niri_shell_glass_manager_v1::Request::GetGlass { id, surface } => {
++                let data = ShellGlassObject {
++                    surface: surface.downgrade(),
++                    lenses: Default::default(),
++                };
++                let object = data_init.init(id, data);
++                with_states(&surface, |states| {
++                    let owner = states.data_map.get_or_insert_threadsafe(Owner::default);
++                    *owner.0.lock().unwrap() = Some(object.id());
++                });
++            }
++        }
++    }
++}
++
++impl ShellGlassObject {
++    fn set(&self, object: &NiriShellGlassV1, lenses: Vec<Lens>) {
++        let Ok(surface) = self.surface.upgrade() else {
++            return;
++        };
++        with_states(&surface, |states| {
++            let owner = states.data_map.get::<Owner>();
++            if owner.is_some_and(|owner| *owner.0.lock().unwrap() == Some(object.id())) {
++                let mut cached = states.cached_state.get::<CachedGlass>();
++                cached.pending().0 = Arc::new(lenses);
++            }
++        });
++    }
++}
++
++impl<D> Dispatch2<NiriShellGlassV1, D> for ShellGlassObject {
++    fn request(
++        &self,
++        _state: &mut D,
++        _client: &Client,
++        object: &NiriShellGlassV1,
++        request: niri_shell_glass_v1::Request,
++        _dhandle: &DisplayHandle,
++        _data_init: &mut DataInit<'_, D>,
++    ) {
++        match request {
++            // Without lenses below, as when the client goes away.
++            niri_shell_glass_v1::Request::Destroy => (),
++            niri_shell_glass_v1::Request::Set => {
++                let lenses = std::mem::take(&mut *self.lenses.lock().unwrap());
++                self.set(object, lenses);
++            }
++            niri_shell_glass_v1::Request::Lens { values } => {
++                let mut lenses = self.lenses.lock().unwrap();
++                if lenses.len() < MAX_LENSES {
++                    lenses.extend(Lens::new(&values));
++                }
++            }
++        }
++    }
++
++    fn destroyed(&self, _state: &mut D, _client: ClientId, object: &NiriShellGlassV1) {
++        self.set(object, Vec::new());
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn values_that_make_no_sense_are_replaced() {
++        let all = |value: f32| Lens::new(&value.to_ne_bytes().repeat(FLOATS));
++        for value in [
++            f32::NAN,
++            -f32::NAN,
++            f32::INFINITY,
++            f32::NEG_INFINITY,
++            f32::MAX,
++            f32::MIN,
++            f32::MIN_POSITIVE,
++            0.5,
++            -0.,
++        ] {
++            let lens = all(value).unwrap();
++            for (value, (min, max)) in lens.0.iter().flatten().zip(BOUNDS.iter().flatten()) {
++                assert!((min..=max).contains(&value), "{value}");
++            }
++            assert!(lens.quarter_turns() < 4);
++            assert!(lens.shapes().count() <= 5);
++        }
++        assert!(Lens::new(&[0; FLOATS * 4 - 1]).is_none());
++        assert!(Lens::new(&[0; FLOATS * 4 + 9]).is_some());
++        assert!(!Lens::new(&[0; FLOATS * 4]).unwrap().is_visible());
++    }
++}
+--- a/src/render_helpers/framebuffer_effect.rs
++++ b/src/render_helpers/framebuffer_effect.rs
+@@ -140,7 +140,9 @@ pub(super) fn blit_framebuffer(
+     size: Size<i32, Buffer>,
+ ) -> Result<(), GlesError> {
+     frame.with_context(|gl| unsafe {
+-        while gl.GetError() != ffi::NO_ERROR {}
++        if !super::shell_glass::drain_errors(|| gl.GetError()) {
++            return Err(GlesError::BlitError);
++        }
+ 
+         let mut current_fbo = 0i32;
+         gl.GetIntegerv(ffi::DRAW_FRAMEBUFFER_BINDING, &mut current_fbo as *mut _);
+--- /dev/null
++++ b/src/render_helpers/glass_timer.rs
+@@ -0,0 +1,521 @@
++//! How long the GPU takes for the shell's glass. Off unless someone wants to know:
++//!
++//! `touch $XDG_RUNTIME_DIR/niri-glass-time`
++//!
++//! Then there is a line in the log for every second in which glass is drawn, until the file is
++//! removed, or five minutes after it was touched. The file is only ever looked at, never opened, so
++//! whatever is there can't block.
++
++use std::cell::{Cell, RefCell};
++use std::collections::{BTreeMap, VecDeque};
++use std::ffi::CStr;
++use std::path::{Path, PathBuf};
++use std::time::{Duration, Instant, SystemTime};
++
++use smithay::backend::renderer::gles::{ffi, GlesFrame};
++
++const PERIOD: Duration = Duration::from_secs(1);
++const ON_FOR: Duration = Duration::from_secs(5 * 60);
++/// More than the GPU is ever behind. Past that, whole frames aren't measured.
++const MAX_PENDING: usize = 512;
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum Work {
++    Copy,
++    Lens,
++}
++
++type Query = ffi::types::GLuint;
++
++pub struct Started(Query);
++
++struct Measured {
++    frame: u64,
++    work: Work,
++    from: Query,
++    to: Query,
++}
++
++pub struct GlassTimer {
++    can_measure: bool,
++    switch: Option<PathBuf>,
++    is_on: Cell<bool>,
++    /// The last frame in which it was decided whether that is measured.
++    frame: Cell<u64>,
++    looked_at: Cell<Option<Instant>>,
++    /// When the switch was touched, and when that no longer counts, whatever the clock is set to.
++    touched: Cell<Option<(SystemTime, Instant)>>,
++    state: RefCell<State>,
++}
++
++#[derive(Debug, Default, Clone, Copy, PartialEq)]
++struct Spent {
++    /// Nanoseconds of copies and of lenses.
++    work: [u64; 2],
++    /// Some of it is not known.
++    is_spoiled: bool,
++}
++
++#[derive(Default)]
++struct State {
++    unused: Vec<Query>,
++    /// In the order of the frames, as those are drawn one after the other.
++    pending: VecDeque<Measured>,
++    frames: BTreeMap<u64, Spent>,
++    /// The frame that is being drawn.
++    current: u64,
++    /// Nothing more of this frame is measured.
++    refused: Option<u64>,
++    since: Option<Instant>,
++}
++
++#[cfg(test)]
++thread_local! {
++    /// The switch of timers that are made from now on.
++    pub static SWITCH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
++    pub static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
++}
++
++impl GlassTimer {
++    pub fn new(gl: &ffi::Gles2) -> Self {
++        let extensions = unsafe {
++            let extensions = gl.GetString(ffi::EXTENSIONS);
++            (!extensions.is_null()).then(|| CStr::from_ptr(extensions.cast()).to_string_lossy())
++        };
++        let has_queries = extensions.is_some_and(|all| {
++            all.split(' ')
++                .any(|name| name == "GL_EXT_disjoint_timer_query")
++        });
++        let can_measure = has_queries && {
++            let mut bits = 0;
++            unsafe { gl.GetQueryivEXT(ffi::TIMESTAMP_EXT, ffi::QUERY_COUNTER_BITS_EXT, &mut bits) };
++            bits > 0
++        };
++        let dir = std::env::var_os("XDG_RUNTIME_DIR");
++        let switch = dir.map(|dir| Path::new(&dir).join("niri-glass-time"));
++        #[cfg(test)]
++        let switch = switch.and(SWITCH.with_borrow(|switch| switch.clone()));
++        Self {
++            can_measure,
++            switch,
++            is_on: Cell::new(false),
++            frame: Cell::new(0),
++            looked_at: Cell::new(None),
++            touched: Cell::new(None),
++            state: Default::default(),
++        }
++    }
++
++    pub fn begin(&self, frame: &mut GlesFrame<'_, '_>, number: u64) -> Option<Started> {
++        if !self.measures(number) {
++            return None;
++        }
++        let may_start = frame.with_context(|gl| {
++            let state = &mut *self.state.borrow_mut();
++            let times = |measured: &Measured| unsafe { times(gl, measured) };
++            state.start(number, times, || was_disjoint(gl))
++        });
++        if !may_start.unwrap_or(false) {
++            return None;
++        }
++        let started = self.stamp(frame).map(Started);
++        if started.is_none() {
++            self.state.borrow_mut().refuse();
++        }
++        started
++    }
++
++    pub fn end(&self, frame: &mut GlesFrame<'_, '_>, started: Option<Started>, work: Work) {
++        let Some(Started(from)) = started else {
++            return;
++        };
++        let to = self.stamp(frame);
++        let state = &mut *self.state.borrow_mut();
++        let Some(to) = to else {
++            state.unused.push(from);
++            state.refuse();
++            return;
++        };
++        state.pending.push_back(Measured {
++            frame: state.current,
++            work,
++            from,
++            to,
++        });
++
++        let now = Instant::now();
++        if now - *state.since.get_or_insert(now) >= PERIOD {
++            state.since = Some(now);
++            if let Some(line) = line(&state.take_whole()) {
++                info!("shell glass: {line}");
++                #[cfg(test)]
++                LINES.with_borrow_mut(|lines| lines.push(line));
++            }
++        }
++    }
++
++    /// Nothing of this frame counts.
++    pub fn discard(&self, number: u64) {
++        let state = &mut *self.state.borrow_mut();
++        state.current = number;
++        state.refuse();
++    }
++
++    /// Whether this frame is measured. That doesn't change while it is drawn.
++    fn measures(&self, number: u64) -> bool {
++        if self.frame.replace(number) != number {
++            self.look();
++        }
++        self.is_on.get()
++    }
++
++    /// Looks whether someone wants to know, now and then.
++    fn look(&self) {
++        let now = Instant::now();
++        if self.looked_at.get().is_some_and(|at| now - at < PERIOD) {
++            return;
++        }
++        self.looked_at.set(Some(now));
++        let wanted = self.is_wanted(now, SystemTime::now());
++        if wanted != self.is_on.get() {
++            self.state.borrow_mut().reset();
++            match (wanted, self.can_measure) {
++                (true, true) => info!("shell glass: measuring"),
++                (true, false) => info!("shell glass: this GPU can't be measured"),
++                (false, _) => info!("shell glass: no longer measuring"),
++            }
++        }
++        self.is_on.set(wanted);
++    }
++
++    fn is_wanted(&self, now: Instant, clock: SystemTime) -> bool {
++        let Some(touched) = self.switch.as_deref().and_then(touched) else {
++            return false;
++        };
++        let known = self.touched.get().filter(|(at, _)| *at == touched);
++        let until = known.map(|(_, until)| until).or_else(|| {
++            let age = clock.duration_since(touched).ok()?;
++            Some(now + ON_FOR.checked_sub(age)?)
++        });
++        self.touched.set(until.map(|until| (touched, until)));
++        until.is_some_and(|until| now < until)
++    }
++
++    fn stamp(&self, frame: &mut GlesFrame<'_, '_>) -> Option<Query> {
++        if !self.can_measure {
++            return None;
++        }
++        let unused = self.state.borrow_mut().unused.pop();
++        let stamp = frame.with_context(|gl| unsafe {
++            let query = unused.unwrap_or_else(|| {
++                let mut query = 0;
++                gl.GenQueriesEXT(1, &mut query);
++                query
++            });
++            gl.QueryCounterEXT(query, ffi::TIMESTAMP_EXT);
++            query
++        });
++        stamp.ok()
++    }
++}
++
++/// When the file was touched, if it is one. Links aren't followed.
++fn touched(switch: &Path) -> Option<SystemTime> {
++    let found = switch.symlink_metadata().ok()?;
++    found.is_file().then(|| found.modified().ok()).flatten()
++}
++
++/// When it started and ended, if the GPU is done with it.
++unsafe fn times(gl: &ffi::Gles2, measured: &Measured) -> Option<[i64; 2]> {
++    let mut available = 0;
++    gl.GetQueryObjectuivEXT(measured.to, ffi::QUERY_RESULT_AVAILABLE, &mut available);
++    if available == 0 {
++        return None;
++    }
++    let mut times = [0i64; 2];
++    gl.GetQueryObjecti64vEXT(measured.from, ffi::QUERY_RESULT, &mut times[0]);
++    gl.GetQueryObjecti64vEXT(measured.to, ffi::QUERY_RESULT, &mut times[1]);
++    Some(times)
++}
++
++/// Whether the GPU's clock was unreliable at any time since this was last asked.
++fn was_disjoint(gl: &ffi::Gles2) -> bool {
++    let mut disjoint = 0;
++    unsafe { gl.GetIntegerv(ffi::GPU_DISJOINT_EXT, &mut disjoint) };
++    disjoint != 0
++}
++
++impl State {
++    /// Takes what the GPU is done with.
++    fn collect(
++        &mut self,
++        mut times: impl FnMut(&Measured) -> Option<[i64; 2]>,
++        was_disjoint: impl FnOnce() -> bool,
++    ) {
++        if self.pending.is_empty() {
++            return;
++        }
++        let mut done = Vec::new();
++        while let Some(times) = self.pending.front().and_then(&mut times) {
++            done.push((self.pending.pop_front().unwrap(), times));
++        }
++        // Only known once the times were read. Then what is still to come is wrong, too.
++        if was_disjoint() {
++            let done = done.into_iter().map(|(measured, _)| measured);
++            for measured in done.chain(self.pending.drain(..)) {
++                self.frames.entry(measured.frame).or_default().is_spoiled = true;
++                self.unused.extend([measured.from, measured.to]);
++            }
++            return;
++        }
++        for (measured, [from, to]) in done {
++            let spent = self.frames.entry(measured.frame).or_default();
++            match u64::try_from(to - from) {
++                Ok(time) => spent.work[measured.work as usize] += time,
++                Err(_) => spent.is_spoiled = true,
++            }
++            self.unused.extend([measured.from, measured.to]);
++        }
++    }
++
++    /// Whether some work of this frame can be measured.
++    fn start(
++        &mut self,
++        number: u64,
++        times: impl FnMut(&Measured) -> Option<[i64; 2]>,
++        was_disjoint: impl FnOnce() -> bool,
++    ) -> bool {
++        self.current = number;
++        // First of all, as it makes room for more.
++        self.collect(times, was_disjoint);
++        if self.pending.len() >= MAX_PENDING {
++            self.refuse();
++        }
++        self.refused != Some(number)
++    }
++
++    /// A frame of which something is missing isn't measured at all.
++    fn refuse(&mut self) {
++        self.refused = Some(self.current);
++        if self.pending.iter().any(|m| m.frame == self.current) {
++            self.frames.entry(self.current).or_default();
++        }
++        if let Some(spent) = self.frames.get_mut(&self.current) {
++            spent.is_spoiled = true;
++        }
++    }
++
++    /// The frames of which everything is known by now. The others stay for later.
++    fn take_whole(&mut self) -> Vec<[u64; 2]> {
++        let pending = self.pending.front().map(|measured| measured.frame);
++        let first_open = pending.map_or(self.current, |frame| frame.min(self.current));
++        let open = self.frames.split_off(&first_open);
++        let whole = std::mem::replace(&mut self.frames, open);
++        let whole = whole.into_values().filter(|spent| !spent.is_spoiled);
++        whole.map(|spent| spent.work).collect()
++    }
++
++    fn reset(&mut self) {
++        let pending = self.pending.drain(..);
++        self.unused.extend(pending.flat_map(|m| [m.from, m.to]));
++        self.frames.clear();
++        self.since = None;
++    }
++}
++
++fn line(frames: &[[u64; 2]]) -> Option<String> {
++    let count = frames.len();
++    if count == 0 {
++        return None;
++    }
++    let ms = |ns: u64| ns as f64 / 1e6;
++    let mean = |work: Work| ms(frames.iter().map(|f| f[work as usize]).sum()) / count as f64;
++    let mut totals: Vec<u64> = frames.iter().map(|[copy, lens]| copy + lens).collect();
++    totals.sort_unstable();
++    Some(format!(
++        "{count} frames, ms per frame: copy {:.3} lens {:.3} both {:.3} 95% {:.3} most {:.3}",
++        mean(Work::Copy),
++        mean(Work::Lens),
++        mean(Work::Copy) + mean(Work::Lens),
++        ms(totals[(count * 95).div_ceil(100) - 1]),
++        ms(totals[count - 1]),
++    ))
++}
++
++#[cfg(test)]
++mod tests {
++    use std::fs::{self, File};
++
++    use super::*;
++
++    const MS: i64 = 1_000_000;
++
++    /// What the GPU says about everything it was given before.
++    type Before = Option<[i64; 2]>;
++
++    /// Some work of a frame, if it can be measured.
++    fn work(state: &mut State, frame: u64, work: Work, before: Before) -> bool {
++        let can = state.start(frame, |_| before, || false);
++        if can {
++            state.pending.push_back(Measured {
++                frame,
++                work,
++                from: 0,
++                to: 0,
++            });
++        }
++        can
++    }
++
++    #[test]
++    fn a_line_is_about_whole_frames() {
++        assert_eq!(line(&[]), None);
++        assert_eq!(
++            line(&[[1_000_000, 500_000], [0, 500_000]]).unwrap(),
++            "2 frames, ms per frame: copy 0.500 lens 0.500 both 1.000 95% 1.500 most 1.500"
++        );
++    }
++
++    #[test]
++    fn a_frame_between_two_reports_counts_once() {
++        let mut state = State::default();
++        // 1 ms is known when the report is due, 2 ms more come after it.
++        assert!(work(&mut state, 1, Work::Copy, None));
++        assert!(work(&mut state, 1, Work::Lens, Some([0, MS])));
++        assert_eq!(state.take_whole(), [[0; 2]; 0], "it is still drawn");
++        assert!(work(&mut state, 2, Work::Copy, None));
++        assert_eq!(state.take_whole(), [[0; 2]; 0], "the GPU isn't done");
++        assert!(work(&mut state, 3, Work::Copy, Some([MS, 3 * MS])));
++        assert_eq!(state.take_whole(), [[1_000_000, 2_000_000], [2_000_000, 0]]);
++        assert_eq!(state.take_whole(), [[0; 2]; 0], "only once");
++    }
++
++    #[test]
++    fn a_disjoint_measurement_is_discarded() {
++        let mut state = State::default();
++        work(&mut state, 1, Work::Copy, None);
++        work(&mut state, 2, Work::Copy, Some([0, MS]));
++        work(&mut state, 2, Work::Lens, Some([0, MS]));
++        work(&mut state, 3, Work::Copy, None);
++        // 2 is done, and 3 isn't.
++        let mut results = [Some([0, 900 * MS]), None].into_iter();
++        state.start(4, |_| results.next().unwrap(), || true);
++        assert!(state.pending.is_empty());
++        assert_eq!(state.take_whole(), [[1_000_000, 0]], "only the first");
++
++        // A clock that runs backwards isn't 0 ms.
++        work(&mut state, 5, Work::Copy, None);
++        work(&mut state, 6, Work::Copy, Some([MS, 0]));
++        work(&mut state, 7, Work::Copy, Some([0, MS]));
++        assert_eq!(state.take_whole(), [[1_000_000, 0]]);
++    }
++
++    #[test]
++    fn a_gpu_that_is_behind_is_measured_again_later() {
++        let mut state = State::default();
++        for _ in 0..MAX_PENDING {
++            assert!(work(&mut state, 1, Work::Lens, None));
++        }
++        for frame in 1..2000 {
++            assert!(!work(&mut state, frame, Work::Lens, None), "{frame}");
++        }
++        assert!(state.frames.len() <= 1, "{}", state.frames.len());
++        // There is room again, but this frame has already lost some.
++        assert!(!work(&mut state, 1999, Work::Lens, Some([0, MS])));
++        assert!(work(&mut state, 2000, Work::Lens, None));
++        work(&mut state, 2001, Work::Lens, Some([0, MS]));
++        assert_eq!(state.take_whole(), [[0, 1_000_000]], "without the first");
++    }
++
++    fn timer(switch: &Path) -> GlassTimer {
++        GlassTimer {
++            can_measure: true,
++            switch: Some(switch.to_owned()),
++            is_on: Cell::new(false),
++            frame: Cell::new(0),
++            looked_at: Cell::new(None),
++            touched: Cell::new(None),
++            state: Default::default(),
++        }
++    }
++
++    fn is_wanted(switch: &Path) -> bool {
++        timer(switch).is_wanted(Instant::now(), SystemTime::now())
++    }
++
++    #[test]
++    fn a_frame_is_measured_from_its_start_or_not_at_all() {
++        let dir = tempfile_dir("start");
++        let switch = dir.join("switch");
++        let timer = timer(&switch);
++        assert!(!timer.measures(1), "its copy");
++        File::create(&switch).unwrap();
++        timer.looked_at.set(None);
++        assert!(!timer.measures(1), "its lens");
++        assert!(timer.measures(2));
++        fs::remove_file(&switch).unwrap();
++        timer.looked_at.set(None);
++        assert!(timer.measures(2));
++        assert!(!timer.measures(3));
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn a_clock_that_is_set_does_not_keep_it_on() {
++        let dir = tempfile_dir("clock");
++        let switch = dir.join("switch");
++        let file = File::create(&switch).unwrap();
++        let timer = timer(&switch);
++        let (now, clock) = (Instant::now(), SystemTime::now());
++        file.set_modified(clock).unwrap();
++        let minute = Duration::from_secs(60);
++        assert!(timer.is_wanted(now, clock));
++        // Two minutes later, by a clock that says it is earlier than before.
++        assert!(
++            timer.is_wanted(now + 2 * minute, clock - minute),
++            "still on"
++        );
++        assert!(
++            !timer.is_wanted(now + 5 * minute, clock + 2 * minute),
++            "forgotten"
++        );
++        assert!(
++            !timer.is_wanted(now + 6 * minute, clock + minute),
++            "for good"
++        );
++        // Until it is touched again.
++        file.set_modified(clock + minute).unwrap();
++        assert!(timer.is_wanted(now + 6 * minute, clock + minute));
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn only_a_file_that_was_just_touched_is_a_switch() {
++        let dir = tempfile_dir("switch");
++        let switch = dir.join("switch");
++        assert!(!is_wanted(&switch));
++
++        let file = File::create(&switch).unwrap();
++        assert!(is_wanted(&switch));
++        let set = |at| file.set_modified(at).unwrap();
++        set(SystemTime::now() - ON_FOR + Duration::from_secs(20));
++        assert!(is_wanted(&switch));
++        set(SystemTime::now() - ON_FOR);
++        assert!(!is_wanted(&switch), "forgotten");
++        set(SystemTime::now() + Duration::from_secs(3600));
++        assert!(!is_wanted(&switch), "it would stay on for longer");
++
++        set(SystemTime::now());
++        let link = dir.join("link");
++        std::os::unix::fs::symlink(&switch, &link).unwrap();
++        assert!(!is_wanted(&link));
++        assert!(!is_wanted(&dir));
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    fn tempfile_dir(name: &str) -> PathBuf {
++        let dir = std::env::temp_dir().join(format!("niri-glass-{name}-{}", std::process::id()));
++        fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++}
+--- a/src/render_helpers/mod.rs
++++ b/src/render_helpers/mod.rs
+@@ -35,6 +35,7 @@ pub mod debug;
+ pub mod edge_blur;
+ pub mod effect_buffer;
+ pub mod framebuffer_effect;
++pub mod glass_timer;
+ pub mod gradient_fade_texture;
+ pub mod memory;
+ pub mod offscreen;
+@@ -47,6 +48,7 @@ pub mod resources;
+ pub mod shader_element;
+ pub mod shaders;
+ pub mod shadow;
++pub mod shell_glass;
+ pub mod snapshot;
+ pub mod solid_color;
+ pub mod surface;
+--- /dev/null
++++ b/src/render_helpers/shaders/dither.glsl
+@@ -0,0 +1,29 @@
++// dither.glsl
++// the glass passes' last step before 8 bits, included by the fragment shaders
++// here. a dark gradient a few hundred px long moves less than one 8-bit level
++// per 10 px, so rounding alone draws it as visible bands; noise of one level,
++// added first, turns each step into a mix of its two neighbours with the same
++// average. ../dither.ts mirrors this and its tests pin it; change them
++// together.
++//
++// the noise depends only on the pixel, never on time, so a still surface stays
++// idle. interleaved gradient noise (Jorge Jimenez, "next generation post
++// processing in Call of Duty: Advanced Warfare", siggraph 2014).
++
++// -.435 .. .435: a value already on a level keeps it. the last .065 is for
++// gpus that carry the output as a half float, a sixteenth of a level off.
++float ditherNoise(vec2 pixel) {
++    vec2 at = floor(pixel);
++    return (fract(52.9829189 * fract(0.06711056 * at.x + 0.00583715 * at.y)) - 0.5) * 0.87;
++}
++
++// `c` is premultiplied, `pixel` a physical pixel of the output. colour moves
++// by just under half a level, a partial alpha by twice that (over dark content
++// the compositor rounds away half). neither moves further than it can both ways,
++// so black, clear and opaque stay exact and the average doesn't shift.
++vec4 dithered(vec4 c, vec2 pixel) {
++    float n = ditherNoise(pixel);
++    vec3 rgb = c.rgb + n * min(vec3(1.0 / 255.0), 2.0 * c.rgb);
++    float a = c.a - n * 2.0 * min(1.0 / 255.0, min(c.a, 1.0 - c.a));
++    return vec4(rgb, a);
++}
+--- /dev/null
++++ b/src/render_helpers/shaders/glass-shade.glsl
+@@ -0,0 +1,151 @@
++// glass-shade.glsl
++// the glass itself, over `bgAt`, which whoever includes this defines: shadow,
++// veil, refraction, contact, glare, rim and edge light.
++//
++// shared source: liquidglass.frag includes it, and niri compiles its own copy
++// (../../../niri/niri-shell-glass.patch) to draw the same glass in its own frame.
++// ../build-shaders.ts --check holds the two to each other. the licence and the
++// uniforms it reads are in liquidglass.frag.
++
++// soft drop shadow plus a tight dark contour hugging the edge
++float shadowAt(vec2 p) {
++    float d1 = mapAll(p - shadowOffset);
++    float s1 = 1.0 - smoothstep(-shadowRadius * 0.45, shadowRadius, d1);
++    float d0 = mapAll(p);
++    float s0 = 1.0 - smoothstep(0.0, max(shadowRadius * 0.2, 1.5), d0);
++    return clamp((s1 * s1 * 0.8 + s0 * 0.35) * shadow, 0.0, 1.0);
++}
++
++// convex squircle height profile across the bevel, 0 at the edge, 1 inside
++float prof(float x) {
++    x = clamp(x, 0.0, 1.0);
++    return pow(max(1.0 - pow(1.0 - x, 4.0), 0.0), 0.25);
++}
++
++// black over the pixel, at the undisplaced pixel, mixed late (t^2.5). with
++// attached edges (bezel bleed), t is the smallest distance / length over
++// them, so a corner stays black on either edge. else the tint's ramp, t
++// clamped; coincident endpoints keep the start value.
++float veilAt(vec2 p) {
++    if (max(max(tintEdges.x, tintEdges.y), max(tintEdges.z, tintEdges.w)) > 0.0) {
++        vec4 dist = vec4(p.x - tintContact.x, p.y - tintContact.y, tintContact.z - p.x, tintContact.w - p.y);
++        vec4 te = clamp(dist / max(tintEdges, vec4(1e-6)), 0.0, 1.0);
++        te = mix(vec4(1.0), te, step(vec4(1e-6), tintEdges));
++        float t = min(min(te.x, te.y), min(te.z, te.w));
++        // black through a hanging panel's span, back to the edge fade over the taper
++        if (tintBridge.w > 0.5) t = min(t, clamp(max(max(tintBridge.x - p.x, p.x - tintBridge.y), 0.0) / tintBridge.z, 0.0, 1.0));
++        return clamp(mix(tintVeil.x, tintVeil.y, pow(t, 2.5)), 0.0, 1.0);
++    }
++    vec2 ab = tintRamp.zw - tintRamp.xy;
++    float len2 = dot(ab, ab);
++    float t = len2 > 1e-6 ? clamp(dot(p - tintRamp.xy, ab) / len2, 0.0, 1.0) : 0.0;
++    return clamp(mix(tintVeil.x, tintVeil.y, pow(t, 2.5)), 0.0, 1.0);
++}
++
++// materialize (docs/MATERIAL.md, "materialize vs morph"): optical progress,
++// clamped; a null source shows the black fallback directly.
++float opticalProgress() {
++    return hasBackdrop > 0.5 ? clamp(progress, 0.0, 1.0) : 1.0;
++}
++
++// the veil at progress m: free glass ramps from none, but attached seams
++// (bezel bleed) stay black. frame.test.ts's materialVeil mirrors it.
++float materialVeil(vec2 p, float m) {
++    float v = veilAt(p);
++    bool attached = max(max(tintEdges.x, tintEdges.y), max(tintEdges.z, tintEdges.w)) > 0.0;
++    return attached ? v : v * m;
++}
++
++// shade's bevel math is mirrored by bevelSample in ../frame.test.ts, which
++// pins it smooth across a merged join; change them together.
++vec3 shade(vec2 p, float dU, float v, float m) {
++    float dIn = max(-dU, 0.0);
++    float w = bevelAt(p);
++    float thickness = bevel.z * w;
++
++    vec2 n2 = vec2(0.0);
++    if (dIn < max(w, glareRadius * 3.0) + 2.0) {
++        vec2 gr = grad(p);
++        float gl = length(gr);
++        if (gl > 1e-6) n2 = gr / gl;    // outward 2d normal
++        // depth over slope: where two shapes join, smin sinks the field ~k/4
++        // with almost no slope, which would read as a bevel along the seam.
++        // outer edges have slope ~1 and keep their bevel.
++        dIn /= max(gl / 1.5, 0.05);
++    }
++    float x = dIn / w;
++    float hgt = 1.0, slope = 0.0;
++    if (x < 1.0) {
++        float xc = max(x, 0.002);
++        hgt = prof(xc);
++        float e = 0.002;
++        float xa = max(xc - e, 0.0), xb = min(xc + e, 1.0);
++        slope = (prof(xb) - prof(xa)) / (xb - xa) * thickness / w;
++    }
++    vec3 N = normalize(vec3(n2 * slope, 1.0));
++    float depth = hgt * thickness;
++
++    // snell: the ray bends inward; past the middle it samples the far side,
++    // which is the mirrored rim
++    vec3 I = vec3(0.0, 0.0, -1.0);
++    vec3 R0 = refract(I, N, 1.0 / ior);
++    vec2 d0 = R0.xy / max(-R0.z, 0.06) * depth * refraction * m;
++
++    vec3 raw = bgAt(p + d0);
++    vec3 c = raw;
++
++    // fresnel: content just outside the edge, folded into the grazing rim
++    float F0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
++    float cosT = clamp(N.z, 0.0, 1.0);
++    float F = F0 + (1.0 - F0) * pow(1.0 - cosT, 3.0);
++    float fa = clamp(F * fresnel * m, 0.0, 1.0);
++    if (fa > 0.002) {
++        vec3 env = bgAt(p + n2 * (dIn * 1.6 + w * 0.35));
++        c = mix(c, env, fa);
++    }
++
++    // contact shade refracted into the bevel: a thin darker ring at the edge
++    if (contact > 0.001) {
++        float dS = mapAll(p + d0);
++        float band = max(shadowRadius * 0.16, 2.0);
++        float cs = dS < 0.0 ? exp(dS / band) : 1.0 - smoothstep(0.0, shadowRadius * 0.5, dS);
++        cs = max(cs, exp(-dIn / max(band * 0.55, 1.2)) * 0.85);
++        c *= 1.0 - clamp(cs * contact * 0.3 * m, 0.0, 0.6);
++    }
++
++    // glare: a tight lift toward the light, tinted by the content below
++    float nl = dot(n2, light);
++    float ang = pow(max(nl, 0.0), 2.6) + 0.55 * pow(max(-nl, 0.0), 2.6);
++    float gla = clamp(ang * exp(-dIn / max(glareRadius, 0.5)) * glare * m, 0.0, 1.0);
++    c = mix(c, raw * 1.2 + vec3(0.08), gla);
++    // no snapshot: nothing to refract or catch light, just black under the rim
++    if (hasBackdrop < 0.5) c = vec3(0.0);
++
++    // one veil over face and bevel: clamp, lift clear glass toward white (not
++    // a null source), then darken. a stained bevel stays black over white.
++    float lift = hasBackdrop > 0.5 ? tintVeil.z * (1.0 - v) * m : 0.0;
++    c = mix(clamp(c, 0.0, 1.0), vec3(1.0), lift) * (1.0 - v);
++
++    // last, a white 1px inner rim: brightest top-left and along the bottom,
++    // quiet on the sides, mostly hidden by a dark veil. no wallpaper in it.
++    // the top-left lobe falls as nl^4, so the straight top and left sides
++    // (nl = .71) get lit × .25 = quiet, not more.
++    float rimM = 1.0 - smoothstep(0.5, 1.0, max(-dU, 0.0));
++    // no rim where a hanging panel continues the outline (glass.ts bridgeRim)
++    if (tintBridge.w > 0.5) rimM *= 1.0 - smoothstep(tintBridge.x - 0.5, tintBridge.x + 0.5, p.x) * (1.0 - smoothstep(tintBridge.y - 0.5, tintBridge.y + 0.5, p.x));
++    float rimA = max(rim.z, max(rim.x * pow(max(nl, 0.0), 4.0), rim.y * pow(max(n2.y, 0.0), 2.0)));
++    vec3 face = c;
++    c = mix(c, vec3(1.0), clamp(rimM * rimA * (1.0 - rim.w * v) * m, 0.0, 1.0));
++    // the edge light, glass.ts `edgeLightAlpha`: white added over the content, so
++    // the line keeps its colour, 1px wide with a soft glow inside. both sides of
++    // it ramp over 1px, so it is as bright wherever it falls between pixels.
++    // the veil dims it less than the content, as siri's; none on black.
++    if (edgeLight.x > 0.0) {
++        float below = smoothstep(edgeLight.y, edgeLight.z, n2.y);
++        if (tintBridge.w > 0.5) below *= 1.0 - smoothstep(tintBridge.x - 0.5, tintBridge.x + 0.5, p.x) * (1.0 - smoothstep(tintBridge.y - 0.5, tintBridge.y + 0.5, p.x));
++        float line = max(clamp(dU + 1.5, 0.0, 1.0), edgeLight.w * exp(-max(-dU, 0.0) / 1.5));
++        float a = edgeLight.x * below * line * (1.0 - v * v) * m;
++        c = max(c, face + a * (1.0 - dot(face, vec3(0.2126, 0.7152, 0.0722))));
++    }
++    return clamp(c, 0.0, 1.0);
++}
+--- /dev/null
++++ b/src/render_helpers/shaders/glass-shape.glsl
+@@ -0,0 +1,122 @@
++// glass-shape.glsl
++// the glass outline: shapes, their merge and the pour as one field, its slope
++// and the bevel width along it.
++//
++// shared source: liquidglass.frag includes it, and niri compiles its own copy
++// (../../../niri/niri-shell-glass.patch) to draw the same glass in its own frame.
++// ../build-shaders.ts --check holds the two to each other. the licence and the
++// uniforms it reads are in liquidglass.frag.
++
++// rounded box, per-corner radius picked by quadrant (sdRR at n = 2). a
++// negative radius cuts a disk of that radius centred on the corner out of the
++// whole box instead: a reverse arc (glass.ts hangingStack).
++float sdRR(vec2 q, vec2 h, vec4 r4) {
++    float r = q.x < 0.0 ? (q.y < 0.0 ? r4.x : r4.w) : (q.y < 0.0 ? r4.y : r4.z);
++    r = clamp(r, 0.0, min(h.x, h.y));
++    vec2 d = abs(q) - h + r;
++    float dist = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
++    float m = 2.0 * min(h.x, h.y);
++    if (r4.x < 0.0) dist = max(dist, min(-r4.x, m) - length(q - vec2(-h.x, -h.y)));
++    if (r4.y < 0.0) dist = max(dist, min(-r4.y, m) - length(q - vec2(h.x, -h.y)));
++    if (r4.z < 0.0) dist = max(dist, min(-r4.z, m) - length(q - h));
++    if (r4.w < 0.0) dist = max(dist, min(-r4.w, m) - length(q - vec2(-h.x, h.y)));
++    return dist;
++}
++
++float sdShape(vec2 p, vec4 rect, vec4 r4) {
++    vec2 h = rect.zw * 0.5;
++    return sdRR(p - rect.xy - h, h, r4);
++}
++
++// polynomial smooth minimum: within k of each other, two fields pull in by up
++// to k / 4, so a gap under k / 2 closes with a neck
++float smin(float a, float b, float k) {
++    if (k <= 0.0) return min(a, b);
++    float h = max(k - abs(a - b), 0.0);
++    return min(a, b) - h * h / (4.0 * k);
++}
++
++float segment(vec2 p, vec2 a, vec2 b) {
++    vec2 d = b - a;
++    float len2 = dot(d, d);
++    float t = len2 > 1e-6 ? clamp(dot(p - a, d) / len2, 0.0, 1.0) : 0.0;
++    return length(p - a - d * t);
++}
++
++// the neck and the drop, and the two leaning; then with the bezel (from 1px off
++// screen, so its edge isn't drawn). droplet.ts `dropBody`, `dropLeant` and
++// `dropField` are the same, and its tests pin them; change them together.
++float pourBody(vec2 p) {
++    vec2 a = vec2(pourNeck.x, 0.0);
++    vec2 part = (pourDrop.xy - a) * ((1.0 - pourNeck.y) * 0.5);
++    float n = min(segment(p, a, a + part), segment(p, pourDrop.xy, pourDrop.xy - part)) - pourDrop.w;
++    return smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w);
++}
++
++float pourLeant(vec2 p) {
++    float way = pourLean < 0.0 ? -1.0 : 1.0;
++    float lay = 1.0 - min(p.y / max(pourDrop.y + pourDrop.z, 1.0), 1.0);
++    float tail = abs(pourLean) * lay * lay;
++    float flare = max(pourNeck.z * 0.5, 1.0);
++    float wide = 2.0 * (pourDrop.z + pourNeck.z * 0.5);
++    float past = (p.x - pourDrop.x) * way - pourDrop.z;
++    float back = wide / (wide + tail);
++    p.x = pourDrop.x + way * (pourDrop.z + back * past - ((flare + tail) / flare - back) * smin(-past, 0.0, 8.0));
++    return pourBody(p);
++}
++
++float pourField(vec2 p) {
++    if (abs(pourLean) <= 0.01) return smin(p.y + 1.0, pourBody(p), pourNeck.z);
++    vec2 h = vec2(6.0, 0.0);
++    vec2 v = vec2(0.0, 0.5);
++    float slope = length(vec2((pourLeant(p + h) - pourLeant(p - h)) / 12.0, pourLeant(p + v) - pourLeant(p - v)));
++    float by = smoothstep(0.01, 2.0, abs(pourLean));
++    return smin(p.y + 1.0, pourLeant(p) / mix(1.0, max(smin(slope, 3.0, 1.0), 0.4), by), pourNeck.z);
++}
++
++// one field for the whole stack: fill, normals, contact, shadow and rim all
++// read it, so merged shapes share one outline. unrolled: no uniform arrays.
++float mapAll(vec2 p) {
++    float d = sdShape(p, rect0, radii0);
++    if (count > 1.5) d = smin(d, sdShape(p, rect1, radii1), merge);
++    if (count > 2.5) d = smin(d, sdShape(p, rect2, radii2), merge);
++    if (count > 3.5) d = smin(d, sdShape(p, rect3, radii3), merge);
++    if (count > 4.5) d = smin(d, sdShape(p, rect4, radii4), merge);
++    if (pourFrom.z > 0.5) d = min(d, pourField(p - pourFrom.xy));
++    return d;
++}
++
++// each shape's bevel width, from its own rect; glass.ts's bevelWidth
++float bevelOf(vec4 rect) {
++    return min(bevel.x, bevel.y * min(rect.z, rect.w));
++}
++
++// the bevel width at p: each live shape's, weighted by how near its outline
++// is (softmin over 4px), so it doesn't jump where merged shapes meet.
++// glass.ts's blendBevel.
++float bevelAt(vec2 p) {
++    float d[5];
++    float b[5];
++    d[0] = sdShape(p, rect0, radii0); b[0] = bevelOf(rect0);
++    d[1] = sdShape(p, rect1, radii1); b[1] = bevelOf(rect1);
++    d[2] = sdShape(p, rect2, radii2); b[2] = bevelOf(rect2);
++    d[3] = sdShape(p, rect3, radii3); b[3] = bevelOf(rect3);
++    d[4] = sdShape(p, rect4, radii4); b[4] = bevelOf(rect4);
++    int n = int(count + 0.5);
++    float lo = d[0];
++    for (int i = 1; i < 5; i++) if (i < n) lo = min(lo, d[i]);
++    float sw = 0.0, sb = 0.0;
++    for (int i = 0; i < 5; i++) {
++        if (i >= n) break;
++        float wt = exp(-(d[i] - lo) / 4.0);
++        sw += wt;
++        sb += wt * b[i];
++    }
++    return max(sb / sw, 1.0);
++}
++
++vec2 grad(vec2 p) {
++    float e = 0.75;
++    return vec2(mapAll(p + vec2(e, 0.0)) - mapAll(p - vec2(e, 0.0)),
++                mapAll(p + vec2(0.0, e)) - mapAll(p - vec2(0.0, e)));
++}
+--- a/src/render_helpers/shaders/mod.rs
++++ b/src/render_helpers/shaders/mod.rs
+@@ -1,4 +1,5 @@
+ use std::cell::RefCell;
++use std::rc::Rc;
+ 
+ use glam::Mat3;
+ use smithay::backend::renderer::gles::{
+@@ -10,6 +11,7 @@ use super::renderer::NiriRenderer;
+ use super::shader_element::ShaderProgram;
+ use crate::render_helpers::blur::BlurProgram;
+ use crate::render_helpers::edge_blur::EdgeBlurProgram;
++use crate::render_helpers::shell_glass::ShellGlassProgram;
+ 
+ pub struct Shaders {
+     pub border: Option<ShaderProgram>,
+@@ -20,6 +22,7 @@ pub struct Shaders {
+     pub gradient_fade: Option<GlesTexProgram>,
+     pub blur: Option<BlurProgram>,
+     pub edge_blur: RefCell<Option<EdgeBlurProgram>>,
++    pub shell_glass: RefCell<Option<Rc<ShellGlassProgram>>>,
+     pub wake_prompt: RefCell<Option<ShaderProgram>>,
+     /// In one tone, and in one that suits what is behind it.
+     pub overview_grip: [Option<ShaderProgram>; 2],
+@@ -168,6 +171,12 @@ impl Shaders {
+             })
+             .ok();
+ 
++        let shell_glass = ShellGlassProgram::compile(renderer)
++            .map_err(|err| {
++                warn!("error compiling shell glass shader: {err:?}");
++            })
++            .ok();
++
+         let wake_prompt = ShaderProgram::compile(
+             renderer,
+             include_str!("wake_prompt.frag"),
+@@ -218,6 +227,7 @@ impl Shaders {
+             gradient_fade,
+             blur,
+             edge_blur: RefCell::new(edge_blur),
++            shell_glass: RefCell::new(shell_glass.map(Rc::new)),
+             wake_prompt: RefCell::new(wake_prompt),
+             overview_grip,
+             window_controls,
+--- /dev/null
++++ b/src/render_helpers/shaders/shell_glass.frag
+@@ -0,0 +1,141 @@
++#version 300 es
++// The shell's liquidglass.frag, over a copy of what is below instead of a capture of the screen. What
++// draws the glass is its own source: glass-shape.glsl, glass-shade.glsl and dither.glsl are copies,
++// put in where they are included.
++//
++// ported from the-best-liquid-glass's js/shaders.js at 6ee84fc
++// (https://github.com/lzq20121022-tech/the-best-liquid-glass): sdRR, the
++// gradient, shadowAt, prof and shade (Snell refraction, Fresnel, contact ring,
++// glare, rim) and the smooth-min merge. dropped: frost, dispersion, jelly, tint,
++// sprites.
++// noInvert is off, so rim pixels may sample past the middle and flip.
++//
++// MIT License
++//
++// Copyright (c) 2026 lzq20121022-tech
++//
++// Permission is hereby granted, free of charge, to any person obtaining a copy
++// of this software and associated documentation files (the "Software"), to deal
++// in the Software without restriction, including without limitation the rights
++// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++// copies of the Software, and to permit persons to whom the Software is
++// furnished to do so, subject to the following conditions:
++//
++// The above copyright notice and this permission notice shall be included in all
++// copies or substantial portions of the Software.
++//
++// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++// SOFTWARE.
++precision highp float;
++precision highp sampler2D;
++
++in vec2 v_px;
++out vec4 color;
++
++// Lengths are in logical pixels, places are on the output.
++uniform sampler2D tex;
++uniform mat3 to_tex; // From a physical pixel of the output to the copy.
++uniform vec2 corner; // Of the element, in physical pixels.
++uniform vec4 surface;
++uniform vec2 view; // The size of the output.
++uniform float scale;
++uniform vec4 lens[28]; // See niri-shell-glass-v1.xml. lens[3].w is whether there is a copy.
++
++#define size lens[1].xy
++#define count lens[1].z
++#define merge lens[1].w
++#define blur lens[3].y
++#define progress lens[3].z
++#define hasBackdrop lens[3].w
++#define rect0 lens[4]
++#define rect1 lens[5]
++#define rect2 lens[6]
++#define rect3 lens[7]
++#define rect4 lens[8]
++#define radii0 lens[9]
++#define radii1 lens[10]
++#define radii2 lens[11]
++#define radii3 lens[12]
++#define radii4 lens[13]
++#define pourDrop lens[14]
++#define pourNeck lens[15]
++#define pourFrom lens[16].xyz
++#define pourLean 0.0 // Nothing that niri draws leans.
++#define tintRamp lens[17]
++#define tintVeil lens[18]
++#define tintEdges lens[19]
++#define tintContact lens[20]
++#define tintBridge lens[21]
++#define bevel lens[22]
++#define refraction lens[22].w
++#define rim lens[23]
++#define edgeLight lens[24]
++#define ior lens[25].x
++#define fresnel lens[25].y
++#define contact lens[25].z
++#define glare lens[25].w
++#define glareRadius lens[26].x
++#define shadow lens[26].y
++#define shadowRadius lens[26].z
++#define light lens[27].xy
++#define shadowOffset lens[27].zw
++
++#include "dither.glsl"
++#include "glass-shape.glsl"
++
++// Clockwise by quarters.
++vec2 turned(vec2 p, float quarters) {
++    if (quarters < 0.5) return p;
++    if (quarters < 1.5) return vec2(-p.y, p.x);
++    if (quarters < 2.5) return -p;
++    return vec2(p.y, -p.x);
++}
++
++vec3 behind(vec2 at, float lod) {
++    at = clamp(at, vec2(0.0), view);
++    return textureLod(tex, (to_tex * vec3(at * scale, 1.0)).xy, lod).rgb;
++}
++
++vec3 bgAt(vec2 p) {
++    if (hasBackdrop < 0.5) return vec3(0.0);
++    vec2 at = surface.xy + lens[0].xy + turned(p, lens[0].z);
++    if (blur < 0.5) return behind(at, 0.0);
++    // The shell's googlass.frag: one tent of 3 by 3, over half of the resolution.
++    vec3 sum = vec3(0.0);
++    for (int y = -1; y <= 1; y++) {
++        for (int x = -1; x <= 1; x++) {
++            float weight = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0);
++            sum += behind(at + vec2(float(x), float(y)) * blur * 0.5, 1.0) * weight;
++        }
++    }
++    return sum / 16.0;
++}
++
++#include "glass-shade.glsl"
++
++void main() {
++    color = vec4(0.0);
++    // Interpolation depends on the rectangle that is drawn, and this must not.
++    vec2 at = (corner + floor(v_px) + 0.5) / scale - surface.xy;
++    vec2 in_clip = step(lens[2].xy, at) * step(at, lens[2].xy + lens[2].zw);
++    vec2 p = turned(at - lens[0].xy, mod(4.0 - lens[0].z, 4.0));
++    vec2 inside = step(vec2(0.0), p) * step(p, size);
++    if (in_clip.x * in_clip.y * inside.x * inside.y == 0.0) return;
++
++    float m = opticalProgress();
++    float dU = mapAll(p);
++    float sh = dU > -2.0 ? shadowAt(p) * m : 0.0;
++    vec4 col = vec4(0.0, 0.0, 0.0, sh);
++    if (dU < 1.0) {
++        float cov = clamp(0.5 - dU, 0.0, 1.0);
++        col = mix(col, vec4(shade(p, dU, materialVeil(p, m), m), 1.0), cov);
++    }
++    // The same noise as on the surface, whose pixels OpenGL counts from the bottom.
++    vec2 pixel = vec2(at.x, surface.w - at.y) * scale;
++    color = dithered(col * lens[0].w, pixel);
++}
+--- /dev/null
++++ b/src/render_helpers/shell_glass.rs
+@@ -0,0 +1,920 @@
++//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
++//!
++//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
++//! refract that copy. So they always show the frame that they are a part of. A lens that refracts all
++//! that is below it has a copy of its own.
++
++use std::cell::{Cell, OnceCell, RefCell};
++use std::ffi::CStr;
++use std::rc::Rc;
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use std::sync::{Arc, Mutex, Once};
++
++use anyhow::{ensure, Context as _};
++use glam::{Mat3, Vec2};
++use smithay::backend::allocator::Fourcc;
++use smithay::backend::renderer::element::{Element, Id, RenderElement};
++use smithay::backend::renderer::gles::{
++    ffi, link_program, Capability, GlesError, GlesFrame, GlesRenderer, GlesTexture,
++};
++use smithay::backend::renderer::utils::CommitCounter;
++use smithay::backend::renderer::{
++    Color32F, Frame as _, FrameContext as _, Offscreen as _, Texture as _,
++};
++use smithay::gpu_span_location;
++use smithay::output::Output;
++use smithay::reexports::wayland_server::backend::GlobalId;
++use smithay::utils::user_data::UserDataMap;
++use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
++use smithay::wayland::compositor::SurfaceData;
++use smithay::wayland::shell::wlr_layer::Layer;
++
++use super::framebuffer_effect::blit_framebuffer;
++use super::glass_timer::{GlassTimer, Work};
++use super::renderer::AsGlesFrame as _;
++use super::shaders::Shaders;
++use super::window_controls::{to_texture, visible};
++use super::RenderTarget;
++use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
++use crate::protocols::shell_glass::{shell_glass, Lens, VECTORS};
++
++/// Copies start and end on multiples of this, in physical pixels, so that they don't change their size
++/// with every step of a lens that moves.
++const GRID: i32 = 64;
++
++/// How many lenses of an output can refract all that is below them.
++const MAX_OWN_COPIES: usize = 4;
++
++/// More than there are kinds of errors, each of which is there once at most.
++const MAX_ERRORS: usize = 32;
++
++pub struct ShellGlassProgram {
++    program: ffi::types::GLuint,
++    matrix: ffi::types::GLint,
++    tex: ffi::types::GLint,
++    to_tex: ffi::types::GLint,
++    corner: ffi::types::GLint,
++    surface: ffi::types::GLint,
++    view: ffi::types::GLint,
++    scale: ffi::types::GLint,
++    lens: ffi::types::GLint,
++    vert: ffi::types::GLint,
++    timer: GlassTimer,
++}
++
++impl ShellGlassProgram {
++    pub fn compile(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
++        let source = include_str!("shaders/shell_glass.frag")
++            .replace(
++                "#include \"dither.glsl\"",
++                include_str!("shaders/dither.glsl"),
++            )
++            .replace(
++                "#include \"glass-shape.glsl\"",
++                include_str!("shaders/glass-shape.glsl"),
++            )
++            .replace(
++                "#include \"glass-shade.glsl\"",
++                include_str!("shaders/glass-shade.glsl"),
++            );
++        renderer.with_context(|gl| unsafe {
++            let program = link_program(gl, include_str!("shaders/edge_blur.vert"), &source)?;
++            let uniform = |name: &CStr| gl.GetUniformLocation(program, name.as_ptr());
++            Ok(Self {
++                program,
++                matrix: uniform(c"matrix"),
++                tex: uniform(c"tex"),
++                to_tex: uniform(c"to_tex"),
++                corner: uniform(c"corner"),
++                surface: uniform(c"surface"),
++                view: uniform(c"view"),
++                scale: uniform(c"scale"),
++                lens: uniform(c"lens"),
++                vert: gl.GetAttribLocation(program, c"vert".as_ptr()),
++                timer: GlassTimer::new(gl),
++            })
++        })?
++    }
++}
++
++/// A copy of what is below.
++#[derive(Debug, Clone)]
++struct Below {
++    /// None if copying failed.
++    texture: Option<GlesTexture>,
++    /// From physical pixels of the output to the texture, in 0..1.
++    to_tex: Mat3,
++}
++
++/// Where a copy is left for the lenses of the same frame. Every damage tracker has its own copies, so
++/// it can't be anywhere that they share.
++type Shared = Rc<OnceCell<Below>>;
++
++/// The same, kept by the damage tracker for as long as what is below stays the same.
++type Kept = RefCell<Option<Below>>;
++
++#[derive(Debug)]
++enum Part {
++    Copy {
++        mipmaps: bool,
++        shared: Shared,
++        tries: Arc<Tries>,
++    },
++    Lens {
++        lens: Box<Lens>,
++        surface: Rectangle<f64, Logical>,
++        view: Size<f64, Logical>,
++        scale: f64,
++        shared: Shared,
++    },
++}
++
++#[derive(Debug)]
++pub struct ShellGlassElement {
++    id: Id,
++    commit: CommitCounter,
++    geometry: Rectangle<i32, Physical>,
++    /// The number of the frame, to measure it.
++    frame: u64,
++    part: Part,
++}
++
++/// An element of the last frame, to only damage what changes.
++struct Drawn<T> {
++    id: Id,
++    commit: CommitCounter,
++    last: Option<T>,
++    tries: Arc<Tries>,
++}
++
++/// A copy that fails is tried again in the next frames, even if nothing else changes. But not for
++/// ever: then that waits for something below to change.
++#[derive(Debug, Default)]
++struct Tries {
++    failed: AtomicBool,
++    /// How often it was tried again since it last worked.
++    again: AtomicUsize,
++}
++
++const MAX_TRIES_AGAIN: usize = 3;
++
++impl Tries {
++    fn try_again(&self) -> bool {
++        self.failed.swap(false, Ordering::Relaxed)
++            && self.again.fetch_add(1, Ordering::Relaxed) < MAX_TRIES_AGAIN
++    }
++}
++
++impl<T> Default for Drawn<T> {
++    fn default() -> Self {
++        Self {
++            id: Id::new(),
++            commit: Default::default(),
++            last: None,
++            tries: Default::default(),
++        }
++    }
++}
++
++impl<T: PartialEq> Drawn<T> {
++    fn update(&mut self, now: T, may_try_again: bool) {
++        let try_again = may_try_again && self.tries.try_again();
++        if try_again || self.last.as_ref() != Some(&now) {
++            self.last = Some(now);
++            self.commit.increment();
++        }
++    }
++}
++
++/// The place of the surface is a part of it, as an element can stay where it is when that changes.
++#[derive(Default)]
++struct DrawnLens {
++    lens: Drawn<(Lens, Rectangle<f64, Logical>, f64)>,
++    copy: Drawn<bool>,
++}
++
++#[derive(Default)]
++struct DrawnLenses(Mutex<Vec<DrawnLens>>);
++
++/// The copy that all lenses share, by render target. It is made again for other lenses, since a lens
++/// that wasn't there before has to get it from somewhere.
++#[derive(Default)]
++struct DrawnCopies(RefCell<[Drawn<(Vec<Id>, bool)>; RenderTarget::COUNT]>);
++
++/// Where surfaces are in the frame that is being put together.
++pub type PlaceInFrame = (Layer, usize);
++
++#[derive(Default)]
++struct GlassFrame {
++    number: u64,
++    output: Option<Output>,
++    /// The copy goes below this one.
++    lowest: Option<PlaceInFrame>,
++    shared: Shared,
++    lenses: Vec<Id>,
++    area: Option<Rectangle<i32, Physical>>,
++    mipmaps: bool,
++    own_copies: usize,
++    may_try_again: bool,
++}
++
++#[derive(Default)]
++pub struct ShellGlassState {
++    /// Only there if the glass can be drawn.
++    pub global: Option<GlobalId>,
++    /// A client only asks whether something changed. Trying again would be a change, every time.
++    pub is_asked: Cell<bool>,
++    frame: RefCell<GlassFrame>,
++}
++
++/// The place that is given to a surface in this frame.
++pub struct SurfacePlace {
++    /// Starts and ends on whole physical pixels.
++    pub geometry: Rectangle<f64, Logical>,
++    pub view: Size<f64, Logical>,
++    pub scale: f64,
++    pub alpha: f32,
++}
++
++impl ShellGlassState {
++    pub fn begin_frame(&self, output: &Output, lowest: Option<PlaceInFrame>) {
++        let frame = &mut *self.frame.borrow_mut();
++        *frame = GlassFrame {
++            number: frame.number + 1,
++            output: lowest.map(|_| output.clone()),
++            lowest,
++            may_try_again: !self.is_asked.get(),
++            ..Default::default()
++        };
++    }
++
++    /// The most opacity of the shell's surfaces in this frame. What is behind an opaque surface isn't
++    /// drawn, but glass over it can still refract that. So none is opaque while there is glass, by
++    /// less than can be seen.
++    pub fn most_alpha(&self) -> f32 {
++        if self.frame.borrow().lowest.is_some() {
++            1. - f32::EPSILON
++        } else {
++            1.
++        }
++    }
++
++    /// The lenses of a surface, from the top down.
++    pub fn render_lenses(
++        &self,
++        states: &SurfaceData,
++        place: SurfacePlace,
++        push: &mut dyn FnMut(ShellGlassElement),
++    ) {
++        let lenses = shell_glass(states);
++        if lenses.is_empty() {
++            return;
++        }
++        let frame = &mut *self.frame.borrow_mut();
++        let drawn = states
++            .data_map
++            .get_or_insert_threadsafe(DrawnLenses::default);
++        let mut drawn = drawn.0.lock().unwrap();
++        if drawn.len() < lenses.len() {
++            drawn.resize_with(lenses.len(), Default::default);
++        }
++
++        let output = place.output();
++        for (lens, drawn) in lenses.iter().zip(&mut *drawn).rev() {
++            let Some((lens, geometry)) = seen(lens, &place) else {
++                continue;
++            };
++            let area = copied(&lens, geometry, place.scale, output);
++
++            let own = lens.refracts_all_below() && frame.own_copies < MAX_OWN_COPIES;
++            let shared = if own {
++                frame.own_copies += 1;
++                Shared::default()
++            } else {
++                frame.lenses.push(drawn.lens.id.clone());
++                frame.area = Some(frame.area.map_or(area, |other| other.merge(area)));
++                frame.mipmaps |= lens.blur() > 0.;
++                frame.shared.clone()
++            };
++
++            let again = frame.may_try_again;
++            drawn
++                .lens
++                .update((lens, place.geometry, place.scale), again);
++            push(ShellGlassElement {
++                id: drawn.lens.id.clone(),
++                commit: drawn.lens.commit,
++                geometry,
++                frame: frame.number,
++                part: Part::Lens {
++                    lens: Box::new(lens),
++                    surface: place.geometry,
++                    view: place.view,
++                    scale: place.scale,
++                    shared: shared.clone(),
++                },
++            });
++            if own {
++                let mipmaps = lens.blur() > 0.;
++                drawn.copy.update(mipmaps, again);
++                push(ShellGlassElement {
++                    id: drawn.copy.id.clone(),
++                    commit: drawn.copy.commit,
++                    geometry: area,
++                    frame: frame.number,
++                    part: Part::Copy {
++                        mipmaps,
++                        shared,
++                        tries: drawn.copy.tries.clone(),
++                    },
++                });
++            }
++        }
++    }
++
++    /// The copy for all lenses so far, if it belongs here.
++    pub fn render_copy(
++        &self,
++        place: PlaceInFrame,
++        target: RenderTarget,
++    ) -> Option<ShellGlassElement> {
++        let frame = &mut *self.frame.borrow_mut();
++        frame.lowest.take_if(|lowest| *lowest == place)?;
++        let geometry = frame.area?;
++
++        let output = frame.output.take()?;
++        let drawn = output.user_data().get_or_insert(DrawnCopies::default);
++        let drawn = &mut drawn.0.borrow_mut()[target as usize];
++        let now = (std::mem::take(&mut frame.lenses), frame.mipmaps);
++        drawn.update(now, frame.may_try_again);
++        Some(ShellGlassElement {
++            id: drawn.id.clone(),
++            commit: drawn.commit,
++            geometry,
++            frame: frame.number,
++            part: Part::Copy {
++                mipmaps: frame.mipmaps,
++                shared: frame.shared.clone(),
++                tries: drawn.tries.clone(),
++            },
++        })
++    }
++}
++
++impl SurfacePlace {
++    fn output(&self) -> Rectangle<i32, Physical> {
++        Rectangle::from_size(self.view.to_physical_precise_round(self.scale))
++    }
++}
++
++/// Whether any of it can be seen there.
++pub fn has_glass(states: &SurfaceData, place: &SurfacePlace) -> bool {
++    shell_glass(states)
++        .iter()
++        .any(|lens| seen(lens, place).is_some())
++}
++
++/// A lens with the opacity of its surface and where it is, if it can be seen.
++fn seen(lens: &Lens, place: &SurfacePlace) -> Option<(Lens, Rectangle<i32, Physical>)> {
++    let mut lens = *lens;
++    lens.0[0][3] *= place.alpha;
++    if !lens.is_visible() {
++        return None;
++    }
++    let geometry = on_output(&lens, place, place.output())?;
++    Some((lens, geometry))
++}
++
++/// A rectangle of the lens, on the output.
++fn placed(lens: &Lens, [x, y, w, h]: [f32; 4], place: &SurfacePlace) -> Rectangle<f64, Logical> {
++    let [left, top, ..] = lens.0[0];
++    let turned = |x: f32, y: f32| match lens.quarter_turns() {
++        0 => (x, y),
++        1 => (-y, x),
++        2 => (-x, -y),
++        _ => (y, -x),
++    };
++    let (a, b) = (turned(x, y), turned(x + w, y + h));
++    let from = (left + a.0.min(b.0), top + a.1.min(b.1));
++    let loc = Point::from(from).to_f64() + place.geometry.loc;
++    let size = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
++    Rectangle::new(loc, Size::from((f64::from(size.0), f64::from(size.1))))
++}
++
++fn clip(lens: &Lens, place: &SurfacePlace) -> Rectangle<f64, Logical> {
++    let [x, y, w, h] = lens.0[2].map(f64::from);
++    Rectangle::new(place.geometry.loc + Point::from((x, y)), (w, h).into())
++}
++
++/// What can be seen of a lens.
++fn on_output(
++    lens: &Lens,
++    place: &SurfacePlace,
++    output: Rectangle<i32, Physical>,
++) -> Option<Rectangle<i32, Physical>> {
++    let [w, h, ..] = lens.0[1];
++    placed(lens, [0., 0., w, h], place)
++        .intersection(clip(lens, place))
++        // Before it is rounded up to whole pixels.
++        .filter(|rect| !rect.is_empty())?
++        .to_physical(place.scale)
++        .to_i32_up::<i32>()
++        .intersection(output)
++        .filter(|rect| !rect.is_empty())
++}
++
++#[cfg(test)]
++thread_local! {
++    /// Copies the whole output, to compare with.
++    pub static COPY_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    pub static FAIL_TO_ALLOCATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    pub static FAIL_TO_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    /// How often an error was returned, if that never ends. 0 if it does.
++    pub static ENDLESS_ERRORS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++    pub static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++}
++
++/// What a lens refracts.
++fn copied(
++    lens: &Lens,
++    geometry: Rectangle<i32, Physical>,
++    scale: f64,
++    output: Rectangle<i32, Physical>,
++) -> Rectangle<i32, Physical> {
++    #[cfg(test)]
++    if COPY_ALL.get() {
++        return output;
++    }
++    let reach = (f64::from(reach(lens)) * scale).ceil().min(65536.) as i32;
++    let (from, to) = (geometry.loc, geometry.loc + geometry.size.to_point());
++    let start = |at: i32| (at - reach).div_euclid(GRID) * GRID;
++    let end = |at: i32| (at + reach + GRID - 1).div_euclid(GRID) * GRID;
++    Rectangle::from_extremities((start(from.x), start(from.y)), (end(to.x), end(to.y)))
++        .intersection(output)
++        .unwrap_or(geometry)
++}
++
++/// How far from a pixel the shader looks for it, see glass-shade.glsl.
++fn reach(lens: &Lens) -> f32 {
++    let [bevel_max, bevel_share, bevel_depth, refraction] = lens.0[22];
++    let ior = lens.0[25][0];
++    let shortest = |rect: [f32; 4]| rect[2].min(rect[3]);
++    let bevel = lens
++        .shapes()
++        .map(|(rect, _)| bevel_max.min(bevel_share * shortest(rect)))
++        .fold(1., f32::max);
++
++    // It looks along the slope of the field as far from the edge as this, by the depth over the slope.
++    let deepest = bevel.max(lens.0[26][0] * 3.) + 2.;
++    // A single box only has a weak slope in its middle. Shapes that meet have one where they do.
++    let mut shapes = lens.shapes();
++    let is_plain = shapes.next().is_some_and(|(rect, radii)| {
++        shortest(rect) / 2. >= deepest + 0.75 && radii.iter().all(|radius| *radius >= 0.)
++    }) && shapes.next().is_none()
++        && !lens.has_pour();
++    let slope = if is_plain { 0.7 } else { 0.05 };
++    let along_slope = deepest / slope * 1.6 + bevel * 0.35;
++
++    // The steepest a ray can be after it, from the normal of an edge that is upright.
++    let steepest = (ior * ior - 1.).sqrt();
++    let refracted = steepest * bevel_depth * bevel * refraction;
++
++    along_slope.max(refracted) + lens.blur() + 2.
++}
++
++/// Forgets the errors of others, unless there are always more, as without a context.
++pub(super) fn drain_errors(mut next: impl FnMut() -> ffi::types::GLenum) -> bool {
++    #[cfg(test)]
++    let mut next = || {
++        let calls = ENDLESS_ERRORS.get();
++        if calls == 0 {
++            return next();
++        }
++        assert!(calls < 1000, "it never stops");
++        ENDLESS_ERRORS.set(calls + 1);
++        ffi::INVALID_OPERATION
++    };
++    (0..MAX_ERRORS).any(|_| next() == ffi::NO_ERROR)
++}
++
++/// Whatever fails here fails again in the next frame.
++fn warn_once(err: anyhow::Error) {
++    static WARN: Once = Once::new();
++    WARN.call_once(|| warn!("the shell's glass is black: {err:?}"));
++}
++
++fn program(frame: &mut GlesFrame<'_, '_>) -> Option<Rc<ShellGlassProgram>> {
++    Shaders::get_from_frame(frame).shell_glass.borrow().clone()
++}
++
++/// Leaves the texture that is bound as it was, whatever happens.
++fn try_copy(
++    frame: &mut GlesFrame<'_, '_>,
++    dst: Rectangle<i32, Physical>,
++    place: Point<i32, Physical>,
++    last: Option<GlesTexture>,
++    mipmaps: bool,
++    number: u64,
++) -> anyhow::Result<Below> {
++    let (mut unit, mut bound) = (0, 0);
++    frame.with_context(|gl| unsafe {
++        gl.GetIntegerv(ffi::ACTIVE_TEXTURE, &mut unit);
++        gl.ActiveTexture(ffi::TEXTURE0);
++        gl.GetIntegerv(ffi::TEXTURE_BINDING_2D, &mut bound);
++    })?;
++    let res = copy_below(frame, dst, place, last, mipmaps, number);
++    frame.with_context(|gl| unsafe {
++        gl.ActiveTexture(ffi::TEXTURE0);
++        gl.BindTexture(ffi::TEXTURE_2D, bound as u32);
++        gl.ActiveTexture(unit as u32);
++    })?;
++    res
++}
++
++/// `place` is where `dst` is on the output, as a capture can be of a part of it.
++fn copy_below(
++    frame: &mut GlesFrame<'_, '_>,
++    dst: Rectangle<i32, Physical>,
++    place: Point<i32, Physical>,
++    last: Option<GlesTexture>,
++    mipmaps: bool,
++    number: u64,
++) -> anyhow::Result<Below> {
++    #[cfg(test)]
++    COPIES.set(COPIES.get() + 1);
++    let program = program(frame).context("no shader")?;
++    ensure!(
++        frame.capabilities().contains(&Capability::Blit),
++        "the renderer can't copy a framebuffer"
++    );
++    let on_screen = visible(frame, dst).context("nothing to copy")?;
++
++    let output_size = frame.output_size();
++    let transform = frame.transformation();
++    let from = transform.transform_rect_in(on_screen, &output_size);
++    let size = from.size.to_logical(1).to_buffer(1, Transform::Normal);
++    #[cfg(test)]
++    let size = if FAIL_TO_ALLOCATE.get() {
++        Size::from((1 << 25, 1))
++    } else {
++        size
++    };
++    let texture = match last.filter(|texture| texture.size() == size) {
++        Some(texture) => texture,
++        None => {
++            // An error there is only found by asking, and a copy to it would be the next one.
++            let drain = |gl: &ffi::Gles2| drain_errors(|| unsafe { gl.GetError() });
++            ensure!(frame.with_context(drain)?, "errors without an end");
++            let texture = frame
++                .renderer()
++                .as_mut()
++                .create_buffer(Fourcc::Abgr8888, size);
++            let texture: GlesTexture = texture.context("error creating the texture")?;
++            let error = frame.with_context(|gl| unsafe { gl.GetError() })?;
++            ensure!(error == ffi::NO_ERROR, "no texture: {error:#x}");
++            texture
++        }
++    };
++
++    let time = program.timer.begin(frame, number);
++    let res = blit_framebuffer(frame, from, &texture, size).context("error copying what is below");
++    #[cfg(test)]
++    let res = res.and_then(|()| {
++        ensure!(!FAIL_TO_COPY.get(), "a test");
++        Ok(())
++    });
++    let res = res.and_then(|()| {
++        frame.with_context(|gl| unsafe {
++            gl.ActiveTexture(ffi::TEXTURE0);
++            gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
++            let min_filter = if mipmaps {
++                gl.GenerateMipmap(ffi::TEXTURE_2D);
++                ffi::LINEAR_MIPMAP_NEAREST
++            } else {
++                ffi::LINEAR
++            };
++            for (name, value) in [
++                (ffi::TEXTURE_MIN_FILTER, min_filter),
++                (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
++                (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
++                (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
++            ] {
++                gl.TexParameteri(ffi::TEXTURE_2D, name, value as i32);
++            }
++            gl.BindTexture(ffi::TEXTURE_2D, 0);
++            let err = gl.GetError();
++            ensure!(err == ffi::NO_ERROR, "error {err:#x} preparing the texture");
++            Ok(())
++        })?
++    });
++    program.timer.end(frame, time, Work::Copy);
++    res?;
++
++    let whole = Rectangle::from_size(Size::from((1., 1.)));
++    let from_output = Mat3::from_scale(Vec2::new(1. / dst.size.w as f32, 1. / dst.size.h as f32))
++        * Mat3::from_translation(Vec2::new(-place.x as f32, -place.y as f32));
++    Ok(Below {
++        texture: Some(texture),
++        to_tex: to_texture(whole, dst, on_screen, transform) * from_output,
++    })
++}
++
++/// A frame in which something failed says nothing about the time it takes.
++fn dont_time(frame: &mut GlesFrame<'_, '_>, number: u64) {
++    if let Some(program) = program(frame) {
++        program.timer.discard(number);
++    }
++}
++
++/// What `Part::Lens` has.
++struct LensToDraw<'a> {
++    number: u64,
++    /// On the output, which isn't where it is drawn if only a part of that is captured.
++    place: Rectangle<i32, Physical>,
++    lens: &'a Lens,
++    surface: Rectangle<f64, Logical>,
++    view: Size<f64, Logical>,
++    scale: f64,
++}
++
++impl LensToDraw<'_> {
++    fn draw(
++        &self,
++        frame: &mut GlesFrame<'_, '_>,
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++        copy: Option<&Below>,
++    ) -> anyhow::Result<()> {
++        let program = program(frame).context("no shader")?;
++        let texture = copy.and_then(|copy| copy.texture.as_ref());
++
++        let corner = Vec2::new(dst.loc.x as f32, dst.loc.y as f32);
++        let matrix = Mat3::from_cols_array(frame.projection()) * Mat3::from_translation(corner);
++        let to_tex = copy.map_or(Mat3::IDENTITY, |copy| copy.to_tex);
++
++        let mut vertices = Vec::with_capacity(damage.len() * 12);
++        for rect in damage {
++            let (x, y) = (rect.loc.x as f32, rect.loc.y as f32);
++            let (w, h) = (rect.size.w as f32, rect.size.h as f32);
++            let (r, b) = (x + w, y + h);
++            vertices.extend([x, y, r, y, x, b, x, b, r, y, r, b]);
++        }
++
++        let Rectangle { loc, size } = self.surface;
++        let surface = [loc.x, loc.y, size.w, size.h].map(|v| v as f32);
++        let mut lens = *self.lens;
++        lens.0[3][3] = if texture.is_some() { 1. } else { 0. };
++
++        let time = program.timer.begin(frame, self.number);
++        let location = gpu_span_location!("draw shell glass");
++        let res = frame.with_profiled_context(location, |gl| unsafe {
++            ensure!(drain_errors(|| gl.GetError()), "errors without an end");
++
++            gl.UseProgram(program.program);
++            gl.Enable(ffi::BLEND);
++            gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
++            gl.ActiveTexture(ffi::TEXTURE0);
++            gl.BindTexture(ffi::TEXTURE_2D, texture.map_or(0, GlesTexture::tex_id));
++
++            let mat3 =
++                |at, mat: &Mat3| gl.UniformMatrix3fv(at, 1, ffi::FALSE, mat.as_ref().as_ptr());
++            mat3(program.matrix, &matrix);
++            mat3(program.to_tex, &to_tex);
++            gl.Uniform1i(program.tex, 0);
++            let place = self.place.loc;
++            gl.Uniform2f(program.corner, place.x as f32, place.y as f32);
++            gl.Uniform4fv(program.surface, 1, surface.as_ptr());
++            gl.Uniform2f(program.view, self.view.w as f32, self.view.h as f32);
++            gl.Uniform1f(program.scale, self.scale as f32);
++            gl.Uniform4fv(program.lens, VECTORS as i32, lens.0.as_ptr().cast());
++
++            let vert = program.vert as u32;
++            gl.EnableVertexAttribArray(vert);
++            gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
++            gl.VertexAttribDivisor(vert, 0);
++            gl.VertexAttribPointer(vert, 2, ffi::FLOAT, ffi::FALSE, 0, vertices.as_ptr().cast());
++            gl.DrawArrays(ffi::TRIANGLES, 0, (vertices.len() / 2) as i32);
++            gl.DisableVertexAttribArray(vert);
++            gl.BindTexture(ffi::TEXTURE_2D, 0);
++
++            let err = gl.GetError();
++            ensure!(err == ffi::NO_ERROR, "error {err:#x} drawing");
++            Ok(())
++        });
++        program.timer.end(frame, time, Work::Lens);
++        res?
++    }
++
++    /// The shapes in black, without a shader. Nothing is between them, even if they merge.
++    fn draw_black(
++        &self,
++        frame: &mut GlesFrame<'_, '_>,
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++    ) -> Result<(), GlesError> {
++        let place = SurfacePlace {
++            geometry: self.surface,
++            view: self.view,
++            scale: self.scale,
++            alpha: 1.,
++        };
++        let color = Color32F::new(0., 0., 0., self.lens.opacity());
++        let to_physical =
++            |rect: Rectangle<f64, Logical>| rect.to_physical_precise_round::<_, i32>(self.scale);
++        let seen = to_physical(clip(self.lens, &place)).intersection(self.place);
++        // Without its neck, the drop is round.
++        let drop = self.lens.has_pour().then(|| {
++            let ([x, y, r, _], [left, top, ..]) = (self.lens.0[14], self.lens.0[16]);
++            ([left + x - r, top + y - r, 2. * r, 2. * r], [r; 4])
++        });
++        for (rect, mut radii) in self.lens.shapes().chain(drop) {
++            let rect = to_physical(placed(self.lens, rect, &place));
++            radii.rotate_right(self.lens.quarter_turns());
++            for row in rows(rect, radii.map(|r| f64::from(r) * self.scale)) {
++                let Some(row) = seen.and_then(|seen| row.intersection(seen)) else {
++                    continue;
++                };
++                let damage: Vec<_> = damage
++                    .iter()
++                    .filter_map(|rect| {
++                        let mut rect = Rectangle::new(rect.loc + self.place.loc, rect.size);
++                        rect = rect.intersection(row)?;
++                        rect.loc -= row.loc;
++                        Some(rect)
++                    })
++                    .collect();
++                if !damage.is_empty() {
++                    let row = Rectangle::new(row.loc - self.place.loc + dst.loc, row.size);
++                    frame.draw_solid(row, &damage, color)?;
++                }
++            }
++        }
++        Ok(())
++    }
++}
++
++/// Covers a box with round corners.
++fn rows(rect: Rectangle<i32, Physical>, radii: [f64; 4]) -> Vec<Rectangle<i32, Physical>> {
++    let Size { w, h, .. } = rect.size;
++    let most = f64::from(w.min(h)) / 2.;
++    let [top_left, top_right, bottom_right, bottom_left] = radii.map(|r| r.clamp(0., most));
++    // How far in a row starts, this far from the edge with the corner.
++    let inset = |radius: f64, row: i32| {
++        let up = (radius - f64::from(row) - 0.5).max(0.);
++        (radius - (radius * radius - up * up).sqrt()).round() as i32
++    };
++    let top = top_left.max(top_right).ceil() as i32;
++    let bottom = (bottom_left.max(bottom_right).ceil() as i32).min(h - top);
++    let row = |y: i32, height: i32, left: i32, right: i32| {
++        let loc = rect.loc + Point::from((left, y));
++        Rectangle::new(loc, Size::from(((w - left - right).max(0), height.max(0))))
++    };
++    let mut rows = vec![row(top, h - top - bottom, 0, 0)];
++    rows.extend((0..top).map(|y| row(y, 1, inset(top_left, y), inset(top_right, y))));
++    rows.extend((0..bottom).map(|y| {
++        let (left, right) = (inset(bottom_left, y), inset(bottom_right, y));
++        row(h - 1 - y, 1, left, right)
++    }));
++    rows.retain(|row| !row.is_empty());
++    rows
++}
++
++impl Element for ShellGlassElement {
++    fn id(&self) -> &Id {
++        &self.id
++    }
++
++    fn current_commit(&self) -> CommitCounter {
++        self.commit
++    }
++
++    fn src(&self) -> Rectangle<f64, Buffer> {
++        Rectangle::from_size(Size::from((1., 1.)))
++    }
++
++    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
++        self.geometry
++    }
++
++    /// A lens is one too, because then it is drawn again with a new copy, and has a cache to keep the
++    /// last one in.
++    fn is_framebuffer_effect(&self) -> bool {
++        true
++    }
++}
++
++/// Neither of these ever fails, as that would lose the whole frame. Then the glass is black.
++impl RenderElement<GlesRenderer> for ShellGlassElement {
++    fn capture_framebuffer(
++        &self,
++        frame: &mut GlesFrame<'_, '_>,
++        _src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        cache: &UserDataMap,
++    ) -> Result<(), GlesError> {
++        let _span = tracy_client::span!("ShellGlassElement::capture_framebuffer");
++        let Part::Copy { mipmaps, tries, .. } = &self.part else {
++            return Ok(());
++        };
++        let kept = cache.get_or_insert::<Kept, _>(Default::default);
++        let last = kept.take().and_then(|copy| copy.texture);
++        let location = gpu_span_location!("ShellGlassElement::capture_framebuffer");
++        let res = frame.with_gpu_span(location, |frame| {
++            try_copy(frame, dst, self.geometry.loc, last, *mipmaps, self.frame)
++        });
++        if res.is_ok() {
++            tries.again.store(0, Ordering::Relaxed);
++        }
++        let copy = res.unwrap_or_else(|err| {
++            warn_once(err);
++            tries.failed.store(true, Ordering::Relaxed);
++            dont_time(frame, self.frame);
++            Below {
++                texture: None,
++                to_tex: Mat3::IDENTITY,
++            }
++        });
++        kept.replace(Some(copy));
++        Ok(())
++    }
++
++    fn draw(
++        &self,
++        frame: &mut GlesFrame<'_, '_>,
++        _src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++        _opaque_regions: &[Rectangle<i32, Physical>],
++        cache: Option<&UserDataMap>,
++    ) -> Result<(), GlesError> {
++        let Some(cache) = cache else {
++            return Ok(());
++        };
++        let kept = cache.get_or_insert::<Kept, _>(Default::default);
++        match &self.part {
++            Part::Copy { shared, .. } => {
++                if let Some(copy) = &*kept.borrow() {
++                    let _ = shared.set(copy.clone());
++                }
++            }
++            Part::Lens {
++                lens,
++                surface,
++                view,
++                scale,
++                shared,
++            } => {
++                // The copy isn't drawn where something opaque is over it. Then it is also the same
++                // as before.
++                if let Some(copy) = shared.get() {
++                    kept.replace(Some(copy.clone()));
++                }
++                let lens = LensToDraw {
++                    number: self.frame,
++                    place: self.geometry,
++                    lens,
++                    surface: *surface,
++                    view: *view,
++                    scale: *scale,
++                };
++                let res = lens.draw(frame, dst, damage, kept.borrow().as_ref());
++                if let Err(err) = res {
++                    warn_once(err);
++                    dont_time(frame, self.frame);
++                    if let Err(err) = lens.draw_black(frame, dst, damage) {
++                        warn_once(err.into());
++                    }
++                }
++            }
++        }
++        Ok(())
++    }
++}
++
++impl<'render> RenderElement<TtyRenderer<'render>> for ShellGlassElement {
++    fn capture_framebuffer(
++        &self,
++        frame: &mut TtyFrame<'_, '_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        cache: &UserDataMap,
++    ) -> Result<(), TtyRendererError<'render>> {
++        let frame = frame.as_gles_frame();
++        RenderElement::<GlesRenderer>::capture_framebuffer(&self, frame, src, dst, cache)?;
++        Ok(())
++    }
++
++    fn draw(
++        &self,
++        frame: &mut TtyFrame<'_, '_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++        opaque_regions: &[Rectangle<i32, Physical>],
++        cache: Option<&UserDataMap>,
++    ) -> Result<(), TtyRendererError<'render>> {
++        let frame = frame.as_gles_frame();
++        RenderElement::<GlesRenderer>::draw(&self, frame, src, dst, damage, opaque_regions, cache)?;
++        Ok(())
++    }
++}
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -22,3 +22,6 @@ mod virtual_pointer;
+ mod wake_prompt;
+ mod window_controls;
+ mod window_opening;
++
++// By itself, so that patches that add others next to each other still apply.
++mod shell_glass;
+--- /dev/null
++++ b/src/tests/shell_glass.rs
+@@ -0,0 +1,1501 @@
++//! The glass of the shell: that it is of the same frame as what is behind it and what is on it, and
++//! that nothing it does or fails to do harms that frame.
++
++use std::fs::File;
++use std::io::Write as _;
++use std::os::fd::{AsFd as _, FromRawFd as _};
++
++use niri_config::Config;
++use niri_ipc::PositionChange;
++use smithay::backend::allocator::Fourcc;
++use smithay::backend::renderer::damage::OutputDamageTracker;
++use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
++use smithay::backend::renderer::element::{Element as _, RenderElement as _};
++use smithay::backend::renderer::gles::{ffi, GlesRenderer, GlesTexture};
++use smithay::backend::renderer::{
++    Bind as _, Color32F, ExportMem as _, Frame as _, Offscreen as _, Renderer as _,
++};
++use smithay::output::Output;
++use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
++use smithay::reexports::wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1;
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
++use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
++use smithay::reexports::wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
++    Event as CaptureEvent, ZwlrScreencopyFrameV1,
++};
++use smithay::reexports::wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
++use smithay::utils::user_data::UserDataMap;
++use smithay::utils::{Logical, Physical, Rectangle, Size, Transform};
++use wayland_client::delegate_noop;
++use wayland_client::protocol::wl_region::WlRegion;
++use wayland_client::protocol::wl_registry::WlRegistry;
++use wayland_client::protocol::wl_shm::{Format, WlShm};
++use wayland_client::protocol::wl_shm_pool::WlShmPool;
++use wayland_client::protocol::wl_surface::WlSurface;
++
++use super::client::{ClientId, LayerConfigureProps, State as ClientState};
++use super::Fixture;
++use crate::niri::RedrawState;
++use crate::protocols::raw::niri_shell_glass::v1::client::niri_shell_glass_manager_v1::NiriShellGlassManagerV1;
++use crate::protocols::raw::niri_shell_glass::v1::client::niri_shell_glass_v1::NiriShellGlassV1;
++use crate::protocols::shell_glass::VECTORS;
++use crate::render_helpers::glass_timer::{LINES, SWITCH};
++use crate::render_helpers::shaders::Shaders;
++use crate::render_helpers::shell_glass::{
++    COPIES, COPY_ALL, ENDLESS_ERRORS, FAIL_TO_ALLOCATE, FAIL_TO_COPY,
++};
++use crate::render_helpers::{copy_framebuffer, RenderCtx, RenderTarget};
++
++delegate_noop!(ClientState: NiriShellGlassManagerV1);
++delegate_noop!(ClientState: NiriShellGlassV1);
++delegate_noop!(ClientState: WlRegion);
++delegate_noop!(ClientState: ignore WlShm);
++delegate_noop!(ClientState: WlShmPool);
++delegate_noop!(ClientState: ZwlrScreencopyManagerV1);
++
++thread_local! {
++    /// How many captures a client got.
++    static CAPTURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++}
++
++impl wayland_client::Dispatch<ZwlrScreencopyFrameV1, ()> for ClientState {
++    fn event(
++        _: &mut Self,
++        _: &ZwlrScreencopyFrameV1,
++        event: CaptureEvent,
++        _: &(),
++        _: &wayland_client::Connection,
++        _: &wayland_client::QueueHandle<Self>,
++    ) {
++        match event {
++            CaptureEvent::Ready { .. } => CAPTURED.set(CAPTURED.get() + 1),
++            CaptureEvent::Failed => panic!("the capture failed"),
++            _ => (),
++        }
++    }
++}
++
++struct Locker;
++delegate_noop!(Locker: ignore WlRegistry);
++delegate_noop!(Locker: ExtSessionLockManagerV1);
++delegate_noop!(Locker: ignore ExtSessionLockV1);
++
++const GLOBAL: &str = "niri_shell_glass_manager_v1";
++const WINDOW: (i32, i32) = (700, 500);
++
++/// As in the protocol.
++type Lens = [[f32; 4]; VECTORS];
++
++/// The shell's clear glass, with its shadow's room around these shapes.
++fn lens(x: f32, y: f32, size: [f32; 2], shapes: &[([f32; 4], f32)]) -> Lens {
++    const SPILL: f32 = 18.;
++    let mut lens = [[0.; 4]; VECTORS];
++    lens[0] = [x - SPILL, y - SPILL, 0., 1.];
++    let [w, h] = size.map(|size| size + SPILL * 2.);
++    lens[1] = [w, h, shapes.len() as f32, 0.];
++    lens[2] = [0., 0., 4000., 4000.];
++    lens[3] = [0., 0., 1., 0.];
++    for (i, ([x, y, w, h], radius)) in shapes.iter().enumerate() {
++        lens[4 + i] = [x + SPILL, y + SPILL, *w, *h];
++        lens[9 + i] = [*radius; 4];
++    }
++    lens[18] = [0.38, 0.38, 0.03, 0.1];
++    lens[22] = [14., 0.16, 3., 2.];
++    lens[23] = [0.4, 0.42, 0.1, 0.88];
++    lens[24] = [0.74, 0.68, 0.97, 0.16];
++    lens[25] = [1.5, 0.35, 1.2, 0.25];
++    lens[26] = [3., 0.18, 14., 0.];
++    lens[27] = [-0.5f32.sqrt(), -0.5f32.sqrt(), 0., 4.];
++    lens
++}
++
++fn pill(x: f32, y: f32) -> Lens {
++    lens(x, y, [200., 24.], &[([0., 0., 200., 24.], 12.)])
++}
++
++/// Five shapes that merge.
++fn merged(x: f32, y: f32) -> Lens {
++    let shapes = [
++        ([0., 0., 150., 90.], 20.),
++        ([158., 0., 150., 90.], 20.),
++        ([0., 97., 90., 90.], 45.),
++        ([98., 97., 120., 90.], 10.),
++        ([229., 97., 79., 90.], 20.),
++    ];
++    let mut lens = lens(x, y, [308., 187.], &shapes);
++    lens[1][3] = 24.;
++    lens
++}
++
++/// A drop that hangs from the top of the output.
++fn poured(x: f32) -> Lens {
++    let mut lens = lens(x, 0., [300., 160.], &[([0., 100., 300., 60.], 20.)]);
++    lens[14] = [x + 150., 50., 24., 8.];
++    lens[15] = [x + 150., 0.2, 30., 20.];
++    lens[16] = [18. - x, 18., 1., 0.];
++    lens
++}
++
++fn turned(mut lens: Lens, quarters: f32) -> Lens {
++    lens[0] = [400., 300., quarters, 1.];
++    lens
++}
++
++fn with(mut lens: Lens, change: impl FnOnce(&mut Lens)) -> Lens {
++    change(&mut lens);
++    lens
++}
++
++fn bytes(lens: &Lens) -> Vec<u8> {
++    lens.as_flattened()
++        .iter()
++        .flat_map(|value| value.to_ne_bytes())
++        .collect()
++}
++
++/// Detail of all sizes, in all colors.
++fn picture((w, h): (i32, i32)) -> Vec<u8> {
++    let mut noise = 1u32;
++    let pixel = |x: i32, y: i32| {
++        noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
++        let text = (x / 2 + (y / 9) * 7) % 5 < 2 && y % 9 < 6;
++        let wave = ((f64::from(x) / 23.).sin() * 90. + 128.) as u8;
++        let ramp = (y * 255 / h) as u8;
++        let grain = (noise >> 27) as u8;
++        match ((x / 60 + y / 60) % 3, text) {
++            (0, true) => [10, 10, 12, 255],
++            (0, false) => [245, 244, 240, 255],
++            (1, _) => [wave, ramp, 255 - wave, 255],
++            (_, _) => [40 + grain, ramp / 2 + grain, 200 - grain, 255],
++        }
++    };
++    let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
++    let mut pixel = pixel;
++    pixels.flat_map(|(x, y)| pixel(x, y)).collect()
++}
++
++struct Scene {
++    f: Fixture,
++    id: ClientId,
++    output: Output,
++    manager: NiriShellGlassManagerV1,
++    osd: WlSurface,
++    glass: NiriShellGlassV1,
++    window: WlSurface,
++}
++
++#[derive(PartialEq)]
++struct Pixels {
++    width: usize,
++    data: Vec<u8>,
++}
++
++impl Pixels {
++    fn at(&self, x: usize, y: usize) -> [u8; 4] {
++        let at = (y * self.width + x) * 4;
++        self.data[at..at + 4].try_into().unwrap()
++    }
++
++    /// How many pixels differ from the other, and by how much at most.
++    fn off(&self, other: &Self) -> (usize, u8) {
++        let pixels = self.data.chunks_exact(4).zip(other.data.chunks_exact(4));
++        let off = pixels.map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap());
++        off.fold((0, 0), |(n, most), off| {
++            (n + usize::from(off > 0), most.max(off))
++        })
++    }
++}
++
++/// Not `assert_eq`, which would print all of them.
++#[track_caller]
++fn assert_same(a: &Pixels, b: &Pixels, what: &str) {
++    assert!(a == b, "{what}: {:?}", a.off(b));
++}
++
++/// For copies of different areas, as the GPU rounds differently where it reads them.
++#[track_caller]
++fn assert_rounded(a: &Pixels, b: &Pixels, what: &str) {
++    let (pixels, most) = a.off(b);
++    assert!(most <= 1 && pixels < 500, "{what}: {pixels} {most}");
++}
++
++/// Keeps what is drawn between frames, like a screen.
++struct Screen {
++    tracker: OutputDamageTracker,
++    texture: GlesTexture,
++    age: usize,
++}
++
++fn layer(
++    f: &mut Fixture,
++    id: ClientId,
++    layer: Layer,
++    namespace: &str,
++    height: u16,
++    color: [u32; 4],
++) -> WlSurface {
++    let layer = f.client(id).create_layer(None, layer, namespace);
++    let surface = layer.surface.clone();
++    layer.set_configure_props(LayerConfigureProps {
++        size: Some((0, u32::from(height))),
++        anchor: Some(Anchor::Top | Anchor::Left | Anchor::Right),
++        exclusive_zone: Some(-1),
++        ..Default::default()
++    });
++    layer.commit();
++    f.double_roundtrip(id);
++
++    let layer = f.client(id).layer(&surface);
++    let width = layer.configures_received.last().unwrap().1.size.0;
++    let [r, g, b, a] = color;
++    let buffer = layer.spbm.create_u32_rgba_buffer(r, g, b, a, &layer.qh, ());
++    layer.surface.attach(Some(&buffer), 0, 0);
++    layer.set_size(width as u16, height);
++    layer.ack_last_and_commit();
++    f.double_roundtrip(id);
++    surface
++}
++
++impl Scene {
++    /// A picture in a window over grey, and a clear surface of the shell over all of it.
++    fn new(output: &str) -> Self {
++        let config = format!(
++            r##"
++            animations {{ off; }}
++            hotkey-overlay {{ skip-at-startup; }}
++            output "headless-1" {{ {output}; }}
++            overview {{ backdrop-color "#404040"; }}
++            layout {{
++                background-color "#404040"
++                focus-ring {{ off; }}
++            }}
++            layer-rule {{
++                match namespace="^osd|panel$"
++                block-out-from "self-capture" kind="hide"
++            }}
++            "##
++        );
++        let mut f = Fixture::with_config(Config::parse_mem(&config).unwrap());
++        f.niri_state().backend.headless().add_renderer().unwrap();
++        advertise(&mut f);
++        f.add_output(1, (1920, 1200));
++        let output = f.niri_output(1);
++        let id = f.add_client();
++
++        let client = f.client(id);
++        let registry = client.display.get_registry(&client.qh, ());
++        let name = |interface| {
++            let globals = &client.state.globals;
++            globals
++                .iter()
++                .find(|g| g.interface == interface)
++                .unwrap()
++                .name
++        };
++        let manager: NiriShellGlassManagerV1 = registry.bind(name(GLOBAL), 1, &client.qh, ());
++        let shm: WlShm = registry.bind(name("wl_shm"), 1, &client.qh, ());
++
++        let pixels = picture(WINDOW);
++        let mut file = unsafe { File::from_raw_fd(libc::memfd_create(c"picture".as_ptr(), 0)) };
++        file.write_all(&pixels).unwrap();
++        let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, &client.qh, ());
++        let (w, h) = WINDOW;
++        let buffer = pool.create_buffer(0, w, h, w * 4, Format::Xbgr8888, &client.qh, ());
++
++        let window = f.client(id).create_window();
++        let surface = window.surface.clone();
++        window.commit();
++        f.double_roundtrip(id);
++        for _ in 0..2 {
++            let window = f.client(id).window(&surface);
++            window.surface.attach(Some(&buffer), 0, 0);
++            window.set_size(w as u16, h as u16);
++            window.ack_last_and_commit();
++            f.double_roundtrip(id);
++            if !super::touch_windows::place(&mut f).0 {
++                f.niri().layout.toggle_window_floating(None);
++                f.double_roundtrip(id);
++            }
++        }
++        f.niri_complete_animations();
++
++        let osd = layer(&mut f, id, Layer::Overlay, "osd", 700, [0; 4]);
++        let client = f.client(id);
++        let glass = manager.get_glass(&osd, &client.qh, ());
++        let mut scene = Self {
++            f,
++            id,
++            output,
++            manager,
++            osd,
++            glass,
++            window: surface,
++        };
++        scene.move_window(150.);
++        scene
++    }
++
++    fn move_window(&mut self, x: f64) {
++        let to = PositionChange::SetFixed;
++        let layout = &mut self.f.niri().layout;
++        layout.move_floating_window(None, to(x), to(20.), false);
++        self.f.niri_complete_animations();
++        let (floating, rect) = super::touch_windows::place(&mut self.f);
++        assert!(floating);
++        assert!((rect.loc.x - x).abs() < 1., "{rect:?}");
++    }
++
++    fn ask(&self, lenses: &[Lens]) {
++        for lens in lenses {
++            self.glass.lens(bytes(lens));
++        }
++        self.glass.set();
++    }
++
++    fn set(&mut self, lenses: &[Lens]) {
++        self.ask(lenses);
++        self.commit();
++    }
++
++    fn commit(&mut self) {
++        self.osd.commit();
++        self.f.double_roundtrip(self.id);
++    }
++
++    fn renderer<T>(&mut self, f: impl FnOnce(&mut GlesRenderer) -> T) -> T {
++        let backend = &mut self.f.niri_state().backend;
++        backend.with_primary_renderer(f).unwrap()
++    }
++
++    fn screen(&mut self) -> Screen {
++        let size = self.output.current_mode().unwrap().size;
++        let size = Size::from((size.w, size.h));
++        let texture = self.renderer(|r| r.create_buffer(Fourcc::Abgr8888, size).unwrap());
++        Screen {
++            tracker: OutputDamageTracker::from_output(&self.output),
++            texture,
++            age: 0,
++        }
++    }
++
++    /// Whether there was anything to draw, and what is there now.
++    fn draw_for(&mut self, screen: &mut Screen, target: RenderTarget) -> (bool, Pixels) {
++        let output = self.output.clone();
++        let state = self.f.niri_state();
++        state.niri.update_render_elements(Some(&output));
++        let render = |renderer: &mut GlesRenderer| {
++            let ctx = RenderCtx {
++                renderer: &mut *renderer,
++                target,
++                xray: None,
++            };
++            let elements = state.niri.render_to_vec(ctx, &output, false);
++            let mut target = renderer.bind(&mut screen.texture).unwrap();
++            let clear = Color32F::TRANSPARENT;
++            let res =
++                screen
++                    .tracker
++                    .render_output(renderer, &mut target, screen.age, &elements, clear);
++            let drawn = res.unwrap().damage.is_some();
++            screen.age = 1;
++            let mapping = copy_framebuffer(renderer, &target, Fourcc::Abgr8888).unwrap();
++            let data = renderer.map_texture(&mapping).unwrap().to_vec();
++            (drawn, data)
++        };
++        let (drawn, data) = state.backend.with_primary_renderer(render).unwrap();
++        let width = output.current_mode().unwrap().size.w as usize;
++        (drawn, Pixels { width, data })
++    }
++
++    fn draw(&mut self, screen: &mut Screen) -> (bool, Pixels) {
++        self.draw_for(screen, RenderTarget::Output)
++    }
++
++    fn fresh_for(&mut self, target: RenderTarget) -> Pixels {
++        let mut screen = self.screen();
++        self.draw_for(&mut screen, target).1
++    }
++
++    fn fresh(&mut self) -> Pixels {
++        self.fresh_for(RenderTarget::Output)
++    }
++
++    /// The same frame without glass.
++    fn plain(&mut self, lenses: &[Lens]) -> Pixels {
++        self.set(&[]);
++        let pixels = self.fresh();
++        self.set(lenses);
++        pixels
++    }
++
++    /// What a client gets that captures a part of the output, as in `render_for_screencopy`, and where
++    /// that is in the pixels of all of it.
++    fn part(&mut self, part: Rectangle<i32, Logical>) -> (Pixels, Rectangle<i32, Physical>) {
++        let output = self.output.clone();
++        let scale = output.current_scale().fractional_scale();
++        let transform = output.current_transform();
++        let all = transform.transform_size(output.current_mode().unwrap().size);
++        let part = part.to_physical_precise_round::<_, i32>(scale);
++        let in_buffer = transform.invert().transform_rect_in(part, &all);
++        let size = in_buffer.size;
++
++        let state = self.f.niri_state();
++        state.niri.update_render_elements(Some(&output));
++        let render = |renderer: &mut GlesRenderer| {
++            let ctx = RenderCtx {
++                renderer: &mut *renderer,
++                target: RenderTarget::ScreenCapture,
++                xray: None,
++            };
++            let elements = state.niri.render_to_vec(ctx, &output, false);
++            let offset = part.loc.upscale(-1);
++            let move_by =
++                |elem| RelocateRenderElement::from_element(elem, offset, Relocate::Relative);
++            let elements: Vec<_> = elements.into_iter().map(move_by).collect();
++            let buffer = Size::from((size.w, size.h));
++            let mut texture: GlesTexture =
++                renderer.create_buffer(Fourcc::Abgr8888, buffer).unwrap();
++            let mut target = renderer.bind(&mut texture).unwrap();
++            let mut tracker = OutputDamageTracker::new(size, scale, transform);
++            let clear = Color32F::TRANSPARENT;
++            tracker
++                .render_output(renderer, &mut target, 0, &elements, clear)
++                .unwrap();
++            let mapping = copy_framebuffer(renderer, &target, Fourcc::Abgr8888).unwrap();
++            renderer.map_texture(&mapping).unwrap().to_vec()
++        };
++        let data = state.backend.with_primary_renderer(render).unwrap();
++        let width = size.w as usize;
++        (Pixels { width, data }, in_buffer)
++    }
++
++    /// How many elements copy the frame or refract a copy.
++    fn effects(&mut self) -> usize {
++        let output = self.output.clone();
++        let state = self.f.niri_state();
++        state.niri.update_render_elements(Some(&output));
++        let count = |renderer: &mut GlesRenderer| {
++            let ctx = RenderCtx {
++                renderer,
++                target: RenderTarget::Output,
++                xray: None,
++            };
++            let elements = state.niri.render_to_vec(ctx, &output, false);
++            let effects = elements.iter().filter(|elem| elem.is_framebuffer_effect());
++            effects.count()
++        };
++        state.backend.with_primary_renderer(count).unwrap()
++    }
++}
++
++/// As the backends do once they have a renderer.
++fn advertise(f: &mut Fixture) {
++    let state = f.niri_state();
++    let niri = &mut state.niri;
++    let advertise = |renderer: &mut GlesRenderer| niri.update_shell_glass(renderer);
++    state.backend.with_primary_renderer(advertise).unwrap();
++}
++
++fn kinds() -> Vec<(&'static str, Vec<Lens>)> {
++    let blurred = with(merged(260., 120.), |lens| lens[3][1] = 12.);
++    let all_below = with(pill(300., 200.), |lens| lens[3][0] = 1.);
++    vec![
++        ("a pill", vec![pill(300.3, 200.7)]),
++        ("merged", vec![merged(260., 120.)]),
++        ("poured", vec![poured(300.)]),
++        ("turned", vec![turned(merged(0., 0.), 1.)]),
++        ("blurred", vec![blurred]),
++        (
++            "stacked",
++            vec![merged(260., 120.), pill(300., 150.), all_below],
++        ),
++    ]
++}
++
++#[test]
++fn egl_shell_glass_has_nothing_of_the_frame_before() {
++    for output in [
++        "scale 1",
++        "scale 1.25",
++        "scale 1.5",
++        "scale 2",
++        "scale 1.5; transform \"90\"",
++        "scale 1.5; transform \"180\"",
++        "scale 1.5; transform \"270\"",
++        "scale 1; transform \"flipped-90\"",
++    ] {
++        let mut scene = Scene::new(output);
++        for (kind, lenses) in kinds() {
++            scene.set(&lenses);
++            let mut screen = scene.screen();
++            let mut last = scene.draw(&mut screen).1;
++            for x in [151., 153., 160., 700., 150.] {
++                let what = format!("{output}, {kind}, {x}");
++                scene.move_window(x);
++                let (drawn, next) = scene.draw(&mut screen);
++                assert!(drawn && next != last, "{what}");
++                assert_same(&next, &scene.fresh(), &what);
++                // Nor is anything missing in the copy.
++                COPY_ALL.set(true);
++                let all = scene.fresh();
++                COPY_ALL.set(false);
++                assert_rounded(&next, &all, &format!("{what}, with all to refract"));
++                last = next;
++            }
++            assert!(last != scene.plain(&lenses), "{output}, {kind}: no glass");
++            // The glass moves while everything else is still.
++            for by in [1.3, 40., 0.] {
++                let moved = lenses.iter().map(|lens| {
++                    with(*lens, |lens| {
++                        lens[0][0] += by;
++                        lens[3][2] = 1. - by / 100.;
++                    })
++                });
++                scene.set(&moved.collect::<Vec<_>>());
++                let next = scene.draw(&mut screen).1;
++                assert_same(&next, &scene.fresh(), &format!("{output}, {kind}, by {by}"));
++            }
++        }
++    }
++}
++
++#[test]
++fn egl_shell_glass_goes_with_the_buffer() {
++    let mut scene = Scene::new("scale 1.5");
++    let mut screen = scene.screen();
++    let off = scene.draw(&mut screen).1;
++
++    // Not before the commit.
++    scene.ask(&[pill(300., 200.)]);
++    scene.f.double_roundtrip(scene.id);
++    assert!(!scene.draw(&mut screen).0);
++
++    // With red ink, both are there at once.
++    let osd = scene.f.client(scene.id).layer(&scene.osd);
++    let half = u32::MAX / 2;
++    let ink = osd
++        .spbm
++        .create_u32_rgba_buffer(half, 0, 0, half, &osd.qh, ());
++    osd.surface.attach(Some(&ink), 0, 0);
++    scene.f.double_roundtrip(scene.id);
++    assert!(!scene.draw(&mut screen).0);
++    scene.commit();
++    let both = scene.draw(&mut screen).1;
++    scene.set(&[]);
++    let red = scene.draw(&mut screen).1;
++    assert!(red != both && red != off);
++
++    // Lenses alone are nothing until they are set.
++    scene.glass.lens(bytes(&pill(300., 200.)));
++    scene.commit();
++    assert!(!scene.draw(&mut screen).0);
++    scene.glass.set();
++    scene.commit();
++    assert_same(&scene.draw(&mut screen).1, &both, "the lens from before");
++
++    // Only the last object counts, and without it there is no glass.
++    let client = scene.f.client(scene.id);
++    let newer = scene.manager.get_glass(&scene.osd, &client.qh, ());
++    scene.set(&[]);
++    assert!(!scene.draw(&mut screen).0);
++    newer.lens(bytes(&pill(300., 200.)));
++    newer.set();
++    scene.glass.destroy();
++    scene.commit();
++    assert_same(&scene.draw(&mut screen).1, &both, "the newer object");
++    newer.destroy();
++    scene.commit();
++    assert_same(&scene.draw(&mut screen).1, &red, "no object");
++}
++
++#[test]
++fn egl_shell_glass_is_drawn_in_order() {
++    let mut scene = Scene::new("scale 1.5");
++    let [a, b] = [merged(260., 120.), pill(300., 150.)];
++    scene.set(&[a, b]);
++    let over = scene.fresh();
++    scene.set(&[b, a]);
++    let under = scene.fresh();
++    assert!(over != under);
++    // In its middle, one has all of it covered by the other.
++    let middle = (400 * 3 / 2, 162 * 3 / 2);
++    scene.set(&[a]);
++    assert_eq!(
++        scene.fresh().at(middle.0, middle.1),
++        under.at(middle.0, middle.1)
++    );
++    scene.set(&[b]);
++    assert_eq!(
++        scene.fresh().at(middle.0, middle.1),
++        over.at(middle.0, middle.1)
++    );
++}
++
++#[test]
++fn egl_shell_glass_has_opacity_and_a_clip() {
++    let mut scene = Scene::new("scale 1.5");
++    let whole = merged(260., 120.);
++    let plain = scene.fresh();
++    scene.set(&[whole]);
++    let glass = scene.fresh();
++
++    scene.set(&[with(whole, |lens| lens[0][3] = 0.5)]);
++    let half = scene.fresh();
++    let mut most = 0;
++    for ((half, plain), glass) in half.data.iter().zip(&plain.data).zip(&glass.data) {
++        let mean = (u16::from(*plain) + u16::from(*glass)) / 2;
++        most = most.max(mean.abs_diff(u16::from(*half)));
++    }
++    assert!(most <= 2, "{most}");
++
++    let clip = [300., 130., 100.5, 60.];
++    scene.set(&[with(whole, |lens| lens[2] = clip)]);
++    let clipped = scene.fresh();
++    for (i, pixel) in clipped.data.chunks_exact(4).enumerate() {
++        let (x, y) = (i % clipped.width, i / clipped.width);
++        let [x, y] = [x, y].map(|at| (at as f32 + 0.5) / 1.5);
++        let is_in =
++            (clip[0]..clip[0] + clip[2]).contains(&x) && (clip[1]..clip[1] + clip[3]).contains(&y);
++        let from = if is_in { &glass } else { &plain };
++        let expected = &from.data[i * 4..i * 4 + 4];
++        let off = pixel
++            .iter()
++            .zip(expected)
++            .map(|(a, b)| a.abs_diff(*b))
++            .max();
++        // See assert_rounded.
++        assert!(off <= Some(u8::from(is_in)), "{x} {y}: {off:?}");
++    }
++
++    for nothing in [
++        with(whole, |lens| lens[0][3] = 0.),
++        with(whole, |lens| lens[3][2] = 0.),
++        with(whole, |lens| lens[1][2] = 0.),
++        with(whole, |lens| lens[2] = [0.; 4]),
++        with(whole, |lens| lens[0][0] = 9000.),
++    ] {
++        scene.set(&[nothing]);
++        assert_eq!(scene.effects(), 0);
++        assert_same(&scene.fresh(), &plain, "nothing to see");
++    }
++}
++
++#[test]
++fn egl_shell_glass_turns_by_quarters() {
++    // Over nothing but grey, a turned lens is the picture of the other one, turned.
++    let mut scene = Scene::new("scale 1.5");
++    scene.move_window(1100.);
++    scene.set(&[with(turned(merged(0., 0.), 0.), |lens| lens[1][1] = 224.)]);
++    let upright = scene.fresh();
++    let (left, top) = (600isize, 450isize);
++    for quarters in 1..4 {
++        scene.set(&[turned(merged(0., 0.), quarters as f32)]);
++        let now = scene.fresh();
++        let (mut seen, mut most) = (0, 0);
++        for y in 0..330 {
++            for x in 0..510 {
++                let (to_x, to_y) = match quarters {
++                    1 => (-y - 1, x),
++                    2 => (-x - 1, -y - 1),
++                    _ => (y, -x - 1),
++                };
++                if top + to_y < 0 || left + to_x < 0 {
++                    continue;
++                }
++                let a = upright.at((left + x) as usize, (top + y) as usize);
++                let b = now.at((left + to_x) as usize, (top + to_y) as usize);
++                let off = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max();
++                most = most.max(off.unwrap());
++                seen += usize::from(a != [0x40, 0x40, 0x40, 0xff]);
++            }
++        }
++        // The noise doesn't turn.
++        assert!(seen > 50_000 && most <= 2, "{quarters}: {seen} {most}");
++    }
++}
++
++#[test]
++fn egl_shell_glass_refracts_what_it_is_told_to() {
++    let red = [u32::MAX, 0, 0, u32::MAX];
++    for below in [Layer::Overlay, Layer::Top] {
++        let mut scene = Scene::new("scale 1.5");
++        let desktop = pill(300., 200.);
++        let all = with(desktop, |lens| lens[3][0] = 1.);
++        let id = scene.id;
++        scene.set(&[desktop]);
++        let without = scene.fresh();
++
++        let panel = layer(&mut scene.f, id, below, "panel", 400, red);
++        if below == Layer::Overlay {
++            // Put the glass over it, and none below.
++            scene.set(&[]);
++            scene.osd = layer(&mut scene.f, id, Layer::Overlay, "osd", 700, [0; 4]);
++            let client = scene.f.client(id);
++            scene.glass = scene.manager.get_glass(&scene.osd, &client.qh, ());
++            scene.set(&[desktop]);
++        }
++        let middle = (400 * 3 / 2, 212 * 3 / 2);
++        let over_panel = scene.fresh();
++        assert_eq!(over_panel.at(10, 10), [255, 0, 0, 255]);
++        assert_eq!(
++            over_panel.at(middle.0, middle.1),
++            without.at(middle.0, middle.1),
++            "the panel isn't refracted"
++        );
++        assert_eq!(scene.effects(), 2);
++
++        scene.set(&[all]);
++        let [r, g, b, _] = scene.fresh().at(middle.0, middle.1);
++        assert!(r > 140 && g < 20 && b < 20, "{r} {g} {b}");
++        let _ = panel;
++    }
++}
++
++#[test]
++fn egl_shell_glass_shares_one_copy() {
++    let mut scene = Scene::new("scale 1.5");
++    let mut screen = scene.screen();
++    let many: Vec<_> = (0..9).map(|i| pill(200., 20. + i as f32 * 50.)).collect();
++    scene.set(&many);
++    assert_eq!(scene.effects(), many.len() + 1);
++    COPIES.set(0);
++    scene.draw(&mut screen);
++    assert_eq!(COPIES.get(), 1);
++
++    // No more than these can have their own.
++    let own = |lens: &Lens| with(*lens, |lens| lens[3][0] = 1.);
++    scene.set(&many.iter().map(own).collect::<Vec<_>>());
++    COPIES.set(0);
++    scene.draw(&mut screen);
++    assert_eq!(COPIES.get(), 5);
++
++    // And there is an end to the lenses.
++    scene.set(&[pill(200., 100.); 90]);
++    assert_eq!(scene.effects(), 33);
++}
++
++#[test]
++fn egl_shell_glass_at_rest_is_neither_copied_nor_drawn() {
++    let mut scene = Scene::new("scale 1.5");
++    let mut screen = scene.screen();
++    let (_, lenses) = kinds().pop().unwrap();
++    scene.set(&lenses);
++    assert!(scene.draw(&mut screen).0);
++    COPIES.set(0);
++    for _ in 0..3 {
++        scene.set(&lenses);
++        assert!(!scene.draw(&mut screen).0);
++        let time = scene.f.niri().clock.now_unadjusted();
++        let later = time + std::time::Duration::from_secs(1);
++        scene.f.niri().clock.set_unadjusted(later);
++        scene.f.niri().advance_animations();
++    }
++    assert_eq!(COPIES.get(), 0);
++
++    // New ink doesn't change what is behind it.
++    let osd = scene.f.client(scene.id).layer(&scene.osd);
++    let ink = osd.spbm.create_u32_rgba_buffer(0, 0, 0, 9, &osd.qh, ());
++    osd.surface.attach(Some(&ink), 0, 0);
++    osd.surface.damage_buffer(0, 0, 1, 1);
++    scene.commit();
++    scene.draw(&mut screen);
++    let own = lenses.iter().filter(|lens| lens[3][0] > 0.).count();
++    assert!(COPIES.get() <= own, "{}", COPIES.get());
++
++    scene.set(&[]);
++    assert_eq!(scene.effects(), 0);
++}
++
++#[test]
++fn egl_shell_glass_that_failed_once_is_back_with_the_next_frame() {
++    let whole = pill(300., 200.);
++    for lens in [whole, with(whole, |lens| lens[3][0] = 1.)] {
++        let mut scene = Scene::new("scale 1.5");
++        scene.set(&[lens]);
++        let glass = scene.fresh();
++        for moves in [true, false] {
++            let mut screen = scene.screen();
++            FAIL_TO_COPY.set(true);
++            let black = scene.draw(&mut screen).1;
++            FAIL_TO_COPY.set(false);
++            assert!(black.at(600, 318)[..3].iter().all(|v| *v < 8));
++            if moves {
++                // Only the glass does, and nothing below it.
++                for by in [1., 2., 3., 4.] {
++                    scene.set(&[with(lens, |lens| lens[0][0] += by)]);
++                    let next = scene.draw(&mut screen).1;
++                    assert_same(&next, &scene.fresh(), &format!("by {by}"));
++                }
++                scene.set(&[lens]);
++            }
++            assert_same(&scene.draw(&mut screen).1, &glass, "as if it never failed");
++            COPIES.set(0);
++            assert!(!scene.draw(&mut screen).0, "nothing more to draw");
++            assert_eq!(COPIES.get(), 0);
++        }
++    }
++}
++
++#[test]
++fn egl_shell_glass_that_keeps_failing_is_given_up() {
++    let lines = std::env::temp_dir().join(format!("niri-glass-lines-{}", std::process::id()));
++    let file = File::create(&lines).unwrap();
++    let log = tracing_subscriber::fmt()
++        .with_env_filter("niri::render_helpers=warn,smithay::backend::renderer::gles=error")
++        .with_writer(move || file.try_clone().unwrap());
++    let _guard = tracing::subscriber::set_default(log.finish());
++    let whole = pill(300., 200.);
++    for lens in [whole, with(whole, |lens| lens[3][0] = 1.)] {
++        let mut scene = Scene::new("scale 1.5");
++        scene.set(&[lens]);
++        let glass = scene.fresh();
++        let mut screen = scene.screen();
++        let before = std::fs::read_to_string(&lines).unwrap().lines().count();
++        COPIES.set(0);
++        FAIL_TO_ALLOCATE.set(true);
++        for i in 0..24 {
++            let (drawn, black) = scene.draw(&mut screen);
++            assert_eq!(drawn, i < 4, "{i}");
++            assert!(black.at(600, 318)[..3].iter().all(|v| *v < 8));
++        }
++        assert_eq!(COPIES.get(), 4);
++        let log = std::fs::read_to_string(&lines).unwrap();
++        let written: Vec<_> = log.lines().skip(before).collect();
++        // One for each, and that the glass is black.
++        assert!((4..=5).contains(&written.len()), "{written:#?}");
++
++        // It doesn't come back by itself, but as soon as something below it changes.
++        FAIL_TO_ALLOCATE.set(false);
++        assert!(!scene.draw(&mut screen).0);
++        scene.move_window(160.);
++        let moved = scene.draw(&mut screen).1;
++        assert_same(&moved, &scene.fresh(), "moved");
++        scene.move_window(150.);
++        assert_same(&scene.draw(&mut screen).1, &glass, "back");
++
++        // Then one that fails is tried again, as ever.
++        FAIL_TO_ALLOCATE.set(true);
++        scene.move_window(160.);
++        scene.draw(&mut screen);
++        FAIL_TO_ALLOCATE.set(false);
++        assert_same(&scene.draw(&mut screen).1, &moved, "tried again");
++        assert!(!scene.draw(&mut screen).0);
++    }
++    std::fs::remove_file(&lines).unwrap();
++}
++
++#[test]
++fn egl_shell_glass_that_keeps_failing_lets_captures_rest() {
++    let whole = pill(300., 200.);
++    for lens in [whole, with(whole, |lens| lens[3][0] = 1.)] {
++        let mut scene = Scene::new("scale 1.5");
++        scene.set(&[lens]);
++        scene.f.niri_complete_animations();
++        let id = scene.f.add_client();
++        scene.f.double_roundtrip(id);
++        let client = scene.f.client(id);
++        let registry = client.display.get_registry(&client.qh, ());
++        let name = |interface: &str| {
++            let globals = &client.state.globals;
++            let global = globals.iter().find(|global| global.interface == interface);
++            global.unwrap().name
++        };
++        let manager: ZwlrScreencopyManagerV1 =
++            registry.bind(name("zwlr_screencopy_manager_v1"), 3, &client.qh, ());
++        let shm: WlShm = registry.bind(name("wl_shm"), 1, &client.qh, ());
++
++        let rest = |scene: &mut Scene| {
++            let state = scene.f.niri().output_state.get_mut(&scene.output).unwrap();
++            state.redraw_state = RedrawState::Idle;
++            state.unfinished_animations_remain = false;
++        };
++        // Whether it gets one at once.
++        let size = scene.output.current_mode().unwrap().size;
++        let capture = |scene: &mut Scene| {
++            let client = scene.f.client(id);
++            let output = client.output("headless-1");
++            let bytes = size.w * size.h * 4;
++            let fd = unsafe { libc::memfd_create(c"capture".as_ptr(), 0) };
++            let file = unsafe { File::from_raw_fd(fd) };
++            file.set_len(bytes as u64).unwrap();
++            let pool = shm.create_pool(file.as_fd(), bytes, &client.qh, ());
++            let format = Format::Xrgb8888;
++            let buffer = pool.create_buffer(0, size.w, size.h, size.w * 4, format, &client.qh, ());
++            let frame = manager.capture_output(0, &output, &client.qh, ());
++            frame.copy_with_damage(&buffer);
++            let before = CAPTURED.get();
++            scene.f.double_roundtrip(id);
++            CAPTURED.get() > before
++        };
++
++        for fails in [false, true] {
++            // A client that starts has none of this yet.
++            FAIL_TO_COPY.set(fails);
++            scene.move_window(if fails { 160. } else { 150. });
++            rest(&mut scene);
++            COPIES.set(0);
++            let got = (0..20).take_while(|_| capture(&mut scene)).count();
++            assert_eq!(got, 1, "fails: {fails}");
++            assert_eq!(COPIES.get(), 1, "fails: {fails}");
++            // What waits gets the next change.
++            let before = CAPTURED.get();
++            scene.move_window(170.);
++            rest(&mut scene);
++            let output = scene.output.clone();
++            scene.f.niri().queue_redraw(&output);
++            scene.f.double_roundtrip(id);
++            assert_eq!(CAPTURED.get(), before + 1, "fails: {fails}");
++        }
++        FAIL_TO_COPY.set(false);
++    }
++}
++
++#[test]
++fn egl_shell_glass_that_fails_keeps_no_textures() {
++    let mut scene = Scene::new("scale 1.5");
++    scene.set(&[pill(300., 200.)]);
++    let mut screen = scene.screen();
++    let mut alive = Vec::new();
++    for i in 0..60 {
++        FAIL_TO_ALLOCATE.set(i % 3 != 0);
++        scene.move_window(if i % 2 == 0 { 150. } else { 160. });
++        scene.draw(&mut screen);
++        let count = |gl: &ffi::Gles2| {
++            let names = 1..10_000;
++            names
++                .filter(|name| unsafe { gl.IsTexture(*name) } != 0)
++                .count()
++        };
++        alive.push(scene.renderer(|r| r.with_context(count)).unwrap());
++    }
++    FAIL_TO_ALLOCATE.set(false);
++    let (early, late) = (alive[6..12].iter().max(), alive[54..].iter().max());
++    assert!(late <= early, "{alive:?}");
++}
++
++#[test]
++fn egl_shell_glass_is_in_captures_of_a_part() {
++    for output in [
++        "scale 1",
++        "scale 1.5",
++        "scale 1.5; transform \"90\"",
++        "scale 1.5; transform \"180\"",
++        "scale 1.5; transform \"270\"",
++        "scale 1; transform \"flipped-90\"",
++    ] {
++        let mut scene = Scene::new(output);
++        let plain = scene.fresh_for(RenderTarget::ScreenCapture);
++        scene.set(&[pill(300., 200.)]);
++        let program = Shaders::get;
++        for has_shader in [true, false] {
++            let taken = (!has_shader)
++                .then(|| scene.renderer(|r| program(r).shell_glass.take()))
++                .flatten();
++            let all = scene.fresh_for(RenderTarget::ScreenCapture);
++            // All of it, and two that cut it.
++            for ((x, y, w, h), is_cut) in [
++                ((261, 161, 281, 101), false),
++                ((391, 151, 201, 141), true),
++                ((251, 131, 181, 161), true),
++            ] {
++                let what = format!("{output}, {has_shader}, {x} {y}");
++                let (part, place) = scene.part(Rectangle::new((x, y).into(), (w, h).into()));
++                // Glass at the edge has nothing behind it there to refract.
++                let edge = if is_cut { 45 } else { 0 };
++                let (mut off, mut most, mut glass) = (0, 0, 0);
++                for y in edge..place.size.h - edge {
++                    for x in edge..place.size.w - edge {
++                        let at = ((place.loc.x + x) as usize, (place.loc.y + y) as usize);
++                        let expected = all.at(at.0, at.1);
++                        let now = part.at(x as usize, y as usize);
++                        let by = now.iter().zip(expected).map(|(a, b)| a.abs_diff(b));
++                        let by = by.max().unwrap();
++                        off += usize::from(by > 0);
++                        most = most.max(by);
++                        glass += usize::from(expected != plain.at(at.0, at.1));
++                    }
++                }
++                assert!(glass > 1000, "{what}: {glass}");
++                // See assert_rounded.
++                assert!(most <= 1 && off < 500, "{what}: {off} {most}");
++            }
++            if !has_shader {
++                scene.renderer(|r| program(r).shell_glass.replace(taken));
++            }
++        }
++    }
++}
++
++#[test]
++fn egl_shell_glass_leaves_the_bound_texture() {
++    let mut scene = Scene::new("scale 1.5");
++    scene.set(&[pill(300., 200.)]);
++    let output = scene.output.clone();
++    let size = output.current_mode().unwrap().size;
++    for fails in [false, true] {
++        let state = scene.f.niri_state();
++        state.niri.update_render_elements(Some(&output));
++        let render = |renderer: &mut GlesRenderer| {
++            let ctx = RenderCtx {
++                renderer: &mut *renderer,
++                target: RenderTarget::Output,
++                xray: None,
++            };
++            let elements = state.niri.render_to_vec(ctx, &output, false);
++            let effects = elements.iter().filter(|elem| elem.is_framebuffer_effect());
++            let copy = effects.last().unwrap();
++
++            let buffer = Size::from((size.w, size.h));
++            let [mut target, other]: [GlesTexture; 2] =
++                [(); 2].map(|()| renderer.create_buffer(Fourcc::Abgr8888, buffer).unwrap());
++            let mut target = renderer.bind(&mut target).unwrap();
++            let mut frame = renderer
++                .render(&mut target, size, Transform::Normal)
++                .unwrap();
++            let bind = |gl: &ffi::Gles2| unsafe {
++                gl.ActiveTexture(ffi::TEXTURE0);
++                gl.BindTexture(ffi::TEXTURE_2D, other.tex_id());
++            };
++            frame.with_context(bind).unwrap();
++            FAIL_TO_COPY.set(fails);
++            let dst = copy.geometry(1.5.into());
++            copy.capture_framebuffer(&mut frame, copy.src(), dst, &UserDataMap::new())
++                .unwrap();
++            FAIL_TO_COPY.set(false);
++            let mut bound = 0;
++            let look = |gl: &ffi::Gles2| unsafe {
++                gl.GetIntegerv(ffi::TEXTURE_BINDING_2D, &mut bound);
++            };
++            frame.with_context(look).unwrap();
++            assert_eq!(bound as u32, other.tex_id(), "fails: {fails}");
++            let _ = frame.finish().unwrap();
++        };
++        state.backend.with_primary_renderer(render).unwrap();
++    }
++}
++
++#[test]
++fn egl_shell_glass_that_fails_is_not_timed() {
++    let dir = std::env::temp_dir().join(format!("niri-glass-fails-{}", std::process::id()));
++    std::fs::create_dir_all(&dir).unwrap();
++    let switch = dir.join("switch");
++    File::create(&switch).unwrap();
++    SWITCH.set(Some(switch));
++    let mut scene = Scene::new("scale 1.5");
++    for fails in [true, false] {
++        FAIL_TO_COPY.set(fails);
++        let mut screen = scene.screen();
++        let start = std::time::Instant::now();
++        while start.elapsed() < std::time::Duration::from_secs(4) {
++            for by in [10., 0.] {
++                scene.set(&[pill(300. + by, 200.)]);
++                scene.draw(&mut screen);
++            }
++        }
++        assert_eq!(LINES.take().is_empty(), fails);
++    }
++    std::fs::remove_dir_all(&dir).unwrap();
++}
++
++/// What nobody sees can't make niri draw what is behind an opaque panel.
++#[test]
++fn egl_shell_glass_that_is_not_seen_costs_nothing() {
++    let mut scene = Scene::new("scale 1.5");
++    let grey = [u32::MAX / 2, u32::MAX / 2, u32::MAX / 2, u32::MAX];
++    let id = scene.id;
++    let panel = layer(&mut scene.f, id, Layer::Top, "panel", 700, grey);
++    let compositor = scene.f.client(id).state.compositor.clone().unwrap();
++    let client = scene.f.client(id);
++    let all = compositor.create_region(&client.qh, ());
++    all.add(0, 0, 4000, 4000);
++    panel.set_opaque_region(Some(&all));
++    panel.commit();
++    scene.f.double_roundtrip(id);
++
++    let whole = pill(300., 200.);
++    let unseen = [
++        ("no lens", vec![]),
++        (
++            "right of the output",
++            vec![with(whole, |lens| lens[0][0] = 9000.)],
++        ),
++        ("above it", vec![with(whole, |lens| lens[0][1] = -300.)]),
++        ("no width", vec![with(whole, |lens| lens[1][0] = 0.)]),
++        ("no height", vec![with(whole, |lens| lens[1][1] = 0.)]),
++        (
++            "an empty clip",
++            vec![with(whole, |lens| lens[2] = [310.3, 205.3, 0., 10.])],
++        ),
++        (
++            "a clip elsewhere",
++            vec![with(whole, |lens| lens[2] = [900., 500., 50., 50.])],
++        ),
++        ("no opacity", vec![with(whole, |lens| lens[0][3] = 0.)]),
++    ];
++    for (what, lenses) in unseen {
++        scene.set(&lenses);
++        let mut screen = scene.screen();
++        let before = scene.draw(&mut screen).1;
++        scene.move_window(160.);
++        let (drawn, after) = scene.draw(&mut screen);
++        assert!(!drawn, "{what}");
++        assert_same(&after, &before, what);
++        assert_eq!(scene.effects(), 0, "{what}");
++        scene.move_window(150.);
++    }
++
++    // One that is seen needs what is there.
++    scene.set(&[whole]);
++    let mut screen = scene.screen();
++    let before = scene.draw(&mut screen).1;
++    scene.move_window(160.);
++    let (drawn, after) = scene.draw(&mut screen);
++    assert!(drawn && after != before);
++}
++
++/// Measures while it is asked to, and nothing at the switch can hold up a frame.
++#[test]
++fn egl_shell_glass_is_timed() {
++    let dir = std::env::temp_dir().join(format!("niri-glass-timer-{}", std::process::id()));
++    std::fs::create_dir_all(&dir).unwrap();
++    let switch = dir.join("switch");
++    let pipe = dir.join("pipe");
++    let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
++    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
++    SWITCH.set(Some(switch.clone()));
++    let mut scene = Scene::new("scale 1.5");
++    let mut screen = scene.screen();
++
++    let mut by = 0.;
++    let mut draw_for = |scene: &mut Scene, time: std::time::Duration| {
++        let start = std::time::Instant::now();
++        while start.elapsed() < time {
++            by = if by == 0. { 10. } else { 0. };
++            scene.set(&[pill(300. + by, 200.)]);
++            assert!(scene.draw(&mut screen).0);
++        }
++    };
++    let second = std::time::Duration::from_secs(1);
++    draw_for(&mut scene, second * 2);
++    assert_eq!(LINES.take(), [""; 0], "off");
++
++    // A pipe that nobody reads, by itself and behind a link.
++    for linked in [false, true] {
++        if linked {
++            std::os::unix::fs::symlink(&pipe, &switch).unwrap();
++        } else {
++            std::fs::rename(&pipe, &switch).unwrap();
++        }
++        let (done, is_done) = std::sync::mpsc::channel::<()>();
++        let at = switch.clone();
++        let watch = std::thread::spawn(move || {
++            let late = is_done.recv_timeout(second * 20)
++                == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
++            // Lets go of whoever waits for it.
++            use std::os::unix::fs::OpenOptionsExt as _;
++            let mut options = File::options();
++            let reader = late.then(|| options.read(true).custom_flags(libc::O_NONBLOCK).open(at));
++            // For as long as the test runs.
++            std::mem::forget(reader);
++            late
++        });
++        draw_for(&mut scene, second * 3);
++        let _ = done.send(());
++        assert!(
++            !watch.join().unwrap(),
++            "a pipe held up the frame, linked: {linked}"
++        );
++        assert_eq!(LINES.take(), [""; 0], "a pipe is no switch");
++        if linked {
++            std::fs::remove_file(&switch).unwrap();
++        } else {
++            std::fs::rename(&switch, &pipe).unwrap();
++        }
++    }
++
++    File::create(&switch).unwrap();
++    draw_for(&mut scene, second * 4);
++    let lines = LINES.take();
++    assert!(!lines.is_empty(), "on");
++    for line in &lines {
++        let words: Vec<_> = line.split(' ').collect();
++        let value = |name| {
++            let at = words.iter().position(|word| *word == name).unwrap();
++            words[at + 1].parse::<f64>().unwrap()
++        };
++        assert!(words[0].parse::<usize>().unwrap() > 0, "{line}");
++        assert!(value("copy") > 0. && value("lens") > 0., "{line}");
++        assert!(value("most") >= value("95%"), "{line}");
++    }
++    assert_eq!(
++        std::fs::metadata(&switch).unwrap().len(),
++        0,
++        "it is only looked at"
++    );
++
++    std::fs::remove_file(&switch).unwrap();
++    draw_for(&mut scene, second * 2);
++    LINES.take();
++    draw_for(&mut scene, second * 2);
++    assert_eq!(LINES.take(), [""; 0], "off again");
++    std::fs::remove_dir_all(&dir).unwrap();
++}
++
++#[test]
++fn egl_shell_glass_over_fullscreen() {
++    let mut scene = Scene::new("scale 1.5");
++    let id = scene.id;
++    let window = scene.f.client(id).window(&scene.window);
++    window.set_fullscreen(None);
++    scene.f.double_roundtrip(id);
++    let window = scene.f.client(id).window(&scene.window);
++    window.set_size(1280, 800);
++    window.ack_last_and_commit();
++    scene.f.double_roundtrip(id);
++    scene.f.niri_complete_animations();
++    assert_eq!(scene.effects(), 0);
++
++    // Glass of the top layer isn't there, and doesn't get in the way.
++    let top = layer(&mut scene.f, id, Layer::Top, "panel", 400, [0; 4]);
++    let client = scene.f.client(id);
++    let other = scene.manager.get_glass(&top, &client.qh, ());
++    other.lens(bytes(&pill(300., 200.)));
++    other.set();
++    top.commit();
++    scene.f.double_roundtrip(id);
++    assert_eq!(scene.effects(), 0);
++
++    let plain = scene.fresh();
++    scene.set(&[pill(300., 200.)]);
++    assert_eq!(scene.effects(), 2);
++    let glass = scene.fresh();
++    let middle = (400 * 3 / 2, 212 * 3 / 2);
++    assert!(glass != plain);
++    assert!(glass.at(middle.0, middle.1) != [0, 0, 0, 255]);
++}
++
++#[test]
++fn egl_shell_glass_survives_any_value() {
++    let mut scene = Scene::new("scale 1.5");
++    let plain = scene.fresh();
++    let mut screen = scene.screen();
++    let all = [
++        0.,
++        -1.,
++        1e-30,
++        1.,
++        5.,
++        1e9,
++        f32::MAX,
++        f32::MIN,
++        f32::NAN,
++        f32::INFINITY,
++        f32::NEG_INFINITY,
++    ];
++    for value in all {
++        scene.set(&[[[value; 4]; VECTORS]; 3]);
++        scene.draw(&mut screen);
++        // One at a time in glass that can be seen.
++        for vector in 0..VECTORS {
++            let changed = |base: Lens| with(base, |lens| lens[vector] = [value; 4]);
++            scene.set(&[changed(merged(260., 120.)), changed(poured(300.))]);
++            let pixels = scene.draw(&mut screen).1;
++            assert!(pixels.data.chunks_exact(4).all(|pixel| pixel[3] == 255));
++        }
++    }
++    for values in [vec![], vec![1; 447], vec![255; 448 * 3]] {
++        scene.glass.lens(values);
++    }
++    scene.glass.set();
++    scene.commit();
++    scene.draw(&mut screen);
++    scene.set(&[]);
++    assert_same(&scene.draw(&mut screen).1, &plain, "after all of that");
++}
++
++#[test]
++fn egl_shell_glass_is_black_when_it_fails() {
++    let mut scene = Scene::new("scale 1.5");
++    let lenses = [pill(300., 200.)];
++    scene.set(&lenses);
++    let plain = scene.plain(&lenses);
++    let glass = scene.fresh();
++    let mut screen = scene.screen();
++    scene.draw(&mut screen);
++
++    let check = |pixels: &Pixels, what: &str| {
++        // The corners of the pill, and around it.
++        for (x, y) in [(400, 212), (310, 212), (490, 212), (400, 203), (400, 220)] {
++            let [r, g, b, a] = pixels.at(x * 3 / 2, y * 3 / 2);
++            // Only the rim is lighter.
++            assert!(
++                r.max(g).max(b) < 8 && a == 255,
++                "{what} {x} {y}: {r} {g} {b}"
++            );
++        }
++        for (x, y) in [(300, 200), (499, 200), (299, 223), (270, 212), (900, 212)] {
++            let at = (x * 3 / 2, y * 3 / 2);
++            let [now, before] = [pixels, &plain].map(|pixels| pixels.at(at.0, at.1));
++            let shadow = now.iter().zip(before).all(|(now, before)| *now <= before);
++            assert!(shadow && now != [0, 0, 0, 255], "{what} {x} {y}: {now:?}");
++        }
++    };
++
++    // Drawn before, and for the first time.
++    FAIL_TO_COPY.set(true);
++    scene.move_window(160.);
++    scene.move_window(150.);
++    check(&scene.fresh(), "no copy");
++    scene.move_window(160.);
++    let _ = scene.draw(&mut screen);
++    scene.move_window(150.);
++    check(&scene.draw(&mut screen).1, "no copy any more");
++    FAIL_TO_COPY.set(false);
++
++    ENDLESS_ERRORS.set(1);
++    check(&scene.fresh(), "errors without an end");
++    assert!(ENDLESS_ERRORS.replace(0) > 1);
++
++    let program = scene.renderer(|r| Shaders::get(r).shell_glass.take());
++    assert!(program.is_some());
++    check(&scene.fresh(), "no shader");
++    scene.move_window(160.);
++    scene.draw(&mut screen);
++    scene.move_window(150.);
++    check(&scene.draw(&mut screen).1, "no shader any more");
++
++    // Then a shell that starts doesn't get it at all.
++    advertise(&mut scene.f);
++    let other = scene.f.add_client();
++    let has_global = |scene: &mut Scene, id| {
++        let globals = &scene.f.client(id).state.globals;
++        globals.iter().any(|global| global.interface == GLOBAL)
++    };
++    assert!(!has_global(&mut scene, other));
++
++    scene.renderer(|r| Shaders::get(r).shell_glass.replace(program));
++    advertise(&mut scene.f);
++    let other = scene.f.add_client();
++    assert!(has_global(&mut scene, other));
++    scene.move_window(160.);
++    scene.draw(&mut screen);
++    scene.move_window(150.);
++    assert_same(&scene.draw(&mut screen).1, &glass, "with the shader again");
++}
++
++#[test]
++fn egl_shell_glass_is_hidden_with_its_surface() {
++    let mut scene = Scene::new("scale 1.5");
++    let plain = scene.fresh();
++    scene.set(&[merged(260., 120.)]);
++    let glass = scene.fresh();
++    let own = scene.fresh_for(RenderTarget::SelfCapture);
++    assert_same(&own, &plain, "the shell's own capture");
++    for target in [RenderTarget::ScreenCapture, RenderTarget::Screencast] {
++        assert_same(&scene.fresh_for(target), &glass, "other captures");
++    }
++
++    scene.f.niri_state().open_screenshot_ui(false, None);
++    assert!(scene.f.niri().screenshot_ui.is_open());
++    assert_eq!(scene.effects(), 0);
++    scene.f.niri().screenshot_ui.close();
++    assert_eq!(scene.effects(), 2);
++
++    // A lock screen hides it, whether or not the locker has drawn yet.
++    let client = scene.f.client(scene.id);
++    let queue = client.connection.new_event_queue::<Locker>();
++    let registry = client.display.get_registry(&queue.handle(), ());
++    let mut globals = client.state.globals.iter();
++    let global = globals.find(|g| g.interface == "ext_session_lock_manager_v1");
++    let manager: ExtSessionLockManagerV1 =
++        registry.bind(global.unwrap().name, 1, &queue.handle(), ());
++    let _lock = manager.lock(&queue.handle(), ());
++    scene.f.double_roundtrip(scene.id);
++    for _ in 0..200 {
++        if scene.f.niri().is_locked() {
++            break;
++        }
++        std::thread::sleep(std::time::Duration::from_millis(10));
++        // Without lock surfaces, it waits for a timer, which only runs with other events.
++        scene.f.double_roundtrip(scene.id);
++    }
++    assert!(scene.f.niri().is_locked());
++    assert_eq!(scene.effects(), 0);
++}
++
++#[test]
++fn egl_shell_glass_of_what_goes_away() {
++    for part in 0..6 {
++        let mut scene = Scene::new("scale 1.5");
++        let lenses = [merged(260., 120.), pill(300., 150.)];
++        scene.set(&lenses);
++        let mut screen = scene.screen();
++        scene.draw(&mut screen);
++        let plain = scene.plain(&lenses);
++        scene.draw(&mut screen);
++        let id = scene.id;
++        match part {
++            0 => {
++                let layer = scene.f.client(id).layer(&scene.osd);
++                layer.attach_null();
++                layer.commit();
++                layer.set_configure_props(LayerConfigureProps {
++                    size: Some((0, 48)),
++                    anchor: Some(Anchor::Top | Anchor::Left | Anchor::Right),
++                    ..Default::default()
++                });
++                scene.set(&lenses);
++            }
++            1 => {
++                let layer = scene.f.client(id).layer(&scene.osd);
++                layer.layer_surface.destroy();
++                layer.surface.destroy();
++                scene.ask(&lenses);
++                scene.f.double_roundtrip(id);
++                scene.glass.destroy();
++                scene.f.double_roundtrip(id);
++            }
++            2 => {
++                scene.manager.destroy();
++                scene.glass.destroy();
++                scene.commit();
++            }
++            3 => {
++                let window = scene.f.client(id).window(&scene.window);
++                window.attach_null();
++                window.commit();
++                scene.f.double_roundtrip(id);
++                scene.f.niri_complete_animations();
++                let empty = scene.draw(&mut screen).1;
++                assert_same(&empty, &scene.fresh(), "without the window");
++                continue;
++            }
++            4 => {
++                // The whole client, with everything it has.
++                let clients = &mut scene.f.state.clients;
++                clients.retain(|client| client.id != id);
++                for _ in 0..10 {
++                    scene.f.dispatch();
++                    scene.f.niri_state().refresh_and_flush_clients();
++                }
++                scene.f.niri_complete_animations();
++                let empty = scene.draw(&mut screen).1;
++                assert!(empty.data.chunks_exact(4).all(|p| p[0] == 0x40));
++                continue;
++            }
++            _ => {
++                let output = scene.output.clone();
++                scene.f.niri().remove_output(&output);
++                scene.f.double_roundtrip(id);
++                scene.set(&lenses);
++                scene.f.add_output(2, (1280, 800));
++                scene.output = scene.f.niri_output(1);
++                scene.f.double_roundtrip(id);
++                scene.fresh();
++                continue;
++            }
++        }
++        let after = scene.draw(&mut screen).1;
++        assert_same(&after, &plain, &format!("{part}"));
++    }
++}
