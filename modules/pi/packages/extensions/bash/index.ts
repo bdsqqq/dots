@@ -26,7 +26,7 @@ import type {
 import { getShellConfig, highlightCode } from "@earendil-works/pi-coding-agent";
 import { withPromptPatch } from "@bds_pi/prompt-patch";
 import { windowedResult } from "@bds_pi/box-format";
-import { getText, getTruncateToWidth } from "@bds_pi/tui";
+import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { withFileLock } from "@bds_pi/mutex";
 import { failedToolResult, type ToolFailure } from "@bds_pi/tool-failure";
@@ -656,7 +656,6 @@ export function createBashTool(
     }),
 
     renderCall(args: any, theme: any, context: any) {
-      const Text = getText();
       const cmd = args.cmd || args.command || "...";
       const timeoutSuffix = args.timeout
         ? theme.fg("muted", ` (timeout ${args.timeout}s)`)
@@ -703,7 +702,6 @@ export function createBashTool(
       return {
         render(width: number): string[] {
           if (width <= 0) return [];
-          const truncateToWidth = getTruncateToWidth();
           return rows.map((row, index) => {
             const prefix =
               index === 0
@@ -727,7 +725,6 @@ export function createBashTool(
         if (sep !== -1) text = text.slice(sep + 2);
       }
       if (!text || text === "(no output)") {
-        const Text = getText();
         return new Text(theme.fg("dim", "(no output)"), 0, 0);
       }
       return windowedResult(
