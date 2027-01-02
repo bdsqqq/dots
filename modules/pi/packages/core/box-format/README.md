@@ -17,15 +17,15 @@ is the shared result renderer.
 4. **rows never exceed the width**, down to 20 columns.
    ([snapshot test](render-snapshots.test.ts))
 5. **links are OSC 8**, through `osc8Link`. ([index.ts](index.ts))
-6. **`read_github` files get a ` 12 │ ` line-number gutter.** `read` keeps pi's
+6. **`read_github` files get a `12 │` line-number gutter.** `read` keeps pi's
    native view. ([github](../../extensions/github/index.ts))
 7. **bash shows a compound command as a tree**, `├ $` / `╰ $`, when collapsed
-   and in full when expanded. the result drops the `$ command` prefix, so it
-   does not repeat the command. ([bash](../../extensions/bash/index.ts))
+   and in full when expanded. the result never repeats the command. known
+   gap: if the command contains a blank line, the part after it still shows. ([bash](../../extensions/bash/index.ts))
 8. **sub-agents lead with the failure reason, then the answer**, at 8 rows
    collapsed and 26 expanded. successful child calls show while running or
-   expanded; failed ones always compete first for the 3 / 12 call rows. the rest
-   become `… N calls omitted (M failed)`. the `/tool-output` hint appears only
+   expanded; failed ones always, and they get the 3 / 12 call rows first. the
+   rest become `… N calls omitted (M failed)`. the `/tool-output` hint appears only
    when something is cut or hidden. no usage footer.
    ([sub-agent-render](../sub-agent-render/index.ts))
 9. **empty output says `(no output)`** in bash, sub-agents and the shell
