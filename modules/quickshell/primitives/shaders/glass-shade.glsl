@@ -58,9 +58,10 @@ float materialVeil(vec2 p, float m) {
 }
 
 // this deep the glass is flat: no bevel is wider than bevel.x, and the glare
-// and the rim are gone.
+// and the rim are gone. a bit deeper than where shade last asks for a slope, as
+// a blended bevel can come out a rounding error wider.
 float flatFrom() {
-    return max(max(bevel.x, 1.0), glareRadius * 3.0) + 2.0;
+    return max(max(bevel.x, 1.0), glareRadius * 3.0) + 2.01;
 }
 
 // shade's bevel math is mirrored by bevelSample in ../frame.test.ts, which
