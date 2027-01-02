@@ -1809,7 +1809,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shell_glass.rs
-@@ -0,0 +1,923 @@
+@@ -0,0 +1,953 @@
 +//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
 +//!
 +//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
@@ -2093,12 +2093,11 @@
 +            drawn.resize_with(lenses.len(), Default::default);
 +        }
 +
-+        let output = place.output();
 +        for (lens, drawn) in lenses.iter().zip(&mut *drawn).rev() {
 +            let Some((lens, geometry)) = seen(lens, &place) else {
 +                continue;
 +            };
-+            let area = copied(&lens, geometry, place.scale, output);
++            let area = copied(&lens, geometry, &place);
 +
 +            let own = lens.refracts_all_below() && frame.own_copies < MAX_OWN_COPIES;
 +            let shared = if own {
@@ -2253,15 +2252,23 @@
 +fn copied(
 +    lens: &Lens,
 +    geometry: Rectangle<i32, Physical>,
-+    scale: f64,
-+    output: Rectangle<i32, Physical>,
++    place: &SurfacePlace,
 +) -> Rectangle<i32, Physical> {
++    let output = place.output();
 +    #[cfg(test)]
 +    if COPY_ALL.get() {
 +        return output;
 +    }
-+    let reach = (f64::from(reach(lens)) * scale).ceil().min(65536.) as i32;
-+    let (from, to) = (geometry.loc, geometry.loc + geometry.size.to_point());
++    // Nothing is looked up for the shadow around a box. Where shapes that meet end isn't as simple.
++    let glass = plain_box(lens)
++        .and_then(|[x, y, w, h]| {
++            let glass = placed(lens, [x - 1., y - 1., w + 2., h + 2.], place);
++            let glass = glass.to_physical(place.scale).to_i32_up::<i32>();
++            glass.intersection(geometry)
++        })
++        .unwrap_or(geometry);
++    let reach = (f64::from(reach(lens)) * place.scale).ceil().min(65536.) as i32;
++    let (from, to) = (glass.loc, glass.loc + glass.size.to_point());
 +    let start = |at: i32| (at - reach).div_euclid(GRID) * GRID;
 +    let end = |at: i32| (at + reach + GRID - 1).div_euclid(GRID) * GRID;
 +    Rectangle::from_extremities((start(from.x), start(from.y)), (end(to.x), end(to.y)))
@@ -2269,32 +2276,55 @@
 +        .unwrap_or(geometry)
 +}
 +
-+/// How far from a pixel the shader looks for it, see glass-shade.glsl.
-+fn reach(lens: &Lens) -> f32 {
-+    let [bevel_max, bevel_share, bevel_depth, refraction] = lens.0[22];
-+    let ior = lens.0[25][0];
-+    let shortest = |rect: [f32; 4]| rect[2].min(rect[3]);
++fn shortest([_, _, w, h]: [f32; 4]) -> f32 {
++    w.min(h)
++}
++
++/// The widest bevel, and how far from the edge the shader still asks for a slope.
++fn bevel(lens: &Lens) -> (f32, f32) {
++    let [most, share, ..] = lens.0[22];
 +    let bevel = lens
 +        .shapes()
-+        .map(|(rect, _)| bevel_max.min(bevel_share * shortest(rect)))
++        .map(|(rect, _)| most.min(share * shortest(rect)))
 +        .fold(1., f32::max);
++    (bevel, bevel.max(lens.0[26][0] * 3.) + 2.)
++}
 +
-+    // It looks along the slope of the field as far from the edge as this, by the depth over the slope.
-+    let deepest = bevel.max(lens.0[26][0] * 3.) + 2.;
-+    // A single box only has a weak slope in its middle. Shapes that meet have one where they do.
++/// The only shape, if that is a box without cuts and with a slope wherever the shader asks for one.
++fn plain_box(lens: &Lens) -> Option<[f32; 4]> {
 +    let mut shapes = lens.shapes();
-+    let is_plain = shapes.next().is_some_and(|(rect, radii)| {
-+        shortest(rect) / 2. >= deepest + 0.75 && radii.iter().all(|radius| *radius >= 0.)
-+    }) && shapes.next().is_none()
-+        && !lens.has_pour();
-+    let slope = if is_plain { 0.7 } else { 0.05 };
-+    let along_slope = deepest / slope * 1.6 + bevel * 0.35;
++    let (rect, radii) = shapes.next()?;
++    let is_plain = shapes.next().is_none()
++        && !lens.has_pour()
++        && radii.iter().all(|radius| *radius >= 0.)
++        && shortest(rect) / 2. >= bevel(lens).1 + 0.75;
++    is_plain.then_some(rect)
++}
 +
-+    // The steepest a ray can be after it, from the normal of an edge that is upright.
-+    let steepest = (ior * ior - 1.).sqrt();
-+    let refracted = steepest * bevel_depth * bevel * refraction;
++/// How far from the glass the shader looks at most, see `shade` in glass-shade.glsl.
++fn reach(lens: &Lens) -> f32 {
++    let (bevel, deepest) = bevel(lens);
++    let plain = plain_box(lens);
 +
-+    along_slope.max(refracted) + lens.blur() + 2.
++    // What is reflected is outward by 1.6 times the depth over the slope, and some of the bevel. A box
++    // has a slope of 0.7 at its diagonals and 1 elsewhere, and as much of the way is inside it as the
++    // pixel is deep. Where shapes meet there may be almost none, then the shader takes 0.05.
++    let way = if plain.is_some() {
++        1.6 / 0.7 - 1.
++    } else {
++        1.6 / 0.05
++    };
++    let reflected = deepest * way + bevel * 0.35;
++
++    // The steepest a ray can be after it, from the normal of an edge that is upright. In a box it goes
++    // toward the middle, and only past that to the other side.
++    let [_, _, depth, refraction] = lens.0[22];
++    let ior = lens.0[25][0];
++    let refracted = (ior * ior - 1.).sqrt() * depth * bevel * refraction;
++    let refracted = refracted - plain.map_or(0., |rect| shortest(rect) / 2.);
++
++    // And around that the blur, and the pixels that are mixed.
++    reflected.max(refracted) + lens.blur() + 3.
 +}
 +
 +/// Forgets the errors of others, unless there are always more, as without a context.
