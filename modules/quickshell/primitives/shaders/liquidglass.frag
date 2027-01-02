@@ -91,6 +91,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 pourDrop;      // x, y, radius, the neck's half width, in output px
     vec4 pourNeck;      // root x, tear, smooth-min k at the bezel, and at the drop
     vec3 pourFrom;      // the output's origin in item px, on
+    float pourLean;     // px its foot trails it, signed the way it goes; 0: none, and the field is as without it
     vec4 edgeLight;     // siri's line along the bottom: strength (0 = none), the normal's y where it starts and is full, glow inside it
 };
 layout(binding = 1) uniform sampler2D backdropSource;

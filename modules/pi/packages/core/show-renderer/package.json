@@ -1,8 +1,0 @@
-{
-  "name": "@bds_pi/show-renderer",
-  "version": "0.0.1",
-  "main": "index.ts",
-  "dependencies": {
-    "@bds_pi/show": "workspace:*"
-  }
-}

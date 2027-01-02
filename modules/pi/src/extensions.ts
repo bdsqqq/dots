@@ -18,7 +18,6 @@ export { default as readWebPage } from "../packages/extensions/read-web-page/ind
 export { default as runtimeReload } from "../packages/extensions/runtime-reload/index";
 export { default as sessionHistory } from "../packages/extensions/session-history/index";
 export { default as sessionName } from "../packages/extensions/session-name/index";
-export { default as sessionRecap } from "../packages/extensions/session-recap/index";
 export { default as sessionSettlement } from "../packages/extensions/session-settlement/index";
 export { default as skill } from "../packages/extensions/skill/index";
 export { default as systemPrompt } from "../packages/extensions/system-prompt/index";
