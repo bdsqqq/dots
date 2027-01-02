@@ -35,7 +35,7 @@ export function dropOpenFrom(torn: boolean): number {
   return torn ? dropBack : 1;
 }
 
-/** how far the panel hangs from its place under a finger that holds on, px: it follows the finger, ever more slowly. 0 at position 1. */
+/** how far the panel hangs from its place on its way home or back into the drop, px. 0 at position 1. under a finger past that it stretches instead (Launcher.qml `hangs`). */
 export function dropFloat(position: number): number {
   const x = (position - 1) * floatRate;
   const over = Math.abs(x);

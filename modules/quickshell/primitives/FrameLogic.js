@@ -2526,6 +2526,11 @@ function edgePosition(from, x, travel, size = 0) {
   return resist(unresist(from, -Infinity, 1, 0.3) - x / travel, -Infinity, 1, 0.3);
 }
 
+/** how many travels from the bezel the finger is that has a surface without a `size` at `position`. */
+function edgeReach(position) {
+  return unresist(position, -Infinity, 1, 0.3);
+}
+
 /** the finger moved to (x, y) at `speed` inward and `sideSpeed` along the edge, px/s. `position` is where the surface is taken from when the pull starts, `size` its Slide's. */
 function edgeMove(p, x, y, t, position, travel, speed, sideSpeed, size) {
   const dx = x - p.swipe.x;
