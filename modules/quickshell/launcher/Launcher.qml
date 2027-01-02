@@ -912,6 +912,8 @@ PanelWindow {
         }
     }
 
+    function retire(): void { fingers.retire() }
+
     // tapping outside the panel closes it; a swipe doesn't. outside is where the
     // finger came down: what it tapped may have changed the panel by its lift.
     Primitives.Fingers {

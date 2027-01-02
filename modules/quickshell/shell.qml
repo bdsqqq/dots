@@ -84,6 +84,8 @@ ShellRoot {
         // asked for: it never surfaces on a later open.
         if (next.wanted !== "controls" && controlsDetail.id !== "")
             controlsDetail = { id: "", output: "", seq: controlsDetail.seq + 1 }
+        // later: the finger that closed it may still be on its way up.
+        if (was !== "none" && next.wanted === "none" && trigger !== "pull") Qt.callLater(closed)
         // last: whatever becomes of the event, the shell has done its part.
         events.item?.asked(was, next.wanted, trigger ?? (keyed ? "ipc" : "touch"), Date.now() - askedAt)
     }
@@ -346,6 +348,7 @@ ShellRoot {
 
         function toggleCenter(): void {
             root.toggle("center", true)
+            root.retire("center")
         }
 
         function open(): void {
@@ -354,6 +357,7 @@ ShellRoot {
 
         function close(): void {
             root.request("center", false, true)
+            root.retire("center")
         }
     }
 
@@ -404,6 +408,29 @@ ShellRoot {
     function openNow(which: string): void {
         request(which, true, true)
         for (const pull of ownerPulls()) if (pull.owner === which && pull.pulling) pull.take()
+        retire(which)
+    }
+    // `which` was asked for, or closed, by name or for good: no finger has to do with it
+    // any more, nor with an edge. a lift can get lost, and that finger would stay in the
+    // way. what another surface's fingers are at goes on.
+    function retire(which: string): void {
+        // lisgd still has to find the finger it will report (edgeFollowing).
+        if (!edgeStreamEnabled) return
+        const wanted = surfaces.wanted, hosts = { launcher: launcherHosts, controls: controlCenters, center: centerHosts }
+        for (const owner in hosts) if (owner === which || owner !== wanted) for (const w of hosts[owner].instances) w?.retire()
+        if (wanted !== "none" && wanted !== which) return
+        edgeStream.cancel()
+        for (const hosts of [edgeHosts, leftHosts, bottomHosts, topRightHosts, topLeftHosts, topHosts, barHosts])
+            for (const w of hosts.instances) w?.retire()
+    }
+    function closed(): void { if (surfaces.wanted === "none") retire("") }
+    // the screens went off, one turned or left: no lift will come of what was down. a
+    // panel dragged out of sight is closed, or it would be back with the screen.
+    readonly property var outputs: !edgeStreamEnabled ? [] : [niriState.monitorsOn].concat(Quickshell.screens.map(s => [s.name, s.width, s.height, s.orientation]))
+    onOutputsChanged: {
+        const wanted = surfaces.wanted
+        if ({ controls: controlCenters, center: centerHosts }[wanted]?.instances.some(w => w?.slide.hidden)) request(wanted, false, false, "dismiss")
+        retire(wanted)
     }
     function edgeFollowing(zone: string): bool {
         for (const hosts of [edgeHosts, navigationHosts, topRightHosts, topLeftHosts, topHosts, barHosts, centerHosts, controlCenters, launcherHosts]) {
@@ -442,7 +469,7 @@ ShellRoot {
         id: edgeStream
         enabled: root.edgeStreamEnabled && root.niriState.ready && root.niriState.monitorsOn !== false
         busy: enabled && [edgeHosts, leftHosts, bottomHosts, topHosts, topLeftHosts, topRightHosts, barHosts,
-            centerHosts, controlCenters, launcherHosts].some(hosts => hosts.instances.some(w => (w?.contacts ?? w?.slide?.swipe.fingers) > 0))
+            centerHosts, controlCenters, launcherHosts].some(hosts => hosts.instances.some(w => (w?.contacts ?? w?.slide?.swipe.fingers) > 0 && (hosts === barHosts || !w.slide?.hidden)))
         stripFor: root.observedStrip
         onDisconnected: {
             for (const nav of navigationHosts.instances) nav?.streamLost()
@@ -661,6 +688,7 @@ ShellRoot {
 
         function toggleControlCenter(): void {
             root.toggle("controls", true)
+            root.retire("controls")
         }
 
         function open(): void {
@@ -669,6 +697,7 @@ ShellRoot {
 
         function close(): void {
             root.request("controls", false, true)
+            root.retire("controls")
         }
     }
 
@@ -747,7 +776,10 @@ ShellRoot {
         function hide(): void {
             root.barVisible = false
             // a finger still pulling it out would show it again as it lifts.
-            for (const strip of topLeftHosts.instances) strip.take()
+            for (const strip of topLeftHosts.instances) {
+                strip.take()
+                if (root.edgeStreamEnabled) strip.retire()
+            }
         }
     }
 
@@ -758,6 +790,7 @@ ShellRoot {
             root.aimLauncher(null)
             root.launcherQuery = ""
             root.toggle("launcher", false, "ipc")
+            root.retire("launcher")
         }
 
         function open(): void {
@@ -768,6 +801,7 @@ ShellRoot {
 
         function close(): void {
             root.closeLauncher("ipc")
+            root.retire("launcher")
         }
 
         // open with text already typed, e.g. `qs ipc call launcher search "volume 80"`.
