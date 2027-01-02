@@ -86,7 +86,10 @@ export function windowedResult(
       );
       const textWidth = Math.max(1, width - (gutterWidth && gutterWidth + 3));
       const rows = lines.flatMap(({ text, gutter = "" }) => {
-        const wrapped = text ? new Text(text, 0, 0).render(textWidth) : [""];
+        // `Text` renders a blank line as no rows at all.
+        const wrapped = text.trim()
+          ? new Text(text, 0, 0).render(textWidth)
+          : [""];
         if (!gutterWidth) return wrapped;
         return wrapped.map(
           (row, i) =>

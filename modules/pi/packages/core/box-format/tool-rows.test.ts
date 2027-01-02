@@ -643,6 +643,18 @@ describe("rule 3: collapsed output keeps both ends", () => {
         }
   });
 
+  it("keeps whitespace-only lines as blank rows", () => {
+    for (const on of collapsing)
+      for (const width of WIDTHS) {
+        const output = ["t001", "", "  ", "\t", "t002"].join("\n");
+        const c = toolCase(on, "ok", "whitespace-only lines", output);
+        expect(
+          checkWindow(c, width),
+          `rule 3: ${on.tool.name}, ${c.title}, ${width} columns`,
+        ).toEqual(["t001", "", "", "", "t002"]);
+      }
+  });
+
   it("cuts CRLF output at both ends", () => {
     for (const on of collapsing)
       for (const count of COUNTS)

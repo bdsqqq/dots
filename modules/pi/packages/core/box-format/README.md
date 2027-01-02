@@ -13,7 +13,8 @@ wraps the text whole so colors and links can span lines.
    `$ command`, skill shows `using <name> skill`, and the `read_web_page`
    argument keeps the title color.
 3. **collapsed output keeps both ends.** 3 wrapped rows of head, 5 of tail,
-   `· ··· N more lines` between; ctrl+o shows all. covers bash, github, skill,
+   `· ··· N more lines` between; ctrl+o shows all. a blank or whitespace-only
+   line is one blank row. covers bash, github, skill,
    `web_search` and `read_web_page`. ([index.ts](index.ts))
 4. **rows never exceed the width**, down to 20 columns.
    ([rule tests](tool-rows.test.ts))
