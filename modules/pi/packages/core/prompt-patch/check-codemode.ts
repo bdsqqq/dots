@@ -385,7 +385,6 @@ try {
     TMPDIR: temporary,
     PI_CODING_AGENT_DIR: agentDir,
     PI_BIN: child,
-    BDS_PI_LOG_DIR: join(temporary, "logs"),
     PARALLEL_API_KEY: "fixture",
     PI_CODEMODE_PLAN: join(temporary, "plan.json"),
     PI_CODEMODE_NETWORK_LOG: join(temporary, "network.log"),

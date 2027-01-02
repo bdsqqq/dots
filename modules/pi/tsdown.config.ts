@@ -75,7 +75,6 @@ export default defineConfig({
     neverBundle: [
       /^@earendil-works\//,
       /^@sinclair\//,
-      /^evlog(?:\/|$)/,
       /^typescript$/,
     ],
   },
