@@ -15,8 +15,11 @@ wraps the text whole so colors and links can span lines.
    argument keeps the title color.
 3. **collapsed output keeps both ends.** 3 wrapped rows of head, 5 of tail,
    `· ··· N more lines` between; ctrl+o shows all. a blank or whitespace-only
-   line is one blank row, and CRLF is one line break. covers bash, github, skill,
-   `web_search` and `read_web_page`. ([index.ts](index.ts))
+   line is one blank row, and CRLF is one line break. a lone CR at the very end
+   counts as a cut-off CRLF only when the text has another CRLF; otherwise it
+   keeps a blank row, so one line of CRLF output from bash does too: it looks the
+   same as a progress line. covers bash, github, skill, `web_search` and
+   `read_web_page`. ([index.ts](index.ts))
 4. **rows never exceed the width**, down to 20 columns.
    ([rule tests](tool-rows.test.ts))
 5. **links are OSC 8**, through `osc8Link`. ([index.ts](index.ts))

@@ -704,7 +704,8 @@ describe("rule 3: collapsed output keeps both ends", () => {
     for (const on of collapsing)
       for (const count of COUNTS)
         // output cut out of a CRLF text can end in a lone CR.
-        for (const end of web.some(({ tool }) => tool === on.tool)
+        for (const end of count === 1 ||
+        web.some(({ tool }) => tool === on.tool)
           ? [""]
           : ["", "\r"])
           for (const width of WIDTHS) {
@@ -720,6 +721,22 @@ describe("rule 3: collapsed output keeps both ends", () => {
               `rule 3: ${on.tool.name}, ${c.title}, ${width} columns: no doubled rows`,
             ).toEqual(input);
           }
+  });
+
+  it("a last CR keeps its blank row when the text has no CRLF", () => {
+    for (const on of windowed)
+      for (const [output, rows] of [
+        ["progress\r", ["progress", ""]],
+        // one line of CRLF output, after bash drops the final newline.
+        ["a\r", ["a", ""]],
+        ["a\nb\r", ["a", "b", ""]],
+      ] as const) {
+        const c = toolCase(on, "ok", JSON.stringify(output), output);
+        expect(
+          checkWindow(c, 80),
+          `rule 3: ${on.tool.name}, ${c.title}`,
+        ).toEqual(rows);
+      }
   });
 
   it("HTML export has the same two views", async () => {
