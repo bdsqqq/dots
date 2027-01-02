@@ -417,4 +417,32 @@ TestCase {
         compare(closes, 0)
         verify(c.isOpen)
     }
+
+    // rows come, go and change places all over the list while it is scrolled:
+    // a scroll from inside qt's layout freed the row being placed, and crashed.
+    // most runs of this did (run.ts marks what is freed), not all.
+    function test_nothing_scrolls_inside_a_layout() {
+        const line = (id, app, body) => Object.assign(notice(id, "app" + app), { body: body, actions: [] })
+        for (let i = 1; i <= 14; i++) history.record(line(i, i - 1, "one line"))
+        const c = make(), l = list(c)
+        c.isOpen = true
+        tryVerify(() => c.usable && !c.busy)
+        wait(30)
+        let roll = 7, last = 14
+        const below = n => { roll = roll * 48271 % 2147483647; return Math.floor(roll / 2147483647 * n) }
+        for (let k = 0; k < 150; k++) {
+            const all = history.entries, any = () => all[below(all.length)]
+            switch (below(5)) {
+            case 0: history.record(line(any().id, below(5), "one line")); break
+            case 1: if (all.length > 9) history.forget(any().id); break
+            case 2: history.record(line(++last, below(5), below(2) ? "a body that wraps over to a second line of text, and then some" : "one")); break
+            case 3: c.setExpanded(any().key, below(2) === 0); break
+            case 4: l.contentY = l.start + below(1000) / 1000 * Math.max(0, l.end - l.start); break
+            }
+            if (below(2)) wait(below(3) * 16)
+        }
+        tryVerify(() => !c.busy && !l.astray)
+        const held = l.rowItems().find(r => r && r.eid === l.anchorId)
+        if (held) fuzzyCompare(held.y + l.anchorOffset, l.contentY, 1)
+    }
 }

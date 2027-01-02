@@ -711,26 +711,44 @@ PanelWindow {
                     anchoredAt = contentY
                 }
                 function repin(): void {
+                    // the end it was held to may have been a passing guess.
+                    if (pinning) astray = true
                     if (pinning || userMoving) return
                     if (Math.abs(contentY - anchoredAt) > 0.01) {
                         capture()
                         return
                     }
-                    let y = start
+                    // read here: in contentHeight's handler `end` is still the old one.
+                    const top = originY - topMargin, bottom = top + topMargin + contentHeight + bottomMargin - height
+                    let y = top
                     if (anchorId !== 0) {
                         const item = rowItems().find(it => it && it.eid === anchorId)
-                        y = item ? Logic.anchoredY(item.y, anchorOffset, start, end)
-                            : Math.max(start, Math.min(contentY, Math.max(start, end)))
+                        y = item ? Logic.anchoredY(item.y, anchorOffset, top, bottom)
+                            : Math.max(top, Math.min(contentY, Math.max(top, bottom)))
                     }
                     if (Math.abs(y - contentY) < 0.01) return
                     pinning = true
                     contentY = y
-                    anchoredAt = y
+                    // qt may have put it on a whole pixel.
+                    anchoredAt = contentY
                     pinning = false
                 }
                 onContentYChanged: capture()
                 onMovementEnded: capture()
                 onFlickEnded: capture()
+                // a row is placed inside qt's walk over them (layoutVisibleItems),
+                // and a scroll frees the rows it takes out of view, even the
+                // one being placed: what moves the anchor is followed after
+                // the layout, before its frame is drawn.
+                property bool astray: false
+                Connections {
+                    target: list.Window.window
+                    enabled: list.astray
+                    function onAfterAnimating(): void {
+                        list.astray = false
+                        list.repin()
+                    }
+                }
                 onContentHeightChanged: repin()
                 onOriginYChanged: repin()
                 onHeightChanged: {
@@ -745,7 +763,7 @@ PanelWindow {
                     required property int eid
                     required property int index
                     readonly property var modelData: center.byId[eid] ?? null
-                    onYChanged: if (eid === list.anchorId) list.repin()
+                    onYChanged: if (eid === list.anchorId) list.astray = true
                     readonly property var place: center.places[eid] ?? Logic.plainPlace
                     readonly property var slot: place.slot
                     readonly property bool shown: slot.shown

@@ -96,7 +96,8 @@ function beginEvent() { if (eventBreaks === "begin") breakEvent(); return { star
   // all at once: they mostly wait for springs.
   const runs = tests.map((file) => {
     const child = spawn(runner, ["-input", home(file), "-import", join(dir, "stubs"), "-import", join(dirname(runner), "../lib/qt-6/qml")], {
-      env: Object.assign({}, process.env, { QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }),
+      // glibc writes over what is freed, so reading it later shows.
+      env: Object.assign({ MALLOC_PERTURB_: "165" }, process.env, { QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" }),
       timeout: 500_000,
     });
     let log = "";
