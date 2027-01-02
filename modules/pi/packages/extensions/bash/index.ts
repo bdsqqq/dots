@@ -25,11 +25,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { getShellConfig, highlightCode } from "@earendil-works/pi-coding-agent";
 import { withPromptPatch } from "@bds_pi/prompt-patch";
-import {
-  sectionRendererWindowed,
-  type ContentSection,
-  type Excerpt,
-} from "@bds_pi/box-format";
+import { windowedResult } from "@bds_pi/box-format";
 import { getText, getTruncateToWidth } from "@bds_pi/tui";
 import { Type } from "typebox";
 import { withFileLock } from "@bds_pi/mutex";
@@ -617,12 +613,6 @@ function cleanupOutputArtifacts(artifactDirs: Set<string>): void {
   artifactDirs.clear();
 }
 
-/** per-block excerpts for collapsed display — head 3 + tail 5 = 8 visual lines */
-const COLLAPSED_EXCERPTS: Excerpt[] = [
-  { focus: "head" as const, context: 3 },
-  { focus: "tail" as const, context: 5 },
-];
-
 // --- tool factory ---
 
 export function createBashTool(
@@ -728,55 +718,22 @@ export function createBashTool(
 
     // Native bash keeps only five tail lines; this tool keeps head/tail excerpts
     // and command/background metadata from its compound execution protocol.
-    renderResult(result: any, { expanded }: { expanded: boolean }, theme: any) {
-      const Text = getText();
+    renderResult(result: any, options: any, theme: any) {
       const content = result.content?.[0];
-      if (!content || content.type !== "text")
-        return new Text(theme.fg("dim", "(no output)"), 0, 0);
-
-      // extract command from structured details (preferred) or parse from content
-      let text: string = content.text;
-      let command: string = result.details?.command ?? "";
-      if (!command && text.startsWith("$ ")) {
-        const firstNewline = text.indexOf("\n");
-        if (firstNewline !== -1) {
-          command = text.slice(2, firstNewline);
-        }
-      }
+      let text: string = content?.type === "text" ? content.text : "";
       // strip `$ command\n\n` prefix — renderCall already shows it
       if (text.startsWith("$ ")) {
         const sep = text.indexOf("\n\n");
-        if (sep !== -1) {
-          text = text.slice(sep + 2);
-        }
+        if (sep !== -1) text = text.slice(sep + 2);
       }
-
-      if (!text || text === "(no output)")
+      if (!text || text === "(no output)") {
+        const Text = getText();
         return new Text(theme.fg("dim", "(no output)"), 0, 0);
-
-      const lines = text.split("\n");
-
-      const buildSections = (): ContentSection[] => [
-        {
-          blocks: [
-            {
-              lines: lines.map((l) => ({
-                text: theme.fg("toolOutput", l),
-                highlight: true,
-              })),
-            },
-          ],
-        },
-      ];
-
-      return sectionRendererWindowed(
-        buildSections,
-        {
-          collapsed: { excerpts: COLLAPSED_EXCERPTS },
-          expanded: {},
-        },
-        undefined,
-        expanded,
+      }
+      return windowedResult(
+        { content: [{ type: "text", text }] },
+        options,
+        (line) => ({ text: theme.fg("toolOutput", line) }),
       );
     },
 

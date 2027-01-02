@@ -283,6 +283,77 @@ export function sectionRendererWindowed(
   };
 }
 
+/** terminal rows a collapsed result keeps at each end. */
+const HEAD_ROWS = 3;
+const TAIL_ROWS = 5;
+
+const dim = (text: string) => `\x1b[2m${text}\x1b[0m`;
+
+/** one line of output, before wrapping. */
+export interface ResultLine {
+  text: string;
+  /** shown right-aligned before a `│` on the line's first row, e.g. a line number. */
+  gutter?: string | undefined;
+}
+
+/**
+ * Renders a tool's text result. Collapsed, it keeps the first and last rows,
+ * because commands and errors tend to explain themselves at the ends.
+ *
+ * Returns content only: the transcript shell adds the status marker, rail and
+ * footer. `toLine` styles a line or splits off its gutter. It runs per render,
+ * so theme colors stay current.
+ */
+export function windowedResult(
+  result: { content: readonly { type: string; text?: string }[] },
+  { expanded }: { expanded: boolean },
+  toLine: (line: string) => ResultLine = (text) => ({ text }),
+): Component {
+  const content = result.content?.[0];
+  if (content?.type !== "text") return new Text("(no output)", 0, 0);
+  const source = content.text ?? "";
+  let cached: { width: number; rows: string[] } | undefined;
+
+  return {
+    render(width) {
+      if (width <= 0) return [];
+      if (cached?.width === width) return cached.rows;
+
+      const lines = source.split("\n").map(toLine);
+      const gutterWidth = lines.reduce(
+        (max, { gutter = "" }) => Math.max(max, gutter.length),
+        0,
+      );
+      const textWidth = Math.max(1, width - (gutterWidth && gutterWidth + 3));
+      const rows = lines.flatMap(({ text, gutter = "" }) => {
+        const wrapped = text ? new Text(text, 0, 0).render(textWidth) : [""];
+        if (!gutterWidth) return wrapped;
+        return wrapped.map(
+          (row, i) =>
+            `${(i ? "" : gutter).padStart(gutterWidth)} ${dim("│")} ${row}`,
+        );
+      });
+
+      const hidden = rows.length - HEAD_ROWS - TAIL_ROWS;
+      if (!expanded && hidden > 0) {
+        const indent = " ".repeat(gutterWidth && gutterWidth + 1);
+        rows.splice(
+          HEAD_ROWS,
+          hidden,
+          dim(`${indent}· ··· ${hidden} more lines`),
+        );
+      }
+      // a gutter can be wider than the terminal.
+      const clamped = rows.map((row) => truncateToWidth(row, width, "…"));
+      cached = { width, rows: clamped.length ? clamped : [""] };
+      return cached.rows;
+    },
+    invalidate() {
+      cached = undefined;
+    },
+  };
+}
+
 /**
  * wrap visible text in an OSC 8 terminal hyperlink.
  * terminals that support OSC 8 render this as a clickable link;
@@ -2735,6 +2806,66 @@ if (import.meta.vitest) {
     it("handles empty text", () => {
       const result = osc8Link("https://example.com", "");
       expect(result).toBe("\x1b]8;;https://example.com\x07\x1b]8;;\x07");
+    });
+  });
+
+  describe("windowedResult", () => {
+    const render = (
+      text: string,
+      { expanded = false, width = 80 } = {},
+      toLine?: (line: string) => ResultLine,
+    ) =>
+      windowedResult(
+        { content: [{ type: "text", text }] },
+        { expanded },
+        toLine,
+      ).render(width);
+    const plain = (rows: readonly string[]) =>
+      rows.map((row) => row.replace(/\x1b\[[0-9;]*m/g, "").trimEnd());
+    const lines = (count: number) =>
+      Array.from({ length: count }, (_, i) => `line ${i + 1}`);
+
+    it("keeps both ends when collapsed and everything when expanded", () => {
+      expect(plain(render(lines(20).join("\n")))).toEqual([
+        ...lines(3),
+        "· ··· 12 more lines",
+        ...lines(20).slice(-5),
+      ]);
+      expect(plain(render(lines(8).join("\n")))).toEqual(lines(8));
+      expect(plain(render(lines(20).join("\n"), { expanded: true }))).toEqual(
+        lines(20),
+      );
+    });
+
+    it("counts wrapped rows, not source lines", () => {
+      expect(plain(render("x".repeat(100), { width: 10 }))).toEqual([
+        ...Array(3).fill("x".repeat(10)),
+        "· ··· 2 m…",
+        ...Array(5).fill("x".repeat(10)),
+      ]);
+    });
+
+    it("aligns gutters, leaves continuation rows blank and never exceeds the width", () => {
+      const toLine = (line: string) => ({
+        gutter: line.slice(5),
+        text: osc8Link("https://example.com", `${line} 界界`),
+      });
+      const text = lines(20).join("\n");
+      const rows = plain(render(text, { width: 12 }, toLine));
+      expect(rows[0]).toContain(" 1 │ ");
+      expect(rows[1]).toContain("   │ ");
+      expect(rows[3]).toMatch(/^ {3}· ···/);
+      for (const width of [0, 1, 2, 3, 8, 20])
+        expect(
+          render(text, { width }, toLine).every(
+            (row) => nativeVisibleWidth(row) <= width,
+          ),
+        ).toBe(true);
+    });
+
+    it("says so when the result has no text", () => {
+      const empty = windowedResult({ content: [] }, { expanded: false });
+      expect(plain(empty.render(80))).toEqual(["(no output)"]);
     });
   });
 

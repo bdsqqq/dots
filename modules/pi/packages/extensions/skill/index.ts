@@ -26,16 +26,7 @@ import {
 import { Type } from "typebox";
 import { Text } from "@earendil-works/pi-tui";
 import { withPromptPatch } from "@bds_pi/prompt-patch";
-import {
-  sectionRendererWindowed,
-  textSection,
-  type Excerpt,
-} from "@bds_pi/box-format";
-
-const COLLAPSED_EXCERPTS: Excerpt[] = [
-  { focus: "head" as const, context: 3 },
-  { focus: "tail" as const, context: 5 },
-];
+import { windowedResult } from "@bds_pi/box-format";
 
 // --- skill discovery via pi ---
 
@@ -236,31 +227,12 @@ export function createSkillTool(): ToolDefinition<any> {
       } as any;
     },
 
-    renderResult(
-      result: any,
-      { expanded }: { expanded: boolean },
-      _theme: any,
-    ) {
+    renderResult(result, options) {
       const content = result.content?.[0];
-      if (!content || content.type !== "text")
-        return new Text("(no output)", 0, 0);
-      if (content.text.startsWith("<loaded_skill")) {
-        return sectionRendererWindowed(
-          () => [textSection(undefined, "skill loaded", true)],
-          { collapsed: {}, expanded: {} },
-          undefined,
-          expanded,
-        );
-      }
-      return sectionRendererWindowed(
-        () => [textSection(undefined, content.text)],
-        {
-          collapsed: { excerpts: COLLAPSED_EXCERPTS },
-          expanded: {},
-        },
-        undefined,
-        expanded,
-      );
+      // the model needs the instructions; the reader only needs to know they loaded.
+      if (content?.type === "text" && content.text.startsWith("<loaded_skill"))
+        return new Text("skill loaded", 0, 0, (row) => `\x1b[2m${row}\x1b[0m`);
+      return windowedResult(result, options);
     },
   };
 }
