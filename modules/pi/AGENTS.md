@@ -2,6 +2,37 @@
 
 scope: `modules/pi`
 
+## goals
+
+ranked. when two pull against each other, the higher one wins. a brief for a
+subagent names the goal its work serves.
+
+1. **pi-native and portable.** tools are real pi tools we can take with us.
+   no layer that only works inside one client or harness.
+2. **we own the sessions.** they are stored locally, complete, in a format we
+   can read, study and analyze ourselves. they are the source of truth for
+   what an agent did and why something failed. nothing we need lives only on
+   someone else's server. a copy elsewhere is derived, never the original.
+3. **clients are replaceable.** T3 is how Igor works now, because it drives
+   sessions across the fleet from a phone. that is the requirement; T3 is the
+   current answer. the pi terminal is for fixing things, so it has to work.
+4. **the least code that still fits the design intent.** the intent is in the
+   skills: `designing-invocable-operations` (one implementation, thin
+   adapters, composable), `designing-progressive-apis` (useful defaults, room
+   for caller control), `composing-data-driven-ui` (data-backed pieces that
+   work outside their original shell) and `emitting-context-rich-events`. cut
+   what nothing uses; simplify what stays without losing a design choice.
+
+## bars
+
+every change passes these:
+
+- no visible change in the terminal unless Igor approved it.
+- nothing in use is removed. measure use from session files across hosts
+  first, not from one machine.
+- a host that is halfway through an update keeps working.
+- typecheck, build and tests pass.
+
 ## commits
 
 - include the submodule in commit scopes.
