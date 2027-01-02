@@ -38,7 +38,8 @@ installed and waiting for a login: gapless corners, fill within the gaps, pinch 
 - the panel can lose a finger's release. every grab needs its own way out, also after it hands over to another grab.
 - a slot whose release was lost stays marked until its own next down or up. a light or menu entry never acts from it, at the cost of one ignored tap.
 - a finger held perfectly still for 10 s on a light, a caught window or in the overview loses its hold.
-- an app gets all of an edge touch or none of it, as X11 apps take a cancelled one for a click. niri keeps it for up to 120 ms: 12 px inward makes it the shell's, anything else the app's. a slower swipe can still become the shell's within 500 ms, and only then does the app see a cancel. later it is the app's until it lifts.
+- an app gets all of an edge touch or none of it, as X11 apps take a cancelled one for a click. niri keeps it for up to 120 ms: 12 px inward makes it the shell's, anything else the app's. with no other finger down, a slower swipe can still become the shell's from 240 to 500 ms, and only then does the app see a cancel. later it is the app's until it lifts. beside a window that isn't fullscreen there is no such end.
+- a cancel is for all fingers of an app. so a pull never sends one while the app has another finger.
 - over a fullscreen app, moving along an edge belongs to the app. so workspaces don't switch from the sides there, unless the finger comes in first.
 - a failed texture or copy draws plain; it never fails the frame.
 - niri changes get one crash review of what changed, before they are installed.

@@ -1,6 +1,6 @@
 --- a/src/input/edge_hold.rs
 +++ b/src/input/edge_hold.rs
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,478 @@
 +//! Decides whose a touch at the edge is before an app hears of it.
 +//!
 +//! A swipe in from the edge is the shell's, and everything else is the app's. Taking a touch back
@@ -284,7 +284,9 @@
 +                Phase::Late => {
 +                    let (id, landed_ms) = (hold.id.clone(), hold.landed_ms);
 +                    match hold.inward.clone() {
-+                        Some(now) => self.claim_edge_hold(&id, &now, landed_ms + age),
++                        Some(now) => {
++                            self.claim_edge_hold(&id, &now, landed_ms + age);
++                        }
 +                        None => self.give_up_edge_hold(),
 +                    };
 +                }
@@ -2599,7 +2601,7 @@
 +            let under = f.niri().contents_under((40., 500.).into());
 +            assert!(under.surface.is_some());
 +            let mapped = f.niri().layout.focus().unwrap();
-+            assert!(!mapped.sizing_mode().is_fullscreen());
++            assert!(!crate::layout::LayoutElement::sizing_mode(mapped).is_fullscreen());
 +        }
 +        finger(&mut f, 0, (0.04, 0.5), 40, Some(true));
 +        let heard = heard(&mut f, id, &app);
