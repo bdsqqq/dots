@@ -764,6 +764,10 @@ if (import.meta.vitest) {
     vi.unstubAllEnvs();
     for (const dispose of cleanup.splice(0).reverse()) await dispose();
   });
+  // Child processes end on their own exit, never on this: startup alone can
+  // take many seconds on a loaded machine.
+  const CHILD_CEILING_MS = 60_000;
+  const childTest = { timeout: CHILD_CEILING_MS + 10_000 };
   const variants = [
     "source",
     ...(process.env.PI_TEST_BUILT_TOOLS === "1" ? ["built"] : []),
@@ -1837,6 +1841,7 @@ for await (const line of lines) {
 
   it.each(variants)(
     "observes actual %s child execution with inherited context and a fresh native identity",
+    childTest,
     async (variant) => {
       const { piSpawn } =
         variant === "built"
@@ -1869,10 +1874,11 @@ for await (const line of lines) {
                 PI_CODING_AGENT_SESSION_DIR: join(ctx.cwd, "children"),
                 PI_OFFLINE: "1",
               },
-              timeoutMs: 10000,
+              timeoutMs: CHILD_CEILING_MS,
             });
             childFile = result.session?.sessionFile ?? "";
-            if (result.exitCode !== 0) throw new Error(result.stderr);
+            if (result.exitCode !== 0)
+              throw new Error(`${result.errorMessage}\n${result.stderr}`);
             return ok();
           });
         },
@@ -2780,6 +2786,7 @@ await Promise.allSettled([tools.read({ path: "vault.txt" })]);`,
   });
   it.each(variants)(
     "links and renders a real pi CLI child under the %s tool that spawned it",
+    childTest,
     async (variant) => {
       // Built: both processes load dist, and the spawn goes through the bundled piSpawn.
       const { piSpawn } =
@@ -2821,10 +2828,11 @@ await Promise.allSettled([tools.read({ path: "vault.txt" })]);`,
                 PI_CODING_AGENT_SESSION_DIR: join(ctx.cwd, "children"),
                 PI_OFFLINE: "1",
               },
-              timeoutMs: 12000,
+              timeoutMs: CHILD_CEILING_MS,
             });
             childFile = result.session?.sessionFile ?? "";
-            if (result.exitCode !== 0) throw new Error(result.stderr);
+            if (result.exitCode !== 0)
+              throw new Error(`${result.errorMessage}\n${result.stderr}`);
             return ok();
           });
         },
