@@ -2433,7 +2433,7 @@ session.dispose();
             code: `for (const cmd of ["git push", "rm foo"])
   try { await tools.bash({ cmd }); text("resolved"); }
   catch (error) { text("rejected with " + error.message); }
-await Promise.allSettled([tools.read({ path: "vault.txt" })]);`,
+text({ read: await tools.read({ path: "vault.txt" }) });`,
           },
           { id: "script" },
         ),
@@ -2472,6 +2472,10 @@ await Promise.allSettled([tools.read({ path: "vault.txt" })]);`,
     const output = JSON.stringify(owner.content);
     expect(output).toContain("rejected with command rejected: ask first");
     expect(output).not.toContain("resolved");
+    // A refused read resolves to its refusal: read returns it as structured content.
+    expect(
+      owner.content.map((block: { text: string }) => block.text).join("\n"),
+    ).toContain('{"read":"path rejected by tool policy."}');
     expect(f.errors).toEqual([]);
   });
 
