@@ -1879,7 +1879,7 @@
 +}
 --- /dev/null
 +++ b/src/render_helpers/shell_glass.rs
-@@ -0,0 +1,968 @@
+@@ -0,0 +1,981 @@
 +//! Draws the glass of the shell's layer surfaces, see `niri-shell-glass-v1.xml`.
 +//!
 +//! What is below all of the shell is copied once, out of the frame that is being drawn, and all lenses
@@ -1959,6 +1959,10 @@
 +                "#include \"glass-shade.glsl\"",
 +                include_str!("shaders/glass-shade.glsl"),
 +            );
++        #[cfg(test)]
++        let source = CHANGE_SHADER
++            .get()
++            .map_or(source.clone(), |change| change(source));
 +        renderer.with_context(|gl| unsafe {
 +            let program = link_program(gl, include_str!("shaders/edge_blur.vert"), &source)?;
 +            let uniform = |name: &CStr| gl.GetUniformLocation(program, name.as_ptr());
@@ -2316,6 +2320,11 @@
 +    /// How often an error was returned, if that never ends. 0 if it does.
 +    pub static ENDLESS_ERRORS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 +    pub static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++    /// How many pixels were copied, and drawn.
++    pub static PIXELS: std::cell::Cell<[u64; 2]> = const { std::cell::Cell::new([0; 2]) };
++    /// For renderers that are made from now on.
++    pub static CHANGE_SHADER: std::cell::Cell<Option<fn(String) -> String>> =
++        const { std::cell::Cell::new(None) };
 +}
 +
 +/// What a lens refracts.
@@ -2463,6 +2472,8 @@
 +        "the renderer can't copy a framebuffer"
 +    );
 +    let on_screen = visible(frame, dst).context("nothing to copy")?;
++    #[cfg(test)]
++    PIXELS.set([PIXELS.get()[0] + pixels(&[on_screen]), PIXELS.get()[1]]);
 +
 +    let output_size = frame.output_size();
 +    let transform = frame.transformation();
@@ -2572,6 +2583,8 @@
 +    ) -> anyhow::Result<()> {
 +        let program = program(frame).context("no shader")?;
 +        let texture = copy.and_then(|copy| copy.texture.as_ref());
++        #[cfg(test)]
++        PIXELS.set([PIXELS.get()[0], PIXELS.get()[1] + pixels(damage)]);
 +
 +        let corner = Vec2::new(dst.loc.x as f32, dst.loc.y as f32);
 +        let matrix = Mat3::from_cols_array(frame.projection()) * Mat3::from_translation(corner);
@@ -2859,7 +2872,7 @@
 +mod shell_glass;
 --- /dev/null
 +++ b/src/tests/shell_glass.rs
-@@ -0,0 +1,1639 @@
+@@ -0,0 +1,1946 @@
 +//! The glass of the shell: that it is of the same frame as what is behind it and what is on it, and
 +//! that nothing it does or fails to do harms that frame.
 +
@@ -2907,7 +2920,7 @@
 +use crate::render_helpers::glass_timer::{LINES, SWITCH};
 +use crate::render_helpers::shaders::Shaders;
 +use crate::render_helpers::shell_glass::{
-+    COPIES, COPY_ALL, ENDLESS_ERRORS, FAIL_TO_ALLOCATE, FAIL_TO_COPY,
++    CHANGE_SHADER, COPIES, COPY_ALL, ENDLESS_ERRORS, FAIL_TO_ALLOCATE, FAIL_TO_COPY, PIXELS,
 +};
 +use crate::render_helpers::{copy_framebuffer, RenderCtx, RenderTarget};
 +
@@ -4170,7 +4183,8 @@
 +    let mut draw_for = |scene: &mut Scene, time: std::time::Duration| {
 +        let start = std::time::Instant::now();
 +        while start.elapsed() < time {
-+            by = if by == 0. { 10. } else { 0. };
++            // Far enough for another copy.
++            by = if by == 0. { 100. } else { 0. };
 +            scene.set(&[pill(300. + by, 200.)]);
 +            assert!(scene.draw(&mut screen).0);
 +        }
@@ -4498,4 +4512,310 @@
 +        let after = scene.draw(&mut screen).1;
 +        assert_same(&after, &plain, &format!("{part}"));
 +    }
++}
++
++/// Everything of the launcher on an output 800 high: where its glass is, its corners, and its drop.
++/// `deep` is how far it is pulled, in 100 px, and `morph` how much of the card it is. Its foot is
++/// `trail` px behind. As in droplet.ts and Launcher.qml.
++fn launcher(deep: f32, morph: f32, trail: f32) -> Lens {
++    let smooth = |t: f32| {
++        let t = t.clamp(0., 1.);
++        t * t * (3. - 2. * t)
++    };
++    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
++    let d = deep * 100.;
++    let waist = |down: f32| ((down - 62.) / 38.).clamp(0., 1.).powi(2);
++    let behind = 1. - deep.min(1.);
++    let y = d - 53. * behind * behind;
++    let r = 51. - 4.5 * waist(y);
++
++    let middle = 640.;
++    let hangs = {
++        let x = (deep - 1.) * 177.;
++        x.signum() * (1. - 1. / (x.abs() / 72. + 1.)) * 72.
++    };
++    let (top, width, height) = (53. + hangs, 460., 480.);
++    let card = [
++        mix(middle - r, middle - width / 2., morph),
++        mix(y - r, top, morph),
++        mix(2. * r, width, morph),
++        mix(2. * r, height, morph),
++    ];
++    let corner = mix(r, 28., morph.clamp(0., 1.));
++    let cap = r.min(card[3] / 2.);
++    let tear = smooth(morph / 0.45);
++
++    let out = ((y + 53.) / 105.).clamp(0., 1.);
++    let past = smooth((d - 100.) / 30.);
++    let neck = (51f32.min(51. + y) - 31. * waist(y) + 9.5 * past + 1.) * (1. - tear) - 1.;
++    let foot = 57. * out * (2. - out) * (1. - tear);
++    let shoulder = (60. * waist(y) - 14. * past) * (1. - tear);
++    let drop = [
++        card[0] + card[2] / 2.,
++        card[1] + cap,
++        cap * (1. - tear),
++        neck,
++    ];
++    let root = middle - trail;
++
++    let (mut left, mut right) = (card[0], card[0] + card[2]);
++    let mut bottom = card[1] + card[3];
++    let hanging = tear < 1.;
++    if hanging {
++        left = left.min(root.min(drop[0]) - 112.);
++        right = right.max(root.max(drop[0]) + 112.);
++        bottom = bottom.max(drop[1] + drop[2] + 8.);
++    }
++    let size = [right - left, bottom.max(1.)];
++    let shape = ([card[0] - left, card[1], card[2], card[3]], corner);
++    let mut lens = lens(left, 0., size, &[shape]);
++    if hanging {
++        lens[14] = drop;
++        lens[15] = [root, tear, foot, shoulder];
++        lens[16] = [18. - left, 18., 1., 0.];
++    }
++
++    // Black at its top.
++    let down = ((y - 60.) / 35.).clamp(0., 1.);
++    let from = mix(32. * down, card[1], smooth(morph));
++    let length = mix(97. + 13. * down, card[3], smooth(morph));
++    lens[18] = [1., mix(0.1, 0.38, smooth(morph)), 0.03, 0.1];
++    lens[19] = [0., length, 0., 0.];
++    lens[20] = [18., 18. + from, 18. + size[0], 18. + size[1]];
++    lens[26][1] = 0.18 * smooth((morph - 0.45) / 0.55);
++    lens
++}
++
++/// At rest, where nothing is drawn above it.
++fn card() -> Lens {
++    let shape = ([0., 0., 460., 480.], 28.);
++    with(lens(410., 53., [460., 480.], &[shape]), |lens| {
++        lens[18] = [1., 0.38, 0.03, 0.1];
++        lens[19] = [0., 480., 0., 0.];
++        lens[20] = [18., 18., 478., 498.];
++    })
++}
++
++/// Hanging, as its neck parts, torn off with a bounce, and as the card.
++fn launchers() -> Vec<(String, Lens)> {
++    let mut states = Vec::new();
++    for morph in [
++        0., 0.03, 0.08, 0.15, 0.25, 0.35, 0.44, 0.449, 0.45, 0.46, 0.7, 1., 1.08,
++    ] {
++        for deep in [0.15, 0.6, 0.9, 1., 1.4, 3.] {
++            for trail in [0., 7.3, 120.] {
++                // Only the neck has a foot.
++                if morph >= 0.45 && trail > 0. {
++                    continue;
++                }
++                let what = format!("{deep} deep, {morph} a card, {trail} behind");
++                states.push((what, launcher(deep, morph, trail)));
++            }
++        }
++    }
++    states.push(("at rest".to_owned(), card()));
++    states
++}
++
++/// Red is how often a pixel looks at the copy, green whether it goes all the way, and blue whether it
++/// ever looks for something that isn't in the copy.
++fn counting(source: String) -> String {
++    let (before, last) = source.rsplit_once("color = dithered").unwrap();
++    let rest = last.split_once(';').unwrap().1;
++    let source = format!("{before}color = vec4(samples, whole, outside, 255.0) / 255.0;{rest}");
++    for part in [
++        "return textureLod(tex",
++        "if (isFlat) return",
++        "vec3 behind(",
++    ] {
++        assert_eq!(source.matches(part).count(), 1, "{part}");
++    }
++    source
++        .replace(
++            "vec3 behind(",
++            "float samples = 0.0, whole = 0.0, outside = 0.0;\nvec3 behind(",
++        )
++        .replace(
++            "return textureLod(tex",
++            "vec2 uv = (to_tex * vec3(at * scale, 1.0)).xy;
++            if (any(lessThan(uv, vec2(-1e-5))) || any(greaterThan(uv, vec2(1.00001)))) outside = 255.0;
++            samples += 1.0;
++            return textureLod(tex",
++        )
++        .replace("if (isFlat) return", "if (!isFlat) whole = 255.0;\n    if (isFlat) return")
++}
++
++/// Samples, pixels that go all the way, and pixels that look outside of the copy.
++fn count(pixels: &Pixels, lens: &Lens, scale: f32) -> [u64; 3] {
++    let edge = |at: f32, most: usize| ((at * scale).max(0.) as usize).min(most);
++    let (w, h) = (pixels.width, pixels.data.len() / 4 / pixels.width);
++    let [x, y, ..] = lens[0];
++    let [width, height, ..] = lens[1];
++    let mut all = [0; 3];
++    // Without what is half outside.
++    for y in edge(y, h) + 2..edge(y + height, h) - 2 {
++        for x in edge(x, w) + 2..edge(x + width, w) - 2 {
++            let [samples, whole, outside, _] = pixels.at(x, y);
++            all[0] += u64::from(samples);
++            all[1] += u64::from(whole == 255);
++            all[2] += u64::from(outside == 255);
++        }
++    }
++    all
++}
++
++/// Wherever the launcher is on its way, all it refracts is in the copy. That is much less once its neck
++/// is gone.
++#[test]
++fn egl_shell_glass_of_the_launcher_has_all_it_refracts() {
++    for scale in [1., 1.5] {
++        let output = format!("scale {scale}");
++        CHANGE_SHADER.set(Some(counting));
++        let mut counted = Scene::new(&output);
++        CHANGE_SHADER.set(None);
++        let mut scene = Scene::new(&output);
++        scene.move_window(290.);
++        let mut last = None;
++        for (what, lens) in launchers() {
++            let what = format!("{output}, {what}");
++            counted.set(&[lens]);
++            let [samples, _, outside] = count(&counted.fresh(), &lens, scale);
++            assert!(samples > 0, "{what}");
++            assert_eq!(outside, 0, "{what}");
++
++            scene.set(&[lens]);
++            PIXELS.take();
++            let some = scene.fresh();
++            let [copied, _] = PIXELS.take();
++            COPY_ALL.set(true);
++            let all = scene.fresh();
++            COPY_ALL.set(false);
++            assert_rounded(&some, &all, &what);
++
++            let has_neck = lens[16][2] > 0.;
++            if last == Some(true) && !has_neck {
++                println!("{what}: {copied} px are copied without the neck");
++            }
++            last = Some(has_neck);
++        }
++    }
++}
++
++/// What a box has in its middle is drawn with less work, and is the same.
++#[test]
++fn egl_shell_glass_is_the_same_where_it_is_flat() {
++    for scale in [1., 1.5] {
++        let output = format!("scale {scale}");
++        CHANGE_SHADER.set(Some(|source| {
++            let flat = "bool isFlat = dIn >= flatFrom();";
++            assert_eq!(source.matches(flat).count(), 1);
++            source.replace(flat, "bool isFlat = false;")
++        }));
++        let mut slow = Scene::new(&output);
++        CHANGE_SHADER.set(None);
++        let mut fast = Scene::new(&output);
++
++        let mut lenses = launchers();
++        // Without the black.
++        let clear = |(what, lens): &(String, Lens)| {
++            let clear = with(*lens, |lens| lens[18] = [0., 0., 0.03, 0.1]);
++            (format!("{what}, clear"), clear)
++        };
++        lenses.extend(lenses.iter().map(clear).collect::<Vec<_>>());
++        for (kind, all) in kinds() {
++            lenses.extend(all.into_iter().map(|lens| (kind.to_owned(), lens)));
++        }
++        let (mut pixels, mut most, mut frames) = (0, 0, 0);
++        for (what, lens) in lenses {
++            slow.move_window(290.);
++            fast.move_window(290.);
++            slow.set(&[lens]);
++            fast.set(&[lens]);
++            let (slow, fast) = (slow.fresh(), fast.fresh());
++            let off = fast.off(&slow);
++            if off.0 > 0 {
++                println!(
++                    "{output}, {what}: {} px differ, by {} at most",
++                    off.0, off.1
++                );
++            }
++            let (w, h) = (fast.width, fast.data.len() / 4 / fast.width);
++            let all = (0..h).flat_map(|y| (0..w).map(move |x| (x, y)));
++            let places = all.filter(|(x, y)| off.0 > 0 && fast.at(*x, *y) != slow.at(*x, *y));
++            for (x, y) in places.take(8) {
++                println!(
++                    "  at {x}, {y}: {:?}, was {:?}",
++                    fast.at(x, y),
++                    slow.at(x, y)
++                );
++            }
++            pixels += off.0;
++            most = most.max(off.1);
++            frames += 1;
++        }
++        println!("{output}: {frames} frames, {pixels} px differ, by {most} at most");
++        assert_eq!(pixels, 0, "{output}: by {most} at most");
++    }
++}
++
++/// What the launcher's glass costs. The handheld says what that is in time.
++#[test]
++fn egl_shell_glass_of_the_launcher_costs_no_more_than_it_has_to() {
++    let card = card();
++    let necked = launcher(0.9, 0., 0.);
++    CHANGE_SHADER.set(Some(counting));
++    let mut counted = Scene::new("scale 1.5");
++    CHANGE_SHADER.set(None);
++    for (what, lens) in [
++        ("the card", card),
++        ("the drop", necked),
++        ("the pill", pill(300., 200.)),
++    ] {
++        counted.set(&[lens]);
++        PIXELS.take();
++        let pixels = counted.fresh();
++        let [copied, drawn] = PIXELS.take();
++        let [samples, whole, _] = count(&pixels, &lens, 1.5);
++        println!("{what}: {copied} px copied, {drawn} drawn, {whole} of them all the way, {samples} samples");
++    }
++
++    let mut scene = Scene::new("scale 1.5");
++    let mut screen = scene.screen();
++    scene.set(&[card]);
++    scene.draw(&mut screen);
++    let mut costs = |what: &str, step: &mut dyn FnMut(&mut Scene, usize)| {
++        const FRAMES: usize = 24;
++        PIXELS.take();
++        COPIES.take();
++        let drawn = (0..FRAMES)
++            .filter(|i| {
++                step(&mut scene, *i);
++                scene.draw(&mut screen).0
++            })
++            .count();
++        let cost = PIXELS.take().map(|pixels| pixels / FRAMES as u64);
++        let copies = COPIES.take();
++        println!("{what}: {drawn} of {FRAMES} frames, {copies} copies, {cost:?} px per frame");
++        (drawn, copies, cost)
++    };
++
++    assert_eq!(costs("open, all still", &mut |_, _| ()), (0, 0, [0; 2]));
++    let (.., cost) = costs("open over a game", &mut |scene, i| {
++        scene.move_window(290. + (i % 2) as f64)
++    });
++    // All of the output is 2304000.
++    assert!(cost[0] < 900_000, "{cost:?}");
++    let pull = |i: usize| launcher(0.3 + i as f32 * 0.03, 0., 0.);
++    let (_, copies, _) = costs("a pull over a still desktop", &mut |scene, i| {
++        scene.set(&[pull(i)])
++    });
++    assert!(copies <= 4, "{copies}");
++    costs("a pull over a game", &mut |scene, i| {
++        scene.set(&[pull(i)]);
++        scene.move_window(290. + (i % 2) as f64);
++    });
++    costs("it grows to the card over a game", &mut |scene, i| {
++        scene.set(&[launcher(1.1, i as f32 / 23., 0.)]);
++        scene.move_window(290. + (i % 2) as f64);
++    });
 +}
