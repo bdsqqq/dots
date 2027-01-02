@@ -16,7 +16,6 @@
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "catalog:",
-    "@earendil-works/pi-tui": "catalog:",
     "vitest": "^5.1.0"
   },
   "pi": {
