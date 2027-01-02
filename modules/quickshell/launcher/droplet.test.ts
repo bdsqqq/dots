@@ -1,13 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dropBack, dropBlob, dropClear, dropExit, dropFade, dropField, dropFloat, dropInk, dropOpenFrom, dropPlace, dropShadow, dropShape, dropTorn, dropTravel, dropVeil, iconPlace, type Drop } from "./droplet.ts";
+import { dropBack, dropBlob, dropClear, dropExit, dropFade, dropField, dropFloat, dropInk, dropLay, dropOpenFrom, dropPlace, dropShadow, dropShape, dropTall, dropTorn, dropTravel, dropVeil, iconPlace, type Drop } from "./droplet.ts";
 import { gooFrame, roundedRectDistance } from "../controlcenter/goo.ts";
 import { rect } from "../controlcenter/grid.ts";
 import { spring, type Tuning } from "../primitives/fluid.ts";
 import { edgeVeilAt, glassTile } from "../primitives/glass.ts";
 import { inflate } from "../primitives/surfaces.ts";
 import { springSettled, springStep } from "../primitives/knob.ts";
+import { stretchOf } from "../primitives/material.ts";
+import { beadDepth, beadShape, beadSize } from "../primitives/navigation.ts";
 
 const at = (d: number, m = 0, x = 640, root = 640): Drop => {
   const b = dropBlob(d);
@@ -320,7 +322,160 @@ test("light ink reads over a white window, the lowest row too", () => {
   }
 });
 
+// an edge's bead (../primitives/NavigationBlob.qml): the drop, as tall as the bead is, and leaning.
+const bead = (pull: number, lean = 0, seat = 0): Drop & { readonly lean: number; readonly tip: number } => {
+  const { tip } = beadShape(beadDepth(pull), seat);
+  return { ...dropTall(tip, 0), lean, tip };
+};
+const pulls = [2, 8, 20, 40, 66, 120, 200, 400, 1280];
+/** how far out the black is at height y, on the side `way`. */
+const edge = (s: Drop, y: number, way: number): number => {
+  let lo = 0, hi = 400;
+  while (hi - lo > 1e-3) { const x = (lo + hi) / 2; if (dropField(s.x + way * x, y, s) < 0) lo = x; else hi = x; }
+  return lo;
+};
+/** the lean at each frame of a finger moved along the edge by `path`'s [px/s, s], as the bead has it. */
+const leans = (path: readonly (readonly [number, number])[], hz = 120): number[] => {
+  const out: number[] = [];
+  let x = 0, foot = { x: 0, v: 0 };
+  for (const [v, s] of path) for (let i = 0; i < Math.round(s * hz); i++) {
+    x += v / hz;
+    foot = springStep(foot, x, spring(0.35).omega, spring(0.35).zeta, 1 / hz);
+    out.push(stretchOf(x - foot.x, beadSize));
+  }
+  return out;
+};
+
+test("a bead is the launcher's drop, as tall as the rule has it", () => {
+  for (const d of pulls) for (const seat of [0, 1]) {
+    const s = bead(d, 0, seat);
+    assert.ok(Math.abs(s.y + s.r - s.tip) < 1e-6, `${d}: ${s.y + s.r}, not ${s.tip}`);
+    assert.equal(s.root, s.x);
+    assert.equal(s.tear, 0);
+  }
+  for (const d of [5, 30, 60, 99]) {
+    const b = dropBlob(d), t = dropTall(b.y + b.r, 640), s = at(d);
+    for (const k of ["y", "r", "neck", "foot", "shoulder"] as const) assert.ok(Math.abs(t[k] - s[k]) < 1e-6, `${d}: ${k}`);
+  }
+});
+
+test("not leaning it is the very same field", () => {
+  for (const d of [0, 30, 70, 100]) for (let x = 500; x < 780; x += 7) for (let y = 0; y < 180; y += 5) {
+    assert.equal(dropField(x, y, { ...at(d), lean: 0 }), dropField(x, y, at(d)));
+  }
+});
+
+test("the tail grows with speed, ever harder, turns around with the finger and goes when it stops", () => {
+  const end = (v: number) => leans([[v, 1]]).at(-1)!;
+  for (const [v, px] of [[200, 14], [500, 24], [1500, 40]] as const) for (const way of [1, -1]) assert.ok(Math.abs(end(way * v) - way * px) < 0.5, `${v}px/s: ${end(way * v)}`);
+  // turned around it goes through none, by no more a frame than the finger and the foot part.
+  const back = leans([[1500, 0.3], [-1500, 0.3]]);
+  assert.ok(back.at(36)! > 0 && back.at(-1)! < -30);
+  back.forEach((l, i) => assert.ok(i === 0 || Math.abs(l - back[i - 1]!) < 25, `${i}: ${back[i - 1]} to ${l}`));
+  const still = leans([[1500, 0.3], [0, 1]]).slice(36);
+  const gone = still.findIndex((l) => Math.abs(l) < 1) / 120;
+  assert.ok(gone > 0.3 && gone < 0.42, `${gone}s`);
+  still.forEach((l, i) => assert.ok(l >= 0 && (i === 0 || l <= still[i - 1]!), "it swings"));
+});
+
+test("leaning, the head stays, the back is drawn out and the front hardly moves", () => {
+  for (const d of pulls.filter((d) => d >= 20)) for (const seat of [0, 1]) {
+    const rest = bead(d, 0, seat);
+    const was = [edge(rest, 1, -1), edge(rest, 1, 1)] as const;
+    let back = was[0];
+    for (const lean of [6, 13, 23, 39, 70]) {
+      const s = bead(d, lean, seat), other = bead(d, -lean, seat);
+      const why = `pulled ${d}, leaning ${lean}`;
+      assert.ok(Math.abs(reach(s) - reach(rest)) <= 0.25, `${why}: ${reach(s)} tall, not ${reach(rest)}`);
+      assert.ok(edge(s, 1, -1) > back, `${why}: ${edge(s, 1, -1)} after ${back}`);
+      back = edge(s, 1, -1);
+      // the press and the join with the bezel all but cancel there; further in it only gives.
+      const moved = edge(s, 1, 1) - was[1];
+      assert.ok(Math.abs(moved) < (back - was[0]) / 2, `${why}: the front by ${moved}, the back by ${back - was[0]}`);
+      assert.ok(Math.abs(edge(s, s.tip / 2, 1) - edge(rest, s.tip / 2, 1)) < 3, `${why}: its wall`);
+      for (let y = 1; y < s.tip; y += 3) for (const x of [-90, -50, -20, 0, 20, 50, 90]) assert.ok(Math.abs(dropField(x, y, s) - dropField(-x, y, other)) < 1e-9, `${why}: not the same both ways`);
+    }
+  }
+});
+
+test("leaning, it never leaves the bezel nor comes apart", () => {
+  const path = [[200, 0.3], [1500, 0.3], [-1500, 0.2], [0, 0.3], [5000, 0.1]] as const;
+  for (const d of pulls) for (const lean of leans(path, 60)) {
+    const s = bead(d, lean);
+    for (let y = 0; y < s.tip - 0.5; y += 1) assert.ok(dropField(0, y, s) < 0, `pulled ${d}, leaning ${lean}: a gap at ${y}`);
+  }
+});
+
+const tips = [10, 12, 16, 20, 23, 30, 35, 45.9, 60, 80, 100, 120, 145];
+
+test("leaning, there is nothing loose under it", () => {
+  // wherever it is black it is black up to the bezel, at the handheld's own px. tall, its waist is in the way.
+  for (const tip of tips.filter((tip) => tip < 110)) for (const lean of [0, 0.02, 0.5, 1, 2, 3, 8, 14, 25, 40, -14, -40]) {
+    const s = { ...dropTall(tip, 0), lean };
+    for (let x = -200; x <= 200; x += 2 / 3) {
+      let clear = false;
+      for (let y = 1 / 3; y < tip + 4; y += 2 / 3) {
+        if (dropField(x, y, s) >= 0) clear = true;
+        else assert.ok(!clear, `${tip} tall, leaning ${lean}: loose at ${x}, ${y}`);
+      }
+    }
+  }
+});
+
+test("leaning, its front is smooth: no notch at the wall, nor a corner further out", () => {
+  for (const tip of tips) for (const lean of [0.02, 0.5, 1, 2, 3, 8, 14, 25, 40, -14, -40]) {
+    const s = { ...dropTall(tip, 0), lean };
+    // the outline as seen from the bezel under the head, then walked in half px.
+    const line: [number, number][] = [];
+    const put = (x: number, y: number) => {
+      for (let at = line.at(-1); ; at = line.at(-1)) {
+        const d = at ? Math.hypot(x - at[0], y - at[1]) : 1;
+        if (!at) { line.push([x, y]); return; }
+        if (d < 0.5) return;
+        line.push([at[0] + ((x - at[0]) * 0.5) / d, at[1] + ((y - at[1]) * 0.5) / d]);
+      }
+    };
+    for (let a = 1; a < 89.5; a += 0.25) {
+      const dx = Math.sign(lean) * Math.sin((a * Math.PI) / 180), dy = Math.cos((a * Math.PI) / 180);
+      let lo = 160;
+      while (lo > 1 && dropField(dx * lo, dy * lo, s) >= 0) lo -= 0.5;
+      let hi = lo + 0.5;
+      for (let i = 0; i < 14; i++) { const r = (lo + hi) / 2; if (dropField(dx * r, dy * r, s) < 0) lo = r; else hi = r; }
+      put(Math.abs(dx) * lo, dy * lo);
+    }
+    for (let i = 4; i < line.length - 4 && line[i]![1] >= 1; i++) {
+      const way = (a: number, b: number) => Math.atan2(line[b]![1] - line[a]![1], line[b]![0] - line[a]![0]);
+      const turn = Math.abs(way(i - 3, i) - way(i, i + 3)), deg = (Math.min(turn, 2 * Math.PI - turn) * 180) / Math.PI;
+      assert.ok(deg < 15, `${tip} tall, leaning ${lean}: turns ${deg} in 3px at ${line[i]}`);
+    }
+  }
+});
+
+test("coming to rest, its foot doesn't jump as the lean goes", () => {
+  for (const tip of tips) for (const way of [1, -1]) {
+    const s = dropTall(tip, 0);
+    for (let x = -120; x <= 120; x += 1) for (const y of [0.5, 2, 5, 10]) {
+      const still = dropField(x, y, s), nearly = dropField(x, y, { ...s, lean: 0.011 * way });
+      assert.ok(Math.abs(nearly - still) < 0.05, `${tip} tall: ${nearly} then ${still} at ${x}, ${y}`);
+    }
+  }
+});
+
+test("a layer leans by its share: all at the bezel, none at the far end", () => {
+  const s = bead(66);
+  assert.equal(dropLay(0, s), 1);
+  assert.ok(dropLay(s.tip, s) < 1e-9);
+  assert.ok(Math.abs(dropLay(s.tip / 2, s) - 0.25) < 1e-6);
+});
+
 test("liquidglass.frag has the same field", () => {
   const src = readFileSync(new URL("../primitives/shaders/liquidglass.frag", import.meta.url), "utf8");
-  for (const line of ["h * h / (4.0 * k)", "smin(p.y + 1.0, smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w), pourNeck.z)", "(1.0 - pourNeck.y) * 0.5", "- pourDrop.w;"]) assert.ok(src.includes(line), line);
+  for (const line of ["h * h / (4.0 * k)", "smin(n, length(p - pourDrop.xy) - pourDrop.z, pourNeck.w)", "(1.0 - pourNeck.y) * 0.5", "- pourDrop.w;",
+    "if (abs(pourLean) <= 0.01) return smin(p.y + 1.0, pourBody(p), pourNeck.z);",
+    "float lay = 1.0 - min(p.y / max(pourDrop.y + pourDrop.z, 1.0), 1.0);", "float tail = abs(pourLean) * lay * lay;",
+    "float flare = max(pourNeck.z * 0.5, 1.0);", "float wide = 2.0 * (pourDrop.z + pourNeck.z * 0.5);", "float past = (p.x - pourDrop.x) * way - pourDrop.z;",
+    "float back = wide / (wide + tail);", "p.x = pourDrop.x + way * (pourDrop.z + back * past - ((flare + tail) / flare - back) * smin(-past, 0.0, 8.0));",
+    "vec2 h = vec2(6.0, 0.0);", "vec2 v = vec2(0.0, 0.5);", "(pourLeant(p + h) - pourLeant(p - h)) / 12.0, pourLeant(p + v) - pourLeant(p - v)",
+    "float by = smoothstep(0.01, 2.0, abs(pourLean));",
+    "return smin(p.y + 1.0, pourLeant(p) / mix(1.0, max(smin(slope, 3.0, 1.0), 0.4), by), pourNeck.z);"]) assert.ok(src.includes(line), line);
 });
