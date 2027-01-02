@@ -5,7 +5,8 @@
 // the bar while it covers the top strips (../Bar.qml), or an open surface that
 // covers its own strip and only watches. the maths is edge.ts.
 //
-// it only opens: a pull on a surface that is already open moves nothing.
+// it only opens: a pull on a surface that is already open moves nothing, unless a
+// finger left it out of sight (Slide `hidden`).
 //
 // @prop zone, by - what the log calls the zone and the window it landed on
 // @prop owner - what it opens: primitives/surfaces.ts Owner, or "bar"
@@ -153,15 +154,16 @@ QtObject {
     }
     function follow(began: bool): void {
         if (!pressed) following = true
-        if (began && opened) {
+        if (began && opened && !surface?.hidden) {
             pull = Logic.edgeCancel(pull)
             idle = true
             tell()
             return
         }
+        const asks = began && !opened
         pulled = surface
         surface.pullTo(preview ? Logic.launcherPreview(pull, surface.travel) : pull, root)
-        if (began) requested(true)
+        if (asks) requested(true)
         if (began) tell()
     }
     function tell(): void {

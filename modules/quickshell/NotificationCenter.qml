@@ -104,6 +104,7 @@ PanelWindow {
 
     // open, close, the edge pull and the drag back all move this.
     readonly property alias slide: motion
+    function retire(): void { fingers.retire() }
     readonly property alias position: motion.position
     readonly property alias mapped: motion.mapped
     readonly property alias usable: motion.usable
@@ -115,6 +116,7 @@ PanelWindow {
         isOpen: center.isOpen
         revealed: snapshot.revealed
         travel: center.columnWidth
+        blank: center.sideGap
         size: travel
         openFrom: Logic.edgeOpenFrom(travel)
         closeFrom: 1 - Logic.centerDismiss
@@ -132,6 +134,7 @@ PanelWindow {
             center.unmapped()
         }
         onCloseRequested: center.closeRequested()
+        onLost: fingers.retire()
     }
     Connections {
         target: snapshot
@@ -166,12 +169,12 @@ PanelWindow {
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-notification-center"
-    WlrLayershell.keyboardFocus: !usable ? WlrKeyboardFocus.None
+    WlrLayershell.keyboardFocus: !motion.takes ? WlrKeyboardFocus.None
         : keyboardYield ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
-    // closing: input drops at once, the exit plays under it.
+    // closing, or dragged out of sight: input drops at once.
     mask: Primitives.Cover {
-        item: center.usable ? stage : emptyMask
+        item: motion.takes ? stage : emptyMask
         holes: center.holes
     }
     Item { id: emptyMask; width: 0; height: 0 }
@@ -491,6 +494,7 @@ PanelWindow {
         }
 
         Primitives.Fingers {
+            id: fingers
             anchors.fill: parent
             z: 1
             showing: center.mapped
