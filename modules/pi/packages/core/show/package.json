@@ -7,9 +7,6 @@
   "exports": {
     ".": "./index.ts"
   },
-  "dependencies": {
-    "@earendil-works/pi-tui": "catalog:"
-  },
   "devDependencies": {
     "vitest": "^5.1.0"
   }

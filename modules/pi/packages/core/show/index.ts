@@ -1,9 +1,7 @@
 /**
  * show — excerpt-based windowing for tool output.
  *
- * two layers:
- *   windowItems<T>() — generic windowing primitive. operates on any array.
- *   show()           — text-specific wrapper: Text.render() → windowItems<string>().
+ * windowItems<T>() is a generic windowing primitive. operates on any array.
  *
  * focus semantics:
  *   "head"  — first `context` items (one-sided from start)
@@ -13,8 +11,6 @@
  * multiple excerpts are sorted and merged when overlapping or adjacent.
  * gaps get an elision marker via the caller-provided makeElision factory.
  */
-
-import { Text } from "@earendil-works/pi-tui";
 
 export interface Excerpt {
   focus: number | "head" | "tail";
@@ -90,44 +86,6 @@ export function windowItems<T>(
   }
 
   return { items: result, skippedRanges };
-}
-
-// --- text-specific wrapper ---
-
-export interface ShowResult {
-  /** visual lines to render, with "... (N lines) ..." elision markers for gaps */
-  visualLines: readonly string[];
-  /** ranges of visual lines omitted, as [startInclusive, endExclusive] pairs */
-  skippedRanges: Array<[number, number]>;
-}
-
-/**
- * text-specific windowing: expands text to visual lines via pi-tui Text,
- * then applies excerpt windowing.
- */
-export function show(
-  text: string,
-  excerpts: Excerpt[],
-  width: number,
-  paddingX = 0,
-): ShowResult {
-  if (!text) {
-    return { visualLines: [], skippedRanges: [] };
-  }
-
-  const allVisualLines = new Text(text, paddingX, 0).render(width);
-
-  if (excerpts.length === 0) {
-    return { visualLines: allVisualLines, skippedRanges: [] };
-  }
-
-  const result = windowItems(
-    allVisualLines,
-    excerpts,
-    (count) => `... (${count} ${count === 1 ? "line" : "lines"}) ...`,
-  );
-
-  return { visualLines: result.items, skippedRanges: result.skippedRanges };
 }
 
 // --- inline tests ---
@@ -251,50 +209,6 @@ if (import.meta.vitest) {
       );
       expect(result.items).toEqual(["a", "b", "c"]);
       expect(result.skippedRanges).toEqual([]);
-    });
-  });
-
-  describe("show", () => {
-    it("returns empty for empty text", () => {
-      const result = show("", [{ focus: "head", context: 2 }], 80);
-      expect(result.visualLines).toEqual([]);
-      expect(result.skippedRanges).toEqual([]);
-    });
-
-    it("returns all lines when no excerpts", () => {
-      const result = show("a\nb\nc", [], 80);
-      // Text.render() pads each line to width
-      expect(result.visualLines.length).toBe(3);
-      expect(result.visualLines[0]?.trim()).toBe("a");
-      expect(result.visualLines[1]?.trim()).toBe("b");
-      expect(result.visualLines[2]?.trim()).toBe("c");
-      expect(result.skippedRanges).toEqual([]);
-    });
-
-    it("applies head excerpt to visual lines", () => {
-      const text = "line1\nline2\nline3\nline4\nline5";
-      const result = show(text, [{ focus: "head", context: 2 }], 80);
-      expect(result.visualLines.length).toBe(3);
-      expect(result.visualLines[0]?.trim()).toBe("line1");
-      expect(result.visualLines[1]?.trim()).toBe("line2");
-      expect(result.visualLines[2]).toBe("... (3 lines) ...");
-      expect(result.skippedRanges).toEqual([[2, 5]]);
-    });
-
-    it("uses singular 'line' for single skipped line", () => {
-      const text = "line1\nline2\nline3";
-      const result = show(text, [{ focus: "head", context: 2 }], 80);
-      expect(result.visualLines.length).toBe(3);
-      expect(result.visualLines[0]?.trim()).toBe("line1");
-      expect(result.visualLines[1]?.trim()).toBe("line2");
-      expect(result.visualLines[2]).toBe("... (1 line) ...");
-    });
-
-    it("wraps long lines at width", () => {
-      const longLine = "a".repeat(100);
-      const result = show(longLine, [], 50);
-      // Text.render() wraps at 50 chars
-      expect(result.visualLines.length).toBeGreaterThan(1);
     });
   });
 }

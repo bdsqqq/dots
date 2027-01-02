@@ -45,8 +45,6 @@
     "@earendil-works/pi-claude-code": "github:earendil-works/pi-claude-code#53f46bb5f05ac97c01f077b5bc7b6bb765ce415f",
     "@earendil-works/pi-telemetry": "1.11.0",
     "defuddle": "^0.19.13",
-    "diff": "^9.0.0",
-    "evlog": "^2.39.0",
     "jiti": "^2.7.0",
     "linkedom": "^0.18.15"
   },

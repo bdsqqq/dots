@@ -7,22 +7,26 @@
  * glob patterns. default action when no rule matches: allow.
  *
  * shape mirrors a simple permission rule format (tool + glob matches + action):
- *   { tool, matches?, action, message? }
+ *   { id?, tool, matches?, action, message? }
  *
  * only "allow" and "reject" actions for now — no "ask" or "delegate"
  * because pi's tool execute API has no confirmation mechanism.
  */
 
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expandPath, isPathWithin, resolveToAbsolute } from "@bds_pi/fs";
+import { isPolicyRuleId } from "@bds_pi/tool-failure";
 
 // --- types ---
 
 type ToolPolicyPattern = string | string[];
 
 export interface ToolPolicyRule {
+  /** names the rule in telemetry; see `policyRuleIdentifier`. */
+  id?: string;
   tool: string;
   matches?: {
     cmd?: ToolPolicyPattern;
@@ -45,6 +49,8 @@ export interface ToolPolicyParams {
 export interface ToolPolicyVerdict {
   action: "allow" | "reject";
   message?: string;
+  /** identifies the rejecting rule; only on a reject. */
+  policyRule?: string;
 }
 
 // --- glob matching ---
@@ -118,6 +124,24 @@ function matchesWithin(
   });
 }
 
+// --- rule identity ---
+
+/**
+ * a bounded identifier for a rule that survives reordering and rewording: its
+ * `id` when well formed, else a digest of what it matches. to resolve a digest,
+ * hash the rules of the policy file that was live at the time.
+ */
+export function policyRuleIdentifier(rule: ToolPolicyRule): string {
+  if (isPolicyRuleId(rule.id)) return rule.id;
+  const matches = Object.entries(rule.matches ?? {})
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([key, patterns]) => [key, toPatterns(patterns)]);
+  const digest = createHash("sha256")
+    .update(JSON.stringify([rule.tool, matches, rule.action]))
+    .digest("hex");
+  return `sha256:${digest.slice(0, 16)}`;
+}
+
 // --- evaluation ---
 
 export function evaluateToolPolicy(
@@ -152,7 +176,13 @@ export function evaluateToolPolicy(
       continue;
     }
 
-    return { action: rule.action, message: rule.message };
+    return {
+      action: rule.action,
+      message: rule.message,
+      ...(rule.action === "reject"
+        ? { policyRule: policyRuleIdentifier(rule) }
+        : {}),
+    };
   }
 
   return { action: "allow" };
@@ -226,6 +256,49 @@ if (import.meta.vitest) {
     },
     { tool: "*", action: "allow" },
   ];
+
+  describe("policyRuleIdentifier", () => {
+    const rule = (over: Partial<ToolPolicyRule> = {}): ToolPolicyRule => ({
+      tool: "Bash",
+      matches: { cmd: "rm *", cwd: ["/repo"] },
+      action: "reject",
+      message: "use trash",
+      ...over,
+    });
+    const rejectedBy = (rules: ToolPolicyRule[]) =>
+      evaluateToolPolicy("Bash", { cmd: "rm foo", cwd: "/repo" }, rules)
+        .policyRule;
+    const other: ToolPolicyRule = {
+      tool: "Bash",
+      matches: { cmd: "git push -f*" },
+      action: "reject",
+    };
+
+    it("is stable across reordering, rewording and equivalent spelling", () => {
+      const original = rejectedBy([rule(), other]);
+      expect(original).toMatch(/^sha256:[a-f0-9]{16}$/);
+      expect(rejectedBy([other, rule()])).toBe(original);
+      expect(rejectedBy([rule({ message: "reworded" })])).toBe(original);
+      expect(
+        rejectedBy([rule({ matches: { cwd: "/repo", cmd: ["rm *"] } })]),
+      ).toBe(original);
+    });
+
+    it("changes with a pattern", () => {
+      expect(
+        rejectedBy([rule({ matches: { cmd: "rm*", cwd: ["/repo"] } })]),
+      ).not.toBe(rejectedBy([rule()]));
+    });
+
+    it("prefers an id, which survives a pattern edit, unless it is out of shape", () => {
+      expect(rejectedBy([rule({ id: "rm" })])).toBe("rm");
+      expect(rejectedBy([rule({ id: "rm", matches: { cmd: "rm*" } })])).toBe(
+        "rm",
+      );
+      for (const id of ["", "Use Trash", "-rm", "x".repeat(49)])
+        expect(rejectedBy([rule({ id })])).toBe(rejectedBy([rule()]));
+    });
+  });
 
   describe("evaluateToolPolicy", () => {
     it("allows normal commands", () => {
@@ -540,7 +613,11 @@ if (import.meta.vitest) {
           },
           rules,
         ),
-      ).toEqual({ action: "reject", message: "workspace only" });
+      ).toEqual({
+        action: "reject",
+        message: "workspace only",
+        policyRule: expect.stringMatching(/^sha256:/),
+      });
     });
   });
 }

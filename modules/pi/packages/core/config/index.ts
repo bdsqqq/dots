@@ -126,19 +126,6 @@ function applySchema<T extends Record<string, unknown>>(
   return schema?.normalize ? schema.normalize(config as T) : (config as T);
 }
 
-export function getExtensionConfigWithSchema<T extends Record<string, unknown>>(
-  namespace: string,
-  defaults: T,
-  opts?: GetExtensionConfigWithSchemaOpts<T>,
-): T {
-  return applySchema(
-    namespace,
-    getExtensionConfig(namespace, defaults, opts),
-    defaults,
-    opts?.schema,
-  );
-}
-
 export function getEnabledExtensionConfig<T extends Record<string, unknown>>(
   namespace: string,
   defaults: T,
@@ -161,22 +148,6 @@ function writeSettings(file: string, settings: Record<string, unknown>): void {
   fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`, {
     mode: 0o600,
   });
-}
-
-export function updateGlobalExtensionConfig(
-  namespace: string,
-  patch: Record<string, unknown>,
-): void {
-  const file = resolveGlobalSettingsPath();
-  const settings = readSettings(file);
-  const current = settings[namespace];
-  if (current !== undefined && !isObject(current)) {
-    throw new Error(`extension settings must be an object: ${namespace}`);
-  }
-  writeSettings(
-    file,
-    merge(settings, { [namespace]: merge(current ?? {}, patch) }),
-  );
 }
 
 export function getGlobalConfig<T>(key: string): T | undefined {
@@ -322,7 +293,10 @@ if (import.meta.vitest) {
       recursive: true,
     });
     fs.symlinkSync(source, resolveGlobalSettingsPath());
-    updateGlobalExtensionConfig(ns, { enabled: false, items: [] });
+    const legacy = write(path.join(dir, "bds-pi.json"), {
+      [ns]: { enabled: false, items: [] },
+    });
+    migrateLegacySettings([legacy]);
     expect(fs.lstatSync(resolveGlobalSettingsPath()).isSymbolicLink()).toBe(
       true,
     );
@@ -390,11 +364,12 @@ if (import.meta.vitest) {
       const file = write(resolveGlobalSettingsPath(), {
         [ns]: { enabled: true },
       });
+      const legacy = write(path.join(dir, "bds-pi.json"), {
+        [ns]: { enabled: false },
+      });
       fs.chmodSync(file, 0o444);
       try {
-        expect(() =>
-          updateGlobalExtensionConfig(ns, { enabled: false }),
-        ).toThrow();
+        expect(() => migrateLegacySettings([legacy])).toThrow();
         expect(readSettings(file)).toEqual({ [ns]: { enabled: true } });
       } finally {
         fs.chmodSync(file, 0o600);
@@ -407,11 +382,11 @@ if (import.meta.vitest) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, "{broken");
     expect(() => getExtensionConfig(ns, {})).toThrow();
-    expect(() => updateGlobalExtensionConfig(ns, {})).toThrow();
+    expect(() => migrateLegacySettings([])).toThrow();
     expect(fs.readFileSync(file, "utf8")).toBe("{broken");
     write(file, { [ns]: { count: "bad" } });
     expect(
-      getExtensionConfigWithSchema(
+      getEnabledExtensionConfig(
         ns,
         { count: 0 },
         {
@@ -421,7 +396,7 @@ if (import.meta.vitest) {
           },
         },
       ),
-    ).toEqual({ count: 0 });
+    ).toEqual({ enabled: true, config: { count: 0 } });
     const before = fs.readFileSync(file, "utf8");
     expect(() => migrateLegacySettings([path.join(dir, "absent")])).toThrow();
     const malformed = path.join(dir, "bad-import");
@@ -431,6 +406,6 @@ if (import.meta.vitest) {
     fs.unlinkSync(file);
     fs.mkdirSync(file);
     expect(() => getExtensionConfig(ns, {})).toThrow();
-    expect(() => updateGlobalExtensionConfig(ns, {})).toThrow();
+    expect(() => migrateLegacySettings([])).toThrow();
   });
 }

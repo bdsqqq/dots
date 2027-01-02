@@ -190,6 +190,48 @@ export type Tint =
       readonly endVeil?: number;
     };
 
+/** what one glass is drawn with, in the names of shaders/liquidglass.frag; lengths in its own px. */
+export type Lens = {
+  readonly width: number;
+  readonly height: number;
+  readonly packed: PackedShapes;
+  readonly merge: number;
+  readonly progress: number;
+  readonly tint: ResolvedTint;
+  /** pourDrop, pourNeck and pourFrom, or null. */
+  readonly pour: readonly [Quad, Quad, readonly [number, number, number]] | null;
+  readonly spec: BevelSpec & { readonly [name in "refraction" | "rimLit" | "rimBottom" | "rimQuiet" | "rimDamp" | "edgeLight" | "edgeFrom" | "edgeFull" | "edgeGlow" | "ior" | "fresnel" | "contact" | "glare" | "glareRadius" | "shadow" | "shadowRadius" | "shadowOffsetY"]: number };
+  readonly light: readonly [number, number];
+};
+
+/**
+ * the same glass as niri takes it: 28 vectors in the order of
+ * ../../niri/niri-shell-glass.patch's niri-shell-glass-v1.xml. quickshell fills
+ * in where it is, its opacity and its clip (0 and 2) as the frame is made.
+ */
+export function niriLens(g: Lens): number[] {
+  const { packed, tint, spec: s } = g;
+  const none: Quad = [0, 0, 0, 0];
+  const [drop, neck, from] = g.pour ?? [none, none, [0, 0, 0] as const];
+  const vectors: (readonly number[])[] = [
+    none,
+    [g.width, g.height, packed.count, g.merge],
+    none,
+    [0, 0, g.progress, 0],
+    ...packed.rects,
+    ...packed.radii,
+    drop, neck, [...from, 0],
+    tint.ramp, tint.veil, tint.edges, tint.contact, tint.bridge,
+    [s.bevelMax, s.bevelShare, s.bevelDepth, s.refraction],
+    [s.rimLit, s.rimBottom, s.rimQuiet, s.rimDamp],
+    [s.edgeLight, s.edgeFrom, s.edgeFull, s.edgeGlow],
+    [s.ior, s.fresnel, s.contact, s.glare],
+    [s.glareRadius, s.shadow, s.shadowRadius, 0],
+    [...g.light, 0, s.shadowOffsetY],
+  ];
+  return vectors.reduce<number[]>((all, vector) => all.concat(vector), []);
+}
+
 /** a contact span along x and its shoulder taper, px. */
 export type Bridge = { readonly from: number; readonly to: number; readonly taper: number };
 

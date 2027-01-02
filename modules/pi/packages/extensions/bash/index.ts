@@ -33,6 +33,7 @@ import {
 import { getText, getTruncateToWidth } from "@bds_pi/tui";
 import { Type } from "typebox";
 import { withFileLock } from "@bds_pi/mutex";
+import { failedToolResult, type ToolFailure } from "@bds_pi/tool-failure";
 import * as toolPolicy from "@bds_pi/tool-policy";
 import { resolveToAbsolute } from "@bds_pi/fs";
 import { headTailChars, OutputBuffer } from "@bds_pi/output-buffer";
@@ -785,7 +786,10 @@ export function createBashTool(
         p.timeout !== undefined &&
         (!Number.isFinite(p.timeout) || p.timeout <= 0 || p.timeout > 2147483)
       ) {
-        throw new Error("timeout must be between 1 and 2147483 seconds");
+        return failedToolResult(
+          "timeout must be between 1 and 2147483 seconds",
+          { cause: "invalid_arguments" },
+        );
       }
 
       const parsed = parseBackgroundCommand(p.cmd);
@@ -815,12 +819,18 @@ export function createBashTool(
           const msg = verdict.message
             ? `command rejected: ${verdict.message}`
             : `command rejected by tool policy. command: ${policyCommand}`;
-          throw new Error(msg);
+          return failedToolResult(msg, {
+            cause: "policy_rejected",
+            policyRule: verdict.policyRule,
+          });
         }
       }
 
       if (!fs.existsSync(effectiveCwd)) {
-        throw new Error(`working directory does not exist: ${effectiveCwd}`);
+        return failedToolResult(
+          `working directory does not exist: ${effectiveCwd}`,
+          { cause: "invalid_arguments" },
+        );
       }
 
       const sessionId = ctx.sessionManager.getSessionId();
@@ -1033,6 +1043,7 @@ async function runForegroundCommand(
             timeoutSeconds: timeout,
             errorKind: "spawn_error",
           },
+          failure: { cause: "spawn_error" } satisfies ToolFailure,
         },
         isError: true,
       });
@@ -1089,6 +1100,9 @@ async function runForegroundCommand(
               timeoutSeconds: timeout,
               errorKind,
             },
+            ...(errorKind
+              ? { failure: { cause: errorKind } satisfies ToolFailure }
+              : {}),
           },
           ...(errorKind ? { isError: true } : {}),
         });
@@ -1151,7 +1165,7 @@ async function runBackgroundCommand(
 
     if (signal?.aborted) {
       if (child.pid) killGracefully(child.pid, config.sigkillDelayMs);
-      reject(new Error("command aborted"));
+      resolve(failedToolResult("command aborted", { cause: "aborted" }));
       return;
     }
 
@@ -1240,6 +1254,7 @@ if (import.meta.vitest) {
       command: string;
       cwd?: string;
       fullOutputPath?: string;
+      failure?: ToolFailure;
       process?: {
         pid?: number;
         processGroupId?: number;
@@ -1306,6 +1321,13 @@ if (import.meta.vitest) {
   ): Promise<BashToolResult> {
     return executeWithCtx(cmd, {}, timeout);
   }
+
+  /** A refused call: the whole text the model sees, and the stated cause. */
+  const rejection = (text: string, cause = "policy_rejected") => ({
+    content: [{ type: "text", text }],
+    details: { failure: { cause } },
+    isError: true,
+  });
 
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -1784,6 +1806,7 @@ if (import.meta.vitest) {
           errorKind: "timeout",
           timeoutSeconds: 0.01,
         });
+        expect(result.details?.failure).toEqual({ cause: "timeout" });
       });
 
       it("returns a structured cancellation", async () => {
@@ -1804,6 +1827,46 @@ if (import.meta.vitest) {
           status: "aborted",
           errorKind: "aborted",
         });
+      });
+
+      it("states why it refused a call before spawning", async () => {
+        expect(await execute("true", -1)).toMatchObject(
+          rejection(
+            "timeout must be between 1 and 2147483 seconds",
+            "invalid_arguments",
+          ),
+        );
+        expect(
+          await executeWithCtx("true", { cwd: "/nonexistent-pi-bash" }),
+        ).toMatchObject(
+          rejection(
+            "working directory does not exist: /nonexistent-pi-bash",
+            "invalid_arguments",
+          ),
+        );
+      });
+
+      it("states an abort that lands before a background command starts", async () => {
+        expect(
+          await tool.execute!(
+            "test-id",
+            { cmd: "sleep 2 &" },
+            AbortSignal.abort(),
+            undefined,
+            mockCtx as any,
+          ),
+        ).toMatchObject(rejection("command aborted", "aborted"));
+        expect(backgroundState.processes.size).toBe(0);
+      });
+
+      it("states exit causes and nothing on success", async () => {
+        expect((await execute("exit 3")).details?.failure).toEqual({
+          cause: "nonzero_exit",
+        });
+        expect((await execute("kill -TERM $$")).details?.failure).toEqual({
+          cause: "signal_exit",
+        });
+        expect((await execute("true")).details).not.toHaveProperty("failure");
       });
 
       it("reports external signal termination as failure", async () => {
@@ -1920,8 +1983,8 @@ if (import.meta.vitest) {
           { tool: "*", action: "allow" },
         ]);
 
-        await expect(execute(cmd)).rejects.toThrow(
-          "command rejected: rm blocked",
+        expect(await execute(cmd)).toMatchObject(
+          rejection("command rejected: rm blocked"),
         );
       });
 
@@ -1948,8 +2011,8 @@ if (import.meta.vitest) {
           .spyOn(toolPolicy, "evaluateToolPolicy")
           .mockReturnValue({ action: "reject", message: "tmp blocked" });
 
-        await expect(execute(`cat /tmp/escape.txt`)).rejects.toThrow(
-          "command rejected: tmp blocked",
+        expect(await execute(`cat /tmp/escape.txt`)).toMatchObject(
+          rejection("command rejected: tmp blocked"),
         );
         expect(evaluateToolPolicySpy).toHaveBeenCalledWith(
           "bash",
@@ -1968,11 +2031,12 @@ if (import.meta.vitest) {
           .spyOn(toolPolicy, "evaluateToolPolicy")
           .mockReturnValue({ action: "reject", message: "within only" });
 
-        await expect(
-          executeWithCtx(`cd /repo/project && cat ../sibling/secret.txt`, {
-            cwd: "/workspace/root",
-          }),
-        ).rejects.toThrow("command rejected: within only");
+        expect(
+          await executeWithCtx(
+            `cd /repo/project && cat ../sibling/secret.txt`,
+            { cwd: "/workspace/root" },
+          ),
+        ).toMatchObject(rejection("command rejected: within only"));
         expect(evaluateToolPolicySpy).toHaveBeenCalledWith(
           "bash",
           expect.objectContaining({
@@ -1990,11 +2054,11 @@ if (import.meta.vitest) {
           .spyOn(toolPolicy, "evaluateToolPolicy")
           .mockReturnValue({ action: "reject", message: "within only" });
 
-        await expect(
-          executeWithCtx(`printf blocked > marker.txt`, {
+        expect(
+          await executeWithCtx(`printf blocked > marker.txt`, {
             cwd: "/repo/escape",
           }),
-        ).rejects.toThrow("command rejected: within only");
+        ).toMatchObject(rejection("command rejected: within only"));
         expect(evaluateToolPolicySpy).toHaveBeenCalledWith(
           "bash",
           expect.objectContaining({

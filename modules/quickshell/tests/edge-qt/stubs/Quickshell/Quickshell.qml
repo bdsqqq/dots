@@ -5,6 +5,8 @@ QtObject {
     property var launched: []
     // captures land as their window maps (../../shell/GlassBackdrop.qml).
     property bool captures: false
+    // niri draws the glass (Wayland/ShellGlass.qml).
+    property bool glass: false
     // the running niri blurs behind the bar (Wayland/EdgeBlur.qml).
     property bool blurs: false
     // and blurs what several windows ask for once, with a seam.
