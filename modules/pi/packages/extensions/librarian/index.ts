@@ -33,7 +33,6 @@ import {
 } from "@bds_pi/pi-spawn";
 import { withPromptPatch } from "@bds_pi/prompt-patch";
 import {
-  applySessionMeta,
   getFinalOutput,
   registerSubAgentErrorNormalization,
   subAgentProgress,
@@ -191,7 +190,9 @@ export function createLibrarianTool(
         excludeTools: config.excludeTools ?? CONFIG_DEFAULTS.excludeTools,
         systemPromptBody: config.systemPrompt,
         signal,
-        session: { persist: false, parentSession },
+        // not copied into the result, which codemode previews print. the parent's
+        // activity span links the child through `childSessionId`.
+        session: { persist: true, parentSession },
         owner: { toolCallId, toolName: "librarian" },
         onUpdate: (partial) => {
           singleResult.messages = partial.messages;
@@ -200,7 +201,6 @@ export function createLibrarianTool(
           singleResult.stopReason = partial.stopReason;
           singleResult.errorMessage = partial.errorMessage;
           singleResult.lifecycle = partial.lifecycle;
-          applySessionMeta(singleResult, partial.session);
           if (onUpdate) {
             onUpdate(
               subAgentProgress(
@@ -219,7 +219,6 @@ export function createLibrarianTool(
       singleResult.stopReason = result.stopReason;
       singleResult.errorMessage = result.errorMessage;
       singleResult.lifecycle = result.lifecycle;
-      applySessionMeta(singleResult, result.session);
 
       const isError = isPiSpawnFailure(result);
       const output = getFinalOutput(result.messages) || "(no output)";
