@@ -45,7 +45,6 @@ in
     ../../modules/tealdeer
     ../../modules/trash
     ../../modules/direnv
-    ../../modules/tmux
     ../../modules/agents
     ../../modules/gog
     ../../modules/transcription
@@ -173,7 +172,6 @@ in
           cloc
           stow
           yazi
-          tmux
           ffmpeg
           httpie
           fastfetch

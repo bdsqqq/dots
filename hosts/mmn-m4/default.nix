@@ -39,7 +39,6 @@ in
     ../../modules/tealdeer
     ../../modules/trash
     ../../modules/direnv
-    ../../modules/tmux
     ../../modules/agents
     ../../modules/gog
     ../../modules/transcription

@@ -326,7 +326,6 @@ in
     htop
     jq
     ripgrep
-    tmux
     tree
   ];
 
